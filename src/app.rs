@@ -1721,6 +1721,15 @@ impl NodesApp {
                 }
                 if let Some(purpose) = self.library_purpose {
                     base.retain(|kind| LibraryPurpose::of(*kind) == purpose);
+                    let primary_category = match purpose {
+                        LibraryPurpose::Shape | LibraryPurpose::Measure | LibraryPurpose::Files => {
+                            "立体"
+                        }
+                        LibraryPurpose::Transform => "変形",
+                        LibraryPurpose::Pattern => "配列",
+                        LibraryPurpose::Data => "数値",
+                    };
+                    base.sort_by_key(|kind| kind.spec().category != primary_category);
                 }
                 let ordered = if self.search.trim().is_empty() && self.library_filter != 2 {
                     base
