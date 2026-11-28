@@ -7,7 +7,7 @@ use crate::{
     gcode_ui::GcodeDialog,
     help::HelpWindow,
     melt, node_icons,
-    node_shelf::{self, ShelfAction},
+    node_shelf::{self, LibraryPurpose, ShelfAction},
     theme,
     ui_polish::{self, Recent},
     viewport::{PreviewItem, Viewport},
@@ -169,7 +169,7 @@ pub struct NodesApp {
     search: String,
     palette_query: String,
     palette_ime: bool,
-    category: String,
+    library_purpose: Option<LibraryPurpose>,
     library_filter: u8,
     favorites: BTreeSet<NodeKind>,
     show_library: bool,
@@ -302,7 +302,7 @@ impl NodesApp {
             workspace_mode: WorkspaceMode::Advanced,
             show_workspace: true,
             clipboard: Vec::new(),
-            category: "すべて".into(),
+            library_purpose: None,
             palette_open: false,
             palette_focus: false,
             palette_position: [0., 0.],
@@ -1688,34 +1688,30 @@ impl NodesApp {
                     .inner_margin(egui::Margin::symmetric(9, 10)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("ライブラリ").strong().size(13.));
-                    ui.label(theme::small(format!("{}", NodeKind::all().len())));
-                });
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
-                        .hint_text("何を作る？")
-                        .desired_width(f32::INFINITY),
-                )
-                .on_hover_text("日本語・英語で検索。例: 円を作る、Construct Point");
+                ui.label(RichText::new("ライブラリ").strong().size(13.));
+                let search_changed = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.search)
+                            .hint_text("ノードを検索")
+                            .desired_width(f32::INFINITY),
+                    )
+                    .on_hover_text("日本語・英語で検索。例: 円を作る、Construct Point")
+                    .changed();
+                let previous_filter = self.library_filter;
+                let previous_purpose = self.library_purpose;
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.library_filter, 0, "全て");
                     ui.selectable_value(&mut self.library_filter, 1, "★");
                     ui.selectable_value(&mut self.library_filter, 2, "最近");
                 });
-                let mut categories: Vec<_> =
-                    NodeKind::all().iter().map(|k| k.spec().category).collect();
-                categories.sort_by_key(|c| (category_rank(c), *c));
-                categories.dedup();
-                egui::ComboBox::from_id_salt("category")
-                    .selected_text(&self.category)
-                    .width((ui.available_width() - 12.).max(70.))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.category, "すべて".into(), "すべて");
-                        for category in categories {
-                            ui.selectable_value(&mut self.category, category.into(), category);
+                ui.horizontal_wrapped(|ui| {
+                    for purpose in LibraryPurpose::ALL {
+                        let active = self.library_purpose == Some(purpose);
+                        if ui.selectable_label(active, purpose.label()).clicked() {
+                            self.library_purpose = (!active).then_some(purpose);
                         }
-                    });
+                    }
+                });
                 let mut base = ordered_kinds();
                 if self.library_filter == 1 {
                     base.retain(|k| self.favorites.contains(k));
@@ -1723,7 +1719,9 @@ impl NodesApp {
                 if self.library_filter == 2 {
                     base.retain(|k| self.recent.kinds().contains(k));
                 }
-                base.retain(|k| self.category == "すべて" || self.category == k.spec().category);
+                if let Some(purpose) = self.library_purpose {
+                    base.retain(|kind| LibraryPurpose::of(*kind) == purpose);
+                }
                 let ordered = if self.search.trim().is_empty() && self.library_filter != 2 {
                     base
                 } else {
@@ -1732,65 +1730,72 @@ impl NodesApp {
                 let mut add = None;
                 let mut favorite = None;
                 ui.label(theme::small(format!("{} 件", ordered.len())));
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let mut last = "";
-                        for kind in ordered {
-                            let spec = kind.spec();
-                            if self.search.trim().is_empty()
-                                && self.library_filter != 2
-                                && last != spec.category
-                            {
-                                ui.add_space(5.);
-                                ui.label(theme::small(spec.category));
-                                last = spec.category;
-                            }
-                            ui.horizontal(|ui| {
-                                let starred = self.favorites.contains(&kind);
-                                if ui
-                                    .small_button(if starred { "★" } else { "☆" })
-                                    .on_hover_text(if starred {
-                                        "お気に入りから外す"
-                                    } else {
-                                        "お気に入りに追加"
-                                    })
-                                    .clicked()
-                                {
-                                    favorite = Some(kind);
-                                }
-                                let (r, _) =
-                                    ui.allocate_exact_size(egui::vec2(6., 17.), Sense::hover());
-                                ui.painter().rect_filled(
-                                    r,
-                                    2,
-                                    theme::category_color(spec.category),
-                                );
-                                if ui
-                                    .add(
-                                        egui::Button::new(ui_polish::one_line(spec.label, 10))
-                                            .frame(false),
-                                    )
-                                    .on_hover_text(format!("{}\n{}", spec.label, spec.description))
-                                    .clicked()
-                                {
-                                    add = Some(kind);
-                                }
-                            });
-                        }
-                        if let Some(action) =
-                            crate::script_ui::library_parts(ui, &self.project.graph)
+                if ordered.is_empty()
+                    && self.library_purpose.is_some()
+                    && ui.small_button("全カテゴリーで探す").clicked()
+                {
+                    self.library_purpose = None;
+                    ui.ctx().request_repaint();
+                }
+                let mut list = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                if search_changed
+                    || previous_purpose != self.library_purpose
+                    || previous_filter != self.library_filter
+                {
+                    list = list.vertical_scroll_offset(0.);
+                }
+                list.show(ui, |ui| {
+                    let mut last = "";
+                    for kind in ordered {
+                        let spec = kind.spec();
+                        if self.search.trim().is_empty()
+                            && self.library_filter != 2
+                            && last != spec.category
                         {
-                            self.part_action(action);
+                            ui.add_space(5.);
+                            ui.label(theme::small(spec.category));
+                            last = spec.category;
                         }
-                        ui.separator();
-                        if ui.button("作品例").clicked() {
-                            self.template_open = true;
-                        }
-                        if ui.small_button("新規作品").clicked() {
-                            self.request(PendingAction::New, ctx);
-                        }
-                    });
+                        ui.horizontal(|ui| {
+                            let starred = self.favorites.contains(&kind);
+                            if ui
+                                .small_button(if starred { "★" } else { "☆" })
+                                .on_hover_text(if starred {
+                                    "お気に入りから外す"
+                                } else {
+                                    "お気に入りに追加"
+                                })
+                                .clicked()
+                            {
+                                favorite = Some(kind);
+                            }
+                            let (r, _) =
+                                ui.allocate_exact_size(egui::vec2(6., 17.), Sense::hover());
+                            ui.painter()
+                                .rect_filled(r, 2, theme::category_color(spec.category));
+                            if ui
+                                .add(
+                                    egui::Button::new(ui_polish::one_line(spec.label, 10))
+                                        .frame(false),
+                                )
+                                .on_hover_text(format!("{}\n{}", spec.label, spec.description))
+                                .clicked()
+                            {
+                                add = Some(kind);
+                            }
+                        });
+                    }
+                    if let Some(action) = crate::script_ui::library_parts(ui, &self.project.graph) {
+                        self.part_action(action);
+                    }
+                    ui.separator();
+                    if ui.button("作品例").clicked() {
+                        self.template_open = true;
+                    }
+                    if ui.small_button("新規作品").clicked() {
+                        self.request(PendingAction::New, ctx);
+                    }
+                });
                 if let Some(kind) = favorite {
                     self.toggle_favorite(kind);
                 }
