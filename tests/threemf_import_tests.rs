@@ -31,8 +31,8 @@ fn package(xml: &str, rels: &str) -> Vec<u8> {
 fn nodes_core_export_roundtrip() {
     let mesh = tetra();
     for archive in [
-        encode_3mf(&[mesh.clone()]).unwrap(),
-        encode_3mf_colored(&[mesh.clone()]).unwrap(),
+        encode_3mf(std::slice::from_ref(&mesh)).unwrap(),
+        encode_3mf_colored(std::slice::from_ref(&mesh)).unwrap(),
     ] {
         let back = parse_3mf(&archive, &|| false).unwrap();
         assert_eq!(back.vertices, mesh.vertices);
