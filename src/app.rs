@@ -1308,7 +1308,7 @@ impl NodesApp {
                 let full = ui.available_rect_before_wrap();
                 let wide = full.width() >= 1100.;
                 let labels = full.width() >= 900.;
-                // Left: file. Centre: compute status. Right: view toggles.
+                // File commands on the left, view controls on the right.
                 ui.scope_builder(
                     egui::UiBuilder::new()
                         .max_rect(full)
@@ -1636,41 +1636,7 @@ impl NodesApp {
                         }
                     },
                 );
-                if full.width() >= 820. {
-                    let centre =
-                        Rect::from_center_size(full.center(), egui::vec2(280., full.height()));
-                    ui.scope_builder(
-                        egui::UiBuilder::new()
-                            .max_rect(centre)
-                            .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
-                        |ui| self.compute_status(ui),
-                    );
-                }
             });
-    }
-    /// Short compute status for the middle of the top bar.
-    fn compute_status(&self, ui: &mut egui::Ui) {
-        if self.stale() {
-            ui.label(RichText::new("◌ 計算中…").size(12.).color(theme::muted()));
-        } else if let Some(e) = &self.evaluation {
-            let errors = e.outputs.values().filter(|r| r.is_err()).count();
-            if errors == 0 {
-                ui.label(
-                    RichText::new(format!("● 更新済み · {:.0} ms", e.elapsed_ms))
-                        .size(12.)
-                        .color(theme::teal()),
-                );
-            } else {
-                let response = ui.label(
-                    RichText::new(format!("● {errors} 個のノードにエラー"))
-                        .size(12.)
-                        .color(theme::error()),
-                );
-                if let Some(line) = self.error_line(e) {
-                    response.on_hover_text(line);
-                }
-            }
-        }
     }
     fn library(&mut self, ctx: &egui::Context) {
         let width = ctx.available_rect().width();
