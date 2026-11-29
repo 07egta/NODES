@@ -569,3 +569,42 @@ fn matching_reference_preflights_per_stream_and_combined_geometry_weight() {
     assert_eq!(ok[1].weight(), 1_002);
 }
 
+#[test]
+fn reversal_at_item_limit_keeps_paths_empty_branches_and_shared_geometry() {
+    use nodes::model::Curve;
+    use std::sync::Arc;
+
+    let curve = Arc::new(Curve {
+        points: vec![[1., 2., 3.]],
+        ..Curve::default()
+    });
+    let numbers: Vec<_> = (0..MAX_ITEMS - 1)
+        .map(|i| Value::Number(i as f64))
+        .collect();
+    let input = Tree {
+        branches: [
+            (vec![2, 100], numbers),
+            (vec![5], vec![]),
+            (vec![9, 1, 7], vec![Value::Curve(curve.clone())]),
+        ]
+        .into(),
+    };
+    let result = data_tree::apply_transform(&input, data_tree::PortTransform::Reverse).unwrap();
+    assert_eq!(result.item_count(), MAX_ITEMS);
+    assert_eq!(result.weight(), input.weight());
+    assert_eq!(
+        result.branches[&vec![2, 100]][0],
+        Value::Number((MAX_ITEMS - 2) as f64)
+    );
+    assert_eq!(
+        result.branches[&vec![2, 100]].last(),
+        Some(&Value::Number(0.))
+    );
+    assert!(result.branches[&vec![5]].is_empty());
+    assert!(matches!(
+        result.branches[&vec![9, 1, 7]].as_slice(),
+        [Value::Curve(shared)] if Arc::ptr_eq(shared, &curve)
+    ));
+    assert_eq!(data_tree::reverse(&result).unwrap(), input);
+}
+
