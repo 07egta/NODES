@@ -228,5 +228,6 @@ fn tree_matching_and_safe_unsupported_operations() {
     let closest = node(&mut g, K::SurfaceClosestPoint, &[]);
     link(&mut g, sphere, closest, "surface");
     link(&mut g, p, closest, "point");
-    assert!(Evaluator::default().evaluate(&g, &|| false).outputs[&closest].is_err());
+    // Spheres are analytic and supported by SurfaceClosestPoint since Ω04.
+    assert!(Evaluator::default().evaluate(&g, &|| false).outputs[&closest].is_ok());
 }
