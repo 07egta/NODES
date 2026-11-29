@@ -710,6 +710,14 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Scientific computing: append stable serialized identifiers.
+    ScientificLeastSquares,
+    ScientificPolynomialFit,
+    ScientificSparseMatVec,
+    ScientificParetoIndices,
+    ScientificBoxLeastSquares,
+    ScientificBoxConvergence,
+    ScientificSampleIntegral,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1253,6 +1261,13 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::ScientificLeastSquares,
+            Self::ScientificPolynomialFit,
+            Self::ScientificSparseMatVec,
+            Self::ScientificParetoIndices,
+            Self::ScientificBoxLeastSquares,
+            Self::ScientificBoxConvergence,
+            Self::ScientificSampleIntegral,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -1922,6 +1937,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_gaps::spec(other))
                 .or_else(|| crate::gh_gaps2::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
+                .or_else(|| crate::scientific::spec(other))
                 .or_else(|| {
                     crate::generative::is_kind(other).then(|| crate::generative::spec(other))
                 })
