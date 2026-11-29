@@ -7,7 +7,7 @@
 //! here are evaluated item by item like the older ones.
 use crate::engine::{
     as_mesh, cancelled, checked_size, cross, dot, finite_point, length, map_shape, num,
-    orient_outward, shape, sub, validate_mesh,
+    shape, sub, validate_mesh,
 };
 use crate::model::*;
 use std::f64::consts::TAU;
