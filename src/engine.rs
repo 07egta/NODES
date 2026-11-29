@@ -100,22 +100,25 @@ impl Key {
 // treats +0.0 and -0.0 as equal; downstream numeric operations can distinguish
 // them. Geometry payloads are shared and immutable, so pointer identity is
 // sufficient; never perform expensive or approximate deep geometry comparisons.
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+        (Value::Point(a), Value::Point(b)) => {
+            a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
+        }
+        (Value::Curve(a), Value::Curve(b)) => Arc::ptr_eq(a, b),
+        (Value::Mesh(a), Value::Mesh(b)) => Arc::ptr_eq(a, b),
+        (Value::Surface(a), Value::Surface(b)) => Arc::ptr_eq(a, b),
+        (Value::Solid(a), Value::Solid(b)) => Arc::ptr_eq(a, b),
+        (Value::Brep(a), Value::Brep(b)) => Arc::ptr_eq(a, b),
+        (Value::Cage(a), Value::Cage(b)) => Arc::ptr_eq(a, b),
+        (Value::Gcode(a), Value::Gcode(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
 fn same_values(a: &[Value], b: &[Value]) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|(a, b)| match (a, b) {
-            (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
-            (Value::Point(a), Value::Point(b)) => {
-                a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
-            }
-            (Value::Curve(a), Value::Curve(b)) => Arc::ptr_eq(a, b),
-            (Value::Mesh(a), Value::Mesh(b)) => Arc::ptr_eq(a, b),
-            (Value::Surface(a), Value::Surface(b)) => Arc::ptr_eq(a, b),
-            (Value::Solid(a), Value::Solid(b)) => Arc::ptr_eq(a, b),
-            (Value::Brep(a), Value::Brep(b)) => Arc::ptr_eq(a, b),
-            (Value::Cage(a), Value::Cage(b)) => Arc::ptr_eq(a, b),
-            (Value::Gcode(a), Value::Gcode(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        })
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_value(a, b))
 }
 
 fn same_output(a: &Tree, b: &Tree) -> bool {
@@ -804,7 +807,10 @@ fn evaluate_node_impl(
     };
     // Compare effective matched lists, not raw tree paths: ordinal matching,
     // broadcasts and port transforms can redirect a branch's inputs.
-    let local = branch_local(node.kind) && !list_kind && !curve_list && matched.len() > 1;
+    let local = branch_local(node.kind)
+        && !list_kind
+        && !curve_list
+        && (matched.len() > 1 || matched.iter().any(|m| m.lists.iter().any(|l| l.len() > 1)));
     let old = prior.and_then(|entry| {
         let memo = entry.branch_memo.as_ref()?;
         if !local
@@ -832,15 +838,18 @@ fn evaluate_node_impl(
         {
             memo = None;
         }
-        let old_values = old.and_then(|(memo, tree)| {
+        // Reconstruct the previous argument stream from the original matched
+        // lists. Comparing each tuple also handles one changed item in a long
+        // branch, without assuming that list indices denote persistent CAD IDs.
+        let old_items = old.and_then(|(memo, tree)| {
             let before = memo.inputs.get(&path)?;
-            if before.len() == lists.len()
-                && before.iter().zip(&lists).all(|(a, b)| same_values(a, b))
-            {
-                tree.branches.get(&path)
-            } else {
-                None
+            if before.len() != lists.len() {
+                return None;
             }
+            let old_lists: Vec<_> = before.iter().map(Vec::as_slice).collect();
+            let matches = dt::ItemMatches::new(&old_lists, item_mode, MAX_ITEMS).ok()?;
+            let values = tree.branches.get(&path)?;
+            (matches.cardinality() == values.len()).then_some((matches, values.iter()))
         });
         let values = (|| -> Result<Vec<Value>, String> {
             // Empty lists are data, including non-leading lists such as cut parameters
@@ -910,9 +919,8 @@ fn evaluate_node_impl(
                     dt::ItemMatches::new(&lists, item_mode, MAX_ITEMS.saturating_sub(total_items))?;
                 let mut values = Vec::new();
                 let mut args = Vec::with_capacity(lists.len());
-                let mut reuse = old_values
-                    .filter(|values| values.len() == matches.cardinality())
-                    .map(|values| values.iter());
+                let mut reuse = old_items;
+                let mut old_args = Vec::with_capacity(lists.len());
                 while matches.next_into(&mut args) {
                     cancelled(cancel)?;
                     preflight_run(
@@ -923,7 +931,16 @@ fn evaluate_node_impl(
                     )?;
                     // The allowlist has exactly one result per matched item. Run
                     // normal preflight and output budget checks even on memo hits.
-                    let made = if let Some(value) = reuse.as_mut().and_then(Iterator::next) {
+                    let cached_value = reuse.as_mut().and_then(|(matches, values)| {
+                        if !matches.next_into(&mut old_args) {
+                            return None;
+                        }
+                        let value = values.next()?;
+                        (old_args.len() == args.len()
+                            && old_args.iter().zip(&args).all(|(a, b)| same_value(a, b)))
+                            .then_some(value)
+                    });
+                    let made = if let Some(value) = cached_value {
                         *reused_items += 1;
                         vec![value.clone()]
                     } else {
@@ -2743,4 +2760,136 @@ mod tests {
         assert!(ev.outputs[&a].is_err());
         assert!(ev.outputs[&b].is_ok());
     }
+
+    // Exercise the same cache and compute path used by the outer evaluator, but
+    // inject a source tree so arbitrary individual branches/items can be edited.
+    fn memo_case(kind: NodeKind, count: usize, split: bool) {
+        let mut g = Graph::default();
+        let source = add(&mut g, NodeKind::Number);
+        let shape = add(&mut g, kind);
+        g.connect(source, shape, "width").unwrap();
+        let node = g.node(shape).unwrap();
+        let mut input = Tree::default();
+        for i in 0..count {
+            let path = if split { vec![i as u32] } else { vec![0] };
+            input.branches.entry(path).or_default().push(Value::Number(10.));
+        }
+        let mut outputs = BTreeMap::from([(source, Ok(input.clone()))]);
+        let first = compute_node(&g, node, &outputs, None, MAX_BRANCH_MEMO_WEIGHT, &|| false);
+        let first_tree = first.result.as_ref().unwrap();
+        assert_eq!(first_tree.item_count(), count);
+        assert!(first.memo.is_some());
+        let key = Key::new(
+            node,
+            &BTreeMap::new(),
+            crate::cluster::CacheExtra::Text(String::new()),
+        );
+        let prior = Cache {
+            key,
+            revision: 1,
+            weight: first_tree.weight(),
+            result: first.result,
+            branch_memo: first.memo,
+        };
+        let changed_path = if split { vec![1] } else { vec![0] };
+        let changed_index = if split { 0 } else { 1 };
+        input.branches.get_mut(&changed_path).unwrap()[changed_index] = Value::Number(11.);
+        outputs.insert(source, Ok(input));
+        let next = compute_node(
+            &g,
+            node,
+            &outputs,
+            Some(&prior),
+            MAX_BRANCH_MEMO_WEIGHT,
+            &|| false,
+        );
+        let next_tree = next.result.as_ref().unwrap();
+        assert_eq!(next.reused_items, count - 1);
+        let cold = evaluate_node(node, &outputs, &|| false).unwrap();
+        for (path, values) in &next_tree.branches {
+            for (index, value) in values.iter().enumerate() {
+                let old = &prior.result.as_ref().unwrap().branches[path][index];
+                let changed = *path == changed_path && index == changed_index;
+                assert_eq!(same_value(value, old), !changed);
+                if let (Value::Mesh(actual), Value::Mesh(expected)) =
+                    (value, &cold.branches[path][index])
+                {
+                    assert_eq!(actual.vertices, expected.vertices);
+                    assert_eq!(actual.triangles, expected.triangles);
+                }
+            }
+        }
+        assert_eq!(next_tree.item_count(), cold.item_count());
+        let cancelled = compute_node(
+            &g,
+            node,
+            &outputs,
+            Some(&prior),
+            MAX_BRANCH_MEMO_WEIGHT,
+            &|| true,
+        );
+        assert!(cancelled.result.is_err());
+        assert!(cancelled.memo.is_none());
+        assert_eq!(cancelled.reused_items, 0);
+
+        // An input error cannot publish a partially reused snapshot.
+        outputs.insert(source, Err("source failed".into()));
+        let error = compute_node(
+            &g,
+            node,
+            &outputs,
+            Some(&prior),
+            MAX_BRANCH_MEMO_WEIGHT,
+            &|| false,
+        );
+        assert!(error.result.is_err());
+        assert!(error.memo.is_none());
+        assert_eq!(error.reused_items, 0);
+    }
+
+    #[test]
+    fn geometry_reuses_999_of_1000_independent_branches() {
+        memo_case(NodeKind::Box, 1000, true);
+    }
+
+    #[test]
+    fn geometry_reuses_999_of_1000_items_in_one_branch() {
+        memo_case(NodeKind::Box, 1000, false);
+    }
+
+    #[test]
+    fn exact_brep_outputs_are_shared_without_remeshing() {
+        memo_case(NodeKind::ExactBox, 3, true);
+    }
+
+    #[test]
+    fn incremental_graph_graft_count_changes_keep_existing_meshes() {
+        let mut graph = Graph::default();
+        let series = add(&mut graph, NodeKind::Series);
+        let graft = add(&mut graph, NodeKind::Graft);
+        let shape = add(&mut graph, NodeKind::Box);
+        graph.node_mut(series).unwrap().params.extend([
+            ("start".into(), 10.),
+            ("step".into(), 1.),
+            ("count".into(), 4.),
+        ]);
+        graph.connect(series, graft, "geometry").unwrap();
+        graph.connect(graft, shape, "width").unwrap();
+        let mut evaluator = Evaluator::default();
+        let old = evaluator.evaluate(&graph, &|| false);
+        graph.node_mut(series).unwrap().params.insert("count".into(), 5.);
+        let new = evaluator.evaluate(&graph, &|| false);
+        let a = old.outputs[&shape].as_ref().unwrap();
+        let b = new.outputs[&shape].as_ref().unwrap();
+        assert_eq!(b.item_count(), 5);
+        assert_eq!(evaluator.reused_geometry_items(), 4);
+        for (path, values) in &a.branches {
+            assert!(same_values(values, &b.branches[path]));
+        }
+        assert!(evaluator.memo_weight <= MAX_ALL_BRANCH_MEMO_WEIGHT);
+        graph.node_mut(shape).unwrap().off = true;
+        evaluator.evaluate(&graph, &|| false);
+        assert_eq!(evaluator.memo_weight, 0);
+    }
+
 }
