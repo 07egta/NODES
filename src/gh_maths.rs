@@ -785,13 +785,16 @@ pub fn run_list(
         K::MathWeightedAverage => {
             let values = numbers(list)?;
             let weights = numbers(lists.get(1).copied().unwrap_or(&[]))?;
-            if values.is_empty() {
-                return Ok(Vec::new());
-            }
             if values.len() != weights.len() {
                 return Err("値と重みの個数が同じではありません。".into());
             }
+            if values.is_empty() {
+                return Ok(Vec::new());
+            }
             let total: f64 = weights.iter().sum();
+            if !total.is_finite() {
+                return Err("重みの合計が浮動小数点数の範囲を超えました。".into());
+            }
             if total == 0. {
                 return Err("重みの合計が 0 です。".into());
             }
@@ -1252,6 +1255,13 @@ mod tests {
             list(K::MathInterpolateData, &[&[max], &[0.75], &[1.]]),
             Ok(vec![max])
         );
+    }
+
+    #[test]
+    fn weighted_average_rejects_overflow_and_mismatched_empty_values() {
+        assert!(list(K::MathWeightedAverage, &[&[0., 1.], &[f64::MAX, f64::MAX]]).is_err());
+        assert!(list(K::MathWeightedAverage, &[&[], &[1.]]).is_err());
+        assert_eq!(list(K::MathWeightedAverage, &[&[], &[]]), Ok(vec![]));
     }
 
     #[test]
