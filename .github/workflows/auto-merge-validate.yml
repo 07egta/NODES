@@ -1,6 +1,6 @@
 name: Auto-merge candidate validation
 
-run-name: candidate #${{ inputs.pr }} ${{ inputs.head }} ${{ inputs.base }} ${{ inputs.candidate }}
+run-name: "candidate #${{ inputs.pr }} ${{ inputs.head }} ${{ inputs.base }} ${{ inputs.candidate }}"
 
 on:
   workflow_dispatch:
