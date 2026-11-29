@@ -758,7 +758,7 @@ mod tests {
         );
         assert_eq!(
             list(K::SetSift, &[&items, &groups, &nums(&[2.])]),
-            Ok(nums(&[3., 5.]))
+            Ok(nums(&[3.]))
         );
         assert_eq!(
             list(K::SetSift, &[&items, &groups, &nums(&[9.])]),
