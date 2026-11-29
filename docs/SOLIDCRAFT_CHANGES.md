@@ -68,3 +68,5 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 - `crates/sc-kernel/src/step_in/tests.rs` などカーネル単体テストの一部は SolidCraft リポジトリの
   `tests/step-conformance/` を参照するため、NODES 内で `cargo test -p solidcraft-kernel` は通りません。
   NODES 側の検証は `tests/nurbs_kernel.rs` で行います。
+
+- 2026-11-29 (GRASSHOPPER EXPANSION Ω11): `crates/sc-kernel/src/nodes_topology.rs` と公開モジュール宣言を追加。元の面・トリム複製、位相IDによる頂点・稜線番号・隣接面・シェル閉鎖。既存履歴再構築を再利用。既存演算・依存関係・ライセンスは変更なし。

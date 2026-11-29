@@ -153,6 +153,7 @@ mod touching_walls;
 mod tspline;
 #[cfg(test)]
 mod untouched_faces_tests;
+pub mod nodes_topology;
 pub mod watch;
 mod whole_face;
 

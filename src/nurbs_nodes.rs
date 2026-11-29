@@ -68,6 +68,15 @@ pub const KINDS: &[K] = &[
     K::ExactDiagnose,
     K::SubdTsplinePatch,
     K::ExactThicken,
+    K::ExactBrepFaces,
+    K::ExactBrepVertices,
+    K::ExactBrepFaceEdges,
+    K::ExactBrepFaceNeighbors,
+    K::ExactBrepTopologyClosed,
+    K::ExactRemoveFace,
+    K::ExactHealFace,
+    K::ExactUntrimFace,
+    K::ExactReverseSheet,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -591,6 +600,69 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 i("both", "両側 (1=はい)", 0., 0., 1.)
             ]
         ),
+        K::ExactBrepFaces => spec!(
+            "B-rep 面の分解",
+            "面番号（0始まり、-1で全て）を指定してトリム付きの元の面を抽出。Extract original trimmed faces; -1 selects all (max 64).",
+            "brep faces deconstruct extract 面 分解 抽出",
+            Brep,
+            [B, i("face", "面番号 (-1=全て)", -1., -1., 19999.)]
+        ),
+        K::ExactBrepVertices => spec!(
+            "B-rep 頂点（位相）",
+            "位相IDで重複を除いた頂点を返します。Returns native topological vertices, not display mesh vertices.",
+            "brep vertices deconstruct 頂点 位相",
+            Point,
+            [B]
+        ),
+        K::ExactBrepFaceEdges => spec!(
+            "B-rep 面の稜線番号",
+            "指定面の稜線番号を返します。Returns native edge indices, not curves.",
+            "brep face edge indices topology 面 稜線 番号",
+            Number,
+            [B, i("face", "面番号", 0., 0., 19999.)]
+        ),
+        K::ExactBrepFaceNeighbors => spec!(
+            "B-rep 隣接面",
+            "位相稜線を共有する面番号を返します。Returns distinct faces sharing a topological edge.",
+            "brep face adjacency neighbors topology 隣接 面 位相",
+            Number,
+            [B, i("face", "面番号", 0., 0., 19999.)]
+        ),
+        K::ExactBrepTopologyClosed => spec!(
+            "B-rep 位相閉鎖チェック",
+            "全シェルが位相的に閉じていれば1。Checks native shell closure and orientation, not full geometric validity.",
+            "brep topology closed shell solid check 位相 閉鎖 検査",
+            Number,
+            [B]
+        ),
+        K::ExactRemoveFace => spec!(
+            "B-rep 面を除去",
+            "指定面を除去し開口を残します。Remove a native face, leaving the hole open.",
+            "brep remove face open sheet 面 削除 開口",
+            Brep,
+            [B, i("face", "面番号", 0., 0., 19999.)]
+        ),
+        K::ExactHealFace => spec!(
+            "B-rep 面削除・修復",
+            "指定面を削除し隣接平面で修復。Delete a face and heal with planar neighbors; unsupported geometry errors.",
+            "brep delete face heal planar 修復 面 削除",
+            Brep,
+            [B, i("face", "面番号", 0., 0., 19999.)]
+        ),
+        K::ExactUntrimFace => spec!(
+            "B-rep トリム解除",
+            "選択面の穴を解除し、必要なら外周を復元します。Untrim a selected face; optional outer parameter span.",
+            "brep untrim face trim トリム 解除",
+            Brep,
+            [B, i("face", "面番号", 0., 0., 19999.), i("outer", "外側も復元 (1=はい)", 0., 0., 1.)]
+        ),
+        K::ExactReverseSheet => spec!(
+            "B-rep シート法線反転",
+            "開いたB-repの全ての面の向きを反転。Reverse all faces of an open B-rep; closed solids are refused.",
+            "brep reverse flip sheet normal 法線 反転",
+            Brep,
+            [B]
+        ),
         _ => spec!("不明なノード", "不明なノードです。", "unknown", Any, []),
     }
 }
@@ -820,6 +892,15 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             .into_iter()
             .map(Value::Number)
             .collect()),
+        K::ExactBrepFaces
+        | K::ExactBrepVertices
+        | K::ExactBrepFaceEdges
+        | K::ExactBrepFaceNeighbors
+        | K::ExactBrepTopologyClosed
+        | K::ExactRemoveFace
+        | K::ExactHealFace
+        | K::ExactUntrimFace
+        | K::ExactReverseSheet => crate::brep_edit_nodes::run(kind, a, stop),
         _ => Err("このノードはリスト評価が必要です。".into()),
     }
 }

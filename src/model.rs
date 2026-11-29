@@ -710,6 +710,16 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Native B-rep editing, appended.
+    ExactBrepFaces,
+    ExactBrepVertices,
+    ExactBrepFaceEdges,
+    ExactBrepFaceNeighbors,
+    ExactBrepTopologyClosed,
+    ExactRemoveFace,
+    ExactHealFace,
+    ExactUntrimFace,
+    ExactReverseSheet,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1253,6 +1263,15 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::ExactBrepFaces,
+            Self::ExactBrepVertices,
+            Self::ExactBrepFaceEdges,
+            Self::ExactBrepFaceNeighbors,
+            Self::ExactBrepTopologyClosed,
+            Self::ExactRemoveFace,
+            Self::ExactHealFace,
+            Self::ExactUntrimFace,
+            Self::ExactReverseSheet,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
