@@ -816,8 +816,11 @@ mod directory_listing_tests {
                 matches!(picker.choose(), Some(PickerEvent::Chosen(path)) if path == directory.0.join(expected))
             );
         }
-        let mut picker =
-            FilePicker::new(FileTask::ExportStep, directory.0.clone(), "model.IGS".into());
+        let mut picker = FilePicker::new(
+            FileTask::ExportStep,
+            directory.0.clone(),
+            "model.IGS".into(),
+        );
         assert!(
             matches!(picker.choose(), Some(PickerEvent::Chosen(path)) if path == directory.0.join("model.IGS"))
         );
