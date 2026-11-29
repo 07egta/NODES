@@ -134,7 +134,8 @@ impl PortProject {
         if header.schema_version == 1 && header.format.is_none() {
             return Self::from_legacy(persistence::decode_project(bytes)?);
         }
-        if header.schema_version != PORT_SCHEMA_VERSION || header.format.as_deref() != Some(FORMAT) {
+        if header.schema_version != PORT_SCHEMA_VERSION || header.format.as_deref() != Some(FORMAT)
+        {
             return Err("unsupported port graph format or version".into());
         }
         let result: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
@@ -506,7 +507,9 @@ mod tests {
         let number = add(&mut graph, NodeKind::Number);
         let add = add(&mut graph, NodeKind::Add);
         let mut document = PortProject::from_legacy(Project::new("wires", graph)).unwrap();
-        document.connect(PortRef::primary(number), add, "a").unwrap();
+        document
+            .connect(PortRef::primary(number), add, "a")
+            .unwrap();
         let before = document.clone();
         assert!(document.connect(PortRef::primary(point), add, "a").is_err());
         assert!(
