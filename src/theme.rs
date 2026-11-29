@@ -446,7 +446,10 @@ mod tests {
 
         assert_eq!(fresh.spacing.interact_size, previous.spacing.interact_size);
         assert_eq!(fresh.spacing.item_spacing, previous.spacing.item_spacing);
-        assert_eq!(fresh.spacing.button_padding, previous.spacing.button_padding);
+        assert_eq!(
+            fresh.spacing.button_padding,
+            previous.spacing.button_padding
+        );
         assert_eq!(fresh.spacing.slider_width, previous.spacing.slider_width);
         assert_eq!(fresh.spacing.menu_margin, previous.spacing.menu_margin);
         assert_eq!(fresh.animation_time, previous.animation_time);
