@@ -100,13 +100,13 @@ pub const MELT_BORDER: Color32 = c(72, 72, 72);
 pub const MELT_TEXT: Color32 = c(230, 230, 230);
 pub const MELT_DIM: Color32 = c(158, 158, 158);
 pub const MELT_ACCENT: Color32 = c(52, 178, 120);
-pub const MELT_ACCENT_SOFT: Color32 = c(34, 118, 82);
+pub const MELT_ACCENT_SOFT: Color32 = c(29, 99, 69);
 pub const MELT_ERROR: Color32 = c(244, 124, 132);
 /// Button surface states (flat fill and a 1px edge).
 pub const BTN_FILL: Color32 = c(42, 42, 44);
 pub const BTN_EDGE: Color32 = c(48, 48, 50);
 pub const BTN_HOT: Color32 = c(62, 62, 65);
-pub const BTN_ON: Color32 = c(36, 132, 90);
+pub const BTN_ON: Color32 = MELT_ACCENT_SOFT;
 pub const BTN_ON_EDGE: Color32 = c(70, 190, 134);
 pub const BTN_DOWN: Color32 = c(36, 36, 38);
 
@@ -158,6 +158,25 @@ pub fn error() -> Color32 {
 }
 pub fn error_fill() -> Color32 {
     pick3(c(252, 231, 224), c(78, 46, 42), c(72, 38, 42))
+}
+/// Background of a success toast (same value in every theme).
+pub fn success_fill() -> Color32 {
+    c(32, 66, 53)
+}
+/// Text on `success_fill`.
+pub fn on_success() -> Color32 {
+    Color32::WHITE
+}
+/// Memo (sticky note) surface and edge.
+pub fn note_fill() -> Color32 {
+    if is_dark() {
+        c(72, 66, 42)
+    } else {
+        c(255, 248, 214)
+    }
+}
+pub fn note_border() -> Color32 {
+    c(226, 206, 140)
 }
 
 pub fn configure(ctx: &egui::Context, mode: Mode) {
@@ -227,22 +246,7 @@ pub fn apply_style(ctx: &egui::Context) {
     style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
     style.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
     style.visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
-    style.spacing.item_spacing = egui::vec2(7.0, 6.0);
-    style.spacing.button_padding = egui::vec2(9.0, 5.0);
-    style.spacing.interact_size.y = 26.0;
-    style.spacing.slider_width = 130.0;
-    style
-        .text_styles
-        .insert(TextStyle::Body, FontId::proportional(13.0));
-    style
-        .text_styles
-        .insert(TextStyle::Button, FontId::proportional(12.5));
-    style
-        .text_styles
-        .insert(TextStyle::Small, FontId::proportional(11.0));
-    style
-        .text_styles
-        .insert(TextStyle::Heading, FontId::proportional(20.0));
+    apply_shared_layout(&mut style);
     ctx.set_style(style);
 }
 
@@ -297,6 +301,16 @@ fn apply_melt(ctx: &egui::Context) {
     v.widgets.open.bg_fill = MELT_HOVER;
     v.widgets.open.weak_bg_fill = MELT_HOVER;
     style.visuals = v;
+    apply_shared_layout(&mut style);
+    ctx.set_style(style);
+}
+
+// Shared geometry keeps control positions independent of the active colour theme.
+// Explicitly reset every layout field we own, rather than inheriting the previous
+// theme's values. Do not reset user zoom, fonts or other context preferences.
+const SMALL_TEXT_SIZE: f32 = 12.0;
+
+fn apply_shared_layout(style: &mut egui::Style) {
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
     style.spacing.interact_size = egui::vec2(40.0, 26.0);
@@ -311,15 +325,14 @@ fn apply_melt(ctx: &egui::Context) {
         .insert(TextStyle::Button, FontId::proportional(13.0));
     style
         .text_styles
-        .insert(TextStyle::Small, FontId::proportional(11.0));
+        .insert(TextStyle::Small, FontId::proportional(SMALL_TEXT_SIZE));
     style
         .text_styles
         .insert(TextStyle::Heading, FontId::proportional(18.0));
-    ctx.set_style(style);
 }
 
 pub fn small(text: impl Into<String>) -> RichText {
-    RichText::new(text).size(11.0).color(muted())
+    RichText::new(text).size(SMALL_TEXT_SIZE).color(muted())
 }
 
 /// Category colour, used for the card header tint, the pill and the library labels.
@@ -376,4 +389,74 @@ pub fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
         .show(ui, |ui| {
             ui.label(RichText::new(text).size(10.0).color(color));
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(color: Color32) -> f64 {
+        fn linear(channel: u8) -> f64 {
+            let value = f64::from(channel) / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+    }
+
+    fn contrast(foreground: Color32, background: Color32) -> f64 {
+        let a = luminance(foreground);
+        let b = luminance(background);
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn melt_text_tokens_have_normal_text_contrast() {
+        for (text, surface) in [
+            (MELT_TEXT, MELT_PANEL),
+            (MELT_TEXT, MELT_CARD),
+            (MELT_TEXT, MELT_ACCENT_SOFT),
+            (Color32::WHITE, BTN_ON),
+            (MELT_DIM, MELT_CARD),
+            (MELT_ERROR, c(72, 38, 42)),
+        ] {
+            assert!(contrast(text, surface) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn shared_layout_does_not_inherit_previous_theme_geometry() {
+        let mut fresh = egui::Style::default();
+        let mut previous = fresh.clone();
+        previous.spacing.interact_size = egui::vec2(99.0, 99.0);
+        previous.spacing.item_spacing = egui::vec2(1.0, 2.0);
+        previous.spacing.button_padding = egui::vec2(1.0, 1.0);
+        previous.spacing.slider_width = 999.0;
+        previous.spacing.menu_margin = egui::Margin::same(20);
+        previous.animation_time = 1.0;
+        previous
+            .text_styles
+            .insert(TextStyle::Small, FontId::proportional(8.0));
+
+        apply_shared_layout(&mut fresh);
+        apply_shared_layout(&mut previous);
+
+        assert_eq!(fresh.spacing.interact_size, previous.spacing.interact_size);
+        assert_eq!(fresh.spacing.item_spacing, previous.spacing.item_spacing);
+        assert_eq!(
+            fresh.spacing.button_padding,
+            previous.spacing.button_padding
+        );
+        assert_eq!(fresh.spacing.slider_width, previous.spacing.slider_width);
+        assert_eq!(fresh.spacing.menu_margin, previous.spacing.menu_margin);
+        assert_eq!(fresh.animation_time, previous.animation_time);
+        assert_eq!(fresh.text_styles, previous.text_styles);
+        assert_eq!(
+            fresh.text_styles[&TextStyle::Small],
+            FontId::proportional(SMALL_TEXT_SIZE)
+        );
+    }
 }

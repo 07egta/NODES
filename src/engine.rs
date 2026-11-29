@@ -96,6 +96,35 @@ impl Key {
     }
 }
 
+// Reuse a dependency revision only when equality is exact. Derived PartialEq
+// treats +0.0 and -0.0 as equal; downstream numeric operations can distinguish
+// them. Geometry payloads are shared and immutable, so pointer identity is
+// sufficient; never perform expensive or approximate deep geometry comparisons.
+fn same_output(a: &Tree, b: &Tree) -> bool {
+    a.branches.len() == b.branches.len()
+        && a.branches
+            .iter()
+            .zip(&b.branches)
+            .all(|((pa, va), (pb, vb))| {
+                pa == pb
+                    && va.len() == vb.len()
+                    && va.iter().zip(vb).all(|(a, b)| match (a, b) {
+                        (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+                        (Value::Point(a), Value::Point(b)) => {
+                            a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
+                        }
+                        (Value::Curve(a), Value::Curve(b)) => Arc::ptr_eq(a, b),
+                        (Value::Mesh(a), Value::Mesh(b)) => Arc::ptr_eq(a, b),
+                        (Value::Surface(a), Value::Surface(b)) => Arc::ptr_eq(a, b),
+                        (Value::Solid(a), Value::Solid(b)) => Arc::ptr_eq(a, b),
+                        (Value::Brep(a), Value::Brep(b)) => Arc::ptr_eq(a, b),
+                        (Value::Cage(a), Value::Cage(b)) => Arc::ptr_eq(a, b),
+                        (Value::Gcode(a), Value::Gcode(b)) => Arc::ptr_eq(a, b),
+                        _ => false,
+                    })
+            })
+}
+
 struct Cache {
     key: Key,
     revision: u64,
@@ -246,31 +275,38 @@ impl Evaluator {
                 let results: Vec<Mutex<Option<Computed>>> =
                     misses.iter().map(|_| Mutex::new(None)).collect();
                 std::thread::scope(|scope| {
-                    for _ in 0..threads.min(misses.len()) {
-                        scope.spawn(|| {
-                            loop {
-                                let k = next.fetch_add(1, Ordering::Relaxed);
-                                let (Some(&i), Some(cell)) = (misses.get(k), results.get(k)) else {
-                                    break;
-                                };
-                                if stop() {
-                                    break;
-                                }
-                                let began = Instant::now();
-                                let r = crate::cluster::evaluate_any(
-                                    graph,
-                                    slots[i].node,
-                                    outputs,
-                                    &stop,
-                                );
-                                let spent = began.elapsed();
-                                // A result computed while cancelling may be a cancel error.
-                                let r = if stop() { None } else { Some(r) };
-                                if let Ok(mut cell) = cell.lock() {
-                                    *cell = Some((r, spent));
-                                }
+                    let work = || {
+                        loop {
+                            let k = next.fetch_add(1, Ordering::Relaxed);
+                            let (Some(&i), Some(cell)) = (misses.get(k), results.get(k)) else {
+                                break;
+                            };
+                            if stop() {
+                                break;
                             }
-                        });
+                            let began = Instant::now();
+                            let r =
+                                crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
+                            let spent = began.elapsed();
+                            // A result computed while cancelling may be a cancel error.
+                            let r = if stop() { None } else { Some(r) };
+                            if let Ok(mut cell) = cell.lock() {
+                                *cell = Some((r, spent));
+                            }
+                        }
+                    };
+                    // The calling worker is also a compute lane. If the OS
+                    // refuses to create a helper, the remaining lanes drain
+                    // the same queue instead of panicking and losing the evaluator.
+                    let helpers: Vec<_> = (1..threads.min(misses.len()))
+                        .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
+                        .collect();
+                    work();
+                    for helper in helpers {
+                        // Preserve the existing panic semantics for node bugs.
+                        if let Err(payload) = helper.join() {
+                            std::panic::resume_unwind(payload);
+                        }
                     }
                 });
                 for (k, cell) in results.into_iter().enumerate() {
@@ -302,9 +338,25 @@ impl Evaluator {
                 let (result, revision, is_cached, weight) = match (slot.hit, slot.fresh) {
                     (Some((r, rev, weight)), _) => (r, rev, true, weight),
                     (None, Some(r)) => {
-                        self.revision = self.revision.wrapping_add(1).max(1);
                         let weight = r.as_ref().map(Tree::weight).unwrap_or(0);
-                        (r, self.revision, false, weight)
+                        // A changed input does not necessarily change the output (e.g.
+                        // multiplication by zero). Keep the old dependency revision
+                        // when the complete successful result is exactly unchanged.
+                        // Errors, evicted entries and new geometry remain conservative.
+                        let unchanged = self.cache.get(&id).and_then(|old| {
+                            if old.weight != weight {
+                                return None;
+                            }
+                            match (&old.result, &r) {
+                                (Ok(a), Ok(b)) if same_output(a, b) => Some(old.revision),
+                                _ => None,
+                            }
+                        });
+                        let revision = unchanged.unwrap_or_else(|| {
+                            self.revision = self.revision.wrapping_add(1).max(1);
+                            self.revision
+                        });
+                        (r, revision, false, weight)
                     }
                     (None, None) => {
                         out.cancelled = true;
@@ -672,19 +724,24 @@ pub(crate) fn evaluate_node(
                 crate::nurbs_nodes::run_list(node.kind, &lists, cancel)?
             } else if crate::nodes_shape::is_list_kind(node.kind) {
                 crate::nodes_shape::run_list(node.kind, &lists, cancel)?
+            } else if crate::gh_curve_surface::is_list_kind(node.kind) {
+                crate::gh_curve_surface::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_gaps2::is_list_kind(node.kind) {
                 crate::gh_gaps2::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_sets::is_list_kind(node.kind) {
                 crate::gh_sets::run_list(node.kind, &lists, cancel)?
+            } else if crate::gh_maths::is_list_kind(node.kind) {
+                crate::gh_maths::run_list(node.kind, &lists, cancel)?
             } else if curve_list {
                 crate::curve_nodes::run_list(node.kind, &lists, cancel)?
             } else if list_kind {
                 crate::gh_nodes::run_list(node.kind, &lists, cancel)?
             } else {
-                let matches =
+                let mut matches =
                     dt::ItemMatches::new(&lists, item_mode, MAX_ITEMS.saturating_sub(total_items))?;
                 let mut values = Vec::new();
-                for args in matches {
+                let mut args = Vec::with_capacity(lists.len());
+                while matches.next_into(&mut args) {
                     cancelled(cancel)?;
                     preflight_run(
                         node.kind,
@@ -781,6 +838,11 @@ fn preflight_run(
         | NodeKind::Rotate
         | NodeKind::Scale
         | NodeKind::ScaleXyz
+        | NodeKind::OrientFrames
+        | NodeKind::OrientDirectionAtPoints
+        | NodeKind::ProjectPlane
+        | NodeKind::ProjectAlongPlane
+        | NodeKind::BoxMapAxisAligned
         | NodeKind::Twist
         | NodeKind::Wave => (shape(args)?.weight(), 1),
         // A mirror that keeps the original can double the shape.
@@ -889,6 +951,10 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         k if crate::curve_nodes::is_curve_kind(k) => crate::curve_nodes::run_item(k, a, cancel),
         k if crate::gh_gaps::is_kind(k) => crate::gh_gaps::run_item(k, a, cancel),
         k if crate::gh_gaps2::is_item_kind(k) => crate::gh_gaps2::run_item(k, a, cancel),
+        k if crate::gh_curve_surface::is_item_kind(k) => {
+            crate::gh_curve_surface::run_item(k, a, cancel)
+        }
+        k if crate::gh_maths::is_item_kind(k) => crate::gh_maths::run_item(k, a, cancel),
         k if crate::nurbs_nodes::is_kind(k) => crate::nurbs_nodes::run(k, a, cancel),
         k if crate::bio_patterns::is_kind(k) => crate::bio_patterns::run_item(k, a, cancel),
         k if crate::matter::is_kind(k) => crate::matter::run(k, a, cancel),
