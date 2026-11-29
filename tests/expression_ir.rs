@@ -123,12 +123,18 @@ fn bench_scalar_ir_against_ast() {
     for round in 0..5 {
         let start = Instant::now();
         for i in 0..100_000 {
-            black_box(ast.eval(black_box([f64::from(i) / 100_000., 0., 0., 0.])).unwrap());
+            black_box(
+                ast.eval(black_box([f64::from(i) / 100_000., 0., 0., 0.]))
+                    .unwrap(),
+            );
         }
         let ast_time = start.elapsed();
         let start = Instant::now();
         for i in 0..100_000 {
-            black_box(ir.eval(black_box([f64::from(i) / 100_000., 0., 0., 0.])).unwrap());
+            black_box(
+                ir.eval(black_box([f64::from(i) / 100_000., 0., 0., 0.]))
+                    .unwrap(),
+            );
         }
         eprintln!(
             "round {round}: AST={ast_time:?} IR={:?} instructions={}",
