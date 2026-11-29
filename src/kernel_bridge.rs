@@ -35,8 +35,6 @@ pub mod tol {
     pub const CHORD_FRACTION: f64 = 1e-3;
     pub const CHORD_MIN: f64 = 0.005;
     pub const CHORD_MAX: f64 = 0.25;
-    /// Maximum volume difference accepted for a faceted Boolean preview.
-    pub const BOOLEAN_PREVIEW_VOLUME_ERROR: f64 = 0.01;
     /// Chord tolerance for a body of the given size (bounding-box diagonal, mm).
     pub fn chord(size: f64) -> f64 {
         if size.is_finite() && size > 0. {
@@ -61,7 +59,6 @@ pub mod limits {
     pub const MAX_PIECES: usize = 4096;
     pub const MAX_FACES: usize = 20_000;
     pub const MAX_TRIANGLES: usize = 600_000;
-    pub const MAX_FACETED_BOOLEAN_TRIANGLES: usize = 8_192;
     pub const MAX_STEP_BYTES: usize = 64 * 1024 * 1024;
     pub const MAX_COORDINATE: f64 = 1e6;
     pub const MAX_SAMPLES: usize = 20_000;
@@ -143,8 +140,7 @@ impl BrepValue {
     pub fn body(&self) -> &Body {
         &self.body
     }
-    /// Welded triangle mesh for display and STL. A Boolean may use a separately
-    /// faceted preview while retaining the original B-rep.
+    /// Welded triangle mesh derived from the body for display and STL.
     pub fn preview(&self) -> &Arc<Mesh> {
         &self.preview
     }
@@ -1167,71 +1163,21 @@ pub fn boolean(a: &BrepValue, b: &BrepValue, op: Bool, stop: Stop) -> R<BrepValu
             "{what}: 閉じた立体どうしでのみ計算できます。開いた面は「穴をふさぐ」で閉じてください。"
         ));
     }
-    match kernel(what, stop, || sk::boolean(a.body(), b.body(), kop))? {
-        Some(body) => {
-            let mut result = brep(body, stop)?;
-            if !result.is_closed() {
-                // The kernel may produce a valid B-rep whose trimmed faces leave gaps in
-                // the mesh, for example at the tangencies of two equal crossing cylinders.
-                // Keep the original body for STEP, measurement and subsequent operations.
-                let preview = faceted_boolean_preview(a.body(), b.body(), result.body(), kop, stop);
-                stopped(stop)?;
-                if let Ok(preview) = preview {
-                    result.preview = Arc::new(preview);
-                    result.closed = true;
-                }
-            }
-            Ok(result)
-        }
-        None => Err(format!(
-            "{what}: 結果が空です。2 つの立体が重なっているか確認してください。"
-        )),
+    let checked = kernel(what, stop, || Ok(sk::boolean_checked::boolean_strict(a.body(), b.body(), kop, stop)))?;
+    if checked.status != sk::boolean_checked::BooleanStatus::Success {
+        return Err(format!(
+            "{what}: 信頼できる立体演算結果を得られませんでした（{:?}）。{}",
+            checked.status, checked.detail
+        ));
     }
-}
-
-fn faceted_boolean_preview(
-    a: &Body,
-    b: &Body,
-    result: &Body,
-    op: sk::BoolOp,
-    stop: Stop,
-) -> R<Mesh> {
-    let chord = tol::chord(result.size());
-    let a = a.keeping_meshes();
-    let (target, tool) = kernel("ブーリアンの表示メッシュ", stop, || {
-        Ok((a.tessellate(chord)?, b.tessellate(chord)?))
-    })?;
-    if target.triangles.len().saturating_add(tool.triangles.len())
-        > limits::MAX_FACETED_BOOLEAN_TRIANGLES
-    {
-        return Err("ブーリアンの表示メッシュが大きすぎます。".into());
+    let body = checked.body.ok_or_else(|| format!("{what}: 検証済みの立体がありません。"))?;
+    let result = brep(body, stop)?;
+    if !result.is_closed() {
+        // Do not replace the preview with an independently computed mesh Boolean,
+        // or mark the body closed from that unrelated mesh. Keep failure visible.
+        return Err(format!("{what}: B-rep の表示メッシュが閉じていません。近似演算で代替せず中止しました。"));
     }
-    for (body, mesh) in [(&a, &target), (b, &tool)] {
-        if !is_watertight(&weld_tessellation(mesh, body.size(), stop)?) {
-            return Err("入力の表示メッシュが閉じていません。".into());
-        }
-    }
-    let faceted = kernel("ブーリアンの表示メッシュ", stop, || {
-        sk::faceted_boolean(&a, &tool, op, chord)
-    })?
-    .ok_or("ブーリアンの表示メッシュが空です。")?;
-    let raw = kernel("メッシュ化", stop, || faceted.tessellate(chord))?;
-    let bounds = raw.bounds();
-    let mesh = weld_tessellation(&raw, result.size(), stop)?;
-    let volume = crate::mesh_fabrication::signed_volume(&mesh, stop)?;
-    let exact = kernel("体積", stop, || sk::measure_mass(result))?;
-    if !exact.volume.is_finite()
-        || volume <= 0.0
-        || (volume - exact.volume).abs() > exact.volume * tol::BOOLEAN_PREVIEW_VOLUME_ERROR
-        || bounds
-            .min
-            .dist(exact.bbox.min)
-            .max(bounds.max.dist(exact.bbox.max))
-            > chord * 4.0
-    {
-        return Err("表示メッシュがブーリアンの形状と一致しません。".into());
-    }
-    Ok(mesh)
+    Ok(result)
 }
 
 /// Edge pick points: every edge, or the listed edge numbers.
