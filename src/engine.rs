@@ -300,7 +300,7 @@ impl Evaluator {
                     // to create another thread, every remaining job can still run.
                     for _ in 1..threads.min(misses.len()) {
                         if std::thread::Builder::new()
-                            .spawn_scoped(scope, &work)
+                            .spawn_scoped(scope, work)
                             .is_err()
                         {
                             break;
