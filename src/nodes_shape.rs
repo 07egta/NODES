@@ -1476,7 +1476,8 @@ impl Lattice {
         (l * self.dims[1] + j) * self.dims[0] + i
     }
     fn value(&self, id: usize) -> f64 {
-        self.values.get(id).copied().unwrap_or(0.)
+        // Dense legacy grids and the two-plane streaming grid share global ids.
+        self.values[id % self.values.len()]
     }
 }
 
@@ -1570,6 +1571,84 @@ fn gyroid(
         return Err(
             "ジャイロイドの壁が見つかりません。太さや単位の大きさを変えてください。".into(),
         );
+    }
+    Ok(mesh)
+}
+
+/// Mesh a scalar field in a centered cube, using two sampled planes and a rolling
+/// edge-vertex cache. Negative is inside. The bounding cube clips the field, with
+/// one exterior sample layer to close surfaces that meet its walls.
+///
+pub(crate) fn mesh_scalar_field(
+    extent: f64,
+    res: usize,
+    field: impl Fn([f64; 3]) -> Result<f64, String>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Mesh, String> {
+    if !extent.is_finite() || !(0.1..=1000.).contains(&extent) || !(8..=64).contains(&res) {
+        return Err("陰関数の範囲または分解能が無効です。".into());
+    }
+    let side = res + 2;
+    let plane = side * side;
+    let mut lattice = Lattice {
+        origin: [-extent; 3],
+        step: [2. * extent / res as f64; 3],
+        dims: [side; 3],
+        values: vec![0.; 2 * plane],
+    };
+    let fill = |grid: &mut Lattice, z: usize| -> Result<(), String> {
+        for y in 0..side {
+            cancelled(cancel)?;
+            for x in 0..side {
+                let p = grid.point_at(x, y, z);
+                let clip = p.into_iter().map(|v| v.abs() - extent).fold(
+                    f64::NEG_INFINITY,
+                    f64::max,
+                );
+                let f = field(p)?;
+                if !f.is_finite() || f.abs() > 1e100 {
+                    return Err("陰関数が有限の評価範囲を超えました。".into());
+                }
+                let v = f.max(clip);
+                let slot = grid.index(x, y, z) % grid.values.len();
+                // Consistent tie policy avoids an exactly zero endpoint.
+                grid.values[slot] = if v.abs() < 1e-9 { 1e-9 } else { v };
+            }
+        }
+        Ok(())
+    };
+    fill(&mut lattice, 0)?;
+    let mut mesh = Mesh::default();
+    let mut ids: HashMap<(usize, usize), u32> = HashMap::new();
+    for z in 0..side - 1 {
+        fill(&mut lattice, z + 1)?;
+        for y in 0..side - 1 {
+            cancelled(cancel)?;
+            for x in 0..side - 1 {
+                let corners =
+                    CUBE_CORNERS.map(|c| lattice.index(x + c[0], y + c[1], z + c[2]));
+                if corners.iter().all(|&id| lattice.value(id) >= 0.)
+                    || corners.iter().all(|&id| lattice.value(id) < 0.)
+                {
+                    continue;
+                }
+                for tet in CUBE_TETS {
+                    march_tet(&lattice, &mut mesh, &mut ids, tet.map(|c| corners[c]))?;
+                }
+                if mesh.vertices.len() > MAX_VERTICES
+                    || mesh.triangles.len() > MAX_TRIANGLES
+                    || mesh.vertices.len() + 3 * mesh.triangles.len() > MAX_TOTAL_WEIGHT / 2
+                {
+                    return Err("陰関数メッシュが大きすぎます。分解能を下げてください。".into());
+                }
+            }
+        }
+        // Only edges whose two endpoints are on the next plane can recur.
+        let next = (z + 1) * plane;
+        ids.retain(|&(a, _), _| a >= next);
+    }
+    if mesh.triangles.is_empty() {
+        return Err("指定範囲に陰関数の境界が見つかりません。".into());
     }
     Ok(mesh)
 }

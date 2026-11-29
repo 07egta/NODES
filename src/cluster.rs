@@ -109,6 +109,7 @@ pub fn key_extra(graph: &Graph, node: &Node) -> String {
     match node.kind {
         NodeKind::Script
         | NodeKind::Expression
+        | NodeKind::ImplicitFormula
         | NodeKind::PathMapper
         | NodeKind::SubdCageEdit
         | NodeKind::ExactSketch => node.script.clone(),

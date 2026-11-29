@@ -88,8 +88,13 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
     };
     ui.add_space(6.);
     ui.label(RichText::new("式").strong());
+    if node.kind == nodes::model::NodeKind::ImplicitFormula {
+        ui.label(theme::small("x・y・z は空間座標（mm）、w は入力の数値です。負の領域が内部、0 が境界です。"));
+    } else {
+        ui.label(theme::small("x・y・z・w は左の入力です。"));
+    }
     ui.label(theme::small(
-        "x・y・z・w は左の入力です。例: sin(x) * 10 + y、(x - 5) ^ 2、max(x, y)。\n\
+        "例: sin(x) * 10 + y、(x - 5) ^ 2、max(x, y)。\n\
          関数: sin cos tan asin acos atan atan2 sinh cosh tanh sqrt cbrt abs hypot \
          min max floor ceil round ln log2 log10 log1p exp expm1。定数: pi e。角度はラジアンです。\n\
          clamp(x,lo,hi)・lerp(a,b,t)・smoothstep(x,lo,hi) で形状の変化を制御できます。",
@@ -109,7 +114,11 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
                 .code_editor()
                 .desired_width(220.)
                 .char_limit(nodes::expr::MAX_EXPR_LEN)
-                .hint_text(nodes::expr::DEFAULT_EXPRESSION),
+                .hint_text(if node.kind == nodes::model::NodeKind::ImplicitFormula {
+                    nodes::implicit::DEFAULT_FORMULA
+                } else {
+                    nodes::expr::DEFAULT_EXPRESSION
+                }),
         );
         apply = response.lost_focus();
         if ui.button("適用").clicked() {

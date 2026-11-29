@@ -2206,7 +2206,7 @@ impl NodesApp {
         if node.kind == NodeKind::Script {
             crate::script_ui::script_editor(ui, &mut self.project.graph, id);
         }
-        if node.kind == NodeKind::Expression {
+        if matches!(node.kind, NodeKind::Expression | NodeKind::ImplicitFormula) {
             crate::script_ui::expression_editor(ui, &mut self.project.graph, id);
         }
         if node.kind == NodeKind::GraphMapper
