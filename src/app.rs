@@ -2037,10 +2037,18 @@ impl NodesApp {
         let selected = self.canvas.selected.clone();
         ui.label(RichText::new(format!("{} ノードを一括編集", selected.len())).strong());
         ui.horizontal_wrapped(|ui| {
-            if ui.small_button("有効 / 無効").on_hover_text("Ctrl+E").clicked() {
+            if ui
+                .small_button("有効 / 無効")
+                .on_hover_text("Ctrl+E")
+                .clicked()
+            {
                 self.toggle_off_selected();
             }
-            if ui.small_button("表示 / 非表示").on_hover_text("Ctrl+Q").clicked() {
+            if ui
+                .small_button("表示 / 非表示")
+                .on_hover_text("Ctrl+Q")
+                .clicked()
+            {
                 self.toggle_preview_selected();
             }
         });
@@ -2054,9 +2062,13 @@ impl NodesApp {
                 .count()
                 != selected.len()
         {
-            ui.label(theme::small("数値の一括編集には同じ種類のノードを選択してください。"));
+            ui.label(theme::small(
+                "数値の一括編集には同じ種類のノードを選択してください。",
+            ));
         } else {
-            ui.label(theme::small("全選択ノードで未接続の数値入力だけを変更します。"));
+            ui.label(theme::small(
+                "全選択ノードで未接続の数値入力だけを変更します。",
+            ));
             let mut count = 0;
             let selection_key: Vec<_> = selected.iter().copied().collect();
             ui.push_id(("batch_parameters", selection_key), |ui| {
@@ -2070,7 +2082,11 @@ impl NodesApp {
                     ui.push_id(input.key, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(input.label);
-                            ui.label(theme::small(if mixed { "異なる値" } else { "共通値" }));
+                            ui.label(theme::small(if mixed {
+                                "異なる値"
+                            } else {
+                                "共通値"
+                            }));
                         });
                         let before = value.to_bits();
                         ui.horizontal_wrapped(|ui| {
@@ -2093,7 +2109,9 @@ impl NodesApp {
                 }
             });
             if count == 0 {
-                ui.label(theme::small("全ノードで共通する未接続の数値入力がありません。"));
+                ui.label(theme::small(
+                    "全ノードで共通する未接続の数値入力がありません。",
+                ));
             }
         }
         ui.separator();
@@ -2572,7 +2590,8 @@ impl NodesApp {
                             }
                             if ui
                                 .add_enabled(
-                                    self.last_added_kind.is_some() && self.canvas.connecting.is_none(),
+                                    self.last_added_kind.is_some()
+                                        && self.canvas.connecting.is_none(),
                                     egui::Button::new("再追加"),
                                 )
                                 .on_hover_text("直前に追加した種類を未接続で再配置 · Ctrl+R")
@@ -3768,12 +3787,20 @@ mod tests {
         let b = graph.add(NodeKind::Number, [0., 0.]).unwrap();
         let c = graph.add(NodeKind::Number, [0., 0.]).unwrap();
         graph.node_mut(a).unwrap().params.insert("value".into(), 0.);
-        graph.node_mut(b).unwrap().params.insert("value".into(), -0.);
+        graph
+            .node_mut(b)
+            .unwrap()
+            .params
+            .insert("value".into(), -0.);
         let selected = BTreeSet::from([a, b]);
         let state = batch_parameter_state(&graph, &selected, NodeKind::Number, "value");
         assert!(state.is_some_and(|(_, mixed)| mixed));
         assert!(apply_batch_parameter(
-            &mut graph, &selected, NodeKind::Number, "value", -0.,
+            &mut graph,
+            &selected,
+            NodeKind::Number,
+            "value",
+            -0.,
         ));
         for id in [a, b] {
             assert_eq!(
@@ -3783,7 +3810,11 @@ mod tests {
         }
         assert_eq!(graph.node(c).unwrap().params["value"], 1.);
         assert!(!apply_batch_parameter(
-            &mut graph, &selected, NodeKind::Number, "value", -0.,
+            &mut graph,
+            &selected,
+            NodeKind::Number,
+            "value",
+            -0.,
         ));
     }
 
@@ -3797,17 +3828,33 @@ mod tests {
         let selected = BTreeSet::from([a, b]);
         let before = graph.clone();
         assert!(!apply_batch_parameter(
-            &mut graph, &selected, NodeKind::Add, "a", 10.,
+            &mut graph,
+            &selected,
+            NodeKind::Add,
+            "a",
+            10.,
         ));
         assert!(!apply_batch_parameter(
-            &mut graph, &selected, NodeKind::Add, "b", f64::NAN,
+            &mut graph,
+            &selected,
+            NodeKind::Add,
+            "b",
+            f64::NAN,
         ));
         assert!(!apply_batch_parameter(
-            &mut graph, &BTreeSet::from([a, source]), NodeKind::Add, "b", 10.,
+            &mut graph,
+            &BTreeSet::from([a, source]),
+            NodeKind::Add,
+            "b",
+            10.,
         ));
         assert_eq!(graph, before);
         assert!(apply_batch_parameter(
-            &mut graph, &selected, NodeKind::Add, "b", 42.,
+            &mut graph,
+            &selected,
+            NodeKind::Add,
+            "b",
+            42.,
         ));
         assert_eq!(graph.node(a).unwrap().params["b"], 42.);
         assert_eq!(graph.node(b).unwrap().params["b"], 42.);
