@@ -57,8 +57,11 @@ impl HPoint {
     }
     /// The Cartesian point, if the weight is usable.
     pub fn project(self) -> Option<Vec3> {
+        if !self.is_finite() || self.w.abs() <= f64::MIN_POSITIVE {
+            return None;
+        }
         let p = Vec3::new(self.x / self.w, self.y / self.w, self.z / self.w);
-        (self.w.abs() > f64::MIN_POSITIVE && p.is_finite()).then_some(p)
+        p.is_finite().then_some(p)
     }
     /// The weighted coordinates `(x·w, y·w, z·w)`.
     pub fn xyz(self) -> Vec3 {
@@ -121,7 +124,17 @@ pub fn weighted_points(points: &[Vec3], weights: &[f64]) -> SplineResult<Vec<HPo
     if weights.iter().any(|w| !(w.is_finite() && *w > 0.0)) {
         return invalid("weights must be positive numbers");
     }
-    Ok(points.iter().zip(weights).map(|(p, w)| HPoint::weighted(*p, *w)).collect())
+    points
+        .iter()
+        .zip(weights)
+        .map(|(p, w)| {
+            let h = HPoint::weighted(*p, *w);
+            if !h.is_finite() || (p.x != 0.0 && h.x == 0.0) || (p.y != 0.0 && h.y == 0.0) || (p.z != 0.0 && h.z == 0.0) {
+                return invalid("homogeneous control point exceeds the representable range");
+            }
+            Ok(h)
+        })
+        .collect()
 }
 
 /// Which one-sided limit a basis evaluation takes at a knot. Basis functions live on half-open
@@ -143,6 +156,11 @@ pub fn check_knots(knots: &[f64]) -> SplineResult<()> {
     }
     if knots.windows(2).any(|w| matches!(w, [a, b] if b < a)) {
         return invalid("knots must not decrease");
+    }
+    if let (Some(first), Some(last)) = (knots.first(), knots.last())
+        && !(last - first).is_finite()
+    {
+        return invalid("knot range exceeds finite arithmetic; reparameterize the spline");
     }
     Ok(())
 }
@@ -290,11 +308,11 @@ pub fn basis_bezier(knots: &[f64], a: f64, b: f64) -> SplineResult<Vec<f64>> {
 /// The span index `k` with `knots[k] ≤ u < knots[k+1]` among the valid spans `p ≤ k < n`
 /// (`n` control points), the last span closed at the domain end (NURBS Book A2.1).
 pub fn find_span(knots: &[f64], p: usize, n: usize, u: f64) -> Option<usize> {
-    if n <= p || knots.len() != n + p + 1 || !u.is_finite() {
+    if n <= p || n.checked_add(p)?.checked_add(1)? != knots.len() || !u.is_finite() {
         return None;
     }
     let (lo, hi) = (*knots.get(p)?, *knots.get(n)?);
-    if u < lo || u > hi {
+    if !lo.is_finite() || !hi.is_finite() || lo >= hi || !(hi - lo).is_finite() || u < lo || u > hi {
         return None;
     }
     // The last non-empty span in [p, n−1] that starts at or before u: by bisection (the knots
@@ -308,7 +326,7 @@ pub fn find_span(knots: &[f64], p: usize, n: usize, u: f64) -> Option<usize> {
     while k > p && !(knots.get(k)? < knots.get(k + 1)?) {
         k -= 1;
     }
-    Some(k)
+    (knots.get(k)? < knots.get(k + 1)?).then_some(k)
 }
 
 /// Insert the knot `u` once into a B-spline with degree `p`, knots and homogeneous control
@@ -323,6 +341,9 @@ pub fn insert_knot(p: usize, knots: &[f64], ctrl: &[HPoint], u: f64) -> SplineRe
         return Err(SplineError::TooLarge("too many knots".into()));
     }
     check_knots(knots)?;
+    if ctrl.iter().any(|h| !h.is_finite()) {
+        return invalid("control points must be finite");
+    }
     let k = find_span(knots, p, n, u).ok_or_else(|| SplineError::Invalid(format!("knot {u} is outside the domain")))?;
     let kn = |i: usize| knots.get(i).copied().unwrap_or(0.0);
     let pt = |i: usize| ctrl.get(i).copied().unwrap_or(HPoint::ZERO);
@@ -337,6 +358,9 @@ pub fn insert_knot(p: usize, knots: &[f64], ctrl: &[HPoint], u: f64) -> SplineRe
             let alpha = if den > 0.0 { (u - kn(i)) / den } else { 1.0 };
             pt(i) * alpha + pt(i - 1) * (1.0 - alpha)
         });
+    }
+    if q.iter().any(|h| !h.is_finite()) {
+        return invalid("knot insertion produced a non-finite control point");
     }
     let mut nk = knots.to_vec();
     nk.insert(k + 1, u);
@@ -444,7 +468,15 @@ pub struct BezierPatch {
 impl BezierPatch {
     /// Control point `(i, j)`.
     pub fn point(&self, i: usize, j: usize) -> HPoint {
-        self.ctrl.get(j * (self.degree[0] + 1) + i).copied().unwrap_or(HPoint::ZERO)
+        if i > self.degree[0] || j > self.degree[1] {
+            return HPoint::ZERO;
+        }
+        self.degree[0]
+            .checked_add(1)
+            .and_then(|width| j.checked_mul(width))
+            .and_then(|offset| offset.checked_add(i))
+            .and_then(|index| self.ctrl.get(index).copied())
+            .unwrap_or(HPoint::ZERO)
     }
     /// Homogeneous point at global parameters `(s, t)`.
     pub fn eval_h(&self, s: f64, t: f64) -> HPoint {
@@ -538,6 +570,9 @@ impl NurbsSurface {
     }
     /// Control point `(i, j)`.
     pub fn point(&self, i: usize, j: usize) -> HPoint {
+        if i >= self.count[0] || j >= self.count[1] {
+            return HPoint::ZERO;
+        }
         self.ctrl.get(j * self.count[0] + i).copied().unwrap_or(HPoint::ZERO)
     }
 
