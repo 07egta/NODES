@@ -98,6 +98,7 @@ example_cases! {
     (exact_surface_cylinder, "surface-exact-cylinder.morph", 1, "height", 80.0, 6, Surface, false),
     (nurbs_panel, "surface-panel.morph", 0, "rise", 32.0, 2, Surface, false),
     (ruled_surface, "surface-ruled.morph", 0, "height", 28.0, 3, Surface, false),
+    (optimization_bounded_search, "optimization/01-bounded-search.morph", 2, "upper", 12.0, 2, Number, false),
     (revolved_nurbs_vase, "surface-vase.morph", 0, "middle", 42.0, 2, Surface, false),
     (math_catenoid, "mathematical/catenoid.morph", 0, "radius", 28.0, 1, Mesh, false),
     (math_dini_surface, "mathematical/dini_surface.morph", 0, "scale", 28.0, 1, Mesh, false),
