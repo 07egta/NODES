@@ -108,6 +108,7 @@ example_cases! {
     (genesis_facade, "genesis/facade.morph", 1, "tall_height", 20.0, 2, Mesh, false),
     (genesis_sculpture, "genesis/sculpture.morph", 1, "tall_height", 28.0, 2, Mesh, false),
     (exact_curve_array, "omega43-exact-curve-array.morph", 3, "count", 17.0, 10, Number, false),
+    (gh2_quaternion_rotation, "gh2-quaternion-rotation.morph", 0, "x", 3.0, 3, Point, false),
 }
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
