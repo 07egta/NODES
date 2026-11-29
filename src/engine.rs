@@ -100,29 +100,30 @@ impl Key {
 // treats +0.0 and -0.0 as equal; downstream numeric operations can distinguish
 // them. Geometry payloads are shared and immutable, so pointer identity is
 // sufficient; never perform expensive or approximate deep geometry comparisons.
+fn same_values(a: &[Value], b: &[Value]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| match (a, b) {
+            (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+            (Value::Point(a), Value::Point(b)) => {
+                a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
+            }
+            (Value::Curve(a), Value::Curve(b)) => Arc::ptr_eq(a, b),
+            (Value::Mesh(a), Value::Mesh(b)) => Arc::ptr_eq(a, b),
+            (Value::Surface(a), Value::Surface(b)) => Arc::ptr_eq(a, b),
+            (Value::Solid(a), Value::Solid(b)) => Arc::ptr_eq(a, b),
+            (Value::Brep(a), Value::Brep(b)) => Arc::ptr_eq(a, b),
+            (Value::Cage(a), Value::Cage(b)) => Arc::ptr_eq(a, b),
+            (Value::Gcode(a), Value::Gcode(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        })
+}
+
 fn same_output(a: &Tree, b: &Tree) -> bool {
     a.branches.len() == b.branches.len()
         && a.branches
             .iter()
             .zip(&b.branches)
-            .all(|((pa, va), (pb, vb))| {
-                pa == pb
-                    && va.len() == vb.len()
-                    && va.iter().zip(vb).all(|(a, b)| match (a, b) {
-                        (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
-                        (Value::Point(a), Value::Point(b)) => {
-                            a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
-                        }
-                        (Value::Curve(a), Value::Curve(b)) => Arc::ptr_eq(a, b),
-                        (Value::Mesh(a), Value::Mesh(b)) => Arc::ptr_eq(a, b),
-                        (Value::Surface(a), Value::Surface(b)) => Arc::ptr_eq(a, b),
-                        (Value::Solid(a), Value::Solid(b)) => Arc::ptr_eq(a, b),
-                        (Value::Brep(a), Value::Brep(b)) => Arc::ptr_eq(a, b),
-                        (Value::Cage(a), Value::Cage(b)) => Arc::ptr_eq(a, b),
-                        (Value::Gcode(a), Value::Gcode(b)) => Arc::ptr_eq(a, b),
-                        _ => false,
-                    })
-            })
+            .all(|((pa, va), (pb, vb))| pa == pb && same_values(va, vb))
 }
 
 struct Cache {
@@ -130,13 +131,114 @@ struct Cache {
     revision: u64,
     result: Result<Tree, String>,
     weight: usize,
+    branch_memo: Option<BranchMemo>,
 }
+
+// Only reviewed, independently evaluated, single-result item operations.
+// Whole-tree nodes, scripts, clusters, file imports and topology edits are excluded.
+fn branch_local(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Box
+            | NodeKind::Circle
+            | NodeKind::Sphere
+            | NodeKind::Cylinder
+            | NodeKind::Cone
+            | NodeKind::Torus
+            | NodeKind::ExactBox
+            | NodeKind::ExactCylinder
+            | NodeKind::ExactSphere
+            | NodeKind::ExactTorus
+            | NodeKind::ExactExtrude
+            | NodeKind::ExactMove
+            | NodeKind::ExactRebuildCurve
+            | NodeKind::Move
+    )
+}
+
+const MAX_BRANCH_MEMO_WEIGHT: usize = 65_536;
+const MAX_ALL_BRANCH_MEMO_WEIGHT: usize = MAX_TOTAL_WEIGHT / 8;
+
+struct BranchMemo {
+    mode: Option<u64>,
+    inputs: BTreeMap<Vec<u32>, Vec<Vec<Value>>>,
+    weight: usize,
+}
+
+impl BranchMemo {
+    fn new(node: &Node) -> Self {
+        Self {
+            mode: node.params.get(dt::MATCH_PARAM).map(|n| n.to_bits()),
+            inputs: BTreeMap::new(),
+            weight: 0,
+        }
+    }
+
+    fn insert(&mut self, path: &[u32], lists: &[&[Value]], limit: usize) -> bool {
+        let weight = lists.iter().fold(path.len() + 1, |sum, list| {
+            list.iter().fold(sum.saturating_add(1), |sum, value| {
+                sum.saturating_add(value.weight().max(1))
+            })
+        });
+        if self.weight.saturating_add(weight) > limit {
+            return false;
+        }
+        self.weight += weight;
+        self.inputs.insert(
+            path.to_vec(),
+            lists.iter().map(|list| list.to_vec()).collect(),
+        );
+        true
+    }
+}
+
+struct Fresh {
+    result: Result<Tree, String>,
+    memo: Option<BranchMemo>,
+    reused_items: usize,
+}
+
+fn compute_node(
+    graph: &Graph,
+    node: &Node,
+    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    prior: Option<&Cache>,
+    memo_limit: usize,
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Fresh {
+    let mut memo = None;
+    let mut reused_items = 0;
+    let result = if branch_local(node.kind) {
+        evaluate_node_impl(
+            node,
+            outputs,
+            cancel,
+            prior,
+            Some((&mut memo, memo_limit)),
+            &mut reused_items,
+        )
+    } else {
+        crate::cluster::evaluate_any(graph, node, outputs, cancel)
+    };
+    if result.is_err() {
+        memo = None;
+        reused_items = 0;
+    }
+    Fresh {
+        result,
+        memo,
+        reused_items,
+    }
+}
+
 #[derive(Default)]
 pub struct Evaluator {
     cache: BTreeMap<NodeId, Cache>,
     // Match the previous oldest-revision eviction policy, with logarithmic removal.
     cache_order: BTreeSet<(u64, NodeId)>,
     cache_weight: usize,
+    memo_weight: usize,
+    reused_items: usize,
     revision: u64,
     cluster_keys: crate::cluster::CacheKeys,
     /// Thread cap override (`None`: all available cores, up to `MAX_THREADS`).
@@ -147,16 +249,25 @@ impl Evaluator {
     pub fn set_max_threads(&mut self, threads: usize) {
         self.max_threads = Some(threads);
     }
+    /// Geometry items reused within recalculated nodes in the most recent evaluation.
+    /// Ordinary whole-node hits are excluded.
+    pub fn reused_geometry_items(&self) -> usize {
+        self.reused_items
+    }
+
     fn remove_cached(&mut self, id: NodeId) {
         if let Some(old) = self.cache.remove(&id) {
             self.cache_order.remove(&(old.revision, id));
             self.cache_weight = self.cache_weight.saturating_sub(old.weight);
+            if let Some(memo) = old.branch_memo {
+                self.memo_weight = self.memo_weight.saturating_sub(memo.weight);
+            }
         }
     }
 
     // Interrupted evaluations may leave entries from several different revisions. Bound
     // retained cache memory independently of the current evaluation's output budget.
-    fn store_cached(&mut self, id: NodeId, entry: Cache) {
+    fn store_cached(&mut self, id: NodeId, mut entry: Cache) {
         self.remove_cached(id);
         if entry.weight > MAX_TOTAL_WEIGHT {
             return;
@@ -167,6 +278,13 @@ impl Evaluator {
             };
             self.remove_cached(oldest);
         }
+        if let Some(memo) = &entry.branch_memo {
+            if self.memo_weight.saturating_add(memo.weight) > MAX_ALL_BRANCH_MEMO_WEIGHT {
+                entry.branch_memo = None;
+            } else {
+                self.memo_weight += memo.weight;
+            }
+        }
         self.cache_weight = self.cache_weight.saturating_add(entry.weight);
         self.cache_order.insert((entry.revision, id));
         self.cache.insert(id, entry);
@@ -175,6 +293,7 @@ impl Evaluator {
     pub fn evaluate(&mut self, graph: &Graph, cancel: &(dyn Fn() -> bool + Sync)) -> Evaluation {
         let start = Instant::now();
         let mut out = Evaluation::default();
+        self.reused_items = 0;
         // Latch cancellation: a one-shot callback must not become a cached node error.
         let stopped = AtomicBool::new(false);
         let stop = || {
@@ -270,6 +389,11 @@ impl Evaluator {
                 .filter(|&i| slots[i].hit.is_none())
                 .collect();
             let outputs = &out.outputs;
+            let prior_cache = &self.cache;
+            // Bound the combined temporary memo allocation of all misses in this
+            // level, regardless of worker scheduling.
+            let memo_limit =
+                (MAX_ALL_BRANCH_MEMO_WEIGHT / misses.len().max(1)).min(MAX_BRANCH_MEMO_WEIGHT);
             if threads > 1 && misses.len() > 1 {
                 let next = AtomicUsize::new(0);
                 let results: Vec<Mutex<Option<Computed>>> =
@@ -286,10 +410,12 @@ impl Evaluator {
                                     break;
                                 }
                                 let began = Instant::now();
-                                let r = crate::cluster::evaluate_any(
+                                let r = compute_node(
                                     graph,
                                     slots[i].node,
                                     outputs,
+                                    prior_cache.get(&slots[i].id),
+                                    memo_limit,
                                     &stop,
                                 );
                                 let spent = began.elapsed();
@@ -316,7 +442,14 @@ impl Evaluator {
                         break;
                     }
                     let began = Instant::now();
-                    let r = crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
+                    let r = compute_node(
+                        graph,
+                        slots[i].node,
+                        outputs,
+                        prior_cache.get(&slots[i].id),
+                        memo_limit,
+                        &stop,
+                    );
                     slots[i].compute = began.elapsed();
                     if !stop() {
                         slots[i].fresh = Some(r);
@@ -328,36 +461,42 @@ impl Evaluator {
                 let phase3 = Instant::now();
                 let id = slot.id;
                 let base = slot.prep + slot.compute;
-                let (result, revision, is_cached, weight) = match (slot.hit, slot.fresh) {
-                    (Some((r, rev, weight)), _) => (r, rev, true, weight),
-                    (None, Some(r)) => {
-                        let weight = r.as_ref().map(Tree::weight).unwrap_or(0);
-                        // A changed input does not necessarily change the output (e.g.
-                        // multiplication by zero). Keep the old dependency revision
-                        // when the complete successful result is exactly unchanged.
-                        // Errors, evicted entries and new geometry remain conservative.
-                        let unchanged = self.cache.get(&id).and_then(|old| {
-                            if old.weight != weight {
-                                return None;
-                            }
-                            match (&old.result, &r) {
-                                (Ok(a), Ok(b)) if same_output(a, b) => Some(old.revision),
-                                _ => None,
-                            }
-                        });
-                        let revision = unchanged.unwrap_or_else(|| {
-                            self.revision = self.revision.wrapping_add(1).max(1);
-                            self.revision
-                        });
-                        (r, revision, false, weight)
-                    }
-                    (None, None) => {
-                        out.cancelled = true;
-                        out.node_timings
-                            .insert(id, NodeTiming::spent(base + phase3.elapsed(), false));
-                        break 'levels;
-                    }
-                };
+                let (result, revision, is_cached, weight, memo, reused) =
+                    match (slot.hit, slot.fresh) {
+                        (Some((r, rev, weight)), _) => (r, rev, true, weight, None, 0),
+                        (None, Some(fresh)) => {
+                            let Fresh {
+                                result: r,
+                                memo,
+                                reused_items,
+                            } = fresh;
+                            let weight = r.as_ref().map(Tree::weight).unwrap_or(0);
+                            // A changed input does not necessarily change the output (e.g.
+                            // multiplication by zero). Keep the old dependency revision
+                            // when the complete successful result is exactly unchanged.
+                            // Errors, evicted entries and new geometry remain conservative.
+                            let unchanged = self.cache.get(&id).and_then(|old| {
+                                if old.weight != weight {
+                                    return None;
+                                }
+                                match (&old.result, &r) {
+                                    (Ok(a), Ok(b)) if same_output(a, b) => Some(old.revision),
+                                    _ => None,
+                                }
+                            });
+                            let revision = unchanged.unwrap_or_else(|| {
+                                self.revision = self.revision.wrapping_add(1).max(1);
+                                self.revision
+                            });
+                            (r, revision, false, weight, memo, reused_items)
+                        }
+                        (None, None) => {
+                            out.cancelled = true;
+                            out.node_timings
+                                .insert(id, NodeTiming::spent(base + phase3.elapsed(), false));
+                            break 'levels;
+                        }
+                    };
                 if is_cached {
                     out.cached += 1;
                 } else {
@@ -379,6 +518,7 @@ impl Evaluator {
                     continue;
                 }
                 retained = retained.saturating_add(weight);
+                self.reused_items = self.reused_items.saturating_add(reused);
                 if !is_cached && let Some(key) = slot.key {
                     self.store_cached(
                         id,
@@ -387,6 +527,7 @@ impl Evaluator {
                             revision,
                             result: result.clone(),
                             weight,
+                            branch_memo: memo,
                         },
                     );
                 }
@@ -409,7 +550,7 @@ const PARALLEL_MIN_NODES: usize = 8;
 const MAX_THREADS: usize = 8;
 
 /// A node computed in phase 2: the result (`None` when cancelled) and the time it took.
-type Computed = (Option<Result<Tree, String>>, Duration);
+type Computed = (Option<Fresh>, Duration);
 
 struct Slot<'a> {
     id: NodeId,
@@ -418,7 +559,7 @@ struct Slot<'a> {
     key: Option<Key>,
     /// Cached result, its revision and its weight.
     hit: Option<(Result<Tree, String>, u64, usize)>,
-    fresh: Option<Result<Tree, String>>,
+    fresh: Option<Fresh>,
     /// Time spent preparing the cache key, and computing the node.
     prep: Duration,
     compute: Duration,
@@ -523,6 +664,18 @@ pub(crate) fn evaluate_node(
     node: &Node,
     outputs: &BTreeMap<NodeId, Result<Tree, String>>,
     cancel: &dyn Fn() -> bool,
+) -> Result<Tree, String> {
+    let mut reused_items = 0;
+    evaluate_node_impl(node, outputs, cancel, None, None, &mut reused_items)
+}
+
+fn evaluate_node_impl(
+    node: &Node,
+    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    cancel: &dyn Fn() -> bool,
+    prior: Option<&Cache>,
+    next_memo: Option<(&mut Option<BranchMemo>, usize)>,
+    reused_items: &mut usize,
 ) -> Result<Tree, String> {
     let inputs = node_inputs(node, outputs, cancel)?;
     if crate::data_tree_nodes::is_tree_kind(node.kind) {
@@ -649,6 +802,21 @@ pub(crate) fn evaluate_node(
             })
             .collect()
     };
+    // Compare effective matched lists, not raw tree paths: ordinal matching,
+    // broadcasts and port transforms can redirect a branch's inputs.
+    let local = branch_local(node.kind) && !list_kind && !curve_list && matched.len() > 1;
+    let old = prior.and_then(|entry| {
+        let memo = entry.branch_memo.as_ref()?;
+        if !local
+            || entry.key.kind != node.kind
+            || memo.mode != node.params.get(dt::MATCH_PARAM).map(|n| n.to_bits())
+        {
+            return None;
+        }
+        Some((memo, entry.result.as_ref().ok()?))
+    });
+    let memo_limit = next_memo.as_ref().map_or(0, |(_, limit)| *limit);
+    let mut memo = (local && memo_limit > 0).then(|| BranchMemo::new(node));
     let mut result = Tree::default();
     let mut total_items = 0usize;
     let mut total_weight = 0usize;
@@ -659,6 +827,21 @@ pub(crate) fn evaluate_node(
             return Err("データツリーの枝数または容量が上限を超えました。".into());
         }
         result.branches.entry(path.clone()).or_default();
+        if let Some(current) = &mut memo
+            && !current.insert(&path, &lists, memo_limit)
+        {
+            memo = None;
+        }
+        let old_values = old.and_then(|(memo, tree)| {
+            let before = memo.inputs.get(&path)?;
+            if before.len() == lists.len()
+                && before.iter().zip(&lists).all(|(a, b)| same_values(a, b))
+            {
+                tree.branches.get(&path)
+            } else {
+                None
+            }
+        });
         let values = (|| -> Result<Vec<Value>, String> {
             // Empty lists are data, including non-leading lists such as cut parameters
             // or edit indices. Only a missing FirstItem scalar setting suppresses a
@@ -727,6 +910,9 @@ pub(crate) fn evaluate_node(
                     dt::ItemMatches::new(&lists, item_mode, MAX_ITEMS.saturating_sub(total_items))?;
                 let mut values = Vec::new();
                 let mut args = Vec::with_capacity(lists.len());
+                let mut reuse = old_values
+                    .filter(|values| values.len() == matches.cardinality())
+                    .map(|values| values.iter());
                 while matches.next_into(&mut args) {
                     cancelled(cancel)?;
                     preflight_run(
@@ -735,14 +921,21 @@ pub(crate) fn evaluate_node(
                         (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight),
                         MAX_ITEMS.saturating_sub(total_items.saturating_add(values.len())),
                     )?;
-                    let made = match &formula {
-                        Some(f) => vec![Value::Number(f.eval([
-                            num(&args, 0)?,
-                            num(&args, 1)?,
-                            num(&args, 2)?,
-                            num(&args, 3)?,
-                        ])?)],
-                        None => run(node.kind, &args, cancel)?,
+                    // The allowlist has exactly one result per matched item. Run
+                    // normal preflight and output budget checks even on memo hits.
+                    let made = if let Some(value) = reuse.as_mut().and_then(Iterator::next) {
+                        *reused_items += 1;
+                        vec![value.clone()]
+                    } else {
+                        match &formula {
+                            Some(f) => vec![Value::Number(f.eval([
+                                num(&args, 0)?,
+                                num(&args, 1)?,
+                                num(&args, 2)?,
+                                num(&args, 3)?,
+                            ])?)],
+                            None => run(node.kind, &args, cancel)?,
+                        }
                     };
                     if values.len().saturating_add(made.len()) > MAX_ITEMS {
                         return Err(
@@ -779,7 +972,11 @@ pub(crate) fn evaluate_node(
         .map_err(|e| format!("枝 {}: {e}", dt::path_text(&path)))?;
         result.branches.insert(path, values);
     }
-    checked_tree(result, cancel)
+    let result = checked_tree(result, cancel)?;
+    if let Some((next, _)) = next_memo {
+        *next = memo;
+    }
+    Ok(result)
 }
 pub(crate) fn checked_tree(tree: Tree, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
     if tree.branches.len() > MAX_ITEMS || tree.branches.keys().any(|p| p.len() > 32) {
