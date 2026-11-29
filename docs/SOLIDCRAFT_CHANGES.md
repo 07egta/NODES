@@ -68,3 +68,9 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 - `crates/sc-kernel/src/step_in/tests.rs` などカーネル単体テストの一部は SolidCraft リポジトリの
   `tests/step-conformance/` を参照するため、NODES 内で `cargo test -p solidcraft-kernel` は通りません。
   NODES 側の検証は `tests/nurbs_kernel.rs` で行います。
+
+## 2026-11-29 NVIDIA KERNEL EVOLUTION Ω10
+
+| 日付 | ファイル | 変更 | 理由 |
+|---|---|---|---|
+| 2026-11-29 | `crates/sc-kernel/src/tess/uv.rs` | 平面投影の3D残差判定、上限付き探索候補選別、回帰テスト | 許容誤差を超える境界点の拒否と曲面探索の改善。詳細は [移植記録](development/NVIDIA_KERNEL_OMEGA10.md) |
