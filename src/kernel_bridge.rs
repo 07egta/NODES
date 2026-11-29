@@ -1453,7 +1453,9 @@ impl ExchangePreviewBudget {
         let triangles = self.triangles.saturating_add(triangles);
         let vertices = self.vertices.saturating_add(vertices);
         if triangles > limits::MAX_EXCHANGE_TRIANGLES || vertices > limits::MAX_EXCHANGE_VERTICES {
-            return Err("交換ファイルの表示メッシュが大きすぎます。ファイルを分割してください。".into());
+            return Err(
+                "交換ファイルの表示メッシュが大きすぎます。ファイルを分割してください。".into(),
+            );
         }
         self.triangles = triangles;
         self.vertices = vertices;
@@ -1468,7 +1470,10 @@ fn finish_exchange_import(bodies: Vec<Body>, stop: Stop) -> R<Vec<BrepValue>> {
     for body in bodies {
         stopped(stop)?;
         let value = brep(body, stop)?;
-        budget.add(value.preview().triangles.len(), value.preview().vertices.len())?;
+        budget.add(
+            value.preview().triangles.len(),
+            value.preview().vertices.len(),
+        )?;
         result.push(value);
     }
     stopped(stop)?;
@@ -2048,9 +2053,7 @@ mod exchange_budget_tests {
     fn exchange_face_budget_is_inclusive_and_overflow_safe() {
         let go = || false;
         assert!(check_exchange_faces([limits::MAX_EXCHANGE_FACES].into_iter(), &go).is_ok());
-        assert!(
-            check_exchange_faces([limits::MAX_EXCHANGE_FACES, 1].into_iter(), &go).is_err()
-        );
+        assert!(check_exchange_faces([limits::MAX_EXCHANGE_FACES, 1].into_iter(), &go).is_err());
         assert!(check_exchange_faces([usize::MAX, 1].into_iter(), &go).is_err());
         assert_eq!(
             check_exchange_faces([1].into_iter(), &|| true),
@@ -2063,7 +2066,10 @@ mod exchange_budget_tests {
         let mut budget = ExchangePreviewBudget::default();
         assert!(
             budget
-                .add(limits::MAX_EXCHANGE_TRIANGLES, limits::MAX_EXCHANGE_VERTICES)
+                .add(
+                    limits::MAX_EXCHANGE_TRIANGLES,
+                    limits::MAX_EXCHANGE_VERTICES
+                )
                 .is_ok()
         );
         assert!(budget.add(1, 0).is_err());

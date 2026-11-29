@@ -26,3 +26,13 @@
 - 追加した Rust テスト: 上限境界・整数 overflow・キャンセル・preview budget の失敗時不変性・STEP 複数立体の体積往復・STEP/IGES export の事前棄却。
 - 任意ベンチ: `cargo test --release --locked --test nurbs_kernel step_exchange_batch_benchmark -- --ignored --nocapture`。1/8/32 個の箱で export/import 時間、ファイルサイズ、三角形数を出力する。計測は未実行、速度向上は主張しない。
 - ローカル Rust の実行不可のため、fmt/check/clippy/test/build の成否は CI で判定する。
+
+## 上流の追加確認（2026-11-29）
+- Monstertruck / truck: root LICENSE blob は両方 `261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64`。Monstertruck の [TRUCK-PARITY.md](https://github.com/virtualritz/monstertruck/blob/467ac2f50bdca4dd75c6f3d220909443d8853d04/TRUCK-PARITY.md) は上流の Boolean 回帰を理由に一括同期を避ける方針。NODES も機能単位の取り込みを優先する。active basis window は #287 が担当。
+- USD BRep: [THIRD_PARTY_NOTICES.md](https://github.com/NVIDIA-Omniverse/usd-brep/blob/9701dd0cf4b8f4fe379290b3032e9407deb220df/THIRD_PARTY_NOTICES.md) に OpenUSD 等の別ライセンス依存がある。リポジトリ全体の Apache 表示だけで全ソース・依存を許可しない。
+- solidcore: [NOTICE](https://github.com/tangency-labs/solidcore/blob/43d01b8d600dcc88142fbe6a1314434e3d1fa08a/NOTICE) と [ATTRIBUTION.md](https://github.com/tangency-labs/solidcore/blob/43d01b8d600dcc88142fbe6a1314434e3d1fa08a/ATTRIBUTION.md) は SMLib / SM_API を NVIDIA の v1.0.1 (3fd5b95) から移植したと記録。OCCT、USD/Hydra 等は対象外。移植済みコードと upstream C++ の出所・NOTICE を保つ必要がある。README は API を実験段階 (0.0.x) とし、未実装経路があると明示。
+- SolidCraft: [Cargo.toml](https://github.com/tangency-labs/solidcraft/blob/c0863c547072b733931cb8c3977ae70b96bdf94a/Cargo.toml) は 0.52.0、Rust 1.95、MIT OR Apache-2.0。現行 NODES の 0.26.0/1.88 とは API・MSRV が異なる。[NOTICE](https://github.com/tangency-labs/solidcraft/blob/c0863c547072b733931cb8c3977ae70b96bdf94a/NOTICE) に solidcore 同梱が記載されているが、ブランドと SVG icon artwork は別ライセンス。NODES への画像・ブランド素材の転用はしない。
+- 将来の比較試験は、現行 SolidCraft/truck を baseline に固定し、solidcore を別 adapter で比較する。独立した解析解、STEP 回帰、閉じたシェル、失敗分類、候補の正確なリビジョン、実測値を記録するまでは既定バックエンドを置換しない。
+
+## CI 履歴
+- [Check 46242455106](https://github.com/07egta/NODES/actions/runs/46242455106) (e9f3943): Linux の rustfmt が 4 箇所の整形差で失敗。後続の check/clippy/test/build は実行されなかった。ログに従って修正。再検証の成否は次の CI を参照。
