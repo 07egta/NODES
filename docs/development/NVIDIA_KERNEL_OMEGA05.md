@@ -26,3 +26,5 @@ cargo test -p solidcraft-geom --release benchmark_clone_sharing --locked -- --ig
 ```
 
 Existing related PRs #286, #295, #299 had failed Linux checks and skipped Windows when inspected; do not merge without green required gates.
+
+A root integration regression in `tests/nurbs_kernel.rs` checks actual `Value::Brep` Data Tree Arc sharing (4,096 items), box incidence (8 vertices, 12 edges, 6 faces), snapshot clone identity, portable JSON round trip and unchanged native bytes. The existing root CI targets can run this regression even when the workspace crate unit tests are not selected. Test and benchmark results remain unverified.

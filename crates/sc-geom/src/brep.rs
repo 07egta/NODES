@@ -384,7 +384,7 @@ fn validate_shells<'a>(
     shells: impl ExactSizeIterator<Item = &'a Shell>,
 ) -> Result<()> {
     require(version == VERSION, "unsupported version")?;
-    require(shells.len() > 0 && shells.len() <= 1024, "shell count")?;
+    require((1..=1024).contains(&shells.len()), "shell count")?;
     let mut budget = Budget(0);
     for shell in shells {
         points(&shell.vertices, &mut budget)?;

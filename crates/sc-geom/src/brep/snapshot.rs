@@ -325,8 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_reuses_all_unedited_shells_and_preserves_v3_wire()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn snapshot_sharing_and_v3_wire() -> Result<(), Box<dyn std::error::Error>> {
         let original = Brep {
             version: VERSION,
             shells: vec![triangle(), triangle()],
@@ -362,8 +361,7 @@ mod tests {
     }
 
     #[test]
-    fn seam_uses_and_self_loop_incidence_are_not_confused()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn seam_and_self_loop_incidence() -> Result<(), Box<dyn std::error::Error>> {
         let frame = Frame {
             origin: [0.; 3],
             x_axis: [1., 0., 0.],
