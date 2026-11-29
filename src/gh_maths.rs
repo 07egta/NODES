@@ -878,9 +878,8 @@ pub fn run_list(
             if v.len() % 2 != 0 {
                 return Err("区間は 2 数値ずつ並べてください。".into());
             }
-            let found = v
-                .chunks_exact(2)
-                .position(|d| between(x, d[0], d[1]))
+            let found = (0..v.len() / 2)
+                .find(|k| between(x, v[2 * k], v[2 * k + 1]))
                 .map_or(-1., |k| k as f64);
             many(vec![found])
         }
