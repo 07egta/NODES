@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 static POINT_CHARGE: NodeSpec = NodeSpec {
     label: "点電荷場の評価",
-    category: "点・ベクトル",
+    category: "生成デザイン",
     description: "評価点でソフト化逆二乗場を計算します。正の強度は外向き、負は内向き。出力はベクトルを表す点型。",
     keywords: "point charge field sample force 点電荷 場 ベクトル",
     inputs: &[
@@ -21,7 +21,7 @@ static POINT_CHARGE: NodeSpec = NodeSpec {
 
 static LINE_CHARGE: NodeSpec = NodeSpec {
     label: "線電荷場の評価",
-    category: "点・ベクトル",
+    category: "生成デザイン",
     description: "有限線分上の最近点を中心とするソフト化逆二乗場。線電荷の独立近似で、厳密な電場積分ではありません。",
     keywords: "line charge field sample force 線電荷 場 ベクトル",
     inputs: &[
@@ -36,7 +36,7 @@ static LINE_CHARGE: NodeSpec = NodeSpec {
 
 static SPIN: NodeSpec = NodeSpec {
     label: "回転場の評価",
-    category: "点・ベクトル",
+    category: "生成デザイン",
     description: "中心と軸ベクトルを指定し、半径に応じて減衰する回転場を評価します。",
     keywords: "spin force vortex field sample 渦 回転 場",
     inputs: &[
@@ -51,7 +51,7 @@ static SPIN: NodeSpec = NodeSpec {
 
 static GRADIENT: NodeSpec = NodeSpec {
     label: "ノイズ勾配場",
-    category: "点・ベクトル",
+    category: "生成デザイン",
     description: "シード付き3Dノイズの勾配を中心差分で評価します。座標をスケールで正規化した空間での勾配。",
     keywords: "gradient field noise scalar 勾配 ノイズ 場",
     inputs: &[
@@ -65,7 +65,7 @@ static GRADIENT: NodeSpec = NodeSpec {
 
 static CURL_2D: NodeSpec = NodeSpec {
     label: "カールノイズ 2D",
-    category: "点・ベクトル",
+    category: "生成デザイン",
     description: "XY平面でスカラーノイズの勾配を90度回転し、近似的に発散のないベクトル場を評価します。",
     keywords: "curl noise 2d field divergence flow カールノイズ 流れ",
     inputs: &[
@@ -79,7 +79,7 @@ static CURL_2D: NodeSpec = NodeSpec {
 
 static CURL_3D: NodeSpec = NodeSpec {
     label: "カールノイズ 3D",
-    category: "点・ベクトル",
+    category: "生成デザイン",
     description: "3個のシード付きノイズから構成するベクトルポテンシャルの回転を中心差分で評価します。",
     keywords: "curl noise 3d field divergence flow カールノイズ 流れ",
     inputs: &[
@@ -188,9 +188,7 @@ fn validate(kind: NodeKind, args: &[&Value]) -> Result<(), String> {
     for (index, input) in inputs.iter().enumerate() {
         if input.kind == DataType::Number {
             let value = num(args, index)?;
-            if !(input.min..=input.max).contains(&value)
-                || (input.integer && value.fract() != 0.)
-            {
+            if !(input.min..=input.max).contains(&value) || (input.integer && value.fract() != 0.) {
                 return Err(format!("{} が範囲外です。", input.label));
             }
         }
@@ -336,10 +334,7 @@ fn rk4(
     ))
 }
 
-fn trajectory(
-    args: &[&Value],
-    cancel: &dyn Fn() -> bool,
-) -> Result<Vec<Value>, String> {
+fn trajectory(args: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
     let mut p = point(args, 0)?;
     let (scale, amplitude, seed) = (num(args, 1)?, num(args, 2)?, num(args, 3)? as u64);
     let dt = num(args, 4)?;
