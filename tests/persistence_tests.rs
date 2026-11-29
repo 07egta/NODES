@@ -1713,7 +1713,11 @@ fn recovery_retains_previous_checkpoint_and_does_not_rotate_unchanged() {
     assert_eq!(fs::read(slot.path()).unwrap(), b"{broken");
 
     slot.clear().unwrap();
-    assert!(persistence::list_recovery_paths(&legacy).unwrap().is_empty());
+    assert!(
+        persistence::list_recovery_paths(&legacy)
+            .unwrap()
+            .is_empty()
+    );
     assert!(staging.exists());
 }
 
