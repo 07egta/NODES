@@ -12,7 +12,7 @@ use crate::{
     ui_polish::{self, Recent},
     viewport::{PreviewItem, Viewport},
 };
-use eframe::egui::{self, Align, Color32, FontId, Layout, RichText, Sense, Stroke};
+use eframe::egui::{self, Align, FontId, Layout, RichText, Sense, Stroke};
 use nodes::{
     annotations, cluster,
     diagnostics::{self, DiagnosticReport},
