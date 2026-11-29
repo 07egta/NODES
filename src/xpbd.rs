@@ -85,7 +85,10 @@ impl Goal {
         match self {
             Self::Distance(c) | Self::Cable(c) => ([c.a, c.b, 0, 0], 2),
             Self::Angle { a, pivot, b, .. } => ([a, pivot, b, 0], 3),
-            Self::Area { vertices: [a, b, c], .. } => ([a, b, c, 0], 3),
+            Self::Area {
+                vertices: [a, b, c],
+                ..
+            } => ([a, b, c, 0], 3),
             Self::Volume { vertices, .. } => (vertices, 4),
         }
     }
@@ -462,12 +465,7 @@ mod tests {
         let mut cfg = settings();
         cfg.gravity = [0.0; 3];
         let mut s = State {
-            positions: vec![
-                [0.0; 3],
-                [1.0, 0.0, 0.0],
-                [0.0, 2.0, 0.0],
-                [0.0, 0.0, 2.0],
-            ],
+            positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]],
             velocities: vec![[0.0; 3]; 4],
             frame: 0,
         };
