@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+mod adaptive;
+pub use adaptive::AdaptiveMesh;
+
 pub type Point3 = [f64; 3];
 type R<T> = Result<T, String>;
 const MAX_CONTROL: usize = 32;
@@ -161,16 +164,20 @@ fn support_window(k: &[f64], n: usize, p: usize, t: f64) -> std::ops::Range<usiz
 
 /// Cox-de Boor basis and analytical first derivative. At the right endpoint use
 /// the interval on its left. At an interior knot choose the right-hand derivative.
-fn basis(k: &[f64], n: usize, p: usize, t: f64) -> (Vec<f64>, Vec<f64>) {
-    let mut b = vec![0.; k.len() - 1];
+// Bounded by check_knots. The extra slot is the degree-zero right neighbor.
+// Keep full indices and arithmetic order, but avoid repeated heap allocation.
+type BasisBuffer = [f64; MAX_CONTROL + MAX_DEGREE + 1];
+
+fn basis(k: &[f64], n: usize, p: usize, t: f64) -> (BasisBuffer, BasisBuffer) {
+    let mut b = [0.; MAX_CONTROL + MAX_DEGREE + 1];
     let span = knot_span(k, n, p, t);
     b[span] = 1.;
-    let mut lower = Vec::new();
+    let mut lower = [0.; MAX_CONTROL + MAX_DEGREE + 1];
     for d in 1..=p {
         if d == p {
-            lower = b.clone();
+            lower = b;
         }
-        let mut next = vec![0.; b.len() - 1];
+        let mut next = [0.; MAX_CONTROL + MAX_DEGREE + 1];
         // From the degree-zero seed at span, each recurrence can extend its
         // support one index to the left. Other full-vector entries stay zero.
         for i in span - d..=span {
@@ -185,7 +192,7 @@ fn basis(k: &[f64], n: usize, p: usize, t: f64) -> (Vec<f64>, Vec<f64>) {
         }
         b = next;
     }
-    let mut d = vec![0.; n];
+    let mut d = [0.; MAX_CONTROL + MAX_DEGREE + 1];
     for i in span - p..=span {
         let l = k[i + p] - k[i];
         let r = k[i + p + 1] - k[i + 1];
@@ -202,16 +209,16 @@ fn basis(k: &[f64], n: usize, p: usize, t: f64) -> (Vec<f64>, Vec<f64>) {
 /// Values and exact first/second derivatives of the B-spline basis.
 /// Recurrence: N'_(i,p)=p*N_(i,p-1)/(k[i+p]-k[i]) -
 /// p*N_(i+1,p-1)/(k[i+p+1]-k[i+1]); differentiate once more for N''.
-fn basis_second(k: &[f64], n: usize, p: usize, t: f64) -> [Vec<f64>; 3] {
-    let mut b = vec![0.; k.len() - 1];
+fn basis_second(k: &[f64], n: usize, p: usize, t: f64) -> [BasisBuffer; 3] {
+    let mut b = [0.; MAX_CONTROL + MAX_DEGREE + 1];
     let span = knot_span(k, n, p, t);
     b[span] = 1.;
-    let mut d = vec![0.; b.len()];
-    let mut dd = d.clone();
+    let mut d = [0.; MAX_CONTROL + MAX_DEGREE + 1];
+    let mut dd = d;
     for degree in 1..=p {
-        let mut next = vec![0.; b.len() - 1];
-        let mut nd = next.clone();
-        let mut ndd = next.clone();
+        let mut next = [0.; MAX_CONTROL + MAX_DEGREE + 1];
+        let mut nd = next;
+        let mut ndd = next;
         // Values and both derivatives share this support. Keep endpoint terms
         // even when their basis value alone is zero.
         for i in span - degree..=span {
@@ -593,7 +600,7 @@ impl NurbsSurface {
         let mut weights = Vec::with_capacity(count);
         for varying in 0..count {
             let mut h = [0.; 4];
-            for (fixed, coefficient) in coefficients.iter().enumerate() {
+            for (fixed, coefficient) in coefficients.iter().take(fixed_count).enumerate() {
                 let k = if constant_u {
                     fixed * self.nv + varying
                 } else {
@@ -1293,41 +1300,13 @@ impl Surface {
         // Mandatory knot lines preserve corners and derivative discontinuities.
         // Retain distinct knots, but omit a uniform sample extremely close to a knot
         // so roundoff cannot introduce an accidental near-zero display cell.
-        let samples = |steps: usize, knots: &[f64], degree: usize, count: usize| {
-            let mut values = vec![0., 1.];
-            if !knots.is_empty() {
-                let lo = knots[degree];
-                let hi = knots[count];
-                values.extend(
-                    knots
-                        .iter()
-                        .filter(|k| **k > lo && **k < hi)
-                        .map(|k| (k - lo) / (hi - lo)),
-                );
-                values.sort_by(f64::total_cmp);
-                values.dedup();
-            }
-            let mandatory = values.clone();
-            for i in 1..steps {
-                let t = i as f64 / steps as f64;
-                if !mandatory
-                    .iter()
-                    .any(|k| (t - k).abs() <= 32. * f64::EPSILON)
-                {
-                    values.push(t);
-                }
-            }
-            values.sort_by(f64::total_cmp);
-            values.dedup();
-            values
-        };
         let (mut us, mut vs) = match &self.0 {
             Geometry::Plane(_) => (vec![0., 1.], vec![0., 1.]),
             Geometry::Nurbs(n) => (
-                samples(nu, &n.ku, n.pu, n.nu),
-                samples(nv, &n.kv, n.pv, n.nv),
+                adaptive::seed(nu, &n.ku, n.pu, n.nu),
+                adaptive::seed(nv, &n.kv, n.pv, n.nv),
             ),
-            _ => (samples(nu, &[], 0, 0), samples(nv, &[], 0, 0)),
+            _ => (adaptive::seed(nu, &[], 0, 0), adaptive::seed(nv, &[], 0, 0)),
         };
         let (nu, nv) = (us.len() - 1, vs.len() - 1);
         if pu {
@@ -2021,5 +2000,116 @@ mod tests {
             ) / 6.;
         }
         near(volume, a.volume());
+    }
+}
+
+#[cfg(test)]
+mod basis_scratch_tests {
+    use super::*;
+
+    fn heap_basis(k: &[f64], n: usize, p: usize, t: f64) -> (Vec<f64>, Vec<f64>) {
+        let mut b = vec![0.; k.len() - 1];
+        let span = knot_span(k, n, p, t);
+        b[span] = 1.;
+        let mut lower = Vec::new();
+        for d in 1..=p {
+            if d == p {
+                lower = b.clone();
+            }
+            let mut next = vec![0.; b.len() - 1];
+            // From the degree-zero seed at span, each recurrence can extend its
+            // support one index to the left. Other full-vector entries stay zero.
+            for i in span - d..=span {
+                let l = k[i + d] - k[i];
+                let r = k[i + d + 1] - k[i + 1];
+                if l > 0. {
+                    next[i] += (t - k[i]) * b[i] / l;
+                }
+                if r > 0. {
+                    next[i] += (k[i + d + 1] - t) * b[i + 1] / r;
+                }
+            }
+            b = next;
+        }
+        let mut d = vec![0.; n];
+        for i in span - p..=span {
+            let l = k[i + p] - k[i];
+            let r = k[i + p + 1] - k[i + 1];
+            let a = if l > 0. { p as f64 * lower[i] / l } else { 0. };
+            let z = if r > 0. {
+                p as f64 * lower[i + 1] / r
+            } else {
+                0.
+            };
+            d[i] = a - z;
+        }
+        (b, d)
+    }
+
+    fn heap_basis_second(k: &[f64], n: usize, p: usize, t: f64) -> [Vec<f64>; 3] {
+        let mut b = vec![0.; k.len() - 1];
+        let span = knot_span(k, n, p, t);
+        b[span] = 1.;
+        let mut d = vec![0.; b.len()];
+        let mut dd = d.clone();
+        for degree in 1..=p {
+            let mut next = vec![0.; b.len() - 1];
+            let mut nd = next.clone();
+            let mut ndd = next.clone();
+            // Values and both derivatives share this support. Keep endpoint terms
+            // even when their basis value alone is zero.
+            for i in span - degree..=span {
+                let l = k[i + degree] - k[i];
+                let r = k[i + degree + 1] - k[i + 1];
+                if l > 0. {
+                    next[i] += (t - k[i]) * b[i] / l;
+                    nd[i] += degree as f64 * b[i] / l;
+                    ndd[i] += degree as f64 * d[i] / l;
+                }
+                if r > 0. {
+                    next[i] += (k[i + degree + 1] - t) * b[i + 1] / r;
+                    nd[i] -= degree as f64 * b[i + 1] / r;
+                    ndd[i] -= degree as f64 * d[i + 1] / r;
+                }
+            }
+            b = next;
+            d = nd;
+            dd = ndd;
+        }
+        [b, d, dd]
+    }
+
+    #[test]
+    fn stack_basis_matches_previous_heap_recurrences() {
+        for p in 1..=MAX_DEGREE {
+            for n in [p + 1, MAX_CONTROL] {
+                let mut k = vec![0.; p + 1];
+                for i in 1..n - p {
+                    k.push(i.div_ceil(2) as f64 / ((n - p - 1).div_ceil(2) + 1) as f64);
+                }
+                // For degree one, interior knots must be simple.
+                if p == 1 {
+                    for (i, knot) in k[p + 1..].iter_mut().enumerate() {
+                        *knot = (i + 1) as f64 / (n - p) as f64;
+                    }
+                }
+                k.extend(std::iter::repeat_n(1., p + 1));
+                check_knots(n, p, &k).unwrap();
+                let mut ts: Vec<f64> = (0..=128).map(|i| i as f64 / 128.).collect();
+                ts.extend_from_slice(&k[p..=n]);
+                for t in ts {
+                    let (b, d) = basis(&k, n, p, t);
+                    let (rb, rd) = heap_basis(&k, n, p, t);
+                    assert_eq!(&b[..n], rb.as_slice(), "p={p} n={n} t={t}");
+                    assert_eq!(&d[..n], rd.as_slice(), "p={p} n={n} t={t}");
+                    for (actual, expected) in basis_second(&k, n, p, t)
+                        .iter()
+                        .zip(heap_basis_second(&k, n, p, t))
+                    {
+                        assert_eq!(&actual[..n], expected.as_slice(), "p={p} n={n} t={t}");
+                    }
+                }
+            }
+        }
     }
 }

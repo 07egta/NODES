@@ -10,7 +10,7 @@ use nodes::{
     model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind},
     persistence::Project,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
 const WIDTH: f32 = 218.0;
 const HEADER: f32 = 43.0;
@@ -502,27 +502,85 @@ impl GraphCanvas {
         let Ok(order) = p.graph.topological_order() else {
             return;
         };
-        let mut depth = BTreeMap::<NodeId, usize>::new();
-        let mut rows = BTreeMap::<usize, f32>::new();
+        self.node_indices.update(&p.graph.nodes);
+        let mut depth = vec![0usize; p.graph.nodes.len()];
+        let mut layers: Vec<Vec<usize>> = Vec::new();
         for id in order {
-            let d = p
-                .graph
-                .node(id)
-                .map(|n| {
-                    n.inputs
-                        .values()
-                        .filter_map(|s| depth.get(s))
-                        .copied()
-                        .max()
-                        .map_or(0, |d| d + 1)
-                })
+            let Some(index) = self.node_indices.get(id) else {
+                return;
+            };
+            let d = p.graph.nodes[index]
+                .inputs
+                .values()
+                .filter_map(|source| self.node_indices.get(*source))
+                .map(|parent| depth[parent] + 1)
+                .max()
                 .unwrap_or(0);
-            depth.insert(id, d);
-            let y = rows.entry(d).or_insert(30.);
-            if let Some(n) = p.graph.node_mut(id) {
-                n.position = [30. + d as f32 * 285., *y];
-                *y += height(n) + 45.;
+            depth[index] = d;
+            if layers.len() <= d {
+                layers.resize_with(d + 1, Vec::new);
             }
+            layers[d].push(index);
+        }
+
+        // Place each layer near the mean vertical center of its predecessors.
+        // Stable ID tie-breaking makes equal scores independent of storage order.
+        let mut positions = vec![[0.; 2]; p.graph.nodes.len()];
+        let mut fits = true;
+        for (d, layer) in layers.iter().enumerate() {
+            let mut ranked: Vec<_> = layer
+                .iter()
+                .map(|&index| {
+                    let node = &p.graph.nodes[index];
+                    let mut sum = 0.;
+                    let mut count = 0;
+                    for parent in node
+                        .inputs
+                        .values()
+                        .filter_map(|id| self.node_indices.get(*id))
+                    {
+                        sum += positions[parent][1] + height(&p.graph.nodes[parent]) / 2.;
+                        count += 1;
+                    }
+                    let score = if count == 0 {
+                        node.position[1]
+                    } else {
+                        sum / count as f32
+                    };
+                    (score, node.id, index)
+                })
+                .collect();
+            ranked.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let mut y = 30.;
+            for (_, _, index) in ranked {
+                let x = 30. + d as f32 * 285.;
+                positions[index] = [x, y];
+                fits &= x <= 1e6 && y <= 1e6;
+                y += height(&p.graph.nodes[index]) + 45.;
+            }
+        }
+        // Extremely deep or wide graphs can exceed the persisted coordinate
+        // limit. Use a bounded grid in topological layer order instead of
+        // clamping many cards to the same location.
+        if !fits {
+            let columns = 128;
+            let row_height = p.graph.nodes.iter().map(height).fold(0., f32::max) + 45.;
+            for (i, index) in layers.iter().flatten().copied().enumerate() {
+                positions[index] = [
+                    30. + (i % columns) as f32 * 285.,
+                    30. + (i / columns) as f32 * row_height,
+                ];
+            }
+        }
+        if positions
+            .iter()
+            .flatten()
+            .any(|v| !v.is_finite() || v.abs() > 1e6)
+        {
+            return;
+        }
+        for (node, position) in p.graph.nodes.iter_mut().zip(positions) {
+            node.position = position;
         }
         self.fit_requested = true;
     }
@@ -2328,6 +2386,70 @@ mod premium_tests {
         let before = graph.clone();
         assert!(insert_reroute(&mut graph, from, to, "a", [220., 0.]).is_err());
         assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn automatic_layout_is_stable_and_orders_children_by_parent_position() {
+        let mut graph = Graph::default();
+        let lower = graph.add(NodeKind::Number, [0., 300.]).unwrap();
+        let upper = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let child_lower = graph.add(NodeKind::Add, [400., 0.]).unwrap();
+        let child_upper = graph.add(NodeKind::Add, [400., 300.]).unwrap();
+        graph.connect(lower, child_lower, "a").unwrap();
+        graph.connect(upper, child_upper, "a").unwrap();
+        let mut p = Project::new("layout", graph.clone());
+        let mut canvas = GraphCanvas::default();
+        canvas.auto_arrange(&mut p);
+        assert!(
+            p.graph.node(upper).unwrap().position[1] < p.graph.node(lower).unwrap().position[1]
+        );
+        assert!(
+            p.graph.node(child_upper).unwrap().position[1]
+                < p.graph.node(child_lower).unwrap().position[1]
+        );
+        assert!(
+            p.graph.node(child_upper).unwrap().position[0]
+                > p.graph.node(upper).unwrap().position[0]
+        );
+        let mut reversed = Project::new("layout", graph);
+        reversed.graph.nodes.reverse();
+        canvas.auto_arrange(&mut reversed);
+        for node in &p.graph.nodes {
+            assert_eq!(
+                node.position,
+                reversed.graph.node(node.id).unwrap().position
+            );
+            assert_eq!(node.inputs, reversed.graph.node(node.id).unwrap().inputs);
+        }
+        assert!(p.graph.validate().is_ok());
+    }
+
+    #[test]
+    fn automatic_layout_keeps_deep_graph_within_storage_limits() {
+        let mut graph = Graph::default();
+        graph.add(NodeKind::Add, [0., 0.]).unwrap();
+        let prototype = graph.nodes[0].clone();
+        graph.nodes = (0..4_000)
+            .map(|id| {
+                let mut node = prototype.clone();
+                node.id = id;
+                if id > 0 {
+                    node.inputs.insert("a".into(), id - 1);
+                }
+                node
+            })
+            .collect();
+        graph.next_id = 4_000;
+        let mut p = Project::new("deep layout", graph);
+        GraphCanvas::default().auto_arrange(&mut p);
+        assert!(p.graph.validate().is_ok());
+        let unique: BTreeSet<_> = p
+            .graph
+            .nodes
+            .iter()
+            .map(|node| (node.position[0] as i32, node.position[1] as i32))
+            .collect();
+        assert_eq!(unique.len(), p.graph.nodes.len());
     }
 
     #[test]

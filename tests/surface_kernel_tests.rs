@@ -236,3 +236,243 @@ fn tree_matching_and_safe_unsupported_operations() {
     link(&mut g, p, unsupported, "point");
     assert!(Evaluator::default().evaluate(&g, &|| false).outputs[&unsupported].is_err());
 }
+
+#[test]
+fn adaptive_closed_surfaces_refine_and_preserve_seams_and_poles() {
+    use nodes::{mesh_fabrication as mf, surface_kernel::Surface};
+    use std::f64::consts::PI;
+    let sphere = Surface::sphere(10.).unwrap();
+    let coarse = sphere
+        .tessellate_adaptive(4, 4, 1., 30., &|| false)
+        .unwrap();
+    let fine = sphere
+        .tessellate_adaptive(4, 4, 0.1, 12., &|| false)
+        .unwrap();
+    assert!(fine.mesh.triangles.len() > coarse.mesh.triangles.len());
+    assert!(fine.sampled_deviation <= 0.1);
+    assert!(fine.sampled_normal_angle_degrees.unwrap() <= 12.);
+    assert!(fine.evaluations > fine.mesh.vertices.len());
+    for result in [&coarse, &fine] {
+        let audit = mf::audit(&result.mesh, &|| false).unwrap();
+        assert!(audit.closed_oriented(), "{audit:?}");
+        assert_eq!(audit.duplicate_vertices, 0);
+        assert_eq!(audit.isolated_vertices, 0);
+        for z in [-10., 10.] {
+            assert_eq!(
+                result
+                    .mesh
+                    .vertices
+                    .iter()
+                    .filter(|p| **p == [0., 0., z])
+                    .count(),
+                1
+            );
+        }
+    }
+    let (area, _) = mf::area_center(&fine.mesh, &|| false).unwrap();
+    assert!((area / (400. * PI) - 1.).abs() < 0.02);
+    assert!(mf::signed_volume(&fine.mesh, &|| false).unwrap() > 0.);
+    // Independent analytic oracle: radial distance of triangle centroids to
+    // the sphere. Not a proof of the supremum over the entire mesh.
+    for t in &fine.mesh.triangles {
+        let p = t.map(|i| fine.mesh.vertices[i as usize]);
+        let center: [f64; 3] = std::array::from_fn(|k| (p[0][k] + p[1][k] + p[2][k]) / 3.);
+        let radius = center.iter().map(|x| x * x).sum::<f64>().sqrt();
+        assert!(10. - radius <= 0.1 + 1e-9);
+    }
+    let torus = Surface::torus(12., 3.).unwrap();
+    let mesh = torus
+        .tessellate_adaptive(4, 4, 0.2, 15., &|| false)
+        .unwrap();
+    let audit = mf::audit(&mesh.mesh, &|| false).unwrap();
+    assert!(audit.closed_oriented(), "{audit:?}");
+    assert_eq!(audit.duplicate_vertices, 0);
+    let (area, _) = mf::area_center(&mesh.mesh, &|| false).unwrap();
+    assert!((area / (144. * PI * PI) - 1.).abs() < 0.03);
+    assert!(mf::signed_volume(&mesh.mesh, &|| false).unwrap() > 0.);
+}
+
+#[test]
+fn adaptive_nurbs_panel_matches_independent_polynomial_and_keeps_crease() {
+    use nodes::surface_kernel::{NurbsSurface, Surface};
+    let surface = Surface::nurbs(NurbsSurface::panel(20., 12., 20.).unwrap());
+    let coarse = surface
+        .tessellate_adaptive(4, 4, 0.5, 0., &|| false)
+        .unwrap();
+    let fine = surface
+        .tessellate_adaptive(4, 4, 0.05, 0., &|| false)
+        .unwrap();
+    assert!(fine.mesh.triangles.len() > coarse.mesh.triangles.len());
+    // For this equal-weight quadratic panel, x/y are affine in UV and
+    // z = 80*u*(1-u)*v*(1-v). Independently sample each planar triangle.
+    for t in &fine.mesh.triangles {
+        let p = t.map(|i| fine.mesh.vertices[i as usize]);
+        for a in 0..=8 {
+            for b in 0..=8 - a {
+                let w = [a as f64 / 8., b as f64 / 8., (8 - a - b) as f64 / 8.];
+                let [x, y, z] =
+                    std::array::from_fn(|k| w[0] * p[0][k] + w[1] * p[1][k] + w[2] * p[2][k]);
+                let (u, v) = (x / 20. + 0.5, y / 12. + 0.5);
+                assert!((z - 80. * u * (1. - u) * v * (1. - v)).abs() < 0.055);
+            }
+        }
+    }
+    let points = vec![
+        [0., 0., 0.],
+        [0., 1., 0.],
+        [1., 0., 0.],
+        [1., 1., 0.],
+        [2., 0., 1.],
+        [2., 1., 1.],
+    ];
+    let crease = Surface::nurbs(
+        NurbsSurface::new(
+            3,
+            2,
+            1,
+            1,
+            vec![0., 0., 0.37, 1., 1.],
+            vec![0., 0., 1., 1.],
+            points,
+            vec![1.; 6],
+        )
+        .unwrap(),
+    );
+    let m = crease
+        .tessellate_adaptive(4, 4, 0.00001, 0.1, &|| false)
+        .unwrap();
+    assert!(m.mesh.vertices.iter().any(|p| (p[0] - 1.).abs() < 1e-10));
+    assert_eq!(m.u_intervals, 5);
+    assert_eq!(m.v_intervals, 4);
+}
+
+#[test]
+fn adaptive_surface_mesh_opt_in_roundtrip_and_legacy_defaults() {
+    let mut g = Graph::default();
+    let sphere = node(&mut g, K::SphereSurface, &[("radius", 10.)]);
+    let mesh = node(&mut g, K::SurfaceMesh, &[("u_steps", 4.), ("v_steps", 4.)]);
+    link(&mut g, sphere, mesh, "surface");
+    let params = &mut g.node_mut(mesh).unwrap().params;
+    params.remove("chord_tolerance");
+    params.remove("normal_angle");
+    let old = Evaluator::default().evaluate(&g, &|| false);
+    let Value::Mesh(legacy) = first(&old, mesh) else {
+        panic!("expected mesh")
+    };
+    let expected = nodes::surface_kernel::Surface::sphere(10.)
+        .unwrap()
+        .tessellate(4, 4, &|| false)
+        .unwrap();
+    assert_eq!(legacy.as_ref(), &expected);
+    let params = &mut g.node_mut(mesh).unwrap().params;
+    params.insert("chord_tolerance".into(), 0.1);
+    params.insert("normal_angle".into(), 12.);
+    let project = persistence::Project::new("adaptive fixture", g);
+    let path = std::env::temp_dir().join(format!("nodes-adaptive-{}.morph", std::process::id()));
+    persistence::save(&path, &project).unwrap();
+    let loaded = persistence::load(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(loaded, project);
+    let e = Evaluator::default().evaluate(&loaded.graph, &|| false);
+    let Value::Mesh(refined) = first(&e, mesh) else {
+        panic!("expected mesh")
+    };
+    assert!(refined.triangles.len() > legacy.triangles.len());
+    let Value::Surface(s) = first(&e, sphere) else {
+        panic!("expected precise surface")
+    };
+    let Value::Surface(old_s) = first(&old, sphere) else {
+        panic!("expected precise surface")
+    };
+    assert_eq!(s.preview(), old_s.preview());
+}
+
+#[test]
+fn adaptive_tessellation_invalid_cancel_and_budget() {
+    use nodes::surface_kernel::Surface;
+    let plane = Surface::plane(20., 12.).unwrap();
+    let m = plane
+        .tessellate_adaptive(4, 4, 0.0001, 1., &|| false)
+        .unwrap();
+    assert_eq!(m.mesh.triangles.len(), 2);
+    assert!(m.sampled_deviation < 1e-10);
+    assert!(
+        plane
+            .tessellate_adaptive(4, 4, f64::NAN, 1., &|| false)
+            .is_err()
+    );
+    assert!(plane.tessellate_adaptive(4, 4, 0., 0., &|| false).is_err());
+    assert!(
+        plane
+            .tessellate_adaptive(4, 4, 1., 100., &|| false)
+            .is_err()
+    );
+    assert!(
+        plane
+            .tessellate_adaptive(4, 4, 1., 1., &|| true)
+            .unwrap_err()
+            .contains("停止")
+    );
+    let sphere = Surface::sphere(10.).unwrap();
+    assert!(
+        sphere
+            .tessellate_adaptive(128, 128, 1e-10, 0., &|| false)
+            .is_err()
+    );
+}
+
+#[test]
+#[ignore = "manual timing, run with --ignored --nocapture --test-threads=1"]
+fn benchmark_adaptive_surface_density_and_sampled_deviation() {
+    let sphere = nodes::surface_kernel::Surface::sphere(10.).unwrap();
+    for tolerance in [1., 0.2, 0.05] {
+        let start = std::time::Instant::now();
+        let mesh = sphere
+            .tessellate_adaptive(4, 4, tolerance, 0., &|| false)
+            .unwrap();
+        eprintln!(
+            "sphere r=10 tol={tolerance} u={} v={} triangles={} deviation={} evaluations={} elapsed_ms={}",
+            mesh.u_intervals,
+            mesh.v_intervals,
+            mesh.mesh.triangles.len(),
+            mesh.sampled_deviation,
+            mesh.evaluations,
+            start.elapsed().as_secs_f64() * 1000.
+        );
+    }
+}
+
+#[test]
+fn adaptive_rational_cylinder_normal_only_has_shared_seam() {
+    use nodes::{
+        mesh_fabrication as mf,
+        surface_kernel::{NurbsSurface, Surface},
+    };
+    use std::f64::consts::PI;
+    let s = Surface::nurbs(NurbsSurface::vase(10., 10., 10., 20.).unwrap());
+    let m = s.tessellate_adaptive(4, 4, 0., 10., &|| false).unwrap();
+    assert!(m.u_intervals > 4);
+    assert!(m.sampled_normal_angle_degrees.unwrap() <= 10.);
+    assert_eq!(m.mesh.vertices.len(), m.u_intervals * (m.v_intervals + 1));
+    let audit = mf::audit(&m.mesh, &|| false).unwrap();
+    assert_eq!(audit.boundary_edges, 2 * m.u_intervals);
+    assert_eq!(audit.non_manifold_edges, 0);
+    assert_eq!(audit.orientation_conflicts, 0);
+    assert_eq!(audit.duplicate_vertices, 0);
+    assert_eq!(audit.isolated_vertices, 0);
+    let (area, _) = mf::area_center(&m.mesh, &|| false).unwrap();
+    assert!((area / (400. * PI) - 1.).abs() < 0.02);
+    for p in &m.mesh.vertices {
+        assert!((p[0].hypot(p[1]) - 10.).abs() < 1e-9);
+    }
+    let calls = std::cell::Cell::new(0);
+    let stop = || {
+        calls.set(calls.get() + 1);
+        calls.get() >= 4
+    };
+    assert!(
+        s.tessellate_adaptive(4, 4, 0., 10., &stop)
+            .unwrap_err()
+            .contains("停止")
+    );
+}

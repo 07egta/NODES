@@ -78,14 +78,35 @@ pub fn validate_path(path: &[u32]) -> Result<(), String> {
 }
 
 pub fn validate_topology(tree: &Tree) -> Result<(), String> {
-    if tree.branches.len() > MAX_ITEMS
-        || tree.item_count() > MAX_ITEMS
-        || tree.weight() > MAX_TOTAL_WEIGHT / 2
-    {
+    validated_weight(tree).map(|_| ())
+}
+
+/// Return the already checked logical weight so repacking can reuse it.
+fn validated_weight(tree: &Tree) -> Result<usize, String> {
+    if tree.branches.len() > MAX_ITEMS || tree.item_count() > MAX_ITEMS {
+        return Err("データツリーが容量の上限を超えました。".into());
+    }
+    let weight = tree.weight();
+    if weight > MAX_TOTAL_WEIGHT / 2 {
         return Err("データツリーが容量の上限を超えました。".into());
     }
     for path in tree.branches.keys() {
         validate_path(path)?;
+    }
+    Ok(weight)
+}
+
+/// Repacking preserves the item count and payload weight, but may introduce
+/// more path overhead. Check the destination before allocating its lists.
+fn check_repack_weight(
+    source: &Tree,
+    source_weight: usize,
+    destination_path_weight: usize,
+) -> Result<(), String> {
+    let source_path_weight: usize = source.branches.keys().map(|p| p.len() + 1).sum();
+    let payload_weight = source_weight - source_path_weight;
+    if payload_weight.saturating_add(destination_path_weight) > MAX_TOTAL_WEIGHT / 2 {
+        return Err("データツリーが容量の上限を超えました。".into());
     }
     Ok(())
 }
@@ -133,13 +154,15 @@ impl Builder {
 }
 
 pub fn flatten(tree: &Tree) -> Result<Tree, String> {
-    validate_topology(tree)?;
-    let mut b = Builder::default();
-    b.append(vec![0], &[])?;
-    for values in tree.branches.values() {
-        b.append(vec![0], values)?;
+    let weight = validated_weight(tree)?;
+    check_repack_weight(tree, weight, 2)?;
+    let mut values = Vec::with_capacity(tree.item_count());
+    for branch in tree.branches.values() {
+        values.extend_from_slice(branch);
     }
-    Ok(b.finish())
+    Ok(Tree {
+        branches: BTreeMap::from([(vec![0], values)]),
+    })
 }
 
 pub fn graft(tree: &Tree) -> Result<Tree, String> {
@@ -165,14 +188,14 @@ pub fn graft(tree: &Tree) -> Result<Tree, String> {
 /// behaviour of GH1 is not confirmed here.)
 pub fn reverse(tree: &Tree) -> Result<Tree, String> {
     validate_topology(tree)?;
-    let mut b = Builder::default();
-    for (path, values) in &tree.branches {
-        b.append(path.clone(), &[])?;
-        for value in values.iter().rev() {
-            b.append(path.clone(), std::slice::from_ref(value))?;
-        }
+    // Reversal changes neither topology nor logical weight. Clone once, then
+    // reorder each list in place instead of looking up and cloning its path
+    // for every item. Arc-backed geometry remains shared.
+    let mut result = tree.clone();
+    for values in result.branches.values_mut() {
+        values.reverse();
     }
-    Ok(b.finish())
+    Ok(result)
 }
 
 pub fn simplify(tree: &Tree) -> Result<Tree, String> {
@@ -203,6 +226,24 @@ pub fn simplify(tree: &Tree) -> Result<Tree, String> {
 pub fn trim(tree: &Tree, levels: usize) -> Result<Tree, String> {
     remap_paths(tree, |p| {
         Ok(p[..p.len().saturating_sub(levels).max(1)].to_vec())
+    })
+}
+
+/// Remove leading indices for positive offsets and trailing indices for negative
+/// offsets. Zero is an identity. Unlike legacy trim, an insufficient path depth
+/// is an error, never a silent clamp or loss of data. Collisions concatenate in
+/// source-path order; explicit empty branches are retained.
+pub fn shift_paths(tree: &Tree, offset: i32) -> Result<Tree, String> {
+    let levels = offset.unsigned_abs() as usize;
+    remap_paths(tree, |path| {
+        if levels >= path.len() {
+            return Err("移動する階層数が枝の深さ以上です。".into());
+        }
+        if offset >= 0 {
+            Ok(path[levels..].to_vec())
+        } else {
+            Ok(path[..path.len() - levels].to_vec())
+        }
     })
 }
 
@@ -269,26 +310,29 @@ pub fn prune_empty(tree: &Tree) -> Result<Tree, String> {
 }
 
 pub fn unflatten(data: &Tree, guide: &Tree) -> Result<Tree, String> {
-    validate_topology(data)?;
+    let weight = validated_weight(data)?;
     validate_topology(guide)?;
     if data.item_count() != guide.item_count() {
         return Err("ガイドとデータの要素数が一致しません。".into());
     }
-    let data = flatten(data)?;
-    let all = &data.branches[&vec![0]];
-    let mut offset = 0;
-    let mut b = Builder::default();
-    for (p, v) in &guide.branches {
-        let end = offset + v.len();
-        b.append(p.clone(), &all[offset..end])?;
-        offset = end;
+    let path_weight = guide.branches.keys().map(|p| p.len() + 1).sum();
+    check_repack_weight(data, weight, path_weight)?;
+
+    // Stream borrowed items directly into the destination. The guide contains
+    // only topology: its payload values are not copied.
+    let mut source = data.branches.values().flatten();
+    let mut result = Tree::default();
+    for (path, guide_values) in &guide.branches {
+        let mut values = Vec::with_capacity(guide_values.len());
+        values.extend(source.by_ref().take(guide_values.len()).cloned());
+        result.branches.insert(path.clone(), values);
     }
-    Ok(b.finish())
+    Ok(result)
 }
 
 /// Transpose a rectangular tree. Ragged data are rejected instead of silently dropped.
 pub fn flip_matrix(tree: &Tree) -> Result<Tree, String> {
-    validate_topology(tree)?;
+    let weight = validated_weight(tree)?;
     let Some((first_path, first)) = tree.branches.first_key_value() else {
         return Ok(Tree::default());
     };
@@ -303,15 +347,18 @@ pub fn flip_matrix(tree: &Tree) -> Result<Tree, String> {
     if width == 0 {
         return Ok(tree.clone());
     }
-    let mut b = Builder::default();
+    // Width is bounded by the validated input's item count (MAX_ITEMS).
+    // Every destination column has one unique path of the original depth.
+    check_repack_weight(tree, weight, width * (first_path.len() + 1))?;
+    let mut result = Tree::default();
     for col in 0..width {
-        let mut p = first_path[..first_path.len() - 1].to_vec();
-        p.push(col as u32);
-        for row in tree.branches.values() {
-            b.append(p.clone(), &row[col..col + 1])?;
-        }
+        let mut path = Vec::with_capacity(first_path.len());
+        path.extend_from_slice(&first_path[..first_path.len() - 1]);
+        path.push(col as u32);
+        let values = tree.branches.values().map(|row| row[col].clone()).collect();
+        result.branches.insert(path, values);
     }
-    Ok(b.finish())
+    Ok(result)
 }
 
 pub fn apply_transform(tree: &Tree, mode: PortTransform) -> Result<Tree, String> {
@@ -457,35 +504,92 @@ impl<'a> Iterator for ItemMatches<'a> {
 }
 
 /// Return one tree per input, preserving the same matched paths and item indices.
+/// The existing Cross Reference API retains its original behavior.
 pub fn cross_reference(inputs: &[Tree]) -> Result<Vec<Tree>, String> {
+    match_reference(inputs, MatchMode::Cross, &|| false)
+}
+
+/// Expand input streams using the same ordinal branch matching and item
+/// matching as graph evaluation. This is a NODES policy, not a GH oracle.
+/// Empty matched lists produce explicit empty output branches on every stream.
+/// All output streams share the combination and aggregate-weight budgets.
+/// Cancellation discards the entire result rather than returning partial trees.
+pub fn match_reference(
+    inputs: &[Tree],
+    mode: MatchMode,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<Tree>, String> {
     if inputs.len() > 64 {
         return Err("入力数の上限を超えました。".into());
     }
     let mut builders: Vec<Builder> = inputs.iter().map(|_| Builder::default()).collect();
     let mut total_weight = 0usize;
     let mut remaining = MAX_ITEMS;
+    check_reference_cancel(cancel)?;
     for m in match_branches(inputs)? {
-        let mut matches = ItemMatches::new(&m.lists, MatchMode::Cross, remaining)?;
+        check_reference_cancel(cancel)?;
+        let mut matches = ItemMatches::new(&m.lists, mode, remaining)?;
         remaining -= matches.cardinality();
-        total_weight = total_weight.saturating_add((m.path.len() + 1).saturating_mul(inputs.len()));
-        if total_weight > MAX_TOTAL_WEIGHT {
-            return Err("クロス参照が大きすぎます。".into());
+        // Reject this branch before expanding repeated geometry or tuples.
+        // Every stream has the same paths and cardinality, but different weights.
+        for (builder, list) in builders.iter().zip(&m.lists) {
+            let weight = (m.path.len() + 1).saturating_add(reference_weight(
+                list,
+                mode,
+                matches.cardinality(),
+            ));
+            if builder.weight.saturating_add(weight) > MAX_TOTAL_WEIGHT / 2 {
+                return Err("データツリーが容量の上限を超えました。".into());
+            }
+            total_weight = total_weight.saturating_add(weight);
+            if total_weight > MAX_TOTAL_WEIGHT {
+                return Err(match mode {
+                    MatchMode::Cross => "クロス参照が大きすぎます。".into(),
+                    _ => "データ照合が大きすぎます。".into(),
+                });
+            }
         }
         for b in &mut builders {
             b.append(m.path.clone(), &[])?;
         }
         let mut args = Vec::with_capacity(m.lists.len());
         while matches.next_into(&mut args) {
+            check_reference_cancel(cancel)?;
             for (b, v) in builders.iter_mut().zip(args.iter().copied()) {
-                total_weight = total_weight.saturating_add(v.weight());
-                if total_weight > MAX_TOTAL_WEIGHT {
-                    return Err("クロス参照が大きすぎます。".into());
-                }
                 b.append(m.path.clone(), std::slice::from_ref(v))?;
             }
         }
     }
+    check_reference_cancel(cancel)?;
     Ok(builders.into_iter().map(Builder::finish).collect())
+}
+
+/// Logical item weight of one expanded stream without enumerating tuples.
+/// For Cross, every original item occurs cardinality / list.len() times.
+fn reference_weight(list: &[Value], mode: MatchMode, cardinality: usize) -> usize {
+    if cardinality == 0 || list.is_empty() {
+        return 0;
+    }
+    let sum = list
+        .iter()
+        .take(cardinality)
+        .fold(0usize, |sum, value| sum.saturating_add(value.weight()));
+    match mode {
+        MatchMode::Shortest => sum,
+        MatchMode::Longest => sum.saturating_add(
+            list.last()
+                .map_or(0, Value::weight)
+                .saturating_mul(cardinality.saturating_sub(list.len())),
+        ),
+        MatchMode::Cross => sum.saturating_mul(cardinality / list.len()),
+    }
+}
+
+fn check_reference_cancel(cancel: &dyn Fn() -> bool) -> Result<(), String> {
+    if cancel() {
+        return Err("データ照合を中断しました。".into());
+    }
+    Ok(())
 }
 
 /// Path mapper subset: literals and single uppercase variables only.
