@@ -37,18 +37,25 @@ fn native_extraction_opening_and_reversal() {
     let faces = run(K::ExactBrepFaces, &[&b, &Value::Number(-1.)], &go).unwrap();
     assert_eq!(faces.len(), 6);
     for value in &faces {
-        let Value::Brep(face) = value else { panic!("expected B-rep") };
+        let Value::Brep(face) = value else {
+            panic!("expected B-rep")
+        };
         assert_eq!(face.face_count(), 1);
         assert!(!face.body().is_mesh());
         assert!(!topo::topology_closed(face.body()).unwrap());
     }
     let open = run(K::ExactRemoveFace, &[&b, &Value::Number(0.)], &go).unwrap();
-    let Value::Brep(sheet) = &open[0] else { panic!("expected B-rep") };
+    let Value::Brep(sheet) = &open[0] else {
+        panic!("expected B-rep")
+    };
     assert_eq!(sheet.face_count(), 5);
     assert!(!topo::topology_closed(sheet.body()).unwrap());
     assert!(run(K::ExactReverseSheet, &[&open[0]], &go).is_ok());
     assert!(run(K::ExactReverseSheet, &[&b], &go).is_err());
-    assert_eq!(run(K::ExactBrepTopologyClosed, &[&b], &go).unwrap(), vec![Value::Number(1.)]);
+    assert_eq!(
+        run(K::ExactBrepTopologyClosed, &[&b], &go).unwrap(),
+        vec![Value::Number(1.)]
+    );
 }
 
 #[test]
@@ -58,7 +65,11 @@ fn curved_body_and_invalid_indices() {
     let value = Value::Brep(Arc::new(b));
     let faces = run(K::ExactBrepFaces, &[&value, &Value::Number(-1.)], &go).unwrap();
     assert_eq!(faces.len(), count);
-    assert!(faces.iter().all(|v| matches!(v, Value::Brep(b) if !b.body().is_mesh())));
+    assert!(
+        faces
+            .iter()
+            .all(|v| matches!(v, Value::Brep(b) if !b.body().is_mesh()))
+    );
     for i in [f64::NAN, f64::INFINITY, -2., 0.5, 100_000.] {
         let args = [&value, &Value::Number(i)];
         assert!(run(K::ExactBrepFaces, &args, &go).is_err());
@@ -70,7 +81,8 @@ fn curved_body_and_invalid_indices() {
 
 #[test]
 fn registration_and_serialization() {
-    for kind in [K::ExactBrepFaces,
+    for kind in [
+        K::ExactBrepFaces,
         K::ExactBrepVertices,
         K::ExactBrepFaceEdges,
         K::ExactBrepFaceNeighbors,
@@ -78,7 +90,8 @@ fn registration_and_serialization() {
         K::ExactRemoveFace,
         K::ExactHealFace,
         K::ExactUntrimFace,
-        K::ExactReverseSheet] {
+        K::ExactReverseSheet,
+    ] {
         assert!(K::all().contains(&kind));
         assert!(nodes::nurbs_nodes::is_kind(kind));
         let encoded = serde_json::to_string(&kind).unwrap();

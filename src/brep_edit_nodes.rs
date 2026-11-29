@@ -32,7 +32,9 @@ pub fn run(kind: K, a: &[&Value], stop: Stop) -> R<Vec<Value>> {
             let index = num(a, 1)?;
             let indices = if index == -1. {
                 if b.face_count() > 64 {
-                    return Err("一度に分解できる面は64面までです。面番号で選択してください。".into());
+                    return Err(
+                        "一度に分解できる面は64面までです。面番号で選択してください。".into(),
+                    );
                 }
                 0..b.face_count()
             } else {
@@ -67,7 +69,10 @@ pub fn run(kind: K, a: &[&Value], stop: Stop) -> R<Vec<Value>> {
                     topo::face_neighbors(body, i)
                 }
             })?;
-            Ok(indices.into_iter().map(|v| Value::Number(v as f64)).collect())
+            Ok(indices
+                .into_iter()
+                .map(|v| Value::Number(v as f64))
+                .collect())
         }
         K::ExactBrepTopologyClosed => Ok(vec![Value::Number(f64::from(u8::from(kernel(
             "B-rep 位相閉鎖チェック",
@@ -76,15 +81,24 @@ pub fn run(kind: K, a: &[&Value], stop: Stop) -> R<Vec<Value>> {
         )?)))]),
         K::ExactRemoveFace => {
             let i = face_index(b, num(a, 1)?)?;
-            output(kernel("B-rep 面除去", stop, || sk::remove_faces(body, &[i]))?, stop)
+            output(
+                kernel("B-rep 面除去", stop, || sk::remove_faces(body, &[i]))?,
+                stop,
+            )
         }
         K::ExactHealFace => {
             let i = face_index(b, num(a, 1)?)?;
-            if !kernel("修復前の位相検査", stop, || topo::topology_closed(body))? {
+            if !kernel("修復前の位相検査", stop, || {
+                topo::topology_closed(body)
+            })? {
                 return Err("修復付き削除には位相的に閉じた B-rep が必要です。".into());
             }
-            let result = kernel("B-rep 面削除・修復", stop, || sk::delete_faces(body, &[i]))?;
-            if !kernel("修復後の位相検査", stop, || topo::topology_closed(&result))? {
+            let result = kernel("B-rep 面削除・修復", stop, || {
+                sk::delete_faces(body, &[i])
+            })?;
+            if !kernel("修復後の位相検査", stop, || {
+                topo::topology_closed(&result)
+            })? {
                 return Err("修復結果の位相が閉じていません。入力は変更していません。".into());
             }
             output(result, stop)
@@ -92,9 +106,12 @@ pub fn run(kind: K, a: &[&Value], stop: Stop) -> R<Vec<Value>> {
         K::ExactUntrimFace => {
             let i = face_index(b, num(a, 1)?)?;
             let outer = num(a, 2)? != 0.;
-            output(kernel("B-rep トリム解除", stop, || {
-                sk::untrim(body, i, sk::UntrimHoles::All, outer, false)
-            })?, stop)
+            output(
+                kernel("B-rep トリム解除", stop, || {
+                    sk::untrim(body, i, sk::UntrimHoles::All, outer, false)
+                })?,
+                stop,
+            )
         }
         K::ExactReverseSheet => output(
             kernel("B-rep 法線反転", stop, || sk::reverse_faces(body, &[]))?,

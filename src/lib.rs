@@ -1,6 +1,7 @@
 pub mod annotations;
 mod bio_patterns;
 mod biomorph;
+pub mod brep_edit_nodes;
 pub mod cluster;
 pub mod compatibility;
 pub mod compute;
@@ -23,7 +24,6 @@ pub mod gh_nodes;
 pub mod ghx;
 pub mod graph_api;
 pub mod import;
-pub mod brep_edit_nodes;
 pub mod kernel_bridge;
 pub mod kernel_ops;
 pub mod latest_channel;

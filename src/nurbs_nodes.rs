@@ -654,7 +654,11 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             "選択面の穴を解除し、必要なら外周を復元します。Untrim a selected face; optional outer parameter span.",
             "brep untrim face trim トリム 解除",
             Brep,
-            [B, i("face", "面番号", 0., 0., 19999.), i("outer", "外側も復元 (1=はい)", 0., 0., 1.)]
+            [
+                B,
+                i("face", "面番号", 0., 0., 19999.),
+                i("outer", "外側も復元 (1=はい)", 0., 0., 1.)
+            ]
         ),
         K::ExactReverseSheet => spec!(
             "B-rep シート法線反転",

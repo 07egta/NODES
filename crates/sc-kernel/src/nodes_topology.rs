@@ -56,13 +56,7 @@ pub fn face_neighbors(body: &Body, index: usize) -> Result<Vec<usize>> {
     body.require_brep("B-rep face neighbors")?;
     let face = body.solid.face_iter().nth(index).ok_or_else(|| KernelError::Invalid(format!("no face {index}")))?;
     let edges: HashSet<_> = face.edge_iter().map(|e| e.id()).collect();
-    Ok(body
-        .solid
-        .face_iter()
-        .enumerate()
-        .filter(|(i, f)| *i != index && f.edge_iter().any(|e| edges.contains(&e.id())))
-        .map(|(i, _)| i)
-        .collect())
+    Ok(body.solid.face_iter().enumerate().filter(|(i, f)| *i != index && f.edge_iter().any(|e| edges.contains(&e.id()))).map(|(i, _)| i).collect())
 }
 
 /// Native shell closure and consistent orientation, not a geometric certificate.

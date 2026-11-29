@@ -104,6 +104,7 @@ mod outline;
 mod outline_tests;
 mod par;
 pub use par::{for_each_on_threads, map_on_threads, map_with_local_pools};
+pub mod nodes_topology;
 #[cfg(test)]
 mod pinch_tests;
 mod planar_faces;
@@ -153,7 +154,6 @@ mod touching_walls;
 mod tspline;
 #[cfg(test)]
 mod untouched_faces_tests;
-pub mod nodes_topology;
 pub mod watch;
 mod whole_face;
 
