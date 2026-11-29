@@ -78,3 +78,80 @@ fn repeated_iges_exchange_preserves_closed_solid() {
         assert!((m.volume - 24_000.).abs() / 24_000. < 1e-6);
     }
 }
+
+#[test]
+fn step_document_retains_assembly_placements_and_colour() {
+    use solidcraft_kernel::{ExportBody, ExportProduct, StepHeader, step_export_products};
+    let body = kb::box_solid(20., 30., 40., &go).unwrap();
+    let placement = |x: f64| {
+        [
+            [1., 0., 0., 0.],
+            [0., 1., 0., 0.],
+            [0., 0., 1., 0.],
+            [x, 0., 0., 1.],
+        ]
+    };
+    let products = [
+        ExportProduct {
+            name: "Assembly".into(),
+            bodies: vec![],
+            children: vec![
+                (1, placement(10.), "First".into()),
+                (1, placement(90.), "Second".into()),
+            ],
+        },
+        ExportProduct {
+            name: "Part".into(),
+            bodies: vec![ExportBody {
+                name: "Coloured box".into(),
+                body: body.body(),
+                color: Some([0.2, 0.4, 0.6]),
+            }],
+            children: vec![],
+        },
+    ];
+    let text = step_export_products(&products, 0, &StepHeader::default()).unwrap();
+    let doc = kb::step_import_document(&text, &go).unwrap();
+    assert_eq!(doc.tree.len(), 1);
+    assert_eq!(doc.tree[0].children.len(), 2);
+    assert_eq!(doc.bodies.len(), 2);
+    for item in &doc.bodies {
+        let color = item.color.unwrap();
+        assert!((color[0] - 0.2).abs() < 1e-6);
+        assert!((color[1] - 0.4).abs() < 1e-6);
+        assert!((color[2] - 0.6).abs() < 1e-6);
+        assert_eq!(item.name, "Coloured box");
+    }
+    let mut centers: Vec<f64> = doc
+        .bodies
+        .iter()
+        .map(|b| solidcraft_kernel::measure(&b.body).unwrap().centroid.x)
+        .collect();
+    centers.sort_by(f64::total_cmp);
+    assert!((centers[0] - 10.).abs() < 1e-6);
+    assert!((centers[1] - 90.).abs() < 1e-6);
+}
+
+#[test]
+fn iges_body_colour_survives_export() {
+    let body = kb::box_solid(20., 30., 40., &go).unwrap();
+    let body = kb::BrepValue::new(body.body().clone().with_color(Some([0.2, 0.4, 0.6])), &go)
+        .unwrap();
+    let text = kb::iges_export(&[&body], &go).unwrap();
+    let doc = kb::iges_import_document(&text, &go).unwrap();
+    let color = doc.bodies[0].color.unwrap();
+    for (actual, expected) in color.into_iter().zip([0.2, 0.4, 0.6]) {
+        assert!((actual - expected).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn step_centimetres_are_normalized_to_millimetres() {
+    // Same numeric coordinates, but a different declared length unit.
+    let text = box_step();
+    let converted = text.replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)");
+    assert_ne!(text, converted);
+    let doc = kb::step_import_document(&converted, &go).unwrap();
+    let m = solidcraft_kernel::measure(&doc.bodies[0].body).unwrap();
+    assert!((m.volume - 24_000_000.).abs() / 24_000_000. < 1e-6);
+}
