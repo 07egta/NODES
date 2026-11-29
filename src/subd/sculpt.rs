@@ -151,6 +151,16 @@ impl Cage {
             feed(u64::from(a));
             feed(u64::from(b));
         }
+        // Keep legacy fingerprints byte-for-byte when no finite tags are present.
+        if !self.semi_sharp.is_empty() {
+            feed(2);
+            feed(self.semi_sharp.len() as u64);
+            for (&(a, b), &weight) in &self.semi_sharp {
+                feed(u64::from(a));
+                feed(u64::from(b));
+                feed(weight.to_bits());
+            }
+        }
         hash
     }
 
@@ -231,7 +241,9 @@ impl Cage {
             neighbors[a].push((b, length));
             neighbors[b].push((a, length));
             if matches!(brush.action, BrushAction::Relax { .. })
-                && (count == 1 || self.creases.contains(&(a as u32, b as u32)))
+                && (count == 1
+                    || self.creases.contains(&(a as u32, b as u32))
+                    || self.semi_sharp.contains_key(&(a as u32, b as u32)))
             {
                 fixed[a] = true;
                 fixed[b] = true;
