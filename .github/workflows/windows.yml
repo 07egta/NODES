@@ -137,7 +137,9 @@ jobs:
       - name: Test archive helper on Windows
         run: |
           python scripts/test_release_archive.py
+          if ($LASTEXITCODE -ne 0) { throw "Archive self-tests failed" }
           python scripts/test_release_evidence.py
+          if ($LASTEXITCODE -ne 0) { throw "Evidence self-tests failed" }
       - name: Audit exact Windows checkout dependency declarations
         shell: pwsh
         run: |
