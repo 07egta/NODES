@@ -1,4 +1,4 @@
-use nodes::cluster::ClusterDef;
+use nodes::cluster::{ClusterDef, ClusterPort};
 use nodes::diagnostics::{
     MAX_DIAGNOSTIC_MESSAGE_BYTES, MAX_REPORTED_AFFECTED, MAX_REPORTED_ROOTS, NodeFailure, diagnose,
 };
@@ -186,6 +186,7 @@ fn graph_validation_errors_do_not_invent_node_causality() {
 fn unused_cluster_inputs_do_not_hide_an_internal_or_missing_definition_failure() {
     let mut inner = Graph::default();
     let internal = failing_divide(&mut inner);
+    let unused = add(&mut inner, NodeKind::Number);
     let mut graph = Graph::default();
     let outer_root = failing_divide(&mut graph);
     let cluster = add(&mut graph, NodeKind::Cluster);
@@ -193,11 +194,16 @@ fn unused_cluster_inputs_do_not_hide_an_internal_or_missing_definition_failure()
         id: 10,
         name: "内部の割り算".into(),
         graph: inner,
-        inputs: Vec::new(),
+        inputs: vec![ClusterPort {
+            node: unused,
+            key: "value".into(),
+            label: "入力 1".into(),
+            additional_targets: vec![],
+        }],
         output: internal,
     });
     graph.node_mut(cluster).unwrap().cluster = Some(10);
-    graph.connect(outer_root, cluster, "in7").unwrap();
+    graph.connect(outer_root, cluster, "in0").unwrap();
     let evaluation = Evaluator::default().evaluate(&graph, &|| false);
     let report = diagnose(&graph, &evaluation);
     assert_eq!(ids(&report.root_failures), vec![outer_root, cluster]);
