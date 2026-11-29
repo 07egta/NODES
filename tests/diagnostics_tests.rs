@@ -210,6 +210,7 @@ fn unused_cluster_inputs_do_not_hide_an_internal_or_missing_definition_failure()
     assert!(report.blocked_nodes.is_empty());
     assert!(report.root_failures[1].message.contains("内部の割り算"));
 
+    graph.node_mut(cluster).unwrap().inputs.clear();
     graph.node_mut(cluster).unwrap().cluster = None;
     let missing = diagnose(&graph, &Evaluator::default().evaluate(&graph, &|| false));
     assert_eq!(ids(&missing.root_failures), vec![outer_root, cluster]);
