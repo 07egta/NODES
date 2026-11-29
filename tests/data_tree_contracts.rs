@@ -501,9 +501,7 @@ fn matching_reference_branch_limit_combination_budget_and_cancellation() {
             .all(|v| v.as_slice() == [Value::Number(7.)])
     );
     let too_many = Tree {
-        branches: (0..=MAX_ITEMS)
-            .map(|i| (vec![i as u32], vec![]))
-            .collect(),
+        branches: (0..=MAX_ITEMS).map(|i| (vec![i as u32], vec![])).collect(),
     };
     assert!(data_tree::match_reference(&[too_many], MatchMode::Longest, &|| false).is_err());
 
@@ -519,7 +517,10 @@ fn matching_reference_branch_limit_combination_budget_and_cancellation() {
     assert!(data_tree::match_reference(&[a, b], MatchMode::Cross, &|| false).is_err());
 
     let calls = Cell::new(0);
-    let inputs = [Tree::single(Value::Number(1.)), Tree::single(Value::Number(2.))];
+    let inputs = [
+        Tree::single(Value::Number(1.)),
+        Tree::single(Value::Number(2.)),
+    ];
     let cancelled = data_tree::match_reference(&inputs, MatchMode::Longest, &|| {
         calls.set(calls.get() + 1);
         calls.get() == 3
@@ -548,8 +549,7 @@ fn matching_reference_preflights_per_stream_and_combined_geometry_weight() {
         assert_eq!(ok[0].item_count(), 1_499);
         assert_eq!(ok[0].weight(), 1_499_002);
         assert!(
-            data_tree::match_reference(&[shape.clone(), driver(1_500)], mode, &|| false)
-                .is_err()
+            data_tree::match_reference(&[shape.clone(), driver(1_500)], mode, &|| false).is_err()
         );
         assert!(
             data_tree::match_reference(
@@ -607,4 +607,3 @@ fn reversal_at_item_limit_keeps_paths_empty_branches_and_shared_geometry() {
     ));
     assert_eq!(data_tree::reverse(&result).unwrap(), input);
 }
-
