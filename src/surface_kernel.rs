@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+mod adaptive;
+pub use adaptive::AdaptiveMesh;
+
 pub type Point3 = [f64; 3];
 type R<T> = Result<T, String>;
 const MAX_CONTROL: usize = 32;
@@ -1138,41 +1141,13 @@ impl Surface {
         // Mandatory knot lines preserve corners and derivative discontinuities.
         // Retain distinct knots, but omit a uniform sample extremely close to a knot
         // so roundoff cannot introduce an accidental near-zero display cell.
-        let samples = |steps: usize, knots: &[f64], degree: usize, count: usize| {
-            let mut values = vec![0., 1.];
-            if !knots.is_empty() {
-                let lo = knots[degree];
-                let hi = knots[count];
-                values.extend(
-                    knots
-                        .iter()
-                        .filter(|k| **k > lo && **k < hi)
-                        .map(|k| (k - lo) / (hi - lo)),
-                );
-                values.sort_by(f64::total_cmp);
-                values.dedup();
-            }
-            let mandatory = values.clone();
-            for i in 1..steps {
-                let t = i as f64 / steps as f64;
-                if !mandatory
-                    .iter()
-                    .any(|k| (t - k).abs() <= 32. * f64::EPSILON)
-                {
-                    values.push(t);
-                }
-            }
-            values.sort_by(f64::total_cmp);
-            values.dedup();
-            values
-        };
         let (mut us, mut vs) = match &self.0 {
             Geometry::Plane(_) => (vec![0., 1.], vec![0., 1.]),
             Geometry::Nurbs(n) => (
-                samples(nu, &n.ku, n.pu, n.nu),
-                samples(nv, &n.kv, n.pv, n.nv),
+                adaptive::seed(nu, &n.ku, n.pu, n.nu),
+                adaptive::seed(nv, &n.kv, n.pv, n.nv),
             ),
-            _ => (samples(nu, &[], 0, 0), samples(nv, &[], 0, 0)),
+            _ => (adaptive::seed(nu, &[], 0, 0), adaptive::seed(nv, &[], 0, 0)),
         };
         let (nu, nv) = (us.len() - 1, vs.len() - 1);
         if pu {
