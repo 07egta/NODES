@@ -599,9 +599,9 @@ pub(crate) fn evaluate_node(
             cancel,
         );
     }
-    // The 式 node parses its text once; every list item then reuses the parsed formula.
+    // Compile the 式 node once; every list item reuses the checked scalar IR.
     let formula = if node.kind == NodeKind::Expression {
-        Some(crate::expr::parse(&node.script)?)
+        Some(crate::expr::CompiledExpr::compile(&node.script)?)
     } else {
         None
     };
