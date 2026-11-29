@@ -94,6 +94,7 @@ pub struct StlExportUi {
     pending_export: Option<ExportKey>,
     stored: StoredSettings,
     config: Option<PathBuf>,
+    settings_loaded: bool,
     project_destination: Option<PathBuf>,
     last_files: Vec<PathBuf>,
     status: Option<(String, bool)>,
@@ -108,9 +109,6 @@ impl Default for StlExportUi {
 
 impl StlExportUi {
     pub fn new() -> Self {
-        let config = config_path();
-        let mut stored = config.as_deref().map(load_stored).unwrap_or_default();
-        stored.last_base_file = None;
         Self {
             open: false,
             mode: SourceMode::Output,
@@ -118,8 +116,9 @@ impl StlExportUi {
             repair: None,
             analysis: None,
             pending_export: None,
-            stored,
-            config,
+            stored: StoredSettings::default(),
+            config: None,
+            settings_loaded: false,
             project_destination: None,
             last_files: Vec::new(),
             status: None,
@@ -127,11 +126,30 @@ impl StlExportUi {
         }
     }
 
+    /// Defer filesystem access until the first export operation, not app startup.
+    fn ensure_settings(&mut self) {
+        if self.settings_loaded {
+            return;
+        }
+        self.load_settings_from(config_path());
+    }
+
+    fn load_settings_from(&mut self, config: Option<PathBuf>) {
+        if self.settings_loaded {
+            return;
+        }
+        self.stored = config.as_deref().map(load_stored).unwrap_or_default();
+        self.stored.last_base_file = None;
+        self.config = config;
+        self.settings_loaded = true;
+    }
+
     pub fn is_open(&self) -> bool {
         self.open
     }
 
     pub fn open_dialog(&mut self) {
+        self.ensure_settings();
         self.open = true;
         self.status = None;
     }
@@ -142,6 +160,7 @@ impl StlExportUi {
     }
 
     pub fn set_slicer(&mut self, path: PathBuf) {
+        self.ensure_settings();
         self.stored.slicer_exe = Some(path);
         self.persist();
         self.say("スライサーを登録しました。", false);
@@ -260,6 +279,7 @@ impl StlExportUi {
     }
 
     fn pick_request(&mut self, sources: &StlSources) -> Option<UiRequest> {
+        self.ensure_settings();
         self.cancel_picker();
         match self.export_key(sources) {
             Ok(key) => self.pending_export = Some(key),
@@ -351,6 +371,7 @@ impl StlExportUi {
     }
 
     fn remember_destination(&mut self, base: &Path) {
+        self.ensure_settings();
         self.stored.last_dir = base.parent().map(Path::to_path_buf);
         self.project_destination = Some(base.to_path_buf());
         self.persist();
@@ -386,6 +407,7 @@ impl StlExportUi {
     }
 
     fn open_slicer(&mut self, sources: &StlSources) -> Option<UiRequest> {
+        self.ensure_settings();
         let Some(file) = self.last_files.first().cloned() else {
             self.say("先に書き出してから開いてください。", true);
             return None;
@@ -767,6 +789,43 @@ mod tests {
     }
 
     #[test]
+    fn export_settings_are_lazy_and_loaded_only_once() {
+        let mut dialog = StlExportUi::new();
+        assert!(!dialog.settings_loaded);
+        assert!(dialog.config.is_none());
+        dialog.project_changed();
+        dialog.cancel_picker();
+        assert!(!dialog.is_open());
+        assert!(dialog.take_notice().is_none());
+        assert!(!dialog.settings_loaded);
+
+        let serial = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir()
+            .join(format!("nodes-export-lazy-{}-{serial}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let config = dir.join("settings.json");
+        let saved = StoredSettings {
+            last_dir: Some(dir.clone()),
+            last_base_file: Some(dir.join("old.stl")),
+            ..Default::default()
+        };
+        save_stored(&config, &saved).unwrap();
+        dialog.load_settings_from(Some(config.clone()));
+        assert!(dialog.settings_loaded);
+        assert_eq!(dialog.stored.last_dir.as_deref(), Some(dir.as_path()));
+        assert!(dialog.stored.last_base_file.is_none());
+
+        save_stored(&config, &StoredSettings::default()).unwrap();
+        dialog.open_dialog();
+        dialog.project_changed();
+        assert_eq!(dialog.stored.last_dir.as_deref(), Some(dir.as_path()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn selection_change_recomputes_dimensions_and_drops_old_repair() {
         let first = sources(1, 10.0);
         let second = sources(2, 20.0);
@@ -789,8 +848,7 @@ mod tests {
         let mut first = sources(1, 10.0);
         first.output_follows_selection = false;
         let mut dialog = StlExportUi::new();
-        dialog.config = None;
-        dialog.stored = StoredSettings::default();
+        dialog.load_settings_from(None);
         let serial = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
