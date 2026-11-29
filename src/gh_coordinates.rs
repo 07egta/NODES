@@ -38,7 +38,9 @@ pub fn is_kind(kind: K) -> bool {
 
 pub fn input_is_list(kind: K, index: usize) -> bool {
     match kind {
-        K::QuaternionMultiply | K::QuaternionSlerp | K::QuaternionDistance
+        K::QuaternionMultiply
+        | K::QuaternionSlerp
+        | K::QuaternionDistance
         | K::QuaternionRotatePoints => index < 2,
         K::QuaternionUnitize | K::QuaternionInverse | K::QuaternionToYawPitchRoll => index == 0,
         _ => false,
@@ -120,10 +122,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             "Hamilton積 A×B。単位回転では先にB、次にAを適用します。",
             "quaternion multiply hamilton product composition 四元数 積 合成",
             Number,
-            [
-                g("a", "A [w,x,y,z]", Number),
-                g("b", "B [w,x,y,z]", Number)
-            ]
+            [g("a", "A [w,x,y,z]", Number), g("b", "B [w,x,y,z]", Number)]
         ),
         K::QuaternionSlerp => spec!(
             "四元数 SLERP",
@@ -143,10 +142,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             "2姿勢の最短回転角を0～180度で返します。qと-qは同一姿勢です。",
             "quaternion angular distance rotation 四元数 距離 角度",
             Number,
-            [
-                g("a", "A [w,x,y,z]", Number),
-                g("b", "B [w,x,y,z]", Number)
-            ]
+            [g("a", "A [w,x,y,z]", Number), g("b", "B [w,x,y,z]", Number)]
         ),
         K::QuaternionRotatePoints => spec!(
             "四元数で点群を回転",
@@ -285,8 +281,18 @@ fn slerp(a: Q, b: Q, t: f64) -> Result<Q, String> {
 
 fn distance(a: Q, b: Q) -> Result<f64, String> {
     let (a, b) = shortest_pair(a, b)?;
-    let diff = a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f64>().sqrt();
-    let sum = a.iter().zip(b).map(|(x, y)| (x + y).powi(2)).sum::<f64>().sqrt();
+    let diff = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| (x - y).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    let sum = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| (x + y).powi(2))
+        .sum::<f64>()
+        .sqrt();
     Ok((4. * diff.atan2(sum)).to_degrees().clamp(0., 180.))
 }
 
@@ -306,7 +312,10 @@ fn to_ypr(q: Q) -> Result<P, String> {
     let cp = r00.hypot(r10);
     let pitch = (-r20).atan2(cp);
     let (yaw, roll) = if cp > 1e-12 {
-        (r10.atan2(r00), (2. * (y * z + w * x)).atan2(1. - 2. * (x * x + y * y)))
+        (
+            r10.atan2(r00),
+            (2. * (y * z + w * x)).atan2(1. - 2. * (x * x + y * y)),
+        )
     } else {
         let r01 = 2. * (x * y - w * z);
         let r11 = 1. - 2. * (x * x + z * z);
@@ -318,10 +327,18 @@ fn to_ypr(q: Q) -> Result<P, String> {
 fn coordinates(p: P, spherical: bool) -> P {
     let [x, y, z] = p;
     let rho = x.hypot(y);
-    let az = if rho == 0. { 0. } else { y.atan2(x).to_degrees() };
+    let az = if rho == 0. {
+        0.
+    } else {
+        y.atan2(x).to_degrees()
+    };
     if spherical {
         let r = rho.hypot(z);
-        let el = if r == 0. { 0. } else { z.atan2(rho).to_degrees() };
+        let el = if r == 0. {
+            0.
+        } else {
+            z.atan2(rho).to_degrees()
+        };
         [az, el, r]
     } else {
         [az, rho, z]
@@ -400,7 +417,12 @@ pub fn run_list(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<Value>, String> {
     cancelled(cancel)?;
-    let list = |index: usize| lists.get(index).copied().ok_or_else(|| "入力がありません。".to_string());
+    let list = |index: usize| {
+        lists
+            .get(index)
+            .copied()
+            .ok_or_else(|| "入力がありません。".to_string())
+    };
     let scalar = |index| one(list(index)?)?.number();
     let q = |index| read_q(list(index)?);
     match kind {
@@ -427,22 +449,16 @@ pub fn run_list(
     }
 }
 
-pub fn run_item(
-    kind: K,
-    a: &[&Value],
-    cancel: &dyn Fn() -> bool,
-) -> Result<Vec<Value>, String> {
+pub fn run_item(kind: K, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
     cancelled(cancel)?;
     let p = match kind {
         K::PointToCylindrical | K::PointToSpherical => {
             let value = a.first().copied().ok_or("点がありません。")?;
             coordinates(pt(value)?, kind == K::PointToSpherical)
         }
-        K::PlaneEquationAxis => equation_axis(
-            [num(a, 0)?, num(a, 1)?, num(a, 2)?],
-            num(a, 3)?,
-            num(a, 4)?,
-        )?,
+        K::PlaneEquationAxis => {
+            equation_axis([num(a, 0)?, num(a, 1)?, num(a, 2)?], num(a, 3)?, num(a, 4)?)?
+        }
         _ => return Err("未知の座標ノードです。".into()),
     };
     Ok(vec![point_output(p)?])
@@ -471,7 +487,10 @@ mod tests {
     fn scaled_inverse_and_zero_rejection() {
         let q = [2., 3., -4., 5.];
         near(mul(q, inverse(q).unwrap()), [1., 0., 0., 0.]);
-        near(unit([1e300, 1e300, 0., 0.]).unwrap(), [0.5_f64.sqrt(), 0.5_f64.sqrt(), 0., 0.]);
+        near(
+            unit([1e300, 1e300, 0., 0.]).unwrap(),
+            [0.5_f64.sqrt(), 0.5_f64.sqrt(), 0., 0.],
+        );
         assert!(unit([0.; 4]).is_err());
         assert!(inverse([0.; 4]).is_err());
         assert!(axis_angle([0.; 3], 90.).is_err());
@@ -523,7 +542,11 @@ mod tests {
         );
         assert!(run_list(K::QuaternionUnitize, &[&identity[..3]], &|| false).is_err());
         assert!(run_list(K::QuaternionUnitize, &[&identity], &|| true).is_err());
-        assert!(run_list(K::QuaternionRotatePoints, &[&identity, &[]], &|| false).unwrap().is_empty());
+        assert!(
+            run_list(K::QuaternionRotatePoints, &[&identity, &[]], &|| false)
+                .unwrap()
+                .is_empty()
+        );
         for &kind in K::all() {
             assert_eq!(is_kind(kind), spec(kind).is_some());
         }
