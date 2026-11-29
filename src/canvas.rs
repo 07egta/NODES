@@ -1242,8 +1242,8 @@ impl GraphCanvas {
             for (index, spec) in n.kind.spec().inputs.iter().enumerate() {
                 let ip = input_pos(n, index, rect, p.pan, p.zoom);
                 let linked = n.inputs.contains_key(spec.key);
-                let status = active_source
-                    .map(|(_, source)| wire_status(source, &blocked, n.id, spec));
+                let status =
+                    active_source.map(|(_, source)| wire_status(source, &blocked, n.id, spec));
                 let can = status.map(|status| status == WireStatus::Compatible);
                 let port_col = if can == Some(false) {
                     theme::muted()
@@ -1482,9 +1482,7 @@ impl GraphCanvas {
                     } else {
                         out.error = Some(target.status.message().into());
                     }
-                } else if !card_under
-                    && let Some(at) = pointer.filter(|pos| rect.contains(*pos))
-                {
+                } else if !card_under && let Some(at) = pointer.filter(|pos| rect.contains(*pos)) {
                     out.drop_wire = Some((from, to_world(at, rect, p.pan, p.zoom)));
                 }
             }
@@ -2208,9 +2206,7 @@ mod premium_tests {
         let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(700., 400.));
         let point = input_pos(p.graph.node(first).unwrap(), 0, rect, p.pan, p.zoom);
         let blocked = BTreeSet::from([source]);
-        let find = |p: &Project, pos| {
-            nearest_wire_target(p, rect, pos, DataType::Mesh, &blocked)
-        };
+        let find = |p: &Project, pos| nearest_wire_target(p, rect, pos, DataType::Mesh, &blocked);
         let target = find(&p, point).unwrap();
         assert_eq!(target.node, first);
         assert_eq!(target.key, "a");
