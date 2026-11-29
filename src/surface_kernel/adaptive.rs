@@ -25,7 +25,7 @@ struct Grid {
     stride: usize,
 }
 
-fn seed(steps: usize, knots: &[f64], degree: usize, count: usize) -> Vec<f64> {
+pub(super) fn seed(steps: usize, knots: &[f64], degree: usize, count: usize) -> Vec<f64> {
     let mut values = vec![0., 1.];
     if !knots.is_empty() {
         let (lo, hi) = (knots[degree], knots[count]);
@@ -41,7 +41,10 @@ fn seed(steps: usize, knots: &[f64], degree: usize, count: usize) -> Vec<f64> {
     let mandatory = values.clone();
     for i in 1..steps {
         let t = i as f64 / steps as f64;
-        if !mandatory.iter().any(|k| (t - k).abs() <= 32. * f64::EPSILON) {
+        if !mandatory
+            .iter()
+            .any(|k| (t - k).abs() <= 32. * f64::EPSILON)
+        {
             values.push(t);
         }
     }
@@ -150,7 +153,9 @@ fn triangle_normal(p: [Point3; 3]) -> Option<Point3> {
 
 fn interpolate<const N: usize>(p: [[f64; N]; 3], w: [f64; 3]) -> [f64; N] {
     // Anchor at p[0] to avoid summing large absolute coordinates.
-    std::array::from_fn(|k| p[0][k] + w[1] * (p[1][k] - p[0][k]) + w[2] * (p[2][k] - p[0][k]))
+    std::array::from_fn(|k| {
+        p[0][k] + w[1] * (p[1][k] - p[0][k]) + w[2] * (p[2][k] - p[0][k])
+    })
 }
 
 impl Probes<'_> {
@@ -174,7 +179,7 @@ impl Probes<'_> {
             [0.2, 0.6, 0.2],
             [0.2, 0.2, 0.6],
         ] {
-            let sample = self.evaluate(interpolate(uv, w))?;
+            let sample = self.evaluate(interpolate(uv, w).map(|t| t.clamp(0., 1.)))?;
             error.deviation = error.deviation.max(norm(sub(sample.point, interpolate(p, w))));
             if check_normal && w.iter().all(|&x| x > 0.) {
                 let exact = match &self.surface.0 {
