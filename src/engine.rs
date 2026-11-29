@@ -930,6 +930,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         k if crate::curve_nodes::is_curve_kind(k) => crate::curve_nodes::run_item(k, a, cancel),
         k if crate::gh_gaps::is_kind(k) => crate::gh_gaps::run_item(k, a, cancel),
         k if crate::gh_gaps2::is_item_kind(k) => crate::gh_gaps2::run_item(k, a, cancel),
+        k if crate::gh_params_mesh::is_kind(k) => crate::gh_params_mesh::run_item(k, a, cancel),
         k if crate::nurbs_nodes::is_kind(k) => crate::nurbs_nodes::run(k, a, cancel),
         k if crate::bio_patterns::is_kind(k) => crate::bio_patterns::run_item(k, a, cancel),
         k if crate::matter::is_kind(k) => crate::matter::run(k, a, cancel),
