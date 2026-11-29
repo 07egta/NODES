@@ -8,25 +8,16 @@ fn parameters() -> [f64; 9] {
 }
 
 fn repeated_knots() -> mt::KnotVec {
-    mt::KnotVec::from(vec![
-        0.0, 0.0, 0.0, 0.0, 0.25, 0.5, 0.5, 0.75, 1.0, 1.0, 1.0, 1.0,
-    ])
+    mt::KnotVec::from(vec![0.0, 0.0, 0.0, 0.0, 0.25, 0.5, 0.5, 0.75, 1.0, 1.0, 1.0, 1.0])
 }
 
 fn close(actual: f64, expected: f64) {
-    assert!(
-        (actual - expected).abs() <= 1e-12 * expected.abs().max(1.0),
-        "{actual} != {expected}"
-    );
+    assert!((actual - expected).abs() <= 1e-12 * expected.abs().max(1.0), "{actual} != {expected}");
 }
 
 #[test]
 fn sparse_window_reconstructs_dense_basis() {
-    for knots in [
-        repeated_knots(),
-        mt::KnotVec::uniform_knot(3, 200),
-        mt::KnotVec::from(vec![0.0, 0.1, 0.1000001, 0.4, 0.8, 1.0]),
-    ] {
+    for knots in [repeated_knots(), mt::KnotVec::uniform_knot(3, 200), mt::KnotVec::from(vec![0.0, 0.1, 0.1000001, 0.4, 0.8, 1.0])] {
         for degree in 0..=4 {
             for t in parameters() {
                 let dense = knots.bspline_basis_functions(degree, t);
@@ -109,10 +100,7 @@ fn rational_surface_positions_match_dense_homogeneous_sum() {
                 .collect()
         })
         .collect();
-    let surface = mt::NurbsSurface::new(mt::BSplineSurface::new(
-        (ku.clone(), kv.clone()),
-        rows.clone(),
-    ));
+    let surface = mt::NurbsSurface::new(mt::BSplineSurface::new((ku.clone(), kv.clone()), rows.clone()));
     for u in parameters() {
         for v in parameters() {
             let bu = ku.bspline_basis_functions(3, u);
@@ -142,11 +130,7 @@ fn rational_quadratic_quarter_circle() {
     let w = 0.5_f64.sqrt();
     let c = mt::NurbsCurve::new(mt::BSplineCurve::new(
         mt::KnotVec::bezier_knot(2),
-        vec![
-            mt::Vector4::new(1.0, 0.0, 0.0, 1.0),
-            mt::Vector4::new(w, w, 0.0, w),
-            mt::Vector4::new(0.0, 1.0, 0.0, 1.0),
-        ],
+        vec![mt::Vector4::new(1.0, 0.0, 0.0, 1.0), mt::Vector4::new(w, w, 0.0, w), mt::Vector4::new(0.0, 1.0, 0.0, 1.0)],
     ));
     for i in 0..=100 {
         let p = c.subs(f64::from(i) / 100.0);
