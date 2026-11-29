@@ -710,6 +710,12 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Affine transforms (append-only serialized IDs).
+    OrientFrames,
+    OrientDirectionAtPoints,
+    ProjectPlane,
+    ProjectAlongPlane,
+    BoxMapAxisAligned,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1253,6 +1259,11 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::OrientFrames,
+            Self::OrientDirectionAtPoints,
+            Self::ProjectPlane,
+            Self::ProjectAlongPlane,
+            Self::BoxMapAxisAligned,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {

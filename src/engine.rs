@@ -824,6 +824,11 @@ fn preflight_run(
         | NodeKind::Rotate
         | NodeKind::Scale
         | NodeKind::ScaleXyz
+        | NodeKind::OrientFrames
+        | NodeKind::OrientDirectionAtPoints
+        | NodeKind::ProjectPlane
+        | NodeKind::ProjectAlongPlane
+        | NodeKind::BoxMapAxisAligned
         | NodeKind::Twist
         | NodeKind::Wave => (shape(args)?.weight(), 1),
         // A mirror that keeps the original can double the shape.
