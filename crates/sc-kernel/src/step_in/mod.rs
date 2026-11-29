@@ -409,11 +409,21 @@ impl Reader {
                         let kind = ex.get(*item).map(|entity| entity.name());
                         if !matches!(
                             kind,
-                            Some("MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" | "FACETED_BREP" | "SHELL_BASED_SURFACE_MODEL" | "MAPPED_ITEM" | "AXIS2_PLACEMENT_3D")
+                            Some(
+                                "MANIFOLD_SOLID_BREP"
+                                    | "BREP_WITH_VOIDS"
+                                    | "FACETED_BREP"
+                                    | "SHELL_BASED_SURFACE_MODEL"
+                                    | "MAPPED_ITEM"
+                                    | "AXIS2_PLACEMENT_3D"
+                            )
                         ) {
                             unsupported_items += 1;
                             if unsupported_items <= 16 {
-                                self.warn(format!("shape representation #{id}: unsupported or missing item #{item} ({})", kind.unwrap_or("undefined entity")));
+                                self.warn(format!(
+                                    "shape representation #{id}: unsupported or missing item #{item} ({})",
+                                    kind.unwrap_or("undefined entity")
+                                ));
                             }
                         }
                     }

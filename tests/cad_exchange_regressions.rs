@@ -135,8 +135,8 @@ fn step_document_retains_assembly_placements_and_colour() {
 #[test]
 fn iges_body_colour_survives_export() {
     let body = kb::box_solid(20., 30., 40., &go).unwrap();
-    let body = kb::BrepValue::new(body.body().clone().with_color(Some([0.2, 0.4, 0.6])), &go)
-        .unwrap();
+    let body =
+        kb::BrepValue::new(body.body().clone().with_color(Some([0.2, 0.4, 0.6])), &go).unwrap();
     let text = kb::iges_export(&[&body], &go).unwrap();
     let doc = kb::iges_import_document(&text, &go).unwrap();
     let color = doc.bodies[0].color.unwrap();
