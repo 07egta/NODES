@@ -298,8 +298,21 @@ pub fn tool_button(
     show_label: bool,
 ) -> Response {
     if !theme::is_melt() {
-        let text = if show_label { label } else { "·" };
-        return ui.selectable_label(on, text).on_hover_text(tip);
+        if show_label {
+            return ui.selectable_label(on, label).on_hover_text(tip);
+        }
+        let response = ui.add_sized(
+            [28.0, 28.0],
+            egui::Button::new("").selected(on),
+        );
+        let icon_rect = Rect::from_center_size(response.rect.center(), egui::vec2(16.0, 16.0));
+        node_icons::draw(
+            ui.painter(),
+            icon_rect.expand(2.88),
+            tool.glyph(),
+            ui.style().interact(&response).fg_stroke.color,
+        );
+        return response.on_hover_text(tip);
     }
     let enabled = ui.is_enabled();
     let galley = show_label.then(|| {
