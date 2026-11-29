@@ -16,3 +16,13 @@
 ## 作業範囲
 従来の per-body 上限と 64 MiB 入出力サイズ制限に加え、交換ファイル全体のボディ数・面数・保持するプレビューメッシュの三角形数/頂点数を制限し、キャンセルを確認する。パーサー自身の内部割当てを制限するものではない。
 検証: ローカル環境に Rust toolchain がなく GitHub への直接 git 接続も DNS で失敗。GitHub connector で作業し、既存 CI を必須とする。初期状態は未検証。
+
+## 実装と検証
+- 1024 ボディ・10 万面を交換単位で上限とする。面数は preview 作成前に検査する。
+- import では保持する preview の合計を 60 万三角形・180 万頂点に制限する。超過時は部分結果を返さずエラーにする。最後の一体の tessellation の一時割当て、パーサーの内部、export の文字列の生成途中を制限するものではない。
+- export はシリアライズ前に body/face budget を確認する。既存の 64 MiB 出力検査は維持する。
+- #286 は同じ bridge ファイルの native closure / solid edit 部分を担当しているが STEP/IGES 節は変更していないため、変更箇所を分離した。
+- 上限は低メモリ機器を意識した暫定の安全ポリシー。実測による最適値ではなく、巨大な交換ファイルは分割が必要。
+- 追加した Rust テスト: 上限境界・整数 overflow・キャンセル・preview budget の失敗時不変性・STEP 複数立体の体積往復・STEP/IGES export の事前棄却。
+- 任意ベンチ: `cargo test --release --locked --test nurbs_kernel step_exchange_batch_benchmark -- --ignored --nocapture`。1/8/32 個の箱で export/import 時間、ファイルサイズ、三角形数を出力する。計測は未実行、速度向上は主張しない。
+- ローカル Rust の実行不可のため、fmt/check/clippy/test/build の成否は CI で判定する。

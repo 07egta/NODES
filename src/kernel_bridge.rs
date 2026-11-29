@@ -63,6 +63,11 @@ pub mod limits {
     pub const MAX_TRIANGLES: usize = 600_000;
     pub const MAX_FACETED_BOOLEAN_TRIANGLES: usize = 8_192;
     pub const MAX_STEP_BYTES: usize = 64 * 1024 * 1024;
+    /// Aggregate budgets for one STEP/IGES exchange, not per-body limits.
+    pub const MAX_EXCHANGE_BODIES: usize = 1024;
+    pub const MAX_EXCHANGE_FACES: usize = 100_000;
+    pub const MAX_EXCHANGE_TRIANGLES: usize = MAX_TRIANGLES;
+    pub const MAX_EXCHANGE_VERTICES: usize = MAX_TRIANGLES * 3;
     pub const MAX_COORDINATE: f64 = 1e6;
     pub const MAX_SAMPLES: usize = 20_000;
 }
@@ -1413,11 +1418,69 @@ pub fn translate(b: &BrepValue, d: P3, stop: Stop) -> R<BrepValue> {
 // STEP
 // ---------------------------------------------------------------------------------------------
 
+/// Check the complete exchange before starting expensive preview generation or writing.
+fn check_exchange_faces(faces: impl ExactSizeIterator<Item = usize>, stop: Stop) -> R<()> {
+    stopped(stop)?;
+    if faces.len() > limits::MAX_EXCHANGE_BODIES {
+        return Err(format!(
+            "交換ファイルの形状数が多すぎます（上限 {}）。",
+            limits::MAX_EXCHANGE_BODIES
+        ));
+    }
+    let mut total = 0usize;
+    for count in faces {
+        stopped(stop)?;
+        total = total.saturating_add(count);
+        if total > limits::MAX_EXCHANGE_FACES {
+            return Err(format!(
+                "交換ファイルの面数が多すぎます（上限 {}）。",
+                limits::MAX_EXCHANGE_FACES
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Bound the retained preview buffers across all imported bodies.
+#[derive(Default)]
+struct ExchangePreviewBudget {
+    triangles: usize,
+    vertices: usize,
+}
+
+impl ExchangePreviewBudget {
+    fn add(&mut self, triangles: usize, vertices: usize) -> R<()> {
+        let triangles = self.triangles.saturating_add(triangles);
+        let vertices = self.vertices.saturating_add(vertices);
+        if triangles > limits::MAX_EXCHANGE_TRIANGLES || vertices > limits::MAX_EXCHANGE_VERTICES {
+            return Err("交換ファイルの表示メッシュが大きすぎます。ファイルを分割してください。".into());
+        }
+        self.triangles = triangles;
+        self.vertices = vertices;
+        Ok(())
+    }
+}
+
+fn finish_exchange_import(bodies: Vec<Body>, stop: Stop) -> R<Vec<BrepValue>> {
+    check_exchange_faces(bodies.iter().map(Body::face_count), stop)?;
+    let mut result = Vec::with_capacity(bodies.len());
+    let mut budget = ExchangePreviewBudget::default();
+    for body in bodies {
+        stopped(stop)?;
+        let value = brep(body, stop)?;
+        budget.add(value.preview().triangles.len(), value.preview().vertices.len())?;
+        result.push(value);
+    }
+    stopped(stop)?;
+    Ok(result)
+}
+
 /// STEP AP242 text for the bodies (one part).
 pub fn step_export(bodies: &[&BrepValue], stop: Stop) -> R<String> {
     if bodies.is_empty() {
         return Err("書き出す B-rep がありません。".into());
     }
+    check_exchange_faces(bodies.iter().map(|b| b.face_count()), stop)?;
     let refs: Vec<&Body> = bodies.iter().map(|b| b.body()).collect();
     let text = kernel("STEP 書き出し", stop, || {
         sk::step_export(&refs, "NODES")
@@ -1433,6 +1496,7 @@ pub fn iges_export(bodies: &[&BrepValue], stop: Stop) -> R<String> {
     if bodies.is_empty() {
         return Err("書き出す B-rep がありません。".into());
     }
+    check_exchange_faces(bodies.iter().map(|b| b.face_count()), stop)?;
     let list: Vec<sk::ExportBody> = bodies
         .iter()
         .enumerate()
@@ -1473,11 +1537,7 @@ pub fn iges_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
                 .into(),
         );
     }
-    import
-        .bodies
-        .into_iter()
-        .map(|b| brep(b.body, stop))
-        .collect()
+    finish_exchange_import(import.bodies.into_iter().map(|b| b.body).collect(), stop)
 }
 
 /// Bodies read from STEP text.
@@ -1492,11 +1552,7 @@ pub fn step_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
     if import.bodies.is_empty() {
         return Err("STEP に読み込める立体がありませんでした。".into());
     }
-    import
-        .bodies
-        .into_iter()
-        .map(|b| brep(b.body, stop))
-        .collect()
+    finish_exchange_import(import.bodies.into_iter().map(|b| b.body).collect(), stop)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1982,4 +2038,39 @@ pub fn stitch_bodies(bodies: &[Body], stop: Stop) -> R<BrepValue> {
     let refs: Vec<&Body> = bodies.iter().collect();
     let body = kernel("縫い合わせ", stop, || sk::stitch(&refs, tol::STITCH))?;
     brep(body, stop)
+}
+
+#[cfg(test)]
+mod exchange_budget_tests {
+    use super::*;
+
+    #[test]
+    fn exchange_face_budget_is_inclusive_and_overflow_safe() {
+        let go = || false;
+        assert!(check_exchange_faces([limits::MAX_EXCHANGE_FACES].into_iter(), &go).is_ok());
+        assert!(
+            check_exchange_faces([limits::MAX_EXCHANGE_FACES, 1].into_iter(), &go).is_err()
+        );
+        assert!(check_exchange_faces([usize::MAX, 1].into_iter(), &go).is_err());
+        assert_eq!(
+            check_exchange_faces([1].into_iter(), &|| true),
+            Err(STOPPED.to_owned())
+        );
+    }
+
+    #[test]
+    fn aggregate_preview_budget_rejects_each_limit_without_mutation() {
+        let mut budget = ExchangePreviewBudget::default();
+        assert!(
+            budget
+                .add(limits::MAX_EXCHANGE_TRIANGLES, limits::MAX_EXCHANGE_VERTICES)
+                .is_ok()
+        );
+        assert!(budget.add(1, 0).is_err());
+        assert!(budget.add(0, 1).is_err());
+        assert!(budget.add(usize::MAX, usize::MAX).is_err());
+        assert_eq!(budget.triangles, limits::MAX_EXCHANGE_TRIANGLES);
+        assert_eq!(budget.vertices, limits::MAX_EXCHANGE_VERTICES);
+        assert!(budget.add(0, 0).is_ok());
+    }
 }
