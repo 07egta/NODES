@@ -16,6 +16,7 @@ pub mod gcode_job;
 pub mod gcode_nodes;
 pub mod generative;
 pub mod genesis;
+pub mod gh_coordinates;
 pub mod gh_gaps;
 pub mod gh_gaps2;
 pub mod gh_maths;
