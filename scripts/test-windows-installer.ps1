@@ -36,8 +36,11 @@ function Invoke-Setup([string]$Exe, [int]$Expected = 0) {
     $process = Start-Process -FilePath $Exe -ArgumentList '/S' -Wait -PassThru
     Assert-True ($process.ExitCode -eq $Expected) "Unexpected installer exit $($process.ExitCode): $Exe"
 }
-function Verify-Payload([string]$Directory) {
-    $manifest = Get-Content -LiteralPath (Join-Path $Directory 'MANIFEST.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+function Verify-Payload([string]$Directory, [string]$Setup) {
+    $expectedManifest = Join-Path (Split-Path -Parent $Setup) 'payload\MANIFEST.json'
+    $installedManifest = Join-Path $Directory 'MANIFEST.json'
+    Assert-True ((Get-FileHash -LiteralPath $expectedManifest).Hash -eq (Get-FileHash -LiteralPath $installedManifest).Hash) 'Installed manifest differs from build staging'
+    $manifest = Get-Content -LiteralPath $expectedManifest -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-True ($manifest.source -ceq $Source) 'Unexpected manifest source'
     foreach ($record in $manifest.files) {
         $path = Join-Path $Directory $record.path
@@ -58,8 +61,9 @@ function Verify-Registration([string]$Directory, [string]$Id) {
     Assert-True ((Get-ItemProperty -LiteralPath $key).InstallLocation -ieq $Directory) 'Wrong install location'
     Assert-True (Test-Path -LiteralPath $shortcut -PathType Leaf) 'Missing Start Menu shortcut'
 }
-function Verify-Removed([string]$Directory, [string]$Id) {
-    foreach ($name in @('NODES.exe', 'nodes-cli.exe', 'Uninstall.exe', 'MANIFEST.json')) {
+function Verify-Removed([string]$Directory, [string]$Id, [string]$Setup) {
+    $manifest = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $Setup) 'payload\MANIFEST.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($name in @($manifest.files.path) + @('Uninstall.exe', 'MANIFEST.json')) {
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $Directory $name))) "Uninstall left $name"
     }
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $arp "07egta.NODES.$Id"))) 'Uninstall registry remains'
@@ -77,12 +81,12 @@ $settingsHash = (Get-FileHash -LiteralPath $sentinel).Hash
 $projectHash = (Get-FileHash -LiteralPath $projectSentinel).Hash
 
 Invoke-Setup $FirstSetup
-Verify-Payload $first
+Verify-Payload $first $FirstSetup
 Verify-Association $first
 Verify-Registration $first $FirstId
 # Duplicate install must refuse to overwrite the first slot.
 Invoke-Setup $FirstSetup 2
-Verify-Payload $first
+Verify-Payload $first $FirstSetup
 $firstCli = Join-Path $first 'nodes-cli.exe'
 & python scripts/validate_cli_vase.py --cli $firstCli --request (Join-Path $first 'examples/interop/ai-vase.json') --output-dir (Join-Path $Evidence 'first-vase') --source-revision $Source --source-context 'installed test slot 1'
 Assert-True ($LASTEXITCODE -eq 0) 'Installed CLI workflow failed'
@@ -90,11 +94,11 @@ $actualProject = Join-Path $Evidence 'first-vase\vase-radius-36.morph'
 $actualHash = (Get-FileHash -LiteralPath $actualProject).Hash
 
 Invoke-Setup $SecondSetup
-Verify-Payload $second
+Verify-Payload $second $SecondSetup
 Verify-Registration $second $SecondId
 Verify-Association $second
 # The old slot still exists, and the new one can open a project saved by the old one.
-Verify-Payload $first
+Verify-Payload $first $FirstSetup
 & (Join-Path $second 'nodes-cli.exe') validate $actualProject
 Assert-True ($LASTEXITCODE -eq 0) 'New slot could not validate old saved project'
 $stl = Join-Path $Evidence 'updated-export.stl'
@@ -106,13 +110,14 @@ Assert-True ((Get-FileHash -LiteralPath $stl).Hash -eq (Get-FileHash -LiteralPat
 $unknown = Join-Path $first 'keep-user-file.txt'
 Set-Content -LiteralPath $unknown -Value 'keep me' -Encoding UTF8
 Invoke-Setup (Join-Path $first 'Uninstall.exe')
-Verify-Removed $first $FirstId
+Verify-Removed $first $FirstId $FirstSetup
 Assert-True (Test-Path -LiteralPath $unknown -PathType Leaf) 'Uninstall deleted user file'
 Verify-Association $second
-Verify-Payload $second
+Verify-Payload $second $SecondSetup
 Invoke-Setup (Join-Path $second 'Uninstall.exe')
-Verify-Removed $second $SecondId
+Verify-Removed $second $SecondId $SecondSetup
 Assert-True (-not (Test-Path -LiteralPath $prog)) 'Uninstall left association'
+Assert-True ((Get-Item -LiteralPath $openWith).GetValueNames() -notcontains '07egta.NODES.Morph') 'Uninstall left OpenWith value'
 Assert-True ((Get-FileHash -LiteralPath $sentinel).Hash -eq $settingsHash) 'Settings sentinel changed'
 Assert-True ((Get-FileHash -LiteralPath $projectSentinel).Hash -eq $projectHash) 'Project sentinel changed'
 Assert-True ((Get-FileHash -LiteralPath $actualProject).Hash -eq $actualHash) 'Saved project changed'
