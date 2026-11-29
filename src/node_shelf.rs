@@ -240,8 +240,10 @@ pub fn load_lists() -> (Vec<NodeKind>, Vec<NodeKind>) {
 
 /// Saves both lists into the settings file, keeping the other settings lines.
 pub fn save_lists(favorites: &[NodeKind], recent: &[NodeKind]) -> Result<(), String> {
-    ui_polish::save_setting_line(&format!("{FAVORITES_KEY}={}", format_kinds(favorites)))?;
-    ui_polish::save_setting_line(&format!("{RECENT_KEY}={}", format_kinds(recent)))
+    ui_polish::save_setting_lines(&[
+        &format!("{FAVORITES_KEY}={}", format_kinds(favorites)),
+        &format!("{RECENT_KEY}={}", format_kinds(recent)),
+    ])
 }
 
 /// Rebuilds the recent list from a saved newest-first list.

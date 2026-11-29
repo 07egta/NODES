@@ -159,6 +159,12 @@ pub fn save(path: &Path, project: &Project) -> Result<(), String> {
     })
 }
 
+/// Atomically replace a small auxiliary file (such as desktop settings).
+/// The parent directory must exist. Failed writes keep the previous file intact.
+pub fn save_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    atomic_write(path, |file| file.write_all(bytes))
+}
+
 pub(crate) fn atomic_write(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
