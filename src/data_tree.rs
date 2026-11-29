@@ -325,9 +325,14 @@ pub fn flip_matrix(tree: &Tree) -> Result<Tree, String> {
     for col in 0..width {
         let mut p = first_path[..first_path.len() - 1].to_vec();
         p.push(col as u32);
-        for row in tree.branches.values() {
-            b.append(p.clone(), &row[col..col + 1])?;
-        }
+        // One append per destination branch: the path is validated and looked up
+        // once per column instead of once per cell. Cell order is unchanged.
+        let column: Vec<Value> = tree
+            .branches
+            .values()
+            .filter_map(|row| row.get(col).cloned())
+            .collect();
+        b.append(p, &column)?;
     }
     Ok(b.finish())
 }
