@@ -626,7 +626,9 @@ fn fold_angle(n1: [f64; 3], n2: [f64; 3]) -> f64 {
 }
 
 /// Edges shared by exactly two faces, with the angle between those faces in degrees.
-fn interior_edges(mesh: &Mesh, stop: &dyn Fn() -> bool) -> Result<Vec<((u32, u32), f64)>, String> {
+type EdgeAngles = Vec<((u32, u32), f64)>;
+
+fn interior_edges(mesh: &Mesh, stop: &dyn Fn() -> bool) -> Result<EdgeAngles, String> {
     let map = edge_map(mesh, stop)?;
     let normals = face_normals(mesh, stop)?;
     let mut out = Vec::new();
