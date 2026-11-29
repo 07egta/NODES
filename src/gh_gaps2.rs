@@ -1247,7 +1247,7 @@ mod tests {
             assert_eq!(is_kind(*kind), spec(*kind).is_some(), "{kind:?}");
             assert!(!(is_item_kind(*kind) && is_list_kind(*kind)), "{kind:?}");
         }
-        assert_eq!(ITEM_KINDS.len() + LIST_KINDS.len(), 27);
+        assert_eq!(ITEM_KINDS.len() + LIST_KINDS.len(), 30);
     }
 
     #[test]
