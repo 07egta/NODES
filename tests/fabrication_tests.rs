@@ -279,3 +279,22 @@ fn plane_cut_graph_save_reload_and_catalog() {
             .any(|n| n.kind == NodeKind::MeshContactPairs)
     );
 }
+
+#[test]
+fn orthogonal_boolean_graph_volume_and_empty_result() {
+    let mut g = Graph::default();
+    let a = g.add(NodeKind::Box, [0., 0.]).unwrap();
+    let b = g.add(NodeKind::Box, [0., 150.]).unwrap();
+    let union = g.add(NodeKind::MeshOrthogonalUnion, [220., 0.]).unwrap();
+    let diff = g.add(NodeKind::MeshOrthogonalDifference, [220., 150.]).unwrap();
+    for node in [union, diff] {
+        g.connect(a, node, "mesh").unwrap();
+        g.connect(b, node, "other").unwrap();
+    }
+    let out = g.add(NodeKind::Output, [500., 0.]).unwrap();
+    g.connect(union, out, "geometry").unwrap();
+    let project = Project::new("Orthogonal Boolean", g);
+    let result = meshes(&evaluate(&project));
+    assert_eq!(result.len(), 1);
+    assert!((signed_volume(&result[0], &no).unwrap() - 64_000.).abs() < 1e-8);
+}

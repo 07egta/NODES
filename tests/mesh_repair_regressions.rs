@@ -226,3 +226,91 @@ fn transverse_cut_multiple_parts_and_thin_input() {
     near(signed_volume(&a, &no).unwrap(), 4e-4);
     near(signed_volume(&b, &no).unwrap(), 4e-4);
 }
+
+#[test]
+fn orthogonal_boolean_overlap_identical_and_face_contact() {
+    use nodes::mesh_geometry_checks::{OrthogonalOp::*, orthogonal_boolean};
+    let no = || false;
+    let a = cube(2., [0.; 3]);
+    let b = cube(2., [1.; 3]);
+    for (op, expected) in [(Union, 15.), (Difference, 7.), (Intersection, 1.)] {
+        let mesh = orthogonal_boolean(&a, &b, op, &no).unwrap();
+        assert!(audit(&mesh, &no).unwrap().closed_oriented());
+        near(signed_volume(&mesh, &no).unwrap(), expected);
+    }
+    let same = orthogonal_boolean(&a, &a, Union, &no).unwrap();
+    near(signed_volume(&same, &no).unwrap(), 8.);
+    assert!(
+        orthogonal_boolean(&a, &a, Difference, &no)
+            .unwrap()
+            .triangles
+            .is_empty()
+    );
+    let b = cube(2., [2., 0., 0.]);
+    let joined = orthogonal_boolean(&a, &b, Union, &no).unwrap();
+    near(signed_volume(&joined, &no).unwrap(), 16.);
+    assert!(
+        orthogonal_boolean(&a, &b, Intersection, &no)
+            .unwrap()
+            .triangles
+            .is_empty()
+    );
+    let b = cube(2., [2., 2., 0.]);
+    assert!(orthogonal_boolean(&a, &b, Union, &no).is_err());
+    let b = cube(2., [2., 2., 2.]);
+    assert!(orthogonal_boolean(&a, &b, Union, &no).is_err());
+}
+
+#[test]
+fn orthogonal_boolean_cavity_reuse_and_disjoint_components() {
+    use nodes::mesh_geometry_checks::{OrthogonalOp::*, orthogonal_boolean};
+    let no = || false;
+    let outer = cube(4., [0.; 3]);
+    let inner = cube(2., [1.; 3]);
+    let shell = orthogonal_boolean(&outer, &inner, Difference, &no).unwrap();
+    near(signed_volume(&shell, &no).unwrap(), 56.);
+    assert!(
+        orthogonal_boolean(&shell, &inner, Intersection, &no)
+            .unwrap()
+            .triangles
+            .is_empty()
+    );
+    let restored = orthogonal_boolean(&shell, &inner, Union, &no).unwrap();
+    near(signed_volume(&restored, &no).unwrap(), 64.);
+    let b = cube(2., [10., 0., 0.]);
+    let multi = orthogonal_boolean(&outer, &b, Union, &no).unwrap();
+    near(signed_volume(&multi, &no).unwrap(), 72.);
+    let left = orthogonal_boolean(&multi, &b, Difference, &no).unwrap();
+    near(signed_volume(&left, &no).unwrap(), 64.);
+    let mut thin = cube(2., [0.; 3]);
+    for p in &mut thin.vertices {
+        p[2] *= 1e-4;
+    }
+    let mut shifted = thin.clone();
+    for p in &mut shifted.vertices {
+        p[2] += 1e-4;
+    }
+    let overlap = orthogonal_boolean(&thin, &shifted, Intersection, &no).unwrap();
+    near(signed_volume(&overlap, &no).unwrap(), 4e-4);
+}
+
+#[test]
+fn orthogonal_boolean_rejects_unsupported_inputs() {
+    use nodes::mesh_geometry_checks::{OrthogonalOp::*, orthogonal_boolean};
+    let no = || false;
+    let a = cube(2., [0.; 3]);
+    let mut b = a.clone();
+    b.vertices[0][0] += 0.5;
+    assert!(orthogonal_boolean(&a, &b, Union, &no).is_err());
+    let mut b = a.clone();
+    b.triangles.pop();
+    assert!(orthogonal_boolean(&a, &b, Union, &no).is_err());
+    let mut b = a.clone();
+    reverse(&mut b);
+    assert!(orthogonal_boolean(&a, &b, Union, &no).is_err());
+    let bad_nesting = append(cube(4., [0.; 3]), cube(2., [1.; 3]));
+    assert!(orthogonal_boolean(&a, &bad_nesting, Union, &no).is_err());
+    let b = cube(2., [1e-10, 0., 0.]);
+    assert!(orthogonal_boolean(&a, &b, Union, &no).is_err());
+    assert!(orthogonal_boolean(&a, &a, Union, &|| true).is_err());
+}

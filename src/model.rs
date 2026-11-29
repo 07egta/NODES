@@ -681,6 +681,9 @@ pub enum NodeKind {
     // Mesh contact / transverse plane split, append-only serialized IDs.
     MeshContactPairs,
     MeshSplitPlane,
+    MeshOrthogonalUnion,
+    MeshOrthogonalDifference,
+    MeshOrthogonalIntersection,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1195,6 +1198,9 @@ impl NodeKind {
             Self::MechJacobian2r,
             Self::MeshContactPairs,
             Self::MeshSplitPlane,
+            Self::MeshOrthogonalUnion,
+            Self::MeshOrthogonalDifference,
+            Self::MeshOrthogonalIntersection,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -1855,7 +1861,10 @@ impl NodeKind {
             | Self::MeshCompact
             | Self::MeshNonManifold
             | Self::MeshContactPairs
-            | Self::MeshSplitPlane => crate::mesh_fabrication::spec(self),
+            | Self::MeshSplitPlane
+            | Self::MeshOrthogonalUnion
+            | Self::MeshOrthogonalDifference
+            | Self::MeshOrthogonalIntersection => crate::mesh_fabrication::spec(self),
             other if crate::mathematical_surfaces::is_kind(other) => {
                 crate::mathematical_surfaces::spec(other)
             }

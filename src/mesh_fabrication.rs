@@ -672,6 +672,9 @@ specs! {
     MeshNonManifold => ("メッシュ非多様体辺","3枚以上の面が共有する辺を線分で出力（8192本まで）。","mesh non manifold edges 非多様体 辺",Curve,[M]);
     MeshContactPairs => ("メッシュ間接触ペア","2メッシュの接触三角形ペア数。点・辺・共面接触を含む近似診断。包含判定やBooleanではありません。","mesh contacts intersection triangle pairs 接触 交差",Number,[M,g("other","比較メッシュ",DataType::Mesh)]);
     MeshSplitPlane => ("メッシュ平面切断","横断平面で分割。蓋は閉メッシュの単一輪郭のみ。平面上の頂点・公差内・穴付きの蓋はエラー。出力は非空の正側・負側の順。側0=両側、1=正、2=負。","mesh split plane clip cut cap 平面 切断 分割",Mesh,[M,g("origin","平面上の点",DataType::Point),g("normal","法線XYZ",DataType::Point),i("cap","蓋（0/1）",1.,0.,1.),i("side","側（0/1/2）",0.,0.,2.)]);
+    MeshOrthogonalUnion => ("直交メッシュ和（Boolean）","2つの閉じた軸平行メッシュの和。非多様体・斜面・公差内の座標平面・計算上限はエラー。空の結果は空リスト。","mesh orthogonal boolean union 直交 和 ブーリアン",Mesh,[M,g("other","比較メッシュ B",DataType::Mesh)]);
+    MeshOrthogonalDifference => ("直交メッシュ差（Boolean）","AからBの内部を取り除きます。軸平行の閉メッシュ限定。非多様体・斜面・公差内の座標平面・計算上限はエラー。空の結果は空リスト。","mesh orthogonal boolean difference 直交 差 ブーリアン",Mesh,[M,g("other","比較メッシュ B",DataType::Mesh)]);
+    MeshOrthogonalIntersection => ("直交メッシュ積（Boolean）","2つの閉じた軸平行メッシュの重複体積。非多様体・斜面・公差内の座標平面・計算上限はエラー。空の結果は空リスト。","mesh orthogonal boolean intersection 直交 積 ブーリアン",Mesh,[M,g("other","比較メッシュ B",DataType::Mesh)]);
     MeshConstruct => ("メッシュ構築","各枝の点リストと0始まりの三角形番号列（3個ずつ）を使用。","construct mesh from points indices 構築",Mesh,[g("vertices","頂点リスト",DataType::Point),g("faces","面番号リスト",DataType::Number)]);
 }
 pub fn run_list(lists: &[&[Value]], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
@@ -810,6 +813,24 @@ pub fn run_item(
             Ok(numbers([
                 crate::mesh_geometry_checks::mesh_contacts(m, other, stop)? as f64,
             ]))
+        }
+        MeshOrthogonalUnion | MeshOrthogonalDifference | MeshOrthogonalIntersection => {
+            use crate::mesh_geometry_checks::{OrthogonalOp, orthogonal_boolean};
+            let Some(Value::Mesh(other)) = a.get(1) else {
+                return Err("比較メッシュを接続してください。".into());
+            };
+            let op = match kind {
+                MeshOrthogonalUnion => OrthogonalOp::Union,
+                MeshOrthogonalDifference => OrthogonalOp::Difference,
+                MeshOrthogonalIntersection => OrthogonalOp::Intersection,
+                _ => return Err("直交Boolean: 不明な演算です。".into()),
+            };
+            let mesh = orthogonal_boolean(m, other, op, stop)?;
+            if mesh.triangles.is_empty() {
+                Ok(Vec::new())
+            } else {
+                Ok(vec![Value::Mesh(Arc::new(mesh))])
+            }
         }
         MeshSplitPlane => {
             let (Some(Value::Point(origin)), Some(Value::Point(normal))) = (a.get(1), a.get(2))
