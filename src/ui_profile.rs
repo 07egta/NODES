@@ -1,12 +1,7 @@
 //! Opt-in UI update measurements. No per-update disk I/O or forced repaint.
 use eframe::egui;
 use serde_json::{Value, json};
-use std::{
-    cell::RefCell,
-    fs::OpenOptions,
-    path::Path,
-    time::Instant,
-};
+use std::{cell::RefCell, fs::OpenOptions, path::Path, time::Instant};
 
 const SAMPLE_LIMIT: usize = 8192;
 
