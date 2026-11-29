@@ -233,7 +233,7 @@ fn fitting_lists() {
         Value::Curve(c) => c.clone(),
         other => panic!("{other:?}"),
     });
-    let r = item(K::CurveCircleRadius, &[circle.clone()]).unwrap();
+    let r = item(K::CurveCircleRadius, std::slice::from_ref(&circle)).unwrap();
     assert!((numbers(&r)[0] - 5.).abs() < 1e-3);
     let line_pts: Vec<Value> = (0..5)
         .map(|k| Value::Point([k as f64, 2. * k as f64, 0.]))
