@@ -488,16 +488,18 @@ fn matching_reference_branch_limit_combination_budget_and_cancellation() {
     let singleton = Tree {
         branches: [(vec![100_000], values(&[7.]))].into(),
     };
-    let got = data_tree::match_reference(
-        &[large.clone(), singleton],
-        MatchMode::Longest,
-        &|| false,
-    )
-    .unwrap();
+    let got =
+        data_tree::match_reference(&[large.clone(), singleton], MatchMode::Longest, &|| false)
+            .unwrap();
     assert_eq!(got[0], large);
     assert_eq!(got[1].branches.len(), MAX_ITEMS);
     assert_eq!(got[1].item_count(), MAX_ITEMS);
-    assert!(got[1].branches.values().all(|v| *v == values(&[7.])));
+    assert!(
+        got[1]
+            .branches
+            .values()
+            .all(|v| v.as_slice() == [Value::Number(7.)])
+    );
     let too_many = Tree {
         branches: (0..=MAX_ITEMS)
             .map(|i| (vec![i as u32], vec![]))
@@ -525,5 +527,45 @@ fn matching_reference_branch_limit_combination_budget_and_cancellation() {
     assert!(cancelled.is_err());
     assert_eq!(calls.get(), 3);
     assert!(data_tree::match_reference(&[], MatchMode::Cross, &|| true).is_err());
+}
+
+#[test]
+fn matching_reference_preflights_per_stream_and_combined_geometry_weight() {
+    use nodes::model::Curve;
+    use std::sync::Arc;
+
+    let curve = Value::Curve(Arc::new(Curve {
+        points: vec![[0.; 3]; 1_000],
+        ..Curve::default()
+    }));
+    let shape = Tree::single(curve);
+    let driver = |count| Tree {
+        branches: [(vec![0], vec![Value::Number(1.); count])].into(),
+    };
+    for mode in [MatchMode::Longest, MatchMode::Cross] {
+        let ok =
+            data_tree::match_reference(&[shape.clone(), driver(1_499)], mode, &|| false).unwrap();
+        assert_eq!(ok[0].item_count(), 1_499);
+        assert_eq!(ok[0].weight(), 1_499_002);
+        assert!(
+            data_tree::match_reference(&[shape.clone(), driver(1_500)], mode, &|| false)
+                .is_err()
+        );
+        assert!(
+            data_tree::match_reference(
+                &[shape.clone(), shape.clone(), shape.clone(), driver(1_000)],
+                mode,
+                &|| false,
+            )
+            .is_err()
+        );
+    }
+    // Shortest must not count geometry outside the selected prefix.
+    let many = Tree {
+        branches: [(vec![0], vec![Value::Number(2.); MAX_ITEMS])].into(),
+    };
+    let ok = data_tree::match_reference(&[many, shape], MatchMode::Shortest, &|| false).unwrap();
+    assert_eq!(ok[0].item_count(), 1);
+    assert_eq!(ok[1].weight(), 1_002);
 }
 
