@@ -348,8 +348,8 @@ fn apply_accessible_dark(ctx: &egui::Context) {
     v.override_text_color = Some(ink());
     v.hyperlink_color = teal();
     v.selection.bg_fill = c(24, 65, 78);
-    v.selection.stroke = Stroke::new(2.0, teal());
-    v.window_stroke = Stroke::new(1.0, line());
+    v.selection.stroke = Stroke::new(2.0_f32, teal());
+    v.window_stroke = Stroke::new(1.0_f32, line());
     v.window_corner_radius = egui::CornerRadius::same(8);
     v.menu_corner_radius = egui::CornerRadius::same(6);
     for w in [
@@ -363,8 +363,8 @@ fn apply_accessible_dark(ctx: &egui::Context) {
         w.expansion = 0.0;
         w.bg_fill = card_bg();
         w.weak_bg_fill = card_bg();
-        w.bg_stroke = Stroke::new(1.0, line());
-        w.fg_stroke = Stroke::new(1.0, ink());
+        w.bg_stroke = Stroke::new(1.0_f32, line());
+        w.fg_stroke = Stroke::new(1.0_f32, ink());
     }
     for w in [
         &mut v.widgets.hovered,
@@ -373,9 +373,9 @@ fn apply_accessible_dark(ctx: &egui::Context) {
     ] {
         w.bg_fill = c(42, 48, 52);
         w.weak_bg_fill = w.bg_fill;
-        w.bg_stroke = Stroke::new(2.0, teal());
+        w.bg_stroke = Stroke::new(2.0_f32, teal());
     }
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, muted());
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, muted());
     v.window_shadow = egui::Shadow::NONE;
     v.popup_shadow = egui::Shadow::NONE;
     style.visuals = v;
