@@ -213,7 +213,7 @@ fn sparse(
         return Err("COO は行・列・値の三つ組で指定してください。".into());
     }
     let mut out = vec![0.0; rows];
-    for t in triples.chunks_exact(3) {
+    for t in triples.as_chunks::<3>().0 {
         cancelled(stop)?;
         let r = integer(t[0], 0, rows - 1)?;
         let c = integer(t[1], 0, x.len() - 1)?;
