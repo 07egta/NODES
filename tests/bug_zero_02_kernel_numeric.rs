@@ -103,13 +103,28 @@ fn boxes_do_not_overflow_centers_or_resurrect_empty_intersections() {
 fn plane_intersection_rejects_unrepresentable_points() {
     let plane = Plane::XY;
     let origin = Vec3::new(0.0, 0.0, -2.0);
-    assert!(plane.intersect_ray(origin, Vec3::new(f64::MAX, 0.0, 1.0)).is_none());
-    assert!(plane.intersect_ray(origin, Vec3::new(0.0, 0.0, f64::INFINITY)).is_none());
-    assert!(plane.intersect_ray(origin, Vec3::new(f64::NAN, 0.0, 1.0)).is_none());
+    assert!(
+        plane
+            .intersect_ray(origin, Vec3::new(f64::MAX, 0.0, 1.0))
+            .is_none()
+    );
+    assert!(
+        plane
+            .intersect_ray(origin, Vec3::new(0.0, 0.0, f64::INFINITY))
+            .is_none()
+    );
+    assert!(
+        plane
+            .intersect_ray(origin, Vec3::new(f64::NAN, 0.0, 1.0))
+            .is_none()
+    );
     assert_eq!(plane.intersect_ray(origin, Vec3::Z), Some(Vec3::ZERO));
     assert_eq!(plane.intersect_ray(origin, -Vec3::Z), Some(Vec3::ZERO));
     let cancellation = plane
-        .intersect_ray(Vec3::new(-f64::MAX, 0.0, -2.0), Vec3::new(f64::MAX, 0.0, 1.0))
+        .intersect_ray(
+            Vec3::new(-f64::MAX, 0.0, -2.0),
+            Vec3::new(f64::MAX, 0.0, 1.0),
+        )
         .unwrap();
     assert_eq!(cancellation, Vec3::new(f64::MAX, 0.0, 0.0));
 }
