@@ -180,6 +180,18 @@ impl WorkspaceMode {
         Self::ALL.into_iter().find(|mode| mode.key() == key)
     }
 
+    fn recommendation_purpose(self) -> Option<LibraryPurpose> {
+        match self {
+            Self::Parametric => Some(LibraryPurpose::Transform),
+            Self::Generative | Self::Physics => Some(LibraryPurpose::Pattern),
+            Self::Architecture | Self::Mechanical => Some(LibraryPurpose::Shape),
+            Self::Mathematical => Some(LibraryPurpose::Data),
+            Self::Printing => Some(LibraryPurpose::Files),
+            Self::Analysis => Some(LibraryPurpose::Measure),
+            _ => None,
+        }
+    }
+
     fn panels(self) -> (bool, bool) {
         match self {
             Self::Easy => (false, true),
@@ -229,6 +241,8 @@ pub struct NodesApp {
     workspace_mode: WorkspaceMode,
     show_workspace: bool,
     show_inspector: bool,
+    /// Temporary overlay; never overwrites a workspace's saved panel choices.
+    focus_mode: bool,
     saved_workspace: (bool, bool, bool),
     clipboard: Vec<Node>,
     palette_open: bool,
@@ -370,6 +384,7 @@ impl NodesApp {
             workspace_mode,
             show_workspace: layout.1,
             show_inspector: layout.2,
+            focus_mode: false,
             saved_workspace: layout,
             clipboard: Vec::new(),
             library_purpose: None,
@@ -919,6 +934,7 @@ impl NodesApp {
                     }
                 }
                 self.recent.push(kind);
+                self.shelf.record_usage(kind);
                 self.canvas.select_only(id);
                 self.palette_open = false;
                 self.palette_query.clear();
@@ -940,10 +956,13 @@ impl NodesApp {
                 .node(id)
                 .map(|n| (id, n.kind.spec().output))
         });
-        let Some(action) =
-            self.shelf
-                .show(ctx, self.recent.kinds(), selected, self.canvas.last_rect)
-        else {
+        let Some(action) = self.shelf.show(
+            ctx,
+            self.recent.kinds(),
+            selected,
+            self.workspace_mode.recommendation_purpose(),
+            self.canvas.last_rect,
+        ) else {
             return;
         };
         match action {
@@ -966,6 +985,7 @@ impl NodesApp {
         match node_shelf::add_suggested(&mut self.project.graph, source, kind) {
             Ok(id) => {
                 self.recent.push(kind);
+                self.shelf.record_usage(kind);
                 self.canvas.select_only(id);
                 self.notify(
                     format!("「{}」を追加して線をつなぎました", kind.spec().label),
@@ -980,6 +1000,7 @@ impl NodesApp {
         match self.project.graph.add(kind, at) {
             Ok(id) => {
                 self.recent.push(kind);
+                self.shelf.record_usage(kind);
                 self.canvas.select_only(id);
                 self.notify(format!("「{}」を配置しました", kind.spec().label), false);
             }
@@ -1397,6 +1418,7 @@ impl NodesApp {
     }
 
     fn switch_workspace(&mut self, mode: WorkspaceMode) {
+        self.focus_mode = false;
         if self.workspace_mode == mode {
             return;
         }
@@ -1549,15 +1571,28 @@ impl NodesApp {
                                 }
                             }
                             ui.separator();
-                            ui.checkbox(&mut self.show_library, "ノードライブラリ");
-                            ui.checkbox(&mut self.show_workspace, "3D と設定");
-                            ui.checkbox(&mut self.show_inspector, "詳細設定");
-                            if ui.button("ノード編集に集中").clicked() {
-                                self.show_library = false;
-                                self.show_workspace = false;
+                            ui.checkbox(&mut self.focus_mode, "ノード編集に集中")
+                                .on_hover_text("一時的に棚・ライブラリ・3Dを隠す。解除すると元の配置へ");
+                            ui.add_enabled_ui(!self.focus_mode, |ui| {
+                                ui.checkbox(&mut self.show_library, "ノードライブラリ");
+                                ui.checkbox(&mut self.show_workspace, "3D と設定");
+                                ui.checkbox(&mut self.show_inspector, "詳細設定");
+                            });
+                            ui.separator();
+                            let mut recommendations = self.shelf.recommendations_enabled();
+                            if ui
+                                .checkbox(&mut recommendations, "ローカル推薦")
+                                .on_hover_text("使用頻度・選択・作業モードから候補を表示。無効時は頻度を記録しません")
+                                .changed()
+                            {
+                                self.shelf.set_recommendations(recommendations);
+                            }
+                            if ui.button("推薦の使用頻度を消去").clicked() {
+                                self.shelf.clear_usage();
                                 ui.close();
                             }
                             if ui.button("配置を初期化").clicked() {
+                                self.focus_mode = false;
                                 (self.show_library, self.show_workspace) =
                                     self.workspace_mode.panels();
                                 self.show_inspector =
@@ -1743,24 +1778,34 @@ impl NodesApp {
                             melt::Tool::Cube,
                             "3D",
                             "3D プレビューと設定パネルを出す・隠す",
-                            self.show_workspace,
+                            self.show_workspace && !self.focus_mode,
                             labels,
                         )
                         .clicked()
                         {
-                            self.show_workspace = !self.show_workspace;
+                            if self.focus_mode {
+                                self.focus_mode = false;
+                                self.show_workspace = true;
+                            } else {
+                                self.show_workspace = !self.show_workspace;
+                            }
                         }
                         if melt::tool_button(
                             ui,
                             melt::Tool::Library,
                             "ライブラリ",
                             "ノード一覧（ライブラリ）を出す・隠す",
-                            self.show_library,
+                            self.show_library && !self.focus_mode,
                             labels,
                         )
                         .clicked()
                         {
-                            self.show_library = !self.show_library;
+                            if self.focus_mode {
+                                self.focus_mode = false;
+                                self.show_library = true;
+                            } else {
+                                self.show_library = !self.show_library;
+                            }
                         }
                     },
                 );
@@ -1971,6 +2016,9 @@ impl NodesApp {
                             "{} ノード",
                             self.project.graph.nodes.len()
                         )));
+                        if self.focus_mode && ui.small_button("集中モードを終了").clicked() {
+                            self.focus_mode = false;
+                        }
                     });
                 });
             });
@@ -2072,7 +2120,15 @@ impl NodesApp {
         }
         ui.add_space(9.);
         let mut disconnect = None;
+        let mut inspect_source = None;
         let shown = cluster::real_input_count(&self.project.graph, &node);
+        let linked_count = spec
+            .inputs
+            .iter()
+            .take(shown)
+            .filter(|input| node.inputs.contains_key(input.key))
+            .count();
+        ui.label(theme::small(format!("入力 {linked_count}/{shown} 接続済み")));
         for (index, input) in spec.inputs.iter().enumerate().take(shown) {
             let linked = node.inputs.get(input.key).copied();
             let label = cluster::input_label(&self.project.graph, &node, index, input);
@@ -2103,11 +2159,17 @@ impl NodesApp {
                                 .node(source)
                                 .map(|n| n.name.as_str())
                                 .unwrap_or("不明");
-                            ui.label(
-                                RichText::new(format!("← {name}"))
-                                    .size(11.)
-                                    .color(theme::TEAL),
-                            );
+                            if ui
+                                .small_button(
+                                    RichText::new(format!("← {name}"))
+                                        .size(11.)
+                                        .color(theme::TEAL),
+                                )
+                                .on_hover_text("接続元ノードを選択")
+                                .clicked()
+                            {
+                                inspect_source = Some(source);
+                            }
                             if ui.small_button("切断").clicked() {
                                 disconnect = Some(input.key);
                             }
@@ -2135,6 +2197,12 @@ impl NodesApp {
         }
         if let Some(key) = disconnect {
             self.project.graph.disconnect(id, key);
+        }
+        if let Some(source) = inspect_source
+            && self.project.graph.node(source).is_some()
+        {
+            self.canvas.select_only(source);
+            self.canvas.fit_selection_requested = true;
         }
         if nodes::data_tree_nodes::supports_transform(node.kind) {
             egui::CollapsingHeader::new("データツリー設定")
@@ -3090,19 +3158,28 @@ impl eframe::App for NodesApp {
             self.keyboard(ctx);
         }
         self.topbar(ctx);
-        if self.workspace_mode != WorkspaceMode::Easy {
+        if !self.focus_mode && self.workspace_mode != WorkspaceMode::Easy {
             self.shelf_panel(ctx);
         }
         self.statusbar(ctx);
-        if self.show_library && (!self.show_workspace || ctx.available_rect().width() >= 850.) {
+        let (library, workspace) = visible_panels(
+            self.focus_mode,
+            self.show_library,
+            self.show_workspace,
+            ctx.available_rect().width(),
+        );
+        if library {
             self.library(ctx);
         }
-        if self.show_workspace {
+        if workspace {
             self.right_panel(ctx);
         }
         self.center_panel(ctx);
         self.palette(ctx);
         self.persist_shelf_lists();
+        if self.screenshot.is_none() && let Err(e) = self.shelf.persist_usage() {
+            self.notify(e, true);
+        }
         self.persist_workspace();
         self.shortcuts_dialog(ctx);
         self.template_dialog(ctx);
@@ -3132,6 +3209,7 @@ impl eframe::App for NodesApp {
         ) {
             self.canvas.select_only(id);
             self.canvas.fit_selection_requested = true;
+            self.focus_mode = false;
             self.show_workspace = true;
         }
         self.confirm_dialog(ctx);
@@ -3418,6 +3496,15 @@ fn ordered_kinds() -> Vec<NodeKind> {
     ordered.sort_by_key(|kind| category_rank(kind.spec().category));
     ordered
 }
+/// Narrow displays temporarily hide the library, without rewriting preferences.
+fn visible_panels(focus: bool, library: bool, workspace: bool, width: f32) -> (bool, bool) {
+    if focus {
+        (false, false)
+    } else {
+        (library && (!workspace || width >= 850.), workspace)
+    }
+}
+
 fn parse_workspace_layout(value: &str) -> Option<(bool, bool, bool)> {
     let mut parts = value.split(',');
     let parse = |part| match part {
@@ -3587,6 +3674,16 @@ mod viewport_cache_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn focus_and_small_displays_do_not_overwrite_workspace_choices() {
+        let saved = (true, true);
+        assert_eq!(visible_panels(false, saved.0, saved.1, 1100.), saved);
+        assert_eq!(visible_panels(true, saved.0, saved.1, 1100.), (false, false));
+        assert_eq!(visible_panels(false, saved.0, saved.1, 849.), (false, true));
+        assert_eq!(visible_panels(false, saved.0, saved.1, 850.), saved);
+        assert_eq!(visible_panels(false, saved.0, saved.1, 1100.), saved);
+    }
+
     #[test]
     fn workspace_modes_keep_the_preview_accessible() {
         assert_eq!(WorkspaceMode::Easy.panels(), (false, true));
