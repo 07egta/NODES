@@ -223,7 +223,11 @@ fn show_report(ui: &mut egui::Ui, report: &Report) {
     ui.label("形状インスペクター（読み取り専用）");
     let shells = &report.topology.shells;
     let (faces, edges, vertices) = shells.iter().fold((0, 0, 0), |(f, e, v), shell| {
-        (f + shell.faces.len(), e + shell.edges.len(), v + shell.vertices.len())
+        (
+            f + shell.faces.len(),
+            e + shell.edges.len(),
+            v + shell.vertices.len(),
+        )
     });
     ui.label(format!(
         "{} シェル / {faces} 面 / {edges} 辺 / {vertices} 頂点",
@@ -267,7 +271,10 @@ fn show_report(ui: &mut egui::Ui, report: &Report) {
         }
     }
     ui.collapsing("開発者向け詳細", |ui| {
-        ui.label(format!("検査経過時間: {:.3} ms（CPU時間ではない）", report.elapsed_ms));
+        ui.label(format!(
+            "検査経過時間: {:.3} ms（CPU時間ではない）",
+            report.elapsed_ms
+        ));
         ui.label(format!("弦誤差の設定値: {:.6e} mm", report.chord));
         if let Some(tol) = report.declared_tol {
             ui.label(format!("インポート宣言境界許容差: {tol:.6e} mm"));
@@ -276,9 +283,12 @@ fn show_report(ui: &mut egui::Ui, report: &Report) {
         }
         ui.label("面・辺・頂点はシェル内の番号（0始まり）。ビューポート選択IDとは別です。");
         if let Some(Ok(ids)) = &report.missing {
-            ui.collapsing("参照メッシュの欠落面（カーネル全体の面番号）", |ui| {
-                paged(ui, "missing", ids);
-            });
+            ui.collapsing(
+                "参照メッシュの欠落面（カーネル全体の面番号）",
+                |ui| {
+                    paged(ui, "missing", ids);
+                },
+            );
         }
         if !shells.is_empty() {
             let selected = choose(ui, "shell", "シェル #", shells.len());
@@ -300,8 +310,14 @@ fn show_report(ui: &mut egui::Ui, report: &Report) {
 fn choose(ui: &mut egui::Ui, tag: &str, prefix: &str, count: usize) -> usize {
     let id = ui.make_persistent_id(tag);
     let last = count.saturating_sub(1);
-    let mut value = ui.data_mut(|d| d.get_temp::<usize>(id).unwrap_or_default()).min(last);
-    ui.add(egui::DragValue::new(&mut value).range(0..=last).prefix(prefix));
+    let mut value = ui
+        .data_mut(|d| d.get_temp::<usize>(id).unwrap_or_default())
+        .min(last);
+    ui.add(
+        egui::DragValue::new(&mut value)
+            .range(0..=last)
+            .prefix(prefix),
+    );
     ui.data_mut(|d| d.insert_temp(id, value));
     value
 }
@@ -312,7 +328,10 @@ fn show_shell(ui: &mut egui::Ui, shell: &Shell, uses: &[usize]) {
             let i = choose(ui, "face", "面 #", shell.faces.len());
             let face = &shell.faces[i];
             ui.push_id(i, |ui| {
-                ui.label(format!("面の方向: {}", if face.forward { "正" } else { "反転" }));
+                ui.label(format!(
+                    "面の方向: {}",
+                    if face.forward { "正" } else { "反転" }
+                ));
                 show_surface(ui, &face.surface);
                 if !face.loops.is_empty() {
                     let j = choose(ui, "loop", "境界ループ #", face.loops.len());
@@ -327,9 +346,16 @@ fn show_shell(ui: &mut egui::Ui, shell: &Shell, uses: &[usize]) {
             let edge = &shell.edges[i];
             ui.push_id(i, |ui| {
                 let count = uses[i];
-                let color = if count == 0 || count > 2 { theme::error() } else { theme::muted() };
+                let color = if count == 0 || count > 2 {
+                    theme::error()
+                } else {
+                    theme::muted()
+                };
                 ui.colored_label(color, format!("使用 {count} 回"));
-                ui.label(format!("頂点 #{} → #{}", edge.vertices[0], edge.vertices[1]));
+                ui.label(format!(
+                    "頂点 #{} → #{}",
+                    edge.vertices[0], edge.vertices[1]
+                ));
                 show_curve(ui, &edge.curve);
             });
         }
@@ -352,7 +378,9 @@ fn spline_axis(ui: &mut egui::Ui, axis: &str, knots: &[f64], count: usize) {
         if let Some(degree) = knots.len().checked_sub(count.saturating_add(1))
             && let (Some(lo), Some(hi)) = (knots.get(degree), knots.get(count))
         {
-            ui.label(format!("{axis}: 次数 {degree}, パラメータ [{lo:e}, {hi:e}]"));
+            ui.label(format!(
+                "{axis}: 次数 {degree}, パラメータ [{lo:e}, {hi:e}]"
+            ));
         }
         ui.collapsing(format!("{axis} ノット ({})", knots.len()), |ui| {
             paged(ui, "knots", knots);
@@ -371,13 +399,21 @@ fn grid<T: Debug>(ui: &mut egui::Ui, rows: &[Vec<T>]) {
 
 fn show_surface(ui: &mut egui::Ui, surface: &Surface) {
     match surface {
-        Surface::Spline { u_knots, v_knots, points } => {
+        Surface::Spline {
+            u_knots,
+            v_knots,
+            points,
+        } => {
             ui.label("B-spline 曲面");
             spline_axis(ui, "U", u_knots, points.len());
             spline_axis(ui, "V", v_knots, points.first().map_or(0, Vec::len));
             grid(ui, points);
         }
-        Surface::RationalSpline { u_knots, v_knots, homogeneous } => {
+        Surface::RationalSpline {
+            u_knots,
+            v_knots,
+            homogeneous,
+        } => {
             ui.label("NURBS 曲面（同次座標 xw, yw, zw, w）");
             spline_axis(ui, "U", u_knots, homogeneous.len());
             spline_axis(ui, "V", v_knots, homogeneous.first().map_or(0, Vec::len));
@@ -386,16 +422,43 @@ fn show_surface(ui: &mut egui::Ui, surface: &Surface) {
         Surface::Plane { .. } | Surface::PlaneThrough { .. } => {
             ui.label("平面（トリム領域とは別の基底曲面）");
         }
-        Surface::Cylinder { radius, angle, height, .. } => {
-            ui.label(format!("円筒 · 半径 {radius:e} · 角度 {angle:?} · 高さ {height:?}"));
+        Surface::Cylinder {
+            radius,
+            angle,
+            height,
+            ..
+        } => {
+            ui.label(format!(
+                "円筒 · 半径 {radius:e} · 角度 {angle:?} · 高さ {height:?}"
+            ));
         }
-        Surface::Cone { half_angle, angle, height, .. } => {
-            ui.label(format!("円錐 · 半頂角 {half_angle:e} · 角度 {angle:?} · 高さ {height:?}"));
+        Surface::Cone {
+            half_angle,
+            angle,
+            height,
+            ..
+        } => {
+            ui.label(format!(
+                "円錐 · 半頂角 {half_angle:e} · 角度 {angle:?} · 高さ {height:?}"
+            ));
         }
-        Surface::Sphere { radius, longitude, latitude, .. } => {
-            ui.label(format!("球 · 半径 {radius:e} · 経度 {longitude:?} · 緯度 {latitude:?}"));
+        Surface::Sphere {
+            radius,
+            longitude,
+            latitude,
+            ..
+        } => {
+            ui.label(format!(
+                "球 · 半径 {radius:e} · 経度 {longitude:?} · 緯度 {latitude:?}"
+            ));
         }
-        Surface::Torus { major_radius, minor_radius, longitude, meridian, .. } => {
+        Surface::Torus {
+            major_radius,
+            minor_radius,
+            longitude,
+            meridian,
+            ..
+        } => {
             ui.label(format!("トーラス · 半径 {major_radius:e}, {minor_radius:e} · 範囲 {longitude:?}, {meridian:?}"));
         }
         Surface::Revolution { angle, .. } => {
@@ -419,8 +482,15 @@ fn show_curve(ui: &mut egui::Ui, curve: &Curve) {
             spline_axis(ui, "T", knots, homogeneous.len());
             paged(ui, "controls", homogeneous);
         }
-        Curve::Intersection { knots, points, fitting_tolerance, faces } => {
-            ui.label(format!("交差曲線 · 近似許容差 {fitting_tolerance:e} · 面ヒント {faces:?}"));
+        Curve::Intersection {
+            knots,
+            points,
+            fitting_tolerance,
+            faces,
+        } => {
+            ui.label(format!(
+                "交差曲線 · 近似許容差 {fitting_tolerance:e} · 面ヒント {faces:?}"
+            ));
             spline_axis(ui, "T", knots, points.len());
             paged(ui, "controls", points);
         }
@@ -459,17 +529,30 @@ mod tests {
     fn incidence_counts_seam_uses_and_unreferenced_edges() {
         let edge = Edge {
             vertices: [0, 0],
-            curve: Curve::Line { start: [0.; 3], end: [1., 0., 0.] },
+            curve: Curve::Line {
+                start: [0.; 3],
+                end: [1., 0., 0.],
+            },
         };
         let shell = Shell {
             vertices: vec![[0.; 3]],
             edges: vec![edge.clone(), edge],
             faces: vec![Face {
                 loops: vec![vec![
-                    EdgeUse { edge: 0, forward: true },
-                    EdgeUse { edge: 0, forward: false },
+                    EdgeUse {
+                        edge: 0,
+                        forward: true,
+                    },
+                    EdgeUse {
+                        edge: 0,
+                        forward: false,
+                    },
                 ]],
-                surface: Surface::Plane { origin: [0.; 3], u_axis: [1., 0., 0.], v_axis: [0., 1., 0.] },
+                surface: Surface::Plane {
+                    origin: [0.; 3],
+                    u_axis: [1., 0., 0.],
+                    v_axis: [0., 1., 0.],
+                },
                 forward: true,
             }],
         };

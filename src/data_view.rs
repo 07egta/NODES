@@ -312,10 +312,12 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
     )));
     ui.label(theme::small("数値・座標：かざして詳細、右クリックでコピー"));
     let inspection_id = ui.make_persistent_id((salt, "brep_inspection"));
-    let mut inspection = ui.data_mut(|data| {
-        data.get_temp::<brep_inspector_ui::Inspection>(inspection_id)
-    });
-    if inspection.as_ref().is_some_and(|item| !item.matches_tree(tree)) {
+    let mut inspection =
+        ui.data_mut(|data| data.get_temp::<brep_inspector_ui::Inspection>(inspection_id));
+    if inspection
+        .as_ref()
+        .is_some_and(|item| !item.matches_tree(tree))
+    {
         inspection = None;
         ui.data_mut(|data| data.remove::<brep_inspector_ui::Inspection>(inspection_id));
     }
@@ -360,8 +362,12 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
                                                 egui::Button::new("形状検査").small(),
                                             )
                                             .clicked()
-                                        && let Some(next) =
-                                            brep_inspector_ui::Inspection::start(body, path, i, ui.ctx())
+                                        && let Some(next) = brep_inspector_ui::Inspection::start(
+                                            body,
+                                            path,
+                                            i,
+                                            ui.ctx(),
+                                        )
                                     {
                                         inspection = Some(next);
                                     }
