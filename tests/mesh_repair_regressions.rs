@@ -329,12 +329,8 @@ fn orthogonal_boolean_box_oracle_stress() {
             for z in -3_i32..=3 {
                 let offset = [x, y, z];
                 let b = cube(2., offset.map(f64::from));
-                let overlap = f64::from(
-                    offset
-                        .map(|q| (2 - q.abs()).max(0))
-                        .iter()
-                        .product::<i32>(),
-                );
+                let overlap =
+                    f64::from(offset.map(|q| (2 - q.abs()).max(0)).iter().product::<i32>());
                 let touches = offset.iter().filter(|q| q.abs() == 2).count();
                 let separated = offset.iter().any(|q| q.abs() > 2);
                 for (op, expected, reject) in [

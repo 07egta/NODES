@@ -801,10 +801,7 @@ mod tests {
             let mut m = Mesh::default();
             for i in 0..n {
                 let y = ((i * 1597) % n) as f64 * 2.;
-                add_triangle(
-                    &mut m,
-                    [[0., y, 0.], [100_000., y, 0.], [0., y + 0.5, 0.]],
-                );
+                add_triangle(&mut m, [[0., y, 0.], [100_000., y, 0.], [0., y + 0.5, 0.]]);
             }
             let start = std::time::Instant::now();
             let mut boxes = triangle_boxes(&m, &no).unwrap();
