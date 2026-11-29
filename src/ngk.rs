@@ -339,10 +339,17 @@ impl ShapeStore {
         if self.shapes.len() >= MAX_SHAPES {
             return Err(Error::new(ErrorKind::ResourceLimit, "shape store full"));
         }
-        let id = NEXT_ID
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-            .map(ShapeId)
-            .map_err(|_| Error::new(ErrorKind::ResourceLimit, "shape ID exhausted"))?;
+        let mut current = NEXT_ID.load(Ordering::Relaxed);
+        let id = loop {
+            let next = current
+                .checked_add(1)
+                .ok_or_else(|| Error::new(ErrorKind::ResourceLimit, "shape ID exhausted"))?;
+            match NEXT_ID.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => break ShapeId(current),
+                Err(actual) => current = actual,
+            }
+        };
         self.shapes.insert(id, geometry);
         Ok(id)
     }
