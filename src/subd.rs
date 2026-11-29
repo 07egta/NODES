@@ -506,7 +506,14 @@ impl Cage {
         match self.grid {
             Some(g) => {
                 let (v, g2) = refine_grid(&self.vertices, g)?;
-                Self::build(v, grid_faces(g2), BTreeSet::new(), BTreeMap::new(), Some(g2), stop)
+                Self::build(
+                    v,
+                    grid_faces(g2),
+                    BTreeSet::new(),
+                    BTreeMap::new(),
+                    Some(g2),
+                    stop,
+                )
             }
             None => {
                 let c = self.catmull_clark(stop, MAX_CAGE_VERTICES)?;
@@ -876,7 +883,10 @@ impl Cage {
         kb_stop(stop)?;
         // The ACC construction below uses smooth-only stencils. Never silently erase a crease.
         if !self.creases.is_empty() || !self.semi_sharp.is_empty() {
-            return Err("折り目付きケージの NURBS 変換は未対応です。メッシュ変換を使用してください。".into());
+            return Err(
+                "折り目付きケージの NURBS 変換は未対応です。メッシュ変換を使用してください。"
+                    .into(),
+            );
         }
         if self.faces.iter().any(|f| f.len() != 4) {
             if self.refined_face_count() > MAX_ACC_PATCHES {
