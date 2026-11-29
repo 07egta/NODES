@@ -581,6 +581,8 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
         "Tab / Ctrl+K",
         "ノードを検索して追加（ポインタがキャンバス上ならその位置）",
     ),
+    ("Ctrl+Shift+K", "選択した1ノードにつなげて追加"),
+    ("Ctrl+PageUp / PageDown", "前 / 次のノードを選択"),
     (
         "Space を押して離す",
         "キャンバス上でノードを検索して追加（Space+ドラッグは移動）",
