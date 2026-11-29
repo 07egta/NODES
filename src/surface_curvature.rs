@@ -138,6 +138,67 @@ impl TangentShape {
     }
 }
 
+impl SurfaceJet2 {
+    /// Unit principal directions, in ascending signed-curvature order. Signs
+    /// of eigenvectors are arbitrary. At umbilics there is no unique direction.
+    pub fn principal_directions(self) -> R<[Point3; 2]> {
+        let shape = self.tangent_shape()?;
+        let [q11, q12, q22] = shape.q;
+        let delta = q11 / 2. - q22 / 2.;
+        let spread = delta.hypot(q12);
+        let scale = q11.abs().max(q22.abs()).max(q12.abs());
+        if spread <= scale * 1e-10 || spread == 0. {
+            return Err("臍点付近では主曲率方向を一意に選べません。".into());
+        }
+        let (s, c) = (0.5 * q12.atan2(delta)).sin_cos();
+        Ok([
+            std::array::from_fn(|i| -s * shape.u[i] + c * shape.v[i]),
+            std::array::from_fn(|i| c * shape.u[i] + s * shape.v[i]),
+        ])
+    }
+
+    /// Signed normal curvature at an angle in the orthonormal tangent frame
+    /// (zero is the increasing-U direction).
+    pub fn normal_curvature(self, angle_deg: f64) -> R<f64> {
+        if !angle_deg.is_finite() {
+            return Err("角度が有限値ではありません。".into());
+        }
+        let [q11, q12, q22] = self.tangent_shape()?.q;
+        let (s, c) = angle_deg.rem_euclid(360.).to_radians().sin_cos();
+        let k = q11 * c * c + q12 * (2. * c * s) + q22 * s * s;
+        if !k.is_finite() {
+            return Err("法曲率が有限値になりません。".into());
+        }
+        Ok(k)
+    }
+}
+
+/// Condition number of the normalized-UV Jacobian (sigma_max/sigma_min).
+/// One means isotropic local stretch, not equal-area parameterization.
+pub fn uv_condition(sample: Sample) -> R<f64> {
+    let a = norm(sample.du);
+    let b = norm(sample.dv);
+    if a == 0. || b == 0. || !a.is_finite() || !b.is_finite() {
+        return Err("UVの接線が特異です。".into());
+    }
+    let u = sample.du.map(|x| x / a);
+    let v = sample.dv.map(|x| x / b);
+    let sine = norm(cross(u, v));
+    if sine <= 1e-10 || !sine.is_finite() {
+        return Err("UVの接線が平行または悪条件です。".into());
+    }
+    let scale = a.max(b);
+    let (a, b) = (a / scale, b / scale);
+    let (aa, bb) = (a * a, b * b);
+    let ab = a * b * dot(u, v).clamp(-1., 1.);
+    let largest = aa / 2. + bb / 2. + (aa / 2. - bb / 2.).hypot(ab);
+    let ratio = largest / (a * b * sine);
+    if !ratio.is_finite() {
+        return Err("UVの歪みが有限値になりません。".into());
+    }
+    Ok(ratio.max(1.))
+}
+
 /// One side of an untrimmed surface's normalized UV rectangle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoundarySide {

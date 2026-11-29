@@ -754,6 +754,13 @@ pub enum NodeKind {
     ProjectPlane,
     ProjectAlongPlane,
     BoxMapAxisAligned,
+    // Surface quality analysis and fairing, appended.
+    SurfacePrincipalLines,
+    SurfaceNormalCurvature,
+    SurfaceUvCondition,
+    SurfaceFair,
+    SurfaceFairReport,
+    NurbsBicubicPanel,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1339,6 +1346,12 @@ impl NodeKind {
             Self::ProjectPlane,
             Self::ProjectAlongPlane,
             Self::BoxMapAxisAligned,
+            Self::SurfacePrincipalLines,
+            Self::SurfaceNormalCurvature,
+            Self::SurfaceUvCondition,
+            Self::SurfaceFair,
+            Self::SurfaceFairReport,
+            Self::NurbsBicubicPanel,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
