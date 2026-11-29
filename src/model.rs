@@ -2139,7 +2139,11 @@ impl Graph {
             .last()
             .is_some_and(|node| node.id == (nodes.len() - 1) as NodeId);
         let mut indegree = vec![0; nodes.len()];
-        let mut children = vec![Vec::new(); nodes.len()];
+        // Compact linked adjacency: two indices per wire and no allocation per parent.
+        // Append in child-ID order to preserve the existing deterministic Kahn queue.
+        let mut first = vec![usize::MAX; nodes.len()];
+        let mut last = vec![usize::MAX; nodes.len()];
+        let mut edges: Vec<(usize, usize)> = Vec::new();
         for (index, &node) in nodes.iter().enumerate() {
             if node.id >= self.next_id {
                 return Err("次のノード ID が無効です。".into());
@@ -2177,7 +2181,14 @@ impl Graph {
                 }
                 // Count wires, so the same source feeding two ports is released twice.
                 // Visiting children by node ID also provides their stable enqueue order.
-                children[parent].push(index);
+                let edge = edges.len();
+                edges.push((index, usize::MAX));
+                if last[parent] == usize::MAX {
+                    first[parent] = edge;
+                } else {
+                    edges[last[parent]].1 = edge;
+                }
+                last[parent] = edge;
                 indegree[index] += 1;
             }
         }
@@ -2186,11 +2197,14 @@ impl Graph {
         order.extend((0..nodes.len()).filter(|&i| indegree[i] == 0));
         let mut cursor = 0;
         while cursor < order.len() {
-            for &child in &children[order[cursor]] {
+            let mut edge = first[order[cursor]];
+            while edge != usize::MAX {
+                let (child, next) = edges[edge];
                 indegree[child] -= 1;
                 if indegree[child] == 0 {
                     order.push(child);
                 }
+                edge = next;
             }
             cursor += 1;
         }
