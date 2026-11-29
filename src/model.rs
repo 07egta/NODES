@@ -669,6 +669,9 @@ pub enum NodeKind {
     ExactDiagnose,
     SubdTsplinePatch,
     ExactThicken,
+    MeshBoundaryLoops,
+    MeshIslands,
+    MeshTopologyStats,
     // Computational mechanism design, appended for stable saved identifiers.
     MechSpurGearProfile,
     MechGearAngle,
@@ -1258,6 +1261,9 @@ impl NodeKind {
             Self::ExactDiagnose,
             Self::SubdTsplinePatch,
             Self::ExactThicken,
+            Self::MeshBoundaryLoops,
+            Self::MeshIslands,
+            Self::MeshTopologyStats,
             Self::MechSpurGearProfile,
             Self::MechGearAngle,
             Self::MechRackTravel,
@@ -1997,7 +2003,10 @@ impl NodeKind {
             | Self::MeshThicknessSample
             | Self::MeshBedFit
             | Self::MeshCompact
-            | Self::MeshNonManifold => crate::mesh_fabrication::spec(self),
+            | Self::MeshNonManifold
+            | Self::MeshBoundaryLoops
+            | Self::MeshIslands
+            | Self::MeshTopologyStats => crate::mesh_fabrication::spec(self),
             other if crate::mathematical_surfaces::is_kind(other) => {
                 crate::mathematical_surfaces::spec(other)
             }
