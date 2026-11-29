@@ -35,6 +35,7 @@ pub mod mesh_tools;
 pub mod model;
 pub mod multiscale;
 pub mod node_access;
+pub mod optimization_nodes;
 pub mod node_package;
 pub mod nodes_shape;
 mod number_aggregates;
