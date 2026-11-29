@@ -502,7 +502,9 @@ mod tests {
         for (i, expected) in ordinary.iter().enumerate() {
             let poly = cell(&s, i, half, scale, &|| false).unwrap();
             let actual = curve(
-                poly.iter().map(|p| [p[0] * scale, p[1] * scale, 0.]).collect(),
+                poly.iter()
+                    .map(|p| [p[0] * scale, p[1] * scale, 0.])
+                    .collect(),
                 true,
             )
             .unwrap();
