@@ -2028,7 +2028,7 @@ impl NodesApp {
         ui.horizontal(|ui| {
             theme::pill(
                 ui,
-                LibraryPurpose::of(*kind).label(),
+                LibraryPurpose::of(node.kind).label(),
                 theme::category_color(spec.category),
             );
             ui.label(RichText::new(spec.label).strong().size(15.));
