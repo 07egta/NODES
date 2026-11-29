@@ -710,6 +710,12 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    CloudVoxelCentroids,
+    CloudStatisticalFilter,
+    CloudEstimateNormals,
+    CloudPlaneDeviation,
+    CloudDirectedDeviation,
+    CloudDeviationRms,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1253,6 +1259,12 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::CloudVoxelCentroids,
+            Self::CloudStatisticalFilter,
+            Self::CloudEstimateNormals,
+            Self::CloudPlaneDeviation,
+            Self::CloudDirectedDeviation,
+            Self::CloudDeviationRms,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -1922,6 +1934,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_gaps::spec(other))
                 .or_else(|| crate::gh_gaps2::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
+                .or_else(|| crate::point_cloud::spec(other))
                 .or_else(|| {
                     crate::generative::is_kind(other).then(|| crate::generative::spec(other))
                 })
