@@ -155,9 +155,7 @@ const MAX_NEWTON_STARTS: usize = 32;
 /// adapted from solidcore's eval/plan/uv.rs (70832f0), Apache-2.0; see the migration record.
 /// Break ties by parameter coordinates (the grid is generated in increasing u, then v order).
 fn retain_nearest_starts(starts: &mut Vec<(f64, [f64; 2])>) {
-    let by_distance = |a: &(f64, [f64; 2]), b: &(f64, [f64; 2])| {
-        a.0.total_cmp(&b.0).then(a.1[0].total_cmp(&b.1[0])).then(a.1[1].total_cmp(&b.1[1]))
-    };
+    let by_distance = |a: &(f64, [f64; 2]), b: &(f64, [f64; 2])| a.0.total_cmp(&b.0).then(a.1[0].total_cmp(&b.1[0])).then(a.1[1].total_cmp(&b.1[1]));
     if starts.len() > MAX_NEWTON_STARTS {
         starts.select_nth_unstable_by(MAX_NEWTON_STARTS, by_distance);
         starts.truncate(MAX_NEWTON_STARTS);
@@ -329,11 +327,7 @@ mod tests {
 
     #[test]
     fn plane_projection_respects_model_space_gap_and_skew_basis() {
-        let s = EvalSurface::Plane {
-            origin: Vec3::new(100.0, -30.0, 7.0),
-            du: Vec3::new(2.0, 0.0, 0.0),
-            dv: Vec3::new(1.0, 3.0, 0.0),
-        };
+        let s = EvalSurface::Plane { origin: Vec3::new(100.0, -30.0, 7.0), du: Vec3::new(2.0, 0.0, 0.0), dv: Vec3::new(1.0, 3.0, 0.0) };
         let dom = domain(&s);
         let on = Vec3::new(102.0, -27.0, 7.0);
         assert_eq!(project(&s, &dom, on, None, 0.0), Some([0.5, 1.0]));
