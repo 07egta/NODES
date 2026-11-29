@@ -10,7 +10,7 @@ use nodes::{
     model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind},
     persistence::Project,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
 const WIDTH: f32 = 218.0;
 const HEADER: f32 = 43.0;
