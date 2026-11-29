@@ -75,9 +75,7 @@ struct Box3 {
 }
 impl Box3 {
     fn overlap(self, other: Self) -> bool {
-        (0..3).all(|j| {
-            self.hi[j] + TOL >= other.lo[j] && other.hi[j] + TOL >= self.lo[j]
-        })
+        (0..3).all(|j| self.hi[j] + TOL >= other.lo[j] && other.hi[j] + TOL >= self.lo[j])
     }
     fn union(self, other: Self) -> Self {
         Self {
@@ -120,15 +118,26 @@ impl Bvh {
             .ok_or("接触検査: 空のBVHです。")?;
         let count = boxes.len();
         let children = if count > LEAF_SIZE {
+            let center = |b: &Box3, j: usize| b.lo[j] * 0.5 + b.hi[j] * 0.5;
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            for (i, b) in boxes.iter().enumerate() {
+                if i % 512 == 0 {
+                    cancelled(stop)?;
+                }
+                for j in 0..3 {
+                    let c = center(b, j);
+                    lo[j] = lo[j].min(c);
+                    hi[j] = hi[j].max(c);
+                }
+            }
             let axis = (0..3)
-                .max_by(|&a, &b| {
-                    (bounds.hi[a] - bounds.lo[a]).total_cmp(&(bounds.hi[b] - bounds.lo[b]))
-                })
+                .max_by(|&a, &b| (hi[a] - lo[a]).total_cmp(&(hi[b] - lo[b])))
                 .unwrap_or(0);
             let mid = count / 2;
             boxes.select_nth_unstable_by(mid, |a, b| {
-                (a.lo[axis] * 0.5 + a.hi[axis] * 0.5)
-                    .total_cmp(&(b.lo[axis] * 0.5 + b.hi[axis] * 0.5))
+                center(a, axis)
+                    .total_cmp(&center(b, axis))
                     .then(a.face.cmp(&b.face))
             });
             let (left, right) = boxes.split_at_mut(mid);
@@ -434,6 +443,120 @@ mod tests {
         };
         assert_eq!(nonadjacent_contacts(&m, &no).unwrap(), 0);
     }
+    fn add_triangle(m: &mut Mesh, points: [P; 3]) {
+        let i = m.vertices.len() as u32;
+        m.vertices.extend(points);
+        m.triangles.push([i, i + 1, i + 2]);
+    }
+
+    // Enumerate every pair without using the hierarchy; verifies the broad phase
+    // and traversal, not an independent oracle for the existing approximate SAT.
+    fn brute(a: &Mesh, b: &Mesh, same: bool) -> usize {
+        let mut hits = 0;
+        for i in 0..a.triangles.len() {
+            let start = if same { i + 1 } else { 0 };
+            for j in start..b.triangles.len() {
+                if same && a.triangles[i].iter().any(|v| b.triangles[j].contains(v)) {
+                    continue;
+                }
+                let x = tri(a, i);
+                let y = tri(b, j);
+                if aabb(x, i).overlap(aabb(y, j)) && contact(x, y) {
+                    hits += 1;
+                }
+            }
+        }
+        hits
+    }
+
+    #[test]
+    fn bvh_matches_exhaustive_pairs_and_permutations() {
+        let mut a = Mesh::default();
+        let mut b = Mesh::default();
+        for i in 0..47 {
+            let x = ((i * 17) % 23) as f64 * 0.25;
+            let y = ((i * 11) % 19) as f64 * 0.25;
+            let z = ((i * 5) % 7) as f64 * 0.2;
+            add_triangle(&mut a, [[x, y, z], [x + 1., y, z], [x, y + 1., z]]);
+            add_triangle(
+                &mut b,
+                [[x, y, z - 0.5], [x, y, z + 0.5], [x + 0.75, y + 0.75, z]],
+            );
+        }
+        let expected = brute(&a, &b, false);
+        assert!(expected > 0);
+        assert_eq!(mesh_contacts(&a, &b, &no).unwrap(), expected);
+        assert_eq!(mesh_contacts(&b, &a, &no).unwrap(), expected);
+        let self_expected = brute(&a, &a, true);
+        assert_eq!(nonadjacent_contacts(&a, &no).unwrap(), self_expected);
+        a.triangles.reverse();
+        b.triangles.rotate_left(13);
+        assert_eq!(mesh_contacts(&a, &b, &no).unwrap(), expected);
+        assert_eq!(nonadjacent_contacts(&a, &no).unwrap(), self_expected);
+    }
+
+    #[test]
+    fn bvh_prunes_long_disjoint_slivers() {
+        let mut m = Mesh::default();
+        // All X intervals overlap. The old X sweep exceeded its four-million
+        // pair budget despite every triangle having a disjoint Y interval.
+        for i in 0..3200 {
+            let y = ((i * 1597) % 3200) as f64 * 2.;
+            add_triangle(&mut m, [[0., y, 0.], [10000., y, 0.], [0., y + 0.5, 0.]]);
+        }
+        assert_eq!(nonadjacent_contacts(&m, &no).unwrap(), 0);
+        let mut distant = m.clone();
+        for p in &mut distant.vertices {
+            p[2] += 0.1;
+        }
+        assert_eq!(mesh_contacts(&m, &distant, &no).unwrap(), 0);
+    }
+
+    #[test]
+    fn cross_mesh_counts_touch_and_does_not_share_index_namespace() {
+        let mut a = Mesh::default();
+        add_triangle(&mut a, [[0., 0., 0.], [2., 0., 0.], [0., 2., 0.]]);
+        let mut b = a.clone();
+        assert_eq!(mesh_contacts(&a, &b, &no).unwrap(), 1);
+        assert_eq!(nonadjacent_contacts(&a, &no).unwrap(), 0);
+        b.vertices = vec![[2., 0., 0.], [3., 0., 0.], [2., 1., 0.]];
+        assert_eq!(mesh_contacts(&a, &b, &no).unwrap(), 1);
+        for p in &mut b.vertices {
+            p[2] += 1e-6;
+        }
+        assert_eq!(mesh_contacts(&a, &b, &no).unwrap(), 0);
+        assert_eq!(mesh_contacts(&a, &Mesh::default(), &no).unwrap(), 0);
+        b.triangles[0][2] = 99;
+        assert!(mesh_contacts(&a, &b, &no).is_err());
+        assert!(mesh_contacts(&a, &a, &|| true).is_err());
+        assert!(nonadjacent_contacts(&Mesh::default(), &|| true).is_err());
+    }
+
+    #[test]
+    fn bvh_overlapping_candidate_limit_fails_closed() {
+        let mut m = Mesh::default();
+        for _ in 0..2001 {
+            add_triangle(&mut m, [[0., 0., 0.], [2., 0., 0.], [0., 2., 0.]]);
+        }
+        let tree_boxes = triangle_boxes(&m, &no).unwrap();
+        let mut search = ContactSearch {
+            a: &m,
+            b: &m,
+            a_boxes: &tree_boxes,
+            b_boxes: &tree_boxes,
+            self_contact: false,
+            stop: &no,
+            work: 0,
+            candidates: MAX_PAIRS,
+            hits: 0,
+        };
+        // Exercise the same guard without executing four million SAT tests.
+        assert!(search.pair(tree_boxes[0], tree_boxes[1]).is_err());
+        assert_eq!(search.hits, 0);
+        search.work = MAX_TRAVERSAL_WORK;
+        assert!(search.tick().is_err());
+    }
+
     #[test]
     fn slab() {
         let m = Mesh {
