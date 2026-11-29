@@ -213,6 +213,7 @@ pub struct CageEdit {
     brush_radius: f64,
     brush_falloff: Falloff,
     brush_strength: f64,
+    crease_weight: f64,
     extrude: f64,
     scale: f64,
     message: Option<String>,
@@ -368,6 +369,7 @@ impl CageEdit {
                     scale: 1.2,
                     brush_radius: 20.,
                     brush_strength: 0.35,
+                    crease_weight: 1.5,
                     ..CageEdit::default()
                 };
             }
@@ -490,6 +492,33 @@ impl CageEdit {
                 self.selected.clear();
             }
         });
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::DragValue::new(&mut self.crease_weight)
+                    .range(0. ..=nodes::subd::MAX_SHARPNESS)
+                    .speed(0.1)
+                    .prefix("強さ "),
+            );
+            if ui
+                .add_enabled(
+                    self.mode == Mode::Edge && !self.selected.is_empty() && cage.tspline().is_none(),
+                    egui::Button::new("有限折り目"),
+                )
+                .clicked()
+            {
+                let edges = self.selected.iter().copied().collect();
+                self.push(
+                    graph,
+                    EditOp::SemiSharp {
+                        edges,
+                        weight: self.crease_weight,
+                    },
+                );
+            }
+        });
+        ui.label(theme::small(
+            "有限折り目: 細分ごとに強さが 1 減ります。0 は選んだ辺の折り目を解除します。",
+        ));
         ui.horizontal(|ui| {
             if ui.button("1 つ戻す").clicked()
                 && let Some(node) = graph.node_mut(id)
