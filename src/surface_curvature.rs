@@ -116,7 +116,6 @@ pub struct Curvature {
     pub principal: [f64; 2],
 }
 
-
 /// Shape operator in an orthonormal tangent basis, with the oriented unit normal.
 struct TangentShape {
     normal: Point3,
