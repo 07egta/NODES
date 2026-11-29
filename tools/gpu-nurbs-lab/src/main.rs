@@ -65,7 +65,7 @@ fn main() -> Result<()> {
         .collect();
     let weights = vec![1., 0.5, 2., 1.5, 0.75, 1., 1.25, 2.];
     let knots = vec![0., 0., 0., 0., 0.25, 0.5, 0.5, 0.75, 1., 1., 1., 1.];
-    let curve = NurbsCurve::new(3, controls.clone(), weights.clone(), knots.clone())?;
+    let curve = NurbsCurve::new(3, controls.clone(), weights, knots.clone())?;
     let normalized_weights = curve.weights();
     let homogeneous: Vec<[f32; 4]> = controls.iter().zip(normalized_weights)
         .map(|(p, w)| [
@@ -198,8 +198,8 @@ fn main() -> Result<()> {
             }
         }
         let rms = (squared_error / (count * REPEATS) as f64).sqrt();
-        let cpu_median = median(&mut cpu_times);
-        let gpu_median = median(&mut gpu_times);
+        let cpu_median = median(&cpu_times);
+        let gpu_median = median(&gpu_times);
         let logical_buffers = 36 * count + homogeneous.len() * 16 + knots32.len() * 4 + 16;
         println!("count={count} cpu_ms={cpu_times:?} gpu_ms={gpu_times:?}");
         println!("cpu_median_ms={cpu_median:.3} gpu_median_ms={gpu_median:.3} max_error_mm={max_error:.9} rms_error_mm={rms:.9} allocation_ms={:.3} logical_gpu_buffers_bytes={logical_buffers}", allocation.as_secs_f64() * 1000.);
@@ -211,7 +211,8 @@ fn buffer(device: &wgpu::Device, size: u64, usage: wgpu::BufferUsages) -> wgpu::
     device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false })
 }
 
-fn median(values: &mut [f64]) -> f64 {
+fn median(values: &[f64]) -> f64 {
+    let mut values = values.to_vec();
     values.sort_by(f64::total_cmp);
     values[values.len() / 2]
 }
