@@ -710,6 +710,20 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Rotation and coordinate adapters (append-only IDs).
+    QuaternionCoefficients,
+    QuaternionAxisAngle,
+    QuaternionYawPitchRoll,
+    QuaternionUnitize,
+    QuaternionInverse,
+    QuaternionMultiply,
+    QuaternionSlerp,
+    QuaternionDistance,
+    QuaternionRotatePoints,
+    QuaternionToYawPitchRoll,
+    PointToCylindrical,
+    PointToSpherical,
+    PlaneEquationAxis,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1253,6 +1267,19 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::QuaternionCoefficients,
+            Self::QuaternionAxisAngle,
+            Self::QuaternionYawPitchRoll,
+            Self::QuaternionUnitize,
+            Self::QuaternionInverse,
+            Self::QuaternionMultiply,
+            Self::QuaternionSlerp,
+            Self::QuaternionDistance,
+            Self::QuaternionRotatePoints,
+            Self::QuaternionToYawPitchRoll,
+            Self::PointToCylindrical,
+            Self::PointToSpherical,
+            Self::PlaneEquationAxis,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -1922,6 +1949,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_gaps::spec(other))
                 .or_else(|| crate::gh_gaps2::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
+                .or_else(|| crate::gh_coordinates::spec(other))
                 .or_else(|| {
                     crate::generative::is_kind(other).then(|| crate::generative::spec(other))
                 })
