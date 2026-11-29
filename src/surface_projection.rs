@@ -142,7 +142,7 @@ fn improve(
 }
 
 fn project_nurbs(surface: &NurbsSurface, target: Point3, stop: &dyn Fn() -> bool) -> R<Point3> {
-    // Every nonzero native knot cell contributes its best 3x3 sample.
+    // Every nonzero native knot cell contributes its three best 3x3 samples.
     // This avoids a uniform normalized grid missing narrow knot spans.
     let mut seeds = Vec::new();
     for u in surface.ku[surface.pu..=surface.nu].windows(2) {
@@ -158,7 +158,7 @@ fn project_nurbs(surface: &NurbsSurface, target: Point3, stop: &dyn Fn() -> bool
                 u: [u[0], u[1]],
                 v: [v[0], v[1]],
             };
-            let mut best: Option<Seed> = None;
+            let mut local = Vec::with_capacity(9);
             for a in [0., 0.5, 1.] {
                 for b in [0., 0.5, 1.] {
                     let uv = [a, b];
@@ -169,14 +169,11 @@ fn project_nurbs(surface: &NurbsSurface, target: Point3, stop: &dyn Fn() -> bool
                         sample,
                         distance: length(sub(sample.point, target)),
                     };
-                    if best.is_none_or(|s| better(sample.point, s.sample.point, target)) {
-                        best = Some(candidate);
-                    }
+                    local.push(candidate);
                 }
             }
-            if let Some(best) = best {
-                seeds.push(best);
-            }
+            local.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+            seeds.extend(local.into_iter().take(3));
         }
     }
     seeds.sort_by(|a, b| a.distance.total_cmp(&b.distance));
@@ -254,14 +251,38 @@ mod tests {
     #[test]
     fn analytic_primitives_and_degeneracies() {
         let sphere = Surface::sphere(5.).unwrap();
-        near(sphere.closest_point([0., 0., 10.], &|| false).unwrap(), [0., 0., 5.], 1e-12);
-        near(sphere.closest_point([0.; 3], &|| false).unwrap(), [5., 0., 0.], 1e-12);
+        near(
+            sphere.closest_point([0., 0., 10.], &|| false).unwrap(),
+            [0., 0., 5.],
+            1e-12,
+        );
+        near(
+            sphere.closest_point([0.; 3], &|| false).unwrap(),
+            [5., 0., 0.],
+            1e-12,
+        );
         let cone = Surface::frustum(2., 4., 6.).unwrap();
-        near(cone.closest_point([3., 0., 3.], &|| false).unwrap(), [3., 0., 3.], 1e-12);
-        near(cone.closest_point([1., 0., -10.], &|| false).unwrap(), [2., 0., 0.], 1e-12);
+        near(
+            cone.closest_point([3., 0., 3.], &|| false).unwrap(),
+            [3., 0., 3.],
+            1e-12,
+        );
+        near(
+            cone.closest_point([1., 0., -10.], &|| false).unwrap(),
+            [2., 0., 0.],
+            1e-12,
+        );
         let torus = Surface::torus(10., 2.).unwrap();
-        near(torus.closest_point([0.; 3], &|| false).unwrap(), [8., 0., 0.], 1e-12);
-        near(torus.closest_point([10., 0., 5.], &|| false).unwrap(), [10., 0., 2.], 1e-12);
+        near(
+            torus.closest_point([0.; 3], &|| false).unwrap(),
+            [8., 0., 0.],
+            1e-12,
+        );
+        near(
+            torus.closest_point([10., 0., 5.], &|| false).unwrap(),
+            [10., 0., 2.],
+            1e-12,
+        );
     }
 
     #[test]
@@ -288,8 +309,16 @@ mod tests {
             )
             .unwrap(),
         );
-        near(s.closest_point([2.3, 7.1, 5.], &|| false).unwrap(), [2.3, 7.1, 0.], 1e-7);
-        near(s.closest_point([-4., 3.7, 1.], &|| false).unwrap(), [0., 3.7, 0.], 1e-7);
+        near(
+            s.closest_point([2.3, 7.1, 5.], &|| false).unwrap(),
+            [2.3, 7.1, 0.],
+            1e-7,
+        );
+        near(
+            s.closest_point([-4., 3.7, 1.], &|| false).unwrap(),
+            [0., 3.7, 0.],
+            1e-7,
+        );
     }
 
     #[test]
@@ -297,6 +326,35 @@ mod tests {
         let surface = Surface::nurbs(NurbsSurface::panel(40., 30., 12.).unwrap());
         let p = surface.evaluate(0.237, 0.681).unwrap().point;
         near(surface.closest_point(p, &|| false).unwrap(), p, 1e-6);
+    }
+
+    #[test]
+    fn narrow_native_knot_span() {
+        let surface = Surface::nurbs(
+            NurbsSurface::new(
+                3,
+                2,
+                1,
+                1,
+                vec![0., 0., 1e-7, 1., 1.],
+                vec![0., 0., 1., 1.],
+                vec![
+                    [0., 0., 0.],
+                    [0., 10., 0.],
+                    [10., 0., 0.],
+                    [10., 10., 0.],
+                    [11., 0., 0.],
+                    [11., 10., 0.],
+                ],
+                vec![1.; 6],
+            )
+            .unwrap(),
+        );
+        near(
+            surface.closest_point([2.3, 7.1, 5.], &|| false).unwrap(),
+            [2.3, 7.1, 0.],
+            1e-7,
+        );
     }
 
     #[test]
