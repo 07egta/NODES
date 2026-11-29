@@ -243,7 +243,10 @@ impl Quaternion {
 }
 
 fn list<'a>(lists: &[&'a [Value]], index: usize) -> Result<&'a [Value], String> {
-    lists.get(index).copied().ok_or_else(|| "入力がありません。".into())
+    lists
+        .get(index)
+        .copied()
+        .ok_or_else(|| "入力がありません。".into())
 }
 
 fn single<'a>(lists: &[&'a [Value]], index: usize) -> Result<&'a Value, String> {
@@ -266,7 +269,12 @@ fn point(value: &Value) -> Result<[f64; 3], String> {
 
 fn quaternion(lists: &[&[Value]], index: usize) -> Result<Quaternion, String> {
     match list(lists, index)? {
-        [w, x, y, z] => Ok(Quaternion([w.number()?, x.number()?, y.number()?, z.number()?])),
+        [w, x, y, z] => Ok(Quaternion([
+            w.number()?,
+            x.number()?,
+            y.number()?,
+            z.number()?,
+        ])),
         _ => Err("四元数は枝ごとに4数値 [w,x,y,z] が必要です。".into()),
     }
 }

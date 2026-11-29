@@ -79,13 +79,23 @@ fn graph_tree_access_and_project_round_trip() {
             graph.node_mut(id).unwrap().params.insert(key.into(), value);
         }
     }
-    graph.node_mut(q).unwrap().params.insert("angle".into(), PI / 2.);
+    graph
+        .node_mut(q)
+        .unwrap()
+        .params
+        .insert("angle".into(), PI / 2.);
     graph.connect(axis, q, "axis").unwrap();
     graph.connect(q, rotate, "q").unwrap();
     graph.connect(p, graft, "geometry").unwrap();
     graph.connect(graft, rotate, "points").unwrap();
-    assert_eq!(for_input(K::Gh2QuaternionAxisAngle, 0), Some(InputAccess::SingleItem));
-    assert_eq!(for_input(K::Gh2QuaternionRotatePoints, 1), Some(InputAccess::List));
+    assert_eq!(
+        for_input(K::Gh2QuaternionAxisAngle, 0),
+        Some(InputAccess::SingleItem)
+    );
+    assert_eq!(
+        for_input(K::Gh2QuaternionRotatePoints, 1),
+        Some(InputAccess::List)
+    );
     let project = Project::new("Quaternion", graph);
     let restored = decode_project(&serde_json::to_vec(&project).unwrap()).unwrap();
     let mut evaluator = Evaluator::default();
