@@ -765,17 +765,16 @@ pub fn run_list(
             if numbers.len() % 3 != 0 {
                 return Err("数値の個数が 3 の倍数ではありません。".into());
             }
-            numbers
-                .chunks_exact(3)
-                .map(|c| {
-                    let p = [c[0], c[1], c[2]];
-                    if finite_point(p) {
-                        Ok(Value::Point(p))
-                    } else {
-                        Err("座標が大きすぎます。".to_string())
-                    }
-                })
-                .collect()
+            let mut out = Vec::with_capacity(numbers.len() / 3);
+            let mut next = numbers.iter().copied();
+            while let (Some(px), Some(py), Some(pz)) = (next.next(), next.next(), next.next()) {
+                let p = [px, py, pz];
+                if !finite_point(p) {
+                    return Err("座標が大きすぎます。".into());
+                }
+                out.push(Value::Point(p));
+            }
+            Ok(out)
         }
         K::VectorSum => {
             let vectors = points_of(list)?;
