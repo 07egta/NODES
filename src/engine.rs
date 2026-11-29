@@ -486,6 +486,9 @@ pub(crate) fn evaluate_node(
             cancel,
         );
     }
+    if crate::gh_sets::is_tree_kind(node.kind) {
+        return checked_tree(crate::gh_sets::run_tree(node, &inputs, cancel)?, cancel);
+    }
     if node.kind == NodeKind::Flatten || node.kind == NodeKind::Graft {
         let t = inputs.first().ok_or("入力がありません。")?;
         let result = if node.kind == NodeKind::Flatten {
@@ -671,6 +674,8 @@ pub(crate) fn evaluate_node(
                 crate::nodes_shape::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_gaps2::is_list_kind(node.kind) {
                 crate::gh_gaps2::run_list(node.kind, &lists, cancel)?
+            } else if crate::gh_sets::is_list_kind(node.kind) {
+                crate::gh_sets::run_list(node.kind, &lists, cancel)?
             } else if curve_list {
                 crate::curve_nodes::run_list(node.kind, &lists, cancel)?
             } else if list_kind {

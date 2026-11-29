@@ -678,6 +678,25 @@ pub enum NodeKind {
     MechArm2r,
     MechArm2rInverse,
     MechJacobian2r,
+    // Sets / Trees additions (`gh_sets`), appended.
+    SetWeave,
+    SetDispatch,
+    SetSift,
+    SetDeleteConsecutive,
+    SetClosestMember,
+    SetClosestIndex,
+    SetReplaceMembers,
+    SetCrossA,
+    SetCrossB,
+    SetMatchLength,
+    StreamFilter,
+    StreamGate,
+    TreeClean,
+    TreeReverseBranches,
+    TreePathIndex,
+    TreePathLength,
+    TreeExplodeIndex,
+    TreeMergeMany,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1190,6 +1209,24 @@ impl NodeKind {
             Self::MechArm2r,
             Self::MechArm2rInverse,
             Self::MechJacobian2r,
+            Self::SetWeave,
+            Self::SetDispatch,
+            Self::SetSift,
+            Self::SetDeleteConsecutive,
+            Self::SetClosestMember,
+            Self::SetClosestIndex,
+            Self::SetReplaceMembers,
+            Self::SetCrossA,
+            Self::SetCrossB,
+            Self::SetMatchLength,
+            Self::StreamFilter,
+            Self::StreamGate,
+            Self::TreeClean,
+            Self::TreeReverseBranches,
+            Self::TreePathIndex,
+            Self::TreePathLength,
+            Self::TreeExplodeIndex,
+            Self::TreeMergeMany,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -1858,6 +1895,7 @@ impl NodeKind {
                 .or_else(|| crate::biomorph::spec(other))
                 .or_else(|| crate::gh_gaps::spec(other))
                 .or_else(|| crate::gh_gaps2::spec(other))
+                .or_else(|| crate::gh_sets::spec(other))
                 .or_else(|| {
                     crate::generative::is_kind(other).then(|| crate::generative::spec(other))
                 })

@@ -56,3 +56,30 @@
 | Mesh | 面ごとの面積、面の中心点、メッシュを部品ごとに分ける | 面は16384まで。部品は頂点番号を共有するものでつなぐ（位置が同じだけでは別部品） |
 | Display | ベクトルの矢印、外側の箱の枠、座標軸の表示 | 表示用の曲線。「曲線」分類に置いている |
 | Surface | 曲面の四隅、曲面の境界線 | 曲面の正規化UV(0〜1)で評価。境界線は折れ線 |
+
+## Sets・Trees の追加分（未検証・CIで確認）
+
+`src/gh_sets.rs` の18ノードを追加しました。公式資料から挙動だけを理解して独立実装したもので、Grasshopper の結果と同じとは限りません（GH1/GH2 の実機比較は未実施）。今のグラフは「1ノード1出力」のため、出力が複数ある部品は「取り出す側／出力番号」の設定や、A側・B側の別ノードに分けています。
+
+| 分野 | NODESのノード | 備考 |
+|---|---|---|
+| Sets | パターンで織り込む（Weave） | A・B の2本のみ。片方が尽きたらもう片方を続ける（GHと同じかは未検証） |
+| Sets | パターンで二つに振り分ける（Dispatch）、パターンで番号ごとに分ける（Sift Pattern） | 出力は1本ずつ。「取り出す側」「出力番号」で選ぶ。パターンは繰り返し |
+| Sets | 連続する同じ値を除く（Delete Consecutive） | 数値と点のみ。完全一致 |
+| Sets | いちばん近い要素、いちばん近い要素の番号（Find Similar Member） | 数値どうし・点どうし。同じ近さなら先の要素 |
+| Sets | 値を置き換える（Replace Members） | 数値と点のみ。探す値と置き換える値は同数 |
+| Sets | 総当たり（A 側）、総当たり（B 側）（Cross Reference） | 全組み合わせのみ（斜め・包括などの方式は未対応） |
+| Sets | リストの長さをそろえる（Longest / Shortest List） | 片方のリストだけを出力。長い方は最後の要素を繰り返す |
+| Trees | ストリームの切り替え（Stream Filter）、ストリームゲート（Stream Gate） | 切り替えは2入力のみ。ゲートは出力番号と一致したときだけ通す |
+| Trees | ツリーを掃除（Clean Tree） | 空の枝のみ。Null は存在しないため対象外 |
+| Trees | 枝の順番を逆にする | パスは固定で、枝のデータの並びを逆にする（GHの標準部品ではなく入力の Reverse の補完） |
+| Trees | パスの番号を取り出す（Deconstruct Path）、パスの長さ（Path Length） | 枝ごとに数値1つ。Path 型の値がないため、番号の数値で扱う |
+| Trees | 枝を順番で取り出す（Explode Tree 相当） | 1本だけ取り出す。動的な複数出力は未対応 |
+| Trees | データを 4 つ結合（Merge） | 同じパスのデータを連結 |
+
+### 未対応で残ったもの
+
+- Combine Data / Replace Nulls / Null Item: Null 値が無いため（BLOCKED）
+- Explode Tree の全出力、Split List の2出力同時、Cross Reference の複数出力: 複数出力の仕組みが前提
+- Construct Path / Replace Paths / Shift Paths / Path Compare / Split Tree（パスマスク）: Path 型の値が無い
+- Pick'n'Choose、Weave の3入力以上、Stream Filter の3入力以上: 挙動の確認が不十分、または可変入力が前提
