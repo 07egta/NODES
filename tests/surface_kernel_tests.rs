@@ -398,3 +398,38 @@ fn benchmark_adaptive_surface_density_and_sampled_deviation() {
         );
     }
 }
+
+#[test]
+fn adaptive_rational_cylinder_normal_only_has_shared_seam() {
+    use nodes::{
+        mesh_fabrication as mf,
+        surface_kernel::{NurbsSurface, Surface},
+    };
+    use std::f64::consts::PI;
+    let s = Surface::nurbs(NurbsSurface::vase(10., 10., 10., 20.).unwrap());
+    let m = s.tessellate_adaptive(4, 4, 0., 10., &|| false).unwrap();
+    assert!(m.u_intervals > 4);
+    assert!(m.sampled_normal_angle_degrees.unwrap() <= 10.);
+    assert_eq!(m.mesh.vertices.len(), m.u_intervals * (m.v_intervals + 1));
+    let audit = mf::audit(&m.mesh, &|| false).unwrap();
+    assert_eq!(audit.boundary_edges, 2 * m.u_intervals);
+    assert_eq!(audit.non_manifold_edges, 0);
+    assert_eq!(audit.orientation_conflicts, 0);
+    assert_eq!(audit.duplicate_vertices, 0);
+    assert_eq!(audit.isolated_vertices, 0);
+    let (area, _) = mf::area_center(&m.mesh, &|| false).unwrap();
+    assert!((area / (400. * PI) - 1.).abs() < 0.02);
+    for p in &m.mesh.vertices {
+        assert!((p[0].hypot(p[1]) - 10.).abs() < 1e-9);
+    }
+    let calls = std::cell::Cell::new(0);
+    let stop = || {
+        calls.set(calls.get() + 1);
+        calls.get() >= 4
+    };
+    assert!(
+        s.tessellate_adaptive(4, 4, 0., 10., &stop)
+            .unwrap_err()
+            .contains("停止")
+    );
+}
