@@ -754,6 +754,10 @@ pub enum NodeKind {
     ProjectPlane,
     ProjectAlongPlane,
     BoxMapAxisAligned,
+    // Intrinsic mesh fields (append-only IDs).
+    MeshGeodesicContours,
+    MeshGeodesicRipple,
+    MeshDiffuseRelief,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1339,6 +1343,9 @@ impl NodeKind {
             Self::ProjectPlane,
             Self::ProjectAlongPlane,
             Self::BoxMapAxisAligned,
+            Self::MeshGeodesicContours,
+            Self::MeshGeodesicRipple,
+            Self::MeshDiffuseRelief,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -1998,6 +2005,7 @@ impl NodeKind {
             | Self::MeshBedFit
             | Self::MeshCompact
             | Self::MeshNonManifold => crate::mesh_fabrication::spec(self),
+            other if crate::mesh_fields::is_kind(other) => crate::mesh_fields::spec(other),
             other if crate::mathematical_surfaces::is_kind(other) => {
                 crate::mathematical_surfaces::spec(other)
             }
