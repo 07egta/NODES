@@ -159,7 +159,9 @@ mod tests {
     }
 
     fn query(kind: NodeKind, mesh: &Value, a: f64, b: f64) -> Result<Vec<Value>, String> {
-        run(kind, &[mesh, &Value::Number(a), &Value::Number(b)], &|| false)
+        run(kind, &[mesh, &Value::Number(a), &Value::Number(b)], &|| {
+            false
+        })
     }
 
     fn numbers(values: &[usize]) -> Vec<Value> {
@@ -236,7 +238,14 @@ mod tests {
             assert!(query(NodeKind::MeshVertexFacets, &m, v, 0.).is_err());
         }
         assert!(query(NodeKind::MeshEdgeFacets, &m, 0., 0.).is_err());
-        assert!(run(NodeKind::MeshVertexFacets, &[&m, &Value::Number(0.)], &|| true).is_err());
+        assert!(
+            run(
+                NodeKind::MeshVertexFacets,
+                &[&m, &Value::Number(0.)],
+                &|| true
+            )
+            .is_err()
+        );
         let bad = Value::Mesh(Arc::new(Mesh {
             vertices: vec![[0., 0., 0.]],
             triangles: vec![[0, 0, 0]],
