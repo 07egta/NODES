@@ -183,9 +183,7 @@ fn incircle_filter(a: [f64; 2], b: [f64; 2], c: [f64; 2], p: [f64; 2]) -> Option
     let cross = |a: [Interval; 2], b: [Interval; 2]| {
         a[0].checked_mul(b[1])?.checked_sub(a[1].checked_mul(b[0])?)
     };
-    let lift = |a: [Interval; 2]| {
-        a[0].checked_mul(a[0])?.checked_add(a[1].checked_mul(a[1])?)
-    };
+    let lift = |a: [Interval; 2]| a[0].checked_mul(a[0])?.checked_add(a[1].checked_mul(a[1])?);
     let (a, b, c) = (diff(a)?, diff(b)?, diff(c)?);
     let x = lift(a)?.checked_mul(cross(b, c)?)?;
     let y = lift(b)?.checked_mul(cross(c, a)?)?;
@@ -375,10 +373,7 @@ mod tests {
         let c = [1., 1.];
         let inside = [0., 1_f64.next_down()];
         let outside = [0., 1_f64.next_up()];
-        assert_eq!(
-            incircle2d(a, b, c, inside).unwrap().sign,
-            Ordering::Greater
-        );
+        assert_eq!(incircle2d(a, b, c, inside).unwrap().sign, Ordering::Greater);
         assert_eq!(incircle2d(a, b, c, outside).unwrap().sign, Ordering::Less);
         assert_eq!(incircle2d(a, c, b, inside).unwrap().sign, Ordering::Less);
         assert_eq!(

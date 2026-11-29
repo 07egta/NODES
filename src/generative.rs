@@ -1236,9 +1236,7 @@ fn delaunay_enclosed(
             return Err("ドロネー分割の三角形の向きが不正です。".into());
         }
         for (k, &q) in p[..n].iter().enumerate() {
-            if !t.contains(&k)
-                && incircle(p[t[0]], p[t[1]], p[t[2]], q)? == Ordering::Greater
-            {
+            if !t.contains(&k) && incircle(p[t[0]], p[t[1]], p[t[2]], q)? == Ordering::Greater {
                 return Err("ドロネー条件を満たせません。点の間隔を調整してください。".into());
             }
         }
@@ -1259,7 +1257,7 @@ fn delaunay_enclosed(
                 for &q in &p[..n] {
                     if orientation(p[a], p[b], q)? == Ordering::Less {
                         return Err(
-                            "凸包境界を完全に分割できません。点の間隔を広げてください。".into(),
+                            "凸包境界を完全に分割できません。点の間隔を広げてください。".into()
                         );
                     }
                 }
@@ -1353,12 +1351,7 @@ mod tests {
 
     #[test]
     fn hull_signed_zero_does_not_change_geometric_order() {
-        let p = [
-            [-0., 1., 0.],
-            [0., 0., 0.],
-            [1., 0., 0.],
-            [1., 1., 0.],
-        ];
+        let p = [[-0., 1., 0.], [0., 0., 0.], [1., 0., 0.], [1., 1., 0.]];
         let values = hull(&p, &|| false).unwrap();
         assert_eq!(c(&values[0]).points.len(), 4);
         assert_eq!(area_xy(&values[0]), 1.);
