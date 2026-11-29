@@ -1147,10 +1147,7 @@ impl Surface {
                 adaptive::seed(nu, &n.ku, n.pu, n.nu),
                 adaptive::seed(nv, &n.kv, n.pv, n.nv),
             ),
-            _ => (
-                adaptive::seed(nu, &[], 0, 0),
-                adaptive::seed(nv, &[], 0, 0),
-            ),
+            _ => (adaptive::seed(nu, &[], 0, 0), adaptive::seed(nv, &[], 0, 0)),
         };
         let (nu, nv) = (us.len() - 1, vs.len() - 1);
         if pu {
