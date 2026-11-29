@@ -423,3 +423,41 @@ fn second_standard_batch_keeps_snake_case_ids_and_evaluates() {
         vec![1., 2., 3., 5.]
     );
 }
+
+#[test]
+fn maths_batch_keeps_snake_case_ids_and_evaluates_in_a_graph() {
+    for (kind, id) in [
+        (NodeKind::MathGateMajority, "math_gate_majority"),
+        (NodeKind::MathLargerOrEqual, "math_larger_or_equal"),
+        (NodeKind::MathRightTriangle, "math_right_triangle"),
+        (NodeKind::MathMassAddition, "math_mass_addition"),
+        (NodeKind::MathDivideDomain2, "math_divide_domain2"),
+        (NodeKind::MathBounds2d, "math_bounds2d"),
+        (NodeKind::MatrixSwapRows, "matrix_swap_rows"),
+    ] {
+        assert_eq!(node_id(kind), id);
+    }
+    let mut graph = Graph::default();
+    let series = add(&mut graph, NodeKind::Series);
+    set(&mut graph, series, "start", 1.);
+    set(&mut graph, series, "step", 1.);
+    set(&mut graph, series, "count", 4.);
+    let running = add(&mut graph, NodeKind::MathMassAddition);
+    graph.connect(series, running, "values").unwrap();
+    let differences = add(&mut graph, NodeKind::MathRelativeDifferences);
+    graph.connect(running, differences, "values").unwrap();
+    // Defaults: b = 3 and c = 5, so the missing side a is 4.
+    let triangle = add(&mut graph, NodeKind::MathRightTriangle);
+    let result = Evaluator::default().evaluate(&graph, &|| false);
+    assert_eq!(
+        numbers(result.outputs[&running].as_ref().unwrap()),
+        vec![1., 3., 6., 10.]
+    );
+    assert_eq!(
+        numbers(result.outputs[&differences].as_ref().unwrap()),
+        vec![2., 3., 4.]
+    );
+    let solved = numbers(result.outputs[&triangle].as_ref().unwrap());
+    assert_eq!(solved.len(), 5);
+    assert!((solved[2] - 4.).abs() < 1e-9 && (solved[0] + solved[1] - 90.).abs() < 1e-9);
+}
