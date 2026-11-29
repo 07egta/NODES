@@ -70,17 +70,7 @@ fn degree_eight_refinement_and_closed_seam_stay_exact() {
     }
     let mut ku = vec![0.; 9];
     ku.extend([1.; 9]);
-    let n = NurbsSurface::new(
-        9,
-        2,
-        8,
-        1,
-        ku,
-        vec![0., 0., 1., 1.],
-        points,
-        vec![1.; 18],
-    )
-    .unwrap();
+    let n = NurbsSurface::new(9, 2, 8, 1, ku, vec![0., 0., 1., 1.], points, vec![1.; 18]).unwrap();
     let refined = n.insert_knot(true, 0.37, &|| false).unwrap();
     for t in [0., 0.17, 0.37, 0.7, 1.] {
         xyz(
@@ -133,17 +123,45 @@ fn principal_curvature_keeps_the_small_eigenvalue() {
 fn analytic_projection_handles_ties_boundaries_and_interior_queries() {
     let sphere = Surface::sphere(3.).unwrap();
     xyz(sphere.closest_point([0.; 3]).unwrap(), [3., 0., 0.], 1e-12);
-    xyz(sphere.closest_point([0., 0., -2.]).unwrap(), [0., 0., -3.], 1e-12);
+    xyz(
+        sphere.closest_point([0., 0., -2.]).unwrap(),
+        [0., 0., -3.],
+        1e-12,
+    );
     let cylinder = Surface::frustum(2., 2., 6.).unwrap();
-    xyz(cylinder.closest_point([0., 4., 8.]).unwrap(), [0., 2., 6.], 1e-12);
-    xyz(cylinder.closest_point([0., 0., 3.]).unwrap(), [2., 0., 3.], 1e-12);
+    xyz(
+        cylinder.closest_point([0., 4., 8.]).unwrap(),
+        [0., 2., 6.],
+        1e-12,
+    );
+    xyz(
+        cylinder.closest_point([0., 0., 3.]).unwrap(),
+        [2., 0., 3.],
+        1e-12,
+    );
     let cone = Surface::frustum(2., 5., 4.).unwrap();
     // (4,1) projected onto the meridian from (2,0) to (5,4): t=10/25.
-    xyz(cone.closest_point([4., 0., 1.]).unwrap(), [3.2, 0., 1.6], 1e-12);
+    xyz(
+        cone.closest_point([4., 0., 1.]).unwrap(),
+        [3.2, 0., 1.6],
+        1e-12,
+    );
     let torus = Surface::torus(5., 2.).unwrap();
-    xyz(torus.closest_point([0., 0., 0.]).unwrap(), [3., 0., 0.], 1e-12);
-    xyz(torus.closest_point([0., 5., 0.]).unwrap(), [0., 7., 0.], 1e-12);
-    xyz(torus.closest_point([5., 0., 1.]).unwrap(), [5., 0., 2.], 1e-12);
+    xyz(
+        torus.closest_point([0., 0., 0.]).unwrap(),
+        [3., 0., 0.],
+        1e-12,
+    );
+    xyz(
+        torus.closest_point([0., 5., 0.]).unwrap(),
+        [0., 7., 0.],
+        1e-12,
+    );
+    xyz(
+        torus.closest_point([5., 0., 1.]).unwrap(),
+        [5., 0., 2.],
+        1e-12,
+    );
     assert!(torus.closest_point([f64::NAN, 0., 0.]).is_err());
     let n = Surface::nurbs(NurbsSurface::panel(4., 5., 3.).unwrap());
     assert!(n.closest_point([0.; 3]).is_err());

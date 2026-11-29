@@ -234,7 +234,5 @@ fn tree_matching_and_safe_unsupported_operations() {
     let unsupported = node(&mut g, K::SurfaceClosestPoint, &[]);
     link(&mut g, panel, unsupported, "surface");
     link(&mut g, p, unsupported, "point");
-    assert!(
-        Evaluator::default().evaluate(&g, &|| false).outputs[&unsupported].is_err()
-    );
+    assert!(Evaluator::default().evaluate(&g, &|| false).outputs[&unsupported].is_err());
 }

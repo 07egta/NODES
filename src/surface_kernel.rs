@@ -333,7 +333,11 @@ impl NurbsSurface {
             for j in 0..nv {
                 let a = if along_u { i } else { j };
                 let at = |k: usize| {
-                    if along_u { k * self.nv + j } else { i * self.nv + k }
+                    if along_u {
+                        k * self.nv + j
+                    } else {
+                        i * self.nv + k
+                    }
                 };
                 let (point, weight) = if a + p <= span {
                     let k = at(a);
@@ -360,9 +364,8 @@ impl NurbsSurface {
                     } else {
                         (self.points[right], self.points[left], l / w)
                     };
-                    let q = std::array::from_fn(|k| {
-                        fraction.mul_add(other[k] - origin[k], origin[k])
-                    });
+                    let q =
+                        std::array::from_fn(|k| fraction.mul_add(other[k] - origin[k], origin[k]));
                     (q, w)
                 };
                 points.push(point);
@@ -1201,12 +1204,7 @@ impl Surface {
 
     /// Refine an exact NURBS surface (or convert an exact plane first).
     /// Other analytic representations are not silently approximated.
-    pub fn insert_nurbs_knot(
-        &self,
-        along_u: bool,
-        t: f64,
-        stop: &dyn Fn() -> bool,
-    ) -> R<Self> {
+    pub fn insert_nurbs_knot(&self, along_u: bool, t: f64, stop: &dyn Fn() -> bool) -> R<Self> {
         check_cancel(stop)?;
         let surface = match &self.0 {
             Geometry::Nurbs(n) => n.insert_knot(along_u, t, stop)?,

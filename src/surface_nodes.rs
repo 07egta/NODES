@@ -176,7 +176,11 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             "NURBSまたは平面に内部ノットを1個挿入。形状を保持し、制御点を増やします。",
             "nurbs surface insert knot refine boehm 節点 ノット",
             Surface,
-            [S, i("axis", "方向 (0:U 1:V)", 0., 0., 1.), n("t", "ノット", 0.5, 0., 1., 0.01)]
+            [
+                S,
+                i("axis", "方向 (0:U 1:V)", 0., 0., 1.),
+                n("t", "ノット", 0.5, 0., 1., 0.01)
+            ]
         ),
         K::SurfaceIsoCurve => spec!(
             "曲面の等値曲線",
@@ -425,9 +429,7 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         K::SurfaceArea => Ok(vec![Value::Number(
             surface(a)?.area(num(a, 1)? as usize, stop)?,
         )]),
-        K::SurfaceClosestPoint => Ok(vec![Value::Point(
-            surface(a)?.closest_point(point(a, 1)?)?,
-        )]),
+        K::SurfaceClosestPoint => Ok(vec![Value::Point(surface(a)?.closest_point(point(a, 1)?)?)]),
         K::SurfaceInsertKnot => made(
             surface(a)?.insert_nurbs_knot(num(a, 1)? == 0., num(a, 2)?, stop)?,
             stop,
