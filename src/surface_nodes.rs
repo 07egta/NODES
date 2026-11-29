@@ -164,8 +164,8 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             [S, i("steps", "積分精度", 32., 4., 128.)]
         ),
         K::SurfaceClosestPoint => spec!(
-            "曲面の最近点（平面）",
-            "現在は長方形・平行四辺形の平面曲面に限定。",
+            "曲面の最近点",
+            "平面・解析曲面は直接計算。NURBSはノット区間ごとの数値探索による近似（大域最適保証なし）。",
             "surface closest point projection 最近点 投影",
             Point,
             [S, g("point", "点", D::Point)]
@@ -418,7 +418,7 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             surface(a)?.area(num(a, 1)? as usize, stop)?,
         )]),
         K::SurfaceClosestPoint => Ok(vec![Value::Point(
-            surface(a)?.closest_plane_point(point(a, 1)?)?,
+            surface(a)?.closest_point(point(a, 1)?, stop)?,
         )]),
         K::SurfaceIsoCurve => Ok(vec![Value::Curve(Arc::new(surface(a)?.iso_curve(
             num(a, 1)? == 0.,
