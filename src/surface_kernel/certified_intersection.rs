@@ -84,14 +84,14 @@ impl SearchReport {
     }
 }
 
-fn point(x: f64) -> I {
-    I::new(x, x).expect("validated finite control data")
+fn point(x: f64) -> Option<I> {
+    I::new(x, x)
 }
 
-fn hull(a: I, b: I) -> I {
+fn hull(a: I, b: I) -> Option<I> {
     let (al, ah) = a.bounds();
     let (bl, bh) = b.bounds();
-    I::new(al.min(bl), ah.max(bh)).expect("finite interval hull")
+    I::new(al.min(bl), ah.max(bh))
 }
 
 fn clip(a: I, b: I) -> Option<I> {
@@ -140,30 +140,31 @@ fn de_boor(mut d: Vec<H>, knots: &[f64], p: usize, span: usize, t: I) -> Option<
     for r in 1..=p {
         for j in (r..=p).rev() {
             let i = span - p + j;
-            let den = point(knots[i + p + 1 - r]).checked_sub(point(knots[i]))?;
-            let alpha = clip(divide(t.checked_sub(point(knots[i]))?, den)?, unit)?;
+            let den = point(knots[i + p + 1 - r])?.checked_sub(point(knots[i])?)?;
+            let alpha = clip(divide(t.checked_sub(point(knots[i])?)?, den)?, unit)?;
             let left = d[j - 1];
             let right = d[j];
             for k in 0..4 {
                 let delta = right[k].checked_sub(left[k])?;
                 let lerp = left[k].checked_add(alpha.checked_mul(delta)?)?;
-                d[j][k] = clip(lerp, hull(left[k], right[k]))?;
+                d[j][k] = clip(lerp, hull(left[k], right[k])?)?;
             }
         }
     }
     Some(d[p])
 }
 
-fn control_hull(s: &NurbsSurface, us: (usize, usize), vs: (usize, usize)) -> [I; 3] {
-    let mut bounds = s.points[us.0 * s.nv + vs.0].map(point);
+fn control_hull(s: &NurbsSurface, us: (usize, usize), vs: (usize, usize)) -> Option<[I; 3]> {
+    let first = s.points[us.0 * s.nv + vs.0];
+    let mut bounds = [point(first[0])?, point(first[1])?, point(first[2])?];
     for i in us.0..=us.1 {
         for j in vs.0..=vs.1 {
             for (k, x) in s.points[i * s.nv + j].iter().enumerate() {
-                bounds[k] = hull(bounds[k], point(*x));
+                bounds[k] = hull(bounds[k], point(*x)?)?;
             }
         }
     }
-    bounds
+    Some(bounds)
 }
 
 fn refine(s: &NurbsSurface, u: [f64; 2], v: [f64; 2], su: usize, sv: usize) -> Option<[I; 3]> {
@@ -173,8 +174,9 @@ fn refine(s: &NurbsSurface, u: [f64; 2], v: [f64; 2], su: usize, sv: usize) -> O
         let mut row = Vec::with_capacity(s.pv + 1);
         for j in sv - s.pv..=sv {
             let k = i * s.nv + j;
-            let w = point(s.weights[k]);
-            let [x, y, z] = s.points[k].map(point);
+            let w = point(s.weights[k])?;
+            let c = s.points[k];
+            let (x, y, z) = (point(c[0])?, point(c[1])?, point(c[2])?);
             row.push([x.checked_mul(w)?, y.checked_mul(w)?, z.checked_mul(w)?, w]);
         }
         rows.push(de_boor(row, &s.kv, s.pv, sv, v)?);
@@ -190,21 +192,23 @@ fn refine(s: &NurbsSurface, u: [f64; 2], v: [f64; 2], su: usize, sv: usize) -> O
 /// Exact-real enclosure for the represented surface on a closed box.
 /// If interval evaluation fails or spans several knots, retain the
 /// conservative positive-weight control-point hull instead.
-fn surface_bounds(s: &NurbsSurface, u: [f64; 2], v: [f64; 2]) -> [I; 3] {
+fn surface_bounds(s: &NurbsSurface, u: [f64; 2], v: [f64; 2]) -> Option<[I; 3]> {
     let Some((u0, u1)) = spans(&s.ku, s.nu, s.pu, u) else {
         return control_hull(s, (0, s.nu - 1), (0, s.nv - 1));
     };
     let Some((v0, v1)) = spans(&s.kv, s.nv, s.pv, v) else {
         return control_hull(s, (0, s.nu - 1), (0, s.nv - 1));
     };
-    let coarse = control_hull(s, (u0 - s.pu, u1), (v0 - s.pv, v1));
+    let coarse = control_hull(s, (u0 - s.pu, u1), (v0 - s.pv, v1))?;
     if u0 == u1
         && v0 == v1
         && let Some(tight) = refine(s, u, v, u0, v0)
     {
-        return std::array::from_fn(|i| clip(coarse[i], tight[i]).unwrap_or(coarse[i]));
+        return Some(std::array::from_fn(|i| {
+            clip(coarse[i], tight[i]).unwrap_or(coarse[i])
+        }));
     }
-    coarse
+    Some(coarse)
 }
 
 fn strictly_separated(a: [I; 3], b: [I; 3]) -> bool {
@@ -315,10 +319,14 @@ pub fn search(
             );
             break;
         }
-        let (cell, depth) = pending.pop().expect("nonempty frontier");
+        let Some((cell, depth)) = pending.pop() else {
+            break;
+        };
         report.visited += 1;
         let [u, v, s, t] = cell.axes;
-        if strictly_separated(surface_bounds(a, u, v), surface_bounds(b, s, t)) {
+        if let (Some(ba), Some(bb)) = (surface_bounds(a, u, v), surface_bounds(b, s, t))
+            && strictly_separated(ba, bb)
+        {
             report.excluded += 1;
             continue;
         }
@@ -503,7 +511,7 @@ mod tests {
         .unwrap();
         for u in [[2.75, 3.], [3., 3.25], [2.75, 3.25]] {
             let v = [-0.125, 0.25];
-            let bounds = surface_bounds(&s, u, v);
+            let bounds = surface_bounds(&s, u, v).unwrap();
             for i in 0..=4 {
                 for j in 0..=4 {
                     let p = s
@@ -525,7 +533,7 @@ mod tests {
 
     #[test]
     fn interval_refinement_is_tighter_than_full_control_hull() {
-        let bounds = surface_bounds(&plane(0.), [0.25, 0.375], [0.25, 0.375]);
+        let bounds = surface_bounds(&plane(0.), [0.25, 0.375], [0.25, 0.375]).unwrap();
         let (lo, hi) = bounds[0].bounds();
         assert!(lo > 0.0 && hi < 1.0);
         assert!(lo <= 0.25 && hi >= 0.375);
