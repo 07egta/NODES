@@ -259,7 +259,7 @@ fn subd_refinement_converges_to_independent_limit_vertex() {
     let mut cage = Cage::box_cage(40., 40., 40., &go).unwrap();
     let target = [-10., -10., 10.];
     let mut previous = f64::INFINITY;
-    for _ in 0..4 {
+    for level in 0..4 {
         let p = cage.vertices()[0];
         let error = p
             .into_iter()
@@ -269,9 +269,11 @@ fn subd_refinement_converges_to_independent_limit_vertex() {
         assert!(error < previous, "error {error}, previous {previous}");
         previous = error;
         assert!(kb::is_watertight(cage.preview()));
-        cage = cage.subdivide(&go).unwrap();
+        if level < 3 {
+            cage = cage.subdivide(&go).unwrap();
+        }
     }
-    assert!(previous < 0.4, "three-level limit error {previous} mm");
+    assert!(previous < 0.04, "three-level limit error {previous} mm");
 }
 
 #[test]
