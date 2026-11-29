@@ -314,3 +314,56 @@ fn orthogonal_boolean_rejects_unsupported_inputs() {
     assert!(orthogonal_boolean(&a, &b, Union, &no).is_err());
     assert!(orthogonal_boolean(&a, &a, Union, &|| true).is_err());
 }
+
+#[test]
+#[ignore = "Opt-in exhaustive 1029 box cases and timing; run in release mode"]
+fn orthogonal_boolean_box_oracle_stress() {
+    use nodes::mesh_geometry_checks::{OrthogonalOp::*, orthogonal_boolean};
+    let no = || false;
+    let a = cube(2., [0.; 3]);
+    let start = std::time::Instant::now();
+    let mut rejected = 0;
+    let mut count = 0;
+    for x in -3_i32..=3 {
+        for y in -3_i32..=3 {
+            for z in -3_i32..=3 {
+                let offset = [x, y, z];
+                let b = cube(2., offset.map(f64::from));
+                let overlap = f64::from(
+                    offset
+                        .map(|q| (2 - q.abs()).max(0))
+                        .iter()
+                        .product::<i32>(),
+                );
+                let touches = offset.iter().filter(|q| q.abs() == 2).count();
+                let separated = offset.iter().any(|q| q.abs() > 2);
+                for (op, expected, reject) in [
+                    (Union, 16. - overlap, !separated && touches >= 2),
+                    (Difference, 8. - overlap, false),
+                    (Intersection, overlap, false),
+                ] {
+                    count += 1;
+                    let result = orthogonal_boolean(&a, &b, op, &no);
+                    if reject {
+                        assert!(result.is_err());
+                        rejected += 1;
+                    } else {
+                        let mesh = result.unwrap();
+                        if expected == 0. {
+                            assert!(mesh.triangles.is_empty());
+                        } else {
+                            assert!(audit(&mesh, &no).unwrap().closed_oriented());
+                            near(signed_volume(&mesh, &no).unwrap(), expected);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(count, 1029);
+    assert_eq!(rejected, 44);
+    eprintln!(
+        "orthogonal Boolean: {count} cases, {rejected} expected nonmanifold rejections, {:?}",
+        start.elapsed()
+    );
+}

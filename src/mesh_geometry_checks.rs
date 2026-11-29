@@ -795,6 +795,44 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Opt-in BVH fixture timing; run in release mode"]
+    fn bvh_sliver_stress() {
+        for n in [3_200, 32_000] {
+            let mut m = Mesh::default();
+            for i in 0..n {
+                let y = ((i * 1597) % n) as f64 * 2.;
+                add_triangle(
+                    &mut m,
+                    [[0., y, 0.], [100_000., y, 0.], [0., y + 0.5, 0.]],
+                );
+            }
+            let start = std::time::Instant::now();
+            let mut boxes = triangle_boxes(&m, &no).unwrap();
+            let tree = Bvh::build(&mut boxes, 0, &no).unwrap();
+            let mut search = ContactSearch {
+                a: &m,
+                b: &m,
+                a_boxes: &boxes,
+                b_boxes: &boxes,
+                self_contact: true,
+                stop: &no,
+                work: 0,
+                candidates: 0,
+                hits: 0,
+            };
+            search.within(&tree).unwrap();
+            assert_eq!(search.hits, 0);
+            assert_eq!(search.candidates, 0);
+            eprintln!(
+                "{n} faces, traversal work {}, narrow pairs {}, {:?}",
+                search.work,
+                search.candidates,
+                start.elapsed()
+            );
+        }
+    }
+
+    #[test]
     fn slab() {
         let m = Mesh {
             vertices: vec![

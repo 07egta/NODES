@@ -294,6 +294,8 @@ fn orthogonal_boolean_graph_volume_and_empty_result() {
     let out = g.add(NodeKind::Output, [500., 0.]).unwrap();
     g.connect(union, out, "geometry").unwrap();
     let project = Project::new("Orthogonal Boolean", g);
+    let evaluated = Evaluator::default().evaluate(&project.graph, &no);
+    assert_eq!(evaluated.outputs[&diff].as_ref().unwrap().item_count(), 0);
     let result = meshes(&evaluate(&project));
     assert_eq!(result.len(), 1);
     assert!((signed_volume(&result[0], &no).unwrap() - 64_000.).abs() < 1e-8);

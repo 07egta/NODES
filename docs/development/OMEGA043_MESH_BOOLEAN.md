@@ -20,3 +20,15 @@
 - テスト追加9件（BVH 4、切断4、グラフ保存/カタログ1）。体積期待値2/6、薄板各0.0004、開面面積1.125/0.875、Box既定サイズ40の切断48000/16000。未実行の期待値を結果と混同しない。
 - CI [46224707168](https://github.com/07egta/NODES/actions/runs/46224707168) と [46224801889](https://github.com/07egta/NODES/actions/runs/46224801889) は Linux fmt 失敗。取得した rustfmt 差分を修正。後続の check/clippy/test/build および Windows・GUI・GH 比較・時間測定は未確認。ドラフト維持。
 - 再開: PR #224 の最新 SHA と CI を確認し、`cargo fmt --all -- --check`、`cargo check --all-targets --locked`、`cargo clippy --all-targets --locked -- -D warnings`、`cargo test --all-targets --locked`、`cargo build --release --locked`、Windows実機起動と切断ノード保存/再読込を実施。一般Boolean・メッシュによる切断・厳密交差線は残課題。
+
+## 第二段階: 直交閉メッシュ Boolean
+
+- `c03424a` 直交カーネル、`c20af24` 和・差・積の3ノードと回帰試験。斜面を含む任意三角形メッシュのBooleanとは別機能。既存SolidCraftのB-rep用faceted_booleanを無理に呼ばず、共有カーネルのAPIを維持する。
+- 入力を軸に平行な三角形のみの、非空かつ閉じた一貫したメッシュに限定。座標平面を変えない座標圧縮と3方向の有向走査で材料セルを分類する。既存 `robust_geometry::orient2d` の認証符号、内部対角線の半開規則、殻の深さ0/1、3方向の一致、入力の有向体積とセル体積の一致を使う。一般的な3D自己交差の証明ではない。
+- 各軸64座標面、全16,384セル、各入力20,000面、各方向の面訪問200万上限。隣接座標差1e-8以下は拒否。入力座標をスナップせず、格子の外境界を共有頂点で三角形分割。閉性/向き/体積差（相対1e-8）を検査。点・辺だけでつながる非多様体結果はエラー。体積のない積・完全な差は空リスト。座標圧縮で出力の面分割は変わり、UV・材質・属性保持は対象外。
+- ノード: MeshOrthogonalUnion / MeshOrthogonalDifference / MeshOrthogonalIntersection。既存ID/ポートを保ち末尾追加。ユーザー向け日本語説明、graph API、実行経路を接続した。GUI実行は未確認。
+- 追加期待値: 2立方体の和15、差7、積1。面接触の和16、辺・点接触の和エラー、内側2角の空洞56、再合成64、分離部品72、薄板積0.0004。回帰4件（幾何3、グラフ1）を追加、合計13件の通常テスト。別途 opt-in 2件。
+- 独立計算（2026-11-29、ChatGPTのJS数値検算、Rust実行ではない）: 辺長2の箱を各軸-3〜3の整数で平行移動した343組、和差積1,029ケース。解析積体積とセル境界の辺接続・頂点ファン接続を比較し不一致0、非多様体の想定拒否44。Rustに同一条件のopt-in試験を追加。JSの結果をRust合格に置き換えない。
+- 計測再開コマンド: `cargo test --release --locked --test mesh_repair_regressions orthogonal_boolean_box_oracle_stress -- --ignored --nocapture`、`cargo test --release --locked --lib bvh_sliver_stress -- --ignored --nocapture`。後者は3,200/32,000枚、接触候補0を確認し、BVH構築込みの時間と探索数を出力。CI通常テストはignoredを実行しない。SHA・rustc・CPU・OSと併せて記録すること。時間の実測値はまだない。
+- mainが `ab17547975373da0faecff34fb2eb3cfb9d5b12a` に進んだことを確認（基点から3コミット、Ω095のdocs/testのみ）。今回変更ファイルの重複なし。最終merge前に最新mainとのCIと担当調整が必要。
+- 残課題: 一般の三角形交差点/交差線・共面領域の厳密構成、曲面/斜面を含む面の分割と縫合、任意meshで切るBoolean、断面の穴・複数輪郭の蓋、隣接面の自己交差判定。Rhino/GH互換は未検証。
