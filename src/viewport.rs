@@ -20,7 +20,7 @@ use eframe::egui::{
 use nodes::model::{Curve, Mesh, Tree, Value};
 use nodes::persistence::{self, ExportReport};
 use nodes::print_info::{self, Printer};
-use nodes::raster::{Frame, Vertex as RasterVertex, sample_key};
+use nodes::raster::{Frame, Vertex as RasterVertex};
 
 type V3 = [f64; 3];
 
@@ -232,7 +232,6 @@ impl Scene {
 struct PickTriangle {
     p: [Pos2; 3],
     node_id: u64,
-    keys: [f32; 3],
 }
 
 struct PickSegment {
@@ -257,6 +256,10 @@ struct Projection {
     under: Vec<Shape>,
     /// Drawn after the surfaces: wires, curves, points, box edges.
     over: Vec<Shape>,
+    // Raster owners are one-based indices into raster_nodes. Keep fallback
+    // triangle hits only for the painter mode; raster selection is O(1).
+    raster_owners: Vec<u32>,
+    raster_nodes: Vec<u64>,
     triangles: Vec<PickTriangle>,
     segments: Vec<PickSegment>,
     points: Vec<PickPoint>,
@@ -1132,6 +1135,7 @@ impl Viewport {
             add(mul(camera.eye, 0.6), mul(camera.up, 0.9)),
             mul(camera.right, -0.65),
         ));
+        let specular_direction = normalize(add(light, camera.eye));
         let lod = self.scene.triangles.len() > LOD_MIN_TRIANGLES;
         let mut projected: Vec<_> = self
             .scene
@@ -1150,7 +1154,12 @@ impl Viewport {
                 if skip_tiny(lod, index, bbox.width(), bbox.height()) {
                     return None;
                 }
-                let depth = triangle.p.iter().map(|v| camera.depth(*v)).sum::<f64>() / 3.0;
+                // Only the fallback painter needs a mean depth for sorting.
+                let depth = if raster_on {
+                    0.0
+                } else {
+                    triangle.p.iter().map(|v| camera.depth(*v)).sum::<f64>() / 3.0
+                };
                 Some((triangle, p, depth))
             })
             .collect();
@@ -1159,7 +1168,7 @@ impl Viewport {
         }
 
         let mut frame = raster_on.then(|| {
-            Frame::new(
+            Frame::with_picking(
                 (rect.width() * scale).round().max(1.0) as usize,
                 (rect.height() * scale).round().max(1.0) as usize,
             )
@@ -1170,10 +1179,15 @@ impl Viewport {
             surface.vertices.reserve(projected.len() * 3);
             surface.indices.reserve(projected.len() * 3);
         }
-        let mut triangles = Vec::with_capacity(projected.len());
+        let mut triangles = Vec::new();
+        let mut raster_nodes = Vec::new();
+        if raster_on {
+            raster_nodes.reserve(projected.len());
+        } else {
+            triangles.reserve(projected.len());
+        }
         let mut wires = Vec::new();
         for (triangle, p, _) in projected {
-            let keys = triangle.p.map(|v| camera.key(v) as f32);
             let kind = if overhang_on
                 && !triangle.plate
                 && print_info::is_overhang_face(triangle.face, limit)
@@ -1192,7 +1206,7 @@ impl Viewport {
                 }
                 let diffuse = dot(normal, light).max(0.0);
                 let facing = dot(normal, camera.eye).abs().clamp(0.0, 1.0);
-                let soft_specular = dot(normal, normalize(add(light, camera.eye)))
+                let soft_specular = dot(normal, specular_direction)
                     .max(0.0)
                     .powf(28.0)
                     * 0.12;
@@ -1202,6 +1216,7 @@ impl Viewport {
             }
             match frame.as_mut() {
                 Some(frame) => {
+                    let keys = triangle.p.map(|v| camera.key(v) as f32);
                     let vertices: [RasterVertex; 3] = std::array::from_fn(|i| {
                         let pos = raster_position(rect, raster_size, p[i]);
                         RasterVertex {
@@ -1215,7 +1230,9 @@ impl Viewport {
                             ],
                         }
                     });
-                    frame.triangle(vertices);
+                    raster_nodes.push(triangle.node_id);
+                    // Bounded by MAX_TRIANGLES; zero is reserved for background.
+                    frame.triangle_with_owner(vertices, raster_nodes.len() as u32);
                 }
                 None => {
                     let base = surface.vertices.len() as u32;
@@ -1231,11 +1248,12 @@ impl Viewport {
                         .extend_from_slice(&[base, base + 1, base + 2]);
                 }
             }
-            triangles.push(PickTriangle {
-                p,
-                node_id: triangle.node_id,
-                keys,
-            });
+            if !raster_on {
+                triangles.push(PickTriangle {
+                    p,
+                    node_id: triangle.node_id,
+                });
+            }
             if self.wireframe && wires.len() < 24_000 {
                 let color = if triangle.selected {
                     Color32::from_rgba_unmultiplied(36, 137, 117, 115)
@@ -1249,9 +1267,12 @@ impl Viewport {
                 }
             }
         }
+        let mut raster_owners = Vec::new();
         let image = frame.map(|frame| {
             let [width, height] = frame.size();
-            egui::ColorImage::from_rgba_unmultiplied([width, height], &frame.into_rgba())
+            let (rgba, owners) = frame.into_rgba_and_owners();
+            raster_owners = owners.unwrap_or_default();
+            egui::ColorImage::from_rgba_unmultiplied([width, height], &rgba)
         });
         if !raster_on && !surface.vertices.is_empty() {
             under.push(Shape::mesh(surface));
@@ -1327,6 +1348,8 @@ impl Viewport {
             image,
             under,
             over,
+            raster_owners,
+            raster_nodes,
             triangles,
             segments,
             points,
@@ -1371,26 +1394,14 @@ impl Viewport {
         {
             return None;
         }
-        let sample = Pos2::new(pos.x.floor() + 0.5, pos.y.floor() + 0.5);
-        let mut closest: Option<(f32, u64)> = None;
-        for triangle in &projection.triangles {
-            let vertices: [RasterVertex; 3] = std::array::from_fn(|i| {
-                let p = raster_position(projection.rect, projection.raster_size, triangle.p[i]);
-                RasterVertex {
-                    x: p.x,
-                    y: p.y,
-                    key: triangle.keys[i],
-                    rgb: [0.0; 3],
-                }
-            });
-            if let Some(key) = sample_key(vertices, sample.x, sample.y)
-                && closest.is_none_or(|(old, _)| key > old)
-            {
-                closest = Some((key, triangle.node_id));
-            }
-        }
-        // Equal keys retain the first triangle, just like Frame::triangle.
-        closest.map(|(_, id)| id)
+        // Reuse the exact winning triangle from the already-rendered pixel.
+        // No triangle walk, barycentric recomputation or ambiguous depth tie.
+        let index = pos.y.floor() as usize * projection.raster_size[0] + pos.x.floor() as usize;
+        let owner = *projection.raster_owners.get(index)?;
+        projection
+            .raster_nodes
+            .get(owner.checked_sub(1)? as usize)
+            .copied()
     }
 
     fn paint_axes(&self, painter: &egui::Painter, rect: Rect, camera: Camera, dark: bool) {
@@ -2000,6 +2011,24 @@ mod rendering_tests {
             viewport.projected = Some(viewport.project(camera, rect, 1.0, true, 0));
             assert_eq!(viewport.pick(Pos2::new(15.0, 15.0)), Some(2));
         }
+    }
+
+    #[test]
+    fn raster_pick_handles_zero_node_id_background_and_equal_depth() {
+        let camera = camera(false);
+        let mut viewport = Viewport::default();
+        viewport.scene.triangles = vec![
+            triangle(camera, [25.0; 3], 0),
+            triangle(camera, [25.0; 3], 42),
+        ];
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        viewport.projected = Some(viewport.project(camera, rect, 1.375, true, 0));
+        let projection = viewport.projected.as_ref().unwrap();
+        assert!(projection.triangles.is_empty());
+        assert_eq!(projection.raster_nodes, [0, 42]);
+        assert_eq!(viewport.pick(Pos2::new(20.0, 20.0)), Some(0));
+        assert_eq!(viewport.pick(Pos2::new(95.0, 95.0)), None);
+        assert_eq!(viewport.pick(Pos2::new(101.0, 20.0)), None);
     }
 
     #[test]
