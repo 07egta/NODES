@@ -5,7 +5,9 @@
 //! SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
 //! SPDX-FileCopyrightText: Copyright (c) 2026 The solidcore contributors
 
-use super::{Basis, CurveGeometry, MAX_DEGREE, NurbsCurve, Point3, R, add, check_t, checked, scale, span};
+use super::{
+    Basis, CurveGeometry, MAX_DEGREE, NurbsCurve, Point3, R, add, check_t, checked, scale, span,
+};
 use std::f64::consts::TAU;
 
 /// The highest supported derivative order, including the fifth derivative.
@@ -81,9 +83,7 @@ fn local_value(
             }
             let left = net[j - 1];
             let right = net[j];
-            net[j] = finite_h(std::array::from_fn(|i| {
-                (1. - a) * left[i] + a * right[i]
-            }))?;
+            net[j] = finite_h(std::array::from_fn(|i| (1. - a) * left[i] + a * right[i]))?;
         }
     }
     finite_h(net[q])
@@ -107,14 +107,18 @@ impl NurbsCurve {
             span(p, n, k, t)
         };
         let first = s - p;
-        if !(k[s] < k[s + 1]) {
+        if k[s] >= k[s + 1] {
             return Err("NURBS の有効ノット区間がありません。".into());
         }
 
         // Center the homogeneous spatial components before differentiating.
         // This reduces cancellation caused by a large common translation.
         let anchor = self.h[first];
-        let origin = checked([anchor[0] / anchor[3], anchor[1] / anchor[3], anchor[2] / anchor[3]])?;
+        let origin = checked([
+            anchor[0] / anchor[3],
+            anchor[1] / anchor[3],
+            anchor[2] / anchor[3],
+        ])?;
         let mut net: LocalNet = [[0.; 4]; MAX_DEGREE + 1];
         for (j, slot) in net.iter_mut().take(p + 1).enumerate() {
             let h = self.h[first + j];
@@ -156,8 +160,8 @@ impl NurbsCurve {
         let mut result = vec![[0.; 3]; order + 1];
         for r in 0..=order {
             let mut c = [hjet[r][0], hjet[r][1], hjet[r][2]];
-            for j in 1..=r {
-                let coeff = BINOMIAL[r][j] * hjet[j][3];
+            for (j, h) in hjet.iter().enumerate().take(r + 1).skip(1) {
+                let coeff = BINOMIAL[r][j] * h[3];
                 for (axis, x) in c.iter_mut().enumerate() {
                     *x = (-coeff).mul_add(result[r - j][axis], *x);
                 }
@@ -195,7 +199,14 @@ impl CurveGeometry {
                 }
                 Ok(jet)
             }
-            Basis::Helix { x, y, rise, turns, radial_change, .. } => {
+            Basis::Helix {
+                x,
+                y,
+                rise,
+                turns,
+                radial_change,
+                ..
+            } => {
                 let (sin, cos) = (TAU * turns * u).sin_cos();
                 let w = TAU * turns * du;
                 let radius = 1. + radial_change * u;
@@ -241,40 +252,71 @@ mod tests {
     #[test]
     fn rational_linear_curve_has_nonzero_higher_derivatives() {
         // x(t) = 2t/(1+t), unlike a polynomial degree-one curve.
-        let curve = NurbsCurve::new(1, vec![[0.; 3], [1., 0., 0.]], vec![1., 2.], vec![0., 0., 1., 1.]).unwrap();
+        let curve = NurbsCurve::new(
+            1,
+            vec![[0.; 3], [1., 0., 0.]],
+            vec![1., 2.],
+            vec![0., 0., 1., 1.],
+        )
+        .unwrap();
         let d = curve.derivative_jet(0.25, 5, KnotSide::Right).unwrap();
         near(d[0][0], 0.4, 1e-14);
         let mut factorial = 1.;
         for (k, row) in d.iter().enumerate().skip(1) {
             factorial *= k as f64;
             let sign = if k % 2 == 1 { 1. } else { -1. };
-            near(row[0], 2. * sign * factorial / 1.25_f64.powi(k as i32 + 1), 1e-10);
+            near(
+                row[0],
+                2. * sign * factorial / 1.25_f64.powi(k as i32 + 1),
+                1e-10,
+            );
         }
     }
 
     #[test]
     fn interior_knot_and_reversed_trim_sides() {
-        let curve = NurbsCurve::polyline(vec![[0., 0., 0.], [1., 0., 0.], [1., 2., 0.]], false).unwrap();
+        let curve =
+            NurbsCurve::polyline(vec![[0., 0., 0.], [1., 0., 0.], [1., 2., 0.]], false).unwrap();
         let left = curve.derivative_jet(0.5, 1, KnotSide::Left).unwrap();
         let right = curve.derivative_jet(0.5, 1, KnotSide::Right).unwrap();
         assert_eq!(left[0], right[0]);
         assert_eq!(left[1], [2., 0., 0.]);
         assert_eq!(right[1], [0., 4., 0.]);
-        let trimmed = CurveGeometry::nurbs(curve).subcurve(0.5, 1.).unwrap().reversed();
-        assert_eq!(trimmed.derivative_jet(1., 1, KnotSide::Right).unwrap()[1], [0., -2., 0.]);
+        let trimmed = CurveGeometry::nurbs(curve)
+            .subcurve(0.5, 1.)
+            .unwrap()
+            .reversed();
+        assert_eq!(
+            trimmed.derivative_jet(1., 1, KnotSide::Right).unwrap()[1],
+            [0., -2., 0.]
+        );
     }
 
     #[test]
     fn native_and_normalized_chain_rule() {
-        let c = NurbsCurve::new(1, vec![[0.; 3], [8., 0., 0.]], vec![1.; 2], vec![2., 2., 6., 6.]).unwrap();
+        let c = NurbsCurve::new(
+            1,
+            vec![[0.; 3], [8., 0., 0.]],
+            vec![1.; 2],
+            vec![2., 2., 6., 6.],
+        )
+        .unwrap();
         assert_eq!(c.derivative_jet(4., 1, KnotSide::Right).unwrap()[1][0], 2.);
         let reversed = CurveGeometry::nurbs(c).reversed();
-        assert_eq!(reversed.derivative_jet(0.5, 1, KnotSide::Left).unwrap()[1][0], -8.);
+        assert_eq!(
+            reversed.derivative_jet(0.5, 1, KnotSide::Left).unwrap()[1][0],
+            -8.
+        );
     }
 
     #[test]
     fn periodic_seam_inward_derivatives_match_when_continuous() {
-        let c = NurbsCurve::uniform(vec![[0.,0.,0.], [1.,0.,0.], [1.,1.,0.], [0.,1.,0.]], 3, true).unwrap();
+        let c = NurbsCurve::uniform(
+            vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
+            3,
+            true,
+        )
+        .unwrap();
         let [a, b] = c.domain();
         let lo = c.derivative_jet(a, 2, KnotSide::Right).unwrap();
         let hi = c.derivative_jet(b, 2, KnotSide::Left).unwrap();
@@ -288,7 +330,12 @@ mod tests {
     #[test]
     fn translation_and_scale_of_polynomial_derivative() {
         for (offset, step) in [(1e12, 1.), (0., 1e-100), (0., 1e100)] {
-            let c = NurbsCurve::bezier(vec![[offset, 0., 0.], [offset + step, 0., 0.], [offset + 2. * step, 0., 0.]]).unwrap();
+            let c = NurbsCurve::bezier(vec![
+                [offset, 0., 0.],
+                [offset + step, 0., 0.],
+                [offset + 2. * step, 0., 0.],
+            ])
+            .unwrap();
             let d = c.derivative_jet(0.5, 5, KnotSide::Right).unwrap();
             near(d[1][0] / step, 2., 1e-12);
             assert!(d[2][0].abs() / step <= 1e-12);
@@ -297,7 +344,18 @@ mod tests {
 
     #[test]
     fn helix_normalized_jet_agrees_with_existing_low_order() {
-        let c = CurveGeometry::helix([0.; 3], [2.,0.,0.], [0.,2.,0.], [0.,0.,3.], 1.5, 0.3).unwrap().subcurve(0.2, 0.9).unwrap().reversed();
+        let c = CurveGeometry::helix(
+            [0.; 3],
+            [2., 0., 0.],
+            [0., 2., 0.],
+            [0., 0., 3.],
+            1.5,
+            0.3,
+        )
+        .unwrap()
+        .subcurve(0.2, 0.9)
+        .unwrap()
+        .reversed();
         let d = c.derivative_jet(0.4, 5, KnotSide::Right).unwrap();
         let old = c.derivatives(0.4).unwrap();
         for (a, b) in d.iter().zip(old) {
@@ -310,7 +368,7 @@ mod tests {
 
     #[test]
     fn invalid_order_and_parameter_refused() {
-        let c = NurbsCurve::bezier(vec![[0.; 3], [1.,0.,0.]]).unwrap();
+        let c = NurbsCurve::bezier(vec![[0.; 3], [1., 0., 0.]]).unwrap();
         assert!(c.derivative_jet(0.5, 6, KnotSide::Right).is_err());
         assert!(c.derivative_jet(f64::NAN, 2, KnotSide::Left).is_err());
         assert!(c.derivative_jet(-0.1, 2, KnotSide::Left).is_err());
