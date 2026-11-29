@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use solidcraft_geom::Vec3;
 use solidcraft_geom::bspline::{Dir, NurbsSurface};
 use solidcraft_geom::tspline::TSpline;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 mod sculpt;
@@ -30,6 +30,8 @@ type P3 = [f64; 3];
 
 pub const MAX_CAGE_VERTICES: usize = 50_000;
 pub const MAX_PREVIEW_FACES: usize = 120_000;
+/// Maximum finite crease sharpness (refinement levels, not a Rhino percentage).
+pub const MAX_SHARPNESS: f64 = 10.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Grid {
@@ -42,6 +44,7 @@ pub struct Cage {
     vertices: Vec<P3>,
     faces: Vec<Vec<u32>>,
     creases: BTreeSet<(u32, u32)>,
+    semi_sharp: BTreeMap<(u32, u32), f64>,
     grid: Option<Grid>,
     /// A T-spline patch cage: the control points are this T-spline's, in its vertex order, and
     /// the surface is the T-spline itself (exact, with T-junctions).
@@ -74,6 +77,7 @@ impl Cage {
         vertices: Vec<P3>,
         faces: Vec<Vec<u32>>,
         creases: BTreeSet<(u32, u32)>,
+        semi_sharp: BTreeMap<(u32, u32), f64>,
         grid: Option<Grid>,
         stop: Stop,
     ) -> R<Self> {
@@ -100,6 +104,7 @@ impl Cage {
             vertices,
             faces,
             creases,
+            semi_sharp,
             grid,
             ts: None,
             preview: Arc::new(Mesh::default()),
@@ -138,7 +143,7 @@ impl Cage {
             vec![2, 3, 7, 6],
             vec![3, 0, 4, 7],
         ];
-        Self::build(v, f, BTreeSet::new(), None, stop)
+        Self::build(v, f, BTreeSet::new(), BTreeMap::new(), None, stop)
     }
 
     /// A cylinder grid cage: `segments` points around, `rings` rings from Z = 0 to `height`,
@@ -178,7 +183,7 @@ impl Cage {
             rows: rings,
         };
         let faces = grid_faces(grid);
-        Self::build(v, faces, BTreeSet::new(), Some(grid), stop)
+        Self::build(v, faces, BTreeSet::new(), BTreeMap::new(), Some(grid), stop)
     }
 
     pub fn vertices(&self) -> &[P3] {
@@ -189,6 +194,10 @@ impl Cage {
     }
     pub fn creases(&self) -> &BTreeSet<(u32, u32)> {
         &self.creases
+    }
+    /// Finite sharpness tags, distinct from permanent hard creases.
+    pub fn semi_sharp_edges(&self) -> &BTreeMap<(u32, u32), f64> {
+        &self.semi_sharp
     }
     pub fn grid(&self) -> Option<Grid> {
         self.grid
@@ -201,6 +210,7 @@ impl Cage {
     pub fn weight(&self) -> usize {
         64usize
             .saturating_add(self.vertices.len())
+            .saturating_add(self.semi_sharp.len().saturating_mul(3))
             .saturating_add(self.preview.vertices.len())
             .saturating_add(self.preview.triangles.len().saturating_mul(3))
     }
@@ -326,24 +336,30 @@ impl Cage {
                 )
             })
             .collect();
-        let sharp = |e: &(u32, u32)| {
-            self.creases.contains(e) || edge_faces.get(e).is_none_or(|f| f.len() != 2)
+        let sharpness = |e: &(u32, u32)| {
+            if self.creases.contains(e) || edge_faces.get(e).is_none_or(|f| f.len() != 2) {
+                1.
+            } else {
+                self.semi_sharp.get(e).copied().unwrap_or(0.).min(1.)
+            }
         };
         let mut edge_pts = Vec::with_capacity(edges.len());
         for e in &edges {
             kb_stop(stop)?;
             let mid = scale(add(point(e.0), point(e.1)), 0.5);
-            if sharp(e) {
+            let weight = sharpness(e);
+            if weight == 1. {
                 edge_pts.push(mid);
             } else {
                 let fs = edge_faces.get(e).map(Vec::as_slice).unwrap_or(&[]);
                 let fsum = fs.iter().fold([0.; 3], |s, &f| {
                     add(s, face_pts.get(f).copied().unwrap_or([0.; 3]))
                 });
-                edge_pts.push(scale(
+                let smooth = scale(
                     add(add(point(e.0), point(e.1)), fsum),
                     1. / (2 + fs.len()) as f64,
-                ));
+                );
+                edge_pts.push(add(scale(smooth, 1. - weight), scale(mid, weight)));
             }
         }
         kb_stop(stop)?;
@@ -369,37 +385,57 @@ impl Cage {
             kb_stop(stop)?;
             let p = point(v as u32);
             let es = vert_edges.get(v).map(Vec::as_slice).unwrap_or(&[]);
-            let sharp_edges: Vec<&(u32, u32)> = es.iter().filter(|e| sharp(e)).collect();
-            let other = |e: &(u32, u32)| if e.0 == v as u32 { e.1 } else { e.0 };
-            let q = match sharp_edges.len() {
-                // A dart (one sharp edge) uses the smooth vertex mask, not the corner mask.
-                0 | 1 => {
-                    let n = es.len().max(1) as f64;
-                    let fs = vert_faces.get(v).map(Vec::as_slice).unwrap_or(&[]);
-                    let favg = scale(
-                        fs.iter().fold([0.; 3], |s, &f| {
-                            add(s, face_pts.get(f).copied().unwrap_or([0.; 3]))
-                        }),
-                        1. / fs.len().max(1) as f64,
-                    );
-                    let ravg = scale(
-                        es.iter().fold([0.; 3], |s, e| {
-                            add(s, scale(add(point(e.0), point(e.1)), 0.5))
-                        }),
-                        1. / n,
-                    );
-                    scale(add(add(favg, scale(ravg, 2.)), scale(p, n - 3.)), 1. / n)
+            // Sort only the three strongest incident tags; ties keep stable edge order.
+            // The second tag blends smooth/dart -> crease; the third blends crease -> corner.
+            let mut strongest = [(0., (0u32, 0u32)); 3];
+            for &e in es {
+                let w = sharpness(&e);
+                if w > strongest[0].0 {
+                    strongest[2] = strongest[1];
+                    strongest[1] = strongest[0];
+                    strongest[0] = (w, e);
+                } else if w > strongest[1].0 {
+                    strongest[2] = strongest[1];
+                    strongest[1] = (w, e);
+                } else if w > strongest[2].0 {
+                    strongest[2] = (w, e);
                 }
-                2 => {
-                    let (Some(a), Some(b)) = (sharp_edges.first(), sharp_edges.get(1)) else {
-                        continue;
-                    };
-                    scale(
-                        add(add(scale(p, 6.), point(other(a))), point(other(b))),
-                        1. / 8.,
+            }
+            let w2 = strongest[1].0;
+            let w3 = strongest[2].0;
+            let other = |e: (u32, u32)| if e.0 == v as u32 { e.1 } else { e.0 };
+            let q = if w3 == 1. {
+                p
+            } else {
+                let n = es.len().max(1) as f64;
+                let fs = vert_faces.get(v).map(Vec::as_slice).unwrap_or(&[]);
+                let favg = scale(
+                    fs.iter().fold([0.; 3], |s, &f| {
+                        add(s, face_pts.get(f).copied().unwrap_or([0.; 3]))
+                    }),
+                    1. / fs.len().max(1) as f64,
+                );
+                let ravg = scale(
+                    es.iter().fold([0.; 3], |s, e| {
+                        add(s, scale(add(point(e.0), point(e.1)), 0.5))
+                    }),
+                    1. / n,
+                );
+                let smooth = scale(
+                    add(add(favg, scale(ravg, 2.)), scale(p, n - 3.)),
+                    1. / n,
+                );
+                if w2 == 0. {
+                    smooth
+                } else {
+                    let a = point(other(strongest[0].1));
+                    let b = point(other(strongest[1].1));
+                    let crease = scale(add(add(scale(p, 6.), a), b), 1. / 8.);
+                    add(
+                        add(scale(smooth, 1. - w2), scale(crease, w2 - w3)),
+                        scale(p, w3),
                     )
                 }
-                _ => p,
             };
             new_vertices.push(q);
         }
@@ -436,10 +472,19 @@ impl Cage {
             creases.insert(key(e.0, mid));
             creases.insert(key(mid, e.1));
         }
+        let mut semi_sharp = BTreeMap::new();
+        for (&(a, b), &weight) in &self.semi_sharp {
+            if weight > 1. {
+                let mid = e_id(a, b);
+                semi_sharp.insert(key(a, mid), weight - 1.);
+                semi_sharp.insert(key(mid, b), weight - 1.);
+            }
+        }
         Ok(Cage {
             vertices: new_vertices,
             faces,
             creases,
+            semi_sharp,
             grid: None,
             ts: None,
             preview: Arc::new(Mesh::default()),
@@ -456,11 +501,11 @@ impl Cage {
         match self.grid {
             Some(g) => {
                 let (v, g2) = refine_grid(&self.vertices, g)?;
-                Self::build(v, grid_faces(g2), BTreeSet::new(), Some(g2), stop)
+                Self::build(v, grid_faces(g2), BTreeSet::new(), BTreeMap::new(), Some(g2), stop)
             }
             None => {
                 let c = self.catmull_clark(stop, MAX_CAGE_VERTICES)?;
-                Self::build(c.vertices, c.faces, c.creases, None, stop)
+                Self::build(c.vertices, c.faces, c.creases, c.semi_sharp, None, stop)
             }
         }
     }
@@ -477,6 +522,7 @@ impl Cage {
         }
         let edges = self.edges();
         let mut creases = self.creases.clone();
+        let mut semi_sharp = self.semi_sharp.clone();
         for &n in numbers {
             let e = edges.get(n).ok_or_else(|| {
                 format!(
@@ -485,11 +531,52 @@ impl Cage {
                 )
             })?;
             creases.insert(*e);
+            semi_sharp.remove(e);
         }
         Self::build(
             self.vertices.clone(),
             self.faces.clone(),
             creases,
+            semi_sharp,
+            None,
+            stop,
+        )
+    }
+
+    /// Set finite sharpness on selected edges. Zero clears their tags; positive values
+    /// decay by one per refinement. Hard creases on selected edges are replaced.
+    pub fn semi_sharp_crease(&self, numbers: &[usize], weight: f64, stop: Stop) -> R<Cage> {
+        kb_stop(stop)?;
+        if !weight.is_finite() || !(0. ..=MAX_SHARPNESS).contains(&weight) {
+            return Err("有限折り目の強さは 0〜10 にしてください。".into());
+        }
+        if numbers.is_empty() {
+            return Ok(self.clone());
+        }
+        if self.ts.is_some() {
+            return Err("T-spline パッチケージでは折り目を設定できません。".into());
+        }
+        let edges = self.edges();
+        let mut hard = self.creases.clone();
+        let mut semi = self.semi_sharp.clone();
+        for &number in numbers {
+            kb_stop(stop)?;
+            let edge = edges.get(number).ok_or("辺番号が無効です。")?;
+            hard.remove(edge);
+            if weight == 0. {
+                semi.remove(edge);
+            } else {
+                semi.insert(*edge, weight);
+            }
+        }
+        if hard == self.creases && semi == self.semi_sharp {
+            return Ok(self.clone());
+        }
+        Self::build(
+            self.vertices.clone(),
+            self.faces.clone(),
+            hard,
+            semi,
             None,
             stop,
         )
@@ -541,7 +628,14 @@ impl Cage {
                 faces.push(vec![a, b, b2, a2]);
             }
         }
-        Self::build(vertices, faces, self.creases.clone(), None, stop)
+        Self::build(
+            vertices,
+            faces,
+            self.creases.clone(),
+            self.semi_sharp.clone(),
+            None,
+            stop,
+        )
     }
 
     /// Convert the cage to B-rep. General cages use approximate ACC patches; creased
@@ -764,6 +858,7 @@ impl Cage {
             vertices,
             self.faces.clone(),
             self.creases.clone(),
+            self.semi_sharp.clone(),
             self.grid,
             stop,
         )
@@ -774,7 +869,7 @@ impl Cage {
     pub fn acc_patches(&self, stop: Stop) -> R<Vec<[[P3; 4]; 4]>> {
         kb_stop(stop)?;
         // The ACC construction below uses smooth-only stencils. Never silently erase a crease.
-        if !self.creases.is_empty() {
+        if !self.creases.is_empty() || !self.semi_sharp.is_empty() {
             return Err("折り目付きケージの NURBS 変換は未対応です。メッシュ変換を使用してください。".into());
         }
         if self.faces.iter().any(|f| f.len() != 4) {
@@ -1024,10 +1119,13 @@ impl Cage {
                 Ok(cage)
             }
             EditOp::Crease { edges } => self.crease(edges, stop),
+            EditOp::SemiSharp { edges, weight } => self.semi_sharp_crease(edges, *weight, stop),
+            EditOp::Uncrease if self.ts.is_some() => Ok(self.clone()),
             EditOp::Uncrease => Self::build(
                 self.vertices.clone(),
                 self.faces.clone(),
                 BTreeSet::new(),
+                BTreeMap::new(),
                 self.grid,
                 stop,
             ),
@@ -1074,6 +1172,8 @@ pub enum EditOp {
     Extrude { faces: Vec<usize>, d: f64 },
     /// Make edges sharp.
     Crease { edges: Vec<usize> },
+    /// Finite sharpness, measured in subdivision levels (not Rhino percentage).
+    SemiSharp { edges: Vec<usize>, weight: f64 },
     /// Remove every crease.
     Uncrease,
     /// One subdivision step.
@@ -1089,6 +1189,7 @@ impl EditOp {
             Self::Refine { .. } => "局所細分",
             Self::Extrude { .. } => "面の押し出し",
             Self::Crease { .. } => "折り目",
+            Self::SemiSharp { .. } => "有限折り目",
             Self::Uncrease => "折り目を消す",
             Self::Subdivide => "細分",
         }
@@ -1232,6 +1333,7 @@ impl Cage {
             vertices,
             faces,
             creases: BTreeSet::new(),
+            semi_sharp: BTreeMap::new(),
             grid: None,
             ts: Some(Arc::new(ts)),
             preview: Arc::new(Mesh {
