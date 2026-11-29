@@ -89,7 +89,9 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
     ui.add_space(6.);
     ui.label(RichText::new("式").strong());
     if node.kind == nodes::model::NodeKind::ImplicitFormula {
-        ui.label(theme::small("x・y・z は空間座標（mm）、w は入力の数値です。負の領域が内部、0 が境界です。"));
+        ui.label(theme::small(
+            "x・y・z は空間座標（mm）、w は入力の数値です。負の領域が内部、0 が境界です。",
+        ));
     } else {
         ui.label(theme::small("x・y・z・w は左の入力です。"));
     }

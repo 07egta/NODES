@@ -366,7 +366,11 @@ pub(crate) fn run_formula(
     )
 }
 
-pub(crate) fn run(kind: K, args: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
+pub(crate) fn run(
+    kind: K,
+    args: &[&Value],
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
     let a = settings(kind, args)?;
     if kind == K::ImplicitSphereSdf {
         return Ok(vec![Value::Number(sphere_sdf([a[0], a[1], a[2]], a[3]))]);
@@ -416,9 +420,7 @@ pub(crate) fn run(kind: K, args: &[&Value], cancel: &dyn Fn() -> bool) -> Result
                 K::ImplicitPerlinSurface => {
                     sphere_sdf(p, a[1]) + a[3] * fbm(p.map(|v| v / a[2]), a[4] as u64)
                 }
-                K::ImplicitCellularSurface => {
-                    a[2] - cellular(p.map(|v| v / a[1]), a[3] as u64)
-                }
+                K::ImplicitCellularSurface => a[2] - cellular(p.map(|v| v / a[1]), a[3] as u64),
                 _ => return Err("未対応の陰関数です。".into()),
             };
             Ok(f)
@@ -457,7 +459,11 @@ mod tests {
                 entry.1 += if u < v { 1 } else { -1 };
             }
         }
-        assert!(edges.values().all(|&(count, orientation)| count == 2 && orientation == 0));
+        assert!(
+            edges
+                .values()
+                .all(|&(count, orientation)| count == 2 && orientation == 0)
+        );
     }
 
     #[test]
@@ -475,7 +481,12 @@ mod tests {
     fn streamed_sphere_and_clipped_field_are_closed() {
         let sphere = mesh_field(3., 24, |p| Ok(sphere_sdf(p, 1.1)), &|| false).unwrap();
         closed(&sphere);
-        assert!(sphere.vertices.iter().all(|p| sphere_sdf(*p, 1.1).abs() < 0.07));
+        assert!(
+            sphere
+                .vertices
+                .iter()
+                .all(|p| sphere_sdf(*p, 1.1).abs() < 0.07)
+        );
         let cube = mesh_field(2., 12, |_| Ok(-1.), &|| false).unwrap();
         closed(&cube);
     }
@@ -510,7 +521,11 @@ mod tests {
             let mut graph = Graph::default();
             let id = graph.add(kind, [0., 0.]).unwrap();
             let result = Evaluator::default().evaluate(&graph, &|| false);
-            assert!(result.outputs[&id].is_ok(), "{kind:?}: {:?}", result.outputs[&id]);
+            assert!(
+                result.outputs[&id].is_ok(),
+                "{kind:?}: {:?}",
+                result.outputs[&id]
+            );
         }
     }
 }

@@ -1601,10 +1601,10 @@ pub(crate) fn mesh_scalar_field(
             cancelled(cancel)?;
             for x in 0..side {
                 let p = grid.point_at(x, y, z);
-                let clip = p.into_iter().map(|v| v.abs() - extent).fold(
-                    f64::NEG_INFINITY,
-                    f64::max,
-                );
+                let clip = p
+                    .into_iter()
+                    .map(|v| v.abs() - extent)
+                    .fold(f64::NEG_INFINITY, f64::max);
                 let f = field(p)?;
                 if !f.is_finite() || f.abs() > 1e100 {
                     return Err("陰関数が有限の評価範囲を超えました。".into());
@@ -1625,8 +1625,7 @@ pub(crate) fn mesh_scalar_field(
         for y in 0..side - 1 {
             cancelled(cancel)?;
             for x in 0..side - 1 {
-                let corners =
-                    CUBE_CORNERS.map(|c| lattice.index(x + c[0], y + c[1], z + c[2]));
+                let corners = CUBE_CORNERS.map(|c| lattice.index(x + c[0], y + c[1], z + c[2]));
                 if corners.iter().all(|&id| lattice.value(id) >= 0.)
                     || corners.iter().all(|&id| lattice.value(id) < 0.)
                 {
