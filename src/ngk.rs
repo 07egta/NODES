@@ -205,7 +205,9 @@ impl Kernel {
         if !(0.0..=1.0).contains(&t) {
             return Err(invalid("normalized curve parameter outside [0, 1]"));
         }
-        let p = curve.point(t).map_err(|e| Error::new(ErrorKind::NumericalFailure, e))?;
+        let p = curve
+            .point(t)
+            .map_err(|e| Error::new(ErrorKind::NumericalFailure, e))?;
         stopped(stop)?;
         Ok(p)
     }
@@ -219,7 +221,9 @@ impl Kernel {
     ) -> Result<Point> {
         stopped(stop)?;
         if self.backend != Backend::Native {
-            return Err(unsupported("surface evaluation requires the native adapter"));
+            return Err(unsupported(
+                "surface evaluation requires the native adapter",
+            ));
         }
         if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
             return Err(invalid("normalized surface parameters outside [0, 1]"));
@@ -293,7 +297,9 @@ impl Kernel {
             }
             return Ok(Geometry::Brep(Brep::new(body)?));
         }
-        Err(unsupported("no qualified lossless conversion between these representations"))
+        Err(unsupported(
+            "no qualified lossless conversion between these representations",
+        ))
     }
 }
 
@@ -403,7 +409,9 @@ impl Geometry {
         let (tag, payload) = match self {
             Self::Brep(b) => (1, sk::encode_native_body(b.body())?),
             Self::Curve(_) | Self::Surface(_) => {
-                return Err(unsupported("exact curve/surface snapshot schema not implemented"));
+                return Err(unsupported(
+                    "exact curve/surface snapshot schema not implemented",
+                ));
             }
             other => {
                 let snap = match other {
@@ -424,11 +432,17 @@ impl Geometry {
                     }
                     _ => return Err(invalid("invalid snapshot geometry")),
                 };
-                (0, serde_json::to_vec(&snap).map_err(|e| invalid(e.to_string()))?)
+                (
+                    0,
+                    serde_json::to_vec(&snap).map_err(|e| invalid(e.to_string()))?,
+                )
             }
         };
         if payload.len() > MAX_SNAPSHOT_BYTES - MAGIC.len() - 1 {
-            return Err(Error::new(ErrorKind::ResourceLimit, "snapshot exceeds NGK budget"));
+            return Err(Error::new(
+                ErrorKind::ResourceLimit,
+                "snapshot exceeds NGK budget",
+            ));
         }
         let mut out = MAGIC.to_vec();
         out.push(tag);
@@ -456,7 +470,10 @@ impl Geometry {
                     Snapshot::Box { lo, hi } => Ok(Self::Solid(Arc::new(
                         Solid::box_bounds(point(lo), point(hi)).map_err(invalid)?,
                     ))),
-                    Snapshot::Mesh { vertices, triangles } => {
+                    Snapshot::Mesh {
+                        vertices,
+                        triangles,
+                    } => {
                         if vertices.len() > model::MAX_VERTICES
                             || triangles.len() > model::MAX_TRIANGLES
                         {

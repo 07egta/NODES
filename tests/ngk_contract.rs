@@ -1,5 +1,6 @@
 use nodes::ngk::{
-    Backend, Boolean, Curve, ErrorKind, Geometry, Kernel, Mesh, ShapeStore, Solid, Surface, Tolerance,
+    Backend, Boolean, Curve, ErrorKind, Geometry, Kernel, Mesh, ShapeStore, Solid, Surface,
+    Tolerance,
 };
 use std::sync::Arc;
 
@@ -15,7 +16,9 @@ fn native_curve_and_surface_evaluation_preserve_geometry() {
         plane.evaluate(0.4, 0.7).unwrap().point
     );
     assert_eq!(
-        k.curve_point(&circle, f64::NAN, &|| false).unwrap_err().kind,
+        k.curve_point(&circle, f64::NAN, &|| false)
+            .unwrap_err()
+            .kind,
         ErrorKind::InvalidInput
     );
     assert_eq!(
@@ -23,7 +26,10 @@ fn native_curve_and_surface_evaluation_preserve_geometry() {
         ErrorKind::Unsupported
     );
     assert_eq!(
-        Geometry::Surface(Arc::new(plane)).encode().unwrap_err().kind,
+        Geometry::Surface(Arc::new(plane))
+            .encode()
+            .unwrap_err()
+            .kind,
         ErrorKind::Unsupported
     );
     assert_eq!(k.tolerance(), Tolerance::default());
@@ -32,9 +38,7 @@ fn native_curve_and_surface_evaluation_preserve_geometry() {
 #[test]
 fn shape_cache_does_not_reuse_deleted_ids_or_ignore_cancel() {
     let mut store = ShapeStore::default();
-    let g = Geometry::Curve(Arc::new(
-        Curve::circle([0.; 3], [0., 0., 1.], 2.).unwrap(),
-    ));
+    let g = Geometry::Curve(Arc::new(Curve::circle([0.; 3], [0., 0., 1.], 2.).unwrap()));
     let id = store.insert(g.clone()).unwrap();
     let p = store.sample(id, 0.5, None, &|| false).unwrap();
     assert_eq!(p, store.sample(id, 0.5, None, &|| false).unwrap());
@@ -96,7 +100,9 @@ fn explicit_box_transfer_keeps_native_brep_and_topology() {
     };
     assert!(!restored.body().is_mesh());
     assert_eq!(restored.body().face_count(), 6);
-    let v = solidcraft_kernel::measure_mass(restored.body()).unwrap().volume;
+    let v = solidcraft_kernel::measure_mass(restored.body())
+        .unwrap()
+        .volume;
     assert!((v.abs() - 60.).abs() < 1e-6);
     assert_eq!(
         Kernel::new(Backend::Native)
@@ -116,7 +122,14 @@ fn explicit_box_transfer_keeps_native_brep_and_topology() {
 
 #[test]
 fn backend_selection_is_explicit() {
-    for b in [Backend::Monstertruck, Backend::Solidcore, Backend::SmlibReference] {
-        assert_eq!(Kernel::new(b).unwrap_err().kind, ErrorKind::BackendUnavailable);
+    for b in [
+        Backend::Monstertruck,
+        Backend::Solidcore,
+        Backend::SmlibReference,
+    ] {
+        assert_eq!(
+            Kernel::new(b).unwrap_err().kind,
+            ErrorKind::BackendUnavailable
+        );
     }
 }
