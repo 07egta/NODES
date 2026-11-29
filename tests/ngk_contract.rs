@@ -1,4 +1,6 @@
-use nodes::ngk::{Backend, Boolean, Brep, Curve, ErrorKind, Geometry, Kernel, Mesh, ShapeStore, Solid, Surface, Tolerance};
+use nodes::ngk::{
+    Backend, Boolean, Curve, ErrorKind, Geometry, Kernel, Mesh, ShapeStore, Solid, Surface, Tolerance,
+};
 use std::sync::Arc;
 
 #[test]
@@ -117,5 +119,4 @@ fn backend_selection_is_explicit() {
     for b in [Backend::Monstertruck, Backend::Solidcore, Backend::SmlibReference] {
         assert_eq!(Kernel::new(b).unwrap_err().kind, ErrorKind::BackendUnavailable);
     }
-    let _ = std::mem::size_of::<Brep>();
 }
