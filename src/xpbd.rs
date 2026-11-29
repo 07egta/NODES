@@ -72,7 +72,12 @@ fn projection<const N: usize>(
 ) -> Projection {
     let mut padded = [[0.0; 3]; 4];
     padded[..N].copy_from_slice(&gradients);
-    Projection { residual, compliance, gradients: padded, unilateral }
+    Projection {
+        residual,
+        compliance,
+        gradients: padded,
+        unilateral,
+    }
 }
 
 impl Goal {
@@ -88,14 +93,24 @@ impl Goal {
     fn valid(self, n: usize) -> bool {
         let (ids, count) = self.indices();
         let ids = &ids[..count];
-        if ids.iter().enumerate().any(|(i, id)| *id >= n || ids[..i].contains(id)) {
+        if ids
+            .iter()
+            .enumerate()
+            .any(|(i, id)| *id >= n || ids[..i].contains(id))
+        {
             return false;
         }
         let (rest, compliance, limit) = match self {
             Self::Distance(c) | Self::Cable(c) => (c.rest, c.compliance, (0.0..=1e9)),
-            Self::Angle { cosine, compliance, .. } => (cosine, compliance, (-1.0..=1.0)),
-            Self::Area { rest, compliance, .. } => (rest, compliance, (0.0..=1e19)),
-            Self::Volume { rest, compliance, .. } => (rest, compliance, (-1e28..=1e28)),
+            Self::Angle {
+                cosine, compliance, ..
+            } => (cosine, compliance, (-1.0..=1.0)),
+            Self::Area {
+                rest, compliance, ..
+            } => (rest, compliance, (0.0..=1e19)),
+            Self::Volume {
+                rest, compliance, ..
+            } => (rest, compliance, (-1e28..=1e28)),
         };
         limit.contains(&rest) && (0.0..=1e9).contains(&compliance)
     }
@@ -113,9 +128,20 @@ impl Goal {
                     return Err("Coincident distance constraint".into());
                 }
                 let g = scale(d, 1.0 / length);
-                Ok(Some(projection(length - c.rest, c.compliance, [g, scale(g, -1.0)], cable)))
+                Ok(Some(projection(
+                    length - c.rest,
+                    c.compliance,
+                    [g, scale(g, -1.0)],
+                    cable,
+                )))
             }
-            Self::Angle { a, pivot, b, cosine, compliance } => {
+            Self::Angle {
+                a,
+                pivot,
+                b,
+                cosine,
+                compliance,
+            } => {
                 let u = sub(p[a], p[pivot]);
                 let v = sub(p[b], p[pivot]);
                 let (lu, lv) = (norm(u), norm(v));
@@ -127,9 +153,18 @@ impl Goal {
                 let ga = scale(sub(v, scale(u, actual)), 1.0 / lu);
                 let gb = scale(sub(u, scale(v, actual)), 1.0 / lv);
                 let gp = scale(add(ga, gb), -1.0);
-                Ok(Some(projection(actual - cosine, compliance, [ga, gp, gb], false)))
+                Ok(Some(projection(
+                    actual - cosine,
+                    compliance,
+                    [ga, gp, gb],
+                    false,
+                )))
             }
-            Self::Area { vertices: [a, b, c], rest, compliance } => {
+            Self::Area {
+                vertices: [a, b, c],
+                rest,
+                compliance,
+            } => {
                 let u = sub(p[b], p[a]);
                 let v = sub(p[c], p[a]);
                 let normal = cross(u, v);
@@ -144,9 +179,18 @@ impl Goal {
                 let gb = scale(cross(v, n), 0.5);
                 let gc = scale(cross(n, u), 0.5);
                 let ga = scale(add(gb, gc), -1.0);
-                Ok(Some(projection(0.5 * twice_area - rest, compliance, [ga, gb, gc], false)))
+                Ok(Some(projection(
+                    0.5 * twice_area - rest,
+                    compliance,
+                    [ga, gb, gc],
+                    false,
+                )))
             }
-            Self::Volume { vertices: [a, b, c, d], rest, compliance } => {
+            Self::Volume {
+                vertices: [a, b, c, d],
+                rest,
+                compliance,
+            } => {
                 let u = sub(p[b], p[a]);
                 let v = sub(p[c], p[a]);
                 let w = sub(p[d], p[a]);
@@ -154,7 +198,12 @@ impl Goal {
                 let gc = scale(cross(w, u), 1.0 / 6.0);
                 let gd = scale(cross(u, v), 1.0 / 6.0);
                 let ga = scale(add(add(gb, gc), gd), -1.0);
-                Ok(Some(projection(dot(u, gb) - rest, compliance, [ga, gb, gc, gd], false)))
+                Ok(Some(projection(
+                    dot(u, gb) - rest,
+                    compliance,
+                    [ga, gb, gc, gd],
+                    false,
+                )))
             }
         }
     }
@@ -247,6 +296,9 @@ pub fn step_goals(
                 state.velocities[i][k] * (1.0 - cfg.damping) + dt * cfg.gravity[k];
             next.positions[i][k] += dt * next.velocities[i][k];
         }
+        if !finite(next.positions[i]) || !finite(next.velocities[i]) {
+            return Err("XPBD prediction diverged".into());
+        }
     }
     for _ in 0..cfg.iterations {
         for (j, c) in constraints.iter().enumerate() {
@@ -262,9 +314,11 @@ pub fn step_goals(
                 lambda[j] = 0.0;
                 continue;
             };
-            let effective_mass: f64 = ids.iter().zip(p.gradients).map(|(&id, g)| {
-                weights[id] * dot(g, g)
-            }).sum();
+            let effective_mass: f64 = ids
+                .iter()
+                .zip(p.gradients)
+                .map(|(&id, g)| weights[id] * dot(g, g))
+                .sum();
             let alpha = p.compliance / (dt * dt);
             let denominator = effective_mass + alpha;
             if !denominator.is_finite() || !p.residual.is_finite() {
@@ -279,7 +333,11 @@ pub fn step_goals(
             let dl = (-p.residual - alpha * lambda[j]) / denominator;
             let proposed = lambda[j] + dl;
             // A cable can pull but not push. Keep the accumulated multiplier nonpositive.
-            let updated = if p.unilateral { proposed.min(0.0) } else { proposed };
+            let updated = if p.unilateral {
+                proposed.min(0.0)
+            } else {
+                proposed
+            };
             if !updated.is_finite() {
                 return Err("Non-finite XPBD multiplier".into());
             }
@@ -287,7 +345,8 @@ pub fn step_goals(
             lambda[j] = updated;
             for (&id, gradient) in ids.iter().zip(p.gradients) {
                 if weights[id] > 0.0 {
-                    next.positions[id] = add(next.positions[id], scale(gradient, weights[id] * delta));
+                    next.positions[id] =
+                        add(next.positions[id], scale(gradient, weights[id] * delta));
                     if !finite(next.positions[id]) {
                         return Err("XPBD diverged".into());
                     }
@@ -384,7 +443,12 @@ mod tests {
         let mut s = initial();
         let mut cfg = settings();
         cfg.gravity = [0.0; 3];
-        let c = Goal::Cable(Distance { a: 0, b: 1, rest: 1.0, compliance: 0.0 });
+        let c = Goal::Cable(Distance {
+            a: 0,
+            b: 1,
+            rest: 1.0,
+            compliance: 0.0,
+        });
         s.positions[1] = [0.5, 0.0, 0.0];
         step_goals(&mut s, &[0.0, 1.0], &[c], cfg, &|| false).unwrap();
         assert_eq!(s.positions[1], [0.5, 0.0, 0.0]);
@@ -398,17 +462,40 @@ mod tests {
         let mut cfg = settings();
         cfg.gravity = [0.0; 3];
         let mut s = State {
-            positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]],
+            positions: vec![
+                [0.0; 3],
+                [1.0, 0.0, 0.0],
+                [0.0, 2.0, 0.0],
+                [0.0, 0.0, 2.0],
+            ],
             velocities: vec![[0.0; 3]; 4],
             frame: 0,
         };
-        step_goals(&mut s, &[0.0, 0.0, 1.0, 0.0],
-            &[Goal::Area { vertices: [0, 1, 2], rest: 0.5, compliance: 0.0 }],
-            cfg, &|| false).unwrap();
+        step_goals(
+            &mut s,
+            &[0.0, 0.0, 1.0, 0.0],
+            &[Goal::Area {
+                vertices: [0, 1, 2],
+                rest: 0.5,
+                compliance: 0.0,
+            }],
+            cfg,
+            &|| false,
+        )
+        .unwrap();
         assert!((s.positions[2][1] - 1.0).abs() < 1e-10);
-        step_goals(&mut s, &[0.0, 0.0, 0.0, 1.0],
-            &[Goal::Volume { vertices: [0, 1, 2, 3], rest: 1.0 / 6.0, compliance: 0.0 }],
-            cfg, &|| false).unwrap();
+        step_goals(
+            &mut s,
+            &[0.0, 0.0, 0.0, 1.0],
+            &[Goal::Volume {
+                vertices: [0, 1, 2, 3],
+                rest: 1.0 / 6.0,
+                compliance: 0.0,
+            }],
+            cfg,
+            &|| false,
+        )
+        .unwrap();
         assert!((s.positions[3][2] - 1.0).abs() < 1e-10);
     }
 
@@ -422,11 +509,21 @@ mod tests {
             velocities: vec![[0.0; 3]; 3],
             frame: 0,
         };
-        let goal = Goal::Angle { a: 0, pivot: 1, b: 2, cosine: 0.0, compliance: 0.0 };
+        let goal = Goal::Angle {
+            a: 0,
+            pivot: 1,
+            b: 2,
+            cosine: 0.0,
+            compliance: 0.0,
+        };
         step_goals(&mut s, &[0.0, 0.0, 1.0], &[goal], cfg, &|| false).unwrap();
         assert!(s.positions[2][0].abs() < 1e-9);
         let before = s.clone();
-        let bad = Goal::Area { vertices: [0, 1, 1], rest: 1.0, compliance: 0.0 };
+        let bad = Goal::Area {
+            vertices: [0, 1, 1],
+            rest: 1.0,
+            compliance: 0.0,
+        };
         assert!(step_goals(&mut s, &[1.0; 3], &[bad], cfg, &|| false).is_err());
         assert_eq!(s, before);
     }

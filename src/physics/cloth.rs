@@ -1,5 +1,7 @@
 //! Frame-indexed XPBD membrane/cloth mesh adapter. No rigid body world or global UI state.
-use super::{MAX_PHYSICS_VERTICES, P, Stop, boundary_flags, cross, edge_map, len, pins, raw_check, sub, tick};
+use super::{
+    MAX_PHYSICS_VERTICES, P, Stop, boundary_flags, cross, edge_map, len, pins, raw_check, sub, tick,
+};
 use crate::model::Mesh;
 use crate::xpbd::{self, Distance, Goal, Settings, State};
 
@@ -34,10 +36,16 @@ pub fn simulate(m: &Mesh, anchors: &[P], cfg: ClothConfig, stop: Stop) -> Result
     let edges = edge_map(&m.triangles, stop)?;
     let goal_count = edges.len().saturating_add(m.triangles.len());
     if goal_count > MAX_GOALS
-        || m.vertices.len().saturating_add(goal_count)
-            .saturating_mul(cfg.settings.iterations).saturating_mul(cfg.frames) > TOTAL_WORK
+        || m.vertices
+            .len()
+            .saturating_add(goal_count)
+            .saturating_mul(cfg.settings.iterations)
+            .saturating_mul(cfg.frames)
+            > TOTAL_WORK
     {
-        return Err("XPBD 布の計算量が上限を超えています。フレーム数や分割数を減らしてください。".into());
+        return Err(
+            "XPBD 布の計算量が上限を超えています。フレーム数や分割数を減らしてください。".into(),
+        );
     }
     let mut goals = Vec::with_capacity(goal_count);
     for (i, &(a, b)) in edges.keys().enumerate() {
@@ -47,23 +55,47 @@ pub fn simulate(m: &Mesh, anchors: &[P], cfg: ClothConfig, stop: Stop) -> Result
         if a == b || rest <= 1e-12 {
             return Err("XPBD 布に長さゼロの辺があります。".into());
         }
-        let d = Distance { a, b, rest, compliance: cfg.stretch_compliance };
-        goals.push(if cfg.tension_only { Goal::Cable(d) } else { Goal::Distance(d) });
+        let d = Distance {
+            a,
+            b,
+            rest,
+            compliance: cfg.stretch_compliance,
+        };
+        goals.push(if cfg.tension_only {
+            Goal::Cable(d)
+        } else {
+            Goal::Distance(d)
+        });
     }
     for (i, t) in m.triangles.iter().enumerate() {
         tick(i, stop)?;
         let [a, b, c] = t.map(|v| v as usize);
-        let area = 0.5 * len(cross(sub(m.vertices[b], m.vertices[a]), sub(m.vertices[c], m.vertices[a])));
+        let area = 0.5
+            * len(cross(
+                sub(m.vertices[b], m.vertices[a]),
+                sub(m.vertices[c], m.vertices[a]),
+            ));
         if area <= 1e-18 || !area.is_finite() {
             return Err("XPBD 布に退化した面があります。".into());
         }
-        goals.push(Goal::Area { vertices: [a, b, c], rest: area, compliance: cfg.area_compliance });
+        goals.push(Goal::Area {
+            vertices: [a, b, c],
+            rest: area,
+            compliance: cfg.area_compliance,
+        });
     }
     let mut positions = m.vertices.clone();
     let boundary = boundary_flags(positions.len(), &edges);
     let pinned = pins(&mut positions, &boundary, cfg.pin_boundary, anchors, stop)?;
-    let weights: Vec<_> = pinned.iter().map(|&fixed| if fixed { 0.0 } else { 1.0 }).collect();
-    let mut state = State { velocities: vec![[0.0; 3]; positions.len()], positions, frame: 0 };
+    let weights: Vec<_> = pinned
+        .iter()
+        .map(|&fixed| if fixed { 0.0 } else { 1.0 })
+        .collect();
+    let mut state = State {
+        velocities: vec![[0.0; 3]; positions.len()],
+        positions,
+        frame: 0,
+    };
     for frame in 0..cfg.frames {
         tick(frame, stop)?;
         xpbd::step_goals(&mut state, &weights, &goals, cfg.settings, stop)?;
@@ -82,7 +114,6 @@ mod tests {
         Mesh {
             vertices: vec![[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]],
             triangles: vec![[0, 1, 2]],
-            ..Mesh::default()
         }
     }
 
@@ -90,11 +121,17 @@ mod tests {
         ClothConfig {
             frames: 30,
             settings: Settings {
-                dt: 0.01, iterations: 8, gravity: [0.0, 0.0, -9.81],
-                damping: 0.02, floor: Some(0.0), friction: 0.2,
+                dt: 0.01,
+                iterations: 8,
+                gravity: [0.0, 0.0, -9.81],
+                damping: 0.02,
+                floor: Some(0.0),
+                friction: 0.2,
             },
-            stretch_compliance: 1e-4, area_compliance: 1e-4,
-            pin_boundary: false, tension_only: false,
+            stretch_compliance: 1e-4,
+            area_compliance: 1e-4,
+            pin_boundary: false,
+            tension_only: false,
         }
     }
 
@@ -107,7 +144,11 @@ mod tests {
         assert_eq!(a.triangles, m.triangles);
         assert_eq!(a.vertices[0], m.vertices[0]);
         assert!(a.vertices[1][2] < m.vertices[1][2]);
-        assert!(a.vertices.iter().all(|p| p[2] >= 0.0 && p.iter().all(|v| v.is_finite())));
+        assert!(
+            a.vertices
+                .iter()
+                .all(|p| p[2] >= 0.0 && p.iter().all(|v| v.is_finite()))
+        );
     }
 
     #[test]
