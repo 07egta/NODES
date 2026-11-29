@@ -3107,7 +3107,9 @@ impl eframe::App for NodesApp {
         self.persist_workspace();
         self.shortcuts_dialog(ctx);
         self.template_dialog(ctx);
-        if let Some(crate::tutorial::Action::Examples) = self.tutorial.show(ctx, &self.project.graph) {
+        if let Some(crate::tutorial::Action::Examples) =
+            self.tutorial.show(ctx, &self.project.graph)
+        {
             self.template_open = true;
         }
         self.gcode_dialog(ctx);
