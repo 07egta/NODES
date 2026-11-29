@@ -7,8 +7,8 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
-import shutil
 import struct
+import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,7 +16,8 @@ MAX_FILE = 256 * 1024 * 1024
 CRT = re.compile(r"^(?:vcruntime|msvcp|msvcr\d|concrt|vcomp).*\.dll$", re.I)
 BUILD_ID = re.compile(r"[0-9a-f]{12}(?:-test[12])?")
 RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
-            *(f"LPT{i}" for i in range(1, 10))}
+            *(f"LPT{i}" for i in range(1, 10)),
+            *(f"{prefix}{i}" for prefix in ("COM", "LPT") for i in "¹²³")}
 
 
 def require(condition, message):
@@ -186,7 +187,8 @@ def prepare(binaries, output, build_id, source):
         parent = str(p.parent).replace("/", "\\")
         dest = "$INSTDIR" if parent == "." else "$INSTDIR\\" + parent
         win_name = name.replace("/", "\\")
-        install.extend([f'  SetOutPath "{dest}"', f'  File "${{PAYLOAD}}\\{win_name}"'])
+        install.extend([f'  SetOutPath "{dest}"', '  IfErrors failed',
+                        f'  File "${{PAYLOAD}}\\{win_name}"', '  IfErrors failed'])
         # A failed partial install may not have every file. Ignore missing files, not locks.
         uninstall.extend([f'  IfFileExists "$INSTDIR\\{win_name}" 0 +3',
                           f'  Delete "$INSTDIR\\{win_name}"', '  IfErrors busy'])
@@ -195,7 +197,7 @@ def prepare(binaries, output, build_id, source):
     # Nonempty directories may contain user files; leave them and clear RMDir errors.
     uninstall.extend(["  ClearErrors", "!macroend"])
     (output / "payload.nsh").write_text(
-        "\n".join(install + ["!macroend"] + uninstall) + "\n", encoding="utf-8")
+        "\n".join(install + ["!macroend"] + uninstall) + "\n", encoding="utf-8-sig")
     archive = output / f"NODES-{build_id}-Windows-x64.zip"
     with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for name in names:
@@ -210,6 +212,75 @@ def prepare(binaries, output, build_id, source):
                     f"ZIP content mismatch: {name}")
     print(json.dumps({"archive": str(archive), "sha256": hashlib.sha256(read_file(archive)).hexdigest(),
                       "files": len(names), "imports": imports}, indent=2))
+
+
+def synthetic_pe(direct=b"KERNEL32.dll", delayed=b"USER32.dll"):
+    """A minimal byte-level fixture, not an executable or compiler output."""
+    data = bytearray(0x800)
+    data[:2] = b"MZ"
+    struct.pack_into("<I", data, 0x3c, 0x80)
+    data[0x80:0x84] = b"PE\0\0"
+    struct.pack_into("<HH", data, 0x84, 0x8664, 1)
+    struct.pack_into("<H", data, 0x94, 240)
+    opt = 0x98
+    struct.pack_into("<H", data, opt, 0x20b)
+    struct.pack_into("<I", data, opt + 108, 16)
+    struct.pack_into("<II", data, opt + 112 + 8, 0x1000, 40)
+    struct.pack_into("<II", data, opt + 112 + 8*13, 0x1040, 64)
+    struct.pack_into("<IIII", data, opt + 240 + 8, 0x600, 0x1000, 0x600, 0x200)
+    struct.pack_into("<IIIII", data, 0x200, 0, 0, 0, 0x1100, 0x1200)
+    struct.pack_into("<IIIIIIII", data, 0x240, 1, 0x1140, 0, 0, 0, 0, 0, 0)
+    data[0x300:0x300 + len(direct) + 1] = direct + b"\0"
+    data[0x340:0x340 + len(delayed) + 1] = delayed + b"\0"
+    return bytes(data)
+
+
+def packaging_fixture():
+    global ROOT
+    previous = ROOT
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ROOT = root / "source"
+            files = ("README.md", "LICENSE-MIT", "LICENSE-APACHE", "Cargo.lock",
+                     "docs/USER_GUIDE_JA.md", "docs/DEPENDENCIES.md",
+                     "docs/WINDOWS_RUNTIME.md", "examples/interop/ai-vase.json",
+                     "licenses/example.txt", "examples/日本語.morph")
+            for name in files:
+                path = ROOT / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(name.encode())
+            bins = root / "binaries"
+            bins.mkdir()
+            for name in ("NODES.exe", "nodes-cli.exe"):
+                (bins / name).write_bytes(synthetic_pe())
+            source = "0" * 40
+            a, b = root / "first", root / "second"
+            prepare(bins, a, source[:12], source)
+            prepare(bins, b, source[:12], source)
+            archive = f"NODES-{source[:12]}-Windows-x64.zip"
+            assert (a / archive).read_bytes() == (b / archive).read_bytes()
+            with zipfile.ZipFile(a / archive) as z:
+                records = json.loads(z.read("MANIFEST.json"))["files"]
+                assert {x["path"] for x in records} | {"MANIFEST.json"} == set(z.namelist())
+                for entry in records:
+                    assert hashlib.sha256(z.read(entry["path"])).hexdigest() == entry["sha256"]
+            include = (a / "payload.nsh").read_text(encoding="utf-8-sig")
+            assert 'File "${PAYLOAD}\\examples\\日本語.morph"' in include
+            assert 'Delete "$INSTDIR\\examples\\日本語.morph"' in include
+            assert "RMDir /r" not in include
+            # Both direct and delay imports must cause rejection before archive output.
+            for i, raw in enumerate((synthetic_pe(direct=b"VCRUNTIME140.dll"),
+                                     synthetic_pe(delayed=b"MSVCP140.dll"))):
+                (bins / "NODES.exe").write_bytes(raw)
+                try:
+                    prepare(bins, root / f"bad{i}", source[:12], source)
+                except ValueError as error:
+                    assert "external MSVC runtime" in str(error)
+                else:
+                    raise AssertionError("accepted external CRT")
+    finally:
+        ROOT = previous
 
 
 def self_test():
@@ -229,12 +300,22 @@ def self_test():
             pass
         else:
             raise AssertionError("accepted malformed PE")
+    assert pe_imports(synthetic_pe()) == {"direct": ["kernel32.dll"], "delay": ["user32.dll"]}
+    invalid = bytearray(synthetic_pe())
+    struct.pack_into("<I", invalid, 0x240, 0)
+    try:
+        pe_imports(bytes(invalid))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("accepted legacy delay-import descriptor")
+    packaging_fixture()
     icon = icon_bytes()
     assert struct.unpack_from("<HHH", icon) == (0, 1, 1)
     length, offset = struct.unpack_from("<II", icon, 14)
     assert offset + length == len(icon)
     assert CRT.match("VCRUNTIME140_1.dll") and not CRT.match("kernel32.dll")
-    print("Windows packaging self-test passed (path/PE rejection/icon/CRT policy)")
+    print("Windows packaging self-test passed (path/positive and malformed PE/ZIP/manifest/icon/CRT policy)")
 
 
 def main():
