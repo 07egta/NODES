@@ -2770,8 +2770,12 @@ impl NodesApp {
         match command {
             New => self.request(PendingAction::New, ctx),
             Open => self.open_dialog(ctx),
-            Save => self.save(false),
-            SaveAs => self.save(true),
+            Save => {
+                self.save(false);
+            }
+            SaveAs => {
+                self.save(true);
+            }
             Export => self.stl_export.open_dialog(),
             Help => self.open_help(),
             Tutorial => self.tutorial.start(),

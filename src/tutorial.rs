@@ -146,9 +146,9 @@ impl Tutorial {
                 .get(id)
                 .and_then(|result| result.as_ref().ok())
                 .is_some_and(|tree| {
-                    tree.branches.values().flatten().any(|value| {
-                        matches!(value, Value::Mesh(mesh) if !mesh.triangles.is_empty())
-                    })
+                    tree.branches.values().flatten().any(
+                        |value| matches!(value, Value::Mesh(mesh) if !mesh.triangles.is_empty()),
+                    )
                 })
         }) {
             self.exported = true;

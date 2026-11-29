@@ -403,11 +403,7 @@ pub fn node_page(ui: &mut egui::Ui, kind: NodeKind) {
                         }
                         None => {
                             ui.label(RichText::new("—").size(11.).color(theme::muted()));
-                            ui.label(
-                                RichText::new("既定値なし")
-                                    .size(11.)
-                                    .color(theme::muted()),
-                            );
+                            ui.label(RichText::new("既定値なし").size(11.).color(theme::muted()));
                         }
                     }
                     ui.end_row();
