@@ -367,7 +367,10 @@ impl RecoverySlot {
     /// Called only after the corresponding manual save succeeded.
     /// Never remove another session's or the old v1 recovery file.
     pub fn clear(self) -> Result<(), String> {
-        for path in [self.path.clone(), self.path.with_file_name("previous.morph")] {
+        for path in [
+            self.path.clone(),
+            self.path.with_file_name("previous.morph"),
+        ] {
             match fs::remove_file(path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
