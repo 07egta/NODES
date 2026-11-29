@@ -383,7 +383,10 @@ fn secondary_drag_on_a_node_does_not_move_it_or_start_a_wire() {
             pressed: false,
             modifiers: egui::Modifiers::NONE,
         }]);
-        assert_eq!(test.project.graph.node(node).unwrap().position, [100., 100.]);
+        assert_eq!(
+            test.project.graph.node(node).unwrap().position,
+            [100., 100.]
+        );
         assert!(test.canvas.connecting.is_none());
         assert!(!test.canvas.wire_drag);
     }
