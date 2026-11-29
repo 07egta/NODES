@@ -1453,3 +1453,31 @@ pub fn with_same_surface(b: &Body, chosen: &[usize]) -> Vec<usize> {
     }
     out
 }
+
+/// Offset all faces (None) or exactly the selected face indices (Some).
+/// Unlike point-based offset_faces, this never silently selects a different face.
+/// Analytic surfaces only; no topology-changing Boolean fallback.
+pub fn offset_solid_faces(body: &Body, faces: Option<&[usize]>, distance: f64) -> Result<Body> {
+    body.require_brep("solid face offset")?;
+    if !distance.is_finite() || distance.abs() > 1e6 {
+        return Err(KernelError::Invalid("offset distance must be finite and within 1e6".into()));
+    }
+    let count = body.face_count();
+    if count == 0 || faces.is_some_and(|fs| fs.is_empty() || fs.iter().any(|&i| i >= count)) {
+        return Err(KernelError::Invalid("invalid face selection for offset".into()));
+    }
+    if distance == 0.0 {
+        return Ok(body.clone());
+    }
+    let selected: Option<std::collections::HashSet<usize>> =
+        faces.map(|fs| fs.iter().copied().collect());
+    guard("solid face offset", || {
+        offset_body(body, |i, _| {
+            if selected.as_ref().is_none_or(|fs| fs.contains(&i)) {
+                distance
+            } else {
+                0.0
+            }
+        })
+    })
+}

@@ -710,6 +710,18 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Advanced solid editing (kernel evolution omega 07).
+    ExactFilletG2,
+    ExactFilletChord,
+    ExactFilletEach,
+    ExactChamferAngle,
+    ExactChamferUnequal,
+    ExactOffsetSolid,
+    ExactMoveFaceNormal,
+    ExactDeleteFace,
+    ExactExtendSurface,
+    ExactStitch,
+    ExactOffsetSelectedSurface,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1253,6 +1265,17 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::ExactFilletG2,
+            Self::ExactFilletChord,
+            Self::ExactFilletEach,
+            Self::ExactChamferAngle,
+            Self::ExactChamferUnequal,
+            Self::ExactOffsetSolid,
+            Self::ExactMoveFaceNormal,
+            Self::ExactDeleteFace,
+            Self::ExactExtendSurface,
+            Self::ExactStitch,
+            Self::ExactOffsetSelectedSurface,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
