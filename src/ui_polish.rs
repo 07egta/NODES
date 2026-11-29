@@ -34,6 +34,8 @@ fn alias(token: &str) -> &str {
     match token {
         "まる" | "えん" => "円",
         "はこ" => "箱",
+        "いどう" => "移動",
+        "しゅつりょく" => "出力",
         "しかく" => "長方形",
         "はなびん" | "かびん" => "花器",
         "ならべる" => "並べる",
@@ -93,6 +95,10 @@ fn intent(query: &str) -> Option<&'static [NodeKind]> {
         "箱を作りたい" | "箱をつくりたい" | "箱を作る" | "箱をつくる" | "はこをつくる" => {
             Some(&[Box])
         }
+        "移動したい" | "いどうしたい" | "形を動かしたい" | "形をずらしたい" => {
+            Some(&[Move])
+        }
+        "出力したい" | "stlに書き出したい" | "stlにしたい" => Some(&[Output]),
         "押し出したい" | "押出したい" | "おしだしたい" | "押し出す" | "押出す" | "おしだす" => {
             Some(&[Extrude])
         }
@@ -241,7 +247,18 @@ pub fn signature(kind: NodeKind) -> String {
 /// An empty query matches everything with score 0.
 pub fn query_score(kind: NodeKind, query: &str) -> Option<i32> {
     let normalized = normalize(query);
+    if normalized.trim().is_empty() {
+        return Some(0);
+    }
     let compact: String = normalized.chars().filter(|c| !c.is_whitespace()).collect();
+    // Keep the three beginner lesson's English names discoverable without
+    // hiding other related nodes from the result list.
+    if matches!(
+        (kind, compact.as_str()),
+        (NodeKind::Box, "box") | (NodeKind::Move, "move") | (NodeKind::Output, "output")
+    ) {
+        return Some(200);
+    }
     if let Some(kinds) = intent(&compact) {
         return kinds
             .iter()
@@ -253,6 +270,9 @@ pub fn query_score(kind: NodeKind, query: &str) -> Option<i32> {
         .iter()
         .find_map(|suffix| normalized.trim().strip_suffix(*suffix))
         .unwrap_or(&normalized);
+    if query.trim().is_empty() {
+        return None;
+    }
     let tokens: Vec<String> = query
         .split_whitespace()
         .map(|t| alias(t).to_owned())
@@ -592,6 +612,36 @@ mod tests {
                 "{query}"
             );
         }
+    }
+
+    #[test]
+    fn beginner_search_corpus_has_no_top_one_misses() {
+        let mut recent = Recent::default();
+        recent.push(NodeKind::Circle);
+        recent.push(NodeKind::Twist);
+        let cases = [
+            ("箱", NodeKind::Box),
+            ("ハコ", NodeKind::Box),
+            ("box", NodeKind::Box),
+            ("ＢＯＸ", NodeKind::Box),
+            ("箱をつくりたい", NodeKind::Box),
+            ("移動", NodeKind::Move),
+            ("いどう", NodeKind::Move),
+            ("move", NodeKind::Move),
+            ("形をずらしたい", NodeKind::Move),
+            ("出力", NodeKind::Output),
+            ("しゅつりょく", NodeKind::Output),
+            ("output", NodeKind::Output),
+            ("STL に書き出したい", NodeKind::Output),
+        ];
+        for (query, expected) in cases {
+            assert_eq!(
+                rank(&all(), query, &recent, None).first(),
+                Some(&expected),
+                "{query}"
+            );
+        }
+        assert!(rank(&all(), "を作る", &recent, None).is_empty());
     }
 
     #[test]
