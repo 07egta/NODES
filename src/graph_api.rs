@@ -114,6 +114,7 @@ pub fn permitted(kind: NodeKind) -> bool {
             | MeshOrthogonalUnion
             | MeshOrthogonalDifference
             | MeshOrthogonalIntersection
+            | MeshExactContactPairs
     ) || crate::math_nodes::spec(kind).is_some()
         || crate::curve_nodes::is_curve_kind(kind)
         || crate::surface_nodes::KINDS.contains(&kind)

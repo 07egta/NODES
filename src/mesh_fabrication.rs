@@ -671,6 +671,7 @@ specs! {
     MeshCompact => ("未使用頂点削除","面が参照しない頂点を削除して面番号を更新します。","mesh compact cull unused vertices 整理",Mesh,[M]);
     MeshNonManifold => ("メッシュ非多様体辺","3枚以上の面が共有する辺を線分で出力（8192本まで）。","mesh non manifold edges 非多様体 辺",Curve,[M]);
     MeshContactPairs => ("メッシュ間接触ペア","2メッシュの接触三角形ペア数。点・辺・共面接触を含む近似診断。包含判定やBooleanではありません。","mesh contacts intersection triangle pairs 接触 交差",Number,[M,g("other","比較メッシュ",DataType::Mesh)]);
+    MeshExactContactPairs => ("厳密メッシュ接触ペア","入力の浮動小数点座標について認証符号で接触ペア数を求めます。近接と接触を区別し、共面・点・辺を含みます。包含・交線・Booleanは未対応。計算上限でエラー。","mesh exact triangle contact intersection certified 厳密 接触 交差",Number,[M,g("other","比較メッシュ",DataType::Mesh)]);
     MeshSplitPlane => ("メッシュ平面切断","横断平面で分割。蓋は閉メッシュの単一輪郭のみ。平面上の頂点・公差内・穴付きの蓋はエラー。出力は非空の正側・負側の順。側0=両側、1=正、2=負。","mesh split plane clip cut cap 平面 切断 分割",Mesh,[M,g("origin","平面上の点",DataType::Point),g("normal","法線XYZ",DataType::Point),i("cap","蓋（0/1）",1.,0.,1.),i("side","側（0/1/2）",0.,0.,2.)]);
     MeshOrthogonalUnion => ("直交メッシュ和（Boolean）","2つの閉じた軸平行メッシュの和。非多様体・斜面・公差内の座標平面・計算上限はエラー。空の結果は空リスト。","mesh orthogonal boolean union 直交 和 ブーリアン",Mesh,[M,g("other","比較メッシュ B",DataType::Mesh)]);
     MeshOrthogonalDifference => ("直交メッシュ差（Boolean）","AからBの内部を取り除きます。軸平行の閉メッシュ限定。非多様体・斜面・公差内の座標平面・計算上限はエラー。空の結果は空リスト。","mesh orthogonal boolean difference 直交 差 ブーリアン",Mesh,[M,g("other","比較メッシュ B",DataType::Mesh)]);
@@ -806,13 +807,16 @@ pub fn run_item(
         MeshSelfContact => Ok(numbers([
             crate::mesh_geometry_checks::nonadjacent_contacts(m, stop)? as f64,
         ])),
-        MeshContactPairs => {
+        MeshContactPairs | MeshExactContactPairs => {
             let Some(Value::Mesh(other)) = a.get(1) else {
                 return Err("比較メッシュを接続してください。".into());
             };
-            Ok(numbers([
-                crate::mesh_geometry_checks::mesh_contacts(m, other, stop)? as f64,
-            ]))
+            let count = if kind == MeshExactContactPairs {
+                crate::mesh_geometry_checks::mesh_exact_contacts(m, other, stop)?
+            } else {
+                crate::mesh_geometry_checks::mesh_contacts(m, other, stop)?
+            };
+            Ok(numbers([count as f64]))
         }
         MeshOrthogonalUnion | MeshOrthogonalDifference | MeshOrthogonalIntersection => {
             use crate::mesh_geometry_checks::{OrthogonalOp, orthogonal_boolean};

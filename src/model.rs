@@ -716,6 +716,7 @@ pub enum NodeKind {
     MeshOrthogonalUnion,
     MeshOrthogonalDifference,
     MeshOrthogonalIntersection,
+    MeshExactContactPairs,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1264,6 +1265,7 @@ impl NodeKind {
             Self::MeshOrthogonalUnion,
             Self::MeshOrthogonalDifference,
             Self::MeshOrthogonalIntersection,
+            Self::MeshExactContactPairs,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -1927,7 +1929,8 @@ impl NodeKind {
             | Self::MeshSplitPlane
             | Self::MeshOrthogonalUnion
             | Self::MeshOrthogonalDifference
-            | Self::MeshOrthogonalIntersection => crate::mesh_fabrication::spec(self),
+            | Self::MeshOrthogonalIntersection
+            | Self::MeshExactContactPairs => crate::mesh_fabrication::spec(self),
             other if crate::mathematical_surfaces::is_kind(other) => {
                 crate::mathematical_surfaces::spec(other)
             }

@@ -302,3 +302,34 @@ fn orthogonal_boolean_graph_volume_and_empty_result() {
     assert_eq!(result.len(), 1);
     assert!((signed_volume(&result[0], &no).unwrap() - 64_000.).abs() < 1e-8);
 }
+
+#[test]
+fn exact_contact_node_roundtrip_and_catalog() {
+    let mut g = Graph::default();
+    let a = g.add(NodeKind::Plane, [0., 0.]).unwrap();
+    let b = g.add(NodeKind::Plane, [0., 150.]).unwrap();
+    for id in [a, b] {
+        g.node_mut(id).unwrap().params.insert("divisions".into(), 1.);
+    }
+    let node = g.add(NodeKind::MeshExactContactPairs, [220., 0.]).unwrap();
+    g.connect(a, node, "mesh").unwrap();
+    g.connect(b, node, "other").unwrap();
+    let project = Project::new("Exact triangle contacts", g);
+    let text = serde_json::to_string(&project).unwrap();
+    let loaded: Project = serde_json::from_str(&text).unwrap();
+    assert_eq!(project, loaded);
+    loaded.validate().unwrap();
+    let e = Evaluator::default().evaluate(&loaded.graph, &no);
+    let tree = e.outputs[&node].as_ref().unwrap();
+    assert_eq!(tree.item_count(), 1);
+    // Two triangles per identical square: all four pairs intersect, including
+    // the opposite triangles sharing the square's internal diagonal.
+    let value = tree.branches.values().flatten().next().unwrap();
+    assert_eq!(value.number().unwrap(), 4.);
+    assert!(
+        nodes::graph_api::catalog()
+            .nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::MeshExactContactPairs)
+    );
+}

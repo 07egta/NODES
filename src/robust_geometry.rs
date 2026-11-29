@@ -265,12 +265,7 @@ fn orient3_filter(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<
 /// Positive means d lies on the oriented positive side of triangle abc.
 /// Zero is exact coplanarity of represented coordinates, not a distance
 /// tolerance. No intersection coordinates are constructed.
-pub fn orient3d(
-    a: [f64; 3],
-    b: [f64; 3],
-    c: [f64; 3],
-    d: [f64; 3],
-) -> Option<CertifiedSign> {
+pub fn orient3d(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<CertifiedSign> {
     let points = [a, b, c, d];
     if points.iter().flatten().any(|x| !x.is_finite()) {
         return None;
@@ -417,10 +412,7 @@ mod tests {
                 + u[2] * (v[0] * w[1] - v[1] * w[0]);
             let p = |x: [i128; 3]| x.map(|y| y as f64);
             let expected = det.cmp(&0);
-            assert_eq!(
-                orient3d(p(a), p(b), p(c), p(d)).unwrap().sign,
-                expected
-            );
+            assert_eq!(orient3d(p(a), p(b), p(c), p(d)).unwrap().sign, expected);
             // Scaling by a dyadic factor forces the exact path, with no
             // rounding of the integer fixture coordinates themselves.
             let tiny = |x: [i128; 3]| x.map(|y| (y as f64) * 2_f64.powi(-400));

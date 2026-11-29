@@ -47,14 +47,17 @@ impl Projection {
             return Some(true);
         }
         for i in 0..3 {
-            if segment_contact(p, q, self.triangle[i], self.triangle[(i + 1) % 3])?
-                != SegmentContact::Disjoint
-            {
+            let contact = segment_contact(p, q, self.triangle[i], self.triangle[(i + 1) % 3])?;
+            if contact != SegmentContact::Disjoint {
                 return Some(true);
             }
         }
         Some(false)
     }
+}
+
+pub(super) fn nondegenerate(t: [P; 3]) -> bool {
+    Projection::new(t).is_some()
 }
 
 fn plane_signs(t: [P; 3], p: [P; 3]) -> Option<[Ordering; 3]> {

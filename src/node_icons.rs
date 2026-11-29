@@ -104,6 +104,15 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::MeshExactContactPairs,
+        &[
+            Part::Line(&[[0.12, 0.75], [0.48, 0.15], [0.7, 0.75], [0.12, 0.75]]),
+            Part::Line(&[[0.35, 0.35], [0.88, 0.25], [0.76, 0.87], [0.35, 0.35]]),
+            Part::Ring([0.58, 0.53, 0.08]),
+            Part::Dot([0.58, 0.53]),
+        ],
+    ),
+    (
         NodeKind::MeshSplitPlane,
         &[
             Part::Line(&[

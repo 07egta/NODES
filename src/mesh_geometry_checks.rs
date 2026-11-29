@@ -5,12 +5,15 @@ use crate::mesh_fabrication::signed_volume;
 use crate::model::Mesh;
 use std::collections::BTreeMap;
 
+mod exact;
 mod orthogonal;
+pub use exact::triangle_contact;
 pub use orthogonal::{OrthogonalOp, orthogonal_boolean};
 
 type P = [f64; 3];
 const TOL: f64 = 1e-8; // model units (mm in the printing workflow)
 const MAX_PAIRS: usize = 4_000_000;
+const MAX_EXACT_PAIRS: usize = 250_000;
 const MAX_RAY_TESTS: usize = 4_000_000;
 fn add(a: P, b: P) -> P {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
@@ -171,6 +174,7 @@ struct ContactSearch<'a> {
     a_boxes: &'a [Box3],
     b_boxes: &'a [Box3],
     self_contact: bool,
+    exact: bool,
     stop: &'a dyn Fn() -> bool,
     work: usize,
     candidates: usize,
@@ -189,9 +193,17 @@ impl ContactSearch<'_> {
         Ok(())
     }
 
+    fn overlaps(&self, a: Box3, b: Box3) -> bool {
+        if self.exact {
+            (0..3).all(|j| a.hi[j] >= b.lo[j] && b.hi[j] >= a.lo[j])
+        } else {
+            a.overlap(b)
+        }
+    }
+
     fn pair(&mut self, a: Box3, b: Box3) -> Result<(), String> {
         self.tick()?;
-        if !a.overlap(b) {
+        if !self.overlaps(a, b) {
             return Ok(());
         }
         if self.self_contact {
@@ -202,10 +214,22 @@ impl ContactSearch<'_> {
             }
         }
         self.candidates += 1;
-        if self.candidates > MAX_PAIRS {
+        let limit = if self.exact {
+            MAX_EXACT_PAIRS
+        } else {
+            MAX_PAIRS
+        };
+        if self.candidates > limit {
             return Err("接触検査の計算上限です。結果は未判定です。".into());
         }
-        if contact(tri(self.a, a.face), tri(self.b, b.face)) {
+        let a = tri(self.a, a.face);
+        let b = tri(self.b, b.face);
+        let hit = if self.exact {
+            triangle_contact(a, b).ok_or("厳密接触検査: 無効または退化した三角形です。")?
+        } else {
+            contact(a, b)
+        };
+        if hit {
             self.hits += 1;
         }
         Ok(())
@@ -215,7 +239,7 @@ impl ContactSearch<'_> {
     // For distinct meshes, triangle indices are local and never identify adjacency.
     fn between(&mut self, a: &Bvh, b: &Bvh) -> Result<(), String> {
         self.tick()?;
-        if !a.bounds.overlap(b.bounds) {
+        if !self.overlaps(a.bounds, b.bounds) {
             return Ok(());
         }
         match (&a.children, &b.children) {
@@ -292,6 +316,7 @@ pub fn nonadjacent_contacts(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<usize, 
         a_boxes: &boxes,
         b_boxes: &boxes,
         self_contact: true,
+        exact: false,
         stop,
         work: 0,
         candidates: 0,
@@ -307,8 +332,37 @@ pub fn nonadjacent_contacts(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<usize, 
 /// Zero contacts does not distinguish containment from separation and is not a
 /// Boolean result. Uses the same SAT tolerance and budgets as self contact.
 pub fn mesh_contacts(a: &Mesh, b: &Mesh, stop: &dyn Fn() -> bool) -> Result<usize, String> {
+    mesh_contacts_impl(a, b, false, stop)
+}
+
+/// Certified closed-triangle overlap count for two meshes passing the ordinary
+/// mesh validator. No distance tolerance is used in the overlap classification.
+/// Open meshes are allowed. Containment and intersection coordinates are not
+/// evaluated. The smaller exact-predicate budget fails closed on exhaustion.
+pub fn mesh_exact_contacts(a: &Mesh, b: &Mesh, stop: &dyn Fn() -> bool) -> Result<usize, String> {
+    mesh_contacts_impl(a, b, true, stop)
+}
+
+fn mesh_contacts_impl(
+    a: &Mesh,
+    b: &Mesh,
+    exact: bool,
+    stop: &dyn Fn() -> bool,
+) -> Result<usize, String> {
     let mut a_boxes = triangle_boxes(a, stop)?;
     let mut b_boxes = triangle_boxes(b, stop)?;
+    if exact {
+        for mesh in [a, b] {
+            for i in 0..mesh.triangles.len() {
+                if i.is_multiple_of(512) {
+                    cancelled(stop)?;
+                }
+                if !exact::nondegenerate(tri(mesh, i)) {
+                    return Err("厳密接触検査: 退化した三角形です。".into());
+                }
+            }
+        }
+    }
     if a_boxes.is_empty() || b_boxes.is_empty() {
         return Ok(0);
     }
@@ -320,6 +374,7 @@ pub fn mesh_contacts(a: &Mesh, b: &Mesh, stop: &dyn Fn() -> bool) -> Result<usiz
         a_boxes: &a_boxes,
         b_boxes: &b_boxes,
         self_contact: false,
+        exact,
         stop,
         work: 0,
         candidates: 0,
@@ -770,6 +825,133 @@ mod tests {
     }
 
     #[test]
+    fn exact_contacts_distinguish_small_gap_from_contact() {
+        let mut a = Mesh::default();
+        add_triangle(&mut a, [[0., 0., 0.], [2., 0., 0.], [0., 2., 0.]]);
+        let mut b = a.clone();
+        assert_eq!(mesh_exact_contacts(&a, &b, &no).unwrap(), 1);
+        for p in &mut b.vertices {
+            p[2] = 1e-10;
+        }
+        assert_eq!(mesh_contacts(&a, &b, &no).unwrap(), 1);
+        assert_eq!(mesh_exact_contacts(&a, &b, &no).unwrap(), 0);
+        b.vertices = vec![[2., 0., 0.], [3., 0., 0.], [2., 1., 0.]];
+        assert_eq!(mesh_exact_contacts(&a, &b, &no).unwrap(), 1);
+        b.triangles[0][0] = 99;
+        assert!(mesh_exact_contacts(&a, &b, &no).is_err());
+        assert!(mesh_exact_contacts(&a, &a, &|| true).is_err());
+    }
+
+    #[test]
+    fn exact_triangle_contact_analytic_cases() {
+        let a = [[0., 0., 0.], [4., 0., 0.], [0., 4., 0.]];
+        for (b, expected) in [
+            ([[1., 1., 0.], [2., 1., 0.], [1., 2., 0.]], true),
+            ([[3., 3., 0.], [4., 3., 0.], [3., 4., 0.]], false),
+            ([[1., 1., -1.], [1., 1., 1.], [3., 1., 0.]], true),
+            ([[3., 3., -1.], [3., 3., 1.], [4., 3., 0.]], false),
+            ([[1., 1., 0.], [1., 1., 1.], [2., 1., 1.]], true),
+            ([[1., 0., 0.], [2., 0., 0.], [2., 0., 1.]], true),
+            ([[-1., 1., 0.], [3., 1., 0.], [2., 1., 1.]], true),
+        ] {
+            assert_eq!(triangle_contact(a, b), Some(expected));
+            assert_eq!(triangle_contact(b, a), Some(expected));
+            assert_eq!(triangle_contact([a[1], a[0], a[2]], b), Some(expected));
+        }
+        assert_eq!(triangle_contact(a, [[0.; 3]; 3]), None);
+        assert_eq!(triangle_contact(a, [[f64::NAN; 3]; 3]), None);
+        let tiny = 2_f64.powi(-400);
+        let scale = |t: [P; 3]| t.map(|p| p.map(|x| x * tiny));
+        assert_eq!(
+            triangle_contact(scale(a), scale([[1., 1., -1.], [1., 1., 1.], [3., 1., 0.]])),
+            Some(true)
+        );
+    }
+
+    // Independent integer SAT oracle: it constructs projection axes instead of
+    // classifying segment/plane orientations. Coordinates stay in [-12,12].
+    type I3 = [i64; 3];
+
+    fn i_sub(a: I3, b: I3) -> I3 {
+        std::array::from_fn(|i| a[i] - b[i])
+    }
+
+    fn i_cross(a: I3, b: I3) -> I3 {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    }
+
+    fn i_dot(a: I3, b: I3) -> i64 {
+        (0..3).map(|i| a[i] * b[i]).sum()
+    }
+
+    fn integer_sat(a: [I3; 3], b: [I3; 3]) -> Option<bool> {
+        let ea: [I3; 3] = std::array::from_fn(|i| i_sub(a[(i + 1) % 3], a[i]));
+        let eb: [I3; 3] = std::array::from_fn(|i| i_sub(b[(i + 1) % 3], b[i]));
+        let na = i_cross(ea[0], ea[1]);
+        let nb = i_cross(eb[0], eb[1]);
+        if na == [0; 3] || nb == [0; 3] {
+            return None;
+        }
+        let mut axes = vec![na, nb];
+        for e in ea {
+            axes.push(i_cross(na, e));
+            for f in eb {
+                axes.push(i_cross(e, f));
+            }
+        }
+        for e in eb {
+            axes.push(i_cross(nb, e));
+        }
+        Some(!axes.into_iter().any(|axis| {
+            let mut x = a.map(|p| i_dot(p, axis));
+            let mut y = b.map(|p| i_dot(p, axis));
+            x.sort_unstable();
+            y.sort_unstable();
+            x[2] < y[0] || y[2] < x[0]
+        }))
+    }
+
+    #[test]
+    fn exact_triangle_contacts_match_integer_sat_oracle() {
+        let mut seed = 109_u64;
+        let mut point = || {
+            std::array::from_fn(|_| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                ((seed >> 32) % 9) as i64 - 4
+            })
+        };
+        let to_f64 = |t: [I3; 3]| t.map(|p| p.map(|x| x as f64));
+        let mut valid = 0;
+        for i in 0..2048 {
+            let mut a = [point(), point(), point()];
+            let mut b = [point(), point(), point()];
+            match i % 4 {
+                0 => {
+                    let plane = |[x, y, _]| [x, y, 2 * x - y];
+                    a = a.map(plane);
+                    b = b.map(plane);
+                }
+                1 => b[0] = a[0],
+                2 => {
+                    b[0] = a[0];
+                    b[1] = a[1];
+                }
+                _ => {}
+            }
+            let expected = integer_sat(a, b);
+            valid += usize::from(expected.is_some());
+            let (a, b) = (to_f64(a), to_f64(b));
+            assert_eq!(triangle_contact(a, b), expected, "fixture {i}");
+            assert_eq!(triangle_contact(b, a), expected, "reversed fixture {i}");
+        }
+        assert!(valid > 1900);
+    }
+
+    #[test]
     fn bvh_overlapping_candidate_limit_fails_closed() {
         let mut m = Mesh::default();
         for _ in 0..2 {
@@ -782,6 +964,7 @@ mod tests {
             a_boxes: &tree_boxes,
             b_boxes: &tree_boxes,
             self_contact: false,
+            exact: false,
             stop: &no,
             work: 0,
             candidates: MAX_PAIRS,
@@ -812,6 +995,7 @@ mod tests {
                 a_boxes: &boxes,
                 b_boxes: &boxes,
                 self_contact: true,
+                exact: false,
                 stop: &no,
                 work: 0,
                 candidates: 0,
