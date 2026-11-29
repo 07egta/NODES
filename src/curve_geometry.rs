@@ -7,6 +7,9 @@ use std::{
     sync::Arc,
 };
 
+mod high_order;
+pub use high_order::{KnotSide, MAX_CURVE_DERIVATIVE};
+
 pub type Point3 = [f64; 3];
 type H = [f64; 4];
 type R<T> = Result<T, String>;
