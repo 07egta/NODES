@@ -2406,15 +2406,15 @@ impl NodesApp {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("3D プレビュー").strong().size(13.));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(theme::small(if self.compute_dispatch
-                                    == ComputeDispatch::Stopped
-                                {
-                                    "計算停止"
-                                } else if self.stale() {
-                                    "更新中"
-                                } else {
-                                    "LIVE"
-                                }));
+                                ui.label(theme::small(
+                                    if self.compute_dispatch == ComputeDispatch::Stopped {
+                                        "計算停止"
+                                    } else if self.stale() {
+                                        "更新中"
+                                    } else {
+                                        "LIVE"
+                                    },
+                                ));
                             });
                         });
                         ui.horizontal_wrapped(|ui| {

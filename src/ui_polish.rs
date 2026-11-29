@@ -721,7 +721,9 @@ mod tests {
         for valid in ["0.85", "1.00", "1.35"] {
             assert_eq!(parse_ui_scale(valid), valid.parse::<f32>().ok());
         }
-        for invalid in ["", "NaN", "inf", "-inf", "0", "-1", "1.36", "1e30", "broken"] {
+        for invalid in [
+            "", "NaN", "inf", "-inf", "0", "-1", "1.36", "1e30", "broken",
+        ] {
             assert_eq!(parse_ui_scale(invalid), None);
         }
     }
