@@ -78,14 +78,35 @@ pub fn validate_path(path: &[u32]) -> Result<(), String> {
 }
 
 pub fn validate_topology(tree: &Tree) -> Result<(), String> {
-    if tree.branches.len() > MAX_ITEMS
-        || tree.item_count() > MAX_ITEMS
-        || tree.weight() > MAX_TOTAL_WEIGHT / 2
-    {
+    validated_weight(tree).map(|_| ())
+}
+
+/// Return the already checked logical weight so repacking can reuse it.
+fn validated_weight(tree: &Tree) -> Result<usize, String> {
+    if tree.branches.len() > MAX_ITEMS || tree.item_count() > MAX_ITEMS {
+        return Err("データツリーが容量の上限を超えました。".into());
+    }
+    let weight = tree.weight();
+    if weight > MAX_TOTAL_WEIGHT / 2 {
         return Err("データツリーが容量の上限を超えました。".into());
     }
     for path in tree.branches.keys() {
         validate_path(path)?;
+    }
+    Ok(weight)
+}
+
+/// Repacking preserves the item count and payload weight, but may introduce
+/// more path overhead. Check the destination before allocating its lists.
+fn check_repack_weight(
+    source: &Tree,
+    source_weight: usize,
+    destination_path_weight: usize,
+) -> Result<(), String> {
+    let source_path_weight: usize = source.branches.keys().map(|p| p.len() + 1).sum();
+    let payload_weight = source_weight - source_path_weight;
+    if payload_weight.saturating_add(destination_path_weight) > MAX_TOTAL_WEIGHT / 2 {
+        return Err("データツリーが容量の上限を超えました。".into());
     }
     Ok(())
 }
@@ -133,13 +154,15 @@ impl Builder {
 }
 
 pub fn flatten(tree: &Tree) -> Result<Tree, String> {
-    validate_topology(tree)?;
-    let mut b = Builder::default();
-    b.append(vec![0], &[])?;
-    for values in tree.branches.values() {
-        b.append(vec![0], values)?;
+    let weight = validated_weight(tree)?;
+    check_repack_weight(tree, weight, 2)?;
+    let mut values = Vec::with_capacity(tree.item_count());
+    for branch in tree.branches.values() {
+        values.extend_from_slice(branch);
     }
-    Ok(b.finish())
+    Ok(Tree {
+        branches: BTreeMap::from([(vec![0], values)]),
+    })
 }
 
 pub fn graft(tree: &Tree) -> Result<Tree, String> {
@@ -269,26 +292,29 @@ pub fn prune_empty(tree: &Tree) -> Result<Tree, String> {
 }
 
 pub fn unflatten(data: &Tree, guide: &Tree) -> Result<Tree, String> {
-    validate_topology(data)?;
+    let weight = validated_weight(data)?;
     validate_topology(guide)?;
     if data.item_count() != guide.item_count() {
         return Err("ガイドとデータの要素数が一致しません。".into());
     }
-    let data = flatten(data)?;
-    let all = &data.branches[&vec![0]];
-    let mut offset = 0;
-    let mut b = Builder::default();
-    for (p, v) in &guide.branches {
-        let end = offset + v.len();
-        b.append(p.clone(), &all[offset..end])?;
-        offset = end;
+    let path_weight = guide.branches.keys().map(|p| p.len() + 1).sum();
+    check_repack_weight(data, weight, path_weight)?;
+
+    // Stream borrowed items directly into the destination. The guide contains
+    // only topology: its payload values are not copied.
+    let mut source = data.branches.values().flatten();
+    let mut result = Tree::default();
+    for (path, guide_values) in &guide.branches {
+        let mut values = Vec::with_capacity(guide_values.len());
+        values.extend(source.by_ref().take(guide_values.len()).cloned());
+        result.branches.insert(path.clone(), values);
     }
-    Ok(b.finish())
+    Ok(result)
 }
 
 /// Transpose a rectangular tree. Ragged data are rejected instead of silently dropped.
 pub fn flip_matrix(tree: &Tree) -> Result<Tree, String> {
-    validate_topology(tree)?;
+    let weight = validated_weight(tree)?;
     let Some((first_path, first)) = tree.branches.first_key_value() else {
         return Ok(Tree::default());
     };
@@ -303,15 +329,22 @@ pub fn flip_matrix(tree: &Tree) -> Result<Tree, String> {
     if width == 0 {
         return Ok(tree.clone());
     }
-    let mut b = Builder::default();
+    // Width is bounded by the validated input's item count (MAX_ITEMS).
+    // Every destination column has one unique path of the original depth.
+    check_repack_weight(tree, weight, width * (first_path.len() + 1))?;
+    let mut result = Tree::default();
     for col in 0..width {
-        let mut p = first_path[..first_path.len() - 1].to_vec();
-        p.push(col as u32);
-        for row in tree.branches.values() {
-            b.append(p.clone(), &row[col..col + 1])?;
-        }
+        let mut path = Vec::with_capacity(first_path.len());
+        path.extend_from_slice(&first_path[..first_path.len() - 1]);
+        path.push(col as u32);
+        let values = tree
+            .branches
+            .values()
+            .map(|row| row[col].clone())
+            .collect();
+        result.branches.insert(path, values);
     }
-    Ok(b.finish())
+    Ok(result)
 }
 
 pub fn apply_transform(tree: &Tree, mode: PortTransform) -> Result<Tree, String> {
