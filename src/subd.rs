@@ -667,7 +667,6 @@ impl Cage {
         cage.to_brep(cap, stop)
     }
 
-    
     /// Convert the cage to B-rep. General cages use approximate ACC patches; creased
     /// general cages are currently unsupported. Grid cages: exact bicubic T-spline sheets
     /// (SolidCraft `tspline_sheet`), split in two halves around, sewn, and capped top and bottom
