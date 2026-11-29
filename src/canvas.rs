@@ -710,7 +710,10 @@ impl GraphCanvas {
             || response.drag_started_by(egui::PointerButton::Primary)
             || ui.input(|i| i.pointer.primary_released());
         let mut card_under = over_map;
-        if !over_map && needs_card_hit && let Some(pos) = pointer {
+        if !over_map
+            && needs_card_hit
+            && let Some(pos) = pointer
+        {
             card_under = p.graph.nodes.iter().any(|n| {
                 Rect::from_min_size(
                     to_screen(n.position, rect, p.pan, zoom),
@@ -824,11 +827,7 @@ impl GraphCanvas {
                     display_key.clear();
                     display_key.push_str(nodes::data_tree::WIRE_PREFIX);
                     display_key.push_str(key);
-                    let display = n
-                        .params
-                        .get(display_key.as_str())
-                        .copied()
-                        .unwrap_or(0.);
+                    let display = n.params.get(display_key.as_str()).copied().unwrap_or(0.);
                     if display == 2. && !selected {
                         continue;
                     }
@@ -2428,7 +2427,8 @@ mod premium_tests {
             for items in 0..=4 {
                 let mut tree = Tree::default();
                 for path in 0..branches {
-                    tree.branches.insert(vec![path], vec![Value::Number(1.); items]);
+                    tree.branches
+                        .insert(vec![path], vec![Value::Number(1.); items]);
                 }
                 let expected = match data_view::shape_of(&tree) {
                     DataShape::Empty => WireStyle::Empty,

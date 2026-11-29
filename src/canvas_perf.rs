@@ -71,18 +71,26 @@ fn benchmark_canvas_pan() {
     let mut dense_tree_evaluation = Evaluation::default();
     let mut dense_tree = Tree::default();
     for branch in 0..16_384 {
-        dense_tree.branches.insert(vec![branch], vec![Value::Number(1.)]);
+        dense_tree
+            .branches
+            .insert(vec![branch], vec![Value::Number(1.)]);
     }
     for node in &long_graph.nodes {
         if node.kind == NodeKind::Number {
-            dense_tree_evaluation.outputs.insert(node.id, Ok(dense_tree.clone()));
+            dense_tree_evaluation
+                .outputs
+                .insert(node.id, Ok(dense_tree.clone()));
         }
     }
     let scenarios = [
         ("small-grid", grid(60, 12), None),
         ("large-grid", grid(12_000, 120), None),
         ("long-empty-wires", long_graph.clone(), Some(&evaluation)),
-        ("large-data-tree-wires", long_graph, Some(&dense_tree_evaluation)),
+        (
+            "large-data-tree-wires",
+            long_graph,
+            Some(&dense_tree_evaluation),
+        ),
     ];
     for (name, graph, evaluation) in scenarios {
         let ctx = egui::Context::default();
