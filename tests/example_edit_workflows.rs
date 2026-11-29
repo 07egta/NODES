@@ -108,6 +108,17 @@ example_cases! {
     (genesis_facade, "genesis/facade.morph", 1, "tall_height", 20.0, 2, Mesh, false),
     (genesis_sculpture, "genesis/sculpture.morph", 1, "tall_height", 28.0, 2, Mesh, false),
     (exact_curve_array, "omega43-exact-curve-array.morph", 3, "count", 17.0, 10, Number, false),
+    (implicit_cellular, "implicit/cellular.morph", 0, "threshold", 0.65, 1, Mesh, false),
+    (implicit_formula_superellipsoid, "implicit/formula-superellipsoid.morph", 0, "w", 22.0, 1, Mesh, false),
+    (implicit_formula_torus, "implicit/formula-torus.morph", 0, "w", 20.0, 1, Mesh, false),
+    (implicit_lattice, "implicit/lattice.morph", 0, "strut_radius", 5.0, 1, Mesh, false),
+    (implicit_metaballs, "implicit/metaballs.morph", 0, "radius", 15.0, 1, Mesh, false),
+    (implicit_perlin, "implicit/perlin.morph", 0, "amplitude", 7.0, 1, Mesh, false),
+    (implicit_schwarz_d, "implicit/schwarz-d.morph", 0, "band", 0.55, 1, Mesh, false),
+    (implicit_schwarz_p, "implicit/schwarz-p.morph", 0, "band", 0.5, 1, Mesh, false),
+    (implicit_smooth_difference, "implicit/smooth-difference.morph", 0, "smoothness", 4.0, 1, Mesh, false),
+    (implicit_smooth_intersection, "implicit/smooth-intersection.morph", 0, "smoothness", 4.0, 1, Mesh, false),
+    (implicit_smooth_union, "implicit/smooth-union.morph", 0, "smoothness", 7.0, 1, Mesh, false),
 }
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
