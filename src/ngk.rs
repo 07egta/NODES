@@ -44,7 +44,10 @@ pub struct Error {
 }
 impl Error {
     fn new(kind: ErrorKind, detail: impl Into<String>) -> Self {
-        Self { kind, detail: detail.into() }
+        Self {
+            kind,
+            detail: detail.into(),
+        }
     }
 }
 impl std::fmt::Display for Error {
@@ -221,7 +224,9 @@ impl Kernel {
         if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
             return Err(invalid("normalized surface parameters outside [0, 1]"));
         }
-        let s = surface.evaluate(u, v).map_err(|e| Error::new(ErrorKind::NumericalFailure, e))?;
+        let s = surface
+            .evaluate(u, v)
+            .map_err(|e| Error::new(ErrorKind::NumericalFailure, e))?;
         stopped(stop)?;
         Ok(s.point)
     }
@@ -274,11 +279,17 @@ impl Kernel {
         if let (Backend::SolidCraft, Geometry::Solid(solid)) = (self.backend, g) {
             let (lo, hi) = box_bounds(solid)?;
             let body = sk::guard("NGK analytic box transfer", || {
-                sk::box_solid(Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2]))
+                sk::box_solid(
+                    Vec3::new(lo[0], lo[1], lo[2]),
+                    Vec3::new(hi[0], hi[1], hi[2]),
+                )
             })?;
             stopped(stop)?;
             if (body.vertex_count(), body.edge_count(), body.face_count()) != (8, 12, 6) {
-                return Err(Error::new(ErrorKind::PrecisionNotEstablished, "box topology changed"));
+                return Err(Error::new(
+                    ErrorKind::PrecisionNotEstablished,
+                    "box topology changed",
+                ));
             }
             return Ok(Geometry::Brep(Brep::new(body)?));
         }
@@ -288,7 +299,10 @@ impl Kernel {
 
 fn box_bounds(s: &Solid) -> Result<(Point, Point)> {
     let vertices = s.brep().vertices();
-    let first = vertices.first().ok_or_else(|| invalid("box has no vertices"))?.position;
+    let first = vertices
+        .first()
+        .ok_or_else(|| invalid("box has no vertices"))?
+        .position;
     let mut lo = first;
     let mut hi = first;
     for v in vertices {
@@ -349,7 +363,9 @@ impl ShapeStore {
             return Ok(*p);
         }
         let kernel = Kernel::new(Backend::Native)?;
-        let geometry = self.get(id).ok_or_else(|| Error::new(ErrorKind::UnknownShape, "unknown shape"))?;
+        let geometry = self
+            .get(id)
+            .ok_or_else(|| Error::new(ErrorKind::UnknownShape, "unknown shape"))?;
         let p = match (geometry, v) {
             (Geometry::Curve(c), None) => kernel.curve_point(c, u, stop)?,
             (Geometry::Surface(s), Some(v)) => kernel.surface_point(s, u, v, stop)?,
@@ -372,8 +388,14 @@ const MAX_SNAPSHOT_BYTES: usize = (64 << 20) + 6;
 #[serde(deny_unknown_fields)]
 enum Snapshot {
     Point([u64; 3]),
-    Box { lo: [u64; 3], hi: [u64; 3] },
-    Mesh { vertices: Vec<[u64; 3]>, triangles: Vec<[u32; 3]> },
+    Box {
+        lo: [u64; 3],
+        hi: [u64; 3],
+    },
+    Mesh {
+        vertices: Vec<[u64; 3]>,
+        triangles: Vec<[u32; 3]>,
+    },
 }
 
 impl Geometry {
@@ -388,7 +410,10 @@ impl Geometry {
                     Self::Point(p) if finite(*p) => Snapshot::Point(bits(*p)),
                     Self::Solid(s) => {
                         let (lo, hi) = box_bounds(s)?;
-                        Snapshot::Box { lo: bits(lo), hi: bits(hi) }
+                        Snapshot::Box {
+                            lo: bits(lo),
+                            hi: bits(hi),
+                        }
                     }
                     Self::Mesh(m) => {
                         crate::engine::validate_mesh(m, &|| false).map_err(invalid)?;
@@ -418,7 +443,9 @@ impl Geometry {
         if bytes.len() > MAX_SNAPSHOT_BYTES || !bytes.starts_with(MAGIC) {
             return Err(bad("snapshot version or size"));
         }
-        let (&tag, payload) = bytes[MAGIC.len()..].split_first().ok_or_else(|| bad("missing tag"))?;
+        let (&tag, payload) = bytes[MAGIC.len()..]
+            .split_first()
+            .ok_or_else(|| bad("missing tag"))?;
         match tag {
             1 => Ok(Self::Brep(Brep::new(sk::decode_native_body(payload)?)?)),
             0 => {
@@ -430,10 +457,15 @@ impl Geometry {
                         Solid::box_bounds(point(lo), point(hi)).map_err(invalid)?,
                     ))),
                     Snapshot::Mesh { vertices, triangles } => {
-                        if vertices.len() > model::MAX_VERTICES || triangles.len() > model::MAX_TRIANGLES {
+                        if vertices.len() > model::MAX_VERTICES
+                            || triangles.len() > model::MAX_TRIANGLES
+                        {
                             return Err(bad("mesh exceeds budget"));
                         }
-                        let mesh = Mesh { vertices: vertices.into_iter().map(point).collect(), triangles };
+                        let mesh = Mesh {
+                            vertices: vertices.into_iter().map(point).collect(),
+                            triangles,
+                        };
                         crate::engine::validate_mesh(&mesh, &|| false).map_err(invalid)?;
                         Ok(Self::Mesh(Arc::new(mesh)))
                     }
