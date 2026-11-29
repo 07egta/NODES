@@ -1,7 +1,9 @@
 //! Independent surface projection. Analytic primitives use closed forms;
 //! general NURBS use bounded, multi-start local minimization on native knot cells.
 //! The NURBS result is a numerical candidate, not a certified global minimum.
-use super::{Geometry, NurbsSurface, Point3, R, Sample, Surface, check_cancel, dot, fail, finite, sub};
+use super::{
+    Geometry, NurbsSurface, Point3, R, Sample, Surface, check_cancel, dot, fail, finite, sub,
+};
 
 const MAX_STARTS: usize = 32;
 const MAX_ITERATIONS: usize = 64;
@@ -42,7 +44,9 @@ impl Cell {
             } else if t == 1. {
                 bounds[1]
             } else {
-                (bounds[1] - bounds[0]).mul_add(t, bounds[0])
+                (bounds[1] - bounds[0])
+                    .mul_add(t, bounds[0])
+                    .clamp(bounds[0], bounds[1])
             }
         };
         let mut s = surface.evaluate_native(native(self.u, uv[0]), native(self.v, uv[1]))?;
@@ -137,11 +141,7 @@ fn improve(
     Ok(seed.sample.point)
 }
 
-fn project_nurbs(
-    surface: &NurbsSurface,
-    target: Point3,
-    stop: &dyn Fn() -> bool,
-) -> R<Point3> {
+fn project_nurbs(surface: &NurbsSurface, target: Point3, stop: &dyn Fn() -> bool) -> R<Point3> {
     // Every nonzero native knot cell contributes its best 3x3 sample.
     // This avoids a uniform normalized grid missing narrow knot spans.
     let mut seeds = Vec::new();
@@ -180,7 +180,11 @@ fn project_nurbs(
         }
     }
     seeds.sort_by(|a, b| a.distance.total_cmp(&b.distance));
-    let mut best = seeds.first().ok_or("NURBS の探索区間がありません。")?.sample.point;
+    let mut best = seeds
+        .first()
+        .ok_or("NURBS の探索区間がありません。")?
+        .sample
+        .point;
     for seed in seeds.into_iter().take(MAX_STARTS) {
         check_cancel(stop)?;
         let candidate = improve(surface, seed, target, stop)?;
@@ -210,24 +214,24 @@ impl Surface {
                 if d == 0. {
                     Ok([*r, 0., 0.])
                 } else {
-                    Ok(p.map(|x| r * (x / d)))
+                    Ok(p.map(|x| *r * (x / d)))
                 }
             }
             Geometry::Frustum { r0, r1, h } => {
                 // In the radial meridian, project onto the bounded segment.
-                let dr = r1 - r0;
-                let t = ((rho - r0) * dr + p[2] * h) / (dr * dr + h * h);
+                let dr = *r1 - *r0;
+                let t = ((rho - *r0) * dr + p[2] * *h) / (dr * dr + *h * *h);
                 let t = t.clamp(0., 1.);
-                Ok(lift(dr.mul_add(t, *r0), h * t))
+                Ok(lift(dr.mul_add(t, *r0), *h * t))
             }
             Geometry::Torus { major, minor } => {
                 // The meridian is a circle centered at (major, 0).
-                let x = rho - major;
+                let x = rho - *major;
                 let d = x.hypot(p[2]);
                 if d == 0. {
-                    Ok(lift(major + minor, 0.))
+                    Ok(lift(*major + *minor, 0.))
                 } else {
-                    Ok(lift(major + minor * (x / d), minor * (p[2] / d)))
+                    Ok(lift(*major + *minor * (x / d), *minor * (p[2] / d)))
                 }
             }
             Geometry::Nurbs(surface) => project_nurbs(surface, p, stop),
@@ -265,14 +269,25 @@ mod tests {
         let plane = PlaneSurface::xy(10., 20.).unwrap();
         let p = [9., -2., 7.];
         let expected = plane.closest(p).unwrap();
-        assert_eq!(Surface::from_plane(plane).closest_point(p, &|| false).unwrap(), expected);
+        assert_eq!(
+            Surface::from_plane(plane)
+                .closest_point(p, &|| false)
+                .unwrap(),
+            expected
+        );
     }
 
     #[test]
     fn bilinear_interior_and_boundary() {
-        let s = Surface::nurbs(NurbsSurface::bilinear(
-            [0., 0., 0.], [0., 10., 0.], [10., 0., 0.], [10., 10., 0.],
-        ).unwrap());
+        let s = Surface::nurbs(
+            NurbsSurface::bilinear(
+                [0., 0., 0.],
+                [0., 10., 0.],
+                [10., 0., 0.],
+                [10., 10., 0.],
+            )
+            .unwrap(),
+        );
         near(s.closest_point([2.3, 7.1, 5.], &|| false).unwrap(), [2.3, 7.1, 0.], 1e-7);
         near(s.closest_point([-4., 3.7, 1.], &|| false).unwrap(), [0., 3.7, 0.], 1e-7);
     }
