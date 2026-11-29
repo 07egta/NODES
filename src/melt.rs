@@ -301,10 +301,7 @@ pub fn tool_button(
         if show_label {
             return ui.selectable_label(on, label).on_hover_text(tip);
         }
-        let response = ui.add_sized(
-            [28.0, 28.0],
-            egui::Button::new("").selected(on),
-        );
+        let response = ui.add_sized([28.0, 28.0], egui::Button::new("").selected(on));
         let icon_rect = Rect::from_center_size(response.rect.center(), egui::vec2(16.0, 16.0));
         node_icons::draw(
             ui.painter(),
