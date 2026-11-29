@@ -196,7 +196,13 @@ mod tests {
             Route::CpuResourceLimit
         );
         assert_eq!(
-            choose(Mode::PreferGpu, Precision::ApproximateValidated, WORK, RES, None),
+            choose(
+                Mode::PreferGpu,
+                Precision::ApproximateValidated,
+                WORK,
+                RES,
+                None
+            ),
             Route::GpuPreferred
         );
     }
@@ -219,7 +225,13 @@ mod tests {
             ..WORK
         };
         assert_eq!(
-            choose(Mode::PreferGpu, Precision::ApproximateValidated, empty, RES, None),
+            choose(
+                Mode::PreferGpu,
+                Precision::ApproximateValidated,
+                empty,
+                RES,
+                None
+            ),
             Route::CpuEmpty
         );
         assert_eq!(
