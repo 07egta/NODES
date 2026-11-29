@@ -271,7 +271,9 @@ impl Evaluator {
             let outputs = &out.outputs;
             if threads > 1
                 && misses.len() > 1
-                && misses.iter().any(|&i| slots[i].node.kind != NodeKind::Number)
+                && misses
+                    .iter()
+                    .any(|&i| slots[i].node.kind != NodeKind::Number)
             {
                 let next = AtomicUsize::new(0);
                 let results: Vec<Mutex<Option<Computed>>> =
