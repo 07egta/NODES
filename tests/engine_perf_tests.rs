@@ -203,3 +203,32 @@ fn signed_zero_change_must_not_be_pruned() {
     let fresh = Evaluator::default().evaluate(&graph, &|| false);
     assert_eq!(number_bits(&negative), number_bits(&fresh));
 }
+
+#[test]
+fn repeated_parallel_edits_and_cancellation_match_serial_reference() {
+    let mut graph = wide(24);
+    let mut evaluator = Evaluator::default();
+    for threads in [1, 2, 4, 8] {
+        evaluator.set_max_threads(threads);
+        for iteration in 0..4 {
+            for node in &mut graph.nodes {
+                node.params.insert("segments".into(), (16 + iteration) as f64);
+            }
+            let polls = AtomicUsize::new(0);
+            let interrupted = evaluator.evaluate(&graph, &|| {
+                polls.fetch_add(1, Ordering::Relaxed) >= 64
+            });
+            assert!(interrupted.cancelled);
+            let actual = evaluator.evaluate(&graph, &|| false);
+            let mut reference = Evaluator::default();
+            reference.set_max_threads(1);
+            let expected = reference.evaluate(&graph, &|| false);
+            assert!(!actual.cancelled);
+            assert!(expected.outputs.values().all(Result::is_ok));
+            assert_same(&actual, &expected);
+            let warm = evaluator.evaluate(&graph, &|| false);
+            assert_same(&warm, &expected);
+            assert_eq!(warm.cached, graph.nodes.len());
+        }
+    }
+}
