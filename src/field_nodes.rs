@@ -239,13 +239,7 @@ fn charge(delta: [f64; 3], strength: f64, soft: f64) -> [f64; 3] {
     mul(delta, strength / d.powi(3))
 }
 
-fn line_charge(
-    p: [f64; 3],
-    a: [f64; 3],
-    b: [f64; 3],
-    strength: f64,
-    soft: f64,
-) -> [f64; 3] {
+fn line_charge(p: [f64; 3], a: [f64; 3], b: [f64; 3], strength: f64, soft: f64) -> [f64; 3] {
     let ab = sub(b, a);
     let d = dot(ab, ab);
     if d == 0. {
@@ -286,8 +280,7 @@ fn gradient(p: [f64; 3], seed: u64, planar: bool) -> Result<[f64; 3], String> {
         let mut b = p;
         a[axis] += H;
         b[axis] -= H;
-        *value = (crate::gh_nodes::perlin(a, seed)? - crate::gh_nodes::perlin(b, seed)?)
-            / (2. * H);
+        *value = (crate::gh_nodes::perlin(a, seed)? - crate::gh_nodes::perlin(b, seed)?) / (2. * H);
     }
     Ok(result)
 }
@@ -328,10 +321,7 @@ fn rk4(
     let k2 = f(add(p, mul(k1, dt * 0.5)))?;
     let k3 = f(add(p, mul(k2, dt * 0.5)))?;
     let k4 = f(add(p, mul(k3, dt)))?;
-    checked(add(
-        p,
-        mul(add(add(k1, k4), mul(add(k2, k3), 2.)), dt / 6.),
-    ))
+    checked(add(p, mul(add(add(k1, k4), mul(add(k2, k3), 2.)), dt / 6.)))
 }
 
 fn trajectory(args: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
@@ -572,6 +562,9 @@ mod tests {
         assert!(run_item(NodeKind::BioLSystemPlant, &args, &|| false).is_err());
         let args = [Value::Number(5.), Value::Number(1.), Value::Number(25.)];
         let args = args.iter().collect::<Vec<_>>();
-        assert_eq!(estimate(NodeKind::BioLSystemPlant, &args).unwrap(), (6250, 3125));
+        assert_eq!(
+            estimate(NodeKind::BioLSystemPlant, &args).unwrap(),
+            (6250, 3125)
+        );
     }
 }
