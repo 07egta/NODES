@@ -7,8 +7,8 @@ use eframe::egui::{self, RichText};
 use nodes::{
     data_tree::PortTransform,
     diagnostics::{
-        DiagnosticReport, InputCheck, InputIssue, InputState, InputTransform, NodeFailure,
-        NodeRef, SourceResult, inspect_failure_inputs,
+        DiagnosticReport, InputCheck, InputIssue, InputState, InputTransform, NodeFailure, NodeRef,
+        SourceResult, inspect_failure_inputs,
     },
     engine::Evaluation,
     model::{Graph, Node, NodeId},
@@ -160,7 +160,12 @@ impl DiagnosticsWindow {
                         } else {
                             let inspected = if !stale && report.graph_error.is_none() {
                                 evaluation.and_then(|evaluation| {
-                                    show_inspection(ui, &nodes, evaluation, &mut self.inspect_target)
+                                    show_inspection(
+                                        ui,
+                                        &nodes,
+                                        evaluation,
+                                        &mut self.inspect_target,
+                                    )
                                 })
                             } else {
                                 None
@@ -554,12 +559,7 @@ fn blocked_failure(
     selected
 }
 
-fn inspect_button(
-    ui: &mut egui::Ui,
-    id: NodeId,
-    stale: bool,
-    target: &mut Option<NodeId>,
-) {
+fn inspect_button(ui: &mut egui::Ui, id: NodeId, stale: bool, target: &mut Option<NodeId>) {
     if ui
         .add_enabled(!stale, egui::Button::new("入力の詳細").small())
         .clicked()
@@ -597,7 +597,9 @@ fn show_inspection(
         for input in inputs {
             ui.push_id(input.key, |ui| {
                 ui.separator();
-                ui.label(RichText::new(format!("{} · {}", input.label, input.expected.label())).strong());
+                ui.label(
+                    RichText::new(format!("{} · {}", input.label, input.expected.label())).strong(),
+                );
                 match input.state {
                     InputState::Connected { source, result } => {
                         if let Some(source_node) = nodes.node(source) {

@@ -80,7 +80,11 @@ fn dynamic_type_mismatch_reports_actual_source_path_and_item() {
 fn connected_numeric_range_and_integer_findings_are_explicit() {
     let mut graph = Graph::default();
     let zero = add(&mut graph, NodeKind::Number);
-    graph.node_mut(zero).unwrap().params.insert("value".into(), 0.);
+    graph
+        .node_mut(zero)
+        .unwrap()
+        .params
+        .insert("value".into(), 0.);
     let fractional = add(&mut graph, NodeKind::Number);
     graph
         .node_mut(fractional)
