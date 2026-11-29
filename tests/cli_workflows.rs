@@ -659,3 +659,45 @@ fn ghx_console_rejects_unsupported_graph_without_overwriting_output() {
     assert_eq!(fs::read(&output).unwrap(), b"keep existing destination");
     assert_eq!(fs::read_to_string(&input).unwrap(), bytes);
 }
+
+#[test]
+fn evaluation_timeout_is_structured_and_preserves_project() {
+    let temporary = TemporaryDirectory::new();
+    let source = temporary.path("timeout.morph");
+    save_graph(&source, mesh_graph(true));
+    let original = fs::read(&source).unwrap();
+
+    let error = failed(
+        "evaluate",
+        &[&source, Path::new("--timeout-ms"), Path::new("0")],
+    );
+    assert_eq!(error["code"], "evaluation_timeout");
+    assert!(error["diagnostics"].is_object());
+    assert_eq!(fs::read(&source).unwrap(), original);
+
+    for value in ["-1", "", "1.5", "18446744073709551616"] {
+        let (output, response) = invoke(
+            "evaluate",
+            &[&source, Path::new("--timeout-ms"), Path::new(value)],
+        );
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(response["error"]["code"], "usage");
+    }
+
+    let ordinary = successful("evaluate", &[&source]);
+    let bounded = successful(
+        "evaluate",
+        &[&source, Path::new("--timeout-ms"), Path::new("60000")],
+    );
+    assert_eq!(ordinary["project"], bounded["project"]);
+    for (a, b) in ordinary["evaluation"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(bounded["evaluation"]["nodes"].as_array().unwrap())
+    {
+        assert_eq!(a["node_id"], b["node_id"]);
+        assert_eq!(a["data"], b["data"]);
+    }
+    assert_eq!(fs::read(&source).unwrap(), original);
+}
