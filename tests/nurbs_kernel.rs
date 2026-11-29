@@ -252,6 +252,42 @@ fn subd_conversion_rejects_unimplemented_creases_without_losing_cage() {
 }
 
 #[test]
+fn subd_fractional_crease_interpolates_and_decays() {
+    let cage = Cage::box_cage(40., 40., 40., &go).unwrap();
+    let partial = cage.semi_sharp_crease(&[0, 1], 0.5, &go).unwrap();
+    let refined = partial.subdivide(&go).unwrap();
+    let near = |actual: [f64; 3], expected: [f64; 3]| {
+        for (a, b) in actual.into_iter().zip(expected) {
+            assert!((a - b).abs() < 1e-12, "{actual:?} vs {expected:?}");
+        }
+    };
+    near(refined.vertices()[0], [-235. / 18., -235. / 18., 40. / 9.]);
+    near(refined.vertices()[8], [0., -17.5, 2.5]);
+    assert!(refined.semi_sharp_edges().is_empty());
+    assert!(refined.creases().is_empty());
+
+    let tagged = cage.semi_sharp_crease(&[0], 1.5, &go).unwrap();
+    let first = tagged.subdivide(&go).unwrap();
+    near(first.vertices()[8], [0., -20., 0.]);
+    assert_eq!(first.semi_sharp_edges().get(&(0, 8)), Some(&0.5));
+    assert_eq!(first.semi_sharp_edges().get(&(1, 8)), Some(&0.5));
+    assert_eq!(first.semi_sharp_edges().len(), 2);
+    let second = first.subdivide(&go).unwrap();
+    assert!(second.semi_sharp_edges().is_empty());
+    assert!(kb::is_watertight(second.preview()));
+
+    let hard = tagged.crease(&[0], &go).unwrap();
+    assert!(hard.semi_sharp_edges().is_empty());
+    assert!(hard.creases().contains(&(0, 1)));
+    assert_eq!(hard.semi_sharp_crease(&[0], 0., &go).unwrap(), cage);
+    for bad in [f64::NAN, f64::INFINITY, -0.1, 10.1] {
+        assert!(cage.semi_sharp_crease(&[0], bad, &go).is_err());
+    }
+    assert!(cage.semi_sharp_crease(&[usize::MAX], 1., &go).is_err());
+    assert!(tagged.acc_patches(&go).is_err());
+}
+
+#[test]
 fn cylinder_cage_refinement_keeps_the_exact_surface() {
     let cage = Cage::cylinder_cage(20., 60., 8, 6, 0.3, &go).unwrap();
     let fine = cage.subdivide(&go).unwrap();
