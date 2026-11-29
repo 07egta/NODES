@@ -5,6 +5,9 @@ use crate::mesh_fabrication::signed_volume;
 use crate::model::Mesh;
 use std::collections::BTreeMap;
 
+mod orthogonal;
+pub use orthogonal::{OrthogonalOp, orthogonal_boolean};
+
 type P = [f64; 3];
 const TOL: f64 = 1e-8; // model units (mm in the printing workflow)
 const MAX_PAIRS: usize = 4_000_000;
