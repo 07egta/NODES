@@ -132,10 +132,7 @@ fn protect_request(request: &Path, destination: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-fn checked_evaluate(
-    project: &Project,
-    budget: Option<Duration>,
-) -> Result<Evaluation, CliError> {
+fn checked_evaluate(project: &Project, budget: Option<Duration>) -> Result<Evaluation, CliError> {
     let start = Instant::now();
     let expired = || budget.is_some_and(|limit| start.elapsed() >= limit);
     let result = graph_api::evaluate(&project.graph, &expired)
