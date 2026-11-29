@@ -678,6 +678,9 @@ pub enum NodeKind {
     MechArm2r,
     MechArm2rInverse,
     MechJacobian2r,
+    // Mesh contact / transverse plane split, append-only serialized IDs.
+    MeshContactPairs,
+    MeshSplitPlane,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1190,6 +1193,8 @@ impl NodeKind {
             Self::MechArm2r,
             Self::MechArm2rInverse,
             Self::MechJacobian2r,
+            Self::MeshContactPairs,
+            Self::MeshSplitPlane,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -1848,7 +1853,9 @@ impl NodeKind {
             | Self::MeshThicknessSample
             | Self::MeshBedFit
             | Self::MeshCompact
-            | Self::MeshNonManifold => crate::mesh_fabrication::spec(self),
+            | Self::MeshNonManifold
+            | Self::MeshContactPairs
+            | Self::MeshSplitPlane => crate::mesh_fabrication::spec(self),
             other if crate::mathematical_surfaces::is_kind(other) => {
                 crate::mathematical_surfaces::spec(other)
             }

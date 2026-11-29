@@ -239,3 +239,33 @@ fn audit_stress() {
         );
     }
 }
+
+#[test]
+fn plane_cut_graph_save_reload_and_catalog() {
+    let mut g = Graph::default();
+    let mesh = g.add(NodeKind::Box, [0., 0.]).unwrap();
+    let origin = g.add(NodeKind::Point, [0., 120.]).unwrap();
+    let normal = g.add(NodeKind::Point, [0., 240.]).unwrap();
+    g.node_mut(origin).unwrap().params.insert("z".into(), 10.);
+    g.node_mut(normal).unwrap().params.insert("z".into(), 1.);
+    let cut = g.add(NodeKind::MeshSplitPlane, [250., 0.]).unwrap();
+    let out = g.add(NodeKind::Output, [500., 0.]).unwrap();
+    g.connect(mesh, cut, "mesh").unwrap();
+    g.connect(origin, cut, "origin").unwrap();
+    g.connect(normal, cut, "normal").unwrap();
+    g.connect(cut, out, "geometry").unwrap();
+    let project = Project::new("Plane split", g);
+    let text = serde_json::to_string(&project).unwrap();
+    let loaded: Project = serde_json::from_str(&text).unwrap();
+    assert_eq!(project, loaded);
+    let trees = evaluate(&loaded);
+    let result = meshes(&trees);
+    assert_eq!(result.len(), 2);
+    for (mesh, expected) in result.iter().zip([48_000., 16_000.]) {
+        assert!(audit(mesh, &no).unwrap().closed_oriented());
+        assert!((signed_volume(mesh, &no).unwrap() - expected).abs() < 1e-8);
+    }
+    let catalog = nodes::graph_api::catalog();
+    assert!(catalog.nodes.iter().any(|n| n.kind == NodeKind::MeshSplitPlane));
+    assert!(catalog.nodes.iter().any(|n| n.kind == NodeKind::MeshContactPairs));
+}

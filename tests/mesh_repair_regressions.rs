@@ -146,3 +146,84 @@ fn nonmanifold_edges_do_not_receive_a_watertight_success() {
         .unwrap();
     assert_eq!(watertight.level, Level::Error);
 }
+
+#[test]
+fn transverse_plane_cut_preserves_closed_volume_and_winding() {
+    use nodes::mesh_geometry_checks::split_by_plane;
+    let no = || false;
+    for origin in [[0., 0., 0.], [1e5, -1e5, 1e5]] {
+        let m = cube(2., origin);
+        let plane = [origin[0], origin[1], origin[2] + 0.5];
+        let (positive, negative) =
+            split_by_plane(&m, plane, [0., 0., 5.], true, &no).unwrap();
+        for (part, expected) in [(&positive, 6.), (&negative, 2.)] {
+            assert!(audit(part, &no).unwrap().closed_oriented());
+            near(signed_volume(part, &no).unwrap(), expected);
+        }
+        assert!(positive.vertices.iter().all(|p| p[2] >= plane[2]));
+        assert!(negative.vertices.iter().all(|p| p[2] <= plane[2]));
+        let (upper, lower) = split_by_plane(&m, plane, [0., 0., -1.], true, &no).unwrap();
+        near(signed_volume(&upper, &no).unwrap(), 2.);
+        near(signed_volume(&lower, &no).unwrap(), 6.);
+    }
+}
+
+#[test]
+fn transverse_plane_cut_rejects_ambiguous_and_nested_caps() {
+    use nodes::mesh_geometry_checks::split_by_plane;
+    let no = || false;
+    let mut shell = cube(4., [0.; 3]);
+    let mut void = cube(2., [1.; 3]);
+    reverse(&mut void);
+    shell = append(shell, void);
+    let plane = [0., 0., 2.];
+    let n = [0., 0., 1.];
+    assert!(split_by_plane(&shell, plane, n, true, &no).is_err());
+    let (a, b) = split_by_plane(&shell, plane, n, false, &no).unwrap();
+    assert!(!a.triangles.is_empty() && !b.triangles.is_empty());
+    let mut closed = cube(2., [0.; 3]);
+    assert!(split_by_plane(&closed, [0.; 3], n, false, &no).is_err());
+    assert!(split_by_plane(&closed, [0., 0., 1.], [0.; 3], false, &no).is_err());
+    assert!(split_by_plane(&closed, [0., 0., 1.], n, false, &|| true).is_err());
+    closed.triangles.pop();
+    assert!(split_by_plane(&closed, [0., 0., 1.], n, true, &no).is_err());
+    assert!(split_by_plane(&closed, [0., 0., 1.], n, false, &no).is_ok());
+}
+
+#[test]
+fn transverse_cut_open_area_and_missed_plane() {
+    use nodes::mesh_fabrication::area_center;
+    use nodes::mesh_geometry_checks::split_by_plane;
+    let no = || false;
+    let m = Mesh {
+        vertices: vec![[0., 0., 0.], [2., 0., 0.], [0., 2., 0.]],
+        triangles: vec![[0, 1, 2]],
+    };
+    let (a, b) = split_by_plane(&m, [0.5, 0., 0.], [1., 0., 0.], false, &no).unwrap();
+    near(area_center(&a, &no).unwrap().0, 1.125);
+    near(area_center(&b, &no).unwrap().0, 0.875);
+    let (a, b) = split_by_plane(&m, [-1., 0., 0.], [1., 0., 0.], false, &no).unwrap();
+    near(area_center(&a, &no).unwrap().0, 2.);
+    assert!(b.triangles.is_empty());
+}
+
+#[test]
+fn transverse_cut_multiple_parts_and_thin_input() {
+    use nodes::mesh_geometry_checks::split_by_plane;
+    let no = || false;
+    let a = cube(2., [0.; 3]);
+    let b = cube(2., [10., 0., 0.]);
+    let multiple = append(a, b);
+    let plane = [0., 0., 0.5];
+    let normal = [0., 0., 1.];
+    assert!(split_by_plane(&multiple, plane, normal, true, &no).is_err());
+    let (a, b) = split_by_plane(&multiple, plane, normal, false, &no).unwrap();
+    assert!(!a.triangles.is_empty() && !b.triangles.is_empty());
+    let mut thin = cube(2., [0.; 3]);
+    for p in &mut thin.vertices {
+        p[2] *= 1e-4;
+    }
+    let (a, b) = split_by_plane(&thin, [0., 0., 1e-4], normal, true, &no).unwrap();
+    near(signed_volume(&a, &no).unwrap(), 4e-4);
+    near(signed_volume(&b, &no).unwrap(), 4e-4);
+}
