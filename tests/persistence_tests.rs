@@ -1510,3 +1510,106 @@ fn bed_fit_reports_overflow_per_axis() {
         [0., 0., 20., 0.]
     );
 }
+
+
+#[test]
+fn precise_project_roundtrip_preserves_parameter_bits_and_wires() {
+    let temp = TempDir::new();
+    let path = temp.file("精度と接続.morph");
+    let mut graph = Graph::default();
+    let values = [
+        -0.0,
+        0.0,
+        f64::from_bits(1),
+        f64::MIN_POSITIVE,
+        -f64::MIN_POSITIVE,
+        0.010000000000000002,
+        1.0000000000000002,
+        -12345.678901234567,
+        999999.9999999999,
+    ];
+    for value in values
+        .into_iter()
+        .chain((0..64).map(|i| f64::from_bits(0x3ff0_0000_0000_0000 + i * 7919)))
+    {
+        let source = graph.add(NodeKind::Number, [0.125, -0.25]).unwrap();
+        graph.node_mut(source).unwrap().params.insert("value".into(), value);
+        let target = graph.add(NodeKind::Add, [200.0, 100.0]).unwrap();
+        graph.connect(source, target, "a").unwrap();
+    }
+    let mut project = Project::new("精度保存", graph);
+    project.pan = [-123.4567, 0.12345678];
+    project.zoom = 0.73123455;
+    persistence::save(&path, &project).unwrap();
+    let reopened = persistence::load(&path).unwrap();
+    assert_eq!(reopened, project);
+    assert!(persistence::same_parameter_bits(&reopened.graph, &project.graph));
+    assert_eq!(reopened.pan.map(f32::to_bits), project.pan.map(f32::to_bits));
+    assert_eq!(reopened.zoom.to_bits(), project.zoom.to_bits());
+}
+
+#[test]
+fn manual_save_retains_last_good_bytes_and_rejects_corrupt_destination() {
+    let temp = TempDir::new();
+    let path = temp.file("日本語.morph");
+    let backup = temp.file(".nodes-backups/日本語.morph/previous.morph");
+    let first = templates::create(0);
+    let second = templates::create(1);
+    persistence::save_with_backup(&path, &first).unwrap();
+    let first_bytes = fs::read(&path).unwrap();
+    persistence::save_with_backup(&path, &second).unwrap();
+    assert_eq!(fs::read(&backup).unwrap(), first_bytes);
+    assert_eq!(persistence::load(&backup).unwrap(), first);
+    assert_eq!(persistence::load(&path).unwrap(), second);
+
+    fs::write(&path, b"{broken").unwrap();
+    assert!(persistence::save_with_backup(&path, &first).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"{broken");
+    assert_eq!(fs::read(&backup).unwrap(), first_bytes);
+}
+
+#[test]
+fn manual_save_does_not_replace_original_when_backup_cannot_be_created() {
+    let temp = TempDir::new();
+    let path = temp.file("original.morph");
+    let first = templates::create(0);
+    persistence::save_with_backup(&path, &first).unwrap();
+    let original = fs::read(&path).unwrap();
+    fs::write(temp.file(".nodes-backups"), b"unrelated file").unwrap();
+    assert!(persistence::save_with_backup(&path, &templates::create(1)).is_err());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read(temp.file(".nodes-backups")).unwrap(), b"unrelated file");
+}
+
+#[test]
+fn read_only_project_is_not_replaced_even_with_writable_parent() {
+    let temp = TempDir::new();
+    let path = temp.file("readonly.morph");
+    persistence::save(&path, &templates::create(0)).unwrap();
+    let original = fs::read(&path).unwrap();
+    let permissions = fs::metadata(&path).unwrap().permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&path, readonly).unwrap();
+    let result = persistence::save(&path, &templates::create(1));
+    let manual_result = persistence::save_with_backup(&path, &templates::create(1));
+    fs::set_permissions(&path, permissions).unwrap();
+    assert!(result.is_err());
+    assert!(manual_result.is_err());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn project_save_does_not_replace_a_symbolic_link_or_its_target() {
+    let temp = TempDir::new();
+    let path = temp.file("target.morph");
+    let link = temp.file("link.morph");
+    persistence::save(&path, &templates::create(0)).unwrap();
+    let original = fs::read(&path).unwrap();
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    assert!(persistence::save(&link, &templates::create(1)).is_err());
+    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert_eq!(fs::read(&path).unwrap(), original);
+}

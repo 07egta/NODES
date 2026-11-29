@@ -82,8 +82,7 @@ fn parse_error(e: serde_json::Error) -> String {
     )
 }
 
-/// Read into a separate value. The caller only replaces its open project on success.
-pub fn load(path: &Path) -> Result<Project, String> {
+fn read_project_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let metadata = fs::metadata(path).map_err(|e| format!("作品を開けませんでした: {e}"))?;
     if !metadata.is_file() {
         return Err("作品には通常のファイルを指定してください。".into());
@@ -100,7 +99,15 @@ pub fn load(path: &Path) -> Result<Project, String> {
     file.take((MAX_PROJECT_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("作品を読み込めませんでした: {e}"))?;
-    decode_project(&bytes)
+    if bytes.len() > MAX_PROJECT_BYTES {
+        return Err("作品ファイルが大きすぎます。上限は 8 MB です。".into());
+    }
+    Ok(bytes)
+}
+
+/// Read into a separate value. The caller only replaces its open project on success.
+pub fn load(path: &Path) -> Result<Project, String> {
+    decode_project(&read_project_bytes(path)?)
 }
 
 /// Decode a bounded v1 project without silently discarding unknown fields.
@@ -159,15 +166,74 @@ pub fn save(path: &Path, project: &Project) -> Result<(), String> {
     })
 }
 
+/// Manual saves retain the previous validated document, byte for byte, in a
+/// per-filename backup directory. The v1 file itself is unchanged. A broken,
+/// unsupported, or read-only destination is never replaced by this operation.
+/// If the backup cannot be written, the manual save fails before replacement.
+pub fn save_with_backup(path: &Path, project: &Project) -> Result<(), String> {
+    project.validate()?;
+    if writable_target(path)? {
+        let previous = read_project_bytes(path)?;
+        decode_project(&previous)
+            .map_err(|e| format!("既存作品を安全にバックアップできません。別名で保存してください: {e}"))?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let backup_root = parent.join(".nodes-backups");
+        ensure_backup_directory(&backup_root)?;
+        let directory = backup_root.join(name);
+        ensure_backup_directory(&directory)?;
+        let backup = directory.join("previous.morph");
+        atomic_write(&backup, |file| file.write_all(&previous))
+            .map_err(|e| format!("バックアップに失敗しました: {e}"))?;
+    }
+    save(path, project)
+}
+
+/// Do not follow a symlink into an unrelated backup directory.
+fn ensure_backup_directory(path: &Path) -> Result<(), String> {
+    match fs::create_dir(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            match fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.file_type().is_dir() => Ok(()),
+                _ => Err("バックアップ先が通常のフォルダーではありません。".into()),
+            }
+        }
+        Err(e) => Err(format!("バックアップ先を作成できませんでした: {e}")),
+    }
+}
+
+/// Unlike opening a file for writing, rename on Unix can replace a read-only
+/// file if its parent is writable. Reject such a destination explicitly.
+/// Also refuse to replace symlinks, directories and special files.
+fn writable_target(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_file() {
+                return Err("保存先には通常のファイル名を指定してください。".into());
+            }
+            if metadata.permissions().readonly() {
+                return Err("保存先は読み取り専用です。別名で保存してください。".into());
+            }
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("保存先を確認できませんでした: {e}")),
+    }
+}
+
 pub(crate) fn atomic_write(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
 ) -> Result<(), String> {
     path.file_name()
         .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
-    if path.is_dir() {
-        return Err("フォルダーではなく、ファイル名を指定してください。".into());
-    }
+    writable_target(path)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -210,6 +276,12 @@ pub(crate) fn atomic_write(
         return Err(format!(
             "書き込みに失敗しました。元のファイルは保持されています: {e}"
         ));
+    }
+    // Check again after staging, in case the target changed while writing.
+    // This is a best-effort guard, not a cross-process file lock.
+    if let Err(e) = writable_target(path) {
+        let _ = fs::remove_file(&temporary_path);
+        return Err(e);
     }
     // std::fs::rename replaces a file on both Windows and Unix. Do not remove
     // the old destination first: an occupied/locked Windows file must stay intact.

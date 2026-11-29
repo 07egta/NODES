@@ -586,7 +586,7 @@ impl NodesApp {
         self.save_to(path)
     }
     fn save_to(&mut self, path: PathBuf) -> bool {
-        match persistence::save(&path, &self.project) {
+        match persistence::save_with_backup(&path, &self.project) {
             Ok(()) => {
                 self.file_path = Some(path);
                 self.dirty = false;
