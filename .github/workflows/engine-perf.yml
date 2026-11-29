@@ -39,6 +39,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: candidate
+          fetch-depth: 2
           persist-credentials: false
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
@@ -60,7 +61,9 @@ jobs:
         run: |
           test "$(git -C baseline rev-parse HEAD)" = "$BASE_SHA"
           test "$(git -C candidate rev-parse HEAD)" = "$MERGE_SHA"
-          test "$(git -C candidate show -s --format=%P HEAD)" = "$BASE_SHA $HEAD_SHA"
+          actual_parents=$(git -C candidate show -s --format=%P HEAD)
+          printf "Expected parents: %s %s\nActual parents: %s\n" "$BASE_SHA" "$HEAD_SHA" "$actual_parents"
+          test "$actual_parents" = "$BASE_SHA $HEAD_SHA"
       - name: Compare paired evaluator timings
         run: |
           # Use the base-side comparator for ordinary PRs. During initial
