@@ -98,6 +98,7 @@ pub struct StlExportUi {
     last_files: Vec<PathBuf>,
     status: Option<(String, bool)>,
     notice: Option<(String, bool)>,
+    output_stl_success: bool,
 }
 
 impl Default for StlExportUi {
@@ -124,6 +125,7 @@ impl StlExportUi {
             last_files: Vec::new(),
             status: None,
             notice: None,
+            output_stl_success: false,
         }
     }
 
@@ -134,6 +136,18 @@ impl StlExportUi {
     pub fn open_dialog(&mut self) {
         self.open = true;
         self.status = None;
+    }
+
+    /// Open the existing export dialog for the beginner exercise, without writing a file.
+    pub fn open_tutorial_stl(&mut self) {
+        self.mode = SourceMode::Output;
+        self.options.format = OutputFormat::StlBinary;
+        self.open_dialog();
+    }
+
+    /// A successful, non-empty STL export of explicit Output nodes. Taken once.
+    pub fn take_output_stl_success(&mut self) -> bool {
+        std::mem::take(&mut self.output_stl_success)
     }
 
     /// A message for the app's toast line. Taken once.
@@ -304,6 +318,7 @@ impl StlExportUi {
         self.last_files.clear();
         self.status = None;
         self.notice = None;
+        self.output_stl_success = false;
     }
 
     pub fn finish_picker(&mut self, sources: &StlSources, base: &Path) {
@@ -322,8 +337,17 @@ impl StlExportUi {
 
     /// Writes to `base` (the chosen name; split bodies get numbered suffixes).
     fn export_to(&mut self, sources: &StlSources, base: &Path) {
+        self.output_stl_success = false;
         match self.write(sources, base) {
             Ok(summary) => {
+                self.output_stl_success = self.mode == SourceMode::Output
+                    && !sources.output_follows_selection
+                    && matches!(
+                        self.options.format,
+                        OutputFormat::StlBinary | OutputFormat::StlAscii
+                    )
+                    && summary.triangles > 0
+                    && !summary.files.is_empty();
                 let text = match summary.files.first() {
                     Some(first) if summary.files.len() == 1 => format!(
                         "{} 面を書き出しました: {}",

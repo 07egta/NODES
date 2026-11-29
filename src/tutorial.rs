@@ -1,108 +1,139 @@
-//! Learn-by-doing first-run guide: add a node, connect it, change a number.
-//! Progress is detected from the graph itself, so nothing needs to be clicked to continue.
+//! Offline beginner exercise: build, transform, and export a simple shape.
+//! Progress follows the actual connected graph, not counts or parameter hashes.
 
 use crate::{theme, ui_polish};
 use eframe::egui::{self, RichText};
-use nodes::model::Graph;
+use nodes::model::{Graph, NodeId, NodeKind};
+use std::collections::BTreeSet;
 
-/// Settings-file key that remembers the guide was finished or skipped.
 const SETTING_KEY: &str = "tutorial";
 
-pub const STEPS: [(&str, &str); 3] = [
+const STEPS: [(&str, &str); 5] = [
     (
-        "ノードを 1 つ足そう",
-        "何もない所をダブルクリック、または Tab キーで検索が開きます。「円」「花瓶」「らせん」など日本語で探して選びます。",
+        "箱を作ろう",
+        "空いている所で Tab を押し、「箱」または box を検索して追加します。右の 3D 画面に形が出ます。",
     ),
     (
-        "線でつなごう",
-        "ノードの右の丸から、別のノードの左の丸へドラッグします。つながると右側の形が変わります。",
+        "移動につなごう",
+        "「移動」または move を追加します。箱の右の丸を移動の左の「形状」に接続します。自動接続された場合はそのままで大丈夫です。",
     ),
     (
-        "数字を変えてみよう",
-        "ノードを選び、右の設定でスライダーを動かすか、数値を入力します。まちがえても Ctrl+Z で戻せます。",
+        "位置を変えてみよう",
+        "移動を選び、右の設定で X を 20 など 0 以外に変えます。Ctrl+Z で戻せます。",
+    ),
+    (
+        "完成形を指定しよう",
+        "「出力」または output を追加し、移動の右の丸を出力の「形状」に接続します。",
+    ),
+    (
+        "STL に書き出そう",
+        "計算が終わったら書き出し画面で形状を確認し、STL の保存先を選びます。ファイルが作成されたらこの実習は完了です。",
     ),
 ];
 
-/// What the guide can see of the graph: how many nodes and wires, and a fingerprint of the numbers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Stats {
-    pub nodes: usize,
-    pub wires: usize,
-    pub values: u64,
-}
-
-impl Stats {
-    pub fn of(graph: &Graph) -> Self {
-        let mut values: u64 = 0xcbf2_9ce4_8422_2325;
-        let mut mix = |x: u64| {
-            values = (values ^ x).wrapping_mul(0x0100_0000_01b3);
-        };
-        let mut wires = 0;
-        for node in &graph.nodes {
-            wires += node.inputs.len();
-            for (key, value) in &node.params {
-                for byte in key.bytes() {
-                    mix(u64::from(byte));
-                }
-                mix(value.to_bits());
-            }
+/// The first unmet milestone on a single Box -> Move -> Output chain.
+/// Undo, disconnection and deletion immediately move progress backwards.
+fn practice_step(graph: &Graph) -> usize {
+    let boxes: BTreeSet<NodeId> = graph
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Box && !node.off)
+        .map(|node| node.id)
+        .collect();
+    if boxes.is_empty() {
+        return 0;
+    }
+    let mut connected = false;
+    let mut moved = BTreeSet::new();
+    for node in &graph.nodes {
+        if node.kind != NodeKind::Move
+            || node.off
+            || !node
+                .inputs
+                .get("geometry")
+                .is_some_and(|id| boxes.contains(id))
+        {
+            continue;
         }
-        Self {
-            nodes: graph.nodes.len(),
-            wires,
-            values,
+        connected = true;
+        if !node.inputs.contains_key("x")
+            && node
+                .params
+                .get("x")
+                .is_some_and(|x| x.is_finite() && *x != 0.)
+        {
+            moved.insert(node.id);
         }
+    }
+    if !connected {
+        return 1;
+    }
+    if moved.is_empty() {
+        return 2;
+    }
+    if graph.nodes.iter().any(|node| {
+        node.kind == NodeKind::Output
+            && !node.off
+            && node
+                .inputs
+                .get("geometry")
+                .is_some_and(|id| moved.contains(id))
+    }) {
+        4
+    } else {
+        3
     }
 }
 
 pub enum Action {
     Examples,
+    NewPractice,
+    ExportStl,
 }
 
 #[derive(Default)]
 pub struct Tutorial {
     active: bool,
-    step: usize,
-    base: Option<Stats>,
+    practice_started: bool,
+    exported: bool,
 }
 
 impl Tutorial {
-    /// Active on the first launch only (and never when a file or screenshot was requested).
+    /// Active on the first launch only (and never for a requested file or screenshot).
     pub fn first_run(allowed: bool) -> Self {
         let done = ui_polish::read_setting(SETTING_KEY).is_some_and(|v| v == "done");
         Self {
             active: allowed && !done,
-            step: 0,
-            base: None,
+            ..Self::default()
         }
     }
 
     pub fn start(&mut self) {
         self.active = true;
-        self.step = 0;
-        self.base = None;
+        self.project_changed();
     }
 
-    /// Moves to the next step when the graph shows the current one was done.
-    /// Returns true when the step changed.
-    pub fn observe(&mut self, now: Stats) -> bool {
-        if !self.active || self.step >= STEPS.len() {
-            return false;
+    /// A different document cannot satisfy milestones in an earlier exercise.
+    pub fn project_changed(&mut self) {
+        self.practice_started = false;
+        self.exported = false;
+    }
+
+    fn observe_graph(&mut self, graph: &Graph) -> Option<usize> {
+        if !self.active {
+            return None;
         }
-        let Some(base) = self.base else {
-            self.base = Some(now);
-            return false;
-        };
-        let done = match self.step {
-            0 => now.nodes > base.nodes,
-            1 => now.wires > base.wires,
-            _ => now.values != base.values,
-        };
-        if done {
-            self.step += 1;
-            self.base = Some(now);
+        if graph.nodes.is_empty() {
+            self.practice_started = true;
         }
-        done
+        self.practice_started.then(|| practice_step(graph))
+    }
+
+    /// Called only after the exporter has successfully written an explicit Output STL.
+    pub fn record_stl_export(&mut self, graph: &Graph) {
+        if self.active && self.practice_started && practice_step(graph) == STEPS.len() - 1 {
+            self.exported = true;
+        }
     }
 
     fn finish(&mut self) {
@@ -111,14 +142,13 @@ impl Tutorial {
         let _ = ui_polish::save_setting_line(&format!("{SETTING_KEY}=done"));
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, now: Stats) -> Option<Action> {
+    pub fn show(&mut self, ctx: &egui::Context, graph: &Graph) -> Option<Action> {
         if !self.active {
             return None;
         }
-        self.observe(now);
+        let step = self.observe_graph(graph);
         let mut action = None;
         let mut close = false;
-        let finished = self.step >= STEPS.len();
         egui::Area::new(egui::Id::new("tutorial_card"))
             .anchor(egui::Align2::LEFT_BOTTOM, [16., -48.])
             .order(egui::Order::Foreground)
@@ -130,36 +160,13 @@ impl Tutorial {
                     .inner_margin(14)
                     .show(ui, |ui| {
                         ui.set_max_width(300.);
-                        ui.horizontal(|ui| {
-                            for index in 0..STEPS.len() {
-                                let (rect, _) = ui
-                                    .allocate_exact_size(egui::vec2(14., 14.), egui::Sense::hover());
-                                let color = if index < self.step {
-                                    theme::teal()
-                                } else if index == self.step {
-                                    theme::ink()
-                                } else {
-                                    theme::line()
-                                };
-                                if index < self.step {
-                                    ui.painter().circle_filled(rect.center(), 5., color);
-                                } else {
-                                    ui.painter().circle_stroke(
-                                        rect.center(),
-                                        5.,
-                                        egui::Stroke::new(1.5_f32, color),
-                                    );
-                                }
-                            }
-                            ui.label(theme::small(format!(
-                                "はじめの 3 ステップ · {}/3",
-                                self.step.min(STEPS.len())
-                            )));
-                        });
-                        ui.add_space(6.);
-                        if finished {
-                            ui.label(RichText::new("できました。").strong().color(theme::teal()));
-                            ui.label("ノードを足し、つなぎ、数字を変える。これが基本のすべてです。作品例を開いて、自由に変えてみましょう。");
+                        if self.exported {
+                            ui.label(
+                                RichText::new("STL を書き出しました！")
+                                    .strong()
+                                    .color(theme::teal()),
+                            );
+                            ui.label("箱を作り、移動して、完成形を保存できました。編集を続けるには作品も .morph で保存しましょう。");
                             ui.add_space(8.);
                             ui.horizontal(|ui| {
                                 if ui.button("作品例を見る").clicked() {
@@ -170,10 +177,28 @@ impl Tutorial {
                                     close = true;
                                 }
                             });
-                        } else {
-                            let (title, body) = STEPS[self.step];
+                        } else if let Some(step) = step {
+                            ui.label(theme::small(format!(
+                                "はじめの実習 · {}/{}",
+                                step + 1,
+                                STEPS.len()
+                            )));
+                            let (title, body) = STEPS[step];
                             ui.label(RichText::new(title).strong().size(14.));
                             ui.label(RichText::new(body).size(12.));
+                            if step == STEPS.len() - 1
+                                && ui.button("STL 書き出し画面を開く").clicked()
+                            {
+                                action = Some(Action::ExportStl);
+                            }
+                        } else {
+                            ui.label(RichText::new("はじめての形づくり").strong().size(14.));
+                            ui.label("空の作品から箱を作り、移動して STL に保存する練習です。今の作品を変更せずに、いつでも開始できます。");
+                            if ui.button("新規作品で練習").clicked() {
+                                action = Some(Action::NewPractice);
+                            }
+                        }
+                        if !self.exported {
                             ui.add_space(8.);
                             if ui.small_button("あとで（もう出さない）").clicked() {
                                 close = true;
@@ -191,56 +216,80 @@ impl Tutorial {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nodes::model::NodeKind;
 
     fn guide() -> Tutorial {
         Tutorial {
             active: true,
-            step: 0,
-            base: None,
+            ..Tutorial::default()
         }
     }
 
+    fn add(graph: &mut Graph, kind: NodeKind) -> NodeId {
+        graph.add(kind, [0., 0.]).unwrap()
+    }
+
     #[test]
-    fn three_steps_advance_on_add_connect_and_change() {
+    fn exercise_requires_a_connected_shape_and_real_stl_success() {
         let mut graph = Graph::default();
-        let a = graph.add(NodeKind::Number, [0., 0.]).unwrap();
         let mut t = guide();
-        assert!(!t.observe(Stats::of(&graph)));
-        let b = graph.add(NodeKind::Add, [300., 0.]).unwrap();
-        assert!(t.observe(Stats::of(&graph)));
-        assert_eq!(t.step, 1);
-        graph.connect(a, b, "a").unwrap();
-        assert!(t.observe(Stats::of(&graph)));
-        assert_eq!(t.step, 2);
+        assert_eq!(t.observe_graph(&graph), Some(0));
+        let b = add(&mut graph, NodeKind::Box);
+        assert_eq!(t.observe_graph(&graph), Some(1));
+        let m = add(&mut graph, NodeKind::Move);
+        assert_eq!(t.observe_graph(&graph), Some(1));
+        graph.connect(b, m, "geometry").unwrap();
+        assert_eq!(t.observe_graph(&graph), Some(2));
+        graph.node_mut(m).unwrap().params.insert("x".into(), 20.);
+        assert_eq!(t.observe_graph(&graph), Some(3));
+        let o = add(&mut graph, NodeKind::Output);
+        graph.connect(m, o, "geometry").unwrap();
+        assert_eq!(t.observe_graph(&graph), Some(4));
+        assert!(!t.exported);
+        t.record_stl_export(&graph);
+        assert!(t.exported);
+    }
+
+    #[test]
+    fn unrelated_edits_and_unrelated_output_do_not_advance() {
+        let mut graph = Graph::default();
+        let b = add(&mut graph, NodeKind::Box);
+        let m = add(&mut graph, NodeKind::Move);
+        graph.connect(b, m, "geometry").unwrap();
+        let number = add(&mut graph, NodeKind::Number);
         graph
-            .node_mut(a)
+            .node_mut(number)
             .unwrap()
             .params
             .insert("value".into(), 42.);
-        assert!(t.observe(Stats::of(&graph)));
-        assert_eq!(t.step, 3);
-        assert!(!t.observe(Stats::of(&graph)));
+        graph.node_mut(m).unwrap().position = [40., 50.];
+        assert_eq!(practice_step(&graph), 2);
+        graph.node_mut(m).unwrap().params.insert("x".into(), 20.);
+        graph.connect(number, m, "x").unwrap();
+        assert_eq!(practice_step(&graph), 2);
+        graph.node_mut(m).unwrap().inputs.remove("x");
+        let o = add(&mut graph, NodeKind::Output);
+        graph.connect(b, o, "geometry").unwrap();
+        assert_eq!(practice_step(&graph), 3);
+        graph.connect(m, o, "geometry").unwrap();
+        assert_eq!(practice_step(&graph), 4);
+        graph.node_mut(m).unwrap().off = true;
+        assert_eq!(practice_step(&graph), 1);
+        graph.remove(b);
+        assert_eq!(practice_step(&graph), 0);
     }
 
     #[test]
-    fn moving_a_node_does_not_count_as_changing_a_number() {
+    fn nonempty_project_requires_a_new_practice_and_reset() {
         let mut graph = Graph::default();
-        let a = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        add(&mut graph, NodeKind::Box);
         let mut t = guide();
-        t.step = 2;
-        t.observe(Stats::of(&graph));
-        graph.node_mut(a).unwrap().position = [50., 50.];
-        assert!(!t.observe(Stats::of(&graph)));
-    }
-
-    #[test]
-    fn an_inactive_guide_never_moves() {
-        let mut t = Tutorial::default();
-        assert!(!t.observe(Stats {
-            nodes: 1,
-            wires: 0,
-            values: 0
-        }));
+        assert_eq!(t.observe_graph(&graph), None);
+        assert_eq!(t.observe_graph(&Graph::default()), Some(0));
+        assert_eq!(t.observe_graph(&graph), Some(1));
+        t.record_stl_export(&graph);
+        assert!(!t.exported);
+        t.project_changed();
+        assert_eq!(t.observe_graph(&graph), None);
+        assert_eq!(Tutorial::default().observe_graph(&graph), None);
     }
 }

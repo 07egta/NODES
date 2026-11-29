@@ -626,6 +626,7 @@ impl NodesApp {
         if let Some((project, path)) = new {
             self.project = project;
             self.stl_export.project_changed();
+            self.tutorial.project_changed();
             self.clipboard.clear();
             self.wire_source = None;
             self.palette_open = false;
@@ -2865,6 +2866,9 @@ impl NodesApp {
         }
     }
     fn flush_stl_notice(&mut self) {
+        if self.stl_export.take_output_stl_success() {
+            self.tutorial.record_stl_export(&self.project.graph);
+        }
         if let Some((text, error)) = self.stl_export.take_notice() {
             self.notify(text, error);
         }
@@ -2949,6 +2953,7 @@ impl NodesApp {
                 if ui.button("続きから開く").clicked() {
                     self.project = recovery.clone();
                     self.stl_export.project_changed();
+                    self.tutorial.project_changed();
                     self.clipboard.clear();
                     self.canvas.selected.clear();
                     self.canvas.restore_graph(&self.project.graph);
@@ -3098,9 +3103,15 @@ impl eframe::App for NodesApp {
         self.persist_workspace();
         self.shortcuts_dialog(ctx);
         self.template_dialog(ctx);
-        let stats = crate::tutorial::Stats::of(&self.project.graph);
-        if let Some(crate::tutorial::Action::Examples) = self.tutorial.show(ctx, stats) {
-            self.template_open = true;
+        match self.tutorial.show(ctx, &self.project.graph) {
+            Some(crate::tutorial::Action::Examples) => self.template_open = true,
+            Some(crate::tutorial::Action::NewPractice) => {
+                self.request(PendingAction::New, ctx);
+            }
+            Some(crate::tutorial::Action::ExportStl) => {
+                self.stl_export.open_tutorial_stl();
+            }
+            None => {}
         }
         self.gcode_dialog(ctx);
         self.stl_export_dialog(ctx);
