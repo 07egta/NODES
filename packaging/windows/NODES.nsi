@@ -2,6 +2,7 @@ Unicode true
 RequestExecutionLevel user
 SetCompressor zlib
 !include "MUI2.nsh"
+!include "x64.nsh"
 
 !ifndef BUILD_ID
   !error "BUILD_ID must be supplied by packaging"
@@ -25,8 +26,8 @@ SetCompressor zlib
 Name "NODES (${BUILD_ID})"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\NODES\${BUILD_ID}"
-Icon "${PAYLOAD}\NODES.ico"
-UninstallIcon "${PAYLOAD}\NODES.ico"
+!define MUI_ICON "${PAYLOAD}\NODES.ico"
+!define MUI_UNICON "${PAYLOAD}\NODES.ico"
 ShowInstDetails show
 ShowUninstDetails show
 
@@ -38,6 +39,11 @@ ShowUninstDetails show
 !insertmacro MUI_LANGUAGE "Japanese"
 
 Function .onInit
+  ${IfNot} ${RunningX64}
+    MessageBox MB_ICONSTOP|MB_OK "このパッケージには64ビットWindowsが必要です。" /SD IDOK
+    SetErrorLevel 6
+    Abort
+  ${EndIf}
   SetShellVarContext current
   SetRegView 64
   ; Do not honor /D: isolate files from data and other builds.
@@ -58,10 +64,13 @@ Section "NODES" SEC_APP
   SetShellVarContext current
   SetRegView 64
   ClearErrors
+  SetOutPath "$INSTDIR"
+  IfErrors failed
+  WriteUninstaller "$INSTDIR\Uninstall.exe"
+  IfErrors failed
   !insertmacro InstallPayload
   IfErrors failed
   SetOutPath "$INSTDIR"
-  WriteUninstaller "$INSTDIR\Uninstall.exe"
   IfErrors failed
   CreateShortcut "$SMPROGRAMS\${SHORTCUT}" "$INSTDIR\NODES.exe" "" "$INSTDIR\NODES.ico"
   IfErrors failed
