@@ -754,6 +754,11 @@ pub enum NodeKind {
     ProjectPlane,
     ProjectAlongPlane,
     BoxMapAxisAligned,
+    ExactBlendSurface,
+    ExactMatchSurface,
+    ExactTrimByPlane,
+    ExactSeamReport,
+    ExactCurvatureMap,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1339,6 +1344,11 @@ impl NodeKind {
             Self::ProjectPlane,
             Self::ProjectAlongPlane,
             Self::BoxMapAxisAligned,
+            Self::ExactBlendSurface,
+            Self::ExactMatchSurface,
+            Self::ExactTrimByPlane,
+            Self::ExactSeamReport,
+            Self::ExactCurvatureMap,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
