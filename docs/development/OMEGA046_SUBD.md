@@ -1,6 +1,6 @@
 # Ω046 — SubD crease safety and bounded refinement
 
-2026-11-29 JST. Starting main: e0ba6a0db6947954963824bd88fcb2312ec690fe. Draft PR #221, branch omega100/046-subd-crease-safety. Implementation checkpoint: 4ee9a3d46adcb36e3f89706f73becab43e10d9b7. Main moved during development; review against current main before merging. Related integrated PR #48 supplies the existing Cage/EditOp/T-spline bridge; mesh PRs #99, #196, #215 were outside this scope. No new dependencies, shared node IDs/ports, registry, or SolidCraft vendor changes.
+2026-11-29 JST. Starting main: e0ba6a0db6947954963824bd88fcb2312ec690fe. Draft PR #221, branch omega100/046-subd-crease-safety. Implementation checkpoint: 4ee9a3d46adcb36e3f89706f73becab43e10d9b7; source with CI-reported formatting corrections: 861a84c26dc83145e86892ee89d35a146bdea845. Main moved during development; review against current main before merging. Related integrated PR #48 supplies the existing Cage/EditOp/T-spline bridge; mesh PRs #99, #196, #215 were outside this scope. No new dependencies, shared node IDs/ports, registry, or SolidCraft vendor changes.
 
 ## Implementation and design decisions
 
@@ -28,7 +28,7 @@ Six regression tests added to tests/nurbs_kernel.rs and tests/persistence_tests.
 
 Independent mathematical reference: exact rational arithmetic (Python fractions, development-only, no application dependency), 40 mm cube, control vertex 0 at (-20,-20,0), oriented quads, valence 3. Expected first-level counts V=26, F=24; smooth/dart vertex (-100/9,-100/9,80/9); two hard creases (-15,-15,0); three hard creases (-20,-20,0). Smooth edge midpoint stencil gives (0,-15,5), hard (0,-20,0), half-weight (0,-17.5,2.5); half-weight two-edge vertex (-235/18,-235/18,40/9). Limit vertex (-10,-10,10); successive infinity-norm errors 10, 10/9, 5/27, 5/162 mm (level 3 approximately 0.030864 mm). This is a reference computation, not a measured Rust result or a whole-surface error bound.
 
-Local environment lacks cargo/rustc/rustfmt and direct GitHub DNS access; GitHub connector is available. No local Rust compilation, fmt, Clippy, tests, GUI launch, performance measurement, or external Rhino oracle. Earlier branch CI runs were superseded by subsequent commits; verify the actual head on GitHub Actions. No main push, force push or merge.
+Local environment lacks cargo/rustc/rustfmt and direct GitHub DNS access; GitHub connector is available. No local Rust compilation, fmt, Clippy, tests, GUI launch, performance measurement, or external Rhino oracle. Linux Check run 46224381777 (6d2cfd3) failed at formatting; all downstream checks were skipped. Its three rustfmt differences in src/subd.rs were addressed in 4ee9a3d and 861a84c. The corrected head still requires successful CI. Earlier runs were superseded by subsequent commits; verify the actual head on GitHub Actions. No main push, force push or merge.
 
 ## Resume
 
