@@ -35,6 +35,33 @@ const MAX_COORDINATE: f64 = 1.0e14;
 /// Pixel budget for the z-buffer texture. Above this the supersampling scale
 /// is reduced so that large windows keep a usable frame rate.
 const MAX_RASTER_PIXELS: f32 = 1_500_000.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PreviewQuality {
+    Lightweight,
+    #[default]
+    Balanced,
+    High,
+}
+
+impl PreviewQuality {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Lightweight => "軽量",
+            Self::Balanced => "標準",
+            Self::High => "高品質",
+        }
+    }
+
+    // Raster resolution only: never modify the model or exported geometry.
+    fn raster_settings(self) -> (f32, f32) {
+        match self {
+            Self::Lightweight => (0.65, 500_000.0),
+            Self::Balanced => (1.0, MAX_RASTER_PIXELS),
+            Self::High => (1.5, 3_000_000.0),
+        }
+    }
+}
 /// Scenes with more triangles than this thin out triangles smaller than one pixel (LOD).
 const LOD_MIN_TRIANGLES: usize = 100_000;
 /// Of those sub-pixel triangles, every n-th one is still drawn so the shape does not vanish.
@@ -50,6 +77,9 @@ pub struct PreviewItem {
 
 pub struct Viewport {
     pub wireframe: bool,
+    transparent: bool,
+    quality: PreviewQuality,
+    show_axes: bool,
     pub show_grid: bool,
     pub auto_rotate: bool,
     /// `true` is parallel (orthographic) projection, the default. `false` is perspective.
@@ -83,6 +113,7 @@ pub struct Viewport {
     projected: Option<Projection>,
     first_fit: bool,
     fit_requested: bool,
+    fit_selection_requested: bool,
     texture: Option<egui::TextureHandle>,
     #[cfg(test)]
     cache_work: CacheWork,
@@ -92,6 +123,9 @@ impl Default for Viewport {
     fn default() -> Self {
         Self {
             wireframe: false,
+            transparent: false,
+            quality: PreviewQuality::default(),
+            show_axes: true,
             show_grid: true,
             auto_rotate: false,
             orthographic: true,
@@ -115,6 +149,7 @@ impl Default for Viewport {
             projected: None,
             first_fit: true,
             fit_requested: false,
+            fit_selection_requested: false,
             texture: None,
             #[cfg(test)]
             cache_work: CacheWork::default(),
@@ -415,6 +450,13 @@ impl Viewport {
             self.fit_requested = false;
         }
 
+        if self.fit_selection_requested {
+            self.fit_selection_requested = false;
+            if let Some(bounds) = self.selected_bounds() {
+                self.fit_bounds(bounds);
+            }
+        }
+
         let pointer = ui.input(|i| i.pointer.hover_pos());
         if response.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -487,7 +529,7 @@ impl Viewport {
         painter.add(background(rect, dark));
 
         let camera = self.camera(rect);
-        let scale = raster_scale(rect, ui.ctx().pixels_per_point());
+        let scale = raster_scale(rect, ui.ctx().pixels_per_point(), self.quality);
         let projection_hash = self.projection_hash(rect, dark, scale);
         if self.projected.as_ref().map(|p| p.hash) != Some(projection_hash) {
             let mut projection = self.project(camera, rect, scale, dark, projection_hash);
@@ -592,7 +634,9 @@ impl Viewport {
             FontId::proportional(10.0),
             muted,
         );
-        self.paint_axes(&painter, rect, camera, dark);
+        if self.show_axes {
+            self.paint_axes(&painter, rect, camera, dark);
+        }
 
         if self.scene.reduced || self.scene.invalid > 0 {
             let message = if self.scene.reduced {
@@ -666,12 +710,52 @@ impl Viewport {
     /// Toolbar for the parent panel: display toggles, view presets, print options.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut self.wireframe, "ワイヤー");
+            if ui
+                .selectable_label(!self.wireframe && !self.transparent, "シェーディング")
+                .clicked()
+            {
+                self.wireframe = false;
+                self.transparent = false;
+            }
+            if ui.selectable_label(self.wireframe, "ワイヤー").clicked() {
+                self.wireframe = true;
+                self.transparent = false;
+            }
+            if ui
+                .selectable_label(self.transparent && !self.wireframe, "透過")
+                .on_hover_text("内部確認用の簡易透過表示。交差面の前後は近似です")
+                .clicked()
+            {
+                self.transparent = true;
+                self.wireframe = false;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.show_grid, "グリッド");
+            ui.checkbox(&mut self.show_axes, "XYZ軸");
             ui.checkbox(&mut self.orthographic, "正投影")
                 .on_hover_text("外すと透視投影になります");
-            ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
-                .on_hover_text("交差する面も前後を正しく描きます。ワイヤー表示中は従来の描画です");
+            ui.add_enabled(
+                !self.wireframe && !self.transparent,
+                egui::Checkbox::new(&mut self.accurate_depth, "正確な奥行き"),
+            )
+            .on_hover_text("交差する面も前後を正しく描きます");
+            ui.add_enabled_ui(
+                self.accurate_depth && !self.wireframe && !self.transparent,
+                |ui| {
+                    egui::ComboBox::from_id_salt("viewport-quality")
+                        .selected_text(self.quality.label())
+                        .show_ui(ui, |ui| {
+                            for quality in [
+                                PreviewQuality::Lightweight,
+                                PreviewQuality::Balanced,
+                                PreviewQuality::High,
+                            ] {
+                                ui.selectable_value(&mut self.quality, quality, quality.label());
+                            }
+                        });
+                },
+            );
         });
         ui.horizontal_wrapped(|ui| {
             for (label, view) in [
@@ -690,6 +774,18 @@ impl Viewport {
                 .clicked()
             {
                 self.fit_requested = true;
+            }
+            if ui
+                .add_enabled(
+                    self.scene.triangles.iter().any(|t| t.selected)
+                        || self.scene.segments.iter().any(|s| s.selected)
+                        || self.scene.points.iter().any(|p| p.selected),
+                    egui::Button::new("選択形状").small(),
+                )
+                .on_hover_text("選択したノードの表示形状にフォーカス")
+                .clicked()
+            {
+                self.fit_selection_requested = true;
             }
             ui.checkbox(&mut self.overhang_preview, "張り出し")
                 .on_hover_text("この角度より下向きに急な面をオレンジで表示します");
@@ -892,23 +988,66 @@ impl Viewport {
 
     fn fit_cached(&mut self) {
         if let Some(bounds) = self.scene.bounds {
-            self.target = bounds.center();
-            let (right, up, _) = self.basis();
-            let mut width: f64 = 0.0;
-            let mut height: f64 = 0.0;
-            for corner in bounds.corners() {
-                let p = sub(corner, self.target);
-                width = width.max(dot(p, right).abs() * 2.0);
-                height = height.max(dot(p, up).abs() * 2.0);
-            }
-            let min_size = self.last_size.x.min(self.last_size.y).max(1.0);
-            let extent = (width * f64::from(min_size / self.last_size.x.max(1.0)))
-                .max(height * f64::from(min_size / self.last_size.y.max(1.0)));
-            self.span = (extent * 1.52).clamp(1.0, 1.0e12);
+            self.fit_bounds(bounds);
         } else {
             self.target = [0.0; 3];
             self.span = 140.0;
+            self.projected = None;
         }
+    }
+
+    // Use visible cached primitives, not a fresh evaluation or a geometry clone.
+    // Large decimated previews therefore focus the displayed approximation.
+    fn selected_bounds(&self) -> Option<Bounds> {
+        let mut bounds: Option<Bounds> = None;
+        let points = self
+            .scene
+            .triangles
+            .iter()
+            .filter(|t| t.selected)
+            .flat_map(|t| t.p)
+            .chain(
+                self.scene
+                    .segments
+                    .iter()
+                    .filter(|s| s.selected)
+                    .flat_map(|s| [s.a, s.b]),
+            )
+            .chain(self.scene.points.iter().filter(|p| p.selected).map(|p| p.p));
+        for p in points.filter(|p| valid(*p)) {
+            if let Some(b) = &mut bounds {
+                b.include(p);
+            } else {
+                bounds = Some(Bounds::point(p));
+            }
+        }
+        bounds
+    }
+
+    fn fit_bounds(&mut self, bounds: Bounds) {
+        self.target = bounds.center();
+        let (right, up, eye) = self.basis();
+        let min_size = self.last_size.x.min(self.last_size.y).max(1.0);
+        let x_ratio = f64::from(min_size / self.last_size.x.max(1.0));
+        let y_ratio = f64::from(min_size / self.last_size.y.max(1.0));
+        let mut span: f64 = 0.0;
+        for corner in bounds.corners() {
+            let p = sub(corner, self.target);
+            let extent = (dot(p, right).abs() * 2.0 * x_ratio)
+                .max(dot(p, up).abs() * 2.0 * y_ratio);
+            // In perspective the screen extent is divided by (2*span-depth).
+            // Reserve room for near corners as well as the projected outline.
+            let depth = if self.orthographic { 0.0 } else { dot(p, eye) };
+            span = span.max(extent * 1.52 + depth * 0.5);
+            if !self.orthographic {
+                span = span.max(depth / 1.9);
+            }
+        }
+        self.span = if span > 0.0 {
+            span.clamp(1.0e-7, 1.0e12)
+        } else {
+            1.0
+        };
         self.projected = None;
     }
 
@@ -1092,6 +1231,7 @@ impl Viewport {
             v.to_bits().hash(&mut h);
         }
         self.wireframe.hash(&mut h);
+        self.transparent.hash(&mut h);
         self.show_grid.hash(&mut h);
         dark.hash(&mut h);
         self.orthographic.hash(&mut h);
@@ -1124,7 +1264,7 @@ impl Viewport {
         }
 
         // Depth-correct path: one z-buffer texture. Wireframe keeps the painter.
-        let raster_on = self.accurate_depth && !self.wireframe;
+        let raster_on = self.accurate_depth && !self.wireframe && !self.transparent;
         let overhang_on = self.overhang_preview;
         let limit = self.overhang_limit_deg;
 
@@ -1132,6 +1272,7 @@ impl Viewport {
             add(mul(camera.eye, 0.6), mul(camera.up, 0.9)),
             mul(camera.right, -0.65),
         ));
+        let half_light = normalize(add(light, camera.eye));
         let lod = self.scene.triangles.len() > LOD_MIN_TRIANGLES;
         let mut projected: Vec<_> = self
             .scene
@@ -1155,7 +1296,9 @@ impl Viewport {
             })
             .collect();
         if !raster_on {
-            projected.sort_unstable_by(|a, b| a.2.total_cmp(&b.2));
+            // Stable equal-depth order makes both alpha compositing and picking
+            // deterministic for coincident surfaces.
+            projected.sort_by(|a, b| a.2.total_cmp(&b.2));
         }
 
         let mut frame = raster_on.then(|| {
@@ -1192,13 +1335,19 @@ impl Viewport {
                 }
                 let diffuse = dot(normal, light).max(0.0);
                 let facing = dot(normal, camera.eye).abs().clamp(0.0, 1.0);
-                let soft_specular = dot(normal, normalize(add(light, camera.eye)))
+                let soft_specular = dot(normal, half_light)
                     .max(0.0)
                     .powf(28.0)
                     * 0.12;
                 let brightness = (0.42 + diffuse * 0.62 + soft_specular + (1.0 - facing) * 0.08)
                     .clamp(0.28, 1.15);
-                *color = surface_color(kind, dark, brightness, self.wireframe);
+                *color = surface_color(
+                    kind,
+                    dark,
+                    brightness,
+                    self.wireframe,
+                    self.transparent,
+                );
             }
             match frame.as_mut() {
                 Some(frame) => {
@@ -1373,7 +1522,20 @@ impl Viewport {
         }
         let sample = Pos2::new(pos.x.floor() + 0.5, pos.y.floor() + 0.5);
         let mut closest: Option<(f32, u64)> = None;
+        // Convert the sampled pixel to logical coordinates once. A conservative
+        // one-pixel margin avoids excluding edges because of rounding.
+        let pixel = Vec2::new(
+            projection.rect.width() / projection.raster_size[0] as f32,
+            projection.rect.height() / projection.raster_size[1] as f32,
+        );
+        let logical_sample = projection.rect.min + Vec2::new(sample.x * pixel.x, sample.y * pixel.y);
         for triangle in &projection.triangles {
+            if !Rect::from_points(&triangle.p)
+                .expand(pixel.x.max(pixel.y))
+                .contains(logical_sample)
+            {
+                continue;
+            }
             let vertices: [RasterVertex; 3] = std::array::from_fn(|i| {
                 let p = raster_position(projection.rect, projection.raster_size, triangle.p[i]);
                 RasterVertex {
@@ -1804,13 +1966,14 @@ fn raster_position(rect: Rect, size: [usize; 2], p: Pos2) -> Pos2 {
 
 /// Supersampling scale for the z-buffer: the screen's pixel density, lowered
 /// when the window is so large that the pixel budget would be exceeded.
-fn raster_scale(rect: Rect, pixels_per_point: f32) -> f32 {
-    let ppp = pixels_per_point.max(1.0);
+fn raster_scale(rect: Rect, pixels_per_point: f32, quality: PreviewQuality) -> f32 {
+    let (multiplier, budget) = quality.raster_settings();
+    let ppp = pixels_per_point.max(1.0) * multiplier;
     let pixels = rect.width() * rect.height() * ppp * ppp;
-    if pixels <= MAX_RASTER_PIXELS {
+    if pixels <= budget {
         ppp
     } else {
-        (ppp * (MAX_RASTER_PIXELS / pixels).sqrt()).max(0.5)
+        ppp * (budget / pixels).sqrt()
     }
 }
 
@@ -1865,7 +2028,13 @@ fn background(rect: Rect, dark: bool) -> Shape {
     Shape::mesh(mesh)
 }
 
-fn surface_color(kind: SurfaceKind, dark: bool, brightness: f64, wireframe: bool) -> Color32 {
+fn surface_color(
+    kind: SurfaceKind,
+    dark: bool,
+    brightness: f64,
+    wireframe: bool,
+    transparent: bool,
+) -> Color32 {
     let base = match kind {
         SurfaceKind::Overhang => [236.0, 138.0, 52.0],
         SurfaceKind::Selected => [110.0, 195.0, 169.0],
@@ -1873,7 +2042,17 @@ fn surface_color(kind: SurfaceKind, dark: bool, brightness: f64, wireframe: bool
         SurfaceKind::Normal => [170.0, 191.0, 202.0],
     };
     let rgb = base.map(|c: f64| (c * brightness).clamp(0.0, 255.0) as u8);
-    Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], if wireframe { 100 } else { 255 })
+    let alpha = if wireframe {
+        100
+    } else if transparent {
+        match kind {
+            SurfaceKind::Selected => 155,
+            _ => 85,
+        }
+    } else {
+        255
+    };
+    Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], alpha)
 }
 
 fn in_triangle(p: Pos2, v: [Pos2; 3]) -> bool {
@@ -2000,6 +2179,80 @@ mod rendering_tests {
             viewport.projected = Some(viewport.project(camera, rect, 1.0, true, 0));
             assert_eq!(viewport.pick(Pos2::new(15.0, 15.0)), Some(2));
         }
+    }
+
+    #[test]
+    fn quality_modes_bound_raster_work_without_disabling_depth() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 600.0));
+        let low = raster_scale(rect, 1.0, PreviewQuality::Lightweight);
+        let standard = raster_scale(rect, 1.0, PreviewQuality::Balanced);
+        let high = raster_scale(rect, 1.0, PreviewQuality::High);
+        assert!(low < standard && standard < high);
+        let large = Rect::from_min_size(Pos2::ZERO, Vec2::new(7680.0, 4320.0));
+        for quality in [
+            PreviewQuality::Lightweight,
+            PreviewQuality::Balanced,
+            PreviewQuality::High,
+        ] {
+            let scale = raster_scale(large, 2.0, quality);
+            let pixels = large.width() * large.height() * scale * scale;
+            assert!(pixels <= quality.raster_settings().1 * 1.001);
+        }
+        let viewport = Viewport::default();
+        assert!(viewport.accurate_depth);
+        assert_eq!(viewport.quality, PreviewQuality::Balanced);
+    }
+
+    #[test]
+    fn transparent_preview_uses_painter_and_keeps_pick_order() {
+        let camera = camera(false);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let mut viewport = Viewport::default();
+        viewport.scene.triangles = vec![
+            triangle(camera, [10.0; 3], 1),
+            triangle(camera, [20.0; 3], 2),
+        ];
+        let opaque_hash = viewport.projection_hash(rect, true, 1.0);
+        viewport.transparent = true;
+        assert_ne!(opaque_hash, viewport.projection_hash(rect, true, 1.0));
+        assert!(surface_color(SurfaceKind::Normal, true, 1.0, false, true).a() < 255);
+        viewport.projected = Some(viewport.project(camera, rect, 1.0, true, 0));
+        assert!(!viewport.projected.as_ref().unwrap().raster);
+        assert_eq!(viewport.pick(Pos2::new(20.0, 20.0)), Some(2));
+    }
+
+    #[test]
+    fn selected_focus_ignores_unselected_geometry_and_fits_perspective() {
+        let mut viewport = Viewport::default();
+        viewport.scene.points = vec![
+            WorldPoint {
+                p: [0.0, 0.0, 0.0],
+                node_id: 1,
+                selected: true,
+            },
+            WorldPoint {
+                p: [12.0, 20.0, 32.0],
+                node_id: 1,
+                selected: true,
+            },
+            WorldPoint {
+                p: [9000.0; 3],
+                node_id: 2,
+                selected: false,
+            },
+        ];
+        let bounds = viewport.selected_bounds().unwrap();
+        assert_eq!(bounds.max, [12.0, 20.0, 32.0]);
+        viewport.orthographic = false;
+        let rect = Rect::from_min_size(Pos2::ZERO, viewport.last_size);
+        viewport.fit_bounds(bounds);
+        assert_eq!(viewport.target, [6.0, 10.0, 16.0]);
+        let camera = viewport.camera(rect);
+        for corner in bounds.corners() {
+            assert!(rect.shrink(20.0).contains(camera.project(corner)));
+        }
+        viewport.scene.points.clear();
+        assert!(viewport.selected_bounds().is_none());
     }
 
     #[test]
