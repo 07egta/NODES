@@ -39,6 +39,7 @@ ShowUninstDetails show
 
 Function .onInit
   SetShellVarContext current
+  SetRegView 64
   ; Do not honor /D: isolate files from data and other builds.
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\NODES\${BUILD_ID}"
   ReadRegStr $0 HKCU "${ARP}" "InstallLocation"
@@ -55,6 +56,7 @@ FunctionEnd
 
 Section "NODES" SEC_APP
   SetShellVarContext current
+  SetRegView 64
   ClearErrors
   !insertmacro InstallPayload
   IfErrors failed
@@ -88,6 +90,7 @@ SectionEnd
 
 Function un.onInit
   SetShellVarContext current
+  SetRegView 64
   ; Refuse a moved uninstaller or a caller-supplied arbitrary _?= directory.
   StrCmp $INSTDIR "$LOCALAPPDATA\Programs\NODES\${BUILD_ID}" valid
     SetErrorLevel 4
@@ -97,7 +100,9 @@ FunctionEnd
 
 Section "Uninstall"
   SetShellVarContext current
+  SetRegView 64
   ; Only delete our exact manifest, never recursively delete user directories.
+  SetOutPath "$TEMP"
   ClearErrors
   !insertmacro RemovePayload
   IfErrors busy
