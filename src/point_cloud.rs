@@ -213,7 +213,6 @@ pub fn directed_distances(
     Ok(distances)
 }
 
-
 fn visit(visits: &mut usize, stop: &dyn Fn() -> bool) -> Result<(), String> {
     if *visits >= MAX_VISITS {
         return Err("点群探索の計算量上限に達しました。間引いてください。".into());
@@ -310,7 +309,10 @@ impl Neighborhood<'_> {
         let next = (axis + 1) % 3;
         self.search(near, next)?;
         if self.heap.len() < self.k
-            || self.heap.peek().is_some_and(|worst| delta * delta <= worst.squared)
+            || self
+                .heap
+                .peek()
+                .is_some_and(|worst| delta * delta <= worst.squared)
         {
             self.search(far, next)?;
         }
@@ -375,7 +377,9 @@ pub struct DeviationStats {
 pub fn deviation_stats(distances: &[f64]) -> Result<DeviationStats, String> {
     if distances.is_empty()
         || distances.len() > MAX_POINTS
-        || distances.iter().any(|d| !d.is_finite() || *d < 0. || *d > 4e9)
+        || distances
+            .iter()
+            .any(|d| !d.is_finite() || *d < 0. || *d > 4e9)
     {
         return Err("偏差データが不正です。".into());
     }
@@ -413,11 +417,8 @@ pub fn statistical_outliers(
         distances.push(neighbors.iter().map(|(_, d)| d).sum::<f64>() / k as f64);
     }
     let mean = distances.iter().sum::<f64>() / distances.len() as f64;
-    let variance = distances
-        .iter()
-        .map(|d| (d - mean).powi(2))
-        .sum::<f64>()
-        / distances.len() as f64;
+    let variance =
+        distances.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / distances.len() as f64;
     let threshold = mean + sigma * variance.sqrt();
     let mut result = Vec::new();
     for (i, (&p, d)) in points.iter().zip(distances).enumerate() {
@@ -567,10 +568,7 @@ pub fn estimate_normals(
     Ok(result)
 }
 
-pub fn plane_deviations(
-    points: &[Point],
-    stop: &dyn Fn() -> bool,
-) -> Result<Vec<f64>, String> {
+pub fn plane_deviations(points: &[Point], stop: &dyn Fn() -> bool) -> Result<Vec<f64>, String> {
     let plane = fit_plane(points, stop)?;
     points
         .iter()
@@ -608,7 +606,10 @@ pub(crate) fn spec(kind: crate::model::NodeKind) -> Option<&'static crate::model
             "各ボクセル内の点の重心を返します。格子は世界原点基準です。",
             "point cloud voxel downsample 点群 間引き",
             D::Point,
-            [g("points", "点群", D::Point), n("size", "ボクセル寸法", 1., 1e-9, 1e9, 0.1)]
+            [
+                g("points", "点群", D::Point),
+                n("size", "ボクセル寸法", 1., 1e-9, 1e9, 0.1)
+            ]
         ),
         K::CloudStatisticalFilter => spec!(
             "点群外れ値除去",
@@ -626,7 +627,10 @@ pub(crate) fn spec(kind: crate::model::NodeKind) -> Option<&'static crate::model
             "局所PCAによる単位法線を点と同順に返します。法線は外向きには整列されません。",
             "point cloud normal estimation pca 点群 法線",
             D::Point,
-            [g("points", "点群", D::Point), i("neighbors", "近傍数", 8., 2., 128.)]
+            [
+                g("points", "点群", D::Point),
+                i("neighbors", "近傍数", 8., 2., 128.)
+            ]
         ),
         K::CloudPlaneDeviation => spec!(
             "点群平面偏差",
@@ -640,7 +644,10 @@ pub(crate) fn spec(kind: crate::model::NodeKind) -> Option<&'static crate::model
             "各測定点から参照点群への最近傍距離を返します。連続したCAD曲面への厳密距離ではありません。",
             "point cloud compare nearest deviation scan 点群 比較 誤差",
             D::Number,
-            [g("source", "測定点群", D::Point), g("target", "参照点群", D::Point)]
+            [
+                g("source", "測定点群", D::Point),
+                g("target", "参照点群", D::Point)
+            ]
         ),
         K::CloudDeviationRms => spec!(
             "偏差RMS",
@@ -693,7 +700,11 @@ pub(crate) fn run_list(
     let point_values = |points: Vec<Point>| points.into_iter().map(Value::Point).collect();
     let number_values = |values: Vec<f64>| values.into_iter().map(Value::Number).collect();
     match kind {
-        K::CloudVoxelCentroids => Ok(point_values(voxel_centroids(&points(0)?, number(1)?, stop)?)),
+        K::CloudVoxelCentroids => Ok(point_values(voxel_centroids(
+            &points(0)?,
+            number(1)?,
+            stop,
+        )?)),
         K::CloudStatisticalFilter => Ok(point_values(statistical_outliers(
             &points(0)?,
             neighbors()?,
@@ -782,13 +793,22 @@ mod tests {
         use crate::model::{NodeKind as K, Value};
         let points = [Value::Point([0., 0., 3.]), Value::Point([10., 0., 4.])];
         let reference = [Value::Point([0., 0., 0.]), Value::Point([10., 0., 0.])];
-        let values = run_list(K::CloudDirectedDeviation, &[&points, &reference], &|| false)
-            .unwrap();
-        assert!(matches!(&values[..], [Value::Number(a), Value::Number(b)] if *a == 3. && *b == 4.));
+        let values =
+            run_list(K::CloudDirectedDeviation, &[&points, &reference], &|| false).unwrap();
+        assert!(
+            matches!(&values[..], [Value::Number(a), Value::Number(b)] if *a == 3. && *b == 4.)
+        );
         let rms = run_list(K::CloudDeviationRms, &[&values], &|| false).unwrap();
         assert!(matches!(&rms[..], [Value::Number(n)] if (*n - 12.5_f64.sqrt()).abs() < 1e-12));
         assert!(run_list(K::CloudDirectedDeviation, &[&points, &[]], &|| false).is_err());
-        assert!(run_list(K::CloudVoxelCentroids, &[&points, &[Value::Number(0.)]], &|| false).is_err());
+        assert!(
+            run_list(
+                K::CloudVoxelCentroids,
+                &[&points, &[Value::Number(0.)]],
+                &|| false
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -860,7 +880,13 @@ mod tests {
     fn bench_million_point_cloud() {
         use std::time::Instant;
         let points: Vec<_> = (0..MAX_POINTS)
-            .map(|i| [(i % 100) as f64, ((i / 100) % 100) as f64, (i / 10_000) as f64])
+            .map(|i| {
+                [
+                    (i % 100) as f64,
+                    ((i / 100) % 100) as f64,
+                    (i / 10_000) as f64,
+                ]
+            })
             .collect();
         let start = Instant::now();
         let tree = KdTree::new(&points, &|| false).unwrap();
@@ -868,7 +894,13 @@ mod tests {
         let start = Instant::now();
         let mut visits = 0;
         for &p in &points {
-            assert_eq!(tree.nearest_budgeted(p, &mut visits, &|| false).unwrap().unwrap().1, 0.);
+            assert_eq!(
+                tree.nearest_budgeted(p, &mut visits, &|| false)
+                    .unwrap()
+                    .unwrap()
+                    .1,
+                0.
+            );
         }
         let query = start.elapsed();
         let lower_bound = points.capacity() * std::mem::size_of::<Point>()
