@@ -7,7 +7,7 @@
 //! unit tests. The drawing code is at the bottom of the file.
 
 use crate::{node_icons, theme, ui_polish};
-use eframe::egui::{self, Align, Align2, FontId, Layout, Pos2, Rect, RichText, Sense};
+use eframe::egui::{self, Align2, FontId, Pos2, Rect, RichText, Sense};
 use nodes::model::{DataType, Graph, NodeId, NodeKind};
 
 /// Most suggestions shown for the selected node.
@@ -21,98 +21,155 @@ const BUTTON_W: f32 = 74.;
 const BUTTON_H: f32 = 66.;
 const ICON: f32 = 26.;
 
-/// Broad browsing filters for the library. The shelf and saved graphs keep the
-/// original node categories and identifiers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Discovery-only categories. Keep the underlying NodeSpec and serialized IDs unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LibraryPurpose {
-    Shape,
-    Transform,
+    Math,
+    Points,
+    Curve,
+    Surface,
+    Solid,
+    Mesh,
     Pattern,
+    Biology,
+    Physics,
     Data,
-    Measure,
-    Files,
+    Transform,
+    Analysis,
+    Fabrication,
+    Display,
+    Gpu,
+    Other,
 }
 
 impl LibraryPurpose {
-    pub const ALL: [Self; 6] = [
-        Self::Shape,
-        Self::Transform,
+    pub const ALL: [Self; 16] = [
+        Self::Math,
+        Self::Points,
+        Self::Curve,
+        Self::Surface,
+        Self::Solid,
+        Self::Mesh,
         Self::Pattern,
+        Self::Biology,
+        Self::Physics,
         Self::Data,
-        Self::Measure,
-        Self::Files,
+        Self::Transform,
+        Self::Analysis,
+        Self::Fabrication,
+        Self::Display,
+        Self::Gpu,
+        Self::Other,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Shape => "形を作る",
-            Self::Transform => "変形",
-            Self::Pattern => "配列・模様",
-            Self::Data => "数値・データ",
-            Self::Measure => "計測・検査",
-            Self::Files => "入出力",
+            Self::Math => "数学",
+            Self::Points => "点・ベクトル",
+            Self::Curve => "曲線",
+            Self::Surface => "曲面",
+            Self::Solid => "ソリッド",
+            Self::Mesh => "メッシュ・SubD",
+            Self::Pattern => "パターン",
+            Self::Biology => "生物形態",
+            Self::Physics => "物理・機構",
+            Self::Data => "データ処理",
+            Self::Transform => "変換",
+            Self::Analysis => "解析",
+            Self::Fabrication => "製造・入出力",
+            Self::Display => "表示",
+            Self::Gpu => "GPU Computing",
+            Self::Other => "その他",
         }
     }
 
+    pub fn available() -> &'static [Self] {
+        static AVAILABLE: std::sync::OnceLock<Vec<LibraryPurpose>> = std::sync::OnceLock::new();
+        AVAILABLE.get_or_init(|| {
+            let present: std::collections::BTreeSet<_> =
+                NodeKind::all().iter().copied().map(Self::of).collect();
+            Self::ALL.into_iter().filter(|p| present.contains(p)).collect()
+        })
+    }
+
     pub fn of(kind: NodeKind) -> Self {
+        static CATALOG: std::sync::OnceLock<std::collections::BTreeMap<NodeKind, LibraryPurpose>> =
+            std::sync::OnceLock::new();
+        CATALOG
+            .get_or_init(|| {
+                NodeKind::all().iter().copied().map(|k| (k, Self::classify(k))).collect()
+            })
+            .get(&kind)
+            .copied()
+            .unwrap_or_else(|| Self::classify(kind))
+    }
+
+    fn classify(kind: NodeKind) -> Self {
         use NodeKind::*;
+        let category = kind.spec().category;
+        let name = format!("{kind:?}");
         match kind {
-            ImportMesh | Output | ExactStepImport | ExactStepExport => Self::Files,
-            Distance
-            | ClosestPoint
-            | VectorLength
-            | VectorAngle
-            | CurveLength
-            | CurveClosestPoint
-            | CurveClosestParameter
-            | CurveCurvature
-            | CurveClosed
-            | SurfaceArea
-            | SurfaceClosestPoint
-            | SurfaceGaussianCurvature
-            | SurfaceMeanCurvature
-            | SurfacePrincipalCurvatures
-            | BrepVolume
-            | BrepArea
-            | MeshArea
-            | MeshVolume
-            | MeshCenter
-            | MeshDimensions
-            | MeshMass
-            | MeshAudit
-            | MeshClosest
-            | MeshSelfContact
-            | MeshThicknessSample
-            | MeshBedFit
-            | MeshNonManifold
-            | OverhangCheck => Self::Measure,
-            Merge | Shell | MeshFlip | MeshWeldExact | MeshUnweld | MeshUnify | MeshSmooth
-            | MeshSubdivide | MeshCatmullClark | MeshOnBed | MeshDeleteFace | MeshCompact
-            | CurveSubcurve | CurveShatter | CurveReverse | CurveOffsetPreview
-            | CurveInsertKnot | BrepMove | BrepUnion | BrepIntersection | BrepDifference
-            | BrepOffset => Self::Transform,
-            FractalTree | RectGrid | TriangularGrid | HexGrid | RadialGrid | Voronoi2d
-            | HexPanels | TriPanels | Delaunay2d | PopulateMesh | CurveArray | NoiseField
-            | LifeGrid => Self::Pattern,
-            _ => match kind.spec().category {
-                "数値" | "データ" => Self::Data,
-                "配列" | "生成デザイン" | "物理" | "折り紙" | "生物造形" => {
-                    Self::Pattern
-                }
-                "出力" | "Gコード" => Self::Files,
+            ImportMesh | Output | ExactStepImport | ExactStepExport
+            | MeshOnBed | MeshBedFit | OverhangCheck => Self::Fabrication,
+            Distance | ClosestPoint | VectorLength | VectorAngle | CurveLength
+            | CurveClosestPoint | CurveClosestParameter | CurveCurvature | CurveClosed
+            | CurveArea | CurveAreaCentroid | SurfaceArea | SurfaceClosestPoint
+            | SurfaceGaussianCurvature | SurfaceMeanCurvature | SurfacePrincipalCurvatures
+            | BrepVolume | BrepArea | MeshArea | MeshVolume | MeshCenter | MeshDimensions
+            | MeshMass | MeshAudit | MeshClosest | MeshSelfContact | MeshThicknessSample
+            | MeshNonManifold | MeshFaceAreas | MeshFaceCenters | MeshInfo
+            | ExactVolume | ExactContinuity | ExactCurvatureComb | ExactZebra
+            | ExactDraftAnalysis | ExactDiagnose => Self::Analysis,
+            Point | PointComponent | ConstructVector | UnitX | UnitY | UnitZ
+            | Unitize | DotProduct | CrossProduct | ReverseVector => Self::Points,
+            RectGrid | TriangularGrid | HexGrid | RadialGrid | Voronoi2d | HexPanels
+            | TriPanels | Delaunay2d | PopulateMesh | CurveArray | NoiseField | LifeGrid
+            | FractalTree | PoissonDisk2d | ReactionDiffusion | PowerDiagram2d
+            | LloydRelax2d | GridArray3d | ExactLinearArray | ExactPolarArray
+            | TruchetPattern | AsanohaPattern | ShippoPattern => Self::Pattern,
+            Phyllotaxis | FibonacciSphere | BioSpaceColonization | BioCoiledShell => Self::Biology,
+            Plane | Loft | ExactLoftSurface | ExactSweep1 | ExactSweep2
+            | ExactNetworkSurface | ExactOffsetSurface | ExactPatch
+            | Catenoid | Helicoid | EnneperSurface | MobiusStrip | KleinBottle | DiniSurface
+            | Sweep => Self::Surface,
+            BrepMove | ExactMove | ExactMirror => Self::Transform,
+            _ if matches!(category, "GPU" | "GPU Computing" | "GPU計算") => Self::Gpu,
+            _ if name.starts_with("Gcode") => Self::Fabrication,
+            _ if name.starts_with("Display") => Self::Display,
+            _ if name.starts_with("Phys") || name.starts_with("Mech")
+                || name.starts_with("Matter") => Self::Physics,
+            _ if name.starts_with("Bio") => Self::Biology,
+            _ if name.starts_with("Mesh") || name.starts_with("Subd") => Self::Mesh,
+            _ if name.starts_with("Surface") || name.ends_with("Surface")
+                || category == "精密曲面" && !name.starts_with("Brep") && !name.starts_with("Exact") => Self::Surface,
+            _ if name.starts_with("Brep") => Self::Solid,
+            _ if name.starts_with("Exact") && name.contains("Curve") => Self::Curve,
+            _ if name.starts_with("Exact") => Self::Solid,
+            _ if name.starts_with("Curve") => Self::Curve,
+            _ if name.starts_with("Point") || name.starts_with("Vector") => Self::Points,
+            _ => match category {
+                "数値" => Self::Math,
+                "データ" => Self::Data,
+                "曲線" => Self::Curve,
+                "精密曲面" => Self::Surface,
+                "立体" => Self::Solid,
+                "メッシュ" => Self::Mesh,
                 "変形" => Self::Transform,
-                _ => Self::Shape,
+                "配列" | "生成デザイン" | "折り紙" => Self::Pattern,
+                "生物造形" => Self::Biology,
+                "物理" | "機構" => Self::Physics,
+                "出力" | "Gコード" => Self::Fabrication,
+                _ => Self::Other,
             },
         }
     }
 }
 
-/// Nodes grouped by `spec().category`. Categories come in the order they first appear in
-/// `kinds`, and nodes keep the order of `kinds` inside each group.
+/// Nodes grouped by their discovery category; library order is preserved within each group.
 pub fn group_by_category(kinds: &[NodeKind]) -> Vec<(&'static str, Vec<NodeKind>)> {
     let mut groups: Vec<(&'static str, Vec<NodeKind>)> = Vec::new();
     for &kind in kinds {
-        let category = kind.spec().category;
+        let category = LibraryPurpose::of(kind).label();
         if let Some(group) = groups.iter_mut().find(|(name, _)| *name == category) {
             group.1.push(kind);
         } else {
@@ -122,7 +179,7 @@ pub fn group_by_category(kinds: &[NodeKind]) -> Vec<(&'static str, Vec<NodeKind>
     groups
 }
 
-/// Category names in library order (first appearance in `NodeKind::all()`).
+/// Nonempty discovery categories in library order.
 pub fn categories() -> Vec<&'static str> {
     group_by_category(NodeKind::all())
         .into_iter()
@@ -130,12 +187,12 @@ pub fn categories() -> Vec<&'static str> {
         .collect()
 }
 
-/// Every node of one category, in library order.
+/// Every node of one discovery category, in library order.
 pub fn kinds_in(category: &str) -> Vec<NodeKind> {
     NodeKind::all()
         .iter()
         .copied()
-        .filter(|kind| kind.spec().category == category)
+        .filter(|kind| LibraryPurpose::of(*kind).label() == category)
         .collect()
 }
 
@@ -381,19 +438,23 @@ impl Shelf {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    for tab in tabs {
-                        let text = match tab {
-                            Tab::Favorites => "★ お気に入り".to_owned(),
-                            Tab::Category(name) => name.to_owned(),
-                        };
-                        let label = RichText::new(text).size(12.);
-                        if ui.selectable_label(self.tab == tab, label).clicked() {
-                            self.tab = tab;
-                        }
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(theme::small("右クリックで★ ・ ドラッグで配置"));
-                    });
+                    egui::ScrollArea::horizontal()
+                        .id_salt("discovery_tabs")
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                for tab in tabs {
+                                    let text = match tab {
+                                        Tab::Favorites => "★ お気に入り".to_owned(),
+                                        Tab::Category(name) => name.to_owned(),
+                                    };
+                                    let label = RichText::new(text).size(12.);
+                                    if ui.selectable_label(self.tab == tab, label).clicked() {
+                                        self.tab = tab;
+                                    }
+                                }
+                                ui.label(theme::small("右クリックで★ ・ ドラッグで配置"));
+                            });
+                        });
                 });
                 ui.add_space(6.);
                 let kinds = match self.tab {
@@ -572,22 +633,22 @@ mod tests {
         use LibraryPurpose as P;
         use NodeKind as K;
         for (kind, expected) in [
-            (K::Sphere, P::Shape),
-            (K::NurbsPanel, P::Shape),
+            (K::Sphere, P::Solid),
+            (K::NurbsPanel, P::Surface),
             (K::Move, P::Transform),
-            (K::MeshWeldExact, P::Transform),
+            (K::MeshWeldExact, P::Mesh),
             (K::Voronoi2d, P::Pattern),
             (K::LinearArray, P::Pattern),
-            (K::Add, P::Data),
+            (K::Add, P::Math),
             (K::Graft, P::Data),
-            (K::CurveLength, P::Measure),
-            (K::MeshAudit, P::Measure),
-            (K::ImportMesh, P::Files),
-            (K::ExactStepExport, P::Files),
+            (K::CurveLength, P::Analysis),
+            (K::MeshAudit, P::Analysis),
+            (K::ImportMesh, P::Fabrication),
+            (K::ExactStepExport, P::Fabrication),
         ] {
             assert_eq!(P::of(kind), expected, "{kind:?}");
         }
-        for purpose in P::ALL {
+        for &purpose in P::available() {
             assert!(NodeKind::all().iter().any(|kind| P::of(*kind) == purpose));
         }
     }
@@ -603,7 +664,7 @@ mod tests {
                 .filter(|(_, list)| list.contains(kind))
                 .map(|(name, _)| *name)
                 .collect();
-            assert_eq!(homes, vec![kind.spec().category]);
+            assert_eq!(homes, vec![LibraryPurpose::of(*kind).label()]);
         }
     }
 
@@ -613,7 +674,7 @@ mod tests {
         assert_eq!(first, group_by_category(NodeKind::all()));
         assert_eq!(
             first.first().map(|(name, _)| *name),
-            NodeKind::all().first().map(|k| k.spec().category)
+            NodeKind::all().first().map(|k| LibraryPurpose::of(*k).label())
         );
         let names = categories();
         let unique: BTreeSet<&str> = names.iter().copied().collect();

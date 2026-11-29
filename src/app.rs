@@ -326,7 +326,8 @@ impl NodesApp {
                 favorites.push(*kind);
             }
         }
-        let recent = node_shelf::recent_from_saved(&saved_recent);
+        let mut recent = node_shelf::recent_from_saved(&saved_recent);
+        recent.load_frequency();
         let show_tutorial = file_path.is_none() && screenshot.is_none();
         let workspace_mode = if screenshot.is_some() {
             WorkspaceMode::Advanced
@@ -918,7 +919,10 @@ impl NodesApp {
                         let _ = self.project.graph.connect(source, id, port.key);
                     }
                 }
-                self.recent.push(kind);
+                self.recent.record(kind);
+                if let Err(e) = self.recent.save_frequency() {
+                    self.notify(e, true);
+                }
                 self.canvas.select_only(id);
                 self.palette_open = false;
                 self.palette_query.clear();
@@ -965,7 +969,10 @@ impl NodesApp {
     fn add_suggestion(&mut self, source: NodeId, kind: NodeKind) {
         match node_shelf::add_suggested(&mut self.project.graph, source, kind) {
             Ok(id) => {
-                self.recent.push(kind);
+                self.recent.record(kind);
+                if let Err(e) = self.recent.save_frequency() {
+                    self.notify(e, true);
+                }
                 self.canvas.select_only(id);
                 self.notify(
                     format!("「{}」を追加して線をつなぎました", kind.spec().label),
@@ -979,7 +986,10 @@ impl NodesApp {
     fn add_node_at(&mut self, kind: NodeKind, at: [f32; 2]) {
         match self.project.graph.add(kind, at) {
             Ok(id) => {
-                self.recent.push(kind);
+                self.recent.record(kind);
+                if let Err(e) = self.recent.save_frequency() {
+                    self.notify(e, true);
+                }
                 self.canvas.select_only(id);
                 self.notify(format!("「{}」を配置しました", kind.spec().label), false);
             }
@@ -1798,9 +1808,11 @@ impl NodesApp {
                         .on_hover_text("★をつけたノードだけ表示");
                     ui.selectable_value(&mut self.library_filter, 2, "最近")
                         .on_hover_text("最近使ったノードだけ表示");
+                    ui.selectable_value(&mut self.library_filter, 3, "よく使う")
+                        .on_hover_text("追加回数が多い順に表示");
                 });
                 ui.horizontal_wrapped(|ui| {
-                    for purpose in LibraryPurpose::ALL {
+                    for &purpose in LibraryPurpose::available() {
                         let active = self.library_purpose == Some(purpose);
                         if ui.selectable_label(active, purpose.label()).clicked() {
                             self.library_purpose = (!active).then_some(purpose);
@@ -1816,17 +1828,11 @@ impl NodesApp {
                 }
                 if let Some(purpose) = self.library_purpose {
                     base.retain(|kind| LibraryPurpose::of(*kind) == purpose);
-                    let primary_category = match purpose {
-                        LibraryPurpose::Shape | LibraryPurpose::Measure | LibraryPurpose::Files => {
-                            "立体"
-                        }
-                        LibraryPurpose::Transform => "変形",
-                        LibraryPurpose::Pattern => "配列",
-                        LibraryPurpose::Data => "数値",
-                    };
-                    base.sort_by_key(|kind| kind.spec().category != primary_category);
                 }
-                let ordered = if self.search.trim().is_empty() && self.library_filter != 2 {
+                let ordered = if self.library_filter == 3 {
+                    ui_polish::rank_frequent(&base, &self.search, &self.recent)
+                } else if self.search.trim().is_empty() && self.library_filter != 2 {
+                    base.sort_by_key(|kind| LibraryPurpose::of(*kind));
                     base
                 } else {
                     ui_polish::rank(&base, &self.search, &self.recent, None)
@@ -1853,12 +1859,13 @@ impl NodesApp {
                     for kind in ordered {
                         let spec = kind.spec();
                         if self.search.trim().is_empty()
-                            && self.library_filter != 2
-                            && last != spec.category
+                            && self.library_filter < 2
+                            && last != LibraryPurpose::of(kind).label()
                         {
                             ui.add_space(5.);
-                            ui.label(theme::small(spec.category));
-                            last = spec.category;
+                            let category = LibraryPurpose::of(kind).label();
+                            ui.label(theme::small(category));
+                            last = category;
                         }
                         ui.horizontal(|ui| {
                             let starred = self.favorites.contains(&kind);
@@ -2019,7 +2026,7 @@ impl NodesApp {
         };
         let spec = node.kind.spec();
         ui.horizontal(|ui| {
-            theme::pill(ui, spec.category, theme::category_color(spec.category));
+            theme::pill(ui, LibraryPurpose::of(*kind).label(), theme::category_color(spec.category));
             ui.label(RichText::new(spec.label).strong().size(15.));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(theme::small(format!("#{id:02}")));
