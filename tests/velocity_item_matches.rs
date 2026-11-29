@@ -11,7 +11,10 @@ fn reusable_buffer_preserves_order_and_bits() {
     for (mode, expected) in [
         (MatchMode::Longest, vec![(0, 0), (1, 1), (1, 2)]),
         (MatchMode::Shortest, vec![(0, 0), (1, 1)]),
-        (MatchMode::Cross, vec![(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)]),
+        (
+            MatchMode::Cross,
+            vec![(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)],
+        ),
     ] {
         let mut matches = ItemMatches::new(&lists, mode, 6).unwrap();
         let mut args = Vec::with_capacity(2);
@@ -55,7 +58,10 @@ fn bench_item_matching_buffers() {
                         }
                     }
                 }
-                println!("size={size} repeat={repeat} reuse={reuse} ns={}", start.elapsed().as_nanos());
+                println!(
+                    "size={size} repeat={repeat} reuse={reuse} ns={}",
+                    start.elapsed().as_nanos()
+                );
             }
         }
     }
