@@ -120,10 +120,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             "標本の数値積分",
             "厳密に増加する X と対応する Y を台形則で積分する。",
             "numerical integration trapezoid sampled 積分",
-            [
-                g("x", "X", DataType::Number),
-                g("y", "Y", DataType::Number),
-            ]
+            [g("x", "X", DataType::Number), g("y", "Y", DataType::Number),]
         ),
         _ => None,
     }
@@ -163,7 +160,9 @@ fn setting(lists: &[&[Value]], index: usize, max: usize) -> Result<usize, String
 }
 
 fn output(xs: Vec<f64>) -> Result<Vec<Value>, String> {
-    xs.into_iter().map(|x| finite(x).map(Value::Number)).collect()
+    xs.into_iter()
+        .map(|x| finite(x).map(Value::Number))
+        .collect()
 }
 
 fn qr(a: Vec<f64>, b: &[f64], cols: usize, stop: &dyn Fn() -> bool) -> Result<Vec<f64>, String> {
@@ -382,8 +381,8 @@ pub fn run(kind: K, lists: &[&[Value]], stop: &dyn Fn() -> bool) -> Result<Vec<V
                 result.x
             } else {
                 return Err(
-                "最大反復内に収束しませんでした。履歴ノードで残差を確認できます。".into(),
-            );
+                    "最大反復内に収束しませんでした。履歴ノードで残差を確認できます。".into(),
+                );
             }
         }
         K::ScientificSampleIntegral => vec![integral(
