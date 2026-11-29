@@ -141,9 +141,7 @@ impl eframe::App for ProbeApp {
             }
         } else {
             self.requested = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
-                egui::UserData::default(),
-            ));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
         ctx.request_repaint_after(Duration::from_millis(100));
     }
@@ -201,7 +199,8 @@ pub(crate) fn launch(
         }),
     );
     if let Err(error) = &result {
-        let message = format!("Glow startup/runtime error (software requested={software}): {error}");
+        let message =
+            format!("Glow startup/runtime error (software requested={software}): {error}");
         if let Some(report) = &report {
             let _ = report.record(&message);
         }
@@ -267,9 +266,12 @@ fn attempt(executable: &Path, dir: &Path, software: bool) -> io::Result<(bool, S
     let Some(status) = wait_bounded(&mut child, ATTEMPT_TIMEOUT)? else {
         return Ok((false, "timed out (30 seconds)".into()));
     };
-    let passed = status.success()
-        && fs::read_to_string(&report).is_ok_and(|text| has_rendered_frame(&text));
-    Ok((passed, format!("{status}; rendered frame verified={passed}")))
+    let passed =
+        status.success() && fs::read_to_string(&report).is_ok_and(|text| has_rendered_frame(&text));
+    Ok((
+        passed,
+        format!("{status}; rendered frame verified={passed}"),
+    ))
 }
 
 /// A new report directory prevents stale-success reuse and preserves evidence.
@@ -280,7 +282,10 @@ pub(crate) fn check(dir: &Path) -> io::Result<bool> {
     let dir = dir.canonicalize()?;
     let executable = std::env::current_exe()?;
     let mut summary = File::create(dir.join("summary.txt"))?;
-    writeln!(summary, "NODES startup check; each attempt limited to 30 seconds")?;
+    writeln!(
+        summary,
+        "NODES startup check; each attempt limited to 30 seconds"
+    )?;
     summary.flush()?;
     for software in [false, true] {
         let mode = if software { "software" } else { "preferred" };
@@ -324,7 +329,10 @@ mod tests {
     fn screenshot_argument_is_not_a_project() {
         let options = GuiArgs::parse(&args(&["--screenshot", "output.morph"])).unwrap();
         assert!(options.open_file.is_none());
-        assert_eq!(options.screenshot.as_deref(), Some(Path::new("output.morph")));
+        assert_eq!(
+            options.screenshot.as_deref(),
+            Some(Path::new("output.morph"))
+        );
         assert!(GuiArgs::parse(&args(&["--screenshot"])).is_err());
         assert!(GuiArgs::parse(&args(&["--unknown"])).is_err());
     }
