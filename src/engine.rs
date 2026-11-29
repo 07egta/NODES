@@ -716,6 +716,8 @@ pub(crate) fn evaluate_node(
                 crate::nodes_shape::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_gaps2::is_list_kind(node.kind) {
                 crate::gh_gaps2::run_list(node.kind, &lists, cancel)?
+            } else if crate::gh_coordinates::is_list_kind(node.kind) {
+                crate::gh_coordinates::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_maths::is_list_kind(node.kind) {
                 crate::gh_maths::run_list(node.kind, &lists, cancel)?
             } else if curve_list {
@@ -933,6 +935,9 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         k if crate::gh_gaps::is_kind(k) => crate::gh_gaps::run_item(k, a, cancel),
         k if crate::gh_gaps2::is_item_kind(k) => crate::gh_gaps2::run_item(k, a, cancel),
         k if crate::gh_maths::is_item_kind(k) => crate::gh_maths::run_item(k, a, cancel),
+        k if crate::gh_coordinates::is_item_kind(k) => {
+            crate::gh_coordinates::run_item(k, a, cancel)
+        }
         k if crate::nurbs_nodes::is_kind(k) => crate::nurbs_nodes::run(k, a, cancel),
         k if crate::bio_patterns::is_kind(k) => crate::bio_patterns::run_item(k, a, cancel),
         k if crate::matter::is_kind(k) => crate::matter::run(k, a, cancel),
