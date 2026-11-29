@@ -275,31 +275,38 @@ impl Evaluator {
                 let results: Vec<Mutex<Option<Computed>>> =
                     misses.iter().map(|_| Mutex::new(None)).collect();
                 std::thread::scope(|scope| {
-                    for _ in 0..threads.min(misses.len()) {
-                        scope.spawn(|| {
-                            loop {
-                                let k = next.fetch_add(1, Ordering::Relaxed);
-                                let (Some(&i), Some(cell)) = (misses.get(k), results.get(k)) else {
-                                    break;
-                                };
-                                if stop() {
-                                    break;
-                                }
-                                let began = Instant::now();
-                                let r = crate::cluster::evaluate_any(
-                                    graph,
-                                    slots[i].node,
-                                    outputs,
-                                    &stop,
-                                );
-                                let spent = began.elapsed();
-                                // A result computed while cancelling may be a cancel error.
-                                let r = if stop() { None } else { Some(r) };
-                                if let Ok(mut cell) = cell.lock() {
-                                    *cell = Some((r, spent));
-                                }
+                    let work = || {
+                        loop {
+                            let k = next.fetch_add(1, Ordering::Relaxed);
+                            let (Some(&i), Some(cell)) = (misses.get(k), results.get(k)) else {
+                                break;
+                            };
+                            if stop() {
+                                break;
                             }
-                        });
+                            let began = Instant::now();
+                            let r =
+                                crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
+                            let spent = began.elapsed();
+                            // A result computed while cancelling may be a cancel error.
+                            let r = if stop() { None } else { Some(r) };
+                            if let Ok(mut cell) = cell.lock() {
+                                *cell = Some((r, spent));
+                            }
+                        }
+                    };
+                    // The calling worker is also a compute lane. If the OS
+                    // refuses to create a helper, the remaining lanes drain
+                    // the same queue instead of panicking and losing the evaluator.
+                    let helpers: Vec<_> = (1..threads.min(misses.len()))
+                        .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
+                        .collect();
+                    work();
+                    for helper in helpers {
+                        // Preserve the existing panic semantics for node bugs.
+                        if let Err(payload) = helper.join() {
+                            std::panic::resume_unwind(payload);
+                        }
                     }
                 });
                 for (k, cell) in results.into_iter().enumerate() {
@@ -592,8 +599,13 @@ pub(crate) fn evaluate_node(
             cancel,
         );
     }
-    // The 式 node parses its text once; every list item then reuses the parsed formula.
-    let formula = if matches!(node.kind, NodeKind::Expression | NodeKind::ImplicitFormula) {
+    let formula = if node.kind == NodeKind::Expression {
+        Some(crate::expr::CompiledExpr::compile(&node.script)?)
+    } else {
+        None
+    };
+    // The implicit formula node parses its text once; every grid sample reuses it.
+    let implicit_formula = if node.kind == NodeKind::ImplicitFormula {
         Some(crate::expr::parse(&node.script)?)
     } else {
         None
@@ -714,6 +726,8 @@ pub(crate) fn evaluate_node(
                 crate::nurbs_nodes::run_list(node.kind, &lists, cancel)?
             } else if crate::nodes_shape::is_list_kind(node.kind) {
                 crate::nodes_shape::run_list(node.kind, &lists, cancel)?
+            } else if crate::gh_curve_surface::is_list_kind(node.kind) {
+                crate::gh_curve_surface::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_gaps2::is_list_kind(node.kind) {
                 crate::gh_gaps2::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_maths::is_list_kind(node.kind) {
@@ -735,17 +749,15 @@ pub(crate) fn evaluate_node(
                         (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight),
                         MAX_ITEMS.saturating_sub(total_items.saturating_add(values.len())),
                     )?;
-                    let made = match &formula {
-                        Some(f) if node.kind == NodeKind::ImplicitFormula => {
-                            crate::implicit::run_formula(f, &args, cancel)?
-                        }
-                        Some(f) => vec![Value::Number(f.eval([
+                    let made = match (&formula, &implicit_formula) {
+                        (_, Some(f)) => crate::implicit::run_formula(f, &args, cancel)?,
+                        (Some(f), None) => vec![Value::Number(f.eval([
                             num(&args, 0)?,
                             num(&args, 1)?,
                             num(&args, 2)?,
                             num(&args, 3)?,
                         ])?)],
-                        None => run(node.kind, &args, cancel)?,
+                        (None, None) => run(node.kind, &args, cancel)?,
                     };
                     if values.len().saturating_add(made.len()) > MAX_ITEMS {
                         return Err(
@@ -827,6 +839,11 @@ fn preflight_run(
         | NodeKind::Rotate
         | NodeKind::Scale
         | NodeKind::ScaleXyz
+        | NodeKind::OrientFrames
+        | NodeKind::OrientDirectionAtPoints
+        | NodeKind::ProjectPlane
+        | NodeKind::ProjectAlongPlane
+        | NodeKind::BoxMapAxisAligned
         | NodeKind::Twist
         | NodeKind::Wave => (shape(args)?.weight(), 1),
         // A mirror that keeps the original can double the shape.
@@ -937,6 +954,9 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         k if crate::curve_nodes::is_curve_kind(k) => crate::curve_nodes::run_item(k, a, cancel),
         k if crate::gh_gaps::is_kind(k) => crate::gh_gaps::run_item(k, a, cancel),
         k if crate::gh_gaps2::is_item_kind(k) => crate::gh_gaps2::run_item(k, a, cancel),
+        k if crate::gh_curve_surface::is_item_kind(k) => {
+            crate::gh_curve_surface::run_item(k, a, cancel)
+        }
         k if crate::gh_maths::is_item_kind(k) => crate::gh_maths::run_item(k, a, cancel),
         k if crate::nurbs_nodes::is_kind(k) => crate::nurbs_nodes::run(k, a, cancel),
         k if crate::bio_patterns::is_kind(k) => crate::bio_patterns::run_item(k, a, cancel),
@@ -1322,6 +1342,9 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | MeshFlip | MeshWeldExact | MeshUnweld | MeshUnify | MeshSmooth | MeshSubdivide
         | MeshCatmullClark | MeshOnBed | MeshDeleteFace | MeshSelfContact | MeshThicknessSample
         | MeshBedFit | MeshCompact | MeshNonManifold => {
+            crate::mesh_fabrication::run_item(kind, a, cancel)
+        }
+        MeshBoundaryLoops | MeshIslands | MeshTopologyStats => {
             crate::mesh_fabrication::run_item(kind, a, cancel)
         }
         MeshConstruct | Loft | Merge | Flatten | Graft | Output | Reroute | Script | Cluster
