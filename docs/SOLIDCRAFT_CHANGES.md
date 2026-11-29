@@ -35,6 +35,8 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 | 2026-11-27 | `crates/sc-*/rustfmt.toml` | SolidCraft の `rustfmt.toml`（max_width 150）を複写 | `cargo fmt --all -- --check` が上流の整形のまま通るように |
 | 2026-11-27 | ルート `Cargo.toml` | `[workspace]`（members: `.`, `crates/sc-geom`, `crates/sc-kernel`、`vendor` を除外）と `[patch.crates-io]` で truck を `vendor/` に差し替え。`solidcraft-*` と truck は debug-assertions 無効 | SolidCraft と同じ構成。truck のデバッグ専用検査は正しい形状（シーム辺・閉じた辺）を拒否するため |
 
+| 2026-11-29 | `Cargo.toml`, `crates/sc-geom/src/bspline.rs`, `crates/sc-kernel/src/fuzz.rs` | 通常の依存と geom/sketch の debug assertions を復帰し、Truck 系と kernel のみに暫定例外を限定。同次座標・添字・体積オラクルの検証を強化 | 無限大の重み、整数オーバーフロー、体積和のオーバーフローを正常値として扱わない。CI 検証が必要 |
+
 ## 2026-11-28 の取り込み: `crates/sc-sketch`
 
 | ファイル | 変更 | 理由 |

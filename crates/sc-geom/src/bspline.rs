@@ -57,8 +57,12 @@ impl HPoint {
     }
     /// The Cartesian point, if the weight is usable.
     pub fn project(self) -> Option<Vec3> {
+        // Infinite weights can otherwise turn finite numerators into a plausible zero point.
+        if !self.is_finite() || self.w.abs() <= f64::MIN_POSITIVE {
+            return None;
+        }
         let p = Vec3::new(self.x / self.w, self.y / self.w, self.z / self.w);
-        (self.w.abs() > f64::MIN_POSITIVE && p.is_finite()).then_some(p)
+        p.is_finite().then_some(p)
     }
     /// The weighted coordinates `(x·w, y·w, z·w)`.
     pub fn xyz(self) -> Vec3 {
@@ -121,7 +125,11 @@ pub fn weighted_points(points: &[Vec3], weights: &[f64]) -> SplineResult<Vec<HPo
     if weights.iter().any(|w| !(w.is_finite() && *w > 0.0)) {
         return invalid("weights must be positive numbers");
     }
-    Ok(points.iter().zip(weights).map(|(p, w)| HPoint::weighted(*p, *w)).collect())
+    let weighted: Vec<_> = points.iter().zip(weights).map(|(p, w)| HPoint::weighted(*p, *w)).collect();
+    if weighted.iter().any(|h| !h.is_finite()) {
+        return invalid("weighted control coordinates overflow");
+    }
+    Ok(weighted)
 }
 
 /// Which one-sided limit a basis evaluation takes at a knot. Basis functions live on half-open
@@ -290,11 +298,11 @@ pub fn basis_bezier(knots: &[f64], a: f64, b: f64) -> SplineResult<Vec<f64>> {
 /// The span index `k` with `knots[k] ≤ u < knots[k+1]` among the valid spans `p ≤ k < n`
 /// (`n` control points), the last span closed at the domain end (NURBS Book A2.1).
 pub fn find_span(knots: &[f64], p: usize, n: usize, u: f64) -> Option<usize> {
-    if n <= p || knots.len() != n + p + 1 || !u.is_finite() {
+    if n <= p || knots.len() != n.checked_add(p)?.checked_add(1)? || !u.is_finite() {
         return None;
     }
     let (lo, hi) = (*knots.get(p)?, *knots.get(n)?);
-    if u < lo || u > hi {
+    if !lo.is_finite() || !hi.is_finite() || lo >= hi || u < lo || u > hi {
         return None;
     }
     // The last non-empty span in [p, n−1] that starts at or before u: by bisection (the knots
@@ -442,9 +450,19 @@ pub struct BezierPatch {
 }
 
 impl BezierPatch {
-    /// Control point `(i, j)`.
+    /// Control point `(i, j)`, or zero for an invalid index (legacy API).
     pub fn point(&self, i: usize, j: usize) -> HPoint {
-        self.ctrl.get(j * (self.degree[0] + 1) + i).copied().unwrap_or(HPoint::ZERO)
+        self.try_point(i, j).unwrap_or(HPoint::ZERO)
+    }
+
+    /// Checked control point access, including malformed public patch dimensions.
+    pub fn try_point(&self, i: usize, j: usize) -> Option<HPoint> {
+        if i > self.degree[0] || j > self.degree[1] {
+            return None;
+        }
+        let width = self.degree[0].checked_add(1)?;
+        let index = j.checked_mul(width)?.checked_add(i)?;
+        self.ctrl.get(index).copied()
     }
     /// Homogeneous point at global parameters `(s, t)`.
     pub fn eval_h(&self, s: f64, t: f64) -> HPoint {
@@ -536,9 +554,17 @@ impl NurbsSurface {
     pub fn net(&self) -> crate::Grid<HPoint> {
         crate::Grid::checked(self.count, self.ctrl.clone())
     }
-    /// Control point `(i, j)`.
+    /// Control point `(i, j)`, or zero for an invalid index (legacy API).
     pub fn point(&self, i: usize, j: usize) -> HPoint {
-        self.ctrl.get(j * self.count[0] + i).copied().unwrap_or(HPoint::ZERO)
+        self.try_point(i, j).unwrap_or(HPoint::ZERO)
+    }
+
+    /// Checked access; invalid coordinates cannot alias another row or overflow.
+    pub fn try_point(&self, i: usize, j: usize) -> Option<HPoint> {
+        if i >= self.count[0] || j >= self.count[1] {
+            return None;
+        }
+        self.ctrl.get(j.checked_mul(self.count[0])?.checked_add(i)?).copied()
     }
 
     /// The parameter domain `[[u₀, u₁], [v₀, v₁]]`.
