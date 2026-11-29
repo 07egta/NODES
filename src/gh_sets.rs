@@ -724,7 +724,7 @@ mod tests {
         );
         // A pattern that only names an exhausted list stops instead of looping.
         assert_eq!(
-            list(K::SetWeave, &[&nums(&[0]), &a, &b]),
+            list(K::SetWeave, &[&nums(&[0.]), &a, &b]),
             Ok(nums(&[1., 2., 3.]))
         );
         assert!(list(K::SetWeave, &[&nums(&[2.]), &a, &b]).is_err());
