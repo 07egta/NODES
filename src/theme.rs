@@ -381,6 +381,19 @@ pub fn port_color(kind: nodes::model::DataType) -> Color32 {
     )
 }
 
+pub fn input_port_color(spec: &nodes::model::InputSpec) -> Color32 {
+    if spec.kind == nodes::model::DataType::Number && spec.integer {
+        pick3(c(128, 92, 13), c(250, 225, 127), c(242, 222, 125))
+    } else {
+        port_color(spec.kind)
+    }
+}
+
+/// Conditional connections are distinguished by color AND their textual hint.
+pub fn checked_port_color() -> Color32 {
+    pick3(c(153, 91, 17), c(250, 189, 93), c(255, 183, 89))
+}
+
 pub fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
     egui::Frame::new()
         .fill(color.gamma_multiply(0.13))

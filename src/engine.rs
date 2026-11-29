@@ -491,7 +491,7 @@ pub(crate) fn node_inputs(
             for (index, value) in values.iter().enumerate() {
                 cancelled(cancel)?;
                 let site = || format!("{}[{}]", dt::path_text(path), index);
-                if !spec.kind.accepts(value.kind()) {
+                if !spec.compatibility(value.kind()).allows_connection() {
                     return Err(format!(
                         "「{}」{} には {} が必要です（現在: {}）。",
                         spec.label,
@@ -511,7 +511,7 @@ pub(crate) fn node_inputs(
                             spec.max
                         ));
                     }
-                    if spec.integer && n.fract() != 0.0 {
+                    if spec.integer && !crate::port_types::is_integral_number(n) {
                         return Err(format!(
                             "「{}」{} は整数にしてください。",
                             spec.label,

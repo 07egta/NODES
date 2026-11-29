@@ -307,14 +307,28 @@ fn input_pos(n: &Node, index: usize, rect: Rect, pan: [f32; 2], zoom: f32) -> Po
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WireStatus {
     Compatible,
+    Checked,
     TypeMismatch,
     Cycle,
 }
 
 impl WireStatus {
+    fn can_connect(self) -> bool {
+        matches!(self, Self::Compatible | Self::Checked)
+    }
+
+    fn color(self) -> Color32 {
+        match self {
+            Self::Compatible => theme::teal(),
+            Self::Checked => theme::checked_port_color(),
+            Self::TypeMismatch | Self::Cycle => theme::error(),
+        }
+    }
+
     fn message(self) -> &'static str {
         match self {
             Self::Compatible => "接続できます",
+            Self::Checked => "接続できます（実行時に型・数値制約を検証）",
             Self::TypeMismatch => "入力と出力の型が合いません。",
             Self::Cycle => "循環する接続はできません。",
         }
@@ -344,10 +358,13 @@ fn wire_status(
 ) -> WireStatus {
     if blocked.contains(&node) {
         WireStatus::Cycle
-    } else if !spec.kind.accepts(source) {
-        WireStatus::TypeMismatch
     } else {
-        WireStatus::Compatible
+        use nodes::port_types::Compatibility;
+        match spec.compatibility(source) {
+            Compatibility::Exact | Compatibility::Lossless => WireStatus::Compatible,
+            Compatibility::Checked => WireStatus::Checked,
+            Compatibility::Explicit | Compatibility::Incompatible => WireStatus::TypeMismatch,
+        }
     }
 }
 
@@ -1000,7 +1017,7 @@ impl GraphCanvas {
                     Sense::click_and_drag(),
                 );
                 if can == Some(true) {
-                    painter.circle_stroke(ip, 8. * p.zoom, Stroke::new(1.4_f32, theme::teal()));
+                    painter.circle_stroke(ip, 8. * p.zoom, Stroke::new(1.4_f32, port_col));
                 }
                 if !over_map && !self.wire_drag && pr.clicked() && active_source.is_some() {
                     to_connect = self.connecting.take().map(|from| (from, n.id, "value"));
@@ -1261,13 +1278,11 @@ impl GraphCanvas {
                 let linked = n.inputs.contains_key(spec.key);
                 let status =
                     active_source.map(|(_, source)| wire_status(source, &blocked, n.id, spec));
-                let can = status.map(|status| status == WireStatus::Compatible);
-                let port_col = if can == Some(false) {
-                    theme::muted()
-                } else if can == Some(true) {
-                    theme::teal()
-                } else {
-                    theme::port_color(spec.kind)
+                let can = status.map(WireStatus::can_connect);
+                let port_col = match status {
+                    Some(status) if status.can_connect() => status.color(),
+                    Some(_) => theme::muted(),
+                    None => theme::input_port_color(spec),
                 };
                 melt::port_marker(
                     &painter,
@@ -1305,13 +1320,8 @@ impl GraphCanvas {
                 pr.on_hover_text(format!(
                     "{} · {}{}{}",
                     spec.label,
-                    spec.kind.label(),
-                    match status {
-                        Some(WireStatus::Compatible) => "\n接続できます",
-                        Some(WireStatus::Cycle) => "\n循環する接続はできません。",
-                        Some(WireStatus::TypeMismatch) => "\n入力と出力の型が合いません。",
-                        None => "",
-                    },
+                    spec.type_label(),
+                    status.map_or_else(String::new, |status| format!("\n{}", status.message())),
                     if linked {
                         "\n右クリックで切断"
                     } else {
@@ -1499,7 +1509,7 @@ impl GraphCanvas {
                 && !over_map
             {
                 if let Some(target) = wire_target {
-                    if target.status == WireStatus::Compatible {
+                    if target.status.can_connect() {
                         to_connect = Some((from, target.node, target.key));
                     } else {
                         out.error = Some(target.status.message().into());
@@ -1531,13 +1541,7 @@ impl GraphCanvas {
             let n = &p.graph.nodes[index];
             let target = wire_target.filter(|_| active_source.is_some_and(|(from, _)| from == id));
             let end = target.map_or(pointer, |target| target.position);
-            let color = target.map_or_else(theme::teal, |target| {
-                if target.status == WireStatus::Compatible {
-                    theme::teal()
-                } else {
-                    theme::error()
-                }
-            });
+            let color = target.map_or_else(theme::teal, |target| target.status.color());
             bezier(
                 &painter,
                 output_pos(n, rect, p.pan, p.zoom),
@@ -1546,8 +1550,12 @@ impl GraphCanvas {
             );
             if let Some(target) = target {
                 painter.circle_stroke(end, 10., Stroke::new(2_f32, color));
-                let hint = if target.status == WireStatus::Compatible && target.linked {
-                    "接続を置き換えます"
+                let hint = if target.status.can_connect() && target.linked {
+                    if target.status == WireStatus::Checked {
+                        "接続を置き換えます（実行時に検証）"
+                    } else {
+                        "接続を置き換えます"
+                    }
                 } else {
                     target.status.message()
                 };

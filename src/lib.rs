@@ -47,6 +47,7 @@ pub mod persistence;
 pub mod physics;
 pub mod physics_nodes;
 pub mod point_cloud;
+pub mod port_types;
 pub mod polygon_triangulation;
 pub mod print_info;
 pub mod project_diff;

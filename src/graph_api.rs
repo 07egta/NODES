@@ -129,6 +129,7 @@ pub struct PortInfo {
     pub key: &'static str,
     pub label: &'static str,
     pub kind: DataType,
+    pub port_type: crate::port_types::PortType,
     pub default: Option<f64>,
     pub min: f64,
     pub max: f64,
@@ -144,6 +145,7 @@ pub struct NodeInfo {
     pub description: &'static str,
     pub inputs: Vec<PortInfo>,
     pub output: DataType,
+    pub output_port_type: crate::port_types::PortType,
     pub item_matching_configurable: bool,
     pub default_branch_matching: &'static str,
 }
@@ -174,6 +176,7 @@ pub fn catalog() -> Catalog {
                         "legacy_paths_unless_explicit"
                     },
                     output: spec.output,
+                    output_port_type: crate::port_types::PortType::Atom(spec.output),
                     inputs: spec
                         .inputs
                         .iter()
@@ -182,6 +185,7 @@ pub fn catalog() -> Catalog {
                             key: p.key,
                             label: p.label,
                             kind: p.kind,
+                            port_type: p.typed_kind(),
                             default: p.default,
                             min: p.min,
                             max: p.max,

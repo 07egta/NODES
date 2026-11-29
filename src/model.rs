@@ -46,36 +46,11 @@ impl DataType {
             Self::Gcode => "Gコード",
         }
     }
+    pub fn compatibility(self, source: Self) -> crate::port_types::Compatibility {
+        crate::port_types::legacy_compatibility(self, source)
+    }
     pub fn accepts(self, source: Self) -> bool {
-        self == Self::Any
-            || source == Self::Any
-            || self == source
-            || (self == Self::Geometry && matches!(source, Self::Point | Self::Curve | Self::Mesh))
-            || (source == Self::Geometry && matches!(self, Self::Point | Self::Curve | Self::Mesh))
-            || (self == Self::DisplayGeometry
-                && matches!(
-                    source,
-                    Self::Geometry
-                        | Self::Point
-                        | Self::Curve
-                        | Self::Mesh
-                        | Self::Surface
-                        | Self::Solid
-                        | Self::Brep
-                        | Self::Cage
-                ))
-            || (source == Self::DisplayGeometry
-                && matches!(
-                    self,
-                    Self::Geometry
-                        | Self::Point
-                        | Self::Curve
-                        | Self::Mesh
-                        | Self::Surface
-                        | Self::Solid
-                        | Self::Brep
-                        | Self::Cage
-                ))
+        self.compatibility(source).allows_connection()
     }
 }
 
@@ -89,6 +64,31 @@ pub struct InputSpec {
     pub max: f64,
     pub step: f64,
     pub integer: bool,
+}
+impl InputSpec {
+    /// Integer is a constraint on legacy f64 items, not an i64 runtime value.
+    pub fn typed_kind(&self) -> crate::port_types::PortType {
+        if self.kind == DataType::Number && self.integer {
+            crate::port_types::PortType::Integer
+        } else {
+            crate::port_types::PortType::Atom(self.kind)
+        }
+    }
+    pub fn type_label(&self) -> &'static str {
+        if self.kind == DataType::Number && self.integer {
+            "整数（数値の制約）"
+        } else {
+            self.kind.label()
+        }
+    }
+    pub fn compatibility(&self, source: DataType) -> crate::port_types::Compatibility {
+        let result = self.kind.compatibility(source);
+        if self.kind == DataType::Number && self.integer && result.allows_connection() {
+            crate::port_types::Compatibility::Checked
+        } else {
+            result
+        }
+    }
 }
 #[derive(Debug)]
 pub struct NodeSpec {
@@ -2165,10 +2165,10 @@ impl Graph {
             .iter()
             .find(|s| s.key == input)
             .ok_or("入力が見つかりません。")?;
-        if !target.kind.accepts(source) {
+        if !target.compatibility(source).allows_connection() {
             return Err(format!(
                 "{} には {} を接続できません。",
-                target.kind.label(),
+                target.type_label(),
                 source.label()
             ));
         }
@@ -2256,7 +2256,7 @@ impl Graph {
                 }
                 .ok_or("存在しないノードへの接続があります。")?;
                 let other = nodes[parent];
-                if !spec.kind.accepts(other.kind.spec().output) {
+                if !spec.compatibility(other.kind.spec().output).allows_connection() {
                     return Err(format!(
                         "「{}」の「{}」は接続の型が違います。",
                         node.name, spec.label
