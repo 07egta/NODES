@@ -195,13 +195,15 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::SurfaceMesh => spec!(
             "曲面をメッシュ化",
-            "明示的に表示・書き出し用三角形へ近似変換します。",
+            "曲面を三角形に近似変換。距離公差・法線角度が0なら従来の固定分割、正なら標本に基づく適応分割（最大偏差の保証ではありません）。",
             "surface mesh tessellation export",
             Mesh,
             [
                 S,
                 i("u_steps", "U分割", 32., 4., 128.),
-                i("v_steps", "V分割", 24., 4., 128.)
+                i("v_steps", "V分割", 24., 4., 128.),
+                n("chord_tolerance", "距離公差 (0:無効)", 0., 0., 1e6, 0.01),
+                n("normal_angle", "法線角度 (度・0:無効)", 0., 0., 90., 1.)
             ]
         ),
         K::BrepBox => spec!(
@@ -441,10 +443,18 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             }
             Ok(out)
         }
-        K::SurfaceMesh => as_mesh(
-            surface(a)?.tessellate(num(a, 1)? as usize, num(a, 2)? as usize, stop)?,
-            stop,
-        ),
+        K::SurfaceMesh => {
+            let s = surface(a)?;
+            let (nu, nv) = (num(a, 1)? as usize, num(a, 2)? as usize);
+            let chord = if a.len() > 3 { num(a, 3)? } else { 0. };
+            let angle = if a.len() > 4 { num(a, 4)? } else { 0. };
+            let mesh = if chord == 0. && angle == 0. {
+                s.tessellate(nu, nv, stop)?
+            } else {
+                s.tessellate_adaptive(nu, nv, chord, angle, stop)?.mesh
+            };
+            as_mesh(mesh, stop)
+        }
         K::BrepBox => Ok(body(ClosedSolid::centered_box(
             num(a, 0)?,
             num(a, 1)?,
