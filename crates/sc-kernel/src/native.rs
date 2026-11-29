@@ -46,6 +46,31 @@ fn invalid(detail: impl std::fmt::Display) -> KernelError {
     KernelError::Invalid(format!("native B-rep: {detail}"))
 }
 
+impl Body {
+    /// Read-only topology snapshot using the existing checked native adapter.
+    /// Indices are shell-local and are not viewport selection IDs.
+    pub fn inspection_topology(&self) -> Result<(solidcraft_geom::brep::Brep, Option<f64>)> {
+        guard("inspect native B-rep", || {
+            if self.is_mesh() {
+                return Err(invalid("mesh body has no exact B-rep topology"));
+            }
+            let mut uses = 0usize;
+            for (i, face) in self.solid.face_iter().enumerate() {
+                if i >= 512 {
+                    return Err(invalid("inspector face budget (512)"));
+                }
+                for wire in face.absolute_boundaries().iter() {
+                    uses = uses.saturating_add(wire.len());
+                    if uses > 16_384 {
+                        return Err(invalid("inspector edge-use budget (16384)"));
+                    }
+                }
+            }
+            Ok((adapter::encode(&self.solid)?, self.boundary_tol))
+        })
+    }
+}
+
 /// Explicit topology, spatial geometry, construction certificates and history, exactly.
 /// Failure is a cache miss at the IO boundary, never a failed document save.
 pub fn encode_native_body(body: &Body) -> Result<Vec<u8>> {

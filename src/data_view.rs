@@ -5,6 +5,9 @@ use crate::theme;
 use eframe::egui::{self, RichText};
 use nodes::model::{Tree, Value};
 
+#[path = "brep_inspector_ui.rs"]
+mod brep_inspector_ui;
+
 /// At most this many value rows are listed; the rest are summarised as 「…ほか N 件」.
 pub const MAX_ROWS: usize = 500;
 
@@ -308,6 +311,14 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
         tree.item_count()
     )));
     ui.label(theme::small("数値・座標：かざして詳細、右クリックでコピー"));
+    let inspection_id = ui.make_persistent_id((salt, "brep_inspection"));
+    let mut inspection = ui.data_mut(|data| {
+        data.get_temp::<brep_inspector_ui::Inspection>(inspection_id)
+    });
+    if inspection.as_ref().is_some_and(|item| !item.matches_tree(tree)) {
+        inspection = None;
+        ui.data_mut(|data| data.remove::<brep_inspector_ui::Inspection>(inspection_id));
+    }
     let (start, end) = page_control(
         ui,
         ui.make_persistent_id((salt, "branches")),
@@ -335,18 +346,40 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
                             ITEM_PAGE,
                         );
                         for (i, value) in values.iter().enumerate().skip(first).take(last - first) {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!("[{i}]"))
-                                        .size(11.)
-                                        .color(theme::muted()),
-                                );
-                                show_value(ui, value);
+                            ui.push_id((salt, path, i), |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("[{i}]"))
+                                            .size(11.)
+                                            .color(theme::muted()),
+                                    );
+                                    if let Value::Brep(body) = value
+                                        && ui
+                                            .add_enabled(
+                                                !brep_inspector_ui::busy(),
+                                                egui::Button::new("形状検査").small(),
+                                            )
+                                            .clicked()
+                                        && let Some(next) =
+                                            brep_inspector_ui::Inspection::start(body, path, i, ui.ctx())
+                                    {
+                                        inspection = Some(next);
+                                    }
+                                    show_value(ui, value);
+                                });
+                                if let Some(item) = &inspection
+                                    && item.is_at(path, i)
+                                {
+                                    item.show(ui);
+                                }
                             });
                         }
                     });
             }
         });
+    if let Some(inspection) = inspection {
+        ui.data_mut(|data| data.insert_temp(inspection_id, inspection));
+    }
 }
 
 #[cfg(test)]
