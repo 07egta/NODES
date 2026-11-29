@@ -384,6 +384,21 @@ pub fn settings_path() -> Option<PathBuf> {
     }
 }
 
+/// User zoom is independent of the operating system's native display scale.
+pub const UI_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.85..=1.35;
+
+fn parse_ui_scale(value: &str) -> Option<f32> {
+    let scale = value.parse::<f32>().ok()?;
+    UI_SCALE_RANGE.contains(&scale).then_some(scale)
+}
+
+pub fn load_ui_scale() -> f32 {
+    read_setting("ui_scale")
+        .as_deref()
+        .and_then(parse_ui_scale)
+        .unwrap_or(1.)
+}
+
 /// Saved theme; Melt when nothing is saved yet. An older saved `theme=dark` or
 /// `theme=light` keeps working, so nobody's choice changes under them.
 pub fn load_theme() -> theme::Mode {
@@ -699,6 +714,16 @@ mod tests {
         assert!(text.ends_with(NodeKind::Circle.spec().output.label()));
         let numbers = text.matches("数値").count();
         assert!(numbers <= 2);
+    }
+
+    #[test]
+    fn display_scale_rejects_corrupt_or_out_of_range_values() {
+        for valid in ["0.85", "1.00", "1.35"] {
+            assert_eq!(parse_ui_scale(valid), valid.parse::<f32>().ok());
+        }
+        for invalid in ["", "NaN", "inf", "-inf", "0", "-1", "1.36", "1e30", "broken"] {
+            assert_eq!(parse_ui_scale(invalid), None);
+        }
     }
 
     #[test]

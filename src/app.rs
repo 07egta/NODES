@@ -292,6 +292,12 @@ impl NodesApp {
     ) -> Self {
         let theme_mode = ui_polish::load_theme();
         theme::configure(&cc.egui_ctx, theme_mode);
+        let ui_scale = if screenshot.is_some() {
+            1.
+        } else {
+            ui_polish::load_ui_scale()
+        };
+        cc.egui_ctx.set_zoom_factor(ui_scale);
         let mut project = templates::create(0);
         let mut file_path = None;
         let mut initial_error = None;
@@ -390,7 +396,7 @@ impl NodesApp {
             preview_revision: None,
             last_autosave: Instant::now(),
             recovery,
-            ui_scale: 1.,
+            ui_scale,
             screenshot,
             started: Instant::now(),
             screenshot_requested: false,
@@ -994,25 +1000,28 @@ impl NodesApp {
     }
     /// Writes favourites and recent nodes to the settings file when they change.
     fn persist_shelf_lists(&mut self) {
+        if self.shelf.favorites() == self.saved_lists.0.as_slice()
+            && self.recent.kinds() == self.saved_lists.1.as_slice()
+        {
+            return;
+        }
         let now = (
             self.shelf.favorites().to_vec(),
             self.recent.kinds().to_vec(),
         );
-        if now != self.saved_lists {
-            if now.0 != self.saved_lists.0 {
-                let set: BTreeSet<NodeKind> = now.0.iter().copied().collect();
-                if set != self.favorites {
-                    self.favorites = set;
-                    if let Err(e) = ui_polish::save_favorites(&self.favorites) {
-                        self.notify(e, true);
-                    }
+        if now.0 != self.saved_lists.0 {
+            let set: BTreeSet<NodeKind> = now.0.iter().copied().collect();
+            if set != self.favorites {
+                self.favorites = set;
+                if let Err(e) = ui_polish::save_favorites(&self.favorites) {
+                    self.notify(e, true);
                 }
             }
-            if let Err(e) = node_shelf::save_lists(&now.0, &now.1) {
-                self.notify(e, true);
-            }
-            self.saved_lists = now;
         }
+        if let Err(e) = node_shelf::save_lists(&now.0, &now.1) {
+            self.notify(e, true);
+        }
+        self.saved_lists = now;
     }
     fn group_selected(&mut self) {
         let ids: Vec<_> = self.canvas.selected.iter().copied().collect();
@@ -2908,7 +2917,15 @@ impl NodesApp {
         }
     }
     fn help_dialog(&mut self, ctx: &egui::Context) {
-        match crate::getting_started::show(ctx, &mut self.help_open, &mut self.ui_scale) {
+        let (action, scale_committed) =
+            crate::getting_started::show(ctx, &mut self.help_open, &mut self.ui_scale);
+        if scale_committed
+            && self.screenshot.is_none()
+            && let Err(e) = ui_polish::save_setting_line(&format!("ui_scale={:.2}", self.ui_scale))
+        {
+            self.notify(e, true);
+        }
+        match action {
             Some(crate::getting_started::Action::Examples) => self.template_open = true,
             Some(crate::getting_started::Action::Dictionary) => self.help_window.open_index(),
             Some(crate::getting_started::Action::Shortcuts) => self.shortcuts_open = true,
