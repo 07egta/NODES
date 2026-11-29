@@ -132,7 +132,7 @@ fn main() -> eframe::Result<()> {
         vsync: true,
         ..Default::default()
     };
-    let profile_path = args.iter().position(|arg| arg == "--ui-profile").map(|index| {
+    let profile_path = if let Some(index) = args.iter().position(|arg| arg == "--ui-profile") {
         let Some(path) = args.get(index + 1).map(PathBuf::from) else {
             eprintln!("Usage: --ui-profile new-report.json");
             std::process::exit(2);
@@ -142,8 +142,10 @@ fn main() -> eframe::Result<()> {
             std::process::exit(2);
         }
         ui_profile::start(process_entry);
-        path
-    });
+        Some(path)
+    } else {
+        None
+    };
     let result = eframe::run_native(
         "NODES",
         options,
