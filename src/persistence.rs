@@ -175,8 +175,9 @@ pub fn save_with_backup(path: &Path, project: &Project) -> Result<(), String> {
     project.validate()?;
     if writable_target(path)? {
         let previous = read_project_bytes(path)?;
-        decode_project(&previous)
-            .map_err(|e| format!("既存作品を安全にバックアップできません。別名で保存してください: {e}"))?;
+        decode_project(&previous).map_err(|e| {
+            format!("既存作品を安全にバックアップできません。別名で保存してください: {e}")
+        })?;
         let name = path
             .file_name()
             .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
@@ -311,8 +312,7 @@ pub struct RecoverySlot {
 impl RecoverySlot {
     pub fn new(legacy_path: &Path) -> Result<Self, String> {
         let root = recovery_root(legacy_path);
-        fs::create_dir_all(root)
-            .map_err(|e| format!("自動保存先を作成できませんでした: {e}"))?;
+        fs::create_dir_all(root).map_err(|e| format!("自動保存先を作成できませんでした: {e}"))?;
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -341,17 +341,38 @@ impl RecoverySlot {
         &self.path
     }
 
+    /// Retain one previous validated autosave in the same session. A corrupt
+    /// latest snapshot is not copied over the known-good fallback. Unchanged
+    /// snapshots need no rewrite, which also avoids rotating the fallback.
     pub fn save(&self, project: &Project) -> Result<(), String> {
+        project.validate()?;
+        if writable_target(&self.path)? {
+            let bytes = read_project_bytes(&self.path)?;
+            let previous = decode_project(&bytes)
+                .map_err(|e| format!("既存の復旧ファイルを保持しました: {e}"))?;
+            if previous == *project
+                && same_parameter_bits(&previous.graph, &project.graph)
+                && previous.pan.map(f32::to_bits) == project.pan.map(f32::to_bits)
+                && previous.zoom.to_bits() == project.zoom.to_bits()
+            {
+                return Ok(());
+            }
+            atomic_write(&self.path.with_file_name("previous.morph"), |file| {
+                file.write_all(&bytes)
+            })?;
+        }
         save(&self.path, project)
     }
 
     /// Called only after the corresponding manual save succeeded.
     /// Never remove another session's or the old v1 recovery file.
     pub fn clear(self) -> Result<(), String> {
-        match fs::remove_file(&self.path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("復旧ファイルを削除できませんでした: {e}")),
+        for path in [self.path.clone(), self.path.with_file_name("previous.morph")] {
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("復旧ファイルを削除できませんでした: {e}")),
+            }
         }
         if let Some(directory) = self.path.parent() {
             // No recursive deletion: other files (e.g. interrupted staging
@@ -397,6 +418,7 @@ pub fn list_recovery_paths(legacy_path: &Path) -> Result<Vec<PathBuf>, String> {
                         .is_dir()
                 {
                     add(entry.path().join("recovery.morph"))?;
+                    add(entry.path().join("previous.morph"))?;
                 }
             }
         }
@@ -745,4 +767,32 @@ pub fn export_obj(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
         Ok(())
     })?;
     Ok(report)
+}
+
+#[cfg(test)]
+mod atomic_save_regression {
+    use super::*;
+
+    #[test]
+    fn partial_staging_write_failure_preserves_destination() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-atomic-failure-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let destination = directory.join("project.morph");
+        fs::write(&destination, b"last complete project").unwrap();
+
+        // Flush bytes to the staging file before simulating a write failure.
+        let result = atomic_write(&destination, |file| {
+            file.write_all(&[0u8; 256 * 1024])?;
+            file.flush()?;
+            Err(std::io::Error::other("injected storage failure"))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"last complete project");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
 }
