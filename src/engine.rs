@@ -43,10 +43,43 @@ pub struct Evaluation {
     pub elapsed_ms: f64,
     pub cancelled: bool,
 }
+/// Cache dependency identity. Coordinate bits and revisions occupy distinct
+/// namespaces, so a scalar projection can never alias an ordinary dependency.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InputStamp {
+    Revision(u64),
+    ScalarCoordinate(u64),
+}
+
+fn input_stamp(
+    node: &Node,
+    input: &str,
+    source: NodeId,
+    revisions: &BTreeMap<NodeId, u64>,
+    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+) -> InputStamp {
+    // Only the simple scalar PointComponent contract is proven independent.
+    // Wired axes, transforms, arbitrary trees and errors use full revisions.
+    if node.kind == NodeKind::PointComponent
+        && input == "point"
+        && node.inputs.len() == 1
+        && node.params.len() == 1
+        && let Some(&axis) = node.params.get("axis")
+        && (axis == 0. || axis == 1. || axis == 2.)
+        && let Some(Ok(tree)) = outputs.get(&source)
+        && tree.branches.len() == 1
+        && let Some(values) = tree.branches.get(&[0_u32][..])
+        && let [Value::Point(point)] = values.as_slice()
+    {
+        return InputStamp::ScalarCoordinate(point[axis as usize].to_bits());
+    }
+    InputStamp::Revision(revisions.get(&source).copied().unwrap_or(0))
+}
+
 struct Key {
     kind: NodeKind,
     params: Vec<(String, u64)>,
-    inputs: Vec<(String, NodeId, u64)>,
+    inputs: Vec<(String, NodeId, InputStamp)>,
     /// Script text or cluster-definition fingerprint (empty for ordinary nodes).
     extra: crate::cluster::CacheExtra,
 }
@@ -55,6 +88,7 @@ impl Key {
         &self,
         node: &Node,
         revisions: &BTreeMap<NodeId, u64>,
+        outputs: &BTreeMap<NodeId, Result<Tree, String>>,
         extra: &crate::cluster::CacheExtra,
     ) -> bool {
         self.kind == node.kind
@@ -70,12 +104,15 @@ impl Key {
                 .eq(node
                     .inputs
                     .iter()
-                    .map(|(key, id)| (key, *id, revisions.get(id).copied().unwrap_or(0))))
+                    .map(|(key, id)| {
+                        (key, *id, input_stamp(node, key, *id, revisions, outputs))
+                    }))
     }
 
     fn new(
         node: &Node,
         revisions: &BTreeMap<NodeId, u64>,
+        outputs: &BTreeMap<NodeId, Result<Tree, String>>,
         extra: crate::cluster::CacheExtra,
     ) -> Self {
         Self {
@@ -89,7 +126,13 @@ impl Key {
             inputs: node
                 .inputs
                 .iter()
-                .map(|(key, id)| (key.clone(), *id, revisions.get(id).copied().unwrap_or(0)))
+                .map(|(key, id)| {
+                    (
+                        key.clone(),
+                        *id,
+                        input_stamp(node, key, *id, revisions, outputs),
+                    )
+                })
                 .collect(),
             extra,
         }
@@ -173,6 +216,26 @@ impl Evaluator {
     }
 
     pub fn evaluate(&mut self, graph: &Graph, cancel: &(dyn Fn() -> bool + Sync)) -> Evaluation {
+        self.evaluate_impl(graph, None, cancel)
+    }
+
+    /// Evaluate only the upstream closure of already validated target IDs.
+    /// Retain cache entries for unvisited nodes of the full graph.
+    pub(crate) fn evaluate_targets(
+        &mut self,
+        graph: &Graph,
+        targets: &BTreeSet<NodeId>,
+        cancel: &(dyn Fn() -> bool + Sync),
+    ) -> Evaluation {
+        self.evaluate_impl(graph, Some(targets), cancel)
+    }
+
+    fn evaluate_impl(
+        &mut self,
+        graph: &Graph,
+        targets: Option<&BTreeSet<NodeId>>,
+        cancel: &(dyn Fn() -> bool + Sync),
+    ) -> Evaluation {
         let start = Instant::now();
         let mut out = Evaluation::default();
         // Latch cancellation: a one-shot callback must not become a cached node error.
@@ -188,7 +251,7 @@ impl Evaluator {
             out.elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
             return out;
         }
-        let order = match graph.topological_nodes() {
+        let mut order = match graph.topological_nodes() {
             Ok(o) => o,
             Err(e) => {
                 for n in &graph.nodes {
@@ -208,6 +271,22 @@ impl Evaluator {
             .collect();
         for id in removed {
             self.remove_cached(id);
+        }
+        // Reverse topological traversal is iterative even for deep chains.
+        // Validate the complete graph above, before excluding unrelated nodes.
+        if let Some(targets) = targets {
+            let mut needed = targets.clone();
+            for node in order.iter().rev() {
+                if stop() {
+                    out.cancelled = true;
+                    out.elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
+                    return out;
+                }
+                if needed.contains(&node.id) {
+                    needed.extend(node.inputs.values().copied());
+                }
+            }
+            order.retain(|node| needed.contains(&node.id));
         }
         self.cluster_keys.begin(graph);
         let threads = if graph.nodes.len() >= PARALLEL_MIN_NODES {
@@ -246,12 +325,12 @@ impl Evaluator {
                 let hit = self
                     .cache
                     .get(&id)
-                    .filter(|c| c.key.matches(node, &revisions, &extra))
+                    .filter(|c| c.key.matches(node, &revisions, &out.outputs, &extra))
                     .map(|c| (c.result.clone(), c.revision, c.weight));
                 let key = if hit.is_some() {
                     None
                 } else {
-                    Some(Key::new(node, &revisions, extra))
+                    Some(Key::new(node, &revisions, &out.outputs, extra))
                 };
                 slots.push(Slot {
                     id,
