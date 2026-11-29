@@ -322,10 +322,13 @@ fn weave(
 ) -> Result<Vec<Value>, String> {
     let mut order = Vec::with_capacity(pattern.len());
     for v in pattern {
-        match v.number()?.round() {
-            x if x == 0. => order.push(0usize),
-            x if x == 1. => order.push(1usize),
-            _ => return Err("パターンは 0（A）か 1（B）にしてください。".into()),
+        let x = v.number()?.round();
+        if x == 0. {
+            order.push(0usize);
+        } else if x == 1. {
+            order.push(1usize);
+        } else {
+            return Err("パターンは 0（A）か 1（B）にしてください。".into());
         }
     }
     if order.is_empty() {
@@ -337,7 +340,7 @@ fn weave(
     let mut step = 0usize;
     let mut stalled = 0usize;
     while taken_a < a.len() || taken_b < b.len() {
-        if step % 256 == 0 {
+        if step.is_multiple_of(256) {
             cancelled(stop)?;
         }
         let side = order.get(step % order.len()).copied().unwrap_or(0);
@@ -431,7 +434,7 @@ pub fn run_list(
             let want_true = setting(lists, 2)? == 0.;
             let mut out = Vec::new();
             for (index, item) in first.iter().enumerate() {
-                if index % 1024 == 0 {
+                if index.is_multiple_of(1024) {
                     cancelled(stop)?;
                 }
                 if (pattern_at(&pattern, index) != 0) == want_true {
@@ -448,7 +451,7 @@ pub fn run_list(
             let output = setting(lists, 2)?.round() as i64;
             let mut out = Vec::new();
             for (index, item) in first.iter().enumerate() {
-                if index % 1024 == 0 {
+                if index.is_multiple_of(1024) {
                     cancelled(stop)?;
                 }
                 if pattern_at(&pattern, index) == output {
@@ -462,7 +465,7 @@ pub fn run_list(
             let mut out: Vec<Value> = Vec::new();
             let mut last = None;
             for (index, item) in first.iter().enumerate() {
-                if index % 1024 == 0 {
+                if index.is_multiple_of(1024) {
                     cancelled(stop)?;
                 }
                 let key = set_key(item)?;
@@ -503,7 +506,7 @@ pub fn run_list(
             }
             let mut out = Vec::with_capacity(first.len());
             for (index, item) in first.iter().enumerate() {
-                if index % 1024 == 0 {
+                if index.is_multiple_of(1024) {
                     cancelled(stop)?;
                 }
                 let replacement = table
@@ -882,7 +885,7 @@ mod tests {
             Ok(t.clone())
         );
         assert_eq!(
-            run(K::TreeReverseBranches, &[t.clone()]),
+            run(K::TreeReverseBranches, std::slice::from_ref(&t)),
             Ok(tree(&[(&[0], &[3., 4.]), (&[1], &[]), (&[2], &[1.])]))
         );
         assert_eq!(
