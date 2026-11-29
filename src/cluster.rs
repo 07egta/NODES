@@ -270,6 +270,24 @@ pub fn port_default(def: &ClusterDef, port: &ClusterPort) -> Option<f64> {
         .then_some(default)
 }
 
+/// Whether a reserved cluster input is actually exposed by its definition.
+pub(crate) fn has_input_slot(def: &ClusterDef, key: &str) -> bool {
+    CLUSTER_INPUTS
+        .iter()
+        .take(def.inputs.len())
+        .any(|spec| spec.key == key)
+}
+
+fn validate_instance_wires(node: &Node, def: &ClusterDef) -> Result<(), String> {
+    if node.inputs.keys().any(|key| !has_input_slot(def, key)) {
+        return Err(format!(
+            "「{}」に存在しないまとめノード入力への接続があります。",
+            node.name
+        ));
+    }
+    Ok(())
+}
+
 fn eval_cluster_node(
     defs: &[ClusterDef],
     node: &Node,
@@ -288,6 +306,7 @@ fn eval_cluster_node(
         .cluster
         .ok_or("このまとめノードには定義がありません。")?;
     let def = find(defs, id).ok_or("まとめノードの定義が見つかりません。")?;
+    validate_instance_wires(node, def)?;
     if stack.contains(&id) {
         return Err("まとめノードが自分自身を含んでいます（循環）。".into());
     }
@@ -460,9 +479,9 @@ fn check_nodes(nodes: &[Node], defs: &[ClusterDef]) -> Result<(), String> {
             let id = node
                 .cluster
                 .ok_or_else(|| format!("「{}」に部品の定義がありません。", node.name))?;
-            if find(defs, id).is_none() {
-                return Err(format!("「{}」の部品の定義が見つかりません。", node.name));
-            }
+            let def = find(defs, id)
+                .ok_or_else(|| format!("「{}」の部品の定義が見つかりません。", node.name))?;
+            validate_instance_wires(node, def)?;
         }
     }
     Ok(())

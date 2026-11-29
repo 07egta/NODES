@@ -790,6 +790,10 @@ pub(crate) fn checked_tree(tree: Tree, cancel: &dyn Fn() -> bool) -> Result<Tree
     if tree.item_count() > MAX_ITEMS || tree.weight() > MAX_TOTAL_WEIGHT / 2 {
         return Err("生成データが上限を超えました。分割数や配列の個数を減らしてください。".into());
     }
+    for path in tree.branches.keys() {
+        cancelled(cancel)?;
+        dt::validate_path(path)?;
+    }
     for value in tree.branches.values().flatten() {
         cancelled(cancel)?;
         match value {
@@ -2201,6 +2205,18 @@ mod tests {
             })
             .sum::<f64>();
         assert!(v > 0., "negative volume {v}");
+    }
+
+    #[test]
+    fn checked_outputs_reject_invalid_paths_even_without_a_tree_transform() {
+        for path in [vec![], vec![i32::MAX as u32 + 1], vec![0; 33]] {
+            let tree = Tree {
+                branches: BTreeMap::from([(path, vec![Value::Number(1.)])]),
+            };
+            assert!(checked_tree(tree, &|| false).is_err());
+        }
+        assert!(checked_tree(Tree::default(), &|| false).is_ok());
+        assert!(checked_tree(Tree::single(Value::Number(1.)), &|| false).is_ok());
     }
 
     #[test]

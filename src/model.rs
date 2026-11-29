@@ -2071,6 +2071,17 @@ impl Graph {
             .output;
         let node = self.node(to).ok_or("接続先が見つかりません。")?;
         let input = node.kind.canonical_input_key(input);
+        // Cluster specs reserve eight slots, but a definition may expose fewer.
+        // Inner graphs have no local definitions; validate their slots against
+        // the enclosing definition table in cluster::validate_graph.
+        if node.kind == NodeKind::Cluster
+            && let Some(def) = node
+                .cluster
+                .and_then(|id| self.clusters.iter().find(|def| def.id == id))
+            && !crate::cluster::has_input_slot(def, input)
+        {
+            return Err("まとめノードに存在しない入力です。".into());
+        }
         let target = node
             .kind
             .spec()
