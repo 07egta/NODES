@@ -301,13 +301,8 @@ mod tests {
     #[test]
     fn bilinear_interior_and_boundary() {
         let s = Surface::nurbs(
-            NurbsSurface::bilinear(
-                [0., 0., 0.],
-                [0., 10., 0.],
-                [10., 0., 0.],
-                [10., 10., 0.],
-            )
-            .unwrap(),
+            NurbsSurface::bilinear([0., 0., 0.], [0., 10., 0.], [10., 0., 0.], [10., 10., 0.])
+                .unwrap(),
         );
         near(
             s.closest_point([2.3, 7.1, 5.], &|| false).unwrap(),
@@ -361,7 +356,11 @@ mod tests {
     fn cancel_and_invalid_point() {
         let surface = Surface::nurbs(NurbsSurface::panel(40., 30., 12.).unwrap());
         assert!(surface.closest_point([0.; 3], &|| true).is_err());
-        assert!(surface.closest_point([f64::NAN, 0., 0.], &|| false).is_err());
+        assert!(
+            surface
+                .closest_point([f64::NAN, 0., 0.], &|| false)
+                .is_err()
+        );
         let calls = std::cell::Cell::new(0);
         let stop = || {
             calls.set(calls.get() + 1);
