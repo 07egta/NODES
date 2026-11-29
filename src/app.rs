@@ -3102,8 +3102,8 @@ impl NodesApp {
         }
         let result = (|| {
             if self.recovery_slot.is_none() {
-                let legacy_path = recovery_path()
-                    .ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
+                let legacy_path =
+                    recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
                 self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
             }
             self.recovery_slot
