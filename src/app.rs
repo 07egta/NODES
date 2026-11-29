@@ -2005,7 +2005,8 @@ impl NodesApp {
                                 let before = value.to_bits();
                                 parameter_editor(ui, &mut value, input)
                                     .on_hover_text("数式入力: pi/4, 20*3, sin(30deg)");
-                                if ui.small_button("↺").on_hover_text("既定値に戻す").clicked() {
+                                if ui.small_button("↺").on_hover_text("既定値に戻す").clicked()
+                                {
                                     value = default;
                                 }
                                 if value.to_bits() != before {
