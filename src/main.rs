@@ -18,12 +18,14 @@ mod stl_export_ui;
 mod theme;
 mod tutorial;
 mod ui_polish;
+mod ui_profile;
 mod viewport;
 
 use nodes::{engine::Evaluator, model::NodeKind, persistence, templates};
 use std::path::{Path, PathBuf};
 
 fn main() -> eframe::Result<()> {
+    let process_entry = std::time::Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "--node-catalog") {
         match serde_json::to_string_pretty(&nodes::graph_api::catalog()) {
@@ -130,11 +132,32 @@ fn main() -> eframe::Result<()> {
         vsync: true,
         ..Default::default()
     };
-    eframe::run_native(
+    let profile_path = args.iter().position(|arg| arg == "--ui-profile").map(|index| {
+        let Some(path) = args.get(index + 1).map(PathBuf::from) else {
+            eprintln!("Usage: --ui-profile new-report.json");
+            std::process::exit(2);
+        };
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") || path.exists() {
+            eprintln!("UI profile needs a new .json output path");
+            std::process::exit(2);
+        }
+        ui_profile::start(process_entry);
+        path
+    });
+    let result = eframe::run_native(
         "NODES",
         options,
         Box::new(move |cc| Ok(Box::new(app::NodesApp::new(cc, open_file, screenshot)))),
-    )
+    );
+    if let Some(path) = profile_path
+        && let Err(error) = ui_profile::finish(&path)
+    {
+        eprintln!("UI profile: {error}");
+        if result.is_ok() {
+            std::process::exit(1);
+        }
+    }
+    result
 }
 
 fn icon() -> eframe::egui::IconData {
