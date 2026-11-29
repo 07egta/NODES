@@ -50,10 +50,7 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
-    if matches!(
-        command,
-        Some("--inspect-ghx" | "--convert-ghx")
-    ) {
+    if matches!(command, Some("--inspect-ghx" | "--convert-ghx")) {
         let result = match (args.get(1), args.get(2), args.len()) {
             (Some(input), Some(output), 3) if command == Some("--inspect-ghx") => {
                 nodes::ghx::inspect_file(Path::new(input), Path::new(output))
