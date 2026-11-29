@@ -394,7 +394,12 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             .to_str()
             .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
             .and_then(|value| value.parse::<u64>().ok())
-            .ok_or_else(|| problem("usage", "Timeout must be an unsigned integer in milliseconds."))?;
+            .ok_or_else(|| {
+                problem(
+                    "usage",
+                    "Timeout must be an unsigned integer in milliseconds.",
+                )
+            })?;
         (&arguments[..1], Some(Duration::from_millis(milliseconds)))
     } else {
         (arguments, None)
