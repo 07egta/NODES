@@ -14,6 +14,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 const CLI_VERSION: u32 = 1;
 // The graph API independently enforces the same request limit.
@@ -26,6 +27,7 @@ Usage:
   nodes-cli catalog
   nodes-cli validate PROJECT.morph
   nodes-cli evaluate PROJECT.morph
+  nodes-cli evaluate PROJECT.morph --timeout-ms MILLISECONDS
   nodes-cli diagnose PROJECT.morph
   nodes-cli diff BEFORE.morph AFTER.morph
   nodes-cli diff-content BEFORE.morph AFTER.morph
@@ -130,7 +132,16 @@ fn protect_request(request: &Path, destination: &Path) -> Result<(), CliError> {
 }
 
 fn checked_evaluate(project: &Project) -> Result<Evaluation, CliError> {
-    let result = graph_api::evaluate(&project.graph, &|| false)
+    checked_evaluate_with_budget(project, None)
+}
+
+fn checked_evaluate_with_budget(
+    project: &Project,
+    budget: Option<Duration>,
+) -> Result<Evaluation, CliError> {
+    let start = Instant::now();
+    let expired = || budget.is_some_and(|limit| start.elapsed() >= limit);
+    let result = graph_api::evaluate(&project.graph, &expired)
         .map_err(|message| problem("invalid_graph", message))?;
     let mut errors = Vec::new();
     for node in &project.graph.nodes {
@@ -145,9 +156,11 @@ fn checked_evaluate(project: &Project) -> Result<Evaluation, CliError> {
             "message": message.chars().take(MAX_ERROR_CHARS).collect::<String>()
         }));
     }
-    if result.cancelled || !errors.is_empty() {
+    if expired() || result.cancelled || !errors.is_empty() {
         return Err(CliError {
-            code: if result.cancelled {
+            code: if expired() {
+                "evaluation_timeout"
+            } else if result.cancelled {
                 "evaluation_cancelled"
             } else {
                 "evaluation_failed"
@@ -373,6 +386,19 @@ fn export_stl(project_path: &Path, destination: &Path) -> Result<Json, CliError>
 }
 
 fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
+    let (arguments, budget) = if command == "evaluate" && arguments.len() == 3 {
+        if arguments[1].to_str() != Some("--timeout-ms") {
+            return Err(problem("usage", "Expected --timeout-ms MILLISECONDS."));
+        }
+        let milliseconds = arguments[2]
+            .to_str()
+            .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|value| value.parse::<u64>().ok())
+            .ok_or_else(|| problem("usage", "Timeout must be an unsigned integer in milliseconds."))?;
+        (&arguments[..1], Some(Duration::from_millis(milliseconds)))
+    } else {
+        (arguments, None)
+    };
     let expected = match command {
         "catalog" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
@@ -395,7 +421,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         }
         "evaluate" => {
             let project = load_project(Path::new(&arguments[0]))?;
-            let evaluation = checked_evaluate(&project)?;
+            let evaluation = checked_evaluate_with_budget(&project, budget)?;
             Ok(
                 json!({"project": project_summary(&project), "evaluation": evaluation_summary(&project, &evaluation)}),
             )
