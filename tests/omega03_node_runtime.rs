@@ -159,9 +159,9 @@ fn check_upstream_errors(graph: &Graph, id: NodeId, evaluator: &mut Evaluator) -
     let mut inputs = BTreeMap::new();
     for (index, spec) in original.kind.spec().inputs.iter().enumerate() {
         let source = original.inputs[spec.key];
-        let tree = evaluated.outputs[&source]
-            .as_ref()
-            .unwrap_or_else(|error| panic!("fixture for {:?}/{}: {error}", original.kind, spec.key));
+        let tree = evaluated.outputs[&source].as_ref().unwrap_or_else(|error| {
+            panic!("fixture for {:?}/{}: {error}", original.kind, spec.key)
+        });
         // Unique synthetic sources isolate each port even if the graph shares a wire.
         let virtual_id = u64::MAX - index as u64;
         node.inputs.insert(spec.key.into(), virtual_id);
