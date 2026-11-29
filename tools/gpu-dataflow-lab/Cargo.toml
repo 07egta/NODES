@@ -1,0 +1,22 @@
+[package]
+name = "nodes-gpu-dataflow-lab"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+license = "MIT OR Apache-2.0"
+
+# Opt-in workspace: do not change the desktop dependencies or startup.
+[workspace]
+
+[features]
+default = ["gpu"]
+gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+
+[dependencies]
+wgpu = { version = "=27.0.1", default-features = false, features = ["std", "dx12", "vulkan", "metal", "wgsl", "parking_lot"], optional = true }
+pollster = { version = "=0.4.0", optional = true }
+bytemuck = { version = "=1.25.2", optional = true }
+
+[dev-dependencies]
+naga = { version = "27.0", features = ["wgsl-in"] }
