@@ -501,9 +501,24 @@ pub fn match_reference(
         check_reference_cancel(cancel)?;
         let mut matches = ItemMatches::new(&m.lists, mode, remaining)?;
         remaining -= matches.cardinality();
-        total_weight = total_weight.saturating_add((m.path.len() + 1).saturating_mul(inputs.len()));
-        if total_weight > MAX_TOTAL_WEIGHT {
-            return Err("クロス参照が大きすぎます。".into());
+        // Reject this branch before expanding repeated geometry or tuples.
+        // Every stream has the same paths and cardinality, but different weights.
+        for (builder, list) in builders.iter().zip(&m.lists) {
+            let weight = (m.path.len() + 1).saturating_add(reference_weight(
+                list,
+                mode,
+                matches.cardinality(),
+            ));
+            if builder.weight.saturating_add(weight) > MAX_TOTAL_WEIGHT / 2 {
+                return Err("データツリーが容量の上限を超えました。".into());
+            }
+            total_weight = total_weight.saturating_add(weight);
+            if total_weight > MAX_TOTAL_WEIGHT {
+                return Err(match mode {
+                    MatchMode::Cross => "クロス参照が大きすぎます。".into(),
+                    _ => "データ照合が大きすぎます。".into(),
+                });
+            }
         }
         for b in &mut builders {
             b.append(m.path.clone(), &[])?;
@@ -512,16 +527,33 @@ pub fn match_reference(
         while matches.next_into(&mut args) {
             check_reference_cancel(cancel)?;
             for (b, v) in builders.iter_mut().zip(args.iter().copied()) {
-                total_weight = total_weight.saturating_add(v.weight());
-                if total_weight > MAX_TOTAL_WEIGHT {
-                    return Err("クロス参照が大きすぎます。".into());
-                }
                 b.append(m.path.clone(), std::slice::from_ref(v))?;
             }
         }
     }
     check_reference_cancel(cancel)?;
     Ok(builders.into_iter().map(Builder::finish).collect())
+}
+
+/// Logical item weight of one expanded stream without enumerating tuples.
+/// For Cross, every original item occurs cardinality / list.len() times.
+fn reference_weight(list: &[Value], mode: MatchMode, cardinality: usize) -> usize {
+    if cardinality == 0 || list.is_empty() {
+        return 0;
+    }
+    let sum = list
+        .iter()
+        .take(cardinality)
+        .fold(0usize, |sum, value| sum.saturating_add(value.weight()));
+    match mode {
+        MatchMode::Shortest => sum,
+        MatchMode::Longest => sum.saturating_add(
+            list.last()
+                .map_or(0, Value::weight)
+                .saturating_mul(cardinality.saturating_sub(list.len())),
+        ),
+        MatchMode::Cross => sum.saturating_mul(cardinality / list.len()),
+    }
 }
 
 fn check_reference_cancel(cancel: &dyn Fn() -> bool) -> Result<(), String> {
