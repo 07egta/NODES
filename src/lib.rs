@@ -23,6 +23,7 @@ pub mod gh_maths;
 pub mod gh_nodes;
 pub mod ghx;
 pub mod graph_api;
+mod implicit_fields;
 pub mod import;
 pub mod kernel_bridge;
 pub mod kernel_ops;

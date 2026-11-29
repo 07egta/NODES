@@ -1453,15 +1453,15 @@ fn has_directed(t: [u32; 3], a: u32, b: u32) -> bool {
 
 /// Regular grid of signed values. Planes sit half a step outside and inside the box
 /// faces, so the box faces fall between planes and no grid point lies on them.
-struct Lattice {
-    origin: [f64; 3],
-    step: [f64; 3],
-    dims: [usize; 3],
-    values: Vec<f64>,
+pub(crate) struct Lattice {
+    pub(crate) origin: [f64; 3],
+    pub(crate) step: [f64; 3],
+    pub(crate) dims: [usize; 3],
+    pub(crate) values: Vec<f64>,
 }
 
 impl Lattice {
-    fn point_at(&self, i: usize, j: usize, l: usize) -> [f64; 3] {
+    pub(crate) fn point_at(&self, i: usize, j: usize, l: usize) -> [f64; 3] {
         [
             self.origin[0] + (i as f64 - 0.5) * self.step[0],
             self.origin[1] + (j as f64 - 0.5) * self.step[1],
@@ -1472,7 +1472,7 @@ impl Lattice {
         let (nx, ny) = (self.dims[0], self.dims[1]);
         self.point_at(id % nx, (id / nx) % ny, id / (nx * ny))
     }
-    fn index(&self, i: usize, j: usize, l: usize) -> usize {
+    pub(crate) fn index(&self, i: usize, j: usize, l: usize) -> usize {
         (l * self.dims[1] + j) * self.dims[0] + i
     }
     fn value(&self, id: usize) -> f64 {
@@ -1482,7 +1482,7 @@ impl Lattice {
 
 /// Corner offsets of a cube, and six tetrahedra that share the main diagonal 0-6. Every
 /// cube uses the same diagonal, so neighbouring cubes agree on their shared faces.
-const CUBE_CORNERS: [[usize; 3]; 8] = [
+pub(crate) const CUBE_CORNERS: [[usize; 3]; 8] = [
     [0, 0, 0],
     [1, 0, 0],
     [1, 1, 0],
@@ -1492,7 +1492,7 @@ const CUBE_CORNERS: [[usize; 3]; 8] = [
     [1, 1, 1],
     [0, 1, 1],
 ];
-const CUBE_TETS: [[usize; 4]; 6] = [
+pub(crate) const CUBE_TETS: [[usize; 4]; 6] = [
     [0, 1, 2, 6],
     [0, 2, 3, 6],
     [0, 3, 7, 6],
@@ -1575,7 +1575,7 @@ fn gyroid(
 }
 
 /// Marching tetrahedra on one tetrahedron. Inside means a negative value.
-fn march_tet(
+pub(crate) fn march_tet(
     lattice: &Lattice,
     mesh: &mut Mesh,
     ids: &mut HashMap<(usize, usize), u32>,

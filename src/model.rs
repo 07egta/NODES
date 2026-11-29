@@ -754,6 +754,9 @@ pub enum NodeKind {
     ProjectPlane,
     ProjectAlongPlane,
     BoxMapAxisAligned,
+    // Implicit fields: graded TPMS and signed-distance blends (append-only IDs).
+    TpmsLattice,
+    ImplicitBlend,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1339,6 +1342,8 @@ impl NodeKind {
             Self::ProjectPlane,
             Self::ProjectAlongPlane,
             Self::BoxMapAxisAligned,
+            Self::TpmsLattice,
+            Self::ImplicitBlend,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -1998,6 +2003,7 @@ impl NodeKind {
             | Self::MeshBedFit
             | Self::MeshCompact
             | Self::MeshNonManifold => crate::mesh_fabrication::spec(self),
+            other if crate::implicit_fields::is_kind(other) => crate::implicit_fields::spec(other),
             other if crate::mathematical_surfaces::is_kind(other) => {
                 crate::mathematical_surfaces::spec(other)
             }
