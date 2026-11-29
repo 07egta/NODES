@@ -456,9 +456,8 @@ pub fn place(mesh: &mut Mesh, scale: f64, center: bool, bed: bool) -> Result<(),
     if bed {
         offset[2] = -low[2];
     }
-    let transform = |point: [f64; 3]| {
-        std::array::from_fn::<_, 3, _>(|axis| point[axis] * scale + offset[axis])
-    };
+    let transform =
+        |point: [f64; 3]| std::array::from_fn::<_, 3, _>(|axis| point[axis] * scale + offset[axis]);
     if !mesh.vertices.iter().all(|&point| {
         transform(point)
             .iter()
@@ -497,12 +496,18 @@ mod security_tests {
             "solid x\nfacet normal 0 0 1\nouter loop\n{vertices}endloop\nendfacet\nendsolid x\n"
         );
         assert_eq!(
-            parse_stl(valid.as_bytes(), &|| false).unwrap().triangles.len(),
+            parse_stl(valid.as_bytes(), &|| false)
+                .unwrap()
+                .triangles
+                .len(),
             1
         );
         let second = format!("{valid}{valid}");
         assert_eq!(
-            parse_stl(second.as_bytes(), &|| false).unwrap().triangles.len(),
+            parse_stl(second.as_bytes(), &|| false)
+                .unwrap()
+                .triangles
+                .len(),
             2
         );
         for malformed in [
