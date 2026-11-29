@@ -96,6 +96,35 @@ impl Key {
     }
 }
 
+// Reuse a dependency revision only when equality is exact. Derived PartialEq
+// treats +0.0 and -0.0 as equal; downstream numeric operations can distinguish
+// them. Geometry payloads are shared and immutable, so pointer identity is
+// sufficient; never perform expensive or approximate deep geometry comparisons.
+fn same_output(a: &Tree, b: &Tree) -> bool {
+    a.branches.len() == b.branches.len()
+        && a.branches
+            .iter()
+            .zip(&b.branches)
+            .all(|((pa, va), (pb, vb))| {
+                pa == pb
+                    && va.len() == vb.len()
+                    && va.iter().zip(vb).all(|(a, b)| match (a, b) {
+                        (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+                        (Value::Point(a), Value::Point(b)) => {
+                            a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
+                        }
+                        (Value::Curve(a), Value::Curve(b)) => Arc::ptr_eq(a, b),
+                        (Value::Mesh(a), Value::Mesh(b)) => Arc::ptr_eq(a, b),
+                        (Value::Surface(a), Value::Surface(b)) => Arc::ptr_eq(a, b),
+                        (Value::Solid(a), Value::Solid(b)) => Arc::ptr_eq(a, b),
+                        (Value::Brep(a), Value::Brep(b)) => Arc::ptr_eq(a, b),
+                        (Value::Cage(a), Value::Cage(b)) => Arc::ptr_eq(a, b),
+                        (Value::Gcode(a), Value::Gcode(b)) => Arc::ptr_eq(a, b),
+                        _ => false,
+                    })
+            })
+}
+
 struct Cache {
     key: Key,
     revision: u64,
@@ -302,9 +331,25 @@ impl Evaluator {
                 let (result, revision, is_cached, weight) = match (slot.hit, slot.fresh) {
                     (Some((r, rev, weight)), _) => (r, rev, true, weight),
                     (None, Some(r)) => {
-                        self.revision = self.revision.wrapping_add(1).max(1);
                         let weight = r.as_ref().map(Tree::weight).unwrap_or(0);
-                        (r, self.revision, false, weight)
+                        // A changed input does not necessarily change the output (e.g.
+                        // multiplication by zero). Keep the old dependency revision
+                        // when the complete successful result is exactly unchanged.
+                        // Errors, evicted entries and new geometry remain conservative.
+                        let unchanged = self.cache.get(&id).and_then(|old| {
+                            if old.weight != weight {
+                                return None;
+                            }
+                            match (&old.result, &r) {
+                                (Ok(a), Ok(b)) if same_output(a, b) => Some(old.revision),
+                                _ => None,
+                            }
+                        });
+                        let revision = unchanged.unwrap_or_else(|| {
+                            self.revision = self.revision.wrapping_add(1).max(1);
+                            self.revision
+                        });
+                        (r, revision, false, weight)
                     }
                     (None, None) => {
                         out.cancelled = true;
@@ -669,15 +714,20 @@ pub(crate) fn evaluate_node(
                 crate::nurbs_nodes::run_list(node.kind, &lists, cancel)?
             } else if crate::nodes_shape::is_list_kind(node.kind) {
                 crate::nodes_shape::run_list(node.kind, &lists, cancel)?
+            } else if crate::gh_gaps2::is_list_kind(node.kind) {
+                crate::gh_gaps2::run_list(node.kind, &lists, cancel)?
+            } else if crate::gh_maths::is_list_kind(node.kind) {
+                crate::gh_maths::run_list(node.kind, &lists, cancel)?
             } else if curve_list {
                 crate::curve_nodes::run_list(node.kind, &lists, cancel)?
             } else if list_kind {
                 crate::gh_nodes::run_list(node.kind, &lists, cancel)?
             } else {
-                let matches =
+                let mut matches =
                     dt::ItemMatches::new(&lists, item_mode, MAX_ITEMS.saturating_sub(total_items))?;
                 let mut values = Vec::new();
-                for args in matches {
+                let mut args = Vec::with_capacity(lists.len());
+                while matches.next_into(&mut args) {
                     cancelled(cancel)?;
                     preflight_run(
                         node.kind,
@@ -818,6 +868,7 @@ fn preflight_run(
         k if crate::bio_patterns::is_kind(k) => crate::bio_patterns::estimate(k, args)?,
         k if crate::genesis::is_kind(k) => crate::genesis::estimate(k, args)?,
         k if crate::nodes_shape::is_kind(k) => crate::nodes_shape::estimate(k, args)?,
+        k if crate::mechanism_nodes::is_kind(k) => crate::mechanism_nodes::estimate(k, args)?,
         _ => (0, 1),
     };
     if weight > remaining_weight || items > remaining_items {
@@ -880,10 +931,13 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         }
         k if crate::curve_nodes::is_curve_kind(k) => crate::curve_nodes::run_item(k, a, cancel),
         k if crate::gh_gaps::is_kind(k) => crate::gh_gaps::run_item(k, a, cancel),
+        k if crate::gh_gaps2::is_item_kind(k) => crate::gh_gaps2::run_item(k, a, cancel),
+        k if crate::gh_maths::is_item_kind(k) => crate::gh_maths::run_item(k, a, cancel),
         k if crate::nurbs_nodes::is_kind(k) => crate::nurbs_nodes::run(k, a, cancel),
         k if crate::bio_patterns::is_kind(k) => crate::bio_patterns::run_item(k, a, cancel),
         k if crate::matter::is_kind(k) => crate::matter::run(k, a, cancel),
         k if crate::physics_nodes::is_item_kind(k) => crate::physics_nodes::run_item(k, a, cancel),
+        k if crate::mechanism_nodes::is_kind(k) => crate::mechanism_nodes::run(k, a, cancel),
         GenesisScopes | GenesisScopeIds | GenesisRelief => {
             crate::genesis::run_item(kind, a, cancel)
         }
@@ -1215,10 +1269,9 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         RectGrid | TriangularGrid | HexGrid | RadialGrid | HexPanels | TriPanels | Voronoi2d
         | ConvexHull2d | ClosestPoint | MultiAttractor | CurveAttractor | GridArray
         | PointArray | Rotate3d | Shear | Taper | FractalTree | CylinderWrap | Delaunay2d
-        | PopulateMesh | CurveArray | NoiseField | LifeGrid | TruchetPattern | AsanohaPattern
-        | ShippoPattern | PowerDiagram2d | LloydRelax2d => {
-            crate::generative::run_item(kind, a, cancel)
-        }
+        | PopulateMesh | CurveArray | NoiseField | LifeGrid | ShapeMorph | InsetCell
+        | MeshFacePanels | TruchetPattern | AsanohaPattern | ShippoPattern | PowerDiagram2d
+        | LloydRelax2d => crate::generative::run_item(kind, a, cancel),
         Random | Populate | Noise | NoiseDeform | Shell | OverhangCheck | Distance
         | PointComponent => crate::gh_nodes::run_item(kind, a, cancel),
         ArcCurve | Polyline | SmoothCurve | OffsetCurve | PointOnCurve | DivideCurve | Pipe
