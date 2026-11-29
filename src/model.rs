@@ -710,6 +710,10 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Explicit mesh-only GPU preparation; appended to preserve saved identifiers.
+    MeshGpuVertexFetch,
+    MeshGpuCacheOptimize,
+    MeshGpuCacheMissRatio,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1253,6 +1257,9 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::MeshGpuVertexFetch,
+            Self::MeshGpuCacheOptimize,
+            Self::MeshGpuCacheMissRatio,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {

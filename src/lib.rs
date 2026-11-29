@@ -31,6 +31,7 @@ pub mod matter;
 pub mod mechanism_nodes;
 pub mod mesh_fabrication;
 pub mod mesh_geometry_checks;
+pub mod mesh_gpu;
 pub mod mesh_tools;
 pub mod model;
 pub mod multiscale;
