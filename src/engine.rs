@@ -102,24 +102,27 @@ impl Key {
 // sufficient; never perform expensive or approximate deep geometry comparisons.
 fn same_output(a: &Tree, b: &Tree) -> bool {
     a.branches.len() == b.branches.len()
-        && a.branches.iter().zip(&b.branches).all(|((pa, va), (pb, vb))| {
-            pa == pb
-                && va.len() == vb.len()
-                && va.iter().zip(vb).all(|(a, b)| match (a, b) {
-                    (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
-                    (Value::Point(a), Value::Point(b)) => {
-                        a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
-                    }
-                    (Value::Curve(a), Value::Curve(b)) => Arc::ptr_eq(a, b),
-                    (Value::Mesh(a), Value::Mesh(b)) => Arc::ptr_eq(a, b),
-                    (Value::Surface(a), Value::Surface(b)) => Arc::ptr_eq(a, b),
-                    (Value::Solid(a), Value::Solid(b)) => Arc::ptr_eq(a, b),
-                    (Value::Brep(a), Value::Brep(b)) => Arc::ptr_eq(a, b),
-                    (Value::Cage(a), Value::Cage(b)) => Arc::ptr_eq(a, b),
-                    (Value::Gcode(a), Value::Gcode(b)) => Arc::ptr_eq(a, b),
-                    _ => false,
-                })
-        })
+        && a.branches
+            .iter()
+            .zip(&b.branches)
+            .all(|((pa, va), (pb, vb))| {
+                pa == pb
+                    && va.len() == vb.len()
+                    && va.iter().zip(vb).all(|(a, b)| match (a, b) {
+                        (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+                        (Value::Point(a), Value::Point(b)) => {
+                            a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
+                        }
+                        (Value::Curve(a), Value::Curve(b)) => Arc::ptr_eq(a, b),
+                        (Value::Mesh(a), Value::Mesh(b)) => Arc::ptr_eq(a, b),
+                        (Value::Surface(a), Value::Surface(b)) => Arc::ptr_eq(a, b),
+                        (Value::Solid(a), Value::Solid(b)) => Arc::ptr_eq(a, b),
+                        (Value::Brep(a), Value::Brep(b)) => Arc::ptr_eq(a, b),
+                        (Value::Cage(a), Value::Cage(b)) => Arc::ptr_eq(a, b),
+                        (Value::Gcode(a), Value::Gcode(b)) => Arc::ptr_eq(a, b),
+                        _ => false,
+                    })
+            })
 }
 
 struct Cache {
