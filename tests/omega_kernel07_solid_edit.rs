@@ -60,15 +60,20 @@ fn new_nodes_are_registered_and_list_contract_is_explicit() {
         assert!(nurbs_nodes::is_kind(kind));
         assert_ne!(kind.spec().label, "不明なノード");
     }
-    assert_eq!(for_input(K::ExactFilletEach, 0), Some(InputAccess::SingleItem));
+    assert_eq!(
+        for_input(K::ExactFilletEach, 0),
+        Some(InputAccess::SingleItem)
+    );
     assert_eq!(for_input(K::ExactFilletEach, 1), Some(InputAccess::List));
     assert_eq!(for_input(K::ExactFilletEach, 2), Some(InputAccess::List));
     let body = Value::Brep(Arc::new(kb::box_solid(10., 20., 30., &|| false).unwrap()));
-    let output = nurbs_nodes::run(K::ExactOffsetSolid, &[&body, &Value::Number(1.)], &|| false)
-        .unwrap();
+    let output =
+        nurbs_nodes::run(K::ExactOffsetSolid, &[&body, &Value::Number(1.)], &|| false).unwrap();
     assert!(matches!(output.as_slice(), [Value::Brep(b)] if b.is_closed()));
     let bodies = [body.clone(), body];
     let edges = [Value::Number(0.)];
     let radii = [Value::Number(1.)];
-    assert!(nurbs_nodes::run_list(K::ExactFilletEach, &[&bodies, &edges, &radii], &|| false).is_err());
+    assert!(
+        nurbs_nodes::run_list(K::ExactFilletEach, &[&bodies, &edges, &radii], &|| false).is_err()
+    );
 }

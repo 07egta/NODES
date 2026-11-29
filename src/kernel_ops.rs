@@ -918,7 +918,9 @@ pub fn thicken(b: &BrepValue, thickness: f64, both: bool, stop: Stop) -> R<BrepV
 
 fn edit_index(value: f64, count: usize, name: &str) -> R<usize> {
     if !value.is_finite() || value < 0. || value.fract() != 0. || value >= count as f64 {
-        return Err(format!("{name}番号 {value} は無効です（個数 {count}）。整数を指定してください。"));
+        return Err(format!(
+            "{name}番号 {value} は無効です（個数 {count}）。整数を指定してください。"
+        ));
     }
     Ok(value as usize)
 }
@@ -947,9 +949,13 @@ fn require_solid_edit(b: &BrepValue, stop: Stop) -> R<()> {
 /// Require closed display topology and reject crossed individual face loops.
 /// This is not a global face/face self-intersection certificate.
 fn checked_solid_edit(body: Body, stop: Stop) -> R<BrepValue> {
-    let crossed = kernel("編集結果の面ループ検査", stop, || body.crossed_face_loops())?;
+    let crossed = kernel("編集結果の面ループ検査", stop, || {
+        body.crossed_face_loops()
+    })?;
     if crossed != 0 {
-        return Err(format!("編集結果に自己交差した面ループが {crossed} 個あります。"));
+        return Err(format!(
+            "編集結果に自己交差した面ループが {crossed} 個あります。"
+        ));
     }
     let result = brep(body, stop)?;
     if !result.is_closed() {
@@ -958,13 +964,7 @@ fn checked_solid_edit(body: Body, stop: Stop) -> R<BrepValue> {
     Ok(result)
 }
 
-pub fn advanced_fillet(
-    b: &BrepValue,
-    size: f64,
-    edge: f64,
-    g2: bool,
-    stop: Stop,
-) -> R<BrepValue> {
+pub fn advanced_fillet(b: &BrepValue, size: f64, edge: f64, g2: bool, stop: Stop) -> R<BrepValue> {
     require_solid_edit(b, stop)?;
     let size = positive("フィレット寸法", size)?;
     let picks = edit_edge_picks(b, edge, stop)?;
@@ -978,12 +978,7 @@ pub fn advanced_fillet(
     checked_solid_edit(body, stop)
 }
 
-pub fn fillet_each_edit(
-    b: &BrepValue,
-    edges: &[f64],
-    radii: &[f64],
-    stop: Stop,
-) -> R<BrepValue> {
+pub fn fillet_each_edit(b: &BrepValue, edges: &[f64], radii: &[f64], stop: Stop) -> R<BrepValue> {
     require_solid_edit(b, stop)?;
     if edges.len() != radii.len() || !(1..=1000).contains(&edges.len()) {
         return Err("稜線と半径は同じ長さ（1〜1000）にしてください。".into());
@@ -1052,7 +1047,9 @@ pub fn offset_solid_edit(
 ) -> R<BrepValue> {
     require_solid_edit(b, stop)?;
     let distance = edit_distance(distance)?;
-    let selected = face.map(|v| edit_index(v, b.face_count(), "面")).transpose()?;
+    let selected = face
+        .map(|v| edit_index(v, b.face_count(), "面"))
+        .transpose()?;
     if distance == 0. {
         return Ok(b.clone());
     }
@@ -1066,7 +1063,9 @@ pub fn offset_solid_edit(
 pub fn delete_face_healed(b: &BrepValue, face: f64, stop: Stop) -> R<BrepValue> {
     require_solid_edit(b, stop)?;
     let face = edit_index(face, b.face_count(), "面")?;
-    let body = kernel("面を削除して修復", stop, || sk::delete_faces(b.body(), &[face]))?;
+    let body = kernel("面を削除して修復", stop, || {
+        sk::delete_faces(b.body(), &[face])
+    })?;
     checked_solid_edit(body, stop)
 }
 
@@ -1095,7 +1094,9 @@ pub fn extend_surface_edit(
         limit: sk::ExtendLimit::Distance(distance),
         neighbours: true,
     };
-    let body = kernel("曲面延長", stop, || sk::extend_surface(b.body(), &picks, &opts))?;
+    let body = kernel("曲面延長", stop, || {
+        sk::extend_surface(b.body(), &picks, &opts)
+    })?;
     brep(body, stop)
 }
 
@@ -1106,12 +1107,7 @@ fn edit_tolerance(value: f64, minimum: f64) -> R<f64> {
     Ok(value)
 }
 
-pub fn stitch_surfaces(
-    a: &BrepValue,
-    b: &BrepValue,
-    tolerance: f64,
-    stop: Stop,
-) -> R<BrepValue> {
+pub fn stitch_surfaces(a: &BrepValue, b: &BrepValue, tolerance: f64, stop: Stop) -> R<BrepValue> {
     stopped(stop)?;
     if a.is_closed() || b.is_closed() {
         return Err("開いた B-rep 曲面を2個接続してください。".into());

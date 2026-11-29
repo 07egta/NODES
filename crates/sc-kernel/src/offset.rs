@@ -1469,15 +1469,6 @@ pub fn offset_solid_faces(body: &Body, faces: Option<&[usize]>, distance: f64) -
     if distance == 0.0 {
         return Ok(body.clone());
     }
-    let selected: Option<std::collections::HashSet<usize>> =
-        faces.map(|fs| fs.iter().copied().collect());
-    guard("solid face offset", || {
-        offset_body(body, |i, _| {
-            if selected.as_ref().is_none_or(|fs| fs.contains(&i)) {
-                distance
-            } else {
-                0.0
-            }
-        })
-    })
+    let selected: Option<std::collections::HashSet<usize>> = faces.map(|fs| fs.iter().copied().collect());
+    guard("solid face offset", || offset_body(body, |i, _| if selected.as_ref().is_none_or(|fs| fs.contains(&i)) { distance } else { 0.0 }))
 }
