@@ -710,6 +710,34 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Deterministic time, sunlight and view components (append-only IDs).
+    DateFromYmd,
+    DateFromYearDay,
+    DateDissect,
+    TimeFromHms,
+    TimeDissect,
+    TimeFromHours,
+    TimeFromDays,
+    CombineDateTime,
+    OffsetDateTime,
+    ElapsedTime,
+    FrameTime,
+    FramePulse,
+    AnimationEase,
+    AnimationKeyframe,
+    MotionVelocity,
+    MotionAcceleration,
+    MotionTrajectory,
+    SolarAzimuth,
+    SolarAltitude,
+    SolarDirection,
+    SolarDailyPath,
+    SolarAnalemma,
+    SolarDaylightHours,
+    SolarShadowPoint,
+    CameraDirection,
+    CameraParallelPoint,
+    CameraPerspectivePoint,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1253,6 +1281,33 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::DateFromYmd,
+            Self::DateFromYearDay,
+            Self::DateDissect,
+            Self::TimeFromHms,
+            Self::TimeDissect,
+            Self::TimeFromHours,
+            Self::TimeFromDays,
+            Self::CombineDateTime,
+            Self::OffsetDateTime,
+            Self::ElapsedTime,
+            Self::FrameTime,
+            Self::FramePulse,
+            Self::AnimationEase,
+            Self::AnimationKeyframe,
+            Self::MotionVelocity,
+            Self::MotionAcceleration,
+            Self::MotionTrajectory,
+            Self::SolarAzimuth,
+            Self::SolarAltitude,
+            Self::SolarDirection,
+            Self::SolarDailyPath,
+            Self::SolarAnalemma,
+            Self::SolarDaylightHours,
+            Self::SolarShadowPoint,
+            Self::CameraDirection,
+            Self::CameraParallelPoint,
+            Self::CameraPerspectivePoint,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -1922,6 +1977,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_gaps::spec(other))
                 .or_else(|| crate::gh_gaps2::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
+                .or_else(|| crate::time_view_nodes::spec(other))
                 .or_else(|| {
                     crate::generative::is_kind(other).then(|| crate::generative::spec(other))
                 })
