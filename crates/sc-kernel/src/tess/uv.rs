@@ -91,16 +91,26 @@ fn newton(s: &EvalSurface, dom: &Domain, p: Vec3, start: [f64; 2]) -> Option<([f
 /// Parameters of `p` (a point on the surface within `accept`), from `hint` when that
 /// converges, else from the best starts of a grid over the surface's domain.
 pub(crate) fn project(s: &EvalSurface, dom: &Domain, p: Vec3, hint: Option<[f64; 2]>, accept: f64) -> Option<[f64; 2]> {
+    if !p.is_finite() || accept.is_nan() || accept < 0.0 {
+        return None;
+    }
     if let EvalSurface::Plane { origin, du, dv } = s {
         let r = p - *origin;
         let (a, b, c) = (du.len2(), du.dot(*dv), dv.len2());
         let det = a * c - b * b;
-        if !(det.abs() > 0.0) {
+        if !(det > 0.0 && det.is_finite()) {
             return None;
         }
         let (g0, g1) = (du.dot(r), dv.dot(r));
         let uv = [(c * g0 - b * g1) / det, (a * g1 - b * g0) / det];
-        return (uv[0].is_finite() && uv[1].is_finite()).then_some(uv);
+        if !uv[0].is_finite() || !uv[1].is_finite() {
+            return None;
+        }
+        // Like SMLib's DropPointFast, accept only a solution within the requested 3D gap.
+        // Work relative to the origin to avoid losing the residual to a large translation.
+        let gap = r - *du * uv[0] - *dv * uv[1];
+        let distance = gap.x.hypot(gap.y).hypot(gap.z);
+        return (distance.is_finite() && distance <= accept).then_some(uv);
     }
     let mut best: Option<([f64; 2], f64)> = None;
     if let Some(h) = hint
@@ -122,15 +132,37 @@ pub(crate) fn project(s: &EvalSurface, dom: &Domain, p: Vec3, hint: Option<[f64;
             }
         }
     }
-    starts.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (_, start) in starts.iter().take(4) {
+    retain_nearest_starts(&mut starts);
+    for (i, (_, start)) in starts.iter().enumerate() {
         if let Some((uv, d)) = newton(s, dom, p, *start)
             && best.is_none_or(|(_, bd)| d < bd)
         {
             best = Some((uv, d));
         }
+        // Preserve the previous four-start search before extending a failed finite-gap query.
+        // An unconstrained nearest-point request retains the previous work budget.
+        if i + 1 >= PRIMARY_NEWTON_STARTS && (!accept.is_finite() || best.is_some_and(|(_, d)| d <= accept)) {
+            break;
+        }
     }
     best.filter(|(_, d)| *d <= accept).map(|(uv, _)| uv)
+}
+
+const PRIMARY_NEWTON_STARTS: usize = 4;
+const MAX_NEWTON_STARTS: usize = 32;
+
+/// Bound the expensive nonlinear solves without sorting the full seed grid. The approach is
+/// adapted from solidcore's eval/plan/uv.rs (70832f0), Apache-2.0; see the migration record.
+/// Break ties by parameter coordinates (the grid is generated in increasing u, then v order).
+fn retain_nearest_starts(starts: &mut Vec<(f64, [f64; 2])>) {
+    let by_distance = |a: &(f64, [f64; 2]), b: &(f64, [f64; 2])| {
+        a.0.total_cmp(&b.0).then(a.1[0].total_cmp(&b.1[0])).then(a.1[1].total_cmp(&b.1[1]))
+    };
+    if starts.len() > MAX_NEWTON_STARTS {
+        starts.select_nth_unstable_by(MAX_NEWTON_STARTS, by_distance);
+        starts.truncate(MAX_NEWTON_STARTS);
+    }
+    starts.sort_by(by_distance);
 }
 
 /// Most starts [`project`] tries along one direction, and over the whole domain.
@@ -293,6 +325,39 @@ mod tests {
             transform: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
             swap: false,
         }
+    }
+
+    #[test]
+    fn plane_projection_respects_model_space_gap_and_skew_basis() {
+        let s = EvalSurface::Plane {
+            origin: Vec3::new(100.0, -30.0, 7.0),
+            du: Vec3::new(2.0, 0.0, 0.0),
+            dv: Vec3::new(1.0, 3.0, 0.0),
+        };
+        let dom = domain(&s);
+        let on = Vec3::new(102.0, -27.0, 7.0);
+        assert_eq!(project(&s, &dom, on, None, 0.0), Some([0.5, 1.0]));
+        let off = on + Vec3::new(0.0, 0.0, 0.125);
+        assert_eq!(project(&s, &dom, off, None, 0.125), Some([0.5, 1.0]));
+        assert!(project(&s, &dom, off, None, 0.124).is_none());
+        assert!(project(&s, &dom, on, None, -1.0).is_none());
+        assert!(project(&s, &dom, on, None, f64::NAN).is_none());
+        assert!(project(&s, &dom, Vec3::new(0.0, 0.0, f64::INFINITY), None, f64::INFINITY).is_none());
+        assert_eq!(project(&s, &dom, off, None, f64::INFINITY), Some([0.5, 1.0]));
+    }
+
+    #[test]
+    fn nearest_starts_are_bounded_and_deterministic_at_ties() {
+        let mut starts: Vec<_> = (0..64).rev().map(|i| (f64::from(i % 2), [f64::from(i), 0.0])).collect();
+        retain_nearest_starts(&mut starts);
+        assert_eq!(starts.len(), MAX_NEWTON_STARTS);
+        for (i, (distance, uv)) in starts.iter().enumerate() {
+            assert_eq!(*distance, 0.0);
+            assert_eq!(uv[0], (i * 2) as f64);
+        }
+        starts.truncate(3);
+        retain_nearest_starts(&mut starts);
+        assert_eq!(starts.len(), 3);
     }
 
     #[test]
