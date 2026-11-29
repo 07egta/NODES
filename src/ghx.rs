@@ -2,7 +2,7 @@
 //! No Rhino SDK, script execution, network access or plugin loading.
 use crate::model::{Graph, MAX_NODES, NodeId, NodeKind};
 use crate::persistence::{self, Project};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -13,6 +13,8 @@ pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
 const MAX_ELEMENTS: usize = 100_000;
 const MAX_WIRES: usize = 32_768;
+const MAX_REPORT_BYTES: usize = 64 * 1024 * 1024;
+const REPORT_FORMAT: &str = "nodes-ghx-inspection-v1";
 const SLIDER: &str = "57da07bd-ecab-415d-9d86-af36d7073abc";
 const POINT: &str = "3581f42a-9592-4549-bd6b-1c0fc39d067b";
 const ADD: &str = "a0d62394-a118-422d-abb3-6af115c75b25";
@@ -314,6 +316,9 @@ pub struct Connection {
     pub source_port: Option<usize>,
     pub target_object: usize,
     pub target_port: Option<usize>,
+    /// Durable target parameter instance GUID, independent of object/port ordering.
+    /// Together with source_guid and source_order it identifies the archived wire.
+    pub target_guid: String,
     pub source_order: usize,
 }
 
@@ -522,6 +527,7 @@ pub fn inspect(bytes: &[u8]) -> Res<Report> {
                     source_port: owner.and_then(|p| p.1),
                     target_object: obj.index,
                     target_port: p.index,
+                    target_guid: p.instance_guid.clone(),
                     source_order,
                 });
             }
@@ -579,7 +585,7 @@ pub fn inspect(bytes: &[u8]) -> Res<Report> {
         unresolved_connections: connections.len() - resolved_connections,
     };
     Ok(Report {
-        format: "nodes-ghx-inspection-v1",
+        format: REPORT_FORMAT,
         summary,
         objects,
         connections,
@@ -896,15 +902,43 @@ pub fn inspect_file(input: &Path, output: &Path) -> Res<()> {
         return Err("inspection output must be .json".into());
     }
     let report = inspect(&read_ghx(input)?)?;
+    save_inspection(&report, output)
+}
+
+/// Save the inert archive even when native conversion has been refused.
+/// Unknown objects, source GUIDs, target GUIDs and original XML are retained.
+pub fn save_inspection(report: &Report, output: &Path) -> Res<()> {
+    if !extension(output, "json") {
+        return Err("inspection output must be .json".into());
+    }
     // Bound serialized output independently of the input; keep the old destination on failure.
     persistence::atomic_write(output, |file| {
         let mut writer = BoundedWriter {
             inner: file,
-            remaining: 64 * 1024 * 1024,
+            remaining: MAX_REPORT_BYTES,
         };
-        serde_json::to_writer(&mut writer, &report).map_err(std::io::Error::other)?;
+        serde_json::to_writer(&mut writer, report).map_err(std::io::Error::other)?;
         writer.write_all(b"\n")
     })
+}
+
+/// Reconstruct a saved inspection from its authoritative XML, not its derived metadata.
+/// No archived object is executed, and fabricated wire tables cannot change the graph.
+/// Existing v1 reports without explicit target GUIDs are upgraded on read.
+pub fn restore_inspection(bytes: &[u8]) -> Res<Report> {
+    if bytes.len() > MAX_REPORT_BYTES {
+        return Err("GHX report exceeds 64 MiB".into());
+    }
+    #[derive(Deserialize)]
+    struct Archive {
+        format: String,
+        source_xml: String,
+    }
+    let archive: Archive = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    if archive.format != REPORT_FORMAT {
+        return Err("unsupported GHX inspection format".into());
+    }
+    inspect(archive.source_xml.as_bytes())
 }
 
 struct BoundedWriter<W> {
@@ -959,6 +993,10 @@ mod tests {
         assert_eq!(report.connections.len(), 1);
         assert_eq!(report.connections[0].source_object, Some(0));
         assert_eq!(report.connections[0].target_port, Some(0));
+        assert_eq!(
+            report.connections[0].target_guid,
+            report.objects[1].inputs[0].instance_guid
+        );
         assert_eq!(report.source_xml.as_bytes(), SAMPLE);
         let project = convert(SAMPLE).unwrap();
         let evaluation = Evaluator::default().evaluate(&project.graph, &|| false);
@@ -1034,6 +1072,41 @@ mod tests {
         assert_eq!(report.summary.resolved_connections, 1);
         assert!(!report.diagnostics.is_empty());
         assert!(convert(xml.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn archived_unknown_components_keep_both_wire_endpoints() {
+        let xml = std::str::from_utf8(SAMPLE)
+            .unwrap()
+            .replace(POINT, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        let report = inspect(xml.as_bytes()).unwrap();
+        let mut archive = serde_json::to_value(&report).unwrap();
+        // Old inspection files and corrupted derived tables must not lose wires.
+        archive["connections"] = serde_json::json!([]);
+        archive["objects"] = serde_json::json!([]);
+        let restored = restore_inspection(&serde_json::to_vec(&archive).unwrap()).unwrap();
+        assert_eq!(restored.source_xml, xml);
+        assert_eq!(restored.summary.unmapped_objects, 1);
+        assert_eq!(restored.objects.len(), 2);
+        assert_eq!(restored.connections.len(), 1);
+        assert_eq!(
+            restored.connections[0].target_guid,
+            report.connections[0].target_guid
+        );
+        assert_eq!(
+            restored.connections[0].source_guid,
+            report.connections[0].source_guid
+        );
+        assert_eq!(
+            restored.connections[0].source_order,
+            report.connections[0].source_order
+        );
+        assert!(convert_report(&restored).is_err());
+        archive["format"] = serde_json::json!("future");
+        assert!(restore_inspection(&serde_json::to_vec(&archive).unwrap()).is_err());
+        archive["format"] = serde_json::json!(REPORT_FORMAT);
+        archive["source_xml"] = serde_json::json!("<Archive/>");
+        assert!(restore_inspection(&serde_json::to_vec(&archive).unwrap()).is_err());
     }
 
     #[test]
