@@ -2,7 +2,7 @@ use super::{GraphCanvas, NodeId, NodeKind, Project};
 use eframe::egui;
 use nodes::{
     engine::Evaluation,
-    model::{Graph, Tree},
+    model::{Graph, Tree, Value},
 };
 use std::{hint::black_box, time::Instant};
 
@@ -68,10 +68,29 @@ fn long_empty_wires() -> (Graph, Evaluation) {
 #[ignore = "manual release benchmark of egui canvas drawing and tessellation"]
 fn benchmark_canvas_pan() {
     let (long_graph, evaluation) = long_empty_wires();
+    let mut dense_tree_evaluation = Evaluation::default();
+    let mut dense_tree = Tree::default();
+    for branch in 0..16_384 {
+        dense_tree
+            .branches
+            .insert(vec![branch], vec![Value::Number(1.)]);
+    }
+    for node in &long_graph.nodes {
+        if node.kind == NodeKind::Number {
+            dense_tree_evaluation
+                .outputs
+                .insert(node.id, Ok(dense_tree.clone()));
+        }
+    }
     let scenarios = [
         ("small-grid", grid(60, 12), None),
         ("large-grid", grid(12_000, 120), None),
-        ("long-empty-wires", long_graph, Some(&evaluation)),
+        ("long-empty-wires", long_graph.clone(), Some(&evaluation)),
+        (
+            "large-data-tree-wires",
+            long_graph,
+            Some(&dense_tree_evaluation),
+        ),
     ];
     for (name, graph, evaluation) in scenarios {
         let ctx = egui::Context::default();
@@ -94,10 +113,12 @@ fn benchmark_canvas_pan() {
         elapsed.sort_unstable_by(f64::total_cmp);
         let median = elapsed[elapsed.len() / 2];
         let p95 = elapsed[(elapsed.len() * 95).div_ceil(100) - 1];
+        let p99 = elapsed[(elapsed.len() * 99).div_ceil(100) - 1];
         println!(
-            "{name} nodes={} frames={} p50_ms={median:.3} p95_ms={p95:.3} shapes_per_frame={:.1}",
+            "{name} nodes={} frames={} p50_ms={median:.3} p95_ms={p95:.3} p99_ms={p99:.3} cpu_frame_capacity_fps={:.1} shapes_per_frame={:.1}",
             project.graph.nodes.len(),
             elapsed.len(),
+            1000. / median.max(f64::MIN_POSITIVE),
             shape_count as f64 / elapsed.len() as f64
         );
     }
