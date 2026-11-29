@@ -21,6 +21,92 @@ const BUTTON_W: f32 = 74.;
 const BUTTON_H: f32 = 66.;
 const ICON: f32 = 26.;
 
+/// Broad browsing filters for the library. The shelf and saved graphs keep the
+/// original node categories and identifiers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibraryPurpose {
+    Shape,
+    Transform,
+    Pattern,
+    Data,
+    Measure,
+    Files,
+}
+
+impl LibraryPurpose {
+    pub const ALL: [Self; 6] = [
+        Self::Shape,
+        Self::Transform,
+        Self::Pattern,
+        Self::Data,
+        Self::Measure,
+        Self::Files,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Shape => "形を作る",
+            Self::Transform => "変形",
+            Self::Pattern => "配列・模様",
+            Self::Data => "数値・データ",
+            Self::Measure => "計測・検査",
+            Self::Files => "入出力",
+        }
+    }
+
+    pub fn of(kind: NodeKind) -> Self {
+        use NodeKind::*;
+        match kind {
+            ImportMesh | Output | ExactStepImport | ExactStepExport => Self::Files,
+            Distance
+            | ClosestPoint
+            | VectorLength
+            | VectorAngle
+            | CurveLength
+            | CurveClosestPoint
+            | CurveClosestParameter
+            | CurveCurvature
+            | CurveClosed
+            | SurfaceArea
+            | SurfaceClosestPoint
+            | SurfaceGaussianCurvature
+            | SurfaceMeanCurvature
+            | SurfacePrincipalCurvatures
+            | BrepVolume
+            | BrepArea
+            | MeshArea
+            | MeshVolume
+            | MeshCenter
+            | MeshDimensions
+            | MeshMass
+            | MeshAudit
+            | MeshClosest
+            | MeshSelfContact
+            | MeshThicknessSample
+            | MeshBedFit
+            | MeshNonManifold
+            | OverhangCheck => Self::Measure,
+            Merge | Shell | MeshFlip | MeshWeldExact | MeshUnweld | MeshUnify | MeshSmooth
+            | MeshSubdivide | MeshCatmullClark | MeshOnBed | MeshDeleteFace | MeshCompact
+            | CurveSubcurve | CurveShatter | CurveReverse | CurveOffsetPreview
+            | CurveInsertKnot | BrepMove | BrepUnion | BrepIntersection | BrepDifference
+            | BrepOffset => Self::Transform,
+            FractalTree | RectGrid | TriangularGrid | HexGrid | RadialGrid | Voronoi2d
+            | HexPanels | TriPanels | Delaunay2d | PopulateMesh | CurveArray | NoiseField
+            | LifeGrid => Self::Pattern,
+            _ => match kind.spec().category {
+                "数値" | "データ" => Self::Data,
+                "配列" | "生成デザイン" | "物理" | "折り紙" | "生物造形" => {
+                    Self::Pattern
+                }
+                "出力" | "Gコード" => Self::Files,
+                "変形" => Self::Transform,
+                _ => Self::Shape,
+            },
+        }
+    }
+}
+
 /// Nodes grouped by `spec().category`. Categories come in the order they first appear in
 /// `kinds`, and nodes keep the order of `kinds` inside each group.
 pub fn group_by_category(kinds: &[NodeKind]) -> Vec<(&'static str, Vec<NodeKind>)> {
@@ -480,6 +566,31 @@ fn icon_button(
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn library_filters_group_common_tasks_across_node_categories() {
+        use LibraryPurpose as P;
+        use NodeKind as K;
+        for (kind, expected) in [
+            (K::Sphere, P::Shape),
+            (K::NurbsPanel, P::Shape),
+            (K::Move, P::Transform),
+            (K::MeshWeldExact, P::Transform),
+            (K::Voronoi2d, P::Pattern),
+            (K::LinearArray, P::Pattern),
+            (K::Add, P::Data),
+            (K::Graft, P::Data),
+            (K::CurveLength, P::Measure),
+            (K::MeshAudit, P::Measure),
+            (K::ImportMesh, P::Files),
+            (K::ExactStepExport, P::Files),
+        ] {
+            assert_eq!(P::of(kind), expected, "{kind:?}");
+        }
+        for purpose in P::ALL {
+            assert!(NodeKind::all().iter().any(|kind| P::of(*kind) == purpose));
+        }
+    }
 
     #[test]
     fn grouping_covers_every_kind_once_under_its_own_category() {
