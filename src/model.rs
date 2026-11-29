@@ -2310,7 +2310,7 @@ impl Graph {
         Ok(order.into_iter().map(|i| nodes[i]).collect())
     }
 }
-fn valid_position(p: [f32; 2]) -> bool {
+pub(crate) fn valid_position(p: [f32; 2]) -> bool {
     p.into_iter()
         .all(|v| v.is_finite() && v.abs() <= 1_000_000.)
 }
