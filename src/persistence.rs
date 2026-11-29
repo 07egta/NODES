@@ -159,6 +159,34 @@ pub fn save(path: &Path, project: &Project) -> Result<(), String> {
     })
 }
 
+/// Moves a recovery snapshot out of the autosave path without deleting it, so the
+/// next autosave cannot overwrite work the user declined to restore. The new name is
+/// `<stem>-discarded-<n>.<ext>` beside the original and is never an existing file.
+pub fn set_aside_recovery(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_file() {
+        return Err("退避する自動保存ファイルがありません。".into());
+    }
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("recovery");
+    let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("morph");
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    for n in 1..=1000u32 {
+        let target = parent.join(format!("{stem}-discarded-{n}.{extension}"));
+        if target.exists() {
+            continue;
+        }
+        return fs::rename(path, &target)
+            .map(|()| target)
+            .map_err(|e| format!("自動保存ファイルを退避できませんでした: {e}"));
+    }
+    Err("退避先の名前を確保できませんでした。古い退避ファイルを整理してください。".into())
+}
+
 pub(crate) fn atomic_write(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,

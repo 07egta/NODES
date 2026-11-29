@@ -3071,9 +3071,17 @@ impl NodesApp {
         });
     }
     fn recovery_dialog(&mut self, ctx: &egui::Context) {
-        let Some(recovery) = self.recovery.clone() else {
+        // Taken out for the frame and put back unless the user decided; cloning the
+        // whole project on every frame while the dialog is open is not needed.
+        let Some(recovery) = self.recovery.take() else {
             return;
         };
+        enum Choice {
+            Waiting,
+            Restore,
+            Discard,
+        }
+        let mut choice = Choice::Waiting;
         egui::Modal::new(egui::Id::new("recovery")).show(ctx, |ui| {
             ui.set_width(410.);
             ui.heading("前回の作業が残っています");
@@ -3081,30 +3089,44 @@ impl NodesApp {
             ui.add_space(12.);
             ui.horizontal(|ui| {
                 if ui.button("続きから開く").clicked() {
-                    self.project = recovery.clone();
-                    self.stl_export.project_changed();
-                    self.clipboard.clear();
-                    self.canvas.selected.clear();
-                    self.canvas.restore_graph(&self.project.graph);
-                    self.wire_source = None;
-                    self.palette_open = false;
-                    self.cage_edit = Default::default();
-                    self.history = History::default();
-                    self.viewport = Viewport::default();
-                    self.preview_revision = None;
-                    self.evaluation = None;
-                    self.diagnostics = None;
-                    self.recovery = None;
-                    self.dirty = true;
-                    self.suppress_history = true;
-                    self.canvas.fit_requested = true;
-                    self.queue_compute();
+                    choice = Choice::Restore;
                 }
                 if ui.button("作品例から始める").clicked() {
-                    self.recovery = None;
+                    choice = Choice::Discard;
                 }
             });
         });
+        match choice {
+            Choice::Waiting => self.recovery = Some(recovery),
+            Choice::Restore => {
+                self.project = recovery;
+                self.stl_export.project_changed();
+                self.clipboard.clear();
+                self.canvas.selected.clear();
+                self.canvas.restore_graph(&self.project.graph);
+                self.wire_source = None;
+                self.palette_open = false;
+                self.cage_edit = Default::default();
+                self.history = History::default();
+                self.viewport = Viewport::default();
+                self.preview_revision = None;
+                self.evaluation = None;
+                self.diagnostics = None;
+                self.dirty = true;
+                self.suppress_history = true;
+                self.canvas.fit_requested = true;
+                self.queue_compute();
+            }
+            Choice::Discard => {
+                // Keep the snapshot: move it aside so the next autosave does not
+                // overwrite it, instead of deleting work the user may still want.
+                if let Some(path) = recovery_path()
+                    && let Err(error) = persistence::set_aside_recovery(&path)
+                {
+                    self.notify(error, true);
+                }
+            }
+        }
     }
     /// 「名前」: message for the selected node's error, else the first error.
     fn error_line(&self, e: &Evaluation) -> Option<String> {
@@ -3176,7 +3198,11 @@ impl NodesApp {
         self.values_open = open;
     }
     fn save_recovery(&mut self) {
-        if !self.dirty || self.last_autosave.elapsed() < Duration::from_secs(20) {
+        // Never write over an unresolved snapshot from the previous session.
+        if self.recovery.is_some()
+            || !self.dirty
+            || self.last_autosave.elapsed() < Duration::from_secs(20)
+        {
             return;
         }
         let result = recovery_path()

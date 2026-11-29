@@ -1554,3 +1554,23 @@ fn bed_fit_reports_overflow_per_axis() {
         [0., 0., 20., 0.]
     );
 }
+
+#[test]
+fn discarded_recovery_is_set_aside_not_deleted_or_overwritten() {
+    let dir = TempDir::new();
+    let recovery = dir.file("recovery.morph");
+    assert!(persistence::set_aside_recovery(&recovery).is_err());
+    fs::write(&recovery, b"first").unwrap();
+    let first = persistence::set_aside_recovery(&recovery).unwrap();
+    assert!(!recovery.exists());
+    assert_eq!(fs::read(&first).unwrap(), b"first");
+    // A later autosave and a second discard must not replace the earlier copy.
+    fs::write(&recovery, b"second").unwrap();
+    let second = persistence::set_aside_recovery(&recovery).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(fs::read(&first).unwrap(), b"first");
+    assert_eq!(fs::read(&second).unwrap(), b"second");
+    // A directory is never moved.
+    fs::create_dir(dir.file("folder.morph")).unwrap();
+    assert!(persistence::set_aside_recovery(&dir.file("folder.morph")).is_err());
+}
