@@ -1782,13 +1782,29 @@ impl NodesApp {
             .show(ctx, |ui| {
                 ui.label(RichText::new("ライブラリ").strong().size(13.));
                 let search_changed = ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.search)
-                            .hint_text("ノードを検索")
-                            .desired_width(f32::INFINITY),
-                    )
-                    .on_hover_text("日本語・英語で検索。例: 円を作る、Construct Point")
-                    .changed();
+                    .horizontal(|ui| {
+                        let width = (ui.available_width()
+                            - ui.spacing().interact_size.x
+                            - ui.spacing().item_spacing.x)
+                            .max(32.0);
+                        let response = ui
+                            .add_sized(
+                                [width, ui.spacing().interact_size.y],
+                                egui::TextEdit::singleline(&mut self.search)
+                                    .hint_text("ノードを検索"),
+                            )
+                            .on_hover_text("日本語・英語で検索。例: 円を作る、Construct Point");
+                        let cleared = ui
+                            .add_enabled(!self.search.is_empty(), egui::Button::new("消去"))
+                            .on_hover_text("検索文字を消去")
+                            .clicked();
+                        if cleared {
+                            self.search.clear();
+                            response.request_focus();
+                        }
+                        response.changed() || cleared
+                    })
+                    .inner;
                 let previous_filter = self.library_filter;
                 let previous_purpose = self.library_purpose;
                 ui.horizontal_wrapped(|ui| {
@@ -2106,7 +2122,7 @@ impl NodesApp {
                             ui.label(
                                 RichText::new(format!("← {name}"))
                                     .size(11.)
-                                    .color(theme::TEAL),
+                                    .color(theme::teal()),
                             );
                             if ui.small_button("切断").clicked() {
                                 disconnect = Some(input.key);
@@ -2353,7 +2369,7 @@ impl NodesApp {
                                 ui.label(theme::small(if self.stale() {
                                     "更新中"
                                 } else {
-                                    "LIVE"
+                                    "更新済み"
                                 }));
                             });
                         });
