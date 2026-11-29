@@ -252,6 +252,29 @@ fn subd_conversion_rejects_unimplemented_creases_without_losing_cage() {
 }
 
 #[test]
+fn subd_refinement_converges_to_independent_limit_vertex() {
+    // For a closed smooth valence-three quad ring, the limit mask is
+    // (n^2 P + 4 sum(edge neighbors) + sum(face diagonals)) / (n(n+5)).
+    // On the 40 mm cube, the original vertex 0 therefore tends to (-10,-10,10).
+    let mut cage = Cage::box_cage(40., 40., 40., &go).unwrap();
+    let target = [-10., -10., 10.];
+    let mut previous = f64::INFINITY;
+    for _ in 0..4 {
+        let p = cage.vertices()[0];
+        let error = p
+            .into_iter()
+            .zip(target)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0., f64::max);
+        assert!(error < previous, "error {error}, previous {previous}");
+        previous = error;
+        assert!(kb::is_watertight(cage.preview()));
+        cage = cage.subdivide(&go).unwrap();
+    }
+    assert!(previous < 0.4, "three-level limit error {previous} mm");
+}
+
+#[test]
 fn subd_fractional_crease_interpolates_and_decays() {
     let cage = Cage::box_cage(40., 40., 40., &go).unwrap();
     let partial = cage.semi_sharp_crease(&[0, 1], 0.5, &go).unwrap();
