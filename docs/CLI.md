@@ -48,6 +48,20 @@ Windows では `target/release/nodes-cli.exe`、Linux/macOS では `target/relea
 
 各 `evaluate` 呼び出しは新しい評価器を使います。`elapsed_ms` は当該プロセスの実測値であり、GUI フレーム時間や Windows 全環境での性能を表すものではありません。
 
+## 評価時間の上限（自動化向け）
+
+```sh
+nodes-cli evaluate example.morph --timeout-ms 5000
+nodes-cli apply example.morph edit.json updated.morph --timeout-ms 5000
+nodes-cli export-stl updated.morph model.stl --timeout-ms 10000
+```
+
+`evaluate`、`diagnose`、`build`、`apply`、`export-stl`、`convert-ghx` の通常の位置引数の後ろに `--timeout-ms MILLISECONDS` を指定できます。省略時は従来どおりです。値は十進の符号なし整数（u64）で、`0` は評価時間を与えず中断する指定です。不正な値や未対応のコマンドへの指定は終了コード 2（usage）です。
+
+時間は共通の Graph API 評価開始直前から単調時計で測定します。予算超過は終了コード 1、`error.code: "evaluation_timeout"` と診断情報を返し、後続の作品保存・STL 書き出しを開始しません。診断の complete は評価器自身の完了状態であり、完了直後に予算超過が判明する場合もあります。
+
+これは協調的なキャンセルであり、ノード内部のキャンセル確認間隔によって時間を超過する場合があります。入力読込・編集・GHX変換・診断生成・書き出し・JSON送信の全工程を制限するものではありません。厳密な実行時間上限が必要な場合は呼出元でプロセスを監視してください。既存の安全な Graph API の許可範囲は変更しません。
+
 ## エラーの原因候補を調べる
 
 ```sh
