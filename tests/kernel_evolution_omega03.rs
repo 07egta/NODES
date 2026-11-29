@@ -19,7 +19,13 @@ fn native_box_and_cylinder_are_closed() {
 fn watertight_mesh_is_not_a_native_solid_and_cannot_enter_exact_boolean() {
     let go = || false;
     let original = kb::box_solid(10., 10., 10., &go).unwrap();
-    let points: Vec<Vec3> = original.preview().vertices.iter().copied().map(kb::v3).collect();
+    let points: Vec<Vec3> = original
+        .preview()
+        .vertices
+        .iter()
+        .copied()
+        .map(kb::v3)
+        .collect();
     let body = sk::mesh_body(&points, &original.preview().triangles).unwrap();
     let faceted = BrepValue::new(body, &go).unwrap();
     assert!(faceted.mesh_is_watertight());
