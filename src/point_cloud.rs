@@ -141,7 +141,8 @@ impl KdTree {
     ) -> Result<Option<(usize, f64)>, String> {
         check(query)?;
         tick(0, stop)?;
-        self.nearest_budgeted(query, &mut 0, stop)
+        let mut visits = 0;
+        self.nearest_budgeted(query, &mut visits, stop)
     }
 
     fn nearest_budgeted(
@@ -584,6 +585,146 @@ pub fn plane_deviations(
         .collect()
 }
 
+// Graph adapter: existing point lists remain limited by model::MAX_ITEMS.
+// Large cloud support here is a kernel capability, not a lifted graph limit.
+pub(crate) fn spec(kind: crate::model::NodeKind) -> Option<&'static crate::model::NodeSpec> {
+    use crate::model::{DataType as D, NodeKind as K, NodeSpec, g, i, n};
+    macro_rules! spec {
+        ($label:literal, $desc:literal, $keywords:literal, $out:expr, [$($input:expr),* $(,)?]) => {{
+            static SPEC: NodeSpec = NodeSpec {
+                label: $label,
+                category: "点群",
+                description: $desc,
+                keywords: $keywords,
+                inputs: &[$($input),*],
+                output: $out,
+            };
+            Some(&SPEC)
+        }};
+    }
+    match kind {
+        K::CloudVoxelCentroids => spec!(
+            "点群ボクセル間引き",
+            "各ボクセル内の点の重心を返します。格子は世界原点基準です。",
+            "point cloud voxel downsample 点群 間引き",
+            D::Point,
+            [g("points", "点群", D::Point), n("size", "ボクセル寸法", 1., 1e-9, 1e9, 0.1)]
+        ),
+        K::CloudStatisticalFilter => spec!(
+            "点群外れ値除去",
+            "近傍平均距離が全体平均＋指定標準偏差を超える点を除きます。密度の差にも影響されます。",
+            "point cloud statistical outlier filter 点群 外れ値 ノイズ",
+            D::Point,
+            [
+                g("points", "点群", D::Point),
+                i("neighbors", "近傍数", 8., 1., 128.),
+                n("sigma", "標準偏差倍率", 2., 0., 10., 0.1)
+            ]
+        ),
+        K::CloudEstimateNormals => spec!(
+            "点群法線推定",
+            "局所PCAによる単位法線を点と同順に返します。法線は外向きには整列されません。",
+            "point cloud normal estimation pca 点群 法線",
+            D::Point,
+            [g("points", "点群", D::Point), i("neighbors", "近傍数", 8., 2., 128.)]
+        ),
+        K::CloudPlaneDeviation => spec!(
+            "点群平面偏差",
+            "最小二乗平面への符号なし直交距離を入力と同順に返します。退化した点群はエラーです。",
+            "point cloud plane fit deviation pca 点群 平面 偏差",
+            D::Number,
+            [g("points", "点群", D::Point)]
+        ),
+        K::CloudDirectedDeviation => spec!(
+            "点群比較距離",
+            "各測定点から参照点群への最近傍距離を返します。連続したCAD曲面への厳密距離ではありません。",
+            "point cloud compare nearest deviation scan 点群 比較 誤差",
+            D::Number,
+            [g("source", "測定点群", D::Point), g("target", "参照点群", D::Point)]
+        ),
+        K::CloudDeviationRms => spec!(
+            "偏差RMS",
+            "符号なし偏差の二乗平均平方根を返します。測定精度の保証ではありません。",
+            "point cloud deviation rms 点群 偏差 誤差",
+            D::Number,
+            [g("distances", "偏差距離", D::Number)]
+        ),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_list_kind(kind: crate::model::NodeKind) -> bool {
+    spec(kind).is_some()
+}
+
+pub(crate) fn run_list(
+    kind: crate::model::NodeKind,
+    lists: &[&[crate::model::Value]],
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<crate::model::Value>, String> {
+    use crate::model::{MAX_ITEMS, NodeKind as K, Value};
+    let spec = spec(kind).ok_or("点群ノードが不明です。")?;
+    if lists.len() != spec.inputs.len() || lists.iter().any(|list| list.len() > MAX_ITEMS) {
+        return Err("点群入力が不正です。".into());
+    }
+    tick(0, stop)?;
+    let points = |index: usize| -> Result<Vec<Point>, String> {
+        lists[index]
+            .iter()
+            .map(|v| match v {
+                Value::Point(p) => Ok(*p),
+                _ => Err("点群には点を接続してください。".into()),
+            })
+            .collect()
+    };
+    let number = |index: usize| -> Result<f64, String> {
+        match lists[index].first() {
+            Some(Value::Number(n)) if n.is_finite() => Ok(*n),
+            _ => Err("有限の数値を指定してください。".into()),
+        }
+    };
+    let neighbors = || -> Result<usize, String> {
+        let k = number(1)?;
+        if !(1. ..=128.).contains(&k) || k.fract() != 0. {
+            return Err("近傍数は1〜128の整数にしてください。".into());
+        }
+        Ok(k as usize)
+    };
+    let point_values = |points: Vec<Point>| points.into_iter().map(Value::Point).collect();
+    let number_values = |values: Vec<f64>| values.into_iter().map(Value::Number).collect();
+    match kind {
+        K::CloudVoxelCentroids => Ok(point_values(voxel_centroids(&points(0)?, number(1)?, stop)?)),
+        K::CloudStatisticalFilter => Ok(point_values(statistical_outliers(
+            &points(0)?,
+            neighbors()?,
+            number(2)?,
+            stop,
+        )?)),
+        K::CloudEstimateNormals => Ok(point_values(estimate_normals(
+            &points(0)?,
+            neighbors()?,
+            stop,
+        )?)),
+        K::CloudPlaneDeviation => Ok(number_values(plane_deviations(&points(0)?, stop)?)),
+        K::CloudDirectedDeviation => Ok(number_values(directed_distances(
+            &points(0)?,
+            &points(1)?,
+            stop,
+        )?)),
+        K::CloudDeviationRms => {
+            let distances: Result<Vec<_>, String> = lists[0]
+                .iter()
+                .map(|value| match value {
+                    Value::Number(n) => Ok(*n),
+                    _ => Err("偏差距離には数値を接続してください。".into()),
+                })
+                .collect();
+            Ok(vec![Value::Number(deviation_stats(&distances?)?.rms)])
+        }
+        _ => Err("点群ノードが不明です。".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -634,6 +775,20 @@ mod tests {
         let tied = KdTree::new(&[[-1., 0., 0.], [1., 0., 0.]], &|| false).unwrap();
         assert_eq!(tied.nearest([0.; 3], &|| false).unwrap(), Some((0, 1.)));
         assert!(tree.nearest([0.; 3], &|| true).is_err());
+    }
+
+    #[test]
+    fn graph_adapters_keep_order_and_validate_inputs() {
+        use crate::model::{NodeKind as K, Value};
+        let points = [Value::Point([0., 0., 3.]), Value::Point([10., 0., 4.])];
+        let reference = [Value::Point([0., 0., 0.]), Value::Point([10., 0., 0.])];
+        let values = run_list(K::CloudDirectedDeviation, &[&points, &reference], &|| false)
+            .unwrap();
+        assert!(matches!(&values[..], [Value::Number(a), Value::Number(b)] if *a == 3. && *b == 4.));
+        let rms = run_list(K::CloudDeviationRms, &[&values], &|| false).unwrap();
+        assert!(matches!(&rms[..], [Value::Number(n)] if (*n - 12.5_f64.sqrt()).abs() < 1e-12));
+        assert!(run_list(K::CloudDirectedDeviation, &[&points, &[]], &|| false).is_err());
+        assert!(run_list(K::CloudVoxelCentroids, &[&points, &[Value::Number(0.)]], &|| false).is_err());
     }
 
     #[test]
