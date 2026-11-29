@@ -208,7 +208,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactCurveCurve => spec!(
             "曲線どうしの交点",
-            "2 本の曲線が交わる点（厳密な曲線上で 1e-6 mm まで詰めます）。",
+            "曲線上で数値的に交点候補を絞り込みます。接触・重複を含む全交点の保証はありません。",
             "curve curve intersection ccx 交点 交差",
             Point,
             [g("a", "曲線 A", D::Curve), g("b", "曲線 B", D::Curve)]
@@ -222,7 +222,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactBrepBrep => spec!(
             "面どうしの交線",
-            "2 つの B-rep の面が交わる線（表示メッシュから求める近似の折れ線）。",
+            "閉じた立体では曲面上の交線を数値近似します。開いた面や失敗時は表示メッシュで近似します。",
             "brep brep surface surface intersection bbx ssx 交線",
             Curve,
             [B, B2]
