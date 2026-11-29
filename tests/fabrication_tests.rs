@@ -266,6 +266,16 @@ fn plane_cut_graph_save_reload_and_catalog() {
         assert!((signed_volume(mesh, &no).unwrap() - expected).abs() < 1e-8);
     }
     let catalog = nodes::graph_api::catalog();
-    assert!(catalog.nodes.iter().any(|n| n.kind == NodeKind::MeshSplitPlane));
-    assert!(catalog.nodes.iter().any(|n| n.kind == NodeKind::MeshContactPairs));
+    assert!(
+        catalog
+            .nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::MeshSplitPlane)
+    );
+    assert!(
+        catalog
+            .nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::MeshContactPairs)
+    );
 }

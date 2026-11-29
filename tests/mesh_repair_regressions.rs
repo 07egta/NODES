@@ -154,8 +154,7 @@ fn transverse_plane_cut_preserves_closed_volume_and_winding() {
     for origin in [[0., 0., 0.], [1e5, -1e5, 1e5]] {
         let m = cube(2., origin);
         let plane = [origin[0], origin[1], origin[2] + 0.5];
-        let (positive, negative) =
-            split_by_plane(&m, plane, [0., 0., 5.], true, &no).unwrap();
+        let (positive, negative) = split_by_plane(&m, plane, [0., 0., 5.], true, &no).unwrap();
         for (part, expected) in [(&positive, 6.), (&negative, 2.)] {
             assert!(audit(part, &no).unwrap().closed_oriented());
             near(signed_volume(part, &no).unwrap(), expected);
