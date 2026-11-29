@@ -931,7 +931,7 @@ mod tests {
             let mut b = [point(), point(), point()];
             match i % 4 {
                 0 => {
-                    let plane = |[x, y, _]| [x, y, 2 * x - y];
+                    let plane = |[x, y, _]: I3| [x, y, 2 * x - y];
                     a = a.map(plane);
                     b = b.map(plane);
                 }
