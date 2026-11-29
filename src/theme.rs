@@ -159,6 +159,25 @@ pub fn error() -> Color32 {
 pub fn error_fill() -> Color32 {
     pick3(c(252, 231, 224), c(78, 46, 42), c(72, 38, 42))
 }
+/// Background of a success toast (same value in every theme).
+pub fn success_fill() -> Color32 {
+    c(32, 66, 53)
+}
+/// Text on `success_fill`.
+pub fn on_success() -> Color32 {
+    Color32::WHITE
+}
+/// Memo (sticky note) surface and edge.
+pub fn note_fill() -> Color32 {
+    if is_dark() {
+        c(72, 66, 42)
+    } else {
+        c(255, 248, 214)
+    }
+}
+pub fn note_border() -> Color32 {
+    c(226, 206, 140)
+}
 
 pub fn configure(ctx: &egui::Context, mode: Mode) {
     let mut fonts = FontDefinitions::default();
