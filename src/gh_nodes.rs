@@ -6,8 +6,8 @@
 //! List nodes (`is_list_kind`) receive the whole list of each branch; the other nodes
 //! here are evaluated item by item like the older ones.
 use crate::engine::{
-    as_mesh, cancelled, checked_size, cross, dot, finite_point, length, map_shape, num,
-    shape, sub, validate_mesh,
+    as_mesh, cancelled, checked_size, cross, dot, finite_point, length, map_shape, num, shape, sub,
+    validate_mesh,
 };
 use crate::model::*;
 use std::f64::consts::TAU;
