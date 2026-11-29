@@ -882,7 +882,10 @@ mod tests {
             None,
             3,
         );
-        assert_eq!(picks, [NodeKind::Subtract, NodeKind::Multiply, NodeKind::Add]);
+        assert_eq!(
+            picks,
+            [NodeKind::Subtract, NodeKind::Multiply, NodeKind::Add]
+        );
     }
 
     #[test]

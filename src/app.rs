@@ -2016,7 +2016,8 @@ impl NodesApp {
                             "{} ノード",
                             self.project.graph.nodes.len()
                         )));
-                        if self.focus_mode && ui.small_button("集中モードを終了").clicked() {
+                        if self.focus_mode && ui.small_button("集中モードを終了").clicked()
+                        {
                             self.focus_mode = false;
                         }
                     });
@@ -2128,7 +2129,9 @@ impl NodesApp {
             .take(shown)
             .filter(|input| node.inputs.contains_key(input.key))
             .count();
-        ui.label(theme::small(format!("入力 {linked_count}/{shown} 接続済み")));
+        ui.label(theme::small(format!(
+            "入力 {linked_count}/{shown} 接続済み"
+        )));
         for (index, input) in spec.inputs.iter().enumerate().take(shown) {
             let linked = node.inputs.get(input.key).copied();
             let label = cluster::input_label(&self.project.graph, &node, index, input);
@@ -3177,7 +3180,9 @@ impl eframe::App for NodesApp {
         self.center_panel(ctx);
         self.palette(ctx);
         self.persist_shelf_lists();
-        if self.screenshot.is_none() && let Err(e) = self.shelf.persist_usage() {
+        if self.screenshot.is_none()
+            && let Err(e) = self.shelf.persist_usage()
+        {
             self.notify(e, true);
         }
         self.persist_workspace();
@@ -3678,7 +3683,10 @@ mod tests {
     fn focus_and_small_displays_do_not_overwrite_workspace_choices() {
         let saved = (true, true);
         assert_eq!(visible_panels(false, saved.0, saved.1, 1100.), saved);
-        assert_eq!(visible_panels(true, saved.0, saved.1, 1100.), (false, false));
+        assert_eq!(
+            visible_panels(true, saved.0, saved.1, 1100.),
+            (false, false)
+        );
         assert_eq!(visible_panels(false, saved.0, saved.1, 849.), (false, true));
         assert_eq!(visible_panels(false, saved.0, saved.1, 850.), saved);
         assert_eq!(visible_panels(false, saved.0, saved.1, 1100.), saved);
