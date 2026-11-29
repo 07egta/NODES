@@ -292,20 +292,24 @@ impl NodesApp {
         open_file: Option<PathBuf>,
         screenshot: Option<PathBuf>,
     ) -> Self {
-        let theme_mode = ui_polish::load_theme();
+        // One read of the settings file for everything the constructor needs.
+        let settings = ui_polish::SettingsSnapshot::load();
+        let theme_mode = ui_polish::load_theme_from(&settings);
         theme::configure(&cc.egui_ctx, theme_mode);
-        let mut project = templates::create(0);
+        // The demo project is only built when no project was opened successfully.
+        let mut opened = None;
         let mut file_path = None;
         let mut initial_error = None;
         if let Some(path) = open_file {
             match persistence::load(&path) {
                 Ok(p) => {
-                    project = p;
+                    opened = Some(p);
                     file_path = Some(path)
                 }
                 Err(e) => initial_error = Some(e),
             }
         }
+        let project = opened.unwrap_or_else(|| templates::create(0));
         let mut canvas = GraphCanvas::default();
         canvas.fit_requested = true;
         if let Some(n) = project
@@ -321,7 +325,7 @@ impl NodesApp {
         } else {
             None
         };
-        let (mut favorites, saved_recent) = node_shelf::load_lists();
+        let (mut favorites, saved_recent) = node_shelf::load_lists_from(&settings);
         let loaded_favorites = ui_polish::load_favorites();
         for kind in &loaded_favorites {
             if !favorites.contains(kind) {
@@ -333,7 +337,8 @@ impl NodesApp {
         let workspace_mode = if screenshot.is_some() {
             WorkspaceMode::Advanced
         } else {
-            ui_polish::read_setting("workspace_mode")
+            settings
+                .get("workspace_mode")
                 .as_deref()
                 .and_then(WorkspaceMode::from_key)
                 .unwrap_or(WorkspaceMode::Advanced)
@@ -341,7 +346,7 @@ impl NodesApp {
         let layout = if screenshot.is_some() {
             (true, true, true)
         } else {
-            Self::load_workspace_layout(workspace_mode)
+            Self::workspace_layout_from(&settings, workspace_mode)
         };
         let mut app = Self {
             edits: EditTracker::new(&project),
@@ -409,9 +414,9 @@ impl NodesApp {
             theme_mode,
             shelf: node_shelf::Shelf::new(favorites.clone()),
             saved_lists: (favorites, saved_recent),
-            tutorial: crate::tutorial::Tutorial::first_run(show_tutorial),
+            tutorial: crate::tutorial::Tutorial::first_run_from(show_tutorial, &settings),
         };
-        app.canvas.hide_grid = ui_polish::read_setting("grid").is_some_and(|v| v == "off");
+        app.canvas.hide_grid = settings.get("grid").is_some_and(|v| v == "off");
         if let Some(e) = initial_error {
             app.notify(e, true);
         }
@@ -1397,8 +1402,15 @@ impl NodesApp {
         }
     }
     fn load_workspace_layout(mode: WorkspaceMode) -> (bool, bool, bool) {
+        Self::workspace_layout_from(&ui_polish::SettingsSnapshot::load(), mode)
+    }
+    fn workspace_layout_from(
+        settings: &ui_polish::SettingsSnapshot,
+        mode: WorkspaceMode,
+    ) -> (bool, bool, bool) {
         let defaults = mode.panels();
-        ui_polish::read_setting(&format!("workspace_{}", mode.key()))
+        settings
+            .get(&format!("workspace_{}", mode.key()))
             .as_deref()
             .and_then(parse_workspace_layout)
             .unwrap_or((defaults.0, defaults.1, mode != WorkspaceMode::Presentation))
