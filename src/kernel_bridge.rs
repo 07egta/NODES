@@ -1163,19 +1163,30 @@ pub fn boolean(a: &BrepValue, b: &BrepValue, op: Bool, stop: Stop) -> R<BrepValu
             "{what}: 閉じた立体どうしでのみ計算できます。開いた面は「穴をふさぐ」で閉じてください。"
         ));
     }
-    let checked = kernel(what, stop, || Ok(sk::boolean_checked::boolean_strict(a.body(), b.body(), kop, stop)))?;
+    let checked = kernel(what, stop, || {
+        Ok(sk::boolean_checked::boolean_strict(
+            a.body(),
+            b.body(),
+            kop,
+            stop,
+        ))
+    })?;
     if checked.status != sk::boolean_checked::BooleanStatus::Success {
         return Err(format!(
             "{what}: 信頼できる立体演算結果を得られませんでした（{:?}）。{}",
             checked.status, checked.detail
         ));
     }
-    let body = checked.body.ok_or_else(|| format!("{what}: 検証済みの立体がありません。"))?;
+    let body = checked
+        .body
+        .ok_or_else(|| format!("{what}: 検証済みの立体がありません。"))?;
     let result = brep(body, stop)?;
     if !result.is_closed() {
         // Do not replace the preview with an independently computed mesh Boolean,
         // or mark the body closed from that unrelated mesh. Keep failure visible.
-        return Err(format!("{what}: B-rep の表示メッシュが閉じていません。近似演算で代替せず中止しました。"));
+        return Err(format!(
+            "{what}: B-rep の表示メッシュが閉じていません。近似演算で代替せず中止しました。"
+        ));
     }
     Ok(result)
 }

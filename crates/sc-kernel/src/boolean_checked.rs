@@ -109,11 +109,7 @@ fn checked_impl(a: &Body, b: &Body, op: BoolOp, stop: &dyn Fn() -> bool, strict:
         return result(Cancelled, None, diagnostics, "cancelled before candidate validation");
     }
     let validation = guard("Boolean candidate validation", || {
-        if strict {
-            crate::boolean_guard::check_strict(a, b, op, &body)
-        } else {
-            crate::boolean_guard::check_retry(a, b, op, Some(&body))
-        }
+        if strict { crate::boolean_guard::check_strict(a, b, op, &body) } else { crate::boolean_guard::check_retry(a, b, op, Some(&body)) }
     });
     if stop() {
         return result(Cancelled, None, diagnostics, "cancelled after candidate validation");

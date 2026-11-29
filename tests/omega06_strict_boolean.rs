@@ -67,17 +67,29 @@ fn strict_contact_campaign() {
                 let body = r.body.expect("success without body");
                 let want = expected(x, op);
                 let got = measure_mass(&body).unwrap().volume;
-                if body.is_mesh() || !body.validity().is_empty() || want <= 0.0
-                    || !got.is_finite() || (got - want).abs() > (want.abs() * 1e-7).max(1e-9)
+                if body.is_mesh()
+                    || !body.validity().is_empty()
+                    || want <= 0.0
+                    || !got.is_finite()
+                    || (got - want).abs() > (want.abs() * 1e-7).max(1e-9)
                 {
-                    wrong.push(format!("offset={x:.17e}, {op:?}: got={got:.17e}, expected={want:.17e}"));
+                    wrong.push(format!(
+                        "offset={x:.17e}, {op:?}: got={got:.17e}, expected={want:.17e}"
+                    ));
                 }
             } else {
-                assert!(r.body.is_none(), "non-success body at {x:.17e}: {:?}", r.status);
+                assert!(
+                    r.body.is_none(),
+                    "non-success body at {x:.17e}: {:?}",
+                    r.status
+                );
                 eprintln!("offset={x:.17e}, {op:?}: {:?}: {}", r.status, r.detail);
             }
         }
     }
-    eprintln!("status counts={counts:?}, elapsed={:?}, wrong={wrong:?}", start.elapsed());
+    eprintln!(
+        "status counts={counts:?}, elapsed={:?}, wrong={wrong:?}",
+        start.elapsed()
+    );
     assert!(wrong.is_empty(), "incorrect accepted candidates: {wrong:?}");
 }
