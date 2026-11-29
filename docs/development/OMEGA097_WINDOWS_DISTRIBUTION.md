@@ -40,3 +40,10 @@
 - GitHub PR #231 の Check と Windows distribution candidate を確認し、失敗箇所を修正する。実際の候補 artifact を対象に hash と署名状態を確認し、クリーンな Windows 11 x64 標準ユーザー (追加 VC runtime なし、Intel Arc を含む) で GUI 起動、設定変更、保存、再起動、STL 書出し、別 source の版への更新、ファイル関連付け、アンインストールを手動確認する。通常の hosted Windows Server runner の結果で代用しない。
 - ARM64 は native build/依存監査・実機、Linux は既存配布/ディストリビューションごとの依存とGUI、macOS は Apple Silicon native build・署名/notarization を別作業で検証。いずれも今回の候補から除外。
 - 安定版公開、真正性の署名、通常ユーザーへの自動アップデート、実際の異なる version 間での設定 migration、NSIS 最終バイナリのライセンス監査は未完。main へは未マージ。
+
+## 継続監査: 署名記録と Windows 展開後の完全性 (2026-11-29)
+- 前回の PR #231 head `5328e00c1bf47863f8071653d3eeea515bf6cedc` を再取得。Windows distribution candidate run [46227489217](https://github.com/07egta/NODES/actions/runs/46227489217) の checkout/Rust setup/梱包 helper self-test/cache restore は実際に success、static CRT build は確認時 in_progress。通常 Check [46227489220](https://github.com/07egta/NODES/actions/runs/46227489220) は Linux fmt/check/clippy まで success、tests は確認時 in_progress。これらは旧 head の途中結果で、今回の修正後の合格ではない。
+- `c80fcb5ac9e3e4b2aef9f5c4bb8fabd892f7066c`: 署名レコードを誤った PowerShell 変数構文から PSCustomObject のハッシュリテラルに修正。3 ファイルの状態と SHA-256 の記録を必須にし、Windows 展開後に manifest/source/build/file count/全ファイル長/SHA-256 を検証する。署名状態の記録は署名付与や信頼性の保証ではない。
+- main の比較では当初基点から自動マージ関連の workflow 2 個が追加された。既存の自動マージ方針に干渉せず、PR は未検証のまま draft として保持する。修正後 Windows CI を確認し、NSIS コンパイル・実行・アンインストール・実 DLL 検査の失敗を優先修正する。
+- 残るリスク: インストール失敗時の共有 ProgID 完全復元、同梱作例をユーザーが直接編集した場合の保護、同一 source の slot テストを超えた実バージョン更新、署名、クリーン Windows 11 実 GUI。既知の所有パスだけの削除はユーザーが編集した同梱作例まで自動保護するものではない。
+- この継続環境も cargo/rustc/pwsh/makensis/wine を利用できず、Git DNS 不可。変更は connector 経由で記録した。最新 head の Windows/PowerShell 実行検証は未完。
