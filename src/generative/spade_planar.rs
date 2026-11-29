@@ -45,10 +45,7 @@ pub(super) fn delaunay(
     if vertices.len() < 3 {
         return Err("異なる 3 点以上が必要です。".into());
     }
-    let points = vertices
-        .iter()
-        .map(|p| Point2::new(p[0], p[1]))
-        .collect();
+    let points = vertices.iter().map(|p| Point2::new(p[0], p[1])).collect();
     // Bounded, non-interruptible library call. Check cancellation immediately
     // before and after; no partial result is published.
     cancelled(cancel)?;
@@ -82,10 +79,7 @@ pub(super) fn delaunay(
     as_mesh(
         Mesh {
             vertices,
-            triangles: triangles
-                .into_iter()
-                .map(|t| t.map(|i| i as u32))
-                .collect(),
+            triangles: triangles.into_iter().map(|t| t.map(|i| i as u32)).collect(),
         },
         cancel,
     )
