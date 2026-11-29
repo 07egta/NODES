@@ -185,6 +185,73 @@ fn tspline_box_cage_refines_to_a_smooth_closed_surface() {
 }
 
 #[test]
+fn subd_dart_crease_corner_masks_and_child_edges() {
+    let cage = Cage::box_cage(40., 40., 40., &go).unwrap();
+    let smooth = cage.subdivide(&go).unwrap();
+    let dart = cage.crease(&[0], &go).unwrap().subdivide(&go).unwrap();
+    let two = cage.crease(&[0, 1], &go).unwrap().subdivide(&go).unwrap();
+    let three = cage
+        .crease(&[0, 1, 2], &go)
+        .unwrap()
+        .subdivide(&go)
+        .unwrap();
+    let near = |actual: [f64; 3], expected: [f64; 3]| {
+        for (a, b) in actual.into_iter().zip(expected) {
+            assert!((a - b).abs() < 1e-12, "{actual:?} vs {expected:?}");
+        }
+    };
+    // A valence-three cube vertex: (F + 2R)/3, including the dart endpoint.
+    near(smooth.vertices()[0], [-100. / 9., -100. / 9., 80. / 9.]);
+    near(dart.vertices()[0], smooth.vertices()[0]);
+    near(dart.vertices()[1], smooth.vertices()[1]);
+    // Two sharp edges: (6P + A + B)/8; three: P.
+    near(two.vertices()[0], [-15., -15., 0.]);
+    near(three.vertices()[0], [-20., -20., 0.]);
+    // First edge (0, 1) becomes the first new edge point, at the midpoint.
+    near(dart.vertices()[8], [0., -20., 0.]);
+    near(smooth.vertices()[8], [0., -15., 5.]);
+    assert_eq!(dart.creases().len(), 2);
+    assert!(dart.creases().contains(&(0, 8)));
+    assert!(dart.creases().contains(&(1, 8)));
+    assert_eq!(dart.faces().len(), 24);
+    assert_eq!(dart.vertices().len(), 26);
+    assert!(kb::is_watertight(dart.preview()));
+}
+
+#[test]
+fn subd_open_boundary_mask_and_crease_edit_replay() {
+    use nodes::subd::{EditOp, edits_text, parse_edits};
+    let cage = Cage::cylinder_cage(20., 40., 4, 4, 0., &go).unwrap();
+    // An explicit boundary edge switches this grid to general Catmull-Clark.
+    let edge = cage.edges().iter().position(|&e| e == (0, 1)).unwrap();
+    let edits = vec![EditOp::Crease { edges: vec![edge] }, EditOp::Subdivide];
+    let json = edits_text(&edits);
+    assert_eq!(parse_edits(&json).unwrap(), edits);
+    let refined = cage.apply_edits(&json, &go).unwrap();
+    assert_eq!(refined, cage.apply_edits(&json, &go).unwrap());
+    assert!(refined.grid().is_none());
+    let p = refined.vertices()[0];
+    assert!((p[0] - 15.).abs() < 1e-12);
+    assert!(p[1].abs() < 1e-12 && p[2].abs() < 1e-12);
+    assert!(!kb::is_watertight(refined.preview()));
+    assert_eq!(refined.creases().len(), 2);
+}
+
+#[test]
+fn subd_conversion_rejects_unimplemented_creases_without_losing_cage() {
+    let cage = Cage::box_cage(40., 40., 40., &go).unwrap();
+    let sharp = cage.crease(&[0], &go).unwrap();
+    assert!(matches!(sharp.acc_patches(&go), Err(e) if e.contains("折り目")));
+    assert!(matches!(sharp.to_brep(true, &go), Err(e) if e.contains("折り目")));
+    assert!(kb::is_watertight(sharp.preview()));
+    assert_eq!(sharp.creases().len(), 1);
+    let patch = Cage::tspline_patch(80., 60., 6, 5, 12., &go).unwrap();
+    assert_eq!(patch, patch.crease(&[], &go).unwrap());
+    assert!(patch.crease(&[0], &go).is_err());
+    assert!(cage.subdivide(&|| true).is_err());
+}
+
+#[test]
 fn cylinder_cage_refinement_keeps_the_exact_surface() {
     let cage = Cage::cylinder_cage(20., 60., 8, 6, 0.3, &go).unwrap();
     let fine = cage.subdivide(&go).unwrap();
