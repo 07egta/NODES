@@ -501,7 +501,9 @@ impl CageEdit {
             );
             if ui
                 .add_enabled(
-                    self.mode == Mode::Edge && !self.selected.is_empty() && cage.tspline().is_none(),
+                    self.mode == Mode::Edge
+                        && !self.selected.is_empty()
+                        && output_cage(evaluation, id).is_some_and(|cage| cage.tspline().is_none()),
                     egui::Button::new("有限折り目"),
                 )
                 .clicked()
