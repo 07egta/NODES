@@ -285,12 +285,8 @@ impl Evaluator {
                                 break;
                             }
                             let began = Instant::now();
-                            let r = crate::cluster::evaluate_any(
-                                graph,
-                                slots[i].node,
-                                outputs,
-                                &stop,
-                            );
+                            let r =
+                                crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
                             let spent = began.elapsed();
                             // A result computed while cancelling may be a cancel error.
                             let r = if stop() { None } else { Some(r) };
@@ -303,9 +299,7 @@ impl Evaluator {
                     // refuses to create a helper, the remaining lanes drain
                     // the same queue instead of panicking and losing the evaluator.
                     let helpers: Vec<_> = (1..threads.min(misses.len()))
-                        .filter_map(|_| {
-                            std::thread::Builder::new().spawn_scoped(scope, work).ok()
-                        })
+                        .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
                         .collect();
                     work();
                     for helper in helpers {

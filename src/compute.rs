@@ -324,7 +324,11 @@ mod tests {
         for _ in 0..32 {
             for candidate in [
                 [5.0, -0.0, f32::from_bits(1)],
-                [f32::from_bits(5.0_f32.to_bits() + 1), -0.0, f32::from_bits(1)],
+                [
+                    f32::from_bits(5.0_f32.to_bits() + 1),
+                    -0.0,
+                    f32::from_bits(1),
+                ],
                 [5.0, 0.0, f32::from_bits(1)],
                 [5.0, -0.0, 0.0],
             ] {

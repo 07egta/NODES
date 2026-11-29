@@ -212,12 +212,12 @@ fn repeated_parallel_edits_and_cancellation_match_serial_reference() {
         evaluator.set_max_threads(threads);
         for iteration in 0..4 {
             for node in &mut graph.nodes {
-                node.params.insert("segments".into(), (16 + iteration) as f64);
+                node.params
+                    .insert("segments".into(), (16 + iteration) as f64);
             }
             let polls = AtomicUsize::new(0);
-            let interrupted = evaluator.evaluate(&graph, &|| {
-                polls.fetch_add(1, Ordering::Relaxed) >= 64
-            });
+            let interrupted =
+                evaluator.evaluate(&graph, &|| polls.fetch_add(1, Ordering::Relaxed) >= 64);
             assert!(interrupted.cancelled);
             let actual = evaluator.evaluate(&graph, &|| false);
             let mut reference = Evaluator::default();
