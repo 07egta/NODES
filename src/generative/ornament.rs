@@ -1,6 +1,6 @@
 //! Bounded ornament curves and planar weighted cell kernels.
 //! Independent Rust implementation; no upstream plugin code.
-use super::{P2, area, clean, count, curve, d2, list, setting};
+use super::{P2, area, clean, clip_half_plane, count, curve, d2, list, setting};
 use crate::engine::{cancelled, num};
 use crate::model::*;
 use std::f64::consts::{FRAC_PI_2, TAU};
@@ -343,18 +343,7 @@ fn cell(
         let mid = [(a.p[0] + b.p[0]) * 0.5, (a.p[1] + b.p[1]) * 0.5];
         let offset = (b.weight - a.weight) / (2. * scale * scale);
         let side = |p: P2| (p[0] - mid[0]) * normal[0] + (p[1] - mid[1]) * normal[1] + offset;
-        let mut clipped = Vec::with_capacity(poly.len() + 1);
-        for (&p, &q) in poly.iter().zip(poly.iter().cycle().skip(1)) {
-            let (fp, fq) = (side(p), side(q));
-            if fp <= 0. {
-                clipped.push(p);
-            }
-            if (fp <= 0.) != (fq <= 0.) {
-                let t = (fp / (fp - fq)).clamp(0., 1.);
-                clipped.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]);
-            }
-        }
-        poly = clipped;
+        poly = clip_half_plane(&poly, side);
     }
     Ok(clean(poly))
 }
@@ -501,6 +490,31 @@ mod tests {
         s[0].weight = 1000.;
         assert!(cell(&s, 1, half, scale, &|| false).unwrap().is_empty());
         assert!(cell(&s, 0, half, scale, &|| true).is_err());
+    }
+
+    #[test]
+    fn weighted_thin_cells_keep_area_and_zero_weight_parity() {
+        let (scale, half) = rectangle(100000., 0.01).unwrap();
+        let input = [[-0.001, 0., 0.], [0.; 3], [0.001, 0., 0.]];
+        let s = sites(&input, &[0.], scale, half, false, &|| false).unwrap();
+        let ordinary = super::super::voronoi(&input, 100000., 0.01, &|| false).unwrap();
+        let mut total = 0.;
+        for (i, expected) in ordinary.iter().enumerate() {
+            let poly = cell(&s, i, half, scale, &|| false).unwrap();
+            let actual = curve(
+                poly.iter().map(|p| [p[0] * scale, p[1] * scale, 0.]).collect(),
+                true,
+            )
+            .unwrap();
+            assert_eq!(&actual, expected);
+            total += area(&poly) * scale * scale;
+        }
+        assert!((total - 1000.).abs() < 1e-8);
+        let center = cell(&s, 1, half, scale, &|| false).unwrap();
+        assert_eq!(center.len(), 4);
+        assert!((area(&center) * scale * scale - 1e-5).abs() < 1e-12);
+        let c = centroid(&center).unwrap();
+        assert!(c[0].abs() * scale < 1e-10 && c[1].abs() * scale < 1e-10);
     }
 
     #[test]
