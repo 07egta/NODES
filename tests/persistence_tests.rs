@@ -1511,7 +1511,6 @@ fn bed_fit_reports_overflow_per_axis() {
     );
 }
 
-
 #[test]
 fn precise_project_roundtrip_preserves_parameter_bits_and_wires() {
     let temp = TempDir::new();
@@ -1547,8 +1546,14 @@ fn precise_project_roundtrip_preserves_parameter_bits_and_wires() {
     persistence::save(&path, &project).unwrap();
     let reopened = persistence::load(&path).unwrap();
     assert_eq!(reopened, project);
-    assert!(persistence::same_parameter_bits(&reopened.graph, &project.graph));
-    assert_eq!(reopened.pan.map(f32::to_bits), project.pan.map(f32::to_bits));
+    assert!(persistence::same_parameter_bits(
+        &reopened.graph,
+        &project.graph
+    ));
+    assert_eq!(
+        reopened.pan.map(f32::to_bits),
+        project.pan.map(f32::to_bits)
+    );
     assert_eq!(reopened.zoom.to_bits(), project.zoom.to_bits());
 }
 
@@ -1617,7 +1622,12 @@ fn project_save_does_not_replace_a_symbolic_link_or_its_target() {
     let original = fs::read(&path).unwrap();
     std::os::unix::fs::symlink(&path, &link).unwrap();
     assert!(persistence::save(&link, &templates::create(1)).is_err());
-    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert_eq!(fs::read(&path).unwrap(), original);
 }
 
@@ -1670,4 +1680,88 @@ fn broken_recovery_is_not_opened_and_other_snapshots_remain_available() {
     assert!(persistence::load(second.path()).is_err());
     assert_eq!(persistence::load(first.path()).unwrap(), original);
     assert_eq!(fs::read(second.path()).unwrap(), b"{truncated");
+}
+
+#[test]
+fn recovery_retains_previous_checkpoint_and_does_not_rotate_unchanged() {
+    let temp = TempDir::new();
+    let legacy = temp.file("recovery.morph");
+    let slot = persistence::RecoverySlot::new(&legacy).unwrap();
+    let first = templates::create(0);
+    let second = templates::create(1);
+    let third = templates::create(2);
+    slot.save(&first).unwrap();
+    let first_bytes = fs::read(slot.path()).unwrap();
+    let fallback = slot.path().with_file_name("previous.morph");
+    slot.save(&second).unwrap();
+    assert_eq!(fs::read(&fallback).unwrap(), first_bytes);
+    slot.save(&second).unwrap();
+    assert_eq!(fs::read(&fallback).unwrap(), first_bytes);
+    assert_eq!(persistence::load(slot.path()).unwrap(), second);
+
+    // An interrupted staging write is not a published recovery checkpoint.
+    let staging = slot.path().with_file_name(".morphlet-interrupted.tmp");
+    fs::write(&staging, b"{partial").unwrap();
+    fs::write(slot.path(), b"{broken").unwrap();
+    let candidates = persistence::list_recovery_paths(&legacy).unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates.contains(&fallback));
+    assert!(!candidates.contains(&staging));
+    assert!(slot.save(&third).is_err());
+    assert_eq!(fs::read(&fallback).unwrap(), first_bytes);
+    assert_eq!(persistence::load(&fallback).unwrap(), first);
+    assert_eq!(fs::read(slot.path()).unwrap(), b"{broken");
+
+    slot.clear().unwrap();
+    assert!(persistence::list_recovery_paths(&legacy).unwrap().is_empty());
+    assert!(staging.exists());
+}
+
+#[test]
+fn recovery_backup_failure_leaves_latest_checkpoint_intact() {
+    let temp = TempDir::new();
+    let legacy = temp.file("recovery.morph");
+    let slot = persistence::RecoverySlot::new(&legacy).unwrap();
+    let first = templates::create(0);
+    slot.save(&first).unwrap();
+    let before = fs::read(slot.path()).unwrap();
+    fs::create_dir(slot.path().with_file_name("previous.morph")).unwrap();
+    assert!(slot.save(&templates::create(1)).is_err());
+    assert_eq!(fs::read(slot.path()).unwrap(), before);
+    assert_eq!(persistence::load(slot.path()).unwrap(), first);
+}
+
+#[test]
+fn project_10000_nodes_persistence_baseline() {
+    use std::time::Instant;
+
+    let temp = TempDir::new();
+    let path = temp.file("large.morph");
+    let mut graph = Graph::default();
+    for index in 0..10_000 {
+        graph
+            .add(
+                NodeKind::Number,
+                [(index % 100) as f32, (index / 100) as f32],
+            )
+            .unwrap();
+    }
+    let project = Project::new("10000 nodes", graph);
+
+    let start = Instant::now();
+    persistence::save(&path, &project).unwrap();
+    let save_time = start.elapsed();
+    let bytes = fs::metadata(&path).unwrap().len();
+    let start = Instant::now();
+    let loaded = persistence::load(&path).unwrap();
+    let load_time = start.elapsed();
+
+    assert_eq!(loaded, project);
+    assert_eq!(loaded.graph.nodes.len(), 10_000);
+    assert!(bytes <= MAX_PROJECT_BYTES as u64);
+    eprintln!(
+        "persistence_baseline nodes=10000 bytes={bytes} save_ms={} load_ms={}",
+        save_time.as_millis(),
+        load_time.as_millis()
+    );
 }
