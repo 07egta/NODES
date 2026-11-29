@@ -114,10 +114,10 @@ pub fn run(kind: NodeKind, args: &[&Value], stop: &dyn Fn() -> bool) -> Result<V
                 bounded_push(&mut out, f)?;
             }
             NodeKind::MeshFacetNeighbours if f != selected => {
-                if let Some(target) = target {
-                    if t.iter().filter(|v| target.contains(v)).count() >= 2 {
-                        bounded_push(&mut out, f)?;
-                    }
+                if let Some(target) = target
+                    && t.iter().filter(|v| target.contains(v)).count() >= 2
+                {
+                    bounded_push(&mut out, f)?;
                 }
             }
             NodeKind::MeshVertexNeighbours
