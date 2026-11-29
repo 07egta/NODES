@@ -678,6 +678,26 @@ pub enum NodeKind {
     MechArm2r,
     MechArm2rInverse,
     MechJacobian2r,
+    // Vector, plane and point components (`gh_vector`), appended.
+    VectorPlaneAngle,
+    PointAngle3,
+    VectorReflect,
+    VectorPlaneProject,
+    PointBarycentric,
+    PointProjectAlong,
+    PlaneFromNormal,
+    PlaneOffsetNormal,
+    PlaneFlip,
+    PlaneDeconstruct,
+    PlaneFromLinePoint,
+    PlaneSignedDistance,
+    PointsCollinear,
+    PlaneFit,
+    PointClosestN,
+    PointGroups,
+    PointsToNumbers,
+    NumbersToPoints,
+    VectorSum,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1190,6 +1210,25 @@ impl NodeKind {
             Self::MechArm2r,
             Self::MechArm2rInverse,
             Self::MechJacobian2r,
+            Self::VectorPlaneAngle,
+            Self::PointAngle3,
+            Self::VectorReflect,
+            Self::VectorPlaneProject,
+            Self::PointBarycentric,
+            Self::PointProjectAlong,
+            Self::PlaneFromNormal,
+            Self::PlaneOffsetNormal,
+            Self::PlaneFlip,
+            Self::PlaneDeconstruct,
+            Self::PlaneFromLinePoint,
+            Self::PlaneSignedDistance,
+            Self::PointsCollinear,
+            Self::PlaneFit,
+            Self::PointClosestN,
+            Self::PointGroups,
+            Self::PointsToNumbers,
+            Self::NumbersToPoints,
+            Self::VectorSum,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -1858,6 +1897,7 @@ impl NodeKind {
                 .or_else(|| crate::biomorph::spec(other))
                 .or_else(|| crate::gh_gaps::spec(other))
                 .or_else(|| crate::gh_gaps2::spec(other))
+                .or_else(|| crate::gh_vector::spec(other))
                 .or_else(|| {
                     crate::generative::is_kind(other).then(|| crate::generative::spec(other))
                 })
