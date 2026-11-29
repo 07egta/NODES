@@ -1439,7 +1439,7 @@ pub fn iges_export(bodies: &[&BrepValue], stop: Stop) -> R<String> {
         .map(|(i, b)| sk::ExportBody {
             name: format!("Body{}", i + 1),
             body: b.body(),
-            color: None,
+            color: b.body().color(),
         })
         .collect();
     let header = sk::StepHeader {
@@ -1458,7 +1458,22 @@ pub fn iges_export(bodies: &[&BrepValue], stop: Stop) -> R<String> {
     Ok(text)
 }
 
-/// Bodies read from IGES text.
+// The kernel also supports best-effort import for inspection. NODES' exact CAD node
+// must instead fail closed when the importer reports discarded geometry or repairs.
+// Do not return any of the successfully read bodies if another one was lost.
+fn require_complete_exchange(import: &sk::StepImport, format: &str, stop: Stop) -> R<()> {
+    stopped(stop)?;
+    if !import.warnings.is_empty() {
+        let details = import.warnings.iter().take(8).cloned().collect::<Vec<_>>().join(" / ");
+        return Err(format!(
+            "{format} の厳密読み込みを中止しました（警告 {} 件、先頭8件まで: {details}）。不完全な形状は出力しません。",
+            import.warnings.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Bodies read from IGES text. Partial imports are rejected.
 pub fn iges_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
     if text.len() > limits::MAX_STEP_BYTES {
         return Err(format!(
@@ -1467,6 +1482,7 @@ pub fn iges_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
         ));
     }
     let import = kernel("IGES 読み込み", stop, || sk::iges_import(text))?;
+    require_complete_exchange(&import, "IGES", stop)?;
     if import.bodies.is_empty() {
         return Err(
             "IGES に読み込める立体がありませんでした（面だけのファイルは未対応のことがあります）。"
@@ -1489,6 +1505,7 @@ pub fn step_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
         ));
     }
     let import = kernel("STEP 読み込み", stop, || sk::step_import(text))?;
+    require_complete_exchange(&import, "STEP", stop)?;
     if import.bodies.is_empty() {
         return Err("STEP に読み込める立体がありませんでした。".into());
     }
