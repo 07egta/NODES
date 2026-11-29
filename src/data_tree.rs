@@ -337,11 +337,7 @@ pub fn flip_matrix(tree: &Tree) -> Result<Tree, String> {
         let mut path = Vec::with_capacity(first_path.len());
         path.extend_from_slice(&first_path[..first_path.len() - 1]);
         path.push(col as u32);
-        let values = tree
-            .branches
-            .values()
-            .map(|row| row[col].clone())
-            .collect();
+        let values = tree.branches.values().map(|row| row[col].clone()).collect();
         result.branches.insert(path, values);
     }
     Ok(result)

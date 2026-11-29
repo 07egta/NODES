@@ -12,7 +12,10 @@ fn streaming_repack_preserves_order_empty_branches_and_shared_geometry() {
         branches: [
             (vec![0], vec![Value::Number(-0.)]),
             (vec![1], vec![]),
-            (vec![2], vec![Value::Mesh(Arc::clone(&mesh)), Value::Number(2.)]),
+            (
+                vec![2],
+                vec![Value::Mesh(Arc::clone(&mesh)), Value::Number(2.)],
+            ),
         ]
         .into(),
     };
@@ -100,5 +103,8 @@ fn repeated_repacking_workload() {
         let flipped = flip_matrix(&restored).unwrap();
         std::hint::black_box(flipped);
     }
-    eprintln!("200 flatten/unflatten/transpose iterations: {:?}", start.elapsed());
+    eprintln!(
+        "200 flatten/unflatten/transpose iterations: {:?}",
+        start.elapsed()
+    );
 }
