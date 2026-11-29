@@ -270,6 +270,8 @@ pub struct NodesApp {
     wire_source: Option<NodeId>,
     /// Nodes added recently, shown first in the search popup.
     recent: Recent,
+    /// Last successfully created node kind in this session, independent of persisted recents.
+    last_added_kind: Option<NodeKind>,
     /// Highlighted row of the search popup (↑ ↓ move it, Enter adds it).
     palette_cursor: usize,
     /// ショートカット一覧 window (?).
@@ -401,6 +403,7 @@ impl NodesApp {
             import_target: None,
             wire_source: None,
             recent,
+            last_added_kind: None,
             palette_cursor: 0,
             shortcuts_open: false,
             theme_mode,
@@ -919,6 +922,7 @@ impl NodesApp {
                     }
                 }
                 self.recent.push(kind);
+                self.last_added_kind = Some(kind);
                 self.canvas.select_only(id);
                 self.palette_open = false;
                 self.palette_query.clear();
@@ -966,6 +970,7 @@ impl NodesApp {
         match node_shelf::add_suggested(&mut self.project.graph, source, kind) {
             Ok(id) => {
                 self.recent.push(kind);
+                self.last_added_kind = Some(kind);
                 self.canvas.select_only(id);
                 self.notify(
                     format!("「{}」を追加して線をつなぎました", kind.spec().label),
@@ -980,11 +985,31 @@ impl NodesApp {
         match self.project.graph.add(kind, at) {
             Ok(id) => {
                 self.recent.push(kind);
+                self.last_added_kind = Some(kind);
                 self.canvas.select_only(id);
                 self.notify(format!("「{}」を配置しました", kind.spec().label), false);
             }
             Err(e) => self.notify(e, true),
         }
+    }
+    /// Repeat the last successful node creation, without copying its values or wiring.
+    fn repeat_last_add(&mut self) {
+        if self.canvas.connecting.is_some() {
+            return;
+        }
+        let Some(kind) = self.last_added_kind else {
+            self.notify("先にノードを追加してください", false);
+            return;
+        };
+        let at = self
+            .canvas
+            .selected
+            .iter()
+            .next_back()
+            .and_then(|id| self.project.graph.node(*id))
+            .map(|n| [n.position[0] + 280., n.position[1] + 40.])
+            .unwrap_or_else(|| self.canvas.center_for_add(&self.project));
+        self.add_node_at(kind, at);
     }
     /// Where a keyboard-opened search puts its node: under the pointer on the canvas, else the centre.
     fn palette_anchor(&self, ctx: &egui::Context) -> [f32; 2] {
@@ -1300,6 +1325,9 @@ impl NodesApp {
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D)) {
                 self.duplicate_selected();
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::R)) {
+                self.repeat_last_add();
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::C)) {
                 self.copy_selected();
@@ -2005,6 +2033,71 @@ impl NodesApp {
         }
     }
 
+    fn multi_selection_tools(&mut self, ui: &mut egui::Ui, kind: NodeKind) {
+        let selected = self.canvas.selected.clone();
+        ui.label(RichText::new(format!("{} ノードを一括編集", selected.len())).strong());
+        ui.horizontal_wrapped(|ui| {
+            if ui.small_button("有効 / 無効").on_hover_text("Ctrl+E").clicked() {
+                self.toggle_off_selected();
+            }
+            if ui.small_button("表示 / 非表示").on_hover_text("Ctrl+Q").clicked() {
+                self.toggle_preview_selected();
+            }
+        });
+        if kind == NodeKind::Cluster
+            || self
+                .project
+                .graph
+                .nodes
+                .iter()
+                .filter(|n| selected.contains(&n.id) && n.kind == kind)
+                .count()
+                != selected.len()
+        {
+            ui.label(theme::small("数値の一括編集には同じ種類のノードを選択してください。"));
+        } else {
+            ui.label(theme::small("全選択ノードで未接続の数値入力だけを変更します。"));
+            let mut count = 0;
+            let selection_key: Vec<_> = selected.iter().copied().collect();
+            ui.push_id(("batch_parameters", selection_key), |ui| {
+                for input in kind.spec().inputs {
+                    let Some((mut value, mixed)) =
+                        batch_parameter_state(&self.project.graph, &selected, kind, input.key)
+                    else {
+                        continue;
+                    };
+                    count += 1;
+                    ui.push_id(input.key, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(input.label);
+                            ui.label(theme::small(if mixed { "異なる値" } else { "共通値" }));
+                        });
+                        let before = value.to_bits();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(parameter_drag_value(&mut value, input))
+                                .on_hover_text("ドラッグまたは数値を入力して全選択ノードに反映");
+                            let unify = ui
+                                .add_enabled(mixed, egui::Button::new("この値に統一"))
+                                .clicked();
+                            if unify || before != value.to_bits() {
+                                apply_batch_parameter(
+                                    &mut self.project.graph,
+                                    &selected,
+                                    kind,
+                                    input.key,
+                                    value,
+                                );
+                            }
+                        });
+                    });
+                }
+            });
+            if count == 0 {
+                ui.label(theme::small("全ノードで共通する未接続の数値入力がありません。"));
+            }
+        }
+        ui.separator();
+    }
     fn inspector(&mut self, ui: &mut egui::Ui) {
         let Some(id) = self.canvas.selected.iter().next_back().copied() else {
             ui.add_space(15.);
@@ -2017,6 +2110,10 @@ impl NodesApp {
         let Some(node) = self.project.graph.node(id).cloned() else {
             return;
         };
+        if self.canvas.selected.len() > 1 {
+            self.multi_selection_tools(ui, node.kind);
+            ui.label(theme::small(format!("以下は個別設定（#{id} のみ）")));
+        }
         let spec = node.kind.spec();
         ui.horizontal(|ui| {
             theme::pill(ui, spec.category, theme::category_color(spec.category));
@@ -2472,6 +2569,16 @@ impl NodesApp {
                                 .clicked()
                             {
                                 self.open_palette(self.canvas.center_for_add(&self.project), None);
+                            }
+                            if ui
+                                .add_enabled(
+                                    self.last_added_kind.is_some() && self.canvas.connecting.is_none(),
+                                    egui::Button::new("再追加"),
+                                )
+                                .on_hover_text("直前に追加した種類を未接続で再配置 · Ctrl+R")
+                                .clicked()
+                            {
+                                self.repeat_last_add();
                             }
                             if ui
                                 .add_enabled(self.history.can_undo(), egui::Button::new("↩"))
@@ -3476,6 +3583,73 @@ fn recovery_path() -> Option<PathBuf> {
 }
 // Reading a parameter must not quantize it or change a loaded document. The
 // metadata step is interaction speed, not an origin-offset grid of valid values.
+/// A bulk edit is available only for a real, unconnected numeric parameter
+/// shared by every selected node. Clusters have definition-dependent ports.
+fn batch_parameter_state(
+    graph: &Graph,
+    selected: &BTreeSet<NodeId>,
+    kind: NodeKind,
+    key: &str,
+) -> Option<(f64, bool)> {
+    if selected.len() < 2 || kind == NodeKind::Cluster {
+        return None;
+    }
+    let spec = kind.spec().inputs.iter().find(|input| input.key == key)?;
+    let default = spec.default?;
+    let mut first: Option<f64> = None;
+    let mut mixed = false;
+    let mut count = 0;
+    for node in graph.nodes.iter().filter(|n| selected.contains(&n.id)) {
+        if node.kind != kind || node.inputs.contains_key(key) {
+            return None;
+        }
+        let value = node.params.get(key).copied().unwrap_or(default);
+        if !value.is_finite() {
+            return None;
+        }
+        if let Some(reference) = first {
+            mixed |= reference.to_bits() != value.to_bits();
+        } else {
+            first = Some(value);
+        }
+        count += 1;
+    }
+    if count != selected.len() {
+        return None;
+    }
+    first.map(|value| (value, mixed))
+}
+
+/// Validate the entire selection before mutating anything, and retain existing
+/// explicit/default parameter representations on no-op edits.
+fn apply_batch_parameter(
+    graph: &mut Graph,
+    selected: &BTreeSet<NodeId>,
+    kind: NodeKind,
+    key: &str,
+    value: f64,
+) -> bool {
+    if !value.is_finite() || batch_parameter_state(graph, selected, kind, key).is_none() {
+        return false;
+    }
+    let Some(spec) = kind.spec().inputs.iter().find(|input| input.key == key) else {
+        return false;
+    };
+    let Some(default) = spec.default else {
+        return false;
+    };
+    let value = if spec.integer { value.round() } else { value }.clamp(spec.min, spec.max);
+    let mut changed = false;
+    for node in graph.nodes.iter_mut().filter(|n| selected.contains(&n.id)) {
+        let previous = node.params.get(key).copied().unwrap_or(default);
+        if previous.to_bits() != value.to_bits() {
+            node.params.insert(key.into(), value);
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn parameter_binding<'a>(
     value: &'a mut f64,
     spec: InputSpec,
@@ -3587,6 +3761,59 @@ mod viewport_cache_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn batch_parameters_only_edit_the_selection_and_preserve_signed_zero() {
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let b = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let c = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        graph.node_mut(a).unwrap().params.insert("value".into(), 0.);
+        graph.node_mut(b).unwrap().params.insert("value".into(), -0.);
+        let selected = BTreeSet::from([a, b]);
+        let state = batch_parameter_state(&graph, &selected, NodeKind::Number, "value");
+        assert!(state.is_some_and(|(_, mixed)| mixed));
+        assert!(apply_batch_parameter(
+            &mut graph, &selected, NodeKind::Number, "value", -0.,
+        ));
+        for id in [a, b] {
+            assert_eq!(
+                graph.node(id).unwrap().params["value"].to_bits(),
+                (-0.0_f64).to_bits(),
+            );
+        }
+        assert_eq!(graph.node(c).unwrap().params["value"], 1.);
+        assert!(!apply_batch_parameter(
+            &mut graph, &selected, NodeKind::Number, "value", -0.,
+        ));
+    }
+
+    #[test]
+    fn batch_parameters_reject_links_invalid_values_and_mixed_kinds_atomically() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let a = graph.add(NodeKind::Add, [0., 0.]).unwrap();
+        let b = graph.add(NodeKind::Add, [0., 0.]).unwrap();
+        graph.connect(source, b, "a").unwrap();
+        let selected = BTreeSet::from([a, b]);
+        let before = graph.clone();
+        assert!(!apply_batch_parameter(
+            &mut graph, &selected, NodeKind::Add, "a", 10.,
+        ));
+        assert!(!apply_batch_parameter(
+            &mut graph, &selected, NodeKind::Add, "b", f64::NAN,
+        ));
+        assert!(!apply_batch_parameter(
+            &mut graph, &BTreeSet::from([a, source]), NodeKind::Add, "b", 10.,
+        ));
+        assert_eq!(graph, before);
+        assert!(apply_batch_parameter(
+            &mut graph, &selected, NodeKind::Add, "b", 42.,
+        ));
+        assert_eq!(graph.node(a).unwrap().params["b"], 42.);
+        assert_eq!(graph.node(b).unwrap().params["b"], 42.);
+        assert_eq!(graph.node(b).unwrap().inputs["a"], source);
+    }
+
     #[test]
     fn workspace_modes_keep_the_preview_accessible() {
         assert_eq!(WorkspaceMode::Easy.panels(), (false, true));
