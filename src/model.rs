@@ -710,6 +710,10 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    MeshVertexNeighbours,
+    MeshVertexFacets,
+    MeshEdgeFacets,
+    MeshFacetNeighbours,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1253,6 +1257,10 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::MeshVertexNeighbours,
+            Self::MeshVertexFacets,
+            Self::MeshEdgeFacets,
+            Self::MeshFacetNeighbours,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -1912,6 +1920,10 @@ impl NodeKind {
             | Self::MeshBedFit
             | Self::MeshCompact
             | Self::MeshNonManifold => crate::mesh_fabrication::spec(self),
+            Self::MeshVertexNeighbours
+            | Self::MeshVertexFacets
+            | Self::MeshEdgeFacets
+            | Self::MeshFacetNeighbours => crate::mesh_topology_queries::spec(self),
             other if crate::mathematical_surfaces::is_kind(other) => {
                 crate::mathematical_surfaces::spec(other)
             }
