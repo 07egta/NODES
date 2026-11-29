@@ -1733,20 +1733,26 @@ fn recovery_backup_failure_leaves_latest_checkpoint_intact() {
 
 #[test]
 fn project_10000_nodes_persistence_baseline() {
+    use std::io::Write;
     use std::time::Instant;
 
     let temp = TempDir::new();
     let path = temp.file("large.morph");
     let mut graph = Graph::default();
-    for index in 0..10_000 {
+    for index in 0..5_000 {
+        let x = (index % 100) as f32 * 300.0;
+        let y = (index / 100) as f32 * 160.0;
+        let source = graph.add(NodeKind::Number, [x, y]).unwrap();
+        graph.add(NodeKind::Add, [x + 150.0, y]).unwrap();
         graph
-            .add(
-                NodeKind::Number,
-                [(index % 100) as f32, (index / 100) as f32],
-            )
-            .unwrap();
+            .nodes
+            .last_mut()
+            .unwrap()
+            .inputs
+            .insert("a".into(), source);
     }
-    let project = Project::new("10000 nodes", graph);
+    let mut project = Project::new("10000 wired nodes", graph);
+    project.validate().unwrap();
 
     let start = Instant::now();
     persistence::save(&path, &project).unwrap();
@@ -1759,9 +1765,21 @@ fn project_10000_nodes_persistence_baseline() {
     assert_eq!(loaded, project);
     assert_eq!(loaded.graph.nodes.len(), 10_000);
     assert!(bytes <= MAX_PROJECT_BYTES as u64);
-    eprintln!(
-        "persistence_baseline nodes=10000 bytes={bytes} save_ms={} load_ms={}",
+
+    project.name.push_str(" edited");
+    let start = Instant::now();
+    persistence::save_with_backup(&path, &project).unwrap();
+    let backup_save_time = start.elapsed();
+    assert_eq!(persistence::load(&path).unwrap(), project);
+    let backup = temp.file(".nodes-backups/large.morph/previous.morph");
+    assert_eq!(persistence::load(&backup).unwrap(), loaded);
+
+    // Direct stderr avoids libtest capture, so passing CI logs retain timings.
+    let _ = writeln!(
+        std::io::stderr(),
+        "persistence_baseline nodes=10000 wires=5000 bytes={bytes} save_ms={} load_ms={} backup_save_ms={}",
         save_time.as_millis(),
-        load_time.as_millis()
+        load_time.as_millis(),
+        backup_save_time.as_millis()
     );
 }
