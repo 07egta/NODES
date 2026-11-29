@@ -1533,7 +1533,11 @@ fn precise_project_roundtrip_preserves_parameter_bits_and_wires() {
         .chain((0..64).map(|i| f64::from_bits(0x3ff0_0000_0000_0000 + i * 7919)))
     {
         let source = graph.add(NodeKind::Number, [0.125, -0.25]).unwrap();
-        graph.node_mut(source).unwrap().params.insert("value".into(), value);
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), value);
         let target = graph.add(NodeKind::Add, [200.0, 100.0]).unwrap();
         graph.connect(source, target, "a").unwrap();
     }
@@ -1578,7 +1582,10 @@ fn manual_save_does_not_replace_original_when_backup_cannot_be_created() {
     fs::write(temp.file(".nodes-backups"), b"unrelated file").unwrap();
     assert!(persistence::save_with_backup(&path, &templates::create(1)).is_err());
     assert_eq!(fs::read(&path).unwrap(), original);
-    assert_eq!(fs::read(temp.file(".nodes-backups")).unwrap(), b"unrelated file");
+    assert_eq!(
+        fs::read(temp.file(".nodes-backups")).unwrap(),
+        b"unrelated file"
+    );
 }
 
 #[test]
@@ -1612,4 +1619,55 @@ fn project_save_does_not_replace_a_symbolic_link_or_its_target() {
     assert!(persistence::save(&link, &templates::create(1)).is_err());
     assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
     assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn independent_recovery_slots_do_not_overwrite_each_other_or_legacy_snapshot() {
+    let temp = TempDir::new();
+    let legacy = temp.file("recovery.morph");
+    let old = templates::create(0);
+    let first = templates::create(1);
+    let second = templates::create(2);
+    persistence::save(&legacy, &old).unwrap();
+    let slot_a = persistence::RecoverySlot::new(&legacy).unwrap();
+    let slot_b = persistence::RecoverySlot::new(&legacy).unwrap();
+    assert_ne!(slot_a.path(), slot_b.path());
+    assert_eq!(
+        persistence::list_recovery_paths(&legacy).unwrap(),
+        vec![legacy.clone()]
+    );
+    slot_a.save(&first).unwrap();
+    slot_b.save(&second).unwrap();
+    let candidates = persistence::list_recovery_paths(&legacy).unwrap();
+    assert_eq!(candidates.len(), 3);
+    assert!(candidates.iter().any(|path| path == slot_a.path()));
+    assert!(candidates.iter().any(|path| path == slot_b.path()));
+    assert!(candidates.contains(&legacy));
+    assert_eq!(persistence::load(slot_a.path()).unwrap(), first);
+    assert_eq!(persistence::load(slot_b.path()).unwrap(), second);
+    assert_eq!(persistence::load(&legacy).unwrap(), old);
+
+    slot_a.clear().unwrap();
+    assert_eq!(persistence::list_recovery_paths(&legacy).unwrap().len(), 2);
+    assert_eq!(persistence::load(slot_b.path()).unwrap(), second);
+    assert_eq!(persistence::load(&legacy).unwrap(), old);
+    let preserved = slot_b.path().to_path_buf();
+    drop(slot_b);
+    assert_eq!(persistence::load(&preserved).unwrap(), second);
+}
+
+#[test]
+fn broken_recovery_is_not_opened_and_other_snapshots_remain_available() {
+    let temp = TempDir::new();
+    let legacy = temp.file("recovery.morph");
+    let first = persistence::RecoverySlot::new(&legacy).unwrap();
+    let second = persistence::RecoverySlot::new(&legacy).unwrap();
+    let original = templates::create(0);
+    first.save(&original).unwrap();
+    fs::write(second.path(), b"{truncated").unwrap();
+    let candidates = persistence::list_recovery_paths(&legacy).unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(persistence::load(second.path()).is_err());
+    assert_eq!(persistence::load(first.path()).unwrap(), original);
+    assert_eq!(fs::read(second.path()).unwrap(), b"{truncated");
 }

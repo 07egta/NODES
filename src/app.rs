@@ -252,7 +252,8 @@ pub struct NodesApp {
     preview_revision: Option<u64>,
     edits: EditTracker,
     last_autosave: Instant,
-    recovery: Option<Project>,
+    recovery: Vec<PathBuf>,
+    recovery_slot: Option<persistence::RecoverySlot>,
     ui_scale: f32,
     screenshot: Option<PathBuf>,
     started: Instant,
@@ -305,7 +306,7 @@ impl NodesApp {
             }
         }
         let mut canvas = GraphCanvas::default();
-        canvas.fit_requested = true;
+        canvas.fit_requested = file_path.is_none() || screenshot.is_some();
         if let Some(n) = project
             .graph
             .nodes
@@ -315,9 +316,18 @@ impl NodesApp {
             canvas.select_only(n.id);
         }
         let recovery = if file_path.is_none() && screenshot.is_none() {
-            recovery_path().and_then(|p| persistence::load(&p).ok())
+            match recovery_path()
+                .map(|path| persistence::list_recovery_paths(&path))
+                .transpose()
+            {
+                Ok(paths) => paths.unwrap_or_default(),
+                Err(error) => {
+                    initial_error.get_or_insert(error);
+                    Vec::new()
+                }
+            }
         } else {
-            None
+            Vec::new()
         };
         let (mut favorites, saved_recent) = node_shelf::load_lists();
         let loaded_favorites = ui_polish::load_favorites();
@@ -388,8 +398,9 @@ impl NodesApp {
             allow_close: false,
             preview_mode: 0,
             preview_revision: None,
-            last_autosave: Instant::now(),
+            last_autosave: Instant::now() - Duration::from_secs(20),
             recovery,
+            recovery_slot: None,
             ui_scale: 1.,
             screenshot,
             started: Instant::now(),
@@ -590,7 +601,14 @@ impl NodesApp {
             Ok(()) => {
                 self.file_path = Some(path);
                 self.dirty = false;
-                self.notify("作品を保存しました", false);
+                self.last_autosave = Instant::now() - Duration::from_secs(20);
+                if let Some(slot) = self.recovery_slot.take()
+                    && let Err(error) = slot.clear()
+                {
+                    self.notify(format!("作品は保存済みですが、{error}"), true);
+                } else {
+                    self.notify("作品を保存しました", false);
+                }
                 true
             }
             Err(e) => {
@@ -631,12 +649,16 @@ impl NodesApp {
             self.palette_open = false;
             self.file_path = path;
             self.dirty = false;
+            // Preserve the previous document's unsaved snapshot, if any. Do
+            // not reuse its path for the next document.
+            self.recovery_slot = None;
+            self.last_autosave = Instant::now() - Duration::from_secs(20);
             self.history = History::default();
             self.suppress_history = true;
             self.canvas.selected.clear();
             self.canvas.restore_graph(&self.project.graph);
             self.cage_edit = Default::default();
-            self.canvas.fit_requested = true;
+            self.canvas.fit_requested = self.file_path.is_none();
             self.viewport = Viewport::default();
             self.preview_revision = None;
             self.evaluation = None;
@@ -2945,17 +2967,42 @@ impl NodesApp {
         });
     }
     fn recovery_dialog(&mut self, ctx: &egui::Context) {
-        let Some(recovery) = self.recovery.clone() else {
+        if self.recovery.is_empty() {
             return;
-        };
+        }
+        let mut selected = None;
+        let mut skip = false;
         egui::Modal::new(egui::Id::new("recovery")).show(ctx, |ui| {
-            ui.set_width(410.);
+            ui.set_width(480.);
             ui.heading("前回の作業が残っています");
-            ui.label(format!("自動保存: {}", recovery.name));
+            ui.label("復旧ファイルを選んでください（新しい順）。");
+            ui.label("元のファイルは変更せず、別の作品として開きます。");
             ui.add_space(12.);
-            ui.horizontal(|ui| {
-                if ui.button("続きから開く").clicked() {
-                    self.project = recovery.clone();
+            egui::ScrollArea::vertical()
+                .max_height(260.)
+                .show(ui, |ui| {
+                    for (index, path) in self.recovery.iter().enumerate() {
+                        if ui
+                            .button(format!("復旧ファイル {} を開く", index + 1))
+                            .on_hover_text(path.display().to_string())
+                            .clicked()
+                        {
+                            selected = Some(path.clone());
+                        }
+                        ui.label(theme::small(path.display().to_string()));
+                    }
+                });
+            if ui.button("今回は開かない（復旧ファイルを保持）").clicked() {
+                skip = true;
+            }
+        });
+        if skip {
+            self.recovery.clear();
+        } else if let Some(path) = selected {
+            match persistence::load(&path) {
+                Ok(recovery) => {
+                    self.project = recovery;
+                    self.file_path = None;
                     self.stl_export.project_changed();
                     self.clipboard.clear();
                     self.canvas.selected.clear();
@@ -2968,17 +3015,17 @@ impl NodesApp {
                     self.preview_revision = None;
                     self.evaluation = None;
                     self.diagnostics = None;
-                    self.recovery = None;
+                    self.recovery.clear();
+                    self.recovery_slot = None;
+                    self.last_autosave = Instant::now() - Duration::from_secs(20);
                     self.dirty = true;
                     self.suppress_history = true;
-                    self.canvas.fit_requested = true;
+                    self.canvas.fit_requested = false;
                     self.queue_compute();
                 }
-                if ui.button("作品例から始める").clicked() {
-                    self.recovery = None;
-                }
-            });
-        });
+                Err(error) => self.notify(format!("復旧できませんでした: {error}"), true),
+            }
+        }
     }
     /// 「名前」: message for the selected node's error, else the first error.
     fn error_line(&self, e: &Evaluation) -> Option<String> {
@@ -3053,15 +3100,17 @@ impl NodesApp {
         if !self.dirty || self.last_autosave.elapsed() < Duration::from_secs(20) {
             return;
         }
-        let result = recovery_path()
-            .ok_or_else(|| "自動保存先が見つかりません。".to_string())
-            .and_then(|path| {
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("自動保存先を作成できませんでした: {e}"))?;
-                }
-                persistence::save(&path, &self.project)
-            });
+        let result = (|| {
+            if self.recovery_slot.is_none() {
+                let legacy_path = recovery_path()
+                    .ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
+                self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
+            }
+            self.recovery_slot
+                .as_ref()
+                .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
+                .save(&self.project)
+        })();
         if let Err(error) = result {
             self.notify(
                 format!("自動保存に失敗しました。手動で保存してください: {error}"),
@@ -3079,7 +3128,7 @@ impl eframe::App for NodesApp {
         self.edits
             .begin(&self.project, ctx.input(|i| i.pointer.any_pressed()));
         if self.confirm_action.is_none()
-            && self.recovery.is_none()
+            && self.recovery.is_empty()
             && !self.palette_open
             && !self.template_open
             && !self.help_open

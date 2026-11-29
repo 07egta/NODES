@@ -11,6 +11,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_PROJECT_BYTES: usize = 8 * 1024 * 1024;
@@ -298,6 +299,112 @@ pub(crate) fn atomic_write(
         let _ = directory.sync_all();
     }
     Ok(())
+}
+
+/// A recovery slot belongs to one editing session/document. Dropping it never
+/// deletes the last snapshot: only a successful manual save may clear its own
+/// slot. Another NODES process can write to a different slot independently.
+pub struct RecoverySlot {
+    path: PathBuf,
+}
+
+impl RecoverySlot {
+    pub fn new(legacy_path: &Path) -> Result<Self, String> {
+        let root = recovery_root(legacy_path);
+        fs::create_dir_all(root)
+            .map_err(|e| format!("自動保存先を作成できませんでした: {e}"))?;
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        for _ in 0..32 {
+            let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let directory = root.join(format!(
+                "recovery-{timestamp}-{}-{sequence}",
+                std::process::id()
+            ));
+            // Reserve a unique directory atomically; never claim another slot.
+            match fs::create_dir(&directory) {
+                Ok(()) => {
+                    return Ok(Self {
+                        path: directory.join("recovery.morph"),
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("自動保存先を作成できませんでした: {e}")),
+            }
+        }
+        Err("自動保存先の名前を確保できませんでした。".into())
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn save(&self, project: &Project) -> Result<(), String> {
+        save(&self.path, project)
+    }
+
+    /// Called only after the corresponding manual save succeeded.
+    /// Never remove another session's or the old v1 recovery file.
+    pub fn clear(self) -> Result<(), String> {
+        match fs::remove_file(&self.path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("復旧ファイルを削除できませんでした: {e}")),
+        }
+        if let Some(directory) = self.path.parent() {
+            // No recursive deletion: other files (e.g. interrupted staging
+            // writes) must not be removed by this cleanup.
+            let _ = fs::remove_dir(directory);
+        }
+        Ok(())
+    }
+}
+
+fn recovery_root(legacy_path: &Path) -> &Path {
+    legacy_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+/// Find completed snapshots, newest first. Keep the legacy single-file
+/// recovery format readable. Incomplete staging files are never candidates.
+/// Corrupt completed snapshots remain visible and are validated on opening.
+pub fn list_recovery_paths(legacy_path: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut candidates = Vec::new();
+    let mut add = |path: PathBuf| -> Result<(), String> {
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_file() => {
+                candidates.push((metadata.modified().unwrap_or(UNIX_EPOCH), path));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("復旧ファイルを確認できませんでした: {e}")),
+        }
+        Ok(())
+    };
+    add(legacy_path.to_path_buf())?;
+    match fs::read_dir(recovery_root(legacy_path)) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|e| format!("復旧先を確認できませんでした: {e}"))?;
+                if entry.file_name().to_string_lossy().starts_with("recovery-")
+                    && entry
+                        .file_type()
+                        .map_err(|e| format!("復旧先を確認できませんでした: {e}"))?
+                        .is_dir()
+                {
+                    add(entry.path().join("recovery.morph"))?;
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("復旧先を確認できませんでした: {e}")),
+    }
+    candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    Ok(candidates.into_iter().map(|(_, path)| path).collect())
 }
 
 /// Compare parameter representations as well as their numeric values.
