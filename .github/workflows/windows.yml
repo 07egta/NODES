@@ -65,6 +65,7 @@ jobs:
           python3 scripts/export_ci_checkpoint.py --self-test
           python3 scripts/audit_dependencies.py --self-test
           python3 scripts/test_release_archive.py
+          python3 scripts/test_release_evidence.py
           python3 scripts/generate_sum_oracle.py --check
           python3 scripts/generate_interpolation_oracle.py --check
       - name: Audit exact dependency declarations
@@ -134,10 +135,14 @@ jobs:
       - name: Build Windows desktop and console applications
         run: cargo build --release --locked --bins
       - name: Test archive helper on Windows
-        run: python scripts/test_release_archive.py
+        run: |
+          python scripts/test_release_archive.py
+          python scripts/test_release_evidence.py
       - name: Audit exact Windows checkout dependency declarations
         shell: pwsh
         run: |
+          git diff --exit-code HEAD -- Cargo.lock Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "Cargo inputs changed during build" }
           cargo metadata --locked --format-version 1 | Set-Content -Encoding utf8NoBOM "$env:RUNNER_TEMP/nodes-cargo-metadata.json"
           if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed" }
           python scripts/audit_dependencies.py --metadata "$env:RUNNER_TEMP/nodes-cargo-metadata.json" --output "$env:RUNNER_TEMP/dependency-manifests.json"
@@ -176,9 +181,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "rustc version failed" }
           $cargoVersion = cargo --version
           if ($LASTEXITCODE -ne 0) { throw "cargo version failed" }
-          python scripts/release_archive.py pack $package $archive --source-sha $env:GITHUB_SHA --version $root[0].version --rustc $compiler --cargo $cargoVersion
+          $lockHash = (Get-FileHash -Algorithm SHA256 -LiteralPath Cargo.lock).Hash.ToLowerInvariant()
+          python scripts/release_archive.py pack $package $archive --source-sha $env:GITHUB_SHA --version $root[0].version --rustc $compiler --cargo $cargoVersion --lock-sha256 $lockHash
           if ($LASTEXITCODE -ne 0) { throw "Archive packing failed" }
-          python scripts/release_archive.py verify $archive --source-sha $env:GITHUB_SHA
+          python scripts/release_archive.py verify $archive --source-sha $env:GITHUB_SHA --lock-sha256 $lockHash
           if ($LASTEXITCODE -ne 0) { throw "Archive verification failed" }
           $expected = (Get-Content -Raw "$archive.sha256").Split(' ')[0]
           $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
