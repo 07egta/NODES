@@ -466,3 +466,59 @@ fn closed_mesh_volume_is_translation_stable() {
         }
     }
 }
+
+#[test]
+fn exchange_export_rejects_oversized_body_lists_before_serialization() {
+    let b = kb::box_solid(2., 3., 4., &go).unwrap();
+    let bodies = vec![&b; kb::limits::MAX_EXCHANGE_BODIES + 1];
+    for export in [kb::step_export, kb::iges_export] {
+        let error = export(&bodies, &go).unwrap_err();
+        assert!(error.contains("形状数"), "{error}");
+        assert_eq!(export(&[&b], &|| true).unwrap_err(), kb::STOPPED);
+    }
+}
+
+#[test]
+fn step_exchange_multiple_bodies_preserves_volume_and_cancellation() {
+    let a = kb::box_solid(2., 3., 4., &go).unwrap();
+    let b = kb::box_solid(3., 4., 5., &go).unwrap();
+    let b = kb::translate(&b, [20., 0., 0.], &go).unwrap();
+    let step = kb::step_export(&[&a, &b], &go).unwrap();
+    assert_eq!(kb::step_import(&step, &|| true).unwrap_err(), kb::STOPPED);
+    let imported = kb::step_import(&step, &go).unwrap();
+    assert_eq!(imported.len(), 2);
+    assert!(imported.iter().all(BrepValue::is_closed));
+    let mut volumes: Vec<_> = imported.iter().map(|b| b.volume().unwrap()).collect();
+    volumes.sort_by(f64::total_cmp);
+    assert!(rel(volumes[0], 24.) < 1e-6);
+    assert!(rel(volumes[1], 60.) < 1e-6);
+}
+
+#[test]
+#[ignore = "informational exchange benchmark; run explicitly with --ignored --nocapture"]
+fn step_exchange_batch_benchmark() {
+    use std::time::Instant;
+
+    let seed = kb::box_solid(2., 3., 4., &go).unwrap();
+    for count in [1, 8, 32] {
+        let bodies: Vec<_> = (0..count)
+            .map(|i| kb::translate(&seed, [10. * f64::from(i), 0., 0.], &go).unwrap())
+            .collect();
+        let refs: Vec<_> = bodies.iter().collect();
+        let start = Instant::now();
+        let step = kb::step_export(&refs, &go).unwrap();
+        let export = start.elapsed();
+        let start = Instant::now();
+        let imported = kb::step_import(&step, &go).unwrap();
+        let import = start.elapsed();
+        assert_eq!(imported.len(), count as usize);
+        assert!(imported.iter().all(BrepValue::is_closed));
+        let triangles: usize = imported.iter().map(|b| b.preview().triangles.len()).sum();
+        eprintln!(
+            "exchange bodies={count} bytes={} triangles={triangles} export_us={} import_us={}",
+            step.len(),
+            export.as_micros(),
+            import.as_micros()
+        );
+    }
+}
