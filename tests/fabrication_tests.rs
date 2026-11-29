@@ -309,7 +309,10 @@ fn exact_contact_node_roundtrip_and_catalog() {
     let a = g.add(NodeKind::Plane, [0., 0.]).unwrap();
     let b = g.add(NodeKind::Plane, [0., 150.]).unwrap();
     for id in [a, b] {
-        g.node_mut(id).unwrap().params.insert("divisions".into(), 1.);
+        g.node_mut(id)
+            .unwrap()
+            .params
+            .insert("divisions".into(), 1.);
     }
     let node = g.add(NodeKind::MeshExactContactPairs, [220., 0.]).unwrap();
     g.connect(a, node, "mesh").unwrap();

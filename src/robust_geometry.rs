@@ -253,7 +253,10 @@ fn orient3_filter(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<
     let term = |i: usize| {
         let j = (i + 1) % 3;
         let k = (i + 2) % 3;
-        b[i].checked_mul(c[j].checked_mul(d[k])?.checked_sub(c[k].checked_mul(d[j])?)?)
+        b[i].checked_mul(
+            c[j].checked_mul(d[k])?
+                .checked_sub(c[k].checked_mul(d[j])?)?,
+        )
     };
     term(0)?
         .checked_add(term(1)?)?
@@ -407,8 +410,7 @@ mod tests {
             let u: [i128; 3] = std::array::from_fn(|i| b[i] - a[i]);
             let v: [i128; 3] = std::array::from_fn(|i| c[i] - a[i]);
             let w: [i128; 3] = std::array::from_fn(|i| d[i] - a[i]);
-            let det = u[0] * (v[1] * w[2] - v[2] * w[1])
-                - u[1] * (v[0] * w[2] - v[2] * w[0])
+            let det = u[0] * (v[1] * w[2] - v[2] * w[1]) - u[1] * (v[0] * w[2] - v[2] * w[0])
                 + u[2] * (v[0] * w[1] - v[1] * w[0]);
             let p = |x: [i128; 3]| x.map(|y| y as f64);
             let expected = det.cmp(&0);
