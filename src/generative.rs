@@ -1370,10 +1370,7 @@ mod tests {
     #[test]
     fn polygon_cleanup_removes_only_redundant_vertices() {
         let p = vec![[0., 0.], [0.5, 0.], [1., 0.], [1., 1e-15], [0., 1e-15]];
-        assert_eq!(
-            clean(p),
-            vec![[0., 0.], [1., 0.], [1., 1e-15], [0., 1e-15]]
-        );
+        assert_eq!(clean(p), vec![[0., 0.], [1., 0.], [1., 1e-15], [0., 1e-15]]);
     }
 
     #[test]
