@@ -725,6 +725,8 @@ pub(crate) fn evaluate_node(
                 crate::gh_curve_surface::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_gaps2::is_list_kind(node.kind) {
                 crate::gh_gaps2::run_list(node.kind, &lists, cancel)?
+            } else if crate::gh_extra::is_list_kind(node.kind) {
+                crate::gh_extra::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_maths::is_list_kind(node.kind) {
                 crate::gh_maths::run_list(node.kind, &lists, cancel)?
             } else if curve_list {
@@ -842,6 +844,10 @@ fn preflight_run(
         | NodeKind::Wave => (shape(args)?.weight(), 1),
         // A mirror that keeps the original can double the shape.
         NodeKind::Mirror => (shape(args)?.weight().saturating_mul(2), 1),
+        NodeKind::BoxArray => {
+            let count = (num(args, 1)? * num(args, 2)? * num(args, 3)?).clamp(0., 1024.) as usize;
+            (shape(args)?.weight().saturating_mul(count), count)
+        }
         NodeKind::Series | NodeKind::Range => {
             let count = num(args, 2)? as usize;
             (count, count)
@@ -949,6 +955,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         k if crate::gh_curve_surface::is_item_kind(k) => {
             crate::gh_curve_surface::run_item(k, a, cancel)
         }
+        k if crate::gh_extra::is_item_kind(k) => crate::gh_extra::run_item(k, a, cancel),
         k if crate::gh_maths::is_item_kind(k) => crate::gh_maths::run_item(k, a, cancel),
         k if crate::nurbs_nodes::is_kind(k) => crate::nurbs_nodes::run(k, a, cancel),
         k if crate::bio_patterns::is_kind(k) => crate::bio_patterns::run_item(k, a, cancel),

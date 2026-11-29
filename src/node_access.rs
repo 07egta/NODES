@@ -64,6 +64,7 @@ pub fn uses_list_access(kind: NodeKind) -> bool {
         || crate::gh_gaps2::is_list_kind(kind)
         || crate::gh_curve_surface::is_list_kind(kind)
         || crate::gh_maths::is_list_kind(kind)
+        || crate::gh_extra::is_list_kind(kind)
 }
 
 /// Return the actual input-access contract, or None for a nonexistent port.
@@ -119,7 +120,20 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         ListItem | CullPattern | CullIndex | ReplaceItems | InsertItems if index == 1 => List,
         ReplaceItems | InsertItems if index == 2 => List,
         MemberIndex if index == 1 => List,
-        SetSortByKeys | SetStack | SetSymmetricDifference | SetIsSubset if index <= 1 => List,
+        SetSortByKeys
+        | SetStack
+        | SetSymmetricDifference
+        | SetIsSubset
+        | SetDisjoint
+        | MeshDeleteFaces
+        | MeshDeleteVertices
+        | MeshCullFaces
+        | MeshCullVertices
+            if index <= 1 =>
+        {
+            List
+        }
+        SetWeave if index <= 2 => List,
         MathWeightedAverage if index <= 1 => List,
         k if uses_list_access(k) => {
             if index == 0 {

@@ -754,6 +754,40 @@ pub enum NodeKind {
     ProjectPlane,
     ProjectAlongPlane,
     BoxMapAxisAligned,
+    // Reworked from closed PRs #50 / #7 / #9 (`gh_extra`), appended.
+    PointBarycentric,
+    PointToPolar,
+    PointsToNumbers,
+    NumbersToPoints,
+    SetDisjoint,
+    SetWeave,
+    BoxArray,
+    CameraObscura,
+    CurveTangentAtLength,
+    CurveShortestSegment,
+    CurveLongestSegment,
+    CurvePolygonCenterVertices,
+    CurvePolygonCenterEdges,
+    CurveRectangleThree,
+    CurveIncircle,
+    CurveInEllipse,
+    CurveLineFour,
+    CurveCircleCircleXy,
+    CurveOrientationXy,
+    CurvePlaneNormal,
+    CurveHorizontalFrameX,
+    CurveFrameCircle,
+    MeshVertexNormals,
+    MeshFaceAspectRatio,
+    MeshDeleteFaces,
+    MeshDeleteVertices,
+    MeshCullFaces,
+    MeshCullVertices,
+    MeshInteriorEdges,
+    MeshFaceBoundaries,
+    MeshFaceCircles,
+    MeshTriangle,
+    MeshQuad,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1339,6 +1373,39 @@ impl NodeKind {
             Self::ProjectPlane,
             Self::ProjectAlongPlane,
             Self::BoxMapAxisAligned,
+            Self::PointBarycentric,
+            Self::PointToPolar,
+            Self::PointsToNumbers,
+            Self::NumbersToPoints,
+            Self::SetDisjoint,
+            Self::SetWeave,
+            Self::BoxArray,
+            Self::CameraObscura,
+            Self::CurveTangentAtLength,
+            Self::CurveShortestSegment,
+            Self::CurveLongestSegment,
+            Self::CurvePolygonCenterVertices,
+            Self::CurvePolygonCenterEdges,
+            Self::CurveRectangleThree,
+            Self::CurveIncircle,
+            Self::CurveInEllipse,
+            Self::CurveLineFour,
+            Self::CurveCircleCircleXy,
+            Self::CurveOrientationXy,
+            Self::CurvePlaneNormal,
+            Self::CurveHorizontalFrameX,
+            Self::CurveFrameCircle,
+            Self::MeshVertexNormals,
+            Self::MeshFaceAspectRatio,
+            Self::MeshDeleteFaces,
+            Self::MeshDeleteVertices,
+            Self::MeshCullFaces,
+            Self::MeshCullVertices,
+            Self::MeshInteriorEdges,
+            Self::MeshFaceBoundaries,
+            Self::MeshFaceCircles,
+            Self::MeshTriangle,
+            Self::MeshQuad,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2009,6 +2076,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_gaps2::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
+                .or_else(|| crate::gh_extra::spec(other))
                 .or_else(|| {
                     crate::generative::is_kind(other).then(|| crate::generative::spec(other))
                 })
