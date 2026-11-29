@@ -52,6 +52,50 @@ fn project_roundtrip_preserves_geometry_inputs_and_view() {
 }
 
 #[test]
+fn subd_finite_crease_project_roundtrip_and_reedit() {
+    use nodes::subd::{EditOp, edits_text};
+    let temp = TempDir::new();
+    let path = temp.file("subd-crease.morph");
+    let mut graph = Graph::default();
+    let source = graph.add(NodeKind::SubdBoxCage, [0., 0.]).unwrap();
+    let edit = graph.add(NodeKind::SubdCageEdit, [200., 0.]).unwrap();
+    let mesh = graph.add(NodeKind::SubdToMesh, [400., 0.]).unwrap();
+    graph.connect(source, edit, "cage").unwrap();
+    graph.connect(edit, mesh, "cage").unwrap();
+    let history = [
+        EditOp::SemiSharp {
+            edges: vec![0],
+            weight: 1.5,
+        },
+        EditOp::Subdivide,
+    ];
+    graph.node_mut(edit).unwrap().script = edits_text(&history);
+    let before = evaluate_one(&graph, edit).unwrap();
+    let project = Project::new("有限折り目", graph);
+    persistence::save(&path, &project).unwrap();
+    let mut loaded = persistence::load(&path).unwrap();
+    assert_eq!(loaded, project);
+    let after = evaluate_one(&loaded.graph, edit).unwrap();
+    assert_eq!(after, before);
+    let Some(Value::Cage(cage)) = after.branches.values().flatten().next() else {
+        panic!("expected cage");
+    };
+    assert_eq!(cage.semi_sharp_edges().get(&(0, 8)), Some(&0.5));
+    assert!(evaluate_one(&loaded.graph, mesh).is_ok());
+    let mut edits = history.to_vec();
+    edits.push(EditOp::Subdivide);
+    loaded.graph.node_mut(edit).unwrap().script = edits_text(&edits);
+    let updated = evaluate_one(&loaded.graph, edit).unwrap();
+    let Some(Value::Cage(cage)) = updated.branches.values().flatten().next() else {
+        panic!("expected cage");
+    };
+    assert!(cage.semi_sharp_edges().is_empty());
+    assert!(evaluate_one(&loaded.graph, mesh).is_ok());
+    persistence::save(&path, &loaded).unwrap();
+    assert_eq!(persistence::load(&path).unwrap(), loaded);
+}
+
+#[test]
 fn replacing_an_existing_save_keeps_only_the_complete_new_document() {
     let temp = TempDir::new();
     let path = temp.file("作品.morphlet");
