@@ -902,9 +902,10 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
         K::MeshGpuCacheOptimize => Ok(vec![Value::Mesh(Arc::new(
             crate::mesh_gpu::optimize_triangle_cache(mesh_arg(a)?, stop)?,
         ))]),
-        K::MeshGpuCacheMissRatio => Ok(vec![Value::Number(
-            crate::mesh_gpu::cache_miss_ratio(mesh_arg(a)?, stop)?,
-        )]),
+        K::MeshGpuCacheMissRatio => Ok(vec![Value::Number(crate::mesh_gpu::cache_miss_ratio(
+            mesh_arg(a)?,
+            stop,
+        )?)]),
         K::DisplayArrow => {
             let (origin, vector, scale) = (pt(a, 0)?, pt(a, 1)?, num(a, 2)?);
             let l = length(vector);

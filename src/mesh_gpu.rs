@@ -127,12 +127,12 @@ pub fn optimize_triangle_cache(mesh: &Mesh, stop: Stop) -> Result<Mesh, String> 
         });
     }
     let improved = cache_counts(&candidate, mesh.vertices.len(), stop)?;
-    let triangles =
-        if improved.0 <= original.0 && improved.1 <= original.1 && improved != original {
-            candidate
-        } else {
-            mesh.triangles.clone()
-        };
+    let triangles = if improved.0 <= original.0 && improved.1 <= original.1 && improved != original
+    {
+        candidate
+    } else {
+        mesh.triangles.clone()
+    };
     cancelled(stop)?;
     Ok(Mesh {
         vertices: mesh.vertices.clone(),
@@ -157,12 +157,7 @@ mod tests {
         for i in 0..count {
             let x = f64::from(i) * 2.;
             let base = i * 4;
-            vertices.extend([
-                [x, 0., 0.],
-                [x + 1., 0., 0.],
-                [x + 1., 1., 0.],
-                [x, 1., 0.],
-            ]);
+            vertices.extend([[x, 0., 0.], [x + 1., 0., 0.], [x + 1., 1., 0.], [x, 1., 0.]]);
             first.push([base, base + 1, base + 2]);
             second.push([base, base + 2, base + 3]);
         }
@@ -255,9 +250,7 @@ mod tests {
             assert!(crate::gh_gaps2::is_item_kind(kind));
             let result = crate::gh_gaps2::run_item(kind, &[&value], &never).unwrap();
             assert_eq!(result.len(), 1);
-            assert!(
-                crate::gh_gaps2::run_item(kind, &[&Value::Number(1.)], &never).is_err()
-            );
+            assert!(crate::gh_gaps2::run_item(kind, &[&Value::Number(1.)], &never).is_err());
         }
     }
 }
