@@ -53,13 +53,13 @@ pub fn declared_outputs(kind: NodeKind) -> Vec<OutputPort> {
         kind: output,
     }];
     if output == DataType::Point {
-        ports.extend([(X_PORT, "X"), (Y_PORT, "Y"), (Z_PORT, "Z")].map(|(id, label)| {
-            OutputPort {
+        ports.extend(
+            [(X_PORT, "X"), (Y_PORT, "Y"), (Z_PORT, "Z")].map(|(id, label)| OutputPort {
                 id,
                 label,
                 kind: DataType::Number,
-            }
-        }));
+            }),
+        );
     }
     ports
 }
@@ -134,9 +134,7 @@ impl PortProject {
         if header.schema_version == 1 && header.format.is_none() {
             return Self::from_legacy(persistence::decode_project(bytes)?);
         }
-        if header.schema_version != PORT_SCHEMA_VERSION
-            || header.format.as_deref() != Some(FORMAT)
-        {
+        if header.schema_version != PORT_SCHEMA_VERSION || header.format.as_deref() != Some(FORMAT) {
             return Err("unsupported port graph format or version".into());
         }
         let result: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
@@ -179,6 +177,12 @@ impl PortProject {
         self.lower(&[]).map(|_| ())
     }
 
+    /// Preserve the existing untrusted Graph API capability boundary. Both
+    /// authored nodes and transient adapters must pass the same policy.
+    pub fn validate_safe(&self, requested: &[PortRef]) -> Result<(), String> {
+        crate::graph_api::validate_safe(&self.lower(requested)?.project.graph)
+    }
+
     fn lower(&self, requested: &[PortRef]) -> Result<Lowered, String> {
         if self.schema_version != PORT_SCHEMA_VERSION || self.format != FORMAT {
             return Err("unsupported port graph format or version".into());
@@ -187,7 +191,13 @@ impl PortProject {
             return Err("port graph wire/request limit exceeded".into());
         }
         self.project.validate()?;
-        if self.project.graph.nodes.iter().any(|node| !node.inputs.is_empty()) {
+        if self
+            .project
+            .graph
+            .nodes
+            .iter()
+            .any(|node| !node.inputs.is_empty())
+        {
             return Err("ambiguous top-level wires in embedded project".into());
         }
         let kinds: BTreeMap<_, _> = self
@@ -313,6 +323,18 @@ pub struct PortEvaluator {
 }
 
 impl PortEvaluator {
+    /// Entry point for untrusted requests; unlike the trusted library evaluator,
+    /// this rejects scripts, imports, clusters and other forbidden capabilities.
+    pub fn evaluate_safe(
+        &mut self,
+        project: &PortProject,
+        requested: &[PortRef],
+        cancel: &(dyn Fn() -> bool + Sync),
+    ) -> Result<PortEvaluation, String> {
+        project.validate_safe(requested)?;
+        self.evaluate(project, requested, cancel)
+    }
+
     pub fn evaluate(
         &mut self,
         project: &PortProject,
@@ -373,15 +395,32 @@ mod tests {
         graph.connect(source, target, "a").unwrap();
         graph.connect(source, target, "b").unwrap();
         graph.node_mut(source).unwrap().name = "legacy slider".into();
-        graph.node_mut(source).unwrap().params.insert("value".into(), -0.0);
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), -0.0);
         let mut legacy = Project::new("legacy", graph);
         legacy.pan = [17., -25.];
         legacy.zoom = 1.5;
         let bytes = serde_json::to_vec(&legacy).unwrap();
         let migrated = PortProject::decode(&bytes).unwrap();
         assert_eq!(migrated.wires.len(), 2);
-        assert!(migrated.wires.iter().all(|w| w.from == PortRef::primary(source)));
-        assert!(migrated.project.graph.node(target).unwrap().inputs.is_empty());
+        assert!(
+            migrated
+                .wires
+                .iter()
+                .all(|w| w.from == PortRef::primary(source))
+        );
+        assert!(
+            migrated
+                .project
+                .graph
+                .node(target)
+                .unwrap()
+                .inputs
+                .is_empty()
+        );
         let reopened = PortProject::decode(&migrated.encode().unwrap()).unwrap();
         let restored = reopened.to_legacy().unwrap();
         assert_eq!(legacy, restored);
@@ -403,9 +442,18 @@ mod tests {
         n.params.insert("y".into(), 7.);
         n.params.insert("z".into(), 11.);
         let mut document = PortProject::from_legacy(Project::new("point", graph)).unwrap();
-        let x = PortRef { node: point, port: X_PORT };
-        let y = PortRef { node: point, port: Y_PORT };
-        let z = PortRef { node: point, port: Z_PORT };
+        let x = PortRef {
+            node: point,
+            port: X_PORT,
+        };
+        let y = PortRef {
+            node: point,
+            port: Y_PORT,
+        };
+        let z = PortRef {
+            node: point,
+            port: Z_PORT,
+        };
         document.connect(x, a, "a").unwrap();
         document.connect(y, b, "a").unwrap();
         document.connect(x, c, "a").unwrap();
@@ -423,7 +471,13 @@ mod tests {
         let cached = evaluator.evaluate(&document, &[], &|| false).unwrap();
         assert_eq!(cached.computed, 0);
         assert_eq!(cached.cached, 6);
-        document.project.graph.node_mut(point).unwrap().params.insert("x".into(), 4.);
+        document
+            .project
+            .graph
+            .node_mut(point)
+            .unwrap()
+            .params
+            .insert("x".into(), 4.);
         let changed = evaluator.evaluate(&document, &[], &|| false).unwrap();
         assert_eq!(number(&changed, PortRef::primary(a)), 14.);
         assert_eq!(number(&changed, PortRef::primary(b)), 14.);
@@ -433,8 +487,13 @@ mod tests {
         let demanded = evaluator.evaluate(&document, &[z], &|| false).unwrap();
         assert_eq!(number(&demanded, z), 11.);
         assert!(matches!(
-            demanded.outputs[&PortRef::primary(point)].as_ref().unwrap()
-                .branches.values().flatten().next(),
+            demanded.outputs[&PortRef::primary(point)]
+                .as_ref()
+                .unwrap()
+                .branches
+                .values()
+                .flatten()
+                .next(),
             Some(Value::Point(_))
         ));
         assert_eq!(document.project.graph.nodes.len(), 4);
@@ -450,11 +509,44 @@ mod tests {
         document.connect(PortRef::primary(number), add, "a").unwrap();
         let before = document.clone();
         assert!(document.connect(PortRef::primary(point), add, "a").is_err());
-        assert!(document.connect(PortRef { node: point, port: 999 }, add, "a").is_err());
+        assert!(
+            document
+                .connect(
+                    PortRef {
+                        node: point,
+                        port: 999,
+                    },
+                    add,
+                    "a",
+                )
+                .is_err()
+        );
         assert!(document.connect(PortRef::primary(add), add, "a").is_err());
         assert_eq!(document, before);
-        document.connect(PortRef { node: point, port: X_PORT }, add, "a").unwrap();
+        document
+            .connect(
+                PortRef {
+                    node: point,
+                    port: X_PORT,
+                },
+                add,
+                "a",
+            )
+            .unwrap();
         assert!(document.connect(PortRef::primary(add), point, "x").is_err());
+    }
+
+    #[test]
+    fn untrusted_port_evaluation_keeps_capability_boundary() {
+        let mut graph = Graph::default();
+        add(&mut graph, NodeKind::Script);
+        let document = PortProject::from_legacy(Project::new("script", graph)).unwrap();
+        assert!(document.validate_safe(&[]).is_err());
+        assert!(
+            PortEvaluator::default()
+                .evaluate_safe(&document, &[], &|| false)
+                .is_err()
+        );
     }
 
     #[test]
@@ -471,7 +563,13 @@ mod tests {
         document.wires.push(document.wires[0].clone());
         assert!(document.validate().is_err());
         document.wires.pop();
-        document.project.graph.node_mut(target).unwrap().inputs.insert("a".into(), number);
+        document
+            .project
+            .graph
+            .node_mut(target)
+            .unwrap()
+            .inputs
+            .insert("a".into(), number);
         assert!(document.validate().is_err());
     }
 }
