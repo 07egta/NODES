@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "name": "複素数の積と共役 / Complex conjugate product",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "gh2_complex_picker",
+        "name": "複素数 3+4i",
+        "position": [
+          20,
+          40
+        ],
+        "params": {
+          "real": 3,
+          "imaginary": 4
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "gh2_complex_conjugate",
+        "name": "共役 3−4i",
+        "position": [
+          260,
+          160
+        ],
+        "params": {},
+        "inputs": {
+          "z": 0
+        },
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "gh2_complex_multiply",
+        "name": "積 25+0i",
+        "position": [
+          500,
+          40
+        ],
+        "params": {},
+        "inputs": {
+          "a": 0,
+          "b": 1
+        },
+        "preview": false
+      },
+      {
+        "id": 3,
+        "kind": "gh2_complex_real",
+        "name": "実部 25",
+        "position": [
+          740,
+          40
+        ],
+        "params": {},
+        "inputs": {
+          "z": 2
+        },
+        "preview": false
+      }
+    ],
+    "next_id": 4
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 1
+}

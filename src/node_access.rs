@@ -63,6 +63,7 @@ pub fn uses_list_access(kind: NodeKind) -> bool {
         || crate::physics_nodes::is_list_kind(kind)
         || crate::gh_gaps2::is_list_kind(kind)
         || crate::gh_maths::is_list_kind(kind)
+        || crate::gh2_complex::is_kind(kind)
 }
 
 /// Return the actual input-access contract, or None for a nonexistent port.
@@ -120,6 +121,8 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         MemberIndex if index == 1 => List,
         SetSortByKeys | SetStack | SetSymmetricDifference | SetIsSubset if index <= 1 => List,
         MathWeightedAverage if index <= 1 => List,
+        Gh2ComplexPicker | Gh2ComplexPolar => SingleItem,
+        k if crate::gh2_complex::is_kind(k) => List,
         k if uses_list_access(k) => {
             if index == 0 {
                 List

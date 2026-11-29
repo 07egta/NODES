@@ -710,6 +710,16 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // GH2-inspired complex numbers; one numeric pair per branch.
+    Gh2ComplexPicker,
+    Gh2ComplexPolar,
+    Gh2ComplexConjugate,
+    Gh2ComplexAdd,
+    Gh2ComplexMultiply,
+    Gh2ComplexMagnitude,
+    Gh2ComplexArgument,
+    Gh2ComplexReal,
+    Gh2ComplexImaginary,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1253,6 +1263,15 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::Gh2ComplexPicker,
+            Self::Gh2ComplexPolar,
+            Self::Gh2ComplexConjugate,
+            Self::Gh2ComplexAdd,
+            Self::Gh2ComplexMultiply,
+            Self::Gh2ComplexMagnitude,
+            Self::Gh2ComplexArgument,
+            Self::Gh2ComplexReal,
+            Self::Gh2ComplexImaginary,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -1922,6 +1941,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_gaps::spec(other))
                 .or_else(|| crate::gh_gaps2::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
+                .or_else(|| crate::gh2_complex::spec(other))
                 .or_else(|| {
                     crate::generative::is_kind(other).then(|| crate::generative::spec(other))
                 })
