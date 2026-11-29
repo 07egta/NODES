@@ -710,6 +710,15 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // GH2-inspired quaternion operations (branch-local coefficient adapter).
+    Gh2QuaternionCoefficients,
+    Gh2QuaternionAxisAngle,
+    Gh2QuaternionUnitise,
+    Gh2QuaternionInverse,
+    Gh2QuaternionNlerp,
+    Gh2QuaternionSlerp,
+    Gh2QuaternionDistance,
+    Gh2QuaternionRotatePoints,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1253,6 +1262,14 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::Gh2QuaternionCoefficients,
+            Self::Gh2QuaternionAxisAngle,
+            Self::Gh2QuaternionUnitise,
+            Self::Gh2QuaternionInverse,
+            Self::Gh2QuaternionNlerp,
+            Self::Gh2QuaternionSlerp,
+            Self::Gh2QuaternionDistance,
+            Self::Gh2QuaternionRotatePoints,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -1922,6 +1939,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_gaps::spec(other))
                 .or_else(|| crate::gh_gaps2::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
+                .or_else(|| crate::gh2_quaternion::spec(other))
                 .or_else(|| {
                     crate::generative::is_kind(other).then(|| crate::generative::spec(other))
                 })

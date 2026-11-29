@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "name": "四元数による点の回転 / Quaternion rotation",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "point",
+        "name": "回転軸",
+        "position": [
+          20,
+          40
+        ],
+        "params": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "gh2_quaternion_axis_angle",
+        "name": "軸角から四元数",
+        "position": [
+          260,
+          40
+        ],
+        "params": {
+          "angle": 1.5707963267948966
+        },
+        "inputs": {
+          "axis": 0
+        },
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "point",
+        "name": "元の点",
+        "position": [
+          20,
+          240
+        ],
+        "params": {
+          "x": 2,
+          "y": 0,
+          "z": 3
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 3,
+        "kind": "gh2_quaternion_rotate_points",
+        "name": "四元数で点を回転",
+        "position": [
+          540,
+          120
+        ],
+        "params": {},
+        "inputs": {
+          "q": 1,
+          "points": 2
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 4
+  },
+  "pan": [
+    32,
+    100
+  ],
+  "zoom": 1
+}
