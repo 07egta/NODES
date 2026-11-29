@@ -56,11 +56,7 @@ struct Incidence<T> {
 }
 
 impl<T: Copy> Incidence<T> {
-    fn build<I: Iterator<Item = (usize, T)>>(
-        groups: usize,
-        pairs: impl Fn() -> I,
-        filler: T,
-    ) -> Self {
+    fn build<I: Iterator<Item = (usize, T)>>(groups: usize, pairs: impl Fn() -> I, filler: T) -> Self {
         let mut offsets = vec![0; groups + 1];
         for (group, _) in pairs() {
             offsets[group + 1] += 1;
@@ -101,10 +97,7 @@ impl Adjacency {
                             (
                                 use_.edge as usize,
                                 EdgeUseLocation {
-                                    loop_id: LoopId {
-                                        face: FaceId(f as u32),
-                                        index: l as u32,
-                                    },
+                                    loop_id: LoopId { face: FaceId(f as u32), index: l as u32 },
                                     position: p as u32,
                                     forward: use_.forward,
                                 },
@@ -113,14 +106,7 @@ impl Adjacency {
                     })
                 })
             },
-            EdgeUseLocation {
-                loop_id: LoopId {
-                    face: FaceId(0),
-                    index: 0,
-                },
-                position: 0,
-                forward: false,
-            },
+            EdgeUseLocation { loop_id: LoopId { face: FaceId(0), index: 0 }, position: 0, forward: false },
         );
         let vertex_edges = Incidence::build(
             shell.vertices.len(),
@@ -128,17 +114,12 @@ impl Adjacency {
                 shell.edges.iter().enumerate().flat_map(|(i, edge)| {
                     let [a, b] = edge.vertices;
                     let id = EdgeId(i as u32);
-                    [(a as usize, id), (b as usize, id)]
-                        .into_iter()
-                        .take(if a == b { 1 } else { 2 })
+                    [(a as usize, id), (b as usize, id)].into_iter().take(if a == b { 1 } else { 2 })
                 })
             },
             EdgeId(0),
         );
-        Self {
-            edge_uses,
-            vertex_edges,
-        }
+        Self { edge_uses, vertex_edges }
     }
 }
 
@@ -152,10 +133,7 @@ pub struct IndexedShell {
 
 impl IndexedShell {
     fn new(data: Shell) -> Self {
-        Self {
-            data,
-            adjacency: OnceLock::new(),
-        }
+        Self { data, adjacency: OnceLock::new() }
     }
 
     fn adjacency(&self) -> &Adjacency {
@@ -179,10 +157,7 @@ impl IndexedShell {
     }
 
     pub fn trim_loop(&self, id: LoopId) -> Option<&[EdgeUse]> {
-        self.face(id.face)?
-            .loops
-            .get(id.index as usize)
-            .map(Vec::as_slice)
+        self.face(id.face)?.loops.get(id.index as usize).map(Vec::as_slice)
     }
 
     /// All oriented uses in face/loop/use order, including seam repeats.
@@ -210,14 +185,7 @@ impl BrepSnapshot {
     /// Consume portable geometry without copying its curve/surface arrays.
     pub fn new(brep: Brep) -> Result<Self, Invalid> {
         brep.validate()?;
-        Ok(Self {
-            shells: Arc::new(
-                brep.shells
-                    .into_iter()
-                    .map(|shell| Arc::new(IndexedShell::new(shell)))
-                    .collect(),
-            ),
-        })
+        Ok(Self { shells: Arc::new(brep.shells.into_iter().map(|shell| Arc::new(IndexedShell::new(shell))).collect()) })
     }
 
     pub fn shell_count(&self) -> usize {
@@ -231,10 +199,7 @@ impl BrepSnapshot {
     /// Whether the same shell allocation (including the lazy index) is
     /// retained in both versions. This is not geometric equality.
     pub fn shares_shell(&self, other: &Self, id: ShellId) -> bool {
-        self.shells
-            .get(id.index() as usize)
-            .zip(other.shells.get(id.index() as usize))
-            .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+        self.shells.get(id.index() as usize).zip(other.shells.get(id.index() as usize)).is_some_and(|(a, b)| Arc::ptr_eq(a, b))
     }
 
     /// Transactionally replace one complete shell. Revalidate the aggregate
@@ -245,13 +210,7 @@ impl BrepSnapshot {
         if index >= self.shells.len() {
             return Err(Invalid("shell reference"));
         }
-        validate_shells(
-            VERSION,
-            self.shells
-                .iter()
-                .enumerate()
-                .map(|(i, old)| if i == index { &shell } else { &old.data }),
-        )?;
+        validate_shells(VERSION, self.shells.iter().enumerate().map(|(i, old)| if i == index { &shell } else { &old.data }))?;
         let mut next = self.clone();
         Arc::make_mut(&mut next.shells)[index] = Arc::new(IndexedShell::new(shell));
         Ok(next)
@@ -259,10 +218,7 @@ impl BrepSnapshot {
 
     /// Explicit deep-copy boundary for callers that require owned records.
     pub fn to_portable(&self) -> Brep {
-        Brep {
-            version: VERSION,
-            shells: self.shells.iter().map(|shell| shell.data.clone()).collect(),
-        }
+        Brep { version: VERSION, shells: self.shells.iter().map(|shell| shell.data.clone()).collect() }
     }
 }
 
@@ -274,11 +230,7 @@ impl Serialize for BrepSnapshot {
             shells: Vec<&'a Shell>,
         }
 
-        BorrowedBrep {
-            version: VERSION,
-            shells: self.shells.iter().map(|shell| &shell.data).collect(),
-        }
-        .serialize(serializer)
+        BorrowedBrep { version: VERSION, shells: self.shells.iter().map(|shell| &shell.data).collect() }.serialize(serializer)
     }
 }
 
@@ -296,29 +248,14 @@ mod tests {
     fn triangle() -> Shell {
         let vertices = vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
         let edges = (0..3)
-            .map(|i| Edge {
-                vertices: [i as u32, ((i + 1) % 3) as u32],
-                curve: Curve::Line {
-                    start: vertices[i],
-                    end: vertices[(i + 1) % 3],
-                },
-            })
+            .map(|i| Edge { vertices: [i as u32, ((i + 1) % 3) as u32], curve: Curve::Line { start: vertices[i], end: vertices[(i + 1) % 3] } })
             .collect();
         Shell {
             vertices,
             edges,
             faces: vec![Face {
-                loops: vec![(0..3)
-                    .map(|edge| EdgeUse {
-                        edge,
-                        forward: true,
-                    })
-                    .collect()],
-                surface: Surface::Plane {
-                    origin: [0.; 3],
-                    u_axis: [1., 0., 0.],
-                    v_axis: [0., 1., 0.],
-                },
+                loops: vec![(0..3).map(|edge| EdgeUse { edge, forward: true }).collect()],
+                surface: Surface::Plane { origin: [0.; 3], u_axis: [1., 0., 0.], v_axis: [0., 1., 0.] },
                 forward: true,
             }],
         }
@@ -326,10 +263,7 @@ mod tests {
 
     #[test]
     fn snapshot_sharing_and_v3_wire() -> Result<(), Box<dyn std::error::Error>> {
-        let original = Brep {
-            version: VERSION,
-            shells: vec![triangle(), triangle()],
-        };
+        let original = Brep { version: VERSION, shells: vec![triangle(), triangle()] };
         let snapshot = BrepSnapshot::new(original.clone())?;
         let saved = serde_json::to_vec(&snapshot)?;
         assert_eq!(saved, serde_json::to_vec(&original)?);
@@ -362,46 +296,18 @@ mod tests {
 
     #[test]
     fn seam_and_self_loop_incidence() -> Result<(), Box<dyn std::error::Error>> {
-        let frame = Frame {
-            origin: [0.; 3],
-            x_axis: [1., 0., 0.],
-            y_axis: [0., 1., 0.],
-        };
+        let frame = Frame { origin: [0.; 3], x_axis: [1., 0., 0.], y_axis: [0., 1., 0.] };
         let shell = Shell {
             vertices: vec![[1., 0., 0.]],
-            edges: vec![Edge {
-                vertices: [0, 0],
-                curve: Curve::CircleArc {
-                    frame: frame.clone(),
-                    radius: 1.,
-                    angle: [0., std::f64::consts::TAU],
-                },
-            }],
+            edges: vec![Edge { vertices: [0, 0], curve: Curve::CircleArc { frame: frame.clone(), radius: 1., angle: [0., std::f64::consts::TAU] } }],
             // Structural fixture only: this is not a valid geometric face.
             faces: vec![Face {
-                loops: vec![vec![
-                    EdgeUse {
-                        edge: 0,
-                        forward: true,
-                    },
-                    EdgeUse {
-                        edge: 0,
-                        forward: false,
-                    },
-                ]],
-                surface: Surface::Cylinder {
-                    frame,
-                    radius: 1.,
-                    angle: [0., std::f64::consts::TAU],
-                    height: [0., 1.],
-                },
+                loops: vec![vec![EdgeUse { edge: 0, forward: true }, EdgeUse { edge: 0, forward: false }]],
+                surface: Surface::Cylinder { frame, radius: 1., angle: [0., std::f64::consts::TAU], height: [0., 1.] },
                 forward: true,
             }],
         };
-        let snapshot = BrepSnapshot::new(Brep {
-            version: VERSION,
-            shells: vec![shell],
-        })?;
+        let snapshot = BrepSnapshot::new(Brep { version: VERSION, shells: vec![shell] })?;
         let shell = snapshot.shell(ShellId::new(0)).ok_or("missing shell")?;
         let uses = shell.edge_uses(EdgeId::new(0)).ok_or("missing edge")?;
         assert_eq!(uses.len(), 2);
@@ -410,10 +316,7 @@ mod tests {
         assert_eq!(uses[1].position, 1);
         assert_eq!(uses[0].loop_id, uses[1].loop_id);
         assert_eq!(shell.trim_loop(uses[0].loop_id).map(<[_]>::len), Some(2));
-        assert_eq!(
-            shell.incident_edges(VertexId::new(0)),
-            Some([EdgeId::new(0)].as_slice())
-        );
+        assert_eq!(shell.incident_edges(VertexId::new(0)), Some([EdgeId::new(0)].as_slice()));
         Ok(())
     }
 
@@ -421,10 +324,7 @@ mod tests {
     fn clones_share_payload_and_thread_safe_index() -> Result<(), Invalid> {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<BrepSnapshot>();
-        let snapshot = BrepSnapshot::new(Brep {
-            version: VERSION,
-            shells: vec![triangle()],
-        })?;
+        let snapshot = BrepSnapshot::new(Brep { version: VERSION, shells: vec![triangle()] })?;
         let copies = vec![snapshot.clone(); 16_384];
         std::thread::scope(|scope| {
             for chunk in copies.chunks(4096) {
@@ -432,12 +332,7 @@ mod tests {
                 scope.spawn(move || {
                     for copy in chunk {
                         assert!(original.shares_shell(copy, ShellId::new(0)));
-                        assert_eq!(
-                            copy.shell(ShellId::new(0))
-                                .and_then(|shell| shell.edge_uses(EdgeId::new(0)))
-                                .map(<[_]>::len),
-                            Some(1)
-                        );
+                        assert_eq!(copy.shell(ShellId::new(0)).and_then(|shell| shell.edge_uses(EdgeId::new(0))).map(<[_]>::len), Some(1));
                     }
                 });
             }
@@ -451,10 +346,7 @@ mod tests {
         use std::hint::black_box;
         use std::time::Instant;
 
-        let portable = Brep {
-            version: VERSION,
-            shells: vec![triangle(); 64],
-        };
+        let portable = Brep { version: VERSION, shells: vec![triangle(); 64] };
         let snapshot = BrepSnapshot::new(portable.clone())?;
         for count in [1_000, 16_384] {
             let start = Instant::now();
@@ -466,10 +358,7 @@ mod tests {
             for _ in 0..count {
                 black_box(snapshot.clone());
             }
-            eprintln!(
-                "shells=64 clones={count}: portable={deep:?}, snapshot={:?}",
-                start.elapsed()
-            );
+            eprintln!("shells=64 clones={count}: portable={deep:?}, snapshot={:?}", start.elapsed());
         }
         Ok(())
     }

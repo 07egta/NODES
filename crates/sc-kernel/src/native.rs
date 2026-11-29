@@ -55,13 +55,10 @@ impl Body {
             if self.mesh.is_some() {
                 return Err(invalid("mesh body has no B-rep topology"));
             }
-            if self.face_count() > MAX_ITEMS
-                || self.solid.edge_iter().take(MAX_ITEMS + 1).count() > MAX_ITEMS
-            {
+            if self.face_count() > MAX_ITEMS || self.solid.edge_iter().take(MAX_ITEMS + 1).count() > MAX_ITEMS {
                 return Err(invalid("native geometry budget"));
             }
-            solidcraft_geom::brep::snapshot::BrepSnapshot::new(adapter::encode(&self.solid)?)
-                .map_err(invalid)
+            solidcraft_geom::brep::snapshot::BrepSnapshot::new(adapter::encode(&self.solid)?).map_err(invalid)
         })
     }
 }

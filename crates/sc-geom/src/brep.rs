@@ -379,10 +379,7 @@ impl Brep {
     }
 }
 
-fn validate_shells<'a>(
-    version: u32,
-    shells: impl ExactSizeIterator<Item = &'a Shell>,
-) -> Result<()> {
+fn validate_shells<'a>(version: u32, shells: impl ExactSizeIterator<Item = &'a Shell>) -> Result<()> {
     require(version == VERSION, "unsupported version")?;
     require((1..=1024).contains(&shells.len()), "shell count")?;
     let mut budget = Budget(0);
