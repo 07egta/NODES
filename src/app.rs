@@ -28,8 +28,28 @@ use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
+    mpsc::TryRecvError,
 };
 use std::time::{Duration, Instant};
+
+/// Whether another graph snapshot needs to be submitted. A disconnected
+/// worker is terminal until the app restarts; an edit must not revive it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ComputeDispatch {
+    Queued,
+    Submitted,
+    Stopped,
+}
+
+impl ComputeDispatch {
+    fn queue(&mut self) {
+        if *self != Self::Stopped {
+            *self = Self::Queued;
+        }
+    }
+}
+
+const WORKER_STOPPED: &str = "計算スレッドが停止しました。作品を保存して再起動してください。";
 
 struct ComputeRequest {
     revision: u64,
@@ -213,7 +233,7 @@ pub struct NodesApp {
     diagnostics_window: DiagnosticsWindow,
     revision: u64,
     result_revision: u64,
-    pending_compute: bool,
+    compute_dispatch: ComputeDispatch,
     last_submit: Instant,
     file_path: Option<PathBuf>,
     file_picker: Option<FilePicker>,
@@ -361,7 +381,7 @@ impl NodesApp {
             diagnostics_window: DiagnosticsWindow::default(),
             revision: 0,
             result_revision: u64::MAX,
-            pending_compute: true,
+            compute_dispatch: ComputeDispatch::Queued,
             last_submit: Instant::now() - Duration::from_secs(1),
             file_path,
             file_picker: None,
@@ -424,23 +444,47 @@ impl NodesApp {
         self.toast = Some((message.into(), error, Instant::now()));
     }
     fn stale(&self) -> bool {
-        self.result_revision != self.revision || self.pending_compute
+        self.result_revision != self.revision || self.compute_dispatch == ComputeDispatch::Queued
     }
     fn queue_compute(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.worker.latest.store(self.revision, Ordering::Relaxed);
-        self.pending_compute = true;
+        self.compute_dispatch.queue();
+    }
+    fn stop_compute(&mut self) {
+        self.compute_dispatch = ComputeDispatch::Stopped;
+        self.notify(WORKER_STOPPED, true);
+    }
+    fn stale_export_message(&self) -> &'static str {
+        if self.compute_dispatch == ComputeDispatch::Stopped {
+            WORKER_STOPPED
+        } else {
+            "形状を更新中です。更新が終わってから書き出してください。"
+        }
     }
     fn compute_tick(&mut self, ctx: &egui::Context) {
-        while let Ok(result) = self.worker.receiver.try_recv() {
-            if result.revision == self.revision {
-                self.result_revision = result.revision;
-                self.evaluation = Some(result.evaluation);
-                self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
-                self.diagnostics = Some(result.diagnostics);
+        if self.compute_dispatch == ComputeDispatch::Stopped {
+            return;
+        }
+        loop {
+            match self.worker.receiver.try_recv() {
+                Ok(result) if result.revision == self.revision => {
+                    self.result_revision = result.revision;
+                    self.evaluation = Some(result.evaluation);
+                    self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
+                    self.diagnostics = Some(result.diagnostics);
+                }
+                Ok(_) => {}
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.stop_compute();
+                    return;
+                }
             }
         }
-        if self.pending_compute && self.last_submit.elapsed() >= Duration::from_millis(35) {
+        if self.compute_dispatch == ComputeDispatch::Queued
+            && self.last_submit.elapsed() >= Duration::from_millis(35)
+        {
             self.worker.latest.store(self.revision, Ordering::Relaxed);
             if self
                 .worker
@@ -449,16 +493,13 @@ impl NodesApp {
                     revision: self.revision,
                     graph: self.project.graph.clone(),
                 })
-                .is_ok()
+                .is_err()
             {
-                self.pending_compute = false;
-                self.last_submit = Instant::now();
-            } else {
-                self.notify(
-                    "計算スレッドが停止しました。作品を保存して再起動してください。",
-                    true,
-                );
+                self.stop_compute();
+                return;
             }
+            self.compute_dispatch = ComputeDispatch::Submitted;
+            self.last_submit = Instant::now();
         }
         if self.stale() {
             ctx.request_repaint_after(Duration::from_millis(40));
@@ -467,7 +508,7 @@ impl NodesApp {
     /// The G-code job a node produced, once the evaluation is up to date.
     fn gcode_node_job(&self, id: NodeId) -> Result<Arc<nodes::gcode_job::GcodeJob>, String> {
         if self.stale() {
-            return Err("形状を更新中です。更新が終わってから書き出してください。".into());
+            return Err(self.stale_export_message().into());
         }
         let e = self.evaluation.as_ref().ok_or("計算が完了していません。")?;
         match e.outputs.get(&id) {
@@ -479,7 +520,7 @@ impl NodesApp {
     }
     fn result_trees(&self) -> Result<Vec<Tree>, String> {
         if self.stale() {
-            return Err("形状を更新中です。更新が終わってから書き出してください。".into());
+            return Err(self.stale_export_message().into());
         }
         let Some(e) = &self.evaluation else {
             return Err("形状の計算が完了していません。".into());
@@ -807,6 +848,9 @@ impl NodesApp {
         }
     }
     fn save_step(&self, path: &Path, id: NodeId, revision: u64) -> Result<usize, String> {
+        if self.compute_dispatch == ComputeDispatch::Stopped && self.stale() {
+            return Err(WORKER_STOPPED.into());
+        }
         if self.stale()
             || self.revision != revision
             || !same_calculation(&self.edits.previous.graph, &self.project.graph)
@@ -1929,7 +1973,10 @@ impl NodesApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if self.stale() {
+                    if self.compute_dispatch == ComputeDispatch::Stopped {
+                        ui.colored_label(theme::error(), "計算停止")
+                            .on_hover_text(WORKER_STOPPED);
+                    } else if self.stale() {
                         ui.spinner();
                         ui.label(theme::small("計算中…"))
                             .on_hover_text("つなぐ・数値を変えると自動で計算し直します");
@@ -2359,7 +2406,11 @@ impl NodesApp {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("3D プレビュー").strong().size(13.));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(theme::small(if self.stale() {
+                                ui.label(theme::small(if self.compute_dispatch
+                                    == ComputeDispatch::Stopped
+                                {
+                                    "計算停止"
+                                } else if self.stale() {
                                     "更新中"
                                 } else {
                                     "LIVE"
@@ -2423,7 +2474,13 @@ impl NodesApp {
                         ui.painter().text(
                             rect.center(),
                             egui::Align2::CENTER_CENTER,
-                            if self.preview_revision.is_some() {
+                            if self.compute_dispatch == ComputeDispatch::Stopped {
+                                if self.preview_revision.is_some() {
+                                    "計算停止\n前回の形状を表示"
+                                } else {
+                                    "計算停止\n保存して再起動してください"
+                                }
+                            } else if self.preview_revision.is_some() {
                                 "更新中\n前回の形状を表示"
                             } else {
                                 "形を更新しています…"
@@ -2842,7 +2899,7 @@ impl NodesApp {
     /// Trees of the nodes selected on the canvas (選択ノード mode).
     fn selected_trees(&self) -> Result<Vec<Tree>, String> {
         if self.stale() {
-            return Err("形状を更新中です。更新が終わってから書き出してください。".into());
+            return Err(self.stale_export_message().into());
         }
         let Some(e) = &self.evaluation else {
             return Err("形状の計算が完了していません。".into());
@@ -3604,6 +3661,19 @@ mod viewport_cache_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disconnected_dispatch_cannot_be_requeued_by_edits() {
+        let mut dispatch = ComputeDispatch::Submitted;
+        dispatch.queue();
+        assert_eq!(dispatch, ComputeDispatch::Queued);
+        dispatch = ComputeDispatch::Stopped;
+        for _ in 0..100 {
+            dispatch.queue();
+            assert_eq!(dispatch, ComputeDispatch::Stopped);
+        }
+    }
+
     #[test]
     fn workspace_modes_keep_the_preview_accessible() {
         assert_eq!(WorkspaceMode::Easy.panels(), (false, true));
