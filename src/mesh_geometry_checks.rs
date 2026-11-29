@@ -123,7 +123,7 @@ impl Bvh {
             let mut lo = [f64::INFINITY; 3];
             let mut hi = [f64::NEG_INFINITY; 3];
             for (i, b) in boxes.iter().enumerate() {
-                if i % 512 == 0 {
+                if i.is_multiple_of(512) {
                     cancelled(stop)?;
                 }
                 for j in 0..3 {
@@ -266,7 +266,7 @@ fn triangle_boxes(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<Vec<Box3>, String
     cancelled(stop)?;
     let mut boxes = Vec::with_capacity(m.triangles.len());
     for i in 0..m.triangles.len() {
-        if i % 512 == 0 {
+        if i.is_multiple_of(512) {
             cancelled(stop)?;
         }
         boxes.push(aabb(tri(m, i), i));
@@ -390,8 +390,7 @@ impl CutSide {
                 n += 1;
             }
             if inside(a) != inside(b) {
-                polygon[n] =
-                    self.vertex(CutVertex::Edge(a.min(b), a.max(b)), source, distances)?;
+                polygon[n] = self.vertex(CutVertex::Edge(a.min(b), a.max(b)), source, distances)?;
                 n += 1;
             }
         }
