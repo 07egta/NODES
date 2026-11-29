@@ -381,15 +381,18 @@ fn apply_accessible_dark(ctx: &egui::Context) {
     style.spacing.slider_width = 120.0;
     style.spacing.menu_margin = egui::Margin::same(6);
     style.animation_time = 0.0;
-    style
-        .text_styles
-        .insert(TextStyle::Body, FontId::proportional(if high { 14.0 } else { 13.0 }));
-    style
-        .text_styles
-        .insert(TextStyle::Button, FontId::proportional(if high { 14.0 } else { 13.0 }));
-    style
-        .text_styles
-        .insert(TextStyle::Small, FontId::proportional(if high { 12.0 } else { 11.0 }));
+    style.text_styles.insert(
+        TextStyle::Body,
+        FontId::proportional(if high { 14.0 } else { 13.0 }),
+    );
+    style.text_styles.insert(
+        TextStyle::Button,
+        FontId::proportional(if high { 14.0 } else { 13.0 }),
+    );
+    style.text_styles.insert(
+        TextStyle::Small,
+        FontId::proportional(if high { 12.0 } else { 11.0 }),
+    );
     style
         .text_styles
         .insert(TextStyle::Heading, FontId::proportional(18.0));
@@ -470,7 +473,11 @@ fn apply_melt(ctx: &egui::Context) {
 
 pub fn small(text: impl Into<String>) -> RichText {
     RichText::new(text)
-        .size(if mode() == Mode::HighContrast { 12.0 } else { 11.0 })
+        .size(if mode() == Mode::HighContrast {
+            12.0
+        } else {
+            11.0
+        })
         .color(muted())
 }
 
