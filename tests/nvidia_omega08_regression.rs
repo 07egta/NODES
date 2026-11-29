@@ -169,10 +169,7 @@ fn seeded_rational_quadratic_curves_match_bernstein_formula() {
             let factor: [f64; 3] = std::array::from_fn(|j| basis[j] * weights[j]);
             let den: f64 = factor.iter().sum();
             let expected: [f64; 3] = std::array::from_fn(|axis| {
-                (0..3)
-                    .map(|j| factor[j] * controls[j][axis])
-                    .sum::<f64>()
-                    / den
+                (0..3).map(|j| factor[j] * controls[j][axis]).sum::<f64>() / den
             });
             let actual = curve.point(2. + 3. * u).unwrap();
             close(

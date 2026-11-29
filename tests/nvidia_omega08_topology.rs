@@ -71,11 +71,7 @@ fn mass(case: &str, body: &BrepValue, volume: f64, area: f64, rel: f64) {
 fn additional_primitive_refusals_match_pinned_solidcore_goldens() {
     let stop = || false;
     let results = [
-        (
-            "sphere_r0_fails",
-            kb::sphere([0.; 3], 0., &stop),
-            1007,
-        ),
+        ("sphere_r0_fails", kb::sphere([0.; 3], 0., &stop), 1007),
         (
             "cylinder_r0_fails",
             kb::cylinder([0.; 3], [0., 0., 1.], 0., 5., &stop),
@@ -221,8 +217,20 @@ fn rational_bilinear_patch_matches_independent_quotient_rule() {
             for axis in 0..3 {
                 let point = n[axis] / d;
                 close(&case, sample.point[axis], point, 1e-12, 1e-12);
-                close(&case, sample.du[axis], (nu[axis] - du * point) / d, 1e-12, 1e-12);
-                close(&case, sample.dv[axis], (nv[axis] - dv * point) / d, 1e-12, 1e-12);
+                close(
+                    &case,
+                    sample.du[axis],
+                    (nu[axis] - du * point) / d,
+                    1e-12,
+                    1e-12,
+                );
+                close(
+                    &case,
+                    sample.dv[axis],
+                    (nv[axis] - dv * point) / d,
+                    1e-12,
+                    1e-12,
+                );
             }
         }
     }
