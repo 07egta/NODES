@@ -462,7 +462,8 @@ impl StlExportUi {
         }
         let mut open = true;
         let mut request: Option<UiRequest> = None;
-        egui::Window::new("STL・3Dプリント用に書き出す")
+        egui::Window::new("メッシュを書き出す")
+            .id(egui::Id::new("mesh_export"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -470,12 +471,7 @@ impl StlExportUi {
             .max_width((ctx.content_rect().width() - 64.0).clamp(280.0, 560.0))
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("stl_export_body")
-                    .max_height((ctx.content_rect().height() - 110.0).max(180.0))
-                    .show(ui, |ui| {
-                        request = self.body(ui, sources);
-                    });
+                request = self.body(ui, sources);
             });
         if !open {
             self.open = false;
@@ -487,20 +483,105 @@ impl StlExportUi {
         let mut action: Option<Action> = None;
         let mut request: Option<UiRequest> = None;
 
-        ui.label("「出力」ノードの形（または選んだノード）を、印刷用のファイルにします。");
         ui.horizontal_wrapped(|ui| {
-            ui.label("書き出す形");
+            ui.label(RichText::new("対象").strong());
             ui.radio_value(&mut self.mode, SourceMode::Output, "完成形（出力ノード）");
             ui.radio_value(&mut self.mode, SourceMode::Selected, "選択ノード");
         });
-        ui.separator();
 
-        ui.label("形式");
         ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("形式").strong());
             for format in OutputFormat::ALL {
                 ui.radio_value(&mut self.options.format, format, format.label());
             }
         });
+        ui.separator();
+
+        // Reserve room for the actions even if both detail sections are expanded.
+        let detail_height = (ui.ctx().content_rect().height() - 275.0).clamp(90.0, 420.0);
+        let (ready, has_error, repair) = egui::ScrollArea::vertical()
+            .id_salt("stl_export_details")
+            .max_height(detail_height)
+            .show(ui, |ui| {
+                egui::CollapsingHeader::new("倍率・配置・分割")
+                    .show(ui, |ui| self.placement_options(ui));
+                let analysis = self.analyze(sources);
+                self.show_analysis(ui, sources, analysis)
+            })
+            .inner;
+        if repair {
+            action = Some(Action::Repair);
+        }
+        ui.separator();
+
+        let export_label = if has_error {
+            "それでも書き出す…"
+        } else {
+            "書き出す…"
+        };
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    ready,
+                    egui::Button::new(RichText::new(export_label).strong().color(
+                        if theme::is_dark() {
+                            Color32::from_rgb(18, 36, 31)
+                        } else {
+                            Color32::WHITE
+                        },
+                    ))
+                    .fill(theme::teal()),
+                )
+                .clicked()
+            {
+                action = Some(Action::Export);
+            }
+            if ui
+                .add_enabled(ready, egui::Button::new("すぐ書き出し"))
+                .on_hover_text("Ctrl+Shift+E · この作品で直前に書き出したファイルを上書きします。保存先がなければ選択画面を開きます。")
+                .clicked()
+            {
+                action = Some(Action::Quick);
+            }
+            if !self.last_files.is_empty() && ui.button("スライサーで開く").clicked() {
+                action = Some(Action::OpenSlicer);
+            }
+            if ui.small_button("スライサー設定…")
+                .on_hover_text(self.stored.slicer_exe.as_ref().map_or_else(
+                    || "未設定（開くときに自動で探します）".into(),
+                    |path| path.display().to_string(),
+                ))
+                .clicked()
+            {
+                action = Some(Action::PickSlicer);
+            }
+        });
+        if let Some((text, error)) = &self.status {
+            let color = if *error {
+                theme::error()
+            } else {
+                theme::teal()
+            };
+            ui.add(egui::Label::new(RichText::new(text.as_str()).color(color)).truncate())
+                .on_hover_text(text);
+        }
+
+        match action {
+            Some(Action::Repair) => self.repair(sources),
+            Some(Action::Export) => request = self.pick_request(sources),
+            Some(Action::Quick) => request = self.quick(sources),
+            Some(Action::OpenSlicer) => request = self.open_slicer(sources),
+            Some(Action::PickSlicer) => {
+                request = Some(UiRequest::PickSlicer {
+                    directory: sources.start_dir.clone(),
+                })
+            }
+            None => {}
+        }
+        request
+    }
+
+    fn placement_options(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(
             &mut self.options.split_bodies,
             "離れた部品ごとに別ファイルにする（部品が複数あるとき）",
@@ -527,8 +608,6 @@ impl StlExportUi {
             self.options.place_on_bed,
             egui::Checkbox::new(&mut self.options.center_xy, "XY の中心を原点に合わせる"),
         );
-        ui.separator();
-
         ui.horizontal_wrapped(|ui| {
             ui.label("単位");
             ui.label(RichText::new("mm で書き出します").strong());
@@ -557,12 +636,18 @@ impl StlExportUi {
             );
             ui.label(theme::small("（Bambu A1 は 256 mm）"));
         });
-        ui.separator();
+    }
 
-        let analysis = self.analyze(sources);
+    fn show_analysis(
+        &self,
+        ui: &mut egui::Ui,
+        sources: &StlSources,
+        analysis: Result<Analysis, String>,
+    ) -> (bool, bool, bool) {
         let ready = analysis.is_ok();
         let mut has_error = false;
-        match analysis {
+        let mut repair = false;
+        match &analysis {
             Ok(analysis) => {
                 let [sx, sy, sz] = analysis.stats.size_mm;
                 egui::Grid::new("stl_export_stats")
@@ -585,10 +670,6 @@ impl StlExportUi {
                         )));
                         ui.end_row();
                     });
-                ui.add_space(4.0);
-                for check in &analysis.checks {
-                    check_row(ui, check);
-                }
                 has_error = analysis.checks.iter().any(|c| c.level == Level::Error);
                 let (verdict, color) = if has_error {
                     (
@@ -604,6 +685,9 @@ impl StlExportUi {
                     )
                 };
                 ui.colored_label(color, verdict);
+                for check in analysis.checks.iter().filter(|c| c.level != Level::Ok) {
+                    check_row(ui, check);
+                }
                 if analysis.skipped > 0 {
                     ui.label(theme::small(format!(
                         "数値・点・曲線の {} 要素は書き出しに含みません。",
@@ -619,99 +703,30 @@ impl StlExportUi {
             }
         }
 
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .button("自動修復")
+        let repair_button = |ui: &mut egui::Ui| {
+            ui.button("自動修復")
                 .on_hover_text("ほぼ同じ頂点の統合、つぶれた面と重なった面の削除、向きそろえ、小さな穴のふさぎ。作品は変えません。")
                 .clicked()
-            {
-                action = Some(Action::Repair);
-            }
-        });
-        if let Some(state) = self.repair_for(sources) {
-            for line in state.report.lines() {
-                ui.label(theme::small(line));
-            }
-        }
-        ui.separator();
-
-        let export_label = if has_error {
-            "それでも書き出す…"
-        } else {
-            "書き出す…"
         };
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    ready,
-                    egui::Button::new(RichText::new(export_label).strong().color(
-                        if theme::is_dark() {
-                            Color32::from_rgb(18, 36, 31)
-                        } else {
-                            Color32::WHITE
-                        },
-                    ))
-                    .fill(theme::teal()),
-                )
-                .clicked()
-            {
-                action = Some(Action::Export);
+        if has_error {
+            repair = repair_button(ui);
+        }
+        egui::CollapsingHeader::new("検査の詳細").show(ui, |ui| {
+            if let Ok(analysis) = &analysis {
+                for check in analysis.checks.iter().filter(|c| c.level == Level::Ok) {
+                    check_row(ui, check);
+                }
             }
-            if ui
-                .add_enabled(ready, egui::Button::new("すぐ書き出し（Ctrl+Shift+E）"))
-                .on_hover_text("この作品で直前に書き出したファイルを上書きします。保存先がなければ選択画面を開きます。")
-                .clicked()
-            {
-                action = Some(Action::Quick);
+            if !has_error {
+                repair = repair_button(ui);
+            }
+            if let Some(state) = self.repair_for(sources) {
+                for line in state.report.lines() {
+                    ui.label(theme::small(line));
+                }
             }
         });
-        ui.label(theme::small(format!(
-            "保存名: {}",
-            default_file_name(&sources.base_name, self.options.format, SystemTime::now())
-        )));
-        let slicer = self
-            .stored
-            .slicer_exe
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "未設定（開くときに自動で探します）".into());
-        ui.add(egui::Label::new(theme::small(format!("スライサー: {slicer}"))).wrap());
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    !self.last_files.is_empty(),
-                    egui::Button::new("スライサーで開く"),
-                )
-                .clicked()
-            {
-                action = Some(Action::OpenSlicer);
-            }
-            if ui.small_button("変更…").clicked() {
-                action = Some(Action::PickSlicer);
-            }
-        });
-        if let Some((text, error)) = &self.status {
-            let color = if *error {
-                theme::error()
-            } else {
-                theme::teal()
-            };
-            ui.add(egui::Label::new(RichText::new(text.as_str()).color(color)).wrap());
-        }
-
-        match action {
-            Some(Action::Repair) => self.repair(sources),
-            Some(Action::Export) => request = self.pick_request(sources),
-            Some(Action::Quick) => request = self.quick(sources),
-            Some(Action::OpenSlicer) => request = self.open_slicer(sources),
-            Some(Action::PickSlicer) => {
-                request = Some(UiRequest::PickSlicer {
-                    directory: sources.start_dir.clone(),
-                })
-            }
-            None => {}
-        }
-        request
+        (ready, has_error, repair)
     }
 }
 

@@ -175,19 +175,33 @@ impl FilePicker {
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<PickerEvent> {
         let was_composing = self.ime_composing;
+        let mut composing_this_frame = false;
         ctx.input(|input| {
             for event in &input.events {
                 match event {
                     egui::Event::Ime(egui::ImeEvent::Preedit(text)) => {
+                        composing_this_frame = true;
                         self.ime_composing = !text.is_empty();
                     }
-                    egui::Event::Ime(egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled) => {
+                    egui::Event::Ime(egui::ImeEvent::Commit(_)) => {
+                        composing_this_frame = true;
                         self.ime_composing = false;
                     }
+                    egui::Event::Ime(egui::ImeEvent::Disabled) => self.ime_composing = false,
                     _ => {}
                 }
             }
         });
+        let enter = !was_composing
+            && !self.ime_composing
+            && !composing_this_frame
+            && ctx.input(|input| {
+                input.modifiers == egui::Modifiers::NONE && input.key_pressed(egui::Key::Enter)
+            });
+        let return_key = enter.then_some(egui::KeyboardShortcut::new(
+            egui::Modifiers::NONE,
+            egui::Key::Enter,
+        ));
         let width = (ctx.content_rect().width() - 64.0).clamp(280.0, 608.0);
         let list_height = (ctx.content_rect().height() - 285.0).clamp(110.0, 240.0);
         let mut event = None;
@@ -254,12 +268,13 @@ impl FilePicker {
                         navigate = parent;
                     }
                     let available = (ui.available_width() - 60.0).max(100.0);
-                    ui.add(
+                    let field = ui.add(
                         egui::TextEdit::singleline(&mut self.location)
+                            .return_key(return_key)
                             .desired_width(available)
                             .hint_text("フォルダーの場所"),
                     );
-                    if ui.button("移動").clicked() {
+                    if ui.button("移動").clicked() || (enter && field.lost_focus()) {
                         go_to_location = true;
                     }
                 });
@@ -368,6 +383,7 @@ impl FilePicker {
                     ui.label("ファイル名");
                     let field = ui.add(
                         egui::TextEdit::singleline(&mut self.filename)
+                            .return_key(return_key)
                             .desired_width(ui.available_width())
                             .hint_text(format!("作品.{}", self.task.extension())),
                     );
@@ -378,6 +394,9 @@ impl FilePicker {
                     if field.changed() {
                         self.selected_file = None;
                         self.error = None;
+                    }
+                    if enter && field.lost_focus() && !self.filename.trim().is_empty() {
+                        submit = true;
                     }
                 });
                 ui.horizontal(|ui| {
@@ -425,7 +444,11 @@ impl FilePicker {
             self.select(path);
         }
         if submit || activate_file {
-            return self.choose();
+            let chosen = self.choose();
+            if enter && submit && chosen.is_none() && self.overwrite.is_none() {
+                self.focus_filename = true;
+            }
+            return chosen;
         }
         None
     }
@@ -790,6 +813,77 @@ mod directory_listing_tests {
         assert!(
             matches!(picker.choose(), Some(PickerEvent::Chosen(path)) if path == directory.0.join("new.step"))
         );
+    }
+
+    #[test]
+    fn filename_enter_submits_after_ime_and_prompts_for_existing_file() {
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("nodes-picker-enter-{}-{id}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        let directory = TempDirectory(path);
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frame = |ctx: &egui::Context, picker: &mut FilePicker, events| {
+            let mut event = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100., 720.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| event = event.take().or_else(|| picker.show(ctx)),
+            );
+            event
+        };
+        let ctx = egui::Context::default();
+        let mut picker = FilePicker::new(FileTask::ExportStl, directory.0.clone(), "part".into());
+        assert!(frame(&ctx, &mut picker, vec![]).is_none());
+        assert!(
+            frame(
+                &ctx,
+                &mut picker,
+                vec![egui::Event::Ime(egui::ImeEvent::Preedit("か".into()))]
+            )
+            .is_none()
+        );
+        assert!(
+            frame(
+                &ctx,
+                &mut picker,
+                vec![
+                    egui::Event::Ime(egui::ImeEvent::Commit("形".into())),
+                    enter.clone()
+                ]
+            )
+            .is_none()
+        );
+        assert!(
+            matches!(frame(&ctx, &mut picker, vec![enter.clone()]), Some(PickerEvent::Chosen(path)) if path == directory.0.join("part形.stl"))
+        );
+
+        let ctx = egui::Context::default();
+        let existing = directory.0.join("existing.stl");
+        fs::File::create(&existing).unwrap();
+        let mut picker = FilePicker::new(
+            FileTask::ExportStl,
+            directory.0.clone(),
+            "existing.stl".into(),
+        );
+        assert!(frame(&ctx, &mut picker, vec![]).is_none());
+        assert!(frame(&ctx, &mut picker, vec![enter]).is_none());
+        assert_eq!(picker.overwrite, Some(existing));
     }
 
     #[test]
