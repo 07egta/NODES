@@ -193,8 +193,8 @@ impl Cage {
     pub fn grid(&self) -> Option<Grid> {
         self.grid
     }
-    /// The smooth limit surface as a triangle mesh (exact evaluation for grid cages,
-    /// three Catmull-Clark levels otherwise).
+    /// Triangle preview: sampled exact spline for grid cages, at most three finite
+    /// Catmull-Clark refinement levels otherwise (not an exact limit mesh).
     pub fn preview(&self) -> &Arc<Mesh> {
         &self.preview
     }
@@ -261,6 +261,13 @@ impl Cage {
 
     // --- General cages: Catmull-Clark with creases --------------------------------------------
 
+    /// Each original face produces one quad per corner, including non-quads.
+    fn refined_face_count(&self) -> usize {
+        self.faces
+            .iter()
+            .fold(0usize, |sum, face| sum.saturating_add(face.len()))
+    }
+
     fn subdivided_mesh(&self, stop: Stop) -> R<Mesh> {
         let mut level = Cage {
             grid: None,
@@ -269,23 +276,40 @@ impl Cage {
             ..self.clone()
         };
         for _ in 0..3 {
-            if level.faces.len() * 4 > MAX_PREVIEW_FACES {
+            kb_stop(stop)?;
+            if level.refined_face_count() > MAX_PREVIEW_FACES {
                 break;
             }
-            level = level.catmull_clark(stop)?;
+            level = level.catmull_clark(stop, crate::model::MAX_VERTICES)?;
         }
         Ok(triangulate(&level.vertices, &level.faces))
     }
 
-    fn catmull_clark(&self, stop: Stop) -> R<Cage> {
+    fn catmull_clark(&self, stop: Stop, vertex_limit: usize) -> R<Cage> {
+        kb_stop(stop)?;
         let nv = self.vertices.len();
+        let face_count = self.refined_face_count();
+        if face_count > MAX_PREVIEW_FACES {
+            return Err(format!(
+                "細分後のケージ面が多すぎます（上限 {MAX_PREVIEW_FACES}）。"
+            ));
+        }
         let mut edge_faces: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
         for (fi, f) in self.faces.iter().enumerate() {
+            kb_stop(stop)?;
             for k in 0..f.len() {
                 if let (Some(&a), Some(&b)) = (f.get(k), f.get((k + 1) % f.len())) {
                     edge_faces.entry(key(a, b)).or_default().push(fi);
                 }
             }
+        }
+        let vertex_count = nv
+            .saturating_add(edge_faces.len())
+            .saturating_add(self.faces.len());
+        if vertex_count > vertex_limit {
+            return Err(format!(
+                "細分後のケージ点が多すぎます（上限 {vertex_limit}）。"
+            ));
         }
         let mut edges: Vec<(u32, u32)> = edge_faces.keys().copied().collect();
         edges.sort_unstable();
@@ -307,6 +331,7 @@ impl Cage {
         };
         let mut edge_pts = Vec::with_capacity(edges.len());
         for e in &edges {
+            kb_stop(stop)?;
             let mid = scale(add(point(e.0), point(e.1)), 0.5);
             if sharp(e) {
                 edge_pts.push(mid);
@@ -339,14 +364,16 @@ impl Cage {
                 }
             }
         }
-        let mut new_vertices = Vec::with_capacity(nv + edges.len() + self.faces.len());
+        let mut new_vertices = Vec::with_capacity(vertex_count);
         for v in 0..nv {
+            kb_stop(stop)?;
             let p = point(v as u32);
             let es = vert_edges.get(v).map(Vec::as_slice).unwrap_or(&[]);
             let sharp_edges: Vec<&(u32, u32)> = es.iter().filter(|e| sharp(e)).collect();
             let other = |e: &(u32, u32)| if e.0 == v as u32 { e.1 } else { e.0 };
             let q = match sharp_edges.len() {
-                0 => {
+                // A dart (one sharp edge) uses the smooth vertex mask, not the corner mask.
+                0 | 1 => {
                     let n = es.len().max(1) as f64;
                     let fs = vert_faces.get(v).map(Vec::as_slice).unwrap_or(&[]);
                     let favg = scale(
@@ -385,8 +412,9 @@ impl Cage {
                 .unwrap_or(0)
         };
         let f_base = nv + edges.len();
-        let mut faces = Vec::with_capacity(self.faces.len() * 4);
+        let mut faces = Vec::with_capacity(face_count);
         for (fi, f) in self.faces.iter().enumerate() {
+            kb_stop(stop)?;
             let m = f.len();
             for k in 0..m {
                 let (Some(&prev), Some(&cur), Some(&next)) =
@@ -431,7 +459,7 @@ impl Cage {
                 Self::build(v, grid_faces(g2), BTreeSet::new(), Some(g2), stop)
             }
             None => {
-                let c = self.catmull_clark(stop)?;
+                let c = self.catmull_clark(stop, MAX_CAGE_VERTICES)?;
                 Self::build(c.vertices, c.faces, c.creases, None, stop)
             }
         }
@@ -440,6 +468,13 @@ impl Cage {
     /// Mark edges (by number, see [`Cage::edges`]) as sharp creases. A grid cage becomes a
     /// general (Catmull-Clark) cage.
     pub fn crease(&self, numbers: &[usize], stop: Stop) -> R<Cage> {
+        kb_stop(stop)?;
+        if numbers.is_empty() {
+            return Ok(self.clone());
+        }
+        if self.ts.is_some() {
+            return Err("T-spline パッチケージでは折り目を設定できません。".into());
+        }
         let edges = self.edges();
         let mut creases = self.creases.clone();
         for &n in numbers {
@@ -509,7 +544,8 @@ impl Cage {
         Self::build(vertices, faces, self.creases.clone(), None, stop)
     }
 
-    /// The exact B-rep of the cage's surface. Grid cages: the bicubic surface as T-spline sheets
+    /// Convert the cage to B-rep. General cages use approximate ACC patches; creased
+    /// general cages are currently unsupported. Grid cages: exact bicubic T-spline sheets
     /// (SolidCraft `tspline_sheet`), split in two halves around, sewn, and capped top and bottom
     /// into a closed solid when `cap` is set.
     pub fn to_brep(&self, cap: bool, stop: Stop) -> R<BrepValue> {
@@ -736,8 +772,18 @@ impl Cage {
     /// One bicubic Bézier patch per quad. A cage with other polygons is subdivided once first
     /// (Catmull-Clark makes every face a quad).
     pub fn acc_patches(&self, stop: Stop) -> R<Vec<[[P3; 4]; 4]>> {
+        kb_stop(stop)?;
+        // The ACC construction below uses smooth-only stencils. Never silently erase a crease.
+        if !self.creases.is_empty() {
+            return Err("折り目付きケージの NURBS 変換は未対応です。メッシュ変換を使用してください。".into());
+        }
         if self.faces.iter().any(|f| f.len() != 4) {
-            let quads = self.catmull_clark(stop)?;
+            if self.refined_face_count() > MAX_ACC_PATCHES {
+                return Err(format!(
+                    "細分後のパッチが多すぎます（上限 {MAX_ACC_PATCHES}）。"
+                ));
+            }
+            let quads = self.catmull_clark(stop, crate::model::MAX_VERTICES)?;
             return quads.acc_patches(stop);
         }
         if self.faces.len() > MAX_ACC_PATCHES {
