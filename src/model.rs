@@ -669,6 +669,9 @@ pub enum NodeKind {
     ExactDiagnose,
     SubdTsplinePatch,
     ExactThicken,
+    MeshBoundaryLoops,
+    MeshIslands,
+    MeshTopologyStats,
     // Computational mechanism design, appended for stable saved identifiers.
     MechSpurGearProfile,
     MechGearAngle,
@@ -678,6 +681,44 @@ pub enum NodeKind {
     MechArm2r,
     MechArm2rInverse,
     MechJacobian2r,
+    // Curve and surface components (`gh_curve_surface`), appended.
+    CurveSegmentLengths,
+    CurvePlanarCheck,
+    CurveKinks,
+    PointInCurve,
+    CurveDistance,
+    CurveNearestPoints,
+    CurveSelfIntersection,
+    CurveCircleCenter,
+    CurveCircleRadius,
+    CurveDivideDistance,
+    CurveDashPattern,
+    CurveContour,
+    CurvePlaneIntersect,
+    CurveSplitByPlane,
+    CurveTrimEnds,
+    CurveExtend,
+    PolylineFillet,
+    PolylineChamfer,
+    CurveSeam,
+    CurveToPolyline,
+    PolylineCollapse,
+    PolylineSmooth,
+    CurveTween,
+    CurveCatenary,
+    RectangleTwoPoint,
+    PolygonByEdge,
+    ArcStartEndTangent,
+    SurfaceSum,
+    SurfaceEdge,
+    SurfaceIsotrim,
+    SurfaceTiles,
+    SurfaceClosestUv,
+    SurfacePlanarCheck,
+    ExtrudeToPoint,
+    CurveFitLine,
+    CurveFitCircle,
+    SurfaceFromGrid,
     // Missing Maths components (`gh_maths`), appended.
     MathGateMajority,
     MathLargerOrEqual,
@@ -717,6 +758,12 @@ pub enum NodeKind {
     OptParetoIndices,
     IterationRepeat,
     IterationUntil,
+    // Affine transforms (append-only serialized IDs).
+    OrientFrames,
+    OrientDirectionAtPoints,
+    ProjectPlane,
+    ProjectAlongPlane,
+    BoxMapAxisAligned,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1221,6 +1268,9 @@ impl NodeKind {
             Self::ExactDiagnose,
             Self::SubdTsplinePatch,
             Self::ExactThicken,
+            Self::MeshBoundaryLoops,
+            Self::MeshIslands,
+            Self::MeshTopologyStats,
             Self::MechSpurGearProfile,
             Self::MechGearAngle,
             Self::MechRackTravel,
@@ -1229,6 +1279,43 @@ impl NodeKind {
             Self::MechArm2r,
             Self::MechArm2rInverse,
             Self::MechJacobian2r,
+            Self::CurveSegmentLengths,
+            Self::CurvePlanarCheck,
+            Self::CurveKinks,
+            Self::PointInCurve,
+            Self::CurveDistance,
+            Self::CurveNearestPoints,
+            Self::CurveSelfIntersection,
+            Self::CurveCircleCenter,
+            Self::CurveCircleRadius,
+            Self::CurveDivideDistance,
+            Self::CurveDashPattern,
+            Self::CurveContour,
+            Self::CurvePlaneIntersect,
+            Self::CurveSplitByPlane,
+            Self::CurveTrimEnds,
+            Self::CurveExtend,
+            Self::PolylineFillet,
+            Self::PolylineChamfer,
+            Self::CurveSeam,
+            Self::CurveToPolyline,
+            Self::PolylineCollapse,
+            Self::PolylineSmooth,
+            Self::CurveTween,
+            Self::CurveCatenary,
+            Self::RectangleTwoPoint,
+            Self::PolygonByEdge,
+            Self::ArcStartEndTangent,
+            Self::SurfaceSum,
+            Self::SurfaceEdge,
+            Self::SurfaceIsotrim,
+            Self::SurfaceTiles,
+            Self::SurfaceClosestUv,
+            Self::SurfacePlanarCheck,
+            Self::ExtrudeToPoint,
+            Self::CurveFitLine,
+            Self::CurveFitCircle,
+            Self::SurfaceFromGrid,
             Self::MathGateMajority,
             Self::MathLargerOrEqual,
             Self::MathSmallerOrEqual,
@@ -1266,6 +1353,11 @@ impl NodeKind {
             Self::OptParetoIndices,
             Self::IterationRepeat,
             Self::IterationUntil,
+            Self::OrientFrames,
+            Self::OrientDirectionAtPoints,
+            Self::ProjectPlane,
+            Self::ProjectAlongPlane,
+            Self::BoxMapAxisAligned,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -1927,7 +2019,10 @@ impl NodeKind {
             | Self::MeshThicknessSample
             | Self::MeshBedFit
             | Self::MeshCompact
-            | Self::MeshNonManifold => crate::mesh_fabrication::spec(self),
+            | Self::MeshNonManifold
+            | Self::MeshBoundaryLoops
+            | Self::MeshIslands
+            | Self::MeshTopologyStats => crate::mesh_fabrication::spec(self),
             other if crate::mathematical_surfaces::is_kind(other) => {
                 crate::mathematical_surfaces::spec(other)
             }
@@ -1937,6 +2032,7 @@ impl NodeKind {
                 .or_else(|| crate::biomorph::spec(other))
                 .or_else(|| crate::gh_gaps::spec(other))
                 .or_else(|| crate::gh_gaps2::spec(other))
+                .or_else(|| crate::gh_curve_surface::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
                 .or_else(|| {
                     crate::generative::is_kind(other).then(|| crate::generative::spec(other))
@@ -2157,7 +2253,11 @@ impl Graph {
             .last()
             .is_some_and(|node| node.id == (nodes.len() - 1) as NodeId);
         let mut indegree = vec![0; nodes.len()];
-        let mut children = vec![Vec::new(); nodes.len()];
+        // Compact linked adjacency: two indices per wire and no allocation per parent.
+        // Append in child-ID order to preserve the existing deterministic Kahn queue.
+        let mut first = vec![usize::MAX; nodes.len()];
+        let mut last = vec![usize::MAX; nodes.len()];
+        let mut edges: Vec<(usize, usize)> = Vec::new();
         for (index, &node) in nodes.iter().enumerate() {
             if node.id >= self.next_id {
                 return Err("次のノード ID が無効です。".into());
@@ -2195,7 +2295,14 @@ impl Graph {
                 }
                 // Count wires, so the same source feeding two ports is released twice.
                 // Visiting children by node ID also provides their stable enqueue order.
-                children[parent].push(index);
+                let edge = edges.len();
+                edges.push((index, usize::MAX));
+                if last[parent] == usize::MAX {
+                    first[parent] = edge;
+                } else {
+                    edges[last[parent]].1 = edge;
+                }
+                last[parent] = edge;
                 indegree[index] += 1;
             }
         }
@@ -2204,11 +2311,14 @@ impl Graph {
         order.extend((0..nodes.len()).filter(|&i| indegree[i] == 0));
         let mut cursor = 0;
         while cursor < order.len() {
-            for &child in &children[order[cursor]] {
+            let mut edge = first[order[cursor]];
+            while edge != usize::MAX {
+                let (child, next) = edges[edge];
                 indegree[child] -= 1;
                 if indegree[child] == 0 {
                     order.push(child);
                 }
+                edge = next;
             }
             cursor += 1;
         }

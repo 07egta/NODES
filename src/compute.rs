@@ -115,14 +115,10 @@ fn matches_reference(
             check_cancel(cancel)?;
         }
         for (&actual, &reference) in actual.iter().zip(reference) {
-            if !actual.is_finite() {
-                return Ok(false);
-            }
-            // Relative tolerance only: do not silently accept flushing small
-            // nonzero reference values to zero.
-            let difference = (f64::from(actual) - f64::from(reference)).abs();
-            let tolerance = 4.0 * f64::from(f32::EPSILON) * f64::from(reference).abs();
-            if difference > tolerance {
+            // Vector addition has a canonical rounded f32 result. A tolerance
+            // would accept different bits on different adapters or runs, including
+            // a sign change on zero that downstream operations can observe.
+            if actual.to_bits() != reference.to_bits() {
                 return Ok(false);
             }
         }
@@ -133,6 +129,7 @@ fn matches_reference(
 
 /// Verification-mode vector addition. The CPU reference is intentionally
 /// calculated for every request; this is a correctness gate, not a speedup.
+/// Results must match the CPU reference bit for bit, including signed zero.
 /// Empty workloads never dispatch. Any accelerator failure returns the
 /// reference with an explicit backend status; cancellation never publishes a
 /// partial result.
@@ -315,6 +312,99 @@ mod tests {
                 Err(expected)
             );
         }
+        assert_eq!(stub.calls, 0);
+    }
+
+    #[test]
+    fn one_ulp_drift_and_signed_zero_never_change_the_published_bits() {
+        let cancel = AtomicBool::new(false);
+        let lhs = [[1.0, -0.0, f32::from_bits(1)]];
+        let rhs = [[4.0, -0.0, 0.0]];
+        let expected = [5.0_f32, -0.0, f32::from_bits(1)].map(f32::to_bits);
+        for _ in 0..32 {
+            for candidate in [
+                [5.0, -0.0, f32::from_bits(1)],
+                [
+                    f32::from_bits(5.0_f32.to_bits() + 1),
+                    -0.0,
+                    f32::from_bits(1),
+                ],
+                [5.0, 0.0, f32::from_bits(1)],
+                [5.0, -0.0, 0.0],
+            ] {
+                let mut stub = Stub {
+                    calls: 0,
+                    result: Ok(vec![candidate]),
+                    cancel: false,
+                };
+                let result = add_vectors(
+                    &lhs,
+                    &rhs,
+                    ComputeMode::PreferAccelerator,
+                    Some(&mut stub),
+                    &cancel,
+                )
+                .unwrap();
+                assert_eq!(result.values[0].map(f32::to_bits), expected);
+                let backend = if candidate.map(f32::to_bits) == expected {
+                    Backend::AcceleratorVerified
+                } else {
+                    Backend::CpuFallback(AcceleratorFailure::InvalidOutput)
+                };
+                assert_eq!(result.backend, backend);
+                assert_eq!(stub.calls, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn every_accelerator_failure_uses_the_same_cpu_reference() {
+        let cancel = AtomicBool::new(false);
+        for failure in [
+            AcceleratorFailure::Unavailable,
+            AcceleratorFailure::DeviceLost,
+            AcceleratorFailure::ResourceLimit,
+            AcceleratorFailure::Dispatch,
+            AcceleratorFailure::Readback,
+            AcceleratorFailure::InvalidOutput,
+        ] {
+            let mut stub = Stub {
+                calls: 0,
+                result: Err(failure),
+                cancel: false,
+            };
+            let result = add_vectors(
+                &A,
+                &B,
+                ComputeMode::PreferAccelerator,
+                Some(&mut stub),
+                &cancel,
+            )
+            .unwrap();
+            assert_eq!(result.values, vec![EXPECTED]);
+            assert_eq!(result.backend, Backend::CpuFallback(failure));
+            assert_eq!(stub.calls, 1);
+        }
+    }
+
+    #[test]
+    fn empty_work_never_calls_the_accelerator() {
+        let cancel = AtomicBool::new(false);
+        let mut stub = Stub {
+            calls: 0,
+            result: Err(AcceleratorFailure::Dispatch),
+            cancel: false,
+        };
+        let result = add_vectors(
+            &[],
+            &[],
+            ComputeMode::PreferAccelerator,
+            Some(&mut stub),
+            &cancel,
+        )
+        .unwrap();
+        assert!(result.values.is_empty());
+        assert_eq!(result.backend, Backend::CpuForced);
         assert_eq!(stub.calls, 0);
     }
 
