@@ -100,7 +100,8 @@ pub const MELT_BORDER: Color32 = c(72, 72, 72);
 pub const MELT_TEXT: Color32 = c(230, 230, 230);
 pub const MELT_DIM: Color32 = c(158, 158, 158);
 pub const MELT_ACCENT: Color32 = c(52, 178, 120);
-pub const MELT_ACCENT_SOFT: Color32 = c(34, 118, 82);
+// Selection fill must retain at least 4.5:1 contrast with MELT_TEXT.
+pub const MELT_ACCENT_SOFT: Color32 = c(30, 102, 72);
 pub const MELT_ERROR: Color32 = c(244, 124, 132);
 /// Button surface states (flat fill and a 1px edge).
 pub const BTN_FILL: Color32 = c(42, 42, 44);
@@ -197,6 +198,45 @@ pub fn configure(ctx: &egui::Context, mode: Mode) {
     apply_style(ctx);
 }
 
+// Logical egui points; independent of theme and display DPI.
+// Keeping these metrics stable prevents controls from moving when the palette changes.
+const BODY_PT: f32 = 13.0;
+const BUTTON_PT: f32 = 13.0;
+const SMALL_PT: f32 = 12.0;
+const HEADING_PT: f32 = 18.0;
+
+fn apply_metrics(style: &mut egui::Style) {
+    style.spacing.item_spacing = egui::vec2(7.0, 5.0);
+    style.spacing.button_padding = egui::vec2(9.0, 4.0);
+    style.spacing.interact_size = egui::vec2(40.0, 26.0);
+    style.spacing.slider_width = 120.0;
+    style.spacing.menu_margin = egui::Margin::same(6);
+    style.animation_time = 0.12;
+    style.visuals.window_corner_radius = egui::CornerRadius::same(10);
+    style.visuals.menu_corner_radius = egui::CornerRadius::same(8);
+    for widget in [
+        &mut style.visuals.widgets.noninteractive,
+        &mut style.visuals.widgets.inactive,
+        &mut style.visuals.widgets.hovered,
+        &mut style.visuals.widgets.active,
+        &mut style.visuals.widgets.open,
+    ] {
+        widget.corner_radius = egui::CornerRadius::same(6);
+        widget.expansion = 0.0;
+    }
+    for (kind, size) in [
+        (TextStyle::Body, BODY_PT),
+        (TextStyle::Button, BUTTON_PT),
+        (TextStyle::Small, SMALL_PT),
+        (TextStyle::Heading, HEADING_PT),
+    ] {
+        style.text_styles.insert(kind, FontId::proportional(size));
+    }
+    style
+        .text_styles
+        .insert(TextStyle::Monospace, FontId::monospace(BODY_PT));
+}
+
 /// Re-applies colours and spacing for the current mode. Called again when the toggle changes.
 pub fn apply_style(ctx: &egui::Context) {
     if is_melt() {
@@ -242,26 +282,8 @@ pub fn apply_style(ctx: &egui::Context) {
     style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, teal());
     style.visuals.widgets.active.bg_fill = hover;
     style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, teal());
-    style.visuals.window_corner_radius = egui::CornerRadius::same(12);
-    style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
-    style.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
-    style.visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
-    style.spacing.item_spacing = egui::vec2(7.0, 6.0);
-    style.spacing.button_padding = egui::vec2(9.0, 5.0);
-    style.spacing.interact_size.y = 26.0;
-    style.spacing.slider_width = 130.0;
-    style
-        .text_styles
-        .insert(TextStyle::Body, FontId::proportional(13.0));
-    style
-        .text_styles
-        .insert(TextStyle::Button, FontId::proportional(12.5));
-    style
-        .text_styles
-        .insert(TextStyle::Small, FontId::proportional(11.0));
-    style
-        .text_styles
-        .insert(TextStyle::Heading, FontId::proportional(20.0));
+    style.visuals.hyperlink_color = teal();
+    apply_metrics(&mut style);
     ctx.set_style(style);
 }
 
@@ -277,8 +299,6 @@ fn apply_melt(ctx: &egui::Context) {
     v.selection.bg_fill = MELT_ACCENT_SOFT;
     v.selection.stroke = Stroke::new(1.0_f32, MELT_ACCENT);
     v.hyperlink_color = MELT_ACCENT;
-    v.window_corner_radius = egui::CornerRadius::same(10);
-    v.menu_corner_radius = egui::CornerRadius::same(8);
     v.window_stroke = Stroke::new(1.0_f32, Color32::from_white_alpha(30));
     v.window_shadow = egui::Shadow {
         offset: [0, 6],
@@ -292,17 +312,6 @@ fn apply_melt(ctx: &egui::Context) {
         spread: 0,
         color: Color32::from_black_alpha(110),
     };
-    let round = egui::CornerRadius::same(6);
-    for w in [
-        &mut v.widgets.noninteractive,
-        &mut v.widgets.inactive,
-        &mut v.widgets.hovered,
-        &mut v.widgets.active,
-        &mut v.widgets.open,
-    ] {
-        w.corner_radius = round;
-        w.expansion = 0.0;
-    }
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_white_alpha(20));
     v.widgets.inactive.bg_fill = MELT_CARD;
     v.widgets.inactive.weak_bg_fill = BTN_FILL;
@@ -316,29 +325,12 @@ fn apply_melt(ctx: &egui::Context) {
     v.widgets.open.bg_fill = MELT_HOVER;
     v.widgets.open.weak_bg_fill = MELT_HOVER;
     style.visuals = v;
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(10.0, 5.0);
-    style.spacing.interact_size = egui::vec2(40.0, 26.0);
-    style.spacing.slider_width = 120.0;
-    style.spacing.menu_margin = egui::Margin::same(6);
-    style.animation_time = 0.12;
-    style
-        .text_styles
-        .insert(TextStyle::Body, FontId::proportional(13.0));
-    style
-        .text_styles
-        .insert(TextStyle::Button, FontId::proportional(13.0));
-    style
-        .text_styles
-        .insert(TextStyle::Small, FontId::proportional(11.0));
-    style
-        .text_styles
-        .insert(TextStyle::Heading, FontId::proportional(18.0));
+    apply_metrics(&mut style);
     ctx.set_style(style);
 }
 
 pub fn small(text: impl Into<String>) -> RichText {
-    RichText::new(text).size(11.0).color(muted())
+    RichText::new(text).size(SMALL_PT).color(muted())
 }
 
 /// Category colour, used for the card header tint, the pill and the library labels.
@@ -395,4 +387,63 @@ pub fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
         .show(ui, |ui| {
             ui.label(RichText::new(text).size(10.0).color(color));
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(color: Color32) -> f64 {
+        fn linear(channel: u8) -> f64 {
+            let s = f64::from(channel) / 255.0;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+    }
+
+    fn contrast(a: Color32, b: Color32) -> f64 {
+        let a = luminance(a);
+        let b = luminance(b);
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn melt_text_and_selected_surface_have_readable_contrast() {
+        for (foreground, background) in [
+            (MELT_TEXT, MELT_PANEL),
+            (MELT_TEXT, MELT_CARD),
+            (MELT_DIM, MELT_CARD),
+            (MELT_ACCENT, MELT_CARD),
+            (MELT_TEXT, MELT_ACCENT_SOFT),
+        ] {
+            assert!(contrast(foreground, background) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn metrics_are_identical_for_dark_and_light_visuals() {
+        let mut dark = egui::Style {
+            visuals: Visuals::dark(),
+            ..Default::default()
+        };
+        let mut light = egui::Style {
+            visuals: Visuals::light(),
+            ..Default::default()
+        };
+        apply_metrics(&mut dark);
+        apply_metrics(&mut light);
+        assert_eq!(dark.spacing.interact_size, egui::vec2(40.0, 26.0));
+        assert_eq!(dark.spacing.interact_size, light.spacing.interact_size);
+        assert_eq!(dark.spacing.item_spacing, light.spacing.item_spacing);
+        assert_eq!(dark.spacing.button_padding, light.spacing.button_padding);
+        assert_eq!(dark.spacing.slider_width, light.spacing.slider_width);
+        assert_eq!(dark.text_styles, light.text_styles);
+        assert_eq!(dark.text_styles[&TextStyle::Small].size, SMALL_PT);
+        assert!(dark.visuals.dark_mode);
+        assert!(!light.visuals.dark_mode);
+    }
 }
