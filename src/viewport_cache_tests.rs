@@ -54,7 +54,7 @@ impl PreviewTest {
         app.evaluation = Some(evaluation);
         app.revision = 0;
         app.result_revision = 0;
-        app.pending_compute = false;
+        app.compute_dispatch = ComputeDispatch::Submitted;
         app.canvas.selected.clear();
         app.preview_mode = 0;
         let result = Self {
@@ -105,7 +105,7 @@ impl PreviewTest {
             .unwrap() += 1.;
         self.app.queue_compute();
         // The request has been accepted by a worker, but no result has arrived.
-        self.app.pending_compute = false;
+        self.app.compute_dispatch = ComputeDispatch::Submitted;
         assert!(self.app.stale());
     }
 
@@ -281,7 +281,7 @@ fn pending_pick_cannot_select_a_reused_node_id_after_undo() {
     test.app.canvas.select_only(original);
     test.app.history.checkpoint_owned(before_add);
     test.app.queue_compute();
-    test.app.pending_compute = false;
+    test.app.compute_dispatch = ComputeDispatch::Submitted;
     let evaluation = test.evaluate();
     test.complete(evaluation);
     test.frame(vec![]);
@@ -328,7 +328,7 @@ fn pending_pick_cannot_select_a_reused_node_id_after_undo() {
         "Undo restores next_id as part of the graph"
     );
     test.app.queue_compute();
-    test.app.pending_compute = false;
+    test.app.compute_dispatch = ComputeDispatch::Submitted;
     test.frame(vec![]);
     assert!(test.app.stale());
     assert!(test.app.canvas.selected.is_empty());
