@@ -478,7 +478,7 @@ impl Editor {
 fn paint_grid(painter: &egui::Painter, rect: egui::Rect, view: View, grid: bool) {
     let lo = view.world(rect.left_bottom(), rect);
     let hi = view.world(rect.right_top(), rect);
-    let stroke = egui::Stroke::new(0.5, theme::line());
+    let stroke = egui::Stroke::new(0.5_f32, theme::line());
     if grid {
         let step = view.grid();
         for k in 0..=((hi.x - lo.x) / step).ceil().min(256.) as usize {
@@ -502,7 +502,7 @@ fn paint_grid(painter: &egui::Painter, rect: egui::Rect, view: View, grid: bool)
             );
         }
     }
-    let axes = egui::Stroke::new(1., theme::muted());
+    let axes = egui::Stroke::new(1_f32, theme::muted());
     painter.line_segment(
         [
             view.screen(Vec2::new(lo.x, 0.), rect),
@@ -527,11 +527,11 @@ fn paint_draft(
     a: Vec2,
     b: Vec2,
 ) {
-    let stroke = egui::Stroke::new(1.5, theme::teal());
+    let stroke = egui::Stroke::new(1.5_f32, theme::teal());
     let p = view.screen(a, rect);
     let q = view.screen(b, rect);
     match tool {
-        Tool::Line => {
+        Tool::Line | Tool::Polyline => {
             painter.line_segment([p, q], stroke);
         }
         Tool::Rectangle | Tool::CenterRectangle => {
@@ -637,7 +637,7 @@ fn visual(ui: &mut egui::Ui, state: &mut Editor) {
             };
             painter.add(egui::Shape::line(
                 poly.iter().map(|p| state.view.screen(*p, rect)).collect(),
-                egui::Stroke::new(1.5, color),
+                egui::Stroke::new(1.5_f32, color),
             ));
         }
     }
@@ -678,7 +678,7 @@ fn visual(ui: &mut egui::Ui, state: &mut Editor) {
             painter.circle_stroke(
                 state.view.screen(snap.pos, rect),
                 5.,
-                egui::Stroke::new(1.5, theme::teal()),
+                egui::Stroke::new(1.5_f32, theme::teal()),
             );
             ui.label(theme::small(format!(
                 "{} · {:.3}, {:.3} mm · {}/{}",
