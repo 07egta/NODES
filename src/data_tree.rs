@@ -206,6 +206,24 @@ pub fn trim(tree: &Tree, levels: usize) -> Result<Tree, String> {
     })
 }
 
+/// Remove leading indices for positive offsets and trailing indices for negative
+/// offsets. Zero is an identity. Unlike legacy trim, an insufficient path depth
+/// is an error, never a silent clamp or loss of data. Collisions concatenate in
+/// source-path order; explicit empty branches are retained.
+pub fn shift_paths(tree: &Tree, offset: i32) -> Result<Tree, String> {
+    let levels = offset.unsigned_abs() as usize;
+    remap_paths(tree, |path| {
+        if levels >= path.len() {
+            return Err("移動する階層数が枝の深さ以上です。".into());
+        }
+        if offset >= 0 {
+            Ok(path[levels..].to_vec())
+        } else {
+            Ok(path[..path.len() - levels].to_vec())
+        }
+    })
+}
+
 pub fn remap_paths(
     tree: &Tree,
     mut f: impl FnMut(&[u32]) -> Result<Path, String>,
@@ -457,15 +475,31 @@ impl<'a> Iterator for ItemMatches<'a> {
 }
 
 /// Return one tree per input, preserving the same matched paths and item indices.
+/// The existing Cross Reference API retains its original behavior.
 pub fn cross_reference(inputs: &[Tree]) -> Result<Vec<Tree>, String> {
+    match_reference(inputs, MatchMode::Cross, &|| false)
+}
+
+/// Expand input streams using the same ordinal branch matching and item
+/// matching as graph evaluation. This is a NODES policy, not a GH oracle.
+/// Empty matched lists produce explicit empty output branches on every stream.
+/// All output streams share the combination and aggregate-weight budgets.
+/// Cancellation discards the entire result rather than returning partial trees.
+pub fn match_reference(
+    inputs: &[Tree],
+    mode: MatchMode,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<Tree>, String> {
     if inputs.len() > 64 {
         return Err("入力数の上限を超えました。".into());
     }
     let mut builders: Vec<Builder> = inputs.iter().map(|_| Builder::default()).collect();
     let mut total_weight = 0usize;
     let mut remaining = MAX_ITEMS;
+    check_reference_cancel(cancel)?;
     for m in match_branches(inputs)? {
-        let mut matches = ItemMatches::new(&m.lists, MatchMode::Cross, remaining)?;
+        check_reference_cancel(cancel)?;
+        let mut matches = ItemMatches::new(&m.lists, mode, remaining)?;
         remaining -= matches.cardinality();
         total_weight = total_weight.saturating_add((m.path.len() + 1).saturating_mul(inputs.len()));
         if total_weight > MAX_TOTAL_WEIGHT {
@@ -476,6 +510,7 @@ pub fn cross_reference(inputs: &[Tree]) -> Result<Vec<Tree>, String> {
         }
         let mut args = Vec::with_capacity(m.lists.len());
         while matches.next_into(&mut args) {
+            check_reference_cancel(cancel)?;
             for (b, v) in builders.iter_mut().zip(args.iter().copied()) {
                 total_weight = total_weight.saturating_add(v.weight());
                 if total_weight > MAX_TOTAL_WEIGHT {
@@ -485,7 +520,15 @@ pub fn cross_reference(inputs: &[Tree]) -> Result<Vec<Tree>, String> {
             }
         }
     }
+    check_reference_cancel(cancel)?;
     Ok(builders.into_iter().map(Builder::finish).collect())
+}
+
+fn check_reference_cancel(cancel: &dyn Fn() -> bool) -> Result<(), String> {
+    if cancel() {
+        return Err("データ照合を中断しました。".into());
+    }
+    Ok(())
 }
 
 /// Path mapper subset: literals and single uppercase variables only.
