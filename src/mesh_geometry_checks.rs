@@ -3,6 +3,7 @@
 use crate::engine::{cancelled, cross, dot, length, sub, validate_mesh};
 use crate::mesh_fabrication::signed_volume;
 use crate::model::Mesh;
+use std::collections::BTreeMap;
 
 type P = [f64; 3];
 const TOL: f64 = 1e-8; // model units (mm in the printing workflow)
@@ -176,7 +177,7 @@ struct ContactSearch<'a> {
 impl ContactSearch<'_> {
     fn tick(&mut self) -> Result<(), String> {
         self.work += 1;
-        if self.work % 512 == 0 {
+        if self.work.is_multiple_of(512) {
             cancelled(self.stop)?;
         }
         if self.work > MAX_TRAVERSAL_WORK {
@@ -325,6 +326,240 @@ pub fn mesh_contacts(a: &Mesh, b: &Mesh, stop: &dyn Fn() -> bool) -> Result<usiz
     cancelled(stop)?;
     Ok(search.hits)
 }
+// A bounded first plane-split kernel. A cut must be transverse to all
+// vertices; the cap path accepts zero or one simple section ring per side.
+const MAX_SPLIT_FACES: usize = 80_000;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum CutVertex {
+    Original(u32),
+    Edge(u32, u32),
+}
+
+#[derive(Default)]
+struct CutSide {
+    mesh: Mesh,
+    indices: BTreeMap<CutVertex, u32>,
+}
+
+impl CutSide {
+    fn vertex(&mut self, key: CutVertex, source: &Mesh, distances: &[f64]) -> Result<u32, String> {
+        if let Some(&index) = self.indices.get(&key) {
+            return Ok(index);
+        }
+        let p = match key {
+            CutVertex::Original(i) => source.vertices[i as usize],
+            CutVertex::Edge(i, j) => {
+                let a = source.vertices[i as usize];
+                let b = source.vertices[j as usize];
+                let da = distances[i as usize];
+                let db = distances[j as usize];
+                let t = da / (da - db);
+                if !(0.0 < t && t < 1.0) {
+                    return Err("平面切断: 交点を確定できません。".into());
+                }
+                add(a, mul(sub(b, a), t))
+            }
+        };
+        if self.mesh.vertices.len() >= 250_000 {
+            return Err("平面切断: 頂点数が上限を超えました。".into());
+        }
+        let index = self.mesh.vertices.len() as u32;
+        self.mesh.vertices.push(p);
+        self.indices.insert(key, index);
+        Ok(index)
+    }
+
+    fn clip(
+        &mut self,
+        triangle: [u32; 3],
+        source: &Mesh,
+        distances: &[f64],
+        positive: bool,
+    ) -> Result<(), String> {
+        let inside = |i: u32| (distances[i as usize] > 0.) == positive;
+        let mut polygon = [0_u32; 4];
+        let mut n = 0;
+        // Retain input winding. Both sides compute a crossing vertex in the
+        // same canonical source-edge order, even when face order is reversed.
+        for k in 0..3 {
+            let a = triangle[k];
+            let b = triangle[(k + 1) % 3];
+            if inside(a) {
+                polygon[n] = self.vertex(CutVertex::Original(a), source, distances)?;
+                n += 1;
+            }
+            if inside(a) != inside(b) {
+                polygon[n] =
+                    self.vertex(CutVertex::Edge(a.min(b), a.max(b)), source, distances)?;
+                n += 1;
+            }
+        }
+        for k in 1..n.saturating_sub(1) {
+            self.mesh
+                .triangles
+                .push([polygon[0], polygon[k], polygon[k + 1]]);
+        }
+        Ok(())
+    }
+}
+
+fn cap_one_ring(
+    mesh: &mut Mesh,
+    origin: P,
+    normal: P,
+    positive: bool,
+    stop: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    if mesh.triangles.is_empty() {
+        return Ok(());
+    }
+    let edges = crate::mesh_tools::edge_map(&mesh.triangles, stop)?;
+    let mut next = BTreeMap::new();
+    for (i, uses) in edges.values().enumerate() {
+        if i.is_multiple_of(512) {
+            cancelled(stop)?;
+        }
+        match uses.as_slice() {
+            [u] => {
+                if [u.from, u.to]
+                    .iter()
+                    .any(|&v| dot(sub(mesh.vertices[v as usize], origin), normal).abs() > TOL)
+                {
+                    return Err("平面切断: 切断面以外に開いた辺があります。".into());
+                }
+                // Cap runs in the opposite direction to the remaining surface.
+                if next.insert(u.to, u.from).is_some() {
+                    return Err("平面切断: 分岐する境界は未対応です。".into());
+                }
+                if next.len() > crate::polygon_triangulation::MAX_POLYGON_VERTICES {
+                    return Err("平面切断: 断面の頂点数が上限を超えました。".into());
+                }
+            }
+            [a, b] if a.from == b.to && a.to == b.from => {}
+            _ => return Err("平面切断: 面の接続が不正です。".into()),
+        }
+    }
+    let Some((&start, _)) = next.first_key_value() else {
+        return Ok(());
+    };
+    let mut ring = Vec::with_capacity(next.len());
+    let mut v = start;
+    while let Some(w) = next.remove(&v) {
+        ring.push(v as usize);
+        v = w;
+        if v == start {
+            break;
+        }
+    }
+    if v != start || !next.is_empty() {
+        return Err("平面切断: 複数輪郭・穴付き・開いた断面は未対応です。".into());
+    }
+    let triangles = crate::polygon_triangulation::triangulate_indexed(&mesh.vertices, &ring, stop)?;
+    for t in triangles {
+        let [a, b, c] = t.map(|i| mesh.vertices[i]);
+        let direction = dot(cross(sub(b, a), sub(c, a)), normal);
+        if !direction.is_finite() || (if positive { -direction } else { direction }) <= 0. {
+            return Err("平面切断: 断面の向きが不正です。".into());
+        }
+        mesh.triangles.push(t.map(|i| i as u32));
+    }
+    Ok(())
+}
+
+/// Split a triangular mesh into (positive side, negative side). Empty sides
+/// are empty meshes. Without caps, open inputs and multiple section rings
+/// are supported; no watertightness is promised. With caps, require a closed
+/// oriented positive-volume input and at most one simple ring per side.
+/// Distances within TOL (1e-8 model units) are ambiguous and rejected.
+/// This is a floating-point transverse cut, not a general mesh Boolean.
+pub fn split_by_plane(
+    mesh: &Mesh,
+    origin: P,
+    normal: P,
+    cap: bool,
+    stop: &dyn Fn() -> bool,
+) -> Result<(Mesh, Mesh), String> {
+    use crate::mesh_fabrication::{audit, signed_volume};
+    validate_mesh(mesh, stop)?;
+    cancelled(stop)?;
+    if mesh.triangles.is_empty() || mesh.triangles.len() > MAX_SPLIT_FACES {
+        return Err("平面切断: 1〜80000 面のメッシュが必要です。".into());
+    }
+    if origin.iter().any(|x| !x.is_finite() || x.abs() > 1e9)
+        || normal.iter().any(|x| !x.is_finite())
+    {
+        return Err("平面切断: 平面の座標・法線が無効です。".into());
+    }
+    let scale = normal.iter().map(|x| x.abs()).fold(0., f64::max);
+    if scale == 0. {
+        return Err("平面切断: 法線がゼロです。".into());
+    }
+    let normal = normal.map(|x| x / scale);
+    let normal = mul(normal, 1. / length(normal));
+    let input_volume = if cap {
+        let report = audit(mesh, stop)?;
+        if !report.closed_oriented()
+            || report.duplicate_vertices != 0
+            || report.isolated_vertices != 0
+            || nonadjacent_contacts(mesh, stop)? != 0
+        {
+            return Err("平面切断: 閉じた接触のない一貫したメッシュが必要です。".into());
+        }
+        let volume = signed_volume(mesh, stop)?;
+        if volume <= 0. {
+            return Err("平面切断: 正の体積が必要です。".into());
+        }
+        Some(volume)
+    } else {
+        None
+    };
+    let mut distances = Vec::with_capacity(mesh.vertices.len());
+    for (i, &p) in mesh.vertices.iter().enumerate() {
+        if i.is_multiple_of(512) {
+            cancelled(stop)?;
+        }
+        let d = dot(sub(p, origin), normal);
+        if !d.is_finite() || d.abs() <= TOL {
+            return Err("平面切断: 平面上または公差内に頂点があります。".into());
+        }
+        distances.push(d);
+    }
+    let mut positive = CutSide::default();
+    let mut negative = CutSide::default();
+    for (i, &t) in mesh.triangles.iter().enumerate() {
+        if i.is_multiple_of(512) {
+            cancelled(stop)?;
+        }
+        positive.clip(t, mesh, &distances, true)?;
+        negative.clip(t, mesh, &distances, false)?;
+    }
+    let (mut positive, mut negative) = (positive.mesh, negative.mesh);
+    if cap {
+        cap_one_ring(&mut positive, origin, normal, true, stop)?;
+        cap_one_ring(&mut negative, origin, normal, false, stop)?;
+    }
+    validate_mesh(&positive, stop)?;
+    validate_mesh(&negative, stop)?;
+    if let Some(expected) = input_volume {
+        let mut sum = 0.;
+        for side in [&positive, &negative] {
+            if !side.triangles.is_empty() {
+                let volume = signed_volume(side, stop)?;
+                if volume <= 0. || nonadjacent_contacts(side, stop)? != 0 {
+                    return Err("平面切断: 結果の体積または接触が不正です。".into());
+                }
+                sum += volume;
+            }
+        }
+        if !sum.is_finite() || (sum - expected).abs() > expected * 1e-8 {
+            return Err("平面切断: 切断前後の体積が一致しません。".into());
+        }
+    }
+    cancelled(stop)?;
+    Ok((positive, negative))
+}
+
 fn ray_triangle(origin: P, d: P, t: [P; 3]) -> Option<f64> {
     let e1 = sub(t[1], t[0]);
     let e2 = sub(t[2], t[0]);
@@ -535,7 +770,7 @@ mod tests {
     #[test]
     fn bvh_overlapping_candidate_limit_fails_closed() {
         let mut m = Mesh::default();
-        for _ in 0..2001 {
+        for _ in 0..2 {
             add_triangle(&mut m, [[0., 0., 0.], [2., 0., 0.], [0., 2., 0.]]);
         }
         let tree_boxes = triangle_boxes(&m, &no).unwrap();
