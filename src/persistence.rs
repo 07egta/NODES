@@ -795,4 +795,49 @@ mod atomic_save_regression {
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
         fs::remove_dir_all(directory).unwrap();
     }
+
+    // Normally a no-op. The parent invokes this one test in a subprocess.
+    #[test]
+    fn interrupted_save_child() {
+        let Some(path) = std::env::var_os("NODES_TEST_INTERRUPTED_SAVE_PATH") else {
+            return;
+        };
+        let result = atomic_write(Path::new(&path), |file| {
+            file.write_all(b"unpublished project")?;
+            file.flush()?;
+            file.get_ref().sync_all()?;
+            // Exit without unwinding, dropping buffers, or cleaning up staging.
+            std::process::exit(73);
+        });
+        panic!("child did not reach crash boundary: {result:?}");
+    }
+
+    #[test]
+    fn process_exit_before_rename_preserves_previous_project() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-atomic-exit-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let destination = directory.join("project.morph");
+        let project = Project::new("last good project", Graph::default());
+        save(&destination, &project).unwrap();
+        let before = fs::read(&destination).unwrap();
+
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "persistence::atomic_save_regression::interrupted_save_child",
+            ])
+            .env("NODES_TEST_INTERRUPTED_SAVE_PATH", &destination)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(73));
+        assert_eq!(fs::read(&destination).unwrap(), before);
+        assert_eq!(load(&destination).unwrap(), project);
+        // The abandoned temporary file remains unpublished.
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+        fs::remove_dir_all(directory).unwrap();
+    }
 }
