@@ -356,6 +356,101 @@ pub fn rank(
     scored.into_iter().map(|(_, _, kind)| kind).collect()
 }
 
+/// Application commands are distinct from node kinds and never serialized.
+/// An explicit '>' prefix keeps node search and wire-drop search unambiguous.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaletteCommand {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Export,
+    Help,
+    Tutorial,
+    Examples,
+    Shortcuts,
+    Diagnostics,
+    Fit,
+}
+
+impl PaletteCommand {
+    pub const ALL: [Self; 11] = [
+        Self::New,
+        Self::Open,
+        Self::Save,
+        Self::SaveAs,
+        Self::Export,
+        Self::Help,
+        Self::Tutorial,
+        Self::Examples,
+        Self::Shortcuts,
+        Self::Diagnostics,
+        Self::Fit,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::New => "新規作品",
+            Self::Open => "作品を開く",
+            Self::Save => "保存",
+            Self::SaveAs => "名前を付けて保存",
+            Self::Export => "STL / OBJ 書き出し",
+            Self::Help => "選択ノードのヘルプ",
+            Self::Tutorial => "初心者実習",
+            Self::Examples => "作品例",
+            Self::Shortcuts => "キー操作一覧",
+            Self::Diagnostics => "診断と処理時間",
+            Self::Fit => "全体表示",
+        }
+    }
+
+    fn keywords(self) -> &'static str {
+        match self {
+            Self::New => "new 新規 あたらしい",
+            Self::Open => "open 読み込み ひらく",
+            Self::Save => "save ほぞん",
+            Self::SaveAs => "saveas 別名保存",
+            Self::Export => "export stl obj 3mf ply 保存 書き出し",
+            Self::Help => "help dictionary f1 辞典 へるぷ",
+            Self::Tutorial => "tutorial learn 練習 初心者 チュートリアル",
+            Self::Examples => "examples template 作例 テンプレート",
+            Self::Shortcuts => "shortcuts keyboard ショートカット",
+            Self::Diagnostics => "diagnostics errors エラー 原因 診断",
+            Self::Fit => "fit zoom 全体 ズーム",
+        }
+    }
+}
+
+/// None means ordinary node search. No fuzzy matching for application actions:
+/// a typo must not silently select a different operation.
+pub fn rank_commands(query: &str) -> Option<Vec<PaletteCommand>> {
+    let normalized = normalize(query);
+    let query = normalized.trim_start().strip_prefix('>')?.trim();
+    let mut scored = Vec::new();
+    for command in PaletteCommand::ALL {
+        let label = normalize(command.label());
+        let keywords = normalize(command.keywords());
+        let score = if query.is_empty() {
+            0
+        } else if label == query {
+            300
+        } else if keywords.split_whitespace().any(|word| word == query) {
+            200
+        } else if query
+            .split_whitespace()
+            .all(|word| label.contains(word) || keywords.contains(word))
+        {
+            100
+        } else {
+            continue;
+        };
+        scored.push((score, command));
+    }
+    // Stable sort preserves the declared order on ties.
+    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    Some(scored.into_iter().map(|(_, command)| command).collect())
+}
+
 /// The first line of `text`, cut to `max` characters with an ellipsis.
 pub fn one_line(text: &str, max: usize) -> String {
     let first = text.lines().next().unwrap_or("");
@@ -681,6 +776,24 @@ mod tests {
     fn first_compatible_input_skips_incompatible_ports() {
         let key = first_compatible_input(NodeKind::Move, DataType::Number);
         assert!(key.is_some());
+    }
+
+    #[test]
+    fn command_search_is_explicit_and_non_fuzzy() {
+        use PaletteCommand::*;
+        assert!(rank_commands("箱").is_none());
+        assert_eq!(rank_commands(">").unwrap().len(), PaletteCommand::ALL.len());
+        for (query, expected) in [
+            ("> 保存", Save),
+            (">save", Save),
+            ("＞ ＳＴＬ", Export),
+            (">初心者", Tutorial),
+            (">help", Help),
+            (">エラー", Diagnostics),
+        ] {
+            assert_eq!(rank_commands(query).unwrap().first(), Some(&expected));
+        }
+        assert!(rank_commands(">sv").unwrap().is_empty());
     }
 
     #[test]

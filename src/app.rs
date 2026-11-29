@@ -1595,7 +1595,7 @@ impl NodesApp {
                                 self.template_open = true;
                                 ui.close();
                             }
-                            if ui.button("やりながら覚える（3 ステップ）").clicked() {
+                            if ui.button("やりながら覚える（5 ステップ実習）").clicked() {
                                 self.tutorial.start();
                                 ui.close();
                             }
@@ -2452,7 +2452,7 @@ impl NodesApp {
                                 if ui.small_button("作品例から作る").clicked() {
                                     self.template_open = true;
                                 }
-                                if ui.small_button("3ステップガイド").clicked() {
+                                if ui.small_button("初心者実習").clicked() {
                                     self.tutorial.start();
                                 }
                             } else if self.workspace_mode == WorkspaceMode::Expert {
@@ -2625,6 +2625,7 @@ impl NodesApp {
         }
         let mut open = true;
         let mut add = None;
+        let mut command = None;
         // Right-click on a row toggles its favourite (applied after the window closes).
         let mut star: Option<NodeKind> = None;
         let ordered = ordered_kinds();
@@ -2666,13 +2667,51 @@ impl NodesApp {
             .show(ctx, |ui| {
                 ui.set_width(width);
                 let r = ui.add(egui::TextEdit::singleline(&mut self.palette_query)
-                    .hint_text("円 / twist / 点を並べたい")
+                    .hint_text(if wire_type.is_some() {
+                        "円 / twist / 点を並べたい"
+                    } else {
+                        "箱 / move / 操作: > 保存"
+                    })
                     .desired_width(f32::INFINITY));
                 let first = self.palette_focus;
                 if first { r.request_focus(); self.palette_focus = false; }
                 if r.changed() { self.palette_cursor = 0; }
                 if let Some(name) = &wire_name {
                     ui.label(theme::small(format!("{} · {} と接続できる候補のみ", name, wire_type.map(DataType::label).unwrap_or("データ"))));
+                }
+                if wire_type.is_none()
+                    && let Some(commands) = ui_polish::rank_commands(&self.palette_query)
+                {
+                    let last = commands.len().saturating_sub(1);
+                    if down && !r.changed() {
+                        self.palette_cursor = (self.palette_cursor + 1).min(last);
+                    }
+                    if up && !r.changed() {
+                        self.palette_cursor = self.palette_cursor.saturating_sub(1);
+                    }
+                    self.palette_cursor = self.palette_cursor.min(last);
+                    if enter && !r.changed() {
+                        command = commands.get(self.palette_cursor).copied();
+                    }
+                    ui.label(theme::small(format!("操作 {} 件 · ↑↓ / Enter", commands.len())));
+                    egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
+                        for (index, item) in commands.iter().enumerate() {
+                            let response = ui.selectable_label(index == self.palette_cursor, item.label());
+                            if index == self.palette_cursor && (first || up || down || r.changed()) {
+                                response.scroll_to_me(None);
+                            }
+                            if response.clicked() {
+                                command = Some(*item);
+                            }
+                        }
+                        if commands.is_empty() {
+                            ui.label("操作が見つかりません。「>」だけで一覧を表示します。");
+                        }
+                    });
+                    return;
+                }
+                if wire_type.is_none() {
+                    ui.label(theme::small("「>」から保存・書き出しなどの操作を検索できます。"));
                 }
                 let matches = ui_polish::rank(&ordered, &self.palette_query, &self.recent, wire_type);
                 let last = matches.len().saturating_sub(1);
@@ -2715,10 +2754,34 @@ impl NodesApp {
         if let Some(kind) = star {
             self.toggle_favorite(kind);
         }
-        if let Some(kind) = add {
+        if let Some(command) = command {
+            self.palette_open = false;
+            self.wire_source = None;
+            self.execute_palette_command(command, ctx);
+        } else if let Some(kind) = add {
             self.add_node(kind, Some(self.palette_position));
         } else {
             self.palette_open = open && !escape;
+        }
+    }
+
+    fn execute_palette_command(&mut self, command: ui_polish::PaletteCommand, ctx: &egui::Context) {
+        use ui_polish::PaletteCommand::*;
+        match command {
+            New => self.request(PendingAction::New, ctx),
+            Open => self.open_dialog(ctx),
+            Save => self.save(false),
+            SaveAs => self.save(true),
+            Export => self.stl_export.open_dialog(),
+            Help => self.open_help(),
+            Tutorial => self.tutorial.start(),
+            Examples => self.template_open = true,
+            Shortcuts => self.shortcuts_open = true,
+            Diagnostics => self.diagnostics_window.open = true,
+            Fit => {
+                self.canvas.fit_requested = true;
+                self.fit_preview();
+            }
         }
     }
     /// ショートカット一覧 (?): every keyboard shortcut, in Japanese.
