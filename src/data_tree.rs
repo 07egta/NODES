@@ -165,14 +165,14 @@ pub fn graft(tree: &Tree) -> Result<Tree, String> {
 /// behaviour of GH1 is not confirmed here.)
 pub fn reverse(tree: &Tree) -> Result<Tree, String> {
     validate_topology(tree)?;
-    let mut b = Builder::default();
-    for (path, values) in &tree.branches {
-        b.append(path.clone(), &[])?;
-        for value in values.iter().rev() {
-            b.append(path.clone(), std::slice::from_ref(value))?;
-        }
+    // Reversal changes neither topology nor logical weight. Clone once, then
+    // reorder each list in place instead of looking up and cloning its path
+    // for every item. Arc-backed geometry remains shared.
+    let mut result = tree.clone();
+    for values in result.branches.values_mut() {
+        values.reverse();
     }
-    Ok(b.finish())
+    Ok(result)
 }
 
 pub fn simplify(tree: &Tree) -> Result<Tree, String> {
