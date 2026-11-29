@@ -463,6 +463,7 @@ pub enum NodeKind {
     SurfaceGaussianCurvature,
     SurfaceMeanCurvature,
     SurfacePrincipalCurvatures,
+    SurfaceInsertKnot,
     // Curve, tube, mesh-repair, transform and gyroid nodes (see `nodes_shape.rs`). Appended
     // after the kinds above; the serde names are the snake_case names of these variants.
     ArcCurve,
@@ -1025,6 +1026,7 @@ impl NodeKind {
             Self::SurfaceGaussianCurvature,
             Self::SurfaceMeanCurvature,
             Self::SurfacePrincipalCurvatures,
+            Self::SurfaceInsertKnot,
             Self::ArcCurve,
             Self::Polyline,
             Self::SmoothCurve,

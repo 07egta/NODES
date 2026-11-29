@@ -294,6 +294,91 @@ impl NurbsSurface {
             closed_u: false,
         })
     }
+    /// Insert one internal knot in normalized U (true) or V (false).
+    /// Boehm refinement in homogeneous coordinates leaves the mathematical
+    /// surface unchanged. Keep the existing native domain and closed seam.
+    /// Positive-weight blending is evaluated in a local affine frame to avoid
+    /// multiplying large world coordinates by weights unnecessarily.
+    pub fn insert_knot(&self, along_u: bool, t: f64, stop: &dyn Fn() -> bool) -> R<Self> {
+        check_cancel(stop)?;
+        let t = uv(t)?;
+        let (n, p, knots) = if along_u {
+            (self.nu, self.pu, &self.ku)
+        } else {
+            (self.nv, self.pv, &self.kv)
+        };
+        if n >= MAX_CONTROL {
+            return fail("NURBS の制御点数の上限に達しました。");
+        }
+        let x = knots[p] + (knots[n] - knots[p]) * t;
+        if !(knots[p] < x && x < knots[n]) {
+            return fail("内部ノットを指定してください。端点への挿入はできません。");
+        }
+        if knots.iter().filter(|&&k| k == x).count() >= p {
+            return fail("内部ノットの多重度が次数を超えます。");
+        }
+        let span = solidcraft_geom::bspline::find_span(knots, p, n, x)
+            .ok_or_else(|| "ノット区間を決定できません。".to_string())?;
+        let mut refined = knots.clone();
+        refined.insert(span + 1, x);
+        let (nu, nv) = if along_u {
+            (self.nu + 1, self.nv)
+        } else {
+            (self.nu, self.nv + 1)
+        };
+        let mut points = Vec::with_capacity(nu * nv);
+        let mut weights = Vec::with_capacity(nu * nv);
+        for i in 0..nu {
+            check_cancel(stop)?;
+            for j in 0..nv {
+                let a = if along_u { i } else { j };
+                let at = |k: usize| {
+                    if along_u { k * self.nv + j } else { i * self.nv + k }
+                };
+                let (point, weight) = if a + p <= span {
+                    let k = at(a);
+                    (self.points[k], self.weights[k])
+                } else if a > span {
+                    let k = at(a - 1);
+                    (self.points[k], self.weights[k])
+                } else {
+                    let left = at(a - 1);
+                    let right = at(a);
+                    let den = knots[a + p] - knots[a];
+                    if den <= 0. {
+                        return fail("ノット挿入の分母が無効です。");
+                    }
+                    let alpha = (x - knots[a]) / den;
+                    let wl = self.weights[left];
+                    let wr = self.weights[right];
+                    let l = (1. - alpha) * wl;
+                    let r = alpha * wr;
+                    // The exact blended weight is in the input interval.
+                    let w = (l + r).clamp(wl.min(wr), wl.max(wr));
+                    let (origin, other, fraction) = if l >= r {
+                        (self.points[left], self.points[right], r / w)
+                    } else {
+                        (self.points[right], self.points[left], l / w)
+                    };
+                    let q = std::array::from_fn(|k| {
+                        fraction.mul_add(other[k] - origin[k], origin[k])
+                    });
+                    (q, w)
+                };
+                points.push(point);
+                weights.push(weight);
+            }
+        }
+        let (ku, kv) = if along_u {
+            (refined, self.kv.clone())
+        } else {
+            (self.ku.clone(), refined)
+        };
+        let mut result = Self::new(nu, nv, self.pu, self.pv, ku, kv, points, weights)?;
+        result.closed_u = self.closed_u;
+        Ok(result)
+    }
+
     pub fn bilinear(p00: Point3, p01: Point3, p10: Point3, p11: Point3) -> R<Self> {
         Self::new(
             2,
@@ -1065,6 +1150,78 @@ impl Surface {
             _ => fail("最近点は現在、平面曲面だけに対応しています。"),
         }
     }
+    /// Exact projection on supported analytic surfaces, including boundary
+    /// circles of a finite frustum. Ties use a deterministic representative.
+    /// General NURBS projection is deliberately unsupported rather than
+    /// returning a sampled point as if it were the global closest point.
+    pub fn closest_point(&self, p: Point3) -> R<Point3> {
+        if !finite(p) {
+            return fail("点の座標が無効です。");
+        }
+        let rho = p[0].hypot(p[1]);
+        let radial = if rho == 0. {
+            [1., 0.]
+        } else {
+            [p[0] / rho, p[1] / rho]
+        };
+        match &self.0 {
+            Geometry::Plane(plane) => plane.closest(p),
+            Geometry::Sphere { r } => {
+                let length = rho.hypot(p[2]);
+                if length == 0. {
+                    Ok([*r, 0., 0.])
+                } else {
+                    Ok(p.map(|x| (x / length) * r))
+                }
+            }
+            Geometry::Frustum { r0, r1, h } => {
+                // Rotational symmetry reduces the minimum to projection onto
+                // the meridian segment in (radius, height) coordinates.
+                let dr = r1 - r0;
+                let length2 = dr.mul_add(dr, h * h);
+                let t = dr.mul_add(rho - r0, h * p[2]) / length2;
+                let t = t.clamp(0., 1.);
+                let radius = dr.mul_add(t, *r0);
+                Ok([radius * radial[0], radius * radial[1], h * t])
+            }
+            Geometry::Torus { major, minor } => {
+                let x = rho - major;
+                let length = x.hypot(p[2]);
+                let (c, s) = if length == 0. {
+                    (1., 0.)
+                } else {
+                    (x / length, p[2] / length)
+                };
+                let radius = minor.mul_add(c, *major);
+                Ok([radius * radial[0], radius * radial[1], minor * s])
+            }
+            Geometry::Nurbs(_) => fail("一般 NURBS 曲面の大域最近点は未対応です。"),
+        }
+    }
+
+    /// Refine an exact NURBS surface (or convert an exact plane first).
+    /// Other analytic representations are not silently approximated.
+    pub fn insert_nurbs_knot(
+        &self,
+        along_u: bool,
+        t: f64,
+        stop: &dyn Fn() -> bool,
+    ) -> R<Self> {
+        check_cancel(stop)?;
+        let surface = match &self.0 {
+            Geometry::Nurbs(n) => n.insert_knot(along_u, t, stop)?,
+            Geometry::Plane(p) => NurbsSurface::bilinear(
+                p.origin,
+                add(p.origin, p.v),
+                add(p.origin, p.u),
+                add(add(p.origin, p.u), p.v),
+            )?
+            .insert_knot(along_u, t, stop)?,
+            _ => return fail("ノット挿入には NURBS または平面曲面が必要です。"),
+        };
+        Ok(Self::nurbs(surface))
+    }
+
     /// Analytic primitives have analytic area. NURBS integrates |Su x Sv| on
     /// every nonzero knot cell with adaptive Gauss-Legendre rules. `steps`
     /// (4..=128) controls the relative convergence target, 1e-3 / steps^2.

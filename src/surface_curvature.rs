@@ -69,12 +69,33 @@ impl SurfaceJet2 {
         let f = dot(normal, self.duv) / a / b;
         let g = dot(normal, self.dvv) / b / b;
         let q11 = e;
-        let q12 = (f - cosine * e) / sine;
-        let q22 = (g - 2. * cosine * f + cosine * cosine * e) / sine / sine;
+        let mixed = (-cosine).mul_add(e, f);
+        let q12 = mixed / sine;
+        let q22 = (-cosine).mul_add(mixed, (-cosine).mul_add(f, g)) / sine / sine;
         let mean = q11 / 2. + q22 / 2.;
-        let spread = (q11 / 2. - q22 / 2.).hypot(q12);
-        let gaussian = q11.mul_add(q22, -q12 * q12);
-        let principal = [mean - spread, mean + spread];
+        // Compute the eigenvalues relative to the diagonal extrema instead of
+        // mean +/- spread, which loses the smaller curvature on a very
+        // anisotropic surface. The scaled rotation avoids squaring q12.
+        let half_gap = (q11 / 2. - q22 / 2.).abs();
+        let spread = half_gap.hypot(q12);
+        let shift = if spread == 0. {
+            0.
+        } else {
+            q12.abs() * ((q12.abs() / spread) / (1. + half_gap / spread))
+        };
+        let square = q12 * q12;
+        let gaussian = q11.mul_add(q22, -square) + (-q12).mul_add(q12, square);
+        let mut principal = [q11.min(q22) - shift, q11.max(q22) + shift];
+        // Near rank one, the determinant divided by the large eigenvalue is
+        // more accurate than the remaining subtraction. Avoid division by a
+        // tiny eigenvalue or reliance on a subnormal determinant.
+        if gaussian.is_normal() {
+            if principal[0].abs() < 0.5 * principal[1].abs() {
+                principal[0] = gaussian / principal[1];
+            } else if principal[1].abs() < 0.5 * principal[0].abs() {
+                principal[1] = gaussian / principal[0];
+            }
+        }
         if [gaussian, mean, principal[0], principal[1]]
             .iter()
             .any(|x| !x.is_finite())
