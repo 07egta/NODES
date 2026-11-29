@@ -1825,7 +1825,7 @@ fn intersection_pair(pairs: &mut usize, stop: Stop) -> R<()> {
     if *pairs > limits::MAX_INTERSECTION_PAIRS {
         return Err("交差候補が多すぎます。入力を分割してください。".into());
     }
-    if *pairs % 1024 == 0 {
+    if (*pairs).is_multiple_of(1024) {
         stopped(stop)?;
     }
     Ok(())
@@ -2094,7 +2094,7 @@ fn chain_segments(segments: &[(P3, P3)], eps: f64, stop: Stop) -> R<Vec<Curve>> 
             used.insert((cur.min(m), cur.max(m)));
             path.push(m);
             cur = m;
-            if path.len() % 1024 == 0 {
+            if path.len().is_multiple_of(1024) {
                 stopped(stop)?;
             }
             if path.len() > 1_000_000 {
