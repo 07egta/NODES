@@ -164,7 +164,6 @@ impl Probes<'_> {
         uv: [[f64; 2]; 3],
         p: [Point3; 3],
         normal: Point3,
-        check_normal: bool,
     ) -> R<ErrorSamples> {
         let mut error = ErrorSamples::default();
         // Probe both halves of the emitted diagonal, not a bilinear patch.
@@ -181,7 +180,7 @@ impl Probes<'_> {
         ] {
             let sample = self.evaluate(interpolate(uv, w).map(|t| t.clamp(0., 1.)))?;
             error.deviation = error.deviation.max(norm(sub(sample.point, interpolate(p, w))));
-            if check_normal && w.iter().all(|&x| x > 0.) {
+            if w.iter().all(|&x| x > 0.) {
                 let exact = match &self.surface.0 {
                     Geometry::Sphere { r } => mul(sample.point, 1. / r),
                     _ => sample.normal()?,
@@ -197,6 +196,8 @@ impl Probes<'_> {
 impl Surface {
     /// Opt-in manufacturing/explicit mesh approximation. Zero disables the
     /// corresponding sampled criterion; at least one must be positive.
+    /// Interior probes must also agree in orientation even when the normal
+    /// angle criterion is disabled. Singular normals are rejected.
     /// All requested tolerances must pass on the final grid, or this returns
     /// an error instead of silently emitting an under-resolved mesh.
     pub fn tessellate_adaptive(
@@ -261,10 +262,11 @@ impl Surface {
                         ([uv[0], uv[1], uv[2]], p0, n0),
                         ([uv[0], uv[2], uv[3]], p1, n1),
                     ] {
-                        let e = probes.triangle(q, points, normal, normal_angle_degrees > 0.)?;
+                        let e = probes.triangle(q, points, normal)?;
                         worst.deviation = worst.deviation.max(e.deviation);
                         worst.normal_angle = worst.normal_angle.max(e.normal_angle);
-                        if (chord_tolerance > 0. && e.deviation > chord_tolerance)
+                        if e.normal_angle >= 90.
+                            || (chord_tolerance > 0. && e.deviation > chord_tolerance)
                             || (normal_angle_degrees > 0. && e.normal_angle > normal_angle_degrees)
                         {
                             split_u[i] = true;
