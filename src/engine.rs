@@ -276,37 +276,35 @@ impl Evaluator {
                     misses.iter().map(|_| Mutex::new(None)).collect();
                 std::thread::scope(|scope| {
                     let work = || {
-                    loop {
-                        let k = next.fetch_add(1, Ordering::Relaxed);
-                        let (Some(&i), Some(cell)) = (misses.get(k), results.get(k)) else {
-                            break;
-                        };
-                        if stop() {
-                            break;
+                        loop {
+                            let k = next.fetch_add(1, Ordering::Relaxed);
+                            let (Some(&i), Some(cell)) = (misses.get(k), results.get(k)) else {
+                                break;
+                            };
+                            if stop() {
+                                break;
+                            }
+                            let began = Instant::now();
+                            let r = crate::cluster::evaluate_any(
+                                graph,
+                                slots[i].node,
+                                outputs,
+                                &stop,
+                            );
+                            let spent = began.elapsed();
+                            // A result computed while cancelling may be a cancel error.
+                            let r = if stop() { None } else { Some(r) };
+                            if let Ok(mut cell) = cell.lock() {
+                                *cell = Some((r, spent));
+                            }
                         }
-                        let began = Instant::now();
-                        let r = crate::cluster::evaluate_any(
-                            graph,
-                            slots[i].node,
-                            outputs,
-                            &stop,
-                        );
-                        let spent = began.elapsed();
-                        // A result computed while cancelling may be a cancel error.
-                        let r = if stop() { None } else { Some(r) };
-                        if let Ok(mut cell) = cell.lock() {
-                            *cell = Some((r, spent));
-                        }
-                    }
                     };
                     // The calling worker is also a compute lane. If the OS
                     // refuses to create a helper, the remaining lanes drain
                     // the same queue instead of panicking and losing the evaluator.
                     let helpers: Vec<_> = (1..threads.min(misses.len()))
                         .filter_map(|_| {
-                            std::thread::Builder::new()
-                                .spawn_scoped(scope, &work)
-                                .ok()
+                            std::thread::Builder::new().spawn_scoped(scope, work).ok()
                         })
                         .collect();
                     work();
