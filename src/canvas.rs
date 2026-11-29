@@ -534,11 +534,19 @@ impl GraphCanvas {
                     let node = &p.graph.nodes[index];
                     let mut sum = 0.;
                     let mut count = 0;
-                    for parent in node.inputs.values().filter_map(|id| self.node_indices.get(*id)) {
+                    for parent in node
+                        .inputs
+                        .values()
+                        .filter_map(|id| self.node_indices.get(*id))
+                    {
                         sum += positions[parent][1] + height(&p.graph.nodes[parent]) / 2.;
                         count += 1;
                     }
-                    let score = if count == 0 { node.position[1] } else { sum / count as f32 };
+                    let score = if count == 0 {
+                        node.position[1]
+                    } else {
+                        sum / count as f32
+                    };
                     (score, node.id, index)
                 })
                 .collect();
@@ -564,7 +572,11 @@ impl GraphCanvas {
                 ];
             }
         }
-        if positions.iter().flatten().any(|v| !v.is_finite() || v.abs() > 1e6) {
+        if positions
+            .iter()
+            .flatten()
+            .any(|v| !v.is_finite() || v.abs() > 1e6)
+        {
             return;
         }
         for (node, position) in p.graph.nodes.iter_mut().zip(positions) {
@@ -2353,14 +2365,25 @@ mod premium_tests {
         let mut p = Project::new("layout", graph.clone());
         let mut canvas = GraphCanvas::default();
         canvas.auto_arrange(&mut p);
-        assert!(p.graph.node(upper).unwrap().position[1] < p.graph.node(lower).unwrap().position[1]);
-        assert!(p.graph.node(child_upper).unwrap().position[1] < p.graph.node(child_lower).unwrap().position[1]);
-        assert!(p.graph.node(child_upper).unwrap().position[0] > p.graph.node(upper).unwrap().position[0]);
+        assert!(
+            p.graph.node(upper).unwrap().position[1] < p.graph.node(lower).unwrap().position[1]
+        );
+        assert!(
+            p.graph.node(child_upper).unwrap().position[1]
+                < p.graph.node(child_lower).unwrap().position[1]
+        );
+        assert!(
+            p.graph.node(child_upper).unwrap().position[0]
+                > p.graph.node(upper).unwrap().position[0]
+        );
         let mut reversed = Project::new("layout", graph);
         reversed.graph.nodes.reverse();
         canvas.auto_arrange(&mut reversed);
         for node in &p.graph.nodes {
-            assert_eq!(node.position, reversed.graph.node(node.id).unwrap().position);
+            assert_eq!(
+                node.position,
+                reversed.graph.node(node.id).unwrap().position
+            );
             assert_eq!(node.inputs, reversed.graph.node(node.id).unwrap().inputs);
         }
         assert!(p.graph.validate().is_ok());
@@ -2385,7 +2408,10 @@ mod premium_tests {
         let mut p = Project::new("deep layout", graph);
         GraphCanvas::default().auto_arrange(&mut p);
         assert!(p.graph.validate().is_ok());
-        let unique: BTreeSet<_> = p.graph.nodes.iter()
+        let unique: BTreeSet<_> = p
+            .graph
+            .nodes
+            .iter()
             .map(|node| (node.position[0] as i32, node.position[1] as i32))
             .collect();
         assert_eq!(unique.len(), p.graph.nodes.len());
