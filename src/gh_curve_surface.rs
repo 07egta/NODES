@@ -1124,7 +1124,7 @@ fn isotrim(
     samples: usize,
     stop: &dyn Fn() -> bool,
 ) -> R<Value> {
-    if !(u[1] - u[0] >= 1e-6 && v[1] - v[0] >= 1e-6) {
+    if u[1] - u[0] < 1e-6 || v[1] - v[0] < 1e-6 {
         return Err("終了は開始より大きくしてください（0〜1 の範囲）。".into());
     }
     if s.name() == "Plane" {
@@ -1817,7 +1817,7 @@ pub fn run_list(kind: K, lists: &[&[Value]], stop: &dyn Fn() -> bool) -> R<Vec<V
             let spread = points.iter().map(|p| dot(sub(*p, fit.center), axis));
             let lo = spread.clone().fold(f64::INFINITY, f64::min);
             let hi = spread.fold(f64::NEG_INFINITY, f64::max);
-            if !(hi - lo > 1e-9) {
+            if hi - lo <= 1e-9 {
                 return Err("点がほぼ 1 か所に集まっていて、直線を決められません。".into());
             }
             let ends = vec![
