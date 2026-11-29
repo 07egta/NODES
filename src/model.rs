@@ -716,6 +716,38 @@ pub enum NodeKind {
     CurveFitLine,
     CurveFitCircle,
     SurfaceFromGrid,
+    // Missing Maths components (`gh_maths`), appended.
+    MathGateMajority,
+    MathLargerOrEqual,
+    MathSmallerOrEqual,
+    MathNotEqual,
+    MathPow2,
+    MathPow10,
+    MathReciprocal,
+    MathSinc,
+    MathSecant,
+    MathCosecant,
+    MathCotangent,
+    MathGoldenRatio,
+    MathEpsilon,
+    MathNaturalE,
+    MathRightTriangle,
+    MathTriangle,
+    MathMassAddition,
+    MathMassMultiplication,
+    MathRelativeDifferences,
+    MathBounds,
+    MathTruncate,
+    MathWeightedAverage,
+    MathBlur,
+    MathInterpolateData,
+    MathConsecutiveDomains,
+    MathFindDomain,
+    MathDivideDomain2,
+    MathIncludes2d,
+    MathBounds2d,
+    MatrixSwapRows,
+    MatrixSwapColumns,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1265,6 +1297,37 @@ impl NodeKind {
             Self::CurveFitLine,
             Self::CurveFitCircle,
             Self::SurfaceFromGrid,
+            Self::MathGateMajority,
+            Self::MathLargerOrEqual,
+            Self::MathSmallerOrEqual,
+            Self::MathNotEqual,
+            Self::MathPow2,
+            Self::MathPow10,
+            Self::MathReciprocal,
+            Self::MathSinc,
+            Self::MathSecant,
+            Self::MathCosecant,
+            Self::MathCotangent,
+            Self::MathGoldenRatio,
+            Self::MathEpsilon,
+            Self::MathNaturalE,
+            Self::MathRightTriangle,
+            Self::MathTriangle,
+            Self::MathMassAddition,
+            Self::MathMassMultiplication,
+            Self::MathRelativeDifferences,
+            Self::MathBounds,
+            Self::MathTruncate,
+            Self::MathWeightedAverage,
+            Self::MathBlur,
+            Self::MathInterpolateData,
+            Self::MathConsecutiveDomains,
+            Self::MathFindDomain,
+            Self::MathDivideDomain2,
+            Self::MathIncludes2d,
+            Self::MathBounds2d,
+            Self::MatrixSwapRows,
+            Self::MatrixSwapColumns,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -1934,6 +1997,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_gaps::spec(other))
                 .or_else(|| crate::gh_gaps2::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))
+                .or_else(|| crate::gh_maths::spec(other))
                 .or_else(|| {
                     crate::generative::is_kind(other).then(|| crate::generative::spec(other))
                 })
