@@ -2866,8 +2866,11 @@ impl NodesApp {
         }
     }
     fn flush_stl_notice(&mut self) {
-        if self.stl_export.take_output_stl_success() {
-            self.tutorial.record_stl_export(&self.project.graph);
+        if self.stl_export.take_output_stl_success()
+            && let Some(evaluation) = &self.evaluation
+        {
+            self.tutorial
+                .record_stl_export(&self.project.graph, evaluation);
         }
         if let Some((text, error)) = self.stl_export.take_notice() {
             self.notify(text, error);

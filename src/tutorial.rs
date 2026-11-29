@@ -3,7 +3,8 @@
 
 use crate::{theme, ui_polish};
 use eframe::egui::{self, RichText};
-use nodes::model::{Graph, NodeId, NodeKind};
+use nodes::engine::Evaluation;
+use nodes::model::{Graph, NodeId, NodeKind, Value};
 use std::collections::BTreeSet;
 
 const SETTING_KEY: &str = "tutorial";
@@ -33,7 +34,7 @@ const STEPS: [(&str, &str); 5] = [
 
 /// The first unmet milestone on a single Box -> Move -> Output chain.
 /// Undo, disconnection and deletion immediately move progress backwards.
-fn practice_step(graph: &Graph) -> usize {
+fn practice_progress(graph: &Graph) -> (usize, Vec<NodeId>) {
     let boxes: BTreeSet<NodeId> = graph
         .nodes
         .iter()
@@ -41,7 +42,7 @@ fn practice_step(graph: &Graph) -> usize {
         .map(|node| node.id)
         .collect();
     if boxes.is_empty() {
-        return 0;
+        return (0, Vec::new());
     }
     let mut connected = false;
     let mut moved = BTreeSet::new();
@@ -66,23 +67,25 @@ fn practice_step(graph: &Graph) -> usize {
         }
     }
     if !connected {
-        return 1;
+        return (1, Vec::new());
     }
     if moved.is_empty() {
-        return 2;
+        return (2, Vec::new());
     }
-    if graph.nodes.iter().any(|node| {
-        node.kind == NodeKind::Output
-            && !node.off
-            && node
-                .inputs
-                .get("geometry")
-                .is_some_and(|id| moved.contains(id))
-    }) {
-        4
-    } else {
-        3
-    }
+    let outputs: Vec<_> = graph
+        .nodes
+        .iter()
+        .filter(|node| {
+            node.kind == NodeKind::Output
+                && !node.off
+                && node
+                    .inputs
+                    .get("geometry")
+                    .is_some_and(|id| moved.contains(id))
+        })
+        .map(|node| node.id)
+        .collect();
+    (if outputs.is_empty() { 3 } else { 4 }, outputs)
 }
 
 pub enum Action {
@@ -126,12 +129,28 @@ impl Tutorial {
         if graph.nodes.is_empty() {
             self.practice_started = true;
         }
-        self.practice_started.then(|| practice_step(graph))
+        self.practice_started.then(|| practice_progress(graph).0)
     }
 
     /// Called only after the exporter has successfully written an explicit Output STL.
-    pub fn record_stl_export(&mut self, graph: &Graph) {
-        if self.active && self.practice_started && practice_step(graph) == STEPS.len() - 1 {
+    pub fn record_stl_export(&mut self, graph: &Graph, evaluation: &Evaluation) {
+        if !self.active || !self.practice_started || evaluation.cancelled {
+            return;
+        }
+        let (_, outputs) = practice_progress(graph);
+        // A different output may also have been exported. Require actual triangles
+        // from the exercise's own Output, not just a successful file notification.
+        if outputs.iter().any(|id| {
+            evaluation
+                .outputs
+                .get(id)
+                .and_then(|result| result.as_ref().ok())
+                .is_some_and(|tree| {
+                    tree.branches.values().flatten().any(|value| {
+                        matches!(value, Value::Mesh(mesh) if !mesh.triangles.is_empty())
+                    })
+                })
+        }) {
             self.exported = true;
         }
     }
@@ -245,7 +264,27 @@ mod tests {
         graph.connect(m, o, "geometry").unwrap();
         assert_eq!(t.observe_graph(&graph), Some(4));
         assert!(!t.exported);
-        t.record_stl_export(&graph);
+        t.record_stl_export(&graph, &Evaluation::default());
+        assert!(!t.exported);
+        let evaluation = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
+        let tree = evaluation.outputs.get(&o).unwrap().as_ref().unwrap();
+        let value = tree.branches.values().flatten().next().unwrap();
+        let Value::Mesh(mesh) = value else {
+            panic!("expected a mesh");
+        };
+        assert_eq!(mesh.triangles.len(), 12);
+        let min_x = mesh
+            .vertices
+            .iter()
+            .map(|p| p[0])
+            .fold(f64::INFINITY, f64::min);
+        let max_x = mesh
+            .vertices
+            .iter()
+            .map(|p| p[0])
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert_eq!((min_x, max_x), (0., 40.));
+        t.record_stl_export(&graph, &evaluation);
         assert!(t.exported);
     }
 
@@ -262,20 +301,20 @@ mod tests {
             .params
             .insert("value".into(), 42.);
         graph.node_mut(m).unwrap().position = [40., 50.];
-        assert_eq!(practice_step(&graph), 2);
+        assert_eq!(practice_progress(&graph).0, 2);
         graph.node_mut(m).unwrap().params.insert("x".into(), 20.);
         graph.connect(number, m, "x").unwrap();
-        assert_eq!(practice_step(&graph), 2);
+        assert_eq!(practice_progress(&graph).0, 2);
         graph.node_mut(m).unwrap().inputs.remove("x");
         let o = add(&mut graph, NodeKind::Output);
         graph.connect(b, o, "geometry").unwrap();
-        assert_eq!(practice_step(&graph), 3);
+        assert_eq!(practice_progress(&graph).0, 3);
         graph.connect(m, o, "geometry").unwrap();
-        assert_eq!(practice_step(&graph), 4);
+        assert_eq!(practice_progress(&graph).0, 4);
         graph.node_mut(m).unwrap().off = true;
-        assert_eq!(practice_step(&graph), 1);
+        assert_eq!(practice_progress(&graph).0, 1);
         graph.remove(b);
-        assert_eq!(practice_step(&graph), 0);
+        assert_eq!(practice_progress(&graph).0, 0);
     }
 
     #[test]
@@ -286,7 +325,7 @@ mod tests {
         assert_eq!(t.observe_graph(&graph), None);
         assert_eq!(t.observe_graph(&Graph::default()), Some(0));
         assert_eq!(t.observe_graph(&graph), Some(1));
-        t.record_stl_export(&graph);
+        t.record_stl_export(&graph, &Evaluation::default());
         assert!(!t.exported);
         t.project_changed();
         assert_eq!(t.observe_graph(&graph), None);
