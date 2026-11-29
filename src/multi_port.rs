@@ -2,8 +2,8 @@
 //!
 //! PortRef and PRIMARY_PORT retain the contract proposed in Mission 11 (#14/#17).
 //! The current engine still uses one Tree per NodeId. Until every editor, cluster
-//! and serializer is port-aware, secondary point outputs are lowered to existing
-//! PointComponent kernels in a transient graph, never written into the document.
+//! and serializer is port-aware, secondary outputs are lowered to existing
+//! pure decomposition kernels in a transient graph, never written into the document.
 use crate::engine::{Evaluator, NodeTiming};
 use crate::model::{DataType, NodeId, NodeKind, Tree};
 use crate::persistence::{self, MAX_PROJECT_BYTES, Project};
@@ -43,24 +43,217 @@ pub struct OutputPort {
     pub kind: DataType,
 }
 
-/// Primary output identity and type never change. Existing point-producing
-/// components additionally expose stable, typed coordinate projections.
+// Stable output IDs are never derived from enum order or socket position.
+// 0..=3 are the existing Omega01 primary and coordinate IDs.
+pub const LENGTH_PORT: PortId = 4;
+pub const START_PORT: PortId = 10;
+pub const END_PORT: PortId = 11;
+pub const DOMAIN_PORT: PortId = 12;
+pub const VERTICES_PORT: PortId = 20;
+pub const FACES_PORT: PortId = 21;
+pub const NORMALS_PORT: PortId = 22;
+pub const AREA_PORT: PortId = 23;
+pub const VOLUME_PORT: PortId = 24;
+pub const CENTER_PORT: PortId = 25;
+pub const DIMENSIONS_PORT: PortId = 26;
+pub const EDGES_PORT: PortId = 27;
+pub const DIAGNOSTICS_PORT: PortId = 28;
+pub const CORNERS_PORT: PortId = 29;
+pub const BOUNDARY_PORT: PortId = 30;
+pub const BRANCH_COUNT_PORT: PortId = 40;
+pub const PRINT_MINUTES_PORT: PortId = 50;
+pub const FILAMENT_METERS_PORT: PortId = 51;
+pub const MATERIAL_GRAMS_PORT: PortId = 52;
+pub const LAYER_COUNT_PORT: PortId = 53;
+pub const PRINT_DISTANCE_PORT: PortId = 54;
+pub const MATERIAL_VOLUME_PORT: PortId = 55;
+pub const COLOR_CHANGES_PORT: PortId = 56;
+
+/// A pure existing decomposition kernel. The registry drives both the UI-facing
+/// declaration and lowering, so a declared endpoint cannot lack a recipe.
+#[derive(Clone, Copy)]
+struct Projection {
+    id: PortId,
+    label: &'static str,
+    kernel: NodeKind,
+    input: &'static str,
+    parameter: Option<(&'static str, f64)>,
+}
+
+impl Projection {
+    const fn new(
+        id: PortId,
+        label: &'static str,
+        kernel: NodeKind,
+        input: &'static str,
+    ) -> Self {
+        Self {
+            id,
+            label,
+            kernel,
+            input,
+            parameter: None,
+        }
+    }
+
+    const fn with_parameter(mut self, key: &'static str, value: f64) -> Self {
+        self.parameter = Some((key, value));
+        self
+    }
+
+    fn output(self) -> OutputPort {
+        OutputPort {
+            id: self.id,
+            label: self.label,
+            kind: self.kernel.spec().output,
+        }
+    }
+}
+
+// Vector is currently represented as Point in the legacy engine. Expose
+// magnitude only on known vector producers, not on arbitrary point lists.
+fn is_vector_producer(kind: NodeKind) -> bool {
+    use NodeKind::*;
+    matches!(
+        kind,
+        ConstructVector
+            | UnitX
+            | UnitY
+            | UnitZ
+            | Unitize
+            | ReverseVector
+            | CrossProduct
+            | VectorAddition
+            | VectorSubtraction
+            | VectorProjection
+            | VectorBetweenPoints
+            | RotateVector
+            | VectorMultiply
+            | VectorDivide
+            | VectorAmplitude
+            | PlaneNormal3Pt
+            | PlaneIntersectionDirection
+            | CurveTangent
+            | CurveFrameX
+            | CurveFrameY
+    )
+}
+
+fn projections(kind: NodeKind) -> Vec<Projection> {
+    use NodeKind::*;
+    let p = Projection::new;
+    let output = kind.spec().output;
+    let mut ports = match output {
+        DataType::Point => vec![
+            p(X_PORT, "X", PointComponent, "point").with_parameter("axis", 0.),
+            p(Y_PORT, "Y", PointComponent, "point").with_parameter("axis", 1.),
+            p(Z_PORT, "Z", PointComponent, "point").with_parameter("axis", 2.),
+        ],
+        DataType::Curve => vec![
+            p(START_PORT, "Start", CurveStart, "curve"),
+            p(END_PORT, "End", CurveEnd, "curve"),
+            p(LENGTH_PORT, "Length", CurveLength, "curve"),
+            p(DOMAIN_PORT, "Domain", CurveDomain, "curve"),
+        ],
+        DataType::Mesh => vec![
+            p(VERTICES_PORT, "Vertices", MeshVertices, "mesh"),
+            p(FACES_PORT, "Face indices", MeshFaces, "mesh"),
+            p(NORMALS_PORT, "Face normals", MeshNormals, "mesh"),
+            p(AREA_PORT, "Area", MeshArea, "mesh"),
+            p(VOLUME_PORT, "Signed volume", MeshVolume, "mesh"),
+            p(CENTER_PORT, "Surface centroid", MeshCenter, "mesh"),
+            p(DIMENSIONS_PORT, "Dimensions", MeshDimensions, "mesh"),
+            p(EDGES_PORT, "Edges", MeshEdges, "mesh"),
+            p(DIAGNOSTICS_PORT, "Topology audit", MeshAudit, "mesh"),
+        ],
+        DataType::Surface => vec![
+            p(AREA_PORT, "Area", SurfaceArea, "surface"),
+            p(CORNERS_PORT, "Corners", SurfaceCorners, "surface"),
+            p(BOUNDARY_PORT, "Sampled boundary", SurfaceBoundary, "surface"),
+        ],
+        // Legacy box solids and exact B-reps have different representations.
+        // Never run the legacy box-only topology extractors on exact B-reps.
+        DataType::Solid => vec![
+            p(FACES_PORT, "Faces", BrepFaces, "solid"),
+            p(EDGES_PORT, "Edges", BrepEdges, "solid"),
+            p(VERTICES_PORT, "Vertices", BrepVertices, "solid"),
+            p(AREA_PORT, "Area", BrepArea, "solid"),
+            p(VOLUME_PORT, "Volume", BrepVolume, "solid"),
+        ],
+        DataType::Brep => vec![
+            p(VOLUME_PORT, "Volume", ExactVolume, "brep"),
+            p(DIAGNOSTICS_PORT, "Diagnostics", ExactDiagnose, "brep"),
+        ],
+        DataType::Gcode => [
+            (PRINT_MINUTES_PORT, "Print time (min)"),
+            (FILAMENT_METERS_PORT, "Filament (m)"),
+            (MATERIAL_GRAMS_PORT, "Material (g, PLA)"),
+            (LAYER_COUNT_PORT, "Layers"),
+            (PRINT_DISTANCE_PORT, "Print distance (m)"),
+            (MATERIAL_VOLUME_PORT, "Material volume (cm3)"),
+            (COLOR_CHANGES_PORT, "Color changes"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(item, (id, label))| {
+            p(id, label, GcodeEstimate, "job").with_parameter("item", item as f64)
+        })
+        .collect(),
+        _ => Vec::new(),
+    };
+    if output == DataType::Point && is_vector_producer(kind) {
+        ports.push(p(LENGTH_PORT, "Length", VectorLength, "vector"));
+    }
+    // These existing components explicitly produce a two-number interval per
+    // branch. Preserve the original interval and signed-length convention.
+    if output == DataType::Number
+        && matches!(kind, Bounds | MathBounds | DomainIntersection | DomainUnion | CurveDomain)
+    {
+        ports.extend([
+            p(START_PORT, "Start", DomainEndpoint, "domain").with_parameter("end", 0.),
+            p(END_PORT, "End", DomainEndpoint, "domain").with_parameter("end", 1.),
+            p(LENGTH_PORT, "Signed length", DomainLength, "domain"),
+        ]);
+    }
+    // Counts remain per branch, not flattened totals. Only expose on reviewed
+    // list/tree producers, including curve division and geometry populations.
+    if matches!(
+        kind,
+        Merge | Flatten | Graft | SimplifyTree | TrimTree | PruneTree | MergeTree
+            | EntwineTree | FlipMatrix | UnflattenTree | PathMapper | PartitionList
+            | TreeBranch | TreeItem | ReverseList | SortList | CullPattern | ShiftList
+            | ConcatList | SubList | CullNth | CullIndex | DuplicateData | RepeatData
+            | ReplaceItems | InsertItems | RandomReduce | Jitter | CreateSet | SetUnion
+            | SetIntersection | SetDifference | SetSymmetricDifference | Series | Range
+            | GhRange | Populate | PopulateMesh | CurveDivide | CurveDivideLength
+            | DivideCurve | DivideSurface
+    ) {
+        ports.push(p(BRANCH_COUNT_PORT, "Items per branch", TreeStatistics, "tree"));
+    }
+    ports
+}
+
+/// Primary identity and type are unchanged; all additional ports are derived
+/// from the same registry used to build the on-demand transient adapters.
 pub fn declared_outputs(kind: NodeKind) -> Vec<OutputPort> {
     let output = kind.spec().output;
+    let label = match output {
+        DataType::Point if is_vector_producer(kind) => "Vector",
+        DataType::Point => "Point",
+        DataType::Curve => "Curve",
+        DataType::Mesh => "Mesh",
+        DataType::Surface => "Surface",
+        DataType::Solid => "Solid",
+        DataType::Brep => "Brep",
+        DataType::Gcode => "Gcode",
+        _ => "Result",
+    };
     let mut ports = vec![OutputPort {
         id: PRIMARY_PORT,
-        label: "Result",
+        label,
         kind: output,
     }];
-    if output == DataType::Point {
-        ports.extend(
-            [(X_PORT, "X"), (Y_PORT, "Y"), (Z_PORT, "Z")].map(|(id, label)| OutputPort {
-                id,
-                label,
-                kind: DataType::Number,
-            }),
-        );
-    }
+    ports.extend(projections(kind).into_iter().map(Projection::output));
     ports
 }
 
@@ -249,17 +442,18 @@ impl PortProject {
         // Each demanded secondary endpoint gets one shared adapter regardless
         // of fan-out. Sorted identities make allocation deterministic.
         for source in needed {
-            let axis = match source.port {
-                X_PORT => 0.,
-                Y_PORT => 1.,
-                Z_PORT => 2.,
-                _ => return Err("unsupported secondary output".into()),
-            };
-            let id = project.graph.add(NodeKind::PointComponent, [0., 0.])?;
+            let kind = *kinds.get(&source.node).ok_or("unknown source node")?;
+            let projection = projections(kind)
+                .into_iter()
+                .find(|p| p.id == source.port)
+                .ok_or("unsupported secondary output")?;
+            let id = project.graph.add(projection.kernel, [0., 0.])?;
             let adapter = project.graph.node_mut(id).ok_or("missing adapter")?;
             adapter.preview = false;
-            adapter.params.insert("axis".into(), axis);
-            adapter.inputs.insert("point".into(), source.node);
+            if let Some((key, value)) = projection.parameter {
+                adapter.params.insert(key.into(), value);
+            }
+            adapter.inputs.insert(projection.input.into(), source.node);
             adapters.insert(source, id);
         }
         // Type checks above and full validation below allow a single graph
