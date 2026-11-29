@@ -110,10 +110,8 @@ impl TestDir {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         loop {
             let count = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "nodes-omega02-{}-{count}",
-                std::process::id()
-            ));
+            let path =
+                std::env::temp_dir().join(format!("nodes-omega02-{}-{count}", std::process::id()));
             match fs::create_dir(&path) {
                 Ok(()) => return Self(path),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
