@@ -3,7 +3,7 @@
 use crate::file_picker::FileTask;
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, RichText};
-use nodes::model::{Mesh, Tree};
+use nodes::model::{Mesh, NodeId, Tree};
 use nodes::stl_export::{
     BodyStats, Check, ExportOptions, Level, OutputFormat, RepairReport, StoredSettings,
     WriteFailure, WriteSummary, check_bodies, config_path, default_file_name, detect_slicer,
@@ -31,6 +31,8 @@ pub enum SourceMode {
 pub struct StlSources {
     pub output: Result<Vec<Tree>, String>,
     pub selected: Result<Vec<Tree>, String>,
+    pub selection: Vec<NodeId>,
+    pub output_follows_selection: bool,
     pub revision: u64,
     pub base_name: String,
     pub start_dir: PathBuf,
@@ -49,9 +51,15 @@ pub enum UiRequest {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct AnalysisKey {
+struct SourceKey {
     revision: u64,
     mode: SourceMode,
+    selection: Vec<NodeId>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ExportKey {
+    source: SourceKey,
     options: ExportOptions,
     repaired: bool,
 }
@@ -64,8 +72,7 @@ struct Analysis {
 }
 
 struct RepairState {
-    revision: u64,
-    mode: SourceMode,
+    source: SourceKey,
     meshes: Vec<Mesh>,
     report: RepairReport,
 }
@@ -83,9 +90,11 @@ pub struct StlExportUi {
     mode: SourceMode,
     options: ExportOptions,
     repair: Option<RepairState>,
-    analysis: Option<(AnalysisKey, Result<Analysis, String>)>,
+    analysis: Option<(ExportKey, Result<Analysis, String>)>,
+    pending_export: Option<ExportKey>,
     stored: StoredSettings,
     config: Option<PathBuf>,
+    project_destination: Option<PathBuf>,
     last_files: Vec<PathBuf>,
     status: Option<(String, bool)>,
     notice: Option<(String, bool)>,
@@ -100,15 +109,18 @@ impl Default for StlExportUi {
 impl StlExportUi {
     pub fn new() -> Self {
         let config = config_path();
-        let stored = config.as_deref().map(load_stored).unwrap_or_default();
+        let mut stored = config.as_deref().map(load_stored).unwrap_or_default();
+        stored.last_base_file = None;
         Self {
             open: false,
             mode: SourceMode::Output,
             options: ExportOptions::default(),
             repair: None,
             analysis: None,
+            pending_export: None,
             stored,
             config,
+            project_destination: None,
             last_files: Vec::new(),
             status: None,
             notice: None,
@@ -158,10 +170,35 @@ impl StlExportUi {
         result.as_ref().map_err(Clone::clone)
     }
 
+    fn source_key(&self, sources: &StlSources) -> Result<SourceKey, String> {
+        self.trees(sources)?;
+        let selection = if self.mode == SourceMode::Selected || sources.output_follows_selection {
+            sources.selection.clone()
+        } else {
+            Vec::new()
+        };
+        Ok(SourceKey {
+            revision: sources.revision,
+            mode: self.mode,
+            selection,
+        })
+    }
+
+    fn export_key(&self, sources: &StlSources) -> Result<ExportKey, String> {
+        let source = self.source_key(sources)?;
+        Ok(ExportKey {
+            repaired: self
+                .repair
+                .as_ref()
+                .is_some_and(|repair| repair.source == source),
+            source,
+            options: self.options.clone(),
+        })
+    }
+
     fn repair_for(&self, sources: &StlSources) -> Option<&RepairState> {
-        self.repair
-            .as_ref()
-            .filter(|r| r.revision == sources.revision && r.mode == self.mode)
+        let source = self.source_key(sources).ok()?;
+        self.repair.as_ref().filter(|r| r.source == source)
     }
 
     /// Meshes after the optional repair, split, scale and placement; plus the skipped count.
@@ -175,19 +212,12 @@ impl StlExportUi {
         Ok((prepare_bodies(&base, &self.options)?, skipped))
     }
 
-    fn ensure_analysis(&mut self, sources: &StlSources) {
-        let key = AnalysisKey {
-            revision: sources.revision,
-            mode: self.mode,
-            options: self.options.clone(),
-            repaired: self.repair_for(sources).is_some(),
-        };
-        if self
-            .analysis
-            .as_ref()
-            .is_some_and(|(cached, _)| *cached == key)
+    fn analyze(&mut self, sources: &StlSources) -> Result<Analysis, String> {
+        let key = self.export_key(sources)?;
+        if let Some((cached, result)) = &self.analysis
+            && *cached == key
         {
-            return;
+            return result.clone();
         }
         let max = self.options.max_size_mm;
         let result = self.prepared(sources).and_then(|(bodies, skipped)| {
@@ -197,20 +227,21 @@ impl StlExportUi {
                 skipped,
             })
         });
-        self.analysis = Some((key, result));
+        self.analysis = Some((key, result.clone()));
+        result
     }
 
     fn repair(&mut self, sources: &StlSources) {
-        let outcome = self
-            .trees(sources)
-            .and_then(|trees| gather_meshes(trees))
-            .and_then(|(meshes, _)| repair_meshes(&meshes));
+        let outcome = self.source_key(sources).and_then(|source| {
+            let (meshes, _) = gather_meshes(self.trees(sources)?)?;
+            let (meshes, report) = repair_meshes(&meshes)?;
+            Ok((source, meshes, report))
+        });
         match outcome {
-            Ok((meshes, report)) => {
+            Ok((source, meshes, report)) => {
                 let changed = report.changed();
                 self.repair = Some(RepairState {
-                    revision: sources.revision,
-                    mode: self.mode,
+                    source,
                     meshes,
                     report,
                 });
@@ -228,7 +259,15 @@ impl StlExportUi {
         }
     }
 
-    fn pick_request(&self, sources: &StlSources) -> UiRequest {
+    fn pick_request(&mut self, sources: &StlSources) -> Option<UiRequest> {
+        self.cancel_picker();
+        match self.export_key(sources) {
+            Ok(key) => self.pending_export = Some(key),
+            Err(error) => {
+                self.say(error, true);
+                return None;
+            }
+        }
         let task = match self.options.format {
             OutputFormat::StlBinary | OutputFormat::StlAscii => FileTask::ExportStl,
             OutputFormat::Obj => FileTask::ExportObj,
@@ -241,7 +280,7 @@ impl StlExportUi {
             .clone()
             .filter(|d| d.is_dir())
             .unwrap_or_else(|| sources.start_dir.clone());
-        UiRequest::Pick {
+        Some(UiRequest::Pick {
             task,
             directory,
             file_name: default_file_name(
@@ -249,11 +288,40 @@ impl StlExportUi {
                 self.options.format,
                 SystemTime::now(),
             ),
+        })
+    }
+
+    pub fn cancel_picker(&mut self) {
+        self.pending_export = None;
+    }
+
+    pub fn project_changed(&mut self) {
+        self.open = false;
+        self.repair = None;
+        self.analysis = None;
+        self.cancel_picker();
+        self.project_destination = None;
+        self.last_files.clear();
+        self.status = None;
+        self.notice = None;
+    }
+
+    pub fn finish_picker(&mut self, sources: &StlSources, base: &Path) {
+        let pending = self.pending_export.take();
+        if let (Some(pending), Ok(current)) = (pending, self.export_key(sources))
+            && pending == current
+        {
+            self.export_to(sources, base);
+        } else {
+            self.say(
+                "書き出す形状や設定が変わりました。内容を確認してからもう一度書き出してください。",
+                true,
+            );
         }
     }
 
     /// Writes to `base` (the chosen name; split bodies get numbered suffixes).
-    pub fn export_to(&mut self, sources: &StlSources, base: &Path) {
+    fn export_to(&mut self, sources: &StlSources, base: &Path) {
         match self.write(sources, base) {
             Ok(summary) => {
                 let text = match summary.files.first() {
@@ -284,7 +352,7 @@ impl StlExportUi {
 
     fn remember_destination(&mut self, base: &Path) {
         self.stored.last_dir = base.parent().map(Path::to_path_buf);
-        self.stored.last_base_file = Some(base.to_path_buf());
+        self.project_destination = Some(base.to_path_buf());
         self.persist();
     }
 
@@ -305,8 +373,7 @@ impl StlExportUi {
     /// Re-exports to the remembered file (hot reload for the slicer). Opens the picker if none.
     pub fn quick(&mut self, sources: &StlSources) -> Option<UiRequest> {
         let reusable = self
-            .stored
-            .last_base_file
+            .project_destination
             .clone()
             .filter(|p| has_extension(p, self.options.format.extension()));
         match reusable {
@@ -314,7 +381,7 @@ impl StlExportUi {
                 self.export_to(sources, &base);
                 None
             }
-            None => Some(self.pick_request(sources)),
+            None => self.pick_request(sources),
         }
     }
 
@@ -393,10 +460,10 @@ impl StlExportUi {
         if !self.open {
             return None;
         }
-        self.ensure_analysis(sources);
         let mut open = true;
         let mut request: Option<UiRequest> = None;
-        egui::Window::new("STL・3Dプリント用に書き出す")
+        egui::Window::new("メッシュを書き出す")
+            .id(egui::Id::new("mesh_export"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -404,12 +471,7 @@ impl StlExportUi {
             .max_width((ctx.content_rect().width() - 64.0).clamp(280.0, 560.0))
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("stl_export_body")
-                    .max_height((ctx.content_rect().height() - 110.0).max(180.0))
-                    .show(ui, |ui| {
-                        request = self.body(ui, sources);
-                    });
+                request = self.body(ui, sources);
             });
         if !open {
             self.open = false;
@@ -421,20 +483,105 @@ impl StlExportUi {
         let mut action: Option<Action> = None;
         let mut request: Option<UiRequest> = None;
 
-        ui.label("「出力」ノードの形（または選んだノード）を、印刷用のファイルにします。");
         ui.horizontal_wrapped(|ui| {
-            ui.label("書き出す形");
+            ui.label(RichText::new("対象").strong());
             ui.radio_value(&mut self.mode, SourceMode::Output, "完成形（出力ノード）");
             ui.radio_value(&mut self.mode, SourceMode::Selected, "選択ノード");
         });
-        ui.separator();
 
-        ui.label("形式");
         ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("形式").strong());
             for format in OutputFormat::ALL {
                 ui.radio_value(&mut self.options.format, format, format.label());
             }
         });
+        ui.separator();
+
+        // Reserve room for the actions even if both detail sections are expanded.
+        let detail_height = (ui.ctx().content_rect().height() - 275.0).clamp(90.0, 420.0);
+        let (ready, has_error, repair) = egui::ScrollArea::vertical()
+            .id_salt("stl_export_details")
+            .max_height(detail_height)
+            .show(ui, |ui| {
+                egui::CollapsingHeader::new("倍率・配置・分割")
+                    .show(ui, |ui| self.placement_options(ui));
+                let analysis = self.analyze(sources);
+                self.show_analysis(ui, sources, analysis)
+            })
+            .inner;
+        if repair {
+            action = Some(Action::Repair);
+        }
+        ui.separator();
+
+        let export_label = if has_error {
+            "それでも書き出す…"
+        } else {
+            "書き出す…"
+        };
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    ready,
+                    egui::Button::new(RichText::new(export_label).strong().color(
+                        if theme::is_dark() {
+                            Color32::from_rgb(18, 36, 31)
+                        } else {
+                            Color32::WHITE
+                        },
+                    ))
+                    .fill(theme::teal()),
+                )
+                .clicked()
+            {
+                action = Some(Action::Export);
+            }
+            if ui
+                .add_enabled(ready, egui::Button::new("すぐ書き出し"))
+                .on_hover_text("Ctrl+Shift+E · この作品で直前に書き出したファイルを上書きします。保存先がなければ選択画面を開きます。")
+                .clicked()
+            {
+                action = Some(Action::Quick);
+            }
+            if !self.last_files.is_empty() && ui.button("スライサーで開く").clicked() {
+                action = Some(Action::OpenSlicer);
+            }
+            if ui.small_button("スライサー設定…")
+                .on_hover_text(self.stored.slicer_exe.as_ref().map_or_else(
+                    || "未設定（開くときに自動で探します）".into(),
+                    |path| path.display().to_string(),
+                ))
+                .clicked()
+            {
+                action = Some(Action::PickSlicer);
+            }
+        });
+        if let Some((text, error)) = &self.status {
+            let color = if *error {
+                theme::error()
+            } else {
+                theme::teal()
+            };
+            ui.add(egui::Label::new(RichText::new(text.as_str()).color(color)).truncate())
+                .on_hover_text(text);
+        }
+
+        match action {
+            Some(Action::Repair) => self.repair(sources),
+            Some(Action::Export) => request = self.pick_request(sources),
+            Some(Action::Quick) => request = self.quick(sources),
+            Some(Action::OpenSlicer) => request = self.open_slicer(sources),
+            Some(Action::PickSlicer) => {
+                request = Some(UiRequest::PickSlicer {
+                    directory: sources.start_dir.clone(),
+                })
+            }
+            None => {}
+        }
+        request
+    }
+
+    fn placement_options(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(
             &mut self.options.split_bodies,
             "離れた部品ごとに別ファイルにする（部品が複数あるとき）",
@@ -461,8 +608,6 @@ impl StlExportUi {
             self.options.place_on_bed,
             egui::Checkbox::new(&mut self.options.center_xy, "XY の中心を原点に合わせる"),
         );
-        ui.separator();
-
         ui.horizontal_wrapped(|ui| {
             ui.label("単位");
             ui.label(RichText::new("mm で書き出します").strong());
@@ -491,13 +636,19 @@ impl StlExportUi {
             );
             ui.label(theme::small("（Bambu A1 は 256 mm）"));
         });
-        ui.separator();
+    }
 
-        let mut ready = false;
+    fn show_analysis(
+        &self,
+        ui: &mut egui::Ui,
+        sources: &StlSources,
+        analysis: Result<Analysis, String>,
+    ) -> (bool, bool, bool) {
+        let ready = analysis.is_ok();
         let mut has_error = false;
-        match self.analysis.as_ref().map(|(_, result)| result.clone()) {
-            Some(Ok(analysis)) => {
-                ready = true;
+        let mut repair = false;
+        match &analysis {
+            Ok(analysis) => {
                 let [sx, sy, sz] = analysis.stats.size_mm;
                 egui::Grid::new("stl_export_stats")
                     .num_columns(2)
@@ -519,10 +670,6 @@ impl StlExportUi {
                         )));
                         ui.end_row();
                     });
-                ui.add_space(4.0);
-                for check in &analysis.checks {
-                    check_row(ui, check);
-                }
                 has_error = analysis.checks.iter().any(|c| c.level == Level::Error);
                 let (verdict, color) = if has_error {
                     (
@@ -538,6 +685,9 @@ impl StlExportUi {
                     )
                 };
                 ui.colored_label(color, verdict);
+                for check in analysis.checks.iter().filter(|c| c.level != Level::Ok) {
+                    check_row(ui, check);
+                }
                 if analysis.skipped > 0 {
                     ui.label(theme::small(format!(
                         "数値・点・曲線の {} 要素は書き出しに含みません。",
@@ -545,110 +695,38 @@ impl StlExportUi {
                     )));
                 }
             }
-            Some(Err(error)) => {
+            Err(error) => {
                 ui.colored_label(theme::error(), error);
                 ui.label(theme::small(
                     "立体を作り、「出力」ノードにつないでください。",
                 ));
             }
-            None => {
-                ui.label("形状を確認しています…");
-            }
         }
 
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .button("自動修復")
+        let repair_button = |ui: &mut egui::Ui| {
+            ui.button("自動修復")
                 .on_hover_text("ほぼ同じ頂点の統合、つぶれた面と重なった面の削除、向きそろえ、小さな穴のふさぎ。作品は変えません。")
                 .clicked()
-            {
-                action = Some(Action::Repair);
-            }
-        });
-        if let Some(state) = self.repair_for(sources) {
-            for line in state.report.lines() {
-                ui.label(theme::small(line));
-            }
-        }
-        ui.separator();
-
-        let export_label = if has_error {
-            "それでも書き出す…"
-        } else {
-            "書き出す…"
         };
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    ready,
-                    egui::Button::new(RichText::new(export_label).strong().color(
-                        if theme::is_dark() {
-                            Color32::from_rgb(18, 36, 31)
-                        } else {
-                            Color32::WHITE
-                        },
-                    ))
-                    .fill(theme::teal()),
-                )
-                .clicked()
-            {
-                action = Some(Action::Export);
+        if has_error {
+            repair = repair_button(ui);
+        }
+        egui::CollapsingHeader::new("検査の詳細").show(ui, |ui| {
+            if let Ok(analysis) = &analysis {
+                for check in analysis.checks.iter().filter(|c| c.level == Level::Ok) {
+                    check_row(ui, check);
+                }
             }
-            if ui
-                .add_enabled(ready, egui::Button::new("すぐ書き出し（Ctrl+Shift+E）"))
-                .on_hover_text("前回と同じファイルへ、今の設定で上書きします。スライサーの再読み込みに使えます。")
-                .clicked()
-            {
-                action = Some(Action::Quick);
+            if !has_error {
+                repair = repair_button(ui);
+            }
+            if let Some(state) = self.repair_for(sources) {
+                for line in state.report.lines() {
+                    ui.label(theme::small(line));
+                }
             }
         });
-        ui.label(theme::small(format!(
-            "保存名: {}",
-            default_file_name(&sources.base_name, self.options.format, SystemTime::now())
-        )));
-        let slicer = self
-            .stored
-            .slicer_exe
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "未設定（開くときに自動で探します）".into());
-        ui.add(egui::Label::new(theme::small(format!("スライサー: {slicer}"))).wrap());
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    !self.last_files.is_empty(),
-                    egui::Button::new("スライサーで開く"),
-                )
-                .clicked()
-            {
-                action = Some(Action::OpenSlicer);
-            }
-            if ui.small_button("変更…").clicked() {
-                action = Some(Action::PickSlicer);
-            }
-        });
-        if let Some((text, error)) = &self.status {
-            let color = if *error {
-                theme::error()
-            } else {
-                theme::teal()
-            };
-            ui.add(egui::Label::new(RichText::new(text.as_str()).color(color)).wrap());
-        }
-
-        match action {
-            Some(Action::Repair) => self.repair(sources),
-            Some(Action::Export) => request = Some(self.pick_request(sources)),
-            Some(Action::Quick) => request = self.quick(sources),
-            Some(Action::OpenSlicer) => request = self.open_slicer(sources),
-            Some(Action::PickSlicer) => {
-                request = Some(UiRequest::PickSlicer {
-                    directory: sources.start_dir.clone(),
-                })
-            }
-            None => {}
-        }
-        request
+        (ready, has_error, repair)
     }
 }
 
@@ -663,4 +741,89 @@ fn check_row(ui: &mut egui::Ui, check: &Check) {
         ui.label(RichText::new(check.title).strong());
         ui.add(egui::Label::new(theme::small(check.detail.as_str())).wrap());
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nodes::model::Value;
+    use std::sync::Arc;
+
+    fn sources(id: NodeId, size: f64) -> StlSources {
+        let mesh = Mesh {
+            vertices: vec![[0., 0., 0.], [size, 0., 0.], [0., size, 0.]],
+            triangles: vec![[0, 1, 2]],
+        };
+        let trees = vec![Tree::single(Value::Mesh(Arc::new(mesh)))];
+        StlSources {
+            output: Ok(trees.clone()),
+            selected: Ok(trees),
+            selection: vec![id],
+            output_follows_selection: true,
+            revision: 3,
+            base_name: "test".into(),
+            start_dir: std::env::temp_dir(),
+        }
+    }
+
+    #[test]
+    fn selection_change_recomputes_dimensions_and_drops_old_repair() {
+        let first = sources(1, 10.0);
+        let second = sources(2, 20.0);
+        let mut dialog = StlExportUi::new();
+        for mode in [SourceMode::Selected, SourceMode::Output] {
+            dialog.mode = mode;
+            dialog.repair(&first);
+            assert!(dialog.repair_for(&first).is_some());
+            assert_eq!(dialog.analyze(&first).unwrap().stats.size_mm[0], 10.0);
+            assert!(dialog.repair_for(&second).is_none());
+            assert_eq!(dialog.analyze(&second).unwrap().stats.size_mm[0], 20.0);
+        }
+        let mut updating = second;
+        updating.output = Err("updating".into());
+        assert_eq!(dialog.analyze(&updating).unwrap_err(), "updating");
+    }
+
+    #[test]
+    fn picker_writes_only_current_export_and_quick_path_is_project_scoped() {
+        let mut first = sources(1, 10.0);
+        first.output_follows_selection = false;
+        let mut dialog = StlExportUi::new();
+        dialog.config = None;
+        dialog.stored = StoredSettings::default();
+        let serial = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = first
+            .start_dir
+            .join(format!("nodes-export-ui-{}-{serial}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("result.stl");
+
+        assert!(dialog.pick_request(&first).is_some());
+        dialog.options.scale = 2.0;
+        dialog.finish_picker(&first, &path);
+        assert!(!path.exists());
+
+        assert!(dialog.pick_request(&first).is_some());
+        first.revision += 1;
+        dialog.finish_picker(&first, &path);
+        assert!(!path.exists());
+
+        assert!(dialog.pick_request(&first).is_some());
+        first.selection = vec![2];
+        dialog.finish_picker(&first, &path);
+        let bytes = std::fs::read(&path).unwrap();
+        let mesh = nodes::import::parse_stl(&bytes, &|| false).unwrap();
+        let (_, stats) = check_bodies(&[mesh], 256.0).unwrap();
+        assert_eq!(stats.size_mm, [20.0, 20.0, 0.0]);
+        std::fs::remove_file(&path).unwrap();
+
+        assert_eq!(dialog.project_destination.as_deref(), Some(path.as_path()));
+        dialog.project_changed();
+        assert!(dialog.quick(&first).is_some());
+        assert!(!path.exists());
+        std::fs::remove_dir(directory).unwrap();
+    }
 }

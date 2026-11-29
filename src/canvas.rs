@@ -1,4 +1,4 @@
-use crate::data_view::{self, DataShape};
+use crate::data_view;
 use crate::melt;
 use crate::theme;
 use crate::ui_polish;
@@ -7,7 +7,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Id, Pos2, Rect, Sense, Shape, 
 use nodes::{
     annotations::{self, GROUP_COLORS, MAX_GROUP_NAME_BYTES, MAX_NOTE_BYTES},
     engine::Evaluation,
-    model::{InputSpec, Node, NodeId, NodeKind},
+    model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind},
     persistence::Project,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -48,6 +48,8 @@ pub struct GraphCanvas {
     menu_at: [f32; 2],
     node_indices: NodeIndices,
     minimap: Option<MinimapDrawing>,
+    /// Transient live probe, cleared on project/history replacement.
+    probe_source: Option<NodeId>,
 }
 
 #[derive(Default)]
@@ -186,7 +188,7 @@ pub struct CanvasOutcome {
     pub add_note_at: Option<[f32; 2]>,
     /// A wire was dropped on empty canvas: the source node and the world position.
     pub drop_wire: Option<(NodeId, [f32; 2])>,
-    /// 「サンプルを開く」 on the empty canvas.
+    /// 「作品例を開く」 on the empty canvas.
     pub open_templates: bool,
 }
 
@@ -213,11 +215,7 @@ fn group_rect(p: &Project, indices: &NodeIndices, members: &[NodeId], rect: Rect
 }
 const NOTE_WIDTH: f32 = 210.0;
 fn note_fill() -> Color32 {
-    if theme::is_dark() {
-        Color32::from_rgb(72, 66, 42)
-    } else {
-        Color32::from_rgb(255, 248, 214)
-    }
+    theme::note_fill()
 }
 
 fn height(node: &Node) -> f32 {
@@ -306,6 +304,137 @@ fn input_pos(n: &Node, index: usize, rect: Rect, pan: [f32; 2], zoom: f32) -> Po
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WireStatus {
+    Compatible,
+    TypeMismatch,
+    Cycle,
+}
+
+impl WireStatus {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Compatible => "接続できます",
+            Self::TypeMismatch => "入力と出力の型が合いません。",
+            Self::Cycle => "循環する接続はできません。",
+        }
+    }
+}
+
+/// All ancestors of the output, including itself. Connecting its output to any
+/// of these nodes would create a cycle. Walk once per active frame, not once per port.
+fn wire_ancestors(graph: &Graph, indices: &NodeIndices, source: NodeId) -> BTreeSet<NodeId> {
+    let mut blocked = BTreeSet::new();
+    let mut pending = vec![source];
+    while let Some(id) = pending.pop() {
+        if blocked.insert(id)
+            && let Some(index) = indices.get(id)
+        {
+            pending.extend(graph.nodes[index].inputs.values().copied());
+        }
+    }
+    blocked
+}
+
+fn wire_status(
+    source: DataType,
+    blocked: &BTreeSet<NodeId>,
+    node: NodeId,
+    spec: &InputSpec,
+) -> WireStatus {
+    if blocked.contains(&node) {
+        WireStatus::Cycle
+    } else if !spec.kind.accepts(source) {
+        WireStatus::TypeMismatch
+    } else {
+        WireStatus::Compatible
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WireTarget {
+    node: NodeId,
+    key: &'static str,
+    position: Pos2,
+    status: WireStatus,
+    linked: bool,
+}
+
+/// The nearest visible input wins, even if invalid. Never jump past an invalid
+/// socket to replace a different, compatible connection. Ties use stable IDs.
+fn nearest_wire_target(
+    p: &Project,
+    rect: Rect,
+    pointer: Pos2,
+    source: DataType,
+    blocked: &BTreeSet<NodeId>,
+) -> Option<WireTarget> {
+    if !rect.contains(pointer) {
+        return None;
+    }
+    let radius = (12. * p.zoom).max(16.);
+    let mut nearest: Option<(f32, WireTarget)> = None;
+    for node in &p.graph.nodes {
+        let bounds = Rect::from_min_size(
+            to_screen(node.position, rect, p.pan, p.zoom),
+            node_size(node) * p.zoom,
+        );
+        if !bounds.expand(radius).contains(pointer) {
+            continue;
+        }
+        for (index, spec) in node.kind.spec().inputs.iter().enumerate() {
+            let position = input_pos(node, index, rect, p.pan, p.zoom);
+            if !rect.contains(position) {
+                continue;
+            }
+            let distance = (position - pointer).length_sq();
+            if distance > radius * radius {
+                continue;
+            }
+            let target = WireTarget {
+                node: node.id,
+                key: spec.key,
+                position,
+                status: wire_status(source, blocked, node.id, spec),
+                linked: node.inputs.contains_key(spec.key),
+            };
+            if nearest.is_none_or(|(best, previous)| {
+                distance < best
+                    || (distance == best
+                        && (target.node, target.key) < (previous.node, previous.key))
+            }) {
+                nearest = Some((distance, target));
+            }
+        }
+    }
+    nearest.map(|(_, target)| target)
+}
+
+/// Insert a relay only on the exact live edge; a failed edit preserves both
+/// its previous connection and the next ID (so it creates no undo entry).
+fn insert_reroute(
+    graph: &mut Graph,
+    from: NodeId,
+    to: NodeId,
+    key: &str,
+    position: [f32; 2],
+) -> Result<NodeId, String> {
+    if graph.node(to).and_then(|n| n.inputs.get(key)) != Some(&from) {
+        return Err("配線が変更されたため、中継点を追加できません。".into());
+    }
+    let next_id = graph.next_id;
+    let id = graph.add(NodeKind::Reroute, position)?;
+    if let Err(error) = graph
+        .connect(from, id, "value")
+        .and_then(|()| graph.connect(id, to, key))
+    {
+        graph.remove(id);
+        graph.next_id = next_id;
+        return Err(error);
+    }
+    Ok(id)
+}
+
 impl GraphCanvas {
     /// Discard gestures that refer to a previous graph snapshot.
     pub fn restore_graph(&mut self, graph: &nodes::model::Graph) {
@@ -318,6 +447,7 @@ impl GraphCanvas {
         self.editing_note = None;
         self.note_focus = false;
         self.fit_selection_requested = false;
+        self.probe_source = None;
     }
 
     pub fn center_for_add(&self, p: &Project) -> [f32; 2] {
@@ -518,6 +648,13 @@ impl GraphCanvas {
             self.fit_requested = false;
         }
         let pointer = ui.input(|i| i.pointer.hover_pos());
+        // Cancel before processing any release in the same frame.
+        let cancel_wire = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if cancel_wire {
+            self.connecting = None;
+            self.wire_drag = false;
+            self.box_start = None;
+        }
         let map_rect = (!self.hide_minimap
             && p.graph.nodes.len() >= 10
             && rect.width() >= 340.
@@ -566,9 +703,18 @@ impl GraphCanvas {
                 x += spacing;
             }
         }
+        // Hit-test the whole graph only when a canvas gesture needs the result.
+        // Plain pointer motion, zoom, pan and worker repaints do not use it.
+        let needs_card_hit = response.double_clicked()
+            || response.clicked()
+            || response.drag_started_by(egui::PointerButton::Primary)
+            || ui.input(|i| i.pointer.primary_released());
         let mut card_under = over_map;
-        if let Some(pos) = pointer {
-            card_under |= p.graph.nodes.iter().any(|n| {
+        if !over_map
+            && needs_card_hit
+            && let Some(pos) = pointer
+        {
+            card_under = p.graph.nodes.iter().any(|n| {
                 Rect::from_min_size(
                     to_screen(n.position, rect, p.pan, zoom),
                     node_size(n) * zoom,
@@ -610,7 +756,7 @@ impl GraphCanvas {
         });
         self.draw_groups(ui, &painter, p, rect);
         self.draw_notes(ui, &painter, p, rect);
-        if response.clicked() && !card_under {
+        if response.clicked() && !card_under && !self.wire_drag {
             if !ui.input(|i| i.modifiers.shift) {
                 self.selected.clear();
             }
@@ -618,7 +764,12 @@ impl GraphCanvas {
                 self.box_start = None;
             }
         }
-        if response.drag_started_by(egui::PointerButton::Primary) && !card_under && !pan_active {
+        if response.drag_started_by(egui::PointerButton::Primary)
+            && !card_under
+            && !pan_active
+            && self.connecting.is_none()
+            && !cancel_wire
+        {
             self.box_start = pointer;
             self.box_base = if ui.input(|i| i.modifiers.shift) {
                 self.selected.clone()
@@ -657,6 +808,8 @@ impl GraphCanvas {
         let mut to_connect = None;
         let mut to_disconnect = None;
         let mut to_insert: Option<(NodeId, NodeId, String, Pos2)> = None;
+        // Reuse one buffer for visible wire parameter lookups.
+        let mut display_key = String::new();
         for n in &p.graph.nodes {
             for (key, from) in &n.inputs {
                 if let (Some(source_index), Some(index)) = (
@@ -671,11 +824,10 @@ impl GraphCanvas {
                     }
                     let selected = self.selected.contains(&n.id) || self.selected.contains(from);
                     // Per-input wire display (Grasshopper: Default / Faint / Hidden).
-                    let display = n
-                        .params
-                        .get(&format!("{}{key}", nodes::data_tree::WIRE_PREFIX))
-                        .copied()
-                        .unwrap_or(0.);
+                    display_key.clear();
+                    display_key.push_str(nodes::data_tree::WIRE_PREFIX);
+                    display_key.push_str(key);
+                    let display = n.params.get(display_key.as_str()).copied().unwrap_or(0.);
                     if display == 2. && !selected {
                         continue;
                     }
@@ -689,7 +841,7 @@ impl GraphCanvas {
                     let shape = evaluation
                         .and_then(|e| e.outputs.get(from))
                         .and_then(|r| r.as_ref().ok())
-                        .map(data_view::shape_of);
+                        .map(WireStyle::of);
                     let color = if display == 1. && !selected {
                         color.gamma_multiply(0.35)
                     } else {
@@ -705,13 +857,21 @@ impl GraphCanvas {
                         if pos.distance(mid) < 14. {
                             painter.circle_stroke(mid, 6., Stroke::new(1.4_f32, theme::teal()));
                             painter.circle_filled(mid, 2., theme::teal());
-                            let hit = ui
-                                .interact(
-                                    Rect::from_center_size(mid, egui::vec2(18., 18.)),
-                                    Id::new(("wire_dot", n.id, key.as_str())),
-                                    Sense::click(),
-                                )
-                                .on_hover_text("クリックで中継点（リルート点）を置く");
+                            let hit = ui.interact(
+                                Rect::from_center_size(mid, egui::vec2(18., 18.)),
+                                Id::new(("wire_dot", n.id, key.as_str())),
+                                Sense::click(),
+                            );
+                            hit.context_menu(|ui| {
+                                if ui.button("値のプローブを固定").clicked() {
+                                    self.probe_source = Some(*from);
+                                    ui.close();
+                                }
+                            });
+                            let hit = hit.on_hover_ui(|ui| {
+                                ui.label("クリックで中継点 · 右クリックでプローブを固定");
+                                show_probe_result(ui, evaluation, stale, *from);
+                            });
                             if hit.clicked() {
                                 to_insert = Some((*from, n.id, key.clone(), mid));
                             }
@@ -720,6 +880,23 @@ impl GraphCanvas {
                 }
             }
         }
+        // The source snapshot belongs to the gesture already in progress, not
+        // an output that might be clicked later during this frame's card loop.
+        let active_source = self
+            .connecting
+            .and_then(|id| self.node_indices.get(id))
+            .map(|index| &p.graph.nodes[index])
+            .map(|node| (node.id, node.kind.spec().output));
+        let blocked = active_source.map_or_else(BTreeSet::new, |(id, _)| {
+            wire_ancestors(&p.graph, &self.node_indices, id)
+        });
+        let wire_target = if !over_map && !pan_active {
+            active_source.and_then(|(_, source)| {
+                pointer.and_then(|pos| nearest_wire_target(p, rect, pos, source, &blocked))
+            })
+        } else {
+            None
+        };
         // Avoid cloning invisible nodes, including potentially large script strings.
         let cards: Vec<_> = p
             .graph
@@ -802,7 +979,12 @@ impl GraphCanvas {
                 body.on_hover_text("リルート点 · ドラッグで移動 · Delete で削除");
                 let linked = n.inputs.contains_key("value");
                 let ip = input_pos(n, 0, rect, p.pan, p.zoom);
-                let port_col = theme::port_color(nodes::model::DataType::Any);
+                let can = active_source.map(|_| !blocked.contains(&n.id));
+                let port_col = match can {
+                    Some(true) => theme::teal(),
+                    Some(false) => theme::muted(),
+                    None => theme::port_color(DataType::Any),
+                };
                 melt::port_marker(
                     &painter,
                     ip,
@@ -817,10 +999,10 @@ impl GraphCanvas {
                     Id::new(("in", n.id, "value")),
                     Sense::click_and_drag(),
                 );
-                if !over_map
-                    && (pr.clicked() || pr.hovered() && ui.input(|i| i.pointer.primary_released()))
-                    && self.connecting.is_some()
-                {
+                if can == Some(true) {
+                    painter.circle_stroke(ip, 8. * p.zoom, Stroke::new(1.4_f32, theme::teal()));
+                }
+                if !over_map && !self.wire_drag && pr.clicked() && active_source.is_some() {
                     to_connect = self.connecting.take().map(|from| (from, n.id, "value"));
                 }
                 if pr.secondary_clicked() && linked && !over_map {
@@ -841,10 +1023,10 @@ impl GraphCanvas {
                     Id::new(("out", n.id)),
                     Sense::click_and_drag(),
                 );
-                if !over_map && (or.clicked() || or.drag_started()) {
+                if !over_map && !cancel_wire && (or.clicked() || or.drag_started()) {
                     self.connecting = Some(n.id);
                 }
-                if !over_map && or.drag_started() {
+                if !over_map && !cancel_wire && or.drag_started() {
                     self.wire_drag = true;
                 }
                 continue;
@@ -1077,11 +1259,9 @@ impl GraphCanvas {
             for (index, spec) in n.kind.spec().inputs.iter().enumerate() {
                 let ip = input_pos(n, index, rect, p.pan, p.zoom);
                 let linked = n.inputs.contains_key(spec.key);
-                let can = self
-                    .connecting
-                    .and_then(|id| self.node_indices.get(id))
-                    .map(|i| &p.graph.nodes[i])
-                    .map(|v| v.id != n.id && spec.kind.accepts(v.kind.spec().output));
+                let status =
+                    active_source.map(|(_, source)| wire_status(source, &blocked, n.id, spec));
+                let can = status.map(|status| status == WireStatus::Compatible);
                 let port_col = if can == Some(false) {
                     theme::muted()
                 } else if can == Some(true) {
@@ -1109,10 +1289,7 @@ impl GraphCanvas {
                     Id::new(("in", n.id, spec.key)),
                     Sense::click_and_drag(),
                 );
-                if !over_map
-                    && (pr.clicked() || pr.hovered() && ui.input(|i| i.pointer.primary_released()))
-                    && self.connecting.is_some()
-                {
+                if !over_map && !self.wire_drag && pr.clicked() && active_source.is_some() {
                     to_connect = self.connecting.take().map(|from| (from, n.id, spec.key));
                 }
                 if !over_map {
@@ -1129,12 +1306,11 @@ impl GraphCanvas {
                     "{} · {}{}{}",
                     spec.label,
                     spec.kind.label(),
-                    if can == Some(false) {
-                        "\n現在の出力と型が合わないか、同じノードです。"
-                    } else if can == Some(true) {
-                        "\n接続候補（循環の有無は接続時に確認）"
-                    } else {
-                        ""
+                    match status {
+                        Some(WireStatus::Compatible) => "\n接続できます",
+                        Some(WireStatus::Cycle) => "\n循環する接続はできません。",
+                        Some(WireStatus::TypeMismatch) => "\n入力と出力の型が合いません。",
+                        None => "",
                     },
                     if linked {
                         "\n右クリックで切断"
@@ -1251,24 +1427,29 @@ impl GraphCanvas {
                 Id::new(("out", n.id)),
                 Sense::click_and_drag(),
             );
-            if !over_map && (or.clicked() || or.drag_started()) {
+            if !over_map && !cancel_wire && (or.clicked() || or.drag_started()) {
                 self.connecting = Some(n.id);
             }
-            if !over_map && or.drag_started() {
+            if !over_map && !cancel_wire && or.drag_started() {
                 self.wire_drag = true;
             }
-            let shape = evaluation
-                .and_then(|e| e.outputs.get(&n.id))
-                .and_then(|r| r.as_ref().ok())
-                .map(data_view::shape_of);
-            or.on_hover_text(format!(
-                "{}の出力 · {}{}",
-                n.name,
-                n.kind.spec().output.label(),
-                shape
-                    .map(|s| format!("\n形: {}", s.describe()))
-                    .unwrap_or_default()
-            ));
+            if !over_map {
+                or.context_menu(|ui| {
+                    if ui.button("値のプローブを固定").clicked() {
+                        self.probe_source = Some(n.id);
+                        ui.close();
+                    }
+                });
+            }
+            or.on_hover_ui(|ui| {
+                ui.label(format!(
+                    "{}の出力 · {}",
+                    n.name,
+                    n.kind.spec().output.label()
+                ));
+                show_probe_result(ui, evaluation, stale, n.id);
+                ui.label(theme::small("右クリックでプローブを固定"));
+            });
             let text = if stale {
                 "更新中".to_owned()
             } else if n.off {
@@ -1308,6 +1489,26 @@ impl GraphCanvas {
                 .on_hover_text(message);
             }
         }
+        // egui captures the pointer for the output widget during a drag, so
+        // Response::hovered on the target is not a reliable release test.
+        if self.wire_drag && !ui.input(|i| i.pointer.primary_down()) {
+            self.wire_drag = false;
+            if let Some(from) = self.connecting.take()
+                && ui.input(|i| i.pointer.primary_released())
+                && !pan_active
+                && !over_map
+            {
+                if let Some(target) = wire_target {
+                    if target.status == WireStatus::Compatible {
+                        to_connect = Some((from, target.node, target.key));
+                    } else {
+                        out.error = Some(target.status.message().into());
+                    }
+                } else if !card_under && let Some(at) = pointer.filter(|pos| rect.contains(*pos)) {
+                    out.drop_wire = Some((from, to_world(at, rect, p.pan, p.zoom)));
+                }
+            }
+        }
         if let Some((from, to, key)) = to_connect
             && let Err(e) = p.graph.connect(from, to, key)
         {
@@ -1319,45 +1520,45 @@ impl GraphCanvas {
         if let Some((from, to, key, at)) = to_insert {
             let world = to_world(at, rect, p.pan, p.zoom);
             let position = [world[0] - DOT_W / 2., world[1] - DOT_H / 2.];
-            match p.graph.add(NodeKind::Reroute, position) {
-                Ok(id) => {
-                    let linked = p
-                        .graph
-                        .connect(from, id, "value")
-                        .and_then(|()| p.graph.connect(id, to, &key));
-                    match linked {
-                        Ok(()) => self.select_only(id),
-                        Err(e) => {
-                            p.graph.nodes.retain(|m| m.id != id);
-                            out.error = Some(e);
-                        }
-                    }
-                }
+            match insert_reroute(&mut p.graph, from, to, &key, position) {
+                Ok(id) => self.select_only(id),
                 Err(e) => out.error = Some(e),
-            }
-        }
-        // A wire released on empty canvas (not on a port or a card) opens the node search,
-        // and the chosen node gets connected to the wire's source.
-        if self.wire_drag && !ui.input(|i| i.pointer.primary_down()) {
-            self.wire_drag = false;
-            let source = self.connecting.take();
-            if !card_under
-                && let Some(at) = pointer.filter(|pos| rect.contains(*pos))
-                && let Some(from) = source
-            {
-                out.drop_wire = Some((from, to_world(at, rect, p.pan, p.zoom)));
             }
         }
         if let (Some(id), Some(pointer)) = (self.connecting, pointer)
             && let Some(index) = self.node_indices.get(id)
         {
             let n = &p.graph.nodes[index];
+            let target = wire_target.filter(|_| active_source.is_some_and(|(from, _)| from == id));
+            let end = target.map_or(pointer, |target| target.position);
+            let color = target.map_or_else(theme::teal, |target| {
+                if target.status == WireStatus::Compatible {
+                    theme::teal()
+                } else {
+                    theme::error()
+                }
+            });
             bezier(
                 &painter,
                 output_pos(n, rect, p.pan, p.zoom),
-                pointer,
-                Stroke::new(2_f32, theme::teal()),
+                end,
+                Stroke::new(2_f32, color),
             );
+            if let Some(target) = target {
+                painter.circle_stroke(end, 10., Stroke::new(2_f32, color));
+                let hint = if target.status == WireStatus::Compatible && target.linked {
+                    "接続を置き換えます"
+                } else {
+                    target.status.message()
+                };
+                painter.text(
+                    end + egui::vec2(12., 12.),
+                    Align2::LEFT_TOP,
+                    hint,
+                    FontId::proportional(12.),
+                    color,
+                );
+            }
             painter.text(
                 pointer + egui::vec2(12., -10.),
                 Align2::LEFT_BOTTOM,
@@ -1365,10 +1566,6 @@ impl GraphCanvas {
                 FontId::proportional(12.),
                 theme::port_color(n.kind.spec().output),
             );
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.connecting = None;
-            self.box_start = None;
         }
         if !ui.input(|i| i.pointer.primary_down()) {
             self.dragging = None;
@@ -1403,8 +1600,8 @@ impl GraphCanvas {
                     if melt::tool_button(
                         ui,
                         melt::Tool::Open,
-                        "サンプルを開く",
-                        "作品例から始める",
+                        "作品例を開く",
+                        "できあがった作品例から始める",
                         false,
                         true,
                     )
@@ -1414,16 +1611,25 @@ impl GraphCanvas {
                     }
                 },
             );
-            painter.text(
-                rect.center() + egui::vec2(0., 44.),
-                Align2::CENTER_CENTER,
-                "Tab・ダブルクリック・? でノードを検索（例: 円 / circle / twist）",
-                FontId::proportional(12.),
-                theme::muted(),
-            );
+            for (i, line) in [
+                "1  Tab を押してノードを探して置く（例: 円）",
+                "2  右の丸から次の左の丸へドラッグしてつなぐ",
+                "3  Ctrl+S で保存。形ができたら「書き出し」",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                painter.text(
+                    rect.center() + egui::vec2(0., 48. + 20. * i as f32),
+                    Align2::CENTER_CENTER,
+                    line,
+                    FontId::proportional(12.5),
+                    theme::muted(),
+                );
+            }
         }
         let hint = if self.connecting.is_some() {
-            "入力の丸をクリックして接続  ·  Esc で中止  ·  空いた所で離すと検索して追加"
+            "入力へドラッグして接続  ·  Esc で中止  ·  空いた所で離すと検索して追加"
         } else {
             "ドラッグで移動  ·  ホイールで拡大  ·  中ボタンでパン  ·  線: 細=1個  二重=リスト  点線=ツリー  ·  ? でノード検索"
         };
@@ -1452,6 +1658,24 @@ impl GraphCanvas {
         );
         if let Some(map) = map_rect {
             self.draw_minimap(ui, &painter, p, rect, map);
+        }
+        if let Some(id) = self.probe_source {
+            if let Some(node) = p.graph.node(id) {
+                let mut open = true;
+                egui::Window::new("固定プローブ")
+                    .id(Id::new("canvas_data_probe"))
+                    .open(&mut open)
+                    .default_width(280.)
+                    .show(ui.ctx(), |ui| {
+                        ui.label(&node.name);
+                        show_probe_result(ui, evaluation, stale, id);
+                    });
+                if !open {
+                    self.probe_source = None;
+                }
+            } else {
+                self.probe_source = None;
+            }
         }
         out
     }
@@ -1679,7 +1903,7 @@ impl GraphCanvas {
             painter.rect_stroke(
                 nr,
                 6,
-                Stroke::new(1_f32, Color32::from_rgb(226, 206, 140)),
+                Stroke::new(1_f32, theme::note_border()),
                 egui::StrokeKind::Inside,
             );
             if editing {
@@ -1747,6 +1971,22 @@ impl GraphCanvas {
     }
 }
 
+fn show_probe_result(ui: &mut egui::Ui, evaluation: Option<&Evaluation>, stale: bool, id: NodeId) {
+    if stale {
+        ui.label(theme::small("更新中 · 最新の値を待っています"));
+        return;
+    }
+    match evaluation.and_then(|evaluation| evaluation.outputs.get(&id)) {
+        Some(Ok(tree)) => data_view::show_probe(ui, tree),
+        Some(Err(message)) => {
+            ui.colored_label(theme::error(), short(message, 96));
+        }
+        None => {
+            ui.label(theme::small("未計算"));
+        }
+    }
+}
+
 /// First `max` characters of `text`, with an ellipsis when cut.
 fn short(text: &str, max: usize) -> String {
     let mut out: String = text.chars().take(max).collect();
@@ -1779,20 +2019,20 @@ fn wire_bounds(a: Pos2, b: Pos2) -> Rect {
     Rect::from_two_pos(a, b).expand2(egui::vec2(165., 8.))
 }
 
-fn cubic(a: Pos2, b: Pos2, samples: usize) -> Vec<Pos2> {
+// The renderer uses 41 fixed samples. Keep them on the stack rather than
+// allocating a Vec for every visible dashed or empty wire on every frame.
+fn cubic<const N: usize>(a: Pos2, b: Pos2) -> [Pos2; N] {
     let handle = ((b.x - a.x).abs() * 0.5).clamp(40., 160.);
     let (p0, p1, p2, p3) = (a, a + Vec2::new(handle, 0.), b - Vec2::new(handle, 0.), b);
-    (0..=samples)
-        .map(|i| {
-            let t = i as f32 / samples.max(1) as f32;
-            let u = 1. - t;
-            let v = p0.to_vec2() * (u * u * u)
-                + p1.to_vec2() * (3. * u * u * t)
-                + p2.to_vec2() * (3. * u * t * t)
-                + p3.to_vec2() * (t * t * t);
-            v.to_pos2()
-        })
-        .collect()
+    std::array::from_fn(|i| {
+        let t = i as f32 / N.saturating_sub(1).max(1) as f32;
+        let u = 1. - t;
+        let v = p0.to_vec2() * (u * u * u)
+            + p1.to_vec2() * (3. * u * u * t)
+            + p2.to_vec2() * (3. * u * t * t)
+            + p3.to_vec2() * (t * t * t);
+        v.to_pos2()
+    })
 }
 
 /// Parametric interval of a line segment inside the clip rectangle.
@@ -1928,13 +2168,38 @@ fn port_menu(ui: &mut egui::Ui, node: &mut Node, key: &str, linked: bool) -> boo
     cut
 }
 
+/// The wire only needs a category, not exact item counts. In particular,
+/// a multi-branch tree is dashed even if all of its branches are empty.
+/// Do not visit every branch for every visible outgoing wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WireStyle {
+    Empty,
+    Item,
+    List,
+    Tree,
+}
+
+impl WireStyle {
+    fn of(tree: &nodes::model::Tree) -> Self {
+        match tree.branches.len() {
+            0 => Self::Empty,
+            1 => match tree.branches.values().next().map_or(0, Vec::len) {
+                0 => Self::Empty,
+                1 => Self::Item,
+                _ => Self::List,
+            },
+            _ => Self::Tree,
+        }
+    }
+}
+
 /// A wire styled by the shape of the data flowing through it:
 /// one item = thin solid, list = double line, tree = dashed, empty = thin grey dots.
 fn wire(
     painter: &egui::Painter,
     a: Pos2,
     b: Pos2,
-    shape: Option<DataShape>,
+    shape: Option<WireStyle>,
     color: Color32,
     selected: bool,
     zoom: f32,
@@ -1947,12 +2212,12 @@ fn wire(
         1.7_f32
     };
     match shape {
-        Some(DataShape::List(_)) => {
+        Some(WireStyle::List) => {
             bezier(painter, a, b, Stroke::new(w + 2.8, color));
             bezier(painter, a, b, Stroke::new(1.3_f32, theme::canvas_bg()));
         }
-        Some(DataShape::Tree { .. }) => {
-            let points = cubic(a, b, 40);
+        Some(WireStyle::Tree) => {
+            let points = cubic::<41>(a, b);
             painter.extend(dashed_wire_shapes(
                 &points,
                 painter.clip_rect(),
@@ -1961,8 +2226,8 @@ fn wire(
                 5. * zoom.max(0.5),
             ));
         }
-        Some(DataShape::Empty) => {
-            let points = cubic(a, b, 40);
+        Some(WireStyle::Empty) => {
+            let points = cubic::<41>(a, b);
             painter.extend(dashed_wire_shapes(
                 &points,
                 painter.clip_rect(),
@@ -1990,6 +2255,80 @@ fn bezier(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
 #[cfg(test)]
 mod premium_tests {
     use super::*;
+
+    #[test]
+    fn wire_candidates_reject_ancestors_and_type_mismatches() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let middle = graph.add(NodeKind::Add, [260., 0.]).unwrap();
+        let end = graph.add(NodeKind::Add, [520., 0.]).unwrap();
+        let other = graph.add(NodeKind::Add, [780., 0.]).unwrap();
+        graph.connect(source, middle, "a").unwrap();
+        graph.connect(middle, end, "a").unwrap();
+        let mut indices = NodeIndices::default();
+        indices.update(&graph.nodes);
+        let blocked = wire_ancestors(&graph, &indices, end);
+        assert_eq!(blocked, BTreeSet::from([source, middle, end]));
+        let number_input = &NodeKind::Add.spec().inputs[0];
+        assert_eq!(
+            wire_status(DataType::Number, &blocked, middle, number_input),
+            WireStatus::Cycle
+        );
+        assert_eq!(
+            wire_status(DataType::Mesh, &blocked, other, number_input),
+            WireStatus::TypeMismatch
+        );
+        assert_eq!(
+            wire_status(DataType::Number, &blocked, other, number_input),
+            WireStatus::Compatible
+        );
+    }
+
+    #[test]
+    fn wire_target_is_screen_space_nearest_and_stable() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Sphere, [0., 0.]).unwrap();
+        let first = graph.add(NodeKind::Add, [300., 0.]).unwrap();
+        let second = graph.add(NodeKind::Reroute, [302., 44.]).unwrap();
+        let mut p = Project::new("wire targeting", graph);
+        p.pan = [0., 0.];
+        p.zoom = 1.;
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(700., 400.));
+        let point = input_pos(p.graph.node(first).unwrap(), 0, rect, p.pan, p.zoom);
+        let blocked = BTreeSet::from([source]);
+        let find = |p: &Project, pos| nearest_wire_target(p, rect, pos, DataType::Mesh, &blocked);
+        let target = find(&p, point).unwrap();
+        assert_eq!(target.node, first);
+        assert_eq!(target.key, "a");
+        assert_eq!(target.status, WireStatus::TypeMismatch);
+        // The compatible relay two points away must not steal the invalid socket.
+        let point = input_pos(p.graph.node(second).unwrap(), 0, rect, p.pan, p.zoom);
+        assert_eq!(find(&p, point).unwrap().node, second);
+        p.graph.nodes.reverse();
+        assert_eq!(find(&p, point).unwrap().node, second);
+        assert!(find(&p, egui::pos2(-1., 20.)).is_none());
+        assert!(find(&p, egui::pos2(650., 350.)).is_none());
+    }
+
+    #[test]
+    fn reroute_insertion_keeps_edge_and_id_on_failure() {
+        let mut graph = Graph::default();
+        let from = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let to = graph.add(NodeKind::Add, [400., 0.]).unwrap();
+        graph.connect(from, to, "a").unwrap();
+        let before = graph.clone();
+        assert!(insert_reroute(&mut graph, from, to, "b", [200., 0.]).is_err());
+        assert_eq!(graph, before);
+        assert!(insert_reroute(&mut graph, from, to, "a", [f32::NAN, 0.]).is_err());
+        assert_eq!(graph, before);
+        let relay = insert_reroute(&mut graph, from, to, "a", [200., 0.]).unwrap();
+        assert_eq!(graph.node(relay).unwrap().inputs.get("value"), Some(&from));
+        assert_eq!(graph.node(to).unwrap().inputs.get("a"), Some(&relay));
+        assert!(graph.validate().is_ok());
+        let before = graph.clone();
+        assert!(insert_reroute(&mut graph, from, to, "a", [220., 0.]).is_err());
+        assert_eq!(graph, before);
+    }
 
     #[test]
     fn mixed_card_and_reroute_alignment_uses_visible_bounds() {
@@ -2029,6 +2368,7 @@ mod premium_tests {
         let mut canvas = GraphCanvas {
             selected: BTreeSet::from([kept, removed]),
             connecting: Some(removed),
+            probe_source: Some(kept),
             dragging: Some(kept),
             wire_drag: true,
             box_start: Some(Pos2::ZERO),
@@ -2044,6 +2384,7 @@ mod premium_tests {
         canvas.restore_graph(&graph);
         assert_eq!(canvas.selected, BTreeSet::from([kept]));
         assert!(canvas.connecting.is_none());
+        assert!(canvas.probe_source.is_none());
         assert!(canvas.dragging.is_none());
         assert!(!canvas.wire_drag);
         assert!(canvas.box_start.is_none());
@@ -2078,13 +2419,50 @@ mod premium_tests {
     }
 
     #[test]
+    fn wire_style_matches_full_data_shape() {
+        use crate::data_view::DataShape;
+        use nodes::model::{Tree, Value};
+
+        for branches in 0..=8 {
+            for items in 0..=4 {
+                let mut tree = Tree::default();
+                for path in 0..branches {
+                    tree.branches
+                        .insert(vec![path], vec![Value::Number(1.); items]);
+                }
+                let expected = match data_view::shape_of(&tree) {
+                    DataShape::Empty => WireStyle::Empty,
+                    DataShape::Item => WireStyle::Item,
+                    DataShape::List(_) => WireStyle::List,
+                    DataShape::Tree { .. } => WireStyle::Tree,
+                };
+                assert_eq!(WireStyle::of(&tree), expected);
+            }
+        }
+        let mut mixed = Tree::default();
+        mixed.branches.insert(vec![0], vec![]);
+        mixed.branches.insert(vec![1], vec![Value::Number(2.)]);
+        assert_eq!(WireStyle::of(&mixed), WireStyle::Tree);
+    }
+
+    #[test]
+    fn cubic_samples_preserve_endpoints() {
+        let a = egui::pos2(-300., 12.);
+        let b = egui::pos2(450., 70.);
+        let samples = cubic::<41>(a, b);
+        assert_eq!(samples.len(), 41);
+        assert_eq!(samples[0], a);
+        assert_eq!(samples[40], b);
+    }
+
+    #[test]
     fn wire_culling_preserves_reverse_and_crossing_curves() {
         for (a, b) in [
             (egui::pos2(500., 100.), egui::pos2(-500., 400.)),
             (egui::pos2(-900., -10.), egui::pos2(900., 10.)),
         ] {
             let bounds = wire_bounds(a, b);
-            assert!(cubic(a, b, 80).iter().all(|p| bounds.contains(*p)));
+            assert!(cubic::<81>(a, b).iter().all(|p| bounds.contains(*p)));
         }
     }
 
@@ -2092,7 +2470,7 @@ mod premium_tests {
     fn dashed_wire_keeps_the_pattern_when_crossing_the_clip() {
         let stroke = Stroke::new(2.0_f32, Color32::WHITE);
         let clip = Rect::from_min_max(egui::pos2(-40., -40.), egui::pos2(220., 120.));
-        let mut path = cubic(egui::pos2(-550., -90.), egui::pos2(580., 210.), 40);
+        let mut path = cubic::<41>(egui::pos2(-550., -90.), egui::pos2(580., 210.));
         for _ in 0..2 {
             let visible_inside = |shape| match shape {
                 Shape::LineSegment { points, .. } if points.iter().all(|p| clip.contains(*p)) => {
@@ -2121,14 +2499,14 @@ mod premium_tests {
     fn dashed_wire_shape_count_depends_on_visible_length() {
         let stroke = Stroke::new(1.2_f32, Color32::WHITE);
         let clip = Rect::from_min_max(Pos2::ZERO, egui::pos2(800., 600.));
-        let path = cubic(egui::pos2(-1e6, 300.), egui::pos2(1e6, 300.), 40);
+        let path = cubic::<41>(egui::pos2(-1e6, 300.), egui::pos2(1e6, 300.));
         let shapes = dashed_wire_shapes(&path, clip, stroke, 3., 4.);
         assert!(
             (110..120).contains(&shapes.len()),
             "{} shapes",
             shapes.len()
         );
-        let offscreen = cubic(egui::pos2(-1e6, -30.), egui::pos2(1e6, -30.), 40);
+        let offscreen = cubic::<41>(egui::pos2(-1e6, -30.), egui::pos2(1e6, -30.));
         assert!(dashed_wire_shapes(&offscreen, clip, stroke, 3., 4.).is_empty());
     }
 
