@@ -2210,9 +2210,13 @@ impl NodesApp {
             crate::script_ui::expression_editor(ui, &mut self.project.graph, id);
         }
         if nodes::optimization_nodes::default_expression(node.kind).is_some() {
-            ui.label(theme::small("最適化: x は探索変数。反復: x は前回の値、y は反復番号。"));
+            ui.label(theme::small(
+                "最適化: x は探索変数。反復: x は前回の値、y は反復番号。",
+            ));
             if let Some(n) = self.project.graph.node_mut(id) {
-                ui.add(egui::TextEdit::singleline(&mut n.script).char_limit(nodes::expr::MAX_EXPR_LEN));
+                ui.add(
+                    egui::TextEdit::singleline(&mut n.script).char_limit(nodes::expr::MAX_EXPR_LEN),
+                );
                 if let Err(err) = nodes::expr::parse(&n.script) {
                     ui.label(theme::small(err));
                 }

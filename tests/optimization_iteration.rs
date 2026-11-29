@@ -7,7 +7,8 @@ use nodes::{
 fn add(g: &mut Graph, kind: NodeKind, settings: &[(&str, f64)], formula: &str) -> NodeId {
     let id = g.add(kind, [0., 0.]).unwrap();
     let n = g.node_mut(id).unwrap();
-    n.params.extend(settings.iter().map(|(k, v)| (k.to_string(), *v)));
+    n.params
+        .extend(settings.iter().map(|(k, v)| (k.to_string(), *v)));
     if !formula.is_empty() {
         n.script = formula.into();
     }
@@ -17,7 +18,12 @@ fn add(g: &mut Graph, kind: NodeKind, settings: &[(&str, f64)], formula: &str) -
 #[test]
 fn quadratic_search_and_projected_gradient() {
     let mut g = Graph::default();
-    let grid = add(&mut g, NodeKind::OptGridSearch, &[("steps", 21.)], "(x - 3)^2");
+    let grid = add(
+        &mut g,
+        NodeKind::OptGridSearch,
+        &[("steps", 21.)],
+        "(x - 3)^2",
+    );
     let grad = add(&mut g, NodeKind::OptGradientDescent, &[], "(x - 3)^2");
     let edge = add(&mut g, NodeKind::OptGradientDescent, &[], "(x - 20)^2");
     let anneal = add(
@@ -28,7 +34,11 @@ fn quadratic_search_and_projected_gradient() {
     );
     let a = Evaluator::default().evaluate(&g, &|| false);
     let b = Evaluator::default().evaluate(&g, &|| false);
-    let value = |id| a.outputs[&id].as_ref().unwrap().branches[&vec![0]][0].number().unwrap();
+    let value = |id| {
+        a.outputs[&id].as_ref().unwrap().branches[&vec![0]][0]
+            .number()
+            .unwrap()
+    };
     assert_eq!(value(grid), 3.);
     assert!((value(grad) - 3.).abs() < 1e-5);
     assert_eq!(value(edge), 10.);
@@ -44,7 +54,11 @@ fn loop_convergence_error_and_expression_cache_invalidation() {
     let fail = add(&mut g, NodeKind::IterationUntil, &[("steps", 4.)], "x + 1");
     let mut engine = Evaluator::default();
     let first = engine.evaluate(&g, &|| false);
-    let value = |id| first.outputs[&id].as_ref().unwrap().branches[&vec![0]][0].number().unwrap();
+    let value = |id| {
+        first.outputs[&id].as_ref().unwrap().branches[&vec![0]][0]
+            .number()
+            .unwrap()
+    };
     assert_eq!(value(repeat), 6.);
     assert!((value(until) - 2.).abs() < 1e-6);
     assert!(first.outputs[&fail].is_err());
@@ -59,8 +73,18 @@ fn loop_convergence_error_and_expression_cache_invalidation() {
 #[test]
 fn pareto_retains_tradeoffs_and_rejects_mismatched_lengths() {
     let mut g = Graph::default();
-    let a = add(&mut g, NodeKind::Range, &[("start", 0.), ("end", 3.), ("count", 4.)], "");
-    let b = add(&mut g, NodeKind::Range, &[("start", 0.), ("end", 3.), ("count", 4.)], "");
+    let a = add(
+        &mut g,
+        NodeKind::Range,
+        &[("start", 0.), ("end", 3.), ("count", 4.)],
+        "",
+    );
+    let b = add(
+        &mut g,
+        NodeKind::Range,
+        &[("start", 0.), ("end", 3.), ("count", 4.)],
+        "",
+    );
     let p = add(&mut g, NodeKind::OptParetoIndices, &[], "");
     g.connect(a, p, "a").unwrap();
     g.connect(b, p, "b").unwrap();
@@ -77,10 +101,13 @@ fn pareto_retains_tradeoffs_and_rejects_mismatched_lengths() {
 fn editable_example_evaluates() {
     let project: Project = serde_json::from_str(include_str!(
         "../examples/optimization/01-bounded-search.morph"
-    )).unwrap();
+    ))
+    .unwrap();
     project.validate().unwrap();
     let result = Evaluator::default().evaluate(&project.graph, &|| false);
     assert!(result.outputs.values().all(Result::is_ok));
-    let value = result.outputs[&0].as_ref().unwrap().branches[&vec![0]][0].number().unwrap();
+    let value = result.outputs[&0].as_ref().unwrap().branches[&vec![0]][0]
+        .number()
+        .unwrap();
     assert!((value - 3.).abs() < 1e-5);
 }

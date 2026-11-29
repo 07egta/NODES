@@ -309,10 +309,18 @@ fn pareto(inputs: &[Tree], budget: &Budget<'_>) -> Result<Tree, String> {
         budget.check()?;
         let x = a.number()?;
         let y = b.number()?;
-        pairs.push((if x == 0. { 0. } else { x }, if y == 0. { 0. } else { y }, index));
+        pairs.push((
+            if x == 0. { 0. } else { x },
+            if y == 0. { 0. } else { y },
+            index,
+        ));
     }
     // O(n log n) sweep. Equal objective vectors are all retained.
-    pairs.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+    pairs.sort_unstable_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then(a.1.total_cmp(&b.1))
+            .then(a.2.cmp(&b.2))
+    });
     budget.check()?;
     let mut keep = Vec::new();
     let mut best_y = f64::INFINITY;

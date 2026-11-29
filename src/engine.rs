@@ -379,9 +379,11 @@ impl Evaluator {
                     continue;
                 }
                 retained = retained.saturating_add(weight);
-                if result.as_ref().err().is_some_and(|e| {
-                    e.contains(crate::optimization_nodes::TIMEOUT_ERROR)
-                }) {
+                if result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|e| e.contains(crate::optimization_nodes::TIMEOUT_ERROR))
+                {
                     // Wall-clock failures are not deterministic for identical inputs.
                     self.remove_cached(id);
                 } else if !is_cached && let Some(key) = slot.key {
@@ -531,7 +533,10 @@ pub(crate) fn evaluate_node(
 ) -> Result<Tree, String> {
     let inputs = node_inputs(node, outputs, cancel)?;
     if crate::optimization_nodes::is_kind(node.kind) {
-        return checked_tree(crate::optimization_nodes::run(node, &inputs, cancel)?, cancel);
+        return checked_tree(
+            crate::optimization_nodes::run(node, &inputs, cancel)?,
+            cancel,
+        );
     }
     if crate::data_tree_nodes::is_tree_kind(node.kind) {
         return checked_tree(
