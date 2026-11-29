@@ -185,13 +185,11 @@ impl WorkspaceMode {
         if screenshot {
             return Self::Advanced;
         }
-        saved
-            .and_then(Self::from_key)
-            .unwrap_or(if normal_launch {
-                Self::Easy
-            } else {
-                Self::Advanced
-            })
+        saved.and_then(Self::from_key).unwrap_or(if normal_launch {
+            Self::Easy
+        } else {
+            Self::Advanced
+        })
     }
 
     fn panels(self) -> (bool, bool) {
@@ -1405,7 +1403,8 @@ impl NodesApp {
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::PageDown)) {
                 self.select_adjacent_node(true);
-            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::PageUp)) {
+            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::PageUp))
+            {
                 self.select_adjacent_node(false);
             }
             // Space tapped over the canvas (Space + drag still pans; see node_shelf.rs).
@@ -3597,7 +3596,11 @@ fn adjacent_node(graph: &Graph, current: Option<NodeId>, forward: bool) -> Optio
     let next = match (index, forward) {
         (Some(i), true) => (i + 1) % len,
         (Some(i), false) => {
-            if i == 0 { len - 1 } else { i - 1 }
+            if i == 0 {
+                len - 1
+            } else {
+                i - 1
+            }
         }
         (None, true) => 0,
         (None, false) => len - 1,
