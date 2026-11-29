@@ -359,7 +359,11 @@ impl Cage {
                     add(add(point(e.0), point(e.1)), fsum),
                     1. / (2 + fs.len()) as f64,
                 );
-                edge_pts.push(add(scale(smooth, 1. - weight), scale(mid, weight)));
+                edge_pts.push(if weight == 0. {
+                    smooth
+                } else {
+                    add(scale(smooth, 1. - weight), scale(mid, weight))
+                });
             }
         }
         kb_stop(stop)?;
@@ -385,7 +389,7 @@ impl Cage {
             kb_stop(stop)?;
             let p = point(v as u32);
             let es = vert_edges.get(v).map(Vec::as_slice).unwrap_or(&[]);
-            // Sort only the three strongest incident tags; ties keep stable edge order.
+            // Track the three strongest incident tags; ties keep stable edge order.
             // The second tag blends smooth/dart -> crease; the third blends crease -> corner.
             let mut strongest = [(0., (0u32, 0u32)); 3];
             for &e in es {
@@ -404,8 +408,15 @@ impl Cage {
             let w2 = strongest[1].0;
             let w3 = strongest[2].0;
             let other = |e: (u32, u32)| if e.0 == v as u32 { e.1 } else { e.0 };
+            let crease_vertex = || {
+                let a = point(other(strongest[0].1));
+                let b = point(other(strongest[1].1));
+                scale(add(add(scale(p, 6.), a), b), 1. / 8.)
+            };
             let q = if w3 == 1. {
                 p
+            } else if w2 == 1. && w3 == 0. {
+                crease_vertex()
             } else {
                 let n = es.len().max(1) as f64;
                 let fs = vert_faces.get(v).map(Vec::as_slice).unwrap_or(&[]);
@@ -421,18 +432,12 @@ impl Cage {
                     }),
                     1. / n,
                 );
-                let smooth = scale(
-                    add(add(favg, scale(ravg, 2.)), scale(p, n - 3.)),
-                    1. / n,
-                );
+                let smooth = scale(add(add(favg, scale(ravg, 2.)), scale(p, n - 3.)), 1. / n);
                 if w2 == 0. {
                     smooth
                 } else {
-                    let a = point(other(strongest[0].1));
-                    let b = point(other(strongest[1].1));
-                    let crease = scale(add(add(scale(p, 6.), a), b), 1. / 8.);
                     add(
-                        add(scale(smooth, 1. - w2), scale(crease, w2 - w3)),
+                        add(scale(smooth, 1. - w2), scale(crease_vertex(), w2 - w3)),
                         scale(p, w3),
                     )
                 }
@@ -524,6 +529,7 @@ impl Cage {
         let mut creases = self.creases.clone();
         let mut semi_sharp = self.semi_sharp.clone();
         for &n in numbers {
+            kb_stop(stop)?;
             let e = edges.get(n).ok_or_else(|| {
                 format!(
                     "辺番号 {n} はありません（0〜{} を指定してください）。",
