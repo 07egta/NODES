@@ -186,7 +186,7 @@ pub struct CanvasOutcome {
     pub add_note_at: Option<[f32; 2]>,
     /// A wire was dropped on empty canvas: the source node and the world position.
     pub drop_wire: Option<(NodeId, [f32; 2])>,
-    /// 「サンプルを開く」 on the empty canvas.
+    /// 「作品例を開く」 on the empty canvas.
     pub open_templates: bool,
 }
 
@@ -213,11 +213,7 @@ fn group_rect(p: &Project, indices: &NodeIndices, members: &[NodeId], rect: Rect
 }
 const NOTE_WIDTH: f32 = 210.0;
 fn note_fill() -> Color32 {
-    if theme::is_dark() {
-        Color32::from_rgb(72, 66, 42)
-    } else {
-        Color32::from_rgb(255, 248, 214)
-    }
+    theme::note_fill()
 }
 
 fn height(node: &Node) -> f32 {
@@ -1403,8 +1399,8 @@ impl GraphCanvas {
                     if melt::tool_button(
                         ui,
                         melt::Tool::Open,
-                        "サンプルを開く",
-                        "作品例から始める",
+                        "作品例を開く",
+                        "できあがった作品例から始める",
                         false,
                         true,
                     )
@@ -1414,13 +1410,22 @@ impl GraphCanvas {
                     }
                 },
             );
-            painter.text(
-                rect.center() + egui::vec2(0., 44.),
-                Align2::CENTER_CENTER,
-                "Tab・ダブルクリック・? でノードを検索（例: 円 / circle / twist）",
-                FontId::proportional(12.),
-                theme::muted(),
-            );
+            for (i, line) in [
+                "1  Tab を押してノードを探して置く（例: 円）",
+                "2  右の丸から次の左の丸へドラッグしてつなぐ",
+                "3  Ctrl+S で保存。形ができたら「書き出し」",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                painter.text(
+                    rect.center() + egui::vec2(0., 48. + 20. * i as f32),
+                    Align2::CENTER_CENTER,
+                    line,
+                    FontId::proportional(12.5),
+                    theme::muted(),
+                );
+            }
         }
         let hint = if self.connecting.is_some() {
             "入力の丸をクリックして接続  ·  Esc で中止  ·  空いた所で離すと検索して追加"
@@ -1679,7 +1684,7 @@ impl GraphCanvas {
             painter.rect_stroke(
                 nr,
                 6,
-                Stroke::new(1_f32, Color32::from_rgb(226, 206, 140)),
+                Stroke::new(1_f32, theme::note_border()),
                 egui::StrokeKind::Inside,
             );
             if editing {

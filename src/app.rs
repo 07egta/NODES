@@ -12,7 +12,7 @@ use crate::{
     ui_polish::{self, Recent},
     viewport::{PreviewItem, Viewport},
 };
-use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, RichText, Sense, Stroke};
+use eframe::egui::{self, Align, FontId, Layout, Rect, RichText, Sense, Stroke};
 use nodes::{
     annotations, cluster,
     diagnostics::{self, DiagnosticReport},
@@ -1352,7 +1352,7 @@ impl NodesApp {
                                 ui.close();
                             }
                             ui.separator();
-                            if ui.button("STL / OBJ 書き出し").clicked() {
+                            if ui.button("書き出し（STL・OBJ・3MF）").clicked() {
                                 self.stl_export.open_dialog();
                                 ui.close();
                             }
@@ -1463,12 +1463,12 @@ impl NodesApp {
                                 }
                             });
                         });
-                        ui.menu_button("作例・ヘルプ", |ui| {
-                            if ui.button("作品例").clicked() {
+                        ui.menu_button("ヘルプ", |ui| {
+                            if ui.button("作品例を開く").clicked() {
                                 self.template_open = true;
                                 ui.close();
                             }
-                            if ui.button("やりながら覚える（3 ステップ）").clicked() {
+                            if ui.button("3ステップで覚える").clicked() {
                                 self.tutorial.start();
                                 ui.close();
                             }
@@ -1476,11 +1476,11 @@ impl NodesApp {
                                 self.help_window.open_index();
                                 ui.close();
                             }
-                            if ui.button("使い方").clicked() {
+                            if ui.button("はじめての使い方").clicked() {
                                 self.help_open = true;
                                 ui.close();
                             }
-                            if ui.button("キー操作一覧").clicked() {
+                            if ui.button("ショートカット一覧").clicked() {
                                 self.shortcuts_open = true;
                                 ui.close();
                             }
@@ -1526,7 +1526,7 @@ impl NodesApp {
                             ui,
                             melt::Tool::Export,
                             "書き出し",
-                            "STL / OBJ 書き出し",
+                            "形をファイルに書き出す（STL・OBJ・3MF）",
                             false,
                             labels,
                         )
@@ -1559,7 +1559,7 @@ impl NodesApp {
                             ui,
                             melt::Tool::Fit,
                             "全体",
-                            "全体表示  F",
+                            "すべてのノードを画面に収める  F",
                             false,
                             wide,
                         )
@@ -1572,7 +1572,7 @@ impl NodesApp {
                             ui,
                             melt::Tool::Diag,
                             "診断",
-                            "エラー原因候補と処理時間",
+                            "エラーの原因と、時間のかかったノードを見る",
                             self.diagnostics_window.open,
                             labels,
                         )
@@ -1584,7 +1584,7 @@ impl NodesApp {
                             ui,
                             melt::Tool::Map,
                             "地図",
-                            "ミニマップの表示切替",
+                            "全体の小さな地図を出す・隠す",
                             !self.canvas.hide_minimap,
                             wide,
                         )
@@ -1596,7 +1596,7 @@ impl NodesApp {
                             ui,
                             melt::Tool::Grid,
                             "格子",
-                            "ドット格子の表示切替",
+                            "背景の点（格子）を出す・隠す",
                             !self.canvas.hide_grid,
                             wide,
                         )
@@ -1616,7 +1616,7 @@ impl NodesApp {
                             ui,
                             melt::Tool::Cube,
                             "3D",
-                            "3D と設定パネル",
+                            "3D プレビューと設定パネルを出す・隠す",
                             self.show_workspace,
                             labels,
                         )
@@ -1628,7 +1628,7 @@ impl NodesApp {
                             ui,
                             melt::Tool::Library,
                             "ライブラリ",
-                            "ノードライブラリ",
+                            "ノード一覧（ライブラリ）を出す・隠す",
                             self.show_library,
                             labels,
                         )
@@ -1653,7 +1653,8 @@ impl NodesApp {
     /// Short compute status for the middle of the top bar.
     fn compute_status(&self, ui: &mut egui::Ui) {
         if self.stale() {
-            ui.label(RichText::new("◌ 計算中…").size(12.).color(theme::muted()));
+            ui.label(RichText::new("◌ 計算中…").size(12.).color(theme::muted()))
+                .on_hover_text("つなぐ・数値を変えると自動で計算し直します");
         } else if let Some(e) = &self.evaluation {
             let errors = e.outputs.values().filter(|r| r.is_err()).count();
             if errors == 0 {
@@ -1661,7 +1662,8 @@ impl NodesApp {
                     RichText::new(format!("● 更新済み · {:.0} ms", e.elapsed_ms))
                         .size(12.)
                         .color(theme::teal()),
-                );
+                )
+                .on_hover_text("最新の状態です。つなぐ・数値を変えると自動で計算し直します");
             } else {
                 let response = ui.label(
                     RichText::new(format!("● {errors} 個のノードにエラー"))
@@ -1699,9 +1701,12 @@ impl NodesApp {
                 )
                 .on_hover_text("日本語・英語で検索。例: 円を作る、Construct Point");
                 ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut self.library_filter, 0, "全て");
-                    ui.selectable_value(&mut self.library_filter, 1, "★");
-                    ui.selectable_value(&mut self.library_filter, 2, "最近");
+                    ui.selectable_value(&mut self.library_filter, 0, "すべて")
+                        .on_hover_text("すべてのノードを表示");
+                    ui.selectable_value(&mut self.library_filter, 1, "★")
+                        .on_hover_text("★をつけたノードだけ表示");
+                    ui.selectable_value(&mut self.library_filter, 2, "最近")
+                        .on_hover_text("最近使ったノードだけ表示");
                 });
                 let mut categories: Vec<_> =
                     NodeKind::all().iter().map(|k| k.spec().category).collect();
@@ -1784,7 +1789,7 @@ impl NodesApp {
                             self.part_action(action);
                         }
                         ui.separator();
-                        if ui.button("作品例").clicked() {
+                        if ui.button("作品例を開く").clicked() {
                             self.template_open = true;
                         }
                         if ui.small_button("新規作品").clicked() {
@@ -1813,7 +1818,8 @@ impl NodesApp {
                 ui.horizontal(|ui| {
                     if self.stale() {
                         ui.spinner();
-                        ui.label(theme::small("計算中…"));
+                        ui.label(theme::small("計算中…"))
+                            .on_hover_text("つなぐ・数値を変えると自動で計算し直します");
                     } else if let Some(e) = &self.evaluation {
                         let errors = e.outputs.values().filter(|r| r.is_err()).count();
                         if errors == 0 {
@@ -1846,7 +1852,7 @@ impl NodesApp {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .small_button("診断")
-                            .on_hover_text("上流のエラー原因候補と、時間のかかったノードを確認")
+                            .on_hover_text("エラーの原因と、時間のかかったノードを見る")
                             .clicked()
                         {
                             self.diagnostics_window.open = true;
@@ -2193,7 +2199,7 @@ impl NodesApp {
                         ui.label("名前");
                         ui.text_edit_singleline(&mut n.name);
                     });
-                    ui.checkbox(&mut n.preview, "「表示中」モードで表示");
+                    ui.checkbox(&mut n.preview, "3D に出す（「表示中」モードで表示）");
                     ui.checkbox(&mut n.off, "無効にする（出力なし） · Ctrl+E");
                 }
                 ui.horizontal(|ui| {
@@ -2212,7 +2218,7 @@ impl NodesApp {
                     }
                     if ui
                         .button("まとめる")
-                        .on_hover_text("選択中のノードを 1 つの部品（まとめノード）にします")
+                        .on_hover_text("選択中のノードを 1 つの部品（まとめノード）にして、配線をすっきりさせます")
                         .clicked()
                     {
                         self.group_selected();
@@ -2331,23 +2337,23 @@ impl NodesApp {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("キャンバス").size(13.).strong());
                             if self.workspace_mode == WorkspaceMode::Easy {
-                                if ui.small_button("作品例から作る").clicked() {
+                                if ui.small_button("作品例を開く").clicked() {
                                     self.template_open = true;
                                 }
-                                if ui.small_button("3ステップガイド").clicked() {
+                                if ui.small_button("3ステップで覚える").clicked() {
                                     self.tutorial.start();
                                 }
                             } else if self.workspace_mode == WorkspaceMode::Expert {
-                                if ui.small_button("値を見る").clicked() {
+                                if ui.small_button("値の一覧").clicked() {
                                     self.values_open = true;
                                 }
-                                if ui.small_button("処理時間・診断").clicked() {
+                                if ui.small_button("診断").clicked() {
                                     self.diagnostics_window.open = true;
                                 }
                             }
                             if ui
                                 .small_button("＋")
-                                .on_hover_text("ノード追加 · Tab")
+                                .on_hover_text("ノードを検索して追加 · Tab")
                                 .clicked()
                             {
                                 self.open_palette(self.canvas.center_for_add(&self.project), None);
@@ -2366,17 +2372,21 @@ impl NodesApp {
                             {
                                 self.redo();
                             }
-                            if ui.small_button("全体").clicked() {
+                            if ui
+                                .small_button("全体")
+                                .on_hover_text("すべてのノードを画面に収める · F")
+                                .clicked()
+                            {
                                 self.canvas.fit_requested = true;
                             }
                             if ui
                                 .small_button("選択")
-                                .on_hover_text("選択にズーム · Shift+F")
+                                .on_hover_text("選んだノードにズーム · Shift+F")
                                 .clicked()
                             {
                                 self.canvas.fit_selection_requested = true;
                             }
-                            ui.menu_button("操作", |ui| {
+                            ui.menu_button("整列ほか", |ui| {
                                 if ui.button("全体を自動整列").clicked() {
                                     self.canvas.auto_arrange(&mut self.project);
                                     ui.close();
@@ -2441,12 +2451,12 @@ impl NodesApp {
                                     self.canvas.hide_minimap = !minimap;
                                 }
                                 ui.checkbox(&mut self.canvas.snap, "格子に吸着");
-                                if ui.button("メモ").clicked() {
+                                if ui.button("メモを追加").clicked() {
                                     let at = self.canvas.center_for_add(&self.project);
                                     self.add_note(at);
                                     ui.close();
                                 }
-                                if ui.button("値を見る").clicked() {
+                                if ui.button("値の一覧").clicked() {
                                     self.values_open = !self.values_open;
                                     ui.close();
                                 }
@@ -3046,7 +3056,7 @@ impl eframe::App for NodesApp {
                         .fill(if *error {
                             theme::error_fill()
                         } else {
-                            Color32::from_rgb(32, 66, 53)
+                            theme::success_fill()
                         })
                         .corner_radius(9)
                         .inner_margin(egui::Margin::symmetric(18, 12))
@@ -3055,7 +3065,7 @@ impl eframe::App for NodesApp {
                             ui.label(RichText::new(text).size(12.).color(if *error {
                                 theme::error()
                             } else {
-                                Color32::WHITE
+                                theme::on_success()
                             }));
                         });
                 });
