@@ -24,9 +24,7 @@ fn main() {
     let mut checksum = 0.;
     for _ in 0..1000 {
         let result = unflatten(black_box(&data), black_box(&guide)).expect("valid trees");
-        checksum += result.branches[&vec![127]][127]
-            .number()
-            .expect("number");
+        checksum += result.branches[&vec![127]][127].number().expect("number");
         black_box(result);
     }
     println!(
