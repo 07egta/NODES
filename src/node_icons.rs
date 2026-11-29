@@ -1725,6 +1725,9 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         &[
             Part::Line(&[[0.1, 0.2], [0.9, 0.2], [0.9, 0.8], [0.1, 0.8], [0.1, 0.2]]),
             Part::Line(&[[0.1, 0.5], [0.5, 0.5], [0.5, 0.8]]),
+        ],
+    ),
+    (
         NodeKind::MathGateMajority,
         &[
             Part::Line(&[[0.12, 0.2], [0.62, 0.5]]),
@@ -2146,6 +2149,9 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Line(&[[0.5, 0.1], [0.88, 0.75]]),
             Part::Line(&[[0.5, 0.1], [0.5, 0.82]]),
             Part::Line(&[[0.12, 0.75], [0.5, 0.9], [0.88, 0.75]]),
+        ],
+    ),
+    (
         NodeKind::MatrixSwapRows,
         &[
             Part::Line(&[[0.28, 0.1], [0.18, 0.1], [0.18, 0.9], [0.28, 0.9]]),
