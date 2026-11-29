@@ -36,6 +36,7 @@
           "bed_y": 0.0,
           "bed_z": 0.0,
           "filament_d": 0.0,
+          "m600_confirmed": 0.0,
           "nozzle_d": 0.0,
           "preset": 0.0
         },
