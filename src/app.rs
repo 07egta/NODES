@@ -2026,7 +2026,11 @@ impl NodesApp {
         };
         let spec = node.kind.spec();
         ui.horizontal(|ui| {
-            theme::pill(ui, LibraryPurpose::of(*kind).label(), theme::category_color(spec.category));
+            theme::pill(
+                ui,
+                LibraryPurpose::of(*kind).label(),
+                theme::category_color(spec.category),
+            );
             ui.label(RichText::new(spec.label).strong().size(15.));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(theme::small(format!("#{id:02}")));

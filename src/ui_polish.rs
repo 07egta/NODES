@@ -5,8 +5,8 @@
 use crate::theme;
 use nodes::model::{DataType, NodeKind};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 /// How many recently added nodes are remembered (newest first).
 pub const RECENT_LIMIT: usize = 8;
@@ -279,13 +279,20 @@ impl SearchEntry {
         } else if self.english.contains(token) {
             95
         } else if token.chars().count() >= MIN_FUZZY_CHARS
-            && self.english.split_whitespace().any(|word| is_subsequence(token, word))
+            && self
+                .english
+                .split_whitespace()
+                .any(|word| is_subsequence(token, word))
         {
             45
         } else {
             0
         };
-        let discovery = if self.discovery.contains(token) { 25 } else { 0 };
+        let discovery = if self.discovery.contains(token) {
+            25
+        } else {
+            0
+        };
         legacy.max(english).max(discovery)
     }
 }
@@ -293,7 +300,11 @@ impl SearchEntry {
 fn search_index() -> &'static BTreeMap<NodeKind, SearchEntry> {
     static INDEX: OnceLock<BTreeMap<NodeKind, SearchEntry>> = OnceLock::new();
     INDEX.get_or_init(|| {
-        NodeKind::all().iter().copied().map(|k| (k, SearchEntry::new(k))).collect()
+        NodeKind::all()
+            .iter()
+            .copied()
+            .map(|k| (k, SearchEntry::new(k)))
+            .collect()
     })
 }
 
@@ -314,12 +325,19 @@ impl SearchQuery {
             .iter()
             .find_map(|suffix| normalized.trim().strip_suffix(*suffix))
             .unwrap_or(&normalized);
-        Self::Tokens(query.split_whitespace().map(|t| alias(t).to_owned()).collect())
+        Self::Tokens(
+            query
+                .split_whitespace()
+                .map(|t| alias(t).to_owned())
+                .collect(),
+        )
     }
 
     fn score(&self, kind: NodeKind) -> Option<i32> {
         match self {
-            Self::Intent(kinds) => kinds.iter().position(|k| *k == kind)
+            Self::Intent(kinds) => kinds
+                .iter()
+                .position(|k| *k == kind)
                 .map(|i| 400 - i as i32 * 50),
             Self::Tokens(tokens) => {
                 if tokens.is_empty() {
@@ -636,9 +654,15 @@ mod tests {
         recent.record(NodeKind::Twist);
         recent.record(NodeKind::Box);
         recent.record(NodeKind::Twist);
-        assert_eq!(rank_frequent(&all(), "", &recent), vec![NodeKind::Twist, NodeKind::Box]);
+        assert_eq!(
+            rank_frequent(&all(), "", &recent),
+            vec![NodeKind::Twist, NodeKind::Box]
+        );
         assert_eq!(recent.count(NodeKind::Sphere), 0);
-        assert_eq!(rank_frequent(&all(), "twist", &recent).first(), Some(&NodeKind::Twist));
+        assert_eq!(
+            rank_frequent(&all(), "twist", &recent).first(),
+            Some(&NodeKind::Twist)
+        );
     }
 
     #[test]
@@ -654,7 +678,15 @@ mod tests {
         use std::time::Instant;
         let base = all();
         let recent = Recent::default();
-        let queries = ["", "円", "mesh weld", "ボロノイ", "twst", "nurbs", "データ処理"];
+        let queries = [
+            "",
+            "円",
+            "mesh weld",
+            "ボロノイ",
+            "twst",
+            "nurbs",
+            "データ処理",
+        ];
         std::hint::black_box(rank(&base, "warm", &recent, None));
         let mut samples = Vec::with_capacity(700);
         for _ in 0..100 {
@@ -665,9 +697,14 @@ mod tests {
             }
         }
         samples.sort_unstable();
-        eprintln!("catalog={} queries={} p50_us={} p95_us={} max_us={}",
-            base.len(), samples.len(), samples[samples.len()/2],
-            samples[samples.len()*95/100], samples.last().unwrap());
+        eprintln!(
+            "catalog={} queries={} p50_us={} p95_us={} max_us={}",
+            base.len(),
+            samples.len(),
+            samples[samples.len() / 2],
+            samples[samples.len() * 95 / 100],
+            samples.last().unwrap()
+        );
     }
 
     #[test]

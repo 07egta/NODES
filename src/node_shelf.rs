@@ -88,7 +88,10 @@ impl LibraryPurpose {
         AVAILABLE.get_or_init(|| {
             let present: std::collections::BTreeSet<_> =
                 NodeKind::all().iter().copied().map(Self::of).collect();
-            Self::ALL.into_iter().filter(|p| present.contains(p)).collect()
+            Self::ALL
+                .into_iter()
+                .filter(|p| present.contains(p))
+                .collect()
         })
     }
 
@@ -97,7 +100,11 @@ impl LibraryPurpose {
             std::sync::OnceLock::new();
         CATALOG
             .get_or_init(|| {
-                NodeKind::all().iter().copied().map(|k| (k, Self::classify(k))).collect()
+                NodeKind::all()
+                    .iter()
+                    .copied()
+                    .map(|k| (k, Self::classify(k)))
+                    .collect()
             })
             .get(&kind)
             .copied()
@@ -109,39 +116,76 @@ impl LibraryPurpose {
         let category = kind.spec().category;
         let name = format!("{kind:?}");
         match kind {
-            ImportMesh | Output | ExactStepImport | ExactStepExport
-            | MeshOnBed | MeshBedFit | OverhangCheck => Self::Fabrication,
-            Distance | ClosestPoint | VectorLength | VectorAngle | CurveLength
-            | CurveClosestPoint | CurveClosestParameter | CurveCurvature | CurveClosed
-            | CurveArea | CurveAreaCentroid | SurfaceArea | SurfaceClosestPoint
-            | SurfaceGaussianCurvature | SurfaceMeanCurvature | SurfacePrincipalCurvatures
-            | BrepVolume | BrepArea | MeshArea | MeshVolume | MeshCenter | MeshDimensions
-            | MeshMass | MeshAudit | MeshClosest | MeshSelfContact | MeshThicknessSample
-            | MeshNonManifold | MeshFaceAreas | MeshFaceCenters | MeshInfo
-            | ExactVolume | ExactContinuity | ExactCurvatureComb | ExactZebra
-            | ExactDraftAnalysis | ExactDiagnose => Self::Analysis,
-            Point | PointComponent | ConstructVector | UnitX | UnitY | UnitZ
-            | Unitize | DotProduct | CrossProduct | ReverseVector => Self::Points,
+            ImportMesh | Output | ExactStepImport | ExactStepExport | MeshOnBed | MeshBedFit
+            | OverhangCheck => Self::Fabrication,
+            Distance
+            | ClosestPoint
+            | VectorLength
+            | VectorAngle
+            | CurveLength
+            | CurveClosestPoint
+            | CurveClosestParameter
+            | CurveCurvature
+            | CurveClosed
+            | CurveArea
+            | CurveAreaCentroid
+            | SurfaceArea
+            | SurfaceClosestPoint
+            | SurfaceGaussianCurvature
+            | SurfaceMeanCurvature
+            | SurfacePrincipalCurvatures
+            | BrepVolume
+            | BrepArea
+            | MeshArea
+            | MeshVolume
+            | MeshCenter
+            | MeshDimensions
+            | MeshMass
+            | MeshAudit
+            | MeshClosest
+            | MeshSelfContact
+            | MeshThicknessSample
+            | MeshNonManifold
+            | MeshFaceAreas
+            | MeshFaceCenters
+            | MeshInfo
+            | ExactVolume
+            | ExactContinuity
+            | ExactCurvatureComb
+            | ExactZebra
+            | ExactDraftAnalysis
+            | ExactDiagnose => Self::Analysis,
+            Point | PointComponent | ConstructVector | UnitX | UnitY | UnitZ | Unitize
+            | DotProduct | CrossProduct | ReverseVector => Self::Points,
             RectGrid | TriangularGrid | HexGrid | RadialGrid | Voronoi2d | HexPanels
             | TriPanels | Delaunay2d | PopulateMesh | CurveArray | NoiseField | LifeGrid
-            | FractalTree | PoissonDisk2d | ReactionDiffusion | PowerDiagram2d
-            | LloydRelax2d | GridArray3d | ExactLinearArray | ExactPolarArray
-            | TruchetPattern | AsanohaPattern | ShippoPattern => Self::Pattern,
+            | FractalTree | PoissonDisk2d | ReactionDiffusion | PowerDiagram2d | LloydRelax2d
+            | GridArray3d | ExactLinearArray | ExactPolarArray | TruchetPattern
+            | AsanohaPattern | ShippoPattern => Self::Pattern,
             Phyllotaxis | FibonacciSphere | BioSpaceColonization | BioCoiledShell => Self::Biology,
-            Plane | Loft | ExactLoftSurface | ExactSweep1 | ExactSweep2
-            | ExactNetworkSurface | ExactOffsetSurface | ExactPatch
-            | Catenoid | Helicoid | EnneperSurface | MobiusStrip | KleinBottle | DiniSurface
-            | Sweep => Self::Surface,
+            Plane | Loft | ExactLoftSurface | ExactSweep1 | ExactSweep2 | ExactNetworkSurface
+            | ExactOffsetSurface | ExactPatch | Catenoid | Helicoid | EnneperSurface
+            | MobiusStrip | KleinBottle | DiniSurface | Sweep => Self::Surface,
             BrepMove | ExactMove | ExactMirror => Self::Transform,
             _ if matches!(category, "GPU" | "GPU Computing" | "GPU計算") => Self::Gpu,
             _ if name.starts_with("Gcode") => Self::Fabrication,
             _ if name.starts_with("Display") => Self::Display,
-            _ if name.starts_with("Phys") || name.starts_with("Mech")
-                || name.starts_with("Matter") => Self::Physics,
+            _ if name.starts_with("Phys")
+                || name.starts_with("Mech")
+                || name.starts_with("Matter") =>
+            {
+                Self::Physics
+            }
             _ if name.starts_with("Bio") => Self::Biology,
             _ if name.starts_with("Mesh") || name.starts_with("Subd") => Self::Mesh,
-            _ if name.starts_with("Surface") || name.ends_with("Surface")
-                || category == "精密曲面" && !name.starts_with("Brep") && !name.starts_with("Exact") => Self::Surface,
+            _ if name.starts_with("Surface")
+                || name.ends_with("Surface")
+                || category == "精密曲面"
+                    && !name.starts_with("Brep")
+                    && !name.starts_with("Exact") =>
+            {
+                Self::Surface
+            }
             _ if name.starts_with("Brep") => Self::Solid,
             _ if name.starts_with("Exact") && name.contains("Curve") => Self::Curve,
             _ if name.starts_with("Exact") => Self::Solid,
@@ -674,7 +718,9 @@ mod tests {
         assert_eq!(first, group_by_category(NodeKind::all()));
         assert_eq!(
             first.first().map(|(name, _)| *name),
-            NodeKind::all().first().map(|k| LibraryPurpose::of(*k).label())
+            NodeKind::all()
+                .first()
+                .map(|k| LibraryPurpose::of(*k).label())
         );
         let names = categories();
         let unique: BTreeSet<&str> = names.iter().copied().collect();
