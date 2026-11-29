@@ -286,7 +286,9 @@ fn orthogonal_boolean_graph_volume_and_empty_result() {
     let a = g.add(NodeKind::Box, [0., 0.]).unwrap();
     let b = g.add(NodeKind::Box, [0., 150.]).unwrap();
     let union = g.add(NodeKind::MeshOrthogonalUnion, [220., 0.]).unwrap();
-    let diff = g.add(NodeKind::MeshOrthogonalDifference, [220., 150.]).unwrap();
+    let diff = g
+        .add(NodeKind::MeshOrthogonalDifference, [220., 150.])
+        .unwrap();
     for node in [union, diff] {
         g.connect(a, node, "mesh").unwrap();
         g.connect(b, node, "other").unwrap();

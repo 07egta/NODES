@@ -32,3 +32,4 @@
 - 計測再開コマンド: `cargo test --release --locked --test mesh_repair_regressions orthogonal_boolean_box_oracle_stress -- --ignored --nocapture`、`cargo test --release --locked --lib bvh_sliver_stress -- --ignored --nocapture`。後者は3,200/32,000枚、接触候補0を確認し、BVH構築込みの時間と探索数を出力。CI通常テストはignoredを実行しない。SHA・rustc・CPU・OSと併せて記録すること。時間の実測値はまだない。
 - mainが `ab17547975373da0faecff34fb2eb3cfb9d5b12a` に進んだことを確認（基点から3コミット、Ω095のdocs/testのみ）。今回変更ファイルの重複なし。最終merge前に最新mainとのCIと担当調整が必要。
 - 残課題: 一般の三角形交差点/交差線・共面領域の厳密構成、曲面/斜面を含む面の分割と縫合、任意meshで切るBoolean、断面の穴・複数輪郭の蓋、隣接面の自己交差判定。Rhino/GH互換は未検証。
+- 第二段階CI [46225026306](https://github.com/07egta/NODES/actions/runs/46225026306) は Linux fmt で失敗（engineのmatch armとグラフテストの改行）。ログ通りに修正した。修正後のゲート合格は未確認。
