@@ -93,12 +93,15 @@ fn integrate_rule<const N: usize>(s: &NurbsSurface, rect: Rect, x: &[f64; N], w:
 }
 
 fn spans(knots: &[f64], domain: [f64; 2]) -> Vec<[f64; 2]> {
-    knots.windows(2).filter_map(|w| {
-        let [a, b] = w else { return None };
-        let a = a.max(domain[0]);
-        let b = b.min(domain[1]);
-        (a < b).then_some([a, b])
-    }).collect()
+    knots
+        .windows(2)
+        .filter_map(|w| {
+            let [a, b] = w else { return None };
+            let a = a.max(domain[0]);
+            let b = b.min(domain[1]);
+            (a < b).then_some([a, b])
+        })
+        .collect()
 }
 
 /// Integrate the entire rectangular NURBS domain, splitting at every nonempty knot span.
@@ -163,7 +166,8 @@ mod tests {
     #[test]
     fn translated_rectangle_and_derivatives() -> SplineResult<()> {
         let o = Vec3::new(1000.0, -200.0, 30.0);
-        let s = NurbsSurface::new([1, 1], [knots(), knots()], &[o, o + Vec3::X * 3.0, o + Vec3::Y * 4.0, o + Vec3::X * 3.0 + Vec3::Y * 4.0], &[1.0; 4])?;
+        let s =
+            NurbsSurface::new([1, 1], [knots(), knots()], &[o, o + Vec3::X * 3.0, o + Vec3::Y * 4.0, o + Vec3::X * 3.0 + Vec3::Y * 4.0], &[1.0; 4])?;
         let (du, dv) = surface_partials(&s, 0.3, 0.7)?;
         assert!(du.dist(Vec3::X * 3.0) < 1e-10);
         assert!(dv.dist(Vec3::Y * 4.0) < 1e-10);

@@ -18,14 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cylinder = NurbsSurface::new(
         [2, 1],
         [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], knots],
-        &[
-            Vec3::new(r, 0.0, 0.0),
-            Vec3::new(r, r, 0.0),
-            Vec3::new(0.0, r, 0.0),
-            Vec3::new(r, 0.0, h),
-            Vec3::new(r, r, h),
-            Vec3::new(0.0, r, h),
-        ],
+        &[Vec3::new(r, 0.0, 0.0), Vec3::new(r, r, 0.0), Vec3::new(0.0, r, 0.0), Vec3::new(r, 0.0, h), Vec3::new(r, r, h), Vec3::new(0.0, r, h)],
         &[1.0, w, 1.0, 1.0, w, 1.0],
     )?;
     let mut results = Vec::new();
