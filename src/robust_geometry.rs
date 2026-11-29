@@ -241,6 +241,71 @@ pub fn incircle2d(a: [f64; 2], b: [f64; 2], c: [f64; 2], p: [f64; 2]) -> Option<
     })
 }
 
+fn orient3_filter(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<Ordering> {
+    let diff = |p: [f64; 3]| -> Option<[Interval; 3]> {
+        Some([
+            Interval::point(p[0])?.checked_sub(Interval::point(a[0])?)?,
+            Interval::point(p[1])?.checked_sub(Interval::point(a[1])?)?,
+            Interval::point(p[2])?.checked_sub(Interval::point(a[2])?)?,
+        ])
+    };
+    let (b, c, d) = (diff(b)?, diff(c)?, diff(d)?);
+    let term = |i: usize| {
+        let j = (i + 1) % 3;
+        let k = (i + 2) % 3;
+        b[i].checked_mul(c[j].checked_mul(d[k])?.checked_sub(c[k].checked_mul(d[j])?)?)
+    };
+    term(0)?
+        .checked_add(term(1)?)?
+        .checked_add(term(2)?)?
+        .strict_sign()
+}
+
+/// Certified sign of det(b-a, c-a, d-a) for finite binary64 points.
+/// Positive means d lies on the oriented positive side of triangle abc.
+/// Zero is exact coplanarity of represented coordinates, not a distance
+/// tolerance. No intersection coordinates are constructed.
+pub fn orient3d(
+    a: [f64; 3],
+    b: [f64; 3],
+    c: [f64; 3],
+    d: [f64; 3],
+) -> Option<CertifiedSign> {
+    let points = [a, b, c, d];
+    if points.iter().flatten().any(|x| !x.is_finite()) {
+        return None;
+    }
+    if let Some(sign) = orient3_filter(a, b, c, d) {
+        return Some(CertifiedSign {
+            sign,
+            method: SignMethod::IntervalFilter,
+        });
+    }
+    // det(b,c,d) - det(a,c,d) + det(a,b,d) - det(a,b,c).
+    // Use the existing exact four-factor accumulator with a factor 1.
+    // Its 132 limbs already accommodate all finite binary64 factors and
+    // more signed terms than the 24 terms of this determinant.
+    let mut pos = [0; INCIRCLE_LIMBS];
+    let mut neg = [0; INCIRCLE_LIMBS];
+    for omit in 0..4_usize {
+        let rows = [
+            points[(omit + 1) % 4],
+            points[(omit + 2) % 4],
+            points[(omit + 3) % 4],
+        ];
+        let minus = !omit.is_multiple_of(2);
+        for i in 0..3 {
+            let (p, q, r) = (rows[i], rows[(i + 1) % 3], rows[(i + 2) % 3]);
+            add_product4(&mut pos, &mut neg, [p[0], q[1], r[2], 1.], minus);
+            add_product4(&mut pos, &mut neg, [p[0], r[1], q[2], 1.], !minus);
+        }
+    }
+    Some(CertifiedSign {
+        sign: pos.iter().rev().cmp(neg.iter().rev()),
+        method: SignMethod::ExactInteger,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SegmentContact {
     Disjoint,
@@ -307,6 +372,63 @@ pub fn segment_contact(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spatial_orientation_extreme_exponents_and_translation() {
+        for size in [f64::from_bits(1), 1e-150, 1., 1e150, f64::MAX] {
+            let a = [0.; 3];
+            let b = [size, 0., 0.];
+            let c = [0., size, 0.];
+            let d = [0., 0., size];
+            assert_eq!(orient3d(a, b, c, d).unwrap().sign, Ordering::Greater);
+            assert_eq!(orient3d(a, c, b, d).unwrap().sign, Ordering::Less);
+            assert_eq!(orient3d(a, b, c, b).unwrap().sign, Ordering::Equal);
+        }
+        let h: f64 = 1e15;
+        let a = [h, h, h];
+        let b = [h + 1., h, h + 1.];
+        let c = [h, h + 1., h + 1.];
+        let d = [h + 1., h + 1., h + 2.];
+        assert_eq!(orient3d(a, b, c, d).unwrap().sign, Ordering::Equal);
+        let d = [d[0], d[1], d[2].next_up()];
+        assert_eq!(orient3d(a, b, c, d).unwrap().sign, Ordering::Greater);
+        assert!(orient3d(a, b, c, [f64::NAN; 3]).is_none());
+    }
+
+    #[test]
+    fn spatial_orientation_matches_independent_integer_determinant() {
+        let mut seed = 109_u64;
+        let mut point = || {
+            std::array::from_fn(|_| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                ((seed >> 32) % 2001) as i128 - 1000
+            })
+        };
+        for _ in 0..512 {
+            let a: [i128; 3] = point();
+            let b = point();
+            let c = point();
+            let d = point();
+            let u: [i128; 3] = std::array::from_fn(|i| b[i] - a[i]);
+            let v: [i128; 3] = std::array::from_fn(|i| c[i] - a[i]);
+            let w: [i128; 3] = std::array::from_fn(|i| d[i] - a[i]);
+            let det = u[0] * (v[1] * w[2] - v[2] * w[1])
+                - u[1] * (v[0] * w[2] - v[2] * w[0])
+                + u[2] * (v[0] * w[1] - v[1] * w[0]);
+            let p = |x: [i128; 3]| x.map(|y| y as f64);
+            let expected = det.cmp(&0);
+            assert_eq!(
+                orient3d(p(a), p(b), p(c), p(d)).unwrap().sign,
+                expected
+            );
+            // Scaling by a dyadic factor forces the exact path, with no
+            // rounding of the integer fixture coordinates themselves.
+            let tiny = |x: [i128; 3]| x.map(|y| (y as f64) * 2_f64.powi(-400));
+            let actual = orient3d(tiny(a), tiny(b), tiny(c), tiny(d)).unwrap();
+            assert_eq!(actual.sign, expected);
+            assert_eq!(actual.method, SignMethod::ExactInteger);
+        }
+    }
 
     #[test]
     fn orientation_extreme_exponents() {
