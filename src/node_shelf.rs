@@ -58,6 +58,7 @@ impl LibraryPurpose {
         use NodeKind::*;
         match kind {
             ImportMesh | Output | ExactStepImport | ExactStepExport => Self::Files,
+            k if nodes::data_exchange::is_kind(k) => Self::Files,
             Distance
             | ClosestPoint
             | VectorLength

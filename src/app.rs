@@ -2217,6 +2217,13 @@ impl NodesApp {
         if matches!(node.kind, NodeKind::ImportMesh | NodeKind::ExactStepImport) {
             self.import_panel(ui, &node);
         }
+        if nodes::data_exchange::is_kind(node.kind) {
+            ui.label(theme::small("ローカルファイルのパス（読み込み専用）"));
+            if let Some(n) = self.project.graph.node_mut(id) {
+                ui.add(egui::TextEdit::singleline(&mut n.script).char_limit(2048));
+            }
+            ui.label(theme::small("絶対パスを指定してください。UTF-8 / UTF-16 BOM または PNG に対応。"));
+        }
         if node.kind == NodeKind::ExactSketch {
             crate::sketch_ui::editor(ui, &mut self.project.graph, id);
         }

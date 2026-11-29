@@ -76,6 +76,7 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
     let access = match kind {
         Script | Cluster => Custom,
         ImportMesh => FirstItem,
+        k if crate::data_exchange::is_kind(k) => FirstItem,
         Output | Reroute | Flatten | Graft => Tree,
         k if crate::gcode_nodes::is_kind(k) => Tree,
         MergeTree | EntwineTree | UnflattenTree => Tree,

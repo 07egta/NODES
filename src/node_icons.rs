@@ -963,6 +963,11 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (NodeKind::ImportMesh, IMPORT),
+    (NodeKind::DataCsvRead, IMPORT),
+    (NodeKind::DataJsonRead, IMPORT),
+    (NodeKind::DataXyzRead, IMPORT),
+    (NodeKind::DataPngChannel, IMPORT),
+    (NodeKind::DataPngHeight, IMPORT),
     (
         NodeKind::Catenoid,
         &[

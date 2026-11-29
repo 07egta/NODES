@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "name": "Ω17 ローカルデータ",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "data_csv_read",
+        "name": "CSV 数値読み込み",
+        "position": [
+          40,
+          40
+        ],
+        "params": {
+          "header": 1
+        },
+        "inputs": {},
+        "preview": false,
+        "script": "examples/data-exchange/numbers.csv"
+      },
+      {
+        "id": 1,
+        "kind": "data_json_read",
+        "name": "JSON 数値読み込み",
+        "position": [
+          40,
+          200
+        ],
+        "params": {},
+        "inputs": {},
+        "preview": false,
+        "script": "examples/data-exchange/numbers.json"
+      },
+      {
+        "id": 2,
+        "kind": "data_xyz_read",
+        "name": "XYZ 点群読み込み",
+        "position": [
+          40,
+          360
+        ],
+        "params": {},
+        "inputs": {},
+        "preview": true,
+        "script": "examples/data-exchange/points.xyz"
+      }
+    ],
+    "next_id": 3
+  },
+  "pan": [
+    20,
+    30
+  ],
+  "zoom": 1
+}

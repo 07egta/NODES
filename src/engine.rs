@@ -525,6 +525,9 @@ pub(crate) fn evaluate_node(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
     let inputs = node_inputs(node, outputs, cancel)?;
+    if crate::data_exchange::is_kind(node.kind) {
+        return checked_tree(crate::data_exchange::run(node, &inputs, cancel)?, cancel);
+    }
     if crate::data_tree_nodes::is_tree_kind(node.kind) {
         return checked_tree(
             crate::data_tree_nodes::run_tree(node, &inputs, cancel)?,

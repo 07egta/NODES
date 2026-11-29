@@ -710,6 +710,12 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Local data exchange, appended to preserve existing serialized IDs.
+    DataCsvRead,
+    DataJsonRead,
+    DataXyzRead,
+    DataPngChannel,
+    DataPngHeight,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1253,6 +1259,11 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::DataCsvRead,
+            Self::DataJsonRead,
+            Self::DataXyzRead,
+            Self::DataPngChannel,
+            Self::DataPngHeight,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -1922,6 +1933,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_gaps::spec(other))
                 .or_else(|| crate::gh_gaps2::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
+                .or_else(|| crate::data_exchange::spec(other))
                 .or_else(|| {
                     crate::generative::is_kind(other).then(|| crate::generative::spec(other))
                 })
@@ -1985,7 +1997,7 @@ pub struct Node {
     #[serde(deserialize_with = "deserialize_unique_map")]
     pub inputs: BTreeMap<String, NodeId>,
     pub preview: bool,
-    /// Script source of a `Script` node. Empty (and not saved) for other nodes.
+    /// Node-owned script source, expressions, or local import path.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub script: String,
     /// Definition id (`Graph::clusters`) of a `Cluster` node.
