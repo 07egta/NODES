@@ -7,12 +7,12 @@ use crate::{
     gcode_ui::GcodeDialog,
     help::HelpWindow,
     melt, node_icons,
-    node_shelf::{self, ShelfAction},
+    node_shelf::{self, LibraryPurpose, ShelfAction},
     theme,
     ui_polish::{self, Recent},
     viewport::{PreviewItem, Viewport},
 };
-use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, RichText, Sense, Stroke};
+use eframe::egui::{self, Align, Color32, FontId, Layout, RichText, Sense, Stroke};
 use nodes::{
     annotations, cluster,
     diagnostics::{self, DiagnosticReport},
@@ -115,23 +115,76 @@ enum WorkspaceMode {
     Easy,
     Advanced,
     Expert,
+    Parametric,
+    Generative,
+    Architecture,
+    Mechanical,
+    Mathematical,
+    Physics,
+    Printing,
+    Analysis,
+    Presentation,
 }
 
 impl WorkspaceMode {
-    const ALL: [Self; 3] = [Self::Easy, Self::Advanced, Self::Expert];
+    const ALL: [Self; 12] = [
+        Self::Easy,
+        Self::Advanced,
+        Self::Expert,
+        Self::Parametric,
+        Self::Generative,
+        Self::Architecture,
+        Self::Mechanical,
+        Self::Mathematical,
+        Self::Physics,
+        Self::Printing,
+        Self::Analysis,
+        Self::Presentation,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Self::Easy => "かんたん",
             Self::Advanced => "標準",
             Self::Expert => "詳細",
+            Self::Parametric => "パラメトリック設計",
+            Self::Generative => "生成デザイン",
+            Self::Architecture => "建築",
+            Self::Mechanical => "機械設計",
+            Self::Mathematical => "数理造形",
+            Self::Physics => "物理シミュレーション",
+            Self::Printing => "3Dプリント",
+            Self::Analysis => "形状解析",
+            Self::Presentation => "プレゼンテーション",
         }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Easy => "beginner",
+            Self::Advanced => "standard",
+            Self::Expert => "professional",
+            Self::Parametric => "parametric",
+            Self::Generative => "generative",
+            Self::Architecture => "architecture",
+            Self::Mechanical => "mechanical",
+            Self::Mathematical => "mathematical",
+            Self::Physics => "physics",
+            Self::Printing => "printing",
+            Self::Analysis => "analysis",
+            Self::Presentation => "presentation",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.key() == key)
     }
 
     fn panels(self) -> (bool, bool) {
         match self {
             Self::Easy => (false, true),
-            Self::Advanced | Self::Expert => (true, true),
+            Self::Presentation => (false, true),
+            _ => (true, true),
         }
     }
 }
@@ -169,12 +222,14 @@ pub struct NodesApp {
     search: String,
     palette_query: String,
     palette_ime: bool,
-    category: String,
+    library_purpose: Option<LibraryPurpose>,
     library_filter: u8,
     favorites: BTreeSet<NodeKind>,
     show_library: bool,
     workspace_mode: WorkspaceMode,
     show_workspace: bool,
+    show_inspector: bool,
+    saved_workspace: (bool, bool, bool),
     clipboard: Vec<Node>,
     palette_open: bool,
     palette_focus: bool,
@@ -273,6 +328,19 @@ impl NodesApp {
         }
         let recent = node_shelf::recent_from_saved(&saved_recent);
         let show_tutorial = file_path.is_none() && screenshot.is_none();
+        let workspace_mode = if screenshot.is_some() {
+            WorkspaceMode::Advanced
+        } else {
+            ui_polish::read_setting("workspace_mode")
+                .as_deref()
+                .and_then(WorkspaceMode::from_key)
+                .unwrap_or(WorkspaceMode::Advanced)
+        };
+        let layout = if screenshot.is_some() {
+            (true, true, true)
+        } else {
+            Self::load_workspace_layout(workspace_mode)
+        };
         let mut app = Self {
             edits: EditTracker::new(&project),
             project,
@@ -298,11 +366,13 @@ impl NodesApp {
             palette_ime: false,
             library_filter: 0,
             favorites: favorites.iter().copied().collect(),
-            show_library: true,
-            workspace_mode: WorkspaceMode::Advanced,
-            show_workspace: true,
+            show_library: layout.0,
+            workspace_mode,
+            show_workspace: layout.1,
+            show_inspector: layout.2,
+            saved_workspace: layout,
             clipboard: Vec::new(),
-            category: "すべて".into(),
+            library_purpose: None,
             palette_open: false,
             palette_focus: false,
             palette_position: [0., 0.],
@@ -555,6 +625,7 @@ impl NodesApp {
         };
         if let Some((project, path)) = new {
             self.project = project;
+            self.stl_export.project_changed();
             self.clipboard.clear();
             self.wire_source = None;
             self.palette_open = false;
@@ -617,6 +688,7 @@ impl NodesApp {
                     self.after_save = None;
                     self.import_target = None;
                     self.step_export = None;
+                    self.stl_export.cancel_picker();
                 }
                 PickerEvent::Chosen(path) => match task {
                     FileTask::Open => self.request(PendingAction::Open(path), ctx),
@@ -717,7 +789,7 @@ impl NodesApp {
                     | FileTask::ExportPly
                     | FileTask::ExportThreeMf => {
                         let sources = self.stl_sources();
-                        self.stl_export.export_to(&sources, &path);
+                        self.stl_export.finish_picker(&sources, &path);
                         self.flush_stl_notice();
                     }
                     FileTask::PickSlicer => {
@@ -1296,6 +1368,50 @@ impl NodesApp {
             }
         }
     }
+    fn load_workspace_layout(mode: WorkspaceMode) -> (bool, bool, bool) {
+        let defaults = mode.panels();
+        ui_polish::read_setting(&format!("workspace_{}", mode.key()))
+            .as_deref()
+            .and_then(parse_workspace_layout)
+            .unwrap_or((defaults.0, defaults.1, mode != WorkspaceMode::Presentation))
+    }
+
+    fn persist_workspace(&mut self) {
+        if self.screenshot.is_some() {
+            return;
+        }
+        let now = (self.show_library, self.show_workspace, self.show_inspector);
+        if now != self.saved_workspace {
+            let line = format!(
+                "workspace_{}={},{},{}",
+                self.workspace_mode.key(),
+                u8::from(now.0),
+                u8::from(now.1),
+                u8::from(now.2)
+            );
+            if let Err(e) = ui_polish::save_setting_line(&line) {
+                self.notify(e, true);
+            }
+            self.saved_workspace = now;
+        }
+    }
+
+    fn switch_workspace(&mut self, mode: WorkspaceMode) {
+        if self.workspace_mode == mode {
+            return;
+        }
+        self.persist_workspace();
+        self.workspace_mode = mode;
+        let layout = Self::load_workspace_layout(mode);
+        (self.show_library, self.show_workspace, self.show_inspector) = layout;
+        self.saved_workspace = layout;
+        if self.screenshot.is_none()
+            && let Err(e) = ui_polish::save_setting_line(&format!("workspace_mode={}", mode.key()))
+        {
+            self.notify(e, true);
+        }
+    }
+
     fn topbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("topbar")
             .exact_height(44.)
@@ -1308,7 +1424,7 @@ impl NodesApp {
                 let full = ui.available_rect_before_wrap();
                 let wide = full.width() >= 1100.;
                 let labels = full.width() >= 900.;
-                // Left: file. Centre: compute status. Right: view toggles.
+                // File commands on the left, view controls on the right.
                 ui.scope_builder(
                     egui::UiBuilder::new()
                         .max_rect(full)
@@ -1428,14 +1544,26 @@ impl NodesApp {
                                     .selectable_label(self.workspace_mode == mode, mode.label())
                                     .clicked()
                                 {
-                                    self.workspace_mode = mode;
-                                    (self.show_library, self.show_workspace) = mode.panels();
+                                    self.switch_workspace(mode);
                                     ui.close();
                                 }
                             }
                             ui.separator();
                             ui.checkbox(&mut self.show_library, "ノードライブラリ");
                             ui.checkbox(&mut self.show_workspace, "3D と設定");
+                            ui.checkbox(&mut self.show_inspector, "詳細設定");
+                            if ui.button("ノード編集に集中").clicked() {
+                                self.show_library = false;
+                                self.show_workspace = false;
+                                ui.close();
+                            }
+                            if ui.button("配置を初期化").clicked() {
+                                (self.show_library, self.show_workspace) =
+                                    self.workspace_mode.panels();
+                                self.show_inspector =
+                                    self.workspace_mode != WorkspaceMode::Presentation;
+                                ui.close();
+                            }
                             if ui.button("診断と処理時間").clicked() {
                                 self.diagnostics_window.open = true;
                                 ui.close();
@@ -1636,41 +1764,7 @@ impl NodesApp {
                         }
                     },
                 );
-                if full.width() >= 820. {
-                    let centre =
-                        Rect::from_center_size(full.center(), egui::vec2(280., full.height()));
-                    ui.scope_builder(
-                        egui::UiBuilder::new()
-                            .max_rect(centre)
-                            .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
-                        |ui| self.compute_status(ui),
-                    );
-                }
             });
-    }
-    /// Short compute status for the middle of the top bar.
-    fn compute_status(&self, ui: &mut egui::Ui) {
-        if self.stale() {
-            ui.label(RichText::new("◌ 計算中…").size(12.).color(theme::muted()));
-        } else if let Some(e) = &self.evaluation {
-            let errors = e.outputs.values().filter(|r| r.is_err()).count();
-            if errors == 0 {
-                ui.label(
-                    RichText::new(format!("● 更新済み · {:.0} ms", e.elapsed_ms))
-                        .size(12.)
-                        .color(theme::teal()),
-                );
-            } else {
-                let response = ui.label(
-                    RichText::new(format!("● {errors} 個のノードにエラー"))
-                        .size(12.)
-                        .color(theme::error()),
-                );
-                if let Some(line) = self.error_line(e) {
-                    response.on_hover_text(line);
-                }
-            }
-        }
     }
     fn library(&mut self, ctx: &egui::Context) {
         let width = ctx.available_rect().width();
@@ -1686,34 +1780,30 @@ impl NodesApp {
                     .inner_margin(egui::Margin::symmetric(9, 10)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("ライブラリ").strong().size(13.));
-                    ui.label(theme::small(format!("{}", NodeKind::all().len())));
-                });
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
-                        .hint_text("何を作る？")
-                        .desired_width(f32::INFINITY),
-                )
-                .on_hover_text("日本語・英語で検索。例: 円を作る、Construct Point");
+                ui.label(RichText::new("ライブラリ").strong().size(13.));
+                let search_changed = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.search)
+                            .hint_text("ノードを検索")
+                            .desired_width(f32::INFINITY),
+                    )
+                    .on_hover_text("日本語・英語で検索。例: 円を作る、Construct Point")
+                    .changed();
+                let previous_filter = self.library_filter;
+                let previous_purpose = self.library_purpose;
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.library_filter, 0, "全て");
                     ui.selectable_value(&mut self.library_filter, 1, "★");
                     ui.selectable_value(&mut self.library_filter, 2, "最近");
                 });
-                let mut categories: Vec<_> =
-                    NodeKind::all().iter().map(|k| k.spec().category).collect();
-                categories.sort_by_key(|c| (category_rank(c), *c));
-                categories.dedup();
-                egui::ComboBox::from_id_salt("category")
-                    .selected_text(&self.category)
-                    .width((ui.available_width() - 12.).max(70.))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.category, "すべて".into(), "すべて");
-                        for category in categories {
-                            ui.selectable_value(&mut self.category, category.into(), category);
+                ui.horizontal_wrapped(|ui| {
+                    for purpose in LibraryPurpose::ALL {
+                        let active = self.library_purpose == Some(purpose);
+                        if ui.selectable_label(active, purpose.label()).clicked() {
+                            self.library_purpose = (!active).then_some(purpose);
                         }
-                    });
+                    }
+                });
                 let mut base = ordered_kinds();
                 if self.library_filter == 1 {
                     base.retain(|k| self.favorites.contains(k));
@@ -1721,7 +1811,18 @@ impl NodesApp {
                 if self.library_filter == 2 {
                     base.retain(|k| self.recent.kinds().contains(k));
                 }
-                base.retain(|k| self.category == "すべて" || self.category == k.spec().category);
+                if let Some(purpose) = self.library_purpose {
+                    base.retain(|kind| LibraryPurpose::of(*kind) == purpose);
+                    let primary_category = match purpose {
+                        LibraryPurpose::Shape | LibraryPurpose::Measure | LibraryPurpose::Files => {
+                            "立体"
+                        }
+                        LibraryPurpose::Transform => "変形",
+                        LibraryPurpose::Pattern => "配列",
+                        LibraryPurpose::Data => "数値",
+                    };
+                    base.sort_by_key(|kind| kind.spec().category != primary_category);
+                }
                 let ordered = if self.search.trim().is_empty() && self.library_filter != 2 {
                     base
                 } else {
@@ -1730,65 +1831,72 @@ impl NodesApp {
                 let mut add = None;
                 let mut favorite = None;
                 ui.label(theme::small(format!("{} 件", ordered.len())));
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let mut last = "";
-                        for kind in ordered {
-                            let spec = kind.spec();
-                            if self.search.trim().is_empty()
-                                && self.library_filter != 2
-                                && last != spec.category
-                            {
-                                ui.add_space(5.);
-                                ui.label(theme::small(spec.category));
-                                last = spec.category;
-                            }
-                            ui.horizontal(|ui| {
-                                let starred = self.favorites.contains(&kind);
-                                if ui
-                                    .small_button(if starred { "★" } else { "☆" })
-                                    .on_hover_text(if starred {
-                                        "お気に入りから外す"
-                                    } else {
-                                        "お気に入りに追加"
-                                    })
-                                    .clicked()
-                                {
-                                    favorite = Some(kind);
-                                }
-                                let (r, _) =
-                                    ui.allocate_exact_size(egui::vec2(6., 17.), Sense::hover());
-                                ui.painter().rect_filled(
-                                    r,
-                                    2,
-                                    theme::category_color(spec.category),
-                                );
-                                if ui
-                                    .add(
-                                        egui::Button::new(ui_polish::one_line(spec.label, 10))
-                                            .frame(false),
-                                    )
-                                    .on_hover_text(format!("{}\n{}", spec.label, spec.description))
-                                    .clicked()
-                                {
-                                    add = Some(kind);
-                                }
-                            });
-                        }
-                        if let Some(action) =
-                            crate::script_ui::library_parts(ui, &self.project.graph)
+                if ordered.is_empty()
+                    && self.library_purpose.is_some()
+                    && ui.small_button("全カテゴリーで探す").clicked()
+                {
+                    self.library_purpose = None;
+                    ui.ctx().request_repaint();
+                }
+                let mut list = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                if search_changed
+                    || previous_purpose != self.library_purpose
+                    || previous_filter != self.library_filter
+                {
+                    list = list.vertical_scroll_offset(0.);
+                }
+                list.show(ui, |ui| {
+                    let mut last = "";
+                    for kind in ordered {
+                        let spec = kind.spec();
+                        if self.search.trim().is_empty()
+                            && self.library_filter != 2
+                            && last != spec.category
                         {
-                            self.part_action(action);
+                            ui.add_space(5.);
+                            ui.label(theme::small(spec.category));
+                            last = spec.category;
                         }
-                        ui.separator();
-                        if ui.button("作品例").clicked() {
-                            self.template_open = true;
-                        }
-                        if ui.small_button("新規作品").clicked() {
-                            self.request(PendingAction::New, ctx);
-                        }
-                    });
+                        ui.horizontal(|ui| {
+                            let starred = self.favorites.contains(&kind);
+                            if ui
+                                .small_button(if starred { "★" } else { "☆" })
+                                .on_hover_text(if starred {
+                                    "お気に入りから外す"
+                                } else {
+                                    "お気に入りに追加"
+                                })
+                                .clicked()
+                            {
+                                favorite = Some(kind);
+                            }
+                            let (r, _) =
+                                ui.allocate_exact_size(egui::vec2(6., 17.), Sense::hover());
+                            ui.painter()
+                                .rect_filled(r, 2, theme::category_color(spec.category));
+                            if ui
+                                .add(
+                                    egui::Button::new(ui_polish::one_line(spec.label, 10))
+                                        .frame(false),
+                                )
+                                .on_hover_text(format!("{}\n{}", spec.label, spec.description))
+                                .clicked()
+                            {
+                                add = Some(kind);
+                            }
+                        });
+                    }
+                    if let Some(action) = crate::script_ui::library_parts(ui, &self.project.graph) {
+                        self.part_action(action);
+                    }
+                    ui.separator();
+                    if ui.button("作品例").clicked() {
+                        self.template_open = true;
+                    }
+                    if ui.small_button("新規作品").clicked() {
+                        self.request(PendingAction::New, ctx);
+                    }
+                });
                 if let Some(kind) = favorite {
                     self.toggle_favorite(kind);
                 }
@@ -2109,8 +2217,12 @@ impl NodesApp {
             crate::sketch_ui::editor(ui, &mut self.project.graph, id);
         }
         if node.kind == NodeKind::SubdCageEdit {
-            self.cage_edit
-                .panel(ui, &mut self.project.graph, id, self.evaluation.as_ref());
+            if self.stale() {
+                ui.label("ケージの更新を待っています。");
+            } else {
+                self.cage_edit
+                    .panel(ui, &mut self.project.graph, id, self.evaluation.as_ref());
+            }
         }
         if node.kind == NodeKind::ExactStepExport {
             let ready = !node.off
@@ -2260,13 +2372,17 @@ impl NodesApp {
                 if items.is_none() {
                     self.discard_outdated_preview();
                 }
-                let h = (ui.available_height() * 0.48).max(48.);
+                let fraction = if self.show_inspector { 0.48 } else { 0.90 };
+                let h = (ui.available_height() * fraction).max(48.);
                 let available = ui.available_width();
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(available, h), Sense::hover());
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                    self.viewport.cage_overlay = self
-                        .cage_edit
-                        .overlay(&self.project.graph, self.evaluation.as_ref());
+                    self.viewport.cage_overlay = if items.is_some() {
+                        self.cage_edit
+                            .overlay(&self.project.graph, self.evaluation.as_ref())
+                    } else {
+                        None
+                    };
                     let picked = if let Some(items) = &items {
                         let picked = self.viewport.show_shared(ui, items);
                         self.preview_revision = Some(self.result_revision);
@@ -2275,7 +2391,7 @@ impl NodesApp {
                         self.viewport.show_previous(ui)
                     };
                     let events = std::mem::take(&mut self.viewport.cage_events);
-                    if !events.is_empty() {
+                    if items.is_some() && !events.is_empty() {
                         self.cage_edit.handle(
                             events,
                             &mut self.project.graph,
@@ -2305,17 +2421,20 @@ impl NodesApp {
                     }
                 });
                 ui.add_space(2.);
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        egui::Frame::new().inner_margin(8).show(ui, |ui| {
-                            egui::CollapsingHeader::new("ビュー設定")
-                                .default_open(true)
-                                .show(ui, |ui| self.viewport.controls(ui));
-                            ui.separator();
-                            self.inspector(ui);
+                ui.checkbox(&mut self.show_inspector, "詳細設定を表示");
+                if self.show_inspector {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            egui::Frame::new().inner_margin(8).show(ui, |ui| {
+                                egui::CollapsingHeader::new("ビュー設定")
+                                    .default_open(self.workspace_mode != WorkspaceMode::Easy)
+                                    .show(ui, |ui| self.viewport.controls(ui));
+                                ui.separator();
+                                self.inspector(ui);
+                            });
                         });
-                    });
+                }
             });
     }
     fn center_panel(&mut self, ctx: &egui::Context) {
@@ -2679,9 +2798,25 @@ impl NodesApp {
         }
     }
     fn stl_sources(&self) -> StlSources {
+        // File dialogs can accept a path before this frame's graph edits queue a revision.
+        let edited =
+            !self.stale() && !same_calculation(&self.edits.previous.graph, &self.project.graph);
+        let (output, selected) = if edited {
+            let message = "形状を更新中です。更新が終わってから書き出してください。";
+            (Err(message.into()), Err(message.into()))
+        } else {
+            (self.result_trees(), self.selected_trees())
+        };
         StlSources {
-            output: self.result_trees(),
-            selected: self.selected_trees(),
+            output,
+            selected,
+            selection: self.canvas.selected.iter().copied().collect(),
+            output_follows_selection: !self
+                .project
+                .graph
+                .nodes
+                .iter()
+                .any(|n| n.kind == NodeKind::Output),
             revision: self.result_revision,
             base_name: safe_name(&self.project.name),
             start_dir: self.start_directory(),
@@ -2813,6 +2948,7 @@ impl NodesApp {
             ui.horizontal(|ui| {
                 if ui.button("続きから開く").clicked() {
                     self.project = recovery.clone();
+                    self.stl_export.project_changed();
                     self.clipboard.clear();
                     self.canvas.selected.clear();
                     self.canvas.restore_graph(&self.project.graph);
@@ -2959,6 +3095,7 @@ impl eframe::App for NodesApp {
         self.center_panel(ctx);
         self.palette(ctx);
         self.persist_shelf_lists();
+        self.persist_workspace();
         self.shortcuts_dialog(ctx);
         self.template_dialog(ctx);
         let stats = crate::tutorial::Stats::of(&self.project.graph);
@@ -2980,6 +3117,7 @@ impl eframe::App for NodesApp {
         if let Some(id) = self.diagnostics_window.show(
             ctx,
             self.diagnostics.as_ref(),
+            self.evaluation.as_ref(),
             &self.project.graph,
             stale,
             self.revision,
@@ -3272,6 +3410,24 @@ fn ordered_kinds() -> Vec<NodeKind> {
     ordered.sort_by_key(|kind| category_rank(kind.spec().category));
     ordered
 }
+fn parse_workspace_layout(value: &str) -> Option<(bool, bool, bool)> {
+    let mut parts = value.split(',');
+    let parse = |part| match part {
+        Some("0") => Some(false),
+        Some("1") => Some(true),
+        _ => None,
+    };
+    let layout = (
+        parse(parts.next())?,
+        parse(parts.next())?,
+        parse(parts.next())?,
+    );
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(layout)
+}
+
 fn category_rank(category: &str) -> usize {
     [
         "立体",
@@ -3332,7 +3488,17 @@ fn parse_parameter_number(text: &str) -> Option<f64> {
         .filter(|c| !c.is_whitespace())
         .map(|c| if c == '−' { '-' } else { c })
         .collect();
-    text.parse::<f64>().ok().filter(|number| number.is_finite())
+    // Fast path preserves exact decimal round-trips, including signed zero.
+    if let Ok(number) = text.parse::<f64>() {
+        return number.is_finite().then_some(number);
+    }
+    // The expression evaluator rejects non-finite variables at use sites.
+    // Numeric editors accept constants only, not graph-dependent variables.
+    nodes::expr::parse(&text)
+        .ok()?
+        .eval([f64::NAN; 4])
+        .ok()
+        .filter(|number| number.is_finite())
 }
 
 pub(crate) fn parameter_slider<'a>(value: &'a mut f64, spec: &InputSpec) -> egui::Slider<'a> {
@@ -3418,6 +3584,25 @@ mod tests {
         assert_eq!(WorkspaceMode::Easy.panels(), (false, true));
         assert_eq!(WorkspaceMode::Advanced.panels(), (true, true));
         assert_eq!(WorkspaceMode::Expert.panels(), (true, true));
+    }
+
+    #[test]
+    fn workspace_keys_roundtrip_and_are_unique() {
+        let mut keys = BTreeSet::new();
+        for mode in WorkspaceMode::ALL {
+            assert!(keys.insert(mode.key()));
+            assert_eq!(WorkspaceMode::from_key(mode.key()), Some(mode));
+            assert!(mode.panels().1);
+        }
+        assert_eq!(WorkspaceMode::from_key("unknown"), None);
+    }
+
+    #[test]
+    fn workspace_layout_rejects_corrupt_settings() {
+        assert_eq!(parse_workspace_layout("0,1,0"), Some((false, true, false)));
+        for invalid in ["", "1,1", "1,2,0", "1,0,1,0", "true,1,0"] {
+            assert_eq!(parse_workspace_layout(invalid), None);
+        }
     }
 
     #[test]
