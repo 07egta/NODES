@@ -202,10 +202,7 @@ mod tests {
         let plan = OutputPlan::compile(&graph, &[root]).unwrap();
         assert_eq!(plan.required_nodes(), &BTreeSet::from([root]));
         let partial = DemandEvaluator::default().evaluate(&plan, &|| false);
-        assert_eq!(
-            partial.outputs[&root],
-            Ok(Tree::single(Value::Number(12.)))
-        );
+        assert_eq!(partial.outputs[&root], Ok(Tree::single(Value::Number(12.))));
         assert!(!partial.outputs.contains_key(&unrelated));
         assert_eq!(
             partial.outputs[&root],
