@@ -319,3 +319,211 @@ fn matrix_flip_preserves_parent_and_reindexes_sparse_siblings() {
         .into()
     );
 }
+
+// Independent explicit path and item expectations, not GH runtime fixtures.
+#[test]
+fn signed_shift_paths_preserves_items_empty_branches_and_collision_order() {
+    let input = Tree {
+        branches: [
+            (vec![2, 7, 3], values(&[1., 2.])),
+            (vec![2, 7, 8], values(&[3.])),
+            (vec![5, 7, 3], values(&[4.])),
+            (vec![9, 8, 1], vec![]),
+        ]
+        .into(),
+    };
+    let leading = Tree {
+        branches: [
+            (vec![7, 3], values(&[1., 2., 4.])),
+            (vec![7, 8], values(&[3.])),
+            (vec![8, 1], vec![]),
+        ]
+        .into(),
+    };
+    let trailing = Tree {
+        branches: [
+            (vec![2, 7], values(&[1., 2., 3.])),
+            (vec![5, 7], values(&[4.])),
+            (vec![9, 8], vec![]),
+        ]
+        .into(),
+    };
+    assert_eq!(data_tree::shift_paths(&input, 1).unwrap(), leading);
+    assert_eq!(data_tree::shift_paths(&input, -1).unwrap(), trailing);
+    assert_eq!(data_tree::shift_paths(&input, 0).unwrap(), input);
+    assert_eq!(data_tree::trim(&input, 1).unwrap(), trailing);
+    assert!(data_tree::shift_paths(&input, 3).is_err());
+    assert!(data_tree::shift_paths(&input, i32::MIN).is_err());
+    let mixed = Tree {
+        branches: [(vec![0], vec![]), (vec![2, 3], values(&[5.]))].into(),
+    };
+    assert!(data_tree::shift_paths(&mixed, -1).is_err());
+    assert_eq!(
+        data_tree::shift_paths(&Tree::default(), 1).unwrap(),
+        Tree::default()
+    );
+}
+
+#[test]
+fn matching_reference_preserves_sparse_paths_empty_branches_and_reuses_last_branch() {
+    let a = Tree {
+        branches: [
+            (vec![2, 7], values(&[1., 2.])),
+            (vec![9, 1], vec![]),
+            (vec![11, 0], values(&[3.])),
+        ]
+        .into(),
+    };
+    let b = Tree {
+        branches: [
+            (vec![4], values(&[10., 20., 30.])),
+            (vec![99], values(&[40., 50.])),
+        ]
+        .into(),
+    };
+    let inputs = [a, b];
+    let expected = [
+        (
+            MatchMode::Shortest,
+            values(&[1., 2.]),
+            values(&[10., 20.]),
+            values(&[3.]),
+            values(&[40.]),
+        ),
+        (
+            MatchMode::Longest,
+            values(&[1., 2., 2.]),
+            values(&[10., 20., 30.]),
+            values(&[3., 3.]),
+            values(&[40., 50.]),
+        ),
+        (
+            MatchMode::Cross,
+            values(&[1., 1., 1., 2., 2., 2.]),
+            values(&[10., 20., 30., 10., 20., 30.]),
+            values(&[3., 3.]),
+            values(&[40., 50.]),
+        ),
+    ];
+    for (mode, first_a, first_b, last_a, last_b) in expected {
+        let want = vec![
+            Tree {
+                branches: [
+                    (vec![2, 7], first_a),
+                    (vec![9, 1], vec![]),
+                    (vec![11, 0], last_a),
+                ]
+                .into(),
+            },
+            Tree {
+                branches: [
+                    (vec![2, 7], first_b),
+                    (vec![9, 1], vec![]),
+                    (vec![11, 0], last_b),
+                ]
+                .into(),
+            },
+        ];
+        let got = data_tree::match_reference(&inputs, mode, &|| false).unwrap();
+        assert_eq!(got, want);
+        assert_eq!(
+            data_tree::match_reference(&inputs, mode, &|| false).unwrap(),
+            got
+        );
+        if mode == MatchMode::Cross {
+            assert_eq!(data_tree::cross_reference(&inputs).unwrap(), want);
+        }
+    }
+}
+
+#[test]
+fn matching_reference_three_ports_and_empty_tree_contract() {
+    let inputs = [
+        Tree {
+            branches: [(vec![4], values(&[1., 2.]))].into(),
+        },
+        Tree {
+            branches: [(vec![3, 9], values(&[10., 20.]))].into(),
+        },
+        Tree {
+            branches: [(vec![8, 2], values(&[100., 200.]))].into(),
+        },
+    ];
+    let got = data_tree::match_reference(&inputs, MatchMode::Cross, &|| false).unwrap();
+    let expected = [
+        values(&[1., 1., 1., 1., 2., 2., 2., 2.]),
+        values(&[10., 10., 20., 20., 10., 10., 20., 20.]),
+        values(&[100., 200., 100., 200., 100., 200., 100., 200.]),
+    ];
+    for (tree, items) in got.into_iter().zip(expected) {
+        assert_eq!(tree.branches, [(vec![3, 9], items)].into());
+    }
+    let absent = [Tree::default(), inputs[0].clone()];
+    for mode in [MatchMode::Shortest, MatchMode::Longest, MatchMode::Cross] {
+        let empty = Tree {
+            branches: [(vec![4], vec![])].into(),
+        };
+        assert_eq!(
+            data_tree::match_reference(&absent, mode, &|| false).unwrap(),
+            vec![empty.clone(), empty]
+        );
+        assert!(
+            data_tree::match_reference(&[], mode, &|| false)
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn matching_reference_branch_limit_combination_budget_and_cancellation() {
+    use std::cell::Cell;
+
+    let large = Tree {
+        branches: (0..MAX_ITEMS)
+            .rev()
+            .map(|i| (vec![i as u32], vec![Value::Number(i as f64)]))
+            .collect(),
+    };
+    let singleton = Tree {
+        branches: [(vec![100_000], values(&[7.]))].into(),
+    };
+    let got = data_tree::match_reference(
+        &[large.clone(), singleton],
+        MatchMode::Longest,
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(got[0], large);
+    assert_eq!(got[1].branches.len(), MAX_ITEMS);
+    assert_eq!(got[1].item_count(), MAX_ITEMS);
+    assert!(got[1].branches.values().all(|v| *v == values(&[7.])));
+    let too_many = Tree {
+        branches: (0..=MAX_ITEMS)
+            .map(|i| (vec![i as u32], vec![]))
+            .collect(),
+    };
+    assert!(data_tree::match_reference(&[too_many], MatchMode::Longest, &|| false).is_err());
+
+    let a = Tree {
+        branches: [
+            (vec![0], vec![Value::Number(1.); MAX_ITEMS / 4]),
+            (vec![1], vec![Value::Number(2.); MAX_ITEMS / 4 + 1]),
+        ]
+        .into(),
+    };
+    let b = Tree::single(Value::Number(3.));
+    let b = data_tree::merge(&[b.clone(), b]).unwrap();
+    assert!(data_tree::match_reference(&[a, b], MatchMode::Cross, &|| false).is_err());
+
+    let calls = Cell::new(0);
+    let inputs = [Tree::single(Value::Number(1.)), Tree::single(Value::Number(2.))];
+    let cancelled = data_tree::match_reference(&inputs, MatchMode::Longest, &|| {
+        calls.set(calls.get() + 1);
+        calls.get() == 3
+    });
+    assert!(cancelled.is_err());
+    assert_eq!(calls.get(), 3);
+    assert!(data_tree::match_reference(&[], MatchMode::Cross, &|| true).is_err());
+}
+
