@@ -54,9 +54,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             "UTC Unix秒を年月日の数値リスト（年、月、日）に分解します。",
             "dissect date year month day",
             DataType::Number,
-            [
-                n("utc", "UTC Unix秒", 0., MIN_EPOCH, MAX_EPOCH, 1.),
-            ]
+            [n("utc", "UTC Unix秒", 0., MIN_EPOCH, MAX_EPOCH, 1.),]
         ),
         K::TimeFromHms => node_spec!(
             "時分秒から時刻",
@@ -76,9 +74,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             "0時からの秒を時・分・秒の順のリストに分解します。",
             "dissect time hour minute second",
             DataType::Number,
-            [
-                n("clock", "0時からの秒", 43200., 0., 86399., 1.),
-            ]
+            [n("clock", "0時からの秒", 43200., 0., 86399., 1.),]
         ),
         K::TimeFromHours => node_spec!(
             "時間を秒に変換",
@@ -86,9 +82,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             "時間単位の符号付き継続時間を秒に変換します。",
             "time from hours duration",
             DataType::Number,
-            [
-                n("hours", "時間", 1., -1e9, 1e9, 0.01),
-            ]
+            [n("hours", "時間", 1., -1e9, 1e9, 0.01),]
         ),
         K::TimeFromDays => node_spec!(
             "日数を秒に変換",
@@ -96,9 +90,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             "日単位の符号付き継続時間を秒に変換します。",
             "time from days duration",
             DataType::Number,
-            [
-                n("days", "日数", 1., -1e8, 1e8, 0.01),
-            ]
+            [n("days", "日数", 1., -1e8, 1e8, 0.01),]
         ),
         K::CombineDateTime => node_spec!(
             "日付と時刻を結合",
@@ -392,8 +384,7 @@ fn month_days(y: i64, m: i64) -> i64 {
 
 // Proleptic Gregorian civil-date conversion, with Euclidean division for dates before 1970.
 fn civil_days(y: i64, m: i64, d: i64) -> Result<i64, String> {
-    if !(1..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=month_days(y, m)).contains(&d)
-    {
+    if !(1..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=month_days(y, m)).contains(&d) {
         return Err("実在する年月日を指定してください。".into());
     }
     let y = y - if m <= 2 { 1 } else { 0 };
@@ -559,9 +550,9 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
     let y = |j| whole(j, 1., 9999.);
     let scalar = |value| nums(&[value]);
     match kind {
-        K::DateFromYmd => scalar(
-            (civil_days(y(0)?, whole(1, 1., 12.)?, whole(2, 1., 31.)?)? * DAY) as f64,
-        ),
+        K::DateFromYmd => {
+            scalar((civil_days(y(0)?, whole(1, 1., 12.)?, whole(2, 1., 31.)?)? * DAY) as f64)
+        }
         K::DateFromYearDay => {
             let year = y(0)?;
             let day = whole(1, 1., if leap(year) { 366. } else { 365. })?;
@@ -584,7 +575,11 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         K::OffsetDateTime => scalar(epoch(timestamp(0)? as f64 + x(1)?)? as f64),
         K::ElapsedTime => scalar((timestamp(1)? - timestamp(0)?) as f64),
         K::FrameTime => scalar(whole(0, 0., 1e9)? as f64 / bounded(x(1)?, 0.001, 1000.)?),
-        K::FramePulse => scalar(if whole(0, 0., 1e9)? % whole(1, 1., 1e9)? == 0 { 1. } else { 0. }),
+        K::FramePulse => scalar(if whole(0, 0., 1e9)? % whole(1, 1., 1e9)? == 0 {
+            1.
+        } else {
+            0.
+        }),
         K::AnimationEase => scalar(easing(x(0)?, whole(1, 0., 4.)?)),
         K::AnimationKeyframe => {
             let (start, end, now, t0, t1) = (x(0)?, x(1)?, x(2)?, x(3)?, x(4)?);
@@ -602,7 +597,9 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         K::MotionTrajectory => {
             let (p, v, acc) = (pt(a, 0)?, pt(a, 1)?, pt(a, 2)?);
             let t = bounded(x(3)?, 0., 1e6)?;
-            out_point(std::array::from_fn(|j| p[j] + v[j] * t + 0.5 * acc[j] * t * t))
+            out_point(std::array::from_fn(|j| {
+                p[j] + v[j] * t + 0.5 * acc[j] * t * t
+            }))
         }
         K::SolarAzimuth | K::SolarAltitude | K::SolarDirection => {
             let p = solar_direction(timestamp(0)?, x(1)?, x(2)?)?;
@@ -619,7 +616,15 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         }
         K::SolarDailyPath | K::SolarAnalemma => {
             let (date, clock, offset, lat, lon, count, annual) = if kind == K::SolarDailyPath {
-                (date(0)?, 0, timezone(1)?, x(2)?, x(3)?, whole(4, 4., 720.)?, false)
+                (
+                    date(0)?,
+                    0,
+                    timezone(1)?,
+                    x(2)?,
+                    x(3)?,
+                    whole(4, 4., 720.)?,
+                    false,
+                )
             } else {
                 let year = y(0)?;
                 (
@@ -644,7 +649,10 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         K::SolarDaylightHours => {
             bounded(x(3)?, -180., 180.)?;
             // Approximate declination at local civil noon, with explicit UTC offset.
-            scalar(daylight(local_to_utc(date(0)?, 43_200, timezone(1)?)?, x(2)?)?)
+            scalar(daylight(
+                local_to_utc(date(0)?, 43_200, timezone(1)?)?,
+                x(2)?,
+            )?)
         }
         K::SolarShadowPoint => {
             let (p, sun) = (pt(a, 0)?, unit(pt(a, 1)?)?);
@@ -689,14 +697,24 @@ mod tests {
 
     #[test]
     fn calendar_roundtrip_leap_and_bounds() {
-        for date in [(1, 1, 1), (1900, 3, 1), (1969, 12, 31), (1970, 1, 1),
-            (2000, 2, 29), (2026, 11, 29), (9999, 12, 31)] {
+        for date in [
+            (1, 1, 1),
+            (1900, 3, 1),
+            (1969, 12, 31),
+            (1970, 1, 1),
+            (2000, 2, 29),
+            (2026, 11, 29),
+            (9999, 12, 31),
+        ] {
             let days = civil_days(date.0, date.1, date.2).unwrap();
             assert_eq!(civil_from_days(days), date);
         }
         assert_eq!(civil_days(1970, 1, 1).unwrap(), 0);
         assert_eq!(civil_days(1, 1, 1).unwrap() * DAY, MIN_EPOCH as i64);
-        assert_eq!(civil_days(9999, 12, 31).unwrap() * DAY + DAY - 1, MAX_EPOCH as i64);
+        assert_eq!(
+            civil_days(9999, 12, 31).unwrap() * DAY + DAY - 1,
+            MAX_EPOCH as i64
+        );
         assert!(civil_days(1900, 2, 29).is_err());
         assert!(civil_days(2026, 4, 31).is_err());
         assert!(number(K::DateFromYearDay, &[2026., 366.]).is_err());
@@ -706,8 +724,14 @@ mod tests {
 
     #[test]
     fn time_offsets_and_animation_are_explicit() {
-        assert_eq!(number(K::CombineDateTime, &[0., 32_400., 540.]).unwrap(), 0.);
-        assert_eq!(number(K::CombineDateTime, &[0., 0., 540.]).unwrap(), -32_400.);
+        assert_eq!(
+            number(K::CombineDateTime, &[0., 32_400., 540.]).unwrap(),
+            0.
+        );
+        assert_eq!(
+            number(K::CombineDateTime, &[0., 0., 540.]).unwrap(),
+            -32_400.
+        );
         assert_eq!(number(K::ElapsedTime, &[60., -60.]).unwrap(), -120.);
         assert_eq!(number(K::FrameTime, &[90., 30.]).unwrap(), 3.);
         assert_eq!(number(K::FramePulse, &[60., 30.]).unwrap(), 1.);
@@ -718,7 +742,10 @@ mod tests {
             assert_eq!(easing(0., mode), 0.);
             assert_eq!(easing(1., mode), 1.);
         }
-        assert_eq!(number(K::AnimationKeyframe, &[0., 10., 0.5, 0., 1., 1.]).unwrap(), 5.);
+        assert_eq!(
+            number(K::AnimationKeyframe, &[0., 10., 0.5, 0., 1., 1.]).unwrap(),
+            5.
+        );
         assert!(number(K::AnimationKeyframe, &[0., 1., 0., 0., 0., 1.]).is_err());
     }
 
@@ -733,16 +760,23 @@ mod tests {
         assert_eq!(daylight(june, 90.).unwrap(), 24.);
         assert_eq!(daylight(december, 90.).unwrap(), 0.);
         assert!((daylight(march + 43_200, 0.).unwrap() - 12.).abs() < 1e-12);
-        assert_eq!(local_to_utc(march, 43_200, 0).unwrap(),
-            local_to_utc(march, 75_600, 540).unwrap());
+        assert_eq!(
+            local_to_utc(march, 43_200, 0).unwrap(),
+            local_to_utc(march, 75_600, 540).unwrap()
+        );
         assert!(solar_direction(june, 91., 0.).is_err());
         assert!(solar_direction(june, 0., 181.).is_err());
     }
 
     #[test]
     fn solar_series_limits_and_cancel() {
-        let args = [Value::Number(2024.), Value::Number(43_200.), Value::Number(540.),
-            Value::Number(35.), Value::Number(139.)];
+        let args = [
+            Value::Number(2024.),
+            Value::Number(43_200.),
+            Value::Number(540.),
+            Value::Number(35.),
+            Value::Number(139.),
+        ];
         assert_eq!(call(K::SolarAnalemma, &args).unwrap().len(), 366);
         let refs: Vec<_> = args.iter().collect();
         assert!(run(K::SolarAnalemma, &refs, &|| true).is_err());
@@ -755,15 +789,51 @@ mod tests {
         let target = Value::Point([0., 0., -1.]);
         let up = Value::Point([0., 1., 0.]);
         let p = Value::Point([1., 2., -2.]);
-        let result = call(K::CameraParallelPoint, &[p.clone(), eye.clone(), target.clone(), up.clone()]);
+        let result = call(
+            K::CameraParallelPoint,
+            &[p.clone(), eye.clone(), target.clone(), up.clone()],
+        );
         assert_eq!(result.unwrap(), vec![Value::Point([1., 2., 0.])]);
-        let result = call(K::CameraPerspectivePoint, &[p, eye.clone(), target, up, Value::Number(90.), Value::Number(1.)]).unwrap();
-        let Value::Point(q) = &result[0] else { panic!("point required") };
+        let result = call(
+            K::CameraPerspectivePoint,
+            &[
+                p,
+                eye.clone(),
+                target,
+                up,
+                Value::Number(90.),
+                Value::Number(1.),
+            ],
+        )
+        .unwrap();
+        let Value::Point(q) = &result[0] else {
+            panic!("point required")
+        };
         assert!((q[0] - 0.5).abs() < 1e-12 && (q[1] - 1.).abs() < 1e-12);
         assert!(call(K::CameraDirection, &[eye.clone(), eye]).is_err());
-        assert_eq!(call(K::SolarShadowPoint, &[Value::Point([2., 3., 4.]), Value::Point([1., 0., 1.]), Value::Number(0.)]).unwrap(),
-            vec![Value::Point([-2., 3., 0.])]);
-        assert!(call(K::SolarShadowPoint, &[Value::Point([0., 0., 1.]), Value::Point([1., 0., 0.]), Value::Number(0.)]).is_err());
+        assert_eq!(
+            call(
+                K::SolarShadowPoint,
+                &[
+                    Value::Point([2., 3., 4.]),
+                    Value::Point([1., 0., 1.]),
+                    Value::Number(0.)
+                ]
+            )
+            .unwrap(),
+            vec![Value::Point([-2., 3., 0.])]
+        );
+        assert!(
+            call(
+                K::SolarShadowPoint,
+                &[
+                    Value::Point([0., 0., 1.]),
+                    Value::Point([1., 0., 0.]),
+                    Value::Number(0.)
+                ]
+            )
+            .is_err()
+        );
     }
 
     #[test]
