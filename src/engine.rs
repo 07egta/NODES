@@ -263,44 +263,48 @@ impl Evaluator {
                     compute: Duration::ZERO,
                 });
             }
-            // Phase 2: compute the misses. Nodes of one level never depend on each other, so
-            // they may run in parallel; results are slotted by index, so the outcome does
-            // not depend on scheduling.
+            // Phase 2: compute the misses in this bounded batch. Nodes of one level
+            // never depend on each other, so results are slotted in deterministic order.
             let misses: Vec<usize> = (0..slots.len())
                 .filter(|&i| slots[i].hit.is_none())
                 .collect();
             let outputs = &out.outputs;
-            if threads > 1 && misses.len() > 1 {
+            if threads > 1
+                && misses.len() > 1
+                && misses.iter().any(|&i| slots[i].node.kind != NodeKind::Number)
+            {
                 let next = AtomicUsize::new(0);
                 let results: Vec<Mutex<Option<Computed>>> =
                     misses.iter().map(|_| Mutex::new(None)).collect();
-                std::thread::scope(|scope| {
-                    for _ in 0..threads.min(misses.len()) {
-                        scope.spawn(|| {
-                            loop {
-                                let k = next.fetch_add(1, Ordering::Relaxed);
-                                let (Some(&i), Some(cell)) = (misses.get(k), results.get(k)) else {
-                                    break;
-                                };
-                                if stop() {
-                                    break;
-                                }
-                                let began = Instant::now();
-                                let r = crate::cluster::evaluate_any(
-                                    graph,
-                                    slots[i].node,
-                                    outputs,
-                                    &stop,
-                                );
-                                let spent = began.elapsed();
-                                // A result computed while cancelling may be a cancel error.
-                                let r = if stop() { None } else { Some(r) };
-                                if let Ok(mut cell) = cell.lock() {
-                                    *cell = Some((r, spent));
-                                }
-                            }
-                        });
+                let work = || loop {
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    let (Some(&i), Some(cell)) = (misses.get(k), results.get(k)) else {
+                        break;
+                    };
+                    if stop() {
+                        break;
                     }
+                    let began = Instant::now();
+                    let r = crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
+                    let spent = began.elapsed();
+                    // A result computed while cancelling may be a cancel error.
+                    let r = if stop() { None } else { Some(r) };
+                    if let Ok(mut cell) = cell.lock() {
+                        *cell = Some((r, spent));
+                    }
+                };
+                std::thread::scope(|scope| {
+                    // The evaluator thread participates, so even if the OS refuses
+                    // to create another thread, every remaining job can still run.
+                    for _ in 1..threads.min(misses.len()) {
+                        if std::thread::Builder::new()
+                            .spawn_scoped(scope, &work)
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    work();
                 });
                 for (k, cell) in results.into_iter().enumerate() {
                     if let Some((r, spent)) = cell.into_inner().ok().flatten()
@@ -407,6 +411,9 @@ impl Evaluator {
 /// Graphs with fewer nodes than this are evaluated on one thread (spawning costs more).
 const PARALLEL_MIN_NODES: usize = 8;
 const MAX_THREADS: usize = 8;
+// Apply the output budget before computing another batch. Previously a whole
+// wide level could hold thousands of completed meshes before the first check.
+const MAX_LEVEL_BATCH_NODES: usize = MAX_THREADS;
 
 /// A node computed in phase 2: the result (`None` when cancelled) and the time it took.
 type Computed = (Option<Result<Tree, String>>, Duration);
@@ -424,8 +431,9 @@ struct Slot<'a> {
     compute: Duration,
 }
 
-/// Groups the topological order into levels: a node's level is one more than its deepest
-/// parent, so nodes of one level are independent. Order inside a level follows `order`.
+/// Groups the topological order into bounded batches within each dependency level.
+/// No batch crosses a level boundary; all parents have already been published.
+/// Order inside a level follows `order`, preserving deterministic budget decisions.
 fn levels<'a>(order: &[&'a Node]) -> Vec<Vec<&'a Node>> {
     let mut level_of: BTreeMap<NodeId, usize> = BTreeMap::new();
     let mut out: Vec<Vec<&'a Node>> = Vec::new();
@@ -445,7 +453,19 @@ fn levels<'a>(order: &[&'a Node]) -> Vec<Vec<&'a Node>> {
             bucket.push(node);
         }
     }
-    out
+    let mut batches = Vec::with_capacity(out.len());
+    for level in out {
+        if level.len() <= MAX_LEVEL_BATCH_NODES {
+            batches.push(level);
+        } else {
+            batches.extend(
+                level
+                    .chunks(MAX_LEVEL_BATCH_NODES)
+                    .map(|chunk| chunk.to_vec()),
+            );
+        }
+    }
+    batches
 }
 
 pub(crate) fn node_inputs(
@@ -1781,6 +1801,7 @@ fn vase(
         }
     }
     for row in 0..layers {
+        cancelled(cancel)?;
         for j in 0..segments {
             let a = (row * segments + j) as u32;
             let b = (row * segments + (j + 1) % segments) as u32;
@@ -2201,6 +2222,70 @@ mod tests {
             })
             .sum::<f64>();
         assert!(v > 0., "negative volume {v}");
+    }
+
+    #[test]
+    fn wide_levels_are_batched_without_crossing_dependency_boundaries() {
+        let mut graph = Graph::default();
+        let roots: Vec<_> = (0..(MAX_LEVEL_BATCH_NODES * 3 + 1))
+            .map(|_| add(&mut graph, NodeKind::Number))
+            .collect();
+        let tip = add(&mut graph, NodeKind::Add);
+        graph.connect(roots[0], tip, "a").unwrap();
+        let order = graph.topological_nodes().unwrap();
+        let batches = levels(&order);
+        assert!(
+            batches
+                .iter()
+                .all(|batch| batch.len() <= MAX_LEVEL_BATCH_NODES)
+        );
+        assert_eq!(batches.last().unwrap()[0].id, tip);
+        assert_eq!(batches.last().unwrap().len(), 1);
+        assert_eq!(
+            batches
+                .iter()
+                .flatten()
+                .map(|node| node.id)
+                .collect::<Vec<_>>(),
+            roots.into_iter().chain([tip]).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn wide_mesh_budget_is_deterministic_and_cancelled_runs_recover() {
+        let mut graph = Graph::default();
+        for _ in 0..24 {
+            let id = add(&mut graph, NodeKind::Vase);
+            let node = graph.node_mut(id).unwrap();
+            node.params.insert("segments".into(), 192.);
+            node.params.insert("layers".into(), 128.);
+        }
+        let mut serial = Evaluator::default();
+        serial.set_max_threads(1);
+        let expected = serial.evaluate(&graph, &|| false);
+        assert!(expected.outputs.values().any(Result::is_err));
+        assert!(expected.outputs.values().any(Result::is_ok));
+        let mut parallel = Evaluator::default();
+        parallel.set_max_threads(MAX_THREADS);
+        let calls = AtomicUsize::new(0);
+        let stopped = parallel.evaluate(&graph, &|| calls.fetch_add(1, Ordering::Relaxed) > 100);
+        assert!(stopped.cancelled);
+        drop(stopped);
+        let actual = parallel.evaluate(&graph, &|| false);
+        assert!(!actual.cancelled);
+        assert_eq!(actual.outputs, expected.outputs);
+        assert!(parallel.cache_weight <= MAX_TOTAL_WEIGHT);
+    }
+
+    #[test]
+    fn vase_triangle_construction_observes_cancellation() {
+        const LAYERS: usize = 32;
+        let calls = Cell::new(0);
+        let result = vase(20., 80., 2., 0, 0., 64, LAYERS, &|| {
+            calls.set(calls.get() + 1);
+            calls.get() > 2 * (LAYERS + 1)
+        });
+        assert!(result.is_err());
     }
 
     #[test]
