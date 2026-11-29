@@ -8,6 +8,7 @@
 //! * `disk_from_curve`: a triangulated disc spanning a closed curve, to feed `soap_film`.
 #![allow(clippy::needless_range_loop)]
 pub mod ccd;
+pub mod cloth;
 
 use crate::engine::cancelled;
 use crate::mesh_tools::{

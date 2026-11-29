@@ -12,6 +12,7 @@ pub const KINDS: &[K] = &[
     K::PhysSoapFilm,
     K::PhysDrape,
     K::PhysMinimalSurface,
+    K::PhysXpbdCloth,
     K::MeshLoop,
     K::MeshSplitFaces,
     K::MeshTaubin,
@@ -28,7 +29,7 @@ pub fn is_kind(kind: K) -> bool {
 pub fn is_list_kind(kind: K) -> bool {
     matches!(
         kind,
-        K::PhysSpringRelax | K::PhysHang | K::PhysSoapFilm | K::PhysDrape
+        K::PhysSpringRelax | K::PhysHang | K::PhysSoapFilm | K::PhysDrape | K::PhysXpbdCloth
     )
 }
 pub fn is_item_kind(kind: K) -> bool {
@@ -37,7 +38,7 @@ pub fn is_item_kind(kind: K) -> bool {
 /// Whether input `index` of a physics node is a list (not a first-item setting).
 pub fn input_is_list(kind: K, index: usize) -> bool {
     match kind {
-        K::PhysSpringRelax | K::PhysHang | K::PhysSoapFilm => index <= 1,
+        K::PhysSpringRelax | K::PhysHang | K::PhysSoapFilm | K::PhysXpbdCloth => index <= 1,
         K::PhysDrape => index <= 2,
         _ => false,
     }
@@ -142,6 +143,29 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 i("rings", "分割の段数", 12., 2., 64.),
                 i("iterations", "反復", 400., 1., 5000.),
                 n("strength", "1回の強さ", 0.5, 0.05, 1., 0.05)
+            ]
+        ),
+        K::PhysXpbdCloth => spec!(
+            "物理",
+            "XPBD 布・膜",
+            "三角形メッシュの辺長と面積を拘束し、固定点・重力・床で形状を探索します。入力から指定フレームまで再計算します。曲げ剛性と自己衝突は未対応です。",
+            "xpbd pbd cloth membrane kangaroo form finding 布 膜 張力 拘束",
+            Mesh,
+            [
+                MESH,
+                ANCHORS,
+                i("frames", "フレーム数", 60., 1., 300.),
+                i("iterations", "フレーム内反復", 12., 1., 128.),
+                n("dt", "時間刻み（秒）", 0.01, 0.00001, 0.1, 0.001),
+                n("gravity", "重力加速度（下向き）", 9.81, -1000., 1000., 0.1),
+                n("damping", "減衰", 0.02, 0., 1., 0.01),
+                n("stretch", "辺のコンプライアンス", 0.0001, 0., 1., 0.0001),
+                n("area", "面積のコンプライアンス", 0.0001, 0., 1., 0.0001),
+                i("pin_boundary", "境界を固定（0/1）", 0., 0., 1.),
+                i("tension_only", "辺は引張のみ（0/1）", 0., 0., 1.),
+                i("floor_enabled", "床を有効（0/1）", 0., 0., 1.),
+                n("floor_z", "床の高さ", 0., -1e6, 1e6, 0.1),
+                n("friction", "床の摩擦", 0.2, 0., 1., 0.01)
             ]
         ),
         K::MeshLoop => spec!(
@@ -378,6 +402,24 @@ pub fn run_list(
                 setting(lists, 5)? != 0.,
                 stop,
             )?,
+            K::PhysXpbdCloth => {
+                let cfg = physics::cloth::ClothConfig {
+                    frames: setting(lists, 2)? as usize,
+                    settings: crate::xpbd::Settings {
+                        iterations: setting(lists, 3)? as usize,
+                        dt: setting(lists, 4)?,
+                        gravity: [0.0, 0.0, -setting(lists, 5)?],
+                        damping: setting(lists, 6)?,
+                        floor: (setting(lists, 11)? != 0.).then_some(setting(lists, 12)?),
+                        friction: setting(lists, 13)?,
+                    },
+                    stretch_compliance: setting(lists, 7)?,
+                    area_compliance: setting(lists, 8)?,
+                    pin_boundary: setting(lists, 9)? != 0.,
+                    tension_only: setting(lists, 10)? != 0.,
+                };
+                physics::cloth::simulate(m, &anchors, cfg, stop)?
+            }
             K::PhysDrape => {
                 let cfg = Config {
                     iterations: setting(lists, 3)? as usize,

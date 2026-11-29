@@ -710,6 +710,8 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Independent XPBD form finding; append for stable saved identifiers.
+    PhysXpbdCloth,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1253,6 +1255,7 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::PhysXpbdCloth,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
