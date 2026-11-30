@@ -117,18 +117,20 @@ pub struct BrepValue {
     body: Body,
     preview: Arc<Mesh>,
     closed: bool,
+    native_closed: bool,
 }
 
 impl PartialEq for BrepValue {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.preview, &other.preview)
-            || (self.closed == other.closed && self.preview == other.preview)
+        self.native_closed == other.native_closed
+            && self.closed == other.closed
+            && (Arc::ptr_eq(&self.preview, &other.preview) || self.preview == other.preview)
     }
 }
 
 impl BrepValue {
     pub fn new(body: Body, stop: Stop) -> R<Self> {
-        let faces = body.face_count();
+        let faces = kernel("面の取得", stop, || Ok(body.face_count()))?;
         if faces == 0 {
             return Err(
                 "結果の形が空です。入力が重なっているか、寸法が正しいかを確認してください。".into(),
@@ -140,12 +142,18 @@ impl BrepValue {
                 limits::MAX_FACES
             ));
         }
+        let native_closed = kernel("B-rep の位相検証", stop, || {
+            Ok(sk::boolean_checked::has_closed_native_shells(&body))
+        })?;
         let preview = Arc::new(display_mesh(&body, stop)?);
-        let closed = is_watertight(&preview);
+        // Mesh-only imports retain their existing display/volume semantics. A native sheet
+        // cannot become a solid just because tessellation welded its boundary shut.
+        let closed = is_watertight(&preview) && (body.is_mesh() || native_closed);
         Ok(Self {
             body,
             preview,
             closed,
+            native_closed,
         })
     }
     pub fn body(&self) -> &Body {
@@ -156,10 +164,14 @@ impl BrepValue {
     pub fn preview(&self) -> &Arc<Mesh> {
         &self.preview
     }
-    /// Whether the mesh is watertight (every edge shared by exactly two consistently oriented
-    /// triangles): a closed solid.
+    /// Whether the display mesh is watertight and, for a native body, its shells are closed.
     pub fn is_closed(&self) -> bool {
         self.closed
+    }
+    /// Whether the native B-rep has nonempty closed shells, independent of its preview.
+    /// Does not prove surface/edge consistency or absence of self-intersection.
+    pub fn native_is_closed(&self) -> bool {
+        self.native_closed
     }
     /// Whether the display/STL mesh itself is watertight.
     pub fn mesh_is_watertight(&self) -> bool {
@@ -883,6 +895,18 @@ pub(crate) fn solid_result(what: &str, body: Body, stop: Stop) -> R<BrepValue> {
     Ok(result)
 }
 
+/// Accept a solid-making operation only if its candidate has native closed shells.
+/// The input body is never modified; no faceted substitute can satisfy this check.
+pub(crate) fn brep_solid(what: &str, body: Body, stop: Stop) -> R<BrepValue> {
+    let result = brep(body, stop)?;
+    if !result.native_is_closed() {
+        return Err(format!(
+            "{what}: B-rep のシェルが閉じていません。入力の形は変わっていません。"
+        ));
+    }
+    Ok(result)
+}
+
 pub(crate) fn first_body(what: &str, bodies: Vec<Body>, stop: Stop) -> R<BrepValue> {
     let mut iter = bodies.into_iter();
     let Some(first) = iter.next() else {
@@ -1334,6 +1358,10 @@ pub fn chamfer(b: &BrepValue, distance: f64, only: &[usize], stop: Stop) -> R<Br
 /// Hollow a solid with walls of `thickness`, removing the face with the given number, or by
 /// default the highest face (an open box or cup). `open = None` keeps every face (a sealed void).
 pub fn shell(b: &BrepValue, thickness: f64, open: Option<usize>, stop: Stop) -> R<BrepValue> {
+    stopped(stop)?;
+    if !b.native_is_closed() {
+        return Err("シェル: 閉じた B-rep 立体を指定してください。".into());
+    }
     let t = positive("厚み", thickness)?;
     require_closed_brep("シェル", b, stop)?;
     let faces = kernel("面の取得", stop, || {
@@ -1565,7 +1593,7 @@ pub fn iges_export(bodies: &[&BrepValue], stop: Stop) -> R<String> {
         .map(|(i, b)| sk::ExportBody {
             name: format!("Body{}", i + 1),
             body: b.body(),
-            color: None,
+            color: b.body().color(),
         })
         .collect();
     let header = sk::StepHeader {
@@ -1584,8 +1612,25 @@ pub fn iges_export(bodies: &[&BrepValue], stop: Stop) -> R<String> {
     Ok(text)
 }
 
-/// Bodies read from IGES text.
-pub fn iges_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
+// The kernel also supports best-effort import for inspection. NODES' exact CAD node
+// must instead fail closed when the importer reports discarded geometry or repairs.
+// Do not return any of the successfully read bodies if another one was lost.
+fn require_complete_exchange(import: &sk::StepImport, format: &str, stop: Stop) -> R<()> {
+    stopped(stop)?;
+    if !import.warnings.is_empty() {
+        let details = import.warnings.iter().take(8).cloned().collect::<Vec<_>>();
+        let details = details.join(" / ");
+        return Err(format!(
+            "{format} の厳密読み込みを中止しました（警告 {} 件、先頭8件まで: {details}）。不完全な形状は出力しません。",
+            import.warnings.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Exact IGES document, including names, assembly metadata, colours and source identifiers
+/// provided by the kernel. Does not build the NODES display mesh.
+pub fn iges_import_document(text: &str, stop: Stop) -> R<sk::StepImport> {
     if text.len() > limits::MAX_STEP_BYTES {
         return Err(format!(
             "IGES ファイルが大きすぎます（上限 {} MB）。",
@@ -1593,17 +1638,25 @@ pub fn iges_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
         ));
     }
     let import = kernel("IGES 読み込み", stop, || sk::iges_import(text))?;
+    require_complete_exchange(&import, "IGES", stop)?;
     if import.bodies.is_empty() {
         return Err(
             "IGES に読み込める立体がありませんでした（面だけのファイルは未対応のことがあります）。"
                 .into(),
         );
     }
+    Ok(import)
+}
+
+/// Bodies read from IGES text. Partial imports are rejected.
+pub fn iges_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
+    let import = iges_import_document(text, stop)?;
     finish_exchange_import(import.bodies.into_iter().map(|b| b.body).collect(), stop)
 }
 
-/// Bodies read from STEP text.
-pub fn step_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
+/// Exact STEP document, retaining the kernel's assembly tree and import metadata.
+/// Body geometry is in millimetres and already placed in the world coordinate system.
+pub fn step_import_document(text: &str, stop: Stop) -> R<sk::StepImport> {
     if text.len() > limits::MAX_STEP_BYTES {
         return Err(format!(
             "STEP ファイルが大きすぎます（上限 {} MB）。",
@@ -1611,9 +1664,16 @@ pub fn step_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
         ));
     }
     let import = kernel("STEP 読み込み", stop, || sk::step_import(text))?;
+    require_complete_exchange(&import, "STEP", stop)?;
     if import.bodies.is_empty() {
         return Err("STEP に読み込める立体がありませんでした。".into());
     }
+    Ok(import)
+}
+
+/// Bodies read from STEP text. Partial imports are rejected.
+pub fn step_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
+    let import = step_import_document(text, stop)?;
     finish_exchange_import(import.bodies.into_iter().map(|b| b.body).collect(), stop)
 }
 

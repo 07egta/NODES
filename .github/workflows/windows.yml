@@ -91,6 +91,12 @@ jobs:
           cp "$RUNNER_TEMP/dependency-manifests.json" "$package/docs/development/dependency-manifests.json"
           printf 'NODES development build\nCommit: %s\nTarget: x86_64-unknown-linux-gnu\nGUI and physical 3D printing validation are separate from CI.\n' "$GITHUB_SHA" > "$package/BUILD-INFO.txt"
           tar -czf "$RUNNER_TEMP/NODES-linux-x64.tar.gz" -C "$package" .
+      - name: Run packaged CLI (Linux)
+        run: |
+          package="$RUNNER_TEMP/NODES-linux-x64"
+          "$package/nodes-cli" --help > /dev/null
+          "$package/nodes-cli" catalog > "$RUNNER_TEMP/nodes-linux-catalog.json"
+          test -s "$RUNNER_TEMP/nodes-linux-catalog.json"
       - name: Upload Linux development artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -191,6 +197,20 @@ jobs:
           $expected = (Get-Content -Raw "$archive.sha256").Split(' ')[0]
           $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
           if ($expected -cne $actual) { throw "Independent SHA256 mismatch" }
+      - name: Run packaged CLI from extracted Windows ZIP
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP "NODES-windows.zip"
+          $portable = Join-Path $env:RUNNER_TEMP "NODES-windows-extracted"
+          Expand-Archive -LiteralPath $archive -DestinationPath $portable
+          $cli = Get-ChildItem -LiteralPath $portable -Filter nodes-cli.exe -Recurse -File | Select-Object -First 1
+          if ($null -eq $cli) { throw "nodes-cli.exe is missing from the Windows ZIP" }
+          & $cli.FullName --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Packaged CLI help failed" }
+          $catalog = Join-Path $env:RUNNER_TEMP "nodes-windows-catalog.json"
+          & $cli.FullName catalog | Set-Content -LiteralPath $catalog -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { throw "Packaged CLI catalog failed" }
+          if ((Get-Item -LiteralPath $catalog).Length -eq 0) { throw "Packaged CLI catalog is empty" }
       - name: Upload Windows development artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -46,6 +46,46 @@ fn invalid(detail: impl std::fmt::Display) -> KernelError {
     KernelError::Invalid(format!("native B-rep: {detail}"))
 }
 
+impl Body {
+    /// Read-only topology snapshot using the existing checked native adapter.
+    /// Indices are shell-local and are not viewport selection IDs.
+    pub fn inspection_topology(&self) -> Result<(solidcraft_geom::brep::Brep, Option<f64>)> {
+        guard("inspect native B-rep", || {
+            if self.is_mesh() {
+                return Err(invalid("mesh body has no exact B-rep topology"));
+            }
+            let mut uses = 0usize;
+            for (i, face) in self.solid.face_iter().enumerate() {
+                if i >= 512 {
+                    return Err(invalid("inspector face budget (512)"));
+                }
+                for wire in face.absolute_boundaries().iter() {
+                    uses = uses.saturating_add(wire.len());
+                    if uses > 16_384 {
+                        return Err(invalid("inspector edge-use budget (16384)"));
+                    }
+                }
+            }
+            Ok((adapter::encode(&self.solid)?, self.boundary_tol))
+        })
+    }
+
+    /// Read-only portable topology and geometry for inspectors and graph consumers.
+    /// Creates one snapshot from the current body; reuse its cheap clones for queries.
+    /// Does not include kernel metadata, tessellation, or a solid-validity certificate.
+    pub fn topology_snapshot(&self) -> Result<solidcraft_geom::brep::snapshot::BrepSnapshot> {
+        guard("B-rep topology snapshot", || {
+            if self.mesh.is_some() {
+                return Err(invalid("mesh body has no B-rep topology"));
+            }
+            if self.face_count() > MAX_ITEMS || self.solid.edge_iter().take(MAX_ITEMS + 1).count() > MAX_ITEMS {
+                return Err(invalid("native geometry budget"));
+            }
+            solidcraft_geom::brep::snapshot::BrepSnapshot::new(adapter::encode(&self.solid)?).map_err(invalid)
+        })
+    }
+}
+
 /// Explicit topology, spatial geometry, construction certificates and history, exactly.
 /// Failure is a cache miss at the IO boundary, never a failed document save.
 pub fn encode_native_body(body: &Body) -> Result<Vec<u8>> {
@@ -207,6 +247,27 @@ fn value_nodes(v: &Value) -> usize {
 mod tests {
     use super::*;
     use solidcraft_geom::Vec3;
+    #[test]
+    fn topology_snapshot_box_preserves_native_payload() -> Result<()> {
+        use solidcraft_geom::brep::snapshot::{EdgeId, ShellId};
+
+        let body = crate::box_solid(Vec3::ZERO, Vec3::new(10., 20., 30.))?;
+        let bytes = encode_native_body(&body)?;
+        let snapshot = body.topology_snapshot()?;
+        assert_eq!(snapshot.shell_count(), 1);
+        let shell = snapshot.shell(ShellId::new(0)).ok_or_else(|| invalid("missing shell"))?;
+        assert_eq!(shell.data().vertices.len(), 8);
+        assert_eq!(shell.data().edges.len(), 12);
+        assert_eq!(shell.data().faces.len(), 6);
+        for edge in 0..12 {
+            let uses = shell.edge_uses(EdgeId::new(edge)).ok_or_else(|| invalid("missing edge"))?;
+            assert_eq!(uses.len(), 2);
+            assert_ne!(uses[0].forward, uses[1].forward);
+        }
+        assert_eq!(bytes, encode_native_body(&body)?);
+        Ok(())
+    }
+
     fn equal(a: &Body, b: &Body) {
         assert_eq!(a.face_count(), b.face_count());
         assert_eq!(a.face_sources, b.face_sources);
