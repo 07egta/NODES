@@ -2,6 +2,7 @@
 //! Cache keys deliberately exclude presentation-only state (name, position, preview).
 use crate::data_tree as dt;
 use crate::model::*;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
@@ -386,7 +387,14 @@ impl Evaluator {
                     continue;
                 }
                 retained = retained.saturating_add(weight);
-                if !is_cached && let Some(key) = slot.key {
+                if result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|e| e.contains(crate::optimization_nodes::TIMEOUT_ERROR))
+                {
+                    // Wall-clock failures are not deterministic for identical inputs.
+                    self.remove_cached(id);
+                } else if !is_cached && let Some(key) = slot.key {
                     self.store_cached(
                         id,
                         Cache {
@@ -414,6 +422,12 @@ impl Evaluator {
 /// Graphs with fewer nodes than this are evaluated on one thread (spawning costs more).
 const PARALLEL_MIN_NODES: usize = 8;
 const MAX_THREADS: usize = 8;
+/// Items one exact B-rep node may process in a single evaluation.
+const MAX_EXACT_KERNEL_ITEMS: usize = 1024;
+/// A wide dependency level is computed in batches of this many nodes, and the
+/// output budget is applied after every batch. Before, a level of thousands of
+/// independent nodes held all their completed meshes before the first check.
+const MAX_LEVEL_BATCH_NODES: usize = MAX_THREADS;
 
 /// A node computed in phase 2: the result (`None` when cancelled) and the time it took.
 type Computed = (Option<Result<Tree, String>>, Duration);
@@ -432,7 +446,10 @@ struct Slot<'a> {
 }
 
 /// Groups the topological order into levels: a node's level is one more than its deepest
-/// parent, so nodes of one level are independent. Order inside a level follows `order`.
+/// parent, so nodes of one level are independent. A level wider than
+/// `MAX_LEVEL_BATCH_NODES` is cut into consecutive batches; no batch crosses a level, so all
+/// parents of a batch are already published. Order follows `order`, which keeps the
+/// budget decisions deterministic.
 fn levels<'a>(order: &[&'a Node]) -> Vec<Vec<&'a Node>> {
     let mut level_of: BTreeMap<NodeId, usize> = BTreeMap::new();
     let mut out: Vec<Vec<&'a Node>> = Vec::new();
@@ -452,20 +469,30 @@ fn levels<'a>(order: &[&'a Node]) -> Vec<Vec<&'a Node>> {
             bucket.push(node);
         }
     }
-    out
+    let mut batches = Vec::with_capacity(out.len());
+    for level in out {
+        if level.len() <= MAX_LEVEL_BATCH_NODES {
+            batches.push(level);
+        } else {
+            batches.extend(level.chunks(MAX_LEVEL_BATCH_NODES).map(<[&Node]>::to_vec));
+        }
+    }
+    batches
 }
 
-pub(crate) fn node_inputs(
+// Connected, untransformed trees are borrowed for the duration of a node evaluation.
+// Only defaults and port transforms need their own tree allocations.
+pub(crate) fn node_inputs<'a>(
     node: &Node,
-    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    outputs: &'a BTreeMap<NodeId, Result<Tree, String>>,
     cancel: &dyn Fn() -> bool,
-) -> Result<Vec<Tree>, String> {
+) -> Result<Vec<Cow<'a, Tree>>, String> {
     let specs = node.kind.spec().inputs;
     let mut inputs = Vec::with_capacity(specs.len());
     for spec in specs {
         let tree = if let Some(source) = node.inputs.get(spec.key) {
             match outputs.get(source) {
-                Some(Ok(t)) => t.clone(),
+                Some(Ok(t)) => Cow::Borrowed(t),
                 Some(Err(_)) => {
                     return Err(format!(
                         "「{}」の入力元にエラーがあります。上流の赤いノードを確認してください。",
@@ -475,15 +502,21 @@ pub(crate) fn node_inputs(
                 None => return Err(format!("「{}」の計算結果がありません。", spec.label)),
             }
         } else if let Some(default) = spec.default {
-            Tree::single(Value::Number(
+            Cow::Owned(Tree::single(Value::Number(
                 *node.params.get(spec.key).unwrap_or(&default),
-            ))
+            )))
         } else {
             return Err(format!("「{}」を接続してください。", spec.label));
         };
         let tree = if let Some(&mode) = node.params.get(&format!("{}{}", dt::PORT_PREFIX, spec.key))
         {
-            dt::apply_transform(&tree, dt::PortTransform::from_number(mode)?)?
+            let mode = dt::PortTransform::from_number(mode)?;
+            if mode == dt::PortTransform::None {
+                dt::validate_topology(&tree)?;
+                tree
+            } else {
+                Cow::Owned(dt::apply_transform(&tree, mode)?)
+            }
         } else {
             tree
         };
@@ -532,11 +565,23 @@ pub(crate) fn evaluate_node(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
     let inputs = node_inputs(node, outputs, cancel)?;
+    if crate::optimization_nodes::is_kind(node.kind) {
+        let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
+        return checked_tree(
+            crate::optimization_nodes::run(node, &inputs, cancel)?,
+            cancel,
+        );
+    }
     if crate::data_tree_nodes::is_tree_kind(node.kind) {
+        let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
         return checked_tree(
             crate::data_tree_nodes::run_tree(node, &inputs, cancel)?,
             cancel,
         );
+    }
+    if crate::gh_sets::is_tree_kind(node.kind) {
+        let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
+        return checked_tree(crate::gh_sets::run_tree(node, &inputs, cancel)?, cancel);
     }
     if node.kind == NodeKind::Flatten || node.kind == NodeKind::Graft {
         let t = inputs.first().ok_or("入力がありません。")?;
@@ -549,7 +594,11 @@ pub(crate) fn evaluate_node(
     }
     if node.kind == NodeKind::Output || node.kind == NodeKind::Reroute {
         return checked_tree(
-            inputs.into_iter().next().ok_or("形状がありません。")?,
+            inputs
+                .into_iter()
+                .next()
+                .ok_or("形状がありません。")?
+                .into_owned(),
             cancel,
         );
     }
@@ -557,6 +606,7 @@ pub(crate) fn evaluate_node(
         return checked_tree(crate::nurbs_nodes::read_step(&node.script, cancel)?, cancel);
     }
     if node.kind == NodeKind::ExactStepExport {
+        let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
         let bytes = crate::nurbs_nodes::step_text(&inputs, cancel)?.len();
         return checked_tree(Tree::single(Value::Number(bytes as f64)), cancel);
     }
@@ -575,6 +625,7 @@ pub(crate) fn evaluate_node(
     }
     // ケージ編集: the edit list is in `script` (see `nurbs_nodes::run_cage_edit`).
     if node.kind == NodeKind::SubdCageEdit {
+        let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
         return checked_tree(
             crate::nurbs_nodes::run_cage_edit(node, &inputs, cancel)?,
             cancel,
@@ -582,6 +633,7 @@ pub(crate) fn evaluate_node(
     }
     // Gコード nodes work on whole trees of G-code jobs (see `gcode_nodes.rs`).
     if crate::gcode_nodes::is_kind(node.kind) {
+        let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
         return checked_tree(crate::gcode_nodes::run(node, &inputs, cancel)?, cancel);
     }
     // ファイル読み込み: the path is in `script`; scale, centre and bed come from its inputs.
@@ -599,9 +651,9 @@ pub(crate) fn evaluate_node(
             cancel,
         );
     }
-    // The 式 node parses its text once; every list item then reuses the parsed formula.
+    // Compile the 式 node once; every list item reuses the checked scalar IR.
     let formula = if node.kind == NodeKind::Expression {
-        Some(crate::expr::parse(&node.script)?)
+        Some(crate::expr::CompiledExpr::compile(&node.script)?)
     } else {
         None
     };
@@ -616,23 +668,24 @@ pub(crate) fn evaluate_node(
     let item_mode = matching.unwrap_or(dt::MatchMode::Longest);
     // A single branch is broadcast to the multi-branch input's paths. It does not add an
     // accidental extra root branch when one of the inputs has been grafted.
-    let mut paths = BTreeSet::new();
-    for tree in inputs
-        .iter()
-        .filter(|t| t.branches.len() > 1 || t.branches.keys().any(|p| p.as_slice() != [0]))
-    {
-        paths.extend(tree.branches.keys().cloned());
-    }
-    if paths.is_empty() {
-        for tree in &inputs {
-            paths.extend(tree.branches.keys().cloned());
-        }
-    }
     // Old .morph files omit MATCH_PARAM and keep the original exact-path behaviour.
     // When a matching mode is selected, use ordinal branch matching instead.
     let matched = if matching.is_some() || crate::node_access::uses_ordinal_matching(node.kind) {
-        dt::match_branches(&inputs)?
+        let borrowed: Vec<_> = inputs.iter().map(|tree| tree.as_ref()).collect();
+        dt::match_borrowed_branches(&borrowed)?
     } else {
+        let mut paths = BTreeSet::new();
+        for tree in inputs
+            .iter()
+            .filter(|t| t.branches.len() > 1 || t.branches.keys().any(|p| p.as_slice() != [0]))
+        {
+            paths.extend(tree.branches.keys().cloned());
+        }
+        if paths.is_empty() {
+            for tree in &inputs {
+                paths.extend(tree.branches.keys().cloned());
+            }
+        }
         paths
             .into_iter()
             .map(|path| {
@@ -725,6 +778,8 @@ pub(crate) fn evaluate_node(
                 crate::gh_curve_surface::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_gaps2::is_list_kind(node.kind) {
                 crate::gh_gaps2::run_list(node.kind, &lists, cancel)?
+            } else if crate::gh_sets::is_list_kind(node.kind) {
+                crate::gh_sets::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_maths::is_list_kind(node.kind) {
                 crate::gh_maths::run_list(node.kind, &lists, cancel)?
             } else if curve_list {
@@ -736,8 +791,18 @@ pub(crate) fn evaluate_node(
                     dt::ItemMatches::new(&lists, item_mode, MAX_ITEMS.saturating_sub(total_items))?;
                 let mut values = Vec::new();
                 let mut args = Vec::with_capacity(lists.len());
+                let exact_kernel = crate::nurbs_nodes::is_kind(node.kind);
+                let mut processed = 0usize;
                 while matches.next_into(&mut args) {
                     cancelled(cancel)?;
+                    // Exact B-rep operations cost milliseconds per item; a huge list
+                    // (for example a pattern with thousands of curves) would run for minutes.
+                    processed += 1;
+                    if exact_kernel && processed > MAX_EXACT_KERNEL_ITEMS {
+                        return Err(format!(
+                            "精密ノードで一度に処理できるのは {MAX_EXACT_KERNEL_ITEMS} 個までです。入力を減らしてください。"
+                        ));
+                    }
                     preflight_run(
                         node.kind,
                         &args,
@@ -880,6 +945,7 @@ fn preflight_run(
         }
         k if crate::generative::is_kind(k) => crate::generative::estimate(k, args)?,
         k if crate::bio_patterns::is_kind(k) => crate::bio_patterns::estimate(k, args)?,
+        k if crate::field_nodes::is_kind(k) => crate::field_nodes::estimate(k, args)?,
         k if crate::genesis::is_kind(k) => crate::genesis::estimate(k, args)?,
         k if crate::nodes_shape::is_kind(k) => crate::nodes_shape::estimate(k, args)?,
         k if crate::mechanism_nodes::is_kind(k) => crate::mechanism_nodes::estimate(k, args)?,
@@ -940,18 +1006,22 @@ pub(crate) fn as_curve(points: Vec<[f64; 3]>, closed: bool) -> Result<Vec<Value>
 fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
     use NodeKind::*;
     match kind {
+        k if crate::mesh_fields::is_kind(k) => crate::mesh_fields::run(k, a, cancel),
         k if crate::mathematical_surfaces::is_kind(k) => {
             crate::mathematical_surfaces::run(k, a, cancel)
         }
         k if crate::curve_nodes::is_curve_kind(k) => crate::curve_nodes::run_item(k, a, cancel),
         k if crate::gh_gaps::is_kind(k) => crate::gh_gaps::run_item(k, a, cancel),
         k if crate::gh_gaps2::is_item_kind(k) => crate::gh_gaps2::run_item(k, a, cancel),
+        k if crate::gh_params_mesh::is_kind(k) => crate::gh_params_mesh::run_item(k, a, cancel),
         k if crate::gh_curve_surface::is_item_kind(k) => {
             crate::gh_curve_surface::run_item(k, a, cancel)
         }
         k if crate::gh_maths::is_item_kind(k) => crate::gh_maths::run_item(k, a, cancel),
+        k if crate::time_view_nodes::is_kind(k) => crate::time_view_nodes::run(k, a, cancel),
         k if crate::nurbs_nodes::is_kind(k) => crate::nurbs_nodes::run(k, a, cancel),
         k if crate::bio_patterns::is_kind(k) => crate::bio_patterns::run_item(k, a, cancel),
+        k if crate::field_nodes::is_kind(k) => crate::field_nodes::run_item(k, a, cancel),
         k if crate::matter::is_kind(k) => crate::matter::run(k, a, cancel),
         k if crate::physics_nodes::is_item_kind(k) => crate::physics_nodes::run_item(k, a, cancel),
         k if crate::mechanism_nodes::is_kind(k) => crate::mechanism_nodes::run(k, a, cancel),
@@ -1328,12 +1398,16 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | BrepOffset
         | SurfaceGaussianCurvature
         | SurfaceMeanCurvature
-        | SurfacePrincipalCurvatures => crate::surface_nodes::run(kind, a, cancel),
+        | SurfacePrincipalCurvatures
+        | SurfaceInsertKnot => crate::surface_nodes::run(kind, a, cancel),
         MeshArea | MeshVolume | MeshCenter | MeshDimensions | MeshMass | MeshAudit
         | MeshVertices | MeshFaces | MeshNormals | MeshEdges | MeshBoundary | MeshClosest
         | MeshFlip | MeshWeldExact | MeshUnweld | MeshUnify | MeshSmooth | MeshSubdivide
         | MeshCatmullClark | MeshOnBed | MeshDeleteFace | MeshSelfContact | MeshThicknessSample
         | MeshBedFit | MeshCompact | MeshNonManifold => {
+            crate::mesh_fabrication::run_item(kind, a, cancel)
+        }
+        MeshBoundaryLoops | MeshIslands | MeshTopologyStats => {
             crate::mesh_fabrication::run_item(kind, a, cancel)
         }
         MeshConstruct | Loft | Merge | Flatten | Graft | Output | Reroute | Script | Cluster
@@ -1798,6 +1872,7 @@ fn vase(
         }
     }
     for row in 0..layers {
+        cancelled(cancel)?;
         for j in 0..segments {
             let a = (row * segments + j) as u32;
             let b = (row * segments + (j + 1) % segments) as u32;
@@ -2221,6 +2296,68 @@ mod tests {
     }
 
     #[test]
+    fn wide_levels_are_batched_without_crossing_dependency_boundaries() {
+        let mut graph = Graph::default();
+        let roots: Vec<_> = (0..(MAX_LEVEL_BATCH_NODES * 3 + 1))
+            .map(|_| add(&mut graph, NodeKind::Number))
+            .collect();
+        let tip = add(&mut graph, NodeKind::Add);
+        graph.connect(roots[0], tip, "a").unwrap();
+        let order = graph.topological_nodes().unwrap();
+        let batches = levels(&order);
+        assert!(
+            batches
+                .iter()
+                .all(|batch| batch.len() <= MAX_LEVEL_BATCH_NODES)
+        );
+        assert_eq!(batches.last().unwrap()[0].id, tip);
+        assert_eq!(batches.last().unwrap().len(), 1);
+        assert_eq!(
+            batches
+                .iter()
+                .flatten()
+                .map(|node| node.id)
+                .collect::<Vec<_>>(),
+            roots.into_iter().chain([tip]).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn wide_mesh_budget_is_deterministic_and_cancelled_runs_recover() {
+        let mut graph = Graph::default();
+        for _ in 0..24 {
+            let id = add(&mut graph, NodeKind::Vase);
+            let node = graph.node_mut(id).unwrap();
+            node.params.insert("segments".into(), 192.);
+            node.params.insert("layers".into(), 128.);
+        }
+        let mut serial = Evaluator::default();
+        serial.set_max_threads(1);
+        let expected = serial.evaluate(&graph, &|| false);
+        let mut parallel = Evaluator::default();
+        parallel.set_max_threads(MAX_THREADS);
+        let calls = AtomicUsize::new(0);
+        let stopped = parallel.evaluate(&graph, &|| calls.fetch_add(1, Ordering::Relaxed) > 100);
+        assert!(stopped.cancelled);
+        drop(stopped);
+        let actual = parallel.evaluate(&graph, &|| false);
+        assert!(!actual.cancelled);
+        assert_eq!(actual.outputs, expected.outputs);
+        assert!(parallel.cache_weight <= MAX_TOTAL_WEIGHT);
+    }
+
+    #[test]
+    fn vase_triangle_construction_observes_cancellation() {
+        const LAYERS: usize = 32;
+        let calls = Cell::new(0);
+        let result = vase(20., 80., 2., 0, 0., 64, LAYERS, &|| {
+            calls.set(calls.get() + 1);
+            calls.get() > 2 * (LAYERS + 1)
+        });
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn interrupted_evaluation_also_bounds_unvisited_cached_meshes() {
         let mut graph = Graph::default();
         for _ in 0..24 {
@@ -2455,6 +2592,34 @@ mod tests {
         assert_eq!(t.branches.len(), 3);
         assert!(!t.branches.contains_key(&vec![0]));
     }
+    #[test]
+    fn connected_inputs_borrow_until_a_transform_is_needed() {
+        let mut graph = Graph::default();
+        let source = add(&mut graph, NodeKind::Number);
+        let target = add(&mut graph, NodeKind::Add);
+        graph.connect(source, target, "a").unwrap();
+        let original = Tree {
+            branches: BTreeMap::from([
+                (vec![1], vec![Value::Number(3.)]),
+                (vec![2], vec![Value::Number(4.)]),
+            ]),
+        };
+        let outputs = BTreeMap::from([(source, Ok(original))]);
+        let original = outputs[&source].as_ref().unwrap();
+        let inputs = node_inputs(graph.node(target).unwrap(), &outputs, &|| false).unwrap();
+        assert!(matches!(&inputs[0], Cow::Borrowed(t) if std::ptr::eq(*t, original)));
+
+        graph
+            .node_mut(target)
+            .unwrap()
+            .params
+            .insert(format!("{}a", dt::PORT_PREFIX), 1.);
+        let inputs = node_inputs(graph.node(target).unwrap(), &outputs, &|| false).unwrap();
+        assert!(matches!(&inputs[0], Cow::Owned(_)));
+        assert_eq!(*inputs[0], dt::flatten(original).unwrap());
+        assert_eq!(original.branches.len(), 2);
+    }
+
     #[test]
     fn graft_preserves_value_when_deeper_empty_path_collides() {
         // Construct a valid mixed-depth tree at the evaluator boundary; do not

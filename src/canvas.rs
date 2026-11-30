@@ -10,7 +10,7 @@ use nodes::{
     model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind},
     persistence::Project,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
 const WIDTH: f32 = 218.0;
 const HEADER: f32 = 43.0;
@@ -273,6 +273,18 @@ fn to_world(screen: Pos2, rect: Rect, pan: [f32; 2], zoom: f32) -> [f32; 2] {
     let p = (screen - rect.min - egui::vec2(pan[0], pan[1])) / zoom;
     [p.x, p.y]
 }
+/// Check cards at the gesture origin, not at the current pointer after dragging.
+fn point_over_card(p: &Project, rect: Rect, point: Pos2) -> bool {
+    p.graph.nodes.iter().any(|n| {
+        Rect::from_min_size(
+            to_screen(n.position, rect, p.pan, p.zoom),
+            node_size(n) * p.zoom,
+        )
+        .expand(12.)
+        .contains(point)
+    })
+}
+
 // Reserve the bottom row for the output so the port cannot overlap an input
 // slider or direct-entry field. Use the same anchor for wires and hit testing.
 fn output_pos(n: &Node, rect: Rect, pan: [f32; 2], zoom: f32) -> Pos2 {
@@ -467,7 +479,9 @@ impl GraphCanvas {
     }
     /// Graph position under a screen point (used to place a dropped file's node).
     pub fn world_at(&self, p: &Project, screen: Pos2) -> Option<[f32; 2]> {
-        self.last_rect.map(|r| to_world(screen, r, p.pan, p.zoom))
+        self.last_rect
+            .filter(|r| r.is_positive() && r.contains(screen))
+            .map(|r| to_world(screen, r, p.pan, p.zoom))
     }
     pub fn select_only(&mut self, id: NodeId) {
         self.selected.clear();
@@ -512,27 +526,85 @@ impl GraphCanvas {
         let Ok(order) = p.graph.topological_order() else {
             return;
         };
-        let mut depth = BTreeMap::<NodeId, usize>::new();
-        let mut rows = BTreeMap::<usize, f32>::new();
+        self.node_indices.update(&p.graph.nodes);
+        let mut depth = vec![0usize; p.graph.nodes.len()];
+        let mut layers: Vec<Vec<usize>> = Vec::new();
         for id in order {
-            let d = p
-                .graph
-                .node(id)
-                .map(|n| {
-                    n.inputs
-                        .values()
-                        .filter_map(|s| depth.get(s))
-                        .copied()
-                        .max()
-                        .map_or(0, |d| d + 1)
-                })
+            let Some(index) = self.node_indices.get(id) else {
+                return;
+            };
+            let d = p.graph.nodes[index]
+                .inputs
+                .values()
+                .filter_map(|source| self.node_indices.get(*source))
+                .map(|parent| depth[parent] + 1)
+                .max()
                 .unwrap_or(0);
-            depth.insert(id, d);
-            let y = rows.entry(d).or_insert(30.);
-            if let Some(n) = p.graph.node_mut(id) {
-                n.position = [30. + d as f32 * 285., *y];
-                *y += height(n) + 45.;
+            depth[index] = d;
+            if layers.len() <= d {
+                layers.resize_with(d + 1, Vec::new);
             }
+            layers[d].push(index);
+        }
+
+        // Place each layer near the mean vertical center of its predecessors.
+        // Stable ID tie-breaking makes equal scores independent of storage order.
+        let mut positions = vec![[0.; 2]; p.graph.nodes.len()];
+        let mut fits = true;
+        for (d, layer) in layers.iter().enumerate() {
+            let mut ranked: Vec<_> = layer
+                .iter()
+                .map(|&index| {
+                    let node = &p.graph.nodes[index];
+                    let mut sum = 0.;
+                    let mut count = 0;
+                    for parent in node
+                        .inputs
+                        .values()
+                        .filter_map(|id| self.node_indices.get(*id))
+                    {
+                        sum += positions[parent][1] + height(&p.graph.nodes[parent]) / 2.;
+                        count += 1;
+                    }
+                    let score = if count == 0 {
+                        node.position[1]
+                    } else {
+                        sum / count as f32
+                    };
+                    (score, node.id, index)
+                })
+                .collect();
+            ranked.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let mut y = 30.;
+            for (_, _, index) in ranked {
+                let x = 30. + d as f32 * 285.;
+                positions[index] = [x, y];
+                fits &= x <= 1e6 && y <= 1e6;
+                y += height(&p.graph.nodes[index]) + 45.;
+            }
+        }
+        // Extremely deep or wide graphs can exceed the persisted coordinate
+        // limit. Use a bounded grid in topological layer order instead of
+        // clamping many cards to the same location.
+        if !fits {
+            let columns = 128;
+            let row_height = p.graph.nodes.iter().map(height).fold(0., f32::max) + 45.;
+            for (i, index) in layers.iter().flatten().copied().enumerate() {
+                positions[index] = [
+                    30. + (i % columns) as f32 * 285.,
+                    30. + (i / columns) as f32 * row_height,
+                ];
+            }
+        }
+        if positions
+            .iter()
+            .flatten()
+            .any(|v| !v.is_finite() || v.abs() > 1e6)
+        {
+            return;
+        }
+        for (node, position) in p.graph.nodes.iter_mut().zip(positions) {
+            node.position = position;
         }
         self.fit_requested = true;
     }
@@ -664,6 +736,7 @@ impl GraphCanvas {
             self.connecting = None;
             self.wire_drag = false;
             self.box_start = None;
+            self.box_base.clear();
         }
         let map_rect = (!self.hide_minimap
             && p.graph.nodes.len() >= 10
@@ -690,7 +763,10 @@ impl GraphCanvas {
         let pan_active = ui.input(|i| {
             i.pointer.middle_down() || (i.key_down(egui::Key::Space) && i.pointer.primary_down())
         });
-        if !over_map && response.hovered() && pan_active {
+        let pan_captured = response.dragged_by(egui::PointerButton::Middle)
+            || (ui.input(|i| i.key_down(egui::Key::Space))
+                && response.dragged_by(egui::PointerButton::Primary));
+        if pan_active && (pan_captured || (!over_map && response.hovered())) {
             let d = ui.input(|i| i.pointer.delta());
             p.pan[0] = (p.pan[0] + d.x).clamp(-1.0e7, 1.0e7);
             p.pan[1] = (p.pan[1] + d.y).clamp(-1.0e7, 1.0e7);
@@ -764,8 +840,8 @@ impl GraphCanvas {
                 ui.close();
             }
         });
-        self.draw_groups(ui, &painter, p, rect);
-        self.draw_notes(ui, &painter, p, rect);
+        self.draw_groups(ui, &painter, p, rect, pan_active);
+        self.draw_notes(ui, &painter, p, rect, pan_active);
         if response.clicked() && !card_under && !self.wire_drag {
             if !ui.input(|i| i.modifiers.shift) {
                 self.selected.clear();
@@ -775,32 +851,43 @@ impl GraphCanvas {
             }
         }
         if response.drag_started_by(egui::PointerButton::Primary)
-            && !card_under
             && !pan_active
             && self.connecting.is_none()
             && !cancel_wire
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            && rect.contains(origin)
+            && !map_rect.is_some_and(|map| map.contains(origin))
+            && !point_over_card(p, rect, origin)
         {
-            self.box_start = pointer;
+            self.box_start = Some(origin);
             self.box_base = if ui.input(|i| i.modifiers.shift) {
                 self.selected.clone()
             } else {
                 BTreeSet::new()
             };
         }
-        if let (Some(a), Some(b)) = (self.box_start, pointer) {
-            if ui.input(|i| i.pointer.primary_down()) {
-                let box_rect = Rect::from_two_pos(a, b);
-                painter.rect_filled(
-                    box_rect,
-                    2,
-                    Color32::from_rgba_unmultiplied(30, 130, 105, 20),
-                );
-                painter.rect_stroke(
-                    box_rect,
-                    2,
-                    Stroke::new(1_f32, theme::teal()),
-                    egui::StrokeKind::Inside,
-                );
+        if let Some(a) = self.box_start {
+            let (down, released) =
+                ui.input(|i| (i.pointer.primary_down(), i.pointer.primary_released()));
+            // Include the final release position even if the last move arrived
+            // in the same frame, and never select hidden cards outside the canvas.
+            if (down || released)
+                && let Some(b) = response.interact_pointer_pos().or(pointer)
+            {
+                let box_rect = Rect::from_two_pos(a, b).intersect(rect);
+                if down {
+                    painter.rect_filled(
+                        box_rect,
+                        2,
+                        Color32::from_rgba_unmultiplied(30, 130, 105, 20),
+                    );
+                    painter.rect_stroke(
+                        box_rect,
+                        2,
+                        Stroke::new(1_f32, theme::teal()),
+                        egui::StrokeKind::Inside,
+                    );
+                }
                 self.selected.clone_from(&self.box_base);
                 for n in &p.graph.nodes {
                     let nr = Rect::from_min_size(
@@ -811,8 +898,10 @@ impl GraphCanvas {
                         self.selected.insert(n.id);
                     }
                 }
-            } else {
+            }
+            if !down {
                 self.box_start = None;
+                self.box_base.clear();
             }
         }
         let mut to_connect = None;
@@ -976,13 +1065,17 @@ impl GraphCanvas {
                         self.select_only(n.id);
                     }
                 }
-                if body.drag_started() && !pan_active && !over_map {
+                if body.drag_started_by(egui::PointerButton::Primary) && !pan_active && !over_map {
                     if !selected {
                         self.select_only(n.id);
                     }
                     self.dragging = Some(n.id);
                 }
-                if body.dragged() && self.dragging == Some(n.id) && !pan_active && !over_map {
+                if body.dragged_by(egui::PointerButton::Primary)
+                    && self.dragging == Some(n.id)
+                    && !pan_active
+                    && !over_map
+                {
                     let d = ui.input(|i| i.pointer.delta()) / p.zoom;
                     for id in &self.selected {
                         if let Some(index) = self.node_indices.get(*id) {
@@ -992,7 +1085,10 @@ impl GraphCanvas {
                         }
                     }
                 }
-                if body.drag_stopped() && self.dragging == Some(n.id) && self.snap {
+                if body.drag_stopped_by(egui::PointerButton::Primary)
+                    && self.dragging == Some(n.id)
+                    && self.snap
+                {
                     self.snap_selected(p);
                 }
                 body.on_hover_text("リルート点 · ドラッグで移動 · Delete で削除");
@@ -1042,10 +1138,18 @@ impl GraphCanvas {
                     Id::new(("out", n.id)),
                     Sense::click_and_drag(),
                 );
-                if !over_map && !cancel_wire && (or.clicked() || or.drag_started()) {
+                if !over_map
+                    && !pan_active
+                    && !cancel_wire
+                    && (or.clicked() || or.drag_started_by(egui::PointerButton::Primary))
+                {
                     self.connecting = Some(n.id);
                 }
-                if !over_map && !cancel_wire && or.drag_started() {
+                if !over_map
+                    && !pan_active
+                    && !cancel_wire
+                    && or.drag_started_by(egui::PointerButton::Primary)
+                {
                     self.wire_drag = true;
                 }
                 continue;
@@ -1128,13 +1232,17 @@ impl GraphCanvas {
                     self.select_only(n.id);
                 }
             }
-            if hr.drag_started() && !pan_active && !over_map {
+            if hr.drag_started_by(egui::PointerButton::Primary) && !pan_active && !over_map {
                 if !selected {
                     self.select_only(n.id);
                 }
                 self.dragging = Some(n.id);
             }
-            if hr.dragged() && self.dragging == Some(n.id) && !pan_active && !over_map {
+            if hr.dragged_by(egui::PointerButton::Primary)
+                && self.dragging == Some(n.id)
+                && !pan_active
+                && !over_map
+            {
                 let d = ui.input(|i| i.pointer.delta()) / p.zoom;
                 for id in &self.selected {
                     if let Some(index) = self.node_indices.get(*id) {
@@ -1144,7 +1252,10 @@ impl GraphCanvas {
                     }
                 }
             }
-            if hr.drag_stopped() && self.dragging == Some(n.id) && self.snap {
+            if hr.drag_stopped_by(egui::PointerButton::Primary)
+                && self.dragging == Some(n.id)
+                && self.snap
+            {
                 self.snap_selected(p);
             }
             hr.clone()
@@ -1469,10 +1580,18 @@ impl GraphCanvas {
                 Id::new(("out", n.id)),
                 Sense::click_and_drag(),
             );
-            if !over_map && !cancel_wire && (or.clicked() || or.drag_started()) {
+            if !over_map
+                && !pan_active
+                && !cancel_wire
+                && (or.clicked() || or.drag_started_by(egui::PointerButton::Primary))
+            {
                 self.connecting = Some(n.id);
             }
-            if !over_map && !cancel_wire && or.drag_started() {
+            if !over_map
+                && !pan_active
+                && !cancel_wire
+                && or.drag_started_by(egui::PointerButton::Primary)
+            {
                 self.wire_drag = true;
             }
             if !over_map {
@@ -1829,6 +1948,7 @@ impl GraphCanvas {
         painter: &egui::Painter,
         p: &mut Project,
         rect: Rect,
+        pan_active: bool,
     ) {
         let mut remove = None;
         for gi in 0..p.graph.groups.len() {
@@ -1867,7 +1987,7 @@ impl GraphCanvas {
                 .on_hover_text(
                     "クリックで中のノードを選択 · ドラッグで移動 · 右クリックで名前・色・解除",
                 );
-            if lr.clicked() || lr.drag_started() {
+            if !pan_active && (lr.clicked() || lr.drag_started_by(egui::PointerButton::Primary)) {
                 self.selected = group
                     .nodes
                     .iter()
@@ -1875,7 +1995,7 @@ impl GraphCanvas {
                     .filter(|id| self.node_indices.get(*id).is_some())
                     .collect();
             }
-            if lr.dragged() {
+            if !pan_active && lr.dragged_by(egui::PointerButton::Primary) {
                 let d = ui.input(|i| i.pointer.delta()) / p.zoom;
                 for id in &group.nodes {
                     if let Some(index) = self.node_indices.get(*id) {
@@ -1935,6 +2055,7 @@ impl GraphCanvas {
         painter: &egui::Painter,
         p: &mut Project,
         rect: Rect,
+        pan_active: bool,
     ) {
         let mut remove = None;
         let width = NOTE_WIDTH * p.zoom;
@@ -2002,7 +2123,7 @@ impl GraphCanvas {
                 self.editing_note = Some(ni);
                 self.note_focus = true;
             }
-            if r.dragged() {
+            if !pan_active && r.dragged_by(egui::PointerButton::Primary) {
                 let d = ui.input(|i| i.pointer.delta()) / p.zoom;
                 if let Some(n) = p.graph.notes.get_mut(ni) {
                     n.position[0] = (n.position[0] + d.x).clamp(-1e6, 1e6);
@@ -2439,6 +2560,70 @@ mod premium_tests {
         let before = graph.clone();
         assert!(insert_reroute(&mut graph, from, to, "a", [220., 0.]).is_err());
         assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn automatic_layout_is_stable_and_orders_children_by_parent_position() {
+        let mut graph = Graph::default();
+        let lower = graph.add(NodeKind::Number, [0., 300.]).unwrap();
+        let upper = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let child_lower = graph.add(NodeKind::Add, [400., 0.]).unwrap();
+        let child_upper = graph.add(NodeKind::Add, [400., 300.]).unwrap();
+        graph.connect(lower, child_lower, "a").unwrap();
+        graph.connect(upper, child_upper, "a").unwrap();
+        let mut p = Project::new("layout", graph.clone());
+        let mut canvas = GraphCanvas::default();
+        canvas.auto_arrange(&mut p);
+        assert!(
+            p.graph.node(upper).unwrap().position[1] < p.graph.node(lower).unwrap().position[1]
+        );
+        assert!(
+            p.graph.node(child_upper).unwrap().position[1]
+                < p.graph.node(child_lower).unwrap().position[1]
+        );
+        assert!(
+            p.graph.node(child_upper).unwrap().position[0]
+                > p.graph.node(upper).unwrap().position[0]
+        );
+        let mut reversed = Project::new("layout", graph);
+        reversed.graph.nodes.reverse();
+        canvas.auto_arrange(&mut reversed);
+        for node in &p.graph.nodes {
+            assert_eq!(
+                node.position,
+                reversed.graph.node(node.id).unwrap().position
+            );
+            assert_eq!(node.inputs, reversed.graph.node(node.id).unwrap().inputs);
+        }
+        assert!(p.graph.validate().is_ok());
+    }
+
+    #[test]
+    fn automatic_layout_keeps_deep_graph_within_storage_limits() {
+        let mut graph = Graph::default();
+        graph.add(NodeKind::Add, [0., 0.]).unwrap();
+        let prototype = graph.nodes[0].clone();
+        graph.nodes = (0..4_000)
+            .map(|id| {
+                let mut node = prototype.clone();
+                node.id = id;
+                if id > 0 {
+                    node.inputs.insert("a".into(), id - 1);
+                }
+                node
+            })
+            .collect();
+        graph.next_id = 4_000;
+        let mut p = Project::new("deep layout", graph);
+        GraphCanvas::default().auto_arrange(&mut p);
+        assert!(p.graph.validate().is_ok());
+        let unique: BTreeSet<_> = p
+            .graph
+            .nodes
+            .iter()
+            .map(|node| (node.position[0] as i32, node.position[1] as i32))
+            .collect();
+        assert_eq!(unique.len(), p.graph.nodes.len());
     }
 
     #[test]
