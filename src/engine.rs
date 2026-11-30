@@ -566,6 +566,7 @@ pub(crate) fn evaluate_node(
         );
     }
     if crate::gh_sets::is_tree_kind(node.kind) {
+        let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
         return checked_tree(crate::gh_sets::run_tree(node, &inputs, cancel)?, cancel);
     }
     if node.kind == NodeKind::Flatten || node.kind == NodeKind::Graft {
@@ -936,6 +937,7 @@ fn preflight_run(
         }
         k if crate::generative::is_kind(k) => crate::generative::estimate(k, args)?,
         k if crate::bio_patterns::is_kind(k) => crate::bio_patterns::estimate(k, args)?,
+        k if crate::field_nodes::is_kind(k) => crate::field_nodes::estimate(k, args)?,
         k if crate::genesis::is_kind(k) => crate::genesis::estimate(k, args)?,
         k if crate::nodes_shape::is_kind(k) => crate::nodes_shape::estimate(k, args)?,
         k if crate::mechanism_nodes::is_kind(k) => crate::mechanism_nodes::estimate(k, args)?,
@@ -1011,6 +1013,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         k if crate::time_view_nodes::is_kind(k) => crate::time_view_nodes::run(k, a, cancel),
         k if crate::nurbs_nodes::is_kind(k) => crate::nurbs_nodes::run(k, a, cancel),
         k if crate::bio_patterns::is_kind(k) => crate::bio_patterns::run_item(k, a, cancel),
+        k if crate::field_nodes::is_kind(k) => crate::field_nodes::run_item(k, a, cancel),
         k if crate::matter::is_kind(k) => crate::matter::run(k, a, cancel),
         k if crate::physics_nodes::is_item_kind(k) => crate::physics_nodes::run_item(k, a, cancel),
         k if crate::mechanism_nodes::is_kind(k) => crate::mechanism_nodes::run(k, a, cancel),

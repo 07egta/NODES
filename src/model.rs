@@ -806,6 +806,17 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Sampled vector fields and procedural branching (append-only IDs).
+    FieldPointChargeSample,
+    FieldLineChargeSample,
+    FieldSpinSample,
+    FieldNoiseGradient,
+    FieldCurlNoise2d,
+    FieldCurlNoise3d,
+    FieldCurlTrajectory,
+    FieldVectorArrow,
+    FieldCurlDeform,
+    BioLSystemPlant,
     // Deterministic time, sunlight and view components (append-only IDs).
     DateFromYmd,
     DateFromYearDay,
@@ -900,6 +911,8 @@ pub enum NodeKind {
     ExactHealFace,
     ExactUntrimFace,
     ExactReverseSheet,
+    // Healing bridge, appended.
+    ExactHeal,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1538,6 +1551,16 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::FieldPointChargeSample,
+            Self::FieldLineChargeSample,
+            Self::FieldSpinSample,
+            Self::FieldNoiseGradient,
+            Self::FieldCurlNoise2d,
+            Self::FieldCurlNoise3d,
+            Self::FieldCurlTrajectory,
+            Self::FieldVectorArrow,
+            Self::FieldCurlDeform,
+            Self::BioLSystemPlant,
             Self::DateFromYmd,
             Self::DateFromYearDay,
             Self::DateDissect,
@@ -1625,6 +1648,7 @@ impl NodeKind {
             Self::ExactHealFace,
             Self::ExactUntrimFace,
             Self::ExactReverseSheet,
+            Self::ExactHeal,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2254,6 +2278,7 @@ impl NodeKind {
             other if crate::nurbs_nodes::is_kind(other) => crate::nurbs_nodes::spec(other),
             other if crate::gcode_nodes::is_kind(other) => crate::gcode_nodes::spec(other),
             other if crate::bio_patterns::is_kind(other) => crate::bio_patterns::spec(other),
+            other if crate::field_nodes::is_kind(other) => crate::field_nodes::spec(other),
             other if crate::matter::is_kind(other) => crate::matter::spec(other),
             other if crate::physics_nodes::is_kind(other) => crate::physics_nodes::spec(other),
             other if crate::genesis::is_kind(other) => crate::genesis::spec(other),
