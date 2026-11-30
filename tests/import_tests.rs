@@ -277,3 +277,23 @@ fn obj_accepts_inline_comments_on_faces() {
     let mesh = parse_obj(text.as_bytes(), &no_cancel).unwrap();
     assert_eq!(mesh.triangles.len(), 1);
 }
+
+#[test]
+fn obj_accepts_a_leading_byte_order_mark() {
+    let text = "\u{feff}v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    let mesh = parse_obj(text.as_bytes(), &no_cancel).unwrap();
+    assert_eq!(mesh.triangles.len(), 1);
+    assert_eq!(mesh.vertices.len(), 3);
+}
+
+#[test]
+fn direct_import_apis_honor_cancellation_before_parsing() {
+    let obj = parse_obj(b"", &|| true).unwrap_err();
+    let stl = parse_stl(b"", &|| true).unwrap_err();
+    assert_eq!(obj, stl, "both report the same cancellation message");
+    assert_ne!(
+        obj,
+        parse_obj(b"", &no_cancel).unwrap_err(),
+        "cancellation is reported before the (different) empty-input error"
+    );
+}
