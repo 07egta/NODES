@@ -78,6 +78,7 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
     kind.spec().inputs.get(index)?;
     let access = match kind {
         Script | Cluster => Custom,
+        k if crate::optimization_nodes::is_kind(k) => Custom,
         ImportMesh => FirstItem,
         Output | Reroute | Flatten | Graft => Tree,
         k if crate::gcode_nodes::is_kind(k) => Tree,
