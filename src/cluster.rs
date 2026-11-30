@@ -113,6 +113,9 @@ pub fn key_extra(graph: &Graph, node: &Node) -> String {
         | NodeKind::PathMapper
         | NodeKind::SubdCageEdit
         | NodeKind::ExactSketch => node.script.clone(),
+        kind if crate::optimization_nodes::default_expression(kind).is_some() => {
+            node.script.clone()
+        }
         kind if crate::gcode_nodes::uses_script(kind) => node.script.clone(),
         // Path, modified time and size: editing the file on disk recomputes the node.
         NodeKind::ImportMesh | NodeKind::ExactStepImport => crate::import::source_key(&node.script),
