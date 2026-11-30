@@ -1,6 +1,7 @@
 pub mod annotations;
 mod bio_patterns;
 mod biomorph;
+pub mod brep_edit_nodes;
 pub mod cluster;
 pub mod compatibility;
 pub mod compute;
