@@ -86,22 +86,13 @@ pub fn run(kind: K, a: &[&Value], stop: Stop) -> R<Vec<Value>> {
                 stop,
             )
         }
+        // 旧ノード。`ExactDeleteFace` と同じ処理（kernel_ops::delete_face_healed）を共有する。
+        // 保存済みの .morph が壊れないよう、種類名と入力ポートはそのまま残している。
         K::ExactHealFace => {
             let i = face_index(b, num(a, 1)?)?;
-            if !kernel("修復前の位相検査", stop, || {
-                topo::topology_closed(body)
-            })? {
-                return Err("修復付き削除には位相的に閉じた B-rep が必要です。".into());
-            }
-            let result = kernel("B-rep 面削除・修復", stop, || {
-                sk::delete_faces(body, &[i])
-            })?;
-            if !kernel("修復後の位相検査", stop, || {
-                topo::topology_closed(&result)
-            })? {
-                return Err("修復結果の位相が閉じていません。入力は変更していません。".into());
-            }
-            output(result, stop)
+            Ok(vec![Value::Brep(Arc::new(
+                crate::kernel_ops::delete_face_healed(b, i as f64, stop)?,
+            ))])
         }
         K::ExactUntrimFace => {
             let i = face_index(b, num(a, 1)?)?;
