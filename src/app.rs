@@ -3265,6 +3265,7 @@ impl NodesApp {
 
 impl eframe::App for NodesApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let _ui_sample = crate::ui_profile::begin(ctx);
         self.compute_tick(ctx);
         self.suppress_history = false;
         self.edits
@@ -3297,8 +3298,9 @@ impl eframe::App for NodesApp {
         self.persist_workspace();
         self.shortcuts_dialog(ctx);
         self.template_dialog(ctx);
-        let stats = crate::tutorial::Stats::of(&self.project.graph);
-        if let Some(crate::tutorial::Action::Examples) = self.tutorial.show(ctx, stats) {
+        if let Some(crate::tutorial::Action::Examples) =
+            self.tutorial.show(ctx, &self.project.graph)
+        {
             self.template_open = true;
         }
         self.gcode_dialog(ctx);

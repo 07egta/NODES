@@ -111,11 +111,13 @@ impl Tutorial {
         let _ = ui_polish::save_setting_line(&format!("{SETTING_KEY}=done"));
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, now: Stats) -> Option<Action> {
+    pub fn show(&mut self, ctx: &egui::Context, graph: &Graph) -> Option<Action> {
         if !self.active {
             return None;
         }
-        self.observe(now);
+        if self.step < STEPS.len() {
+            self.observe(Stats::of(graph));
+        }
         let mut action = None;
         let mut close = false;
         let finished = self.step >= STEPS.len();

@@ -19,12 +19,14 @@ mod stl_export_ui;
 mod theme;
 mod tutorial;
 mod ui_polish;
+mod ui_profile;
 mod viewport;
 
 use nodes::{engine::Evaluator, model::NodeKind, persistence, templates};
 use std::path::{Path, PathBuf};
 
 fn main() -> eframe::Result<()> {
+    let process_entry = std::time::Instant::now();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let command = args.first().and_then(|arg| arg.to_str());
     if command == Some("--node-catalog") {
@@ -135,8 +137,38 @@ fn main() -> eframe::Result<()> {
             icon(),
         );
     }
-    let options = startup::GuiArgs::parse(&args).unwrap_or_else(|error| startup::fail(&error));
-    startup::launch(options, None, icon())
+    let mut gui_args = args.clone();
+    let profile_path = match gui_args
+        .iter()
+        .position(|arg| arg.to_str() == Some("--ui-profile"))
+    {
+        Some(index) => {
+            let Some(path) = gui_args.get(index + 1).map(PathBuf::from) else {
+                eprintln!("Usage: --ui-profile new-report.json");
+                std::process::exit(2);
+            };
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") || path.exists() {
+                eprintln!("UI profile needs a new .json output path");
+                std::process::exit(2);
+            }
+            gui_args.drain(index..=index + 1);
+            Some(path)
+        }
+        None => None,
+    };
+    let options = startup::GuiArgs::parse(&gui_args).unwrap_or_else(|error| startup::fail(&error));
+    let Some(path) = profile_path else {
+        return startup::launch(options, None, icon());
+    };
+    ui_profile::start(process_entry);
+    let result = startup::launch(options, None, icon());
+    if let Err(error) = ui_profile::finish(&path) {
+        eprintln!("UI profile: {error}");
+        if result.is_ok() {
+            std::process::exit(1);
+        }
+    }
+    result
 }
 
 fn icon() -> eframe::egui::IconData {
