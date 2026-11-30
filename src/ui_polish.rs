@@ -360,7 +360,9 @@ impl SearchQuery {
                 // hiding other related nodes from the result list.
                 if matches!(
                     (kind, compact.as_str()),
-                    (NodeKind::Box, "box") | (NodeKind::Move, "move") | (NodeKind::Output, "output")
+                    (NodeKind::Box, "box")
+                        | (NodeKind::Move, "move")
+                        | (NodeKind::Output, "output")
                 ) {
                     return Some(200);
                 }
