@@ -19,6 +19,8 @@ eframe = { version = "=0.33.3", default-features = false, features = ["default_f
 serde = { version = "1", features = ["derive", "rc"] }
 # Preserve every finite f64 parameter bit pattern across JSON round trips.
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# Already locked via the geometry kernel; large planar Delaunay backend.
+spade = "=2.15.1"
 # Already present in Cargo.lock via desktop dependencies; no proprietary GH SDK.
 xml-rs = "=1.0.0"
 # Existing locked permissively licensed package, used for bounded 3MF DEFLATE.
@@ -58,15 +60,51 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2
-# truck's debug-only checks reject valid geometry (seam edges, closed edges); SolidCraft builds
-# its tests without them for the same reason.
-debug-assertions = false
+# Keep normal debug assertions for unrelated dependencies and the pure-Rust
+# SolidCraft geometry/sketch crates. Do not disable checks workspace-wide.
+debug-assertions = true
 
-[profile.dev.package.solidcraft-geom]
+# Transitional exceptions for the imported Truck B-rep stack and its kernel
+# caller. Valid periodic seams and closed edges have historically triggered
+# Truck's debug-only topology checks. These package exceptions must be removed
+# individually after seam/closed-edge regressions pass with assertions enabled.
+[profile.dev.package.truck-base]
 opt-level = 2
 debug-assertions = false
 
-[profile.dev.package.solidcraft-sketch]
+[profile.dev.package.truck-derivers]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.truck-geometry]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.truck-geotrait]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.truck-meshalgo]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.truck-modeling]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.truck-polymesh]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.truck-shapeops]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.truck-stepio]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.truck-topology]
 opt-level = 2
 debug-assertions = false
 

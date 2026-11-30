@@ -1926,6 +1926,7 @@ dependencies = [
  "solidcraft-geom",
  "solidcraft-kernel",
  "solidcraft-sketch",
+ "spade",
  "wgpu",
  "xml-rs 1.0.0",
 ]
