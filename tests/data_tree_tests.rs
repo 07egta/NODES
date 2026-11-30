@@ -194,6 +194,38 @@ fn ordinal_branches_repeat_last_not_union() {
     );
 }
 #[test]
+fn matrix_flip_keeps_order_signed_zero_and_wide_shapes() {
+    // 5 rows x 7 columns with distinct values, signed zero and a deeper shared parent.
+    let rows: Vec<Vec<f64>> = (0..5)
+        .map(|r| (0..7).map(|c| f64::from(r * 10 + c)).collect())
+        .collect();
+    let mut t = Tree::default();
+    for (r, row) in rows.iter().enumerate() {
+        let mut values: Vec<Value> = row.iter().map(|v| Value::Number(*v)).collect();
+        if r == 2 {
+            values[4] = Value::Number(-0.0);
+        }
+        t.branches.insert(vec![8, 1, r as u32], values);
+    }
+    let flipped = dt::flip_matrix(&t).unwrap();
+    assert_eq!(flipped.branches.len(), 7);
+    for c in 0..7u32 {
+        let column = &flipped.branches[&vec![8, 1, c]];
+        assert_eq!(column.len(), 5);
+        for (r, value) in column.iter().enumerate() {
+            let expected = if r == 2 && c == 4 {
+                -0.0
+            } else {
+                f64::from(r as u32 * 10 + c)
+            };
+            let number = value.number().unwrap();
+            assert_eq!(number.to_bits(), expected.to_bits(), "row {r} column {c}");
+        }
+    }
+    assert_eq!(dt::flip_matrix(&flipped).unwrap(), t);
+    assert_eq!(dt::flip_matrix(&Tree::default()).unwrap(), Tree::default());
+}
+#[test]
 fn matrix_flip_and_missing_slot() {
     let t = numbers(&[(&[3, 0], &[1., 2., 3.]), (&[3, 1], &[4., 5., 6.])]);
     assert_eq!(
