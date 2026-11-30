@@ -99,6 +99,7 @@ example_cases! {
     (nurbs_panel, "surface-panel.morph", 0, "rise", 32.0, 2, Surface, false),
     (ruled_surface, "surface-ruled.morph", 0, "height", 28.0, 3, Surface, false),
     (revolved_nurbs_vase, "surface-vase.morph", 0, "middle", 42.0, 2, Surface, false),
+    (mesh_topology_laboratory, "mesh-fabrication/topology-laboratory.morph", 0, "width", 48.0, 5, Mesh, false),
     (math_catenoid, "mathematical/catenoid.morph", 0, "radius", 28.0, 1, Mesh, false),
     (math_dini_surface, "mathematical/dini_surface.morph", 0, "scale", 28.0, 1, Mesh, false),
     (math_enneper_surface, "mathematical/enneper_surface.morph", 0, "scale", 28.0, 1, Mesh, false),
@@ -108,6 +109,7 @@ example_cases! {
     (genesis_facade, "genesis/facade.morph", 1, "tall_height", 20.0, 2, Mesh, false),
     (genesis_sculpture, "genesis/sculpture.morph", 1, "tall_height", 28.0, 2, Mesh, false),
     (exact_curve_array, "omega43-exact-curve-array.morph", 3, "count", 17.0, 10, Number, false),
+    (omega_expansion11_brep_edit, "omega-expansion11-brep-edit.morph", 0, "width", 50.0, 2, Point, false),
 }
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);

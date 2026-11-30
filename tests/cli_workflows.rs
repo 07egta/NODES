@@ -659,3 +659,135 @@ fn ghx_console_rejects_unsupported_graph_without_overwriting_output() {
     assert_eq!(fs::read(&output).unwrap(), b"keep existing destination");
     assert_eq!(fs::read_to_string(&input).unwrap(), bytes);
 }
+
+#[test]
+fn evaluation_timeout_is_structured_and_preserves_project() {
+    let temporary = TemporaryDirectory::new();
+    let source = temporary.path("timeout.morph");
+    save_graph(&source, mesh_graph(true));
+    let original = fs::read(&source).unwrap();
+
+    let error = failed(
+        "evaluate",
+        &[&source, Path::new("--timeout-ms"), Path::new("0")],
+    );
+    assert_eq!(error["code"], "evaluation_timeout");
+    assert!(error["diagnostics"].is_object());
+    assert_eq!(fs::read(&source).unwrap(), original);
+
+    for value in ["-1", "", "1.5", "18446744073709551616"] {
+        let (output, response) = invoke(
+            "evaluate",
+            &[&source, Path::new("--timeout-ms"), Path::new(value)],
+        );
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(response["error"]["code"], "usage");
+    }
+
+    let ordinary = successful("evaluate", &[&source]);
+    let bounded = successful(
+        "evaluate",
+        &[&source, Path::new("--timeout-ms"), Path::new("60000")],
+    );
+    assert_eq!(ordinary["project"], bounded["project"]);
+    for (a, b) in ordinary["evaluation"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(bounded["evaluation"]["nodes"].as_array().unwrap())
+    {
+        assert_eq!(a["node_id"], b["node_id"]);
+        assert_eq!(a["data"], b["data"]);
+    }
+    assert_eq!(fs::read(&source).unwrap(), original);
+}
+
+#[test]
+fn timeout_never_replaces_outputs_of_evaluating_commands() {
+    let temporary = TemporaryDirectory::new();
+    let source = temporary.path("source.morph");
+    let request = temporary.path("build.json");
+    let edit = temporary.path("edit.json");
+    let ghx = temporary.path("scalar.ghx");
+    let project_destination = temporary.path("destination.morph");
+    let stl_destination = temporary.path("destination.stl");
+    save_graph(&source, mesh_graph(true));
+    fs::write(&request, include_bytes!("../examples/interop/ai-add.json")).unwrap();
+    fs::write(&edit, br#"{"api_version":1,"edits":[]}"#).unwrap();
+    fs::write(&ghx, include_bytes!("../examples/interop/scalar-point.ghx")).unwrap();
+    let original = fs::read(&source).unwrap();
+    let sentinel = b"existing destination";
+    fs::write(&project_destination, sentinel).unwrap();
+    fs::write(&stl_destination, sentinel).unwrap();
+
+    for (command, mut paths) in [
+        ("diagnose", vec![source.as_path()]),
+        (
+            "build",
+            vec![request.as_path(), project_destination.as_path()],
+        ),
+        (
+            "apply",
+            vec![
+                source.as_path(),
+                edit.as_path(),
+                project_destination.as_path(),
+            ],
+        ),
+        (
+            "apply",
+            vec![source.as_path(), edit.as_path(), source.as_path()],
+        ),
+        (
+            "export-stl",
+            vec![source.as_path(), stl_destination.as_path()],
+        ),
+        (
+            "convert-ghx",
+            vec![ghx.as_path(), project_destination.as_path()],
+        ),
+    ] {
+        paths.extend([Path::new("--timeout-ms"), Path::new("0")]);
+        let error = failed(command, &paths);
+        assert_eq!(error["code"], "evaluation_timeout", "{command}: {error}");
+        assert!(error["diagnostics"].is_object());
+        assert_eq!(fs::read(&source).unwrap(), original);
+        assert_eq!(fs::read(&project_destination).unwrap(), sentinel);
+        assert_eq!(fs::read(&stl_destination).unwrap(), sentinel);
+    }
+
+    let (output, response) = invoke(
+        "validate",
+        &[&source, Path::new("--timeout-ms"), Path::new("0")],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(response["error"]["code"], "usage");
+}
+
+#[test]
+fn console_vector_add_accepts_batch_and_rejects_invalid_input() {
+    let dir = TemporaryDirectory::new();
+    let request = dir.path("vectors.json");
+    let cpu = Path::new("cpu");
+    fs::write(
+        &request,
+        r#"{"lhs":[[1,2,-3],[-0.0,0,8]],"rhs":[[4,-2,5],[-0.0,2,0]]}"#,
+    )
+    .unwrap();
+    let result = successful("vector-add", &[&request, cpu]);
+    assert_eq!(result["backend"], "cpu");
+    let values = result["values"].as_array().unwrap();
+    assert_eq!(values[0], json!([5.0, 0.0, 2.0]));
+    assert!(values[1][0].as_f64().unwrap().is_sign_negative());
+    assert!(result["adapter"].is_null());
+
+    fs::write(&request, r#"{"lhs":[[1,2,3]],"rhs":[]}"#).unwrap();
+    let error = failed("vector-add", &[&request, cpu]);
+    assert_eq!(error["code"], "vector_length_mismatch");
+
+    fs::write(&request, r#"{"lhs":[],"rhs":[]}"#).unwrap();
+    let empty = successful("vector-add", &[&request, Path::new("gpu")]);
+    assert_eq!(empty["values"], json!([]));
+    assert_eq!(empty["backend"], "cpu");
+    assert!(empty["adapter"].is_null());
+}

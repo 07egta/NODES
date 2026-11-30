@@ -70,3 +70,13 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 - `crates/sc-kernel/src/step_in/tests.rs` などカーネル単体テストの一部は SolidCraft リポジトリの
   `tests/step-conformance/` を参照するため、NODES 内で `cargo test -p solidcraft-kernel` は通りません。
   NODES 側の検証は `tests/nurbs_kernel.rs` で行います。
+
+- 2026-11-29 (GRASSHOPPER EXPANSION Ω11): `crates/sc-kernel/src/nodes_topology.rs` と公開モジュール宣言を追加。元の面・トリム複製、位相IDによる頂点・稜線番号・隣接面・シェル閉鎖。既存履歴再構築を再利用。既存演算・依存関係・ライセンスは変更なし。
+
+- 2026-11-29 (KERNEL EVOLUTION Ω03): `crates/sc-kernel/src/boolean_checked.rs` の既存の閉シェル検査を公開し、NODES の `kernel_bridge` / `kernel_ops` から再利用。表示メッシュの閉鎖性とネイティブ B-rep の閉シェルを区別し、Boolean・シェル・厚み付けの立体候補を検査する。依存・ライセンス変更なし。今回の変更は未ビルドであり、幾何の完全な妥当性証明ではない。詳細: [KERNEL_EVOLUTION_OMEGA03.md](development/KERNEL_EVOLUTION_OMEGA03.md)。
+
+## 2026-11-29 NVIDIA KERNEL EVOLUTION Ω10
+
+| 日付 | ファイル | 変更 | 理由 |
+|---|---|---|---|
+| 2026-11-29 | `crates/sc-kernel/src/tess/uv.rs` | 平面投影の3D残差判定、上限付き探索候補選別、回帰テスト | 許容誤差を超える境界点の拒否と曲面探索の改善。詳細は [移植記録](development/NVIDIA_KERNEL_OMEGA10.md) |
