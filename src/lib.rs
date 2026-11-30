@@ -7,6 +7,7 @@ pub mod compute;
 pub mod compute_policy;
 pub mod data_tree;
 pub mod data_tree_nodes;
+pub mod demand_eval;
 pub mod diagnostics;
 pub mod engine;
 pub mod expr;
