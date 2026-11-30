@@ -2133,10 +2133,9 @@ impl NodeKind {
             | Self::MeshVertexFacets
             | Self::MeshEdgeFacets
             | Self::MeshFacetNeighbours => crate::mesh_topology_queries::spec(self),
-            Self::MeshNonManifold
-            | Self::MeshBoundaryLoops
-            | Self::MeshIslands
-            | Self::MeshTopologyStats => crate::mesh_fabrication::spec(self),
+            Self::MeshBoundaryLoops | Self::MeshIslands | Self::MeshTopologyStats => {
+                crate::mesh_fabrication::spec(self)
+            }
             other if crate::mathematical_surfaces::is_kind(other) => {
                 crate::mathematical_surfaces::spec(other)
             }
