@@ -421,6 +421,8 @@ impl Evaluator {
 /// Graphs with fewer nodes than this are evaluated on one thread (spawning costs more).
 const PARALLEL_MIN_NODES: usize = 8;
 const MAX_THREADS: usize = 8;
+/// Items one exact B-rep node may process in a single evaluation.
+const MAX_EXACT_KERNEL_ITEMS: usize = 1024;
 /// A wide dependency level is computed in batches of this many nodes, and the
 /// output budget is applied after every batch. Before, a level of thousands of
 /// independent nodes held all their completed meshes before the first check.
@@ -764,8 +766,18 @@ pub(crate) fn evaluate_node(
                     dt::ItemMatches::new(&lists, item_mode, MAX_ITEMS.saturating_sub(total_items))?;
                 let mut values = Vec::new();
                 let mut args = Vec::with_capacity(lists.len());
+                let exact_kernel = crate::nurbs_nodes::is_kind(node.kind);
+                let mut processed = 0usize;
                 while matches.next_into(&mut args) {
                     cancelled(cancel)?;
+                    // Exact B-rep operations cost milliseconds per item; a huge list
+                    // (for example a pattern with thousands of curves) would run for minutes.
+                    processed += 1;
+                    if exact_kernel && processed > MAX_EXACT_KERNEL_ITEMS {
+                        return Err(format!(
+                            "精密ノードで一度に処理できるのは {MAX_EXACT_KERNEL_ITEMS} 個までです。入力を減らしてください。"
+                        ));
+                    }
                     preflight_run(
                         node.kind,
                         &args,

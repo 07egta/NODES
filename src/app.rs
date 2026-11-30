@@ -349,7 +349,7 @@ impl NodesApp {
             }
         }
         let mut recent = node_shelf::recent_from_saved(&saved_recent);
-        recent.load_frequency();
+        recent.load_frequency(&settings);
         let show_tutorial = file_path.is_none() && screenshot.is_none();
         let workspace_mode = if screenshot.is_some() {
             WorkspaceMode::Advanced
