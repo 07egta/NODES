@@ -11,6 +11,8 @@ import tempfile
 import zipfile
 import zlib
 
+from release_evidence import unique_object, reject_constant, verify_evidence
+
 MANIFEST = "BUILD-MANIFEST.json"
 REQUIRED = {"NODES.exe", "nodes-cli.exe", "Cargo.lock", "README.md",
             "LICENSE-MIT", "LICENSE-APACHE", "BUILD-INFO.txt",
@@ -121,7 +123,7 @@ def manifest_bytes(data):
     return (json.dumps(data, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
 
 
-def verify(archive, expected_source=None):
+def verify(archive, expected_source=None, expected_lock=None):
     with zipfile.ZipFile(archive) as z:
         entries = z.infolist()
         names = [e.filename for e in entries]
@@ -135,7 +137,8 @@ def verify(archive, expected_source=None):
             raise ValueError("missing or oversized manifest")
         payload = [n for n in names if n != MANIFEST]
         check_payload(payload)
-        data = json.loads(z.read(MANIFEST))
+        data = json.loads(z.read(MANIFEST), object_pairs_hook=unique_object,
+                          parse_constant=reject_constant)
         expected = metadata(data["source_sha"], data["version"], data["rustc"], data["cargo"])
         expected["zlib"] = data["zlib"]  # Verification can use another zlib version.
         records = data["files"]
@@ -148,6 +151,8 @@ def verify(archive, expected_source=None):
             with z.open(name) as stream:
                 if digest(stream) != records[name]:
                     raise ValueError(f"file hash or size mismatch: {name}")
+        if expected_lock is not None:
+            verify_evidence(z, data, expected_lock)
     return data
 
 
@@ -164,7 +169,7 @@ def checksum_line(path):
     return f"{archive_hash(path)}  {path.name}\n".encode("utf-8")
 
 
-def pack(root, output, data):
+def pack(root, output, data, expected_lock=None):
     files = inventory(root)
     root = root.resolve()
     output = output.resolve()
@@ -184,7 +189,7 @@ def pack(root, output, data):
             if len(encoded) > MAX_MANIFEST:
                 raise ValueError("manifest exceeds size budget")
             z.writestr(zipinfo(MANIFEST), encoded)
-        verify(candidate, data["source_sha"])
+        verify(candidate, data["source_sha"], expected_lock)
         sidecar = checksum_path(candidate)
         sidecar.write_bytes(checksum_line(candidate))
         # Publish only after internal validation. No upload or release mutation.
@@ -204,15 +209,17 @@ def main():
     v = sub.add_parser("verify")
     v.add_argument("archive", type=Path)
     v.add_argument("--source-sha", required=True)
+    for command in (p, v):
+        command.add_argument("--lock-sha256", help="strict evidence check against checkout Cargo.lock")
     args = parser.parse_args()
     try:
         if args.command == "pack":
             data = metadata(args.source_sha, args.version, args.rustc, args.cargo)
-            print(pack(args.staging, args.output, data))
+            print(pack(args.staging, args.output, data, args.lock_sha256))
         else:
             if checksum_path(args.archive).read_bytes() != checksum_line(args.archive):
                 raise ValueError("archive checksum mismatch")
-            data = verify(args.archive, args.source_sha)
+            data = verify(args.archive, args.source_sha, args.lock_sha256)
             print(f"Verified {len(data['files'])} files; source {data['source_sha']}")
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, zipfile.BadZipFile) as error:
         parser.exit(1, f"release archive: {error}\n")

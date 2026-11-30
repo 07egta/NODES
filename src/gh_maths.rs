@@ -7,6 +7,7 @@
 //! list of numbers, as in `math_nodes`. Angles are in degrees unless a label says rad.
 use crate::engine::{cancelled, num};
 use crate::model::{DataType, MAX_ITEMS, NodeKind as K, NodeSpec, Value, g, i, n};
+use crate::number_interpolation::lerp;
 use std::f64::consts::{E, PI};
 
 const BIG: f64 = 1e12;
@@ -705,7 +706,7 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             }
             let (cu, cv) = (cu as usize, cv as usize);
             let at = |from: f64, to: f64, step: usize, count: usize| {
-                from + (to - from) * step as f64 / count as f64
+                lerp(from, to, step as f64 / count as f64)
             };
             let mut out = Vec::with_capacity(cu * cv * 4);
             for row in 0..cv {
@@ -784,13 +785,16 @@ pub fn run_list(
         K::MathWeightedAverage => {
             let values = numbers(list)?;
             let weights = numbers(lists.get(1).copied().unwrap_or(&[]))?;
-            if values.is_empty() {
-                return Ok(Vec::new());
-            }
             if values.len() != weights.len() {
                 return Err("値と重みの個数が同じではありません。".into());
             }
+            if values.is_empty() {
+                return Ok(Vec::new());
+            }
             let total: f64 = weights.iter().sum();
+            if !total.is_finite() {
+                return Err("重みの合計が浮動小数点数の範囲を超えました。".into());
+            }
             if total == 0. {
                 return Err("重みの合計が 0 です。".into());
             }
@@ -853,7 +857,7 @@ pub fn run_list(
             } else {
                 (base + 1).min(count - 1)
             };
-            many(vec![v[base % count] + (v[next] - v[base % count]) * frac])
+            many(vec![lerp(v[base], v[next], frac)])
         }
         K::MathConsecutiveDomains => {
             let v = numbers(list)?;
@@ -1224,6 +1228,40 @@ mod tests {
             &[0.],
         );
         assert!(list(K::MathInterpolateData, &[&[0., 1.], &[2.], &[0.]]).is_err());
+    }
+
+    #[test]
+    fn interpolation_and_domain_division_handle_extreme_finite_endpoints() {
+        let max = f64::MAX;
+        assert_eq!(
+            item(K::MathDivideDomain2, &[-max, max, 0., 1., 2., 1.]),
+            Ok(vec![-max, 0., 0., 1., 0., max, 0., 1.])
+        );
+        assert_eq!(
+            item(K::MathDivideDomain2, &[max, -max, 0., 1., 2., 1.]),
+            Ok(vec![max, 0., 0., 1., 0., -max, 0., 1.])
+        );
+        for (t, want) in [(0., -max), (0.5, 0.), (1., max)] {
+            assert_eq!(
+                list(K::MathInterpolateData, &[&[-max, max], &[t], &[0.]]),
+                Ok(vec![want])
+            );
+        }
+        assert_eq!(
+            list(K::MathInterpolateData, &[&[-max, max], &[1.], &[1.]]),
+            Ok(vec![-max])
+        );
+        assert_eq!(
+            list(K::MathInterpolateData, &[&[max], &[0.75], &[1.]]),
+            Ok(vec![max])
+        );
+    }
+
+    #[test]
+    fn weighted_average_rejects_overflow_and_mismatched_empty_values() {
+        assert!(list(K::MathWeightedAverage, &[&[0., 1.], &[f64::MAX, f64::MAX]]).is_err());
+        assert!(list(K::MathWeightedAverage, &[&[], &[1.]]).is_err());
+        assert_eq!(list(K::MathWeightedAverage, &[&[], &[]]), Ok(vec![]));
     }
 
     #[test]
