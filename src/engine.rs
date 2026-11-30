@@ -566,6 +566,7 @@ pub(crate) fn evaluate_node(
 ) -> Result<Tree, String> {
     let inputs = node_inputs(node, outputs, cancel)?;
     if crate::optimization_nodes::is_kind(node.kind) {
+        let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
         return checked_tree(
             crate::optimization_nodes::run(node, &inputs, cancel)?,
             cancel,
@@ -579,6 +580,7 @@ pub(crate) fn evaluate_node(
         );
     }
     if crate::gh_sets::is_tree_kind(node.kind) {
+        let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
         return checked_tree(crate::gh_sets::run_tree(node, &inputs, cancel)?, cancel);
     }
     if node.kind == NodeKind::Flatten || node.kind == NodeKind::Graft {
