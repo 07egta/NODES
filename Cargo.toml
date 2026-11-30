@@ -8,6 +8,8 @@ license = "MIT OR Apache-2.0"
 description = "An independent Japanese-first desktop node geometry studio"
 
 [dependencies]
+bytemuck = "1"
+wgpu = { version = "=27.0.1", default-features = false, features = ["std", "gles", "wgsl"] }
 cadmpeg-codec-rhino = "=0.6.12"
 cadmpeg-core = "=0.6.12"
 cadmpeg-ir = "=0.6.12"
