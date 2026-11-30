@@ -1,6 +1,6 @@
 //! Compact, offline first-use guidance. Detailed node help lives in `help`.
 
-use crate::theme;
+use crate::{theme, ui_polish};
 use eframe::egui::{self, RichText};
 
 pub enum Action {
@@ -9,11 +9,13 @@ pub enum Action {
     Shortcuts,
 }
 
-pub fn show(ctx: &egui::Context, open: &mut bool, scale: &mut f32) -> Option<Action> {
+/// Returns the requested action and whether the display-scale edit was committed.
+pub fn show(ctx: &egui::Context, open: &mut bool, scale: &mut f32) -> (Option<Action>, bool) {
     if !*open {
-        return None;
+        return (None, false);
     }
     let mut action = None;
+    let mut scale_committed = false;
     let available = ctx.content_rect().size();
     egui::Window::new("NODES の使い方")
         .open(open)
@@ -61,9 +63,14 @@ pub fn show(ctx: &egui::Context, open: &mut bool, scale: &mut f32) -> Option<Act
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.label("表示サイズ");
-                        if ui.add(egui::Slider::new(scale, 0.85..=1.35).step_by(0.05)).changed() {
+                        let response =
+                            ui.add(egui::Slider::new(scale, ui_polish::UI_SCALE_RANGE).step_by(0.05));
+                        if response.changed() {
                             ctx.set_zoom_factor(*scale);
                         }
+                        // Preview continuously; persist once at the end of a drag.
+                        scale_committed =
+                            response.drag_stopped() || (response.changed() && !response.dragged());
                     });
                     ui.label(theme::small(concat!("NODES ", env!("CARGO_PKG_VERSION"))));
                 });
@@ -71,5 +78,5 @@ pub fn show(ctx: &egui::Context, open: &mut bool, scale: &mut f32) -> Option<Act
     if action.is_some() {
         *open = false;
     }
-    action
+    (action, scale_committed)
 }
