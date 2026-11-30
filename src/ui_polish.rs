@@ -4,8 +4,9 @@
 
 use crate::theme;
 use nodes::model::{DataType, NodeKind};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// How many recently added nodes are remembered (newest first).
 pub const RECENT_LIMIT: usize = 8;
@@ -38,6 +39,10 @@ fn alias(token: &str) -> &str {
         "はなびん" | "かびん" => "花器",
         "ならべる" => "並べる",
         "おしだし" => "押し出し",
+        "立体" => "ソリッド",
+        "ぼろのい" => "voronoi",
+        "どろねー" => "delaunay",
+        "ぬるぶす" | "なーぶす" => "nurbs",
         _ => token,
     }
 }
@@ -237,40 +242,133 @@ pub fn signature(kind: NodeKind) -> String {
     format!("{from} → {}", spec.output.label())
 }
 
-/// Total match score of a query for one node, or `None` if any token fails to match.
-/// An empty query matches everything with score 0.
-pub fn query_score(kind: NodeKind, query: &str) -> Option<i32> {
-    let normalized = normalize(query);
-    let compact: String = normalized.chars().filter(|c| !c.is_whitespace()).collect();
-    if let Some(kinds) = intent(&compact) {
-        return kinds
-            .iter()
-            .position(|k| *k == kind)
-            .map(|i| 400 - i as i32 * 50);
-    }
-    // A simple object + "make" phrase also works for nodes outside the dictionary.
-    let query = ["を作りたい", "をつくりたい", "を作る", "をつくる"]
-        .iter()
-        .find_map(|suffix| normalized.trim().strip_suffix(*suffix))
-        .unwrap_or(&normalized);
-    let tokens: Vec<String> = query
-        .split_whitespace()
-        .map(|t| alias(t).to_owned())
-        .collect();
-    let spec = kind.spec();
-    let label = normalize(spec.label);
-    let keywords = normalize(spec.keywords);
-    let category = normalize(spec.category);
-    let gh = normalize(gh_name(kind));
-    let mut total = 0;
-    for token in &tokens {
-        let score = token_score(token, &label, &keywords, &category, &gh);
-        if score == 0 {
-            return None;
+/// Cached, normalized search fields: built once for the actual registered catalog.
+struct SearchEntry {
+    label: String,
+    keywords: String,
+    category: String,
+    gh: String,
+    english: String,
+    discovery: String,
+}
+
+impl SearchEntry {
+    fn new(kind: NodeKind) -> Self {
+        let spec = kind.spec();
+        let mut english = String::new();
+        for (index, c) in format!("{kind:?}").chars().enumerate() {
+            if index > 0 && c.is_ascii_uppercase() {
+                english.push(' ');
+            }
+            english.push(c.to_ascii_lowercase());
         }
-        total += score;
+        Self {
+            label: normalize(spec.label),
+            keywords: normalize(spec.keywords),
+            category: normalize(spec.category),
+            gh: normalize(gh_name(kind)),
+            english,
+            discovery: normalize(crate::node_shelf::LibraryPurpose::of(kind).label()),
+        }
     }
-    Some(total)
+
+    fn score(&self, token: &str) -> i32 {
+        let legacy = token_score(token, &self.label, &self.keywords, &self.category, &self.gh);
+        let english = if self.english == token || self.gh == token {
+            160
+        } else if self.english.contains(token) {
+            95
+        } else if token.chars().count() >= MIN_FUZZY_CHARS
+            && self
+                .english
+                .split_whitespace()
+                .any(|word| is_subsequence(token, word))
+        {
+            45
+        } else {
+            0
+        };
+        let discovery = if self.discovery.contains(token) {
+            25
+        } else {
+            0
+        };
+        legacy.max(english).max(discovery)
+    }
+}
+
+fn search_index() -> &'static BTreeMap<NodeKind, SearchEntry> {
+    static INDEX: OnceLock<BTreeMap<NodeKind, SearchEntry>> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        NodeKind::all()
+            .iter()
+            .copied()
+            .map(|k| (k, SearchEntry::new(k)))
+            .collect()
+    })
+}
+
+/// Parse each query once, not once per node.
+enum SearchQuery {
+    Intent(&'static [NodeKind]),
+    Tokens(Vec<String>),
+}
+
+impl SearchQuery {
+    fn new(query: &str) -> Self {
+        let normalized = normalize(query);
+        let compact: String = normalized.chars().filter(|c| !c.is_whitespace()).collect();
+        if let Some(kinds) = intent(&compact) {
+            return Self::Intent(kinds);
+        }
+        let query = ["を作りたい", "をつくりたい", "を作る", "をつくる"]
+            .iter()
+            .find_map(|suffix| normalized.trim().strip_suffix(*suffix))
+            .unwrap_or(&normalized);
+        Self::Tokens(
+            query
+                .split_whitespace()
+                .map(|t| alias(t).to_owned())
+                .collect(),
+        )
+    }
+
+    fn score(&self, kind: NodeKind) -> Option<i32> {
+        match self {
+            Self::Intent(kinds) => kinds
+                .iter()
+                .position(|k| *k == kind)
+                .map(|i| 400 - i as i32 * 50),
+            Self::Tokens(tokens) => {
+                if tokens.is_empty() {
+                    return Some(0);
+                }
+                let fallback;
+                let entry = match search_index().get(&kind) {
+                    Some(entry) => entry,
+                    None => {
+                        fallback = SearchEntry::new(kind);
+                        &fallback
+                    }
+                };
+                let mut total: i32 = 0;
+                for token in tokens {
+                    let score = entry.score(token);
+                    if score == 0 {
+                        return None;
+                    }
+                    total = total.saturating_add(score);
+                }
+                Some(total)
+            }
+        }
+    }
+}
+
+/// Total match score of a query for one node, or None if any token fails.
+#[cfg(test)]
+pub fn query_score(kind: NodeKind, query: &str) -> Option<i32> {
+    SearchQuery::new(query).score(kind)
 }
 
 /// True when some input of `kind` accepts a value of type `source`.
@@ -291,6 +389,7 @@ pub fn first_compatible_input(kind: NodeKind, source: DataType) -> Option<&'stat
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Recent {
     kinds: Vec<NodeKind>,
+    frequency: BTreeMap<NodeKind, u32>,
 }
 
 impl Recent {
@@ -299,6 +398,31 @@ impl Recent {
         self.kinds.insert(0, kind);
         self.kinds.truncate(RECENT_LIMIT);
     }
+    /// Record a successful manual addition (not a reload or undo).
+    pub fn record(&mut self, kind: NodeKind) {
+        self.push(kind);
+        let count = self.frequency.entry(kind).or_default();
+        *count = count.saturating_add(1);
+    }
+
+    pub fn count(&self, kind: NodeKind) -> u32 {
+        self.frequency.get(&kind).copied().unwrap_or(0)
+    }
+
+    pub fn load_frequency(&mut self) {
+        self.frequency = read_setting("node_usage")
+            .and_then(|s| serde_json::from_str::<BTreeMap<NodeKind, u32>>(&s).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(k, _)| NodeKind::all().contains(k))
+            .collect();
+    }
+
+    pub fn save_frequency(&self) -> Result<(), String> {
+        let text = serde_json::to_string(&self.frequency).map_err(|e| e.to_string())?;
+        save_setting_line(&format!("node_usage={text}"))
+    }
+
     pub fn kinds(&self) -> &[NodeKind] {
         &self.kinds
     }
@@ -317,6 +441,7 @@ pub fn rank(
     recent: &Recent,
     wire: Option<DataType>,
 ) -> Vec<NodeKind> {
+    let query = SearchQuery::new(query);
     let mut scored: Vec<(i32, usize, NodeKind)> = base
         .iter()
         .enumerate()
@@ -324,16 +449,27 @@ pub fn rank(
             if wire.is_some_and(|source| !accepts_from(*kind, source)) {
                 return None;
             }
-            let mut score = query_score(*kind, query)?;
+            let mut score = query.score(*kind)?.saturating_mul(64);
             if let Some(position) = recent.position(*kind) {
                 let freshness = RECENT_LIMIT.saturating_sub(position) as i32;
-                score += freshness * RECENT_STEP;
+                score = score.saturating_add(freshness * RECENT_STEP);
+            }
+            if recent.position(*kind).is_none() {
+                score = score.saturating_add(i32::from(recent.count(*kind).min(3) as u8));
             }
             Some((score, index, *kind))
         })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     scored.into_iter().map(|(_, _, kind)| kind).collect()
+}
+
+/// Frequency-first browsing, with search relevance preserved as a filter.
+pub fn rank_frequent(base: &[NodeKind], query: &str, recent: &Recent) -> Vec<NodeKind> {
+    let mut ranked = rank(base, query, recent, None);
+    ranked.retain(|kind| recent.count(*kind) > 0);
+    ranked.sort_by_key(|kind| std::cmp::Reverse(recent.count(*kind)));
+    ranked
 }
 
 /// The first line of `text`, cut to `max` characters with an ellipsis.
@@ -401,9 +537,10 @@ pub fn load_ui_scale() -> f32 {
 
 /// Saved theme; Melt when nothing is saved yet. An older saved `theme=dark` or
 /// `theme=light` keeps working, so nobody's choice changes under them.
-pub fn load_theme() -> theme::Mode {
+pub fn load_theme_from(settings: &SettingsSnapshot) -> theme::Mode {
     // The settings file holds other lines too (node lists), so only the theme line is read.
-    read_setting("theme")
+    settings
+        .get("theme")
         .and_then(|value| parse_theme(&format!("theme={value}")))
         .unwrap_or(theme::Mode::Melt)
 }
@@ -412,13 +549,30 @@ pub fn save_theme(mode: theme::Mode) -> Result<(), String> {
     save_setting_line(&format_theme(mode))
 }
 
-/// Value of the `key=value` line in the settings file (the text after `key=`).
-pub fn read_setting(key: &str) -> Option<String> {
-    let text = std::fs::read_to_string(settings_path()?).ok()?;
-    let prefix = format!("{key}=");
-    text.lines()
-        .find_map(|line| line.strip_prefix(prefix.as_str()))
-        .map(|value| value.trim().to_owned())
+/// The settings file read once. Startup asks several settings in a row (theme, node
+/// lists, tutorial, grid, workspace); one read replaces one file read per question.
+/// A missing or unreadable file behaves exactly like an empty one.
+pub struct SettingsSnapshot(Option<String>);
+
+impl SettingsSnapshot {
+    pub fn load() -> Self {
+        Self(settings_path().and_then(|path| std::fs::read_to_string(path).ok()))
+    }
+
+    #[cfg(test)]
+    fn from_text(text: &str) -> Self {
+        Self(Some(text.to_owned()))
+    }
+
+    /// Value of the `key=value` line (the text after `key=`), trimmed.
+    pub fn get(&self, key: &str) -> Option<String> {
+        let prefix = format!("{key}=");
+        self.0
+            .as_deref()?
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix.as_str()))
+            .map(|value| value.trim().to_owned())
+    }
 }
 
 /// Writes one setting using the same transactional path as a batch.
@@ -551,8 +705,97 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
 mod tests {
     use super::*;
 
+    #[test]
+    fn settings_snapshot_reads_each_key_like_a_fresh_file_read() {
+        let settings = SettingsSnapshot::from_text(
+            "theme=dark\ngrid=off \nworkspace_mode=easy\nthemex=light\n",
+        );
+        assert_eq!(settings.get("theme").as_deref(), Some("dark"));
+        assert_eq!(settings.get("grid").as_deref(), Some("off"));
+        assert_eq!(settings.get("workspace_mode").as_deref(), Some("easy"));
+        assert_eq!(settings.get("missing"), None);
+        assert_eq!(
+            load_theme_from(&settings),
+            parse_theme("theme=dark").unwrap()
+        );
+        // A missing or unreadable file is the same as an empty one.
+        let empty = SettingsSnapshot(None);
+        assert_eq!(empty.get("theme"), None);
+        assert_eq!(load_theme_from(&empty), theme::Mode::Melt);
+    }
+
     fn all() -> Vec<NodeKind> {
         NodeKind::all().to_vec()
+    }
+
+    #[test]
+    fn discovery_index_contains_every_registered_kind() {
+        let index = search_index();
+        assert_eq!(index.len(), NodeKind::all().len());
+        for &kind in NodeKind::all() {
+            assert!(index.contains_key(&kind));
+            assert!(!index[&kind].english.is_empty());
+        }
+    }
+
+    #[test]
+    fn frequency_browsing_uses_successful_additions_only() {
+        let mut recent = Recent::default();
+        recent.push(NodeKind::Sphere);
+        recent.record(NodeKind::Twist);
+        recent.record(NodeKind::Box);
+        recent.record(NodeKind::Twist);
+        assert_eq!(
+            rank_frequent(&all(), "", &recent),
+            vec![NodeKind::Twist, NodeKind::Box]
+        );
+        assert_eq!(recent.count(NodeKind::Sphere), 0);
+        assert_eq!(
+            rank_frequent(&all(), "twist", &recent).first(),
+            Some(&NodeKind::Twist)
+        );
+    }
+
+    #[test]
+    fn newer_catalog_names_are_searchable() {
+        assert!(query_score(NodeKind::MeshWeldExact, "mesh weld exact").is_some());
+        assert!(query_score(NodeKind::Voronoi2d, "ボロノイ").is_some());
+        assert!(query_score(NodeKind::PhysSoapFilm, "物理").is_some());
+    }
+
+    #[test]
+    #[ignore = "manual release-mode timing; no machine-independent timing assertion"]
+    fn discovery_search_benchmark() {
+        use std::time::Instant;
+        let base = all();
+        let recent = Recent::default();
+        let queries = [
+            "",
+            "円",
+            "mesh weld",
+            "ボロノイ",
+            "twst",
+            "nurbs",
+            "データ処理",
+        ];
+        std::hint::black_box(rank(&base, "warm", &recent, None));
+        let mut samples = Vec::with_capacity(700);
+        for _ in 0..100 {
+            for query in queries {
+                let start = Instant::now();
+                std::hint::black_box(rank(&base, query, &recent, None));
+                samples.push(start.elapsed().as_micros());
+            }
+        }
+        samples.sort_unstable();
+        eprintln!(
+            "catalog={} queries={} p50_us={} p95_us={} max_us={}",
+            base.len(),
+            samples.len(),
+            samples[samples.len() / 2],
+            samples[samples.len() * 95 / 100],
+            samples.last().unwrap()
+        );
     }
 
     #[test]
