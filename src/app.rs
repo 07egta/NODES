@@ -362,7 +362,7 @@ impl NodesApp {
             }
         }
         let mut recent = node_shelf::recent_from_saved(&saved_recent);
-        recent.load_frequency();
+        recent.load_frequency(&settings);
         let show_tutorial = normal_launch;
         let workspace_mode = WorkspaceMode::initial(
             settings.get("workspace_mode").as_deref(),
