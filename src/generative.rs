@@ -842,24 +842,33 @@ fn d2(a: P2, b: P2) -> f64 {
     (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
 }
 fn area(p: &[P2]) -> f64 {
-    p.iter()
-        .zip(p.iter().cycle().skip(1))
-        .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+    if p.len() < 3 {
+        return 0.;
+    }
+    // Translate to a polygon vertex before summing triangle areas.
+    // This avoids subtracting large nearly equal shoelace products.
+    p[1..]
+        .windows(2)
+        .map(|edge| side(p[0], edge[0], edge[1]))
         .sum::<f64>()
         * 0.5
 }
 fn clean(mut p: Vec<P2>) -> Vec<P2> {
-    p.dedup_by(|a, b| d2(*a, *b) < 1e-24);
-    if p.len() > 1 && d2(p[0], p[p.len() - 1]) < 1e-24 {
+    p.dedup();
+    if p.len() > 1 && p.first() == p.last() {
         p.pop();
     }
-    // Eliminate redundant collinear vertices (including at the closing edge).
-    loop {
-        if p.len() < 3 {
-            break;
-        }
+    // Do not remove shallow but real corners based on an absolute cross-product
+    // threshold. Only discard certified collinear vertices between their neighbors.
+    while p.len() >= 3 {
         let n = p.len();
-        let bad = (0..n).find(|&i| side(p[(i + n - 1) % n], p[i], p[(i + 1) % n]).abs() < 1e-14);
+        let bad = (0..n).find(|&i| {
+            let a = p[(i + n - 1) % n];
+            let b = p[i];
+            let c = p[(i + 1) % n];
+            (0..2).all(|k| b[k] >= a[k].min(c[k]) && b[k] <= a[k].max(c[k]))
+                && orient2d(a, b, c).is_some_and(|result| result.sign == Ordering::Equal)
+        });
         if let Some(i) = bad {
             p.remove(i);
         } else {
@@ -867,6 +876,30 @@ fn clean(mut p: Vec<P2>) -> Vec<P2> {
         }
     }
     p
+}
+
+// Clip a convex polygon against a linear half-plane. An existing vertex
+// exactly on the boundary is emitted once, rather than recomputed by lerp.
+fn clip_half_plane(poly: &[P2], f: impl Fn(P2) -> f64) -> Vec<P2> {
+    let mut clipped = Vec::with_capacity(poly.len() + 1);
+    for (&p, &q) in poly.iter().zip(poly.iter().cycle().skip(1)) {
+        let (fp, fq) = (f(p), f(q));
+        if fp <= 0. {
+            clipped.push(p);
+        }
+        if (fp < 0. && fq > 0.) || (fp > 0. && fq < 0.) {
+            // Interpolate from the endpoint nearer the plane to avoid losing a
+            // small displacement when the crossing parameter is close to one.
+            let (a, b, fa, fb) = if fp.abs() <= fq.abs() {
+                (p, q, fp, fq)
+            } else {
+                (q, p, fq, fp)
+            };
+            let t = (fa / (fa - fb)).clamp(0., 1.);
+            clipped.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+        }
+    }
+    clipped
 }
 fn voronoi(
     input: &[[f64; 3]],
@@ -907,18 +940,7 @@ fn voronoi(
             let normal = [b[0] - a[0], b[1] - a[1]];
             let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
             let f = |p: P2| (p[0] - mid[0]) * normal[0] + (p[1] - mid[1]) * normal[1];
-            let mut clipped = Vec::with_capacity(poly.len() + 1);
-            for (&p, &q) in poly.iter().zip(poly.iter().cycle().skip(1)) {
-                let (fp, fq) = (f(p), f(q));
-                if fp <= 0. {
-                    clipped.push(p);
-                }
-                if (fp <= 0.) != (fq <= 0.) {
-                    let t = (fp / (fp - fq)).clamp(0., 1.);
-                    clipped.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]);
-                }
-            }
-            poly = clipped;
+            poly = clip_half_plane(&poly, f);
         }
         let poly = clean(poly);
         if poly.len() < 3 || area(&poly) <= 1e-16 {
@@ -1321,6 +1343,36 @@ mod tests {
         assert_eq!(cells.len(), 3);
         assert!((cells.iter().map(area_xy).sum::<f64>() - 96.).abs() < 1e-7);
     }
+    #[test]
+    fn thin_voronoi_cells_preserve_true_corners_and_area() {
+        let sites = [[-0.001, 0., 0.], [0.; 3], [0.001, 0., 0.]];
+        let cells = voronoi(&sites, 100000., 0.01, &|| false).unwrap();
+        assert_eq!(cells.len(), 3);
+        assert_eq!(c(&cells[1]).points.len(), 4);
+        assert!((area_xy(&cells[1]) - 1e-5).abs() < 1e-12);
+        assert!((cells.iter().map(area_xy).sum::<f64>() - 1000.).abs() < 1e-8);
+        for cell in &cells {
+            assert!(c(cell).closed);
+            assert!(area_xy(cell) > 0.);
+        }
+    }
+
+    #[test]
+    fn clip_through_existing_vertices_does_not_duplicate_them() {
+        let square = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]];
+        let half = clip_half_plane(&square, |p| p[0] + p[1]);
+        assert_eq!(half, vec![[-1., -1.], [1., -1.], [-1., 1.]]);
+        assert_eq!(area(&half), 2.);
+        let edge = clip_half_plane(&square, |p| p[0] + 1.);
+        assert_eq!(edge, vec![[-1., -1.], [-1., 1.]]);
+    }
+
+    #[test]
+    fn polygon_cleanup_removes_only_redundant_vertices() {
+        let p = vec![[0., 0.], [0.5, 0.], [1., 0.], [1., 1e-15], [0., 1e-15]];
+        assert_eq!(clean(p), vec![[0., 0.], [1., 0.], [1., 1e-15], [0., 1e-15]]);
+    }
+
     #[test]
     fn rejects_outside_and_excess_sites_and_cancels() {
         assert!(voronoi(&[[6., 0., 0.]], 10., 10., &|| false).is_err());

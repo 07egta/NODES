@@ -85,12 +85,23 @@ impl LibraryPurpose {
             | MeshThicknessSample
             | MeshBedFit
             | MeshNonManifold
-            | OverhangCheck => Self::Measure,
+            | OverhangCheck
+            | CurveSegmentLengths
+            | CurvePlanarCheck
+            | CurveKinks
+            | PointInCurve
+            | CurveDistance
+            | CurveNearestPoints
+            | CurveSelfIntersection
+            | CurveCircleCenter
+            | CurveCircleRadius
+            | SurfaceClosestUv
+            | SurfacePlanarCheck => Self::Measure,
             Merge | Shell | MeshFlip | MeshWeldExact | MeshUnweld | MeshUnify | MeshSmooth
             | MeshSubdivide | MeshCatmullClark | MeshOnBed | MeshDeleteFace | MeshCompact
             | CurveSubcurve | CurveShatter | CurveReverse | CurveOffsetPreview
-            | CurveInsertKnot | BrepMove | BrepUnion | BrepIntersection | BrepDifference
-            | BrepOffset => Self::Transform,
+            | CurveInsertKnot | SurfaceInsertKnot | BrepMove | BrepUnion | BrepIntersection
+            | BrepDifference | BrepOffset => Self::Transform,
             FractalTree | RectGrid | TriangularGrid | HexGrid | RadialGrid | Voronoi2d
             | HexPanels | TriPanels | Delaunay2d | PopulateMesh | CurveArray | NoiseField
             | LifeGrid => Self::Pattern,
