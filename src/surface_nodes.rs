@@ -166,7 +166,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::SurfaceClosestPoint => spec!(
             "曲面の最近点",
-            "平面・円筒・円錐台・球・トーラスの厳密最近点。一般NURBSは未対応。",
+            "平面・解析曲面は直接計算。NURBSはノット区間ごとの数値探索による近似（大域最適保証なし）。",
             "surface closest point projection 最近点 投影",
             Point,
             [S, g("point", "点", D::Point)]
@@ -431,7 +431,9 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         K::SurfaceArea => Ok(vec![Value::Number(
             surface(a)?.area(num(a, 1)? as usize, stop)?,
         )]),
-        K::SurfaceClosestPoint => Ok(vec![Value::Point(surface(a)?.closest_point(point(a, 1)?)?)]),
+        K::SurfaceClosestPoint => Ok(vec![Value::Point(
+            surface(a)?.closest_point_cancellable(point(a, 1)?, stop)?,
+        )]),
         K::SurfaceInsertKnot => made(
             surface(a)?.insert_nurbs_knot(num(a, 1)? == 0., num(a, 2)?, stop)?,
             stop,

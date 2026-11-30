@@ -231,10 +231,10 @@ fn tree_matching_and_safe_unsupported_operations() {
     let e = Evaluator::default().evaluate(&g, &|| false);
     assert!(matches!(first(&e, closest), Value::Point(_)));
     let panel = node(&mut g, K::NurbsPanel, &[]);
-    let unsupported = node(&mut g, K::SurfaceClosestPoint, &[]);
-    link(&mut g, panel, unsupported, "surface");
-    link(&mut g, p, unsupported, "point");
-    assert!(Evaluator::default().evaluate(&g, &|| false).outputs[&unsupported].is_err());
+    let nurbs_closest = node(&mut g, K::SurfaceClosestPoint, &[]);
+    link(&mut g, panel, nurbs_closest, "surface");
+    link(&mut g, p, nurbs_closest, "point");
+    assert!(Evaluator::default().evaluate(&g, &|| false).outputs[&nurbs_closest].is_ok());
 }
 
 #[test]
