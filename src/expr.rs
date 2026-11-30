@@ -17,7 +17,7 @@ pub const MAX_EXPR_DEPTH: usize = 24;
 /// Most syntax-tree nodes one expression may build.
 pub const MAX_EXPR_NODES: usize = 160;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Op {
     Add,
     Sub,
@@ -26,7 +26,7 @@ pub enum Op {
     Rem,
     Pow,
 }
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Func {
     Sin,
     Cos,
@@ -221,7 +221,10 @@ fn tokenize(chars: &[char]) -> Result<Vec<Tok>, String> {
     Ok(toks)
 }
 
+type LiteralUnit = fn(&str) -> Option<(usize, f64)>;
+
 struct Parser {
+    literal_units: Option<LiteralUnit>,
     toks: Vec<Tok>,
     pos: usize,
     nodes: usize,
@@ -309,7 +312,23 @@ impl Parser {
         let tok = self.peek().cloned().ok_or(SYNTAX)?;
         self.pos += 1;
         match tok {
-            Tok::Num(v) => self.make(Expr::Num(v)),
+            Tok::Num(v) => {
+                // Only the precision editor enables unit suffixes. Their canonical
+                // values share the existing AST and dimensional checker.
+                if let (Some(unit), Some(Tok::Ident(name))) = (self.literal_units, self.peek())
+                    && let Some((index, scale)) = unit(name)
+                {
+                    self.pos += 1;
+                    let canonical = v * scale;
+                    if !canonical.is_finite() || (v != 0.0 && canonical == 0.0) {
+                        return Err("単位変換で数値の表現範囲を超えました。".into());
+                    }
+                    let value = self.make(Expr::Num(canonical))?;
+                    let dimension = self.make(Expr::Var(index))?;
+                    return self.bin(Op::Mul, value, dimension);
+                }
+                self.make(Expr::Num(v))
+            }
             Tok::LParen => {
                 let inner = self.additive(depth + 1)?;
                 self.expect_close()?;
@@ -344,6 +363,9 @@ impl Parser {
                     return self.make(Expr::Call(func, args));
                 }
                 match name.as_str() {
+                    "x" | "y" | "z" | "w" if self.literal_units.is_some() => {
+                        Err("直接入力では変数を使用できません。".into())
+                    }
                     "x" => self.make(Expr::Var(0)),
                     "y" => self.make(Expr::Var(1)),
                     "z" => self.make(Expr::Var(2)),
@@ -370,12 +392,23 @@ impl Parser {
 
 /// Parses an expression. Every failure is a Japanese message; nothing here can panic.
 pub fn parse(src: &str) -> Result<Expr, String> {
+    parse_inner(src, None)
+}
+
+/// Opt-in numeric literal suffixes. Ordinary Expression nodes retain their
+/// original syntax; direct entry cannot access graph variables.
+pub(crate) fn parse_with_literal_units(src: &str, unit: LiteralUnit) -> Result<Expr, String> {
+    parse_inner(src, Some(unit))
+}
+
+fn parse_inner(src: &str, literal_units: Option<LiteralUnit>) -> Result<Expr, String> {
     let chars = normalise(src)?;
     let toks = tokenize(&chars)?;
     if toks.is_empty() {
         return Err("式が空です。例: x * 2 + y".into());
     }
     let mut parser = Parser {
+        literal_units,
         toks,
         pos: 0,
         nodes: 0,
@@ -397,6 +430,119 @@ fn finite(v: f64) -> Result<f64, String> {
     }
 }
 
+// Both the reference AST and the compiled IR use these checked operations.
+fn eval_binary(op: Op, x: f64, y: f64) -> Result<f64, String> {
+    let v = match op {
+        Op::Add => x + y,
+        Op::Sub => x - y,
+        Op::Mul => x * y,
+        Op::Div => {
+            if y == 0. {
+                return Err("式の中でゼロで割っています。".into());
+            }
+            x / y
+        }
+        Op::Rem => {
+            if y == 0. {
+                return Err("式の中でゼロの剰余を計算しています。".into());
+            }
+            x.rem_euclid(y)
+        }
+        Op::Pow => {
+            if x == 0. && y < 0. {
+                return Err("式の中で 0 を負の指数でべき乗しています。".into());
+            }
+            if x < 0. && (y - y.round()).abs() > 1e-9 {
+                return Err("式の中で負の数を小数でべき乗しています。".into());
+            }
+            x.powf(y)
+        }
+    };
+    finite(v)
+}
+
+fn eval_call(func: Func, [x, y, z]: [f64; 3]) -> Result<f64, String> {
+    let v = match func {
+        Func::Sin => x.sin(),
+        Func::Cos => x.cos(),
+        Func::Tan => x.tan(),
+        Func::Sqrt => {
+            if x < 0. {
+                return Err("式の中で負の数の平方根を求めています。".into());
+            }
+            x.sqrt()
+        }
+        Func::Abs => x.abs(),
+        Func::Min | Func::Max => {
+            if func == Func::Min {
+                x.min(y)
+            } else {
+                x.max(y)
+            }
+        }
+        Func::Floor => x.floor(),
+        Func::Ceil => x.ceil(),
+        Func::Round => x.round(),
+        Func::Ln => {
+            if x <= 0. {
+                return Err("式の中で 0 以下の数の対数を求めています。".into());
+            }
+            x.ln()
+        }
+        Func::Exp => x.exp(),
+        Func::Asin => x.asin(),
+        Func::Acos => x.acos(),
+        Func::Atan => x.atan(),
+        Func::Atan2 => x.atan2(y),
+        Func::Sinh => x.sinh(),
+        Func::Cosh => x.cosh(),
+        Func::Tanh => x.tanh(),
+        Func::Cbrt => x.cbrt(),
+        Func::Hypot => x.hypot(y),
+        Func::Log2 => x.log2(),
+        Func::Log10 => x.log10(),
+        Func::Log1p => x.ln_1p(),
+        Func::Expm1 => x.exp_m1(),
+        Func::Clamp => {
+            let lo = y;
+            let hi = z;
+            if lo > hi {
+                return Err("clamp の下限は上限以下にしてください。".into());
+            }
+            x.clamp(lo, hi)
+        }
+        Func::Lerp => {
+            let b = y;
+            let t = z;
+            crate::number_interpolation::lerp(x, b, t)
+        }
+        Func::Smoothstep => {
+            let lo = y;
+            let hi = z;
+            if lo >= hi {
+                return Err("smoothstep の下限は上限より小さくしてください。".into());
+            }
+            if x <= lo {
+                0.
+            } else if x >= hi {
+                1.
+            } else {
+                let span = hi - lo;
+                let t = if span.is_finite() {
+                    (x - lo) / span
+                } else {
+                    // Finite opposite-sign endpoints can have an infinite span.
+                    // Halve before subtraction so the ratio stays representable.
+                    (x * 0.5 - lo * 0.5) / (hi * 0.5 - lo * 0.5)
+                };
+                let t = t.clamp(0., 1.);
+                t * t * (3. - 2. * t)
+            }
+        }
+    };
+    finite(v)
+}
+
 impl Expr {
     /// Evaluates with `vars = [x, y, z, w]`. Division by zero, a root or logarithm outside
     /// its domain, and any non-finite intermediate result are errors, never NaN.
@@ -408,120 +554,132 @@ impl Expr {
             Self::Bin(op, l, r) => {
                 let x = l.eval(vars)?;
                 let y = r.eval(vars)?;
-                let v = match op {
-                    Op::Add => x + y,
-                    Op::Sub => x - y,
-                    Op::Mul => x * y,
-                    Op::Div => {
-                        if y == 0. {
-                            return Err("式の中でゼロで割っています。".into());
-                        }
-                        x / y
-                    }
-                    Op::Rem => {
-                        if y == 0. {
-                            return Err("式の中でゼロの剰余を計算しています。".into());
-                        }
-                        x.rem_euclid(y)
-                    }
-                    Op::Pow => {
-                        if x == 0. && y < 0. {
-                            return Err("式の中で 0 を負の指数でべき乗しています。".into());
-                        }
-                        if x < 0. && (y - y.round()).abs() > 1e-9 {
-                            return Err("式の中で負の数を小数でべき乗しています。".into());
-                        }
-                        x.powf(y)
-                    }
-                };
-                finite(v)
+                eval_binary(*op, x, y)
             }
             Self::Call(func, args) => {
                 if args.len() != func.arity() {
                     return Err(SYNTAX.into());
                 }
-                let x = args[0].eval(vars)?;
-                let v = match func {
-                    Func::Sin => x.sin(),
-                    Func::Cos => x.cos(),
-                    Func::Tan => x.tan(),
-                    Func::Sqrt => {
-                        if x < 0. {
-                            return Err("式の中で負の数の平方根を求めています。".into());
-                        }
-                        x.sqrt()
-                    }
-                    Func::Abs => x.abs(),
-                    Func::Min | Func::Max => {
-                        let y = args.get(1).ok_or(SYNTAX)?.eval(vars)?;
-                        if *func == Func::Min {
-                            x.min(y)
-                        } else {
-                            x.max(y)
-                        }
-                    }
-                    Func::Floor => x.floor(),
-                    Func::Ceil => x.ceil(),
-                    Func::Round => x.round(),
-                    Func::Ln => {
-                        if x <= 0. {
-                            return Err("式の中で 0 以下の数の対数を求めています。".into());
-                        }
-                        x.ln()
-                    }
-                    Func::Exp => x.exp(),
-                    Func::Asin => x.asin(),
-                    Func::Acos => x.acos(),
-                    Func::Atan => x.atan(),
-                    Func::Atan2 => x.atan2(args[1].eval(vars)?),
-                    Func::Sinh => x.sinh(),
-                    Func::Cosh => x.cosh(),
-                    Func::Tanh => x.tanh(),
-                    Func::Cbrt => x.cbrt(),
-                    Func::Hypot => x.hypot(args[1].eval(vars)?),
-                    Func::Log2 => x.log2(),
-                    Func::Log10 => x.log10(),
-                    Func::Log1p => x.ln_1p(),
-                    Func::Expm1 => x.exp_m1(),
-                    Func::Clamp => {
-                        let lo = args[1].eval(vars)?;
-                        let hi = args[2].eval(vars)?;
-                        if lo > hi {
-                            return Err("clamp の下限は上限以下にしてください。".into());
-                        }
-                        x.clamp(lo, hi)
-                    }
-                    Func::Lerp => {
-                        let b = args[1].eval(vars)?;
-                        let t = args[2].eval(vars)?;
-                        crate::number_interpolation::lerp(x, b, t)
-                    }
-                    Func::Smoothstep => {
-                        let lo = args[1].eval(vars)?;
-                        let hi = args[2].eval(vars)?;
-                        if lo >= hi {
-                            return Err("smoothstep の下限は上限より小さくしてください。".into());
-                        }
-                        if x <= lo {
-                            0.
-                        } else if x >= hi {
-                            1.
-                        } else {
-                            let span = hi - lo;
-                            let t = if span.is_finite() {
-                                (x - lo) / span
-                            } else {
-                                // Finite opposite-sign endpoints can have an infinite span.
-                                // Halve before subtraction so the ratio stays representable.
-                                (x * 0.5 - lo * 0.5) / (hi * 0.5 - lo * 0.5)
-                            };
-                            let t = t.clamp(0., 1.);
-                            t * t * (3. - 2. * t)
-                        }
-                    }
-                };
-                finite(v)
+                let mut values = [0.; 3];
+                for (value, arg) in values.iter_mut().zip(args) {
+                    *value = arg.eval(vars)?;
+                }
+                eval_call(*func, values)
             }
         }
+    }
+
+    // Only fold successful constant subtrees. Failed constants remain in the
+    // program, so a later error cannot hide an earlier input-dependent error.
+    fn fold_constants(self) -> Self {
+        let candidate = match self {
+            Self::Neg(e) => Self::Neg(Box::new(e.fold_constants())),
+            Self::Bin(op, l, r) => Self::Bin(
+                op,
+                Box::new(l.fold_constants()),
+                Box::new(r.fold_constants()),
+            ),
+            Self::Call(func, args) => {
+                Self::Call(func, args.into_iter().map(Self::fold_constants).collect())
+            }
+            leaf => return leaf,
+        };
+        let constant = match &candidate {
+            Self::Neg(e) => matches!(**e, Self::Num(_)),
+            Self::Bin(_, l, r) => matches!(**l, Self::Num(_)) && matches!(**r, Self::Num(_)),
+            Self::Call(_, args) => args.iter().all(|arg| matches!(arg, Self::Num(_))),
+            _ => false,
+        };
+        if constant && let Ok(value) = candidate.eval([0.; 4]) {
+            return Self::Num(value);
+        }
+        candidate
+    }
+}
+
+/// A bounded scalar IR, in first-use dependency order. Literal identity is
+/// IEEE-754 bit identity, not f64 equality (in particular, +0 != -0 here).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Instruction {
+    Constant(u64),
+    Input(usize),
+    Neg(usize),
+    Binary(Op, usize, usize),
+    Call(Func, [usize; 3]),
+}
+
+/// Compiled, pure arithmetic expression. This is not a general graph compiler
+/// and never performs algebraic reassociation, fast-math, or speculative work.
+#[derive(Debug)]
+pub struct CompiledExpr {
+    instructions: Vec<Instruction>,
+    result: usize,
+}
+
+impl CompiledExpr {
+    /// Parse, fold finite constant subtrees and intern identical ordered
+    /// operations. The parser bounds instruction count and expression depth.
+    pub fn compile(source: &str) -> Result<Self, String> {
+        let expr = parse(source)?.fold_constants();
+        let mut instructions = Vec::new();
+        let mut interned = std::collections::HashMap::new();
+        let result = Self::lower(&expr, &mut instructions, &mut interned);
+        Ok(Self {
+            instructions,
+            result,
+        })
+    }
+
+    fn lower(
+        expr: &Expr,
+        instructions: &mut Vec<Instruction>,
+        interned: &mut std::collections::HashMap<Instruction, usize>,
+    ) -> usize {
+        let instruction = match expr {
+            Expr::Num(value) => Instruction::Constant(value.to_bits()),
+            Expr::Var(index) => Instruction::Input(*index),
+            Expr::Neg(e) => Instruction::Neg(Self::lower(e, instructions, interned)),
+            Expr::Bin(op, l, r) => {
+                let left = Self::lower(l, instructions, interned);
+                let right = Self::lower(r, instructions, interned);
+                Instruction::Binary(*op, left, right)
+            }
+            Expr::Call(func, args) => {
+                let mut indices = [0; 3];
+                for (index, arg) in indices.iter_mut().zip(args) {
+                    *index = Self::lower(arg, instructions, interned);
+                }
+                Instruction::Call(*func, indices)
+            }
+        };
+        if let Some(&index) = interned.get(&instruction) {
+            return index;
+        }
+        let index = instructions.len();
+        instructions.push(instruction);
+        interned.insert(instruction, index);
+        index
+    }
+
+    /// Number of scalar instructions after constant folding and CSE.
+    pub fn instruction_count(&self) -> usize {
+        self.instructions.len()
+    }
+
+    /// Execute in first-use order, checking each intermediate exactly as the
+    /// AST evaluator does. No heap allocation is needed on the success path.
+    pub fn eval(&self, vars: [f64; 4]) -> Result<f64, String> {
+        let mut registers = [0.; MAX_EXPR_NODES];
+        for (index, instruction) in self.instructions.iter().enumerate() {
+            let value = match *instruction {
+                Instruction::Constant(bits) => finite(f64::from_bits(bits))?,
+                Instruction::Input(input) => finite(vars[input])?,
+                Instruction::Neg(arg) => -registers[arg],
+                Instruction::Binary(op, l, r) => eval_binary(op, registers[l], registers[r])?,
+                Instruction::Call(func, args) => eval_call(func, args.map(|i| registers[i]))?,
+            };
+            registers[index] = value;
+        }
+        Ok(registers[self.result])
     }
 }

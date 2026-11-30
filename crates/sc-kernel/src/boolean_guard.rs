@@ -137,6 +137,19 @@ fn bad(op: BoolOp, what: String) -> KernelError {
 /// Check the result of a Boolean that needed a retry (see the module docs). `result` is `None`
 /// for an empty result.
 pub(crate) fn check_retry(a: &Body, b: &Body, op: BoolOp, result: Option<&Body>) -> Result<()> {
+    check_candidate(a, b, op, result, false)
+}
+
+/// Stronger necessary conditions for the strict API; samples can reject but never
+/// certify an arbitrary curved B-rep. Tessellation is for validation only.
+pub(crate) fn check_strict(a: &Body, b: &Body, op: BoolOp, result: &Body) -> Result<()> {
+    if a.is_mesh() || b.is_mesh() || result.is_mesh() {
+        return Err(bad(op, "strict validation requires native B-reps".into()));
+    }
+    check_candidate(a, b, op, Some(result), true)
+}
+
+fn check_candidate(a: &Body, b: &Body, op: BoolOp, result: Option<&Body>, strict: bool) -> Result<()> {
     if a.is_mesh() || b.is_mesh() {
         return Ok(());
     }
@@ -242,6 +255,40 @@ pub(crate) fn check_retry(a: &Body, b: &Body, op: BoolOp, result: Option<&Body>)
         return Err(bad(op, "the result could not be checked".into()));
     };
     let at = |p: Vec3| format!("({:.3}, {:.3}, {:.3})", p.x, p.y, p.z);
+    if strict {
+        // The boundary of a regularized solid Boolean lies on a source boundary.
+        // A cut cannot extend past A, nor a union past the combined operand bounds.
+        let mut outer = ma.bounds();
+        let bb = mb.bounds();
+        if op == BoolOp::Union {
+            outer.add(bb.min);
+            outer.add(bb.max);
+        }
+        if !box_within(&mr.bounds(), &outer, reach) {
+            return Err(bad(op, "result bounds exceed the allowed operand bounds".into()));
+        }
+        let Some(near_b) = Near::new(&mb, reach) else {
+            return Err(bad(op, "the tool boundary could not be checked".into()));
+        };
+        let step = mr.triangles.len().div_ceil(MAX_SAMPLES).max(1);
+        for [p0, p1, p2] in mr.triangles.iter().step_by(step).filter_map(|tri| mr.tri(tri)) {
+            let p = (p0 + p1 + p2) / 3.0;
+            if !near_a.close(p) && !near_b.close(p) {
+                return Err(bad(op, format!("new boundary away from both operands at {}", at(p))));
+            }
+        }
+        // A union must also retain B's exposed boundary outside A, not merely A's
+        // boundary outside B. Otherwise returning A unchanged can pass volume checks.
+        if op == BoolOp::Union {
+            let mut target = ma.bounds();
+            let padding = Vec3::new(reach, reach, reach) * 2.0;
+            target.min -= padding;
+            target.max += padding;
+            if let Some(p) = stray_point(&mb, &near_r, &target) {
+                return Err(bad(op, format!("the union would lose an exposed tool boundary at {}", at(p))));
+            }
+        }
+    }
     if let Some(p) = stray_point(&mr, &near_a, &region) {
         return Err(bad(op, format!("it would change the body away from the tool, at {} (outside the tool's region)", at(p))));
     }
@@ -301,5 +348,31 @@ mod omega92_tests {
         }
         let correct = box_solid(Vec3::new(5., 0., 0.), Vec3::new(10., 10., 10.)).unwrap();
         assert!(check_retry(&a, &b, BoolOp::Intersect, Some(&correct)).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod omega06_tests {
+    use super::*;
+    use crate::box_solid;
+
+    #[test]
+    fn strict_union_rejects_discarded_exposed_tool() {
+        let a = box_solid(Vec3::ZERO, Vec3::new(10., 10., 10.)).unwrap();
+        let b = box_solid(Vec3::new(8., 2., 2.), Vec3::new(13., 7., 7.)).unwrap();
+        // A alone meets the old loose volume bounds and preserves A outside B.
+        assert!(check_retry(&a, &b, BoolOp::Union, Some(&a)).is_ok());
+        assert!(check_strict(&a, &b, BoolOp::Union, &a).is_err());
+    }
+
+    #[test]
+    fn strict_cut_rejects_invented_cut_face() {
+        let a = box_solid(Vec3::ZERO, Vec3::new(10., 10., 10.)).unwrap();
+        let b = box_solid(Vec3::new(5., -1., -1.), Vec3::new(15., 11., 11.)).unwrap();
+        let wrong = box_solid(Vec3::ZERO, Vec3::new(8., 10., 10.)).unwrap();
+        let right = box_solid(Vec3::ZERO, Vec3::new(5., 10., 10.)).unwrap();
+        assert!(check_retry(&a, &b, BoolOp::Cut, Some(&wrong)).is_ok());
+        assert!(check_strict(&a, &b, BoolOp::Cut, &wrong).is_err());
+        assert!(check_strict(&a, &b, BoolOp::Cut, &right).is_ok());
     }
 }

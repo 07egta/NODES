@@ -88,6 +88,7 @@ example_cases! {
     (ornament_shippo_jewelry, "ornament/shippo-jewelry.morph", 0, "ratio", 0.8, 1, Curve, false),
     (ornament_weighted_cells, "ornament/weighted-cells.morph", 1, "step", 25.0, 3, Curve, false),
     (ornament_centroidal_cells, "ornament/centroidal-cells.morph", 1, "steps", 8.0, 3, Curve, false),
+    (omega08_curl_trajectory, "omega08_curl_field.morph", 3, "scale", 25.0, 5, Curve, false),
     (hollow_vessel_checks, "mesh-fabrication/hollow-vessel-check.morph", 2, "height", 132.0, 7, Mesh, false),
     (multiple_parts, "mesh-fabrication/multi-part-check.morph", 0, "width", 24.0, 3, Mesh, true),
     (rounded_box, "mesh-fabrication/rounded-box.morph", 0, "width", 60.0, 3, Mesh, true),
@@ -98,7 +99,9 @@ example_cases! {
     (exact_surface_cylinder, "surface-exact-cylinder.morph", 1, "height", 80.0, 6, Surface, false),
     (nurbs_panel, "surface-panel.morph", 0, "rise", 32.0, 2, Surface, false),
     (ruled_surface, "surface-ruled.morph", 0, "height", 28.0, 3, Surface, false),
+    (optimization_bounded_search, "optimization/01-bounded-search.morph", 2, "upper", 12.0, 2, Number, false),
     (revolved_nurbs_vase, "surface-vase.morph", 0, "middle", 42.0, 2, Surface, false),
+    (mesh_topology_laboratory, "mesh-fabrication/topology-laboratory.morph", 0, "width", 48.0, 5, Mesh, false),
     (math_catenoid, "mathematical/catenoid.morph", 0, "radius", 28.0, 1, Mesh, false),
     (math_dini_surface, "mathematical/dini_surface.morph", 0, "scale", 28.0, 1, Mesh, false),
     (math_enneper_surface, "mathematical/enneper_surface.morph", 0, "scale", 28.0, 1, Mesh, false),
@@ -123,6 +126,7 @@ example_cases! {
     (reality_curved_chair, "reality/13-curved-chair.morph", 2, "angle", 90.0, 3, Mesh, true),
     (reality_accessory, "reality/14-accessory.morph", 0, "major", 12.0, 2, Mesh, true),
     (reality_mathematical_knot, "reality/15-mathematical-knot.morph", 0, "minor", 10.0, 2, Mesh, true),
+    (omega_expansion11_brep_edit, "omega-expansion11-brep-edit.morph", 0, "width", 50.0, 2, Point, false),
 }
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);

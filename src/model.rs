@@ -221,7 +221,7 @@ pub enum NodeKind {
     OverhangCheck,
     Distance,
     PointComponent,
-    /// Mesh file import (STL or OBJ, see `import.rs`). The file path is kept in `Node::script`.
+    /// Mesh file import (STL, OBJ or 3DM, see `import.rs`). The file path is kept in `Node::script`.
     ImportMesh,
     SimplifyTree,
     TrimTree,
@@ -463,6 +463,7 @@ pub enum NodeKind {
     SurfaceGaussianCurvature,
     SurfaceMeanCurvature,
     SurfacePrincipalCurvatures,
+    SurfaceInsertKnot,
     // Curve, tube, mesh-repair, transform and gyroid nodes (see `nodes_shape.rs`). Appended
     // after the kinds above; the serde names are the snake_case names of these variants.
     ArcCurve,
@@ -670,6 +671,9 @@ pub enum NodeKind {
     SubdTsplinePatch,
     ExactThicken,
     SpurGearProfile,
+    MeshBoundaryLoops,
+    MeshIslands,
+    MeshTopologyStats,
     // Computational mechanism design, appended for stable saved identifiers.
     MechSpurGearProfile,
     MechGearAngle,
@@ -679,6 +683,98 @@ pub enum NodeKind {
     MechArm2r,
     MechArm2rInverse,
     MechJacobian2r,
+    // Sets / Trees additions (`gh_sets`), appended.
+    SetWeave,
+    SetDispatch,
+    SetSift,
+    SetDeleteConsecutive,
+    SetClosestMember,
+    SetClosestIndex,
+    SetReplaceMembers,
+    SetCrossA,
+    SetCrossB,
+    SetMatchLength,
+    StreamFilter,
+    StreamGate,
+    TreeClean,
+    TreeReverseBranches,
+    TreePathIndex,
+    TreePathLength,
+    TreeExplodeIndex,
+    TreeMergeMany,
+    // Params / Display / Mesh standard-style components (`gh_params_mesh`), appended.
+    ParamInteger,
+    ParamToggle,
+    ParamRangeSlider,
+    ParamMdSlider,
+    ParamBoolean,
+    ParamMesh,
+    ParamCurve,
+    ParamPoint,
+    ParamNumberPanel,
+    DisplayDots,
+    DisplayPlaneFrame,
+    DisplayLinearDimension,
+    DisplayAngleArc,
+    DisplayMeshNormals,
+    DisplayGrid,
+    DisplaySwitch,
+    MeshVertexNormals,
+    MeshFaceBoundaries,
+    MeshEdgeLengths,
+    MeshEdgeAngles,
+    MeshSharpEdges,
+    MeshVertexValence,
+    MeshAngleDefect,
+    MeshVolumeCentroid,
+    MeshTriangleFrom3,
+    MeshQuadFrom4,
+    MeshFacetDome,
+    MeshFaceRange,
+    MeshDecimate,
+    MeshRayHits,
+    MeshInclusion,
+    MeshPlaneSection,
+    MeshEvalPoint,
+    MeshFaceSlope,
+    // Curve and surface components (`gh_curve_surface`), appended.
+    CurveSegmentLengths,
+    CurvePlanarCheck,
+    CurveKinks,
+    PointInCurve,
+    CurveDistance,
+    CurveNearestPoints,
+    CurveSelfIntersection,
+    CurveCircleCenter,
+    CurveCircleRadius,
+    CurveDivideDistance,
+    CurveDashPattern,
+    CurveContour,
+    CurvePlaneIntersect,
+    CurveSplitByPlane,
+    CurveTrimEnds,
+    CurveExtend,
+    PolylineFillet,
+    PolylineChamfer,
+    CurveSeam,
+    CurveToPolyline,
+    PolylineCollapse,
+    PolylineSmooth,
+    CurveTween,
+    CurveCatenary,
+    RectangleTwoPoint,
+    PolygonByEdge,
+    ArcStartEndTangent,
+    SurfaceSum,
+    SurfaceEdge,
+    SurfaceIsotrim,
+    SurfaceTiles,
+    SurfaceClosestUv,
+    SurfacePlanarCheck,
+    ExtrudeToPoint,
+    CurveFitLine,
+    CurveFitCircle,
+    SurfaceFromGrid,
     // Missing Maths components (`gh_maths`), appended.
     MathGateMajority,
     MathLargerOrEqual,
@@ -711,6 +807,93 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Bounded scalar optimization and iteration.
+    OptGridSearch,
+    OptGradientDescent,
+    OptAnnealing,
+    OptParetoIndices,
+    IterationRepeat,
+    IterationUntil,
+    // Sampled vector fields and procedural branching (append-only IDs).
+    FieldPointChargeSample,
+    FieldLineChargeSample,
+    FieldSpinSample,
+    FieldNoiseGradient,
+    FieldCurlNoise2d,
+    FieldCurlNoise3d,
+    FieldCurlTrajectory,
+    FieldVectorArrow,
+    FieldCurlDeform,
+    BioLSystemPlant,
+    // Deterministic time, sunlight and view components (append-only IDs).
+    DateFromYmd,
+    DateFromYearDay,
+    DateDissect,
+    TimeFromHms,
+    TimeDissect,
+    TimeFromHours,
+    TimeFromDays,
+    CombineDateTime,
+    OffsetDateTime,
+    ElapsedTime,
+    FrameTime,
+    FramePulse,
+    AnimationEase,
+    AnimationKeyframe,
+    MotionVelocity,
+    MotionAcceleration,
+    MotionTrajectory,
+    SolarAzimuth,
+    SolarAltitude,
+    SolarDirection,
+    SolarDailyPath,
+    SolarAnalemma,
+    SolarDaylightHours,
+    SolarShadowPoint,
+    CameraDirection,
+    CameraParallelPoint,
+    CameraPerspectivePoint,
+    // Advanced solid editing (kernel evolution omega 07).
+    ExactFilletG2,
+    ExactFilletChord,
+    ExactFilletEach,
+    ExactChamferAngle,
+    ExactChamferUnequal,
+    ExactOffsetSolid,
+    ExactMoveFaceNormal,
+    ExactDeleteFace,
+    ExactExtendSurface,
+    ExactStitch,
+    ExactOffsetSelectedSurface,
+    // Affine transforms (append-only serialized IDs).
+    OrientFrames,
+    OrientDirectionAtPoints,
+    ProjectPlane,
+    ProjectAlongPlane,
+    BoxMapAxisAligned,
+    // Intrinsic mesh fields (append-only IDs).
+    MeshGeodesicContours,
+    MeshGeodesicRipple,
+    MeshDiffuseRelief,
+    ExactBlendSurface,
+    ExactMatchSurface,
+    ExactTrimByPlane,
+    ExactSeamReport,
+    ExactCurvatureMap,
+    PhysSphereDrop,
+    ManifoldMeshBoolean,
+    // Native B-rep editing, appended.
+    ExactBrepFaces,
+    ExactBrepVertices,
+    ExactBrepFaceEdges,
+    ExactBrepFaceNeighbors,
+    ExactBrepTopologyClosed,
+    ExactRemoveFace,
+    ExactHealFace,
+    ExactUntrimFace,
+    ExactReverseSheet,
+    // Healing bridge, appended.
+    ExactHeal,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1026,6 +1209,7 @@ impl NodeKind {
             Self::SurfaceGaussianCurvature,
             Self::SurfaceMeanCurvature,
             Self::SurfacePrincipalCurvatures,
+            Self::SurfaceInsertKnot,
             Self::ArcCurve,
             Self::Polyline,
             Self::SmoothCurve,
@@ -1148,12 +1332,14 @@ impl NodeKind {
             Self::PhysHang,
             Self::PhysSoapFilm,
             Self::PhysDrape,
+            Self::PhysSphereDrop,
             Self::PhysMinimalSurface,
             Self::MeshLoop,
             Self::MeshSplitFaces,
             Self::MeshTaubin,
             Self::MeshRemesh,
             Self::MeshFillHoles,
+            Self::ManifoldMeshBoolean,
             Self::MeshThicken,
             Self::MeshOffset,
             Self::ShapeMorph,
@@ -1216,6 +1402,9 @@ impl NodeKind {
             Self::SubdTsplinePatch,
             Self::ExactThicken,
             Self::SpurGearProfile,
+            Self::MeshBoundaryLoops,
+            Self::MeshIslands,
+            Self::MeshTopologyStats,
             Self::MechSpurGearProfile,
             Self::MechGearAngle,
             Self::MechRackTravel,
@@ -1224,6 +1413,95 @@ impl NodeKind {
             Self::MechArm2r,
             Self::MechArm2rInverse,
             Self::MechJacobian2r,
+            Self::SetWeave,
+            Self::SetDispatch,
+            Self::SetSift,
+            Self::SetDeleteConsecutive,
+            Self::SetClosestMember,
+            Self::SetClosestIndex,
+            Self::SetReplaceMembers,
+            Self::SetCrossA,
+            Self::SetCrossB,
+            Self::SetMatchLength,
+            Self::StreamFilter,
+            Self::StreamGate,
+            Self::TreeClean,
+            Self::TreeReverseBranches,
+            Self::TreePathIndex,
+            Self::TreePathLength,
+            Self::TreeExplodeIndex,
+            Self::TreeMergeMany,
+            Self::ParamInteger,
+            Self::ParamToggle,
+            Self::ParamRangeSlider,
+            Self::ParamMdSlider,
+            Self::ParamBoolean,
+            Self::ParamMesh,
+            Self::ParamCurve,
+            Self::ParamPoint,
+            Self::ParamNumberPanel,
+            Self::DisplayDots,
+            Self::DisplayPlaneFrame,
+            Self::DisplayLinearDimension,
+            Self::DisplayAngleArc,
+            Self::DisplayMeshNormals,
+            Self::DisplayGrid,
+            Self::DisplaySwitch,
+            Self::MeshVertexNormals,
+            Self::MeshFaceBoundaries,
+            Self::MeshEdgeLengths,
+            Self::MeshEdgeAngles,
+            Self::MeshSharpEdges,
+            Self::MeshVertexValence,
+            Self::MeshAngleDefect,
+            Self::MeshVolumeCentroid,
+            Self::MeshTriangleFrom3,
+            Self::MeshQuadFrom4,
+            Self::MeshFacetDome,
+            Self::MeshFaceRange,
+            Self::MeshDecimate,
+            Self::MeshRayHits,
+            Self::MeshInclusion,
+            Self::MeshPlaneSection,
+            Self::MeshEvalPoint,
+            Self::MeshFaceSlope,
+            Self::CurveSegmentLengths,
+            Self::CurvePlanarCheck,
+            Self::CurveKinks,
+            Self::PointInCurve,
+            Self::CurveDistance,
+            Self::CurveNearestPoints,
+            Self::CurveSelfIntersection,
+            Self::CurveCircleCenter,
+            Self::CurveCircleRadius,
+            Self::CurveDivideDistance,
+            Self::CurveDashPattern,
+            Self::CurveContour,
+            Self::CurvePlaneIntersect,
+            Self::CurveSplitByPlane,
+            Self::CurveTrimEnds,
+            Self::CurveExtend,
+            Self::PolylineFillet,
+            Self::PolylineChamfer,
+            Self::CurveSeam,
+            Self::CurveToPolyline,
+            Self::PolylineCollapse,
+            Self::PolylineSmooth,
+            Self::CurveTween,
+            Self::CurveCatenary,
+            Self::RectangleTwoPoint,
+            Self::PolygonByEdge,
+            Self::ArcStartEndTangent,
+            Self::SurfaceSum,
+            Self::SurfaceEdge,
+            Self::SurfaceIsotrim,
+            Self::SurfaceTiles,
+            Self::SurfaceClosestUv,
+            Self::SurfacePlanarCheck,
+            Self::ExtrudeToPoint,
+            Self::CurveFitLine,
+            Self::CurveFitCircle,
+            Self::SurfaceFromGrid,
             Self::MathGateMajority,
             Self::MathLargerOrEqual,
             Self::MathSmallerOrEqual,
@@ -1255,6 +1533,83 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::OptGridSearch,
+            Self::OptGradientDescent,
+            Self::OptAnnealing,
+            Self::OptParetoIndices,
+            Self::IterationRepeat,
+            Self::IterationUntil,
+            Self::FieldPointChargeSample,
+            Self::FieldLineChargeSample,
+            Self::FieldSpinSample,
+            Self::FieldNoiseGradient,
+            Self::FieldCurlNoise2d,
+            Self::FieldCurlNoise3d,
+            Self::FieldCurlTrajectory,
+            Self::FieldVectorArrow,
+            Self::FieldCurlDeform,
+            Self::BioLSystemPlant,
+            Self::DateFromYmd,
+            Self::DateFromYearDay,
+            Self::DateDissect,
+            Self::TimeFromHms,
+            Self::TimeDissect,
+            Self::TimeFromHours,
+            Self::TimeFromDays,
+            Self::CombineDateTime,
+            Self::OffsetDateTime,
+            Self::ElapsedTime,
+            Self::FrameTime,
+            Self::FramePulse,
+            Self::AnimationEase,
+            Self::AnimationKeyframe,
+            Self::MotionVelocity,
+            Self::MotionAcceleration,
+            Self::MotionTrajectory,
+            Self::SolarAzimuth,
+            Self::SolarAltitude,
+            Self::SolarDirection,
+            Self::SolarDailyPath,
+            Self::SolarAnalemma,
+            Self::SolarDaylightHours,
+            Self::SolarShadowPoint,
+            Self::CameraDirection,
+            Self::CameraParallelPoint,
+            Self::CameraPerspectivePoint,
+            Self::ExactFilletG2,
+            Self::ExactFilletChord,
+            Self::ExactFilletEach,
+            Self::ExactChamferAngle,
+            Self::ExactChamferUnequal,
+            Self::ExactOffsetSolid,
+            Self::ExactMoveFaceNormal,
+            Self::ExactDeleteFace,
+            Self::ExactExtendSurface,
+            Self::ExactStitch,
+            Self::ExactOffsetSelectedSurface,
+            Self::OrientFrames,
+            Self::OrientDirectionAtPoints,
+            Self::ProjectPlane,
+            Self::ProjectAlongPlane,
+            Self::BoxMapAxisAligned,
+            Self::MeshGeodesicContours,
+            Self::MeshGeodesicRipple,
+            Self::MeshDiffuseRelief,
+            Self::ExactBlendSurface,
+            Self::ExactMatchSurface,
+            Self::ExactTrimByPlane,
+            Self::ExactSeamReport,
+            Self::ExactCurvatureMap,
+            Self::ExactBrepFaces,
+            Self::ExactBrepVertices,
+            Self::ExactBrepFaceEdges,
+            Self::ExactBrepFaceNeighbors,
+            Self::ExactBrepTopologyClosed,
+            Self::ExactRemoveFace,
+            Self::ExactHealFace,
+            Self::ExactUntrimFace,
+            Self::ExactReverseSheet,
+            Self::ExactHeal,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -1884,8 +2239,12 @@ impl NodeKind {
             other if crate::nurbs_nodes::is_kind(other) => crate::nurbs_nodes::spec(other),
             other if crate::gcode_nodes::is_kind(other) => crate::gcode_nodes::spec(other),
             other if crate::bio_patterns::is_kind(other) => crate::bio_patterns::spec(other),
+            other if crate::field_nodes::is_kind(other) => crate::field_nodes::spec(other),
             other if crate::matter::is_kind(other) => crate::matter::spec(other),
             other if crate::physics_nodes::is_kind(other) => crate::physics_nodes::spec(other),
+            other if crate::optimization_nodes::is_kind(other) => {
+                crate::optimization_nodes::spec(other)
+            }
             other if crate::genesis::is_kind(other) => crate::genesis::spec(other),
             Self::MeshArea
             | Self::MeshVolume
@@ -1914,6 +2273,10 @@ impl NodeKind {
             | Self::MeshBedFit
             | Self::MeshCompact
             | Self::MeshNonManifold => crate::mesh_fabrication::spec(self),
+            other if crate::mesh_fields::is_kind(other) => crate::mesh_fields::spec(other),
+            Self::MeshBoundaryLoops | Self::MeshIslands | Self::MeshTopologyStats => {
+                crate::mesh_fabrication::spec(self)
+            }
             other if crate::mathematical_surfaces::is_kind(other) => {
                 crate::mathematical_surfaces::spec(other)
             }
@@ -1923,7 +2286,11 @@ impl NodeKind {
                 .or_else(|| crate::biomorph::spec(other))
                 .or_else(|| crate::gh_gaps::spec(other))
                 .or_else(|| crate::gh_gaps2::spec(other))
+                .or_else(|| crate::gh_sets::spec(other))
+                .or_else(|| crate::gh_params_mesh::spec(other))
+                .or_else(|| crate::gh_curve_surface::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
+                .or_else(|| crate::time_view_nodes::spec(other))
                 .or_else(|| {
                     crate::generative::is_kind(other).then(|| crate::generative::spec(other))
                 })
@@ -2041,6 +2408,8 @@ impl Graph {
             preview: kind != NodeKind::Reroute,
             script: if kind == NodeKind::Expression {
                 crate::expr::DEFAULT_EXPRESSION.into()
+            } else if let Some(default) = crate::optimization_nodes::default_expression(kind) {
+                default.into()
             } else if kind == NodeKind::PathMapper {
                 "{A;B}->{B;A}".into()
             } else {
@@ -2141,7 +2510,11 @@ impl Graph {
             .last()
             .is_some_and(|node| node.id == (nodes.len() - 1) as NodeId);
         let mut indegree = vec![0; nodes.len()];
-        let mut children = vec![Vec::new(); nodes.len()];
+        // Compact linked adjacency: two indices per wire and no allocation per parent.
+        // Append in child-ID order to preserve the existing deterministic Kahn queue.
+        let mut first = vec![usize::MAX; nodes.len()];
+        let mut last = vec![usize::MAX; nodes.len()];
+        let mut edges: Vec<(usize, usize)> = Vec::new();
         for (index, &node) in nodes.iter().enumerate() {
             if node.id >= self.next_id {
                 return Err("次のノード ID が無効です。".into());
@@ -2179,7 +2552,14 @@ impl Graph {
                 }
                 // Count wires, so the same source feeding two ports is released twice.
                 // Visiting children by node ID also provides their stable enqueue order.
-                children[parent].push(index);
+                let edge = edges.len();
+                edges.push((index, usize::MAX));
+                if last[parent] == usize::MAX {
+                    first[parent] = edge;
+                } else {
+                    edges[last[parent]].1 = edge;
+                }
+                last[parent] = edge;
                 indegree[index] += 1;
             }
         }
@@ -2188,11 +2568,14 @@ impl Graph {
         order.extend((0..nodes.len()).filter(|&i| indegree[i] == 0));
         let mut cursor = 0;
         while cursor < order.len() {
-            for &child in &children[order[cursor]] {
+            let mut edge = first[order[cursor]];
+            while edge != usize::MAX {
+                let (child, next) = edges[edge];
                 indegree[child] -= 1;
                 if indegree[child] == 0 {
                     order.push(child);
                 }
+                edge = next;
             }
             cursor += 1;
         }
@@ -2202,7 +2585,7 @@ impl Graph {
         Ok(order.into_iter().map(|i| nodes[i]).collect())
     }
 }
-fn valid_position(p: [f32; 2]) -> bool {
+pub(crate) fn valid_position(p: [f32; 2]) -> bool {
     p.into_iter()
         .all(|v| v.is_finite() && v.abs() <= 1_000_000.)
 }
