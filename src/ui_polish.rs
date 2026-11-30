@@ -458,6 +458,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+O", "開く"),
     ("Ctrl+Z / Ctrl+Y", "元に戻す / やり直す"),
     ("Ctrl+D", "選択ノードを複製"),
+    ("Ctrl+R", "直前に追加した種類のノードを未接続で再配置"),
     ("Delete / Backspace", "選択ノードを削除"),
     ("Ctrl+A", "すべて選択"),
     ("Shift+クリック", "選択に追加・外す"),

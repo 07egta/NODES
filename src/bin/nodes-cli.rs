@@ -14,6 +14,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 const CLI_VERSION: u32 = 1;
 // The graph API independently enforces the same request limit.
@@ -39,6 +40,8 @@ Usage:
   nodes-cli unpack-part PACKAGE.nodespkg OUTPUT.morphpart
   nodes-cli --help
 
+Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
+or convert-ghx to limit cooperative graph evaluation (not file I/O).
 Commands return one JSON document on stdout, including operational errors.
 Exit codes: 0 success, 1 project/evaluation/I/O failure, 2 invalid command usage.
 validate checks structure and the restricted capability policy without evaluation.
@@ -129,9 +132,12 @@ fn protect_request(request: &Path, destination: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-fn checked_evaluate(project: &Project) -> Result<Evaluation, CliError> {
-    let result = graph_api::evaluate(&project.graph, &|| false)
+fn checked_evaluate(project: &Project, budget: Option<Duration>) -> Result<Evaluation, CliError> {
+    let start = Instant::now();
+    let expired = || budget.is_some_and(|limit| start.elapsed() >= limit);
+    let result = graph_api::evaluate(&project.graph, &expired)
         .map_err(|message| problem("invalid_graph", message))?;
+    let timed_out = expired();
     let mut errors = Vec::new();
     for node in &project.graph.nodes {
         let message = match result.outputs.get(&node.id) {
@@ -145,17 +151,23 @@ fn checked_evaluate(project: &Project) -> Result<Evaluation, CliError> {
             "message": message.chars().take(MAX_ERROR_CHARS).collect::<String>()
         }));
     }
-    if result.cancelled || !errors.is_empty() {
+    if timed_out || result.cancelled || !errors.is_empty() {
         return Err(CliError {
-            code: if result.cancelled {
+            code: if timed_out {
+                "evaluation_timeout"
+            } else if result.cancelled {
                 "evaluation_cancelled"
             } else {
                 "evaluation_failed"
             },
-            message: format!(
-                "Evaluation did not complete successfully; {} node error(s).",
-                errors.len()
-            ),
+            message: if timed_out {
+                "Graph evaluation exceeded its time budget.".into()
+            } else {
+                format!(
+                    "Evaluation did not complete successfully; {} node error(s).",
+                    errors.len()
+                )
+            },
             nodes: errors,
             diagnostics: Some(Box::new(diagnostics::diagnose(&project.graph, &result))),
         });
@@ -257,8 +269,12 @@ fn evaluation_summary(project: &Project, evaluation: &Evaluation) -> Json {
     })
 }
 
-fn save_evaluated(project: &Project, destination: &Path) -> Result<Json, CliError> {
-    let evaluation = checked_evaluate(project)?;
+fn save_evaluated(
+    project: &Project,
+    destination: &Path,
+    budget: Option<Duration>,
+) -> Result<Json, CliError> {
+    let evaluation = checked_evaluate(project, budget)?;
     persistence::save(destination, project).map_err(|message| problem("save_failed", message))?;
     Ok(json!({
         "destination": destination.to_string_lossy(),
@@ -267,7 +283,11 @@ fn save_evaluated(project: &Project, destination: &Path) -> Result<Json, CliErro
     }))
 }
 
-fn export_stl(project_path: &Path, destination: &Path) -> Result<Json, CliError> {
+fn export_stl(
+    project_path: &Path,
+    destination: &Path,
+    budget: Option<Duration>,
+) -> Result<Json, CliError> {
     if project_path == destination
         || matches!((fs::canonicalize(project_path), fs::canonicalize(destination)),
             (Ok(source), Ok(target)) if source == target)
@@ -278,7 +298,7 @@ fn export_stl(project_path: &Path, destination: &Path) -> Result<Json, CliError>
         ));
     }
     let project = load_project(project_path)?;
-    let mut evaluation = checked_evaluate(&project)?;
+    let mut evaluation = checked_evaluate(&project, budget)?;
     let outputs: Vec<_> = project
         .graph
         .nodes
@@ -381,6 +401,31 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         "apply" | "pack-part" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
+    let supports_budget = matches!(
+        command,
+        "evaluate" | "diagnose" | "build" | "apply" | "export-stl" | "convert-ghx"
+    );
+    let (arguments, budget) = if supports_budget && arguments.len() == expected + 2 {
+        if arguments[expected].to_str() != Some("--timeout-ms") {
+            return Err(problem("usage", "Expected --timeout-ms MILLISECONDS."));
+        }
+        let milliseconds = arguments[expected + 1]
+            .to_str()
+            .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|value| value.parse::<u64>().ok())
+            .ok_or_else(|| {
+                problem(
+                    "usage",
+                    "Timeout must be an unsigned integer in milliseconds.",
+                )
+            })?;
+        (
+            &arguments[..expected],
+            Some(Duration::from_millis(milliseconds)),
+        )
+    } else {
+        (arguments, None)
+    };
     if arguments.len() != expected {
         return Err(problem(
             "usage",
@@ -395,14 +440,14 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         }
         "evaluate" => {
             let project = load_project(Path::new(&arguments[0]))?;
-            let evaluation = checked_evaluate(&project)?;
+            let evaluation = checked_evaluate(&project, budget)?;
             Ok(
                 json!({"project": project_summary(&project), "evaluation": evaluation_summary(&project, &evaluation)}),
             )
         }
         "diagnose" => {
             let project = load_project(Path::new(&arguments[0]))?;
-            let evaluation = checked_evaluate(&project)?;
+            let evaluation = checked_evaluate(&project, budget)?;
             Ok(json!({
                 "project": project_summary(&project),
                 "diagnostics": diagnostics::diagnose(&project.graph, &evaluation)
@@ -422,7 +467,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             let request = read_request(Path::new(&arguments[0]))?;
             let project =
                 graph_api::build(&request).map_err(|message| problem("build_failed", message))?;
-            save_evaluated(&project, Path::new(&arguments[1]))
+            save_evaluated(&project, Path::new(&arguments[1]), budget)
         }
         "apply" => {
             protect_request(Path::new(&arguments[1]), Path::new(&arguments[2]))?;
@@ -430,7 +475,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             let request = read_request(Path::new(&arguments[1]))?;
             let aliases = graph_api::apply(&mut project.graph, &request)
                 .map_err(|message| problem("apply_failed", message))?;
-            let mut result = save_evaluated(&project, Path::new(&arguments[2]))?;
+            let mut result = save_evaluated(&project, Path::new(&arguments[2]), budget)?;
             result["node_ids"] = json!(aliases);
             Ok(result)
         }
@@ -459,7 +504,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             }
             let project = ghx::convert_path(input)
                 .map_err(|message| problem("ghx_conversion_failed", message))?;
-            save_evaluated(&project, destination)
+            save_evaluated(&project, destination, budget)
         }
         "pack-part" => {
             let package = Package::pack_files(Path::new(&arguments[0]), Path::new(&arguments[1]))
@@ -479,7 +524,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             }
             Ok(json!({"package": package.info()}))
         }
-        "export-stl" => export_stl(Path::new(&arguments[0]), Path::new(&arguments[1])),
+        "export-stl" => export_stl(Path::new(&arguments[0]), Path::new(&arguments[1]), budget),
         _ => unreachable!(),
     }
 }
