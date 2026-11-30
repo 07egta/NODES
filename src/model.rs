@@ -814,6 +814,16 @@ pub enum NodeKind {
     BoxMapAxisAligned,
     PhysSphereDrop,
     ManifoldMeshBoolean,
+    // Native B-rep editing, appended.
+    ExactBrepFaces,
+    ExactBrepVertices,
+    ExactBrepFaceEdges,
+    ExactBrepFaceNeighbors,
+    ExactBrepTopologyClosed,
+    ExactRemoveFace,
+    ExactHealFace,
+    ExactUntrimFace,
+    ExactReverseSheet,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1456,6 +1466,15 @@ impl NodeKind {
             Self::ProjectPlane,
             Self::ProjectAlongPlane,
             Self::BoxMapAxisAligned,
+            Self::ExactBrepFaces,
+            Self::ExactBrepVertices,
+            Self::ExactBrepFaceEdges,
+            Self::ExactBrepFaceNeighbors,
+            Self::ExactBrepTopologyClosed,
+            Self::ExactRemoveFace,
+            Self::ExactHealFace,
+            Self::ExactUntrimFace,
+            Self::ExactReverseSheet,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
