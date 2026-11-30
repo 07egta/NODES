@@ -803,8 +803,8 @@ mod tests {
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir()
-            .join(format!("nodes-export-lazy-{}-{serial}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("nodes-export-lazy-{}-{serial}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let config = dir.join("settings.json");
         let saved = StoredSettings {
