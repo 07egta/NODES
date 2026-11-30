@@ -51,43 +51,47 @@ impl Worker {
         let (results, receiver) = latest_channel::channel::<ComputeResult>();
         let latest = Arc::new(AtomicU64::new(0));
         let revision = latest.clone();
-        std::thread::spawn(move || {
-            let mut evaluator = Evaluator::default();
-            while let Ok(request) = requests.recv() {
-                if revision.load(Ordering::Relaxed) != request.revision {
-                    continue;
-                }
-                let result = evaluator.evaluate(&request.graph, &|| {
-                    revision.load(Ordering::Relaxed) != request.revision
-                });
-                if !result.cancelled && revision.load(Ordering::Relaxed) == request.revision {
-                    // Derive diagnostics once from the matching graph snapshot, away
-                    // from the UI thread. Stop obsolete analysis so a newer edit can
-                    // reach the evaluator without waiting for the whole report.
-                    let Some(diagnostics) =
-                        diagnostics::diagnose_cancellable(&request.graph, &result, || {
-                            revision.load(Ordering::Relaxed) != request.revision
-                        })
-                    else {
-                        continue;
-                    };
+        // If the OS refuses the thread, the sender fails on the first request and the
+        // app reports the stopped worker instead of panicking at startup.
+        let _ = std::thread::Builder::new()
+            .name("nodes-evaluator".into())
+            .spawn(move || {
+                let mut evaluator = Evaluator::default();
+                while let Ok(request) = requests.recv() {
                     if revision.load(Ordering::Relaxed) != request.revision {
                         continue;
                     }
-                    if results
-                        .send(ComputeResult {
-                            revision: request.revision,
-                            evaluation: result,
-                            diagnostics,
-                        })
-                        .is_err()
-                    {
-                        break;
+                    let result = evaluator.evaluate(&request.graph, &|| {
+                        revision.load(Ordering::Relaxed) != request.revision
+                    });
+                    if !result.cancelled && revision.load(Ordering::Relaxed) == request.revision {
+                        // Derive diagnostics once from the matching graph snapshot, away
+                        // from the UI thread. Stop obsolete analysis so a newer edit can
+                        // reach the evaluator without waiting for the whole report.
+                        let Some(diagnostics) =
+                            diagnostics::diagnose_cancellable(&request.graph, &result, || {
+                                revision.load(Ordering::Relaxed) != request.revision
+                            })
+                        else {
+                            continue;
+                        };
+                        if revision.load(Ordering::Relaxed) != request.revision {
+                            continue;
+                        }
+                        if results
+                            .send(ComputeResult {
+                                revision: request.revision,
+                                evaluation: result,
+                                diagnostics,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        ctx.request_repaint();
                     }
-                    ctx.request_repaint();
                 }
-            }
-        });
+            });
         Self {
             sender,
             receiver,
@@ -214,6 +218,8 @@ pub struct NodesApp {
     revision: u64,
     result_revision: u64,
     pending_compute: bool,
+    /// The evaluator thread is gone; nothing can be recomputed until restart.
+    worker_failed: bool,
     last_submit: Instant,
     file_path: Option<PathBuf>,
     file_picker: Option<FilePicker>,
@@ -373,6 +379,7 @@ impl NodesApp {
             revision: 0,
             result_revision: u64::MAX,
             pending_compute: true,
+            worker_failed: false,
             last_submit: Instant::now() - Duration::from_secs(1),
             file_path,
             file_picker: None,
@@ -437,20 +444,34 @@ impl NodesApp {
         self.toast = Some((message.into(), error, Instant::now()));
     }
     fn stale(&self) -> bool {
-        self.result_revision != self.revision || self.pending_compute
+        self.worker_failed || self.result_revision != self.revision || self.pending_compute
     }
     fn queue_compute(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.worker.latest.store(self.revision, Ordering::Relaxed);
-        self.pending_compute = true;
+        self.pending_compute = !self.worker_failed;
     }
     fn compute_tick(&mut self, ctx: &egui::Context) {
-        while let Ok(result) = self.worker.receiver.try_recv() {
-            if result.revision == self.revision {
-                self.result_revision = result.revision;
-                self.evaluation = Some(result.evaluation);
-                self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
-                self.diagnostics = Some(result.diagnostics);
+        if self.worker_failed {
+            return;
+        }
+        loop {
+            match self.worker.receiver.try_recv() {
+                Ok(result) => {
+                    if result.revision == self.revision {
+                        self.result_revision = result.revision;
+                        self.evaluation = Some(result.evaluation);
+                        self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
+                        self.diagnostics = Some(result.diagnostics);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                // The evaluator thread is gone for good (e.g. a node panicked).
+                // Do not keep a spinner running or retry every frame.
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.mark_worker_failed();
+                    return;
+                }
             }
         }
         if self.pending_compute && self.last_submit.elapsed() >= Duration::from_millis(35) {
@@ -467,15 +488,21 @@ impl NodesApp {
                 self.pending_compute = false;
                 self.last_submit = Instant::now();
             } else {
-                self.notify(
-                    "計算スレッドが停止しました。作品を保存して再起動してください。",
-                    true,
-                );
+                self.mark_worker_failed();
+                return;
             }
         }
         if self.stale() {
             ctx.request_repaint_after(Duration::from_millis(40));
         }
+    }
+    fn mark_worker_failed(&mut self) {
+        self.worker_failed = true;
+        self.pending_compute = false;
+        self.notify(
+            "計算スレッドが停止しました。作品を保存して再起動してください。",
+            true,
+        );
     }
     /// The G-code job a node produced, once the evaluation is up to date.
     fn gcode_node_job(&self, id: NodeId) -> Result<Arc<nodes::gcode_job::GcodeJob>, String> {
@@ -1998,7 +2025,9 @@ impl NodesApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if self.stale() {
+                    if self.worker_failed {
+                        ui.colored_label(theme::error(), "計算停止 · 保存して再起動してください");
+                    } else if self.stale() {
                         ui.spinner();
                         ui.label(theme::small("計算中…"))
                             .on_hover_text("つなぐ・数値を変えると自動で計算し直します");
