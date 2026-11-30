@@ -817,6 +817,9 @@ pub enum NodeKind {
     ExactHealFace,
     ExactUntrimFace,
     ExactReverseSheet,
+    // Mass properties, appended.
+    ExactArea,
+    ExactCentroid,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1462,6 +1465,8 @@ impl NodeKind {
             Self::ExactHealFace,
             Self::ExactUntrimFace,
             Self::ExactReverseSheet,
+            Self::ExactArea,
+            Self::ExactCentroid,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {

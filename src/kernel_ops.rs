@@ -1132,6 +1132,36 @@ pub fn offset_solid_edit(
     checked_solid_edit(body, stop)
 }
 
+/// Volume, surface area and volume centroid from the kernel's refined tessellation.
+#[derive(Clone, Copy, Debug)]
+pub struct MassProperties {
+    pub volume: f64,
+    pub area: f64,
+    pub centroid: P3,
+}
+
+/// Mass properties of an exact body (`sk::measure_mass`, divergence theorem over a fine
+/// tessellation). The volume and centroid are meaningful for closed bodies only.
+pub fn mass_properties(b: &BrepValue, stop: Stop) -> R<MassProperties> {
+    stopped(stop)?;
+    if b.body().is_mesh() {
+        return Err("メッシュではなく厳密 B-rep を接続してください。".into());
+    }
+    let m = kernel("質量特性", stop, || sk::measure_mass(b.body()))?;
+    let centroid = p3(m.centroid);
+    if !(m.volume.is_finite()
+        && m.area.is_finite()
+        && centroid.iter().all(|c| c.is_finite()))
+    {
+        return Err("質量特性が有限の値になりませんでした。形状を確認してください。".into());
+    }
+    Ok(MassProperties {
+        volume: m.volume.abs(),
+        area: m.area,
+        centroid,
+    })
+}
+
 pub fn delete_face_healed(b: &BrepValue, face: f64, stop: Stop) -> R<BrepValue> {
     require_solid_edit(b, stop)?;
     let face = edit_index(face, b.face_count(), "面")?;
