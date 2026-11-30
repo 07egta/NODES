@@ -23,6 +23,8 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 spade = "=2.15.1"
 # Already present in Cargo.lock via desktop dependencies; no proprietary GH SDK.
 xml-rs = "=1.0.0"
+# Existing locked permissively licensed package, used for bounded 3MF DEFLATE.
+miniz_oxide = "=0.9.1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Sandboxed user scripts (スクリプトノード). Exact pin; see docs/ARCHITECTURE.md section 10.
 # No "sync" (the engine lives on one helper thread) and no "unchecked" (limits must stay on).
