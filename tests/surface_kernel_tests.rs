@@ -228,7 +228,13 @@ fn tree_matching_and_safe_unsupported_operations() {
     let closest = node(&mut g, K::SurfaceClosestPoint, &[]);
     link(&mut g, sphere, closest, "surface");
     link(&mut g, p, closest, "point");
-    assert!(Evaluator::default().evaluate(&g, &|| false).outputs[&closest].is_err());
+    let e = Evaluator::default().evaluate(&g, &|| false);
+    assert!(matches!(first(&e, closest), Value::Point(_)));
+    let panel = node(&mut g, K::NurbsPanel, &[]);
+    let unsupported = node(&mut g, K::SurfaceClosestPoint, &[]);
+    link(&mut g, panel, unsupported, "surface");
+    link(&mut g, p, unsupported, "point");
+    assert!(Evaluator::default().evaluate(&g, &|| false).outputs[&unsupported].is_err());
 }
 
 #[test]

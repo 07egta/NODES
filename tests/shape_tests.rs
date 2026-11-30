@@ -375,7 +375,7 @@ fn rapier_sphere_node_falls_bounces_and_returns_a_curve_in_mm() {
     assert_eq!(curve.points[0], [0.0, 0.0, 1000.0]);
     assert!(curve.points.len() <= 121);
     assert!(curve.points.last().unwrap()[0] > 240.0);
-    assert!(curve.points.iter().all(|p| p[2] > 148.0));
+    assert!(curve.points.iter().all(|p| p[2] >= 150.0));
     let near_floor = curve.points.iter().position(|p| p[2] < 160.0).unwrap();
     assert!(curve.points[near_floor + 1..].iter().any(|p| p[2] > 190.0));
 
