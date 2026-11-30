@@ -344,18 +344,11 @@ mod tests {
 
     #[test]
     fn helix_normalized_jet_agrees_with_existing_low_order() {
-        let c = CurveGeometry::helix(
-            [0.; 3],
-            [2., 0., 0.],
-            [0., 2., 0.],
-            [0., 0., 3.],
-            1.5,
-            0.3,
-        )
-        .unwrap()
-        .subcurve(0.2, 0.9)
-        .unwrap()
-        .reversed();
+        let c = CurveGeometry::helix([0.; 3], [2., 0., 0.], [0., 2., 0.], [0., 0., 3.], 1.5, 0.3)
+            .unwrap()
+            .subcurve(0.2, 0.9)
+            .unwrap()
+            .reversed();
         let d = c.derivative_jet(0.4, 5, KnotSide::Right).unwrap();
         let old = c.derivatives(0.4).unwrap();
         for (a, b) in d.iter().zip(old) {
