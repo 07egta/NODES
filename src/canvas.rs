@@ -273,6 +273,18 @@ fn to_world(screen: Pos2, rect: Rect, pan: [f32; 2], zoom: f32) -> [f32; 2] {
     let p = (screen - rect.min - egui::vec2(pan[0], pan[1])) / zoom;
     [p.x, p.y]
 }
+/// Check cards at the gesture origin, not at the current pointer after dragging.
+fn point_over_card(p: &Project, rect: Rect, point: Pos2) -> bool {
+    p.graph.nodes.iter().any(|n| {
+        Rect::from_min_size(
+            to_screen(n.position, rect, p.pan, p.zoom),
+            node_size(n) * p.zoom,
+        )
+        .expand(12.)
+        .contains(point)
+    })
+}
+
 fn output_pos(n: &Node, rect: Rect, pan: [f32; 2], zoom: f32) -> Pos2 {
     if n.kind == NodeKind::Reroute {
         return to_screen(
@@ -457,7 +469,9 @@ impl GraphCanvas {
     }
     /// Graph position under a screen point (used to place a dropped file's node).
     pub fn world_at(&self, p: &Project, screen: Pos2) -> Option<[f32; 2]> {
-        self.last_rect.map(|r| to_world(screen, r, p.pan, p.zoom))
+        self.last_rect
+            .filter(|r| r.is_positive() && r.contains(screen))
+            .map(|r| to_world(screen, r, p.pan, p.zoom))
     }
     pub fn select_only(&mut self, id: NodeId) {
         self.selected.clear();
@@ -712,6 +726,7 @@ impl GraphCanvas {
             self.connecting = None;
             self.wire_drag = false;
             self.box_start = None;
+            self.box_base.clear();
         }
         let map_rect = (!self.hide_minimap
             && p.graph.nodes.len() >= 10
@@ -738,7 +753,10 @@ impl GraphCanvas {
         let pan_active = ui.input(|i| {
             i.pointer.middle_down() || (i.key_down(egui::Key::Space) && i.pointer.primary_down())
         });
-        if !over_map && response.hovered() && pan_active {
+        let pan_captured = response.dragged_by(egui::PointerButton::Middle)
+            || (ui.input(|i| i.key_down(egui::Key::Space))
+                && response.dragged_by(egui::PointerButton::Primary));
+        if pan_active && (pan_captured || (!over_map && response.hovered())) {
             let d = ui.input(|i| i.pointer.delta());
             p.pan[0] = (p.pan[0] + d.x).clamp(-1.0e7, 1.0e7);
             p.pan[1] = (p.pan[1] + d.y).clamp(-1.0e7, 1.0e7);
@@ -812,8 +830,8 @@ impl GraphCanvas {
                 ui.close();
             }
         });
-        self.draw_groups(ui, &painter, p, rect);
-        self.draw_notes(ui, &painter, p, rect);
+        self.draw_groups(ui, &painter, p, rect, pan_active);
+        self.draw_notes(ui, &painter, p, rect, pan_active);
         if response.clicked() && !card_under && !self.wire_drag {
             if !ui.input(|i| i.modifiers.shift) {
                 self.selected.clear();
@@ -823,32 +841,43 @@ impl GraphCanvas {
             }
         }
         if response.drag_started_by(egui::PointerButton::Primary)
-            && !card_under
             && !pan_active
             && self.connecting.is_none()
             && !cancel_wire
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            && rect.contains(origin)
+            && !map_rect.is_some_and(|map| map.contains(origin))
+            && !point_over_card(p, rect, origin)
         {
-            self.box_start = pointer;
+            self.box_start = Some(origin);
             self.box_base = if ui.input(|i| i.modifiers.shift) {
                 self.selected.clone()
             } else {
                 BTreeSet::new()
             };
         }
-        if let (Some(a), Some(b)) = (self.box_start, pointer) {
-            if ui.input(|i| i.pointer.primary_down()) {
-                let box_rect = Rect::from_two_pos(a, b);
-                painter.rect_filled(
-                    box_rect,
-                    2,
-                    Color32::from_rgba_unmultiplied(30, 130, 105, 20),
-                );
-                painter.rect_stroke(
-                    box_rect,
-                    2,
-                    Stroke::new(1_f32, theme::teal()),
-                    egui::StrokeKind::Inside,
-                );
+        if let Some(a) = self.box_start {
+            let (down, released) =
+                ui.input(|i| (i.pointer.primary_down(), i.pointer.primary_released()));
+            // Include the final release position even if the last move arrived
+            // in the same frame, and never select hidden cards outside the canvas.
+            if (down || released)
+                && let Some(b) = response.interact_pointer_pos().or(pointer)
+            {
+                let box_rect = Rect::from_two_pos(a, b).intersect(rect);
+                if down {
+                    painter.rect_filled(
+                        box_rect,
+                        2,
+                        Color32::from_rgba_unmultiplied(30, 130, 105, 20),
+                    );
+                    painter.rect_stroke(
+                        box_rect,
+                        2,
+                        Stroke::new(1_f32, theme::teal()),
+                        egui::StrokeKind::Inside,
+                    );
+                }
                 self.selected.clone_from(&self.box_base);
                 for n in &p.graph.nodes {
                     let nr = Rect::from_min_size(
@@ -859,8 +888,10 @@ impl GraphCanvas {
                         self.selected.insert(n.id);
                     }
                 }
-            } else {
+            }
+            if !down {
                 self.box_start = None;
+                self.box_base.clear();
             }
         }
         let mut to_connect = None;
@@ -1015,13 +1046,17 @@ impl GraphCanvas {
                         self.select_only(n.id);
                     }
                 }
-                if body.drag_started() && !pan_active && !over_map {
+                if body.drag_started_by(egui::PointerButton::Primary) && !pan_active && !over_map {
                     if !selected {
                         self.select_only(n.id);
                     }
                     self.dragging = Some(n.id);
                 }
-                if body.dragged() && self.dragging == Some(n.id) && !pan_active && !over_map {
+                if body.dragged_by(egui::PointerButton::Primary)
+                    && self.dragging == Some(n.id)
+                    && !pan_active
+                    && !over_map
+                {
                     let d = ui.input(|i| i.pointer.delta()) / p.zoom;
                     for id in &self.selected {
                         if let Some(index) = self.node_indices.get(*id) {
@@ -1031,7 +1066,10 @@ impl GraphCanvas {
                         }
                     }
                 }
-                if body.drag_stopped() && self.dragging == Some(n.id) && self.snap {
+                if body.drag_stopped_by(egui::PointerButton::Primary)
+                    && self.dragging == Some(n.id)
+                    && self.snap
+                {
                     self.snap_selected(p);
                 }
                 body.on_hover_text("リルート点 · ドラッグで移動 · Delete で削除");
@@ -1081,10 +1119,18 @@ impl GraphCanvas {
                     Id::new(("out", n.id)),
                     Sense::click_and_drag(),
                 );
-                if !over_map && !cancel_wire && (or.clicked() || or.drag_started()) {
+                if !over_map
+                    && !pan_active
+                    && !cancel_wire
+                    && (or.clicked() || or.drag_started_by(egui::PointerButton::Primary))
+                {
                     self.connecting = Some(n.id);
                 }
-                if !over_map && !cancel_wire && or.drag_started() {
+                if !over_map
+                    && !pan_active
+                    && !cancel_wire
+                    && or.drag_started_by(egui::PointerButton::Primary)
+                {
                     self.wire_drag = true;
                 }
                 continue;
@@ -1167,13 +1213,17 @@ impl GraphCanvas {
                     self.select_only(n.id);
                 }
             }
-            if hr.drag_started() && !pan_active && !over_map {
+            if hr.drag_started_by(egui::PointerButton::Primary) && !pan_active && !over_map {
                 if !selected {
                     self.select_only(n.id);
                 }
                 self.dragging = Some(n.id);
             }
-            if hr.dragged() && self.dragging == Some(n.id) && !pan_active && !over_map {
+            if hr.dragged_by(egui::PointerButton::Primary)
+                && self.dragging == Some(n.id)
+                && !pan_active
+                && !over_map
+            {
                 let d = ui.input(|i| i.pointer.delta()) / p.zoom;
                 for id in &self.selected {
                     if let Some(index) = self.node_indices.get(*id) {
@@ -1183,7 +1233,10 @@ impl GraphCanvas {
                     }
                 }
             }
-            if hr.drag_stopped() && self.dragging == Some(n.id) && self.snap {
+            if hr.drag_stopped_by(egui::PointerButton::Primary)
+                && self.dragging == Some(n.id)
+                && self.snap
+            {
                 self.snap_selected(p);
             }
             hr.clone()
@@ -1485,10 +1538,18 @@ impl GraphCanvas {
                 Id::new(("out", n.id)),
                 Sense::click_and_drag(),
             );
-            if !over_map && !cancel_wire && (or.clicked() || or.drag_started()) {
+            if !over_map
+                && !pan_active
+                && !cancel_wire
+                && (or.clicked() || or.drag_started_by(egui::PointerButton::Primary))
+            {
                 self.connecting = Some(n.id);
             }
-            if !over_map && !cancel_wire && or.drag_started() {
+            if !over_map
+                && !pan_active
+                && !cancel_wire
+                && or.drag_started_by(egui::PointerButton::Primary)
+            {
                 self.wire_drag = true;
             }
             if !over_map {
@@ -1820,6 +1881,7 @@ impl GraphCanvas {
         painter: &egui::Painter,
         p: &mut Project,
         rect: Rect,
+        pan_active: bool,
     ) {
         let mut remove = None;
         for gi in 0..p.graph.groups.len() {
@@ -1858,7 +1920,7 @@ impl GraphCanvas {
                 .on_hover_text(
                     "クリックで中のノードを選択 · ドラッグで移動 · 右クリックで名前・色・解除",
                 );
-            if lr.clicked() || lr.drag_started() {
+            if !pan_active && (lr.clicked() || lr.drag_started_by(egui::PointerButton::Primary)) {
                 self.selected = group
                     .nodes
                     .iter()
@@ -1866,7 +1928,7 @@ impl GraphCanvas {
                     .filter(|id| self.node_indices.get(*id).is_some())
                     .collect();
             }
-            if lr.dragged() {
+            if !pan_active && lr.dragged_by(egui::PointerButton::Primary) {
                 let d = ui.input(|i| i.pointer.delta()) / p.zoom;
                 for id in &group.nodes {
                     if let Some(index) = self.node_indices.get(*id) {
@@ -1926,6 +1988,7 @@ impl GraphCanvas {
         painter: &egui::Painter,
         p: &mut Project,
         rect: Rect,
+        pan_active: bool,
     ) {
         let mut remove = None;
         let width = NOTE_WIDTH * p.zoom;
@@ -1993,7 +2056,7 @@ impl GraphCanvas {
                 self.editing_note = Some(ni);
                 self.note_focus = true;
             }
-            if r.dragged() {
+            if !pan_active && r.dragged_by(egui::PointerButton::Primary) {
                 let d = ui.input(|i| i.pointer.delta()) / p.zoom;
                 if let Some(n) = p.graph.notes.get_mut(ni) {
                     n.position[0] = (n.position[0] + d.x).clamp(-1e6, 1e6);
