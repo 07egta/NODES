@@ -656,7 +656,7 @@ fn exact_pipe_rejects_the_multi_turn_polyline_before_sweeping() {
     let rail = nodes::model::Curve {
         points: (0..=383)
             .map(|index| {
-                let angle = 3599.999_992_8_f64.to_radians() * f64::from(index) / 383.0;
+                let angle = 3_599.999_992_8_f64.to_radians() * f64::from(index) / 383.0;
                 [1000.0 * angle.cos(), 1000.0 * angle.sin(), 0.0]
             })
             .collect(),
