@@ -122,6 +122,7 @@ pub fn permitted(kind: NodeKind) -> bool {
         || crate::gcode_nodes::is_kind(kind)
         || crate::gh_gaps::is_kind(kind)
         || crate::gh_gaps2::is_kind(kind)
+        || crate::gh_sets::is_kind(kind)
         || crate::gh_params_mesh::is_kind(kind)
         || crate::gh_curve_surface::is_kind(kind)
         || crate::gh_maths::is_kind(kind)

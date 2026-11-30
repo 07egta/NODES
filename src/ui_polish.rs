@@ -5,7 +5,7 @@
 use crate::theme;
 use nodes::model::{DataType, NodeKind};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// How many recently added nodes are remembered (newest first).
@@ -521,6 +521,22 @@ pub fn settings_path() -> Option<PathBuf> {
     }
 }
 
+/// User zoom is independent of the operating system's native display scale.
+pub const UI_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.85..=1.35;
+
+fn parse_ui_scale(value: &str) -> Option<f32> {
+    let scale = value.parse::<f32>().ok()?;
+    UI_SCALE_RANGE.contains(&scale).then_some(scale)
+}
+
+pub fn load_ui_scale(settings: &SettingsSnapshot) -> f32 {
+    settings
+        .get("ui_scale")
+        .as_deref()
+        .and_then(parse_ui_scale)
+        .unwrap_or(1.)
+}
+
 /// Saved theme; Melt when nothing is saved yet. An older saved `theme=dark` or
 /// `theme=light` keeps working, so nobody's choice changes under them.
 pub fn load_theme_from(settings: &SettingsSnapshot) -> theme::Mode {
@@ -561,24 +577,62 @@ impl SettingsSnapshot {
     }
 }
 
-/// Writes a `key=value` line, replacing an older line with the same key and keeping every
-/// other line, so the theme and the node lists can be saved independently.
+/// Writes one setting using the same transactional path as a batch.
 pub fn save_setting_line(line: &str) -> Result<(), String> {
+    save_setting_lines(&[line])
+}
+
+/// Updates related settings together, preserving all unrelated keys.
+pub fn save_setting_lines(lines: &[&str]) -> Result<(), String> {
     let path = settings_path().ok_or("設定を保存する場所が見つかりません。")?;
-    let key = line.split_once('=').map_or("", |(key, _)| key);
-    let prefix = format!("{key}=");
-    let old = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut text: String = old
-        .lines()
-        .filter(|l| !l.starts_with(prefix.as_str()))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    text.push_str(line);
-    text.push('\n');
-    if let Some(parent) = path.parent() {
+    save_setting_lines_to(&path, lines)
+}
+
+fn save_setting_lines_to(path: &Path, lines: &[&str]) -> Result<(), String> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let old = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        // A failed read must not turn into a successful but destructive write.
+        Err(e) => return Err(format!("既存の設定を読み込めません: {e}")),
+    };
+    let text = replace_settings(&old, lines)?;
+    if text == old {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| format!("設定フォルダーを作れません: {e}"))?;
     }
-    std::fs::write(&path, text).map_err(|e| format!("設定を保存できません: {e}"))
+    nodes::persistence::save_bytes_atomic(path, text.as_bytes())
+}
+
+fn replace_settings(old: &str, lines: &[&str]) -> Result<String, String> {
+    let mut keys = BTreeSet::new();
+    for line in lines {
+        let Some((key, _)) = line.split_once('=') else {
+            return Err("設定の形式が正しくありません。".into());
+        };
+        if key.is_empty() || line.contains('\n') || line.contains('\r') || !keys.insert(key) {
+            return Err("設定の形式が正しくありません。".into());
+        }
+    }
+    let mut text = String::new();
+    for line in old.lines() {
+        if !line
+            .split_once('=')
+            .is_some_and(|(key, _)| keys.contains(key))
+        {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    for line in lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    Ok(text)
 }
 
 /// Favorites are stored separately from the project and theme, using stable enum IDs.
@@ -603,7 +657,7 @@ pub fn save_favorites(kinds: &BTreeSet<NodeKind>) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| format!("設定フォルダーを作れません: {e}"))?;
     }
     let text = serde_json::to_string(kinds).map_err(|e| e.to_string())?;
-    std::fs::write(path, text).map_err(|e| format!("お気に入りを保存できません: {e}"))
+    nodes::persistence::save_bytes_atomic(&path, text.as_bytes())
 }
 
 /// Shortcut cheat-sheet rows: (keys, what it does).
@@ -906,6 +960,65 @@ mod tests {
         assert!(text.ends_with(NodeKind::Circle.spec().output.label()));
         let numbers = text.matches("数値").count();
         assert!(numbers <= 2);
+    }
+
+    #[test]
+    fn display_scale_rejects_corrupt_or_out_of_range_values() {
+        for valid in ["0.85", "1.00", "1.35"] {
+            assert_eq!(parse_ui_scale(valid), valid.parse::<f32>().ok());
+        }
+        for invalid in [
+            "", "NaN", "inf", "-inf", "0", "-1", "1.36", "1e30", "broken",
+        ] {
+            assert_eq!(parse_ui_scale(invalid), None);
+        }
+    }
+
+    #[test]
+    fn batch_settings_replace_only_matching_keys() {
+        let old = "# keep\ntheme=dark\nrecent=old\nrecent=duplicate\nunknown=a=b\n";
+        let updated = replace_settings(old, &["recent=new", "favorites=box"]).unwrap();
+        assert_eq!(
+            updated,
+            "# keep\ntheme=dark\nunknown=a=b\nrecent=new\nfavorites=box\n"
+        );
+        assert_eq!(
+            replace_settings(&updated, &["recent=new", "favorites=box"]).unwrap(),
+            updated
+        );
+        for invalid in [
+            vec!["missing_equals"],
+            vec!["=empty"],
+            vec!["x=1\ny=2"],
+            vec!["x=1", "x=2"],
+        ] {
+            assert!(replace_settings(old, &invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn settings_write_preserves_unreadable_file_and_updates_related_keys() {
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-ui-settings-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("settings.txt");
+        save_setting_lines_to(&path, &["theme=dark"]).unwrap();
+        save_setting_lines_to(&path, &["recent=box", "favorites=circle"]).unwrap();
+        let expected = "theme=dark\nrecent=box\nfavorites=circle\n";
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+        assert!(save_setting_lines_to(&path, &["invalid"]).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+        std::fs::write(&path, [0xff, 0xfe]).unwrap();
+        assert!(save_setting_lines_to(&path, &["theme=light"]).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), vec![0xff, 0xfe]);
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
