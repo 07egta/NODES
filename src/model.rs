@@ -806,6 +806,13 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Bounded scalar optimization and iteration.
+    OptGridSearch,
+    OptGradientDescent,
+    OptAnnealing,
+    OptParetoIndices,
+    IterationRepeat,
+    IterationUntil,
     // Sampled vector fields and procedural branching (append-only IDs).
     FieldPointChargeSample,
     FieldLineChargeSample,
@@ -1520,6 +1527,12 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::OptGridSearch,
+            Self::OptGradientDescent,
+            Self::OptAnnealing,
+            Self::OptParetoIndices,
+            Self::IterationRepeat,
+            Self::IterationUntil,
             Self::FieldPointChargeSample,
             Self::FieldLineChargeSample,
             Self::FieldSpinSample,
@@ -2220,6 +2233,9 @@ impl NodeKind {
             other if crate::field_nodes::is_kind(other) => crate::field_nodes::spec(other),
             other if crate::matter::is_kind(other) => crate::matter::spec(other),
             other if crate::physics_nodes::is_kind(other) => crate::physics_nodes::spec(other),
+            other if crate::optimization_nodes::is_kind(other) => {
+                crate::optimization_nodes::spec(other)
+            }
             other if crate::genesis::is_kind(other) => crate::genesis::spec(other),
             Self::MeshArea
             | Self::MeshVolume
@@ -2382,6 +2398,8 @@ impl Graph {
             preview: kind != NodeKind::Reroute,
             script: if kind == NodeKind::Expression {
                 crate::expr::DEFAULT_EXPRESSION.into()
+            } else if let Some(default) = crate::optimization_nodes::default_expression(kind) {
+                default.into()
             } else if kind == NodeKind::PathMapper {
                 "{A;B}->{B;A}".into()
             } else {

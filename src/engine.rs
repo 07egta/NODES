@@ -387,7 +387,14 @@ impl Evaluator {
                     continue;
                 }
                 retained = retained.saturating_add(weight);
-                if !is_cached && let Some(key) = slot.key {
+                if result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|e| e.contains(crate::optimization_nodes::TIMEOUT_ERROR))
+                {
+                    // Wall-clock failures are not deterministic for identical inputs.
+                    self.remove_cached(id);
+                } else if !is_cached && let Some(key) = slot.key {
                     self.store_cached(
                         id,
                         Cache {
@@ -558,6 +565,13 @@ pub(crate) fn evaluate_node(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
     let inputs = node_inputs(node, outputs, cancel)?;
+    if crate::optimization_nodes::is_kind(node.kind) {
+        let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
+        return checked_tree(
+            crate::optimization_nodes::run(node, &inputs, cancel)?,
+            cancel,
+        );
+    }
     if crate::data_tree_nodes::is_tree_kind(node.kind) {
         let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
         return checked_tree(
@@ -566,6 +580,7 @@ pub(crate) fn evaluate_node(
         );
     }
     if crate::gh_sets::is_tree_kind(node.kind) {
+        let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
         return checked_tree(crate::gh_sets::run_tree(node, &inputs, cancel)?, cancel);
     }
     if node.kind == NodeKind::Flatten || node.kind == NodeKind::Graft {
