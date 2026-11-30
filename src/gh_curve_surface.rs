@@ -854,7 +854,7 @@ fn fit_points(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
 // ---------------------------------------------------------------- segment geometry
 
 /// Closest points of two segments (clamped to both segments).
-fn closest_segments(p1: P, q1: P, p2: P, q2: P) -> (P, P) {
+pub(crate) fn closest_segments(p1: P, q1: P, p2: P, q2: P) -> (P, P) {
     let d1 = sub(q1, p1);
     let d2 = sub(q2, p2);
     let r = sub(p1, p2);

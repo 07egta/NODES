@@ -1508,7 +1508,7 @@ pub fn iges_export(bodies: &[&BrepValue], stop: Stop) -> R<String> {
         .map(|(i, b)| sk::ExportBody {
             name: format!("Body{}", i + 1),
             body: b.body(),
-            color: None,
+            color: b.body().color(),
         })
         .collect();
     let header = sk::StepHeader {
@@ -1527,8 +1527,25 @@ pub fn iges_export(bodies: &[&BrepValue], stop: Stop) -> R<String> {
     Ok(text)
 }
 
-/// Bodies read from IGES text.
-pub fn iges_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
+// The kernel also supports best-effort import for inspection. NODES' exact CAD node
+// must instead fail closed when the importer reports discarded geometry or repairs.
+// Do not return any of the successfully read bodies if another one was lost.
+fn require_complete_exchange(import: &sk::StepImport, format: &str, stop: Stop) -> R<()> {
+    stopped(stop)?;
+    if !import.warnings.is_empty() {
+        let details = import.warnings.iter().take(8).cloned().collect::<Vec<_>>();
+        let details = details.join(" / ");
+        return Err(format!(
+            "{format} の厳密読み込みを中止しました（警告 {} 件、先頭8件まで: {details}）。不完全な形状は出力しません。",
+            import.warnings.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Exact IGES document, including names, assembly metadata, colours and source identifiers
+/// provided by the kernel. Does not build the NODES display mesh.
+pub fn iges_import_document(text: &str, stop: Stop) -> R<sk::StepImport> {
     if text.len() > limits::MAX_STEP_BYTES {
         return Err(format!(
             "IGES ファイルが大きすぎます（上限 {} MB）。",
@@ -1536,17 +1553,25 @@ pub fn iges_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
         ));
     }
     let import = kernel("IGES 読み込み", stop, || sk::iges_import(text))?;
+    require_complete_exchange(&import, "IGES", stop)?;
     if import.bodies.is_empty() {
         return Err(
             "IGES に読み込める立体がありませんでした（面だけのファイルは未対応のことがあります）。"
                 .into(),
         );
     }
+    Ok(import)
+}
+
+/// Bodies read from IGES text. Partial imports are rejected.
+pub fn iges_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
+    let import = iges_import_document(text, stop)?;
     finish_exchange_import(import.bodies.into_iter().map(|b| b.body).collect(), stop)
 }
 
-/// Bodies read from STEP text.
-pub fn step_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
+/// Exact STEP document, retaining the kernel's assembly tree and import metadata.
+/// Body geometry is in millimetres and already placed in the world coordinate system.
+pub fn step_import_document(text: &str, stop: Stop) -> R<sk::StepImport> {
     if text.len() > limits::MAX_STEP_BYTES {
         return Err(format!(
             "STEP ファイルが大きすぎます（上限 {} MB）。",
@@ -1554,9 +1579,16 @@ pub fn step_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
         ));
     }
     let import = kernel("STEP 読み込み", stop, || sk::step_import(text))?;
+    require_complete_exchange(&import, "STEP", stop)?;
     if import.bodies.is_empty() {
         return Err("STEP に読み込める立体がありませんでした。".into());
     }
+    Ok(import)
+}
+
+/// Bodies read from STEP text. Partial imports are rejected.
+pub fn step_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
+    let import = step_import_document(text, stop)?;
     finish_exchange_import(import.bodies.into_iter().map(|b| b.body).collect(), stop)
 }
 
