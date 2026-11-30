@@ -879,6 +879,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             "centroid center of mass brep 重心 質量 体積重心",
             Point,
             [B]
+        ),
         K::ExactHeal => spec!(
             "B-rep の修復（隙間の溶接）",
             "開いた B-rep の、許容差以内で離れている頂点と稜線を 1 つにつなぎ（溶接）、閉じる立体にします。すでに閉じた立体はそのまま返します。溶接できる隙間がないときは、その理由を返します。",
