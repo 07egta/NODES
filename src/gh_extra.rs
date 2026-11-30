@@ -11,7 +11,7 @@
 use crate::engine::{
     cancelled, cross, dot, finite_point, length, map_affine_shape, num, shape, sub,
 };
-use crate::model::{Curve, DataType, Mesh, NodeKind as K, NodeSpec, Value, g, i, n};
+use crate::model::{Curve, DataType, MAX_ITEMS, Mesh, NodeKind as K, NodeSpec, Value, g, i, n};
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 use std::sync::Arc;
