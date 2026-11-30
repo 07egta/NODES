@@ -104,10 +104,34 @@ pub struct BoolCase {
 }
 
 fn vol(b: &Option<Body>) -> crate::Result<f64> {
-    match b {
-        Some(b) => Ok(measure(b)?.volume),
-        None => Ok(0.0),
+    let Some(b) = b else { return Ok(0.0) };
+    let volume = measure(b)?.volume;
+    if !volume.is_finite() || volume <= 0.0 {
+        return Err(crate::KernelError::Failed(format!("invalid solid volume: {volume}")));
     }
+    Ok(volume)
+}
+
+/// Check the Boolean volume identities at a relative tolerance of 0.2%.
+/// Normalize before arithmetic so an overflowing sum cannot pass as infinity <= infinity.
+/// Arguments: A, B, union, intersection, cut. Empty Boolean results have zero volume.
+pub fn check_volume_identity(volumes: [f64; 5]) -> std::result::Result<(), String> {
+    if volumes.iter().any(|v| !v.is_finite() || *v < 0.0) {
+        return Err(format!("non-finite or negative volume: {volumes:?}"));
+    }
+    let [va, vb, _, _, _] = volumes;
+    let scale = va.max(vb);
+    if scale == 0.0 {
+        return Err("both input volumes are zero".into());
+    }
+    let [a, b, u, i, c] = volumes.map(|v| v / scale);
+    let tol = 2e-3 * (a + b);
+    let e1 = (u + i - a - b).abs();
+    let e2 = (c - (a - i)).abs();
+    if !(e1.is_finite() && e2.is_finite() && e1 <= tol && e2 <= tol) {
+        return Err(format!("volumes {volumes:?}: normalized residuals {e1}, {e2}, tolerance {tol}"));
+    }
+    Ok(())
 }
 
 /// The two primitives [`boolean_case`] uses for a seed.
@@ -161,15 +185,18 @@ pub fn boolean_case(seed: u64) -> BoolCase {
             }
         }
     }
-    let v = |b: &Option<Body>| vol(b).unwrap_or(f64::NAN);
-    let (va, vb) = (v(&Some(ba)), v(&Some(bb)));
-    let [u, i, c] = &res[..] else { return case };
-    let (vu, vi, vc) = (v(u), v(i), v(c));
-    let tol = 2e-3 * (va + vb);
-    let e1 = (vu + vi - va - vb).abs();
-    let e2 = (vc - (va - vi)).abs();
-    if !(e1 <= tol && e2 <= tol) {
-        fail(&mut case, "identity", format!("A {va:.3}, B {vb:.3}, A∪B {vu:.3}, A∩B {vi:.3}, A−B {vc:.3}: off by {e1:.3} and {e2:.3}"));
+    let [u, i, c] = &res[..] else {
+        fail(&mut case, "error", "missing Boolean result".into());
+        return case;
+    };
+    let measured = (|| -> crate::Result<[f64; 5]> { Ok([vol(&Some(ba))?, vol(&Some(bb))?, vol(u)?, vol(i)?, vol(c)?]) })();
+    match measured {
+        Ok(volumes) => {
+            if let Err(detail) = check_volume_identity(volumes) {
+                fail(&mut case, "identity", detail);
+            }
+        }
+        Err(e) => fail(&mut case, "error", format!("volume measurement: {e}")),
     }
     case
 }

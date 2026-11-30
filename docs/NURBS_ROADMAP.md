@@ -55,6 +55,17 @@ T-spline の特許については [TSPLINE_PATENTS.md](TSPLINE_PATENTS.md) を�
 | 速さ | B-rep 配列の並列化、実測値（[NURBS_PERFORMANCE.md](NURBS_PERFORMANCE.md)） | |
 | ケージ編集 | Ctrl＋ドラッグ中に X・Y・Z キーを押すと、その軸だけに動く | |
 
+## 2026-11-29 の追加（閉じた PR #139 を main に合わせて再構成）
+
+| 分類 | ノード | 中身 |
+|---|---|---|
+| 曲面 | ブレンド曲面、曲面のマッチ | 2 つの B-rep の稜線を G0〜G2 でつなぐ（SolidCraft `blend_between`）。開いた面の縁を相手の稜線に合わせる（`match_surface`） |
+| 切断 | 任意の平面で切る | 点と法線で決めた平面で B-rep を切る（`half_space`） |
+| 解析 | 連続性の解析（面どうし）、曲率の表示（ガウス曲率） | 稜線上で隙間・法線の角度・曲率の差を測る（`seam_diagnostics`）。ガウス曲率は表示メッシュの角度欠損から出し、等値の帯で表示 |
+| SubD | 「B-rep 変換」に「星点まわりの細分」 | 細分してから変換すると星点まわりの近似が極限曲面に近づく（面は 1 回で 4 倍） |
+
+CI での確認前の記録です。性能は未計測です。
+
 ## 次にやること
 
 1. 星点（価数 3・5 など）まわりの G1: 今の ACC パッチは C0 なので、接線パッチ（Loop–Schaefer の ACC-2 や Gregory パッチ）で G1 にする。円柱・箱ケージは T-spline パッチへ変換できるようにする。
@@ -77,3 +88,9 @@ T-spline の特許については [TSPLINE_PATENTS.md](TSPLINE_PATENTS.md) を�
 - ネットワーク曲面は曲線を点列として渡すため、元の曲線と完全一致はしません（SolidCraft の当てはめ許容差 1e-4 mm）。
 - SolidCraft カーネル自身の単体テストは NODES の CI では実行していません（上流で実行）。
 - 性能（大きなブーリアン・フィレットの時間）は未計測です。
+
+## 2026-11-30 精密カーネル進化の状況（OSS 取り込み）
+
+- 取り込み済み: 曲面の最近点（解析曲面＋NURBS の数値探索、#290）、SMLib 型の NURBS 面積求積（#296。まだ B-rep の計測経路には未接続）、STEP/IGES の厳密な文書読み込み（#293）。
+- 未対応で残り: 可変フィレットの曲線稜線対応（curvo／Monstertruck fillet）、Monstertruck の `healing`（naked_edge_weld / split_closed_edges）の橋渡し、トリム面の求積と閉シェルの体積・重心（SMLib 型）、solidcore バックエンドの opt-in 切り替え、Rhino 3DM（#350 別担当）。
+- 出典とライセンスは [DEPENDENCIES.md](DEPENDENCIES.md) を参照。

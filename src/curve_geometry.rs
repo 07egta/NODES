@@ -473,6 +473,14 @@ impl CurveGeometry {
         {
             return Err("円弧・楕円の軸または角度が無効です。".into());
         }
+        // A large start angle swallows a small sweep (start + step rounds to start).
+        // Reduce it to one turn first; sin/cos are unchanged mathematically, and a
+        // start inside one turn is left exactly as given.
+        let start = if start.abs() >= TAU {
+            start.rem_euclid(TAU)
+        } else {
+            start
+        };
         let count = (sweep.abs() / (PI / 2.)).ceil() as usize;
         let step = sweep / count as f64;
         let mut points = Vec::with_capacity(2 * count + 1);

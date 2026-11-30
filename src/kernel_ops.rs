@@ -49,15 +49,20 @@ const MAX_FIT_POINTS: usize = 120;
 
 /// The curves where two closed solids' surfaces cross, from the kernel's boolean: the edges of
 /// the intersection whose history says two faces meet there (truck's intersection curves, held
-/// on both surfaces by Newton projection). Each is sampled finely and fitted with a cubic NURBS
-/// through the samples. An empty list: the solids do not cross.
+/// on both surfaces by Newton projection). Each is sampled and fitted with a cubic NURBS.
+/// Analytic face pairs are checked against both underlying surfaces; other face pairs are
+/// explicitly unsupported here. This is a sampled residual check, not a global certificate.
+/// An empty list means no transverse meet edges were found, not proof of no tangency.
 pub fn exact_intersection(a: &BrepValue, b: &BrepValue, stop: Stop) -> R<Vec<Curve>> {
+    kb::require_closed_brep("面どうしの交線", a, stop)?;
+    kb::require_closed_brep("面どうしの交線", b, stop)?;
     let Some(both) = kernel("面どうしの交線", stop, || {
         sk::boolean(a.body(), b.body(), sk::BoolOp::Intersect)
     })?
     else {
         return Ok(Vec::new());
     };
+    kb::require_brep_topology("面どうしの交線", &both, stop)?;
     meet_curves(&both, stop)
 }
 
@@ -87,14 +92,20 @@ fn meet_curves(body: &Body, stop: Stop) -> R<Vec<Curve>> {
         let mut pts = resample(&raw, MAX_FIT_POINTS);
         // Analytic faces on both sides (planes, cylinders, cones, spheres, tori): pull every
         // sample onto both surfaces by alternating projection.
-        if let [fa, fb, ..] = prov.faces.as_slice()
-            && let (Some(sa), Some(sb)) = (sk::face_surface(body, *fa), sk::face_surface(body, *fb))
-        {
-            for p in &mut pts {
-                *p = onto_both(&sa, &sb, *p);
-            }
+        let [fa, fb] = prov.faces.as_slice() else {
+            return Err("交線の両側の面を特定できません。".into());
+        };
+        let (Some(sa), Some(sb)) = kernel("交線の面", stop, || {
+            Ok((sk::face_surface(body, *fa), sk::face_surface(body, *fb)))
+        })?
+        else {
+            return Err("この自由曲面の交線は両面の残差を検証できないため未対応です。".into());
+        };
+        for p in &mut pts {
+            stopped(stop)?;
+            *p = onto_both(&sa, &sb, *p);
         }
-        fit_accurate(&pts, FIT_TOLERANCE, 4, &mut curves, stop)?;
+        fit_accurate(&pts, FIT_TOLERANCE, 4, (&sa, &sb), &mut curves, stop)?;
     }
     Ok(curves)
 }
@@ -162,34 +173,71 @@ fn resample(pts: &[P3], count: usize) -> Vec<P3> {
 /// How far a fitted intersection curve may stray from its samples (mm).
 pub const FIT_TOLERANCE: f64 = 1e-4;
 
-/// Fit the samples with cubic NURBS pieces that stay within `tolerance` of them: a piece that
-/// strays is split in half (up to `depth` times), and the last resort is the samples' polyline.
+/// Fit the samples, splitting an inadequate fit. Even the degree-one fallback must
+/// satisfy the two-surface residual test (including interior points of each span).
 fn fit_accurate(
     pts: &[P3],
     tolerance: f64,
     depth: usize,
+    surfaces: (&sk::FaceSurface, &sk::FaceSurface),
     out: &mut Vec<Curve>,
     stop: Stop,
 ) -> R<()> {
     stopped(stop)?;
     let fitted = fit_points(pts, stop)?;
-    if deviation(&fitted, pts, stop)? <= tolerance {
+    if deviation(&fitted, pts, stop)? <= tolerance
+        && surface_residual(&fitted, surfaces, stop)? <= tolerance
+    {
         out.push(fitted);
         return Ok(());
     }
     if depth == 0 || pts.len() < 8 {
-        out.push(kb::curve_value(
+        let polyline = kb::curve_value(
             CurveGeometry::nurbs(NurbsCurve::polyline(pts.to_vec(), false)?),
             stop,
-        )?);
+        )?;
+        let residual = surface_residual(&polyline, surfaces, stop)?;
+        if residual > tolerance || deviation(&polyline, pts, stop)? > tolerance {
+            return Err(format!(
+                "交線の近似が許容誤差 {tolerance} mm を満たしません（両面残差 {residual} mm）。"
+            ));
+        }
+        out.push(polyline);
         return Ok(());
     }
     let mid = pts.len() / 2;
     let (Some(first), Some(second)) = (pts.get(..=mid), pts.get(mid..)) else {
-        return Ok(());
+        return Err("交線を分割できません。".into());
     };
-    fit_accurate(first, tolerance, depth - 1, out, stop)?;
-    fit_accurate(second, tolerance, depth - 1, out, stop)
+    fit_accurate(first, tolerance, depth - 1, surfaces, out, stop)?;
+    fit_accurate(second, tolerance, depth - 1, surfaces, out, stop)
+}
+
+/// Sample both surfaces at fixed subdivisions of every Bézier span. This estimates
+/// residual; it does not certify the entire continuous span or trimmed-face membership.
+fn surface_residual(
+    curve: &Curve,
+    (a, b): (&sk::FaceSurface, &sk::FaceSurface),
+    stop: Stop,
+) -> R<f64> {
+    let (pieces, _) = kb::curve_pieces(curve, stop)?;
+    let mut worst = 0.0f64;
+    for piece in &pieces {
+        stopped(stop)?;
+        let n = 16 * piece.degree().max(1);
+        for i in 0..=n {
+            let p = v3(piece.point_at(i as f64 / n as f64));
+            for surface in [a, b] {
+                let q = surface.nearest(p).ok_or("交線の面への投影ができません。")?;
+                let d = q.dist(p);
+                if !d.is_finite() {
+                    return Err("交線の残差が有限ではありません。".into());
+                }
+                worst = worst.max(d);
+            }
+        }
+    }
+    Ok(worst)
 }
 
 /// Largest distance from the points to the curve (to its fine polyline).
@@ -197,6 +245,7 @@ fn deviation(c: &Curve, points: &[P3], stop: Stop) -> R<f64> {
     let dense = kb::sample_curve(c, 24, stop)?;
     let mut worst = 0f64;
     for p in points {
+        stopped(stop)?;
         let mut best = f64::INFINITY;
         for w in dense.windows(2) {
             let (Some(a), Some(b)) = (w.first(), w.get(1)) else {
@@ -264,6 +313,7 @@ pub fn fit_points(points: &[P3], stop: Stop) -> R<Curve> {
 /// Cut a solid with the horizontal plane `z = height` and keep the part below (`keep_above` false)
 /// or above. The cut face is exact (the plane).
 pub fn trim_by_plane(b: &BrepValue, height: f64, keep_above: bool, stop: Stop) -> R<BrepValue> {
+    kb::require_closed_brep("平面で切る", b, stop)?;
     if !height.is_finite() || height.abs() > kb::limits::MAX_COORDINATE {
         return Err("切る高さが無効です。".into());
     }
@@ -282,12 +332,12 @@ pub fn trim_by_plane(b: &BrepValue, height: f64, keep_above: bool, stop: Stop) -
                 Some(acc) => kernel("平面で切る", stop, || {
                     sk::boolean(&acc, &part, sk::BoolOp::Union)
                 })?
-                .unwrap_or(acc),
+                .ok_or("平面で切る: 複数の部分を結合できませんでした。")?,
             });
         }
     }
     match best {
-        Some(body) => brep(body, stop),
+        Some(body) => kb::solid_result("平面で切る", body, stop),
         None => Err(format!(
             "平面 z = {height} の{}に残る部分がありません。高さを変えてください。",
             if keep_above { "上" } else { "下" }
@@ -299,6 +349,7 @@ pub fn trim_by_plane(b: &BrepValue, height: f64, keep_above: bool, stop: Stop) -
 /// thickened inward (`thicken`, exact for planes and cylinders, fitted within 0.01 mm otherwise).
 pub fn shell_curved(b: &BrepValue, thickness: f64, open: usize, stop: Stop) -> R<BrepValue> {
     let t = positive("厚み", thickness)?;
+    kb::require_closed_brep("シェル", b, stop)?;
     if open >= b.face_count() {
         return Err(format!(
             "面番号 {open} はありません（0〜{}）。",
@@ -311,7 +362,7 @@ pub fn shell_curved(b: &BrepValue, thickness: f64, open: usize, stop: Stop) -> R
     let solid = kernel("シェル（厚みづけ）", stop, || {
         sk::thicken(&sheet, -t, false)
     })?;
-    brep(solid, stop)
+    kb::solid_result("シェル", solid, stop)
 }
 
 /// The number of the highest face (the usual one to open for a cup).
@@ -330,6 +381,7 @@ pub fn top_face(b: &BrepValue, stop: Stop) -> R<usize> {
 /// Fillet one straight edge with radius `r0` at its start and `r1` at its end.
 pub fn fillet_variable(b: &BrepValue, edge: usize, r0: f64, r1: f64, stop: Stop) -> R<BrepValue> {
     let (r0, r1) = (positive("始点の半径", r0)?, positive("終点の半径", r1)?);
+    kb::require_closed_brep("可変フィレット", b, stop)?;
     let edges = kernel("稜線の取得", stop, || {
         b.body().edges(tol::chord(b.body().size()))
     })?;
@@ -344,7 +396,7 @@ pub fn fillet_variable(b: &BrepValue, edge: usize, r0: f64, r1: f64, stop: Stop)
         sk::fillet_variable(b.body(), e.mid, start, r0, r1)
     })
     .map_err(|m| format!("{m}（可変フィレットは今のところ直線の稜線に対応しています。）"))?;
-    brep(body, stop)
+    kb::solid_result("可変フィレット", body, stop)
 }
 
 /// Every face offset by `distance` along its outward normal (negative: inward), as one sheet.
@@ -518,10 +570,78 @@ pub fn pipe(rail: &Curve, radius: f64, stop: Stop) -> R<BrepValue> {
     let (Some(&start), Some(&next)) = (pts.first(), pts.get(1)) else {
         return Err("レール曲線が短すぎます。".into());
     };
+    let is_polyline = rail
+        .geometry
+        .as_ref()
+        .is_none_or(|geometry| geometry.as_nurbs().is_some_and(|nurbs| nurbs.degree() == 1));
+    if is_polyline {
+        reject_crossing_pipe_rail(&pts, stop)?;
+    }
     let tangent = unit(sub(next, start)).ok_or("レールの向きを決められません。")?;
     let circle = CurveGeometry::circle(start, tangent, r)?;
     let profile = kb::curve_value(circle, stop)?;
     kb::sweep1(&profile, rail, stop)
+}
+
+/// A self-crossing polygonal centerline cannot define an embedded pipe.
+fn reject_crossing_pipe_rail(points: &[P3], stop: Stop) -> R<()> {
+    let closed = points
+        .first()
+        .zip(points.last())
+        .is_some_and(|(a, b)| norm(sub(*a, *b)) <= tol::ABS);
+    let mut bounds: Vec<_> = points
+        .windows(2)
+        .enumerate()
+        .map(|(index, edge)| {
+            let low: P3 = std::array::from_fn(|axis| edge[0][axis].min(edge[1][axis]));
+            let high: P3 = std::array::from_fn(|axis| edge[0][axis].max(edge[1][axis]));
+            (index, low, high)
+        })
+        .collect();
+    let extent: P3 = std::array::from_fn(|axis| {
+        let lo = bounds
+            .iter()
+            .map(|(_, low, _)| low[axis])
+            .fold(f64::INFINITY, f64::min);
+        let hi = bounds
+            .iter()
+            .map(|(_, _, high)| high[axis])
+            .fold(f64::NEG_INFINITY, f64::max);
+        hi - lo
+    });
+    let axis = (0..3)
+        .max_by(|&i, &j| extent[i].total_cmp(&extent[j]))
+        .ok_or("レールの範囲を取得できません。")?;
+    let last = bounds.len() - 1;
+    bounds.sort_unstable_by(|a, b| a.1[axis].total_cmp(&b.1[axis]));
+    for (offset, &(a, a_lo, a_hi)) in bounds.iter().enumerate() {
+        stopped(stop)?;
+        for &(b, b_lo, b_hi) in &bounds[offset + 1..] {
+            if b_lo[axis] > a_hi[axis] + tol::ABS {
+                break;
+            }
+            let separation = a.abs_diff(b);
+            if separation <= 1 || (closed && separation == last) {
+                continue;
+            }
+            if (0..3).any(|i| a_lo[i] > b_hi[i] + tol::ABS || b_lo[i] > a_hi[i] + tol::ABS) {
+                continue;
+            }
+            let (p, q) = crate::gh_curve_surface::closest_segments(
+                points[a],
+                points[a + 1],
+                points[b],
+                points[b + 1],
+            );
+            if norm(sub(p, q)) <= tol::ABS {
+                return Err(
+                    "精密パイプのレールが自己交差しています。交差しない曲線に変更してください。"
+                        .into(),
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A planar face filling a closed planar curve (a patch).
@@ -900,7 +1020,11 @@ pub fn thicken(b: &BrepValue, thickness: f64, both: bool, stop: Stop) -> R<BrepV
     {
         return Err("厚みは 0 以外の有限な値にしてください。".into());
     }
-    if b.is_closed() {
+    stopped(stop)?;
+    if b.body().is_mesh() {
+        return Err("厚みをつける: B-rep の開いた面を指定してください。".into());
+    }
+    if b.native_is_closed() || b.is_closed() {
         return Err(
             "閉じた立体には厚みをつけられません。中空にするときは「シェル」を使ってください。"
                 .into(),
@@ -909,5 +1033,520 @@ pub fn thicken(b: &BrepValue, thickness: f64, both: bool, stop: Stop) -> R<BrepV
     let body = kernel("厚みをつける", stop, || {
         sk::thicken(b.body(), thickness, both)
     })?;
+    kb::brep_solid("厚みをつける", body, stop)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Advanced solid editing (kernel evolution omega 07)
+// ---------------------------------------------------------------------------------------------
+
+fn edit_index(value: f64, count: usize, name: &str) -> R<usize> {
+    if !value.is_finite() || value < 0. || value.fract() != 0. || value >= count as f64 {
+        return Err(format!(
+            "{name}番号 {value} は無効です（個数 {count}）。整数を指定してください。"
+        ));
+    }
+    Ok(value as usize)
+}
+
+fn edit_edge_picks(b: &BrepValue, edge: f64, stop: Stop) -> R<Vec<Vec3>> {
+    let only = if edge == -1. {
+        Vec::new()
+    } else {
+        vec![edit_index(edge, b.edge_count(), "稜線")?]
+    };
+    let picks = kb::edge_picks(b, &only, stop)?;
+    if !(1..=1000).contains(&picks.len()) {
+        return Err("稜線は1〜1000本選択してください。".into());
+    }
+    Ok(picks)
+}
+
+fn require_solid_edit(b: &BrepValue, stop: Stop) -> R<()> {
+    stopped(stop)?;
+    if !b.is_closed() {
+        return Err("閉じた B-rep 立体を接続してください。".into());
+    }
+    Ok(())
+}
+
+/// Require closed display topology and reject crossed individual face loops.
+/// This is not a global face/face self-intersection certificate.
+fn checked_solid_edit(body: Body, stop: Stop) -> R<BrepValue> {
+    let crossed = kernel("編集結果の面ループ検査", stop, || {
+        body.crossed_face_loops()
+    })?;
+    if crossed != 0 {
+        return Err(format!(
+            "編集結果に自己交差した面ループが {crossed} 個あります。"
+        ));
+    }
+    let result = brep(body, stop)?;
+    if !result.is_closed() {
+        return Err("編集結果が閉じた立体になりません。元の形状は変更していません。".into());
+    }
+    Ok(result)
+}
+
+pub fn advanced_fillet(b: &BrepValue, size: f64, edge: f64, g2: bool, stop: Stop) -> R<BrepValue> {
+    require_solid_edit(b, stop)?;
+    let size = positive("フィレット寸法", size)?;
+    let picks = edit_edge_picks(b, edge, stop)?;
+    let body = kernel("高度なフィレット", stop, || {
+        if g2 {
+            sk::fillet_g2(b.body(), &picks, size)
+        } else {
+            sk::fillet_chord(b.body(), &picks, size)
+        }
+    })?;
+    checked_solid_edit(body, stop)
+}
+
+pub fn fillet_each_edit(b: &BrepValue, edges: &[f64], radii: &[f64], stop: Stop) -> R<BrepValue> {
+    require_solid_edit(b, stop)?;
+    if edges.len() != radii.len() || !(1..=1000).contains(&edges.len()) {
+        return Err("稜線と半径は同じ長さ（1〜1000）にしてください。".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut indices = Vec::with_capacity(edges.len());
+    for &edge in edges {
+        stopped(stop)?;
+        let index = edit_index(edge, b.edge_count(), "稜線")?;
+        if !seen.insert(index) {
+            return Err(format!("稜線番号 {index} が重複しています。"));
+        }
+        indices.push(index);
+    }
+    for &radius in radii {
+        positive("フィレット半径", radius)?;
+    }
+    let picks = kb::edge_picks(b, &indices, stop)?;
+    let body = kernel("稜線別フィレット", stop, || {
+        sk::fillet_each(b.body(), &picks, radii)
+    })?;
+    checked_solid_edit(body, stop)
+}
+
+pub fn advanced_chamfer(
+    b: &BrepValue,
+    distance: f64,
+    second: f64,
+    edge: f64,
+    flip: f64,
+    angle_mode: bool,
+    stop: Stop,
+) -> R<BrepValue> {
+    require_solid_edit(b, stop)?;
+    let distance = positive("第一面取り距離", distance)?;
+    let side = if angle_mode {
+        if !second.is_finite() || !(0.1..=179.9).contains(&second) {
+            return Err("面取り角度は 0.1〜179.9 度にしてください。".into());
+        }
+        sk::ChamferSide::Angle(second.to_radians())
+    } else {
+        sk::ChamferSide::Distance(positive("第二面取り距離", second)?)
+    };
+    if flip != 0. && flip != 1. {
+        return Err("基準面反転は 0 または 1 にしてください。".into());
+    }
+    let picks = edit_edge_picks(b, edge, stop)?;
+    let body = kernel("角度・二距離面取り", stop, || {
+        sk::chamfer_sides(b.body(), &picks, distance, side, flip == 1.)
+    })?;
+    checked_solid_edit(body, stop)
+}
+
+fn edit_distance(distance: f64) -> R<f64> {
+    if !distance.is_finite() || distance.abs() > kb::limits::MAX_COORDINATE {
+        return Err("距離は有限かつ ±1000000 mm 以内にしてください。".into());
+    }
+    Ok(distance)
+}
+
+pub fn offset_solid_edit(
+    b: &BrepValue,
+    face: Option<f64>,
+    distance: f64,
+    stop: Stop,
+) -> R<BrepValue> {
+    require_solid_edit(b, stop)?;
+    let distance = edit_distance(distance)?;
+    let selected = face
+        .map(|v| edit_index(v, b.face_count(), "面"))
+        .transpose()?;
+    if distance == 0. {
+        return Ok(b.clone());
+    }
+    let indices = selected.map(|i| [i]);
+    let body = kernel("ソリッド・面オフセット", stop, || {
+        sk::offset_solid_faces(b.body(), indices.as_ref().map(|a| a.as_slice()), distance)
+    })?;
+    checked_solid_edit(body, stop)
+}
+
+pub fn delete_face_healed(b: &BrepValue, face: f64, stop: Stop) -> R<BrepValue> {
+    require_solid_edit(b, stop)?;
+    let face = edit_index(face, b.face_count(), "面")?;
+    let body = kernel("面を削除して修復", stop, || {
+        sk::delete_faces(b.body(), &[face])
+    })?;
+    checked_solid_edit(body, stop)
+}
+
+pub fn extend_surface_edit(
+    b: &BrepValue,
+    edge: f64,
+    distance: f64,
+    mode: f64,
+    stop: Stop,
+) -> R<BrepValue> {
+    stopped(stop)?;
+    if b.is_closed() {
+        return Err("境界が開いている曲面を指定してください。".into());
+    }
+    let distance = positive("延長距離", distance)?;
+    let mode = match mode {
+        0. => sk::ExtendMode::Natural,
+        1. => sk::ExtendMode::Tangent,
+        2. => sk::ExtendMode::Curvature,
+        _ => return Err("延長方式は 0、1、2 のいずれかにしてください。".into()),
+    };
+    let edge = edit_index(edge, b.edge_count(), "稜線")?;
+    let picks = kb::edge_picks(b, &[edge], stop)?;
+    let opts = sk::ExtendOptions {
+        mode,
+        limit: sk::ExtendLimit::Distance(distance),
+        neighbours: true,
+    };
+    let body = kernel("曲面延長", stop, || {
+        sk::extend_surface(b.body(), &picks, &opts)
+    })?;
     brep(body, stop)
+}
+
+fn edit_tolerance(value: f64, minimum: f64) -> R<f64> {
+    if !value.is_finite() || !(minimum..=1.).contains(&value) {
+        return Err(format!("許容差は {minimum}〜1 mm にしてください。"));
+    }
+    Ok(value)
+}
+
+pub fn stitch_surfaces(a: &BrepValue, b: &BrepValue, tolerance: f64, stop: Stop) -> R<BrepValue> {
+    stopped(stop)?;
+    if a.is_closed() || b.is_closed() {
+        return Err("開いた B-rep 曲面を2個接続してください。".into());
+    }
+    if a.face_count().saturating_add(b.face_count()) > 512 {
+        return Err("縫合する面は合計512面以下にしてください。".into());
+    }
+    let tolerance = edit_tolerance(tolerance, tol::ABS)?;
+    let body = kernel("曲面縫合", stop, || {
+        sk::stitch(&[a.body(), b.body()], tolerance)
+    })?;
+    brep(body, stop)
+}
+
+/// Weld the open (naked) edges of one B-rep: vertices and edges that lie within `tolerance`
+/// of each other become shared (SolidCraft `stitch` over the one body). A closed body is
+/// returned as it is. An error says why when nothing could be welded.
+pub fn heal_brep(b: &BrepValue, tolerance: f64, stop: Stop) -> R<BrepValue> {
+    stopped(stop)?;
+    if b.body().is_mesh() {
+        return Err("メッシュではなく厳密 B-rep を接続してください。".into());
+    }
+    if b.face_count() > 512 {
+        return Err("修復する面は512面以下にしてください。".into());
+    }
+    let tolerance = edit_tolerance(tolerance, tol::ABS)?;
+    if b.is_closed() {
+        return Ok(b.clone());
+    }
+    let before = kb::boundary_edges(b.preview()).len();
+    let body = kernel("開いた稜線の溶接", stop, || {
+        sk::stitch(&[b.body()], tolerance)
+    })?;
+    let healed = brep(body, stop)?;
+    let after = kb::boundary_edges(healed.preview()).len();
+    if healed.is_closed() || after < before {
+        Ok(healed)
+    } else {
+        Err(format!(
+            "許容差 {tolerance} mm 以内で溶接できる開いた稜線がありませんでした（開いた稜線 {before} 本）。許容差を大きくするか、隙間の大きさを確認してください。"
+        ))
+    }
+}
+
+pub fn offset_selected_surface(
+    b: &BrepValue,
+    face: f64,
+    distance: f64,
+    tolerance: f64,
+    stop: Stop,
+) -> R<BrepValue> {
+    stopped(stop)?;
+    let face = edit_index(face, b.face_count(), "面")?;
+    let distance = edit_distance(distance)?;
+    let tolerance = edit_tolerance(tolerance, 1e-5)?;
+    let body = kernel("選択面オフセット", stop, || {
+        sk::offset_surface(b.body(), &[face], distance, tolerance)
+    })?;
+    brep(body, stop)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Blend / match surfaces, trimming by any plane, seam analysis, curvature map
+// ---------------------------------------------------------------------------------------------
+
+/// A whole-number input (an edge or face number) as an index.
+fn whole(name: &str, v: f64) -> R<usize> {
+    if v.is_finite() && (0. ..1e9).contains(&v) {
+        Ok(v as usize)
+    } else {
+        Err(format!("{name}は 0 以上の整数にしてください。"))
+    }
+}
+
+/// 0 → G0 (position), 1 → G1 (tangent plane), 2 or more → G2 (curvature).
+fn grade(v: f64) -> sk::Continuity {
+    if v < 0.5 {
+        sk::Continuity::G0
+    } else if v < 1.5 {
+        sk::Continuity::G1
+    } else {
+        sk::Continuity::G2
+    }
+}
+
+/// A point on edge number `edge` (its middle), the way the kernel picks an edge again.
+fn edge_point(b: &BrepValue, edge: f64, stop: Stop) -> R<Vec3> {
+    let index = whole("稜線番号", edge)?;
+    let edges = kernel("稜線の取得", stop, || {
+        b.body().edges(tol::chord(b.body().size()))
+    })?;
+    edges.get(index).map(|e| e.mid).ok_or_else(|| {
+        format!(
+            "稜線番号 {index} はありません（0〜{}）。",
+            edges.len().saturating_sub(1)
+        )
+    })
+}
+
+/// A blend surface between edge `edge_a` of `a` and edge `edge_b` of `b`. `grades` are 0 (G0),
+/// 1 (G1) or 2 (G2) for each side; `crown` is how full the middle is.
+pub fn blend_surface(
+    a: &BrepValue,
+    edge_a: f64,
+    b: &BrepValue,
+    edge_b: f64,
+    grades: (f64, f64),
+    crown: f64,
+    stop: Stop,
+) -> R<BrepValue> {
+    if !crown.is_finite() || crown.abs() > 10. {
+        return Err("ふくらみは -10〜10 の範囲にしてください。".into());
+    }
+    let pa = edge_point(a, edge_a, stop)?;
+    let pb = edge_point(b, edge_b, stop)?;
+    let (body, _gap) = kernel("ブレンド曲面", stop, || {
+        sk::blend_between(
+            a.body(),
+            &[pa],
+            b.body(),
+            &[pb],
+            [grade(grades.0), grade(grades.1)],
+            [crown, crown],
+            None,
+            None,
+            33,
+            false,
+        )
+    })?;
+    brep(body, stop)
+}
+
+/// Rebuild face `face` of the sheet so that its edge nearest `edge` of `target` takes that edge's
+/// place and continues the target's surface up to `order` (0 = G0, 1 = G1, 2 = G2).
+pub fn match_sheet(
+    sheet: &BrepValue,
+    face: f64,
+    target: &BrepValue,
+    edge: f64,
+    order: f64,
+    stop: Stop,
+) -> R<BrepValue> {
+    if sheet.is_closed() {
+        return Err(
+            "曲面のマッチは開いた面（シート）に使います。閉じた立体では「面を外す」などで開いてください。"
+                .into(),
+        );
+    }
+    let index = whole("面番号", face)?;
+    let faces = kernel("面の取得", stop, || {
+        sheet.body().faces(tol::chord(sheet.body().size()))
+    })?;
+    let at = faces.get(index).map(|f| f.centroid).ok_or_else(|| {
+        format!(
+            "面番号 {index} はありません（0〜{}）。",
+            faces.len().saturating_sub(1)
+        )
+    })?;
+    let on_target = edge_point(target, edge, stop)?;
+    let body = kernel("曲面のマッチ", stop, || {
+        sk::match_surface(
+            sheet.body(),
+            &[at],
+            target.body(),
+            &[on_target],
+            grade(order),
+        )
+    })?;
+    brep(body, stop)
+}
+
+/// Cut by the plane through `origin` with normal `normal`; keep the normal's side (`keep_normal`)
+/// or the other side. The cut face is the exact plane.
+pub fn trim_by_any_plane(
+    b: &BrepValue,
+    origin: P3,
+    normal: P3,
+    keep_normal: bool,
+    stop: Stop,
+) -> R<BrepValue> {
+    if origin
+        .iter()
+        .any(|v| !v.is_finite() || v.abs() > kb::limits::MAX_COORDINATE)
+    {
+        return Err("平面の点が無効です。".into());
+    }
+    let n = unit(normal).ok_or("平面の法線が 0 です。X・Y・Z のどれかを 0 以外にしてください。")?;
+    let plane = Plane::from_normal(v3(origin), v3(n)).ok_or("平面を作れません。")?;
+    let (part, _tool) = kernel("平面で切る", stop, || {
+        sk::half_space(b.body(), &plane, keep_normal)
+    })?;
+    match part {
+        Some(body) => brep(body, stop),
+        None => Err(format!(
+            "平面の{}に残る部分がありません。平面の位置か向きを変えてください。",
+            if keep_normal {
+                "法線側"
+            } else {
+                "反対側"
+            }
+        )),
+    }
+}
+
+/// Measure every two-sided seam between faces. Returns `[seams, smooth, curvature jump, sharp,
+/// gap, worst gap mm, worst normal angle deg, worst curvature difference 1/mm, skipped,
+/// unmeasured]`; `tolerances` is `[gap mm, angle deg, curvature 1/mm]`.
+pub fn seam_report(b: &BrepValue, samples: f64, tolerances: [f64; 3], stop: Stop) -> R<Vec<f64>> {
+    if !samples.is_finite() || !(3. ..=257.).contains(&samples) {
+        return Err("測定点は 3〜257 にしてください。".into());
+    }
+    let report = kernel("連続性の解析", stop, || {
+        sk::seam_diagnostics(
+            b.body(),
+            &[],
+            samples as usize,
+            sk::ContinuityTolerances {
+                gap_mm: tolerances[0],
+                angle_deg: tolerances[1],
+                curvature_per_mm: tolerances[2],
+            },
+        )
+    })?;
+    let count = |v: sk::SeamVerdict| report.seams.iter().filter(|s| s.verdict == v).count() as f64;
+    Ok(vec![
+        report.seams.len() as f64,
+        count(sk::SeamVerdict::Smooth),
+        count(sk::SeamVerdict::CurvatureJump),
+        count(sk::SeamVerdict::Sharp),
+        count(sk::SeamVerdict::Gap),
+        report
+            .seams
+            .iter()
+            .map(|s| s.gap_mm.value)
+            .fold(0., f64::max),
+        report
+            .seams
+            .iter()
+            .map(|s| s.normal_angle_deg.value)
+            .fold(0., f64::max),
+        report
+            .seams
+            .iter()
+            .map(|s| s.curvature_jump_per_mm.value)
+            .fold(0., f64::max),
+        report.skipped as f64,
+        report.unmeasured as f64,
+    ])
+}
+
+/// Per-vertex Gaussian curvature of the display mesh (angle defect over a third of the
+/// surrounding triangle area; open boundary vertices are 0).
+fn gaussian_curvature(m: &crate::model::Mesh) -> Vec<f64> {
+    let n = m.vertices.len();
+    let mut angles = vec![0.; n];
+    let mut area = vec![0.; n];
+    let mut boundary = vec![false; n];
+    let mut edge_use: std::collections::HashMap<(u32, u32), u32> = Default::default();
+    for t in &m.triangles {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            *edge_use.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+        }
+    }
+    for (&(a, b), &c) in &edge_use {
+        if c == 1 {
+            for v in [a, b] {
+                if let Some(f) = boundary.get_mut(v as usize) {
+                    *f = true;
+                }
+            }
+        }
+    }
+    let pt = |i: u32| m.vertices.get(i as usize).copied().unwrap_or([0.; 3]);
+    for t in &m.triangles {
+        let tri_area = 0.5 * norm(cross(sub(pt(t[1]), pt(t[0])), sub(pt(t[2]), pt(t[0]))));
+        for k in 0..3 {
+            let (i, j, l) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+            let (u, w) = (sub(pt(j), pt(i)), sub(pt(l), pt(i)));
+            let denom = norm(u) * norm(w);
+            if let (true, Some(a)) = (denom > 1e-300, angles.get_mut(i as usize)) {
+                *a += (dot(u, w) / denom).clamp(-1., 1.).acos();
+            }
+            if let Some(a) = area.get_mut(i as usize) {
+                *a += tri_area / 3.;
+            }
+        }
+    }
+    (0..n)
+        .map(|i| {
+            let (a, s, edge) = (
+                angles.get(i).copied().unwrap_or(0.),
+                area.get(i).copied().unwrap_or(0.),
+                boundary.get(i).copied().unwrap_or(true),
+            );
+            if edge || s <= 1e-300 {
+                0.
+            } else {
+                (2. * std::f64::consts::PI - a) / s
+            }
+        })
+        .collect()
+}
+
+/// Bands of equal Gaussian curvature (`K · size² · gain`) over the display mesh.
+pub fn curvature_map(b: &BrepValue, gain: f64, stop: Stop) -> R<crate::model::Mesh> {
+    if !gain.is_finite() || gain <= 0. || gain > 1e3 {
+        return Err("感度は 0 より大きく 1000 以下にしてください。".into());
+    }
+    let m = b.preview();
+    let size = b.body().size();
+    let k = gaussian_curvature(m);
+    let f: Vec<f64> = k
+        .iter()
+        .map(|v| (v * size * size * gain).clamp(-50., 50.))
+        .collect();
+    bands(m, &f, stop)
 }
