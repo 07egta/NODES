@@ -40,6 +40,24 @@ impl From<Vec3> for [f64; 3] {
     }
 }
 
+// Convex interpolation must not overflow merely because b - a does.
+fn lerp_component(a: f64, b: f64, t: f64) -> f64 {
+    if a.is_finite() && b.is_finite() && (0.0..=1.0).contains(&t) {
+        if t == 0.0 {
+            return a;
+        }
+        if t == 1.0 {
+            return b;
+        }
+        let delta = b - a;
+        if !delta.is_finite() {
+            return a * (1.0 - t) + b * t;
+        }
+        return (a + delta * t).clamp(a.min(b), a.max(b));
+    }
+    a + (b - a) * t
+}
+
 impl Vec2 {
     pub const ZERO: Vec2 = Vec2 { x: 0.0, y: 0.0 };
     pub const X: Vec2 = Vec2 { x: 1.0, y: 0.0 };
@@ -78,7 +96,7 @@ impl Vec2 {
         Vec2::new(a.cos(), a.sin())
     }
     pub fn lerp(self, o: Vec2, t: f64) -> Vec2 {
-        self + (o - self) * t
+        Vec2::new(lerp_component(self.x, o.x, t), lerp_component(self.y, o.y, t))
     }
     pub fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite()
@@ -107,7 +125,14 @@ impl Vec3 {
         Vec3::new(self.y * o.z - self.z * o.y, self.z * o.x - self.x * o.z, self.x * o.y - self.y * o.x)
     }
     pub fn len(self) -> f64 {
-        self.len2().sqrt()
+        let squared = self.len2();
+        // Keep the fast path for ordinary geometry, but avoid overflow and loss
+        // of precision when the squared norm is outside the normal range.
+        if squared.is_normal() || squared.is_nan() || squared == 0.0 && self == Self::ZERO {
+            squared.sqrt()
+        } else {
+            self.x.hypot(self.y).hypot(self.z)
+        }
     }
     pub fn len2(self) -> f64 {
         self.dot(self)
@@ -120,7 +145,7 @@ impl Vec3 {
         (l > crate::EPS && l.is_finite()).then(|| self / l)
     }
     pub fn lerp(self, o: Vec3, t: f64) -> Vec3 {
-        self + (o - self) * t
+        Vec3::new(lerp_component(self.x, o.x, t), lerp_component(self.y, o.y, t), lerp_component(self.z, o.z, t))
     }
     pub fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite() && self.z.is_finite()

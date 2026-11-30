@@ -1,4 +1,6 @@
 """Run with python scripts/test_release_archive.py (no Rust build required)."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -7,6 +9,7 @@ import warnings
 import zipfile
 
 import release_archive as r
+from release_evidence import REPORT
 
 SHA = "a" * 40
 
@@ -87,6 +90,35 @@ class ReleaseArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "refusing to overwrite"):
             self.pack()
         self.assertEqual(before, output.read_bytes())
+
+    def test_strict_evidence_pack_and_verify(self):
+        lock = hashlib.sha256((self.stage / "Cargo.lock").read_bytes()).hexdigest()
+        report = {
+            "schema_version": 1, "generator": "scripts/audit_dependencies.py",
+            "metadata_format_version": 1, "cargo_lock_sha256": lock,
+            "counts": {"packages": 1, "lock_packages_absent_from_metadata": 0},
+            "packages": [{"name": "fixture"}], "lock_packages_absent_from_metadata": [],
+            "evidence_boundaries": {"license_declarations_are_legal_approval": False,
+                                    "registry_archives_rehashed": False,
+                                    "license_text_completeness_claimed": False},
+        }
+        path = self.stage / REPORT
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(report), encoding="utf-8")
+        (self.stage / "BUILD-INFO.txt").write_text(
+            f"Commit: {SHA}\nTarget: x86_64-pc-windows-msvc\n", encoding="utf-8")
+        output = self.root / "strict.zip"
+        r.pack(self.stage, output, self.data, lock)
+        self.assertEqual(r.verify(output, SHA, lock)["source_sha"], SHA)
+        self.assertTrue(r.checksum_path(output).is_file())
+
+    def test_strict_pack_failure_does_not_publish(self):
+        lock = hashlib.sha256((self.stage / "Cargo.lock").read_bytes()).hexdigest()
+        output = self.root / "strict.zip"
+        with self.assertRaisesRegex(ValueError, "missing release evidence"):
+            r.pack(self.stage, output, self.data, lock)
+        self.assertFalse(output.exists())
+        self.assertFalse(r.checksum_path(output).exists())
 
 
 if __name__ == "__main__":

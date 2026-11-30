@@ -62,6 +62,7 @@ pub fn uses_list_access(kind: NodeKind) -> bool {
         || crate::nurbs_nodes::is_list_kind(kind)
         || crate::physics_nodes::is_list_kind(kind)
         || crate::gh_gaps2::is_list_kind(kind)
+        || crate::gh_curve_surface::is_list_kind(kind)
         || crate::gh_maths::is_list_kind(kind)
         || crate::point_cloud::is_list_kind(kind)
 }
@@ -94,6 +95,8 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         Loft => FirstItem,
         MeshConstruct => List,
         ExactNetworkSurface if index <= 1 => List,
+        ExactFilletEach if index == 0 => SingleItem,
+        ExactFilletEach => List,
         k if crate::physics_nodes::is_list_kind(k) => {
             if crate::physics_nodes::input_is_list(k, index) {
                 List
