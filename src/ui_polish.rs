@@ -386,9 +386,10 @@ pub fn settings_path() -> Option<PathBuf> {
 
 /// Saved theme; Melt when nothing is saved yet. An older saved `theme=dark` or
 /// `theme=light` keeps working, so nobody's choice changes under them.
-pub fn load_theme() -> theme::Mode {
+pub fn load_theme_from(settings: &SettingsSnapshot) -> theme::Mode {
     // The settings file holds other lines too (node lists), so only the theme line is read.
-    read_setting("theme")
+    settings
+        .get("theme")
         .and_then(|value| parse_theme(&format!("theme={value}")))
         .unwrap_or(theme::Mode::Melt)
 }
@@ -397,13 +398,30 @@ pub fn save_theme(mode: theme::Mode) -> Result<(), String> {
     save_setting_line(&format_theme(mode))
 }
 
-/// Value of the `key=value` line in the settings file (the text after `key=`).
-pub fn read_setting(key: &str) -> Option<String> {
-    let text = std::fs::read_to_string(settings_path()?).ok()?;
-    let prefix = format!("{key}=");
-    text.lines()
-        .find_map(|line| line.strip_prefix(prefix.as_str()))
-        .map(|value| value.trim().to_owned())
+/// The settings file read once. Startup asks several settings in a row (theme, node
+/// lists, tutorial, grid, workspace); one read replaces one file read per question.
+/// A missing or unreadable file behaves exactly like an empty one.
+pub struct SettingsSnapshot(Option<String>);
+
+impl SettingsSnapshot {
+    pub fn load() -> Self {
+        Self(settings_path().and_then(|path| std::fs::read_to_string(path).ok()))
+    }
+
+    #[cfg(test)]
+    fn from_text(text: &str) -> Self {
+        Self(Some(text.to_owned()))
+    }
+
+    /// Value of the `key=value` line (the text after `key=`), trimmed.
+    pub fn get(&self, key: &str) -> Option<String> {
+        let prefix = format!("{key}=");
+        self.0
+            .as_deref()?
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix.as_str()))
+            .map(|value| value.trim().to_owned())
+    }
 }
 
 /// Writes a `key=value` line, replacing an older line with the same key and keeping every
@@ -497,6 +515,25 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_snapshot_reads_each_key_like_a_fresh_file_read() {
+        let settings = SettingsSnapshot::from_text(
+            "theme=dark\ngrid=off \nworkspace_mode=easy\nthemex=light\n",
+        );
+        assert_eq!(settings.get("theme").as_deref(), Some("dark"));
+        assert_eq!(settings.get("grid").as_deref(), Some("off"));
+        assert_eq!(settings.get("workspace_mode").as_deref(), Some("easy"));
+        assert_eq!(settings.get("missing"), None);
+        assert_eq!(
+            load_theme_from(&settings),
+            parse_theme("theme=dark").unwrap()
+        );
+        // A missing or unreadable file is the same as an empty one.
+        let empty = SettingsSnapshot(None);
+        assert_eq!(empty.get("theme"), None);
+        assert_eq!(load_theme_from(&empty), theme::Mode::Melt);
+    }
 
     fn all() -> Vec<NodeKind> {
         NodeKind::all().to_vec()
