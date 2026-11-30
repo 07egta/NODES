@@ -131,5 +131,5 @@ fn display_tolerance_follows_the_one_policy() {
     }
     assert_eq!(tol::chord(f64::NAN), tol::CHORD_MAX);
     assert_eq!(tol::chord(-1.), tol::CHORD_MAX);
-    assert!(tol::ABS < tol::STITCH && tol::STITCH < tol::CLOSE);
+    const { assert!(tol::ABS < tol::STITCH && tol::STITCH < tol::CLOSE) };
 }
