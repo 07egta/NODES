@@ -35,6 +35,7 @@ pub mod mesh_geometry_checks;
 pub mod mesh_tools;
 pub mod model;
 pub mod multiscale;
+pub mod ngk;
 pub mod node_access;
 pub mod node_package;
 pub mod nodes_shape;
