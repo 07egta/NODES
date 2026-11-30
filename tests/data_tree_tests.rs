@@ -55,6 +55,39 @@ fn flat_graft_partition_and_roundtrip_preserve_order_and_empty() {
     assert!(dt::unflatten(&Tree::default(), &t).is_err());
 }
 #[test]
+fn unflatten_streams_across_source_and_guide_boundaries() {
+    let data = numbers(&[
+        (&[0], &[]),
+        (&[1], &[1., 2., 3.]),
+        (&[2], &[]),
+        (&[3], &[4.]),
+        (&[4], &[5., 6.]),
+    ]);
+    let guide = numbers(&[
+        (&[9, 0], &[0.]),
+        (&[9, 1], &[]),
+        (&[9, 2], &[0., 0., 0., 0.]),
+        (&[9, 3], &[0.]),
+        (&[9, 4], &[]),
+    ]);
+    assert_eq!(
+        dt::unflatten(&data, &guide).unwrap(),
+        numbers(&[
+            (&[9, 0], &[1.]),
+            (&[9, 1], &[]),
+            (&[9, 2], &[2., 3., 4., 5.]),
+            (&[9, 3], &[6.]),
+            (&[9, 4], &[]),
+        ])
+    );
+    assert_eq!(data.item_count(), 6);
+    assert_eq!(
+        dt::unflatten(&Tree::default(), &numbers(&[(&[8], &[])])).unwrap(),
+        numbers(&[(&[8], &[])])
+    );
+}
+
+#[test]
 fn reverse_flips_items_inside_each_branch_and_keeps_empty_branches() {
     let t = numbers(&[(&[0], &[1., 2., 3.]), (&[1], &[]), (&[2], &[4., 5.])]);
     assert_eq!(
@@ -349,4 +382,31 @@ fn path_mapper_cache_key_tracks_rule_edits_and_port_transforms() {
             .contains_key(&vec![1, 0, 7])
     );
     assert_eq!(second.cached, 1);
+}
+
+#[test]
+fn sets_and_tree_nodes_run_through_the_graph() {
+    let mut graph = Graph::default();
+    let items = graph.add(NodeKind::Series, [0., 0.]).unwrap();
+    let pattern = graph.add(NodeKind::Series, [0., 0.]).unwrap();
+    let dispatch = graph.add(NodeKind::SetDispatch, [0., 0.]).unwrap();
+    graph.node_mut(items).unwrap().params.extend([
+        ("start".into(), 1.),
+        ("step".into(), 1.),
+        ("count".into(), 4.),
+    ]);
+    graph.node_mut(pattern).unwrap().params.extend([
+        ("start".into(), 0.),
+        ("step".into(), 1.),
+        ("count".into(), 2.),
+    ]);
+    graph.connect(items, dispatch, "list").unwrap();
+    graph.connect(pattern, dispatch, "pattern").unwrap();
+    assert_eq!(eval(&graph, dispatch), numbers(&[(&[0], &[2., 4.])]));
+    graph
+        .node_mut(dispatch)
+        .unwrap()
+        .params
+        .insert("side".into(), 1.);
+    assert_eq!(eval(&graph, dispatch), numbers(&[(&[0], &[1., 3.])]));
 }
