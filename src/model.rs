@@ -221,7 +221,7 @@ pub enum NodeKind {
     OverhangCheck,
     Distance,
     PointComponent,
-    /// Mesh file import (STL or OBJ, see `import.rs`). The file path is kept in `Node::script`.
+    /// Mesh file import (STL, OBJ or 3DM, see `import.rs`). The file path is kept in `Node::script`.
     ImportMesh,
     SimplifyTree,
     TrimTree,
@@ -806,6 +806,24 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Bounded scalar optimization and iteration.
+    OptGridSearch,
+    OptGradientDescent,
+    OptAnnealing,
+    OptParetoIndices,
+    IterationRepeat,
+    IterationUntil,
+    // Sampled vector fields and procedural branching (append-only IDs).
+    FieldPointChargeSample,
+    FieldLineChargeSample,
+    FieldSpinSample,
+    FieldNoiseGradient,
+    FieldCurlNoise2d,
+    FieldCurlNoise3d,
+    FieldCurlTrajectory,
+    FieldVectorArrow,
+    FieldCurlDeform,
+    BioLSystemPlant,
     // Deterministic time, sunlight and view components (append-only IDs).
     DateFromYmd,
     DateFromYearDay,
@@ -854,6 +872,10 @@ pub enum NodeKind {
     BoxMapAxisAligned,
     // Independent XPBD form finding; append for stable saved identifiers.
     PhysXpbdCloth,
+    // Intrinsic mesh fields (append-only IDs).
+    MeshGeodesicContours,
+    MeshGeodesicRipple,
+    MeshDiffuseRelief,
     ExactBlendSurface,
     ExactMatchSurface,
     ExactTrimByPlane,
@@ -871,6 +893,8 @@ pub enum NodeKind {
     ExactHealFace,
     ExactUntrimFace,
     ExactReverseSheet,
+    // Healing bridge, appended.
+    ExactHeal,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1509,6 +1533,22 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::OptGridSearch,
+            Self::OptGradientDescent,
+            Self::OptAnnealing,
+            Self::OptParetoIndices,
+            Self::IterationRepeat,
+            Self::IterationUntil,
+            Self::FieldPointChargeSample,
+            Self::FieldLineChargeSample,
+            Self::FieldSpinSample,
+            Self::FieldNoiseGradient,
+            Self::FieldCurlNoise2d,
+            Self::FieldCurlNoise3d,
+            Self::FieldCurlTrajectory,
+            Self::FieldVectorArrow,
+            Self::FieldCurlDeform,
+            Self::BioLSystemPlant,
             Self::DateFromYmd,
             Self::DateFromYearDay,
             Self::DateDissect,
@@ -1553,6 +1593,9 @@ impl NodeKind {
             Self::ProjectAlongPlane,
             Self::BoxMapAxisAligned,
             Self::PhysXpbdCloth,
+            Self::MeshGeodesicContours,
+            Self::MeshGeodesicRipple,
+            Self::MeshDiffuseRelief,
             Self::ExactBlendSurface,
             Self::ExactMatchSurface,
             Self::ExactTrimByPlane,
@@ -1567,6 +1610,7 @@ impl NodeKind {
             Self::ExactHealFace,
             Self::ExactUntrimFace,
             Self::ExactReverseSheet,
+            Self::ExactHeal,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2196,8 +2240,12 @@ impl NodeKind {
             other if crate::nurbs_nodes::is_kind(other) => crate::nurbs_nodes::spec(other),
             other if crate::gcode_nodes::is_kind(other) => crate::gcode_nodes::spec(other),
             other if crate::bio_patterns::is_kind(other) => crate::bio_patterns::spec(other),
+            other if crate::field_nodes::is_kind(other) => crate::field_nodes::spec(other),
             other if crate::matter::is_kind(other) => crate::matter::spec(other),
             other if crate::physics_nodes::is_kind(other) => crate::physics_nodes::spec(other),
+            other if crate::optimization_nodes::is_kind(other) => {
+                crate::optimization_nodes::spec(other)
+            }
             other if crate::genesis::is_kind(other) => crate::genesis::spec(other),
             Self::MeshArea
             | Self::MeshVolume
@@ -2225,10 +2273,11 @@ impl NodeKind {
             | Self::MeshThicknessSample
             | Self::MeshBedFit
             | Self::MeshCompact
-            | Self::MeshNonManifold
-            | Self::MeshBoundaryLoops
-            | Self::MeshIslands
-            | Self::MeshTopologyStats => crate::mesh_fabrication::spec(self),
+            | Self::MeshNonManifold => crate::mesh_fabrication::spec(self),
+            other if crate::mesh_fields::is_kind(other) => crate::mesh_fields::spec(other),
+            Self::MeshBoundaryLoops | Self::MeshIslands | Self::MeshTopologyStats => {
+                crate::mesh_fabrication::spec(self)
+            }
             other if crate::mathematical_surfaces::is_kind(other) => {
                 crate::mathematical_surfaces::spec(other)
             }
@@ -2360,6 +2409,8 @@ impl Graph {
             preview: kind != NodeKind::Reroute,
             script: if kind == NodeKind::Expression {
                 crate::expr::DEFAULT_EXPRESSION.into()
+            } else if let Some(default) = crate::optimization_nodes::default_expression(kind) {
+                default.into()
             } else if kind == NodeKind::PathMapper {
                 "{A;B}->{B;A}".into()
             } else {

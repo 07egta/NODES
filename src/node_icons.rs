@@ -193,6 +193,16 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::ExactHeal,
+        &[
+            Part::Line(&[[0.12, 0.7], [0.44, 0.7]]),
+            Part::Line(&[[0.56, 0.7], [0.88, 0.7]]),
+            Part::Line(&[[0.12, 0.3], [0.88, 0.3]]),
+            Part::Line(&[[0.44, 0.7], [0.5, 0.5], [0.56, 0.7]]),
+            Part::Dot([0.5, 0.5]),
+        ],
+    ),
+    (
         NodeKind::ExactTorus,
         &[Part::Ring([0.5, 0.5, 0.4]), Part::Ring([0.5, 0.5, 0.18])],
     ),
