@@ -10,6 +10,7 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 mod ornament;
+mod spade_planar;
 
 const GEOMETRY: InputSpec = g("geometry", "形状", DataType::Geometry);
 const POINTS: InputSpec = g("points", "点リスト", DataType::Point);
@@ -221,7 +222,7 @@ static CYLINDERWRAP: NodeSpec = NodeSpec {
 static DELAUNAY: NodeSpec = NodeSpec {
     label: "ドロネー三角形分割 2D",
     category: "立体",
-    description: "XY 点群をドロネー三角形分割し、平らな開いたメッシュを生成します。最大 256 点、重複点統合。ほぼ共線な点群は不可。",
+    description: "XY 点群をドロネー三角形分割し、平らな開いたメッシュを生成します。最大 4096 点。256 点以下は従来の近接点統合、それ以上は同座標のみ統合。退化した分割は拒否。",
     keywords: "delaunay triangulation mesh ドロネー 三角 点群",
     inputs: &[POINTS],
     output: DataType::Mesh,
@@ -1181,6 +1182,9 @@ fn incircle(a: P2, b: P2, c: P2, p: P2) -> Result<Ordering, String> {
 /// Incremental Bowyer-Watson with certified signs on original coordinates.
 /// Reject unresolved degeneracies rather than return an invalid triangulation.
 fn delaunay(input: &[[f64; 3]], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
+    if input.len() > MAX_SITES {
+        return spade_planar::delaunay(input, cancel);
+    }
     // A finite supertriangle can suppress a true hull triangle near collinearity.
     // Retry a bounded number of larger enclosures only when the hull audit fails.
     let mut last = String::new();

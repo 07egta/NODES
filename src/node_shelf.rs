@@ -7,14 +7,17 @@
 //! unit tests. The drawing code is at the bottom of the file.
 
 use crate::{node_icons, theme, ui_polish};
-use eframe::egui::{self, Align, Align2, FontId, Layout, Pos2, Rect, RichText, Sense};
+use eframe::egui::{self, Align2, FontId, Pos2, Rect, RichText, Sense};
 use nodes::model::{DataType, Graph, NodeId, NodeKind};
+use std::collections::BTreeMap;
 
 /// Most suggestions shown for the selected node.
 pub const SUGGESTION_LIMIT: usize = 6;
 /// Settings-file keys for the saved lists.
 const FAVORITES_KEY: &str = "favorites";
 const RECENT_KEY: &str = "recent";
+const USAGE_KEY: &str = "adaptive_nodes";
+const MAX_USAGE_TEXT: usize = 64 * 1024;
 /// Width kept free on the right of the strip for the suggestions column.
 const SUGGESTION_WIDTH: f32 = 380.;
 const BUTTON_W: f32 = 74.;
@@ -158,24 +161,146 @@ pub fn first_input_accepts(kind: NodeKind, source: DataType) -> bool {
         .is_some_and(|input| input.kind.accepts(source))
 }
 
-/// Next-node candidates after a node whose output is `source`: favourites first, then
-/// recently added nodes, then everything else in library order.
-pub fn suggestions(
-    source: DataType,
+/// Recommendations never alter the category or favourite tabs. With a selected
+/// output, only compatible first ports are offered. Without one, do not fill
+/// empty history with unrelated nodes unless the user chose a task workspace.
+fn suggestions(
+    output: Option<DataType>,
     favorites: &[NodeKind],
+    frequent: &[NodeKind],
     recent: &[NodeKind],
+    purpose: Option<LibraryPurpose>,
     limit: usize,
 ) -> Vec<NodeKind> {
-    let mut picks: Vec<NodeKind> = Vec::new();
-    for &kind in favorites.iter().chain(recent).chain(NodeKind::all()) {
+    let in_task = |kind: &&NodeKind| purpose.is_some_and(|p| LibraryPurpose::of(**kind) == p);
+    let task = NodeKind::all().iter().filter(in_task);
+    let fallback = NodeKind::all().iter().filter(|_| output.is_some());
+    let mut picks = Vec::new();
+    for &kind in favorites
+        .iter()
+        .chain(frequent.iter().filter(in_task))
+        .chain(recent.iter().filter(in_task))
+        .chain(task)
+        .chain(frequent)
+        .chain(recent)
+        .chain(fallback)
+    {
         if picks.len() >= limit {
             break;
         }
-        if !picks.contains(&kind) && first_input_accepts(kind, source) {
+        if !picks.contains(&kind) && output.is_none_or(|source| first_input_accepts(kind, source)) {
             picks.push(kind);
         }
     }
     picks
+}
+
+/// Bounded, local-only learning. Counts represent successful explicit node
+/// additions, not project contents, selection events or geometry calculations.
+struct Usage {
+    enabled: bool,
+    counts: BTreeMap<NodeKind, u32>,
+    ranked: Vec<NodeKind>,
+    dirty: bool,
+}
+
+impl Default for Usage {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            counts: BTreeMap::new(),
+            ranked: Vec::new(),
+            dirty: false,
+        }
+    }
+}
+
+impl Usage {
+    fn parse(value: &str) -> Self {
+        if value.len() > MAX_USAGE_TEXT {
+            return Self::default();
+        }
+        let Some((mode, entries)) = value.split_once(';') else {
+            return Self::default();
+        };
+        let enabled = match mode {
+            "on" => true,
+            "off" => false,
+            _ => return Self::default(),
+        };
+        let mut usage = Self {
+            enabled,
+            ..Self::default()
+        };
+        let keys: BTreeMap<_, _> = NodeKind::all()
+            .iter()
+            .map(|&kind| (kind_key(kind), kind))
+            .collect();
+        for entry in entries.split(',').take(keys.len() * 2) {
+            let Some((key, value)) = entry.split_once(':') else {
+                continue;
+            };
+            if let (Some(&kind), Ok(count)) = (keys.get(key), value.parse::<u32>())
+                && count > 0
+            {
+                usage.counts.entry(kind).or_insert(count);
+            }
+        }
+        usage.rebuild_ranked();
+        usage
+    }
+
+    fn encode(&self) -> String {
+        let entries = self
+            .counts
+            .iter()
+            .map(|(&kind, count)| format!("{}:{count}", kind_key(kind)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let mode = if self.enabled { "on" } else { "off" };
+        format!("{mode};{entries}")
+    }
+
+    fn rebuild_ranked(&mut self) {
+        self.ranked = self.counts.keys().copied().collect();
+        let counts = &self.counts;
+        self.ranked
+            .sort_by_key(|kind| (std::cmp::Reverse(counts[kind]), *kind));
+    }
+
+    fn record(&mut self, kind: NodeKind) {
+        if !self.enabled {
+            return;
+        }
+        let count = self.counts.entry(kind).or_default();
+        if *count != u32::MAX {
+            *count += 1;
+            self.rebuild_ranked();
+            self.dirty = true;
+        }
+    }
+
+    fn set_enabled(&mut self, enabled: bool) {
+        if self.enabled != enabled {
+            self.enabled = enabled;
+            self.dirty = true;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.counts.clear();
+        self.ranked.clear();
+        self.dirty = true;
+    }
+
+    fn flush(&mut self) -> Result<(), String> {
+        if !self.dirty {
+            return Ok(());
+        }
+        // Avoid a disk write and error toast every repaint on a read-only disk.
+        self.dirty = false;
+        ui_polish::save_setting_line(&format!("{USAGE_KEY}={}", self.encode()))
+    }
 }
 
 /// Input and output in words, for the hover text: `入力: A・B → 出力: 数値`.
@@ -252,8 +377,10 @@ pub fn load_lists_from(settings: &ui_polish::SettingsSnapshot) -> (Vec<NodeKind>
 
 /// Saves both lists into the settings file, keeping the other settings lines.
 pub fn save_lists(favorites: &[NodeKind], recent: &[NodeKind]) -> Result<(), String> {
-    ui_polish::save_setting_line(&format!("{FAVORITES_KEY}={}", format_kinds(favorites)))?;
-    ui_polish::save_setting_line(&format!("{RECENT_KEY}={}", format_kinds(recent)))
+    ui_polish::save_setting_lines(&[
+        &format!("{FAVORITES_KEY}={}", format_kinds(favorites)),
+        &format!("{RECENT_KEY}={}", format_kinds(recent)),
+    ])
 }
 
 /// Rebuilds the recent list from a saved newest-first list.
@@ -314,13 +441,14 @@ pub enum ShelfAction {
 pub struct Shelf {
     tab: Tab,
     favorites: Vec<NodeKind>,
+    usage: Usage,
     drag: Option<NodeKind>,
     /// Space went down over the canvas and no pointer press has happened since.
     space_armed: bool,
 }
 
 impl Shelf {
-    pub fn new(favorites: Vec<NodeKind>) -> Self {
+    pub fn new(favorites: Vec<NodeKind>, settings: &ui_polish::SettingsSnapshot) -> Self {
         let tab = if favorites.is_empty() {
             categories()
                 .first()
@@ -332,9 +460,34 @@ impl Shelf {
         Self {
             tab,
             favorites,
+            usage: settings
+                .get(USAGE_KEY)
+                .as_deref()
+                .map(Usage::parse)
+                .unwrap_or_default(),
             drag: None,
             space_armed: false,
         }
+    }
+
+    pub fn recommendations_enabled(&self) -> bool {
+        self.usage.enabled
+    }
+
+    pub fn set_recommendations(&mut self, enabled: bool) {
+        self.usage.set_enabled(enabled);
+    }
+
+    pub fn clear_usage(&mut self) {
+        self.usage.clear();
+    }
+
+    pub fn record_usage(&mut self, kind: NodeKind) {
+        self.usage.record(kind);
+    }
+
+    pub fn persist_usage(&mut self) -> Result<(), String> {
+        self.usage.flush()
     }
 
     pub fn favorites(&self) -> &[NodeKind] {
@@ -378,6 +531,7 @@ impl Shelf {
         ctx: &egui::Context,
         recent: &[NodeKind],
         selected: Option<(NodeId, DataType)>,
+        purpose: Option<LibraryPurpose>,
         canvas: Option<Rect>,
     ) -> Option<ShelfAction> {
         let mut action: Option<ShelfAction> = None;
@@ -392,31 +546,39 @@ impl Shelf {
                     .inner_margin(egui::Margin::symmetric(14, 8)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    for tab in tabs {
-                        let text = match tab {
-                            Tab::Favorites => "★ お気に入り".to_owned(),
-                            Tab::Category(name) => name.to_owned(),
-                        };
-                        let label = RichText::new(text).size(12.);
-                        if ui.selectable_label(self.tab == tab, label).clicked() {
-                            self.tab = tab;
-                        }
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(theme::small("右クリックで★ ・ ドラッグで配置"));
+                egui::ScrollArea::horizontal()
+                    .id_salt("shelf_tabs")
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for tab in tabs {
+                                let text = match tab {
+                                    Tab::Favorites => "★ お気に入り".to_owned(),
+                                    Tab::Category(name) => name.to_owned(),
+                                };
+                                let label = RichText::new(text).size(12.);
+                                if ui.selectable_label(self.tab == tab, label).clicked() {
+                                    self.tab = tab;
+                                }
+                            }
+                        });
                     });
-                });
                 ui.add_space(6.);
                 let kinds = match self.tab {
                     Tab::Favorites => self.favorites.clone(),
                     Tab::Category(name) => kinds_in(name),
                 };
                 ui.horizontal(|ui| {
-                    let width = (ui.available_width() - SUGGESTION_WIDTH).max(160.);
+                    // Reserve a separate region even when recommendations are
+                    // disabled, so ordinary shelf buttons do not jump.
+                    let available = ui.available_width();
+                    let reserved = (available * 0.34).min(SUGGESTION_WIDTH);
+                    let width = (available - reserved - 24.).max(0.);
                     egui::ScrollArea::horizontal()
+                        .id_salt("shelf_tools")
                         .max_width(width)
+                        .auto_shrink([false, true])
                         .show(ui, |ui| {
+                            ui.set_min_height(BUTTON_H);
                             if kinds.is_empty() {
                                 ui.label(theme::small("右クリックで★を付けると、ここに並びます"));
                             }
@@ -424,36 +586,43 @@ impl Shelf {
                         });
                     ui.separator();
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("おすすめ次のノード").size(11.5).strong());
-                        match selected {
-                            None => {
-                                ui.label(theme::small(
-                                    "ノードを1つ選ぶと、つなげられる候補を出します",
-                                ));
-                            }
-                            Some((source, output)) => {
-                                ui.label(theme::small(format!(
-                                    "出力「{}」につなげられるノード",
-                                    output.label()
-                                )));
-                                let picks =
-                                    suggestions(output, &self.favorites, recent, SUGGESTION_LIMIT);
-                                if picks.is_empty() {
-                                    ui.label(theme::small(
-                                        "この出力につなげられるノードはまだありません",
-                                    ));
-                                } else {
-                                    egui::ScrollArea::horizontal().show(ui, |ui| {
-                                        self.button_row(
-                                            ui,
-                                            &picks,
-                                            Some(source),
-                                            &mut action,
-                                            &mut toggled,
-                                        );
-                                    });
-                                }
-                            }
+                        ui.set_max_width(reserved);
+                        ui.set_min_width(reserved);
+                        ui.set_min_height(BUTTON_H + 36.);
+                        ui.label(RichText::new("おすすめ").size(11.5).strong());
+                        if !self.usage.enabled {
+                            ui.label(theme::small("無効（表示メニューで設定）"));
+                            return;
+                        }
+                        let caption = match selected {
+                            Some((_, output)) => format!("接続候補 · {}", output.label()),
+                            None => "よく使うノード・作業候補".to_owned(),
+                        };
+                        ui.label(theme::small(caption));
+                        let picks = suggestions(
+                            selected.map(|(_, output)| output),
+                            &self.favorites,
+                            &self.usage.ranked,
+                            recent,
+                            purpose,
+                            SUGGESTION_LIMIT,
+                        );
+                        if picks.is_empty() {
+                            ui.label(theme::small("ノードの追加・選択で候補を表示"));
+                        } else {
+                            egui::ScrollArea::horizontal()
+                                .id_salt("shelf_recommendations")
+                                .max_width(reserved)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    self.button_row(
+                                        ui,
+                                        &picks,
+                                        selected.map(|(source, _)| source),
+                                        &mut action,
+                                        &mut toggled,
+                                    );
+                                });
                         }
                     });
                 });
@@ -504,7 +673,11 @@ impl Shelf {
     ) {
         ui.horizontal(|ui| {
             for &kind in kinds {
-                let response = icon_button(ui, kind, self.is_favorite(kind), toggled);
+                let response = ui
+                    .push_id((from, kind as usize), |ui| {
+                        icon_button(ui, kind, self.is_favorite(kind), toggled)
+                    })
+                    .inner;
                 if response.drag_started() {
                     self.drag = Some(kind);
                 }
@@ -634,7 +807,7 @@ mod tests {
 
     #[test]
     fn suggestions_only_offer_nodes_whose_first_input_takes_the_type() {
-        let numbers = suggestions(DataType::Number, &[], &[], usize::MAX);
+        let numbers = suggestions(Some(DataType::Number), &[], &[], &[], None, usize::MAX);
         assert!(!numbers.is_empty());
         assert!(
             numbers
@@ -643,7 +816,7 @@ mod tests {
         );
         assert!(!numbers.contains(&NodeKind::Output));
 
-        let shapes = suggestions(DataType::Geometry, &[], &[], usize::MAX);
+        let shapes = suggestions(Some(DataType::Geometry), &[], &[], &[], None, usize::MAX);
         assert!(shapes.contains(&NodeKind::Output));
         assert!(!shapes.contains(&NodeKind::Add));
     }
@@ -652,12 +825,107 @@ mod tests {
     fn suggestions_put_favourites_first_then_recent_and_respect_the_limit() {
         let favorites = [NodeKind::Subtract];
         let recent = [NodeKind::Multiply, NodeKind::Subtract];
-        let picks = suggestions(DataType::Number, &favorites, &recent, SUGGESTION_LIMIT);
+        let picks = suggestions(
+            Some(DataType::Number),
+            &favorites,
+            &[],
+            &recent,
+            None,
+            SUGGESTION_LIMIT,
+        );
         assert_eq!(picks.len(), SUGGESTION_LIMIT);
         assert_eq!(picks[0], NodeKind::Subtract);
         assert_eq!(picks[1], NodeKind::Multiply);
         let unique: BTreeSet<&NodeKind> = picks.iter().collect();
         assert_eq!(unique.len(), picks.len());
+    }
+
+    #[test]
+    fn frequency_is_local_deterministic_and_roundtrips() {
+        let mut usage = Usage::default();
+        usage.record(NodeKind::Multiply);
+        usage.record(NodeKind::Add);
+        usage.record(NodeKind::Multiply);
+        assert_eq!(usage.ranked, [NodeKind::Multiply, NodeKind::Add]);
+        let restored = Usage::parse(&usage.encode());
+        assert!(restored.enabled);
+        assert_eq!(restored.counts, usage.counts);
+        assert_eq!(restored.ranked, usage.ranked);
+        assert!(!restored.dirty);
+    }
+
+    #[test]
+    fn disabled_learning_and_clear_are_persistent_preferences() {
+        let mut usage = Usage::parse("off;add:3");
+        usage.record(NodeKind::Add);
+        usage.record(NodeKind::Multiply);
+        assert_eq!(usage.counts.get(&NodeKind::Add), Some(&3));
+        assert!(!usage.dirty);
+        usage.set_enabled(true);
+        usage.record(NodeKind::Multiply);
+        assert!(usage.dirty);
+        assert_eq!(usage.counts.get(&NodeKind::Multiply), Some(&1));
+        usage.set_enabled(false);
+        usage.clear();
+        let restored = Usage::parse(&usage.encode());
+        assert!(!restored.enabled);
+        assert!(restored.counts.is_empty());
+        assert!(restored.ranked.is_empty());
+    }
+
+    #[test]
+    fn malformed_usage_is_bounded_and_saturating() {
+        let mut usage = Usage::parse("on;add:4294967295,add:1,unknown:5,subtract:0,multiply:-1");
+        assert_eq!(usage.counts.len(), 1);
+        usage.record(NodeKind::Add);
+        assert_eq!(usage.counts.get(&NodeKind::Add), Some(&u32::MAX));
+        assert!(!usage.dirty);
+        assert!(
+            Usage::parse(&"x".repeat(MAX_USAGE_TEXT + 1))
+                .counts
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn recommendations_filter_incompatible_frequent_nodes() {
+        let picks = suggestions(
+            Some(DataType::Number),
+            &[NodeKind::Subtract],
+            &[NodeKind::Output, NodeKind::Multiply, NodeKind::Subtract],
+            &[NodeKind::Add],
+            None,
+            3,
+        );
+        assert_eq!(
+            picks,
+            [NodeKind::Subtract, NodeKind::Multiply, NodeKind::Add]
+        );
+    }
+
+    #[test]
+    fn empty_history_uses_only_explicit_workspace_context() {
+        assert!(suggestions(None, &[], &[], &[], None, 6).is_empty());
+        let picks = suggestions(None, &[], &[], &[], Some(LibraryPurpose::Measure), 6);
+        assert_eq!(picks.len(), 6);
+        assert!(
+            picks
+                .iter()
+                .all(|&kind| LibraryPurpose::of(kind) == LibraryPurpose::Measure)
+        );
+    }
+
+    #[test]
+    fn task_workspace_prioritizes_relevant_history() {
+        let picks = suggestions(
+            None,
+            &[NodeKind::Add],
+            &[NodeKind::Multiply, NodeKind::Distance],
+            &[NodeKind::Subtract],
+            Some(LibraryPurpose::Measure),
+            2,
+        );
+        assert_eq!(picks, [NodeKind::Add, NodeKind::Distance]);
     }
 
     #[test]
