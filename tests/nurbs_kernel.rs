@@ -185,6 +185,134 @@ fn tspline_box_cage_refines_to_a_smooth_closed_surface() {
 }
 
 #[test]
+fn subd_dart_crease_corner_masks_and_child_edges() {
+    let cage = Cage::box_cage(40., 40., 40., &go).unwrap();
+    let smooth = cage.subdivide(&go).unwrap();
+    let dart = cage.crease(&[0], &go).unwrap().subdivide(&go).unwrap();
+    let two = cage.crease(&[0, 1], &go).unwrap().subdivide(&go).unwrap();
+    let three = cage
+        .crease(&[0, 1, 2], &go)
+        .unwrap()
+        .subdivide(&go)
+        .unwrap();
+    let near = |actual: [f64; 3], expected: [f64; 3]| {
+        for (a, b) in actual.into_iter().zip(expected) {
+            assert!((a - b).abs() < 1e-12, "{actual:?} vs {expected:?}");
+        }
+    };
+    // A valence-three cube vertex: (F + 2R)/3, including the dart endpoint.
+    near(smooth.vertices()[0], [-100. / 9., -100. / 9., 80. / 9.]);
+    near(dart.vertices()[0], smooth.vertices()[0]);
+    near(dart.vertices()[1], smooth.vertices()[1]);
+    // Two sharp edges: (6P + A + B)/8; three: P.
+    near(two.vertices()[0], [-15., -15., 0.]);
+    near(three.vertices()[0], [-20., -20., 0.]);
+    // First edge (0, 1) becomes the first new edge point, at the midpoint.
+    near(dart.vertices()[8], [0., -20., 0.]);
+    near(smooth.vertices()[8], [0., -15., 5.]);
+    assert_eq!(dart.creases().len(), 2);
+    assert!(dart.creases().contains(&(0, 8)));
+    assert!(dart.creases().contains(&(1, 8)));
+    assert_eq!(dart.faces().len(), 24);
+    assert_eq!(dart.vertices().len(), 26);
+    assert!(kb::is_watertight(dart.preview()));
+}
+
+#[test]
+fn subd_open_boundary_mask_and_crease_edit_replay() {
+    use nodes::subd::{EditOp, edits_text, parse_edits};
+    let cage = Cage::cylinder_cage(20., 40., 4, 4, 0., &go).unwrap();
+    // An explicit boundary edge switches this grid to general Catmull-Clark.
+    let edge = cage.edges().iter().position(|&e| e == (0, 1)).unwrap();
+    let edits = vec![EditOp::Crease { edges: vec![edge] }, EditOp::Subdivide];
+    let json = edits_text(&edits);
+    assert_eq!(parse_edits(&json).unwrap(), edits);
+    let refined = cage.apply_edits(&json, &go).unwrap();
+    assert_eq!(refined, cage.apply_edits(&json, &go).unwrap());
+    assert!(refined.grid().is_none());
+    let p = refined.vertices()[0];
+    assert!((p[0] - 15.).abs() < 1e-12);
+    assert!(p[1].abs() < 1e-12 && p[2].abs() < 1e-12);
+    assert!(!kb::is_watertight(refined.preview()));
+    assert_eq!(refined.creases().len(), 2);
+}
+
+#[test]
+fn subd_conversion_rejects_unimplemented_creases_without_losing_cage() {
+    let cage = Cage::box_cage(40., 40., 40., &go).unwrap();
+    let sharp = cage.crease(&[0], &go).unwrap();
+    assert!(matches!(sharp.acc_patches(&go), Err(e) if e.contains("折り目")));
+    assert!(matches!(sharp.to_brep(true, &go), Err(e) if e.contains("折り目")));
+    assert!(kb::is_watertight(sharp.preview()));
+    assert_eq!(sharp.creases().len(), 1);
+    let patch = Cage::tspline_patch(80., 60., 6, 5, 12., &go).unwrap();
+    assert_eq!(patch, patch.crease(&[], &go).unwrap());
+    assert!(patch.crease(&[0], &go).is_err());
+    assert!(cage.subdivide(&|| true).is_err());
+}
+
+#[test]
+fn subd_refinement_converges_to_independent_limit_vertex() {
+    // For a closed smooth valence-three quad ring, the limit mask is
+    // (n^2 P + 4 sum(edge neighbors) + sum(face diagonals)) / (n(n+5)).
+    // On the 40 mm cube, the original vertex 0 therefore tends to (-10,-10,10).
+    let mut cage = Cage::box_cage(40., 40., 40., &go).unwrap();
+    let target = [-10., -10., 10.];
+    let mut previous = f64::INFINITY;
+    for level in 0..4 {
+        let p = cage.vertices()[0];
+        let error = p
+            .into_iter()
+            .zip(target)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0., f64::max);
+        assert!(error < previous, "error {error}, previous {previous}");
+        previous = error;
+        assert!(kb::is_watertight(cage.preview()));
+        if level < 3 {
+            cage = cage.subdivide(&go).unwrap();
+        }
+    }
+    assert!(previous < 0.04, "three-level limit error {previous} mm");
+}
+
+#[test]
+fn subd_fractional_crease_interpolates_and_decays() {
+    let cage = Cage::box_cage(40., 40., 40., &go).unwrap();
+    let partial = cage.semi_sharp_crease(&[0, 1], 0.5, &go).unwrap();
+    let refined = partial.subdivide(&go).unwrap();
+    let near = |actual: [f64; 3], expected: [f64; 3]| {
+        for (a, b) in actual.into_iter().zip(expected) {
+            assert!((a - b).abs() < 1e-12, "{actual:?} vs {expected:?}");
+        }
+    };
+    near(refined.vertices()[0], [-235. / 18., -235. / 18., 40. / 9.]);
+    near(refined.vertices()[8], [0., -17.5, 2.5]);
+    assert!(refined.semi_sharp_edges().is_empty());
+    assert!(refined.creases().is_empty());
+
+    let tagged = cage.semi_sharp_crease(&[0], 1.5, &go).unwrap();
+    let first = tagged.subdivide(&go).unwrap();
+    near(first.vertices()[8], [0., -20., 0.]);
+    assert_eq!(first.semi_sharp_edges().get(&(0, 8)), Some(&0.5));
+    assert_eq!(first.semi_sharp_edges().get(&(1, 8)), Some(&0.5));
+    assert_eq!(first.semi_sharp_edges().len(), 2);
+    let second = first.subdivide(&go).unwrap();
+    assert!(second.semi_sharp_edges().is_empty());
+    assert!(kb::is_watertight(second.preview()));
+
+    let hard = tagged.crease(&[0], &go).unwrap();
+    assert!(hard.semi_sharp_edges().is_empty());
+    assert!(hard.creases().contains(&(0, 1)));
+    assert_eq!(hard.semi_sharp_crease(&[0], 0., &go).unwrap(), cage);
+    for bad in [f64::NAN, f64::INFINITY, -0.1, 10.1] {
+        assert!(cage.semi_sharp_crease(&[0], bad, &go).is_err());
+    }
+    assert!(cage.semi_sharp_crease(&[usize::MAX], 1., &go).is_err());
+    assert!(tagged.acc_patches(&go).is_err());
+}
+
+#[test]
 fn cylinder_cage_refinement_keeps_the_exact_surface() {
     let cage = Cage::cylinder_cage(20., 60., 8, 6, 0.3, &go).unwrap();
     let fine = cage.subdivide(&go).unwrap();
@@ -511,4 +639,60 @@ fn brep_snapshot_sharing_survives_data_tree_clone() {
         original,
         solidcraft_kernel::encode_native_body(value.body()).unwrap()
     );
+}
+
+#[test]
+fn exchange_export_rejects_oversized_body_lists_before_serialization() {
+    let b = kb::box_solid(2., 3., 4., &go).unwrap();
+    let bodies = vec![&b; kb::limits::MAX_EXCHANGE_BODIES + 1];
+    for export in [kb::step_export, kb::iges_export] {
+        let error = export(&bodies, &go).unwrap_err();
+        assert!(error.contains("形状数"), "{error}");
+        assert_eq!(export(&[&b], &|| true).unwrap_err(), kb::STOPPED);
+    }
+}
+
+#[test]
+fn step_exchange_multiple_bodies_preserves_volume_and_cancellation() {
+    let a = kb::box_solid(2., 3., 4., &go).unwrap();
+    let b = kb::box_solid(3., 4., 5., &go).unwrap();
+    let b = kb::translate(&b, [20., 0., 0.], &go).unwrap();
+    let step = kb::step_export(&[&a, &b], &go).unwrap();
+    assert_eq!(kb::step_import(&step, &|| true).unwrap_err(), kb::STOPPED);
+    let imported = kb::step_import(&step, &go).unwrap();
+    assert_eq!(imported.len(), 2);
+    assert!(imported.iter().all(BrepValue::is_closed));
+    let mut volumes: Vec<_> = imported.iter().map(|b| b.volume().unwrap()).collect();
+    volumes.sort_by(f64::total_cmp);
+    assert!(rel(volumes[0], 24.) < 1e-6);
+    assert!(rel(volumes[1], 60.) < 1e-6);
+}
+
+#[test]
+#[ignore = "informational exchange benchmark; run explicitly with --ignored --nocapture"]
+fn step_exchange_batch_benchmark() {
+    use std::time::Instant;
+
+    let seed = kb::box_solid(2., 3., 4., &go).unwrap();
+    for count in [1, 8, 32] {
+        let bodies: Vec<_> = (0..count)
+            .map(|i| kb::translate(&seed, [10. * f64::from(i), 0., 0.], &go).unwrap())
+            .collect();
+        let refs: Vec<_> = bodies.iter().collect();
+        let start = Instant::now();
+        let step = kb::step_export(&refs, &go).unwrap();
+        let export = start.elapsed();
+        let start = Instant::now();
+        let imported = kb::step_import(&step, &go).unwrap();
+        let import = start.elapsed();
+        assert_eq!(imported.len(), count as usize);
+        assert!(imported.iter().all(BrepValue::is_closed));
+        let triangles: usize = imported.iter().map(|b| b.preview().triangles.len()).sum();
+        eprintln!(
+            "exchange bodies={count} bytes={} triangles={triangles} export_us={} import_us={}",
+            step.len(),
+            export.as_micros(),
+            import.as_micros()
+        );
+    }
 }

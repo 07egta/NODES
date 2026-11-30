@@ -79,11 +79,18 @@ impl Plane {
     /// Intersection of the ray `o + t·dir` with the plane (t may be negative).
     pub fn intersect_ray(&self, o: Vec3, dir: Vec3) -> Option<Vec3> {
         let n = self.normal();
+        if !self.origin.is_finite() || !o.is_finite() || !dir.is_finite() || !n.is_finite() {
+            return None;
+        }
         let den = dir.dot(n);
-        if den.abs() < 1e-12 {
+        if !den.is_finite() || den.abs() < 1e-12 {
             return None;
         }
         let t = (self.origin - o).dot(n) / den;
-        t.is_finite().then(|| o + dir * t)
+        if !t.is_finite() {
+            return None;
+        }
+        let p = Vec3::new(dir.x.mul_add(t, o.x), dir.y.mul_add(t, o.y), dir.z.mul_add(t, o.z));
+        p.is_finite().then_some(p)
     }
 }
