@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod envelope;
+pub mod snapshot;
 
 pub const VERSION: u32 = 3;
 pub const MAX_ITEMS: usize = 1_000_000;
@@ -374,43 +375,47 @@ impl Brep {
     /// Validate portable structure without calling a kernel or evaluating geometry.
     /// Does not certify watertightness, surface coincidence, or authoritative state.
     pub fn validate(&self) -> Result<()> {
-        require(self.version == VERSION, "unsupported version")?;
-        require(!self.shells.is_empty() && self.shells.len() <= 1024, "shell count")?;
-        let mut budget = Budget(0);
-        for shell in &self.shells {
-            points(&shell.vertices, &mut budget)?;
-            budget.add(shell.edges.len())?;
-            budget.add(shell.faces.len())?;
-            require(!shell.faces.is_empty(), "empty shell")?;
-            for edge in &shell.edges {
-                require(edge.vertices.iter().all(|&v| (v as usize) < shell.vertices.len()), "edge vertices")?;
-                curve(&edge.curve, 0, &mut budget)?;
-                if let Curve::Intersection { faces: Some(hints), .. } = &edge.curve {
-                    require(hints.iter().all(|&i| (i as usize) < shell.faces.len()), "intersection face hint")?;
-                }
-            }
-            for face in &shell.faces {
-                require(!face.loops.is_empty(), "face loops")?;
-                surface(&face.surface, 0, &mut budget)?;
-                for wire in &face.loops {
-                    require(!wire.is_empty(), "empty wire")?;
-                    budget.add(wire.len())?;
-                    let mut first = None;
-                    let mut last = None;
-                    for use_ in wire {
-                        let edge = shell.edges.get(use_.edge as usize).ok_or(Invalid("edge reference"))?;
-                        let [a, b] = edge.vertices;
-                        let (start, end) = if use_.forward { (a, b) } else { (b, a) };
-                        require(last.is_none_or(|v| v == start), "disconnected wire")?;
-                        first.get_or_insert(start);
-                        last = Some(end);
-                    }
-                    require(first == last, "open wire")?;
-                }
+        validate_shells(self.version, self.shells.iter())
+    }
+}
+
+fn validate_shells<'a>(version: u32, shells: impl ExactSizeIterator<Item = &'a Shell>) -> Result<()> {
+    require(version == VERSION, "unsupported version")?;
+    require((1..=1024).contains(&shells.len()), "shell count")?;
+    let mut budget = Budget(0);
+    for shell in shells {
+        points(&shell.vertices, &mut budget)?;
+        budget.add(shell.edges.len())?;
+        budget.add(shell.faces.len())?;
+        require(!shell.faces.is_empty(), "empty shell")?;
+        for edge in &shell.edges {
+            require(edge.vertices.iter().all(|&v| (v as usize) < shell.vertices.len()), "edge vertices")?;
+            curve(&edge.curve, 0, &mut budget)?;
+            if let Curve::Intersection { faces: Some(hints), .. } = &edge.curve {
+                require(hints.iter().all(|&i| (i as usize) < shell.faces.len()), "intersection face hint")?;
             }
         }
-        Ok(())
+        for face in &shell.faces {
+            require(!face.loops.is_empty(), "face loops")?;
+            surface(&face.surface, 0, &mut budget)?;
+            for wire in &face.loops {
+                require(!wire.is_empty(), "empty wire")?;
+                budget.add(wire.len())?;
+                let mut first = None;
+                let mut last = None;
+                for use_ in wire {
+                    let edge = shell.edges.get(use_.edge as usize).ok_or(Invalid("edge reference"))?;
+                    let [a, b] = edge.vertices;
+                    let (start, end) = if use_.forward { (a, b) } else { (b, a) };
+                    require(last.is_none_or(|v| v == start), "disconnected wire")?;
+                    first.get_or_insert(start);
+                    last = Some(end);
+                }
+                require(first == last, "open wire")?;
+            }
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
