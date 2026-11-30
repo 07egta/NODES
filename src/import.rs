@@ -1,14 +1,19 @@
-//! Mesh file import (STL and OBJ) for the ファイル読み込み node.
+//! Mesh file import (STL, OBJ, limited 3MF and 3DM) for the ファイル読み込み node.
 //!
 //! The files come from outside the app, so every input is treated as hostile: sizes are
 //! checked before anything is allocated, coordinates must be finite, slices are read with
 //! `get`, and every failure is a Japanese message. Nothing here panics.
 //!
-//! Vertices of both formats are welded by position (quantized to 0.000001 mm), so a closed
+//! STL and OBJ vertices are welded by position (quantized to 0.000001 mm), so a closed
 //! source becomes a closed indexed mesh. STL degenerate triangles are dropped;
 //! invalid or degenerate OBJ polygons are rejected instead of partly imported.
+//! 3MF preserves indexed geometry and converts its declared units to millimetres.
+mod rhino;
+pub use rhino::parse_3dm;
+
 use crate::engine::{cancelled, cross, length, sub};
 use crate::model::{MAX_TRIANGLES, MAX_VERTICES, Mesh};
+pub use crate::threemf_import::parse_3mf;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
@@ -29,7 +34,7 @@ const BAD_FACET: &str = "STL の面ごとの頂点が3個ではありません�
 const TOO_MANY_BYTES: &str = "ファイルが大きすぎます（上限 64 MiB）。";
 
 const NO_FILE: &str =
-    "ファイルが選ばれていません。「ファイルを選ぶ」で STL または OBJ を選んでください。";
+    "ファイルが選ばれていません。「ファイルを選ぶ」で STL・OBJ・3MF・3DM を選んでください。";
 const BAD_FORMAT: &str = "STL または OBJ として読めませんでした。ファイルが途中で切れていないか、形式を確認してください。";
 const BAD_NUMBER: &str =
     "座標の数値が正しくありません（NaN・無限大・極端に大きな値は使えません）。";
@@ -41,6 +46,8 @@ const INTERNAL: &str = "読み込み中に内部の整合性エラーが起き�
 pub enum Format {
     Stl,
     Obj,
+    ThreeMf,
+    Rhino3dm,
 }
 
 /// File format from the extension (case-insensitive). None for other files.
@@ -49,6 +56,8 @@ pub fn format_of(path: &Path) -> Option<Format> {
     match extension.as_str() {
         "stl" => Some(Format::Stl),
         "obj" => Some(Format::Obj),
+        "3mf" => Some(Format::ThreeMf),
+        "3dm" => Some(Format::Rhino3dm),
         _ => None,
     }
 }
@@ -62,13 +71,13 @@ pub fn source_key(path: &str) -> String {
     }
 }
 
-/// Reads and parses one STL or OBJ file. The size is checked before and after reading.
+/// Reads and parses one supported mesh file. The size is checked before and after reading.
 pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
     if path.is_empty() {
         return Err(NO_FILE.into());
     }
     let format = format_of(Path::new(path))
-        .ok_or("STL または OBJ 以外のファイルは読み込めません。拡張子を確認してください。")?;
+        .ok_or("STL・OBJ・3MF・3DM 以外のファイルは読み込めません。拡張子を確認してください。")?;
     cancelled(cancel)?;
     let meta = std::fs::metadata(path).map_err(|_| {
         "ファイルを開けませんでした。移動・削除されていないか確認してください。".to_string()
@@ -90,15 +99,29 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
     if opened.len() > MAX_IMPORT_BYTES {
         return Err(TOO_MANY_BYTES.into());
     }
+    // Read in chunks so a slow or huge file can be cancelled while it is being read.
     let mut bytes = Vec::new();
-    file.take(MAX_IMPORT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "ファイルを読み込めませんでした。".to_string())?;
+    let mut reader = file.take(MAX_IMPORT_BYTES + 1);
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        cancelled(cancel)?;
+        let count = match reader.read(&mut chunk) {
+            Ok(count) => count,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err("ファイルを読み込めませんでした。".to_string()),
+        };
+        if count == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+    }
     check_import_size(bytes.len())?;
     cancelled(cancel)?;
     match format {
         Format::Stl => parse_stl(&bytes, cancel),
         Format::Obj => parse_obj(&bytes, cancel),
+        Format::ThreeMf => parse_3mf(&bytes, cancel),
+        Format::Rhino3dm => parse_3dm(&bytes, cancel),
     }
 }
 
@@ -110,16 +133,15 @@ fn check_import_size(len: usize) -> Result<(), String> {
 }
 
 /// Parses binary or ASCII STL. A file is binary when its size equals 84 + 50 × count
-/// (whatever its header says); otherwise a file that starts with "solid" is read as ASCII.
+/// (whatever its header says); otherwise try the ASCII STL grammar (including a UTF-8 BOM).
 pub fn parse_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
     check_import_size(bytes.len())?;
+    cancelled(cancel)?;
     if let Some(count) = binary_stl_count(bytes) {
         return parse_binary_stl(bytes, count, cancel);
     }
-    if bytes.starts_with(b"solid") {
-        return parse_ascii_stl(bytes, cancel);
-    }
-    Err(BAD_FORMAT.into())
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    parse_ascii_stl(bytes, cancel)
 }
 
 /// Triangle count from the binary header, if the file size agrees with it.
@@ -170,41 +192,80 @@ fn read_point(bytes: &[u8], offset: usize) -> Result<[f64; 3], String> {
 }
 
 fn parse_ascii_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum State {
+        Outside,
+        Solid,
+        Facet,
+        Loop,
+        AfterLoop,
+    }
+
     let text = String::from_utf8_lossy(bytes);
     let mut builder = Builder::default();
     let mut corners = [[0.0f64; 3]; 3];
     let mut filled = 0usize;
-    let mut ended = false;
+    let mut state = State::Outside;
     for (line_no, line) in text.lines().enumerate() {
         if line_no % CHECK_INTERVAL == 0 {
             cancelled(cancel)?;
         }
         let mut words = line.split_whitespace();
-        match words.next() {
-            Some("vertex") => {}
-            Some("endsolid") => {
-                ended = true;
-                continue;
+        let malformed = || {
+            format!(
+                "STL の {} 行目: 面または solid の構造が正しくありません。",
+                line_no + 1
+            )
+        };
+        match (state, words.next()) {
+            (_, None) => {}
+            (State::Outside, Some("solid")) => state = State::Solid,
+            (State::Solid, Some("endsolid")) => state = State::Outside,
+            (State::Solid, Some("facet")) => {
+                if words.next() != Some("normal") {
+                    return Err(malformed());
+                }
+                // Normals are not used; verify the record is syntactically valid.
+                parse_xyz(&mut words)?;
+                if words.next().is_some() {
+                    return Err(malformed());
+                }
+                filled = 0;
+                state = State::Facet;
             }
-            // A facet must hold exactly three vertices; never join vertices across facets.
-            Some("endloop" | "endfacet") if filled != 0 => return Err(BAD_FACET.into()),
-            _ => continue,
-        }
-        let point = parse_xyz(words)?;
-        if let Some(slot) = corners.get_mut(filled) {
-            *slot = point;
-        }
-        filled += 1;
-        if filled == 3 {
-            builder.triangle(corners)?;
-            filled = 0;
+            (State::Facet, Some("outer")) => {
+                if words.next() != Some("loop") || words.next().is_some() {
+                    return Err(malformed());
+                }
+                state = State::Loop;
+            }
+            (State::Loop, Some("vertex")) => {
+                let slot = corners.get_mut(filled).ok_or(BAD_FACET)?;
+                *slot = parse_xyz(&mut words)?;
+                if words.next().is_some() {
+                    return Err(malformed());
+                }
+                filled += 1;
+            }
+            (State::Loop, Some("endloop")) => {
+                if filled != 3 || words.next().is_some() {
+                    return Err(malformed());
+                }
+                state = State::AfterLoop;
+            }
+            (State::AfterLoop, Some("endfacet")) => {
+                if words.next().is_some() {
+                    return Err(malformed());
+                }
+                // Commit only after the complete facet has been validated.
+                builder.triangle(corners)?;
+                state = State::Solid;
+            }
+            _ => return Err(malformed()),
         }
     }
-    if filled != 0 || !ended {
-        return Err(
-            "STL の頂点の数が三角形になりません。ファイルが途中で切れていないか確認してください。"
-                .into(),
-        );
+    if state != State::Outside {
+        return Err("STL が途中で切れています。面または solid が閉じていません。".into());
     }
     builder.finish()
 }
@@ -223,7 +284,11 @@ fn parse_obj_with_budget(
     mut remaining: usize,
 ) -> Result<Mesh, String> {
     check_import_size(bytes.len())?;
+    cancelled(cancel)?;
+    // Lossy decoding keeps non-ASCII comments and object names harmless. A leading
+    // UTF-8 byte-order mark (some Windows exporters write one) must not hide the first `v`.
     let text = String::from_utf8_lossy(bytes);
+    let text = text.trim_start_matches('\u{feff}');
     let mut raw: Vec<[f64; 3]> = Vec::new();
     let mut builder = Builder::default();
     for (line_no, line) in text.lines().enumerate() {
@@ -395,36 +460,39 @@ pub fn place(mesh: &mut Mesh, scale: f64, center: bool, bed: bool) -> Result<(),
     if mesh.vertices.is_empty() {
         return Err("読み込んだ形状に頂点がありません。".into());
     }
-    for point in &mut mesh.vertices {
-        *point = point.map(|v| v * scale);
-    }
+    // Compute and validate every transformed coordinate before modifying the mesh.
+    // In particular, an overflow must not leave an otherwise usable mesh corrupted.
     let mut low = [f64::INFINITY; 3];
     let mut high = [f64::NEG_INFINITY; 3];
     for point in &mesh.vertices {
         for (axis, value) in point.iter().enumerate() {
-            low[axis] = low[axis].min(*value);
-            high[axis] = high[axis].max(*value);
+            let scaled = value * scale;
+            if !scaled.is_finite() {
+                return Err(BAD_NUMBER.into());
+            }
+            low[axis] = low[axis].min(scaled);
+            high[axis] = high[axis].max(scaled);
         }
     }
     let mut offset = [0.0f64; 3];
     if center {
-        offset[0] = -(low[0] + high[0]) / 2.;
-        offset[1] = -(low[1] + high[1]) / 2.;
+        offset[0] = -low[0].midpoint(high[0]);
+        offset[1] = -low[1].midpoint(high[1]);
     }
     if bed {
         offset[2] = -low[2];
     }
-    for point in &mut mesh.vertices {
-        for (value, shift) in point.iter_mut().zip(offset) {
-            *value += shift;
-        }
-    }
-    let finite = mesh
-        .vertices
-        .iter()
-        .all(|p| p.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE));
-    if !finite {
+    let transform =
+        |point: [f64; 3]| std::array::from_fn::<_, 3, _>(|axis| point[axis] * scale + offset[axis]);
+    if !mesh.vertices.iter().all(|&point| {
+        transform(point)
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE)
+    }) {
         return Err("倍率や位置が大きすぎて座標の範囲を超えます。倍率を見直してください。".into());
+    }
+    for point in &mut mesh.vertices {
+        *point = transform(*point);
     }
     Ok(())
 }
@@ -445,6 +513,61 @@ mod security_tests {
             TOO_MANY_BYTES
         );
         assert!(check_import_size(MAX_IMPORT_BYTES as usize).is_ok());
+    }
+
+    #[test]
+    fn ascii_stl_rejects_vertices_outside_a_complete_facet() {
+        let vertices = "vertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\n";
+        let valid = format!(
+            "solid x\nfacet normal 0 0 1\nouter loop\n{vertices}endloop\nendfacet\nendsolid x\n"
+        );
+        assert_eq!(
+            parse_stl(valid.as_bytes(), &|| false)
+                .unwrap()
+                .triangles
+                .len(),
+            1
+        );
+        let second = format!("{valid}{valid}");
+        assert_eq!(
+            parse_stl(second.as_bytes(), &|| false)
+                .unwrap()
+                .triangles
+                .len(),
+            2
+        );
+        for malformed in [
+            format!("solid x\n{vertices}endsolid x\n"),
+            format!(
+                "solid x\nfacet normal 0 0 1\nouter loop\n{vertices}{vertices}endloop\nendfacet\nendsolid x\n"
+            ),
+            valid.replace("endfacet\n", ""),
+            valid.replace("endloop\n", ""),
+            format!("{valid}{vertices}"),
+            valid.replace("outer loop\n", ""),
+            valid.replace("vertex 1 0 0", "vertex 1 0 0 extra"),
+        ] {
+            assert!(
+                parse_stl(malformed.as_bytes(), &|| false).is_err(),
+                "{malformed}"
+            );
+        }
+    }
+
+    #[test]
+    fn failed_placement_preserves_original_vertices_and_triangles() {
+        let original = Mesh {
+            vertices: vec![[1., 2., 3.], [2., 2., 3.], [1., 3., 3.]],
+            triangles: vec![[0, 1, 2]],
+        };
+        for scale in [1e10, f64::MAX, 0., f64::NAN] {
+            let mut mesh = original.clone();
+            assert!(place(&mut mesh, scale, false, false).is_err());
+            assert_eq!(mesh, original);
+        }
+        let mut mesh = original.clone();
+        assert!(place(&mut mesh, f64::MAX, true, true).is_err());
+        assert_eq!(mesh, original);
     }
 
     #[test]

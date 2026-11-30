@@ -8,6 +8,10 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 pub mod certified_intersection;
+mod adaptive;
+#[path = "surface_projection.rs"]
+mod projection;
+pub use adaptive::AdaptiveMesh;
 
 pub type Point3 = [f64; 3];
 type R<T> = Result<T, String>;
@@ -163,16 +167,20 @@ fn support_window(k: &[f64], n: usize, p: usize, t: f64) -> std::ops::Range<usiz
 
 /// Cox-de Boor basis and analytical first derivative. At the right endpoint use
 /// the interval on its left. At an interior knot choose the right-hand derivative.
-fn basis(k: &[f64], n: usize, p: usize, t: f64) -> (Vec<f64>, Vec<f64>) {
-    let mut b = vec![0.; k.len() - 1];
+// Bounded by check_knots. The extra slot is the degree-zero right neighbor.
+// Keep full indices and arithmetic order, but avoid repeated heap allocation.
+type BasisBuffer = [f64; MAX_CONTROL + MAX_DEGREE + 1];
+
+fn basis(k: &[f64], n: usize, p: usize, t: f64) -> (BasisBuffer, BasisBuffer) {
+    let mut b = [0.; MAX_CONTROL + MAX_DEGREE + 1];
     let span = knot_span(k, n, p, t);
     b[span] = 1.;
-    let mut lower = Vec::new();
+    let mut lower = [0.; MAX_CONTROL + MAX_DEGREE + 1];
     for d in 1..=p {
         if d == p {
-            lower = b.clone();
+            lower = b;
         }
-        let mut next = vec![0.; b.len() - 1];
+        let mut next = [0.; MAX_CONTROL + MAX_DEGREE + 1];
         // From the degree-zero seed at span, each recurrence can extend its
         // support one index to the left. Other full-vector entries stay zero.
         for i in span - d..=span {
@@ -187,7 +195,7 @@ fn basis(k: &[f64], n: usize, p: usize, t: f64) -> (Vec<f64>, Vec<f64>) {
         }
         b = next;
     }
-    let mut d = vec![0.; n];
+    let mut d = [0.; MAX_CONTROL + MAX_DEGREE + 1];
     for i in span - p..=span {
         let l = k[i + p] - k[i];
         let r = k[i + p + 1] - k[i + 1];
@@ -204,16 +212,16 @@ fn basis(k: &[f64], n: usize, p: usize, t: f64) -> (Vec<f64>, Vec<f64>) {
 /// Values and exact first/second derivatives of the B-spline basis.
 /// Recurrence: N'_(i,p)=p*N_(i,p-1)/(k[i+p]-k[i]) -
 /// p*N_(i+1,p-1)/(k[i+p+1]-k[i+1]); differentiate once more for N''.
-fn basis_second(k: &[f64], n: usize, p: usize, t: f64) -> [Vec<f64>; 3] {
-    let mut b = vec![0.; k.len() - 1];
+fn basis_second(k: &[f64], n: usize, p: usize, t: f64) -> [BasisBuffer; 3] {
+    let mut b = [0.; MAX_CONTROL + MAX_DEGREE + 1];
     let span = knot_span(k, n, p, t);
     b[span] = 1.;
-    let mut d = vec![0.; b.len()];
-    let mut dd = d.clone();
+    let mut d = [0.; MAX_CONTROL + MAX_DEGREE + 1];
+    let mut dd = d;
     for degree in 1..=p {
-        let mut next = vec![0.; b.len() - 1];
-        let mut nd = next.clone();
-        let mut ndd = next.clone();
+        let mut next = [0.; MAX_CONTROL + MAX_DEGREE + 1];
+        let mut nd = next;
+        let mut ndd = next;
         // Values and both derivatives share this support. Keep endpoint terms
         // even when their basis value alone is zero.
         for i in span - degree..=span {
@@ -296,6 +304,94 @@ impl NurbsSurface {
             closed_u: false,
         })
     }
+    /// Insert one internal knot in normalized U (true) or V (false).
+    /// Boehm refinement in homogeneous coordinates leaves the mathematical
+    /// surface unchanged. Keep the existing native domain and closed seam.
+    /// Positive-weight blending is evaluated in a local affine frame to avoid
+    /// multiplying large world coordinates by weights unnecessarily.
+    pub fn insert_knot(&self, along_u: bool, t: f64, stop: &dyn Fn() -> bool) -> R<Self> {
+        check_cancel(stop)?;
+        let t = uv(t)?;
+        let (n, p, knots) = if along_u {
+            (self.nu, self.pu, &self.ku)
+        } else {
+            (self.nv, self.pv, &self.kv)
+        };
+        if n >= MAX_CONTROL {
+            return fail("NURBS の制御点数の上限に達しました。");
+        }
+        let x = knots[p] + (knots[n] - knots[p]) * t;
+        if !(knots[p] < x && x < knots[n]) {
+            return fail("内部ノットを指定してください。端点への挿入はできません。");
+        }
+        if knots.iter().filter(|&&k| k == x).count() >= p {
+            return fail("内部ノットの多重度が次数を超えます。");
+        }
+        let span = solidcraft_geom::bspline::find_span(knots, p, n, x)
+            .ok_or_else(|| "ノット区間を決定できません。".to_string())?;
+        let mut refined = knots.clone();
+        refined.insert(span + 1, x);
+        let (nu, nv) = if along_u {
+            (self.nu + 1, self.nv)
+        } else {
+            (self.nu, self.nv + 1)
+        };
+        let mut points = Vec::with_capacity(nu * nv);
+        let mut weights = Vec::with_capacity(nu * nv);
+        for i in 0..nu {
+            check_cancel(stop)?;
+            for j in 0..nv {
+                let a = if along_u { i } else { j };
+                let at = |k: usize| {
+                    if along_u {
+                        k * self.nv + j
+                    } else {
+                        i * self.nv + k
+                    }
+                };
+                let (point, weight) = if a + p <= span {
+                    let k = at(a);
+                    (self.points[k], self.weights[k])
+                } else if a > span {
+                    let k = at(a - 1);
+                    (self.points[k], self.weights[k])
+                } else {
+                    let left = at(a - 1);
+                    let right = at(a);
+                    let den = knots[a + p] - knots[a];
+                    if den <= 0. {
+                        return fail("ノット挿入の分母が無効です。");
+                    }
+                    let alpha = (x - knots[a]) / den;
+                    let wl = self.weights[left];
+                    let wr = self.weights[right];
+                    let l = (1. - alpha) * wl;
+                    let r = alpha * wr;
+                    // The exact blended weight is in the input interval.
+                    let w = (l + r).clamp(wl.min(wr), wl.max(wr));
+                    let (origin, other, fraction) = if l >= r {
+                        (self.points[left], self.points[right], r / w)
+                    } else {
+                        (self.points[right], self.points[left], l / w)
+                    };
+                    let q =
+                        std::array::from_fn(|k| fraction.mul_add(other[k] - origin[k], origin[k]));
+                    (q, w)
+                };
+                points.push(point);
+                weights.push(weight);
+            }
+        }
+        let (ku, kv) = if along_u {
+            (refined, self.kv.clone())
+        } else {
+            (self.ku.clone(), refined)
+        };
+        let mut result = Self::new(nu, nv, self.pu, self.pv, ku, kv, points, weights)?;
+        result.closed_u = self.closed_u;
+        Ok(result)
+    }
+
     pub fn bilinear(p00: Point3, p01: Point3, p10: Point3, p11: Point3) -> R<Self> {
         Self::new(
             2,
@@ -507,7 +603,7 @@ impl NurbsSurface {
         let mut weights = Vec::with_capacity(count);
         for varying in 0..count {
             let mut h = [0.; 4];
-            for (fixed, coefficient) in coefficients.iter().enumerate() {
+            for (fixed, coefficient) in coefficients.iter().take(fixed_count).enumerate() {
                 let k = if constant_u {
                     fixed * self.nv + varying
                 } else {
@@ -1067,6 +1163,73 @@ impl Surface {
             _ => fail("最近点は現在、平面曲面だけに対応しています。"),
         }
     }
+    /// Exact projection on supported analytic surfaces, including boundary
+    /// circles of a finite frustum. Ties use a deterministic representative.
+    /// General NURBS projection is deliberately unsupported rather than
+    /// returning a sampled point as if it were the global closest point.
+    pub fn closest_point(&self, p: Point3) -> R<Point3> {
+        if !finite(p) {
+            return fail("点の座標が無効です。");
+        }
+        let rho = p[0].hypot(p[1]);
+        let radial = if rho == 0. {
+            [1., 0.]
+        } else {
+            [p[0] / rho, p[1] / rho]
+        };
+        match &self.0 {
+            Geometry::Plane(plane) => plane.closest(p),
+            Geometry::Sphere { r } => {
+                let length = rho.hypot(p[2]);
+                if length == 0. {
+                    Ok([*r, 0., 0.])
+                } else {
+                    Ok(p.map(|x| (x / length) * r))
+                }
+            }
+            Geometry::Frustum { r0, r1, h } => {
+                // Rotational symmetry reduces the minimum to projection onto
+                // the meridian segment in (radius, height) coordinates.
+                let dr = r1 - r0;
+                let length2 = dr.mul_add(dr, h * h);
+                let t = dr.mul_add(rho - r0, h * p[2]) / length2;
+                let t = t.clamp(0., 1.);
+                let radius = dr.mul_add(t, *r0);
+                Ok([radius * radial[0], radius * radial[1], h * t])
+            }
+            Geometry::Torus { major, minor } => {
+                let x = rho - major;
+                let length = x.hypot(p[2]);
+                let (c, s) = if length == 0. {
+                    (1., 0.)
+                } else {
+                    (x / length, p[2] / length)
+                };
+                let radius = minor.mul_add(c, *major);
+                Ok([radius * radial[0], radius * radial[1], minor * s])
+            }
+            Geometry::Nurbs(_) => fail("一般 NURBS 曲面の大域最近点は未対応です。"),
+        }
+    }
+
+    /// Refine an exact NURBS surface (or convert an exact plane first).
+    /// Other analytic representations are not silently approximated.
+    pub fn insert_nurbs_knot(&self, along_u: bool, t: f64, stop: &dyn Fn() -> bool) -> R<Self> {
+        check_cancel(stop)?;
+        let surface = match &self.0 {
+            Geometry::Nurbs(n) => n.insert_knot(along_u, t, stop)?,
+            Geometry::Plane(p) => NurbsSurface::bilinear(
+                p.origin,
+                add(p.origin, p.v),
+                add(p.origin, p.u),
+                add(add(p.origin, p.u), p.v),
+            )?
+            .insert_knot(along_u, t, stop)?,
+            _ => return fail("ノット挿入には NURBS または平面曲面が必要です。"),
+        };
+        Ok(Self::nurbs(surface))
+    }
+
     /// Analytic primitives have analytic area. NURBS integrates |Su x Sv| on
     /// every nonzero knot cell with adaptive Gauss-Legendre rules. `steps`
     /// (4..=128) controls the relative convergence target, 1e-3 / steps^2.
@@ -1140,41 +1303,13 @@ impl Surface {
         // Mandatory knot lines preserve corners and derivative discontinuities.
         // Retain distinct knots, but omit a uniform sample extremely close to a knot
         // so roundoff cannot introduce an accidental near-zero display cell.
-        let samples = |steps: usize, knots: &[f64], degree: usize, count: usize| {
-            let mut values = vec![0., 1.];
-            if !knots.is_empty() {
-                let lo = knots[degree];
-                let hi = knots[count];
-                values.extend(
-                    knots
-                        .iter()
-                        .filter(|k| **k > lo && **k < hi)
-                        .map(|k| (k - lo) / (hi - lo)),
-                );
-                values.sort_by(f64::total_cmp);
-                values.dedup();
-            }
-            let mandatory = values.clone();
-            for i in 1..steps {
-                let t = i as f64 / steps as f64;
-                if !mandatory
-                    .iter()
-                    .any(|k| (t - k).abs() <= 32. * f64::EPSILON)
-                {
-                    values.push(t);
-                }
-            }
-            values.sort_by(f64::total_cmp);
-            values.dedup();
-            values
-        };
         let (mut us, mut vs) = match &self.0 {
             Geometry::Plane(_) => (vec![0., 1.], vec![0., 1.]),
             Geometry::Nurbs(n) => (
-                samples(nu, &n.ku, n.pu, n.nu),
-                samples(nv, &n.kv, n.pv, n.nv),
+                adaptive::seed(nu, &n.ku, n.pu, n.nu),
+                adaptive::seed(nv, &n.kv, n.pv, n.nv),
             ),
-            _ => (samples(nu, &[], 0, 0), samples(nv, &[], 0, 0)),
+            _ => (adaptive::seed(nu, &[], 0, 0), adaptive::seed(nv, &[], 0, 0)),
         };
         let (nu, nv) = (us.len() - 1, vs.len() - 1);
         if pu {
@@ -1868,5 +2003,116 @@ mod tests {
             ) / 6.;
         }
         near(volume, a.volume());
+    }
+}
+
+#[cfg(test)]
+mod basis_scratch_tests {
+    use super::*;
+
+    fn heap_basis(k: &[f64], n: usize, p: usize, t: f64) -> (Vec<f64>, Vec<f64>) {
+        let mut b = vec![0.; k.len() - 1];
+        let span = knot_span(k, n, p, t);
+        b[span] = 1.;
+        let mut lower = Vec::new();
+        for d in 1..=p {
+            if d == p {
+                lower = b.clone();
+            }
+            let mut next = vec![0.; b.len() - 1];
+            // From the degree-zero seed at span, each recurrence can extend its
+            // support one index to the left. Other full-vector entries stay zero.
+            for i in span - d..=span {
+                let l = k[i + d] - k[i];
+                let r = k[i + d + 1] - k[i + 1];
+                if l > 0. {
+                    next[i] += (t - k[i]) * b[i] / l;
+                }
+                if r > 0. {
+                    next[i] += (k[i + d + 1] - t) * b[i + 1] / r;
+                }
+            }
+            b = next;
+        }
+        let mut d = vec![0.; n];
+        for i in span - p..=span {
+            let l = k[i + p] - k[i];
+            let r = k[i + p + 1] - k[i + 1];
+            let a = if l > 0. { p as f64 * lower[i] / l } else { 0. };
+            let z = if r > 0. {
+                p as f64 * lower[i + 1] / r
+            } else {
+                0.
+            };
+            d[i] = a - z;
+        }
+        (b, d)
+    }
+
+    fn heap_basis_second(k: &[f64], n: usize, p: usize, t: f64) -> [Vec<f64>; 3] {
+        let mut b = vec![0.; k.len() - 1];
+        let span = knot_span(k, n, p, t);
+        b[span] = 1.;
+        let mut d = vec![0.; b.len()];
+        let mut dd = d.clone();
+        for degree in 1..=p {
+            let mut next = vec![0.; b.len() - 1];
+            let mut nd = next.clone();
+            let mut ndd = next.clone();
+            // Values and both derivatives share this support. Keep endpoint terms
+            // even when their basis value alone is zero.
+            for i in span - degree..=span {
+                let l = k[i + degree] - k[i];
+                let r = k[i + degree + 1] - k[i + 1];
+                if l > 0. {
+                    next[i] += (t - k[i]) * b[i] / l;
+                    nd[i] += degree as f64 * b[i] / l;
+                    ndd[i] += degree as f64 * d[i] / l;
+                }
+                if r > 0. {
+                    next[i] += (k[i + degree + 1] - t) * b[i + 1] / r;
+                    nd[i] -= degree as f64 * b[i + 1] / r;
+                    ndd[i] -= degree as f64 * d[i + 1] / r;
+                }
+            }
+            b = next;
+            d = nd;
+            dd = ndd;
+        }
+        [b, d, dd]
+    }
+
+    #[test]
+    fn stack_basis_matches_previous_heap_recurrences() {
+        for p in 1..=MAX_DEGREE {
+            for n in [p + 1, MAX_CONTROL] {
+                let mut k = vec![0.; p + 1];
+                for i in 1..n - p {
+                    k.push(i.div_ceil(2) as f64 / ((n - p - 1).div_ceil(2) + 1) as f64);
+                }
+                // For degree one, interior knots must be simple.
+                if p == 1 {
+                    for (i, knot) in k[p + 1..].iter_mut().enumerate() {
+                        *knot = (i + 1) as f64 / (n - p) as f64;
+                    }
+                }
+                k.extend(std::iter::repeat_n(1., p + 1));
+                check_knots(n, p, &k).unwrap();
+                let mut ts: Vec<f64> = (0..=128).map(|i| i as f64 / 128.).collect();
+                ts.extend_from_slice(&k[p..=n]);
+                for t in ts {
+                    let (b, d) = basis(&k, n, p, t);
+                    let (rb, rd) = heap_basis(&k, n, p, t);
+                    assert_eq!(&b[..n], rb.as_slice(), "p={p} n={n} t={t}");
+                    assert_eq!(&d[..n], rd.as_slice(), "p={p} n={n} t={t}");
+                    for (actual, expected) in basis_second(&k, n, p, t)
+                        .iter()
+                        .zip(heap_basis_second(&k, n, p, t))
+                    {
+                        assert_eq!(&actual[..n], expected.as_slice(), "p={p} n={n} t={t}");
+                    }
+                }
+            }
+        }
     }
 }

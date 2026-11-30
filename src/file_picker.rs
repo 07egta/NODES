@@ -24,7 +24,7 @@ pub enum FileTask {
     PickSlicer,
     SavePart,
     LoadPart,
-    /// Mesh file for the ファイル読み込み node: STL or OBJ.
+    /// Mesh file for the ファイル読み込み node: STL, OBJ or 3DM.
     ImportMesh,
     ImportStep,
 }
@@ -72,7 +72,7 @@ impl FileTask {
     /// Whether a file in the listing belongs to this task.
     fn accepts(self, path: &Path) -> bool {
         match self {
-            Self::ImportMesh => has_extension(path, "stl") || has_extension(path, "obj"),
+            Self::ImportMesh => nodes::import::format_of(path).is_some(),
             Self::ExportStep | Self::ImportStep => {
                 has_extension(path, "step")
                     || has_extension(path, "stp")
@@ -91,7 +91,7 @@ impl FileTask {
             Self::ExportObj => ".obj",
             Self::ExportPly => ".ply",
             Self::SavePart | Self::LoadPart => ".morphpart",
-            Self::ImportMesh => ".stl / .obj",
+            Self::ImportMesh => ".stl / .obj / .3dm / .3mf",
             Self::ExportStep | Self::ImportStep => ".step / .stp / .iges / .igs",
             Self::ExportGcode => ".gcode",
             Self::ExportThreeMf => ".3mf",
@@ -175,19 +175,33 @@ impl FilePicker {
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<PickerEvent> {
         let was_composing = self.ime_composing;
+        let mut composing_this_frame = false;
         ctx.input(|input| {
             for event in &input.events {
                 match event {
                     egui::Event::Ime(egui::ImeEvent::Preedit(text)) => {
+                        composing_this_frame = true;
                         self.ime_composing = !text.is_empty();
                     }
-                    egui::Event::Ime(egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled) => {
+                    egui::Event::Ime(egui::ImeEvent::Commit(_)) => {
+                        composing_this_frame = true;
                         self.ime_composing = false;
                     }
+                    egui::Event::Ime(egui::ImeEvent::Disabled) => self.ime_composing = false,
                     _ => {}
                 }
             }
         });
+        let enter = !was_composing
+            && !self.ime_composing
+            && !composing_this_frame
+            && ctx.input(|input| {
+                input.modifiers == egui::Modifiers::NONE && input.key_pressed(egui::Key::Enter)
+            });
+        let return_key = enter.then_some(egui::KeyboardShortcut::new(
+            egui::Modifiers::NONE,
+            egui::Key::Enter,
+        ));
         let width = (ctx.content_rect().width() - 64.0).clamp(280.0, 608.0);
         let list_height = (ctx.content_rect().height() - 285.0).clamp(110.0, 240.0);
         let mut event = None;
@@ -254,12 +268,13 @@ impl FilePicker {
                         navigate = parent;
                     }
                     let available = (ui.available_width() - 60.0).max(100.0);
-                    ui.add(
+                    let field = ui.add(
                         egui::TextEdit::singleline(&mut self.location)
+                            .return_key(return_key)
                             .desired_width(available)
                             .hint_text("フォルダーの場所"),
                     );
-                    if ui.button("移動").clicked() {
+                    if ui.button("移動").clicked() || (enter && field.lost_focus()) {
                         go_to_location = true;
                     }
                 });
@@ -325,7 +340,7 @@ impl FilePicker {
                                         entry.path.to_string_lossy().into_owned()
                                     });
                                     if entry.is_dir {
-                                        if double_clicked {
+                                        if clicked || double_clicked {
                                             navigate = Some(entry.path.clone());
                                         }
                                     } else if clicked || double_clicked {
@@ -356,7 +371,7 @@ impl FilePicker {
                 } else {
                     ui.label(
                         RichText::new(format!(
-                            "フォルダーはダブルクリックで開く  ·  {} ファイル",
+                            "フォルダーはクリックで開く  ·  {} ファイル",
                             self.task.filter_hint()
                         ))
                         .small()
@@ -368,6 +383,7 @@ impl FilePicker {
                     ui.label("ファイル名");
                     let field = ui.add(
                         egui::TextEdit::singleline(&mut self.filename)
+                            .return_key(return_key)
                             .desired_width(ui.available_width())
                             .hint_text(format!("作品.{}", self.task.extension())),
                     );
@@ -379,12 +395,15 @@ impl FilePicker {
                         self.selected_file = None;
                         self.error = None;
                     }
+                    if enter && field.lost_focus() && !self.filename.trim().is_empty() {
+                        submit = true;
+                    }
                 });
                 ui.horizontal(|ui| {
                     if ui.button("キャンセル").clicked() {
                         event = Some(PickerEvent::Cancelled);
                     }
-                    ui.label(RichText::new("拡張子は自動で補います").small().weak());
+                    ui.label(RichText::new("拡張子がない場合は自動で補います").small().weak());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add_enabled(
@@ -425,7 +444,11 @@ impl FilePicker {
             self.select(path);
         }
         if submit || activate_file {
-            return self.choose();
+            let chosen = self.choose();
+            if enter && submit && chosen.is_none() && self.overwrite.is_none() {
+                self.focus_filename = true;
+            }
+            return chosen;
         }
         None
     }
@@ -524,9 +547,9 @@ impl FilePicker {
         }
         let extension = self.task.extension();
         if !self.task.accepts(&path) {
-            if self.task.picks_existing() && path.extension().is_some() {
+            if path.extension().is_some() {
                 self.error = Some(format!(
-                    "開けるファイルは {} です。",
+                    "対応する拡張子は {} です。ファイル名を確認してください。",
                     self.task.filter_hint()
                 ));
                 return None;
@@ -790,6 +813,111 @@ mod directory_listing_tests {
         assert!(
             matches!(picker.choose(), Some(PickerEvent::Chosen(path)) if path == directory.0.join("new.step"))
         );
+    }
+
+    #[test]
+    fn explicit_wrong_extension_never_redirects_save_to_another_file() {
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("nodes-picker-ext-{}-{id}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        let directory = TempDirectory(path);
+        for (task, wrong, bare, expected) in [
+            (FileTask::Save, "model.stl", "model", "model.morph"),
+            (FileTask::ExportStl, "model.obj", "model", "model.stl"),
+            (FileTask::ExportStep, "model.txt", "model", "model.step"),
+        ] {
+            let mut picker = FilePicker::new(task, directory.0.clone(), wrong.into());
+            assert!(picker.choose().is_none());
+            assert!(picker.error.is_some());
+            assert!(picker.overwrite.is_none());
+            let mut picker = FilePicker::new(task, directory.0.clone(), bare.into());
+            assert!(
+                matches!(picker.choose(), Some(PickerEvent::Chosen(path)) if path == directory.0.join(expected))
+            );
+        }
+        let mut picker = FilePicker::new(
+            FileTask::ExportStep,
+            directory.0.clone(),
+            "model.IGS".into(),
+        );
+        assert!(
+            matches!(picker.choose(), Some(PickerEvent::Chosen(path)) if path == directory.0.join("model.IGS"))
+        );
+    }
+
+    #[test]
+    fn filename_enter_submits_after_ime_and_prompts_for_existing_file() {
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("nodes-picker-enter-{}-{id}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        let directory = TempDirectory(path);
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frame = |ctx: &egui::Context, picker: &mut FilePicker, events| {
+            let mut event = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100., 720.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| event = event.take().or_else(|| picker.show(ctx)),
+            );
+            event
+        };
+        let ctx = egui::Context::default();
+        let mut picker = FilePicker::new(FileTask::ExportStl, directory.0.clone(), "part".into());
+        assert!(frame(&ctx, &mut picker, vec![]).is_none());
+        assert!(
+            frame(
+                &ctx,
+                &mut picker,
+                vec![egui::Event::Ime(egui::ImeEvent::Preedit("か".into()))]
+            )
+            .is_none()
+        );
+        assert!(
+            frame(
+                &ctx,
+                &mut picker,
+                vec![
+                    egui::Event::Ime(egui::ImeEvent::Commit("形".into())),
+                    enter.clone()
+                ]
+            )
+            .is_none()
+        );
+        assert!(
+            matches!(frame(&ctx, &mut picker, vec![enter.clone()]), Some(PickerEvent::Chosen(path)) if path == directory.0.join("part形.stl"))
+        );
+
+        let ctx = egui::Context::default();
+        let existing = directory.0.join("existing.stl");
+        fs::File::create(&existing).unwrap();
+        let mut picker = FilePicker::new(
+            FileTask::ExportStl,
+            directory.0.clone(),
+            "existing.stl".into(),
+        );
+        assert!(frame(&ctx, &mut picker, vec![]).is_none());
+        assert!(frame(&ctx, &mut picker, vec![enter]).is_none());
+        assert_eq!(picker.overwrite, Some(existing));
     }
 
     #[test]

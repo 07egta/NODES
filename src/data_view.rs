@@ -5,6 +5,9 @@ use crate::theme;
 use eframe::egui::{self, RichText};
 use nodes::model::{Tree, Value};
 
+#[path = "brep_inspector_ui.rs"]
+mod brep_inspector_ui;
+
 /// At most this many value rows are listed; the rest are summarised as 「…ほか N 件」.
 pub const MAX_ROWS: usize = 500;
 
@@ -149,6 +152,38 @@ pub fn value_text(value: &Value) -> String {
     }
 }
 
+/// Compact, bounded probe shared by wire and output-port tooltips.
+fn probe_lines(tree: &Tree) -> Vec<String> {
+    const BRANCH_LIMIT: usize = 4;
+    const ITEM_LIMIT: usize = 3;
+    let mut lines = vec![format!(
+        "{} 枝 / {} 個",
+        tree.branches.len(),
+        tree.item_count()
+    )];
+    for (path, items) in tree.branches.iter().take(BRANCH_LIMIT) {
+        lines.push(format!("{} · {} 個", path_text(path), items.len()));
+        for value in items.iter().take(ITEM_LIMIT) {
+            // Keep the tooltip narrow even for a long textual geometry summary.
+            let preview: String = value_text(value).chars().take(96).collect();
+            lines.push(format!("  {preview}"));
+        }
+        if items.len() > ITEM_LIMIT {
+            lines.push(format!("  … 残り {} 個", items.len() - ITEM_LIMIT));
+        }
+    }
+    if tree.branches.len() > BRANCH_LIMIT {
+        lines.push(format!("… 残り {} 枝", tree.branches.len() - BRANCH_LIMIT));
+    }
+    lines
+}
+
+pub fn show_probe(ui: &mut egui::Ui, tree: &Tree) {
+    for line in probe_lines(tree) {
+        ui.label(theme::small(line));
+    }
+}
+
 fn show_value(ui: &mut egui::Ui, value: &Value) {
     let label = RichText::new(value_text(value)).size(11.).monospace();
     if !matches!(value, Value::Number(_) | Value::Point(_)) {
@@ -276,6 +311,16 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
         tree.item_count()
     )));
     ui.label(theme::small("数値・座標：かざして詳細、右クリックでコピー"));
+    let inspection_id = ui.make_persistent_id((salt, "brep_inspection"));
+    let mut inspection =
+        ui.data_mut(|data| data.get_temp::<brep_inspector_ui::Inspection>(inspection_id));
+    if inspection
+        .as_ref()
+        .is_some_and(|item| !item.matches_tree(tree))
+    {
+        inspection = None;
+        ui.data_mut(|data| data.remove::<brep_inspector_ui::Inspection>(inspection_id));
+    }
     let (start, end) = page_control(
         ui,
         ui.make_persistent_id((salt, "branches")),
@@ -303,18 +348,44 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
                             ITEM_PAGE,
                         );
                         for (i, value) in values.iter().enumerate().skip(first).take(last - first) {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!("[{i}]"))
-                                        .size(11.)
-                                        .color(theme::muted()),
-                                );
-                                show_value(ui, value);
+                            ui.push_id((salt, path, i), |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("[{i}]"))
+                                            .size(11.)
+                                            .color(theme::muted()),
+                                    );
+                                    if let Value::Brep(body) = value
+                                        && ui
+                                            .add_enabled(
+                                                !brep_inspector_ui::busy(),
+                                                egui::Button::new("形状検査").small(),
+                                            )
+                                            .clicked()
+                                        && let Some(next) = brep_inspector_ui::Inspection::start(
+                                            body,
+                                            path,
+                                            i,
+                                            ui.ctx(),
+                                        )
+                                    {
+                                        inspection = Some(next);
+                                    }
+                                    show_value(ui, value);
+                                });
+                                if let Some(item) = &inspection
+                                    && item.is_at(path, i)
+                                {
+                                    item.show(ui);
+                                }
                             });
                         }
                     });
             }
         });
+    if let Some(inspection) = inspection {
+        ui.data_mut(|data| data.insert_temp(inspection_id, inspection));
+    }
 }
 
 #[cfg(test)]
@@ -348,6 +419,18 @@ mod tests {
         }
         assert_eq!(page_bounds(3, usize::MAX, 32), (0, 0, 3));
         assert_eq!(page_bounds(101, 99, 100), (1, 100, 101));
+    }
+
+    #[test]
+    fn probe_preserves_empty_branches_and_limits_preview_rows() {
+        let tree = numbers(&[(&[0], 5), (&[1], 0), (&[2], 1), (&[3], 1), (&[4], 1)]);
+        let lines = probe_lines(&tree);
+        assert_eq!(lines[0], "5 枝 / 8 個");
+        assert!(lines.iter().any(|line| line == "{1} · 0 個"));
+        assert!(lines.iter().any(|line| line == "  … 残り 2 個"));
+        assert_eq!(lines.last().map(String::as_str), Some("… 残り 1 枝"));
+        assert!(!lines.iter().any(|line| line.starts_with("{4}")));
+        assert_eq!(probe_lines(&Tree::default()), vec!["0 枝 / 0 個"]);
     }
 
     #[test]

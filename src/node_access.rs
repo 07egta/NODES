@@ -61,6 +61,10 @@ pub fn uses_list_access(kind: NodeKind) -> bool {
         || crate::nodes_shape::is_list_kind(kind)
         || crate::nurbs_nodes::is_list_kind(kind)
         || crate::physics_nodes::is_list_kind(kind)
+        || crate::gh_gaps2::is_list_kind(kind)
+        || crate::gh_sets::is_list_kind(kind)
+        || crate::gh_curve_surface::is_list_kind(kind)
+        || crate::gh_maths::is_list_kind(kind)
 }
 
 /// Return the actual input-access contract, or None for a nonexistent port.
@@ -73,10 +77,19 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
     kind.spec().inputs.get(index)?;
     let access = match kind {
         Script | Cluster => Custom,
+        k if crate::optimization_nodes::is_kind(k) => Custom,
         ImportMesh => FirstItem,
         Output | Reroute | Flatten | Graft => Tree,
         k if crate::gcode_nodes::is_kind(k) => Tree,
         MergeTree | EntwineTree | UnflattenTree => Tree,
+        StreamFilter | StreamGate | TreeMergeMany => Tree,
+        k if crate::gh_sets::is_tree_kind(k) => {
+            if index == 0 {
+                Tree
+            } else {
+                FirstItem
+            }
+        }
         TreeBranch | TreeItem if index == 0 => Tree,
         TreeBranch | TreeItem if index == 1 => List,
         TreeItem => FirstItem,
@@ -91,6 +104,8 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         Loft => FirstItem,
         MeshConstruct => List,
         ExactNetworkSurface if index <= 1 => List,
+        ExactFilletEach if index == 0 => SingleItem,
+        ExactFilletEach => List,
         k if crate::physics_nodes::is_list_kind(k) => {
             if crate::physics_nodes::input_is_list(k, index) {
                 List
@@ -116,6 +131,15 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         ListItem | CullPattern | CullIndex | ReplaceItems | InsertItems if index == 1 => List,
         ReplaceItems | InsertItems if index == 2 => List,
         MemberIndex if index == 1 => List,
+        SetWeave | SetReplaceMembers => List,
+        SetDispatch | SetSift | SetClosestMember | SetClosestIndex | SetCrossA | SetCrossB
+        | SetMatchLength
+            if index <= 1 =>
+        {
+            List
+        }
+        SetSortByKeys | SetStack | SetSymmetricDifference | SetIsSubset if index <= 1 => List,
+        MathWeightedAverage if index <= 1 => List,
         k if uses_list_access(k) => {
             if index == 0 {
                 List
