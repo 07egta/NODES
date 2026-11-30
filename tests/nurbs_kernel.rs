@@ -596,6 +596,52 @@ fn closed_mesh_volume_is_translation_stable() {
 }
 
 #[test]
+fn brep_snapshot_sharing_survives_data_tree_clone() {
+    use solidcraft_geom::brep::snapshot::{BrepSnapshot, EdgeId, ShellId, VertexId};
+
+    let value = Arc::new(kb::box_solid(10., 20., 30., &go).unwrap());
+    let original = solidcraft_kernel::encode_native_body(value.body()).unwrap();
+    let tree = Tree {
+        branches: std::collections::BTreeMap::from([
+            (vec![0], vec![Value::Brep(Arc::clone(&value)); 2048]),
+            (vec![1], vec![Value::Brep(Arc::clone(&value)); 2048]),
+        ]),
+    };
+    let copy = tree.clone();
+    assert_eq!(copy.item_count(), 4096);
+    for item in copy.branches.values().flatten() {
+        match item {
+            Value::Brep(body) => assert!(Arc::ptr_eq(body, &value)),
+            _ => panic!("unexpected Data Tree value"),
+        }
+    }
+    let snapshot = value.body().topology_snapshot().unwrap();
+    let id = ShellId::new(0);
+    let shell = snapshot.shell(id).unwrap();
+    assert_eq!(shell.data().vertices.len(), 8);
+    assert_eq!(shell.data().edges.len(), 12);
+    assert_eq!(shell.data().faces.len(), 6);
+    for i in 0..12 {
+        let uses = shell.edge_uses(EdgeId::new(i)).unwrap();
+        assert_eq!(uses.len(), 2);
+        assert_ne!(uses[0].loop_id.face, uses[1].loop_id.face);
+    }
+    for i in 0..8 {
+        assert_eq!(shell.incident_edges(VertexId::new(i)).unwrap().len(), 3);
+    }
+    let copies = vec![snapshot.clone(); 4096];
+    assert!(copies.iter().all(|other| snapshot.shares_shell(other, id)));
+
+    let bytes = serde_json::to_vec(&snapshot).unwrap();
+    let restored: BrepSnapshot = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(snapshot.to_portable(), restored.to_portable());
+    assert_eq!(
+        original,
+        solidcraft_kernel::encode_native_body(value.body()).unwrap()
+    );
+}
+
+#[test]
 fn exchange_export_rejects_oversized_body_lists_before_serialization() {
     let b = kb::box_solid(2., 3., 4., &go).unwrap();
     let bodies = vec![&b; kb::limits::MAX_EXCHANGE_BODIES + 1];
@@ -649,4 +695,20 @@ fn step_exchange_batch_benchmark() {
             import.as_micros()
         );
     }
+}
+
+#[test]
+fn exact_pipe_rejects_the_multi_turn_polyline_before_sweeping() {
+    let rail = nodes::model::Curve {
+        points: (0..=383)
+            .map(|index| {
+                let angle = 3_599.999_992_8_f64.to_radians() * f64::from(index) / 383.0;
+                [1000.0 * angle.cos(), 1000.0 * angle.sin(), 0.0]
+            })
+            .collect(),
+        closed: false,
+        geometry: None,
+    };
+    let failure = nodes::kernel_ops::pipe(&rail, 0.010_01, &|| false);
+    assert!(failure.err().unwrap().contains("自己交差"));
 }
