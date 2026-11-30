@@ -295,12 +295,20 @@ impl<P: ControlPoint<f64>> ParametricCurve for BSplineCurve<P> {
     /// ```
     #[inline(always)]
     fn subs(&self, t: f64) -> P {
-        let basis = self
+        // NODES: Monstertruck-style local support for ordinary finite geometry.
+        // Retain the dense path for non-finite parameters or basis values.
+        let (start, basis) = self
             .knot_vec
-            .try_bspline_basis_functions(self.degree(), t)
+            .try_bspline_basis_window(self.degree(), t)
             .unwrap();
+        let (start, basis) = if t.is_finite() && basis.iter().all(|b| b.is_finite()) {
+            (start, basis)
+        } else {
+            (0, self.knot_vec.bspline_basis_functions(self.degree(), t))
+        };
         self.control_points
             .iter()
+            .skip(start)
             .zip(basis)
             .fold(P::origin(), |sum, (pt, basis)| sum + pt.to_vec() * basis)
     }

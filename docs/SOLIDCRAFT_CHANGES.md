@@ -35,6 +35,8 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 | 2026-11-27 | `crates/sc-*/rustfmt.toml` | SolidCraft の `rustfmt.toml`（max_width 150）を複写 | `cargo fmt --all -- --check` が上流の整形のまま通るように |
 | 2026-11-27 | ルート `Cargo.toml` | `[workspace]`（members: `.`, `crates/sc-geom`, `crates/sc-kernel`、`vendor` を除外）と `[patch.crates-io]` で truck を `vendor/` に差し替え。`solidcraft-*` と truck は debug-assertions 無効 | SolidCraft と同じ構成。truck のデバッグ専用検査は正しい形状（シーム辺・閉じた辺）を拒否するため |
 
+| 2026-11-29 | `Cargo.toml`, `crates/sc-geom/src/bspline.rs`, `crates/sc-kernel/src/fuzz.rs` | 通常の依存と geom/sketch の debug assertions を復帰し、Truck 系と kernel のみに暫定例外を限定。同次座標・添字・体積オラクルの検証を強化 | 無限大の重み、整数オーバーフロー、体積和のオーバーフローを正常値として扱わない。CI 検証が必要 |
+
 ## 2026-11-28 の取り込み: `crates/sc-sketch`
 
 | ファイル | 変更 | 理由 |
@@ -70,3 +72,13 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 - `crates/sc-kernel/src/step_in/tests.rs` などカーネル単体テストの一部は SolidCraft リポジトリの
   `tests/step-conformance/` を参照するため、NODES 内で `cargo test -p solidcraft-kernel` は通りません。
   NODES 側の検証は `tests/nurbs_kernel.rs` で行います。
+
+- 2026-11-29 (GRASSHOPPER EXPANSION Ω11): `crates/sc-kernel/src/nodes_topology.rs` と公開モジュール宣言を追加。元の面・トリム複製、位相IDによる頂点・稜線番号・隣接面・シェル閉鎖。既存履歴再構築を再利用。既存演算・依存関係・ライセンスは変更なし。
+
+- 2026-11-29 (KERNEL EVOLUTION Ω03): `crates/sc-kernel/src/boolean_checked.rs` の既存の閉シェル検査を公開し、NODES の `kernel_bridge` / `kernel_ops` から再利用。表示メッシュの閉鎖性とネイティブ B-rep の閉シェルを区別し、Boolean・シェル・厚み付けの立体候補を検査する。依存・ライセンス変更なし。今回の変更は未ビルドであり、幾何の完全な妥当性証明ではない。詳細: [KERNEL_EVOLUTION_OMEGA03.md](development/KERNEL_EVOLUTION_OMEGA03.md)。
+
+## 2026-11-29 NVIDIA KERNEL EVOLUTION Ω10
+
+| 日付 | ファイル | 変更 | 理由 |
+|---|---|---|---|
+| 2026-11-29 | `crates/sc-kernel/src/tess/uv.rs` | 平面投影の3D残差判定、上限付き探索候補選別、回帰テスト | 許容誤差を超える境界点の拒否と曲面探索の改善。詳細は [移植記録](development/NVIDIA_KERNEL_OMEGA10.md) |

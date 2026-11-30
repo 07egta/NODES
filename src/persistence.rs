@@ -11,6 +11,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_PROJECT_BYTES: usize = 8 * 1024 * 1024;
@@ -82,8 +83,7 @@ fn parse_error(e: serde_json::Error) -> String {
     )
 }
 
-/// Read into a separate value. The caller only replaces its open project on success.
-pub fn load(path: &Path) -> Result<Project, String> {
+fn read_project_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let metadata = fs::metadata(path).map_err(|e| format!("作品を開けませんでした: {e}"))?;
     if !metadata.is_file() {
         return Err("作品には通常のファイルを指定してください。".into());
@@ -100,7 +100,15 @@ pub fn load(path: &Path) -> Result<Project, String> {
     file.take((MAX_PROJECT_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("作品を読み込めませんでした: {e}"))?;
-    decode_project(&bytes)
+    if bytes.len() > MAX_PROJECT_BYTES {
+        return Err("作品ファイルが大きすぎます。上限は 8 MB です。".into());
+    }
+    Ok(bytes)
+}
+
+/// Read into a separate value. The caller only replaces its open project on success.
+pub fn load(path: &Path) -> Result<Project, String> {
+    decode_project(&read_project_bytes(path)?)
 }
 
 /// Decode a bounded v1 project without silently discarding unknown fields.
@@ -159,15 +167,81 @@ pub fn save(path: &Path, project: &Project) -> Result<(), String> {
     })
 }
 
+/// Atomically replace a small auxiliary file (such as desktop settings).
+/// The parent directory must exist. Failed writes keep the previous file intact.
+pub fn save_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    atomic_write(path, |file| file.write_all(bytes))
+}
+
+/// Manual saves retain the previous validated document, byte for byte, in a
+/// per-filename backup directory. The v1 file itself is unchanged. A broken,
+/// unsupported, or read-only destination is never replaced by this operation.
+/// If the backup cannot be written, the manual save fails before replacement.
+pub fn save_with_backup(path: &Path, project: &Project) -> Result<(), String> {
+    project.validate()?;
+    if writable_target(path)? {
+        let previous = read_project_bytes(path)?;
+        decode_project(&previous).map_err(|e| {
+            format!("既存作品を安全にバックアップできません。別名で保存してください: {e}")
+        })?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let backup_root = parent.join(".nodes-backups");
+        ensure_backup_directory(&backup_root)?;
+        let directory = backup_root.join(name);
+        ensure_backup_directory(&directory)?;
+        let backup = directory.join("previous.morph");
+        atomic_write(&backup, |file| file.write_all(&previous))
+            .map_err(|e| format!("バックアップに失敗しました: {e}"))?;
+    }
+    save(path, project)
+}
+
+/// Do not follow a symlink into an unrelated backup directory.
+fn ensure_backup_directory(path: &Path) -> Result<(), String> {
+    match fs::create_dir(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            match fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.file_type().is_dir() => Ok(()),
+                _ => Err("バックアップ先が通常のフォルダーではありません。".into()),
+            }
+        }
+        Err(e) => Err(format!("バックアップ先を作成できませんでした: {e}")),
+    }
+}
+
+/// Unlike opening a file for writing, rename on Unix can replace a read-only
+/// file if its parent is writable. Reject such a destination explicitly.
+/// Also refuse to replace symlinks, directories and special files.
+fn writable_target(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_file() {
+                return Err("保存先には通常のファイル名を指定してください。".into());
+            }
+            if metadata.permissions().readonly() {
+                return Err("保存先は読み取り専用です。別名で保存してください。".into());
+            }
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("保存先を確認できませんでした: {e}")),
+    }
+}
+
 pub(crate) fn atomic_write(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
 ) -> Result<(), String> {
     path.file_name()
         .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
-    if path.is_dir() {
-        return Err("フォルダーではなく、ファイル名を指定してください。".into());
-    }
+    writable_target(path)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -211,6 +285,12 @@ pub(crate) fn atomic_write(
             "書き込みに失敗しました。元のファイルは保持されています: {e}"
         ));
     }
+    // Check again after staging, in case the target changed while writing.
+    // This is a best-effort guard, not a cross-process file lock.
+    if let Err(e) = writable_target(path) {
+        let _ = fs::remove_file(&temporary_path);
+        return Err(e);
+    }
     // std::fs::rename replaces a file on both Windows and Unix. Do not remove
     // the old destination first: an occupied/locked Windows file must stay intact.
     if let Err(e) = fs::rename(&temporary_path, path) {
@@ -226,6 +306,136 @@ pub(crate) fn atomic_write(
         let _ = directory.sync_all();
     }
     Ok(())
+}
+
+/// A recovery slot belongs to one editing session/document. Dropping it never
+/// deletes the last snapshot: only a successful manual save may clear its own
+/// slot. Another NODES process can write to a different slot independently.
+pub struct RecoverySlot {
+    path: PathBuf,
+}
+
+impl RecoverySlot {
+    pub fn new(legacy_path: &Path) -> Result<Self, String> {
+        let root = recovery_root(legacy_path);
+        fs::create_dir_all(root).map_err(|e| format!("自動保存先を作成できませんでした: {e}"))?;
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        for _ in 0..32 {
+            let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let directory = root.join(format!(
+                "recovery-{timestamp}-{}-{sequence}",
+                std::process::id()
+            ));
+            // Reserve a unique directory atomically; never claim another slot.
+            match fs::create_dir(&directory) {
+                Ok(()) => {
+                    return Ok(Self {
+                        path: directory.join("recovery.morph"),
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("自動保存先を作成できませんでした: {e}")),
+            }
+        }
+        Err("自動保存先の名前を確保できませんでした。".into())
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Retain one previous validated autosave in the same session. A corrupt
+    /// latest snapshot is not copied over the known-good fallback. Unchanged
+    /// snapshots need no rewrite, which also avoids rotating the fallback.
+    pub fn save(&self, project: &Project) -> Result<(), String> {
+        project.validate()?;
+        if writable_target(&self.path)? {
+            let bytes = read_project_bytes(&self.path)?;
+            let previous = decode_project(&bytes)
+                .map_err(|e| format!("既存の復旧ファイルを保持しました: {e}"))?;
+            if previous == *project
+                && same_parameter_bits(&previous.graph, &project.graph)
+                && previous.pan.map(f32::to_bits) == project.pan.map(f32::to_bits)
+                && previous.zoom.to_bits() == project.zoom.to_bits()
+            {
+                return Ok(());
+            }
+            atomic_write(&self.path.with_file_name("previous.morph"), |file| {
+                file.write_all(&bytes)
+            })?;
+        }
+        save(&self.path, project)
+    }
+
+    /// Called only after the corresponding manual save succeeded.
+    /// Never remove another session's or the old v1 recovery file.
+    pub fn clear(self) -> Result<(), String> {
+        for path in [
+            self.path.clone(),
+            self.path.with_file_name("previous.morph"),
+        ] {
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("復旧ファイルを削除できませんでした: {e}")),
+            }
+        }
+        if let Some(directory) = self.path.parent() {
+            // No recursive deletion: other files (e.g. interrupted staging
+            // writes) must not be removed by this cleanup.
+            let _ = fs::remove_dir(directory);
+        }
+        Ok(())
+    }
+}
+
+fn recovery_root(legacy_path: &Path) -> &Path {
+    legacy_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+/// Find completed snapshots, newest first. Keep the legacy single-file
+/// recovery format readable. Incomplete staging files are never candidates.
+/// Corrupt completed snapshots remain visible and are validated on opening.
+pub fn list_recovery_paths(legacy_path: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut candidates = Vec::new();
+    let mut add = |path: PathBuf| -> Result<(), String> {
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_file() => {
+                candidates.push((metadata.modified().unwrap_or(UNIX_EPOCH), path));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("復旧ファイルを確認できませんでした: {e}")),
+        }
+        Ok(())
+    };
+    add(legacy_path.to_path_buf())?;
+    match fs::read_dir(recovery_root(legacy_path)) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|e| format!("復旧先を確認できませんでした: {e}"))?;
+                if entry.file_name().to_string_lossy().starts_with("recovery-")
+                    && entry
+                        .file_type()
+                        .map_err(|e| format!("復旧先を確認できませんでした: {e}"))?
+                        .is_dir()
+                {
+                    add(entry.path().join("recovery.morph"))?;
+                    add(entry.path().join("previous.morph"))?;
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("復旧先を確認できませんでした: {e}")),
+    }
+    candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    Ok(candidates.into_iter().map(|(_, path)| path).collect())
 }
 
 /// Compare parameter representations as well as their numeric values.
@@ -515,9 +725,10 @@ pub fn export_stl(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
         file.write_all(&(report.triangles as u32).to_le_bytes())?;
         for mesh in &all_meshes {
             for triangle in &mesh.triangles {
-                let a = mesh.vertices[triangle[0] as usize];
-                let b = mesh.vertices[triangle[1] as usize];
-                let c = mesh.vertices[triangle[2] as usize];
+                // Compute the stored normal from the exact f32 coordinates that
+                // the receiving application will see, not the higher precision source.
+                let [a, b, c] =
+                    triangle.map(|i| mesh.vertices[i as usize].map(|v| f64::from(v as f32)));
                 let n = cross(sub(b, a), sub(c, a));
                 let length = dot(n, n).sqrt();
                 for value in n.map(|v| (v / length) as f32) {
@@ -566,4 +777,77 @@ pub fn export_obj(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
         Ok(())
     })?;
     Ok(report)
+}
+
+#[cfg(test)]
+mod atomic_save_regression {
+    use super::*;
+
+    #[test]
+    fn partial_staging_write_failure_preserves_destination() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-atomic-failure-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let destination = directory.join("project.morph");
+        fs::write(&destination, b"last complete project").unwrap();
+
+        // Flush bytes to the staging file before simulating a write failure.
+        let result = atomic_write(&destination, |file| {
+            file.write_all(&[0u8; 256 * 1024])?;
+            file.flush()?;
+            Err(std::io::Error::other("injected storage failure"))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"last complete project");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    // Normally a no-op. The parent invokes this one test in a subprocess.
+    #[test]
+    fn interrupted_save_child() {
+        let Some(path) = std::env::var_os("NODES_TEST_INTERRUPTED_SAVE_PATH") else {
+            return;
+        };
+        let result = atomic_write(Path::new(&path), |file| {
+            file.write_all(b"unpublished project")?;
+            file.flush()?;
+            file.get_ref().sync_all()?;
+            // Exit without unwinding, dropping buffers, or cleaning up staging.
+            std::process::exit(73);
+        });
+        panic!("child did not reach crash boundary: {result:?}");
+    }
+
+    #[test]
+    fn process_exit_before_rename_preserves_previous_project() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-atomic-exit-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let destination = directory.join("project.morph");
+        let project = Project::new("last good project", Graph::default());
+        save(&destination, &project).unwrap();
+        let before = fs::read(&destination).unwrap();
+
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "persistence::atomic_save_regression::interrupted_save_child",
+            ])
+            .env("NODES_TEST_INTERRUPTED_SAVE_PATH", &destination)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(73));
+        assert_eq!(fs::read(&destination).unwrap(), before);
+        assert_eq!(load(&destination).unwrap(), project);
+        // The abandoned temporary file remains unpublished.
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+        fs::remove_dir_all(directory).unwrap();
+    }
 }

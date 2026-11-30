@@ -1,14 +1,19 @@
-//! Mesh file import (STL and OBJ) for the ファイル読み込み node.
+//! Mesh file import (STL, OBJ, limited 3MF and 3DM) for the ファイル読み込み node.
 //!
 //! The files come from outside the app, so every input is treated as hostile: sizes are
 //! checked before anything is allocated, coordinates must be finite, slices are read with
 //! `get`, and every failure is a Japanese message. Nothing here panics.
 //!
-//! Vertices of both formats are welded by position (quantized to 0.000001 mm), so a closed
+//! STL and OBJ vertices are welded by position (quantized to 0.000001 mm), so a closed
 //! source becomes a closed indexed mesh. STL degenerate triangles are dropped;
 //! invalid or degenerate OBJ polygons are rejected instead of partly imported.
+//! 3MF preserves indexed geometry and converts its declared units to millimetres.
+mod rhino;
+pub use rhino::parse_3dm;
+
 use crate::engine::{cancelled, cross, length, sub};
 use crate::model::{MAX_TRIANGLES, MAX_VERTICES, Mesh};
+pub use crate::threemf_import::parse_3mf;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
@@ -29,7 +34,7 @@ const BAD_FACET: &str = "STL の面ごとの頂点が3個ではありません�
 const TOO_MANY_BYTES: &str = "ファイルが大きすぎます（上限 64 MiB）。";
 
 const NO_FILE: &str =
-    "ファイルが選ばれていません。「ファイルを選ぶ」で STL または OBJ を選んでください。";
+    "ファイルが選ばれていません。「ファイルを選ぶ」で STL・OBJ・3MF・3DM を選んでください。";
 const BAD_FORMAT: &str = "STL または OBJ として読めませんでした。ファイルが途中で切れていないか、形式を確認してください。";
 const BAD_NUMBER: &str =
     "座標の数値が正しくありません（NaN・無限大・極端に大きな値は使えません）。";
@@ -41,6 +46,8 @@ const INTERNAL: &str = "読み込み中に内部の整合性エラーが起き�
 pub enum Format {
     Stl,
     Obj,
+    ThreeMf,
+    Rhino3dm,
 }
 
 /// File format from the extension (case-insensitive). None for other files.
@@ -49,6 +56,8 @@ pub fn format_of(path: &Path) -> Option<Format> {
     match extension.as_str() {
         "stl" => Some(Format::Stl),
         "obj" => Some(Format::Obj),
+        "3mf" => Some(Format::ThreeMf),
+        "3dm" => Some(Format::Rhino3dm),
         _ => None,
     }
 }
@@ -62,13 +71,13 @@ pub fn source_key(path: &str) -> String {
     }
 }
 
-/// Reads and parses one STL or OBJ file. The size is checked before and after reading.
+/// Reads and parses one supported mesh file. The size is checked before and after reading.
 pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
     if path.is_empty() {
         return Err(NO_FILE.into());
     }
     let format = format_of(Path::new(path))
-        .ok_or("STL または OBJ 以外のファイルは読み込めません。拡張子を確認してください。")?;
+        .ok_or("STL・OBJ・3MF・3DM 以外のファイルは読み込めません。拡張子を確認してください。")?;
     cancelled(cancel)?;
     let meta = std::fs::metadata(path).map_err(|_| {
         "ファイルを開けませんでした。移動・削除されていないか確認してください。".to_string()
@@ -90,15 +99,29 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
     if opened.len() > MAX_IMPORT_BYTES {
         return Err(TOO_MANY_BYTES.into());
     }
+    // Read in chunks so a slow or huge file can be cancelled while it is being read.
     let mut bytes = Vec::new();
-    file.take(MAX_IMPORT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "ファイルを読み込めませんでした。".to_string())?;
+    let mut reader = file.take(MAX_IMPORT_BYTES + 1);
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        cancelled(cancel)?;
+        let count = match reader.read(&mut chunk) {
+            Ok(count) => count,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err("ファイルを読み込めませんでした。".to_string()),
+        };
+        if count == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+    }
     check_import_size(bytes.len())?;
     cancelled(cancel)?;
     match format {
         Format::Stl => parse_stl(&bytes, cancel),
         Format::Obj => parse_obj(&bytes, cancel),
+        Format::ThreeMf => parse_3mf(&bytes, cancel),
+        Format::Rhino3dm => parse_3dm(&bytes, cancel),
     }
 }
 
@@ -110,16 +133,15 @@ fn check_import_size(len: usize) -> Result<(), String> {
 }
 
 /// Parses binary or ASCII STL. A file is binary when its size equals 84 + 50 × count
-/// (whatever its header says); otherwise a file that starts with "solid" is read as ASCII.
+/// (whatever its header says); otherwise try the ASCII STL grammar (including a UTF-8 BOM).
 pub fn parse_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
     check_import_size(bytes.len())?;
+    cancelled(cancel)?;
     if let Some(count) = binary_stl_count(bytes) {
         return parse_binary_stl(bytes, count, cancel);
     }
-    if bytes.starts_with(b"solid") {
-        return parse_ascii_stl(bytes, cancel);
-    }
-    Err(BAD_FORMAT.into())
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    parse_ascii_stl(bytes, cancel)
 }
 
 /// Triangle count from the binary header, if the file size agrees with it.
@@ -262,7 +284,11 @@ fn parse_obj_with_budget(
     mut remaining: usize,
 ) -> Result<Mesh, String> {
     check_import_size(bytes.len())?;
+    cancelled(cancel)?;
+    // Lossy decoding keeps non-ASCII comments and object names harmless. A leading
+    // UTF-8 byte-order mark (some Windows exporters write one) must not hide the first `v`.
     let text = String::from_utf8_lossy(bytes);
+    let text = text.trim_start_matches('\u{feff}');
     let mut raw: Vec<[f64; 3]> = Vec::new();
     let mut builder = Builder::default();
     for (line_no, line) in text.lines().enumerate() {

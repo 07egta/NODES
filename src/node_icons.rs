@@ -193,6 +193,16 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::ExactHeal,
+        &[
+            Part::Line(&[[0.12, 0.7], [0.44, 0.7]]),
+            Part::Line(&[[0.56, 0.7], [0.88, 0.7]]),
+            Part::Line(&[[0.12, 0.3], [0.88, 0.3]]),
+            Part::Line(&[[0.44, 0.7], [0.5, 0.5], [0.56, 0.7]]),
+            Part::Dot([0.5, 0.5]),
+        ],
+    ),
+    (
         NodeKind::ExactTorus,
         &[Part::Ring([0.5, 0.5, 0.4]), Part::Ring([0.5, 0.5, 0.18])],
     ),
@@ -251,6 +261,14 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::PhysSphereDrop,
+        &[
+            Part::Ring([0.3, 0.25, 0.14]),
+            Part::Line(&[[0.3, 0.46], [0.45, 0.76], [0.61, 0.51], [0.78, 0.76]]),
+            Part::Line(&[[0.12, 0.87], [0.88, 0.87]]),
+        ],
+    ),
+    (
         NodeKind::PhysMinimalSurface,
         &[
             Part::Line(&[[0.12, 0.3], [0.5, 0.5], [0.88, 0.3]]),
@@ -264,6 +282,25 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         &[
             Part::Line(&[[0.5, 0.1], [0.9, 0.85], [0.1, 0.85], [0.5, 0.1]]),
             Part::Line(&[[0.3, 0.475], [0.7, 0.475], [0.5, 0.85], [0.3, 0.475]]),
+        ],
+    ),
+    (
+        NodeKind::ManifoldMeshBoolean,
+        &[
+            Part::Line(&[
+                [0.13, 0.74],
+                [0.13, 0.37],
+                [0.57, 0.37],
+                [0.57, 0.74],
+                [0.13, 0.74],
+            ]),
+            Part::Line(&[
+                [0.41, 0.57],
+                [0.41, 0.20],
+                [0.85, 0.20],
+                [0.85, 0.57],
+                [0.41, 0.57],
+            ]),
         ],
     ),
     (
@@ -1405,6 +1442,195 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::SetWeave,
+        &[
+            Part::Line(&[[0.1, 0.25], [0.4, 0.25], [0.6, 0.75], [0.9, 0.75]]),
+            Part::Line(&[[0.1, 0.75], [0.4, 0.75], [0.6, 0.25], [0.9, 0.25]]),
+        ],
+    ),
+    (
+        NodeKind::SetDispatch,
+        &[
+            Part::Dot([0.12, 0.5]),
+            Part::Line(&[[0.12, 0.5], [0.5, 0.5], [0.88, 0.25]]),
+            Part::Line(&[[0.5, 0.5], [0.88, 0.75]]),
+            Part::Dot([0.88, 0.25]),
+            Part::Dot([0.88, 0.75]),
+        ],
+    ),
+    (
+        NodeKind::SetSift,
+        &[Part::Line(&[
+            [0.1, 0.2],
+            [0.9, 0.2],
+            [0.6, 0.5],
+            [0.6, 0.85],
+            [0.4, 0.85],
+            [0.4, 0.5],
+            [0.1, 0.2],
+        ])],
+    ),
+    (
+        NodeKind::SetDeleteConsecutive,
+        &[
+            Part::Ring([0.25, 0.5, 0.1]),
+            Part::Ring([0.5, 0.5, 0.1]),
+            Part::Ring([0.75, 0.5, 0.1]),
+            Part::Line(&[[0.4, 0.8], [0.6, 0.2]]),
+        ],
+    ),
+    (
+        NodeKind::SetClosestMember,
+        &[
+            Part::Dot([0.15, 0.5]),
+            Part::Dot([0.4, 0.5]),
+            Part::Dot([0.85, 0.5]),
+            Part::Ring([0.62, 0.5, 0.1]),
+            Part::Line(&[[0.62, 0.2], [0.62, 0.3]]),
+            Part::Line(&[[0.62, 0.7], [0.62, 0.8]]),
+        ],
+    ),
+    (
+        NodeKind::SetClosestIndex,
+        &[
+            Part::Dot([0.15, 0.7]),
+            Part::Dot([0.45, 0.7]),
+            Part::Dot([0.85, 0.7]),
+            Part::Line(&[[0.45, 0.55], [0.45, 0.2]]),
+            Part::Line(&[[0.35, 0.3], [0.45, 0.2], [0.55, 0.3]]),
+        ],
+    ),
+    (
+        NodeKind::SetReplaceMembers,
+        &[
+            Part::Ring([0.25, 0.5, 0.14]),
+            Part::Line(&[[0.45, 0.5], [0.75, 0.5]]),
+            Part::Line(&[[0.62, 0.35], [0.75, 0.5], [0.62, 0.65]]),
+            Part::Dot([0.87, 0.5]),
+        ],
+    ),
+    (
+        NodeKind::SetCrossA,
+        &[
+            Part::Dot([0.25, 0.25]),
+            Part::Dot([0.25, 0.5]),
+            Part::Dot([0.25, 0.75]),
+            Part::Dot([0.6, 0.25]),
+            Part::Dot([0.6, 0.5]),
+            Part::Dot([0.6, 0.75]),
+            Part::Line(&[[0.8, 0.2], [0.8, 0.8]]),
+        ],
+    ),
+    (
+        NodeKind::SetCrossB,
+        &[
+            Part::Dot([0.25, 0.25]),
+            Part::Dot([0.5, 0.25]),
+            Part::Dot([0.75, 0.25]),
+            Part::Dot([0.25, 0.6]),
+            Part::Dot([0.5, 0.6]),
+            Part::Dot([0.75, 0.6]),
+            Part::Line(&[[0.2, 0.82], [0.8, 0.82]]),
+        ],
+    ),
+    (
+        NodeKind::SetMatchLength,
+        &[
+            Part::Line(&[[0.1, 0.3], [0.9, 0.3]]),
+            Part::Line(&[[0.1, 0.7], [0.55, 0.7]]),
+            Part::Line(&[[0.55, 0.7], [0.9, 0.7]]),
+            Part::Dot([0.9, 0.7]),
+            Part::Line(&[[0.1, 0.2], [0.1, 0.8]]),
+        ],
+    ),
+    (
+        NodeKind::StreamFilter,
+        &[
+            Part::Dot([0.12, 0.25]),
+            Part::Dot([0.12, 0.75]),
+            Part::Line(&[[0.12, 0.25], [0.5, 0.25], [0.75, 0.5], [0.88, 0.5]]),
+            Part::Line(&[[0.12, 0.75], [0.5, 0.75]]),
+        ],
+    ),
+    (
+        NodeKind::StreamGate,
+        &[
+            Part::Line(&[[0.1, 0.5], [0.35, 0.5]]),
+            Part::Line(&[[0.35, 0.2], [0.35, 0.8]]),
+            Part::Line(&[[0.65, 0.2], [0.65, 0.8]]),
+            Part::Line(&[[0.65, 0.5], [0.9, 0.5]]),
+        ],
+    ),
+    (
+        NodeKind::TreeClean,
+        &[
+            Part::Line(&[[0.5, 0.15], [0.5, 0.4]]),
+            Part::Line(&[[0.5, 0.4], [0.25, 0.65]]),
+            Part::Line(&[[0.5, 0.4], [0.75, 0.65]]),
+            Part::Ring([0.25, 0.75, 0.08]),
+            Part::Line(&[[0.68, 0.58], [0.82, 0.72]]),
+            Part::Line(&[[0.82, 0.58], [0.68, 0.72]]),
+        ],
+    ),
+    (
+        NodeKind::TreeReverseBranches,
+        &[
+            Part::Line(&[[0.2, 0.15], [0.2, 0.85]]),
+            Part::Line(&[[0.5, 0.15], [0.5, 0.85]]),
+            Part::Line(&[[0.8, 0.15], [0.8, 0.85]]),
+            Part::Line(&[[0.15, 0.2], [0.85, 0.2]]),
+            Part::Line(&[[0.7, 0.08], [0.85, 0.2], [0.7, 0.32]]),
+        ],
+    ),
+    (
+        NodeKind::TreePathIndex,
+        &[
+            Part::Line(&[[0.1, 0.3], [0.4, 0.3]]),
+            Part::Line(&[[0.4, 0.3], [0.6, 0.6]]),
+            Part::Dot([0.7, 0.7]),
+            Part::Line(&[[0.7, 0.7], [0.9, 0.7]]),
+            Part::Ring([0.25, 0.3, 0.06]),
+        ],
+    ),
+    (
+        NodeKind::TreePathLength,
+        &[
+            Part::Line(&[
+                [0.1, 0.3],
+                [0.3, 0.3],
+                [0.3, 0.5],
+                [0.5, 0.5],
+                [0.5, 0.7],
+                [0.7, 0.7],
+            ]),
+            Part::Line(&[[0.1, 0.85], [0.7, 0.85]]),
+            Part::Line(&[[0.1, 0.78], [0.1, 0.92]]),
+            Part::Line(&[[0.7, 0.78], [0.7, 0.92]]),
+        ],
+    ),
+    (
+        NodeKind::TreeExplodeIndex,
+        &[
+            Part::Line(&[[0.5, 0.12], [0.5, 0.35]]),
+            Part::Line(&[[0.5, 0.35], [0.2, 0.6]]),
+            Part::Line(&[[0.5, 0.35], [0.8, 0.6]]),
+            Part::Dot([0.2, 0.75]),
+            Part::Dot([0.8, 0.75]),
+            Part::Line(&[[0.5, 0.5], [0.5, 0.85]]),
+            Part::Line(&[[0.38, 0.73], [0.5, 0.85], [0.62, 0.73]]),
+        ],
+    ),
+    (
+        NodeKind::TreeMergeMany,
+        &[
+            Part::Line(&[[0.15, 0.15], [0.5, 0.5]]),
+            Part::Line(&[[0.15, 0.4], [0.5, 0.5]]),
+            Part::Line(&[[0.15, 0.65], [0.5, 0.5]]),
+            Part::Line(&[[0.15, 0.88], [0.5, 0.5]]),
+            Part::Line(&[[0.5, 0.5], [0.9, 0.5]]),
+        ],
+    ),
+    (
         NodeKind::CurveSegmentLengths,
         &[
             Part::Line(&[[0.1, 0.7], [0.4, 0.3], [0.7, 0.6], [0.9, 0.25]]),
@@ -2173,6 +2399,37 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Line(&[[0.62, 0.76], [0.7, 0.84], [0.62, 0.92]]),
         ],
     ),
+    (
+        NodeKind::MeshBoundaryLoops,
+        &[
+            Part::Line(&[
+                [0.15, 0.5],
+                [0.35, 0.18],
+                [0.8, 0.28],
+                [0.85, 0.75],
+                [0.35, 0.85],
+                [0.15, 0.5],
+            ]),
+            Part::Dot([0.35, 0.18]),
+            Part::Dot([0.85, 0.75]),
+        ],
+    ),
+    (
+        NodeKind::MeshIslands,
+        &[
+            Part::Line(&[[0.08, 0.72], [0.27, 0.22], [0.45, 0.72], [0.08, 0.72]]),
+            Part::Line(&[[0.55, 0.72], [0.73, 0.22], [0.92, 0.72], [0.55, 0.72]]),
+        ],
+    ),
+    (
+        NodeKind::MeshTopologyStats,
+        &[
+            Part::Line(&[[0.12, 0.78], [0.5, 0.14], [0.88, 0.78], [0.12, 0.78]]),
+            Part::Dot([0.12, 0.78]),
+            Part::Dot([0.5, 0.14]),
+            Part::Dot([0.88, 0.78]),
+        ],
+    ),
 ];
 
 /// Draws the icon of `kind` into `rect`. `category` picks the fallback when the kind has no icon.
@@ -2181,6 +2438,7 @@ pub fn paint(painter: &egui::Painter, rect: Rect, kind: NodeKind, category: &str
         .iter()
         .find(|(k, _)| *k == kind)
         .map(|(_, g)| *g)
+        .or_else(|| crate::node_icons_pm::glyph(kind))
         .or_else(|| {
             CATEGORY_GLYPHS
                 .iter()

@@ -303,3 +303,91 @@ fn hundred_node_canvas_repeated_idle_frames_preserve_graph() {
     assert_eq!(test.project.graph, before);
     test.project.validate().unwrap();
 }
+
+#[test]
+fn marquee_uses_press_origin_and_final_release_position() {
+    let mut graph = Graph::default();
+    let first = graph.add(NodeKind::Number, [100., 100.]).unwrap();
+    let second = graph.add(NodeKind::Number, [440., 100.]).unwrap();
+    let outside = graph.add(NodeKind::Number, [1100., 100.]).unwrap();
+    let mut test = CanvasTest::new(graph, 1.);
+    test.frame(vec![]);
+    let origin = test.canvas.last_rect.unwrap().min;
+    let start = origin + egui::vec2(40., 40.);
+    let middle = origin + egui::vec2(350., 220.);
+    let end = origin + egui::vec2(1400., 250.);
+    test.frame(vec![egui::Event::PointerMoved(start)]);
+    test.frame(vec![egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    test.frame(vec![egui::Event::PointerMoved(middle)]);
+    assert_eq!(test.canvas.selected, BTreeSet::from([first]));
+    test.frame(vec![
+        egui::Event::PointerMoved(end),
+        egui::Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    assert_eq!(test.canvas.selected, BTreeSet::from([first, second]));
+    assert!(!test.canvas.selected.contains(&outside));
+    assert!(test.canvas.box_start.is_none());
+}
+
+#[test]
+fn canvas_world_at_rejects_points_outside_the_current_canvas() {
+    let mut test = CanvasTest::new(Graph::default(), 1.5);
+    test.frame(vec![]);
+    let rect = test.canvas.last_rect.unwrap();
+    let center = rect.center();
+    let world = test.canvas.world_at(&test.project, center).unwrap();
+    assert_eq!(
+        to_screen(world, rect, test.project.pan, test.project.zoom),
+        center
+    );
+    assert!(
+        test.canvas
+            .world_at(&test.project, rect.max + egui::vec2(20., 20.))
+            .is_none()
+    );
+}
+
+#[test]
+fn secondary_drag_on_a_node_does_not_move_it_or_start_a_wire() {
+    let mut graph = Graph::default();
+    let node = graph.add(NodeKind::Number, [100., 100.]).unwrap();
+    let mut test = CanvasTest::new(graph, 1.);
+    test.frame(vec![]);
+    let rect = test.canvas.last_rect.unwrap();
+    for start in [
+        rect.min + egui::vec2(140., 120.),
+        output_pos(test.project.graph.node(node).unwrap(), rect, [0., 0.], 1.),
+    ] {
+        test.frame(vec![egui::Event::PointerMoved(start)]);
+        test.frame(vec![egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Secondary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let end = start + egui::vec2(60., 50.);
+        test.frame(vec![egui::Event::PointerMoved(end)]);
+        test.frame(vec![egui::Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(
+            test.project.graph.node(node).unwrap().position,
+            [100., 100.]
+        );
+        assert!(test.canvas.connecting.is_none());
+        assert!(!test.canvas.wire_drag);
+    }
+}
