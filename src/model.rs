@@ -2121,9 +2121,9 @@ impl NodeKind {
             | Self::MeshOrthogonalDifference
             | Self::MeshOrthogonalIntersection
             | Self::MeshExactContactPairs => crate::mesh_fabrication::spec(self),
-            | Self::MeshBoundaryLoops
-            | Self::MeshIslands
-            | Self::MeshTopologyStats => crate::mesh_fabrication::spec(self),
+            Self::MeshBoundaryLoops | Self::MeshIslands | Self::MeshTopologyStats => {
+                crate::mesh_fabrication::spec(self)
+            }
             other if crate::mathematical_surfaces::is_kind(other) => {
                 crate::mathematical_surfaces::spec(other)
             }
