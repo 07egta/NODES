@@ -5,6 +5,8 @@
 //! Every function checks the input, honours `stop` (cancel) and refuses results larger
 //! than the model limits. Nothing here panics on hostile meshes.
 #![allow(clippy::needless_range_loop)]
+pub(crate) mod manifold_boolean;
+
 use crate::engine::cancelled;
 use crate::model::{MAX_TRIANGLES, MAX_VERTICES, Mesh};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
