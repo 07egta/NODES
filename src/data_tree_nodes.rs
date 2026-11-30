@@ -69,10 +69,14 @@ node!(
 );
 node!(
     PRUNE,
-    "短い枝を除く",
-    "指定件数未満の枝を取り除きます。",
-    "prune tree empty 空枝",
-    &[TREE, i("min", "最小件数", 1., 0., LIMIT)],
+    "枝の件数で選別",
+    "指定件数未満または最大件数を超える枝を取り除きます。最大件数が 0 の場合は上限なしです。",
+    "prune tree empty 空枝 短い枝 長い枝 件数 フィルター",
+    &[
+        TREE,
+        i("min", "最小件数", 1., 0., LIMIT),
+        i("max", "最大件数 (0=上限なし)", 0., 0., LIMIT)
+    ],
     DataType::Any
 );
 node!(
@@ -400,7 +404,10 @@ fn input_path(inputs: &[Tree]) -> Result<dt::Path, String> {
 pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
     use NodeKind::*;
     cancelled(cancel)?;
-    if inputs.len() != node.kind.spec().inputs.len() {
+    // Keep the former two-input public adapter contract for PruneTree.
+    // The graph evaluator always supplies the new third input (default 0).
+    let legacy_prune = node.kind == PruneTree && inputs.len() == 2;
+    if inputs.len() != node.kind.spec().inputs.len() && !legacy_prune {
         return Err("入力数が一致しません。".into());
     }
     for (spec, input) in node.kind.spec().inputs.iter().zip(inputs) {
@@ -415,8 +422,21 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
         TrimTree => dt::trim(t, first(inputs, 1)? as usize),
         PruneTree => {
             let min = first(inputs, 1)? as usize;
-            let mut out = t.clone();
-            out.branches.retain(|_, v| v.len() >= min);
+            let max = if legacy_prune {
+                0
+            } else {
+                first(inputs, 2)? as usize
+            };
+            if max != 0 && max < min {
+                return Err("最大件数は最小件数以上にしてください。".into());
+            }
+            let mut out = Tree::default();
+            for (path, values) in &t.branches {
+                cancelled(cancel)?;
+                if values.len() >= min && (max == 0 || values.len() <= max) {
+                    out.branches.insert(path.clone(), values.clone());
+                }
+            }
             Ok(out)
         }
         MergeTree => dt::merge(inputs),

@@ -394,11 +394,40 @@ impl Reader {
         // True as soon as the file can walk a product definition twice: every occurrence of a
         // component makes the reader convert the component's items again.
         let mut repeated = false;
+        // Bound diagnostic storage for hostile files, while retaining the first examples.
+        let mut unsupported_items = 0usize;
         let mut ids: Vec<&u64> = ex.entities.keys().collect();
         ids.sort();
         for &id in ids {
             let Some(e) = ex.get(id) else { continue };
             if let Some(r) = representation(e) {
+                // Only inspect shape representations, not presentation/style representations.
+                // A valid solid alongside a wireframe or another unsupported shape must not
+                // silently make the entire import appear complete.
+                if e.records.iter().any(|record| record.name.ends_with("SHAPE_REPRESENTATION")) {
+                    for item in &r.0 {
+                        let kind = ex.get(*item).map(|entity| entity.name());
+                        if !matches!(
+                            kind,
+                            Some(
+                                "MANIFOLD_SOLID_BREP"
+                                    | "BREP_WITH_VOIDS"
+                                    | "FACETED_BREP"
+                                    | "SHELL_BASED_SURFACE_MODEL"
+                                    | "MAPPED_ITEM"
+                                    | "AXIS2_PLACEMENT_3D"
+                            )
+                        ) {
+                            unsupported_items += 1;
+                            if unsupported_items <= 16 {
+                                self.warn(format!(
+                                    "shape representation #{id}: unsupported or missing item #{item} ({})",
+                                    kind.unwrap_or("undefined entity")
+                                ));
+                            }
+                        }
+                    }
+                }
                 for item in &r.0 {
                     *item_reps.entry(*item).or_default() += 1;
                     item_rep.entry(*item).or_insert(id);
@@ -448,6 +477,9 @@ impl Reader {
                 }
                 _ => {}
             }
+        }
+        if unsupported_items > 16 {
+            self.warn(format!("{} further unsupported or missing shape items", unsupported_items - 16));
         }
         for (d, r) in sdrs {
             if let Some(&pd) = pds.get(&d) {
@@ -715,13 +747,24 @@ impl Reader {
                 }
                 "MAPPED_ITEM" => {
                     let p = e.params();
-                    let (Some(map), Some(target)) = (p.get(1).and_then(Param::as_ref_id), p.get(2).and_then(Param::as_ref_id)) else { continue };
-                    let Some(me) = self.ex.get(map) else { continue };
+                    let (Some(map), Some(target)) = (p.get(1).and_then(Param::as_ref_id), p.get(2).and_then(Param::as_ref_id)) else {
+                        self.warn(format!("mapped item #{item}: missing map or target"));
+                        continue;
+                    };
+                    let Some(me) = self.ex.get(map) else {
+                        self.warn(format!("mapped item #{item}: undefined representation map #{map}"));
+                        continue;
+                    };
                     let (Some(origin), Some(mapped)) =
                         (me.params().first().and_then(Param::as_ref_id), me.params().get(1).and_then(Param::as_ref_id))
                     else {
+                        self.warn(format!("mapped item #{item}: incomplete representation map #{map}"));
                         continue;
                     };
+                    if !self.reps.contains_key(&mapped) {
+                        self.warn(format!("mapped item #{item}: missing mapped representation #{mapped}"));
+                        continue;
+                    }
                     let mu = self.units_of(mapped);
                     match (self.placement_matrix(target, u), self.placement_matrix(origin, mu)) {
                         (Ok(t), Ok(o)) => {

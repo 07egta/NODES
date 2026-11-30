@@ -63,6 +63,11 @@ pub mod limits {
     pub const MAX_TRIANGLES: usize = 600_000;
     pub const MAX_FACETED_BOOLEAN_TRIANGLES: usize = 8_192;
     pub const MAX_STEP_BYTES: usize = 64 * 1024 * 1024;
+    /// Aggregate budgets for one STEP/IGES exchange, not per-body limits.
+    pub const MAX_EXCHANGE_BODIES: usize = 1024;
+    pub const MAX_EXCHANGE_FACES: usize = 100_000;
+    pub const MAX_EXCHANGE_TRIANGLES: usize = MAX_TRIANGLES;
+    pub const MAX_EXCHANGE_VERTICES: usize = MAX_TRIANGLES * 3;
     pub const MAX_COORDINATE: f64 = 1e6;
     pub const MAX_SAMPLES: usize = 20_000;
 }
@@ -109,18 +114,20 @@ pub struct BrepValue {
     body: Body,
     preview: Arc<Mesh>,
     closed: bool,
+    native_closed: bool,
 }
 
 impl PartialEq for BrepValue {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.preview, &other.preview)
-            || (self.closed == other.closed && self.preview == other.preview)
+        self.native_closed == other.native_closed
+            && self.closed == other.closed
+            && (Arc::ptr_eq(&self.preview, &other.preview) || self.preview == other.preview)
     }
 }
 
 impl BrepValue {
     pub fn new(body: Body, stop: Stop) -> R<Self> {
-        let faces = body.face_count();
+        let faces = kernel("面の取得", stop, || Ok(body.face_count()))?;
         if faces == 0 {
             return Err(
                 "結果の形が空です。入力が重なっているか、寸法が正しいかを確認してください。".into(),
@@ -132,12 +139,18 @@ impl BrepValue {
                 limits::MAX_FACES
             ));
         }
+        let native_closed = kernel("B-rep の位相検証", stop, || {
+            Ok(sk::boolean_checked::has_closed_native_shells(&body))
+        })?;
         let preview = Arc::new(display_mesh(&body, stop)?);
-        let closed = is_watertight(&preview);
+        // Mesh-only imports retain their existing display/volume semantics. A native sheet
+        // cannot become a solid just because tessellation welded its boundary shut.
+        let closed = is_watertight(&preview) && (body.is_mesh() || native_closed);
         Ok(Self {
             body,
             preview,
             closed,
+            native_closed,
         })
     }
     pub fn body(&self) -> &Body {
@@ -148,10 +161,14 @@ impl BrepValue {
     pub fn preview(&self) -> &Arc<Mesh> {
         &self.preview
     }
-    /// Whether the mesh is watertight (every edge shared by exactly two consistently oriented
-    /// triangles): a closed solid.
+    /// Whether the display mesh is watertight and, for a native body, its shells are closed.
     pub fn is_closed(&self) -> bool {
         self.closed
+    }
+    /// Whether the native B-rep has nonempty closed shells, independent of its preview.
+    /// Does not prove surface/edge consistency or absence of self-intersection.
+    pub fn native_is_closed(&self) -> bool {
+        self.native_closed
     }
     /// Whether the display/STL mesh itself is watertight.
     pub fn mesh_is_watertight(&self) -> bool {
@@ -823,6 +840,18 @@ pub(crate) fn brep(body: Body, stop: Stop) -> R<BrepValue> {
     BrepValue::new(body, stop)
 }
 
+/// Accept a solid-making operation only if its candidate has native closed shells.
+/// The input body is never modified; no faceted substitute can satisfy this check.
+pub(crate) fn brep_solid(what: &str, body: Body, stop: Stop) -> R<BrepValue> {
+    let result = brep(body, stop)?;
+    if !result.native_is_closed() {
+        return Err(format!(
+            "{what}: B-rep のシェルが閉じていません。入力の形は変わっていません。"
+        ));
+    }
+    Ok(result)
+}
+
 pub(crate) fn first_body(what: &str, bodies: Vec<Body>, stop: Stop) -> R<BrepValue> {
     let mut iter = bodies.into_iter();
     let Some(first) = iter.next() else {
@@ -1162,14 +1191,15 @@ pub fn boolean(a: &BrepValue, b: &BrepValue, op: Bool, stop: Stop) -> R<BrepValu
         Bool::Difference => ("差（ブーリアン）", sk::BoolOp::Cut),
         Bool::Intersection => ("積（ブーリアン）", sk::BoolOp::Intersect),
     };
-    if !a.is_closed() || !b.is_closed() {
+    stopped(stop)?;
+    if !a.native_is_closed() || !b.native_is_closed() || !a.is_closed() || !b.is_closed() {
         return Err(format!(
-            "{what}: 閉じた立体どうしでのみ計算できます。開いた面は「穴をふさぐ」で閉じてください。"
+            "{what}: 閉じた B-rep 立体どうしでのみ計算できます。メッシュにはメッシュ用演算を使ってください。"
         ));
     }
     match kernel(what, stop, || sk::boolean(a.body(), b.body(), kop))? {
         Some(body) => {
-            let mut result = brep(body, stop)?;
+            let mut result = brep_solid(what, body, stop)?;
             if !result.is_closed() {
                 // The kernel may produce a valid B-rep whose trimmed faces leave gaps in
                 // the mesh, for example at the tangencies of two equal crossing cylinders.
@@ -1273,6 +1303,10 @@ pub fn chamfer(b: &BrepValue, distance: f64, only: &[usize], stop: Stop) -> R<Br
 /// Hollow a solid with walls of `thickness`, removing the face with the given number, or by
 /// default the highest face (an open box or cup). `open = None` keeps every face (a sealed void).
 pub fn shell(b: &BrepValue, thickness: f64, open: Option<usize>, stop: Stop) -> R<BrepValue> {
+    stopped(stop)?;
+    if !b.native_is_closed() {
+        return Err("シェル: 閉じた B-rep 立体を指定してください。".into());
+    }
     let t = positive("厚み", thickness)?;
     let faces = kernel("面の取得", stop, || {
         b.body().faces(tol::chord(b.body().size()))
@@ -1292,7 +1326,7 @@ pub fn shell(b: &BrepValue, thickness: f64, open: Option<usize>, stop: Stop) -> 
         })?],
     };
     match kernel("シェル", stop, || sk::shell(b.body(), &open_at, t)) {
-        Ok(body) => brep(body, stop),
+        Ok(body) => brep_solid("シェル", body, stop),
         Err(e) if e == STOPPED => Err(e),
         Err(planar) => {
             // Curved solids: take the open face away and thicken the rest inward.
@@ -1413,11 +1447,74 @@ pub fn translate(b: &BrepValue, d: P3, stop: Stop) -> R<BrepValue> {
 // STEP
 // ---------------------------------------------------------------------------------------------
 
+/// Check the complete exchange before starting expensive preview generation or writing.
+fn check_exchange_faces(faces: impl ExactSizeIterator<Item = usize>, stop: Stop) -> R<()> {
+    stopped(stop)?;
+    if faces.len() > limits::MAX_EXCHANGE_BODIES {
+        return Err(format!(
+            "交換ファイルの形状数が多すぎます（上限 {}）。",
+            limits::MAX_EXCHANGE_BODIES
+        ));
+    }
+    let mut total = 0usize;
+    for count in faces {
+        stopped(stop)?;
+        total = total.saturating_add(count);
+        if total > limits::MAX_EXCHANGE_FACES {
+            return Err(format!(
+                "交換ファイルの面数が多すぎます（上限 {}）。",
+                limits::MAX_EXCHANGE_FACES
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Bound the retained preview buffers across all imported bodies.
+#[derive(Default)]
+struct ExchangePreviewBudget {
+    triangles: usize,
+    vertices: usize,
+}
+
+impl ExchangePreviewBudget {
+    fn add(&mut self, triangles: usize, vertices: usize) -> R<()> {
+        let triangles = self.triangles.saturating_add(triangles);
+        let vertices = self.vertices.saturating_add(vertices);
+        if triangles > limits::MAX_EXCHANGE_TRIANGLES || vertices > limits::MAX_EXCHANGE_VERTICES {
+            return Err(
+                "交換ファイルの表示メッシュが大きすぎます。ファイルを分割してください。".into(),
+            );
+        }
+        self.triangles = triangles;
+        self.vertices = vertices;
+        Ok(())
+    }
+}
+
+fn finish_exchange_import(bodies: Vec<Body>, stop: Stop) -> R<Vec<BrepValue>> {
+    check_exchange_faces(bodies.iter().map(Body::face_count), stop)?;
+    let mut result = Vec::with_capacity(bodies.len());
+    let mut budget = ExchangePreviewBudget::default();
+    for body in bodies {
+        stopped(stop)?;
+        let value = brep(body, stop)?;
+        budget.add(
+            value.preview().triangles.len(),
+            value.preview().vertices.len(),
+        )?;
+        result.push(value);
+    }
+    stopped(stop)?;
+    Ok(result)
+}
+
 /// STEP AP242 text for the bodies (one part).
 pub fn step_export(bodies: &[&BrepValue], stop: Stop) -> R<String> {
     if bodies.is_empty() {
         return Err("書き出す B-rep がありません。".into());
     }
+    check_exchange_faces(bodies.iter().map(|b| b.face_count()), stop)?;
     let refs: Vec<&Body> = bodies.iter().map(|b| b.body()).collect();
     let text = kernel("STEP 書き出し", stop, || {
         sk::step_export(&refs, "NODES")
@@ -1433,13 +1530,14 @@ pub fn iges_export(bodies: &[&BrepValue], stop: Stop) -> R<String> {
     if bodies.is_empty() {
         return Err("書き出す B-rep がありません。".into());
     }
+    check_exchange_faces(bodies.iter().map(|b| b.face_count()), stop)?;
     let list: Vec<sk::ExportBody> = bodies
         .iter()
         .enumerate()
         .map(|(i, b)| sk::ExportBody {
             name: format!("Body{}", i + 1),
             body: b.body(),
-            color: None,
+            color: b.body().color(),
         })
         .collect();
     let header = sk::StepHeader {
@@ -1458,8 +1556,25 @@ pub fn iges_export(bodies: &[&BrepValue], stop: Stop) -> R<String> {
     Ok(text)
 }
 
-/// Bodies read from IGES text.
-pub fn iges_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
+// The kernel also supports best-effort import for inspection. NODES' exact CAD node
+// must instead fail closed when the importer reports discarded geometry or repairs.
+// Do not return any of the successfully read bodies if another one was lost.
+fn require_complete_exchange(import: &sk::StepImport, format: &str, stop: Stop) -> R<()> {
+    stopped(stop)?;
+    if !import.warnings.is_empty() {
+        let details = import.warnings.iter().take(8).cloned().collect::<Vec<_>>();
+        let details = details.join(" / ");
+        return Err(format!(
+            "{format} の厳密読み込みを中止しました（警告 {} 件、先頭8件まで: {details}）。不完全な形状は出力しません。",
+            import.warnings.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Exact IGES document, including names, assembly metadata, colours and source identifiers
+/// provided by the kernel. Does not build the NODES display mesh.
+pub fn iges_import_document(text: &str, stop: Stop) -> R<sk::StepImport> {
     if text.len() > limits::MAX_STEP_BYTES {
         return Err(format!(
             "IGES ファイルが大きすぎます（上限 {} MB）。",
@@ -1467,21 +1582,25 @@ pub fn iges_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
         ));
     }
     let import = kernel("IGES 読み込み", stop, || sk::iges_import(text))?;
+    require_complete_exchange(&import, "IGES", stop)?;
     if import.bodies.is_empty() {
         return Err(
             "IGES に読み込める立体がありませんでした（面だけのファイルは未対応のことがあります）。"
                 .into(),
         );
     }
-    import
-        .bodies
-        .into_iter()
-        .map(|b| brep(b.body, stop))
-        .collect()
+    Ok(import)
 }
 
-/// Bodies read from STEP text.
-pub fn step_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
+/// Bodies read from IGES text. Partial imports are rejected.
+pub fn iges_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
+    let import = iges_import_document(text, stop)?;
+    finish_exchange_import(import.bodies.into_iter().map(|b| b.body).collect(), stop)
+}
+
+/// Exact STEP document, retaining the kernel's assembly tree and import metadata.
+/// Body geometry is in millimetres and already placed in the world coordinate system.
+pub fn step_import_document(text: &str, stop: Stop) -> R<sk::StepImport> {
     if text.len() > limits::MAX_STEP_BYTES {
         return Err(format!(
             "STEP ファイルが大きすぎます（上限 {} MB）。",
@@ -1489,14 +1608,17 @@ pub fn step_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
         ));
     }
     let import = kernel("STEP 読み込み", stop, || sk::step_import(text))?;
+    require_complete_exchange(&import, "STEP", stop)?;
     if import.bodies.is_empty() {
         return Err("STEP に読み込める立体がありませんでした。".into());
     }
-    import
-        .bodies
-        .into_iter()
-        .map(|b| brep(b.body, stop))
-        .collect()
+    Ok(import)
+}
+
+/// Bodies read from STEP text. Partial imports are rejected.
+pub fn step_import(text: &str, stop: Stop) -> R<Vec<BrepValue>> {
+    let import = step_import_document(text, stop)?;
+    finish_exchange_import(import.bodies.into_iter().map(|b| b.body).collect(), stop)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1982,4 +2104,40 @@ pub fn stitch_bodies(bodies: &[Body], stop: Stop) -> R<BrepValue> {
     let refs: Vec<&Body> = bodies.iter().collect();
     let body = kernel("縫い合わせ", stop, || sk::stitch(&refs, tol::STITCH))?;
     brep(body, stop)
+}
+
+#[cfg(test)]
+mod exchange_budget_tests {
+    use super::*;
+
+    #[test]
+    fn exchange_face_budget_is_inclusive_and_overflow_safe() {
+        let go = || false;
+        assert!(check_exchange_faces([limits::MAX_EXCHANGE_FACES].into_iter(), &go).is_ok());
+        assert!(check_exchange_faces([limits::MAX_EXCHANGE_FACES, 1].into_iter(), &go).is_err());
+        assert!(check_exchange_faces([usize::MAX, 1].into_iter(), &go).is_err());
+        assert_eq!(
+            check_exchange_faces([1].into_iter(), &|| true),
+            Err(STOPPED.to_owned())
+        );
+    }
+
+    #[test]
+    fn aggregate_preview_budget_rejects_each_limit_without_mutation() {
+        let mut budget = ExchangePreviewBudget::default();
+        assert!(
+            budget
+                .add(
+                    limits::MAX_EXCHANGE_TRIANGLES,
+                    limits::MAX_EXCHANGE_VERTICES
+                )
+                .is_ok()
+        );
+        assert!(budget.add(1, 0).is_err());
+        assert!(budget.add(0, 1).is_err());
+        assert!(budget.add(usize::MAX, usize::MAX).is_err());
+        assert_eq!(budget.triangles, limits::MAX_EXCHANGE_TRIANGLES);
+        assert_eq!(budget.vertices, limits::MAX_EXCHANGE_VERTICES);
+        assert!(budget.add(0, 0).is_ok());
+    }
 }
