@@ -221,7 +221,7 @@ pub enum NodeKind {
     OverhangCheck,
     Distance,
     PointComponent,
-    /// Mesh file import (STL or OBJ, see `import.rs`). The file path is kept in `Node::script`.
+    /// Mesh file import (STL, OBJ or 3DM, see `import.rs`). The file path is kept in `Node::script`.
     ImportMesh,
     SimplifyTree,
     TrimTree,
@@ -682,6 +682,25 @@ pub enum NodeKind {
     MechArm2r,
     MechArm2rInverse,
     MechJacobian2r,
+    // Sets / Trees additions (`gh_sets`), appended.
+    SetWeave,
+    SetDispatch,
+    SetSift,
+    SetDeleteConsecutive,
+    SetClosestMember,
+    SetClosestIndex,
+    SetReplaceMembers,
+    SetCrossA,
+    SetCrossB,
+    SetMatchLength,
+    StreamFilter,
+    StreamGate,
+    TreeClean,
+    TreeReverseBranches,
+    TreePathIndex,
+    TreePathLength,
+    TreeExplodeIndex,
+    TreeMergeMany,
     // Params / Display / Mesh standard-style components (`gh_params_mesh`), appended.
     ParamInteger,
     ParamToggle,
@@ -833,6 +852,11 @@ pub enum NodeKind {
     ProjectPlane,
     ProjectAlongPlane,
     BoxMapAxisAligned,
+    ExactBlendSurface,
+    ExactMatchSurface,
+    ExactTrimByPlane,
+    ExactSeamReport,
+    ExactCurvatureMap,
     PhysSphereDrop,
     ManifoldMeshBoolean,
     // Native B-rep editing, appended.
@@ -845,6 +869,8 @@ pub enum NodeKind {
     ExactHealFace,
     ExactUntrimFace,
     ExactReverseSheet,
+    // Healing bridge, appended.
+    ExactHeal,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1363,6 +1389,24 @@ impl NodeKind {
             Self::MechArm2r,
             Self::MechArm2rInverse,
             Self::MechJacobian2r,
+            Self::SetWeave,
+            Self::SetDispatch,
+            Self::SetSift,
+            Self::SetDeleteConsecutive,
+            Self::SetClosestMember,
+            Self::SetClosestIndex,
+            Self::SetReplaceMembers,
+            Self::SetCrossA,
+            Self::SetCrossB,
+            Self::SetMatchLength,
+            Self::StreamFilter,
+            Self::StreamGate,
+            Self::TreeClean,
+            Self::TreeReverseBranches,
+            Self::TreePathIndex,
+            Self::TreePathLength,
+            Self::TreeExplodeIndex,
+            Self::TreeMergeMany,
             Self::ParamInteger,
             Self::ParamToggle,
             Self::ParamRangeSlider,
@@ -1508,6 +1552,11 @@ impl NodeKind {
             Self::ProjectPlane,
             Self::ProjectAlongPlane,
             Self::BoxMapAxisAligned,
+            Self::ExactBlendSurface,
+            Self::ExactMatchSurface,
+            Self::ExactTrimByPlane,
+            Self::ExactSeamReport,
+            Self::ExactCurvatureMap,
             Self::ExactBrepFaces,
             Self::ExactBrepVertices,
             Self::ExactBrepFaceEdges,
@@ -1517,6 +1566,7 @@ impl NodeKind {
             Self::ExactHealFace,
             Self::ExactUntrimFace,
             Self::ExactReverseSheet,
+            Self::ExactHeal,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2188,6 +2238,7 @@ impl NodeKind {
                 .or_else(|| crate::biomorph::spec(other))
                 .or_else(|| crate::gh_gaps::spec(other))
                 .or_else(|| crate::gh_gaps2::spec(other))
+                .or_else(|| crate::gh_sets::spec(other))
                 .or_else(|| crate::gh_params_mesh::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
