@@ -93,6 +93,7 @@ pub const KINDS: &[K] = &[
     K::ExactHealFace,
     K::ExactUntrimFace,
     K::ExactReverseSheet,
+    K::ExactHeal,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -247,7 +248,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactBrepBrep => spec!(
             "面どうしの交線",
-            "2 つの B-rep の面が交わる線（表示メッシュから求める近似の折れ線）。",
+            "閉じた立体は解析面上の残差を検証した近似曲線。開いた面は表示メッシュによる近似の折れ線。",
             "brep brep surface surface intersection bbx ssx 交線",
             Curve,
             [B, B2]
@@ -863,6 +864,13 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 i("outer", "外側も復元 (1=はい)", 0., 0., 1.)
             ]
         ),
+        K::ExactHeal => spec!(
+            "B-rep の修復（隙間の溶接）",
+            "開いた B-rep の、許容差以内で離れている頂点と稜線を 1 つにつなぎ（溶接）、閉じる立体にします。すでに閉じた立体はそのまま返します。溶接できる隙間がないときは、その理由を返します。",
+            "heal weld naked edge stitch repair 修復 溶接 隙間 開いた稜線",
+            Brep,
+            [B, n("tolerance", "許容差", 0.0001, 0.000001, 1., 0.0001)]
+        ),
         K::ExactReverseSheet => spec!(
             "B-rep シート法線反転",
             "開いたB-repの全ての面の向きを反転。Reverse all faces of an open B-rep; closed solids are refused.",
@@ -1132,6 +1140,7 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             num(a, 3)?,
             stop,
         )?),
+        K::ExactHeal => out(ko::heal_brep(brep(a, 0)?, num(a, 1)?, stop)?),
         K::ExactStitch => out(ko::stitch_surfaces(
             brep(a, 0)?,
             brep(a, 1)?,
@@ -1318,7 +1327,10 @@ pub fn write_step(path: &Path, node: &Node, evaluation: &Evaluation) -> Result<u
     }
     check_step_extension(path)?;
     let stop = || false;
-    let inputs = node_inputs(node, &evaluation.outputs, &stop)?;
+    let inputs: Vec<Tree> = node_inputs(node, &evaluation.outputs, &stop)?
+        .into_iter()
+        .map(std::borrow::Cow::into_owned)
+        .collect();
     let text = if is_iges(path) {
         iges_text(&inputs, &stop)?
     } else {
