@@ -744,9 +744,13 @@ pub fn run_item(
                     let w = sign * (p[across] - centre);
                     let rho = radius - w;
                     let phi = u / radius;
+                    // radius - rho * cos(phi) = radius * (1 - cos(phi)) + w * cos(phi).
+                    // The right-hand side avoids subtracting two huge, nearly equal
+                    // numbers when the angle is small and the radius is large.
+                    let half_sin = (phi / 2.).sin();
                     let mut q = p;
                     q[along] = lo + rho * phi.sin();
-                    q[across] = centre + sign * (radius - rho * phi.cos());
+                    q[across] = centre + sign * (2. * radius * half_sin * half_sin + w * phi.cos());
                     q
                 },
                 cancel,
