@@ -9,6 +9,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+/// Most items one exact-kernel node evaluates in a single run.
+const EXACT_ITEM_LIMIT: usize = 256;
+
 /// Wall-clock time spent processing one top-level node during this evaluation.
 /// Includes input/cache preparation, evaluation or retrieval, resource checks and
 /// output insertion. Cluster internals are included; graph validation is excluded.
@@ -751,8 +754,17 @@ pub(crate) fn evaluate_node(
                     dt::ItemMatches::new(&lists, item_mode, MAX_ITEMS.saturating_sub(total_items))?;
                 let mut values = Vec::new();
                 let mut args = Vec::with_capacity(lists.len());
+                let mut evaluated = 0usize;
                 while matches.next_into(&mut args) {
                     cancelled(cancel)?;
+                    // Each exact (B-rep kernel) item costs milliseconds to seconds, so a huge
+                    // list is refused up front instead of being worked through for minutes.
+                    evaluated += 1;
+                    if evaluated > EXACT_ITEM_LIMIT && crate::nurbs_nodes::is_kind(node.kind) {
+                        return Err(format!(
+                            "厳密形状ノードは1回に{EXACT_ITEM_LIMIT}件まで処理できます。入力の個数を減らしてください。"
+                        ));
+                    }
                     preflight_run(
                         node.kind,
                         &args,
