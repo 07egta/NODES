@@ -18,7 +18,6 @@ fn values(tree: &Tree) -> Vec<Value> {
 fn ids_are_snake_case_and_registered() {
     for (kind, id) in [
         (K::PointBarycentric, "point_barycentric"),
-        (K::SetWeave, "set_weave"),
         (K::BoxArray, "box_array"),
         (K::CurveCircleCircleXy, "curve_circle_circle_xy"),
         (K::MeshDeleteFaces, "mesh_delete_faces"),

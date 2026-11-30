@@ -55,7 +55,6 @@ const LIST_KINDS: &[K] = &[
     K::PointsToNumbers,
     K::NumbersToPoints,
     K::SetDisjoint,
-    K::SetWeave,
     K::MeshDeleteFaces,
     K::MeshDeleteVertices,
     K::MeshCullFaces,
@@ -147,18 +146,6 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             "disjoint sets overlap 集合 互いに素 共通部分",
             D::Number,
             [g("a", "集合 A", D::Any), g("b", "集合 B", D::Any)]
-        ),
-        K::SetWeave => node_spec!(
-            "リストを交互に結合",
-            "データ",
-            "0 と 1 のパターンを繰り返し、パターンの順にリスト 0 とリスト 1 から 1 つずつ取り出して並べます。空になったリストは飛ばします。",
-            "weave interleave pattern 交互 リスト 結合",
-            D::Any,
-            [
-                g("pattern", "取り出し順 (0 / 1)", D::Number),
-                g("stream_0", "リスト 0", D::Any),
-                g("stream_1", "リスト 1", D::Any)
-            ]
         ),
         K::BoxArray => node_spec!(
             "箱状配列 3D",
@@ -1236,7 +1223,6 @@ pub fn run_list(
             }
             Ok(vec![Value::Number(1.)])
         }
-        K::SetWeave => weave(list, other, lists.get(2).copied().unwrap_or(&[]), stop),
         K::MeshDeleteFaces | K::MeshCullFaces => {
             let mesh = mesh_of(list)?;
             too_many(mesh.triangles.len(), MAX_FACES)?;
@@ -1277,48 +1263,6 @@ fn mesh_of(list: &[Value]) -> Result<&Arc<Mesh>, String> {
         Some(Value::Mesh(m)) => Ok(m),
         _ => Err("メッシュを接続してください。".into()),
     }
-}
-
-fn weave(
-    pattern: &[Value],
-    zero: &[Value],
-    one: &[Value],
-    stop: &dyn Fn() -> bool,
-) -> Result<Vec<Value>, String> {
-    if pattern.is_empty() {
-        return Err("取り出し順のパターンが空です。0 と 1 を指定してください。".into());
-    }
-    let mut order = Vec::with_capacity(pattern.len());
-    for value in pattern {
-        match value.number()? {
-            0. => order.push(0usize),
-            1. => order.push(1usize),
-            _ => return Err("取り出し順には 0 か 1 だけを指定してください。".into()),
-        }
-    }
-    let streams = [zero, one];
-    too_many(zero.len().saturating_add(one.len()), MAX_ITEMS)?;
-    let mut taken = [0usize; 2];
-    let mut out = Vec::with_capacity(zero.len() + one.len());
-    let mut idle_passes = 0;
-    while taken[0] < zero.len() || taken[1] < one.len() {
-        cancelled(stop)?;
-        let before = out.len();
-        for &which in &order {
-            if let Some(value) = streams[which].get(taken[which]) {
-                out.push(value.clone());
-                taken[which] += 1;
-            }
-        }
-        if out.len() == before {
-            // The pattern never names the stream that still has items.
-            idle_passes += 1;
-            if idle_passes > 1 {
-                break;
-            }
-        }
-    }
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -1394,23 +1338,6 @@ mod tests {
         assert_eq!(nums(&apart), vec![1.]);
         let shared = list(K::SetDisjoint, &[vec![one(1.), one(2.)], vec![one(2.)]]).unwrap();
         assert_eq!(nums(&shared), vec![0.]);
-        let woven = list(
-            K::SetWeave,
-            &[
-                vec![one(0.), one(1.), one(1.)],
-                vec![one(10.), one(11.)],
-                vec![one(20.), one(21.), one(22.), one(23.)],
-            ],
-        )
-        .unwrap();
-        assert_eq!(nums(&woven), vec![10., 20., 21., 11., 22., 23.]);
-        // A pattern that never names the stream that still has items must stop.
-        let stuck = list(
-            K::SetWeave,
-            &[vec![one(0.)], vec![one(1.)], vec![one(2.), one(3.)]],
-        )
-        .unwrap();
-        assert!(stuck.len() <= 2);
     }
 
     #[test]
