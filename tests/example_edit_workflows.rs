@@ -88,6 +88,7 @@ example_cases! {
     (ornament_shippo_jewelry, "ornament/shippo-jewelry.morph", 0, "ratio", 0.8, 1, Curve, false),
     (ornament_weighted_cells, "ornament/weighted-cells.morph", 1, "step", 25.0, 3, Curve, false),
     (ornament_centroidal_cells, "ornament/centroidal-cells.morph", 1, "steps", 8.0, 3, Curve, false),
+    (omega08_curl_trajectory, "omega08_curl_field.morph", 3, "scale", 25.0, 5, Curve, false),
     (hollow_vessel_checks, "mesh-fabrication/hollow-vessel-check.morph", 2, "height", 132.0, 7, Mesh, false),
     (multiple_parts, "mesh-fabrication/multi-part-check.morph", 0, "width", 24.0, 3, Mesh, true),
     (rounded_box, "mesh-fabrication/rounded-box.morph", 0, "width", 60.0, 3, Mesh, true),
