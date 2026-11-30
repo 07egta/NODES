@@ -1766,12 +1766,9 @@ dependencies = [
  "bytemuck",
  "eframe",
  "image",
-
- "miniz_oxide 0.9.1",
-=======
  "manifold-rust",
+ "miniz_oxide 0.9.1",
  "rapier3d-f64",
->>>>>>> origin/main
  "rhai",
  "serde",
  "serde_json",
