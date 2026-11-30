@@ -1246,7 +1246,8 @@ impl Viewport {
                         .extend_from_slice(&[base, base + 1, base + 2]);
                 }
             }
-            if !raster_on {
+            // Raster picking reads the owner buffer; test helpers still need the triangles.
+            if !raster_on || cfg!(test) {
                 triangles.push(PickTriangle {
                     p,
                     node_id: triangle.node_id,
