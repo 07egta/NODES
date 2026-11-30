@@ -221,7 +221,7 @@ pub enum NodeKind {
     OverhangCheck,
     Distance,
     PointComponent,
-    /// Mesh file import (STL or OBJ, see `import.rs`). The file path is kept in `Node::script`.
+    /// Mesh file import (STL, OBJ or 3DM, see `import.rs`). The file path is kept in `Node::script`.
     ImportMesh,
     SimplifyTree,
     TrimTree,
@@ -682,6 +682,25 @@ pub enum NodeKind {
     MechArm2r,
     MechArm2rInverse,
     MechJacobian2r,
+    // Sets / Trees additions (`gh_sets`), appended.
+    SetWeave,
+    SetDispatch,
+    SetSift,
+    SetDeleteConsecutive,
+    SetClosestMember,
+    SetClosestIndex,
+    SetReplaceMembers,
+    SetCrossA,
+    SetCrossB,
+    SetMatchLength,
+    StreamFilter,
+    StreamGate,
+    TreeClean,
+    TreeReverseBranches,
+    TreePathIndex,
+    TreePathLength,
+    TreeExplodeIndex,
+    TreeMergeMany,
     // Params / Display / Mesh standard-style components (`gh_params_mesh`), appended.
     ParamInteger,
     ParamToggle,
@@ -787,6 +806,34 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Deterministic time, sunlight and view components (append-only IDs).
+    DateFromYmd,
+    DateFromYearDay,
+    DateDissect,
+    TimeFromHms,
+    TimeDissect,
+    TimeFromHours,
+    TimeFromDays,
+    CombineDateTime,
+    OffsetDateTime,
+    ElapsedTime,
+    FrameTime,
+    FramePulse,
+    AnimationEase,
+    AnimationKeyframe,
+    MotionVelocity,
+    MotionAcceleration,
+    MotionTrajectory,
+    SolarAzimuth,
+    SolarAltitude,
+    SolarDirection,
+    SolarDailyPath,
+    SolarAnalemma,
+    SolarDaylightHours,
+    SolarShadowPoint,
+    CameraDirection,
+    CameraParallelPoint,
+    CameraPerspectivePoint,
     // Advanced solid editing (kernel evolution omega 07).
     ExactFilletG2,
     ExactFilletChord,
@@ -805,6 +852,11 @@ pub enum NodeKind {
     ProjectPlane,
     ProjectAlongPlane,
     BoxMapAxisAligned,
+    ExactBlendSurface,
+    ExactMatchSurface,
+    ExactTrimByPlane,
+    ExactSeamReport,
+    ExactCurvatureMap,
     PhysSphereDrop,
     ManifoldMeshBoolean,
     // Native B-rep editing, appended.
@@ -820,6 +872,8 @@ pub enum NodeKind {
     // Mass properties, appended.
     ExactArea,
     ExactCentroid,
+    // Healing bridge, appended.
+    ExactHeal,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1338,6 +1392,24 @@ impl NodeKind {
             Self::MechArm2r,
             Self::MechArm2rInverse,
             Self::MechJacobian2r,
+            Self::SetWeave,
+            Self::SetDispatch,
+            Self::SetSift,
+            Self::SetDeleteConsecutive,
+            Self::SetClosestMember,
+            Self::SetClosestIndex,
+            Self::SetReplaceMembers,
+            Self::SetCrossA,
+            Self::SetCrossB,
+            Self::SetMatchLength,
+            Self::StreamFilter,
+            Self::StreamGate,
+            Self::TreeClean,
+            Self::TreeReverseBranches,
+            Self::TreePathIndex,
+            Self::TreePathLength,
+            Self::TreeExplodeIndex,
+            Self::TreeMergeMany,
             Self::ParamInteger,
             Self::ParamToggle,
             Self::ParamRangeSlider,
@@ -1440,6 +1512,33 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::DateFromYmd,
+            Self::DateFromYearDay,
+            Self::DateDissect,
+            Self::TimeFromHms,
+            Self::TimeDissect,
+            Self::TimeFromHours,
+            Self::TimeFromDays,
+            Self::CombineDateTime,
+            Self::OffsetDateTime,
+            Self::ElapsedTime,
+            Self::FrameTime,
+            Self::FramePulse,
+            Self::AnimationEase,
+            Self::AnimationKeyframe,
+            Self::MotionVelocity,
+            Self::MotionAcceleration,
+            Self::MotionTrajectory,
+            Self::SolarAzimuth,
+            Self::SolarAltitude,
+            Self::SolarDirection,
+            Self::SolarDailyPath,
+            Self::SolarAnalemma,
+            Self::SolarDaylightHours,
+            Self::SolarShadowPoint,
+            Self::CameraDirection,
+            Self::CameraParallelPoint,
+            Self::CameraPerspectivePoint,
             Self::ExactFilletG2,
             Self::ExactFilletChord,
             Self::ExactFilletEach,
@@ -1456,6 +1555,11 @@ impl NodeKind {
             Self::ProjectPlane,
             Self::ProjectAlongPlane,
             Self::BoxMapAxisAligned,
+            Self::ExactBlendSurface,
+            Self::ExactMatchSurface,
+            Self::ExactTrimByPlane,
+            Self::ExactSeamReport,
+            Self::ExactCurvatureMap,
             Self::ExactBrepFaces,
             Self::ExactBrepVertices,
             Self::ExactBrepFaceEdges,
@@ -1467,6 +1571,7 @@ impl NodeKind {
             Self::ExactReverseSheet,
             Self::ExactArea,
             Self::ExactCentroid,
+            Self::ExactHeal,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2138,9 +2243,11 @@ impl NodeKind {
                 .or_else(|| crate::biomorph::spec(other))
                 .or_else(|| crate::gh_gaps::spec(other))
                 .or_else(|| crate::gh_gaps2::spec(other))
+                .or_else(|| crate::gh_sets::spec(other))
                 .or_else(|| crate::gh_params_mesh::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
+                .or_else(|| crate::time_view_nodes::spec(other))
                 .or_else(|| {
                     crate::generative::is_kind(other).then(|| crate::generative::spec(other))
                 })
