@@ -306,7 +306,7 @@ impl NodesApp {
         let ui_scale = if screenshot.is_some() {
             1.
         } else {
-            ui_polish::load_ui_scale()
+            ui_polish::load_ui_scale(&settings)
         };
         cc.egui_ctx.set_zoom_factor(ui_scale);
         // The demo project is only built when no project was opened successfully.

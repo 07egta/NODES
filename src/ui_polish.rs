@@ -529,8 +529,9 @@ fn parse_ui_scale(value: &str) -> Option<f32> {
     UI_SCALE_RANGE.contains(&scale).then_some(scale)
 }
 
-pub fn load_ui_scale() -> f32 {
-    read_setting("ui_scale")
+pub fn load_ui_scale(settings: &SettingsSnapshot) -> f32 {
+    settings
+        .get("ui_scale")
         .as_deref()
         .and_then(parse_ui_scale)
         .unwrap_or(1.)
