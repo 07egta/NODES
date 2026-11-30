@@ -463,8 +463,9 @@ impl Viewport {
             cage_used = overlay.interact(&response, ctrl, shift, &view, &mut self.cage_events);
         }
         let cage_drag = self.cage_overlay.is_some() && ctrl;
-        if response.dragged_by(PointerButton::Middle)
-            || (shift && response.dragged_by(PointerButton::Primary))
+        if !cage_used
+            && (response.dragged_by(PointerButton::Middle)
+                || (shift && response.dragged_by(PointerButton::Primary)))
         {
             let camera = self.camera(rect);
             self.target = add(
@@ -474,7 +475,7 @@ impl Viewport {
                     mul(camera.up, f64::from(delta.y) / camera.scale),
                 ),
             );
-        } else if response.dragged_by(PointerButton::Primary) && !cage_drag {
+        } else if !cage_used && response.dragged_by(PointerButton::Primary) && !cage_drag {
             self.yaw -= f64::from(delta.x) * 0.008;
             self.pitch = (self.pitch + f64::from(delta.y) * 0.008).clamp(-1.54, 1.54);
         }
