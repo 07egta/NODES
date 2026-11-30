@@ -10,7 +10,8 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: '17 * * * *'
+    # Five-minute fallback; events still trigger immediately when runners are available.
+    - cron: '2-57/5 * * * *'
   workflow_dispatch:
     inputs:
       dry_run:

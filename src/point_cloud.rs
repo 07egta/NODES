@@ -93,8 +93,14 @@ fn distance2(a: Point, b: Point) -> f64 {
 }
 
 /// Balanced implicit KD tree. Index ties are resolved by original input order.
+///
+/// Each node splits along the axis with the widest extent of its own points
+/// (lowest axis wins a tie), so planar and elongated clouds are not split
+/// along a useless axis. The axis is kept per node; the answer is still the
+/// exact nearest point, with the lowest original index on equal distances.
 pub struct KdTree {
     points: Vec<(Point, usize)>,
+    axes: Vec<u8>,
 }
 
 impl KdTree {
@@ -108,25 +114,54 @@ impl KdTree {
             check(p)?;
             entries.push((p, i));
         }
-        Self::build(&mut entries, 0, stop)?;
-        Ok(Self { points: entries })
+        let mut axes = vec![0u8; entries.len()];
+        Self::build(&mut entries, &mut axes, stop)?;
+        Ok(Self {
+            points: entries,
+            axes,
+        })
+    }
+
+    /// Axis (0..3) along which the points spread the most; the lowest axis on ties.
+    fn widest_axis(entries: &[(Point, usize)]) -> usize {
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for (p, _) in entries {
+            for axis in 0..3 {
+                lo[axis] = lo[axis].min(p[axis]);
+                hi[axis] = hi[axis].max(p[axis]);
+            }
+        }
+        let mut best = 0;
+        for axis in 1..3 {
+            if hi[axis] - lo[axis] > hi[best] - lo[best] {
+                best = axis;
+            }
+        }
+        best
     }
 
     fn build(
         entries: &mut [(Point, usize)],
-        axis: usize,
+        axes: &mut [u8],
         stop: &dyn Fn() -> bool,
     ) -> Result<(), String> {
         if entries.len() <= 1 {
             return Ok(());
         }
         tick(0, stop)?;
+        let axis = Self::widest_axis(entries);
         let mid = entries.len() / 2;
         let (left, _, right) = entries.select_nth_unstable_by(mid, |a, b| {
             a.0[axis].total_cmp(&b.0[axis]).then(a.1.cmp(&b.1))
         });
-        Self::build(left, (axis + 1) % 3, stop)?;
-        Self::build(right, (axis + 1) % 3, stop)
+        let (left_axes, rest) = axes.split_at_mut(mid);
+        let Some((mid_axis, right_axes)) = rest.split_first_mut() else {
+            return Ok(());
+        };
+        *mid_axis = axis as u8;
+        Self::build(left, left_axes, stop)?;
+        Self::build(right, right_axes, stop)
     }
 
     /// Returns original index and Euclidean distance. Empty input returns None.
@@ -139,14 +174,21 @@ impl KdTree {
         tick(0, stop)?;
         let mut best = None;
         let mut visits = 0;
-        Self::search(&self.points, query, 0, &mut best, &mut visits, stop)?;
+        Self::search(
+            &self.points,
+            &self.axes,
+            query,
+            &mut best,
+            &mut visits,
+            stop,
+        )?;
         Ok(best.map(|(i, d): (usize, f64)| (i, d.sqrt())))
     }
 
     fn search(
         entries: &[(Point, usize)],
+        axes: &[u8],
         query: Point,
-        axis: usize,
         best: &mut Option<(usize, f64)>,
         visits: &mut usize,
         stop: &dyn Fn() -> bool,
@@ -158,20 +200,26 @@ impl KdTree {
         *visits += 1;
         let mid = entries.len() / 2;
         let (p, i) = entries[mid];
+        let axis = usize::from(axes[mid]).min(2);
         let d = distance2(query, p);
         if best.is_none_or(|(bi, bd)| d < bd || (d == bd && i < bi)) {
             *best = Some((i, d));
         }
         let delta = query[axis] - p[axis];
-        let (near, far) = if delta < 0. {
-            (&entries[..mid], &entries[mid + 1..])
+        let ((near, near_axes), (far, far_axes)) = if delta < 0. {
+            (
+                (&entries[..mid], &axes[..mid]),
+                (&entries[mid + 1..], &axes[mid + 1..]),
+            )
         } else {
-            (&entries[mid + 1..], &entries[..mid])
+            (
+                (&entries[mid + 1..], &axes[mid + 1..]),
+                (&entries[..mid], &axes[..mid]),
+            )
         };
-        let next = (axis + 1) % 3;
-        Self::search(near, query, next, best, visits, stop)?;
+        Self::search(near, near_axes, query, best, visits, stop)?;
         if best.is_none_or(|(_, bd)| delta * delta <= bd) {
-            Self::search(far, query, next, best, visits, stop)?;
+            Self::search(far, far_axes, query, best, visits, stop)?;
         }
         Ok(())
     }
@@ -249,6 +297,43 @@ mod tests {
         let tied = KdTree::new(&[[-1., 0., 0.], [1., 0., 0.]], &|| false).unwrap();
         assert_eq!(tied.nearest([0.; 3], &|| false).unwrap(), Some((0, 1.)));
         assert!(tree.nearest([0.; 3], &|| true).is_err());
+    }
+
+    #[test]
+    fn kd_widest_axis_split_matches_brute_force_on_planar_and_line_clouds() {
+        // A flat sheet (z constant), a thin line, duplicates and a lattice with many equal distances.
+        let sheet: Vec<_> = (0..900)
+            .map(|i| [(i % 30) as f64 * 0.5, (i / 30) as f64 * 0.25, 7.])
+            .collect();
+        let line: Vec<_> = (0..500)
+            .map(|i| [0., (i % 250) as f64 * 1e-3, 0.])
+            .collect();
+        let lattice: Vec<_> = (0..216)
+            .map(|i| [(i % 6) as f64, ((i / 6) % 6) as f64, (i / 36) as f64])
+            .collect();
+        for (name, points) in [("sheet", sheet), ("line", line), ("lattice", lattice)] {
+            let tree = KdTree::new(&points, &|| false).unwrap();
+            for q in 0..120 {
+                let f = q as f64;
+                let query = [f * 0.13 - 3., f * 0.071 - 1., (f * 0.37).sin() * 9.];
+                let (expected, p) = points
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| {
+                        distance2(*a.1, query)
+                            .total_cmp(&distance2(*b.1, query))
+                            .then(a.0.cmp(&b.0))
+                    })
+                    .unwrap();
+                let (actual, d) = tree.nearest(query, &|| false).unwrap().unwrap();
+                assert_eq!(actual, expected, "{name} query {q}");
+                assert_eq!(d, distance2(*p, query).sqrt(), "{name} query {q}");
+            }
+        }
+        let one = KdTree::new(&[[1., 2., 3.]], &|| false).unwrap();
+        assert_eq!(one.nearest([1., 2., 3.], &|| false).unwrap(), Some((0, 0.)));
+        let none = KdTree::new(&[], &|| false).unwrap();
+        assert_eq!(none.nearest([0.; 3], &|| false).unwrap(), None);
     }
 
     #[test]
