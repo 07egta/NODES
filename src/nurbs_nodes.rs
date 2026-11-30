@@ -690,7 +690,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactDeleteFace => spec!(
             "面を削除して修復",
-            "選択面を削除し、隣接する平面を延長して閉じます。修復できない場合は理由を返します。",
+            "選択面を削除し、隣接する平面を延長して閉じます。修復できない場合は理由を返します。旧「B-rep 面削除・修復」も同じ処理です。",
             "delete face heal defeature direct editing 面削除 修復",
             Brep,
             [B, i("face", "面番号", 0., 0., 1e5)]
@@ -773,9 +773,9 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             [B, i("face", "面番号", 0., 0., 19999.)]
         ),
         K::ExactHealFace => spec!(
-            "B-rep 面削除・修復",
-            "指定面を削除し隣接平面で修復。Delete a face and heal with planar neighbors; unsupported geometry errors.",
-            "brep delete face heal planar 修復 面 削除",
+            "B-rep 面削除・修復（旧）",
+            "「面を削除して修復」と同じ処理をする旧ノードです。保存済みのファイルを壊さないために残しています。新しく使うときは「面を削除して修復」を選んでください。",
+            "brep delete face heal planar 修復 面 削除 旧 alias",
             Brep,
             [B, i("face", "面番号", 0., 0., 19999.)]
         ),
