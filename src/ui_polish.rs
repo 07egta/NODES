@@ -410,7 +410,8 @@ impl Recent {
     }
 
     pub fn load_frequency(&mut self, settings: &SettingsSnapshot) {
-        self.frequency = settings.get("node_usage")
+        self.frequency = settings
+            .get("node_usage")
             .and_then(|s| serde_json::from_str::<BTreeMap<NodeKind, u32>>(&s).ok())
             .unwrap_or_default()
             .into_iter()
