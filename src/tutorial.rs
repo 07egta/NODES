@@ -68,8 +68,8 @@ pub struct Tutorial {
 
 impl Tutorial {
     /// Active on the first launch only (and never when a file or screenshot was requested).
-    pub fn first_run(allowed: bool) -> Self {
-        let done = ui_polish::read_setting(SETTING_KEY).is_some_and(|v| v == "done");
+    pub fn first_run_from(allowed: bool, settings: &ui_polish::SettingsSnapshot) -> Self {
+        let done = settings.get(SETTING_KEY).is_some_and(|v| v == "done");
         Self {
             active: allowed && !done,
             step: 0,

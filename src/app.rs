@@ -51,43 +51,47 @@ impl Worker {
         let (results, receiver) = latest_channel::channel::<ComputeResult>();
         let latest = Arc::new(AtomicU64::new(0));
         let revision = latest.clone();
-        std::thread::spawn(move || {
-            let mut evaluator = Evaluator::default();
-            while let Ok(request) = requests.recv() {
-                if revision.load(Ordering::Relaxed) != request.revision {
-                    continue;
-                }
-                let result = evaluator.evaluate(&request.graph, &|| {
-                    revision.load(Ordering::Relaxed) != request.revision
-                });
-                if !result.cancelled && revision.load(Ordering::Relaxed) == request.revision {
-                    // Derive diagnostics once from the matching graph snapshot, away
-                    // from the UI thread. Stop obsolete analysis so a newer edit can
-                    // reach the evaluator without waiting for the whole report.
-                    let Some(diagnostics) =
-                        diagnostics::diagnose_cancellable(&request.graph, &result, || {
-                            revision.load(Ordering::Relaxed) != request.revision
-                        })
-                    else {
-                        continue;
-                    };
+        // If the OS refuses the thread, the sender fails on the first request and the
+        // app reports the stopped worker instead of panicking at startup.
+        let _ = std::thread::Builder::new()
+            .name("nodes-evaluator".into())
+            .spawn(move || {
+                let mut evaluator = Evaluator::default();
+                while let Ok(request) = requests.recv() {
                     if revision.load(Ordering::Relaxed) != request.revision {
                         continue;
                     }
-                    if results
-                        .send(ComputeResult {
-                            revision: request.revision,
-                            evaluation: result,
-                            diagnostics,
-                        })
-                        .is_err()
-                    {
-                        break;
+                    let result = evaluator.evaluate(&request.graph, &|| {
+                        revision.load(Ordering::Relaxed) != request.revision
+                    });
+                    if !result.cancelled && revision.load(Ordering::Relaxed) == request.revision {
+                        // Derive diagnostics once from the matching graph snapshot, away
+                        // from the UI thread. Stop obsolete analysis so a newer edit can
+                        // reach the evaluator without waiting for the whole report.
+                        let Some(diagnostics) =
+                            diagnostics::diagnose_cancellable(&request.graph, &result, || {
+                                revision.load(Ordering::Relaxed) != request.revision
+                            })
+                        else {
+                            continue;
+                        };
+                        if revision.load(Ordering::Relaxed) != request.revision {
+                            continue;
+                        }
+                        if results
+                            .send(ComputeResult {
+                                revision: request.revision,
+                                evaluation: result,
+                                diagnostics,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        ctx.request_repaint();
                     }
-                    ctx.request_repaint();
                 }
-            }
-        });
+            });
         Self {
             sender,
             receiver,
@@ -214,6 +218,8 @@ pub struct NodesApp {
     revision: u64,
     result_revision: u64,
     pending_compute: bool,
+    /// The evaluator thread is gone; nothing can be recomputed until restart.
+    worker_failed: bool,
     last_submit: Instant,
     file_path: Option<PathBuf>,
     file_picker: Option<FilePicker>,
@@ -293,20 +299,24 @@ impl NodesApp {
         open_file: Option<PathBuf>,
         screenshot: Option<PathBuf>,
     ) -> Self {
-        let theme_mode = ui_polish::load_theme();
+        // One read of the settings file for everything the constructor needs.
+        let settings = ui_polish::SettingsSnapshot::load();
+        let theme_mode = ui_polish::load_theme_from(&settings);
         theme::configure(&cc.egui_ctx, theme_mode);
-        let mut project = templates::create(0);
+        // The demo project is only built when no project was opened successfully.
+        let mut opened = None;
         let mut file_path = None;
         let mut initial_error = None;
         if let Some(path) = open_file {
             match persistence::load(&path) {
                 Ok(p) => {
-                    project = p;
+                    opened = Some(p);
                     file_path = Some(path)
                 }
                 Err(e) => initial_error = Some(e),
             }
         }
+        let project = opened.unwrap_or_else(|| templates::create(0));
         let mut canvas = GraphCanvas::default();
         canvas.fit_requested = file_path.is_none() || screenshot.is_some();
         if let Some(n) = project
@@ -331,19 +341,21 @@ impl NodesApp {
         } else {
             Vec::new()
         };
-        let (mut favorites, saved_recent) = node_shelf::load_lists();
+        let (mut favorites, saved_recent) = node_shelf::load_lists_from(&settings);
         let loaded_favorites = ui_polish::load_favorites();
         for kind in &loaded_favorites {
             if !favorites.contains(kind) {
                 favorites.push(*kind);
             }
         }
-        let recent = node_shelf::recent_from_saved(&saved_recent);
+        let mut recent = node_shelf::recent_from_saved(&saved_recent);
+        recent.load_frequency();
         let show_tutorial = file_path.is_none() && screenshot.is_none();
         let workspace_mode = if screenshot.is_some() {
             WorkspaceMode::Advanced
         } else {
-            ui_polish::read_setting("workspace_mode")
+            settings
+                .get("workspace_mode")
                 .as_deref()
                 .and_then(WorkspaceMode::from_key)
                 .unwrap_or(WorkspaceMode::Advanced)
@@ -351,7 +363,7 @@ impl NodesApp {
         let layout = if screenshot.is_some() {
             (true, true, true)
         } else {
-            Self::load_workspace_layout(workspace_mode)
+            Self::workspace_layout_from(&settings, workspace_mode)
         };
         let mut app = Self {
             edits: EditTracker::new(&project),
@@ -368,6 +380,7 @@ impl NodesApp {
             revision: 0,
             result_revision: u64::MAX,
             pending_compute: true,
+            worker_failed: false,
             last_submit: Instant::now() - Duration::from_secs(1),
             file_path,
             file_picker: None,
@@ -420,9 +433,9 @@ impl NodesApp {
             theme_mode,
             shelf: node_shelf::Shelf::new(favorites.clone()),
             saved_lists: (favorites, saved_recent),
-            tutorial: crate::tutorial::Tutorial::first_run(show_tutorial),
+            tutorial: crate::tutorial::Tutorial::first_run_from(show_tutorial, &settings),
         };
-        app.canvas.hide_grid = ui_polish::read_setting("grid").is_some_and(|v| v == "off");
+        app.canvas.hide_grid = settings.get("grid").is_some_and(|v| v == "off");
         if let Some(e) = initial_error {
             app.notify(e, true);
         }
@@ -432,20 +445,34 @@ impl NodesApp {
         self.toast = Some((message.into(), error, Instant::now()));
     }
     fn stale(&self) -> bool {
-        self.result_revision != self.revision || self.pending_compute
+        self.worker_failed || self.result_revision != self.revision || self.pending_compute
     }
     fn queue_compute(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.worker.latest.store(self.revision, Ordering::Relaxed);
-        self.pending_compute = true;
+        self.pending_compute = !self.worker_failed;
     }
     fn compute_tick(&mut self, ctx: &egui::Context) {
-        while let Ok(result) = self.worker.receiver.try_recv() {
-            if result.revision == self.revision {
-                self.result_revision = result.revision;
-                self.evaluation = Some(result.evaluation);
-                self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
-                self.diagnostics = Some(result.diagnostics);
+        if self.worker_failed {
+            return;
+        }
+        loop {
+            match self.worker.receiver.try_recv() {
+                Ok(result) => {
+                    if result.revision == self.revision {
+                        self.result_revision = result.revision;
+                        self.evaluation = Some(result.evaluation);
+                        self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
+                        self.diagnostics = Some(result.diagnostics);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                // The evaluator thread is gone for good (e.g. a node panicked).
+                // Do not keep a spinner running or retry every frame.
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.mark_worker_failed();
+                    return;
+                }
             }
         }
         if self.pending_compute && self.last_submit.elapsed() >= Duration::from_millis(35) {
@@ -462,15 +489,21 @@ impl NodesApp {
                 self.pending_compute = false;
                 self.last_submit = Instant::now();
             } else {
-                self.notify(
-                    "計算スレッドが停止しました。作品を保存して再起動してください。",
-                    true,
-                );
+                self.mark_worker_failed();
+                return;
             }
         }
         if self.stale() {
             ctx.request_repaint_after(Duration::from_millis(40));
         }
+    }
+    fn mark_worker_failed(&mut self) {
+        self.worker_failed = true;
+        self.pending_compute = false;
+        self.notify(
+            "計算スレッドが停止しました。作品を保存して再起動してください。",
+            true,
+        );
     }
     /// The G-code job a node produced, once the evaluation is up to date.
     fn gcode_node_job(&self, id: NodeId) -> Result<Arc<nodes::gcode_job::GcodeJob>, String> {
@@ -943,7 +976,10 @@ impl NodesApp {
                         let _ = self.project.graph.connect(source, id, port.key);
                     }
                 }
-                self.recent.push(kind);
+                self.recent.record(kind);
+                if let Err(e) = self.recent.save_frequency() {
+                    self.notify(e, true);
+                }
                 self.last_added_kind = Some(kind);
                 self.canvas.select_only(id);
                 self.palette_open = false;
@@ -991,7 +1027,10 @@ impl NodesApp {
     fn add_suggestion(&mut self, source: NodeId, kind: NodeKind) {
         match node_shelf::add_suggested(&mut self.project.graph, source, kind) {
             Ok(id) => {
-                self.recent.push(kind);
+                self.recent.record(kind);
+                if let Err(e) = self.recent.save_frequency() {
+                    self.notify(e, true);
+                }
                 self.last_added_kind = Some(kind);
                 self.canvas.select_only(id);
                 self.notify(
@@ -1006,7 +1045,10 @@ impl NodesApp {
     fn add_node_at(&mut self, kind: NodeKind, at: [f32; 2]) {
         match self.project.graph.add(kind, at) {
             Ok(id) => {
-                self.recent.push(kind);
+                self.recent.record(kind);
+                if let Err(e) = self.recent.save_frequency() {
+                    self.notify(e, true);
+                }
                 self.last_added_kind = Some(kind);
                 self.canvas.select_only(id);
                 self.notify(format!("「{}」を配置しました", kind.spec().label), false);
@@ -1419,8 +1461,15 @@ impl NodesApp {
         }
     }
     fn load_workspace_layout(mode: WorkspaceMode) -> (bool, bool, bool) {
+        Self::workspace_layout_from(&ui_polish::SettingsSnapshot::load(), mode)
+    }
+    fn workspace_layout_from(
+        settings: &ui_polish::SettingsSnapshot,
+        mode: WorkspaceMode,
+    ) -> (bool, bool, bool) {
         let defaults = mode.panels();
-        ui_polish::read_setting(&format!("workspace_{}", mode.key()))
+        settings
+            .get(&format!("workspace_{}", mode.key()))
             .as_deref()
             .and_then(parse_workspace_layout)
             .unwrap_or((defaults.0, defaults.1, mode != WorkspaceMode::Presentation))
@@ -1864,6 +1913,8 @@ impl NodesApp {
                         .on_hover_text("★をつけたノードだけ表示");
                     ui.selectable_value(&mut self.library_filter, 2, "最近")
                         .on_hover_text("最近使ったノードだけ表示");
+                    ui.selectable_value(&mut self.library_filter, 3, "よく使う")
+                        .on_hover_text("追加回数が多い順に表示");
                 });
                 ui.horizontal_wrapped(|ui| {
                     for purpose in LibraryPurpose::ALL {
@@ -1892,7 +1943,9 @@ impl NodesApp {
                     };
                     base.sort_by_key(|kind| kind.spec().category != primary_category);
                 }
-                let ordered = if self.search.trim().is_empty() && self.library_filter != 2 {
+                let ordered = if self.library_filter == 3 {
+                    ui_polish::rank_frequent(&base, &self.search, &self.recent)
+                } else if self.search.trim().is_empty() && self.library_filter != 2 {
                     base
                 } else {
                     ui_polish::rank(&base, &self.search, &self.recent, None)
@@ -1920,6 +1973,7 @@ impl NodesApp {
                         let spec = kind.spec();
                         if self.search.trim().is_empty()
                             && self.library_filter != 2
+                            && self.library_filter != 3
                             && last != spec.category
                         {
                             ui.add_space(5.);
@@ -1986,7 +2040,9 @@ impl NodesApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if self.stale() {
+                    if self.worker_failed {
+                        ui.colored_label(theme::error(), "計算停止 · 保存して再起動してください");
+                    } else if self.stale() {
                         ui.spinner();
                         ui.label(theme::small("計算中…"))
                             .on_hover_text("つなぐ・数値を変えると自動で計算し直します");
