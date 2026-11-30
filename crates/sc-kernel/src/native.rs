@@ -47,6 +47,29 @@ fn invalid(detail: impl std::fmt::Display) -> KernelError {
 }
 
 impl Body {
+    /// Read-only topology snapshot using the existing checked native adapter.
+    /// Indices are shell-local and are not viewport selection IDs.
+    pub fn inspection_topology(&self) -> Result<(solidcraft_geom::brep::Brep, Option<f64>)> {
+        guard("inspect native B-rep", || {
+            if self.is_mesh() {
+                return Err(invalid("mesh body has no exact B-rep topology"));
+            }
+            let mut uses = 0usize;
+            for (i, face) in self.solid.face_iter().enumerate() {
+                if i >= 512 {
+                    return Err(invalid("inspector face budget (512)"));
+                }
+                for wire in face.absolute_boundaries().iter() {
+                    uses = uses.saturating_add(wire.len());
+                    if uses > 16_384 {
+                        return Err(invalid("inspector edge-use budget (16384)"));
+                    }
+                }
+            }
+            Ok((adapter::encode(&self.solid)?, self.boundary_tol))
+        })
+    }
+
     /// Read-only portable topology and geometry for inspectors and graph consumers.
     /// Creates one snapshot from the current body; reuse its cheap clones for queries.
     /// Does not include kernel metadata, tessellation, or a solid-validity certificate.

@@ -247,3 +247,14 @@ cargo test --all-targets --locked
 | zeroize | 1.9.2 | Apache-2.0 OR MIT |
 | zeroize_derive | 1.5.0 | Apache-2.0 OR MIT |
 | zip | 9.7.3 | MIT |
+## 精密カーネル進化で参照した OSS（Cargo 依存の追加なし、確認日 2026-11-30 UTC）
+
+優先順位は ①solidcore / SMLib 系の精密 B-rep・NURBS、②Monstertruck 由来の Boolean・フィレット・修復、③curvo の曲面・可変半径フィレット、④Rhino 3DM（別担当 #350）。いずれも Cargo.toml / Cargo.lock の依存は増やしていない。許可するライセンスは MIT / Apache-2.0 / BSD / 0BSD のみ。
+
+| OSS | ライセンス | 取り込み方 | 場所・版 |
+|---|---|---|---|
+| [Monstertruck](https://github.com/virtualritz/monstertruck)（truck 派生） | Apache-2.0 | 局所 B-spline 基底（BasisWindow）の考え方を vendored truck に移植。本文は `vendor/truck-geometry/LICENSE-MONSTERTRUCK` | 上流 467ac2f、PR #287、[KERNEL_EVOLUTION_OMEGA01.md](development/KERNEL_EVOLUTION_OMEGA01.md) |
+| [solidcore](https://github.com/tangency-labs/solidcore) / NVIDIA USD BRep（SMLib） | Apache-2.0 | 監査のみ。ソースは複製しておらず、ガウス・ルジャンドル求積は独立実装（`crates/sc-geom/src/mass_quadrature.rs`）。SmIntegrator.cpp の Numerical Recipes 由来部分は移植禁止 | PR #296、[OMEGA02_SMLIB_PORT.md](development/OMEGA02_SMLIB_PORT.md) |
+| [Curvo](https://github.com/mattatz/curvo) | MIT | 曲面の最近点の比較基準のみ。コードは複製していない | PR #290、[OSS_OMEGA04_CURVO.md](development/OSS_OMEGA04_CURVO.md) |
+
+重複の扱い: `kernel_bridge.rs` / `kernel_ops.rs` に既にある機能（可変フィレット、削除面の修復付き削除、縫い合わせ、STEP/IGES 入出力）は再実装せず、足りない部分だけを橋渡し層に足す。カーネル本体を変えた場合は [SOLIDCRAFT_CHANGES.md](SOLIDCRAFT_CHANGES.md) に記録する。
