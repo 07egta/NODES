@@ -126,7 +126,11 @@ pub fn weighted_points(points: &[Vec3], weights: &[f64]) -> SplineResult<Vec<HPo
         return invalid("weights must be positive numbers");
     }
     let weighted: Vec<_> = points.iter().zip(weights).map(|(p, w)| HPoint::weighted(*p, *w)).collect();
-    if weighted.iter().zip(points).any(|(h, p)| !h.is_finite() || (p.x != 0.0 && h.x == 0.0) || (p.y != 0.0 && h.y == 0.0) || (p.z != 0.0 && h.z == 0.0)) {
+    if weighted
+        .iter()
+        .zip(points)
+        .any(|(h, p)| !h.is_finite() || (p.x != 0.0 && h.x == 0.0) || (p.y != 0.0 && h.y == 0.0) || (p.z != 0.0 && h.z == 0.0))
+    {
         return invalid("weighted control coordinates overflow");
     }
     Ok(weighted)
