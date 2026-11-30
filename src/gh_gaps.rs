@@ -30,6 +30,11 @@ pub fn is_kind(kind: NodeKind) -> bool {
             | CurveExplode
             | RotateDirection
             | ProjectToZ
+            | OrientFrames
+            | OrientDirectionAtPoints
+            | ProjectPlane
+            | ProjectAlongPlane
+            | BoxMapAxisAligned
     )
 }
 
@@ -209,6 +214,75 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
                 n("z", "高さ Z", 0., -BIG, BIG, 0.1)
             ]
         ),
+        OrientFrames => node_spec!(
+            "座標系に合わせる",
+            "変形",
+            "元と先の原点・X方向・Y方向から右手座標系を作り、形状を剛体変換します。方向は XYZ の点として指定します。",
+            "orient plane frame coordinate basis 座標系 配置 向き",
+            DataType::Geometry,
+            [
+                g("geometry", "形状", DataType::Geometry),
+                g("from", "元の原点", DataType::Point),
+                g("from_x", "元の X 方向", DataType::Point),
+                g("from_y", "元の Y 方向", DataType::Point),
+                g("to", "先の原点", DataType::Point),
+                g("to_x", "先の X 方向", DataType::Point),
+                g("to_y", "先の Y 方向", DataType::Point)
+            ]
+        ),
+        OrientDirectionAtPoints => node_spec!(
+            "点と向きに合わせる",
+            "変形",
+            "元の点を先の点へ移動し、元の方向を先の方向に合わせて回転します。方向の長さは無視します。",
+            "orient direction point vector rotate translate 点 方向 配置 回転",
+            DataType::Geometry,
+            [
+                g("geometry", "形状", DataType::Geometry),
+                g("from", "元の点", DataType::Point),
+                g("from_direction", "元の方向", DataType::Point),
+                g("to", "先の点", DataType::Point),
+                g("to_direction", "先の方向", DataType::Point)
+            ]
+        ),
+        ProjectPlane => node_spec!(
+            "任意平面へ投影",
+            "変形",
+            "原点と法線で指定した平面に垂直投影します。面積がゼロになるメッシュはエラーです。",
+            "project plane orthogonal perpendicular 平面 垂直 投影",
+            DataType::Geometry,
+            [
+                g("geometry", "形状", DataType::Geometry),
+                g("origin", "平面上の点", DataType::Point),
+                g("normal", "法線方向", DataType::Point)
+            ]
+        ),
+        ProjectAlongPlane => node_spec!(
+            "方向を指定して平面へ投影",
+            "変形",
+            "指定方向の直線に沿って平面に投影します。平面に平行な方向はエラーです。",
+            "project along direction oblique plane 斜め 方向 平面 投影",
+            DataType::Geometry,
+            [
+                g("geometry", "形状", DataType::Geometry),
+                g("origin", "平面上の点", DataType::Point),
+                g("normal", "法線方向", DataType::Point),
+                g("direction", "投影方向", DataType::Point)
+            ]
+        ),
+        BoxMapAxisAligned => node_spec!(
+            "直交箱から箱へ写す",
+            "変形",
+            "軸に平行な元の箱と先の箱をそれぞれ最小・最大の点で指定し、形状を軸別に拡大縮小して移動します。箱の外も線形に外挿します。",
+            "box mapping axis aligned bounds scale translate 箱 写像 軸別 拡大",
+            DataType::Geometry,
+            [
+                g("geometry", "形状", DataType::Geometry),
+                g("from_min", "元の最小点", DataType::Point),
+                g("from_max", "元の最大点", DataType::Point),
+                g("to_min", "先の最小点", DataType::Point),
+                g("to_max", "先の最大点", DataType::Point)
+            ]
+        ),
         _ => None,
     }
 }
@@ -300,6 +374,28 @@ fn alignment(from: [f64; 3], to: [f64; 3]) -> Result<([f64; 3], f64, f64), Strin
     let perpendicular = cross(f, helper);
     let l = length(perpendicular);
     Ok((perpendicular.map(|v| v / l), -1., 0.))
+}
+
+fn point_arg(a: &[&Value], index: usize) -> Result<[f64; 3], String> {
+    match a.get(index).copied() {
+        Some(Value::Point(p)) if crate::engine::finite_point(*p) => Ok(*p),
+        _ => Err("有限な XYZ の点または方向を接続してください。".into()),
+    }
+}
+
+fn unit(v: [f64; 3]) -> Result<[f64; 3], String> {
+    let norm = length(v);
+    if !norm.is_finite() || norm < EPS {
+        return Err("方向の長さが 0 または無効です。".into());
+    }
+    Ok(v.map(|x| x / norm))
+}
+
+/// Orthonormal right-handed frame. The Y hint chooses the orientation about X.
+fn frame(x: [f64; 3], y: [f64; 3]) -> Result<[[f64; 3]; 3], String> {
+    let x = unit(x)?;
+    let z = unit(cross(x, unit(y)?))?;
+    Ok([x, cross(z, x), z])
 }
 
 pub fn run_item(
@@ -437,6 +533,65 @@ pub fn run_item(
                 move |p| [p[0], p[1], z],
                 stop,
             )?])
+        }
+        OrientFrames => {
+            let from = point_arg(a, 1)?;
+            let source = frame(point_arg(a, 2)?, point_arg(a, 3)?)?;
+            let to = point_arg(a, 4)?;
+            let target = frame(point_arg(a, 5)?, point_arg(a, 6)?)?;
+            let transform = |p| {
+                let local = sub(p, from);
+                let q = source.map(|axis| dot(local, axis));
+                std::array::from_fn(|j| {
+                    to[j] + q[0] * target[0][j] + q[1] * target[1][j] + q[2] * target[2][j]
+                })
+            };
+            Ok(vec![map_affine_shape(shape(a)?, transform, stop)?])
+        }
+        OrientDirectionAtPoints => {
+            let from = point_arg(a, 1)?;
+            let to = point_arg(a, 3)?;
+            let (axis, cos, sin) = alignment(point_arg(a, 2)?, point_arg(a, 4)?)?;
+            let transform = |p| {
+                let local = sub(p, from);
+                let perpendicular = cross(axis, local);
+                let along = dot(axis, local) * (1. - cos);
+                std::array::from_fn(|j| {
+                    to[j] + local[j] * cos + perpendicular[j] * sin + axis[j] * along
+                })
+            };
+            Ok(vec![map_affine_shape(shape(a)?, transform, stop)?])
+        }
+        ProjectPlane | ProjectAlongPlane => {
+            let origin = point_arg(a, 1)?;
+            let normal = unit(point_arg(a, 2)?)?;
+            let direction = if kind == ProjectPlane {
+                normal
+            } else {
+                unit(point_arg(a, 3)?)?
+            };
+            let denom = dot(normal, direction);
+            if denom.abs() < EPS {
+                return Err("投影方向が平面と平行です。".into());
+            }
+            let transform = |p| {
+                let t = dot(normal, sub(origin, p)) / denom;
+                std::array::from_fn(|j| p[j] + t * direction[j])
+            };
+            Ok(vec![map_affine_shape(shape(a)?, transform, stop)?])
+        }
+        BoxMapAxisAligned => {
+            let from = point_arg(a, 1)?;
+            let from_size = sub(point_arg(a, 2)?, from);
+            let to = point_arg(a, 3)?;
+            let to_size = sub(point_arg(a, 4)?, to);
+            if from_size.iter().chain(to_size.iter()).any(|&v| v <= EPS) {
+                return Err("箱の各軸の長さを正にしてください。".into());
+            }
+            let transform = |p: [f64; 3]| {
+                std::array::from_fn(|j| to[j] + (p[j] - from[j]) / from_size[j] * to_size[j])
+            };
+            Ok(vec![map_affine_shape(shape(a)?, transform, stop)?])
         }
         _ => Err("このノードは未対応です。".into()),
     }
@@ -578,5 +733,84 @@ mod tests {
             Ok([Value::Curve(c)]) => assert!(c.points.iter().all(|p| p[2] == 1.)),
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn orient_frames_maps_source_origin_and_axes() {
+        let args = [
+            Value::Point([2., 2., 3.]),
+            Value::Point([1., 2., 3.]),
+            Value::Point([1., 0., 0.]),
+            Value::Point([0., 1., 0.]),
+            Value::Point([10., 20., 30.]),
+            Value::Point([0., 2., 0.]),
+            Value::Point([-3., 1., 0.]),
+        ];
+        assert_eq!(
+            run(NodeKind::OrientFrames, &args),
+            Ok(vec![Value::Point([10., 21., 30.])])
+        );
+        let mut bad = args;
+        bad[6] = Value::Point([0., 1., 0.]);
+        assert!(run(NodeKind::OrientFrames, &bad).is_err());
+    }
+
+    #[test]
+    fn orient_direction_at_points_handles_opposite_vectors() {
+        let args = [
+            Value::Point([2., 0., 0.]),
+            Value::Point([1., 0., 0.]),
+            Value::Point([5., 0., 0.]),
+            Value::Point([10., 0., 0.]),
+            Value::Point([-2., 0., 0.]),
+        ];
+        assert_eq!(
+            run(NodeKind::OrientDirectionAtPoints, &args),
+            Ok(vec![Value::Point([9., 0., 0.])])
+        );
+        let mut bad = args;
+        bad[2] = Value::Point([0.; 3]);
+        assert!(run(NodeKind::OrientDirectionAtPoints, &bad).is_err());
+    }
+
+    #[test]
+    fn arbitrary_plane_and_direction_projection() {
+        let mut args = [
+            Value::Point([5., 4., 3.]),
+            Value::Point([2., 0., 0.]),
+            Value::Point([2., 0., 0.]),
+            Value::Point([1., 1., 0.]),
+        ];
+        assert_eq!(
+            run(NodeKind::ProjectPlane, &args[..3]),
+            Ok(vec![Value::Point([2., 4., 3.])])
+        );
+        match run(NodeKind::ProjectAlongPlane, &args).as_deref() {
+            Ok([Value::Point(p)]) => {
+                assert!(length(sub(*p, [2., 1., 3.])) < 1e-12);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        args[3] = Value::Point([0., 1., 0.]);
+        assert!(run(NodeKind::ProjectAlongPlane, &args).is_err());
+    }
+
+    #[test]
+    fn box_map_scales_and_translates_without_clamping() {
+        let mut args = [
+            Value::Point([1., 2., 6.]),
+            Value::Point([0.; 3]),
+            Value::Point([2., 4., 4.]),
+            Value::Point([10., 20., 30.]),
+            Value::Point([14., 28., 34.]),
+        ];
+        assert_eq!(
+            run(NodeKind::BoxMapAxisAligned, &args),
+            Ok(vec![Value::Point([12., 24., 36.])])
+        );
+        args[2] = Value::Point([0., 4., 4.]);
+        assert!(run(NodeKind::BoxMapAxisAligned, &args).is_err());
+        let refs: Vec<&Value> = args.iter().collect();
+        assert!(run_item(NodeKind::BoxMapAxisAligned, &refs, &|| true).is_err());
     }
 }

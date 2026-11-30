@@ -38,12 +38,24 @@
 | `scripts/update_gh2_inventory.py` | 公開資料から対応調査用の一覧を生成。補助ツールとして維持 |
 | `scripts/validate_cli_vase.py` | CLIの外部実行と独立した出力検証。補助ツールとして維持 |
 | `scripts/build-windows.ps1` | CargoによるWindowsビルドと配布準備の補助 |
+| `scripts/windows_distribution.py` | Windows配布候補のZIPとインストーラーmanifestの生成、PE import検査（CIのbuild-only工程）。`--self-test`は標準ライブラリだけで動く |
+| `scripts/test-windows-installer.ps1` | 配布候補インストーラーの検証（インストール・更新・アンインストール・作例の保存）。CIでのみ実行 |
 | `.github/workflows/*.yml` | CI設定と短いShell/PowerShell/Pythonコマンド |
 | `src/script.rs` とCargoの `rhai` 依存 | Rust側に組み込まれた既存のユーザースクリプト機能。実行制限と互換性を維持 |
 
 Python/PowerShellは開発用であり、通常のアプリ利用の前提にはしない。Rhaiのスクリプト本文はユーザーのモデルに含まれる拡張で、NODES本体の標準ノードを他言語へ移す方針ではない。既存の `.morph` / `.morphpart` を言語方針だけを理由に書き換えたり、読み込めなくしたりしない。
 
 Windows MSVC用のC++ Build Tools・Windows SDKや、OS・描画ライブラリを使うことは、NODESの本体をC++で開発することとは別である。第三者依存やツールチェーンの内部まで「100% Rust」とは宣言しない。`licenses/` のHTML等はライセンス資料であり、Web UIではない。
+
+## 配布候補（#231の再構成, 2026-11-29）の例外
+
+`scripts/windows_distribution.py` を追加する理由と境界は次のとおり。
+
+1. 必要性: 配布候補のZIP・manifest・SHA-256を、CIの同じジョブ内で生成し、PE形式の依存関係を検査する必要がある。
+2. Rust案を採らない理由: 生成物はWindowsのビルド後に作られ、NSISやPowerShellの呼び出しと一体で動くため、別のRustツールを足すと検証の対象が増える。標準ライブラリのみの短いスクリプトに限る。
+3. 境界: NODES本体・保存形式・CLIには関与しない。入出力はファイルのみ。
+4. 実行時: 開発とCIのみ。利用者の起動・保存・インストール後の実行には不要。
+5. 影響: 配布サイズ・起動時間への影響はない。CI時間は未計測。依存は追加しない。
 
 ## 新しい例外を追加するとき
 
