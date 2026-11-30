@@ -350,3 +350,30 @@ fn path_mapper_cache_key_tracks_rule_edits_and_port_transforms() {
     );
     assert_eq!(second.cached, 1);
 }
+
+#[test]
+fn sets_and_tree_nodes_run_through_the_graph() {
+    let mut graph = Graph::default();
+    let items = graph.add(NodeKind::Series, [0., 0.]).unwrap();
+    let pattern = graph.add(NodeKind::Series, [0., 0.]).unwrap();
+    let dispatch = graph.add(NodeKind::SetDispatch, [0., 0.]).unwrap();
+    graph.node_mut(items).unwrap().params.extend([
+        ("start".into(), 1.),
+        ("step".into(), 1.),
+        ("count".into(), 4.),
+    ]);
+    graph.node_mut(pattern).unwrap().params.extend([
+        ("start".into(), 0.),
+        ("step".into(), 1.),
+        ("count".into(), 2.),
+    ]);
+    graph.connect(items, dispatch, "list").unwrap();
+    graph.connect(pattern, dispatch, "pattern").unwrap();
+    assert_eq!(eval(&graph, dispatch), numbers(&[(&[0], &[2., 4.])]));
+    graph
+        .node_mut(dispatch)
+        .unwrap()
+        .params
+        .insert("side".into(), 1.);
+    assert_eq!(eval(&graph, dispatch), numbers(&[(&[0], &[1., 3.])]));
+}

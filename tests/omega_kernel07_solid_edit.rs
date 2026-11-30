@@ -77,3 +77,28 @@ fn new_nodes_are_registered_and_list_contract_is_explicit() {
         nurbs_nodes::run_list(K::ExactFilletEach, &[&bodies, &edges, &radii], &|| false).is_err()
     );
 }
+
+#[test]
+fn legacy_heal_face_shares_the_delete_face_core() {
+    let stop: &(dyn Fn() -> bool + Sync) = &|| false;
+    let b = kb::box_solid(10., 20., 30., stop).unwrap();
+    let value = Value::Brep(Arc::new(b.clone()));
+    for face in 0..b.face_count() {
+        let index = Value::Number(face as f64);
+        let old = nodes::brep_edit_nodes::run(K::ExactHealFace, &[&value, &index], stop);
+        let new = ko::delete_face_healed(&b, face as f64, stop);
+        assert_eq!(old.is_ok(), new.is_ok(), "face {face}");
+        if let (Ok(old), Ok(new)) = (old, new) {
+            let [Value::Brep(old)] = old.as_slice() else {
+                panic!("expected one B-rep")
+            };
+            assert_eq!(old.face_count(), new.face_count());
+            assert_eq!(old.volume(), new.volume());
+        }
+    }
+    // Invalid indices stay errors through the alias.
+    for bad in [-1., 0.5, f64::NAN, 1e9] {
+        let index = Value::Number(bad);
+        assert!(nodes::brep_edit_nodes::run(K::ExactHealFace, &[&value, &index], stop).is_err());
+    }
+}

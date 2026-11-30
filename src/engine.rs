@@ -555,6 +555,9 @@ pub(crate) fn evaluate_node(
             cancel,
         );
     }
+    if crate::gh_sets::is_tree_kind(node.kind) {
+        return checked_tree(crate::gh_sets::run_tree(node, &inputs, cancel)?, cancel);
+    }
     if node.kind == NodeKind::Flatten || node.kind == NodeKind::Graft {
         let t = inputs.first().ok_or("入力がありません。")?;
         let result = if node.kind == NodeKind::Flatten {
@@ -742,6 +745,8 @@ pub(crate) fn evaluate_node(
                 crate::gh_curve_surface::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_gaps2::is_list_kind(node.kind) {
                 crate::gh_gaps2::run_list(node.kind, &lists, cancel)?
+            } else if crate::gh_sets::is_list_kind(node.kind) {
+                crate::gh_sets::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_maths::is_list_kind(node.kind) {
                 crate::gh_maths::run_list(node.kind, &lists, cancel)?
             } else if curve_list {
@@ -978,6 +983,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             crate::gh_curve_surface::run_item(k, a, cancel)
         }
         k if crate::gh_maths::is_item_kind(k) => crate::gh_maths::run_item(k, a, cancel),
+        k if crate::time_view_nodes::is_kind(k) => crate::time_view_nodes::run(k, a, cancel),
         k if crate::nurbs_nodes::is_kind(k) => crate::nurbs_nodes::run(k, a, cancel),
         k if crate::bio_patterns::is_kind(k) => crate::bio_patterns::run_item(k, a, cancel),
         k if crate::matter::is_kind(k) => crate::matter::run(k, a, cancel),
