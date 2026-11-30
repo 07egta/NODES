@@ -139,6 +139,9 @@ impl BrepValue {
                 limits::MAX_FACES
             ));
         }
+        // Keep the meshes the body makes: listing its edges or faces (picks for fillets, blends,
+        // trims) asks for the same tessellation again and reuses the one made for display.
+        let body = body.keeping_meshes();
         let native_closed = kernel("B-rep の位相検証", stop, || {
             Ok(sk::boolean_checked::has_closed_native_shells(&body))
         })?;
