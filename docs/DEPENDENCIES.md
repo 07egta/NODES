@@ -183,3 +183,39 @@ cargo check --all-targets --locked
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --all-targets --locked
 ```
+
+## PR #350 で追加した依存（確認日 2026-11-30 UTC）
+
+導入理由: Rhino .3dm のメッシュ読み込み。直接依存: cadmpeg-codec-rhino / cadmpeg-core / cadmpeg-ir =0.6.12（いずれも Apache-2.0）。以下は main に無かった新規パッケージ。
+
+ライセンスは crates.io API と `cargo metadata --locked` で確認した。GPL/LGPL/AGPLのみの依存はない（`r-efi` は既存で MIT OR Apache-2.0 OR LGPL の選択式）。デスクトップ専用でwasmは対象外。
+
+| crate | version | license |
+|---|---|---|
+| base64 | 0.23.1 | MIT OR Apache-2.0 |
+| block-buffer | 0.12.1 | MIT OR Apache-2.0 |
+| cadmpeg-codec-rhino | 0.6.12 | Apache-2.0 |
+| cadmpeg-container | 0.6.12 | Apache-2.0 |
+| cadmpeg-core | 0.6.12 | Apache-2.0 |
+| cadmpeg-ir | 0.6.12 | Apache-2.0 |
+| const-oid | 0.10.3 | Apache-2.0 OR MIT |
+| constant_time_eq | 0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
+| cpufeatures | 0.3.1 | MIT OR Apache-2.0 |
+| crypto-common | 0.2.2 | MIT OR Apache-2.0 |
+| digest | 0.11.3 | MIT OR Apache-2.0 |
+| fastrand | 2.5.0 | Apache-2.0 OR MIT |
+| hybrid-array | 0.4.15 | MIT OR Apache-2.0 |
+| nix | 0.32.0 | MIT |
+| ordered-float | 2.10.1 | MIT |
+| roxmltree | 0.21.2 | MIT OR Apache-2.0 |
+| ruzstd | 0.9.1 | MIT |
+| serde-value | 0.7.0 | MIT |
+| sha1 | 0.11.0 | MIT OR Apache-2.0 |
+| sha2 | 0.11.2 | MIT OR Apache-2.0 |
+| tempfile | 3.27.0 | MIT OR Apache-2.0 |
+| twox-hash | 2.1.5 | MIT |
+| typed-path | 0.13.0 | MIT OR Apache-2.0 |
+| typenum | 1.20.1 | MIT OR Apache-2.0 |
+| zeroize | 1.9.2 | Apache-2.0 OR MIT |
+| zeroize_derive | 1.5.0 | Apache-2.0 OR MIT |
+| zip | 9.7.3 | MIT |
