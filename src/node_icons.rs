@@ -2231,6 +2231,7 @@ pub fn paint(painter: &egui::Painter, rect: Rect, kind: NodeKind, category: &str
         .iter()
         .find(|(k, _)| *k == kind)
         .map(|(_, g)| *g)
+        .or_else(|| crate::node_icons_pm::glyph(kind))
         .or_else(|| {
             CATEGORY_GLYPHS
                 .iter()
