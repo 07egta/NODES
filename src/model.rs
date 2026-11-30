@@ -891,6 +891,9 @@ pub enum NodeKind {
     ExactHealFace,
     ExactUntrimFace,
     ExactReverseSheet,
+    // Mass properties, appended.
+    ExactArea,
+    ExactCentroid,
     // Healing bridge, appended.
     ExactHeal,
 }
@@ -1607,6 +1610,8 @@ impl NodeKind {
             Self::ExactHealFace,
             Self::ExactUntrimFace,
             Self::ExactReverseSheet,
+            Self::ExactArea,
+            Self::ExactCentroid,
             Self::ExactHeal,
         ]
     }
