@@ -183,3 +183,18 @@ cargo check --all-targets --locked
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --all-targets --locked
 ```
+
+## PR #352 で追加した依存（確認日 2026-11-30 UTC）
+
+導入理由: 閉メッシュの和・差・積（manifold-rust）。直接依存: manifold-rust =0.19.6 (Apache-2.0)。clipper2-rust は Boost Software License 1.0（寛容ライセンス。既存の clipboard-win と同じ系統）。以下は main に無かった新規パッケージ。
+
+ライセンスは crates.io API と `cargo metadata --locked` で確認した。GPL/LGPL/AGPLのみの依存はない（`r-efi` は既存で MIT OR Apache-2.0 OR LGPL の選択式）。デスクトップ専用でwasmは対象外。
+
+| crate | version | license |
+|---|---|---|
+| clipper2-rust | 1.3.0 | BSL-1.0 |
+| dashu-base | 0.5.1 | MIT OR Apache-2.0 |
+| dashu-int | 0.5.1 | MIT OR Apache-2.0 |
+| dashu-ratio | 0.5.1 | MIT OR Apache-2.0 |
+| manifold-rust | 0.19.6 | Apache-2.0 |
+| num-modular | 0.6.5 | Apache-2.0 |
