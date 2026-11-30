@@ -1420,15 +1420,15 @@ mod tests {
             true,
         );
         assert_eq!(
-            nums(&item(K::CurveShortestSegment, &[square.clone()]).unwrap()),
+            nums(&item(K::CurveShortestSegment, std::slice::from_ref(&square)).unwrap()),
             vec![4.]
         );
         assert_eq!(
-            nums(&item(K::CurveLongestSegment, &[square.clone()]).unwrap()),
+            nums(&item(K::CurveLongestSegment, std::slice::from_ref(&square)).unwrap()),
             vec![4.]
         );
         assert_eq!(
-            nums(&item(K::CurveOrientationXy, &[square.clone()]).unwrap()),
+            nums(&item(K::CurveOrientationXy, std::slice::from_ref(&square)).unwrap()),
             vec![1.]
         );
         let reversed = poly(
@@ -1440,11 +1440,11 @@ mod tests {
             vec![-1.]
         );
         assert_eq!(
-            item(K::CurvePolygonCenterVertices, &[square.clone()]).unwrap(),
+            item(K::CurvePolygonCenterVertices, std::slice::from_ref(&square)).unwrap(),
             vec![Value::Point([2., 2., 0.])]
         );
         assert_eq!(
-            item(K::CurvePolygonCenterEdges, &[square.clone()]).unwrap(),
+            item(K::CurvePolygonCenterEdges, std::slice::from_ref(&square)).unwrap(),
             vec![Value::Point([2., 2., 0.])]
         );
         let normal = item(K::CurvePlaneNormal, &[square.clone(), Value::Number(1e-6)]).unwrap();
@@ -1542,10 +1542,10 @@ mod tests {
     #[test]
     fn mesh_queries_and_edits() {
         let mesh = two_quads();
-        let ratios = nums(&item(K::MeshFaceAspectRatio, &[mesh.clone()]).unwrap());
+        let ratios = nums(&item(K::MeshFaceAspectRatio, std::slice::from_ref(&mesh)).unwrap());
         assert!(ratios.iter().all(|r| (r - 2.).abs() < 1e-9));
         // Edges 1-4 (shared by faces 0 and 3) and 0-4 (faces 0 and 1) and 1-4 ... count interior ones.
-        let interior = item(K::MeshInteriorEdges, &[mesh.clone()]).unwrap();
+        let interior = item(K::MeshInteriorEdges, std::slice::from_ref(&mesh)).unwrap();
         assert_eq!(interior.len(), 3);
         let deleted = list(
             K::MeshDeleteFaces,
