@@ -279,6 +279,34 @@ fn obj_accepts_inline_comments_on_faces() {
 }
 
 #[test]
+fn reads_and_triangulates_the_opennurbs_v7_mesh_example() {
+    use nodes::import::parse_3dm;
+
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/opennurbs/v7_my_mesh.3dm"
+    );
+    assert_eq!(format_of(Path::new("MODEL.3DM")), Some(Format::Rhino3dm));
+    let mesh = read_file(path, &no_cancel).unwrap();
+    // The public example pyramid has four triangle sides and one quad base.
+    // The base corners are duplicated in the source to carry different normals.
+    assert_eq!(mesh.vertices.len(), 9);
+    assert_eq!(mesh.triangles.len(), 6);
+    assert!(mesh.vertices.contains(&[1.0, 1.5, 5.0]));
+    for triangle in &mesh.triangles {
+        assert!(
+            triangle
+                .iter()
+                .all(|&index| (index as usize) < mesh.vertices.len())
+        );
+    }
+
+    let bytes = include_bytes!("fixtures/opennurbs/v7_my_mesh.3dm");
+    assert!(parse_3dm(b"not a mesh", &no_cancel).is_err());
+    assert!(parse_3dm(bytes, &|| true).is_err());
+}
+
+#[test]
 fn obj_accepts_a_leading_byte_order_mark() {
     let text = "\u{feff}v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
     let mesh = parse_obj(text.as_bytes(), &no_cancel).unwrap();
