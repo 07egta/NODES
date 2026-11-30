@@ -123,3 +123,60 @@ fn generative_kinds_have_stable_serialized_names_and_registry_entries() {
         assert_eq!(serde_json::from_str::<NodeKind>(&json).unwrap(), kind);
     }
 }
+
+#[test]
+fn thin_planar_cells_survive_graph_roundtrip_and_share_boundaries() {
+    let mut graph = Graph::default();
+    let grid = graph.add(NodeKind::RectGrid, [0., 0.]).unwrap();
+    let params = &mut graph.node_mut(grid).unwrap().params;
+    params.insert("nx".into(), 3.);
+    params.insert("ny".into(), 1.);
+    params.insert("dx".into(), 0.01);
+    let voronoi = graph.add(NodeKind::Voronoi2d, [200., 0.]).unwrap();
+    let power = graph.add(NodeKind::PowerDiagram2d, [200., 200.]).unwrap();
+    for id in [voronoi, power] {
+        let params = &mut graph.node_mut(id).unwrap().params;
+        params.insert("width".into(), 100000.);
+        params.insert("height".into(), 0.01);
+        graph.connect(grid, id, "points").unwrap();
+    }
+
+    let saved = serde_json::to_string(&graph).unwrap();
+    let restored: Graph = serde_json::from_str(&saved).unwrap();
+    let result = Evaluator::default().evaluate(&restored, &|| false);
+    let ordinary = result.outputs[&voronoi].as_ref().unwrap();
+    let weighted = result.outputs[&power].as_ref().unwrap();
+    assert_eq!(ordinary, weighted);
+    let values: Vec<_> = ordinary.branches.values().flatten().collect();
+    assert_eq!(values.len(), 3);
+
+    let expected = [(-50000., 0.005), (0.005, 0.015), (0.015, 50000.)];
+    let mut total = 0.;
+    for (value, (left, right)) in values.into_iter().zip(expected) {
+        let Value::Curve(curve) = value else {
+            panic!("expected a Voronoi cell");
+        };
+        assert!(curve.closed);
+        assert_eq!(curve.points.len(), 4);
+        let min_x = curve
+            .points
+            .iter()
+            .map(|p| p[0])
+            .fold(f64::INFINITY, f64::min);
+        let max_x = curve
+            .points
+            .iter()
+            .map(|p| p[0])
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!((min_x - left).abs() < 1e-9);
+        assert!((max_x - right).abs() < 1e-9);
+        assert!(
+            curve
+                .points
+                .iter()
+                .all(|p| (p[1].abs() - 0.005).abs() < 1e-12)
+        );
+        total += (max_x - min_x) * 0.01;
+    }
+    assert!((total - 1000.).abs() < 1e-8);
+}

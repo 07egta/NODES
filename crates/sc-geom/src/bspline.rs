@@ -126,7 +126,7 @@ pub fn weighted_points(points: &[Vec3], weights: &[f64]) -> SplineResult<Vec<HPo
         return invalid("weights must be positive numbers");
     }
     let weighted: Vec<_> = points.iter().zip(weights).map(|(p, w)| HPoint::weighted(*p, *w)).collect();
-    if weighted.iter().any(|h| !h.is_finite()) {
+    if weighted.iter().zip(points).any(|(h, p)| !h.is_finite() || (p.x != 0.0 && h.x == 0.0) || (p.y != 0.0 && h.y == 0.0) || (p.z != 0.0 && h.z == 0.0)) {
         return invalid("weighted control coordinates overflow");
     }
     Ok(weighted)
@@ -151,6 +151,11 @@ pub fn check_knots(knots: &[f64]) -> SplineResult<()> {
     }
     if knots.windows(2).any(|w| matches!(w, [a, b] if b < a)) {
         return invalid("knots must not decrease");
+    }
+    if let (Some(first), Some(last)) = (knots.first(), knots.last())
+        && !(last - first).is_finite()
+    {
+        return invalid("knot range exceeds finite arithmetic; reparameterize the spline");
     }
     Ok(())
 }
@@ -302,7 +307,7 @@ pub fn find_span(knots: &[f64], p: usize, n: usize, u: f64) -> Option<usize> {
         return None;
     }
     let (lo, hi) = (*knots.get(p)?, *knots.get(n)?);
-    if !lo.is_finite() || !hi.is_finite() || lo >= hi || u < lo || u > hi {
+    if !lo.is_finite() || !hi.is_finite() || lo >= hi || !(hi - lo).is_finite() || u < lo || u > hi {
         return None;
     }
     // The last non-empty span in [p, n−1] that starts at or before u: by bisection (the knots
@@ -316,7 +321,7 @@ pub fn find_span(knots: &[f64], p: usize, n: usize, u: f64) -> Option<usize> {
     while k > p && !(knots.get(k)? < knots.get(k + 1)?) {
         k -= 1;
     }
-    Some(k)
+    (knots.get(k)? < knots.get(k + 1)?).then_some(k)
 }
 
 /// Insert the knot `u` once into a B-spline with degree `p`, knots and homogeneous control
@@ -331,6 +336,9 @@ pub fn insert_knot(p: usize, knots: &[f64], ctrl: &[HPoint], u: f64) -> SplineRe
         return Err(SplineError::TooLarge("too many knots".into()));
     }
     check_knots(knots)?;
+    if ctrl.iter().any(|h| !h.is_finite()) {
+        return invalid("control points must be finite");
+    }
     let k = find_span(knots, p, n, u).ok_or_else(|| SplineError::Invalid(format!("knot {u} is outside the domain")))?;
     let kn = |i: usize| knots.get(i).copied().unwrap_or(0.0);
     let pt = |i: usize| ctrl.get(i).copied().unwrap_or(HPoint::ZERO);
@@ -345,6 +353,9 @@ pub fn insert_knot(p: usize, knots: &[f64], ctrl: &[HPoint], u: f64) -> SplineRe
             let alpha = if den > 0.0 { (u - kn(i)) / den } else { 1.0 };
             pt(i) * alpha + pt(i - 1) * (1.0 - alpha)
         });
+    }
+    if q.iter().any(|h| !h.is_finite()) {
+        return invalid("knot insertion produced a non-finite control point");
     }
     let mut nk = knots.to_vec();
     nk.insert(k + 1, u);

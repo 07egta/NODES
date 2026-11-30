@@ -52,6 +52,50 @@ fn project_roundtrip_preserves_geometry_inputs_and_view() {
 }
 
 #[test]
+fn subd_finite_crease_project_roundtrip_and_reedit() {
+    use nodes::subd::{EditOp, edits_text};
+    let temp = TempDir::new();
+    let path = temp.file("subd-crease.morph");
+    let mut graph = Graph::default();
+    let source = graph.add(NodeKind::SubdBoxCage, [0., 0.]).unwrap();
+    let edit = graph.add(NodeKind::SubdCageEdit, [200., 0.]).unwrap();
+    let mesh = graph.add(NodeKind::SubdToMesh, [400., 0.]).unwrap();
+    graph.connect(source, edit, "cage").unwrap();
+    graph.connect(edit, mesh, "cage").unwrap();
+    let history = [
+        EditOp::SemiSharp {
+            edges: vec![0],
+            weight: 1.5,
+        },
+        EditOp::Subdivide,
+    ];
+    graph.node_mut(edit).unwrap().script = edits_text(&history);
+    let before = evaluate_one(&graph, edit).unwrap();
+    let project = Project::new("有限折り目", graph);
+    persistence::save(&path, &project).unwrap();
+    let mut loaded = persistence::load(&path).unwrap();
+    assert_eq!(loaded, project);
+    let after = evaluate_one(&loaded.graph, edit).unwrap();
+    assert_eq!(after, before);
+    let Some(Value::Cage(cage)) = after.branches.values().flatten().next() else {
+        panic!("expected cage");
+    };
+    assert_eq!(cage.semi_sharp_edges().get(&(0, 8)), Some(&0.5));
+    assert!(evaluate_one(&loaded.graph, mesh).is_ok());
+    let mut edits = history.to_vec();
+    edits.push(EditOp::Subdivide);
+    loaded.graph.node_mut(edit).unwrap().script = edits_text(&edits);
+    let updated = evaluate_one(&loaded.graph, edit).unwrap();
+    let Some(Value::Cage(cage)) = updated.branches.values().flatten().next() else {
+        panic!("expected cage");
+    };
+    assert!(cage.semi_sharp_edges().is_empty());
+    assert!(evaluate_one(&loaded.graph, mesh).is_ok());
+    persistence::save(&path, &loaded).unwrap();
+    assert_eq!(persistence::load(&path).unwrap(), loaded);
+}
+
+#[test]
 fn replacing_an_existing_save_keeps_only_the_complete_new_document() {
     let temp = TempDir::new();
     let path = temp.file("作品.morphlet");
@@ -1508,5 +1552,282 @@ fn bed_fit_reports_overflow_per_axis() {
     assert_eq!(
         check([250., 40., 200.], &[("bed_x", 300.)]),
         [0., 0., 20., 0.]
+    );
+}
+
+#[test]
+fn precise_project_roundtrip_preserves_parameter_bits_and_wires() {
+    let temp = TempDir::new();
+    let path = temp.file("精度と接続.morph");
+    let mut graph = Graph::default();
+    let values = [
+        -0.0,
+        0.0,
+        f64::from_bits(1),
+        f64::MIN_POSITIVE,
+        -f64::MIN_POSITIVE,
+        0.010000000000000002,
+        1.0000000000000002,
+        -12345.678901234567,
+        999999.9999999999,
+    ];
+    for value in values
+        .into_iter()
+        .chain((0..64).map(|i| f64::from_bits(0x3ff0_0000_0000_0000 + i * 7919)))
+    {
+        let source = graph.add(NodeKind::Number, [0.125, -0.25]).unwrap();
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), value);
+        let target = graph.add(NodeKind::Add, [200.0, 100.0]).unwrap();
+        graph.connect(source, target, "a").unwrap();
+    }
+    let mut project = Project::new("精度保存", graph);
+    project.pan = [-123.4567, 0.12345678];
+    project.zoom = 0.73123455;
+    persistence::save(&path, &project).unwrap();
+    let reopened = persistence::load(&path).unwrap();
+    assert_eq!(reopened, project);
+    assert!(persistence::same_parameter_bits(
+        &reopened.graph,
+        &project.graph
+    ));
+    assert_eq!(
+        reopened.pan.map(f32::to_bits),
+        project.pan.map(f32::to_bits)
+    );
+    assert_eq!(reopened.zoom.to_bits(), project.zoom.to_bits());
+}
+
+#[test]
+fn manual_save_retains_last_good_bytes_and_rejects_corrupt_destination() {
+    let temp = TempDir::new();
+    let path = temp.file("日本語.morph");
+    let backup = temp.file(".nodes-backups/日本語.morph/previous.morph");
+    let first = templates::create(0);
+    let second = templates::create(1);
+    persistence::save_with_backup(&path, &first).unwrap();
+    let first_bytes = fs::read(&path).unwrap();
+    persistence::save_with_backup(&path, &second).unwrap();
+    assert_eq!(fs::read(&backup).unwrap(), first_bytes);
+    assert_eq!(persistence::load(&backup).unwrap(), first);
+    assert_eq!(persistence::load(&path).unwrap(), second);
+
+    fs::write(&path, b"{broken").unwrap();
+    assert!(persistence::save_with_backup(&path, &first).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"{broken");
+    assert_eq!(fs::read(&backup).unwrap(), first_bytes);
+}
+
+#[test]
+fn manual_save_does_not_replace_original_when_backup_cannot_be_created() {
+    let temp = TempDir::new();
+    let path = temp.file("original.morph");
+    let first = templates::create(0);
+    persistence::save_with_backup(&path, &first).unwrap();
+    let original = fs::read(&path).unwrap();
+    fs::write(temp.file(".nodes-backups"), b"unrelated file").unwrap();
+    assert!(persistence::save_with_backup(&path, &templates::create(1)).is_err());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(
+        fs::read(temp.file(".nodes-backups")).unwrap(),
+        b"unrelated file"
+    );
+}
+
+#[test]
+fn read_only_project_is_not_replaced_even_with_writable_parent() {
+    let temp = TempDir::new();
+    let path = temp.file("readonly.morph");
+    persistence::save(&path, &templates::create(0)).unwrap();
+    let original = fs::read(&path).unwrap();
+    let permissions = fs::metadata(&path).unwrap().permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&path, readonly).unwrap();
+    let result = persistence::save(&path, &templates::create(1));
+    let manual_result = persistence::save_with_backup(&path, &templates::create(1));
+    fs::set_permissions(&path, permissions).unwrap();
+    assert!(result.is_err());
+    assert!(manual_result.is_err());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn project_save_does_not_replace_a_symbolic_link_or_its_target() {
+    let temp = TempDir::new();
+    let path = temp.file("target.morph");
+    let link = temp.file("link.morph");
+    persistence::save(&path, &templates::create(0)).unwrap();
+    let original = fs::read(&path).unwrap();
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    assert!(persistence::save(&link, &templates::create(1)).is_err());
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn independent_recovery_slots_do_not_overwrite_each_other_or_legacy_snapshot() {
+    let temp = TempDir::new();
+    let legacy = temp.file("recovery.morph");
+    let old = templates::create(0);
+    let first = templates::create(1);
+    let second = templates::create(2);
+    persistence::save(&legacy, &old).unwrap();
+    let slot_a = persistence::RecoverySlot::new(&legacy).unwrap();
+    let slot_b = persistence::RecoverySlot::new(&legacy).unwrap();
+    assert_ne!(slot_a.path(), slot_b.path());
+    assert_eq!(
+        persistence::list_recovery_paths(&legacy).unwrap(),
+        vec![legacy.clone()]
+    );
+    slot_a.save(&first).unwrap();
+    slot_b.save(&second).unwrap();
+    let candidates = persistence::list_recovery_paths(&legacy).unwrap();
+    assert_eq!(candidates.len(), 3);
+    assert!(candidates.iter().any(|path| path == slot_a.path()));
+    assert!(candidates.iter().any(|path| path == slot_b.path()));
+    assert!(candidates.contains(&legacy));
+    assert_eq!(persistence::load(slot_a.path()).unwrap(), first);
+    assert_eq!(persistence::load(slot_b.path()).unwrap(), second);
+    assert_eq!(persistence::load(&legacy).unwrap(), old);
+
+    slot_a.clear().unwrap();
+    assert_eq!(persistence::list_recovery_paths(&legacy).unwrap().len(), 2);
+    assert_eq!(persistence::load(slot_b.path()).unwrap(), second);
+    assert_eq!(persistence::load(&legacy).unwrap(), old);
+    let preserved = slot_b.path().to_path_buf();
+    drop(slot_b);
+    assert_eq!(persistence::load(&preserved).unwrap(), second);
+}
+
+#[test]
+fn broken_recovery_is_not_opened_and_other_snapshots_remain_available() {
+    let temp = TempDir::new();
+    let legacy = temp.file("recovery.morph");
+    let first = persistence::RecoverySlot::new(&legacy).unwrap();
+    let second = persistence::RecoverySlot::new(&legacy).unwrap();
+    let original = templates::create(0);
+    first.save(&original).unwrap();
+    fs::write(second.path(), b"{truncated").unwrap();
+    let candidates = persistence::list_recovery_paths(&legacy).unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(persistence::load(second.path()).is_err());
+    assert_eq!(persistence::load(first.path()).unwrap(), original);
+    assert_eq!(fs::read(second.path()).unwrap(), b"{truncated");
+}
+
+#[test]
+fn recovery_retains_previous_checkpoint_and_does_not_rotate_unchanged() {
+    let temp = TempDir::new();
+    let legacy = temp.file("recovery.morph");
+    let slot = persistence::RecoverySlot::new(&legacy).unwrap();
+    let first = templates::create(0);
+    let second = templates::create(1);
+    let third = templates::create(2);
+    slot.save(&first).unwrap();
+    let first_bytes = fs::read(slot.path()).unwrap();
+    let fallback = slot.path().with_file_name("previous.morph");
+    slot.save(&second).unwrap();
+    assert_eq!(fs::read(&fallback).unwrap(), first_bytes);
+    slot.save(&second).unwrap();
+    assert_eq!(fs::read(&fallback).unwrap(), first_bytes);
+    assert_eq!(persistence::load(slot.path()).unwrap(), second);
+
+    // An interrupted staging write is not a published recovery checkpoint.
+    let staging = slot.path().with_file_name(".morphlet-interrupted.tmp");
+    fs::write(&staging, b"{partial").unwrap();
+    fs::write(slot.path(), b"{broken").unwrap();
+    let candidates = persistence::list_recovery_paths(&legacy).unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates.contains(&fallback));
+    assert!(!candidates.contains(&staging));
+    assert!(slot.save(&third).is_err());
+    assert_eq!(fs::read(&fallback).unwrap(), first_bytes);
+    assert_eq!(persistence::load(&fallback).unwrap(), first);
+    assert_eq!(fs::read(slot.path()).unwrap(), b"{broken");
+
+    slot.clear().unwrap();
+    assert!(
+        persistence::list_recovery_paths(&legacy)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(staging.exists());
+}
+
+#[test]
+fn recovery_backup_failure_leaves_latest_checkpoint_intact() {
+    let temp = TempDir::new();
+    let legacy = temp.file("recovery.morph");
+    let slot = persistence::RecoverySlot::new(&legacy).unwrap();
+    let first = templates::create(0);
+    slot.save(&first).unwrap();
+    let before = fs::read(slot.path()).unwrap();
+    fs::create_dir(slot.path().with_file_name("previous.morph")).unwrap();
+    assert!(slot.save(&templates::create(1)).is_err());
+    assert_eq!(fs::read(slot.path()).unwrap(), before);
+    assert_eq!(persistence::load(slot.path()).unwrap(), first);
+}
+
+#[test]
+fn project_10000_nodes_persistence_baseline() {
+    use std::io::Write;
+    use std::time::Instant;
+
+    let temp = TempDir::new();
+    let path = temp.file("large.morph");
+    let mut graph = Graph::default();
+    for index in 0..5_000 {
+        let x = (index % 100) as f32 * 300.0;
+        let y = (index / 100) as f32 * 160.0;
+        let source = graph.add(NodeKind::Number, [x, y]).unwrap();
+        graph.add(NodeKind::Add, [x + 150.0, y]).unwrap();
+        graph
+            .nodes
+            .last_mut()
+            .unwrap()
+            .inputs
+            .insert("a".into(), source);
+    }
+    let mut project = Project::new("10000 wired nodes", graph);
+    project.validate().unwrap();
+
+    let start = Instant::now();
+    persistence::save(&path, &project).unwrap();
+    let save_time = start.elapsed();
+    let bytes = fs::metadata(&path).unwrap().len();
+    let start = Instant::now();
+    let loaded = persistence::load(&path).unwrap();
+    let load_time = start.elapsed();
+
+    assert_eq!(loaded, project);
+    assert_eq!(loaded.graph.nodes.len(), 10_000);
+    assert!(bytes <= MAX_PROJECT_BYTES as u64);
+
+    project.name.push_str(" edited");
+    let start = Instant::now();
+    persistence::save_with_backup(&path, &project).unwrap();
+    let backup_save_time = start.elapsed();
+    assert_eq!(persistence::load(&path).unwrap(), project);
+    let backup = temp.file(".nodes-backups/large.morph/previous.morph");
+    assert_eq!(persistence::load(&backup).unwrap(), loaded);
+
+    // Direct stderr avoids libtest capture, so passing CI logs retain timings.
+    let _ = writeln!(
+        std::io::stderr(),
+        "persistence_baseline nodes=10000 wires=5000 bytes={bytes} save_ms={} load_ms={} backup_save_ms={}",
+        save_time.as_millis(),
+        load_time.as_millis(),
+        backup_save_time.as_millis()
     );
 }

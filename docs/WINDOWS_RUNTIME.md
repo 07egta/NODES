@@ -26,3 +26,28 @@ Windows Server 2022 の CI でビルドと自動テストを行い、ダウン�
 対象コミット、配布物の hash、検証結果は [CI 実行記録](development/OMEGA_CI_RESULTS.json)に保存しています。
 
 参考：Microsoft [必要な DLL の確認方法](https://learn.microsoft.com/en-us/cpp/windows/determining-which-dlls-to-redistribute)、[最新の Visual C++ 再頒布可能パッケージ](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)。
+
+## 起動できない場合の診断（開発版）
+
+PowerShell で展開先から実行します。レポートのフォルダーは未作成の名前を指定します。
+
+```powershell
+Start-Process -FilePath .\NODES.exe -ArgumentList '--startup-check', 'startup-report' -Wait -PassThru
+Get-Content .\startup-report\summary.txt
+```
+
+通常描画を優先し、失敗時は別プロセスでソフトウェア描画を要求します。各試行は30秒の上限を設け、実アプリのスクリーンショットが単色でないことと正常終了を確認します。これは実操作・描画精度・GPU種別・性能の証明ではありません。ソフトウェア描画もドライバーによっては利用できません。通常編集の起動にはタイムアウトや強制終了はありません。
+
+```powershell
+.\NODES.exe --software-rendering --compact-window
+```
+
+診断レポートは指定フォルダー、通常起動のエラーは可能な場合に %LOCALAPPDATA%\NODES\startup-error.log に記録します。診断は別の設定フォルダーを使用します。ネット接続や追加のアプリ実行時依存は不要です。ただし既存のMSVCランタイム条件は維持します。
+
+### BUG ZERO Ω08 検証マトリクス
+
+- Windows 11 / Intel Core Ultra・Arc、AMD、NVIDIA：実機未検証。
+- 125/150/200% DPI、複数モニター、スリープ復帰、オフライン、新規環境のDLL確認：未検証。
+- ソフトウェア描画指定は既存Glowのコンテキスト要求であり、DirectX/Vulkanバックエンドではありません。
+- CLIの引数処理および起動証拠判定の単体テストを追加。現時点では未実行。
+- インストーラー、通常起動の自動フォールバック、GPU別性能測定は今回の変更対象外。
