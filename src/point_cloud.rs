@@ -956,6 +956,9 @@ mod tests {
             "points={} build={build:?} query={query:?} visits={visits} buffer_bytes={lower_bound} (not peak RSS)",
             points.len()
         );
+    }
+
+    #[test]
     fn kd_widest_axis_split_matches_brute_force_on_planar_and_line_clouds() {
         // A flat sheet (z constant), a thin line, duplicates and a lattice with many equal distances.
         let sheet: Vec<_> = (0..900)
