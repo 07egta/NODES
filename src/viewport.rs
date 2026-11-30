@@ -358,11 +358,25 @@ impl Viewport {
 
     #[cfg(test)]
     pub(crate) fn test_pick_point(&self) -> Option<Pos2> {
-        self.projected.as_ref()?.triangles.iter().find_map(|t| {
+        let projection = self.projected.as_ref()?;
+        if let Some(point) = projection.triangles.iter().find_map(|t| {
             let a = t.p[1] - t.p[0];
             let b = t.p[2] - t.p[0];
             ((a.x * b.y - a.y * b.x).abs() > 4.).then(|| t.p[0] + (a + b) / 3.)
-        })
+        }) {
+            return Some(point);
+        }
+        // Raster mode keeps no triangle list: map the first owned pixel back to screen space.
+        let [w, h] = projection.raster_size;
+        let index = projection
+            .raster_owners
+            .iter()
+            .position(|&owner| owner != 0)?;
+        let (x, y) = (index % w.max(1), index / w.max(1));
+        Some(Pos2::new(
+            projection.rect.min.x + (x as f32 + 0.5) * projection.rect.width() / w.max(1) as f32,
+            projection.rect.min.y + (y as f32 + 0.5) * projection.rect.height() / h.max(1) as f32,
+        ))
     }
 
     /// Fill the remaining UI area and return the picked geometry's source node.
@@ -1246,8 +1260,7 @@ impl Viewport {
                         .extend_from_slice(&[base, base + 1, base + 2]);
                 }
             }
-            // Raster picking reads the owner buffer; test helpers still need the triangles.
-            if !raster_on || cfg!(test) {
+            if !raster_on {
                 triangles.push(PickTriangle {
                     p,
                     node_id: triangle.node_id,
