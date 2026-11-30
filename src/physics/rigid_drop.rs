@@ -106,14 +106,31 @@ pub(crate) fn trajectory(
             &(),
             &(),
         );
-        let position = bodies
-            .get(ball)
-            .ok_or("剛体球の計算状態を取得できませんでした。")?
-            .translation();
+        let body = bodies
+            .get_mut(ball)
+            .ok_or("剛体球の計算状態を取得できませんでした。")?;
+        let mut position = body.translation();
+        if position.z < ball_radius {
+            // Time stepping can leave penetration after a contact. Enforce
+            // the plane constraint before the next step and before sampling.
+            position.z = ball_radius;
+            body.set_translation(position, false);
+
+            let mut velocity = body.linvel();
+            if velocity.z < 0.0 {
+                let impact_speed = -velocity.z;
+                velocity.z = if impact_speed > GRAVITY * integration.dt {
+                    impact_speed * restitution
+                } else {
+                    0.0
+                };
+                body.set_linvel(velocity, velocity.z > 0.0);
+            }
+        }
         let point = [
             x + position.x * MILLIMETERS_PER_METER,
             y + position.y * MILLIMETERS_PER_METER,
-            floor_z + position.z * MILLIMETERS_PER_METER,
+            floor_z + (position.z * MILLIMETERS_PER_METER).max(radius),
         ];
         if points.last() != Some(&point) {
             points.push(point);
