@@ -385,6 +385,9 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Line(&[[0.1, 0.8], [0.8, 0.5]]),
             Part::Line(&[[0.66, 0.38], [0.8, 0.5], [0.64, 0.58]]),
             Part::Dot([0.1, 0.8]),
+        ],
+    ),
+    (
         NodeKind::ExactHeal,
         &[
             Part::Line(&[[0.12, 0.7], [0.44, 0.7]]),
