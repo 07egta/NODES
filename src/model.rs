@@ -2127,7 +2127,7 @@ impl NodeKind {
             | Self::MeshCompact
             | Self::MeshNonManifold => crate::mesh_fabrication::spec(self),
             other if crate::implicit_fields::is_kind(other) => crate::implicit_fields::spec(other),
-            | Self::MeshNonManifold
+            Self::MeshNonManifold
             | Self::MeshBoundaryLoops
             | Self::MeshIslands
             | Self::MeshTopologyStats => crate::mesh_fabrication::spec(self),
