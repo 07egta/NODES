@@ -25,6 +25,7 @@ pub mod gh_gaps2;
 pub mod gh_maths;
 pub mod gh_nodes;
 pub mod gh_params_mesh;
+pub mod gh_sets;
 pub mod ghx;
 pub mod graph_api;
 pub mod import;
@@ -64,6 +65,7 @@ pub mod stl_export;
 pub mod subd;
 pub mod templates;
 mod threemf_import;
+pub mod time_view_nodes;
 pub mod visual_color;
 
 pub mod curve_geometry;
