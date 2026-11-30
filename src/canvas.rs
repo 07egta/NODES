@@ -1573,7 +1573,7 @@ impl GraphCanvas {
                 painter.circle_filled(op, 2. * p.zoom, Color32::WHITE);
             }
             if error.is_some() || active {
-                painter.circle_stroke(op, 9. * p.zoom, Stroke::new(1.4, out_col));
+                painter.circle_stroke(op, 9. * p.zoom, Stroke::new(1.4_f32, out_col));
             }
             let or = ui.interact(
                 Rect::from_center_size(op, egui::vec2(24., 24.) * p.zoom),
