@@ -979,3 +979,230 @@ pub fn thicken(b: &BrepValue, thickness: f64, both: bool, stop: Stop) -> R<BrepV
     })?;
     brep(body, stop)
 }
+
+// ---------------------------------------------------------------------------------------------
+// Advanced solid editing (kernel evolution omega 07)
+// ---------------------------------------------------------------------------------------------
+
+fn edit_index(value: f64, count: usize, name: &str) -> R<usize> {
+    if !value.is_finite() || value < 0. || value.fract() != 0. || value >= count as f64 {
+        return Err(format!(
+            "{name}番号 {value} は無効です（個数 {count}）。整数を指定してください。"
+        ));
+    }
+    Ok(value as usize)
+}
+
+fn edit_edge_picks(b: &BrepValue, edge: f64, stop: Stop) -> R<Vec<Vec3>> {
+    let only = if edge == -1. {
+        Vec::new()
+    } else {
+        vec![edit_index(edge, b.edge_count(), "稜線")?]
+    };
+    let picks = kb::edge_picks(b, &only, stop)?;
+    if !(1..=1000).contains(&picks.len()) {
+        return Err("稜線は1〜1000本選択してください。".into());
+    }
+    Ok(picks)
+}
+
+fn require_solid_edit(b: &BrepValue, stop: Stop) -> R<()> {
+    stopped(stop)?;
+    if !b.is_closed() {
+        return Err("閉じた B-rep 立体を接続してください。".into());
+    }
+    Ok(())
+}
+
+/// Require closed display topology and reject crossed individual face loops.
+/// This is not a global face/face self-intersection certificate.
+fn checked_solid_edit(body: Body, stop: Stop) -> R<BrepValue> {
+    let crossed = kernel("編集結果の面ループ検査", stop, || {
+        body.crossed_face_loops()
+    })?;
+    if crossed != 0 {
+        return Err(format!(
+            "編集結果に自己交差した面ループが {crossed} 個あります。"
+        ));
+    }
+    let result = brep(body, stop)?;
+    if !result.is_closed() {
+        return Err("編集結果が閉じた立体になりません。元の形状は変更していません。".into());
+    }
+    Ok(result)
+}
+
+pub fn advanced_fillet(b: &BrepValue, size: f64, edge: f64, g2: bool, stop: Stop) -> R<BrepValue> {
+    require_solid_edit(b, stop)?;
+    let size = positive("フィレット寸法", size)?;
+    let picks = edit_edge_picks(b, edge, stop)?;
+    let body = kernel("高度なフィレット", stop, || {
+        if g2 {
+            sk::fillet_g2(b.body(), &picks, size)
+        } else {
+            sk::fillet_chord(b.body(), &picks, size)
+        }
+    })?;
+    checked_solid_edit(body, stop)
+}
+
+pub fn fillet_each_edit(b: &BrepValue, edges: &[f64], radii: &[f64], stop: Stop) -> R<BrepValue> {
+    require_solid_edit(b, stop)?;
+    if edges.len() != radii.len() || !(1..=1000).contains(&edges.len()) {
+        return Err("稜線と半径は同じ長さ（1〜1000）にしてください。".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut indices = Vec::with_capacity(edges.len());
+    for &edge in edges {
+        stopped(stop)?;
+        let index = edit_index(edge, b.edge_count(), "稜線")?;
+        if !seen.insert(index) {
+            return Err(format!("稜線番号 {index} が重複しています。"));
+        }
+        indices.push(index);
+    }
+    for &radius in radii {
+        positive("フィレット半径", radius)?;
+    }
+    let picks = kb::edge_picks(b, &indices, stop)?;
+    let body = kernel("稜線別フィレット", stop, || {
+        sk::fillet_each(b.body(), &picks, radii)
+    })?;
+    checked_solid_edit(body, stop)
+}
+
+pub fn advanced_chamfer(
+    b: &BrepValue,
+    distance: f64,
+    second: f64,
+    edge: f64,
+    flip: f64,
+    angle_mode: bool,
+    stop: Stop,
+) -> R<BrepValue> {
+    require_solid_edit(b, stop)?;
+    let distance = positive("第一面取り距離", distance)?;
+    let side = if angle_mode {
+        if !second.is_finite() || !(0.1..=179.9).contains(&second) {
+            return Err("面取り角度は 0.1〜179.9 度にしてください。".into());
+        }
+        sk::ChamferSide::Angle(second.to_radians())
+    } else {
+        sk::ChamferSide::Distance(positive("第二面取り距離", second)?)
+    };
+    if flip != 0. && flip != 1. {
+        return Err("基準面反転は 0 または 1 にしてください。".into());
+    }
+    let picks = edit_edge_picks(b, edge, stop)?;
+    let body = kernel("角度・二距離面取り", stop, || {
+        sk::chamfer_sides(b.body(), &picks, distance, side, flip == 1.)
+    })?;
+    checked_solid_edit(body, stop)
+}
+
+fn edit_distance(distance: f64) -> R<f64> {
+    if !distance.is_finite() || distance.abs() > kb::limits::MAX_COORDINATE {
+        return Err("距離は有限かつ ±1000000 mm 以内にしてください。".into());
+    }
+    Ok(distance)
+}
+
+pub fn offset_solid_edit(
+    b: &BrepValue,
+    face: Option<f64>,
+    distance: f64,
+    stop: Stop,
+) -> R<BrepValue> {
+    require_solid_edit(b, stop)?;
+    let distance = edit_distance(distance)?;
+    let selected = face
+        .map(|v| edit_index(v, b.face_count(), "面"))
+        .transpose()?;
+    if distance == 0. {
+        return Ok(b.clone());
+    }
+    let indices = selected.map(|i| [i]);
+    let body = kernel("ソリッド・面オフセット", stop, || {
+        sk::offset_solid_faces(b.body(), indices.as_ref().map(|a| a.as_slice()), distance)
+    })?;
+    checked_solid_edit(body, stop)
+}
+
+pub fn delete_face_healed(b: &BrepValue, face: f64, stop: Stop) -> R<BrepValue> {
+    require_solid_edit(b, stop)?;
+    let face = edit_index(face, b.face_count(), "面")?;
+    let body = kernel("面を削除して修復", stop, || {
+        sk::delete_faces(b.body(), &[face])
+    })?;
+    checked_solid_edit(body, stop)
+}
+
+pub fn extend_surface_edit(
+    b: &BrepValue,
+    edge: f64,
+    distance: f64,
+    mode: f64,
+    stop: Stop,
+) -> R<BrepValue> {
+    stopped(stop)?;
+    if b.is_closed() {
+        return Err("境界が開いている曲面を指定してください。".into());
+    }
+    let distance = positive("延長距離", distance)?;
+    let mode = match mode {
+        0. => sk::ExtendMode::Natural,
+        1. => sk::ExtendMode::Tangent,
+        2. => sk::ExtendMode::Curvature,
+        _ => return Err("延長方式は 0、1、2 のいずれかにしてください。".into()),
+    };
+    let edge = edit_index(edge, b.edge_count(), "稜線")?;
+    let picks = kb::edge_picks(b, &[edge], stop)?;
+    let opts = sk::ExtendOptions {
+        mode,
+        limit: sk::ExtendLimit::Distance(distance),
+        neighbours: true,
+    };
+    let body = kernel("曲面延長", stop, || {
+        sk::extend_surface(b.body(), &picks, &opts)
+    })?;
+    brep(body, stop)
+}
+
+fn edit_tolerance(value: f64, minimum: f64) -> R<f64> {
+    if !value.is_finite() || !(minimum..=1.).contains(&value) {
+        return Err(format!("許容差は {minimum}〜1 mm にしてください。"));
+    }
+    Ok(value)
+}
+
+pub fn stitch_surfaces(a: &BrepValue, b: &BrepValue, tolerance: f64, stop: Stop) -> R<BrepValue> {
+    stopped(stop)?;
+    if a.is_closed() || b.is_closed() {
+        return Err("開いた B-rep 曲面を2個接続してください。".into());
+    }
+    if a.face_count().saturating_add(b.face_count()) > 512 {
+        return Err("縫合する面は合計512面以下にしてください。".into());
+    }
+    let tolerance = edit_tolerance(tolerance, tol::ABS)?;
+    let body = kernel("曲面縫合", stop, || {
+        sk::stitch(&[a.body(), b.body()], tolerance)
+    })?;
+    brep(body, stop)
+}
+
+pub fn offset_selected_surface(
+    b: &BrepValue,
+    face: f64,
+    distance: f64,
+    tolerance: f64,
+    stop: Stop,
+) -> R<BrepValue> {
+    stopped(stop)?;
+    let face = edit_index(face, b.face_count(), "面")?;
+    let distance = edit_distance(distance)?;
+    let tolerance = edit_tolerance(tolerance, 1e-5)?;
+    let body = kernel("選択面オフセット", stop, || {
+        sk::offset_surface(b.body(), &[face], distance, tolerance)
+    })?;
+    brep(body, stop)
+}
