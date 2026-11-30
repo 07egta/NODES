@@ -92,6 +92,13 @@ Changes:
   panic made it, and the kernel goes on to its other tries. Carrying the approximate points on
   made one test's Boolean run for minutes.
 
+### NODES kernel evolution Ω01: Monstertruck local support (Apache-2.0)
+
+- Source: [virtualritz/monstertruck at 467ac2f](https://github.com/virtualritz/monstertruck/tree/467ac2f50bdca4dd75c6f3d220909443d8853d04), `monstertruck-geometry/src/nurbs/knot_vector.rs` (BasisWindow).
+- Upstream package authors: Yoshinori Tanimura (RICOS) and Moritz Moeller (virtualritz). Original truck license remains in `truck-geometry/LICENSE`; the upstream Monstertruck license is retained verbatim in `truck-geometry/LICENSE-MONSTERTRUCK`.
+- NODES changes: adapted the compact offset + value-window recurrence to truck 0.5.0's existing near-zero and endpoint rules; used it for spline position evaluation and maximum-point sampling. No new dependencies; dense basis and derivative APIs remain unchanged. Valid finite control points are assumed by the sparse position path; non-finite controls outside local support are not evaluated. No performance claim before measurements.
+- Regression tests: `crates/sc-kernel/tests/monstertruck_basis_window.rs` (workspace CI). See `docs/development/KERNEL_EVOLUTION_OMEGA01.md` for scope and remaining validation.
+
 ## truck-stepio 0.3.0 (Apache-2.0, © RICOS Co. Ltd., https://github.com/ricosjp/truck)
 
 Only the writer (`out`) is used; SolidCraft reads STEP with its own reader.

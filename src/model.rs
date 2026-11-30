@@ -805,6 +805,7 @@ pub enum NodeKind {
     ProjectPlane,
     ProjectAlongPlane,
     BoxMapAxisAligned,
+    ManifoldMeshBoolean,
     // Native B-rep editing, appended.
     ExactBrepFaces,
     ExactBrepVertices,
@@ -1259,6 +1260,7 @@ impl NodeKind {
             Self::MeshTaubin,
             Self::MeshRemesh,
             Self::MeshFillHoles,
+            Self::ManifoldMeshBoolean,
             Self::MeshThicken,
             Self::MeshOffset,
             Self::ShapeMorph,

@@ -17,6 +17,7 @@ pub const KINDS: &[K] = &[
     K::MeshTaubin,
     K::MeshRemesh,
     K::MeshFillHoles,
+    K::ManifoldMeshBoolean,
     K::MeshThicken,
     K::MeshOffset,
 ];
@@ -198,6 +199,18 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             Mesh,
             [MESH, i("max_edges", "穴の最大辺数", 100., 3., 300.)]
         ),
+        K::ManifoldMeshBoolean => spec!(
+            "メッシュ",
+            "閉メッシュのブーリアン",
+            "閉メッシュ2個の和、差（AからBを引く）、積を作ります。面の向きをそろえてください。",
+            "manifold mesh boolean union difference intersection 閉メッシュ 和 差 積",
+            Mesh,
+            [
+                g("a", "メッシュA", D::Mesh),
+                g("b", "メッシュB", D::Mesh),
+                i("operation", "演算 (0:和 1:差 2:積)", 0., 0., 2.)
+            ]
+        ),
         K::MeshThicken => spec!(
             "立体",
             "厚み付け（シェル）",
@@ -271,6 +284,10 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
         ),
         K::MeshFillHoles => mesh_out(
             mt::fill_holes(mesh(a, 0)?, num(a, 1)? as usize, stop)?,
+            stop,
+        ),
+        K::ManifoldMeshBoolean => mesh_out(
+            mt::manifold_boolean::apply(mesh(a, 0)?, mesh(a, 1)?, num(a, 2)?, stop)?,
             stop,
         ),
         K::MeshThicken => {
