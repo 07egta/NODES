@@ -1318,7 +1318,10 @@ pub fn write_step(path: &Path, node: &Node, evaluation: &Evaluation) -> Result<u
     }
     check_step_extension(path)?;
     let stop = || false;
-    let inputs = node_inputs(node, &evaluation.outputs, &stop)?;
+    let inputs: Vec<Tree> = node_inputs(node, &evaluation.outputs, &stop)?
+        .into_iter()
+        .map(std::borrow::Cow::into_owned)
+        .collect();
     let text = if is_iges(path) {
         iges_text(&inputs, &stop)?
     } else {
