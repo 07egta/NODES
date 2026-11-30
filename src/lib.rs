@@ -22,6 +22,7 @@ pub mod gh_gaps;
 pub mod gh_gaps2;
 pub mod gh_maths;
 pub mod gh_nodes;
+pub mod gh_params_mesh;
 pub mod ghx;
 pub mod graph_api;
 pub mod import;
