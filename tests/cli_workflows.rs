@@ -763,3 +763,31 @@ fn timeout_never_replaces_outputs_of_evaluating_commands() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(response["error"]["code"], "usage");
 }
+
+#[test]
+fn console_vector_add_accepts_batch_and_rejects_invalid_input() {
+    let dir = TemporaryDirectory::new();
+    let request = dir.path("vectors.json");
+    let cpu = Path::new("cpu");
+    fs::write(
+        &request,
+        r#"{"lhs":[[1,2,-3],[-0.0,0,8]],"rhs":[[4,-2,5],[-0.0,2,0]]}"#,
+    )
+    .unwrap();
+    let result = successful("vector-add", &[&request, cpu]);
+    assert_eq!(result["backend"], "cpu");
+    let values = result["values"].as_array().unwrap();
+    assert_eq!(values[0], json!([5.0, 0.0, 2.0]));
+    assert!(values[1][0].as_f64().unwrap().is_sign_negative());
+    assert!(result["adapter"].is_null());
+
+    fs::write(&request, r#"{"lhs":[[1,2,3]],"rhs":[]}"#).unwrap();
+    let error = failed("vector-add", &[&request, cpu]);
+    assert_eq!(error["code"], "vector_length_mismatch");
+
+    fs::write(&request, r#"{"lhs":[],"rhs":[]}"#).unwrap();
+    let empty = successful("vector-add", &[&request, Path::new("gpu")]);
+    assert_eq!(empty["values"], json!([]));
+    assert_eq!(empty["backend"], "cpu");
+    assert!(empty["adapter"].is_null());
+}

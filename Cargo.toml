@@ -8,6 +8,8 @@ license = "MIT OR Apache-2.0"
 description = "An independent Japanese-first desktop node geometry studio"
 
 [dependencies]
+bytemuck = "1"
+wgpu = { version = "=27.0.1", default-features = false, features = ["std", "gles", "wgsl"] }
 rapier3d-f64 = { version = "=0.32.0", features = ["enhanced-determinism"] }
 eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "x11"] }
 serde = { version = "1", features = ["derive", "rc"] }

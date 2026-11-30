@@ -184,6 +184,25 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --all-targets --locked
 ```
 
+## PR #349 で追加した依存（確認日 2026-11-30 UTC）
+
+導入理由: wgpuでベクトル演算をGPU実行し、CPU結果と照合する。GPUが無い環境はCPUへ自動で切り替え、理由を返す。直接依存: wgpu =27.0.1 (MIT OR Apache-2.0)、bytemuck 1 (Zlib OR Apache-2.0 OR MIT)。以下は main に無かった新規パッケージ。
+
+ライセンスは crates.io API と `cargo metadata --locked` で確認した。GPL/LGPL/AGPLのみの依存はない（`r-efi` は既存で MIT OR Apache-2.0 OR LGPL の選択式）。デスクトップ専用でwasmは対象外。
+
+| crate | version | license |
+|---|---|---|
+| khronos-egl | 6.0.0 | MIT/Apache-2.0 |
+| malloc_buf | 0.0.6 | MIT |
+| objc | 0.2.7 | MIT |
+| wgpu-core-deps-emscripten | 27.0.0 | MIT OR Apache-2.0 |
+| windows | 0.58.0 | MIT OR Apache-2.0 |
+| windows-core | 0.58.0 | MIT OR Apache-2.0 |
+| windows-implement | 0.58.0 | MIT OR Apache-2.0 |
+| windows-interface | 0.58.0 | MIT OR Apache-2.0 |
+| windows-result | 0.2.0 | MIT OR Apache-2.0 |
+| windows-strings | 0.1.0 | MIT OR Apache-2.0 |
+
 ## PR #351 で追加した依存（確認日 2026-11-30 UTC）
 
 導入理由: 剛体球の落下軌道をRapier（Parry含む）で計算する。直接依存: rapier3d-f64 =0.32.0 (Apache-2.0, enhanced-determinism)。以下は main に無かった新規パッケージ。
