@@ -64,6 +64,7 @@ pub mod sketch_nodes;
 pub mod stl_export;
 pub mod subd;
 pub mod templates;
+pub mod time_view_nodes;
 pub mod visual_color;
 
 pub mod curve_geometry;
