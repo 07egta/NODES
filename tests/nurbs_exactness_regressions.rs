@@ -48,9 +48,15 @@ fn shapes() -> Vec<(&'static str, BrepValue, f64, i64)> {
 fn previews_are_watertight_with_the_right_euler_characteristic() {
     for (name, body, _, chi) in shapes() {
         assert!(body.is_closed(), "{name} is not closed");
-        assert!(kb::is_watertight(body.preview()), "{name} preview is not watertight");
+        assert!(
+            kb::is_watertight(body.preview()),
+            "{name} preview is not watertight"
+        );
         assert!(body.mesh_is_watertight(), "{name}");
-        assert!(kb::boundary_edges(body.preview()).is_empty(), "{name} has open edges");
+        assert!(
+            kb::boundary_edges(body.preview()).is_empty(),
+            "{name} has open edges"
+        );
         assert_eq!(euler(body.preview()), chi, "{name} Euler characteristic");
     }
 }
@@ -60,7 +66,10 @@ fn volumes_match_closed_forms_within_tolerance() {
     for (name, body, expected, _) in shapes() {
         let v = body.volume().unwrap();
         if expected.is_nan() {
-            assert!(v < 40. * 30. * 20. && v > 40. * 30. * 20. * 0.9, "{name} {v}");
+            assert!(
+                v < 40. * 30. * 20. && v > 40. * 30. * 20. * 0.9,
+                "{name} {v}"
+            );
         } else {
             assert!(rel(v, expected) < 1e-3, "{name}: {v} vs {expected}");
         }
@@ -78,11 +87,19 @@ fn boolean_results_stay_closed_and_bounded() {
     let union = kb::boolean(&a, &b, Bool::Union, &go).unwrap();
     let inter = kb::boolean(&a, &b, Bool::Intersection, &go).unwrap();
     let diff = kb::boolean(&a, &b, Bool::Difference, &go).unwrap();
-    for (name, s) in [("union", &union), ("intersection", &inter), ("difference", &diff)] {
+    for (name, s) in [
+        ("union", &union),
+        ("intersection", &inter),
+        ("difference", &diff),
+    ] {
         assert!(s.is_closed(), "{name}");
         assert!(kb::is_watertight(s.preview()), "{name} preview");
     }
-    let (vu, vi, vd) = (union.volume().unwrap(), inter.volume().unwrap(), diff.volume().unwrap());
+    let (vu, vi, vd) = (
+        union.volume().unwrap(),
+        inter.volume().unwrap(),
+        diff.volume().unwrap(),
+    );
     // Inclusion-exclusion: |A u B| = |A| + |B| - |A n B| and |A - B| = |A| - |A n B|.
     assert!(rel(vu, va + vb - vi) < 2e-3, "{vu} vs {}", va + vb - vi);
     assert!(rel(vd, va - vi) < 2e-3, "{vd} vs {}", va - vi);
@@ -107,7 +124,10 @@ fn display_tolerance_follows_the_one_policy() {
     use kb::tol;
     for size in [1., 10., 100., 1e4] {
         let c = tol::chord(size);
-        assert!((tol::CHORD_MIN..=tol::CHORD_MAX).contains(&c), "{size}: {c}");
+        assert!(
+            (tol::CHORD_MIN..=tol::CHORD_MAX).contains(&c),
+            "{size}: {c}"
+        );
     }
     assert_eq!(tol::chord(f64::NAN), tol::CHORD_MAX);
     assert_eq!(tol::chord(-1.), tol::CHORD_MAX);
