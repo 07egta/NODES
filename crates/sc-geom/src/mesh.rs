@@ -39,7 +39,11 @@ impl Aabb3 {
         Aabb3 { min: self.min.min(o.min), max: self.max.max(o.max) }
     }
     pub fn center(&self) -> Vec3 {
-        if self.is_empty() { Vec3::ZERO } else { (self.min + self.max) * 0.5 }
+        if self.is_empty() {
+            Vec3::ZERO
+        } else {
+            Vec3::new(self.min.x.midpoint(self.max.x), self.min.y.midpoint(self.max.y), self.min.z.midpoint(self.max.z))
+        }
     }
     pub fn size(&self) -> Vec3 {
         if self.is_empty() { Vec3::ZERO } else { self.max - self.min }
@@ -61,11 +65,16 @@ impl Aabb3 {
     }
     /// The box both hold: empty when they do not meet.
     pub fn intersection(&self, o: &Aabb3) -> Aabb3 {
+        if self.is_empty() || o.is_empty() {
+            return Self::EMPTY;
+        }
         Aabb3 { min: self.min.max(o.min), max: self.max.min(o.max) }
     }
     /// Whether the two boxes share a point (never when either is empty).
     pub fn meets(&self, o: &Aabb3) -> bool {
-        self.min.x <= o.max.x
+        !self.is_empty()
+            && !o.is_empty()
+            && self.min.x <= o.max.x
             && o.min.x <= self.max.x
             && self.min.y <= o.max.y
             && o.min.y <= self.max.y
