@@ -8,7 +8,7 @@ use crate::model::{MAX_TRIANGLES, MAX_VERTICES, Mesh};
 use cadmpeg_codec_rhino::RhinoCodec;
 use cadmpeg_core::decode::{DecodeDepth, DecodePolicy, ResourceLimits};
 use cadmpeg_ir::codec::{Codec, DecodeOptions};
-use cadmpeg_ir::tessellation::{Meshed, Tessellation};
+use cadmpeg_ir::tessellation::Tessellation;
 use std::io::Cursor;
 
 const MAX_EXPANSION_BYTES: u64 = 128 * 1024 * 1024;
@@ -30,6 +30,7 @@ pub fn parse_3dm(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, String
                 max_entities: MAX_ENTITIES,
                 ..ResourceLimits::service()
             },
+            ..DecodePolicy::service()
         },
         ..DecodeOptions::default()
     };
@@ -48,10 +49,7 @@ pub fn parse_3dm(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, String
     let mut mesh = Mesh::default();
     for tessellation in &model.tessellations {
         cancelled(cancel)?;
-        if matches!(
-            tessellation.of,
-            Meshed::Definition { .. } | Meshed::Unresolved
-        ) {
+        if tessellation.body.is_none() && tessellation.faces.is_empty() {
             append_mesh(&mut mesh, tessellation, cancel)?;
         }
     }
