@@ -212,6 +212,57 @@ cargo test --all-targets --locked
 | windows-result | 0.2.0 | MIT OR Apache-2.0 |
 | windows-strings | 0.1.0 | MIT OR Apache-2.0 |
 
+## PR #351 で追加した依存（確認日 2026-11-30 UTC）
+
+導入理由: 剛体球の落下軌道をRapier（Parry含む）で計算する。直接依存: rapier3d-f64 =0.32.0 (Apache-2.0, enhanced-determinism)。以下は main に無かった新規パッケージ。
+
+ライセンスは crates.io API と `cargo metadata --locked` で確認した。GPL/LGPL/AGPLのみの依存はない（`r-efi` は既存で MIT OR Apache-2.0 OR LGPL の選択式）。デスクトップ専用でwasmは対象外。
+
+| crate | version | license |
+|---|---|---|
+| approx | 0.5.1 | Apache-2.0 |
+| byteorder | 1.5.0 | Unlicense OR MIT |
+| downcast-rs | 2.0.2 | MIT OR Apache-2.0 |
+| ena | 0.14.4 | MIT OR Apache-2.0 |
+| glam | 0.14.0 | MIT OR Apache-2.0 |
+| glam | 0.15.2 | MIT OR Apache-2.0 |
+| glam | 0.16.0 | MIT OR Apache-2.0 |
+| glam | 0.17.3 | MIT OR Apache-2.0 |
+| glam | 0.18.0 | MIT OR Apache-2.0 |
+| glam | 0.19.0 | MIT OR Apache-2.0 |
+| glam | 0.20.5 | MIT OR Apache-2.0 |
+| glam | 0.21.3 | MIT OR Apache-2.0 |
+| glam | 0.22.0 | MIT OR Apache-2.0 |
+| glam | 0.23.0 | MIT OR Apache-2.0 |
+| glam | 0.24.2 | MIT OR Apache-2.0 |
+| glam | 0.25.0 | MIT OR Apache-2.0 |
+| glam | 0.27.0 | MIT OR Apache-2.0 |
+| glam | 0.28.0 | MIT OR Apache-2.0 |
+| glam | 0.29.3 | MIT OR Apache-2.0 |
+| glam | 0.30.10 | MIT OR Apache-2.0 |
+| glam | 0.31.1 | MIT OR Apache-2.0 |
+| glam | 0.32.1 | MIT OR Apache-2.0 |
+| glamx | 0.1.3 | MIT OR Apache-2.0 |
+| hash32 | 0.3.1 | MIT OR Apache-2.0 |
+| heapless | 0.8.0 | MIT OR Apache-2.0 |
+| matrixmultiply | 0.3.11 | MIT/Apache-2.0 |
+| nalgebra | 0.34.2 | Apache-2.0 |
+| nalgebra-macros | 0.3.0 | Apache-2.0 |
+| num-derive | 0.4.2 | MIT OR Apache-2.0 |
+| num-integer | 0.1.47 | MIT OR Apache-2.0 |
+| num-rational | 0.4.1 | MIT OR Apache-2.0 |
+| ordered-float | 5.4.0 | MIT |
+| parry3d-f64 | 0.26.1 | Apache-2.0 |
+| paste | 1.0.15 | MIT OR Apache-2.0 |
+| profiling-procmacros | 1.0.18 | MIT OR Apache-2.0 |
+| rapier3d-f64 | 0.32.0 | Apache-2.0 |
+| rawpointer | 0.2.1 | MIT/Apache-2.0 |
+| rstar | 0.12.2 | MIT OR Apache-2.0 |
+| safe_arch | 0.7.4 | Zlib OR Apache-2.0 OR MIT |
+| simba | 0.9.1 | Apache-2.0 |
+| typenum | 1.20.1 | MIT OR Apache-2.0 |
+| vec_map | 0.8.2 | MIT/Apache-2.0 |
+| wide | 0.7.33 | Zlib OR Apache-2.0 OR MIT |
 ## 精密カーネル進化で参照した OSS（Cargo 依存の追加なし、確認日 2026-11-30 UTC）
 
 優先順位は ①solidcore / SMLib 系の精密 B-rep・NURBS、②Monstertruck 由来の Boolean・フィレット・修復、③curvo の曲面・可変半径フィレット、④Rhino 3DM（別担当 #350）。いずれも Cargo.toml / Cargo.lock の依存は増やしていない。許可するライセンスは MIT / Apache-2.0 / BSD / 0BSD のみ。
