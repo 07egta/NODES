@@ -870,6 +870,10 @@ pub enum NodeKind {
     ProjectPlane,
     ProjectAlongPlane,
     BoxMapAxisAligned,
+    // Intrinsic mesh fields (append-only IDs).
+    MeshGeodesicContours,
+    MeshGeodesicRipple,
+    MeshDiffuseRelief,
     ExactBlendSurface,
     ExactMatchSurface,
     ExactTrimByPlane,
@@ -1586,6 +1590,9 @@ impl NodeKind {
             Self::ProjectPlane,
             Self::ProjectAlongPlane,
             Self::BoxMapAxisAligned,
+            Self::MeshGeodesicContours,
+            Self::MeshGeodesicRipple,
+            Self::MeshDiffuseRelief,
             Self::ExactBlendSurface,
             Self::ExactMatchSurface,
             Self::ExactTrimByPlane,
@@ -2263,10 +2270,11 @@ impl NodeKind {
             | Self::MeshThicknessSample
             | Self::MeshBedFit
             | Self::MeshCompact
-            | Self::MeshNonManifold
-            | Self::MeshBoundaryLoops
-            | Self::MeshIslands
-            | Self::MeshTopologyStats => crate::mesh_fabrication::spec(self),
+            | Self::MeshNonManifold => crate::mesh_fabrication::spec(self),
+            other if crate::mesh_fields::is_kind(other) => crate::mesh_fields::spec(other),
+            Self::MeshBoundaryLoops | Self::MeshIslands | Self::MeshTopologyStats => {
+                crate::mesh_fabrication::spec(self)
+            }
             other if crate::mathematical_surfaces::is_kind(other) => {
                 crate::mathematical_surfaces::spec(other)
             }
