@@ -30,3 +30,7 @@ Do not overwrite the local SolidCraft fixes recorded in vendor/README.md. Any ne
 ## Parallel development and validation
 
 Related open PRs #235 (sc-geom numeric guards), #220 (NODES tessellation), #218 (surface continuity), #217 (analytic curves), #216 (GH curve/surface), #224 (mesh Boolean), and #255 (mesh incidence) were checked by changed filenames. No overlap with these vendor files at inspection time. Other PRs were not merged here. Recheck base and all CI gates before merging. Run `cargo test -p solidcraft-kernel --test monstertruck_basis_window --locked` and repository fmt, strict Clippy and full workspace tests on Linux and Windows; benchmark paired dense and sparse paths before claiming measured acceleration.
+
+## Integration verification (2026-11-30)
+
+Applied this PR to `main` at `26af825db1a56be66b3b8743bd04ea445cc72b05`. The focused integration test `cargo test -p solidcraft-kernel --test monstertruck_basis_window` passed all six cases locally on Linux with Rust 1.100.0. The local workspace used recovered package sources for unavailable registry downloads. Removed the unused trait import and formatted the test. Windows CI and performance measurements are pending.

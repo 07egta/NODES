@@ -1,7 +1,7 @@
 //! NODES Ω01: compare the adapted Monstertruck basis window with the unchanged
 //! dense truck 0.5 evaluator, including repeated knots and rational geometry.
 use truck_modeling as mt;
-use truck_modeling::{ParametricCurve, ParametricSurface};
+use truck_modeling::ParametricCurve;
 
 fn parameters() -> [f64; 9] {
     [-0.1, 0.0, 0.1, 0.25, 0.5, 0.75, 0.99, 1.0, 1.1]
