@@ -216,23 +216,29 @@ mod tests {
     fn analytic_primitives_and_degeneracies() {
         let sphere = Surface::sphere(5.).unwrap();
         near(
-            sphere.closest_point_cancellable([0., 0., 10.], &|| false).unwrap(),
+            sphere
+                .closest_point_cancellable([0., 0., 10.], &|| false)
+                .unwrap(),
             [0., 0., 5.],
             1e-12,
         );
         near(
-            sphere.closest_point_cancellable([0.; 3], &|| false).unwrap(),
+            sphere
+                .closest_point_cancellable([0.; 3], &|| false)
+                .unwrap(),
             [5., 0., 0.],
             1e-12,
         );
         let cone = Surface::frustum(2., 4., 6.).unwrap();
         near(
-            cone.closest_point_cancellable([3., 0., 3.], &|| false).unwrap(),
+            cone.closest_point_cancellable([3., 0., 3.], &|| false)
+                .unwrap(),
             [3., 0., 3.],
             1e-12,
         );
         near(
-            cone.closest_point_cancellable([1., 0., -10.], &|| false).unwrap(),
+            cone.closest_point_cancellable([1., 0., -10.], &|| false)
+                .unwrap(),
             [2., 0., 0.],
             1e-12,
         );
@@ -243,7 +249,9 @@ mod tests {
             1e-12,
         );
         near(
-            torus.closest_point_cancellable([10., 0., 5.], &|| false).unwrap(),
+            torus
+                .closest_point_cancellable([10., 0., 5.], &|| false)
+                .unwrap(),
             [10., 0., 2.],
             1e-12,
         );
@@ -269,12 +277,14 @@ mod tests {
                 .unwrap(),
         );
         near(
-            s.closest_point_cancellable([2.3, 7.1, 5.], &|| false).unwrap(),
+            s.closest_point_cancellable([2.3, 7.1, 5.], &|| false)
+                .unwrap(),
             [2.3, 7.1, 0.],
             1e-7,
         );
         near(
-            s.closest_point_cancellable([-4., 3.7, 1.], &|| false).unwrap(),
+            s.closest_point_cancellable([-4., 3.7, 1.], &|| false)
+                .unwrap(),
             [0., 3.7, 0.],
             1e-7,
         );
@@ -284,7 +294,11 @@ mod tests {
     fn curved_nurbs_point_round_trip() {
         let surface = Surface::nurbs(NurbsSurface::panel(40., 30., 12.).unwrap());
         let p = surface.evaluate(0.237, 0.681).unwrap().point;
-        near(surface.closest_point_cancellable(p, &|| false).unwrap(), p, 1e-6);
+        near(
+            surface.closest_point_cancellable(p, &|| false).unwrap(),
+            p,
+            1e-6,
+        );
     }
 
     #[test]
@@ -310,7 +324,9 @@ mod tests {
             .unwrap(),
         );
         near(
-            surface.closest_point_cancellable([2.3, 7.1, 5.], &|| false).unwrap(),
+            surface
+                .closest_point_cancellable([2.3, 7.1, 5.], &|| false)
+                .unwrap(),
             [2.3, 7.1, 0.],
             1e-7,
         );
@@ -319,7 +335,11 @@ mod tests {
     #[test]
     fn cancel_and_invalid_point() {
         let surface = Surface::nurbs(NurbsSurface::panel(40., 30., 12.).unwrap());
-        assert!(surface.closest_point_cancellable([0.; 3], &|| true).is_err());
+        assert!(
+            surface
+                .closest_point_cancellable([0.; 3], &|| true)
+                .is_err()
+        );
         assert!(
             surface
                 .closest_point_cancellable([f64::NAN, 0., 0.], &|| false)
@@ -330,6 +350,10 @@ mod tests {
             calls.set(calls.get() + 1);
             calls.get() > 2
         };
-        assert!(surface.closest_point_cancellable([1., 2., 3.], &stop).is_err());
+        assert!(
+            surface
+                .closest_point_cancellable([1., 2., 3.], &stop)
+                .is_err()
+        );
     }
 }
