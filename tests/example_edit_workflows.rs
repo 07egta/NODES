@@ -120,6 +120,7 @@ example_cases! {
     (implicit_smooth_difference, "implicit/smooth-difference.morph", 0, "smoothness", 4.0, 1, Mesh, false),
     (implicit_smooth_intersection, "implicit/smooth-intersection.morph", 0, "smoothness", 4.0, 1, Mesh, false),
     (implicit_smooth_union, "implicit/smooth-union.morph", 0, "smoothness", 7.0, 1, Mesh, false),
+    (omega_expansion11_brep_edit, "omega-expansion11-brep-edit.morph", 0, "width", 50.0, 2, Point, false),
 }
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
