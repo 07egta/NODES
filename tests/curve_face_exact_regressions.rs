@@ -7,7 +7,9 @@ fn go() -> bool {
 }
 
 fn line(a: [f64; 3], b: [f64; 3]) -> nodes::model::Curve {
-    let g = CurveGeometry::nurbs(nodes::curve_geometry::NurbsCurve::polyline(vec![a, b], false).unwrap());
+    let g = CurveGeometry::nurbs(
+        nodes::curve_geometry::NurbsCurve::polyline(vec![a, b], false).unwrap(),
+    );
     kb::curve_value(g, &go).unwrap()
 }
 
