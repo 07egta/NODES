@@ -806,6 +806,7 @@ pub enum NodeKind {
     ProjectAlongPlane,
     BoxMapAxisAligned,
     PhysSphereDrop,
+    ManifoldMeshBoolean,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1251,6 +1252,7 @@ impl NodeKind {
             Self::MeshTaubin,
             Self::MeshRemesh,
             Self::MeshFillHoles,
+            Self::ManifoldMeshBoolean,
             Self::MeshThicken,
             Self::MeshOffset,
             Self::ShapeMorph,

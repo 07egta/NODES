@@ -386,3 +386,37 @@ fn rapier_sphere_node_falls_bounces_and_returns_a_curve_in_mm() {
         .insert("z".into(), 140.0);
     assert!(result(&graph, drop).unwrap_err().contains("床"));
 }
+
+#[test]
+fn manifold_boolean_node_returns_closed_solids_with_known_box_volumes() {
+    let mut graph = Graph::default();
+    let input = node(
+        &mut graph,
+        NodeKind::Box,
+        &[("width", 10.0), ("depth", 10.0), ("height", 10.0)],
+    );
+    let shifted = node(&mut graph, NodeKind::Move, &[("x", 5.0)]);
+    let boolean = node(&mut graph, NodeKind::ManifoldMeshBoolean, &[]);
+    wire(&mut graph, input, shifted, "geometry");
+    wire(&mut graph, input, boolean, "a");
+    wire(&mut graph, shifted, boolean, "b");
+
+    for (operation, volume) in [(0.0, 1500.0), (1.0, 500.0), (2.0, 500.0)] {
+        graph
+            .node_mut(boolean)
+            .unwrap()
+            .params
+            .insert("operation".into(), operation);
+        let mesh = mesh_of(&result(&graph, boolean).unwrap());
+        assert!(is_closed(&mesh));
+        assert!((signed_volume(&mesh) - volume).abs() < 1e-7);
+    }
+    graph
+        .node_mut(shifted)
+        .unwrap()
+        .params
+        .insert("x".into(), 20.0);
+    let empty = mesh_of(&result(&graph, boolean).unwrap());
+    assert!(empty.vertices.is_empty());
+    assert!(empty.triangles.is_empty());
+}

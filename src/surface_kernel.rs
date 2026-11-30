@@ -8,6 +8,8 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 mod adaptive;
+#[path = "surface_projection.rs"]
+mod projection;
 pub use adaptive::AdaptiveMesh;
 
 pub type Point3 = [f64; 3];
