@@ -495,12 +495,13 @@ fn file_parsers_survive_seeded_byte_mutations() {
     let ascii_stl = b"solid cube\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nfacet normal 0 0 1\nouter loop\nvertex 1 0 0\nvertex 1 1 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid cube\n".to_vec();
     let mut binary_stl = vec![0u8; 80];
     binary_stl.extend(2u32.to_le_bytes());
+    // Non-collinear corners, so both triangles are valid (not degenerate) and survive import.
+    let corners = [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
     for tri in 0..2u32 {
         binary_stl.extend([0u8; 12]);
-        for corner in 0..3u32 {
-            for axis in 0..3u32 {
-                let value = f32::from((tri + corner * 2 + axis) as u8);
-                binary_stl.extend(value.to_le_bytes());
+        for corner in corners {
+            for value in corner {
+                binary_stl.extend((value + tri as f32).to_le_bytes());
             }
         }
         binary_stl.extend([0u8; 2]);
