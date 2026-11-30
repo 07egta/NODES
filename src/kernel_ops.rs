@@ -518,10 +518,78 @@ pub fn pipe(rail: &Curve, radius: f64, stop: Stop) -> R<BrepValue> {
     let (Some(&start), Some(&next)) = (pts.first(), pts.get(1)) else {
         return Err("レール曲線が短すぎます。".into());
     };
+    let is_polyline = rail
+        .geometry
+        .as_ref()
+        .is_none_or(|geometry| geometry.as_nurbs().is_some_and(|nurbs| nurbs.degree() == 1));
+    if is_polyline {
+        reject_crossing_pipe_rail(&pts, stop)?;
+    }
     let tangent = unit(sub(next, start)).ok_or("レールの向きを決められません。")?;
     let circle = CurveGeometry::circle(start, tangent, r)?;
     let profile = kb::curve_value(circle, stop)?;
     kb::sweep1(&profile, rail, stop)
+}
+
+/// A self-crossing polygonal centerline cannot define an embedded pipe.
+fn reject_crossing_pipe_rail(points: &[P3], stop: Stop) -> R<()> {
+    let closed = points
+        .first()
+        .zip(points.last())
+        .is_some_and(|(a, b)| norm(sub(*a, *b)) <= tol::ABS);
+    let mut bounds: Vec<_> = points
+        .windows(2)
+        .enumerate()
+        .map(|(index, edge)| {
+            let low: P3 = std::array::from_fn(|axis| edge[0][axis].min(edge[1][axis]));
+            let high: P3 = std::array::from_fn(|axis| edge[0][axis].max(edge[1][axis]));
+            (index, low, high)
+        })
+        .collect();
+    let extent: P3 = std::array::from_fn(|axis| {
+        let lo = bounds
+            .iter()
+            .map(|(_, low, _)| low[axis])
+            .fold(f64::INFINITY, f64::min);
+        let hi = bounds
+            .iter()
+            .map(|(_, _, high)| high[axis])
+            .fold(f64::NEG_INFINITY, f64::max);
+        hi - lo
+    });
+    let axis = (0..3)
+        .max_by(|&i, &j| extent[i].total_cmp(&extent[j]))
+        .ok_or("レールの範囲を取得できません。")?;
+    let last = bounds.len() - 1;
+    bounds.sort_unstable_by(|a, b| a.1[axis].total_cmp(&b.1[axis]));
+    for (offset, &(a, a_lo, a_hi)) in bounds.iter().enumerate() {
+        stopped(stop)?;
+        for &(b, b_lo, b_hi) in &bounds[offset + 1..] {
+            if b_lo[axis] > a_hi[axis] + tol::ABS {
+                break;
+            }
+            let separation = a.abs_diff(b);
+            if separation <= 1 || (closed && separation == last) {
+                continue;
+            }
+            if (0..3).any(|i| a_lo[i] > b_hi[i] + tol::ABS || b_lo[i] > a_hi[i] + tol::ABS) {
+                continue;
+            }
+            let (p, q) = crate::gh_curve_surface::closest_segments(
+                points[a],
+                points[a + 1],
+                points[b],
+                points[b + 1],
+            );
+            if norm(sub(p, q)) <= tol::ABS {
+                return Err(
+                    "精密パイプのレールが自己交差しています。交差しない曲線に変更してください。"
+                        .into(),
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A planar face filling a closed planar curve (a patch).
