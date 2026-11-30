@@ -166,8 +166,9 @@ fn nested_import_recomputes_when_missing_file_appears_and_is_removed() {
     let (graph, instance) = nested_cluster(inner, output);
     let mut evaluator = Evaluator::default();
     assert!(evaluator.evaluate(&graph, &|| false).outputs[&instance].is_err());
+    // Failures that depend on an external file are not cached (Ω02).
     let warm = evaluator.evaluate(&graph, &|| false);
-    assert_eq!((warm.computed, warm.cached), (0, 1));
+    assert_eq!((warm.computed, warm.cached), (1, 0));
 
     fs::write(&path, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
     let loaded = evaluator.evaluate(&graph, &|| false);

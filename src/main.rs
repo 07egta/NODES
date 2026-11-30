@@ -11,21 +11,26 @@ mod help;
 mod math_mapper_ui;
 mod melt;
 mod node_icons;
+mod node_icons_pm;
 mod node_shelf;
 mod script_ui;
 mod sketch_ui;
+mod startup;
 mod stl_export_ui;
 mod theme;
 mod tutorial;
 mod ui_polish;
+mod ui_profile;
 mod viewport;
 
 use nodes::{engine::Evaluator, model::NodeKind, persistence, templates};
 use std::path::{Path, PathBuf};
 
 fn main() -> eframe::Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| a == "--node-catalog") {
+    let process_entry = std::time::Instant::now();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let command = args.first().and_then(|arg| arg.to_str());
+    if command == Some("--node-catalog") {
         match serde_json::to_string_pretty(&nodes::graph_api::catalog()) {
             Ok(json) => println!("{json}"),
             Err(e) => {
@@ -35,7 +40,7 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
-    if args.first().is_some_and(|a| a == "--build-graph") {
+    if command == Some("--build-graph") {
         let result = match (args.get(1), args.get(2), args.len()) {
             (Some(input), Some(output), 3) => {
                 nodes::graph_api::build_file(Path::new(input), Path::new(output))
@@ -48,12 +53,9 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
-    if matches!(
-        args.first().map(String::as_str),
-        Some("--inspect-ghx" | "--convert-ghx")
-    ) {
+    if matches!(command, Some("--inspect-ghx" | "--convert-ghx")) {
         let result = match (args.get(1), args.get(2), args.len()) {
-            (Some(input), Some(output), 3) if args[0] == "--inspect-ghx" => {
+            (Some(input), Some(output), 3) if command == Some("--inspect-ghx") => {
                 nodes::ghx::inspect_file(Path::new(input), Path::new(output))
             }
             (Some(input), Some(output), 3) => {
@@ -70,7 +72,7 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
-    if args.first().is_some_and(|a| a == "--export-demos") {
+    if command == Some("--export-demos") {
         let path = args
             .get(1)
             .map(PathBuf::from)
@@ -81,7 +83,7 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
-    if args.first().is_some_and(|a| a == "--validate") {
+    if command == Some("--validate") {
         let result = args
             .get(1)
             .ok_or_else(|| "ファイルを指定してください".to_string())
@@ -111,30 +113,63 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
-    let screenshot = args
-        .windows(2)
-        .find(|a| a[0] == "--screenshot")
-        .map(|a| PathBuf::from(&a[1]));
-    let open_file = args
+    if command == Some("--startup-check") {
+        if args.len() != 2 {
+            startup::fail("Usage: --startup-check NEW_REPORT_DIRECTORY");
+        }
+        match startup::check(Path::new(&args[1])) {
+            Ok(true) => return Ok(()),
+            Ok(false) => startup::fail("Neither requested graphics mode passed the startup probe."),
+            Err(error) => startup::fail(&format!("Startup check failed: {error}")),
+        }
+    }
+    if command == Some("--startup-probe") {
+        let software = args.get(2).is_some_and(|arg| arg == "--software-rendering");
+        if args.len() != 2 && !(args.len() == 3 && software) {
+            startup::fail("Usage: --startup-probe NEW_REPORT_FILE [--software-rendering]");
+        }
+        return startup::launch(
+            startup::GuiArgs {
+                software,
+                compact: true,
+                ..Default::default()
+            },
+            Some(PathBuf::from(&args[1])),
+            icon(),
+        );
+    }
+    let mut gui_args = args.clone();
+    let profile_path = match gui_args
         .iter()
-        .find(|a| a.ends_with(".morph"))
-        .map(PathBuf::from);
-    let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("NODES · Geometry Studio")
-            .with_inner_size([1380., 920.])
-            .with_min_inner_size([1100., 720.])
-            .with_icon(icon()),
-        renderer: eframe::Renderer::Glow,
-        multisampling: 0,
-        vsync: true,
-        ..Default::default()
+        .position(|arg| arg.to_str() == Some("--ui-profile"))
+    {
+        Some(index) => {
+            let Some(path) = gui_args.get(index + 1).map(PathBuf::from) else {
+                eprintln!("Usage: --ui-profile new-report.json");
+                std::process::exit(2);
+            };
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") || path.exists() {
+                eprintln!("UI profile needs a new .json output path");
+                std::process::exit(2);
+            }
+            gui_args.drain(index..=index + 1);
+            Some(path)
+        }
+        None => None,
     };
-    eframe::run_native(
-        "NODES",
-        options,
-        Box::new(move |cc| Ok(Box::new(app::NodesApp::new(cc, open_file, screenshot)))),
-    )
+    let options = startup::GuiArgs::parse(&gui_args).unwrap_or_else(|error| startup::fail(&error));
+    let Some(path) = profile_path else {
+        return startup::launch(options, None, icon());
+    };
+    ui_profile::start(process_entry);
+    let result = startup::launch(options, None, icon());
+    if let Err(error) = ui_profile::finish(&path) {
+        eprintln!("UI profile: {error}");
+        if result.is_ok() {
+            std::process::exit(1);
+        }
+    }
+    result
 }
 
 fn icon() -> eframe::egui::IconData {
