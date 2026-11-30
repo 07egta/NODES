@@ -1207,10 +1207,7 @@ impl Viewport {
                 }
                 let diffuse = dot(normal, light).max(0.0);
                 let facing = dot(normal, camera.eye).abs().clamp(0.0, 1.0);
-                let soft_specular = dot(normal, specular_direction)
-                    .max(0.0)
-                    .powf(28.0)
-                    * 0.12;
+                let soft_specular = dot(normal, specular_direction).max(0.0).powf(28.0) * 0.12;
                 let brightness = (0.42 + diffuse * 0.62 + soft_specular + (1.0 - facing) * 0.08)
                     .clamp(0.28, 1.15);
                 *color = surface_color(kind, dark, brightness, self.wireframe);
