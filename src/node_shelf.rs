@@ -446,7 +446,7 @@ pub struct Shelf {
 }
 
 impl Shelf {
-    pub fn new(favorites: Vec<NodeKind>) -> Self {
+    pub fn new(favorites: Vec<NodeKind>, settings: &ui_polish::SettingsSnapshot) -> Self {
         let tab = if favorites.is_empty() {
             categories()
                 .first()
@@ -458,7 +458,8 @@ impl Shelf {
         Self {
             tab,
             favorites,
-            usage: ui_polish::read_setting(USAGE_KEY)
+            usage: settings
+                .get(USAGE_KEY)
                 .as_deref()
                 .map(Usage::parse)
                 .unwrap_or_default(),

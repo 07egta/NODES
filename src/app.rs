@@ -446,7 +446,7 @@ impl NodesApp {
             palette_cursor: 0,
             shortcuts_open: false,
             theme_mode,
-            shelf: node_shelf::Shelf::new(favorites.clone()),
+            shelf: node_shelf::Shelf::new(favorites.clone(), &settings),
             saved_lists: (favorites, saved_recent),
             tutorial: crate::tutorial::Tutorial::first_run_from(show_tutorial, &settings),
         };
