@@ -805,6 +805,7 @@ pub enum NodeKind {
     ProjectPlane,
     ProjectAlongPlane,
     BoxMapAxisAligned,
+    PhysSphereDrop,
     ManifoldMeshBoolean,
 }
 impl NodeKind {
@@ -1244,6 +1245,7 @@ impl NodeKind {
             Self::PhysHang,
             Self::PhysSoapFilm,
             Self::PhysDrape,
+            Self::PhysSphereDrop,
             Self::PhysMinimalSurface,
             Self::MeshLoop,
             Self::MeshSplitFaces,
