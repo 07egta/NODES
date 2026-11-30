@@ -9,9 +9,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-/// Most items one exact-kernel node evaluates in a single run.
-const EXACT_ITEM_LIMIT: usize = 256;
-
 /// Wall-clock time spent processing one top-level node during this evaluation.
 /// Includes input/cache preparation, evaluation or retrieval, resource checks and
 /// output insertion. Cluster internals are included; graph validation is excluded.
@@ -417,6 +414,8 @@ impl Evaluator {
 /// Graphs with fewer nodes than this are evaluated on one thread (spawning costs more).
 const PARALLEL_MIN_NODES: usize = 8;
 const MAX_THREADS: usize = 8;
+/// Items one exact B-rep node may process in a single evaluation.
+const MAX_EXACT_KERNEL_ITEMS: usize = 1024;
 /// A wide dependency level is computed in batches of this many nodes, and the
 /// output budget is applied after every batch. Before, a level of thousands of
 /// independent nodes held all their completed meshes before the first check.
@@ -754,15 +753,16 @@ pub(crate) fn evaluate_node(
                     dt::ItemMatches::new(&lists, item_mode, MAX_ITEMS.saturating_sub(total_items))?;
                 let mut values = Vec::new();
                 let mut args = Vec::with_capacity(lists.len());
-                let mut evaluated = 0usize;
+                let exact_kernel = crate::nurbs_nodes::is_kind(node.kind);
+                let mut processed = 0usize;
                 while matches.next_into(&mut args) {
                     cancelled(cancel)?;
-                    // Each exact (B-rep kernel) item costs milliseconds to seconds, so a huge
-                    // list is refused up front instead of being worked through for minutes.
-                    evaluated += 1;
-                    if evaluated > EXACT_ITEM_LIMIT && crate::nurbs_nodes::is_kind(node.kind) {
+                    // Exact B-rep operations cost milliseconds per item; a huge list
+                    // (for example a pattern with thousands of curves) would run for minutes.
+                    processed += 1;
+                    if exact_kernel && processed > MAX_EXACT_KERNEL_ITEMS {
                         return Err(format!(
-                            "厳密形状ノードは1回に{EXACT_ITEM_LIMIT}件まで処理できます。入力の個数を減らしてください。"
+                            "精密ノードで一度に処理できるのは {MAX_EXACT_KERNEL_ITEMS} 個までです。入力を減らしてください。"
                         ));
                     }
                     preflight_run(
