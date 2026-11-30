@@ -54,6 +54,8 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 
 - 2026-11-28 (OMEGA 92): `crates/sc-kernel/src/boolean_guard.rs` の交差再試行検査を追加し、`boolean_checked.rs` と `lib.rs` に型付き保守的な検証 API を追加。メッシュ計測は棄却用の近似検査であり、精密幾何証明ではない。依存・ライセンス変更なし。
 
+- 2026-11-29 (BUG ZERO Ω02): `crates/sc-geom/src/{vec,plane,aabb2,mesh,bspline}.rs` の極端な数値入力・空の外接箱・平面交差・同次座標・スプライン添字を保護。ルートの `tests/bug_zero_02_kernel_numeric.rs` に解析解・境界条件の回帰テストを追加。依存・ライセンス変更なし。
+
 ## NODES側の統合
 
 - 立体ブーリアンが成功して表示メッシュに開きがある場合、NODES は SolidCraft の
@@ -70,3 +72,9 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
   NODES 側の検証は `tests/nurbs_kernel.rs` で行います。
 
 - 2026-11-29 (KERNEL EVOLUTION Ω03): `crates/sc-kernel/src/boolean_checked.rs` の既存の閉シェル検査を公開し、NODES の `kernel_bridge` / `kernel_ops` から再利用。表示メッシュの閉鎖性とネイティブ B-rep の閉シェルを区別し、Boolean・シェル・厚み付けの立体候補を検査する。依存・ライセンス変更なし。今回の変更は未ビルドであり、幾何の完全な妥当性証明ではない。詳細: [KERNEL_EVOLUTION_OMEGA03.md](development/KERNEL_EVOLUTION_OMEGA03.md)。
+
+## 2026-11-29 NVIDIA KERNEL EVOLUTION Ω10
+
+| 日付 | ファイル | 変更 | 理由 |
+|---|---|---|---|
+| 2026-11-29 | `crates/sc-kernel/src/tess/uv.rs` | 平面投影の3D残差判定、上限付き探索候補選別、回帰テスト | 許容誤差を超える境界点の拒否と曲面探索の改善。詳細は [移植記録](development/NVIDIA_KERNEL_OMEGA10.md) |
