@@ -279,7 +279,6 @@ fn obj_accepts_inline_comments_on_faces() {
 }
 
 #[test]
-<<<<<<< HEAD
 fn reads_and_triangulates_the_opennurbs_v7_mesh_example() {
     use nodes::import::parse_3dm;
 
@@ -305,7 +304,9 @@ fn reads_and_triangulates_the_opennurbs_v7_mesh_example() {
     let bytes = include_bytes!("fixtures/opennurbs/v7_my_mesh.3dm");
     assert!(parse_3dm(b"not a mesh", &no_cancel).is_err());
     assert!(parse_3dm(bytes, &|| true).is_err());
-=======
+}
+
+#[test]
 fn obj_accepts_a_leading_byte_order_mark() {
     let text = "\u{feff}v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
     let mesh = parse_obj(text.as_bytes(), &no_cancel).unwrap();
@@ -323,5 +324,4 @@ fn direct_import_apis_honor_cancellation_before_parsing() {
         parse_obj(b"", &no_cancel).unwrap_err(),
         "cancellation is reported before the (different) empty-input error"
     );
->>>>>>> origin/main
 }
