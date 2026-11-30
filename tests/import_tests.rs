@@ -310,3 +310,23 @@ fn ascii_stl_rejects_six_vertices_in_one_facet_and_trailing_geometry() {
     let trailing = format!("{one}vertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\n");
     assert!(parse_stl(trailing.as_bytes(), &no_cancel).is_err());
 }
+
+#[test]
+fn obj_accepts_a_leading_byte_order_mark() {
+    let text = "\u{feff}v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    let mesh = parse_obj(text.as_bytes(), &no_cancel).unwrap();
+    assert_eq!(mesh.triangles.len(), 1);
+    assert_eq!(mesh.vertices.len(), 3);
+}
+
+#[test]
+fn direct_import_apis_honor_cancellation_before_parsing() {
+    let obj = parse_obj(b"", &|| true).unwrap_err();
+    let stl = parse_stl(b"", &|| true).unwrap_err();
+    assert_eq!(obj, stl, "both report the same cancellation message");
+    assert_ne!(
+        obj,
+        parse_obj(b"", &no_cancel).unwrap_err(),
+        "cancellation is reported before the (different) empty-input error"
+    );
+}
