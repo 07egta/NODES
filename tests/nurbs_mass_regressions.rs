@@ -19,7 +19,10 @@ fn cylinder_mass_matches_closed_forms() {
     let c = kb::cylinder([1., 2., 3.], [0., 0., 1.], 10., 20., &go).unwrap();
     let m = ko::mass_properties(&c, &go).unwrap();
     assert!(rel(m.volume, PI * 100. * 20.) < 1e-3, "{m:?}");
-    assert!(rel(m.area, 2. * PI * 100. + 2. * PI * 10. * 20.) < 1e-3, "{m:?}");
+    assert!(
+        rel(m.area, 2. * PI * 100. + 2. * PI * 10. * 20.) < 1e-3,
+        "{m:?}"
+    );
     assert!((m.centroid[0] - 1.).abs() < 1e-3, "{m:?}");
     assert!((m.centroid[1] - 2.).abs() < 1e-3, "{m:?}");
     assert!((m.centroid[2] - 13.).abs() < 1e-3, "{m:?}");
@@ -59,7 +62,10 @@ fn open_sheet_has_area_but_no_centroid() {
 
 #[test]
 fn nodes_are_registered_and_serialise_by_snake_case_name() {
-    for (kind, name) in [(K::ExactArea, "exact_area"), (K::ExactCentroid, "exact_centroid")] {
+    for (kind, name) in [
+        (K::ExactArea, "exact_area"),
+        (K::ExactCentroid, "exact_centroid"),
+    ] {
         assert!(K::all().contains(&kind));
         assert!(nurbs_nodes::is_kind(kind));
         let text = serde_json::to_string(&kind).unwrap();

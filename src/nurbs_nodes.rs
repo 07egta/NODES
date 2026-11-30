@@ -925,10 +925,14 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             [num(a, 1)?, num(a, 2)?, num(a, 3)?],
             stop,
         )?),
-        K::ExactArea => Ok(vec![Value::Number(ko::mass_properties(brep(a, 0)?, stop)?.area)]),
+        K::ExactArea => Ok(vec![Value::Number(
+            ko::mass_properties(brep(a, 0)?, stop)?.area,
+        )]),
         K::ExactCentroid => {
             if !brep(a, 0)?.is_closed() {
-                return Err("開いた B-rep には重心がありません。「穴をふさぐ」で閉じてください。".into());
+                return Err(
+                    "開いた B-rep には重心がありません。「穴をふさぐ」で閉じてください。".into(),
+                );
             }
             let m = ko::mass_properties(brep(a, 0)?, stop)?;
             Ok(vec![Value::Point(m.centroid)])

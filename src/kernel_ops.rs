@@ -1149,10 +1149,7 @@ pub fn mass_properties(b: &BrepValue, stop: Stop) -> R<MassProperties> {
     }
     let m = kernel("質量特性", stop, || sk::measure_mass(b.body()))?;
     let centroid = p3(m.centroid);
-    if !(m.volume.is_finite()
-        && m.area.is_finite()
-        && centroid.iter().all(|c| c.is_finite()))
-    {
+    if !(m.volume.is_finite() && m.area.is_finite() && centroid.iter().all(|c| c.is_finite())) {
         return Err("質量特性が有限の値になりませんでした。形状を確認してください。".into());
     }
     Ok(MassProperties {
