@@ -592,13 +592,29 @@ impl<P: ControlPoint<f64>> ParametricSurface for BSplineSurface<P> {
             knot_vecs: (ref uknot_vec, ref vknot_vec),
             ref control_points,
         } = self;
-        let basis0 = uknot_vec.bspline_basis_functions(degree0, u);
-        let basis1 = vknot_vec.bspline_basis_functions(degree1, v);
+        // NODES: restrict the tensor product to the active knot windows.
+        // Preserve the legacy dense path for non-finite basis values/parameters,
+        // where zero times a non-finite value would otherwise be skipped.
+        let (start0, basis0) = uknot_vec.try_bspline_basis_window(degree0, u).unwrap();
+        let (start1, basis1) = vknot_vec.try_bspline_basis_window(degree1, v).unwrap();
+        let (start0, basis0, start1, basis1) = if u.is_finite()
+            && v.is_finite()
+            && basis0.iter().chain(&basis1).all(|b| b.is_finite())
+        {
+            (start0, basis0, start1, basis1)
+        } else {
+            (
+                0,
+                uknot_vec.bspline_basis_functions(degree0, u),
+                0,
+                vknot_vec.bspline_basis_functions(degree1, v),
+            )
+        };
         let closure = move |sum: P, (vec, b0): (&Vec<P>, f64)| {
             let closure = move |sum: P, (pt, b1): (&P, &f64)| sum + pt.to_vec() * (b0 * b1);
-            vec.iter().zip(&basis1).fold(sum, closure)
+            vec.iter().skip(start1).zip(&basis1).fold(sum, closure)
         };
-        control_points.iter().zip(basis0).fold(P::origin(), closure)
+        control_points.iter().skip(start0).zip(basis0).fold(P::origin(), closure)
     }
     /// Substitutes derived B-spline surface by the first parameter `u`.
     /// # Examples

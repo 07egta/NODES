@@ -393,3 +393,72 @@ fn bend_by_a_tiny_angle_keeps_full_precision() {
         assert!((q[0] - p[0]).abs() < 1e-3, "{} vs {}", q[0], p[0]);
     }
 }
+
+#[test]
+fn rapier_sphere_node_falls_bounces_and_returns_a_curve_in_mm() {
+    let mut graph = Graph::default();
+    let start = node(&mut graph, NodeKind::Point, &[("z", 1000.0)]);
+    let drop = node(
+        &mut graph,
+        NodeKind::PhysSphereDrop,
+        &[
+            ("radius", 50.0),
+            ("floor_z", 100.0),
+            ("speed_x", 250.0),
+            ("restitution", 0.7),
+            ("duration", 1.0),
+        ],
+    );
+    wire(&mut graph, start, drop, "start");
+    let output = result(&graph, drop).unwrap();
+    let Some(Value::Curve(curve)) = output.branches.values().flatten().next() else {
+        panic!("expected a trajectory curve");
+    };
+    assert_eq!(curve.points[0], [0.0, 0.0, 1000.0]);
+    assert!(curve.points.len() <= 121);
+    assert!(curve.points.last().unwrap()[0] > 240.0);
+    assert!(curve.points.iter().all(|p| p[2] >= 150.0));
+    let near_floor = curve.points.iter().position(|p| p[2] < 160.0).unwrap();
+    assert!(curve.points[near_floor + 1..].iter().any(|p| p[2] > 190.0));
+
+    graph
+        .node_mut(start)
+        .unwrap()
+        .params
+        .insert("z".into(), 140.0);
+    assert!(result(&graph, drop).unwrap_err().contains("床"));
+}
+
+#[test]
+fn manifold_boolean_node_returns_closed_solids_with_known_box_volumes() {
+    let mut graph = Graph::default();
+    let input = node(
+        &mut graph,
+        NodeKind::Box,
+        &[("width", 10.0), ("depth", 10.0), ("height", 10.0)],
+    );
+    let shifted = node(&mut graph, NodeKind::Move, &[("x", 5.0)]);
+    let boolean = node(&mut graph, NodeKind::ManifoldMeshBoolean, &[]);
+    wire(&mut graph, input, shifted, "geometry");
+    wire(&mut graph, input, boolean, "a");
+    wire(&mut graph, shifted, boolean, "b");
+
+    for (operation, volume) in [(0.0, 1500.0), (1.0, 500.0), (2.0, 500.0)] {
+        graph
+            .node_mut(boolean)
+            .unwrap()
+            .params
+            .insert("operation".into(), operation);
+        let mesh = mesh_of(&result(&graph, boolean).unwrap());
+        assert!(is_closed(&mesh));
+        assert!((signed_volume(&mesh) - volume).abs() < 1e-7);
+    }
+    graph
+        .node_mut(shifted)
+        .unwrap()
+        .params
+        .insert("x".into(), 20.0);
+    let empty = mesh_of(&result(&graph, boolean).unwrap());
+    assert!(empty.vertices.is_empty());
+    assert!(empty.triangles.is_empty());
+}

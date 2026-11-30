@@ -22,7 +22,9 @@ pub struct CheckedBoolean {
     pub detail: String,
 }
 
-fn closed(body: &Body) -> bool {
+/// Necessary topology check, independent of tessellation. Not a geometry certificate.
+/// Mesh bodies and empty bodies are not native closed B-reps. Call under `guard`.
+pub fn has_closed_native_shells(body: &Body) -> bool {
     !body.is_mesh()
         && !body.solid.boundaries().is_empty()
         && body.solid.boundaries().iter().all(|shell| shell.shell_condition() == truck_modeling::ShellCondition::Closed)
@@ -41,7 +43,7 @@ pub fn boolean_checked(a: &Body, b: &Body, op: BoolOp, stop: &dyn Fn() -> bool) 
     if stop() {
         return result(Cancelled, None, empty, "cancelled before input validation");
     }
-    match guard("Boolean input topology", || Ok(closed(a) && closed(b))) {
+    match guard("Boolean input topology", || Ok(has_closed_native_shells(a) && has_closed_native_shells(b))) {
         Ok(true) => {}
         Ok(false) => return result(InvalidInput, None, empty, "input: expected nonempty closed native B-rep shells"),
         Err(e) => return result(NumericalFailure, None, empty, format!("input validation: {e}")),
@@ -72,7 +74,7 @@ pub fn boolean_checked(a: &Body, b: &Body, op: BoolOp, stop: &dyn Fn() -> bool) 
             return result(status, None, diagnostics, format!("native Boolean: {e}"));
         }
     };
-    match guard("Boolean result topology", || Ok(closed(&body))) {
+    match guard("Boolean result topology", || Ok(has_closed_native_shells(&body))) {
         Ok(true) => {}
         Ok(false) => return result(UnresolvedTopology, None, diagnostics, "reconstruction: not a closed native B-rep"),
         Err(e) => return result(NumericalFailure, None, diagnostics, format!("topology validation: {e}")),
