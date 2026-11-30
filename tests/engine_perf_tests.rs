@@ -205,6 +205,46 @@ fn signed_zero_change_must_not_be_pruned() {
 }
 
 #[test]
+fn sparse_reordered_graph_preserves_wire_order_and_duplicate_dependencies() {
+    let mut graph = chain(4);
+    graph.nodes[2].inputs.insert("b".into(), 1);
+    let baseline = graph.topological_order().unwrap();
+    let expected = Evaluator::default().evaluate(&graph, &|| false);
+    for node in &mut graph.nodes {
+        node.id = node.id * 100 + 100;
+        for source in node.inputs.values_mut() {
+            *source = *source * 100 + 100;
+        }
+    }
+    graph.next_id = 500;
+    graph.nodes.reverse();
+    assert_eq!(
+        graph.topological_order().unwrap(),
+        baseline.iter().map(|id| id * 100 + 100).collect::<Vec<_>>()
+    );
+    let actual = Evaluator::default().evaluate(&graph, &|| false);
+    for (id, output) in &expected.outputs {
+        assert_eq!(&actual.outputs[&(id * 100 + 100)], output);
+    }
+}
+
+#[test]
+fn graph_scale_limit_is_explicit() {
+    let graph = chain(10_000);
+    let mut oversized = graph.clone();
+    let template = graph.nodes[0].clone();
+    oversized.nodes = (0..100_000)
+        .map(|id| {
+            let mut node = template.clone();
+            node.id = id;
+            node
+        })
+        .collect();
+    oversized.next_id = 100_000;
+    assert!(oversized.topological_order().is_err());
+}
+
+#[test]
 fn repeated_parallel_edits_and_cancellation_match_serial_reference() {
     let mut graph = wide(24);
     let mut evaluator = Evaluator::default();
