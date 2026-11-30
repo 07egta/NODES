@@ -141,7 +141,12 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         | MeshDeleteVertices
         | MeshCullFaces
         | MeshCullVertices
-        | SetDispatch | SetSift | SetClosestMember | SetClosestIndex | SetCrossA | SetCrossB
+        | SetDispatch
+        | SetSift
+        | SetClosestMember
+        | SetClosestIndex
+        | SetCrossA
+        | SetCrossB
         | SetMatchLength
             if index <= 1 =>
         {
