@@ -2256,7 +2256,10 @@ impl Graph {
                 }
                 .ok_or("存在しないノードへの接続があります。")?;
                 let other = nodes[parent];
-                if !spec.compatibility(other.kind.spec().output).allows_connection() {
+                if !spec
+                    .compatibility(other.kind.spec().output)
+                    .allows_connection()
+                {
                     return Err(format!(
                         "「{}」の「{}」は接続の型が違います。",
                         node.name, spec.label

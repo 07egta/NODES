@@ -910,11 +910,10 @@ impl NodesApp {
                         .graph
                         .node(source)
                         .map(|n| n.kind.spec().output);
-                    if let Some(port) =
-                        kind.spec().inputs.iter().find(|s| {
-                            s.default.is_none() && output.is_some_and(|t| s.compatibility(t).allows_connection())
-                        })
-                    {
+                    if let Some(port) = kind.spec().inputs.iter().find(|s| {
+                        s.default.is_none()
+                            && output.is_some_and(|t| s.compatibility(t).allows_connection())
+                    }) {
                         let _ = self.project.graph.connect(source, id, port.key);
                     }
                 }

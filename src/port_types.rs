@@ -36,11 +36,17 @@ pub fn legacy_compatibility(target: DataType, source: DataType) -> Compatibility
     } else if source == Geometry && matches!(target, Point | Curve | Mesh) {
         Checked
     } else if target == DisplayGeometry
-        && matches!(source, Geometry | Point | Curve | Mesh | Surface | Solid | Brep | Cage)
+        && matches!(
+            source,
+            Geometry | Point | Curve | Mesh | Surface | Solid | Brep | Cage
+        )
     {
         Lossless
     } else if source == DisplayGeometry
-        && matches!(target, Geometry | Point | Curve | Mesh | Surface | Solid | Brep | Cage)
+        && matches!(
+            target,
+            Geometry | Point | Curve | Mesh | Surface | Solid | Brep | Cage
+        )
     {
         Checked
     } else {
@@ -301,17 +307,37 @@ mod tests {
     #[test]
     fn legacy_matrix_keeps_old_connections() {
         use DataType::*;
-        let types = [Number, Point, Curve, Mesh, Geometry, Any, Surface, Solid,
-            DisplayGeometry, Brep, Cage, Gcode];
+        let types = [
+            Number,
+            Point,
+            Curve,
+            Mesh,
+            Geometry,
+            Any,
+            Surface,
+            Solid,
+            DisplayGeometry,
+            Brep,
+            Cage,
+            Gcode,
+        ];
         for target in types {
             for source in types {
-                let before = target == source || target == Any || source == Any
+                let before = target == source
+                    || target == Any
+                    || source == Any
                     || (target == Geometry && matches!(source, Point | Curve | Mesh))
                     || (source == Geometry && matches!(target, Point | Curve | Mesh))
-                    || (target == DisplayGeometry && matches!(source,
-                        Geometry | Point | Curve | Mesh | Surface | Solid | Brep | Cage))
-                    || (source == DisplayGeometry && matches!(target,
-                        Geometry | Point | Curve | Mesh | Surface | Solid | Brep | Cage));
+                    || (target == DisplayGeometry
+                        && matches!(
+                            source,
+                            Geometry | Point | Curve | Mesh | Surface | Solid | Brep | Cage
+                        ))
+                    || (source == DisplayGeometry
+                        && matches!(
+                            target,
+                            Geometry | Point | Curve | Mesh | Surface | Solid | Brep | Cage
+                        ));
                 assert_eq!(target.accepts(source), before, "{target:?} <- {source:?}");
             }
         }
@@ -323,14 +349,26 @@ mod tests {
     #[test]
     fn numeric_conversions_never_round_silently() {
         assert_eq!(integer_to_float(1_i64 << 53), Ok(9_007_199_254_740_992.0));
-        assert_eq!(integer_to_float((1_i64 << 53) + 1), Err(ConversionError::PrecisionLoss));
-        assert_eq!(integer_to_float(i64::MAX), Err(ConversionError::PrecisionLoss));
+        assert_eq!(
+            integer_to_float((1_i64 << 53) + 1),
+            Err(ConversionError::PrecisionLoss)
+        );
+        assert_eq!(
+            integer_to_float(i64::MAX),
+            Err(ConversionError::PrecisionLoss)
+        );
         assert_eq!(float_to_integer(i64::MIN as f64), Ok(i64::MIN));
-        assert_eq!(float_to_integer(i64::MAX as f64), Err(ConversionError::OutOfRange));
+        assert_eq!(
+            float_to_integer(i64::MAX as f64),
+            Err(ConversionError::OutOfRange)
+        );
         assert_eq!(float_to_integer(1.25), Err(ConversionError::PrecisionLoss));
         assert_eq!(float_to_integer(-0.0), Err(ConversionError::PrecisionLoss));
         assert_eq!(float_to_integer(f64::NAN), Err(ConversionError::NonFinite));
-        assert_eq!(float_to_integer(f64::INFINITY), Err(ConversionError::NonFinite));
+        assert_eq!(
+            float_to_integer(f64::INFINITY),
+            Err(ConversionError::NonFinite)
+        );
     }
 
     #[test]
@@ -343,42 +381,90 @@ mod tests {
         assert_eq!(point.compatibility(&union), Compatibility::Incompatible);
         assert_eq!(Vector.compatibility(&point), Compatibility::Explicit);
         assert_eq!(float.compatibility(&Integer), Compatibility::Checked);
-        assert_eq!(Optional(Box::new(point.clone())).compatibility(&point), Compatibility::Lossless);
-        assert_eq!(point.compatibility(&Optional(Box::new(point.clone()))), Compatibility::Explicit);
-        assert_eq!(List(Box::new(point.clone())).compatibility(&DataTree(Box::new(point.clone()))),
-            Compatibility::Incompatible);
+        assert_eq!(
+            Optional(Box::new(point.clone())).compatibility(&point),
+            Compatibility::Lossless
+        );
+        assert_eq!(
+            point.compatibility(&Optional(Box::new(point.clone()))),
+            Compatibility::Explicit
+        );
+        assert_eq!(
+            List(Box::new(point.clone())).compatibility(&DataTree(Box::new(point.clone()))),
+            Compatibility::Incompatible
+        );
         let t = Generic("T".into());
         let pattern = Tuple(vec![t.clone(), t]);
         let mut bindings = BTreeMap::new();
-        assert!(!infer_generics(&pattern, &Tuple(vec![point.clone(), float]), &mut bindings));
+        assert!(!infer_generics(
+            &pattern,
+            &Tuple(vec![point.clone(), float]),
+            &mut bindings
+        ));
         assert!(bindings.is_empty());
-        assert!(infer_generics(&pattern, &Tuple(vec![point.clone(), point.clone()]), &mut bindings));
+        assert!(infer_generics(
+            &pattern,
+            &Tuple(vec![point.clone(), point.clone()]),
+            &mut bindings
+        ));
         assert_eq!(bindings.get("T"), Some(&point));
-        assert!(!infer_generics(&Generic("U".into()), &Atom(DataType::Any), &mut bindings));
+        assert!(!infer_generics(
+            &Generic("U".into()),
+            &Atom(DataType::Any),
+            &mut bindings
+        ));
         assert!(!bindings.contains_key("U"));
     }
 
     #[test]
     fn unit_rules_and_tree_inference() {
-        assert_eq!(PortType::Quantity(Unit::Meter).compatibility(
-            &PortType::Quantity(Unit::Millimeter)), Compatibility::Explicit);
-        assert_eq!(PortType::Quantity(Unit::Meter).compatibility(
-            &PortType::Quantity(Unit::Second)), Compatibility::Incompatible);
-        assert_eq!(convert_quantity(1_000.0, Unit::Millimeter, Unit::Meter), Ok(1.0));
-        assert_eq!(convert_quantity(1.0, Unit::Meter, Unit::Second), Err(ConversionError::UnitMismatch));
-        assert_eq!(convert_quantity(f64::MAX, Unit::Meter, Unit::Millimeter), Err(ConversionError::OutOfRange));
+        assert_eq!(
+            PortType::Quantity(Unit::Meter).compatibility(&PortType::Quantity(Unit::Millimeter)),
+            Compatibility::Explicit
+        );
+        assert_eq!(
+            PortType::Quantity(Unit::Meter).compatibility(&PortType::Quantity(Unit::Second)),
+            Compatibility::Incompatible
+        );
+        assert_eq!(
+            convert_quantity(1_000.0, Unit::Millimeter, Unit::Meter),
+            Ok(1.0)
+        );
+        assert_eq!(
+            convert_quantity(1.0, Unit::Meter, Unit::Second),
+            Err(ConversionError::UnitMismatch)
+        );
+        assert_eq!(
+            convert_quantity(f64::MAX, Unit::Meter, Unit::Millimeter),
+            Err(ConversionError::OutOfRange)
+        );
         let tree = Tree::single(Value::Point([1.0, 2.0, 3.0]));
-        assert_eq!(infer_tree_type(&tree), PortType::DataTree(Box::new(PortType::Atom(DataType::Point))));
-        assert_eq!(infer_tree_type(&Tree::default()), PortType::DataTree(Box::new(PortType::Atom(DataType::Any))));
+        assert_eq!(
+            infer_tree_type(&tree),
+            PortType::DataTree(Box::new(PortType::Atom(DataType::Point)))
+        );
+        assert_eq!(
+            infer_tree_type(&Tree::default()),
+            PortType::DataTree(Box::new(PortType::Atom(DataType::Any)))
+        );
     }
 
     #[test]
     fn registry_integer_constraints_and_transactional_graph() {
-        let integer_spec = NodeKind::all().iter().flat_map(|k| k.spec().inputs)
-            .find(|spec| spec.integer && spec.kind == DataType::Number).unwrap();
+        let integer_spec = NodeKind::all()
+            .iter()
+            .flat_map(|k| k.spec().inputs)
+            .find(|spec| spec.integer && spec.kind == DataType::Number)
+            .unwrap();
         assert_eq!(integer_spec.typed_kind(), PortType::Integer);
-        assert_eq!(integer_spec.compatibility(DataType::Number), Compatibility::Checked);
-        assert_eq!(integer_spec.compatibility(DataType::Point), Compatibility::Incompatible);
+        assert_eq!(
+            integer_spec.compatibility(DataType::Number),
+            Compatibility::Checked
+        );
+        assert_eq!(
+            integer_spec.compatibility(DataType::Point),
+            Compatibility::Incompatible
+        );
         let mut graph = Graph::default();
         let num = graph.add(NodeKind::Number, [0.0, 0.0]).unwrap();
         let add = graph.add(NodeKind::Add, [1.0, 0.0]).unwrap();
