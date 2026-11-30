@@ -251,6 +251,14 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::PhysSphereDrop,
+        &[
+            Part::Ring([0.3, 0.25, 0.14]),
+            Part::Line(&[[0.3, 0.46], [0.45, 0.76], [0.61, 0.51], [0.78, 0.76]]),
+            Part::Line(&[[0.12, 0.87], [0.88, 0.87]]),
+        ],
+    ),
+    (
         NodeKind::PhysMinimalSurface,
         &[
             Part::Line(&[[0.12, 0.3], [0.5, 0.5], [0.88, 0.3]]),

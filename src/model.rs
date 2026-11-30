@@ -757,6 +757,7 @@ pub enum NodeKind {
     ProjectPlane,
     ProjectAlongPlane,
     BoxMapAxisAligned,
+    PhysSphereDrop,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1194,6 +1195,7 @@ impl NodeKind {
             Self::PhysHang,
             Self::PhysSoapFilm,
             Self::PhysDrape,
+            Self::PhysSphereDrop,
             Self::PhysMinimalSurface,
             Self::MeshLoop,
             Self::MeshSplitFaces,
