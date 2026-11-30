@@ -9,6 +9,7 @@
 #![allow(clippy::needless_range_loop)]
 pub mod ccd;
 pub mod cloth;
+pub(crate) mod rigid_drop;
 
 use crate::engine::cancelled;
 use crate::mesh_tools::{

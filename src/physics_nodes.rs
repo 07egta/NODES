@@ -1,16 +1,17 @@
 //! Nodes for mesh physics (`physics`) and mesh editing tools (`mesh_tools`).
 //! Grasshopper-plugin style names are search keywords only; labels are Japanese.
 //! Independent implementation: no GPL/LGPL code was used or read.
-use crate::engine::{as_mesh, cancelled, num};
+use crate::engine::{as_curve, as_mesh, cancelled, num};
 use crate::mesh_tools as mt;
 use crate::model::{DataType as D, Mesh, NodeKind as K, NodeSpec, Value, g, i, n};
-use crate::physics::{self, Config};
+use crate::physics::{self, Config, rigid_drop};
 
 pub const KINDS: &[K] = &[
     K::PhysSpringRelax,
     K::PhysHang,
     K::PhysSoapFilm,
     K::PhysDrape,
+    K::PhysSphereDrop,
     K::PhysMinimalSurface,
     K::PhysXpbdCloth,
     K::MeshLoop,
@@ -18,6 +19,7 @@ pub const KINDS: &[K] = &[
     K::MeshTaubin,
     K::MeshRemesh,
     K::MeshFillHoles,
+    K::ManifoldMeshBoolean,
     K::MeshThicken,
     K::MeshOffset,
 ];
@@ -110,6 +112,21 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 n("strength", "1回の強さ", 0.5, 0.05, 1., 0.05),
                 n("pressure", "膨らみ", 0., -5., 5., 0.01),
                 i("pin_boundary", "境界を固定（0/1）", 1., 0., 1.)
+            ]
+        ),
+        K::PhysSphereDrop => spec!(
+            "物理",
+            "剛体球の落下軌道",
+            "球が重力で落ち、水平な床で跳ねるときの中心を折れ線で出力します。開始点は球の中心です。",
+            "rapier parry rigid body sphere drop bounce 軌跡 球 落下 跳ね返り",
+            Curve,
+            [
+                g("start", "開始点", D::Point),
+                n("radius", "球半径 (mm)", 40., 1., 10000., 1.),
+                n("floor_z", "床のZ (mm)", 0., -100000., 100000., 1.),
+                n("speed_x", "X初速 (mm/s)", 300., -100000., 100000., 10.),
+                n("restitution", "反発係数", 0.65, 0., 1., 0.05),
+                n("duration", "計算時間 (秒)", 2., 0.05, 5., 0.05)
             ]
         ),
         K::PhysDrape => spec!(
@@ -222,6 +239,18 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             Mesh,
             [MESH, i("max_edges", "穴の最大辺数", 100., 3., 300.)]
         ),
+        K::ManifoldMeshBoolean => spec!(
+            "メッシュ",
+            "閉メッシュのブーリアン",
+            "閉メッシュ2個の和、差（AからBを引く）、積を作ります。面の向きをそろえてください。",
+            "manifold mesh boolean union difference intersection 閉メッシュ 和 差 積",
+            Mesh,
+            [
+                g("a", "メッシュA", D::Mesh),
+                g("b", "メッシュB", D::Mesh),
+                i("operation", "演算 (0:和 1:差 2:積)", 0., 0., 2.)
+            ]
+        ),
         K::MeshThicken => spec!(
             "立体",
             "厚み付け（シェル）",
@@ -297,6 +326,10 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             mt::fill_holes(mesh(a, 0)?, num(a, 1)? as usize, stop)?,
             stop,
         ),
+        K::ManifoldMeshBoolean => mesh_out(
+            mt::manifold_boolean::apply(mesh(a, 0)?, mesh(a, 1)?, num(a, 2)?, stop)?,
+            stop,
+        ),
         K::MeshThicken => {
             let t = num(a, 1)?;
             let (outer, inner) = match num(a, 2)? as i64 {
@@ -307,6 +340,20 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             mesh_out(mt::thicken(mesh(a, 0)?, outer, inner, stop)?, stop)
         }
         K::MeshOffset => mesh_out(mt::offset(mesh(a, 0)?, num(a, 1)?, stop)?, stop),
+        K::PhysSphereDrop => {
+            let Some(Value::Point(start)) = a.first() else {
+                return Err("球の中心の開始点を接続してください。".into());
+            };
+            let setup = rigid_drop::SphereDrop {
+                start: *start,
+                radius: num(a, 1)?,
+                floor_z: num(a, 2)?,
+                speed_x: num(a, 3)?,
+                restitution: num(a, 4)?,
+                duration: num(a, 5)?,
+            };
+            as_curve(rigid_drop::trajectory(setup, stop)?, false)
+        }
         K::PhysMinimalSurface => {
             let Some(Value::Curve(c)) = a.first() else {
                 return Err("閉じた曲線を接続してください。".into());

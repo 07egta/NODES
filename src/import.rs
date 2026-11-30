@@ -90,10 +90,22 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
     if opened.len() > MAX_IMPORT_BYTES {
         return Err(TOO_MANY_BYTES.into());
     }
+    // Read in chunks so a slow or huge file can be cancelled while it is being read.
     let mut bytes = Vec::new();
-    file.take(MAX_IMPORT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "ファイルを読み込めませんでした。".to_string())?;
+    let mut reader = file.take(MAX_IMPORT_BYTES + 1);
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        cancelled(cancel)?;
+        let count = match reader.read(&mut chunk) {
+            Ok(count) => count,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err("ファイルを読み込めませんでした。".to_string()),
+        };
+        if count == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+    }
     check_import_size(bytes.len())?;
     cancelled(cancel)?;
     match format {
@@ -113,6 +125,7 @@ fn check_import_size(len: usize) -> Result<(), String> {
 /// (whatever its header says); otherwise a file that starts with "solid" is read as ASCII.
 pub fn parse_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
     check_import_size(bytes.len())?;
+    cancelled(cancel)?;
     if let Some(count) = binary_stl_count(bytes) {
         return parse_binary_stl(bytes, count, cancel);
     }
@@ -262,7 +275,11 @@ fn parse_obj_with_budget(
     mut remaining: usize,
 ) -> Result<Mesh, String> {
     check_import_size(bytes.len())?;
+    cancelled(cancel)?;
+    // Lossy decoding keeps non-ASCII comments and object names harmless. A leading
+    // UTF-8 byte-order mark (some Windows exporters write one) must not hide the first `v`.
     let text = String::from_utf8_lossy(bytes);
+    let text = text.trim_start_matches('\u{feff}');
     let mut raw: Vec<[f64; 3]> = Vec::new();
     let mut builder = Builder::default();
     for (line_no, line) in text.lines().enumerate() {
