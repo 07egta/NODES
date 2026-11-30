@@ -67,6 +67,7 @@ pub mod sketch_nodes;
 pub mod stl_export;
 pub mod subd;
 pub mod templates;
+mod threemf_import;
 pub mod time_view_nodes;
 pub mod visual_color;
 

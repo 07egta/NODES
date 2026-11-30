@@ -2164,7 +2164,7 @@ impl NodesApp {
         } else {
             (
                 FileTask::ImportMesh,
-                "STL・OBJ・3DM のメッシュを選びます。ウィンドウへのドラッグでも読み込めます",
+                "STL・OBJ・3MF（単純なメッシュのみ）・3DM のメッシュを選びます。ウィンドウへのドラッグでも読み込めます",
             )
         };
         let file = node.script.as_str();

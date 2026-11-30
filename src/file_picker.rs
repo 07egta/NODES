@@ -91,7 +91,7 @@ impl FileTask {
             Self::ExportObj => ".obj",
             Self::ExportPly => ".ply",
             Self::SavePart | Self::LoadPart => ".morphpart",
-            Self::ImportMesh => ".stl / .obj / .3dm",
+            Self::ImportMesh => ".stl / .obj / .3dm / .3mf",
             Self::ExportStep | Self::ImportStep => ".step / .stp / .iges / .igs",
             Self::ExportGcode => ".gcode",
             Self::ExportThreeMf => ".3mf",
