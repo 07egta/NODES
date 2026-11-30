@@ -311,7 +311,7 @@ pub fn shell_curved(b: &BrepValue, thickness: f64, open: usize, stop: Stop) -> R
     let solid = kernel("シェル（厚みづけ）", stop, || {
         sk::thicken(&sheet, -t, false)
     })?;
-    brep(solid, stop)
+    kb::brep_solid("シェル（厚みづけ）", solid, stop)
 }
 
 /// The number of the highest face (the usual one to open for a cup).
@@ -968,7 +968,11 @@ pub fn thicken(b: &BrepValue, thickness: f64, both: bool, stop: Stop) -> R<BrepV
     {
         return Err("厚みは 0 以外の有限な値にしてください。".into());
     }
-    if b.is_closed() {
+    stopped(stop)?;
+    if b.body().is_mesh() {
+        return Err("厚みをつける: B-rep の開いた面を指定してください。".into());
+    }
+    if b.native_is_closed() || b.is_closed() {
         return Err(
             "閉じた立体には厚みをつけられません。中空にするときは「シェル」を使ってください。"
                 .into(),
@@ -977,7 +981,7 @@ pub fn thicken(b: &BrepValue, thickness: f64, both: bool, stop: Stop) -> R<BrepV
     let body = kernel("厚みをつける", stop, || {
         sk::thicken(b.body(), thickness, both)
     })?;
-    brep(body, stop)
+    kb::brep_solid("厚みをつける", body, stop)
 }
 
 // ---------------------------------------------------------------------------------------------
