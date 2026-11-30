@@ -320,3 +320,37 @@ fn tree_branches_preserved_and_examples_round_trip() {
         assert_eq!(again.outputs, ev.outputs);
     }
 }
+
+#[test]
+fn arc_with_a_huge_start_angle_keeps_its_small_sweep() {
+    // start is far beyond one turn; the 1 mrad sweep must still be 1 mrad long.
+    let start = TAU * 1_000_000. + 1.;
+    let sweep = 1e-3;
+    let g = CurveGeometry::arc([0.; 3], [1., 0., 0.], [0., 1., 0.], start, sweep).unwrap();
+    let a = g.point(0.).unwrap();
+    let b = g.point(1.).unwrap();
+    close(cg::norm(cg::sub(b, a)), 2. * (sweep / 2.).sin(), 1e-12);
+    close(cg::norm(a), 1., 1e-12);
+    close(cg::norm(b), 1., 1e-12);
+    // The same arc written with the reduced start angle is the same curve.
+    let reduced = start.rem_euclid(TAU);
+    let h = CurveGeometry::arc([0.; 3], [1., 0., 0.], [0., 1., 0.], reduced, sweep).unwrap();
+    near(g.point(0.5).unwrap(), h.point(0.5).unwrap(), 1e-15);
+    // Negative large start and negative sweep.
+    let n = CurveGeometry::arc([0.; 3], [1., 0., 0.], [0., 1., 0.], -start, -sweep).unwrap();
+    close(
+        cg::norm(cg::sub(n.point(1.).unwrap(), n.point(0.).unwrap())),
+        2. * (sweep / 2.).sin(),
+        1e-12,
+    );
+}
+
+#[test]
+fn arc_start_inside_one_turn_is_unchanged() {
+    let g = CurveGeometry::arc([1., 2., 3.], [4., 0., 0.], [0., 4., 0.], 0.75, 2.).unwrap();
+    near(
+        g.point(0.).unwrap(),
+        [1. + 4. * 0.75f64.cos(), 2. + 4. * 0.75f64.sin(), 3.],
+        1e-15,
+    );
+}

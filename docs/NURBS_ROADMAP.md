@@ -88,3 +88,9 @@ CI での確認前の記録です。性能は未計測です。
 - ネットワーク曲面は曲線を点列として渡すため、元の曲線と完全一致はしません（SolidCraft の当てはめ許容差 1e-4 mm）。
 - SolidCraft カーネル自身の単体テストは NODES の CI では実行していません（上流で実行）。
 - 性能（大きなブーリアン・フィレットの時間）は未計測です。
+
+## 2026-11-30 精密カーネル進化の状況（OSS 取り込み）
+
+- 取り込み済み: 曲面の最近点（解析曲面＋NURBS の数値探索、#290）、SMLib 型の NURBS 面積求積（#296。まだ B-rep の計測経路には未接続）、STEP/IGES の厳密な文書読み込み（#293）。
+- 未対応で残り: 可変フィレットの曲線稜線対応（curvo／Monstertruck fillet）、Monstertruck の `healing`（naked_edge_weld / split_closed_edges）の橋渡し、トリム面の求積と閉シェルの体積・重心（SMLib 型）、solidcore バックエンドの opt-in 切り替え、Rhino 3DM（#350 別担当）。
+- 出典とライセンスは [DEPENDENCIES.md](DEPENDENCIES.md) を参照。

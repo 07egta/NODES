@@ -73,6 +73,17 @@ pub const KINDS: &[K] = &[
     K::ExactTrimByPlane,
     K::ExactSeamReport,
     K::ExactCurvatureMap,
+    K::ExactFilletG2,
+    K::ExactFilletChord,
+    K::ExactFilletEach,
+    K::ExactChamferAngle,
+    K::ExactChamferUnequal,
+    K::ExactOffsetSolid,
+    K::ExactMoveFaceNormal,
+    K::ExactDeleteFace,
+    K::ExactExtendSurface,
+    K::ExactStitch,
+    K::ExactOffsetSelectedSurface,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -82,7 +93,7 @@ pub fn is_kind(kind: K) -> bool {
 pub fn is_list_kind(kind: K) -> bool {
     matches!(
         kind,
-        K::ExactLoft | K::ExactLoftSurface | K::ExactNetworkSurface
+        K::ExactLoft | K::ExactLoftSurface | K::ExactNetworkSurface | K::ExactFilletEach
     )
 }
 const B: crate::model::InputSpec = g("brep", "B-rep", D::Brep);
@@ -664,6 +675,125 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             Mesh,
             [B, n("gain", "感度", 4., 0.01, 1e3, 0.1)]
         ),
+        K::ExactFilletG2 => spec!(
+            "G2 フィレット",
+            "平面間の直線稜線に曲率連続のフィレットを作ります。-1 は全稜線。非対応の角はエラーになります。",
+            "fillet g2 curvature continuity フィレット 曲率連続",
+            Brep,
+            [
+                B,
+                n("radius", "半径相当", 1., 0.01, 1e4, 0.1),
+                i("edge", "稜線番号 (-1=すべて)", 0., -1., 1e5)
+            ]
+        ),
+        K::ExactFilletChord => spec!(
+            "弦長フィレット",
+            "半径ではなくブレンドの弦長を指定します。-1 は全稜線。",
+            "fillet chord width フィレット 弦長",
+            Brep,
+            [
+                B,
+                n("chord", "弦長", 1., 0.01, 1e4, 0.1),
+                i("edge", "稜線番号 (-1=すべて)", 0., -1., 1e5)
+            ]
+        ),
+        K::ExactFilletEach => spec!(
+            "稜線別フィレット",
+            "枝ごとに B-rep 1 個と、稜線番号・半径の同じ長さのリストを渡します。重複番号は不可。",
+            "fillet multiple edges radius list per edge 複数 稜線 別半径",
+            Brep,
+            [
+                B,
+                i("edges", "稜線番号リスト", 0., 0., 1e5),
+                n("radii", "半径リスト", 1., 0.01, 1e4, 0.1)
+            ]
+        ),
+        K::ExactChamferAngle => spec!(
+            "角度指定面取り",
+            "片側の距離と角度（度）で面取りします。反転で基準面を交換します。",
+            "chamfer distance angle 面取り 角度",
+            Brep,
+            [
+                B,
+                n("distance", "距離", 1., 0.01, 1e4, 0.1),
+                n("angle", "角度（度）", 45., 0.1, 179.9, 0.5),
+                i("edge", "稜線番号 (-1=すべて)", 0., -1., 1e5),
+                i("flip", "基準面反転", 0., 0., 1.)
+            ]
+        ),
+        K::ExactChamferUnequal => spec!(
+            "二距離面取り",
+            "両側の異なる距離で面取りします。反転で基準面を交換します。",
+            "chamfer two distance unequal 面取り 二距離",
+            Brep,
+            [
+                B,
+                n("distance", "第一距離", 1., 0.01, 1e4, 0.1),
+                n("other", "第二距離", 2., 0.01, 1e4, 0.1),
+                i("edge", "稜線番号 (-1=すべて)", 0., -1., 1e5),
+                i("flip", "基準面反転", 0., 0., 1.)
+            ]
+        ),
+        K::ExactOffsetSolid => spec!(
+            "ソリッドオフセット",
+            "閉じた解析曲面の立体を法線方向に移動して再構築します。負は内側。非対応の自由曲面は拒否します。",
+            "offset solid brep inflate deflate オフセット 立体",
+            Brep,
+            [B, n("distance", "距離", 1., -1e4, 1e4, 0.1)]
+        ),
+        K::ExactMoveFaceNormal => spec!(
+            "面を法線方向に移動",
+            "指定面を法線方向に移動し隣接面を再構築します。解析曲面の閉じた立体に対応します。",
+            "move face direct editing offset face 面移動 直接編集",
+            Brep,
+            [
+                B,
+                i("face", "面番号", 0., 0., 1e5),
+                n("distance", "距離", 1., -1e4, 1e4, 0.1)
+            ]
+        ),
+        K::ExactDeleteFace => spec!(
+            "面を削除して修復",
+            "選択面を削除し、隣接する平面を延長して閉じます。修復できない場合は理由を返します。",
+            "delete face heal defeature direct editing 面削除 修復",
+            Brep,
+            [B, i("face", "面番号", 0., 0., 1e5)]
+        ),
+        K::ExactExtendSurface => spec!(
+            "曲面延長",
+            "開いた面の境界稜線を延長します。0=自然延長、1=接線、2=曲率連続。",
+            "extend surface natural tangent curvature 曲面 延長",
+            Brep,
+            [
+                B,
+                i("edge", "境界稜線番号", 0., 0., 1e5),
+                n("distance", "距離", 1., 0.01, 1e4, 0.1),
+                i("mode", "延長方式", 0., 0., 2.)
+            ]
+        ),
+        K::ExactStitch => spec!(
+            "曲面の縫合",
+            "開いた B-rep 2 個を許容差内で縫合します。境界が閉じれば立体になります。",
+            "stitch sew join surfaces brep 縫合 曲面",
+            Brep,
+            [
+                B,
+                B2,
+                n("tolerance", "許容差", 0.0001, 0.000001, 1., 0.0001)
+            ]
+        ),
+        K::ExactOffsetSelectedSurface => spec!(
+            "選択面オフセット",
+            "指定面だけを法線方向にずらします。自由曲面は指定許容差で近似し、折り返しは拒否します。",
+            "offset selected face surface 選択面 オフセット",
+            Brep,
+            [
+                B,
+                i("face", "面番号", 0., 0., 1e5),
+                n("distance", "距離", 1., -1e4, 1e4, 0.1),
+                n("tolerance", "許容差", 0.01, 0.00001, 1., 0.001)
+            ]
+        ),
         _ => spec!("不明なノード", "不明なノードです。", "unknown", Any, []),
     }
 }
@@ -888,6 +1018,57 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             num(a, 2)? != 0.,
             stop,
         )?),
+        K::ExactFilletG2 => out(ko::advanced_fillet(
+            brep(a, 0)?,
+            num(a, 1)?,
+            num(a, 2)?,
+            true,
+            stop,
+        )?),
+        K::ExactFilletChord => out(ko::advanced_fillet(
+            brep(a, 0)?,
+            num(a, 1)?,
+            num(a, 2)?,
+            false,
+            stop,
+        )?),
+        K::ExactChamferAngle | K::ExactChamferUnequal => out(ko::advanced_chamfer(
+            brep(a, 0)?,
+            num(a, 1)?,
+            num(a, 2)?,
+            num(a, 3)?,
+            num(a, 4)?,
+            kind == K::ExactChamferAngle,
+            stop,
+        )?),
+        K::ExactOffsetSolid => out(ko::offset_solid_edit(brep(a, 0)?, None, num(a, 1)?, stop)?),
+        K::ExactMoveFaceNormal => out(ko::offset_solid_edit(
+            brep(a, 0)?,
+            Some(num(a, 1)?),
+            num(a, 2)?,
+            stop,
+        )?),
+        K::ExactDeleteFace => out(ko::delete_face_healed(brep(a, 0)?, num(a, 1)?, stop)?),
+        K::ExactExtendSurface => out(ko::extend_surface_edit(
+            brep(a, 0)?,
+            num(a, 1)?,
+            num(a, 2)?,
+            num(a, 3)?,
+            stop,
+        )?),
+        K::ExactStitch => out(ko::stitch_surfaces(
+            brep(a, 0)?,
+            brep(a, 1)?,
+            num(a, 2)?,
+            stop,
+        )?),
+        K::ExactOffsetSelectedSurface => out(ko::offset_selected_surface(
+            brep(a, 0)?,
+            num(a, 1)?,
+            num(a, 2)?,
+            num(a, 3)?,
+            stop,
+        )?),
         K::ExactZebra => as_mesh(
             ko::zebra(brep(a, 0)?, num(a, 1)?, num(a, 2)? as usize, stop)?,
             stop,
@@ -971,6 +1152,25 @@ pub fn run_list(
                 &curves(second)?,
                 stop,
             )?)
+        }
+        K::ExactFilletEach => {
+            let [Value::Brep(body)] = first else {
+                return Err("枝ごとに B-rep をちょうど1個指定してください。".into());
+            };
+            let edges = lists.get(1).copied().unwrap_or(&[]);
+            let radii = lists.get(2).copied().unwrap_or(&[]);
+            if edges.len() != radii.len() || !(1..=1000).contains(&edges.len()) {
+                return Err("稜線番号と半径は同じ長さ（1〜1000）のリストにしてください。".into());
+            }
+            let edges = edges
+                .iter()
+                .map(Value::number)
+                .collect::<Result<Vec<_>, _>>()?;
+            let radii = radii
+                .iter()
+                .map(Value::number)
+                .collect::<Result<Vec<_>, _>>()?;
+            out(ko::fillet_each_edit(body, &edges, &radii, stop)?)
         }
         _ => Err("このノードはリスト評価に対応していません。".into()),
     }
