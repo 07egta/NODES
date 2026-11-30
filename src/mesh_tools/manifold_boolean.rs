@@ -46,24 +46,21 @@ pub(crate) fn apply(
     }
 
     let output = result.get_mesh_glp::<f64, u32>(-1);
+    let (positions, position_remainder) = output.vert_properties.as_chunks::<3>();
+    let (faces, face_remainder) = output.tri_verts.as_chunks::<3>();
     if output.num_prop != 3
-        || !output.vert_properties.len().is_multiple_of(3)
-        || !output.tri_verts.len().is_multiple_of(3)
+        || !position_remainder.is_empty()
+        || !face_remainder.is_empty()
         || !output.merge_from_vert.is_empty()
         || !output.merge_to_vert.is_empty()
     {
         return Err("メッシュブーリアンの結果を読み取れませんでした。".into());
     }
-    let vertices = output
-        .vert_properties
-        .chunks_exact(3)
-        .map(|p| [p[0] + origin[0], p[1] + origin[1], p[2] + origin[2]])
+    let vertices = positions
+        .iter()
+        .map(|&[x, y, z]| [x + origin[0], y + origin[1], z + origin[2]])
         .collect();
-    let triangles = output
-        .tri_verts
-        .chunks_exact(3)
-        .map(|tri| [tri[0], tri[1], tri[2]])
-        .collect();
+    let triangles = faces.to_vec();
     cancelled(cancel)?;
     Ok(Mesh {
         vertices,
