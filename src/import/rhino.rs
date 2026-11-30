@@ -32,7 +32,6 @@ pub fn parse_3dm(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, String
             },
             ..DecodePolicy::service()
         },
-        ..DecodeOptions::default()
     };
     let decoded = RhinoCodec.decode(&mut Cursor::new(bytes), &options);
     cancelled(cancel)?;
