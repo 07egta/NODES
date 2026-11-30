@@ -81,5 +81,28 @@ T-spline の特許については [TSPLINE_PATENTS.md](TSPLINE_PATENTS.md) を�
 ## 2026-11-30 精密カーネル進化の状況（OSS 取り込み）
 
 - 取り込み済み: 曲面の最近点（解析曲面＋NURBS の数値探索、#290）、SMLib 型の NURBS 面積求積（#296。まだ B-rep の計測経路には未接続）、STEP/IGES の厳密な文書読み込み（#293）。
-- 未対応で残り: 可変フィレットの曲線稜線対応（curvo／Monstertruck fillet）、Monstertruck の `healing`（naked_edge_weld / split_closed_edges）の橋渡し、トリム面の求積と閉シェルの体積・重心（SMLib 型）、solidcore バックエンドの opt-in 切り替え、Rhino 3DM（#350 別担当）。
+- 未対応で残り（2026-11-30 の完成作業後は下の「2026-11-30 完成作業の状況」を参照）: 可変フィレットの曲線稜線対応、トリム面そのものの NURBS 求積、solidcore バックエンドの opt-in 切り替え、Rhino 3DM（#350 別担当）。
 - 出典とライセンスは [DEPENDENCIES.md](DEPENDENCIES.md) を参照。
+
+## 2026-11-30 完成作業の状況（`feat/nurbs-complete-*`）
+
+カーネル本体（`crates/sc-*`）は変更していません。橋渡し層（`kernel_bridge` / `kernel_ops`）と新ノードだけです。
+
+| # | 項目 | 状況 | 中身 |
+|---|---|---|---|
+| 1 | 可変半径フィレットの曲線稜線 | **未完了** | カーネルの `fillet_variable*` は「直線の稜線＋両側が平面＋端に直角の平面」だけを前提に、断面円弧の制御点を線形に動かす厳密な式で作っています。曲線稜線は転がるボールの包絡面を NURBS で作る別の構成が必要で、カーネル側の新しい曲面生成になるため、橋渡し層では作りません。下記「次にやること」へ |
+| 2 | healing の橋渡し | **一部完了** | 新ノード `ExactHeal`（開いた稜線の溶接＝`naked_edge_weld` 相当、カーネル `stitch` を 1 つの本体に適用）。取り込み済みの truck には `naked_edge_weld` 自体がなく、`split_closed_edges_and_faces` は圧縮シェル用で `Body` から取り出す口がないため未接続です |
+| 3 | 閉シェルの体積・重心を計測ノードへ | **一部完了** | 新ノード `ExactArea`（表面積）、`ExactCentroid`（体積重心）。体積は既存の `ExactVolume`。値はカーネルの細かい分割（`measure_mass`）。#296 の NURBS 面積求積を **トリム面へ** 使う処理は、カーネルが面の NURBS とトリム曲線を公開していないため未接続です |
+| 4 | `ExactHealFace` と `ExactDeleteFace` の重複 | **完了** | 旧 `ExactHealFace` は `ExactDeleteFace` と同じ核（`delete_face_healed`）を使う alias。種類名・ポートはそのまま（.morph 互換）。`ExactRemoveFace` は開口を残す別機能で重複ではありません |
+| 5 | 交線の厳密化 | **一部完了** | 曲線と面の交点は、平面・円柱・円錐・球・トーラスの面上で 1e-10 mm まで厳密になりました。自由曲面（NURBS）の面、開いた面どうしの交線は引き続きメッシュ近似です |
+| 6 | T-spline の T 接合・局所細分・星点の G1 | **一部（既存分のみ）** | T 接合と局所細分は 2026-11-28 に入済み。星点まわりの G1 は未実装（ACC パッチは C0） |
+| 7 | 拘束付きスケッチのノード化 | **完了済み（2026-11-28）** | `ExactSketch`（SolidCraft の拘束ソルバー）。回帰テスト `constrained_sketch_solves_to_exact_profiles` |
+| 8 | 厳密性の回帰テスト | **完了** | `tests/nurbs_exactness_regressions.rs`（水密性・オイラー数・許容差・STEP 往復・ブーリアンの包除原理） |
+
+### 次にやること（残り）
+
+1. 曲線稜線の可変フィレット: 転がるボールの中心軌跡（2 面のオフセット面の交線）と半径関数から断面円弧を作り、NURBS 面に当てはめる。カーネル側に新しい生成器が必要。
+2. トリム面の求積: カーネルに「面の NURBS とトリムの閉ループ（パラメータ空間）」を読む口を足し、#296 の面積求積に Green の定理で境界を接続する。体積・重心も同じ口を使う。
+3. 自由曲面どうしの厳密交線: 上と同じ口で、メッシュの交点を 2 面の NURBS へ射影し直す（今は解析面のみ）。
+4. 星点の G1（Loop–Schaefer ACC-2 / Gregory パッチ）。
+5. `split_closed_edges_and_faces` の橋渡し（`Body` から圧縮シェルへの変換口が必要）。

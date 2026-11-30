@@ -80,3 +80,5 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 | 日付 | ファイル | 変更 | 理由 |
 |---|---|---|---|
 | 2026-11-29 | `crates/sc-kernel/src/tess/uv.rs` | 平面投影の3D残差判定、上限付き探索候補選別、回帰テスト | 許容誤差を超える境界点の拒否と曲面探索の改善。詳細は [移植記録](development/NVIDIA_KERNEL_OMEGA10.md) |
+
+- 2026-11-30 (NURBS 完成作業): カーネル本体（`crates/sc-*`、`vendor/`）の変更なし。`ExactHeal`・`ExactArea`・`ExactCentroid` と曲線・面交点の厳密化は `src/kernel_ops.rs` と `src/kernel_bridge.rs` の橋渡し層だけで行い、カーネルの公開 API（`stitch`、`measure_mass`、`face_surface`、`FaceSurface::nearest`）を呼ぶ。依存・ライセンス変更なし。
