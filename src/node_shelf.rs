@@ -85,12 +85,23 @@ impl LibraryPurpose {
             | MeshThicknessSample
             | MeshBedFit
             | MeshNonManifold
-            | OverhangCheck => Self::Measure,
+            | OverhangCheck
+            | CurveSegmentLengths
+            | CurvePlanarCheck
+            | CurveKinks
+            | PointInCurve
+            | CurveDistance
+            | CurveNearestPoints
+            | CurveSelfIntersection
+            | CurveCircleCenter
+            | CurveCircleRadius
+            | SurfaceClosestUv
+            | SurfacePlanarCheck => Self::Measure,
             Merge | Shell | MeshFlip | MeshWeldExact | MeshUnweld | MeshUnify | MeshSmooth
             | MeshSubdivide | MeshCatmullClark | MeshOnBed | MeshDeleteFace | MeshCompact
             | CurveSubcurve | CurveShatter | CurveReverse | CurveOffsetPreview
-            | CurveInsertKnot | BrepMove | BrepUnion | BrepIntersection | BrepDifference
-            | BrepOffset => Self::Transform,
+            | CurveInsertKnot | SurfaceInsertKnot | BrepMove | BrepUnion | BrepIntersection
+            | BrepDifference | BrepOffset => Self::Transform,
             FractalTree | RectGrid | TriangularGrid | HexGrid | RadialGrid | Voronoi2d
             | HexPanels | TriPanels | Delaunay2d | PopulateMesh | CurveArray | NoiseField
             | LifeGrid => Self::Pattern,
@@ -229,9 +240,10 @@ pub fn parse_kinds(text: &str) -> Vec<NodeKind> {
 }
 
 /// Favourites and recent nodes from the settings file (both empty when nothing is saved).
-pub fn load_lists() -> (Vec<NodeKind>, Vec<NodeKind>) {
+pub fn load_lists_from(settings: &ui_polish::SettingsSnapshot) -> (Vec<NodeKind>, Vec<NodeKind>) {
     let read = |key: &str| {
-        ui_polish::read_setting(key)
+        settings
+            .get(key)
             .map(|text| parse_kinds(&text))
             .unwrap_or_default()
     };
