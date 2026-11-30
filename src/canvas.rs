@@ -1601,7 +1601,9 @@ impl GraphCanvas {
                         ui.close();
                     }
                     if fanout > 0
-                        && ui.button(format!("すべての出力ワイヤを切断（{fanout} 本）")).clicked()
+                        && ui
+                            .button(format!("すべての出力ワイヤを切断（{fanout} 本）"))
+                            .clicked()
                     {
                         to_disconnect_all = Some(n.id);
                         ui.close();
@@ -1630,10 +1632,8 @@ impl GraphCanvas {
                 "入力待ち".into()
             };
             let footer_split = nr.left() + 112. * p.zoom;
-            let status_rect = Rect::from_min_max(
-                nr.left_top(),
-                egui::pos2(footer_split, nr.bottom()),
-            );
+            let status_rect =
+                Rect::from_min_max(nr.left_top(), egui::pos2(footer_split, nr.bottom()));
             painter.with_clip_rect(status_rect).text(
                 nr.left_bottom() + egui::vec2(13., -13.) * p.zoom,
                 Align2::LEFT_CENTER,
@@ -2454,7 +2454,10 @@ mod premium_tests {
             let pan = [17., -8.];
             let output = output_pos(node, rect, pan, zoom);
             let expected = to_screen(
-                [node.position[0] + WIDTH, node.position[1] + height(node) - 13.],
+                [
+                    node.position[0] + WIDTH,
+                    node.position[1] + height(node) - 13.,
+                ],
                 rect,
                 pan,
                 zoom,
