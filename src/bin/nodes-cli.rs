@@ -1,5 +1,7 @@
 //! Offline console entry point. Keep the Windows console subsystem default:
 //! the separate NODES GUI binary intentionally uses the Windows GUI subsystem.
+use nodes::compute::{self, AcceleratorFailure, Backend, ComputeError, ComputeMode, Vector};
+use nodes::compute_wgpu::WgpuVectorAccelerator;
 use nodes::diagnostics::{self, DiagnosticReport};
 use nodes::engine::Evaluation;
 use nodes::ghx;
@@ -9,11 +11,12 @@ use nodes::node_package::Package;
 use nodes::persistence::{self, Project};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 const CLI_VERSION: u32 = 1;
@@ -33,6 +36,7 @@ Usage:
   nodes-cli build REQUEST.json OUTPUT.morph
   nodes-cli apply PROJECT.morph REQUEST.json OUTPUT.morph
   nodes-cli export-stl PROJECT.morph OUTPUT.stl
+  nodes-cli vector-add REQUEST.json <cpu|gpu>
   nodes-cli inspect-ghx INPUT.ghx REPORT.json
   nodes-cli convert-ghx INPUT.ghx OUTPUT.morph
   nodes-cli pack-part MANIFEST.json PART.morphpart OUTPUT.nodespkg
@@ -54,6 +58,8 @@ export-stl requires explicit, enabled, nonempty Output nodes containing only Mes
 Scripts, expressions, imports, clusters and external plugins are unavailable for Graph API evaluation.
 GHX inspection writes an inert report; conversion evaluates the supported scalar subset.
 Package commands inspect or copy data-only Cluster parts without evaluating them.
+vector-add accepts two arrays of f32 vectors (lhs and rhs). The gpu mode checks
+each result against the CPU and reports the backend that produced the output.
 Request limit: 1 MiB. Project and GHX limit: 8 MiB. Parent output directories must exist.
 ";
 
@@ -87,6 +93,11 @@ fn load_project(path: &Path) -> Result<Project, CliError> {
 }
 
 fn read_request(path: &Path) -> Result<Request, CliError> {
+    let bytes = read_request_bytes(path)?;
+    graph_api::parse_request(&bytes).map_err(|message| problem("invalid_request", message))
+}
+
+fn read_request_bytes(path: &Path) -> Result<Vec<u8>, CliError> {
     let metadata = fs::metadata(path).map_err(|error| problem("request_io", error.to_string()))?;
     if !metadata.is_file() {
         return Err(problem(
@@ -115,7 +126,73 @@ fn read_request(path: &Path) -> Result<Request, CliError> {
     if bytes.len() > MAX_REQUEST_BYTES {
         return Err(problem("request_size", "Request exceeds the 1 MiB limit."));
     }
-    graph_api::parse_request(&bytes).map_err(|message| problem("invalid_request", message))
+    Ok(bytes)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VectorBatch {
+    lhs: Vec<Vector>,
+    rhs: Vec<Vector>,
+}
+
+fn vector_add(path: &Path, mode: &OsStr) -> Result<Json, CliError> {
+    let mode = match mode.to_str() {
+        Some("cpu") => ComputeMode::CpuOnly,
+        Some("gpu") => ComputeMode::PreferAccelerator,
+        _ => return Err(problem("usage", "Expected cpu or gpu.")),
+    };
+    let batch: VectorBatch = serde_json::from_slice(&read_request_bytes(path)?)
+        .map_err(|error| problem("invalid_request", error.to_string()))?;
+    let mut accelerator = WgpuVectorAccelerator::default();
+    let result = compute::add_vectors(
+        &batch.lhs,
+        &batch.rhs,
+        mode,
+        Some(&mut accelerator),
+        &AtomicBool::new(false),
+    )
+    .map_err(|error| match error {
+        ComputeError::LengthMismatch => {
+            problem("vector_length_mismatch", "配列の長さをそろえてください。")
+        }
+        ComputeError::LimitExceeded => problem("vector_limit", "ベクトル数の上限を超えています。"),
+        ComputeError::NonFiniteInput => {
+            problem("vector_input", "f32で有限な成分を入力してください。")
+        }
+        ComputeError::NonFiniteResult => {
+            problem("vector_result", "加算結果がf32の範囲を超えています。")
+        }
+        ComputeError::Cancelled => problem("vector_cancelled", "ベクトル演算を中止しました。"),
+    })?;
+    let (backend, fallback) = match result.backend {
+        Backend::CpuForced => ("cpu", None),
+        Backend::CpuUnavailable => ("cpu_fallback", Some("unavailable")),
+        Backend::CpuFallback(error) => {
+            let reason = match error {
+                AcceleratorFailure::Unavailable => "unavailable",
+                AcceleratorFailure::DeviceLost => "device_lost",
+                AcceleratorFailure::ResourceLimit => "resource_limit",
+                AcceleratorFailure::Dispatch => "dispatch",
+                AcceleratorFailure::Readback => "readback",
+                AcceleratorFailure::InvalidOutput => "invalid_output",
+            };
+            ("cpu_fallback", Some(reason))
+        }
+        Backend::AcceleratorVerified => ("wgpu_verified", None),
+    };
+    let adapter = accelerator.adapter_info().map(|info| {
+        json!({
+            "name": info.name,
+            "software": info.device_type == wgpu::DeviceType::Cpu,
+        })
+    });
+    Ok(json!({
+        "values": result.values,
+        "backend": backend,
+        "fallback": fallback,
+        "adapter": adapter,
+    }))
 }
 
 // Request JSON is an input artifact, unlike a project explicitly edited in place.
@@ -397,7 +474,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         "catalog" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
-        | "unpack-part" => 2,
+        | "unpack-part" | "vector-add" => 2,
         "apply" | "pack-part" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
@@ -524,6 +601,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             }
             Ok(json!({"package": package.info()}))
         }
+        "vector-add" => vector_add(Path::new(&arguments[0]), &arguments[1]),
         "export-stl" => export_stl(Path::new(&arguments[0]), Path::new(&arguments[1]), budget),
         _ => unreachable!(),
     }

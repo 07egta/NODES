@@ -221,7 +221,7 @@ pub enum NodeKind {
     OverhangCheck,
     Distance,
     PointComponent,
-    /// Mesh file import (STL or OBJ, see `import.rs`). The file path is kept in `Node::script`.
+    /// Mesh file import (STL, OBJ or 3DM, see `import.rs`). The file path is kept in `Node::script`.
     ImportMesh,
     SimplifyTree,
     TrimTree,
@@ -757,6 +757,8 @@ pub enum NodeKind {
     ProjectPlane,
     ProjectAlongPlane,
     BoxMapAxisAligned,
+    PhysSphereDrop,
+    ManifoldMeshBoolean,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1194,12 +1196,14 @@ impl NodeKind {
             Self::PhysHang,
             Self::PhysSoapFilm,
             Self::PhysDrape,
+            Self::PhysSphereDrop,
             Self::PhysMinimalSurface,
             Self::MeshLoop,
             Self::MeshSplitFaces,
             Self::MeshTaubin,
             Self::MeshRemesh,
             Self::MeshFillHoles,
+            Self::ManifoldMeshBoolean,
             Self::MeshThicken,
             Self::MeshOffset,
             Self::ShapeMorph,

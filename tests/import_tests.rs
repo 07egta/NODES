@@ -277,3 +277,31 @@ fn obj_accepts_inline_comments_on_faces() {
     let mesh = parse_obj(text.as_bytes(), &no_cancel).unwrap();
     assert_eq!(mesh.triangles.len(), 1);
 }
+
+#[test]
+fn reads_and_triangulates_the_opennurbs_v7_mesh_example() {
+    use nodes::import::parse_3dm;
+
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/opennurbs/v7_my_mesh.3dm"
+    );
+    assert_eq!(format_of(Path::new("MODEL.3DM")), Some(Format::Rhino3dm));
+    let mesh = read_file(path, &no_cancel).unwrap();
+    // The public example pyramid has four triangle sides and one quad base.
+    // The base corners are duplicated in the source to carry different normals.
+    assert_eq!(mesh.vertices.len(), 9);
+    assert_eq!(mesh.triangles.len(), 6);
+    assert!(mesh.vertices.contains(&[1.0, 1.5, 5.0]));
+    for triangle in &mesh.triangles {
+        assert!(
+            triangle
+                .iter()
+                .all(|&index| (index as usize) < mesh.vertices.len())
+        );
+    }
+
+    let bytes = include_bytes!("fixtures/opennurbs/v7_my_mesh.3dm");
+    assert!(parse_3dm(b"not a mesh", &no_cancel).is_err());
+    assert!(parse_3dm(bytes, &|| true).is_err());
+}

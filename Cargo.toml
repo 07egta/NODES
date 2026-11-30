@@ -8,6 +8,13 @@ license = "MIT OR Apache-2.0"
 description = "An independent Japanese-first desktop node geometry studio"
 
 [dependencies]
+cadmpeg-codec-rhino = "=0.6.12"
+cadmpeg-core = "=0.6.12"
+cadmpeg-ir = "=0.6.12"
+manifold-rust = "=0.19.6"
+rapier3d-f64 = { version = "=0.32.0", features = ["enhanced-determinism"] }
+bytemuck = "1"
+wgpu = { version = "=27.0.1", default-features = false, features = ["std", "gles", "wgsl"] }
 eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "x11"] }
 serde = { version = "1", features = ["derive", "rc"] }
 # Preserve every finite f64 parameter bit pattern across JSON round trips.
