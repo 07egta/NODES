@@ -126,20 +126,77 @@ fn signature(defs: &[ClusterDef], root: u64) -> String {
     let mut out = String::new();
     for id in closure_ids(defs, root) {
         if let Some(def) = find(defs, id) {
-            out.push_str(&definition_signature(def));
+            out.push_str(&definition_signature(def, None));
         }
     }
     out
 }
 
-fn definition_signature(def: &ClusterDef) -> String {
-    let mut out = serde_json::to_string(def).unwrap_or_default();
+/// Only file reads depend on external state in the current evaluator. Exports
+/// calculate a preview/count; actual file writes are explicit user actions.
+fn reads_external_file(kind: NodeKind) -> bool {
+    matches!(kind, NodeKind::ImportMesh | NodeKind::ExactStepImport)
+}
+
+fn definition_signature(def: &ClusterDef, evaluation: Option<u128>) -> String {
+    // Presentation fields are not inputs to run_def. Preserve names (they
+    // appear in diagnostics), input order, all parameter bits, and the position
+    // validity predicate checked by topological_nodes.
+    #[derive(Serialize)]
+    struct SemanticNode<'a> {
+        id: NodeId,
+        kind: NodeKind,
+        name: &'a str,
+        valid_position: bool,
+        params: Vec<(&'a str, u64)>,
+        inputs: &'a BTreeMap<String, NodeId>,
+        script: &'a str,
+        cluster: Option<u64>,
+        off: bool,
+    }
+    let nodes: Vec<_> = def
+        .graph
+        .nodes
+        .iter()
+        .map(|node| SemanticNode {
+            id: node.id,
+            kind: node.kind,
+            name: &node.name,
+            valid_position: valid_position(node.position),
+            params: node
+                .params
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.to_bits()))
+                .collect(),
+            inputs: &node.inputs,
+            script: &node.script,
+            cluster: node.cluster,
+            off: node.off,
+        })
+        .collect();
+    let mut out = serde_json::to_string(&(
+        def.id,
+        &def.name,
+        &def.inputs,
+        def.output,
+        def.graph.next_id,
+        nodes,
+        &def.graph.clusters,
+    ))
+    .unwrap_or_default();
     out.push('\n');
-    // The definition JSON contains paths, not external resource state.
+    // Metadata alone cannot identify file contents (same-size replacement,
+    // restored timestamps, access errors). The evaluator uses a fresh token
+    // on each request; the public diagnostic key keeps its metadata suffix.
     for node in &def.graph.nodes {
-        if matches!(node.kind, NodeKind::ImportMesh | NodeKind::ExactStepImport) && !node.off {
-            let source = crate::import::source_key(&node.script);
-            out.push_str(&serde_json::to_string(&source).unwrap_or_default());
+        if reads_external_file(node.kind) && !node.off {
+            match evaluation {
+                Some(epoch) => out.push_str(&epoch.to_string()),
+                None => {
+                    let source = crate::import::source_key(&node.script);
+                    out.push_str(&serde_json::to_string(&source).unwrap_or_default());
+                }
+            }
             out.push('\n');
         }
     }
@@ -155,6 +212,7 @@ type SharedClusterDependencies = Arc<[ClusterDependencyRevision]>;
 #[derive(Clone, PartialEq)]
 pub(crate) enum CacheExtra {
     Text(String),
+    External(u128),
     Cluster(Option<SharedClusterDependencies>),
 }
 
@@ -171,10 +229,12 @@ pub(crate) struct CacheKeys {
     checked: BTreeSet<u64>,
     roots: BTreeMap<u64, SharedClusterDependencies>,
     revision: u128,
+    evaluation: u128,
 }
 
 impl CacheKeys {
     pub(crate) fn begin(&mut self, graph: &Graph) {
+        self.evaluation = self.evaluation.wrapping_add(1);
         self.checked.clear();
         self.roots.clear();
         let existing: BTreeSet<_> = graph.clusters.iter().map(|d| d.id).collect();
@@ -182,6 +242,9 @@ impl CacheKeys {
     }
 
     pub(crate) fn key_for(&mut self, graph: &Graph, node: &Node) -> CacheExtra {
+        if reads_external_file(node.kind) {
+            return CacheExtra::External(self.evaluation);
+        }
         if node.kind != NodeKind::Cluster {
             return CacheExtra::Text(key_extra(graph, node));
         }
@@ -195,7 +258,7 @@ impl CacheKeys {
         for id in closure_ids(&graph.clusters, root) {
             if self.checked.insert(id) {
                 if let Some(def) = find(&graph.clusters, id) {
-                    let signature = definition_signature(def);
+                    let signature = definition_signature(def, Some(self.evaluation));
                     if !self
                         .definitions
                         .get(&id)

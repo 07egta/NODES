@@ -251,6 +251,14 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::PhysSphereDrop,
+        &[
+            Part::Ring([0.3, 0.25, 0.14]),
+            Part::Line(&[[0.3, 0.46], [0.45, 0.76], [0.61, 0.51], [0.78, 0.76]]),
+            Part::Line(&[[0.12, 0.87], [0.88, 0.87]]),
+        ],
+    ),
+    (
         NodeKind::PhysMinimalSurface,
         &[
             Part::Line(&[[0.12, 0.3], [0.5, 0.5], [0.88, 0.3]]),
@@ -264,6 +272,25 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         &[
             Part::Line(&[[0.5, 0.1], [0.9, 0.85], [0.1, 0.85], [0.5, 0.1]]),
             Part::Line(&[[0.3, 0.475], [0.7, 0.475], [0.5, 0.85], [0.3, 0.475]]),
+        ],
+    ),
+    (
+        NodeKind::ManifoldMeshBoolean,
+        &[
+            Part::Line(&[
+                [0.13, 0.74],
+                [0.13, 0.37],
+                [0.57, 0.37],
+                [0.57, 0.74],
+                [0.13, 0.74],
+            ]),
+            Part::Line(&[
+                [0.41, 0.57],
+                [0.41, 0.20],
+                [0.85, 0.20],
+                [0.85, 0.57],
+                [0.41, 0.57],
+            ]),
         ],
     ),
     (
@@ -2392,14 +2419,6 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
-        NodeKind::MeshVertexNormals,
-        &[
-            Part::Line(&[[0.1, 0.8], [0.5, 0.55], [0.9, 0.8]]),
-            Part::Line(&[[0.5, 0.55], [0.5, 0.12]]),
-            Part::Line(&[[0.42, 0.22], [0.5, 0.12], [0.58, 0.22]]),
-        ],
-    ),
-    (
         NodeKind::MeshFaceAspectRatio,
         &[
             Part::Line(&[[0.1, 0.85], [0.9, 0.85], [0.6, 0.15], [0.1, 0.85]]),
@@ -2450,13 +2469,6 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
-        NodeKind::MeshFaceBoundaries,
-        &[
-            Part::Line(&[[0.1, 0.85], [0.9, 0.85], [0.5, 0.15], [0.1, 0.85]]),
-            Part::Ring([0.5, 0.62, 0.06]),
-        ],
-    ),
-    (
         NodeKind::MeshFaceCircles,
         &[
             Part::Line(&[[0.15, 0.8], [0.85, 0.8], [0.5, 0.25], [0.15, 0.8]]),
@@ -2485,6 +2497,37 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Line(&[[0.15, 0.85], [0.85, 0.15]]),
         ],
     ),
+    (
+        NodeKind::MeshBoundaryLoops,
+        &[
+            Part::Line(&[
+                [0.15, 0.5],
+                [0.35, 0.18],
+                [0.8, 0.28],
+                [0.85, 0.75],
+                [0.35, 0.85],
+                [0.15, 0.5],
+            ]),
+            Part::Dot([0.35, 0.18]),
+            Part::Dot([0.85, 0.75]),
+        ],
+    ),
+    (
+        NodeKind::MeshIslands,
+        &[
+            Part::Line(&[[0.08, 0.72], [0.27, 0.22], [0.45, 0.72], [0.08, 0.72]]),
+            Part::Line(&[[0.55, 0.72], [0.73, 0.22], [0.92, 0.72], [0.55, 0.72]]),
+        ],
+    ),
+    (
+        NodeKind::MeshTopologyStats,
+        &[
+            Part::Line(&[[0.12, 0.78], [0.5, 0.14], [0.88, 0.78], [0.12, 0.78]]),
+            Part::Dot([0.12, 0.78]),
+            Part::Dot([0.5, 0.14]),
+            Part::Dot([0.88, 0.78]),
+        ],
+    ),
 ];
 
 /// Draws the icon of `kind` into `rect`. `category` picks the fallback when the kind has no icon.
@@ -2493,6 +2536,7 @@ pub fn paint(painter: &egui::Painter, rect: Rect, kind: NodeKind, category: &str
         .iter()
         .find(|(k, _)| *k == kind)
         .map(|(_, g)| *g)
+        .or_else(|| crate::node_icons_pm::glyph(kind))
         .or_else(|| {
             CATEGORY_GLYPHS
                 .iter()

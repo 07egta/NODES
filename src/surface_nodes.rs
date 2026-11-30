@@ -39,6 +39,7 @@ pub const KINDS: &[K] = &[
     K::SurfaceGaussianCurvature,
     K::SurfaceMeanCurvature,
     K::SurfacePrincipalCurvatures,
+    K::SurfaceInsertKnot,
 ];
 const S: crate::model::InputSpec = g("surface", "曲面", D::Surface);
 const B: crate::model::InputSpec = g("solid", "閉じた立体", D::Solid);
@@ -164,11 +165,22 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             [S, i("steps", "積分精度", 32., 4., 128.)]
         ),
         K::SurfaceClosestPoint => spec!(
-            "曲面の最近点（平面）",
-            "現在は長方形・平行四辺形の平面曲面に限定。",
+            "曲面の最近点",
+            "平面・解析曲面は直接計算。NURBSはノット区間ごとの数値探索による近似（大域最適保証なし）。",
             "surface closest point projection 最近点 投影",
             Point,
             [S, g("point", "点", D::Point)]
+        ),
+        K::SurfaceInsertKnot => spec!(
+            "曲面ノット挿入",
+            "NURBSまたは平面に内部ノットを1個挿入。形状を保持し、制御点を増やします。",
+            "nurbs surface insert knot refine boehm 節点 ノット",
+            Surface,
+            [
+                S,
+                i("axis", "方向 (0:U 1:V)", 0., 0., 1.),
+                n("t", "ノット", 0.5, 0., 1., 0.01)
+            ]
         ),
         K::SurfaceIsoCurve => spec!(
             "曲面の等値曲線",
@@ -420,8 +432,12 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             surface(a)?.area(num(a, 1)? as usize, stop)?,
         )]),
         K::SurfaceClosestPoint => Ok(vec![Value::Point(
-            surface(a)?.closest_plane_point(point(a, 1)?)?,
+            surface(a)?.closest_point_cancellable(point(a, 1)?, stop)?,
         )]),
+        K::SurfaceInsertKnot => made(
+            surface(a)?.insert_nurbs_knot(num(a, 1)? == 0., num(a, 2)?, stop)?,
+            stop,
+        ),
         K::SurfaceIsoCurve => Ok(vec![Value::Curve(Arc::new(surface(a)?.iso_curve(
             num(a, 1)? == 0.,
             num(a, 2)?,

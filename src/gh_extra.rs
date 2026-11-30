@@ -11,7 +11,7 @@
 use crate::engine::{
     cancelled, cross, dot, finite_point, length, map_affine_shape, num, shape, sub,
 };
-use crate::model::{Curve, DataType, MAX_ITEMS, Mesh, NodeKind as K, NodeSpec, Value, g, i, n};
+use crate::model::{Curve, DataType, Mesh, NodeKind as K, NodeSpec, Value, g, i, n};
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -44,10 +44,8 @@ const ITEM_KINDS: &[K] = &[
     K::CurvePlaneNormal,
     K::CurveHorizontalFrameX,
     K::CurveFrameCircle,
-    K::MeshVertexNormals,
     K::MeshFaceAspectRatio,
     K::MeshInteriorEdges,
-    K::MeshFaceBoundaries,
     K::MeshFaceCircles,
     K::MeshTriangle,
     K::MeshQuad,
@@ -347,14 +345,6 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
                 SEGMENTS
             ]
         ),
-        K::MeshVertexNormals => node_spec!(
-            "メッシュの頂点法線",
-            "立体",
-            "頂点ごとの単位法線を点（XYZ）のリストで返します。面積の大きい面ほど強く効きます。面に使われていない頂点は (0, 0, 0)。",
-            "mesh vertex normals 頂点 法線",
-            D::Point,
-            [g("mesh", "メッシュ", D::Mesh)]
-        ),
         K::MeshFaceAspectRatio => node_spec!(
             "面の縦横比",
             "立体",
@@ -412,14 +402,6 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             "立体",
             "ちょうど 2 枚の面に共有されている辺を、2 点の曲線のリストで返します。外周の辺は含みません。面の数は 16384 まで。",
             "mesh interior edges 辺 内側",
-            D::Curve,
-            [g("mesh", "メッシュ", D::Mesh)]
-        ),
-        K::MeshFaceBoundaries => node_spec!(
-            "面の輪郭",
-            "立体",
-            "三角形 1 枚ずつの輪郭を、閉じた曲線のリストで返します。面の数は 16384 まで。",
-            "mesh face boundaries outline 面 輪郭",
             D::Curve,
             [g("mesh", "メッシュ", D::Mesh)]
         ),
@@ -776,21 +758,8 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
                 true,
             )?])
         }
-        K::MeshVertexNormals => vertex_normals(mesh_arg(a, 0)?, stop),
         K::MeshFaceAspectRatio => face_aspect_ratio(mesh_arg(a, 0)?, stop),
         K::MeshInteriorEdges => interior_edges(mesh_arg(a, 0)?, stop),
-        K::MeshFaceBoundaries => {
-            let mesh = mesh_arg(a, 0)?;
-            too_many(mesh.triangles.len(), MAX_FACES)?;
-            let mut out = Vec::with_capacity(mesh.triangles.len());
-            for (index, t) in mesh.triangles.iter().enumerate() {
-                if index % 1024 == 0 {
-                    cancelled(stop)?;
-                }
-                out.push(plain_curve(corners(mesh, *t)?.to_vec(), true)?);
-            }
-            Ok(out)
-        }
         K::MeshFaceCircles => face_circles(mesh_arg(a, 0)?, segments_count(a, 1)?, stop),
         K::MeshTriangle | K::MeshQuad => {
             let count = if kind == K::MeshTriangle { 3 } else { 4 };
@@ -1017,35 +986,6 @@ fn camera_obscura(a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, S
         *mesh = Arc::new(flipped);
     }
     Ok(vec![mapped])
-}
-
-fn vertex_normals(mesh: &Mesh, stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
-    too_many(mesh.vertices.len(), MAX_ITEMS)?;
-    let mut sums = vec![[0.; 3]; mesh.vertices.len()];
-    for (index, t) in mesh.triangles.iter().enumerate() {
-        if index % 1024 == 0 {
-            cancelled(stop)?;
-        }
-        let [p, q, r] = corners(mesh, *t)?;
-        // The unnormalised cross product is twice the area times the face normal.
-        let face = cross(sub(q, p), sub(r, p));
-        for k in t {
-            if let Some(sum) = sums.get_mut(*k as usize) {
-                *sum = add3(*sum, face);
-            }
-        }
-    }
-    Ok(sums
-        .into_iter()
-        .map(|s| {
-            let l = length(s);
-            if l > EPS && l.is_finite() {
-                Value::Point(scale3(s, 1. / l))
-            } else {
-                Value::Point([0.; 3])
-            }
-        })
-        .collect())
 }
 
 fn face_aspect_ratio(mesh: &Mesh, stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
@@ -1602,17 +1542,11 @@ mod tests {
     #[test]
     fn mesh_queries_and_edits() {
         let mesh = two_quads();
-        let normals = item(K::MeshVertexNormals, &[mesh.clone()]).unwrap();
-        assert!(normals.iter().all(|n| *n == Value::Point([0., 0., 1.])));
         let ratios = nums(&item(K::MeshFaceAspectRatio, &[mesh.clone()]).unwrap());
         assert!(ratios.iter().all(|r| (r - 2.).abs() < 1e-9));
         // Edges 1-4 (shared by faces 0 and 3) and 0-4 (faces 0 and 1) and 1-4 ... count interior ones.
         let interior = item(K::MeshInteriorEdges, &[mesh.clone()]).unwrap();
         assert_eq!(interior.len(), 3);
-        assert_eq!(
-            item(K::MeshFaceBoundaries, &[mesh.clone()]).unwrap().len(),
-            4
-        );
         let deleted = list(
             K::MeshDeleteFaces,
             &[
