@@ -682,6 +682,25 @@ pub enum NodeKind {
     MechArm2r,
     MechArm2rInverse,
     MechJacobian2r,
+    // Sets / Trees additions (`gh_sets`), appended.
+    SetWeave,
+    SetDispatch,
+    SetSift,
+    SetDeleteConsecutive,
+    SetClosestMember,
+    SetClosestIndex,
+    SetReplaceMembers,
+    SetCrossA,
+    SetCrossB,
+    SetMatchLength,
+    StreamFilter,
+    StreamGate,
+    TreeClean,
+    TreeReverseBranches,
+    TreePathIndex,
+    TreePathLength,
+    TreeExplodeIndex,
+    TreeMergeMany,
     // Params / Display / Mesh standard-style components (`gh_params_mesh`), appended.
     ParamInteger,
     ParamToggle,
@@ -1368,6 +1387,24 @@ impl NodeKind {
             Self::MechArm2r,
             Self::MechArm2rInverse,
             Self::MechJacobian2r,
+            Self::SetWeave,
+            Self::SetDispatch,
+            Self::SetSift,
+            Self::SetDeleteConsecutive,
+            Self::SetClosestMember,
+            Self::SetClosestIndex,
+            Self::SetReplaceMembers,
+            Self::SetCrossA,
+            Self::SetCrossB,
+            Self::SetMatchLength,
+            Self::StreamFilter,
+            Self::StreamGate,
+            Self::TreeClean,
+            Self::TreeReverseBranches,
+            Self::TreePathIndex,
+            Self::TreePathLength,
+            Self::TreeExplodeIndex,
+            Self::TreeMergeMany,
             Self::ParamInteger,
             Self::ParamToggle,
             Self::ParamRangeSlider,
@@ -2198,6 +2235,7 @@ impl NodeKind {
                 .or_else(|| crate::biomorph::spec(other))
                 .or_else(|| crate::gh_gaps::spec(other))
                 .or_else(|| crate::gh_gaps2::spec(other))
+                .or_else(|| crate::gh_sets::spec(other))
                 .or_else(|| crate::gh_params_mesh::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
