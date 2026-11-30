@@ -806,6 +806,13 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Bounded scalar optimization and iteration.
+    OptGridSearch,
+    OptGradientDescent,
+    OptAnnealing,
+    OptParetoIndices,
+    IterationRepeat,
+    IterationUntil,
     // Sampled vector fields and procedural branching (append-only IDs).
     FieldPointChargeSample,
     FieldLineChargeSample,
@@ -866,6 +873,10 @@ pub enum NodeKind {
     // Implicit fields: graded TPMS and signed-distance blends (append-only IDs).
     TpmsLattice,
     ImplicitBlend,
+    // Intrinsic mesh fields (append-only IDs).
+    MeshGeodesicContours,
+    MeshGeodesicRipple,
+    MeshDiffuseRelief,
     ExactBlendSurface,
     ExactMatchSurface,
     ExactTrimByPlane,
@@ -1523,6 +1534,12 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::OptGridSearch,
+            Self::OptGradientDescent,
+            Self::OptAnnealing,
+            Self::OptParetoIndices,
+            Self::IterationRepeat,
+            Self::IterationUntil,
             Self::FieldPointChargeSample,
             Self::FieldLineChargeSample,
             Self::FieldSpinSample,
@@ -1578,6 +1595,9 @@ impl NodeKind {
             Self::BoxMapAxisAligned,
             Self::TpmsLattice,
             Self::ImplicitBlend,
+            Self::MeshGeodesicContours,
+            Self::MeshGeodesicRipple,
+            Self::MeshDiffuseRelief,
             Self::ExactBlendSurface,
             Self::ExactMatchSurface,
             Self::ExactTrimByPlane,
@@ -2225,6 +2245,9 @@ impl NodeKind {
             other if crate::field_nodes::is_kind(other) => crate::field_nodes::spec(other),
             other if crate::matter::is_kind(other) => crate::matter::spec(other),
             other if crate::physics_nodes::is_kind(other) => crate::physics_nodes::spec(other),
+            other if crate::optimization_nodes::is_kind(other) => {
+                crate::optimization_nodes::spec(other)
+            }
             other if crate::genesis::is_kind(other) => crate::genesis::spec(other),
             Self::MeshArea
             | Self::MeshVolume
@@ -2254,6 +2277,7 @@ impl NodeKind {
             | Self::MeshCompact
             | Self::MeshNonManifold => crate::mesh_fabrication::spec(self),
             other if crate::implicit_fields::is_kind(other) => crate::implicit_fields::spec(other),
+            other if crate::mesh_fields::is_kind(other) => crate::mesh_fields::spec(other),
             Self::MeshBoundaryLoops | Self::MeshIslands | Self::MeshTopologyStats => {
                 crate::mesh_fabrication::spec(self)
             }
@@ -2388,6 +2412,8 @@ impl Graph {
             preview: kind != NodeKind::Reroute,
             script: if kind == NodeKind::Expression {
                 crate::expr::DEFAULT_EXPRESSION.into()
+            } else if let Some(default) = crate::optimization_nodes::default_expression(kind) {
+                default.into()
             } else if kind == NodeKind::PathMapper {
                 "{A;B}->{B;A}".into()
             } else {
