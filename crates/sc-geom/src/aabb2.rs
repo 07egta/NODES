@@ -37,7 +37,7 @@ impl Aabb2 {
         Aabb2 { min: Vec2::new(self.min.x.min(o.min.x), self.min.y.min(o.min.y)), max: Vec2::new(self.max.x.max(o.max.x), self.max.y.max(o.max.y)) }
     }
     pub fn center(&self) -> Vec2 {
-        if self.is_empty() { Vec2::ZERO } else { (self.min + self.max) * 0.5 }
+        if self.is_empty() { Vec2::ZERO } else { Vec2::new(self.min.x.midpoint(self.max.x), self.min.y.midpoint(self.max.y)) }
     }
     pub fn size(&self) -> Vec2 {
         if self.is_empty() { Vec2::ZERO } else { self.max - self.min }
@@ -59,11 +59,14 @@ impl Aabb2 {
     }
     /// The box both hold: empty when they do not meet.
     pub fn intersection(&self, o: &Aabb2) -> Aabb2 {
+        if self.is_empty() || o.is_empty() {
+            return Self::EMPTY;
+        }
         Aabb2 { min: Vec2::new(self.min.x.max(o.min.x), self.min.y.max(o.min.y)), max: Vec2::new(self.max.x.min(o.max.x), self.max.y.min(o.max.y)) }
     }
     /// Whether the two boxes share a point (never when either is empty).
     pub fn meets(&self, o: &Aabb2) -> bool {
-        self.min.x <= o.max.x && o.min.x <= self.max.x && self.min.y <= o.max.y && o.min.y <= self.max.y
+        !self.is_empty() && !o.is_empty() && self.min.x <= o.max.x && o.min.x <= self.max.x && self.min.y <= o.max.y && o.min.y <= self.max.y
     }
     /// Where `p` sits in the box: (0, 0) at `min`, (1, 1) at `max`, each side taken as at least
     /// 1e-9 long so a flat box still divides.

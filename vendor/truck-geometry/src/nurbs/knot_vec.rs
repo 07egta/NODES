@@ -230,6 +230,53 @@ impl KnotVec {
         Ok(res)
     }
 
+    /// Returns the offset and locally supported values of the B-spline basis.
+    ///
+    /// Entries outside this window are zero. The existing dense API and its
+    /// tolerance semantics are retained for compatibility and as a reference.
+    /// Unlike the dense API, the temporary storage is proportional to degree.
+    ///
+    /// NODES: adapted from Monstertruck's BasisWindow recurrence (Apache-2.0),
+    /// virtualritz/monstertruck@467ac2f50bdca4dd75c6f3d220909443d8853d04,
+    /// monstertruck-geometry/src/nurbs/knot_vector.rs. The original truck
+    /// tolerance, endpoint selection and arithmetic order are deliberately kept.
+    pub fn try_bspline_basis_window(&self, degree: usize, t: f64) -> Result<(usize, Vec<f64>)> {
+        let Some(n) = self.len().checked_sub(1) else {
+            return Err(Error::ZeroRange);
+        };
+        if self[0].near(&self[n]) {
+            return Err(Error::ZeroRange);
+        }
+        if n < degree {
+            return Err(Error::TooLargeDegree(n + 1, degree));
+        }
+        if n == degree {
+            return Ok((0, Vec::new()));
+        }
+
+        let idx = self.floor(t).unwrap_or_else(|| self.floor(self[0]).unwrap());
+        let idx = if idx == n { n - self.multiplicity(n) } else { idx };
+        let start = idx.saturating_sub(degree);
+        // Keep one trailing zero for the recurrence's right-hand neighbour.
+        let mut eval = vec![0.0; idx - start + 2];
+        eval[idx - start] = 1.0;
+        for k in 1..=degree {
+            let base = idx.saturating_sub(k);
+            let max = idx.min(n - k - 1);
+            let delta = self[base + k] - self[base];
+            let mut a = inv_or_zero(delta) * (t - self[base]);
+            for i in base..=max {
+                let delta = self[i + k + 1] - self[i + 1];
+                let b = inv_or_zero(delta) * (self[i + k + 1] - t);
+                let j = i - start;
+                eval[j] = a * eval[j] + b * eval[j + 1];
+                a = 1.0 - b;
+            }
+        }
+        eval.truncate((n - degree).saturating_sub(start).min(idx - start + 1));
+        Ok((start.min(n - degree), eval))
+    }
+
     #[doc(hidden)]
     pub fn maximum_points(&self, degree: usize) -> Vec<f64> {
         let n = self.len();
@@ -241,10 +288,12 @@ impl KnotVec {
         let mut max = vec![0.0; m];
         for i in 1..N {
             let t = self[0] + range * (i as f64) / (N as f64);
-            let vals = self.try_bspline_basis_functions(degree, t).unwrap();
-            for j in 0..m {
-                if max[j] < vals[j] {
-                    max[j] = vals[j];
+            // NODES: inactive basis functions are zero and cannot increase
+            // a maximum initialized to zero. Scan just the active window.
+            let (start, vals) = self.try_bspline_basis_window(degree, t).unwrap();
+            for (j, value) in (start..).zip(vals) {
+                if max[j] < value {
+                    max[j] = value;
                     res[j] = t;
                 }
             }
