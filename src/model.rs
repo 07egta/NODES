@@ -975,6 +975,13 @@ pub enum NodeKind {
     ExactCentroid,
     // Healing bridge, appended.
     ExactHeal,
+    // SDF hollow shells and lattice types, appended.
+    ImplicitHollowSphere,
+    ImplicitHollowBox,
+    ImplicitLatticeType,
+    // Loop history and evolution solver, appended.
+    IterationHistory,
+    OptEvolution,
     // Trigger, timer and invert (counter-driven, no wall clock), appended.
     ManualTrigger,
     Timer,
@@ -1772,6 +1779,11 @@ impl NodeKind {
             Self::ExactArea,
             Self::ExactCentroid,
             Self::ExactHeal,
+            Self::ImplicitHollowSphere,
+            Self::ImplicitHollowBox,
+            Self::ImplicitLatticeType,
+            Self::IterationHistory,
+            Self::OptEvolution,
             Self::ManualTrigger,
             Self::Timer,
             Self::Invert,
