@@ -73,14 +73,23 @@ pub fn intersections(x: &Shape, y: &Shape) -> Vec<Vec2> {
         }
         (Shape::Line { a, b }, Shape::Round { c, r, .. }) | (Shape::Round { c, r, .. }, Shape::Line { a, b }) => {
             let d = b - a;
-            let f = a - c;
-            let (qa, qb, qc) = (d.len2(), 2.0 * f.dot(d), f.len2() - r * r);
-            let disc = qb * qb - 4.0 * qa * qc;
-            if qa < 1e-24 || disc < 0.0 {
+            let length = d.len();
+            if d.len2() < 1e-24 || !length.is_finite() {
                 return Vec::new();
             }
-            let sq = disc.sqrt();
-            vec![a + d * ((-qb - sq) / (2.0 * qa)), a + d * ((-qb + sq) / (2.0 * qa))]
+            // Project in the circle's frame: the discriminant of the world
+            // quadratic rounds away a small chord on a long line.
+            let tangent = d / length;
+            let normal = tangent.perp();
+            let offset = (c - a).dot(normal);
+            let distance = offset.abs();
+            let r = r.abs();
+            if !(distance <= r) {
+                return Vec::new();
+            }
+            let foot = c - normal * offset;
+            let half = ((r - distance) * (r + distance)).sqrt();
+            vec![foot - tangent * half, foot + tangent * half]
         }
         (Shape::Round { c: c1, r: r1, .. }, Shape::Round { c: c2, r: r2, .. }) => {
             let dv = c2 - c1;
