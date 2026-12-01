@@ -949,11 +949,89 @@ impl CurveGeometry {
             self.refine([m, b], right, depth + 1, work, table, cancel)
         }
     }
-    /// Approximate nearest parameter: sample all spans, refine local minima in each sampled
-    /// bracket. Not a certified global minimizer for arbitrarily oscillatory curves.
+    fn closest_linear_parameter(
+        &self,
+        curve: &NurbsCurve,
+        point: Point3,
+        cancel: &dyn Fn() -> bool,
+    ) -> R<f64> {
+        stopped(cancel)?;
+        let [a, b] = self.interval;
+        let mut knots = vec![a, b];
+        knots.extend(
+            curve
+                .knots()
+                .iter()
+                .copied()
+                .filter(|&k| k > a.min(b) && k < a.max(b)),
+        );
+        knots.sort_by(f64::total_cmp);
+        knots.dedup();
+        if a > b {
+            knots.reverse();
+        }
+
+        let mut best = (0., f64::INFINITY);
+        let mut start = curve.homogeneous(a);
+        for span in knots.windows(2) {
+            stopped(cancel)?;
+            let end = curve.homogeneous(span[1]);
+            let origin = checked(xyz(start).map(|v| v / start[3]))?;
+            let target = checked(xyz(end).map(|v| v / end[3]))?;
+            let direction = sub(target, origin);
+            let length = norm(direction);
+            if !length.is_finite() {
+                return Err("最近接点の計算範囲を超えました。".into());
+            }
+            let fraction = if length == 0. {
+                0.
+            } else {
+                (dot(sub(point, origin), direction.map(|x| x / length)) / length).clamp(0., 1.)
+            };
+            if !fraction.is_finite() {
+                return Err("最近接点の計算範囲を超えました。".into());
+            }
+            let lo = (span[0] - a) / (b - a);
+            let hi = (span[1] - a) / (b - a);
+            // Project on the straight locus, then invert the rational parameter.
+            // A parameter-space sampling step can skip almost the entire locus
+            // if either endpoint of a span has a small positive weight.
+            let parameter = if fraction == 0. {
+                lo
+            } else if fraction == 1. {
+                hi
+            } else {
+                let t = fraction * start[3] / ((1. - fraction) * end[3] + fraction * start[3]);
+                (hi - lo).mul_add(t, lo).clamp(lo, hi)
+            };
+            // Near a knot or an endpoint with uneven weights, the adjacent
+            // representable parameter can give the closer point on the curve.
+            for t in [parameter, parameter.next_down(), parameter.next_up()] {
+                if (lo..=hi).contains(&t) {
+                    let distance = norm(sub(self.point(t)?, point));
+                    if distance < best.1 {
+                        best = (t, distance);
+                    }
+                }
+            }
+            start = end;
+        }
+        stopped(cancel)?;
+        if best.1.is_finite() {
+            Ok(best.0)
+        } else {
+            Err("最近接点の計算範囲を超えました。".into())
+        }
+    }
+
+    /// Closest normalized parameter. Degree-one spans are projected directly; higher
+    /// degrees sample and refine local minima and are not certified global solutions.
     pub fn closest_parameter(&self, p: Point3, cancel: &dyn Fn() -> bool) -> R<f64> {
         if !finite(p) {
             return Err("点の座標が無効です。".into());
+        }
+        if let Some(curve) = self.as_nurbs().filter(|curve| curve.degree() == 1) {
+            return self.closest_linear_parameter(curve, p, cancel);
         }
         let mut ts = self.breaks();
         ts.extend((0..=128).map(|i| i as f64 / 128.));

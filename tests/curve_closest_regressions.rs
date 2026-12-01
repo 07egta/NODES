@@ -91,7 +91,7 @@ fn closest_outside_curve_and_invalid_queries() {
 
 #[test]
 fn closest_refinement_can_be_cancelled() {
-    let curve = line();
+    let curve = CurveGeometry::arc([0.; 3], [2., 0., 0.], [0., 2., 0.], 0., FRAC_PI_2).unwrap();
     let calls = Cell::new(0);
     let stop = || {
         let count = calls.get() + 1;
@@ -100,7 +100,7 @@ fn closest_refinement_can_be_cancelled() {
         // the newly required endpoint refinement instead of returning early.
         count > 129
     };
-    assert!(curve.closest_parameter([0.001, 0., 0.], &stop).is_err());
+    assert!(curve.closest_parameter([2., 0.001, 0.], &stop).is_err());
 }
 
 fn nonuniform_open_curve(first_span: f64) -> CurveGeometry {
