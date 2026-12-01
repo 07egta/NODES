@@ -22,6 +22,9 @@ use nodes::persistence::{self, ExportReport};
 use nodes::print_info::{self, Printer};
 use nodes::raster::{Frame, Vertex as RasterVertex};
 
+use crate::theme;
+use crate::ui_polish;
+
 type V3 = [f64; 3];
 
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
@@ -41,6 +44,23 @@ const LOD_MIN_TRIANGLES: usize = 100_000;
 const LOD_KEEP_EVERY: usize = 4; // must stay a power of two
 /// Build-plate grid spacing in mm.
 const BED_GRID_MM: f64 = 10.0;
+/// Settings line that hides the view cube (`viewport_view_cube=off`).
+const VIEW_CUBE_SETTING: &str = "viewport_view_cube";
+/// Pixels per unit of the view cube, whose faces are the unit cube's faces.
+const VIEW_CUBE_UNIT: f32 = 22.0;
+/// Clicks within this distance of the cube centre are the cube's (keeps the camera still).
+const VIEW_CUBE_REACH: f32 = 46.0;
+/// Corner hit radius in points. Corners are tested before faces.
+const VIEW_CUBE_CORNER_REACH: f32 = 7.0;
+/// Faces of the view cube: outward normal and the short Japanese name.
+const VIEW_CUBE_FACES: [(V3, &str); 6] = [
+    ([1.0, 0.0, 0.0], "右"),
+    ([-1.0, 0.0, 0.0], "左"),
+    ([0.0, -1.0, 0.0], "前"),
+    ([0.0, 1.0, 0.0], "背"),
+    ([0.0, 0.0, 1.0], "上"),
+    ([0.0, 0.0, -1.0], "下"),
+];
 
 pub struct PreviewItem {
     pub node_id: u64,
@@ -63,6 +83,8 @@ pub struct Viewport {
     pub overhang_limit_deg: f64,
     /// Use the z-buffer for solid surfaces (on by default).
     pub accurate_depth: bool,
+    /// Draw the view cube in the top-right corner (see `paint_view_cube`).
+    pub show_view_cube: bool,
     /// Control net of the ケージ編集 node being edited (set by the app every frame).
     pub cage_overlay: Option<crate::cage_edit::CageOverlay>,
     /// Picks and drags on the cage since the app last took them.
@@ -100,6 +122,7 @@ impl Default for Viewport {
             overhang_preview: false,
             overhang_limit_deg: 45.0,
             accurate_depth: true,
+            show_view_cube: true,
             cage_overlay: None,
             cage_events: Vec::new(),
             yaw: -PI / 3.0,
@@ -433,14 +456,33 @@ impl Viewport {
         }
 
         let pointer = ui.input(|i| i.pointer.hover_pos());
+        // The view cube sits over the viewport's top-right corner. Presses there choose a view
+        // and never rotate, move or pick the model.
+        let cube_center = Self::view_cube_center(rect);
+        let cube_shown = self.view_cube_fits(rect);
+        let over_cube =
+            cube_shown && pointer.is_some_and(|p| p.distance(cube_center) <= VIEW_CUBE_REACH);
+        let cube_hover = match pointer {
+            Some(p) if over_cube => self.view_cube_target(cube_center, p),
+            _ => None,
+        };
         if response.hovered() {
             let options = ui.ctx().options(|options| options.input_options);
             if let Some((factor, from_center)) = ui.input(|input| Self::wheel_zoom(input, options))
             {
                 self.zoom_by(rect, factor, if from_center { None } else { pointer });
             }
-            if response.double_clicked() {
+            if response.double_clicked() && !over_cube {
                 self.fit_cached();
+            }
+        }
+        if cube_shown {
+            let cube_rect = Rect::from_center_size(cube_center, Vec2::splat(VIEW_CUBE_REACH * 2.0));
+            let cube = ui.interact(cube_rect, ui.id().with("view-cube"), Sense::click());
+            if cube.clicked()
+                && let Some(eye) = cube_hover
+            {
+                self.view_from_direction(eye);
             }
         }
 
@@ -462,6 +504,7 @@ impl Viewport {
         }
         let cage_drag = self.cage_overlay.is_some() && ctrl;
         if !cage_used
+            && !over_cube
             && (response.dragged_by(PointerButton::Middle)
                 || (shift && response.dragged_by(PointerButton::Primary)))
         {
@@ -473,7 +516,11 @@ impl Viewport {
                     mul(camera.up, f64::from(delta.y) / camera.scale),
                 ),
             );
-        } else if !cage_used && response.dragged_by(PointerButton::Primary) && !cage_drag {
+        } else if !cage_used
+            && !over_cube
+            && response.dragged_by(PointerButton::Primary)
+            && !cage_drag
+        {
             self.yaw -= f64::from(delta.x) * 0.008;
             self.pitch = (self.pitch + f64::from(delta.y) * 0.008).clamp(-1.54, 1.54);
         }
@@ -595,6 +642,9 @@ impl Viewport {
             muted,
         );
         self.paint_axes(&painter, rect, camera, dark);
+        if cube_shown {
+            self.paint_view_cube(&painter, cube_center, cube_hover);
+        }
 
         if self.scene.reduced || self.scene.invalid > 0 {
             let message = if self.scene.reduced {
@@ -615,7 +665,7 @@ impl Viewport {
             );
         }
 
-        if cage_used {
+        if cage_used || over_cube {
             return None;
         }
         if response.clicked()
@@ -642,27 +692,134 @@ impl Viewport {
         self.ensure_scene(&[]);
     }
 
+    /// Startup value from the settings file: the cube is shown unless it was turned off.
+    pub fn with_view_cube(mut self, shown: bool) -> Self {
+        self.show_view_cube = shown;
+        self
+    }
+
     pub fn set_view(&mut self, view: &str) {
-        self.auto_rotate = false;
         match view {
-            "front" => {
-                self.yaw = -FRAC_PI_2;
-                self.pitch = 0.0;
+            "front" => self.set_angles(-FRAC_PI_2, 0.0),
+            "top" => self.set_angles(-FRAC_PI_2, FRAC_PI_2),
+            "right" => self.set_angles(0.0, 0.0),
+            _ => self.set_angles(-FRAC_PI_4, 0.615_479_7),
+        }
+    }
+
+    /// The one place that changes the camera angles from outside the drag handling.
+    fn set_angles(&mut self, yaw: f64, pitch: f64) {
+        self.auto_rotate = false;
+        self.yaw = yaw;
+        self.pitch = pitch;
+        self.projected = None;
+    }
+
+    /// Turn the camera so that it looks at the model from the direction `eye`
+    /// (the point of view's side of the model). A face gives a plane view, a corner an iso view.
+    fn view_from_direction(&mut self, eye: V3) {
+        let (yaw, pitch) = angles_for_eye(eye, self.yaw);
+        self.set_angles(yaw, pitch);
+    }
+
+    /// Screen centre of the view cube: top-right, inside the viewport.
+    fn view_cube_center(rect: Rect) -> Pos2 {
+        Pos2::new(rect.max.x - 46.0, rect.min.y + 54.0)
+    }
+
+    /// Whether the cube is drawn for this viewport size.
+    fn view_cube_fits(&self, rect: Rect) -> bool {
+        self.show_view_cube && rect.width() >= 200.0 && rect.height() >= 200.0
+    }
+
+    /// Screen position of a point of the unit cube under the current camera.
+    fn view_cube_project(center: Pos2, right: V3, up: V3, p: V3) -> Pos2 {
+        Pos2::new(
+            center.x + dot(p, right) as f32 * VIEW_CUBE_UNIT,
+            center.y - dot(p, up) as f32 * VIEW_CUBE_UNIT,
+        )
+    }
+
+    /// The eye direction a click on the cube selects under the pointer, if any.
+    /// Corners win over faces; only the faces turned towards the viewer can be picked.
+    fn view_cube_target(&self, center: Pos2, pointer: Pos2) -> Option<V3> {
+        if pointer.distance(center) > VIEW_CUBE_REACH {
+            return None;
+        }
+        let (right, up, eye) = self.basis();
+        for corner in cube_corners() {
+            if dot(corner, eye) <= 0.0 {
+                continue;
             }
-            "top" => {
-                self.yaw = -FRAC_PI_2;
-                self.pitch = FRAC_PI_2;
-            }
-            "right" => {
-                self.yaw = 0.0;
-                self.pitch = 0.0;
-            }
-            _ => {
-                self.yaw = -FRAC_PI_4;
-                self.pitch = 0.615_479_7;
+            let p = Self::view_cube_project(center, right, up, corner);
+            if pointer.distance(p) <= VIEW_CUBE_CORNER_REACH {
+                return Some(normalize(corner));
             }
         }
-        self.projected = None;
+        for (normal, _) in VIEW_CUBE_FACES {
+            if dot(normal, eye) <= 1.0e-9 {
+                continue;
+            }
+            let quad = face_corners(normal).map(|c| Self::view_cube_project(center, right, up, c));
+            if convex_contains(&quad, pointer) {
+                return Some(normal);
+            }
+        }
+        None
+    }
+
+    /// Small cube in the top-right corner that shows the current view. Its faces,
+    /// corners and the visible faces' names are drawn with theme colours.
+    fn paint_view_cube(&self, painter: &egui::Painter, center: Pos2, hovered: Option<V3>) {
+        let (right, up, eye) = self.basis();
+        for (normal, label) in VIEW_CUBE_FACES {
+            if dot(normal, eye) <= 1.0e-9 {
+                continue;
+            }
+            let quad = face_corners(normal).map(|c| Self::view_cube_project(center, right, up, c));
+            let is_hot = hovered == Some(normal);
+            let fill = if is_hot {
+                theme::teal()
+            } else {
+                theme::card_bg()
+            };
+            painter.add(Shape::convex_polygon(
+                quad.to_vec(),
+                fill,
+                Stroke::new(1.0_f32, theme::line()),
+            ));
+            let mut centroid = Vec2::ZERO;
+            for p in quad {
+                centroid += p.to_vec2() * 0.25;
+            }
+            painter.text(
+                centroid.to_pos2(),
+                Align2::CENTER_CENTER,
+                label,
+                FontId::proportional(10.0),
+                if is_hot {
+                    theme::card_bg()
+                } else {
+                    theme::ink()
+                },
+            );
+        }
+        for corner in cube_corners() {
+            if dot(corner, eye) <= 0.0 {
+                continue;
+            }
+            let p = Self::view_cube_project(center, right, up, corner);
+            let is_hot = hovered == Some(normalize(corner));
+            painter.circle_filled(
+                p,
+                if is_hot { 4.0 } else { 2.5 },
+                if is_hot {
+                    theme::teal()
+                } else {
+                    theme::muted()
+                },
+            );
+        }
     }
 
     /// Toolbar for the parent panel: display toggles, view presets, print options.
@@ -674,6 +831,15 @@ impl Viewport {
                 .on_hover_text("外すと透視投影になります");
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
                 .on_hover_text("交差する面も前後を正しく描きます。ワイヤー表示中は従来の描画です");
+            if ui
+                .checkbox(&mut self.show_view_cube, "視点キューブ")
+                .on_hover_text("右上の立方体で視点を選びます。面で平面視点、角で斜め視点")
+                .changed()
+            {
+                let state = if self.show_view_cube { "on" } else { "off" };
+                // A failed save only means the choice is not remembered next time.
+                let _ = ui_polish::save_setting_line(&format!("{VIEW_CUBE_SETTING}={state}"));
+            }
         });
         ui.horizontal_wrapped(|ui| {
             for (label, view) in [
@@ -1993,6 +2159,72 @@ fn normalize(a: V3) -> V3 {
     }
 }
 
+/// The eight corners of the unit cube centred on the origin.
+fn cube_corners() -> [V3; 8] {
+    let mut out = [[0.0; 3]; 8];
+    for (i, corner) in out.iter_mut().enumerate() {
+        for (axis, value) in corner.iter_mut().enumerate() {
+            *value = if ((i >> axis) & 1) == 0 { -1.0 } else { 1.0 };
+        }
+    }
+    out
+}
+
+/// The four corners of the unit cube's face whose outward normal is `normal`.
+fn face_corners(normal: V3) -> [V3; 4] {
+    let axis = normal.iter().position(|v| v.abs() > 0.5).unwrap_or(0);
+    let (u, w) = match axis {
+        0 => (1, 2),
+        1 => (0, 2),
+        _ => (0, 1),
+    };
+    let mut out = [normal; 4];
+    for (corner, (su, sw)) in
+        out.iter_mut()
+            .zip([(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)])
+    {
+        corner[u] = su;
+        corner[w] = sw;
+    }
+    out
+}
+
+/// Yaw and pitch of the camera whose eye is on the side `eye` points to.
+/// Straight up or down keeps `current_yaw`, so the view does not jump.
+fn angles_for_eye(eye: V3, current_yaw: f64) -> (f64, f64) {
+    let len = dot(eye, eye).sqrt();
+    if !len.is_finite() || len < 1.0e-12 {
+        return (current_yaw, 0.0);
+    }
+    let e = mul(eye, 1.0 / len);
+    let pitch = e[2].clamp(-1.0, 1.0).asin();
+    let horizontal = e[0].hypot(e[1]);
+    let yaw = if horizontal < 1.0e-9 {
+        current_yaw
+    } else {
+        e[1].atan2(e[0])
+    };
+    (yaw, pitch)
+}
+
+/// Whether `p` lies inside the convex quadrilateral `quad` (either winding).
+fn convex_contains(quad: &[Pos2; 4], p: Pos2) -> bool {
+    let edge = |i: usize| {
+        let a = quad[i];
+        let b = quad[(i + 1) % 4];
+        (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+    };
+    let crosses: [f32; 4] = std::array::from_fn(edge);
+    let positive = crosses.iter().any(|&c| c > 0.0);
+    let negative = crosses.iter().any(|&c| c < 0.0);
+    !(positive && negative)
+}
+
+/// Whether the view cube is shown at startup. `viewport_view_cube=off` hides it.
+pub fn view_cube_shown_from(settings: &ui_polish::SettingsSnapshot) -> bool {
+    !matches!(settings.get(VIEW_CUBE_SETTING).as_deref(), Some("off"))
+}
+
 #[cfg(test)]
 mod rendering_tests {
     use super::*;
@@ -2246,5 +2478,97 @@ mod lod_tests {
         let kept = (0..64).filter(|&i| !skip_tiny(true, i, 0.2, 0.2)).count();
         assert_eq!(kept, 64 / LOD_KEEP_EVERY);
         assert!(!skip_tiny(true, 0, 0.2, 0.2));
+    }
+
+    fn close3(a: V3, b: V3) -> bool {
+        (0..3).all(|k| (a[k] - b[k]).abs() < 1.0e-9)
+    }
+
+    #[test]
+    fn view_cube_face_clicks_give_plane_views() {
+        let mut view = Viewport::default();
+        let center = Pos2::new(300.0, 120.0);
+        let mut planes = 0;
+        for (normal, _) in VIEW_CUBE_FACES {
+            view.set_view("iso");
+            let (right, up, eye) = view.basis();
+            if dot(normal, eye) <= 0.0 {
+                continue;
+            }
+            let quad =
+                face_corners(normal).map(|c| Viewport::view_cube_project(center, right, up, c));
+            let mid = quad.iter().fold(Vec2::ZERO, |acc, p| acc + p.to_vec2()) / 4.0;
+            assert_eq!(view.view_cube_target(center, mid.to_pos2()), Some(normal));
+            view.view_from_direction(normal);
+            assert!(
+                close3(view.basis().2, normal),
+                "face {normal:?} did not face the viewer"
+            );
+            planes += 1;
+        }
+        assert_eq!(planes, 3, "an iso view shows three faces");
+    }
+
+    #[test]
+    fn view_cube_corner_clicks_give_iso_views() {
+        let mut view = Viewport::default();
+        let center = Pos2::new(300.0, 120.0);
+        let mut corners = 0;
+        for corner in cube_corners() {
+            view.set_view("front");
+            let (right, up, eye) = view.basis();
+            if dot(corner, eye) <= 0.0 {
+                continue;
+            }
+            let p = Viewport::view_cube_project(center, right, up, corner);
+            let want = normalize(corner);
+            assert_eq!(view.view_cube_target(center, p), Some(want));
+            view.view_from_direction(want);
+            assert!(
+                close3(view.basis().2, want),
+                "corner {corner:?} gave the wrong iso view"
+            );
+            corners += 1;
+        }
+        assert!(corners >= 4, "a view shows at least four corners");
+    }
+
+    #[test]
+    fn view_cube_ignores_far_pointers_and_stays_put_while_turning() {
+        let mut view = Viewport::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let before = Viewport::view_cube_center(rect);
+        view.set_view("top");
+        view.view_from_direction([0.0, 1.0, 0.0]);
+        assert_eq!(Viewport::view_cube_center(rect), before);
+        assert_eq!(
+            view.view_cube_target(before, before + Vec2::new(200.0, 0.0)),
+            None
+        );
+        assert_eq!(before, Pos2::new(754.0, 54.0));
+    }
+
+    #[test]
+    fn view_cube_angles_match_existing_presets() {
+        let (yaw, pitch) = angles_for_eye([0.0, -1.0, 0.0], 0.0);
+        assert!((yaw + FRAC_PI_2).abs() < 1.0e-9 && pitch.abs() < 1.0e-9);
+        let (yaw, pitch) = angles_for_eye([0.0, 0.0, 1.0], 0.3);
+        assert!((yaw - 0.3).abs() < 1.0e-9 && (pitch - FRAC_PI_2).abs() < 1.0e-9);
+        assert_eq!(angles_for_eye([0.0, 0.0, 0.0], 0.7), (0.7, 0.0));
+    }
+
+    #[test]
+    fn view_cube_quad_test_accepts_either_winding() {
+        let quad = [
+            Pos2::new(0.0, 0.0),
+            Pos2::new(10.0, 0.0),
+            Pos2::new(10.0, 10.0),
+            Pos2::new(0.0, 10.0),
+        ];
+        let reversed = [quad[3], quad[2], quad[1], quad[0]];
+        for q in [quad, reversed] {
+            assert!(convex_contains(&q, Pos2::new(5.0, 5.0)));
+            assert!(!convex_contains(&q, Pos2::new(15.0, 5.0)));
+        }
     }
 }
