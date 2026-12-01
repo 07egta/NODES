@@ -438,8 +438,9 @@ impl FilePicker {
             return event;
         }
         // Escape first belongs to Japanese IME candidate cancellation. It must
-        // not discard the picker on the frame that ends a composition.
-        let should_close = if was_composing || self.ime_composing {
+        // not discard the picker on the frame that ends a composition, even if
+        // the backend delivered both its start and end in that same frame.
+        let should_close = if was_composing || self.ime_composing || composing_this_frame {
             response.backdrop_response.clicked() || response.response.should_close()
         } else {
             response.should_close()
@@ -746,6 +747,57 @@ fn keep_best_entries(entries: &mut Vec<Entry>) {
 #[cfg(test)]
 mod directory_listing_tests {
     use super::*;
+
+    #[test]
+    fn escape_does_not_close_picker_after_same_frame_composition() {
+        let dir = temp_directory("batched-ime");
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for end in [
+            egui::ImeEvent::Commit("作品".into()),
+            egui::ImeEvent::Disabled,
+        ] {
+            let ctx = egui::Context::default();
+            let mut picker =
+                FilePicker::new(FileTask::Save, dir.0.clone(), "スケッチ.morph".into());
+            let mut frame = |events| {
+                let mut event = None;
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1100., 720.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| event = event.take().or_else(|| picker.show(ctx)),
+                );
+                event
+            };
+            assert!(frame(vec![]).is_none());
+            assert!(frame(vec![]).is_none());
+            assert!(
+                frame(vec![
+                    egui::Event::Ime(egui::ImeEvent::Enabled),
+                    egui::Event::Ime(egui::ImeEvent::Preedit("さくひん".into())),
+                    egui::Event::Ime(end),
+                    key(true),
+                ])
+                .is_none()
+            );
+            assert!(frame(vec![key(false)]).is_none());
+            assert!(matches!(
+                frame(vec![key(true)]),
+                Some(PickerEvent::Cancelled)
+            ));
+        }
+    }
 
     fn entry(name: String, is_dir: bool) -> Entry {
         Entry {
