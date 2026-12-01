@@ -667,6 +667,23 @@ fn offset(c: &Curve, d: f64, cancel: &dyn Fn() -> bool) -> R<Value> {
         geometry: None,
     })))
 }
+
+const MAX_CURVE_DIVISIONS: usize = 512;
+
+fn fixed_length_interval_count(length: f64, step: f64) -> usize {
+    let count = (length / step).ceil() as usize;
+    if (2..=MAX_CURVE_DIVISIONS + 1).contains(&count) {
+        // A quotient that rounds just above an integer can produce an extra
+        // end mark. Use the fused length residual to distinguish arithmetic
+        // rounding from a real final segment; do not apply a modelling tolerance.
+        let remainder = (-(count as f64 - 1.)).mul_add(step, length);
+        if remainder.abs() <= f64::EPSILON * length {
+            return count - 1;
+        }
+    }
+    count
+}
+
 pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<Value>> {
     use NodeKind::*;
     cancelled(cancel)?;
@@ -788,9 +805,9 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
                     let count = if k == CurveDivide {
                         v as usize
                     } else {
-                        (len / v).ceil() as usize
+                        fixed_length_interval_count(len, v)
                     };
-                    if count == 0 || count > 512 {
+                    if count == 0 || count > MAX_CURVE_DIVISIONS {
                         return Err("分割数を1〜512にしてください。".into());
                     }
                     let closed = g.closed()?;
