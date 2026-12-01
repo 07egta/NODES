@@ -960,11 +960,13 @@ fn plane_section(
     let mut point_of: HashMap<(u32, u32), usize> = HashMap::new();
     let mut points: Vec<[f64; 3]> = Vec::new();
     let mut segments: Vec<(usize, usize)> = Vec::new();
+    let mut on_plane_edges = HashSet::new();
     for (index, t) in mesh.triangles.iter().enumerate() {
         if index.is_multiple_of(1024) {
             cancelled(stop)?;
         }
         let mut hits: Vec<usize> = Vec::with_capacity(2);
+        let mut vertex_hits = 0;
         for (p, q) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
             let (Some(&dp), Some(&dq)) = (dist.get(p as usize), dist.get(q as usize)) else {
                 return Err("面が存在しない頂点を参照しています。".into());
@@ -972,7 +974,18 @@ fn plane_section(
             if (dp >= 0.) == (dq >= 0.) {
                 continue;
             }
-            let key = (p.min(q), p.max(q));
+            // Different triangle edges meeting at an on-plane vertex must
+            // share one contour slot, just as crossings of a shared edge do.
+            let key = if dp == 0. {
+                (p, p)
+            } else if dq == 0. {
+                (q, q)
+            } else {
+                (p.min(q), p.max(q))
+            };
+            if key.0 == key.1 {
+                vertex_hits += 1;
+            }
             let slot = match point_of.get(&key) {
                 Some(&s) => s,
                 None => {
@@ -985,8 +998,13 @@ fn plane_section(
                     ) else {
                         return Err("面が存在しない頂点を参照しています。".into());
                     };
-                    let s = da / (da - db);
-                    points.push(std::array::from_fn(|k| a[k] + (b[k] - a[k]) * s));
+                    let point = if lo == hi {
+                        a
+                    } else {
+                        let s = da / (da - db);
+                        std::array::from_fn(|k| a[k] + (b[k] - a[k]) * s)
+                    };
+                    points.push(point);
                     point_of.insert(key, points.len() - 1);
                     points.len() - 1
                 }
@@ -995,6 +1013,7 @@ fn plane_section(
         }
         if let [x, y] = hits.as_slice()
             && x != y
+            && (vertex_hits != 2 || on_plane_edges.insert(((*x).min(*y), (*x).max(*y))))
         {
             segments.push((*x, *y));
         }
