@@ -1037,7 +1037,8 @@ pub fn run_list(
             }
             let mut order: Vec<usize> = (0..list.len()).collect();
             order.sort_by(|x, y| match (keys.get(*x), keys.get(*y)) {
-                (Some(p), Some(q)) => p.total_cmp(q),
+                // Keys are finite; signed zeros are equal numeric values.
+                (Some(p), Some(q)) => p.partial_cmp(q).unwrap_or(Ordering::Equal),
                 _ => Ordering::Equal,
             });
             Ok(order
