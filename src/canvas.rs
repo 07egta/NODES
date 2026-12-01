@@ -50,6 +50,10 @@ pub struct GraphCanvas {
     minimap: Option<MinimapDrawing>,
     /// Transient live probe, cleared on project/history replacement.
     probe_source: Option<NodeId>,
+    /// The one wire menu being shown, independent of current pointer hover.
+    wire_menu: Option<Id>,
+    /// A replacement project may reuse node IDs and port names.
+    wire_menu_epoch: u64,
 }
 
 #[derive(Default)]
@@ -474,6 +478,8 @@ impl GraphCanvas {
         self.note_focus = false;
         self.fit_selection_requested = false;
         self.probe_source = None;
+        self.wire_menu = None;
+        self.wire_menu_epoch = self.wire_menu_epoch.wrapping_add(1);
     }
 
     pub fn center_for_add(&self, p: &Project) -> [f32; 2] {
@@ -917,6 +923,7 @@ impl GraphCanvas {
         let mut to_insert: Option<(NodeId, NodeId, String, Pos2)> = None;
         // Reuse one buffer for visible wire parameter lookups.
         let mut display_key = String::new();
+        let mut kept_wire_menu = false;
         for n in &p.graph.nodes {
             for (key, from) in &n.inputs {
                 *output_fanout.entry(*from).or_default() += 1;
@@ -956,18 +963,23 @@ impl GraphCanvas {
                         color
                     };
                     wire(&painter, a, b, shape, color, selected, p.zoom);
-                    // Hovering the middle of a wire offers a reroute dot at that spot.
-                    if self.connecting.is_none()
+                    // Hover hints and reroute action belong to the midpoint. An
+                    // open context menu must outlive hover while the pointer is in it.
+                    let mid = a.lerp(b, 0.5);
+                    let near = self.connecting.is_none()
                         && !over_map
-                        && let Some(pos) = pointer
-                    {
-                        let mid = a.lerp(b, 0.5);
-                        if pos.distance(mid) < 14. {
-                            painter.circle_stroke(mid, 6., Stroke::new(1.4_f32, theme::teal()));
-                            painter.circle_filled(mid, 2., theme::teal());
+                        && pointer.is_some_and(|pos| pos.distance(mid) < 14.);
+                    if near || self.wire_menu.is_some() {
+                        let id =
+                            Id::new(("wire_dot", self.wire_menu_epoch, *from, n.id, key.as_str()));
+                        if near || self.wire_menu == Some(id) {
+                            if near {
+                                painter.circle_stroke(mid, 6., Stroke::new(1.4_f32, theme::teal()));
+                                painter.circle_filled(mid, 2., theme::teal());
+                            }
                             let hit = ui.interact(
                                 Rect::from_center_size(mid, egui::vec2(18., 18.)),
-                                Id::new(("wire_dot", n.id, key.as_str())),
+                                id,
                                 Sense::click(),
                             );
                             hit.context_menu(|ui| {
@@ -980,22 +992,31 @@ impl GraphCanvas {
                                     ui.close();
                                 }
                             });
-                            let hit = hit.on_hover_ui(|ui| {
-                                ui.label("クリックで中継点 · Shift＋クリックで値を見る");
-                                ui.label(theme::small("右クリックで切断／プローブ"));
-                                show_probe_result(ui, evaluation, stale, *from);
-                            });
-                            if hit.clicked() {
-                                if wire_click_has_shift(ui, &hit) {
-                                    self.probe_source = Some(*from);
-                                } else {
-                                    to_insert = Some((*from, n.id, key.clone(), mid));
+                            if hit.context_menu_opened() {
+                                self.wire_menu = Some(id);
+                                kept_wire_menu = true;
+                            }
+                            if near {
+                                let hit = hit.on_hover_ui(|ui| {
+                                    ui.label("クリックで中継点 · Shift＋クリックで値を見る");
+                                    ui.label(theme::small("右クリックで切断／プローブ"));
+                                    show_probe_result(ui, evaluation, stale, *from);
+                                });
+                                if hit.clicked() {
+                                    if wire_click_has_shift(ui, &hit) {
+                                        self.probe_source = Some(*from);
+                                    } else {
+                                        to_insert = Some((*from, n.id, key.clone(), mid));
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+        if !kept_wire_menu && let Some(id) = self.wire_menu.take() {
+            egui::Popup::close_id(ui.ctx(), id.with("popup"));
         }
         // The source snapshot belongs to the gesture already in progress, not
         // an output that might be clicked later during this frame's card loop.
