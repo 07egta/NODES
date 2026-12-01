@@ -406,17 +406,19 @@ pub fn loft_sheet_with_rails(sections: &[(Plane, Vec<Seg2>)], rails: &[Vec<Vec3>
     sheet_body(faces)
 }
 
-/// The edge of a body nearest a point (by samples along each edge).
+/// Nearest edge within pick reach: exact for line segments, sampled for curves.
 pub(crate) fn edge_near(body: &Body, p: Vec3) -> Option<mt::Edge> {
     let mut best: Option<(f64, mt::Edge)> = None;
     for e in body.solid.edge_iter() {
         let c = e.curve();
         let (t0, t1) = c.range_tuple();
-        for k in 0..=32 {
-            let d = from_p3(c.subs(t0 + (t1 - t0) * k as f64 / 32.0)).dist(p);
-            if best.as_ref().is_none_or(|(bd, _)| d < *bd) {
-                best = Some((d, e.clone()));
-            }
+        let distance = if matches!(c, mt::Curve::Line(_)) {
+            p.dist_to_segment(from_p3(c.subs(t0)), from_p3(c.subs(t1)))
+        } else {
+            (0..=32).map(|k| from_p3(c.subs(t0 + (t1 - t0) * k as f64 / 32.0)).dist(p)).fold(f64::INFINITY, f64::min)
+        };
+        if distance.is_finite() && best.as_ref().is_none_or(|(d, _)| distance < *d) {
+            best = Some((distance, e.clone()));
         }
     }
     best.filter(|(d, _)| *d <= body.size() * 0.05 + 1e-6).map(|(_, e)| e)
