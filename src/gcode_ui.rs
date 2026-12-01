@@ -35,11 +35,18 @@ impl GcodeDialog {
         }
         let mut open = true;
         let mut save = false;
+        // Reserve the frame/title, then give overflowing contents a wheel/scrollbar.
+        // Setting both bounds lets egui's stored size follow later viewport resizing.
+        let body_height = (ctx.content_rect().height() - 48.).max(1.);
         egui::Window::new("G-code を書き出す（花瓶モード）")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(440.0)
+            .min_height(body_height)
+            .max_height(body_height)
+            .vscroll(true)
+            .drag_to_scroll(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.label("螺旋で壁を1枚、連続して印刷します（花瓶モード）。");
@@ -312,4 +319,159 @@ pub fn write_panel(ui: &mut egui::Ui, job: Option<&nodes::gcode_job::GcodeJob>) 
             .color(theme::TEAL),
     )
     .clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, FullOutput, Modifiers, Pos2, RawInput, Rect, vec2};
+    use nodes::model::{Mesh, Value};
+    use std::sync::Arc;
+
+    fn printable_box() -> Tree {
+        Tree::single(Value::Mesh(Arc::new(Mesh {
+            vertices: vec![
+                [0., 0., 0.],
+                [10., 0., 0.],
+                [10., 10., 0.],
+                [0., 10., 0.],
+                [0., 0., 10.],
+                [10., 0., 10.],
+                [10., 10., 10.],
+                [0., 10., 10.],
+            ],
+            triangles: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        })))
+    }
+
+    struct Dialog {
+        ctx: egui::Context,
+        dialog: GcodeDialog,
+        trees: Result<Vec<Tree>, String>,
+        screen: Rect,
+    }
+
+    impl Dialog {
+        fn new(height: f32) -> Self {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, theme::Mode::Melt);
+            let mut dialog = GcodeDialog::default();
+            dialog.open();
+            Self {
+                ctx,
+                dialog,
+                trees: Ok(vec![printable_box()]),
+                screen: Rect::from_min_size(Pos2::ZERO, vec2(853., height)),
+            }
+        }
+
+        fn frame(&mut self, events: Vec<Event>) -> (FullOutput, bool) {
+            let mut save = false;
+            let output = self.ctx.run(
+                RawInput {
+                    screen_rect: Some(self.screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| save = self.dialog.show(ctx, &self.trees),
+            );
+            (output, save)
+        }
+
+        fn visible(&self, output: &FullOutput, label: &str) -> Option<Pos2> {
+            fn text(shape: &egui::Shape, label: &str) -> Option<Rect> {
+                match shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.visual_bounding_rect())
+                    }
+                    egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| text(s, label)),
+                    _ => None,
+                }
+            }
+            output.shapes.iter().find_map(|shape| {
+                let bounds = text(&shape.shape, label)?;
+                self.screen
+                    .intersect(shape.clip_rect)
+                    .contains_rect(bounds)
+                    .then_some(bounds.center())
+            })
+        }
+
+        fn click(&mut self, pos: Pos2) -> bool {
+            self.frame(vec![Event::PointerMoved(pos)]);
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(vec![button(true)]);
+            self.frame(vec![button(false)]).1
+        }
+
+        fn reach(&mut self, label: &str) -> Pos2 {
+            self.frame(vec![]);
+            let frame = self.frame(vec![]).0;
+            if let Some(pos) = self.visible(&frame, label) {
+                return pos;
+            }
+            let pointer = self.screen.center() + vec2(90., 45.);
+            self.frame(vec![Event::PointerMoved(pointer)]);
+            self.frame(vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0., -750.),
+                modifiers: Modifiers::NONE,
+            }]);
+            for _ in 0..40 {
+                self.frame(vec![]);
+            }
+            let frame = self.frame(vec![]).0;
+            self.visible(&frame, label).unwrap_or_else(|| {
+                panic!(
+                    "{label:?} unreachable by scrolling at {} points high",
+                    self.screen.height()
+                )
+            })
+        }
+    }
+
+    fn estimate_and_save(height: f32) {
+        let mut fixture = Dialog::new(height);
+        let estimate = fixture.reach("見積もりを計算");
+        assert!(!fixture.click(estimate), "estimate must not trigger Save");
+        let save = fixture.reach("G-code として保存…");
+        assert!(fixture.click(save), "visible Save must signal the caller");
+        assert!(
+            !fixture.dialog.is_open(),
+            "successful request closes dialog"
+        );
+    }
+
+    #[test]
+    fn gcode_estimate_and_save_remain_reachable_at_scaled_laptop_height() {
+        estimate_and_save(480.);
+    }
+
+    #[test]
+    fn gcode_report_does_not_hide_save_on_a_standard_height_window() {
+        estimate_and_save(720.);
+    }
+
+    #[test]
+    fn gcode_estimate_and_save_still_work_at_tall_window_height() {
+        estimate_and_save(900.);
+    }
 }
