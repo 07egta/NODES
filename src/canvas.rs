@@ -2188,6 +2188,14 @@ impl GraphCanvas {
             let h =
                 (galley.size().y + 20. * p.zoom).max((if editing { 90. } else { 40. }) * p.zoom);
             let nr = Rect::from_min_size(pos, egui::vec2(width, h));
+            let text_id = ui.make_persistent_id(("note_text", ni));
+            if editing && !rect.intersects(nr) {
+                // Hidden text widgets must not hold focus or return in edit mode.
+                ui.memory_mut(|memory| memory.surrender_focus(text_id));
+                self.editing_note = None;
+                self.note_focus = false;
+                continue;
+            }
             if !rect.intersects(nr.expand(10.)) {
                 continue;
             }
@@ -2208,6 +2216,7 @@ impl GraphCanvas {
                     let te = ui.put(
                         nr.shrink(6. * p.zoom),
                         egui::TextEdit::multiline(&mut n.text)
+                            .id(text_id)
                             .font(FontId::proportional(12. * p.zoom))
                             .frame(false)
                             .desired_width(width - 12. * p.zoom),
@@ -3229,6 +3238,120 @@ mod premium_tests {
         );
         let offscreen = cubic::<41>(egui::pos2(-1e6, -30.), egui::pos2(1e6, -30.));
         assert!(dashed_wire_shapes(&offscreen, clip, stroke, 3., 4.).is_empty());
+    }
+
+    struct NoteFixture {
+        ctx: egui::Context,
+        canvas: GraphCanvas,
+        project: Project,
+        width: f32,
+    }
+    impl NoteFixture {
+        fn new() -> Self {
+            let mut graph = Graph::default();
+            annotations::add_note(&mut graph, "fixture note", [620., 100.]).unwrap();
+            let mut project = Project::new("Note editing test", graph);
+            project.pan = [0., 0.];
+            project.zoom = 1.;
+            Self {
+                ctx: egui::Context::default(),
+                canvas: GraphCanvas::default(),
+                project,
+                width: 900.,
+            }
+        }
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            let _ = self.ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(self.width, 550.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        self.canvas.show(ui, &mut self.project, None, false);
+                    });
+                },
+            );
+        }
+        fn point(&self) -> Pos2 {
+            to_screen(
+                self.project.graph.notes[0].position,
+                self.canvas.last_rect.unwrap(),
+                self.project.pan,
+                self.project.zoom,
+            ) + egui::vec2(42., 19.)
+        }
+        fn button(&mut self, pos: Pos2, pressed: bool) {
+            self.frame(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        fn open_editor(&mut self) {
+            self.frame(vec![]);
+            self.frame(vec![]);
+            let pos = self.point();
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            for _ in 0..2 {
+                self.button(pos, true);
+                self.button(pos, false);
+            }
+            self.frame(vec![]);
+            assert_eq!(self.canvas.editing_note, Some(0));
+            assert!(self.ctx.wants_keyboard_input());
+        }
+    }
+
+    #[test]
+    fn resized_offscreen_note_does_not_return_stuck_in_an_unfocused_editor() {
+        let mut f = NoteFixture::new();
+        f.open_editor();
+        f.width = 500.;
+        for _ in 0..5 {
+            f.frame(vec![]);
+        }
+        assert!(f.point().x > f.canvas.last_rect.unwrap().right());
+        assert!(
+            !f.ctx.wants_keyboard_input(),
+            "offscreen editor must release keyboard focus"
+        );
+        assert_eq!(f.canvas.editing_note, None);
+        f.frame(vec![egui::Event::Text("hidden-write".into())]);
+        assert_eq!(f.project.graph.notes[0].text, "fixture note");
+        f.width = 900.;
+        for _ in 0..3 {
+            f.frame(vec![]);
+        }
+        assert_eq!(
+            f.canvas.editing_note, None,
+            "a no-longer-focused invisible editor must end its edit"
+        );
+        let pos = f.point();
+        f.frame(vec![egui::Event::PointerMoved(pos)]);
+        f.button(pos, true);
+        let end = pos + egui::vec2(50., 20.);
+        f.frame(vec![egui::Event::PointerMoved(end)]);
+        f.button(end, false);
+        assert_eq!(f.project.graph.notes[0].position, [670., 120.]);
+        assert_eq!(f.project.graph.notes[0].text, "fixture note");
+    }
+
+    #[test]
+    fn note_editor_remains_active_while_visible_and_accepts_normal_typing() {
+        let mut f = NoteFixture::new();
+        f.open_editor();
+        for _ in 0..3 {
+            f.frame(vec![]);
+        }
+        f.frame(vec![egui::Event::Text(" added ".into())]);
+        assert!(f.project.graph.notes[0].text.contains(" added "));
+        assert_eq!(f.canvas.editing_note, Some(0));
     }
 
     #[test]
