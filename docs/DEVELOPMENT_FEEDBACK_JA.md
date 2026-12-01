@@ -117,3 +117,12 @@
 
 - [#522](https://github.com/07egta/NODES/pull/522) を [main の `98841d3`](https://github.com/07egta/NODES/commit/98841d37cf2dfa6874e552c7d07de56d8ad4efbe) に統合。合成 SHA `4dd80c0` と反映後のソースツリーは同一。Linux 1,505件、Windows 1,502件成功、両方とも失敗0。検証済みのWindows ZIPは [15537479375](https://github.com/07egta/NODES/actions/runs/46727254879/artifacts/15537479375)。
 - 同じ Linux 配布物で、未接続の出力端子上にマウスを置き [6枝・11項目と先頭サンプル](qa/2026-12-02-issue34/output-hover.jpg) を表示。右クリックの固定を選択し、マウスを離しても [枝を展開して値を見られる](qa/2026-12-02-issue34/output-pinned.jpg) ことを確認。配線・出力の両方で確認完了。Windows の実画面操作は未確認。
+
+### 07:22 JST: 無線と形状読み込みの検証
+
+- [現行 main](https://github.com/07egta/NODES/commit/98841d37cf2dfa6874e552c7d07de56d8ad4efbe) の [Linux x64 ZIP](https://github.com/07egta/NODES/actions/runs/46745165897/artifacts/15543335797) を照合。Linux は1,505件成功・失敗0・23件スキップ。Windows もテストは通過したが、現行 main の Windows ZIP は確認時点では生成中。
+- [#31](https://github.com/07egta/NODES/issues/31) は #518 と #524 を現行 main に組み合わせたローカル Linux 版（ツリー 52103eae1bd37380e907afd16800714fe28be54a）を起動。無線と260段の中継を通った足し算を灰色で表示し、マウスを置くと実際のゼロ除算を示す。画面操作の回帰107件成功・失敗0・3件スキップ。[#524 の旧土台 Windows ZIP](https://github.com/07egta/NODES/actions/runs/46728274129/artifacts/15545374942) は1,502件成功、ZIPと同梱の SHA を照合済み。最新 main を取り込んだ版は [新しい Check](https://github.com/07egta/NODES/actions/runs/46758197028) 待ち。未統合。
+- [#72](https://github.com/07egta/NODES/issues/72) は #499 と #502 を現行 main に組み合わせた Linux 版（ツリー 004c109cb1069565613c60e2c638deac8ce43e0c）で検証。重複した送信側を削除すると循環するケースでは、日本語で拒否してノードと配線を保持。経路を外してから同じ操作を行うと削除できた。名前の変更は画面ライブラリのテスト5件成功。実ウィンドウへのキーボード入力と最新土台の Windows 実画面は未確認。
+- [#588](https://github.com/07egta/NODES/pull/588) と [#595](https://github.com/07egta/NODES/pull/595) でバイナリ STL の退化面と旧改行を含む ASCII STL を修正。アプリの読み込みテスト34件成功。[#603](https://github.com/07egta/NODES/pull/603) は IGES の MI・KM・MIL・UIN をミリと解釈しない。8ファイルの寸法・体積を Open CASCADE で照合し、対象の変換テスト18件成功。すべてドラフト。
+- 次は #448・#499・#524 の最新土台で実行される Check を照合し、#518 と #502 も現行 main での条件を満たしてから順に統合する。未確認の項目が残る Issue は閉じない。
+
