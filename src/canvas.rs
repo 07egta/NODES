@@ -26,6 +26,8 @@ const CARD_SLIDERS: usize = 3;
 #[derive(Default)]
 pub struct GraphCanvas {
     pub selected: BTreeSet<NodeId>,
+    /// How faint wires that do not touch the selection are drawn (display only).
+    pub wire_focus: WireFocus,
     pub connecting: Option<NodeId>,
     pub fit_requested: bool,
     pub fit_selection_requested: bool,
@@ -936,6 +938,7 @@ impl GraphCanvas {
         let mut to_insert: Option<(NodeId, NodeId, String, Pos2)> = None;
         // Reuse one buffer for visible wire parameter lookups.
         let mut display_key = String::new();
+        let any_selected = !self.selected.is_empty();
         let mut kept_wire_menu = false;
         let probe_pointer = pointer.filter(|&pos| {
             rect.contains(pos) && !over_map && !pan_active && self.connecting.is_none()
@@ -980,6 +983,7 @@ impl GraphCanvas {
                     } else {
                         color
                     };
+                    let color = focus_wire_color(color, self.wire_focus, any_selected, selected);
                     wire(&painter, a, b, shape, color, selected, p.zoom);
                     let mid = a.lerp(b, 0.5);
                     if let Some(pos) = probe_pointer
@@ -2592,6 +2596,63 @@ impl WireStyle {
     }
 }
 
+/// Strength of wires that do not touch the selected nodes. Display only: the
+/// graph, values and previews are the same in every mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WireFocus {
+    /// Every wire keeps the same strength (the look before this setting existed).
+    Off,
+    /// Default: wires of the selection stay strong, the rest are faint.
+    #[default]
+    Faint,
+    /// The rest are drawn very faintly.
+    Fainter,
+}
+
+impl WireFocus {
+    /// Parses the `wire_focus=` line of settings.txt. Unknown text means the default.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "off" => Some(Self::Off),
+            "faint" => Some(Self::Faint),
+            "fainter" => Some(Self::Fainter),
+            _ => None,
+        }
+    }
+
+    pub fn setting(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Faint => "faint",
+            Self::Fainter => "fainter",
+        }
+    }
+
+    /// Multiplier on the alpha of a wire that does not touch the selection.
+    pub fn unrelated_factor(self) -> f32 {
+        match self {
+            Self::Off => 1.,
+            Self::Faint => 0.35,
+            Self::Fainter => 0.12,
+        }
+    }
+}
+
+/// Applies `WireFocus` to one wire colour. Wires touching the selection are unchanged,
+/// and with no selection every wire is unchanged.
+fn focus_wire_color(
+    color: Color32,
+    focus: WireFocus,
+    any_selected: bool,
+    related: bool,
+) -> Color32 {
+    if focus == WireFocus::Off || !any_selected || related {
+        color
+    } else {
+        color.gamma_multiply(focus.unrelated_factor())
+    }
+}
+
 /// A wire styled by the shape of the data flowing through it:
 /// one item = thin solid, list = double line, tree = dashed, empty = thin grey dots.
 fn wire(
@@ -2654,6 +2715,35 @@ fn bezier(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
 #[cfg(test)]
 mod premium_tests {
     use super::*;
+
+    #[test]
+    fn wire_focus_dims_only_wires_unrelated_to_a_selection() {
+        let strong = Color32::from_rgb(200, 220, 210);
+        // Off keeps the previous look even with a selection.
+        assert_eq!(
+            focus_wire_color(strong, WireFocus::Off, true, false),
+            strong
+        );
+        // No selection: nothing is dimmed.
+        assert_eq!(
+            focus_wire_color(strong, WireFocus::Faint, false, false),
+            strong
+        );
+        // Related wires stay strong; unrelated ones are faded.
+        assert_eq!(
+            focus_wire_color(strong, WireFocus::Faint, true, true),
+            strong
+        );
+        let faded = focus_wire_color(strong, WireFocus::Faint, true, false);
+        assert!(faded.a() < strong.a());
+        assert!(focus_wire_color(strong, WireFocus::Fainter, true, false).a() < faded.a());
+        assert_eq!(WireFocus::default(), WireFocus::Faint);
+        assert_eq!(WireFocus::parse(" fainter "), Some(WireFocus::Fainter));
+        assert_eq!(WireFocus::parse("loud"), None);
+        for mode in [WireFocus::Off, WireFocus::Faint, WireFocus::Fainter] {
+            assert_eq!(WireFocus::parse(mode.setting()), Some(mode));
+        }
+    }
 
     #[test]
     fn wire_probe_uses_bounded_curve_distance_and_stable_nearest_ties() {
