@@ -99,6 +99,8 @@ fn step_suppresses_linked_aliases_without_suppressing_mapped_occurrences() {
 #20136=SHAPE_REPRESENTATION_RELATIONSHIP('','',#18,#20135);
 #20137=SHAPE_REPRESENTATION('Linked source',(#124),#9);
 #20138=SHAPE_REPRESENTATION_RELATIONSHIP('','',#125,#20137);";
-    assert!(MAPPED_OCCURRENCES.contains(TAIL));
-    assert_same_mapped_geometry(&MAPPED_OCCURRENCES.replace(TAIL, &format!("{ALIASES}\n{TAIL}")));
+    // Windows checkouts may use CRLF; the fixture text must match LF line endings.
+    let mapped = MAPPED_OCCURRENCES.replace("\r\n", "\n");
+    assert!(mapped.contains(TAIL));
+    assert_same_mapped_geometry(&mapped.replace(TAIL, &format!("{ALIASES}\n{TAIL}")));
 }
