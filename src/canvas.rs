@@ -2670,6 +2670,14 @@ fn bezier(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
 }
 
 #[cfg(test)]
+#[path = "canvas_perf.rs"]
+mod perf;
+
+#[cfg(test)]
+#[path = "canvas_numeric_tests.rs"]
+mod numeric_tests;
+
+#[cfg(test)]
 mod premium_tests {
     use super::*;
 
@@ -3589,11 +3597,3 @@ mod premium_tests {
         assert!(!std::sync::Arc::ptr_eq(&moved, &minimap_mesh(&canvas)));
     }
 }
-
-#[cfg(test)]
-#[path = "canvas_perf.rs"]
-mod perf;
-
-#[cfg(test)]
-#[path = "canvas_numeric_tests.rs"]
-mod numeric_tests;
