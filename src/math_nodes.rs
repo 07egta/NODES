@@ -2152,10 +2152,19 @@ pub fn run_item(
             if mag <= 1e-12 {
                 return Err("平面が平行または一致しています。".into());
             }
-            return point(scale(
-                plus(scale(cross(m, d), dot(n, p)), scale(cross(d, n), dot(m, q))),
-                1.0 / (mag * mag),
-            ));
+            // Solve around p, rather than subtracting the two large global
+            // plane offsets. A shallow crossing magnifies any lost offset.
+            let axis = unit(compensated_cross(n, m))?;
+            let lateral = compensated_cross(axis, n);
+            let distance = compensated_dot(m, sub(q, p)) / compensated_dot(m, lateral);
+
+            // Keep the origin-nearest representative by removing the
+            // component of p along the intersection line.
+            let axial = compensated_dot(axis, p);
+            return point(std::array::from_fn(|i| {
+                let base = (-axis[i]).mul_add(axial, p[i]);
+                lateral[i].mul_add(distance, base)
+            }));
         }
         PlaneRotateAxis => {
             let f = Frame::new(v()?, w()?, xyz(a, 2)?)?;
