@@ -187,6 +187,8 @@ pub(crate) fn sum_divided(
 }
 
 /// Report each prefix rounded once, retaining exact state for later prefixes.
+/// The aggregate benchmark includes this file by path and does not call it.
+#[allow(dead_code)]
 /// A non-finite output prefix is an error even if later terms would cancel it.
 pub(crate) fn prefix_sums(data: &[f64], stop: &dyn Fn() -> bool) -> Result<Vec<f64>, String> {
     let mut sum = Accumulator::new();
