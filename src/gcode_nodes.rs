@@ -81,7 +81,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
     match kind {
         K::GcodePrinter => spec!(
             "プリンタ設定",
-            "機種を選んで G-code の土台を作ります。機種 0=Bambu A1 mini（原点は角）1=Bambu A1 mini（原点は中心 90,90）2=FlashForge Creator 5 3=TRONXY Moore 1（粘土）4=Marlin 汎用。ベッド寸法は仮の値なので、実機の仕様で確認してください。M600 は Marlin 汎用で実機の ADVANCED_PAUSE_FEATURE を確認した場合のみ許可してください。",
+            "機種を選んで G-code の土台を作ります。機種 0=Bambu A1 mini（原点は角）1=Bambu A1 mini（原点は中心 90,90）2=FlashForge Creator 5 3=TRONXY Moore 1（粘土）4=Marlin 汎用。機種名のある設定はメーカー公表の造形寸法です。Marlin 汎用の寸法は例です。M600 は Marlin 汎用で実機の ADVANCED_PAUSE_FEATURE を確認した場合のみ許可してください。",
             "printer preset bambu a1 mini flashforge tronxy moore marlin gcode プリンタ 機種 ベッド",
             Gcode,
             [
