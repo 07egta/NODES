@@ -53,7 +53,10 @@ New numeric options use reserved keys in the existing params map:
   legacy exact-path/single-branch-broadcast evaluator for old item nodes.
 - __tree_port:<input-key>: 0 unchanged, 1 flatten, 2 graft, 3 simplify.
 - Path Mapper's rule text is stored in the existing script field. It is
-  parsed by a separate restricted parser, never passed to Rhai.
+  parsed by a separate restricted parser, never passed to Rhai. Separate up to
+  32 rules with `|` (e.g. `{0;A}->{1;A} | {1;A}->{2;A}`). The first matching
+  rule applies once to the original path; rules do not cascade. Each rule
+  binds its own variables. This is a NODES rule-list syntax, not GH file import.
 - Old v1 projects without these options load unchanged in the new version.
   Old executables may reject projects saved with new nodes/settings; no
   forward compatibility promise. Undo/Redo and cache keys already track
@@ -130,7 +133,7 @@ manual/automated comparison against a licensed GH1 installation.
 | Construct Path | integers -> path | numeric lists accepted for tree selection, no distinct path Value |
 | Deconstruct Path | path -> integers | not implemented |
 | Replace Paths | tree, source paths, target paths -> tree | remap_paths API / restricted Path Mapper; no distinct node |
-| Path Mapper | tree, mapping expression -> tree | new safe subset {A;B}->{B;A}, literals/A-Z, collisions append, unmatched paths preserved |
+| Path Mapper | tree, mapping expression -> tree | new safe subset {A;B}->{B;A}, literals/A-Z, ordered rule list, collisions append, unmatched paths preserved |
 | Flip Matrix | matrix-like tree -> tree | new rectangular sibling branches only; ragged rejected; output siblings start at 0, so original sparse sibling labels are not restored by double transpose |
 | Trim Tree | tree, depth -> tree | new; depth 1; retain at least one index |
 | Split Tree | tree, path masks -> two trees | not implemented |

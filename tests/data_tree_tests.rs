@@ -146,6 +146,55 @@ fn hierarchical_simplify_trim_mapper_and_merge() {
     }
 }
 #[test]
+fn path_mapper_uses_the_first_matching_rule_once_and_retains_empty_branches() {
+    let input = numbers(&[
+        (&[0, 7], &[1.]),
+        (&[1, 7], &[2.]),
+        (&[1, 8], &[]),
+        (&[3], &[3.]),
+    ]);
+    let mapped = dt::path_mapper(&input, " {0;A}->{1;A} | {A;7}->{2;A} | {1;A}->{4;A} ").unwrap();
+    assert_eq!(
+        mapped,
+        numbers(&[
+            (&[1, 7], &[1.]),
+            (&[2, 1], &[2.]),
+            (&[3], &[3.]),
+            (&[4, 8], &[]),
+        ])
+    );
+}
+
+#[test]
+fn path_mapper_combines_collisions_in_source_order_not_rule_order() {
+    let input = numbers(&[(&[0, 5], &[1.]), (&[1, 5], &[2.]), (&[2, 5], &[3.])]);
+    assert_eq!(
+        dt::path_mapper(&input, "{2;A}->{1;A} | {0;A}->{1;A}").unwrap(),
+        numbers(&[(&[1, 5], &[1., 2., 3.])])
+    );
+}
+
+#[test]
+fn path_mapper_validates_unused_rules_and_does_not_share_variable_bindings() {
+    let input = numbers(&[(&[0, 5], &[9.])]);
+    for rule in [
+        "{A;B}->{B;A} | {0;A}->{B}",
+        "{A;B}->{B;A} | {0;A}->{A+1}",
+        "|{A;B}->{B;A}",
+        "{A;B}->{B;A}|",
+        "{A;B}->{B;A}||{0;A}->{A}",
+    ] {
+        assert!(dt::path_mapper(&input, rule).is_err(), "{rule}");
+    }
+    let valid = ["{0;A}->{A}"; 32].join("|");
+    assert_eq!(
+        dt::path_mapper(&input, &valid).unwrap(),
+        numbers(&[(&[5], &[9.])])
+    );
+    assert!(dt::path_mapper(&input, &(valid + "|{0;A}->{A}")).is_err());
+}
+
+#[test]
 fn shortest_longest_cross_and_empty() {
     let a = n(&[1., 2., 3.]);
     let b = n(&[10., 20.]);
@@ -414,6 +463,47 @@ fn path_mapper_cache_key_tracks_rule_edits_and_port_transforms() {
             .contains_key(&vec![1, 0, 7])
     );
     assert_eq!(second.cached, 1);
+}
+
+#[test]
+fn path_mapper_multiple_rules_survive_project_roundtrip_and_rule_edits() {
+    let mut graph = Graph::default();
+    let source = graph.add(NodeKind::Series, [0., 0.]).unwrap();
+    let mapper = graph.add(NodeKind::PathMapper, [0., 0.]).unwrap();
+    graph.node_mut(source).unwrap().params.extend([
+        ("start".into(), 10.),
+        ("step".into(), 1.),
+        ("count".into(), 3.),
+    ]);
+    let node = graph.node_mut(mapper).unwrap();
+    node.params.insert(format!("{PORT_PREFIX}tree"), 2.);
+    node.script = "{0;0}->{2} | {0;1}->{3}".into();
+    graph.connect(source, mapper, "tree").unwrap();
+
+    let bytes = serde_json::to_vec(&Project::new("path mapper roundtrip", graph)).unwrap();
+    let mut restored = persistence::decode_project(&bytes).unwrap().graph;
+    let mut evaluator = Evaluator::default();
+    let first = evaluator.evaluate(&restored, &|| false);
+    assert_eq!(
+        first.outputs[&mapper],
+        Ok(numbers(&[
+            (&[0, 2], &[12.]),
+            (&[2], &[10.]),
+            (&[3], &[11.])
+        ]))
+    );
+
+    restored.node_mut(mapper).unwrap().script = "{0;0}->{2} | {0;1}->{4}".into();
+    let edited = evaluator.evaluate(&restored, &|| false);
+    assert_eq!(
+        edited.outputs[&mapper],
+        Ok(numbers(&[
+            (&[0, 2], &[12.]),
+            (&[2], &[10.]),
+            (&[4], &[11.])
+        ]))
+    );
+    assert_eq!(edited.cached, 1);
 }
 
 #[test]
