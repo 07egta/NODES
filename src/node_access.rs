@@ -65,6 +65,7 @@ pub fn uses_list_access(kind: NodeKind) -> bool {
         || crate::gh_sets::is_list_kind(kind)
         || crate::gh_curve_surface::is_list_kind(kind)
         || crate::gh_maths::is_list_kind(kind)
+        || crate::gh_extra::is_list_kind(kind)
         || crate::scientific::is_kind(kind)
 }
 
@@ -133,13 +134,26 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         ReplaceItems | InsertItems if index == 2 => List,
         MemberIndex if index == 1 => List,
         SetWeave | SetReplaceMembers => List,
-        SetDispatch | SetSift | SetClosestMember | SetClosestIndex | SetCrossA | SetCrossB
+        SetSortByKeys
+        | SetStack
+        | SetSymmetricDifference
+        | SetIsSubset
+        | SetDisjoint
+        | MeshDeleteFaces
+        | MeshDeleteVertices
+        | MeshCullFaces
+        | MeshCullVertices
+        | SetDispatch
+        | SetSift
+        | SetClosestMember
+        | SetClosestIndex
+        | SetCrossA
+        | SetCrossB
         | SetMatchLength
             if index <= 1 =>
         {
             List
         }
-        SetSortByKeys | SetStack | SetSymmetricDifference | SetIsSubset if index <= 1 => List,
         MathWeightedAverage if index <= 1 => List,
         k if crate::scientific::is_kind(k) => {
             if crate::scientific::input_is_list(k, index) {
