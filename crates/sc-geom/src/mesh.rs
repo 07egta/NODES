@@ -273,7 +273,14 @@ fn triangles_cross(t: &[Vec3; 3], u: &[Vec3; 3], tol: f64) -> Option<Vec3> {
     // Signed distances of one triangle's corners from the other's plane, when they lie more
     // than `tol` to both sides of it.
     let sides = |tri: &[Vec3; 3], plane: &[Vec3; 3]| -> Option<(Vec3, [f64; 3])> {
-        let n = (plane[1] - plane[0]).cross(plane[2] - plane[0]).normalized()?;
+        let area = (plane[1] - plane[0]).cross(plane[2] - plane[0]);
+        // This norm is an area, not a length. The caller's distance tolerance
+        // below decides whether a geometrically valid small crossing counts.
+        let length = area.len();
+        if !(length > 0.0 && length.is_finite()) {
+            return None;
+        }
+        let n = area / length;
         let d = [n.dot(tri[0] - plane[0]), n.dot(tri[1] - plane[0]), n.dot(tri[2] - plane[0])];
         let (lo, hi) = d.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
         (lo < -tol && hi > tol).then_some((n, d))
