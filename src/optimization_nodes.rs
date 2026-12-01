@@ -17,6 +17,11 @@ const TOL: crate::model::InputSpec = n("tolerance", "収束許容差", 1e-7, 1e-
 const SEED: crate::model::InputSpec = i("seed", "乱数シード", 1., 0., 4294967295.);
 const RATE: crate::model::InputSpec = n("rate", "初期ステップ", 0.1, 1e-9, 1e3, 0.01);
 const TEMP: crate::model::InputSpec = n("temperature", "初期温度", 1., 1e-9, 1e9, 0.1);
+const POPULATION: crate::model::InputSpec = i("population", "個体数", 24., 2., 64.);
+const GENERATIONS: crate::model::InputSpec = i("generations", "世代数", 40., 1., 200.);
+const MAXIMIZE: crate::model::InputSpec = i("maximize", "最大化=1 / 最小化=0", 0., 0., 1.);
+/// The expression reads at most four variables (x, y, z, w), one per gene.
+const MAX_GENES: usize = 4;
 
 pub const KINDS: &[K] = &[
     K::OptGridSearch,
@@ -25,6 +30,8 @@ pub const KINDS: &[K] = &[
     K::OptParetoIndices,
     K::IterationRepeat,
     K::IterationUntil,
+    K::IterationHistory,
+    K::OptEvolution,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -34,8 +41,9 @@ pub fn is_kind(kind: K) -> bool {
 pub fn default_expression(kind: K) -> Option<&'static str> {
     match kind {
         K::OptGridSearch | K::OptGradientDescent | K::OptAnnealing => Some("(x - 3)^2"),
-        K::IterationRepeat => Some("x + 1"),
+        K::IterationRepeat | K::IterationHistory => Some("x + 1"),
         K::IterationUntil => Some("(x + 2) / 2"),
+        K::OptEvolution => Some("(x - 3)^2 + (y + 1)^2"),
         _ => None,
     }
 }
@@ -95,6 +103,26 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             "式の x を更新し、隣接する値の差が許容差以下なら終了。上限で未収束ならエラーです。",
             "loop iteration break convergence feedback 収束 反復",
             [START, TOL, STEPS, LIMIT]
+        ),
+        K::IterationHistory => spec!(
+            "反復履歴",
+            "式の x に前回値、y に0始まり反復番号を入れ、初期値を含む全ての値を一覧で返します。",
+            "loop history list feedback iteration ループ 反復 履歴 一覧",
+            [START, STEPS, LIMIT]
+        ),
+        K::OptEvolution => spec!(
+            "進化ソルバー",
+            "下限・上限（遺伝子ごと1〜4個）を遺伝的アルゴリズムで探索し、式 f(x,y,z,w) の最良の遺伝子を一覧で返します。乱数シードで再現できます。",
+            "evolution solver genetic algorithm galapagos optimization 進化 遺伝的 最適化",
+            [
+                g("lower", "下限（遺伝子ごと）", DataType::Number),
+                g("upper", "上限（遺伝子ごと）", DataType::Number),
+                POPULATION,
+                GENERATIONS,
+                SEED,
+                MAXIMIZE,
+                LIMIT
+            ]
         ),
         _ => unreachable!("not an optimization node"),
     }
@@ -293,6 +321,156 @@ fn repeat(
     }
 }
 
+/// Initial value plus one value per iteration, so `count + 1` items in total.
+fn history(
+    f: &expr::Expr,
+    budget: &Budget<'_>,
+    start: f64,
+    count: usize,
+) -> Result<Vec<f64>, String> {
+    let mut values = Vec::with_capacity(count + 1);
+    let mut x = start;
+    values.push(x);
+    for step in 0..count {
+        x = budget.eval(f, x, step as f64)?;
+        values.push(x);
+    }
+    Ok(values)
+}
+
+fn list_tree(values: Vec<f64>) -> Tree {
+    Tree {
+        branches: BTreeMap::from([(vec![0], values.into_iter().map(Value::Number).collect())]),
+    }
+}
+
+/// Numbers of one single-branch list input (used for gene bounds).
+fn numbers(inputs: &[Tree], index: usize) -> Result<Vec<f64>, String> {
+    let tree = inputs.get(index).ok_or("入力がありません。")?;
+    if tree.branches.len() != 1 {
+        return Err("遺伝子の範囲は単一の枝のリストで接続してください。".into());
+    }
+    tree.branches
+        .values()
+        .flatten()
+        .map(Value::number)
+        .collect()
+}
+
+/// Integer setting in `min..=max`, with a message when it is out of range.
+fn whole(value: f64, min: f64, max: f64) -> Result<usize, String> {
+    if value.fract() != 0. || value < min || value > max {
+        return Err("個体数・世代数・シードの値が範囲外です。".into());
+    }
+    Ok(value as usize)
+}
+
+fn tournament(scores: &[f64], state: &mut u64) -> usize {
+    let n = scores.len();
+    let mut pick = || ((random(state) * n as f64) as usize).min(n - 1);
+    let (i, j) = (pick(), pick());
+    if scores[i] <= scores[j] { i } else { j }
+}
+
+/// Seeded genetic search over 1 to 4 genes. Lower scores are better internally;
+/// `maximize` negates the expression. Returns the best genes found.
+fn evolve(inputs: &[Tree], f: &expr::Expr, budget: &Budget<'_>) -> Result<Vec<f64>, String> {
+    let lower = numbers(inputs, 0)?;
+    let upper = numbers(inputs, 1)?;
+    let dims = lower.len();
+    if dims == 0 || dims > MAX_GENES || dims != upper.len() {
+        return Err("遺伝子は1〜4個で、下限と上限の個数を揃えてください。".into());
+    }
+    let bounds: Vec<(f64, f64)> = lower.into_iter().zip(upper).collect();
+    if bounds
+        .iter()
+        .any(|&(lo, hi)| !lo.is_finite() || !hi.is_finite() || lo > hi)
+    {
+        return Err("遺伝子の下限は上限以下の有限値にしてください。".into());
+    }
+    let population = whole(scalar(inputs, 2)?, 2., 64.)?;
+    let generations = whole(scalar(inputs, 3)?, 1., 200.)?;
+    let seed = whole(scalar(inputs, 4)?, 0., 4294967295.)? as u64;
+    let maximize = match scalar(inputs, 5)? {
+        v if v == 0. => false,
+        v if v == 1. => true,
+        _ => return Err("最大化の設定は 0 か 1 にしてください。".into()),
+    };
+    let score_of = |genes: &[f64]| -> Result<f64, String> {
+        budget.check()?;
+        let mut vars = [0.; 4];
+        for (slot, &gene) in vars.iter_mut().zip(genes) {
+            *slot = gene;
+        }
+        let raw = f.eval(vars)?;
+        budget.check()?;
+        if !raw.is_finite() {
+            return Ok(f64::INFINITY);
+        }
+        Ok(if maximize { -raw } else { raw })
+    };
+
+    let mut state = seed;
+    let mut pop: Vec<Vec<f64>> = Vec::with_capacity(population);
+    for _ in 0..population {
+        let mut genes = Vec::with_capacity(dims);
+        for &(lo, hi) in &bounds {
+            genes.push(lo + (hi - lo) * random(&mut state));
+        }
+        pop.push(genes);
+    }
+
+    let mut best = f64::INFINITY;
+    let mut best_genes = pop.first().cloned().ok_or("個体がありません。")?;
+    for generation in 0..=generations {
+        let mut scores = Vec::with_capacity(population);
+        for genes in &pop {
+            let score = score_of(genes)?;
+            if score < best {
+                best = score;
+                best_genes = genes.clone();
+            }
+            scores.push(score);
+        }
+        if generation == generations {
+            break;
+        }
+        let progress = generation as f64 / generations as f64;
+        let mut order: Vec<usize> = (0..population).collect();
+        order.sort_by(|&a, &b| scores[a].total_cmp(&scores[b]).then(a.cmp(&b)));
+        // Elitism: the best individual survives unchanged.
+        let mut next = Vec::with_capacity(population);
+        if let Some(&top) = order.first() {
+            next.push(pop[top].clone());
+        }
+        while next.len() < population {
+            budget.check()?;
+            let a = tournament(&scores, &mut state);
+            let b = tournament(&scores, &mut state);
+            let mut child = Vec::with_capacity(dims);
+            for (d, &(lo, hi)) in bounds.iter().enumerate() {
+                let parent = if random(&mut state) < 0.5 {
+                    &pop[a]
+                } else {
+                    &pop[b]
+                };
+                let mut v = parent[d];
+                if random(&mut state) < 0.3 {
+                    let step = (2. * random(&mut state) - 1.) * (hi - lo) * 0.2;
+                    v += step * (1. - 0.9 * progress);
+                }
+                child.push(v.clamp(lo, hi));
+            }
+            next.push(child);
+        }
+        pop = next;
+    }
+    if !best.is_finite() {
+        return Err("評価値が有限の解が見つかりませんでした。".into());
+    }
+    Ok(best_genes)
+}
+
 fn pareto(inputs: &[Tree], budget: &Budget<'_>) -> Result<Tree, String> {
     let a = inputs.first().ok_or("目的 A がありません。")?;
     let b = inputs.get(1).ok_or("目的 B がありません。")?;
@@ -363,6 +541,16 @@ pub(crate) fn run(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Re
         return pareto(inputs, &budget);
     }
     let f = expr::parse(&node.script)?;
+    if node.kind == K::IterationHistory {
+        let values = history(&f, &budget, scalar(inputs, 0)?, steps(inputs, 1)?)?;
+        budget.check()?;
+        return Ok(list_tree(values));
+    }
+    if node.kind == K::OptEvolution {
+        let genes = evolve(inputs, &f, &budget)?;
+        budget.check()?;
+        return Ok(list_tree(genes));
+    }
     let value = match node.kind {
         K::OptGridSearch => {
             let (lo, hi) = bounds(inputs)?;
@@ -416,5 +604,54 @@ mod tests {
             cancel: &|| true,
         };
         assert!(cancelled.check().is_err());
+    }
+
+    fn open_budget() -> Budget<'static> {
+        Budget {
+            deadline: Instant::now() + Duration::from_secs(30),
+            cancel: &|| false,
+        }
+    }
+
+    #[test]
+    fn history_lists_the_start_and_every_step() {
+        let f = expr::parse("x + 1").unwrap();
+        assert_eq!(
+            history(&f, &open_budget(), 0., 3).unwrap(),
+            vec![0., 1., 2., 3.]
+        );
+    }
+
+    #[test]
+    fn evolution_is_reproducible_for_a_seed_and_reaches_the_minimum() {
+        let f = expr::parse("(x - 3)^2 + (y + 1)^2").unwrap();
+        let list = |v: &[f64]| Tree {
+            branches: BTreeMap::from([(vec![0], v.iter().map(|&x| Value::Number(x)).collect())]),
+        };
+        let inputs = vec![
+            list(&[-10., -10.]),
+            list(&[10., 10.]),
+            Tree::single(Value::Number(24.)),
+            Tree::single(Value::Number(60.)),
+            Tree::single(Value::Number(7.)),
+            Tree::single(Value::Number(0.)),
+            Tree::single(Value::Number(250.)),
+        ];
+        let first = evolve(&inputs, &f, &open_budget()).unwrap();
+        let second = evolve(&inputs, &f, &open_budget()).unwrap();
+        assert_eq!(first, second);
+        assert!((first[0] - 3.).abs() < 1., "{first:?}");
+        assert!((first[1] + 1.).abs() < 1., "{first:?}");
+    }
+
+    #[test]
+    fn evolution_rejects_too_many_genes() {
+        let f = expr::parse("x").unwrap();
+        let list = |n: usize| Tree {
+            branches: BTreeMap::from([(vec![0], vec![Value::Number(0.); n])]),
+        };
+        let mut inputs = vec![list(5), list(5)];
+        inputs.extend((0..5).map(|_| Tree::single(Value::Number(1.))));
+        assert!(evolve(&inputs, &f, &open_budget()).is_err());
     }
 }

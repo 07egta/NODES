@@ -957,6 +957,9 @@ pub enum NodeKind {
     ImplicitHollowSphere,
     ImplicitHollowBox,
     ImplicitLatticeType,
+    // Loop history and evolution solver, appended.
+    IterationHistory,
+    OptEvolution,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1730,6 +1733,8 @@ impl NodeKind {
             Self::ImplicitHollowSphere,
             Self::ImplicitHollowBox,
             Self::ImplicitLatticeType,
+            Self::IterationHistory,
+            Self::OptEvolution,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {

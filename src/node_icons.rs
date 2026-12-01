@@ -255,6 +255,28 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::IterationHistory,
+        &[
+            Part::Dot([0.14, 0.7]),
+            Part::Dot([0.36, 0.5]),
+            Part::Dot([0.58, 0.36]),
+            Part::Dot([0.8, 0.24]),
+            Part::Line(&[[0.14, 0.7], [0.36, 0.5], [0.58, 0.36], [0.8, 0.24]]),
+            Part::Line(&[[0.12, 0.88], [0.88, 0.88]]),
+        ],
+    ),
+    (
+        NodeKind::OptEvolution,
+        &[
+            Part::Dot([0.2, 0.3]),
+            Part::Dot([0.5, 0.7]),
+            Part::Dot([0.8, 0.35]),
+            Part::Dot([0.35, 0.8]),
+            Part::Dot([0.65, 0.15]),
+            Part::Ring([0.5, 0.5, 0.42]),
+        ],
+    ),
+    (
         NodeKind::ExactTorus,
         &[Part::Ring([0.5, 0.5, 0.4]), Part::Ring([0.5, 0.5, 0.18])],
     ),
