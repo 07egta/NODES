@@ -2822,10 +2822,7 @@ impl NodesApp {
             .id_salt("node_settings")
             .show(ui, |ui| {
                 if let Some(n) = self.project.graph.node_mut(id) {
-                    ui.horizontal(|ui| {
-                        ui.label("名前");
-                        ui.text_edit_singleline(&mut n.name);
-                    });
+                    inspector_node_name(ui, id, &mut n.name);
                     ui.checkbox(&mut n.preview, "3D に出す（「表示中」モードで表示）");
                     ui.checkbox(&mut n.off, "無効にする（出力なし） · Ctrl+E");
                 }
@@ -4278,6 +4275,40 @@ fn apply_batch_parameter(
     changed
 }
 
+/// A display name must fit the UTF-8 byte limit enforced by Graph::validate.
+fn inspector_node_name(ui: &mut egui::Ui, id: NodeId, name: &mut String) {
+    const MAX_NODE_NAME_BYTES: usize = 512;
+    let mut draft = name.clone();
+    let edit = ui
+        .horizontal(|ui| {
+            ui.label("名前");
+            ui.add(
+                egui::TextEdit::singleline(&mut draft)
+                    .id_salt(("inspector_node_name", id))
+                    // Bound the edit, but keep a sentinel character so an
+                    // oversized ASCII paste is rejected, not silently truncated.
+                    .char_limit(MAX_NODE_NAME_BYTES + 1),
+            )
+        })
+        .inner;
+    let rejected = edit.id.with("byte_limit");
+    if edit.changed() {
+        let too_long = draft.len() > MAX_NODE_NAME_BYTES;
+        if !too_long {
+            *name = draft;
+        }
+        ui.data_mut(|data| data.insert_temp(rejected, too_long));
+    } else if !edit.has_focus() {
+        ui.data_mut(|data| data.remove::<bool>(rejected));
+    }
+    if ui.data(|data| data.get_temp::<bool>(rejected).unwrap_or_default()) {
+        ui.colored_label(
+            theme::error(),
+            "名前は512バイト以内です。変更前の名前を保持しました。",
+        );
+    }
+}
+
 fn parameter_binding<'a>(
     value: &'a mut f64,
     spec: InputSpec,
@@ -4361,6 +4392,142 @@ pub(crate) fn friendly_range(key: &str, min: f64, max: f64, value: f64) -> (f64,
         _ => (min, max),
     };
     (lo.min(value).max(min), hi.max(value).min(max))
+}
+
+#[cfg(test)]
+mod inspector_name_tests {
+    use super::*;
+
+    struct NameEditor {
+        ctx: egui::Context,
+        project: Project,
+        id: NodeId,
+    }
+
+    impl NameEditor {
+        fn new() -> Self {
+            let mut graph = Graph::default();
+            let id = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+            graph.node_mut(id).unwrap().name = "元の名前".into();
+            Self {
+                ctx: egui::Context::default(),
+                project: Project::new("入力確認", graph),
+                id,
+            }
+        }
+
+        fn name(&self) -> &str {
+            &self.project.graph.node(self.id).unwrap().name
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            self.ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700., 400.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let node = self.project.graph.node_mut(self.id).unwrap();
+                        inspector_node_name(ui, self.id, &mut node.name);
+                    });
+                },
+            )
+        }
+
+        fn focus(&mut self) {
+            let output = self.frame(vec![]);
+            let point = find_text(&output, "元の名前").expect("name editor must be drawn");
+            self.frame(vec![egui::Event::PointerMoved(point)]);
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            assert!(self.ctx.wants_keyboard_input());
+        }
+
+        fn replace_with(&mut self, text: String) {
+            self.frame(vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: Some(egui::Key::A),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+                egui::Event::Paste(text),
+            ]);
+        }
+    }
+
+    fn find_text(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, label)),
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| find(&shape.shape, label))
+    }
+
+    #[test]
+    fn inspector_oversized_japanese_name_keeps_project_saveable() {
+        let mut editor = NameEditor::new();
+        editor.focus();
+        editor.replace_with("形".repeat(171)); // 513 UTF-8 bytes.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("name.morph");
+        persistence::save(&path, &editor.project).expect("a rejected rename must not block Save");
+        assert_eq!(persistence::load(&path).unwrap(), editor.project);
+        assert_eq!(editor.name(), "元の名前");
+        assert!(
+            find_text(
+                &editor.frame(vec![]),
+                "名前は512バイト以内です。変更前の名前を保持しました。",
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn inspector_ascii_overflow_is_not_a_truncated_rename_and_boundary_still_saves() {
+        let mut editor = NameEditor::new();
+        editor.focus();
+        let boundary = format!("{}ab", "形".repeat(170)); // Exactly 512 UTF-8 bytes.
+        editor.replace_with(boundary.clone());
+        assert_eq!(editor.name(), boundary);
+        assert!(editor.project.validate().is_ok());
+        editor.replace_with("x".repeat(4096));
+        assert_eq!(
+            editor.name(),
+            boundary,
+            "do not commit a truncated ASCII prefix"
+        );
+        assert!(editor.project.validate().is_ok());
+        editor.replace_with("訂正後".into());
+        assert_eq!(editor.name(), "訂正後");
+        assert!(
+            find_text(
+                &editor.frame(vec![]),
+                "名前は512バイト以内です。変更前の名前を保持しました。",
+            )
+            .is_none()
+        );
+    }
 }
 
 #[cfg(test)]
