@@ -184,6 +184,18 @@ impl WorkspaceMode {
         Self::ALL.into_iter().find(|mode| mode.key() == key)
     }
 
+    /// A saved preference wins; file and screenshot launches stay predictable.
+    fn initial(saved: Option<&str>, normal_launch: bool, screenshot: bool) -> Self {
+        if screenshot {
+            return Self::Advanced;
+        }
+        saved.and_then(Self::from_key).unwrap_or(if normal_launch {
+            Self::Easy
+        } else {
+            Self::Advanced
+        })
+    }
+
     fn recommendation_purpose(self) -> Option<LibraryPurpose> {
         match self {
             Self::Parametric => Some(LibraryPurpose::Transform),
@@ -327,6 +339,7 @@ impl NodesApp {
         let mut opened = None;
         let mut file_path = None;
         let mut initial_error = None;
+        let normal_launch = open_file.is_none() && screenshot.is_none();
         if let Some(path) = open_file {
             match persistence::load(&path) {
                 Ok(p) => {
@@ -370,16 +383,12 @@ impl NodesApp {
         }
         let mut recent = node_shelf::recent_from_saved(&saved_recent);
         recent.load_frequency(&settings);
-        let show_tutorial = file_path.is_none() && screenshot.is_none();
-        let workspace_mode = if screenshot.is_some() {
-            WorkspaceMode::Advanced
-        } else {
-            settings
-                .get("workspace_mode")
-                .as_deref()
-                .and_then(WorkspaceMode::from_key)
-                .unwrap_or(WorkspaceMode::Advanced)
-        };
+        let show_tutorial = normal_launch;
+        let workspace_mode = WorkspaceMode::initial(
+            settings.get("workspace_mode").as_deref(),
+            normal_launch,
+            screenshot.is_some(),
+        );
         let layout = if screenshot.is_some() {
             (true, true, true)
         } else {
@@ -701,6 +710,7 @@ impl NodesApp {
         if let Some((project, path)) = new {
             self.project = project;
             self.stl_export.project_changed();
+            self.tutorial.project_changed();
             self.clipboard.clear();
             self.wire_source = None;
             self.palette_open = false;
@@ -1250,6 +1260,34 @@ impl NodesApp {
             Err(e) => self.notify(e, true),
         }
     }
+    fn connection_source(&self) -> Option<&Node> {
+        single_connection_source(&self.project.graph, &self.canvas.selected)
+    }
+
+    fn open_connected_palette(&mut self) {
+        let Some(node) = self.connection_source() else {
+            self.notify(
+                "有効なノードを1つ選ぶと、つなげられる処理を探せます。",
+                false,
+            );
+            return;
+        };
+        let source = node.id;
+        let at = [node.position[0] + 280., node.position[1] + 40.];
+        self.open_palette(at, Some(source));
+    }
+
+    fn select_adjacent_node(&mut self, forward: bool) {
+        let current = if self.canvas.selected.len() == 1 {
+            self.canvas.selected.iter().next().copied()
+        } else {
+            None
+        };
+        if let Some(id) = adjacent_node(&self.project.graph, current, forward) {
+            self.canvas.select_only(id);
+        }
+    }
+
     fn open_palette(&mut self, at: [f32; 2], source: Option<NodeId>) {
         self.wire_source = source;
         self.palette_open = true;
@@ -1472,10 +1510,23 @@ impl NodesApp {
                 self.fit_preview();
                 self.canvas.fit_requested = true;
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::Tab))
+            if ctx.input_mut(|i| {
+                i.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::K,
+                )
+            }) {
+                self.open_connected_palette();
+            } else if ctx.input(|i| i.key_pressed(egui::Key::Tab))
                 || ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K))
             {
                 self.open_palette(self.palette_anchor(ctx), None);
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::PageDown)) {
+                self.select_adjacent_node(true);
+            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::PageUp))
+            {
+                self.select_adjacent_node(false);
             }
             // Space tapped over the canvas (Space + drag still pans; see node_shelf.rs).
             if self.shelf.space_opens_search(ctx, self.canvas.last_rect) {
@@ -1737,7 +1788,7 @@ impl NodesApp {
                                 self.template_open = true;
                                 ui.close();
                             }
-                            if ui.button("3ステップで覚える").clicked() {
+                            if ui.button("5ステップで覚える").clicked() {
                                 self.tutorial.start();
                                 ui.close();
                             }
@@ -2297,6 +2348,18 @@ impl NodesApp {
         });
         ui.add_space(3.);
         ui.label(theme::small(spec.description));
+        if self.workspace_mode == WorkspaceMode::Easy {
+            ui.label(theme::small(format!("出力: {}", spec.output.label())));
+            let tip = crate::help::tip(node.kind);
+            if tip != crate::help::FALLBACK_TIP {
+                egui::CollapsingHeader::new("使い方のヒント")
+                    .id_salt(("beginner_tip", id))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        ui.label(theme::small(tip));
+                    });
+            }
+        }
         if let Some(timing) = self
             .evaluation
             .as_ref()
@@ -2762,8 +2825,20 @@ impl NodesApp {
                                 if ui.small_button("作品例を開く").clicked() {
                                     self.template_open = true;
                                 }
-                                if ui.small_button("3ステップで覚える").clicked() {
+                                if ui.small_button("5ステップで覚える").clicked() {
                                     self.tutorial.start();
+                                }
+                                let can_connect = self.connection_source().is_some();
+                                if ui
+                                    .add_enabled(can_connect, egui::Button::new("つないで追加"))
+                                    .on_hover_text(if can_connect {
+                                        "選んだノードにつながる処理を検索 · Ctrl+Shift+K"
+                                    } else {
+                                        "有効なノードを1つ選んでください"
+                                    })
+                                    .clicked()
+                                {
+                                    self.open_connected_palette();
                                 }
                             } else if self.workspace_mode == WorkspaceMode::Expert {
                                 if ui.small_button("値の一覧").clicked() {
@@ -2950,6 +3025,7 @@ impl NodesApp {
         }
         let mut open = true;
         let mut add = None;
+        let mut command = None;
         // Right-click on a row toggles its favourite (applied after the window closes).
         let mut star: Option<NodeKind> = None;
         let ordered = ordered_kinds();
@@ -2991,13 +3067,51 @@ impl NodesApp {
             .show(ctx, |ui| {
                 ui.set_width(width);
                 let r = ui.add(egui::TextEdit::singleline(&mut self.palette_query)
-                    .hint_text("円 / twist / 点を並べたい")
+                    .hint_text(if wire_type.is_some() {
+                        "円 / twist / 点を並べたい"
+                    } else {
+                        "箱 / move / 操作: > 保存"
+                    })
                     .desired_width(f32::INFINITY));
                 let first = self.palette_focus;
                 if first { r.request_focus(); self.palette_focus = false; }
                 if r.changed() { self.palette_cursor = 0; }
                 if let Some(name) = &wire_name {
                     ui.label(theme::small(format!("{} · {} と接続できる候補のみ", name, wire_type.map(DataType::label).unwrap_or("データ"))));
+                }
+                if wire_type.is_none()
+                    && let Some(commands) = ui_polish::rank_commands(&self.palette_query)
+                {
+                    let last = commands.len().saturating_sub(1);
+                    if down && !r.changed() {
+                        self.palette_cursor = (self.palette_cursor + 1).min(last);
+                    }
+                    if up && !r.changed() {
+                        self.palette_cursor = self.palette_cursor.saturating_sub(1);
+                    }
+                    self.palette_cursor = self.palette_cursor.min(last);
+                    if enter && !r.changed() {
+                        command = commands.get(self.palette_cursor).copied();
+                    }
+                    ui.label(theme::small(format!("操作 {} 件 · ↑↓ / Enter", commands.len())));
+                    egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
+                        for (index, item) in commands.iter().enumerate() {
+                            let response = ui.selectable_label(index == self.palette_cursor, item.label());
+                            if index == self.palette_cursor && (first || up || down || r.changed()) {
+                                response.scroll_to_me(None);
+                            }
+                            if response.clicked() {
+                                command = Some(*item);
+                            }
+                        }
+                        if commands.is_empty() {
+                            ui.label("操作が見つかりません。「>」だけで一覧を表示します。");
+                        }
+                    });
+                    return;
+                }
+                if wire_type.is_none() {
+                    ui.label(theme::small("「>」から保存・書き出しなどの操作を検索できます。"));
                 }
                 let matches = ui_polish::rank(&ordered, &self.palette_query, &self.recent, wire_type);
                 let last = matches.len().saturating_sub(1);
@@ -3040,10 +3154,38 @@ impl NodesApp {
         if let Some(kind) = star {
             self.toggle_favorite(kind);
         }
-        if let Some(kind) = add {
+        if let Some(command) = command {
+            self.palette_open = false;
+            self.wire_source = None;
+            self.execute_palette_command(command, ctx);
+        } else if let Some(kind) = add {
             self.add_node(kind, Some(self.palette_position));
         } else {
             self.palette_open = open && !escape;
+        }
+    }
+
+    fn execute_palette_command(&mut self, command: ui_polish::PaletteCommand, ctx: &egui::Context) {
+        use ui_polish::PaletteCommand::*;
+        match command {
+            New => self.request(PendingAction::New, ctx),
+            Open => self.open_dialog(ctx),
+            Save => {
+                self.save(false);
+            }
+            SaveAs => {
+                self.save(true);
+            }
+            Export => self.stl_export.open_dialog(),
+            Help => self.open_help(),
+            Tutorial => self.tutorial.start(),
+            Examples => self.template_open = true,
+            Shortcuts => self.shortcuts_open = true,
+            Diagnostics => self.diagnostics_window.open = true,
+            Fit => {
+                self.canvas.fit_requested = true;
+                self.fit_preview();
+            }
         }
     }
     /// ショートカット一覧 (?): every keyboard shortcut, in Japanese.
@@ -3191,6 +3333,12 @@ impl NodesApp {
         }
     }
     fn flush_stl_notice(&mut self) {
+        if self.stl_export.take_output_stl_success()
+            && let Some(evaluation) = &self.evaluation
+        {
+            self.tutorial
+                .record_stl_export(&self.project.graph, evaluation);
+        }
         if let Some((text, error)) = self.stl_export.take_notice() {
             self.notify(text, error);
         }
@@ -3308,6 +3456,7 @@ impl NodesApp {
                     self.project = recovery;
                     self.file_path = None;
                     self.stl_export.project_changed();
+                    self.tutorial.project_changed();
                     self.clipboard.clear();
                     self.canvas.selected.clear();
                     self.canvas.restore_graph(&self.project.graph);
@@ -3471,10 +3620,15 @@ impl eframe::App for NodesApp {
         self.persist_workspace();
         self.shortcuts_dialog(ctx);
         self.template_dialog(ctx);
-        if let Some(crate::tutorial::Action::Examples) =
-            self.tutorial.show(ctx, &self.project.graph)
-        {
-            self.template_open = true;
+        match self.tutorial.show(ctx, &self.project.graph) {
+            Some(crate::tutorial::Action::Examples) => self.template_open = true,
+            Some(crate::tutorial::Action::NewPractice) => {
+                self.request(PendingAction::New, ctx);
+            }
+            Some(crate::tutorial::Action::ExportStl) => {
+                self.stl_export.open_tutorial_stl();
+            }
+            None => {}
         }
         self.gcode_dialog(ctx);
         self.stl_export_dialog(ctx);
@@ -3785,6 +3939,40 @@ fn ordered_kinds() -> Vec<NodeKind> {
     ordered.sort_by_key(|kind| category_rank(kind.spec().category));
     ordered
 }
+/// Explicitly connecting a new node must never pick an arbitrary member of a selection.
+fn single_connection_source<'a>(graph: &'a Graph, selected: &BTreeSet<NodeId>) -> Option<&'a Node> {
+    if selected.len() != 1 {
+        return None;
+    }
+    selected
+        .iter()
+        .next()
+        .and_then(|id| graph.node(*id))
+        .filter(|node| !node.off)
+}
+
+/// Stable document-order navigation, independent of pointer and node coordinates.
+fn adjacent_node(graph: &Graph, current: Option<NodeId>, forward: bool) -> Option<NodeId> {
+    let len = graph.nodes.len();
+    if len == 0 {
+        return None;
+    }
+    let index = current.and_then(|id| graph.nodes.iter().position(|node| node.id == id));
+    let next = match (index, forward) {
+        (Some(i), true) => (i + 1) % len,
+        (Some(i), false) => {
+            if i == 0 {
+                len - 1
+            } else {
+                i - 1
+            }
+        }
+        (None, true) => 0,
+        (None, false) => len - 1,
+    };
+    graph.nodes.get(next).map(|node| node.id)
+}
+
 /// Narrow displays temporarily hide the library, without rewriting preferences.
 fn visible_panels(focus: bool, library: bool, workspace: bool, width: f32) -> (bool, bool) {
     if focus {
@@ -4115,6 +4303,57 @@ mod tests {
         assert_eq!(WorkspaceMode::Easy.panels(), (false, true));
         assert_eq!(WorkspaceMode::Advanced.panels(), (true, true));
         assert_eq!(WorkspaceMode::Expert.panels(), (true, true));
+    }
+
+    #[test]
+    fn first_workspace_respects_preferences_and_launch_context() {
+        assert_eq!(
+            WorkspaceMode::initial(None, true, false),
+            WorkspaceMode::Easy
+        );
+        assert_eq!(
+            WorkspaceMode::initial(Some("professional"), true, false),
+            WorkspaceMode::Expert
+        );
+        assert_eq!(
+            WorkspaceMode::initial(None, false, false),
+            WorkspaceMode::Advanced
+        );
+        assert_eq!(
+            WorkspaceMode::initial(Some("beginner"), false, true),
+            WorkspaceMode::Advanced
+        );
+    }
+
+    #[test]
+    fn adjacent_node_handles_empty_deleted_and_wrapping_selection() {
+        let mut graph = Graph::default();
+        assert_eq!(adjacent_node(&graph, None, true), None);
+        let a = graph.add(NodeKind::Box, [0., 0.]).unwrap();
+        let b = graph.add(NodeKind::Move, [300., 0.]).unwrap();
+        assert_eq!(adjacent_node(&graph, None, true), Some(a));
+        assert_eq!(adjacent_node(&graph, Some(a), true), Some(b));
+        assert_eq!(adjacent_node(&graph, Some(b), true), Some(a));
+        assert_eq!(adjacent_node(&graph, Some(a), false), Some(b));
+        graph.remove(a);
+        assert_eq!(adjacent_node(&graph, Some(a), false), Some(b));
+    }
+
+    #[test]
+    fn explicit_connection_needs_one_existing_enabled_node() {
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Box, [0., 0.]).unwrap();
+        let b = graph.add(NodeKind::Move, [300., 0.]).unwrap();
+        assert!(single_connection_source(&graph, &BTreeSet::new()).is_none());
+        assert!(single_connection_source(&graph, &BTreeSet::from([a, b])).is_none());
+        assert_eq!(
+            single_connection_source(&graph, &BTreeSet::from([a])).map(|node| node.id),
+            Some(a)
+        );
+        graph.node_mut(a).unwrap().off = true;
+        assert!(single_connection_source(&graph, &BTreeSet::from([a])).is_none());
+        graph.remove(b);
+        assert!(single_connection_source(&graph, &BTreeSet::from([b])).is_none());
     }
 
     #[test]

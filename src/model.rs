@@ -806,6 +806,10 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Explicit mesh-only GPU preparation; appended to preserve saved identifiers.
+    MeshGpuVertexFetch,
+    MeshGpuCacheOptimize,
+    MeshGpuCacheMissRatio,
     // Bounded scalar optimization and iteration.
     OptGridSearch,
     OptGradientDescent,
@@ -899,6 +903,9 @@ pub enum NodeKind {
     ExactHealFace,
     ExactUntrimFace,
     ExactReverseSheet,
+    // Mass properties, appended.
+    ExactArea,
+    ExactCentroid,
     // Healing bridge, appended.
     ExactHeal,
 }
@@ -1539,6 +1546,9 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::MeshGpuVertexFetch,
+            Self::MeshGpuCacheOptimize,
+            Self::MeshGpuCacheMissRatio,
             Self::OptGridSearch,
             Self::OptGradientDescent,
             Self::OptAnnealing,
@@ -1622,6 +1632,8 @@ impl NodeKind {
             Self::ExactHealFace,
             Self::ExactUntrimFace,
             Self::ExactReverseSheet,
+            Self::ExactArea,
+            Self::ExactCentroid,
             Self::ExactHeal,
         ]
     }
