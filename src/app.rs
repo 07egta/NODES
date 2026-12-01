@@ -1192,13 +1192,32 @@ impl NodesApp {
         }
     }
     fn delete_selected(&mut self) {
-        let ids: Vec<_> = self.canvas.selected.iter().copied().collect();
-        for id in ids {
-            self.project.graph.remove(id);
+        self.delete_nodes(None);
+    }
+    fn delete_nodes(&mut self, clicked: Option<NodeId>) {
+        if let Err(error) =
+            Self::apply_canvas_delete(&mut self.project.graph, &mut self.canvas, clicked)
+        {
+            self.notify(format!("削除できません。{error}"), true);
         }
-        annotations::prune(&mut self.project.graph);
-        self.canvas.selected.clear();
-        self.canvas.connecting = None;
+    }
+    fn apply_canvas_delete(
+        graph: &mut Graph,
+        canvas: &mut GraphCanvas,
+        clicked: Option<NodeId>,
+    ) -> Result<(), String> {
+        let single;
+        let ids = if let Some(id) = clicked {
+            single = BTreeSet::from([id]);
+            &single
+        } else {
+            &canvas.selected
+        };
+        graph.remove_nodes_checked(ids)?;
+        annotations::prune(graph);
+        canvas.selected.clear();
+        canvas.connecting = None;
+        Ok(())
     }
     fn selected_nodes(&self) -> Vec<Node> {
         self.project
@@ -3128,8 +3147,8 @@ impl NodesApp {
                 if let Some(e) = outcome.error {
                     self.notify(e, true);
                 }
-                if outcome.delete {
-                    self.delete_selected();
+                if let Some(id) = outcome.delete {
+                    self.delete_nodes(Some(id));
                 }
                 if outcome.duplicate {
                     self.duplicate_selected();
@@ -4678,5 +4697,46 @@ mod tests {
         assert!(evaluation.outputs[&id].is_err());
         let trees = collect_export_trees(&p.graph, &evaluation, &Default::default()).unwrap();
         assert_eq!(persistence::mesh_stats(&trees).unwrap().mesh_count, 1);
+    }
+}
+
+#[cfg(test)]
+mod checked_canvas_delete_tests {
+    use super::*;
+
+    #[test]
+    fn rejected_context_delete_keeps_prior_selection_and_connection() -> Result<(), String> {
+        let mut graph = Graph::default();
+        let sender = graph.add(NodeKind::RemoteSend, [0., 0.])?;
+        let clicked = graph.add(NodeKind::RemoteSend, [200., 0.])?;
+        let receiver = graph.add(NodeKind::RemoteReceive, [0., 100.])?;
+        let add = graph.add(NodeKind::Add, [200., 100.])?;
+        for id in [sender, clicked, receiver] {
+            graph
+                .node_mut(id)
+                .ok_or("無線ノードが見つかりません。")?
+                .script = "測定".into();
+        }
+        graph.connect(receiver, add, "a")?;
+        graph.connect(add, sender, "value")?;
+        let before = graph.clone();
+        let mut canvas = GraphCanvas::default();
+        canvas.selected.extend([receiver, add]);
+        canvas.connecting = Some(add);
+        let selection = canvas.selected.clone();
+
+        let result = NodesApp::apply_canvas_delete(&mut graph, &mut canvas, Some(clicked));
+        assert!(result.is_err_and(|error| error.contains("循環")));
+        assert_eq!(graph, before);
+        assert_eq!(canvas.selected, selection);
+        assert_eq!(canvas.connecting, Some(add));
+
+        NodesApp::apply_canvas_delete(&mut graph, &mut canvas, None)?;
+        assert!(graph.node(clicked).is_some());
+        assert!(graph.node(receiver).is_none());
+        assert!(graph.node(add).is_none());
+        assert!(canvas.selected.is_empty());
+        assert!(canvas.connecting.is_none());
+        Ok(())
     }
 }
