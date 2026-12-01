@@ -96,6 +96,45 @@ const CATEGORY_GLYPHS: &[(&str, Glyph)] = &[
 /// One icon per node kind. Kinds not listed here fall back to their category.
 const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
     (
+        NodeKind::MeshContactPairs,
+        &[
+            Part::Line(&[[0.12, 0.75], [0.48, 0.15], [0.7, 0.75], [0.12, 0.75]]),
+            Part::Line(&[[0.35, 0.35], [0.88, 0.25], [0.76, 0.87], [0.35, 0.35]]),
+            Part::Dot([0.58, 0.53]),
+        ],
+    ),
+    (
+        NodeKind::MeshExactContactPairs,
+        &[
+            Part::Line(&[[0.12, 0.75], [0.48, 0.15], [0.7, 0.75], [0.12, 0.75]]),
+            Part::Line(&[[0.35, 0.35], [0.88, 0.25], [0.76, 0.87], [0.35, 0.35]]),
+            Part::Ring([0.58, 0.53, 0.08]),
+            Part::Dot([0.58, 0.53]),
+        ],
+    ),
+    (
+        NodeKind::MeshSplitPlane,
+        &[
+            Part::Line(&[
+                [0.12, 0.24],
+                [0.42, 0.24],
+                [0.42, 0.76],
+                [0.12, 0.76],
+                [0.12, 0.24],
+            ]),
+            Part::Line(&[
+                [0.58, 0.24],
+                [0.88, 0.24],
+                [0.88, 0.76],
+                [0.58, 0.76],
+                [0.58, 0.24],
+            ]),
+            Part::Line(&[[0.5, 0.1], [0.5, 0.9]]),
+            Part::Line(&[[0.12, 0.24], [0.42, 0.76]]),
+            Part::Line(&[[0.58, 0.24], [0.88, 0.76]]),
+        ],
+    ),
+    (
         NodeKind::MechSpurGearProfile,
         &[
             Part::Line(&[
@@ -2741,6 +2780,32 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Dot([0.12, 0.78]),
             Part::Dot([0.5, 0.14]),
             Part::Dot([0.88, 0.78]),
+        ],
+    ),
+    (
+        NodeKind::FlowMesh,
+        &[
+            Part::Line(&[[0.08, 0.78], [0.92, 0.78]]),
+            Part::Line(&[[0.1, 0.32], [0.5, 0.12], [0.9, 0.36]]),
+            Part::Line(&[[0.3, 0.6], [0.42, 0.45], [0.54, 0.6], [0.3, 0.6]]),
+            Part::Dot([0.08, 0.78]),
+        ],
+    ),
+    (
+        NodeKind::FlowCurve,
+        &[
+            Part::Line(&[[0.08, 0.78], [0.92, 0.78]]),
+            Part::Line(&[[0.1, 0.32], [0.5, 0.12], [0.9, 0.36]]),
+            Part::Line(&[[0.18, 0.62], [0.36, 0.5], [0.54, 0.62], [0.72, 0.5]]),
+        ],
+    ),
+    (
+        NodeKind::PullCurveToMesh,
+        &[
+            Part::Line(&[[0.08, 0.82], [0.5, 0.7], [0.92, 0.82]]),
+            Part::Line(&[[0.1, 0.25], [0.5, 0.18], [0.9, 0.28]]),
+            Part::Line(&[[0.5, 0.3], [0.5, 0.6]]),
+            Part::Dot([0.5, 0.66]),
         ],
     ),
 ];

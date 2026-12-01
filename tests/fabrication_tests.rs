@@ -239,3 +239,100 @@ fn audit_stress() {
         );
     }
 }
+
+#[test]
+fn plane_cut_graph_save_reload_and_catalog() {
+    let mut g = Graph::default();
+    let mesh = g.add(NodeKind::Box, [0., 0.]).unwrap();
+    let origin = g.add(NodeKind::Point, [0., 120.]).unwrap();
+    let normal = g.add(NodeKind::Point, [0., 240.]).unwrap();
+    g.node_mut(origin).unwrap().params.insert("z".into(), 10.);
+    g.node_mut(normal).unwrap().params.insert("z".into(), 1.);
+    let cut = g.add(NodeKind::MeshSplitPlane, [250., 0.]).unwrap();
+    let out = g.add(NodeKind::Output, [500., 0.]).unwrap();
+    g.connect(mesh, cut, "mesh").unwrap();
+    g.connect(origin, cut, "origin").unwrap();
+    g.connect(normal, cut, "normal").unwrap();
+    g.connect(cut, out, "geometry").unwrap();
+    let project = Project::new("Plane split", g);
+    let text = serde_json::to_string(&project).unwrap();
+    let loaded: Project = serde_json::from_str(&text).unwrap();
+    assert_eq!(project, loaded);
+    let trees = evaluate(&loaded);
+    let result = meshes(&trees);
+    assert_eq!(result.len(), 2);
+    for (mesh, expected) in result.iter().zip([48_000., 16_000.]) {
+        assert!(audit(mesh, &no).unwrap().closed_oriented());
+        assert!((signed_volume(mesh, &no).unwrap() - expected).abs() < 1e-8);
+    }
+    let catalog = nodes::graph_api::catalog();
+    assert!(
+        catalog
+            .nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::MeshSplitPlane)
+    );
+    assert!(
+        catalog
+            .nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::MeshContactPairs)
+    );
+}
+
+#[test]
+fn orthogonal_boolean_graph_volume_and_empty_result() {
+    let mut g = Graph::default();
+    let a = g.add(NodeKind::Box, [0., 0.]).unwrap();
+    let b = g.add(NodeKind::Box, [0., 150.]).unwrap();
+    let union = g.add(NodeKind::MeshOrthogonalUnion, [220., 0.]).unwrap();
+    let diff = g
+        .add(NodeKind::MeshOrthogonalDifference, [220., 150.])
+        .unwrap();
+    for node in [union, diff] {
+        g.connect(a, node, "mesh").unwrap();
+        g.connect(b, node, "other").unwrap();
+    }
+    let out = g.add(NodeKind::Output, [500., 0.]).unwrap();
+    g.connect(union, out, "geometry").unwrap();
+    let project = Project::new("Orthogonal Boolean", g);
+    let evaluated = Evaluator::default().evaluate(&project.graph, &no);
+    assert_eq!(evaluated.outputs[&diff].as_ref().unwrap().item_count(), 0);
+    let result = meshes(&evaluate(&project));
+    assert_eq!(result.len(), 1);
+    assert!((signed_volume(&result[0], &no).unwrap() - 64_000.).abs() < 1e-8);
+}
+
+#[test]
+fn exact_contact_node_roundtrip_and_catalog() {
+    let mut g = Graph::default();
+    let a = g.add(NodeKind::Plane, [0., 0.]).unwrap();
+    let b = g.add(NodeKind::Plane, [0., 150.]).unwrap();
+    for id in [a, b] {
+        g.node_mut(id)
+            .unwrap()
+            .params
+            .insert("divisions".into(), 1.);
+    }
+    let node = g.add(NodeKind::MeshExactContactPairs, [220., 0.]).unwrap();
+    g.connect(a, node, "mesh").unwrap();
+    g.connect(b, node, "other").unwrap();
+    let project = Project::new("Exact triangle contacts", g);
+    let text = serde_json::to_string(&project).unwrap();
+    let loaded: Project = serde_json::from_str(&text).unwrap();
+    assert_eq!(project, loaded);
+    loaded.validate().unwrap();
+    let e = Evaluator::default().evaluate(&loaded.graph, &no);
+    let tree = e.outputs[&node].as_ref().unwrap();
+    assert_eq!(tree.item_count(), 1);
+    // Two triangles per identical square: all four pairs intersect, including
+    // the opposite triangles sharing the square's internal diagonal.
+    let value = tree.branches.values().flatten().next().unwrap();
+    assert_eq!(value.number().unwrap(), 4.);
+    assert!(
+        nodes::graph_api::catalog()
+            .nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::MeshExactContactPairs)
+    );
+}
