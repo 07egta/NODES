@@ -78,7 +78,9 @@ impl Sketch {
         let index = self.curve_index(source)?;
         let segment = self.exact_segs(index).unwrap_or_else(|| self.segs(index)).into_iter().next()?;
         let p = segment.point_at(0.5);
-        let tangent = (segment.point_at(0.5001) - segment.point_at(0.4999)).normalized()?;
+        // Two nearby world-space samples can round to the same point on a small
+        // translated feature, even when the offset and its tangent are well defined.
+        let tangent = segment.derivative(0.5).normalized()?;
         Some((p, p + tangent.perp() * if forward { distance } else { -distance }))
     }
     /// Removing an output removes its relationship. A partial analytic chain
