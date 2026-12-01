@@ -37,6 +37,8 @@ pub enum PortTransform {
     Simplify,
     /// Reverse the item order inside every branch (paths stay as they are).
     Reverse,
+    /// Give every curve the parameter range [0, 1]. Other values pass unchanged.
+    Reparameterize,
 }
 impl PortTransform {
     pub fn from_number(n: f64) -> Result<Self, String> {
@@ -46,6 +48,7 @@ impl PortTransform {
             2. => Ok(Self::Graft),
             3. => Ok(Self::Simplify),
             4. => Ok(Self::Reverse),
+            5. => Ok(Self::Reparameterize),
             _ => Err("データツリー変換が無効です。".into()),
         }
     }
@@ -372,7 +375,33 @@ pub fn apply_transform(tree: &Tree, mode: PortTransform) -> Result<Tree, String>
         PortTransform::Graft => graft(tree),
         PortTransform::Simplify => simplify(tree),
         PortTransform::Reverse => reverse(tree),
+        PortTransform::Reparameterize => {
+            validate_topology(tree)?;
+            Ok(reparameterize_curves(tree))
+        }
     }
+}
+
+/// Reparameterize: each curve with exact geometry gets the parameter range [0, 1].
+/// Curves without exact geometry (legacy polylines) and other values are kept.
+fn reparameterize_curves(tree: &Tree) -> Tree {
+    let mut out = tree.clone();
+    for values in out.branches.values_mut() {
+        for value in values.iter_mut() {
+            let replaced = match value {
+                Value::Curve(curve) => curve.geometry.as_ref().map(|geometry| {
+                    let mut next = (**curve).clone();
+                    next.geometry = Some(geometry.unit_domain());
+                    Value::Curve(std::sync::Arc::new(next))
+                }),
+                _ => None,
+            };
+            if let Some(next) = replaced {
+                *value = next;
+            }
+        }
+    }
+    out
 }
 
 /// Paths and borrowed input lists for one branch invocation. No geometry is cloned.
@@ -729,4 +758,45 @@ pub fn dispatch(list: &[Value], pattern: &[bool]) -> Result<(Vec<Value>, Vec<Val
         }
     }
     Ok((yes, no))
+}
+
+#[cfg(test)]
+mod reparameterize_tests {
+    use super::*;
+    use crate::curve_geometry::{CurveGeometry, NurbsCurve};
+    use crate::model::Curve;
+    use std::sync::Arc;
+
+    fn curve_value(geometry: Option<CurveGeometry>) -> Value {
+        Value::Curve(Arc::new(Curve {
+            points: Vec::new(),
+            closed: false,
+            geometry,
+        }))
+    }
+
+    #[test]
+    fn reparameterize_gives_curves_a_unit_domain_and_keeps_direction() {
+        let bezier = NurbsCurve::bezier(vec![[0., 0., 0.], [1., 0., 0.], [2., 1., 0.]]).unwrap();
+        let reversed = CurveGeometry::nurbs(bezier).reversed();
+        let tree = Tree::single(curve_value(Some(reversed)));
+        let out = apply_transform(&tree, PortTransform::Reparameterize).unwrap();
+        match out.branches.values().next().and_then(|v| v.first()) {
+            Some(Value::Curve(c)) => {
+                assert_eq!(c.geometry.as_ref().map(|g| g.domain()), Some([1., 0.]));
+            }
+            other => panic!("expected a curve, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn reparameterize_keeps_values_without_exact_geometry() {
+        let tree = Tree::single(curve_value(None));
+        let out = apply_transform(&tree, PortTransform::Reparameterize).unwrap();
+        assert_eq!(out, tree);
+        assert_eq!(
+            PortTransform::from_number(5.),
+            Ok(PortTransform::Reparameterize)
+        );
+    }
 }

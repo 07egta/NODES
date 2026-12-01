@@ -673,6 +673,12 @@ specs! {
     MeshBedFit => ("ベッド収まり確認","メッシュの外接箱の大きさ（いまの向きのまま）を機種のベッドと比べ、[はみ出し X, Y, Z (mm。収まる軸は 0), 収まるなら 1・収まらないなら 0] を出力。機種 0=Bambu A1 mini（角）1=同（中心）2=FlashForge Creator 5 3=粘土 4=Marlin 汎用。機種名のある設定はメーカー公表の造形寸法です。Marlin 汎用の寸法は例です。ベッドの XYZ を 0 より大きくすると機種の値の代わりに使います。","mesh bed fit build volume overflow print ベッド はみ出し 範囲 収まり 印刷",Number,[M,i("preset","機種（0〜4）",0.,0.,4.),n("bed_x","ベッドX（0=機種の値）",0.,0.,1000.,1.),n("bed_y","ベッドY（0=機種の値）",0.,0.,1000.,1.),n("bed_z","ベッド高さ（0=機種の値）",0.,0.,1000.,1.)]);
     MeshCompact => ("未使用頂点削除","面が参照しない頂点を削除して面番号を更新します。","mesh compact cull unused vertices 整理",Mesh,[M]);
     MeshNonManifold => ("メッシュ非多様体辺","3枚以上の面が共有する辺を線分で出力（8192本まで）。","mesh non manifold edges 非多様体 辺",Curve,[M]);
+    MeshContactPairs => ("メッシュ間接触ペア","2メッシュの接触三角形ペア数。点・辺・共面接触を含む近似診断。包含判定やBooleanではありません。","mesh contacts intersection triangle pairs 接触 交差",Number,[M,g("other","比較メッシュ",DataType::Mesh)]);
+    MeshExactContactPairs => ("厳密メッシュ接触ペア","入力の浮動小数点座標について認証符号で接触ペア数を求めます。近接と接触を区別し、共面・点・辺を含みます。包含・交線・Booleanは未対応。計算上限でエラー。","mesh exact triangle contact intersection certified 厳密 接触 交差",Number,[M,g("other","比較メッシュ",DataType::Mesh)]);
+    MeshSplitPlane => ("メッシュ平面切断","横断平面で分割。蓋は閉メッシュの単一輪郭のみ。平面上の頂点・公差内・穴付きの蓋はエラー。出力は非空の正側・負側の順。側0=両側、1=正、2=負。","mesh split plane clip cut cap 平面 切断 分割",Mesh,[M,g("origin","平面上の点",DataType::Point),g("normal","法線XYZ",DataType::Point),i("cap","蓋（0/1）",1.,0.,1.),i("side","側（0/1/2）",0.,0.,2.)]);
+    MeshOrthogonalUnion => ("直交メッシュ和（Boolean）","2つの閉じた軸平行メッシュの和。非多様体・斜面・公差内の座標平面・計算上限はエラー。空の結果は空リスト。","mesh orthogonal boolean union 直交 和 ブーリアン",Mesh,[M,g("other","比較メッシュ B",DataType::Mesh)]);
+    MeshOrthogonalDifference => ("直交メッシュ差（Boolean）","AからBの内部を取り除きます。軸平行の閉メッシュ限定。非多様体・斜面・公差内の座標平面・計算上限はエラー。空の結果は空リスト。","mesh orthogonal boolean difference 直交 差 ブーリアン",Mesh,[M,g("other","比較メッシュ B",DataType::Mesh)]);
+    MeshOrthogonalIntersection => ("直交メッシュ積（Boolean）","2つの閉じた軸平行メッシュの重複体積。非多様体・斜面・公差内の座標平面・計算上限はエラー。空の結果は空リスト。","mesh orthogonal boolean intersection 直交 積 ブーリアン",Mesh,[M,g("other","比較メッシュ B",DataType::Mesh)]);
     MeshBoundaryLoops => ("メッシュ境界ループ","向きのそろった多様体メッシュの開境界を、面の向きに沿った閉じたポリラインとして出力。分岐・退化・重複面はエラー。","mesh boundary loops naked edge ring 境界 輪郭",Curve,[M]);
     MeshIslands => ("メッシュ島分離","共有辺でつながる面を独立したメッシュに分けます。頂点だけの接触は別の島。未使用頂点を除き、Booleanや修復は行いません。","mesh islands connected components shells 分離 連結成分",Mesh,[M]);
     MeshTopologyStats => ("メッシュ位相統計","頂点数、辺数、面数、孤立頂点数、辺連結の面成分数、境界辺数、全頂点を含むEuler標数、面だけのEuler標数の順に8数値。自己交差や内外は未検査。","mesh topology Euler characteristic components 位相 統計",Number,[M]);
@@ -847,6 +853,62 @@ pub fn run_item(
         MeshSelfContact => Ok(numbers([
             crate::mesh_geometry_checks::nonadjacent_contacts(m, stop)? as f64,
         ])),
+        MeshContactPairs | MeshExactContactPairs => {
+            let Some(Value::Mesh(other)) = a.get(1) else {
+                return Err("比較メッシュを接続してください。".into());
+            };
+            let count = if kind == MeshExactContactPairs {
+                crate::mesh_geometry_checks::mesh_exact_contacts(m, other, stop)?
+            } else {
+                crate::mesh_geometry_checks::mesh_contacts(m, other, stop)?
+            };
+            Ok(numbers([count as f64]))
+        }
+        MeshOrthogonalUnion | MeshOrthogonalDifference | MeshOrthogonalIntersection => {
+            use crate::mesh_geometry_checks::{OrthogonalOp, orthogonal_boolean};
+            let Some(Value::Mesh(other)) = a.get(1) else {
+                return Err("比較メッシュを接続してください。".into());
+            };
+            let op = match kind {
+                MeshOrthogonalUnion => OrthogonalOp::Union,
+                MeshOrthogonalDifference => OrthogonalOp::Difference,
+                MeshOrthogonalIntersection => OrthogonalOp::Intersection,
+                _ => return Err("直交Boolean: 不明な演算です。".into()),
+            };
+            let mesh = orthogonal_boolean(m, other, op, stop)?;
+            if mesh.triangles.is_empty() {
+                Ok(Vec::new())
+            } else {
+                Ok(vec![Value::Mesh(Arc::new(mesh))])
+            }
+        }
+        MeshSplitPlane => {
+            let (Some(Value::Point(origin)), Some(Value::Point(normal))) = (a.get(1), a.get(2))
+            else {
+                return Err("平面上の点と法線XYZを接続してください。".into());
+            };
+            let cap = match num(a, 3)? {
+                0. => false,
+                1. => true,
+                _ => return Err("蓋は0または1です。".into()),
+            };
+            let side = num(a, 4)?;
+            if !matches!(side, 0. | 1. | 2.) {
+                return Err("側は0、1、2のいずれかです。".into());
+            }
+            let (positive, negative) =
+                crate::mesh_geometry_checks::split_by_plane(m, *origin, *normal, cap, stop)?;
+            let meshes = match side {
+                1. => vec![positive],
+                2. => vec![negative],
+                _ => vec![positive, negative],
+            };
+            Ok(meshes
+                .into_iter()
+                .filter(|mesh| !mesh.triangles.is_empty())
+                .map(|mesh| Value::Mesh(Arc::new(mesh)))
+                .collect())
+        }
         MeshThicknessSample => {
             let (w, n) =
                 crate::mesh_geometry_checks::sampled_thickness(m, num(a, 1)? as usize, stop)?;
