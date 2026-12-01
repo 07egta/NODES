@@ -8,3 +8,9 @@
 - **一つ前の更新で確認できた動作:** [a4b3c5e](https://github.com/07egta/NODES/commit/a4b3c5e8a30c5424ef09cb898dacc02961c80d28) の [Linux 配布物](https://github.com/07egta/NODES/actions/runs/46603593597) をダウンロードし、ハッシュとビルド情報を照合。同梱 CLI で、一辺 4 mm の四隅から四角形メッシュ（4 頂点、2 三角形）を生成し、保存後に再評価した。四つの頂点法線はすべて上向きになり、頂点の並びを逆にするとすべて下向きになった。
 - **直近で検証済みの Windows 試用版:** [700d8b7 の ZIP](https://github.com/07egta/NODES/actions/runs/46564588827/artifacts/15451528903)。同 SHA の Windows CI は 1,289 件成功・0 件失敗・18 件スキップ。ZIP のハッシュ、同梱バイナリの x64 形式、CI 上の同梱 CLI 動作を確認。Windows での GUI 起動・操作や実機印刷はこの証拠に含まれない。
 - **次の確認:** 新しい main の Windows 配布物を SHA まで照合し、利用可能な Windows 環境で初回描画を確認する。その後、編集 → 再計算 → 保存 → 再起動 → 再読込 → 書き出しを別に確認する。
+
+### 20:20 JST: XY の2円の交点
+
+- [ドラフト PR #377](https://github.com/07egta/NODES/pull/377)、検証したソースは `cc41025fdbf92a885e597ba9c18ac1294d63a774`。半径差が大きく接していない2円で、交点が出る症状を修正。近接する別々の中心を同一点扱いしない。
+- 修正版 Linux CLI の新規作成・保存・再評価で6ケースを確認。交わらない内側・外側は0点、実際の接点は1点、中心がごく近くても別々なら2点。ライブラリテストは414件成功、0件失敗、5件無視。
+- [正式 CI](https://github.com/07egta/NODES/actions/runs/46633793256) は実行中。main には未統合。次は Linux・Windows の必要チェックで同じ変更を検証する。
