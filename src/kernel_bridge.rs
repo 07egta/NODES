@@ -1935,9 +1935,11 @@ fn segment_triangle(p0: P3, p1: P3, tri: [P3; 3]) -> Option<f64> {
 /// Points where a curve crosses a B-rep's surface. Accuracy follows the display mesh
 /// ([`tol::chord`]): an approximation from sampled curve segments and mesh triangles.
 pub fn curve_brep(c: &Curve, b: &BrepValue, stop: Stop) -> R<Vec<P3>> {
-    let (_, samples) = dense(c, stop)?;
+    let (pieces, samples) = dense(c, stop)?;
     let mesh = b.preview();
-    let mut out: Vec<P3> = Vec::new();
+    let chord = tol::chord(b.body().size());
+    // (piece, parameter range of the sampled segment, approximate hit on the display mesh)
+    let mut hits: Vec<(usize, f64, f64, P3)> = Vec::new();
     let mut pairs = 0usize;
     for w in samples.windows(2) {
         stopped(stop)?;
@@ -1960,19 +1962,116 @@ pub fn curve_brep(c: &Curve, b: &BrepValue, stop: Stop) -> R<Vec<P3>> {
             }
             if let Some(s) = segment_triangle(x0.2, x1.2, tri) {
                 let p = add(x0.2, scale(sub(x1.2, x0.2), s));
-                if !out
-                    .iter()
-                    .any(|q| dist(*q, p) <= tol::chord(b.body().size()))
-                {
-                    out.push(p);
+                if !hits.iter().any(|h| dist(h.3, p) <= chord) {
+                    hits.push((x0.0, x0.1, x1.1, p));
                 }
             }
         }
-        if out.len() > 10_000 {
+        if hits.len() > 10_000 {
             return Err("交点が多すぎます。".into());
         }
     }
+    // The display mesh only locates a hit to within `chord`. Where the hit lies on a plane,
+    // cylinder, cone, sphere or torus, move it onto the exact curve/surface crossing.
+    let surfaces = analytic_surfaces(b, stop)?;
+    let mut out: Vec<P3> = Vec::with_capacity(hits.len());
+    for (piece, t0, t1, p) in hits {
+        stopped(stop)?;
+        let q = pieces
+            .get(piece)
+            .map_or(p, |pc| refine_on_analytic(&surfaces, pc, t0, t1, p, chord));
+        if !out.iter().any(|o| dist(*o, q) <= tol::ABS) {
+            out.push(q);
+        }
+    }
     Ok(out)
+}
+
+/// The analytic surface of every face of an exact body (`None` for free-form faces).
+/// Empty for mesh bodies and for bodies with too many faces to search per hit.
+fn analytic_surfaces(b: &BrepValue, stop: Stop) -> R<Vec<sk::FaceSurface>> {
+    const MAX_FACES: usize = 2_000;
+    if b.body().is_mesh() || b.face_count() > MAX_FACES {
+        return Ok(Vec::new());
+    }
+    kernel("解析曲面の取得", stop, || {
+        Ok((0..b.face_count())
+            .filter_map(|i| sk::face_surface(b.body(), i))
+            .collect())
+    })
+}
+
+/// Move `p` (a mesh-accurate crossing of a curve segment with the body) to the exact crossing
+/// of the curve and the nearest analytic surface, by alternating projection: the surface's
+/// nearest point to the curve point, then the curve point nearest that. The result is kept only
+/// if it converged to 1e-10 and moved less than two chords; otherwise `p` is returned.
+fn refine_on_analytic(
+    surfaces: &[sk::FaceSurface],
+    piece: &Piece,
+    t0: f64,
+    t1: f64,
+    p: P3,
+    chord: f64,
+) -> P3 {
+    let x0 = v3(p);
+    let mut best: Option<(f64, &sk::FaceSurface)> = None;
+    for s in surfaces {
+        if let Some(q) = s.nearest(x0) {
+            let d = q.dist(x0);
+            if d.is_finite() && best.is_none_or(|(b, _)| d < b) {
+                best = Some((d, s));
+            }
+        }
+    }
+    let Some((d0, surface)) = best else {
+        return p;
+    };
+    if d0 > 2. * chord {
+        return p;
+    }
+    let (lo, hi) = (t0.min(t1), t0.max(t1));
+    let margin = (hi - lo).max(1e-9);
+    let (lo, hi) = ((lo - margin).max(0.), (hi + margin).min(1.));
+    // Start at the sampled parameter nearest `p`.
+    let mut t = lo;
+    let mut best_d = f64::INFINITY;
+    for k in 0..=32 {
+        let u = lo + (hi - lo) * f64::from(k) / 32.;
+        let d = dist(piece.point_at(u), p);
+        if d < best_d {
+            best_d = d;
+            t = u;
+        }
+    }
+    let h = 1e-6;
+    for _ in 0..200 {
+        let c = piece.point_at(t);
+        let Some(q) = surface.nearest(v3(c)) else {
+            return p;
+        };
+        let gap = dist(c, p3(q));
+        if gap < 1e-10 {
+            return if dist(c, p) <= 2. * chord { c } else { p };
+        }
+        let d = scale(
+            sub(
+                piece.point_at((t + h).min(1.)),
+                piece.point_at((t - h).max(0.)),
+            ),
+            1. / (((t + h).min(1.)) - ((t - h).max(0.))),
+        );
+        let dd = dot(d, d);
+        if dd.is_nan() || dd <= 1e-300 {
+            return p;
+        }
+        let step = dot(sub(p3(q), c), d) / dd;
+        let next = (t + step).clamp(lo, hi);
+        if !next.is_finite() || (next - t).abs() < 1e-16 {
+            return p;
+        }
+        t = next;
+    }
+    p
 }
 
 trait Map2 {
