@@ -68,17 +68,42 @@ pub fn show(ui: &mut egui::Ui, node: &mut Node) {
                 ui.id().with(("mapper_handle", node.id, k)),
                 Sense::drag(),
             );
-            if response.dragged()
+            let primary = egui::PointerButton::Primary;
+            if response.drag_started_by(primary)
+                && let Some(origin) = ui.input(|input| input.pointer.press_origin())
+            {
+                // Keep the initial grab position. The generous hitbox must not snap the point
+                // to the cursor or edit the graph on a press without motion.
+                let origin = ui
+                    .ctx()
+                    .layer_transform_from_global(response.layer_id)
+                    .map_or(origin, |transform| transform * origin);
+                ui.data_mut(|data| {
+                    data.insert_temp(response.id, (origin, [c[k * 2], c[k * 2 + 1]]));
+                });
+            }
+            let start: Option<(Pos2, [f64; 2])> = if response.drag_stopped_by(primary) {
+                ui.data_mut(|data| data.remove_temp(response.id))
+            } else if response.dragged_by(primary) {
+                ui.data(|data| data.get_temp(response.id))
+            } else {
+                None
+            };
+            if let Some((origin, [x, y])) = start
                 && let Some(p) = response.interact_pointer_pos()
             {
-                let x = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
-                let y = ((rect.bottom() - p.y) / rect.height()).clamp(0.0, 1.0) as f64;
-                c[k * 2] = if k == 0 { x.min(c[2]) } else { x.max(c[0]) };
-                c[k * 2 + 1] = y;
-                node.params
-                    .insert((if k == 0 { "x1" } else { "x2" }).into(), c[k * 2]);
-                node.params
-                    .insert((if k == 0 { "y1" } else { "y2" }).into(), c[k * 2 + 1]);
+                let x = (x + f64::from((p.x - origin.x) / rect.width())).clamp(0., 1.);
+                let y = (y - f64::from((p.y - origin.y) / rect.height())).clamp(0., 1.);
+                let x = if k == 0 { x.min(c[2]) } else { x.max(c[0]) };
+                for (axis, key, value) in [
+                    (k * 2, if k == 0 { "x1" } else { "x2" }, x),
+                    (k * 2 + 1, if k == 0 { "y1" } else { "y2" }, y),
+                ] {
+                    if c[axis] != value {
+                        c[axis] = value;
+                        node.params.insert(key.into(), value);
+                    }
+                }
             }
         }
     }
