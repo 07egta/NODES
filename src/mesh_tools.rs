@@ -864,6 +864,43 @@ pub fn fill_holes(m: &Mesh, max_edges: usize, stop: Stop) -> Result<Mesh, String
 
 // ---------------------------------------------------------------- offset and thickening
 
+// Test the signed projected area throughout the straight motion of each face.
+// The area is quadratic, so an interior minimum can reveal a collapse even
+// when both endpoint faces have the original orientation.
+fn check_offset_sweep(m: &Mesh, moved: &[P], stop: Stop) -> Result<(), String> {
+    for (i, face) in m.triangles.iter().enumerate() {
+        tick(i, stop)?;
+        let [a, b, c] = face.map(|v| m.vertices[v as usize]);
+        let [p, q, r] = face.map(|v| moved[v as usize]);
+        let (u, v) = (sub(b, a), sub(c, a));
+        let (end_u, end_v) = (sub(q, p), sub(r, p));
+        let (du, dv) = (sub(end_u, u), sub(end_v, v));
+        let n = cross(u, v);
+        let area_squared = dot(n, n);
+        let linear = dot(n, add(cross(du, v), cross(u, dv))) / area_squared;
+        let quadratic = dot(n, cross(du, dv)) / area_squared;
+        let end = dot(n, cross(end_u, end_v)) / area_squared;
+        let min_at = -(linear / 2.) / quadratic;
+        let minimum = if quadratic > 0. && (0.0..1.0).contains(&min_at) {
+            end.min(quadratic.mul_add(min_at, linear).mul_add(min_at, 1.))
+        } else {
+            end
+        };
+        if !(area_squared > 0.
+            && area_squared.is_finite()
+            && linear.is_finite()
+            && quadratic.is_finite()
+            && end.is_finite()
+            && minimum > 1e-10)
+        {
+            return Err(format!(
+                "面 {i} のオフセット途中で投影面積が消失または反転する可能性があります。距離・厚みを小さくしてください。"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Move every vertex along its normal by `distance` (topology unchanged).
 pub fn offset(m: &Mesh, distance: f64, stop: Stop) -> Result<Mesh, String> {
     raw_check(m, stop)?;
@@ -877,6 +914,9 @@ pub fn offset(m: &Mesh, distance: f64, stop: Stop) -> Result<Mesh, String> {
         .zip(&n)
         .map(|(p, n)| add(*p, mul(*n, distance)))
         .collect();
+    if distance != 0. {
+        check_offset_sweep(m, &vertices, stop)?;
+    }
     Ok(Mesh {
         vertices,
         triangles: m.triangles.clone(),
@@ -917,6 +957,8 @@ pub fn thicken(m: &Mesh, outer: f64, inner: f64, stop: Stop) -> Result<Mesh, Str
             .zip(&n)
             .map(|(p, n)| add(*p, mul(*n, inner))),
     );
+    check_offset_sweep(m, &vertices[..nv], stop)?;
+    check_offset_sweep(m, &vertices[nv..], stop)?;
     let off = nv as u32;
     let mut triangles = m.triangles.clone();
     triangles.extend(
@@ -1140,6 +1182,29 @@ mod tests {
         assert!(o.vertices.iter().all(|p| (p[2].abs() - 2.).abs() < 1e-9));
         assert!(thicken(&g, 0., 0., GO).is_err());
     }
+    #[test]
+    fn offsets_reject_a_face_collapsing_mid_sweep() {
+        let tetrahedron = Mesh {
+            vertices: vec![[1., 1., 1.], [-1., -1., 1.], [-1., 1., -1.], [1., -1., -1.]],
+            triangles: vec![[1, 2, 3], [0, 3, 2], [0, 1, 3], [0, 2, 1]],
+        };
+        let radial_distance = 3.0_f64.sqrt();
+        let through_centre = -2. * radial_distance;
+        let small = -0.25 * radial_distance;
+        assert!(offset(&tetrahedron, small, GO).is_ok());
+        assert!(thicken(&tetrahedron, 0., small, GO).is_ok());
+        assert!(
+            offset(&tetrahedron, through_centre, GO)
+                .unwrap_err()
+                .contains("投影面積")
+        );
+        assert!(
+            thicken(&tetrahedron, 0., through_centre, GO)
+                .unwrap_err()
+                .contains("投影面積")
+        );
+    }
+
     #[test]
     fn remesh_keeps_a_flat_sheet_flat_and_its_area() {
         let g = grid(8, 1.);
