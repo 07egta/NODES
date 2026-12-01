@@ -924,6 +924,10 @@ impl GraphCanvas {
         // Reuse one buffer for visible wire parameter lookups.
         let mut display_key = String::new();
         let mut kept_wire_menu = false;
+        let probe_pointer = pointer.filter(|&pos| {
+            rect.contains(pos) && !over_map && !pan_active && self.connecting.is_none()
+        });
+        let mut wire_probe: Option<WireProbe<'_>> = None;
         for n in &p.graph.nodes {
             for (key, from) in &n.inputs {
                 *output_fanout.entry(*from).or_default() += 1;
@@ -934,7 +938,8 @@ impl GraphCanvas {
                     let src = &p.graph.nodes[source_index];
                     let a = output_pos(src, rect, p.pan, p.zoom);
                     let b = input_pos(n, index, rect, p.pan, p.zoom);
-                    if !wire_bounds(a, b).intersects(rect) {
+                    let bounds = wire_bounds(a, b);
+                    if !bounds.intersects(rect) {
                         continue;
                     }
                     let selected = self.selected.contains(&n.id) || self.selected.contains(from);
@@ -963,9 +968,24 @@ impl GraphCanvas {
                         color
                     };
                     wire(&painter, a, b, shape, color, selected, p.zoom);
-                    // Hover hints and reroute action belong to the midpoint. An
-                    // open context menu must outlive hover while the pointer is in it.
                     let mid = a.lerp(b, 0.5);
+                    if let Some(pos) = probe_pointer
+                        && let Some(distance) = wire_probe_distance(a, b, bounds, pos)
+                    {
+                        let candidate = WireProbe {
+                            from: *from,
+                            to: n.id,
+                            key,
+                            distance,
+                            at_midpoint: Rect::from_center_size(mid, egui::vec2(18., 18.))
+                                .contains(pos),
+                        };
+                        if wire_probe.is_none_or(|previous| candidate.is_closer_than(previous)) {
+                            wire_probe = Some(candidate);
+                        }
+                    }
+                    // Clicks, reroutes and the context menu still belong to
+                    // the original midpoint. The menu also survives leaving it.
                     let near = self.connecting.is_none()
                         && !over_map
                         && pointer.is_some_and(|pos| pos.distance(mid) < 14.);
@@ -996,18 +1016,11 @@ impl GraphCanvas {
                                 self.wire_menu = Some(id);
                                 kept_wire_menu = true;
                             }
-                            if near {
-                                let hit = hit.on_hover_ui(|ui| {
-                                    ui.label("クリックで中継点 · Shift＋クリックで値を見る");
-                                    ui.label(theme::small("右クリックで切断／プローブ"));
-                                    show_probe_result(ui, evaluation, stale, *from);
-                                });
-                                if hit.clicked() {
-                                    if wire_click_has_shift(ui, &hit) {
-                                        self.probe_source = Some(*from);
-                                    } else {
-                                        to_insert = Some((*from, n.id, key.clone(), mid));
-                                    }
+                            if near && hit.clicked() {
+                                if wire_click_has_shift(ui, &hit) {
+                                    self.probe_source = Some(*from);
+                                } else {
+                                    to_insert = Some((*from, n.id, key.clone(), mid));
                                 }
                             }
                         }
@@ -1017,6 +1030,40 @@ impl GraphCanvas {
         }
         if !kept_wire_menu && let Some(id) = self.wire_menu.take() {
             egui::Popup::close_id(ui.ctx(), id.with("popup"));
+        }
+        if let (Some(probe), Some(pos)) = (wire_probe, probe_pointer)
+            && !kept_wire_menu
+            && !p.graph.nodes.iter().any(|node| {
+                Rect::from_min_size(
+                    to_screen(node.position, rect, p.pan, p.zoom),
+                    node_size(node) * p.zoom,
+                )
+                .contains(pos)
+            })
+        {
+            // One hover-only response for the nearest visible wire. It never
+            // acts as a click or drag target and cannot insert a reroute.
+            ui.interact(
+                Rect::from_center_size(pos, egui::vec2(2., 2.)),
+                Id::new((
+                    "wire_probe_hover",
+                    self.wire_menu_epoch,
+                    probe.from,
+                    probe.to,
+                    probe.key,
+                )),
+                Sense::hover(),
+            )
+            .on_hover_ui(|ui| {
+                ui.label("配線の値");
+                if probe.at_midpoint {
+                    ui.label(theme::small("クリックで中継点 · Shift＋クリックで値を見る"));
+                    ui.label(theme::small("右クリックで切断／プローブ"));
+                } else {
+                    ui.label(theme::small("値の固定は配線の中央で操作できます"));
+                }
+                show_probe_result(ui, evaluation, stale, probe.from);
+            });
         }
         // The source snapshot belongs to the gesture already in progress, not
         // an output that might be clicked later during this frame's card loop.
@@ -2341,6 +2388,46 @@ fn cubic<const N: usize>(a: Pos2, b: Pos2) -> [Pos2; N] {
     })
 }
 
+/// Value preview only. Ties use immutable edge identity instead of draw order.
+#[derive(Clone, Copy)]
+struct WireProbe<'a> {
+    from: NodeId,
+    to: NodeId,
+    key: &'a str,
+    distance: f32,
+    at_midpoint: bool,
+}
+
+impl WireProbe<'_> {
+    fn is_closer_than(self, previous: Self) -> bool {
+        self.distance
+            .total_cmp(&previous.distance)
+            .then_with(|| {
+                (self.to, self.key, self.from).cmp(&(previous.to, previous.key, previous.from))
+            })
+            .is_lt()
+    }
+}
+
+fn wire_probe_distance(a: Pos2, b: Pos2, bounds: Rect, pointer: Pos2) -> Option<f32> {
+    const RADIUS: f32 = 8.;
+    if !bounds.expand(RADIUS).contains(pointer) {
+        return None;
+    }
+    let points = cubic::<41>(a, b);
+    let distance = points.windows(2).fold(f32::INFINITY, |best, segment| {
+        let delta = segment[1] - segment[0];
+        let length_sq = delta.length_sq();
+        let t = if length_sq > 0. {
+            ((pointer - segment[0]).dot(delta) / length_sq).clamp(0., 1.)
+        } else {
+            0.
+        };
+        best.min(pointer.distance_sq(segment[0] + delta * t))
+    });
+    (distance <= RADIUS * RADIUS).then_some(distance)
+}
+
 /// Parametric interval of a line segment inside the clip rectangle.
 fn clip_segment(start: Pos2, end: Pos2, clip: Rect) -> Option<[f64; 2]> {
     let mut enter = 0.0_f64;
@@ -2562,6 +2649,171 @@ fn bezier(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
 #[cfg(test)]
 mod premium_tests {
     use super::*;
+
+    #[test]
+    fn wire_probe_uses_bounded_curve_distance_and_stable_nearest_ties() {
+        let left = Pos2::new(0., 0.);
+        let right = Pos2::new(500., 190.);
+        let points = cubic::<41>(left, right);
+        let pointer = points[10];
+        let mid = left.lerp(right, 0.5);
+        assert!(pointer.distance(mid) > 50.);
+        assert_eq!(
+            wire_probe_distance(left, right, wire_bounds(left, right), pointer),
+            Some(0.)
+        );
+        assert_eq!(
+            wire_probe_distance(
+                left,
+                right,
+                wire_bounds(left, right),
+                pointer + egui::vec2(0., 42.)
+            ),
+            None
+        );
+        let near = WireProbe {
+            from: 5,
+            to: 8,
+            key: "a",
+            distance: 1.,
+            at_midpoint: false,
+        };
+        let far = WireProbe {
+            from: 0,
+            to: 1,
+            key: "a",
+            distance: 4.,
+            at_midpoint: false,
+        };
+        let equal = WireProbe {
+            distance: 1.,
+            ..far
+        };
+        assert!(near.is_closer_than(far));
+        assert!(!far.is_closer_than(near));
+        assert!(equal.is_closer_than(near));
+        assert!(!near.is_closer_than(equal));
+    }
+
+    #[test]
+    fn wire_preview_follows_midpoint_and_curve_quarter_but_rejects_off_curve() {
+        fn labels(s: &Shape, out: &mut Vec<String>) {
+            match s {
+                Shape::Text(v) => out.push(v.galley.text().into()),
+                Shape::Vec(s) => s.iter().for_each(|s| labels(s, out)),
+                _ => (),
+            }
+        }
+        fn at(fraction: u8) -> (bool, bool, f32) {
+            use nodes::model::{Tree, Value};
+            let mut graph = Graph::default();
+            let source = graph.add(NodeKind::Number, [45., 60.]).unwrap();
+            let target = graph.add(NodeKind::Add, [750., 265.]).unwrap();
+            let tree = Tree {
+                branches: [
+                    (vec![1], vec![Value::Number(3.), Value::Number(4.)]),
+                    (vec![2], vec![]),
+                    (vec![3], vec![Value::Number(8.)]),
+                ]
+                .into(),
+            };
+            graph.bake_node(source, &tree).unwrap();
+            graph.connect(source, target, "a").unwrap();
+            let eval = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
+            let mut project = Project::new("wire hit sample", graph);
+            project.zoom = 1.;
+            project.pan = [0., 0.];
+            let mut canvas = GraphCanvas::default();
+            let ctx = egui::Context::default();
+            let frame = |canvas: &mut GraphCanvas, project: &mut Project, t, events| {
+                let r = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1120., 720.))),
+                        time: Some(t),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            canvas.show(ui, project, Some(&eval), false);
+                        });
+                    },
+                );
+                let mut texts = Vec::new();
+                for s in &r.shapes {
+                    labels(&s.shape, &mut texts);
+                }
+                texts
+            };
+            frame(&mut canvas, &mut project, 0., vec![]);
+            let rect = canvas.last_rect.unwrap();
+            let start = output_pos(
+                project.graph.node(source).unwrap(),
+                rect,
+                project.pan,
+                project.zoom,
+            );
+            let end = input_pos(
+                project.graph.node(target).unwrap(),
+                0,
+                rect,
+                project.pan,
+                project.zoom,
+            );
+            let samples = cubic::<41>(start, end);
+            let mid = start.lerp(end, 0.5);
+            let pointer = if fraction > 40 {
+                samples[10] + egui::vec2(0., 42.)
+            } else {
+                samples[usize::from(fraction)]
+            };
+            frame(
+                &mut canvas,
+                &mut project,
+                0.1,
+                vec![egui::Event::PointerMoved(pointer)],
+            );
+            let mut known = false;
+            let mut branch = false;
+            for t in [0.2, 0.5, 0.8, 1.2, 2., 2.6] {
+                let painted = frame(&mut canvas, &mut project, t, vec![]);
+                known |= painted.iter().any(|s| s == "配線の値");
+                branch |= painted.iter().any(|s| s.contains("{2} · 0 個"));
+            }
+            if fraction == 10 {
+                for pressed in [true, false] {
+                    frame(
+                        &mut canvas,
+                        &mut project,
+                        2.8,
+                        vec![egui::Event::PointerButton {
+                            pos: pointer,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::default(),
+                        }],
+                    );
+                }
+                assert_eq!(
+                    project.graph.nodes.len(),
+                    2,
+                    "off-midpoint hover is not a reroute action"
+                );
+                assert_eq!(
+                    project.graph.node(target).unwrap().inputs.get("a"),
+                    Some(&source)
+                );
+                assert!(canvas.probe_source.is_none());
+            }
+            (known, branch, pointer.distance(mid))
+        }
+        let midpoint = at(20);
+        let quarter = at(10);
+        let outside = at(41);
+        assert!(midpoint.0 && midpoint.1 && midpoint.2 < 14., "{midpoint:?}");
+        assert!(quarter.0 && quarter.1 && quarter.2 > 40., "{quarter:?}");
+        assert!(!outside.0 && !outside.1, "{outside:?}");
+    }
 
     #[test]
     fn primary_output_anchor_uses_footer_without_changing_card_size() {
