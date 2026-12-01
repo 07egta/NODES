@@ -46,6 +46,9 @@ enum ItemJson {
         vertices: Vec<[f64; 3]>,
         triangles: Vec<[u32; 3]>,
     },
+    Text {
+        text: String,
+    },
 }
 
 // Keep the same JSON tags as ItemJson, without copying shared mesh arrays.
@@ -61,6 +64,9 @@ enum ItemRef<'a> {
     Mesh {
         vertices: &'a [[f64; 3]],
         triangles: &'a [[u32; 3]],
+    },
+    Text {
+        text: &'a str,
     },
 }
 
@@ -108,8 +114,14 @@ fn encode_item(value: &Value) -> Result<ItemRef<'_>, String> {
                 triangles: &m.triangles,
             })
         }
+        Value::Text(t) => {
+            if t.len() > crate::text_nodes::MAX_TEXT_BYTES {
+                return Err(crate::text_nodes::too_long_message());
+            }
+            Ok(ItemRef::Text { text: &**t })
+        }
         other => Err(format!(
-            "「{}」は値として固定できません。固定できるのは数値・点・メッシュです。",
+            "「{}」は値として固定できません。固定できるのは数値・点・メッシュ・文字列です。",
             other.kind().label()
         )),
     }
@@ -177,6 +189,7 @@ pub(crate) fn decode_tree(
                     vertices,
                     triangles,
                 })),
+                ItemJson::Text { text } => Value::Text(Arc::from(text)),
             })
             .collect();
         if branches.insert(branch.path, items).is_some() {
