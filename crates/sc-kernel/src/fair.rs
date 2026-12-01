@@ -43,9 +43,7 @@
 //! control point that does not change the geometry at all — is reported as an error and the
 //! geometry is left alone.
 
-use solidcraft_geom::bspline::{
-    HPoint, MAX_SPLINE_DEGREE, NurbsSurface, Side, SplineError, check_knots, local_basis,
-};
+use solidcraft_geom::bspline::{HPoint, MAX_SPLINE_DEGREE, NurbsSurface, Side, SplineError, check_knots, local_basis};
 use solidcraft_geom::{Grid, Vec3};
 use truck_modeling as mt;
 
@@ -109,40 +107,20 @@ impl FairOptions {
     /// Checked options for one fairing run: an error, never a panic, for a strength outside
     /// `(0, 1]`, zero iterations, more than [`MAX_FAIR_ITERATIONS`] of them, or a tolerance that
     /// is not a positive finite number.
-    pub fn new(
-        strength: f64,
-        iterations: usize,
-        keep_edges: bool,
-        tolerance: f64,
-    ) -> Result<FairOptions> {
-        FairOptions {
-            strength,
-            iterations,
-            keep_edges,
-            tolerance,
-        }
-        .checked()
+    pub fn new(strength: f64, iterations: usize, keep_edges: bool, tolerance: f64) -> Result<FairOptions> {
+        FairOptions { strength, iterations, keep_edges, tolerance }.checked()
     }
 
     /// The same checks as [`FairOptions::new`], for options built field by field.
     pub fn checked(self) -> Result<FairOptions> {
         if !(self.strength.is_finite() && self.strength > 0.0 && self.strength <= 1.0) {
-            return Err(KernelError::Invalid(format!(
-                "the fairing strength {} must be greater than 0 and at most 1",
-                self.strength
-            )));
+            return Err(KernelError::Invalid(format!("the fairing strength {} must be greater than 0 and at most 1", self.strength)));
         }
         if self.iterations == 0 || self.iterations > MAX_FAIR_ITERATIONS {
-            return Err(KernelError::Invalid(format!(
-                "{} fairing iterations (1 to {MAX_FAIR_ITERATIONS})",
-                self.iterations
-            )));
+            return Err(KernelError::Invalid(format!("{} fairing iterations (1 to {MAX_FAIR_ITERATIONS})", self.iterations)));
         }
         if !(self.tolerance.is_finite() && self.tolerance > 0.0) {
-            return Err(KernelError::Invalid(format!(
-                "the fairing tolerance {} must be a positive number of mm",
-                self.tolerance
-            )));
+            return Err(KernelError::Invalid(format!("the fairing tolerance {} must be a positive number of mm", self.tolerance)));
         }
         Ok(self)
     }
@@ -152,12 +130,7 @@ impl Default for FairOptions {
     /// One full step with the boundary held, at most 1 mm of movement: the defaults a command can
     /// start from before a user picks their own.
     fn default() -> Self {
-        FairOptions {
-            strength: 1.0,
-            iterations: 1,
-            keep_edges: false,
-            tolerance: 1.0,
-        }
+        FairOptions { strength: 1.0, iterations: 1, keep_edges: false, tolerance: 1.0 }
     }
 }
 
@@ -269,9 +242,7 @@ impl Gram {
                     live += 1;
                 }
                 let weight = 0.5 * (b - a) * w;
-                let value = |rel: usize, r: usize| {
-                    ders.get(rel).and_then(|d| d.get(r)).copied().unwrap_or(0.0)
-                };
+                let value = |rel: usize, r: usize| ders.get(rel).and_then(|d| d.get(r)).copied().unwrap_or(0.0);
                 // The upper triangle only — the band holds one copy of a symmetric entry — and at
                 // the basis functions' own indices, not their places in this span.
                 for i in 0..live {
@@ -287,9 +258,7 @@ impl Gram {
             }
         }
         if g.iter().flatten().any(|v| !v.is_finite()) {
-            return Err(KernelError::Invalid(
-                "the fairness energy of this net is not a finite number".into(),
-            ));
+            return Err(KernelError::Invalid("the fairness energy of this net is not a finite number".into()));
         }
         Ok(Gram { count, bw, g })
     }
@@ -320,30 +289,18 @@ impl<'a, const N: usize> Net<'a, N> {
     /// Check the degrees, knots and counts and build the Gram matrices: an error, never a panic,
     /// for a degree above [`MAX_SPLINE_DEGREE`], too few control points for the degree, a knot
     /// vector of the wrong length, unusable knots or an empty parameter range.
-    fn new(
-        degree: [usize; 2],
-        knots: [Vec<f64>; 2],
-        ctrl: &'a Grid<[f64; N]>,
-        terms: &'static [(usize, usize, f64)],
-    ) -> Result<Net<'a, N>> {
+    fn new(degree: [usize; 2], knots: [Vec<f64>; 2], ctrl: &'a Grid<[f64; N]>, terms: &'static [(usize, usize, f64)]) -> Result<Net<'a, N>> {
         let count = ctrl.count();
         if ctrl.cells().len() > MAX_FAIR_POINTS {
-            return Err(KernelError::TooLarge(format!(
-                "fairing {} × {} control points (at most {MAX_FAIR_POINTS} in all)",
-                count[0], count[1]
-            )));
+            return Err(KernelError::TooLarge(format!("fairing {} × {} control points (at most {MAX_FAIR_POINTS} in all)", count[0], count[1])));
         }
         for d in 0..2 {
             let (p, c, kn) = (degree[d], count[d], &knots[d]);
             if p > MAX_SPLINE_DEGREE {
-                return Err(KernelError::TooLarge(format!(
-                    "fairing a spline of degree {p} (at most {MAX_SPLINE_DEGREE})"
-                )));
+                return Err(KernelError::TooLarge(format!("fairing a spline of degree {p} (at most {MAX_SPLINE_DEGREE})")));
             }
             if c <= p {
-                return Err(KernelError::Invalid(format!(
-                    "{c} control points is too few across one direction of a spline of degree {p}"
-                )));
+                return Err(KernelError::Invalid(format!("{c} control points is too few across one direction of a spline of degree {p}")));
             }
             if kn.len() != c + p + 1 {
                 return Err(KernelError::Invalid(format!(
@@ -353,34 +310,16 @@ impl<'a, const N: usize> Net<'a, N> {
                 )));
             }
             check_knots(kn).map_err(|e| spline_error("fairing", e))?;
-            let (lo, hi) = (
-                kn.get(p).copied().unwrap_or(f64::NAN),
-                kn.get(c).copied().unwrap_or(f64::NAN),
-            );
+            let (lo, hi) = (kn.get(p).copied().unwrap_or(f64::NAN), kn.get(c).copied().unwrap_or(f64::NAN));
             if !(lo < hi) {
-                return Err(KernelError::Invalid(
-                    "the fairing's parameter range is empty".into(),
-                ));
+                return Err(KernelError::Invalid("the fairing's parameter range is empty".into()));
             }
         }
-        if terms
-            .iter()
-            .any(|&(ru, rv, w)| ru > degree[0] || rv > degree[1] || !(w.is_finite() && w >= 0.0))
-        {
-            return Err(KernelError::Invalid(
-                "a fairness term does not fit the net's degrees".into(),
-            ));
+        if terms.iter().any(|&(ru, rv, w)| ru > degree[0] || rv > degree[1] || !(w.is_finite() && w >= 0.0)) {
+            return Err(KernelError::Invalid("a fairness term does not fit the net's degrees".into()));
         }
-        let gram = [
-            Gram::new(degree[0], &knots[0], count[0])?,
-            Gram::new(degree[1], &knots[1], count[1])?,
-        ];
-        Ok(Net {
-            degree,
-            ctrl,
-            gram,
-            terms,
-        })
+        let gram = [Gram::new(degree[0], &knots[0], count[0])?, Gram::new(degree[1], &knots[1], count[1])?];
+        Ok(Net { degree, ctrl, gram, terms })
     }
 
     /// Control points along u and along v.
@@ -430,12 +369,7 @@ impl<'a, const N: usize> Net<'a, N> {
                 }
                 let at = self.index(i, j);
                 if let Some(c) = ctrl.get(at) {
-                    energy += c
-                        .iter()
-                        .zip(origin)
-                        .zip(&acc)
-                        .map(|((v, o), g)| (v - o) * g)
-                        .sum::<f64>();
+                    energy += c.iter().zip(origin).zip(&acc).map(|((v, o), g)| (v - o) * g).sum::<f64>();
                 }
                 if let Some(g) = grad.get_mut(at) {
                     *g = acc;
@@ -452,11 +386,7 @@ impl<'a, const N: usize> Net<'a, N> {
     fn system(&self, interior: &Interior) -> Result<Band> {
         let [cu, cv] = self.count();
         let (pu, pv) = (self.degree[0], self.degree[1]);
-        let rows = if cv > 1 {
-            interior.rows.saturating_sub(1).min(pv)
-        } else {
-            0
-        };
+        let rows = if cv > 1 { interior.rows.saturating_sub(1).min(pv) } else { 0 };
         let mut band = Band::new(interior.points.len(), pu + rows * interior.cols)?;
         for (r, &at) in interior.points.iter().enumerate() {
             let (i, j) = (at % cu, at / cu);
@@ -466,11 +396,7 @@ impl<'a, const N: usize> Net<'a, N> {
                         let Some(s) = interior.slot.get(self.index(k, l)).copied().flatten() else {
                             continue;
                         };
-                        band.add(
-                            r,
-                            s,
-                            w * self.gram[0].at(ru, i, k) * self.gram[1].at(rv, j, l),
-                        );
+                        band.add(r, s, w * self.gram[0].at(ru, i, k) * self.gram[1].at(rv, j, l));
                     }
                 }
             }
@@ -483,9 +409,7 @@ impl<'a, const N: usize> Net<'a, N> {
     fn fair(&self, opts: &FairOptions) -> Result<(Grid<[f64; N]>, FairReport)> {
         let ctrl = self.ctrl.cells();
         if ctrl.iter().flatten().any(|x| !x.is_finite()) {
-            return Err(KernelError::Invalid(
-                "a control point is not a finite number".into(),
-            ));
+            return Err(KernelError::Invalid("a control point is not a finite number".into()));
         }
         let interior = Interior::new(self, if opts.keep_edges { 2 } else { 1 })?;
         let system = self.system(&interior)?;
@@ -493,9 +417,7 @@ impl<'a, const N: usize> Net<'a, N> {
         let mut grad = vec![[0.0; N]; self.total()];
         let energy_before = self.energy_gradient(ctrl, &mut grad);
         if !energy_before.is_finite() {
-            return Err(KernelError::Invalid(
-                "the fairness energy of this net is not a finite number".into(),
-            ));
+            return Err(KernelError::Invalid("the fairness energy of this net is not a finite number".into()));
         }
         // The energy is a sum of squares, so where rounding leaves it a hair below zero the true
         // value is zero: report it that way rather than as a negative number.
@@ -504,13 +426,7 @@ impl<'a, const N: usize> Net<'a, N> {
         let size = interior.size(ctrl);
         let mut step = vec![[0.0; N]; interior.points.len()];
         let mut b = vec![0.0; interior.points.len()];
-        let mut report = FairReport {
-            energy_before,
-            energy_after: energy_before,
-            steps: 0,
-            movement: 0.0,
-            energy_trace: Vec::new(),
-        };
+        let mut report = FairReport { energy_before, energy_after: energy_before, steps: 0, movement: 0.0, energy_trace: Vec::new() };
         for _ in 0..opts.iterations {
             let e_now = self.energy_gradient(current.cells(), &mut grad);
             if !e_now.is_finite() {
@@ -534,9 +450,7 @@ impl<'a, const N: usize> Net<'a, N> {
             }
             // The largest fraction of the step that keeps every control point within the
             // tolerance of where the design put it, and never more than the whole step.
-            let mut s =
-                opts.strength
-                    .min(interior.limit(ctrl, current.cells(), &step, opts.tolerance));
+            let mut s = opts.strength.min(interior.limit(ctrl, current.cells(), &step, opts.tolerance));
             if !(s > 0.0) {
                 break;
             }
@@ -609,22 +523,12 @@ impl Interior {
                 points.len()
             )));
         }
-        Ok(Interior {
-            points,
-            slot,
-            cols,
-            rows,
-        })
+        Ok(Interior { points, slot, cols, rows })
     }
 
     /// `current` with `s` times the step `d` added to the interior control points; the held ones
     /// are copied as they are, bit for bit.
-    fn apply<const N: usize>(
-        &self,
-        current: &Grid<[f64; N]>,
-        d: &[[f64; N]],
-        s: f64,
-    ) -> Grid<[f64; N]> {
+    fn apply<const N: usize>(&self, current: &Grid<[f64; N]>, d: &[[f64; N]], s: f64) -> Grid<[f64; N]> {
         let mut out = current.clone();
         for (slot, &at) in self.points.iter().enumerate() {
             let (Some(p), Some(v)) = (out.cells_mut().get_mut(at), d.get(slot)) else {
@@ -643,26 +547,17 @@ impl Interior {
         let Some(first) = self.points.first().and_then(|&at| ctrl.get(at)) else {
             return 0.0;
         };
-        self.points.iter().fold(0.0f64, |m, &at| {
-            ctrl.get(at).map_or(m, |p| m.max(dist(first, p)))
-        })
+        self.points.iter().fold(0.0f64, |m, &at| ctrl.get(at).map_or(m, |p| m.max(dist(first, p))))
     }
 
     /// The largest fraction `s ≤ 1` of the step `d` that keeps every interior control point
     /// within `tolerance` of where the design put it (`input`). The movement is `‖Δ + s·d‖ ≤ tol`
     /// per point — a quadratic in `s` opening upwards, with the accumulated movement
     /// `Δ = current − input` already inside the ball, so the bound is its positive root.
-    fn limit<const N: usize>(
-        &self,
-        input: &[[f64; N]],
-        current: &[[f64; N]],
-        d: &[[f64; N]],
-        tolerance: f64,
-    ) -> f64 {
+    fn limit<const N: usize>(&self, input: &[[f64; N]], current: &[[f64; N]], d: &[[f64; N]], tolerance: f64) -> f64 {
         let mut s = 1.0f64;
         for (slot, &at) in self.points.iter().enumerate() {
-            let (Some(dv), Some(cv), Some(iv)) = (d.get(slot), current.get(at), input.get(at))
-            else {
+            let (Some(dv), Some(cv), Some(iv)) = (d.get(slot), current.get(at), input.get(at)) else {
                 continue;
             };
             let a = dot(dv, dv);
@@ -673,11 +568,7 @@ impl Interior {
             let b = 2.0 * dot(&delta, dv);
             let c = dot(&delta, &delta) - tolerance * tolerance;
             let disc = b * b - 4.0 * a * c;
-            let root = if disc >= 0.0 {
-                (-b + disc.sqrt()) / (2.0 * a)
-            } else {
-                0.0
-            };
+            let root = if disc >= 0.0 { (-b + disc.sqrt()) / (2.0 * a) } else { 0.0 };
             // `f64::max` ignores a NaN, so a step whose arithmetic overflows stops the run
             // instead of leaking a not-a-number into a control point.
             s = s.min(root.max(0.0));
@@ -687,12 +578,10 @@ impl Interior {
 
     /// The farthest any interior control point moved from the design's own position, in mm.
     fn movement<const N: usize>(&self, input: &[[f64; N]], current: &[[f64; N]]) -> f64 {
-        self.points
-            .iter()
-            .fold(0.0f64, |m, &at| match (input.get(at), current.get(at)) {
-                (Some(a), Some(b)) => m.max(dist(a, b)),
-                _ => m,
-            })
+        self.points.iter().fold(0.0f64, |m, &at| match (input.get(at), current.get(at)) {
+            (Some(a), Some(b)) => m.max(dist(a, b)),
+            _ => m,
+        })
     }
 }
 
@@ -724,16 +613,9 @@ struct Band {
 impl Band {
     fn new(n: usize, bw: usize) -> Result<Band> {
         let Some(len) = (bw + 1).checked_mul(n).filter(|&l| l <= MAX_FAIR_BAND) else {
-            return Err(KernelError::TooLarge(format!(
-                "a fairing system of {n} unknowns {bw} apart"
-            )));
+            return Err(KernelError::TooLarge(format!("a fairing system of {n} unknowns {bw} apart")));
         };
-        Ok(Band {
-            n,
-            bw,
-            a: vec![0.0; len],
-            scale: 1.0,
-        })
+        Ok(Band { n, bw, a: vec![0.0; len], scale: 1.0 })
     }
 
     fn index(&self, r: usize, s: usize) -> Option<usize> {
@@ -742,10 +624,7 @@ impl Band {
     }
 
     fn get(&self, r: usize, s: usize) -> f64 {
-        self.index(r, s)
-            .and_then(|i| self.a.get(i))
-            .copied()
-            .unwrap_or(0.0)
+        self.index(r, s).and_then(|i| self.a.get(i)).copied().unwrap_or(0.0)
     }
 
     fn set(&mut self, r: usize, s: usize, v: f64) {
@@ -806,10 +685,7 @@ impl Band {
     fn solve(&self, b: &mut [f64]) -> Result<()> {
         let (n, bw) = (self.n, self.bw);
         if b.len() != n {
-            return Err(KernelError::Invalid(format!(
-                "{} fairing unknowns for a system of {n}",
-                b.len()
-            )));
+            return Err(KernelError::Invalid(format!("{} fairing unknowns for a system of {n}", b.len())));
         }
         for x in b.iter_mut() {
             *x /= self.scale;
@@ -834,9 +710,7 @@ impl Band {
             }
         }
         if b.iter().any(|x| !x.is_finite()) {
-            return Err(KernelError::Invalid(
-                "the fairing step is not a finite number".into(),
-            ));
+            return Err(KernelError::Invalid("the fairing step is not a finite number".into()));
         }
         Ok(())
     }
@@ -846,27 +720,11 @@ impl Band {
 /// and (with [`FairOptions::keep_edges`]) those next to them, and move the rest to lower the
 /// bending energy `∫‖C″‖² dt` in the curve's own parameter (see the module docs). `N` is 3 for a
 /// wire in space, 2 for a sketch curve.
-pub fn fair_curve<const N: usize>(
-    degree: usize,
-    knots: &[f64],
-    ctrl: &[[f64; N]],
-    opts: &FairOptions,
-) -> Result<FairCurve<N>> {
+pub fn fair_curve<const N: usize>(degree: usize, knots: &[f64], ctrl: &[[f64; N]], opts: &FairOptions) -> Result<FairCurve<N>> {
     let opts = opts.checked()?;
     let row = Grid::row(ctrl.to_vec());
-    let (faired, report) = Net::new(
-        [degree, 0],
-        [knots.to_vec(), TRIVIAL_KNOTS.to_vec()],
-        &row,
-        &CURVE_ENERGY,
-    )?
-    .fair(&opts)?;
-    Ok(FairCurve {
-        degree,
-        knots: knots.to_vec(),
-        ctrl: faired.into_cells(),
-        report,
-    })
+    let (faired, report) = Net::new([degree, 0], [knots.to_vec(), TRIVIAL_KNOTS.to_vec()], &row, &CURVE_ENERGY)?.fair(&opts)?;
+    Ok(FairCurve { degree, knots: knots.to_vec(), ctrl: faired.into_cells(), report })
 }
 
 /// Fair the interior of a B-spline control net with the thin-plate energy
@@ -874,49 +732,21 @@ pub fn fair_curve<const N: usize>(
 /// The boundary layers (see [`FairOptions::keep_edges`]) are held. The generic core behind
 /// [`fair_surface`], [`fair_bspline_surface`] and their rational counterparts, for a caller with
 /// its own control net.
-pub fn fair_net<const N: usize>(
-    degree: [usize; 2],
-    knots: [&[f64]; 2],
-    ctrl: &Grid<[f64; N]>,
-    opts: &FairOptions,
-) -> Result<FairNet<N>> {
+pub fn fair_net<const N: usize>(degree: [usize; 2], knots: [&[f64]; 2], ctrl: &Grid<[f64; N]>, opts: &FairOptions) -> Result<FairNet<N>> {
     let opts = opts.checked()?;
-    let (faired, report) = Net::new(
-        degree,
-        [knots[0].to_vec(), knots[1].to_vec()],
-        ctrl,
-        &SURFACE_ENERGY,
-    )?
-    .fair(&opts)?;
-    Ok(FairNet {
-        degree,
-        knots: [knots[0].to_vec(), knots[1].to_vec()],
-        ctrl: faired,
-        report,
-    })
+    let (faired, report) = Net::new(degree, [knots[0].to_vec(), knots[1].to_vec()], ctrl, &SURFACE_ENERGY)?.fair(&opts)?;
+    Ok(FairNet { degree, knots: [knots[0].to_vec(), knots[1].to_vec()], ctrl: faired, report })
 }
 
 /// Fair a truck B-spline curve's control points: [`fair_curve`] on its three-dimensional points,
 /// rebuilt as a B-spline of the same knots. Guarded here itself, like every call into truck, so a
 /// panic inside comes back as an error and the design is left alone.
-pub fn fair_bspline_curve(
-    curve: &mt::BSplineCurve<mt::Point3>,
-    opts: &FairOptions,
-) -> Result<(mt::BSplineCurve<mt::Point3>, FairReport)> {
+pub fn fair_bspline_curve(curve: &mt::BSplineCurve<mt::Point3>, opts: &FairOptions) -> Result<(mt::BSplineCurve<mt::Point3>, FairReport)> {
     guard("fair a B-spline curve", || {
-        let ctrl: Vec<[f64; 3]> = curve
-            .control_points()
-            .iter()
-            .map(|p| [p.x, p.y, p.z])
-            .collect();
+        let ctrl: Vec<[f64; 3]> = curve.control_points().iter().map(|p| [p.x, p.y, p.z]).collect();
         let faired = fair_curve(curve.degree(), curve.knot_vec(), &ctrl, opts)?;
-        let points: Vec<mt::Point3> = faired
-            .ctrl
-            .iter()
-            .map(|c| mt::Point3::new(c[0], c[1], c[2]))
-            .collect();
-        let curve = mt::BSplineCurve::try_new(mt::KnotVec::from(faired.knots), points)
-            .map_err(|e| KernelError::Failed(format!("fair: {e}")))?;
+        let points: Vec<mt::Point3> = faired.ctrl.iter().map(|c| mt::Point3::new(c[0], c[1], c[2])).collect();
+        let curve = mt::BSplineCurve::try_new(mt::KnotVec::from(faired.knots), points).map_err(|e| KernelError::Failed(format!("fair: {e}")))?;
         Ok((curve, faired.report))
     })
 }
@@ -926,59 +756,35 @@ pub fn fair_bspline_curve(
 /// control points. The convex-hull bound that keeps the geometry within the tolerance still
 /// holds, because with the weights unchanged the rational basis functions are non-negative and
 /// sum to one. Guarded like [`fair_bspline_curve`].
-pub fn fair_nurbs_curve(
-    curve: &mt::NurbsCurve<mt::Vector4>,
-    opts: &FairOptions,
-) -> Result<(mt::NurbsCurve<mt::Vector4>, FairReport)> {
+pub fn fair_nurbs_curve(curve: &mt::NurbsCurve<mt::Vector4>, opts: &FairOptions) -> Result<(mt::NurbsCurve<mt::Vector4>, FairReport)> {
     guard("fair a NURBS curve", || {
         let count = curve.control_points().len();
         let mut ctrl = Vec::with_capacity(count);
         let mut weights = Vec::with_capacity(count);
         for h in curve.control_points() {
-            let Some(p) = (HPoint {
-                x: h.x,
-                y: h.y,
-                z: h.z,
-                w: h.w,
-            })
-            .project() else {
-                return Err(KernelError::Invalid(
-                    "a control point has no position: its weight is zero".into(),
-                ));
+            let Some(p) = (HPoint { x: h.x, y: h.y, z: h.z, w: h.w }).project() else {
+                return Err(KernelError::Invalid("a control point has no position: its weight is zero".into()));
             };
             ctrl.push([p.x, p.y, p.z]);
             weights.push(h.w);
         }
         let faired = fair_curve(curve.degree(), curve.knot_vec(), &ctrl, opts)?;
-        let points: Vec<mt::Vector4> = faired
-            .ctrl
-            .iter()
-            .zip(&weights)
-            .map(|(c, w)| mt::Vector4::new(c[0] * w, c[1] * w, c[2] * w, *w))
-            .collect();
-        let bsp = mt::BSplineCurve::try_new(mt::KnotVec::from(faired.knots), points)
-            .map_err(|e| KernelError::Failed(format!("fair: {e}")))?;
+        let points: Vec<mt::Vector4> = faired.ctrl.iter().zip(&weights).map(|(c, w)| mt::Vector4::new(c[0] * w, c[1] * w, c[2] * w, *w)).collect();
+        let bsp = mt::BSplineCurve::try_new(mt::KnotVec::from(faired.knots), points).map_err(|e| KernelError::Failed(format!("fair: {e}")))?;
         Ok((mt::NurbsCurve::new(bsp), faired.report))
     })
 }
 
 /// Fair a truck B-spline surface's control net: [`fair_net`] on its points, rebuilt as a B-spline
 /// of the same knots, with the boundary rows held. Guarded like [`fair_bspline_curve`].
-pub fn fair_bspline_surface(
-    surface: &mt::BSplineSurface<mt::Point3>,
-    opts: &FairOptions,
-) -> Result<(mt::BSplineSurface<mt::Point3>, FairReport)> {
+pub fn fair_bspline_surface(surface: &mt::BSplineSurface<mt::Point3>, opts: &FairOptions) -> Result<(mt::BSplineSurface<mt::Point3>, FairReport)> {
     guard("fair a B-spline surface", || {
         let net = truck_net(surface.control_points())?;
         let (ku, kv) = surface.knot_vecs();
         let (pu, pv) = surface.degrees();
         let faired = fair_net([pu, pv], [ku, kv], &net.map(|p| [p.x, p.y, p.z]), opts)?;
-        let net = faired
-            .ctrl
-            .map(|[x, y, z]| mt::Point3::new(x, y, z))
-            .into_u_rows();
-        let surface = mt::BSplineSurface::try_new((ku.clone(), kv.clone()), net)
-            .map_err(|e| KernelError::Failed(format!("fair: {e}")))?;
+        let net = faired.ctrl.map(|[x, y, z]| mt::Point3::new(x, y, z)).into_u_rows();
+        let surface = mt::BSplineSurface::try_new((ku.clone(), kv.clone()), net).map_err(|e| KernelError::Failed(format!("fair: {e}")))?;
         Ok((surface, faired.report))
     })
 }
@@ -986,13 +792,9 @@ pub fn fair_bspline_surface(
 /// A truck surface's control net (`rows[i][j]`, i along u) as a grid: refused when it is empty
 /// or not rectangular.
 fn truck_net<P: Clone>(rows: &[Vec<P>]) -> Result<Grid<P>> {
-    let net = Grid::from_u_rows(rows).ok_or_else(|| {
-        KernelError::Invalid("the surface's control net is not rectangular".into())
-    })?;
+    let net = Grid::from_u_rows(rows).ok_or_else(|| KernelError::Invalid("the surface's control net is not rectangular".into()))?;
     if net.is_empty() {
-        return Err(KernelError::Invalid(
-            "the surface has no control points".into(),
-        ));
+        return Err(KernelError::Invalid("the surface has no control points".into()));
     }
     Ok(net)
 }
@@ -1001,9 +803,7 @@ fn truck_net<P: Clone>(rows: &[Vec<P>]) -> Result<Grid<P>> {
 /// position).
 fn positions(net: &Grid<HPoint>) -> Result<Grid<[f64; 3]>> {
     net.clone().try_map(|h| {
-        let p = h.project().ok_or_else(|| {
-            KernelError::Invalid("a control point has no position: its weight is zero".into())
-        })?;
+        let p = h.project().ok_or_else(|| KernelError::Invalid("a control point has no position: its weight is zero".into()))?;
         Ok([p.x, p.y, p.z])
     })
 }
@@ -1020,43 +820,29 @@ fn reweighted(mut net: Grid<HPoint>, points: &Grid<[f64; 3]>) -> Grid<HPoint> {
 /// the weights kept as they are (a fairing moves points, not weights) and the boundary rows held.
 /// A rational surface's geometry then stays within the tolerance too, by the same convex-hull
 /// bound as the non-rational case.
-pub fn fair_surface(
-    surface: &NurbsSurface,
-    opts: &FairOptions,
-) -> Result<(NurbsSurface, FairReport)> {
+pub fn fair_surface(surface: &NurbsSurface, opts: &FairOptions) -> Result<(NurbsSurface, FairReport)> {
     let net = surface.net();
     let [ku, kv] = surface.knots();
     let degree = surface.degree();
     let faired = fair_net(degree, [ku, kv], &positions(&net)?, opts)?;
     let net = reweighted(net, &faired.ctrl);
-    let out = NurbsSurface::from_homogeneous(degree, surface.knots().clone(), net.into_cells())
-        .map_err(|e| spline_error("fairing the surface", e))?;
+    let out =
+        NurbsSurface::from_homogeneous(degree, surface.knots().clone(), net.into_cells()).map_err(|e| spline_error("fairing the surface", e))?;
     Ok((out, faired.report))
 }
 
 /// Fair a truck rational surface's control net, like [`fair_surface`]: the Cartesian control
 /// points are faired, the weights kept, and the result is a NURBS surface of the same knots.
 /// Guarded like [`fair_bspline_curve`].
-pub fn fair_nurbs_surface(
-    surface: &mt::NurbsSurface<mt::Vector4>,
-    opts: &FairOptions,
-) -> Result<(mt::NurbsSurface<mt::Vector4>, FairReport)> {
+pub fn fair_nurbs_surface(surface: &mt::NurbsSurface<mt::Vector4>, opts: &FairOptions) -> Result<(mt::NurbsSurface<mt::Vector4>, FairReport)> {
     guard("fair a NURBS surface", || {
         let bsp = surface.non_rationalized();
-        let net = truck_net(bsp.control_points())?.map(|h| HPoint {
-            x: h.x,
-            y: h.y,
-            z: h.z,
-            w: h.w,
-        });
+        let net = truck_net(bsp.control_points())?.map(|h| HPoint { x: h.x, y: h.y, z: h.z, w: h.w });
         let (ku, kv) = bsp.knot_vecs();
         let (pu, pv) = bsp.degrees();
         let faired = fair_net([pu, pv], [ku, kv], &positions(&net)?, opts)?;
-        let net = reweighted(net, &faired.ctrl)
-            .map(|h| mt::Vector4::new(h.x, h.y, h.z, h.w))
-            .into_u_rows();
-        let bsp = mt::BSplineSurface::try_new((ku.clone(), kv.clone()), net)
-            .map_err(|e| KernelError::Failed(format!("fair: {e}")))?;
+        let net = reweighted(net, &faired.ctrl).map(|h| mt::Vector4::new(h.x, h.y, h.z, h.w)).into_u_rows();
+        let bsp = mt::BSplineSurface::try_new((ku.clone(), kv.clone()), net).map_err(|e| KernelError::Failed(format!("fair: {e}")))?;
         Ok((mt::NurbsSurface::new(bsp), faired.report))
     })
 }
@@ -1083,10 +869,7 @@ pub fn fair_faces(body: &Body, faces: &[usize], opts: &FairOptions) -> Result<(B
     let mut picked: Vec<usize> = Vec::new();
     for &i in faces {
         if i >= all.len() {
-            return Err(KernelError::Invalid(format!(
-                "no face {i}: the body has {}",
-                all.len()
-            )));
+            return Err(KernelError::Invalid(format!("no face {i}: the body has {}", all.len())));
         }
         if !picked.contains(&i) {
             picked.push(i);
@@ -1131,19 +914,8 @@ pub fn fair_faces(body: &Body, faces: &[usize], opts: &FairOptions) -> Result<(B
             steps: reports.iter().map(|r| r.steps).max().unwrap_or(0),
             movement: reports.iter().fold(0.0f64, |m, r| m.max(r.movement)),
             energy_trace: {
-                let longest = reports
-                    .iter()
-                    .map(|r| r.energy_trace.len())
-                    .max()
-                    .unwrap_or(0);
-                (0..longest)
-                    .map(|k| {
-                        reports
-                            .iter()
-                            .map(|r| r.energy_trace.get(k).copied().unwrap_or(r.energy_after))
-                            .sum()
-                    })
-                    .collect()
+                let longest = reports.iter().map(|r| r.energy_trace.len()).max().unwrap_or(0);
+                (0..longest).map(|k| reports.iter().map(|r| r.energy_trace.get(k).copied().unwrap_or(r.energy_after)).sum()).collect()
             },
         };
         // The body shell for shell, in its own face order: a body with holes keeps them.
@@ -1167,25 +939,9 @@ pub fn fair_faces(body: &Body, faces: &[usize], opts: &FairOptions) -> Result<(B
         result.coarse_missing = None;
         result.history = None;
         result.phased = false;
-        let faces: Vec<crate::history::FaceProv> = (0..all.len())
-            .map(|i| {
-                crate::record::from_face(
-                    0,
-                    i,
-                    if picked.contains(&i) {
-                        Change::Modified
-                    } else {
-                        Change::Kept
-                    },
-                )
-            })
-            .collect();
-        let result = crate::record::attach(
-            result,
-            &[crate::record::Operand::new(body)],
-            Some(faces),
-            std::collections::HashMap::new(),
-        )?;
+        let faces: Vec<crate::history::FaceProv> =
+            (0..all.len()).map(|i| crate::record::from_face(0, i, if picked.contains(&i) { Change::Modified } else { Change::Kept })).collect();
+        let result = crate::record::attach(result, &[crate::record::Operand::new(body)], Some(faces), std::collections::HashMap::new())?;
         Ok((result, report))
     })
 }
@@ -1207,30 +963,18 @@ mod tests {
     /// The knot average `(kᵢ₊₁ + … + kᵢ₊ₚ)/p` of control point `i`: `Σ Nᵢ(t)·ξᵢ = t` (NURBS Book
     /// eq. 3.4), so control points at `a + b·ξᵢ` describe the affine curve `a + b·t` exactly.
     fn average(knots: &[f64], degree: usize, i: usize) -> f64 {
-        (1..=degree)
-            .map(|r| knots.get(i + r).copied().unwrap_or(0.0))
-            .sum::<f64>()
-            / degree as f64
+        (1..=degree).map(|r| knots.get(i + r).copied().unwrap_or(0.0)).sum::<f64>() / degree as f64
     }
 
     /// The control points of the affine curve `ξ ↦ a + b·ξ` at the knot averages of `knots`: a
     /// curve of exactly zero bending energy.
     fn affine_curve(knots: &[f64], degree: usize, a: [f64; 3], b: [f64; 3]) -> Vec<[f64; 3]> {
-        (0..knots.len() - degree - 1)
-            .map(|i| std::array::from_fn(|c| a[c] + b[c] * average(knots, degree, i)))
-            .collect()
+        (0..knots.len() - degree - 1).map(|i| std::array::from_fn(|c| a[c] + b[c] * average(knots, degree, i))).collect()
     }
 
     /// The control net (u fastest) of the plane `(ξ, η) ↦ a + b·ξ + c·η` at the knot averages of
     /// `ku` and `kv`: a net of exactly zero thin-plate energy.
-    fn planar_net(
-        ku: &[f64],
-        kv: &[f64],
-        degree: [usize; 2],
-        a: [f64; 3],
-        b: [f64; 3],
-        c: [f64; 3],
-    ) -> Vec<[f64; 3]> {
+    fn planar_net(ku: &[f64], kv: &[f64], degree: [usize; 2], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Vec<[f64; 3]> {
         let (cu, cv) = (ku.len() - degree[0] - 1, kv.len() - degree[1] - 1);
         let mut net = Vec::with_capacity(cu * cv);
         for j in 0..cv {
@@ -1244,24 +988,12 @@ mod tests {
 
     /// The point of the curve `(degree, knots, ctrl)` at `t`, through the same basis geom uses: a
     /// basis function `i` owns the `degree + 2` knots `knots[i..=i + degree + 1]`.
-    fn curve_at<const N: usize>(
-        degree: usize,
-        knots: &[f64],
-        ctrl: &[[f64; N]],
-        t: f64,
-    ) -> [f64; N] {
+    fn curve_at<const N: usize>(degree: usize, knots: &[f64], ctrl: &[[f64; N]], t: f64) -> [f64; N] {
         let n = ctrl.len();
-        let side = if t >= knots.get(n).copied().unwrap_or(f64::INFINITY) {
-            Side::Left
-        } else {
-            Side::Right
-        };
+        let side = if t >= knots.get(n).copied().unwrap_or(f64::INFINITY) { Side::Left } else { Side::Right };
         let mut out = [0.0; N];
         for (i, c) in ctrl.iter().enumerate() {
-            let b = knots
-                .get(i..=i + degree + 1)
-                .and_then(|l| local_basis(l, t, side, 0).first().copied())
-                .unwrap_or(0.0);
+            let b = knots.get(i..=i + degree + 1).and_then(|l| local_basis(l, t, side, 0).first().copied()).unwrap_or(0.0);
             for (o, x) in out.iter_mut().zip(c) {
                 *o += b * x;
             }
@@ -1292,9 +1024,7 @@ mod tests {
         rough[3][2] += 2.5;
         rough[4][0] -= 1.25;
         rough[5][1] += 1.75;
-        let far = (0..smooth.len())
-            .map(|i| dist(&rough[i], &smooth[i]))
-            .fold(0.0, f64::max);
+        let far = (0..smooth.len()).map(|i| dist(&rough[i], &smooth[i])).fold(0.0, f64::max);
 
         let opts = FairOptions::new(1.0, 8, false, 100.0).unwrap();
         let faired = fair_curve(3, &knots, &rough, &opts).unwrap();
@@ -1302,49 +1032,21 @@ mod tests {
         assert_eq!(faired.ctrl[0], rough[0]);
         assert_eq!(faired.ctrl[6], rough[6]);
         // Every interior control point came back to the smooth shape.
-        let near = (1..6)
-            .map(|i| dist(&faired.ctrl[i], &smooth[i]))
-            .fold(0.0, f64::max);
+        let near = (1..6).map(|i| dist(&faired.ctrl[i], &smooth[i])).fold(0.0, f64::max);
         eprintln!(
             "curve: perturbation {far} mm, faired to {near:e} mm, energy {:e} → {:e} in {} steps, movement {:e} mm",
-            faired.report.energy_before,
-            faired.report.energy_after,
-            faired.report.steps,
-            faired.report.movement
+            faired.report.energy_before, faired.report.energy_after, faired.report.steps, faired.report.movement
         );
-        assert!(
-            near < 1e-6 && near < far * 1e-6,
-            "faired to {near:e}, was {far} mm out"
-        );
+        assert!(near < 1e-6 && near < far * 1e-6, "faired to {near:e}, was {far} mm out");
         // The energy is a real number before, fell to nothing, and never rose on the way.
-        assert!(
-            faired.report.energy_before > 1e-3,
-            "{:e}",
-            faired.report.energy_before
-        );
-        assert!(
-            faired.report.energy_after >= 0.0
-                && faired.report.energy_after < 1e-9 * faired.report.energy_before
-        );
-        assert!(
-            faired.report.steps >= 1 && faired.report.energy_trace.len() == faired.report.steps
-        );
-        assert_eq!(
-            faired.report.energy_trace.last().copied(),
-            Some(faired.report.energy_after)
-        );
-        assert!(
-            faired.report.energy_trace.windows(2).all(|w| w[1] < w[0]),
-            "{:?}",
-            faired.report.energy_trace
-        );
+        assert!(faired.report.energy_before > 1e-3, "{:e}", faired.report.energy_before);
+        assert!(faired.report.energy_after >= 0.0 && faired.report.energy_after < 1e-9 * faired.report.energy_before);
+        assert!(faired.report.steps >= 1 && faired.report.energy_trace.len() == faired.report.steps);
+        assert_eq!(faired.report.energy_trace.last().copied(), Some(faired.report.energy_after));
+        assert!(faired.report.energy_trace.windows(2).all(|w| w[1] < w[0]), "{:?}", faired.report.energy_trace);
         // A step never moves a control point further than the tolerance, and here it moved the
         // whole way back to the smooth shape.
-        assert!(
-            faired.report.movement <= 100.0 && (faired.report.movement - far).abs() < 1e-9,
-            "{:e}",
-            faired.report.movement
-        );
+        assert!(faired.report.movement <= 100.0 && (faired.report.movement - far).abs() < 1e-9, "{:e}", faired.report.movement);
         // The faired curve is the affine line it was meant to be.
         let mut off = 0.0f64;
         for k in 0..=32 {
@@ -1367,18 +1069,9 @@ mod tests {
         rough[3][0] += 2.0;
         let opts = FairOptions::new(0.5, 40, false, 100.0).unwrap();
         let faired = fair_curve(3, &knots, &rough, &opts).unwrap();
-        eprintln!(
-            "half strength: energy {:e} → {:e} in {} steps",
-            faired.report.energy_before, faired.report.energy_after, faired.report.steps
-        );
-        assert!(
-            faired.report.energy_trace.len() > 4,
-            "one step is not a walk"
-        );
-        assert!(
-            faired.report.energy_trace.windows(2).all(|w| w[1] < w[0]),
-            "the energy must fall at every step"
-        );
+        eprintln!("half strength: energy {:e} → {:e} in {} steps", faired.report.energy_before, faired.report.energy_after, faired.report.steps);
+        assert!(faired.report.energy_trace.len() > 4, "one step is not a walk");
+        assert!(faired.report.energy_trace.windows(2).all(|w| w[1] < w[0]), "the energy must fall at every step");
         assert!(faired.report.energy_after < 1e-9 * faired.report.energy_before);
         assert_eq!(faired.ctrl[0], rough[0]);
         assert_eq!(faired.ctrl[6], rough[6]);
@@ -1392,12 +1085,7 @@ mod tests {
         let knots = clamped(3, 3);
         let smooth = affine_curve(&knots, 3, [0.0, 0.0, 0.0], [30.0, 8.0, 0.0]);
         let mut rough = smooth.clone();
-        for (i, d) in [
-            (1, [1.0, -2.0, 4.0]),
-            (2, [-3.0, 2.0, -6.0]),
-            (3, [2.0, -1.0, 5.0]),
-            (4, [-2.0, 3.0, -4.0]),
-        ] {
+        for (i, d) in [(1, [1.0, -2.0, 4.0]), (2, [-3.0, 2.0, -6.0]), (3, [2.0, -1.0, 5.0]), (4, [-2.0, 3.0, -4.0])] {
             for c in 0..3 {
                 rough[i][c] += d[c];
             }
@@ -1408,29 +1096,18 @@ mod tests {
         let mut off = 0.0f64;
         for k in 0..=64 {
             let t = 3.0 * f64::from(k) / 64.0;
-            off = off.max(dist(
-                &curve_at(3, &knots, &faired.ctrl, t),
-                &curve_at(3, &knots, &rough, t),
-            ));
+            off = off.max(dist(&curve_at(3, &knots, &faired.ctrl, t), &curve_at(3, &knots, &rough, t)));
         }
         eprintln!(
             "tolerance {tolerance}: the curve moved {off:e} mm at worst ({:e} mm of control points), energy {:e} → {:e}",
             faired.report.movement, faired.report.energy_before, faired.report.energy_after
         );
-        assert!(
-            faired.report.movement <= tolerance,
-            "{:e}",
-            faired.report.movement
-        );
+        assert!(faired.report.movement <= tolerance, "{:e}", faired.report.movement);
         assert!(off <= tolerance * (1.0 + 1e-9), "{off:e} over {tolerance}");
         assert!(faired.report.energy_after < faired.report.energy_before);
         // The tolerance did not stop the run from heading for the smooth shape.
-        let before = (0..6)
-            .map(|i| dist(&rough[i], &smooth[i]))
-            .fold(0.0, f64::max);
-        let after = (0..6)
-            .map(|i| dist(&faired.ctrl[i], &smooth[i]))
-            .fold(0.0, f64::max);
+        let before = (0..6).map(|i| dist(&rough[i], &smooth[i])).fold(0.0, f64::max);
+        let after = (0..6).map(|i| dist(&faired.ctrl[i], &smooth[i])).fold(0.0, f64::max);
         assert!(after < before, "{after} vs {before}");
         assert_eq!(faired.ctrl[0], rough[0]);
         assert_eq!(faired.ctrl[5], rough[5]);
@@ -1441,24 +1118,16 @@ mod tests {
         // The generic core takes `[f64; 2]` just as well: a quadratic sketch curve, its middle
         // pulled 2 mm out of the smooth polyline.
         let knots = clamped(4, 2);
-        let smooth: Vec<[f64; 2]> = (0..knots.len() - 3)
-            .map(|i| [average(&knots, 2, i) * 10.0, average(&knots, 2, i) * 2.0])
-            .collect();
+        let smooth: Vec<[f64; 2]> = (0..knots.len() - 3).map(|i| [average(&knots, 2, i) * 10.0, average(&knots, 2, i) * 2.0]).collect();
         let mut rough = smooth.clone();
         rough[2] = [rough[2][0] + 1.0, rough[2][1] - 2.0];
         rough[3][1] += 1.5;
         let opts = FairOptions::new(1.0, 10, false, 50.0).unwrap();
         let faired = fair_curve(2, &knots, &rough, &opts).unwrap();
-        eprintln!(
-            "2D sketch curve: energy {:e} → {:e} in {} steps",
-            faired.report.energy_before, faired.report.energy_after, faired.report.steps
-        );
+        eprintln!("2D sketch curve: energy {:e} → {:e} in {} steps", faired.report.energy_before, faired.report.energy_after, faired.report.steps);
         assert_eq!(faired.ctrl[0], rough[0]);
         assert_eq!(faired.ctrl[5], rough[5]);
-        assert!(
-            faired.report.energy_after >= 0.0
-                && faired.report.energy_after < 1e-9 * faired.report.energy_before
-        );
+        assert!(faired.report.energy_after >= 0.0 && faired.report.energy_after < 1e-9 * faired.report.energy_before);
         for (i, want) in smooth.iter().enumerate().take(5).skip(1) {
             assert!(dist(&faired.ctrl[i], want) < 1e-6, "point {i}");
         }
@@ -1474,96 +1143,45 @@ mod tests {
         let (a, b, c) = ([1.0, -2.0, 4.0], [2.0, 0.5, -0.25], [-0.5, 1.5, 0.75]);
         let smooth = planar_net(&ku, &kv, degree, a, b, c);
         let mut rough = smooth.clone();
-        for &(i, j, d) in &[
-            (2usize, 2usize, 3.0),
-            (3, 3, -2.5),
-            (1, 4, 1.5),
-            (4, 5, -1.0),
-        ] {
+        for &(i, j, d) in &[(2usize, 2usize, 3.0), (3, 3, -2.5), (1, 4, 1.5), (4, 5, -1.0)] {
             rough[j * cu + i][2] += d;
         }
         let opts = FairOptions::new(1.0, 6, false, 100.0).unwrap();
-        let faired = fair_net(
-            degree,
-            [&ku, &kv],
-            &Grid::from_fn([cu, cv], |i, j| rough[j * cu + i]).unwrap(),
-            &opts,
-        )
-        .unwrap();
+        let faired = fair_net(degree, [&ku, &kv], &Grid::from_fn([cu, cv], |i, j| rough[j * cu + i]).unwrap(), &opts).unwrap();
         for j in 0..cv {
             for i in [0, cu - 1] {
-                assert_eq!(
-                    faired.ctrl.get(i, j),
-                    Some(&rough[j * cu + i]),
-                    "column {i}, row {j} moved"
-                );
+                assert_eq!(faired.ctrl.get(i, j), Some(&rough[j * cu + i]), "column {i}, row {j} moved");
             }
         }
         for i in 0..cu {
             for j in [0, cv - 1] {
-                assert_eq!(
-                    faired.ctrl.get(i, j),
-                    Some(&rough[j * cu + i]),
-                    "row {j}, column {i} moved"
-                );
+                assert_eq!(faired.ctrl.get(i, j), Some(&rough[j * cu + i]), "row {j}, column {i} moved");
             }
         }
-        let near = faired
-            .ctrl
-            .cells()
-            .iter()
-            .zip(&smooth)
-            .map(|(a, b)| dist(a, b))
-            .fold(0.0, f64::max);
-        let far = (0..cu * cv)
-            .map(|k| dist(&rough[k], &smooth[k]))
-            .fold(0.0, f64::max);
-        eprintln!(
-            "net: perturbation {far} mm, faired to {near:e} mm, energy {:e} → {:e}",
-            faired.report.energy_before, faired.report.energy_after
-        );
+        let near = faired.ctrl.cells().iter().zip(&smooth).map(|(a, b)| dist(a, b)).fold(0.0, f64::max);
+        let far = (0..cu * cv).map(|k| dist(&rough[k], &smooth[k])).fold(0.0, f64::max);
+        eprintln!("net: perturbation {far} mm, faired to {near:e} mm, energy {:e} → {:e}", faired.report.energy_before, faired.report.energy_after);
         assert!(near < 1e-6, "{near:e}");
         assert!(faired.report.energy_after < 1e-9 * faired.report.energy_before);
         assert!(faired.report.energy_trace.windows(2).all(|w| w[1] < w[0]));
         // With keep_edges the two outer layers at each side stay exactly as designed — so the
         // bump goes into the middle of the net — and the rest still comes back to the plane.
         let mut inner = smooth.clone();
-        for &(i, j, d) in &[
-            (2usize, 2usize, 3.0),
-            (3, 3, -2.5),
-            (2, 3, 1.5),
-            (3, 2, -1.0),
-        ] {
+        for &(i, j, d) in &[(2usize, 2usize, 3.0), (3, 3, -2.5), (2, 3, 1.5), (3, 2, -1.0)] {
             inner[j * cu + i][2] += d;
         }
         let kept = FairOptions::new(1.0, 6, true, 100.0).unwrap();
-        let faired = fair_net(
-            degree,
-            [&ku, &kv],
-            &Grid::from_fn([cu, cv], |i, j| inner[j * cu + i]).unwrap(),
-            &kept,
-        )
-        .unwrap();
+        let faired = fair_net(degree, [&ku, &kv], &Grid::from_fn([cu, cv], |i, j| inner[j * cu + i]).unwrap(), &kept).unwrap();
         let shell = |i: usize, j: usize| i < 2 || i + 2 >= cu || j < 2 || j + 2 >= cv;
         for j in 0..cv {
             for i in 0..cu {
                 if shell(i, j) {
-                    assert_eq!(
-                        faired.ctrl.get(i, j),
-                        Some(&inner[j * cu + i]),
-                        "({i}, {j}) is a boundary layer and moved"
-                    );
+                    assert_eq!(faired.ctrl.get(i, j), Some(&inner[j * cu + i]), "({i}, {j}) is a boundary layer and moved");
                 }
             }
         }
-        let near = (0..cu * cv)
-            .filter(|&k| !shell(k % cu, k / cu))
-            .map(|k| dist(&faired.ctrl.cells()[k], &smooth[k]))
-            .fold(0.0, f64::max);
-        eprintln!(
-            "net with keep_edges: interior faired to {near:e} mm, energy {:e} → {:e}",
-            faired.report.energy_before, faired.report.energy_after
-        );
+        let near = (0..cu * cv).filter(|&k| !shell(k % cu, k / cu)).map(|k| dist(&faired.ctrl.cells()[k], &smooth[k])).fold(0.0, f64::max);
+        eprintln!("net with keep_edges: interior faired to {near:e} mm, energy {:e} → {:e}", faired.report.energy_before, faired.report.energy_after);
         assert!(near < 1e-6 && faired.report.energy_after < faired.report.energy_before);
     }
 
@@ -1575,39 +1193,21 @@ mod tests {
         let (ku, kv) = (clamped(3, 3), clamped(3, 3));
         let degree = [3, 3];
         let (cu, cv) = (ku.len() - 4, kv.len() - 4);
-        let smooth = planar_net(
-            &ku,
-            &kv,
-            degree,
-            [0.0, 0.0, 0.0],
-            [20.0, 0.0, 0.0],
-            [0.0, 15.0, 0.0],
-        );
+        let smooth = planar_net(&ku, &kv, degree, [0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [0.0, 15.0, 0.0]);
         let weights: Vec<f64> = (0..cu * cv).map(|k| 0.5 + (k % 5) as f64 * 0.25).collect();
         let mut rough = smooth.clone();
         for &(i, j, d) in &[(2usize, 2usize, 4.0), (3, 3, -3.0), (1, 2, 2.0)] {
             rough[j * cu + i][2] += d;
         }
-        let surface = NurbsSurface::new(
-            degree,
-            [ku.clone(), kv.clone()],
-            &rough
-                .iter()
-                .map(|c| Vec3::new(c[0], c[1], c[2]))
-                .collect::<Vec<_>>(),
-            &weights,
-        )
-        .unwrap();
+        let surface =
+            NurbsSurface::new(degree, [ku.clone(), kv.clone()], &rough.iter().map(|c| Vec3::new(c[0], c[1], c[2])).collect::<Vec<_>>(), &weights)
+                .unwrap();
         let tolerance = 0.5;
         let opts = FairOptions::new(1.0, 8, false, tolerance).unwrap();
         let (faired, report) = fair_surface(&surface, &opts).unwrap();
         for k in 0..cu * cv {
             let (i, j) = (k % cu, k / cu);
-            assert_eq!(
-                faired.point(i, j).w,
-                surface.point(i, j).w,
-                "the weight of ({i}, {j}) changed"
-            );
+            assert_eq!(faired.point(i, j).w, surface.point(i, j).w, "the weight of ({i}, {j}) changed");
         }
         for j in 0..cv {
             for i in [0, cu - 1] {
@@ -1618,10 +1218,7 @@ mod tests {
         let mut off = 0.0f64;
         for k in 0..=24 {
             for l in 0..=24 {
-                let (u, v) = (
-                    dom[0][0] + (dom[0][1] - dom[0][0]) * f64::from(k) / 24.0,
-                    dom[1][0] + (dom[1][1] - dom[1][0]) * f64::from(l) / 24.0,
-                );
+                let (u, v) = (dom[0][0] + (dom[0][1] - dom[0][0]) * f64::from(k) / 24.0, dom[1][0] + (dom[1][1] - dom[1][0]) * f64::from(l) / 24.0);
                 off = off.max(surface.eval(u, v).unwrap().dist(faired.eval(u, v).unwrap()));
             }
         }
@@ -1633,17 +1230,8 @@ mod tests {
         assert!(off <= tolerance * (1.0 + 1e-9), "{off:e} over {tolerance}");
         assert!(report.energy_after < report.energy_before);
         // Every interior control point is nearer the plane than it was.
-        let before = (0..cu * cv)
-            .map(|k| dist(&rough[k], &smooth[k]))
-            .fold(0.0, f64::max);
-        let after = (0..cu * cv)
-            .map(|k| {
-                dist(
-                    &triple(faired.point(k % cu, k / cu).project().unwrap()),
-                    &smooth[k],
-                )
-            })
-            .fold(0.0, f64::max);
+        let before = (0..cu * cv).map(|k| dist(&rough[k], &smooth[k])).fold(0.0, f64::max);
+        let after = (0..cu * cv).map(|k| dist(&triple(faired.point(k % cu, k / cu).project().unwrap()), &smooth[k])).fold(0.0, f64::max);
         assert!(after < before, "{after} vs {before}");
     }
 
@@ -1654,13 +1242,8 @@ mod tests {
         let mut rough = smooth.clone();
         rough[2][2] += 3.0;
         rough[4][1] -= 2.0;
-        let points = |net: &[[f64; 3]]| -> Vec<mt::Point3> {
-            net.iter()
-                .map(|c| mt::Point3::new(c[0], c[1], c[2]))
-                .collect()
-        };
-        let curve =
-            mt::BSplineCurve::try_new(mt::KnotVec::from(knots.to_vec()), points(&rough)).unwrap();
+        let points = |net: &[[f64; 3]]| -> Vec<mt::Point3> { net.iter().map(|c| mt::Point3::new(c[0], c[1], c[2])).collect() };
+        let curve = mt::BSplineCurve::try_new(mt::KnotVec::from(knots.to_vec()), points(&rough)).unwrap();
         let tolerance = 5.0;
         let opts = FairOptions::new(1.0, 8, false, tolerance).unwrap();
         let (faired, report) = fair_bspline_curve(&curve, &opts).unwrap();
@@ -1673,14 +1256,8 @@ mod tests {
             "truck curve: energy {:e} → {:e} in {} steps, moved {off:e} mm ({:e} mm of control points)",
             report.energy_before, report.energy_after, report.steps, report.movement
         );
-        assert_eq!(
-            faired.control_points().first().copied(),
-            curve.control_points().first().copied()
-        );
-        assert_eq!(
-            faired.control_points().last().copied(),
-            curve.control_points().last().copied()
-        );
+        assert_eq!(faired.control_points().first().copied(), curve.control_points().first().copied());
+        assert_eq!(faired.control_points().last().copied(), curve.control_points().last().copied());
         assert!(off <= tolerance * (1.0 + 1e-9), "{off:e}");
         assert!(report.energy_after < 1e-9 * report.energy_before);
 
@@ -1689,56 +1266,23 @@ mod tests {
         let (ku, kv) = (clamped(3, 3), clamped(3, 3));
         let degree = [3, 3];
         let (cu, cv) = (ku.len() - 4, kv.len() - 4);
-        let smooth = planar_net(
-            &ku,
-            &kv,
-            degree,
-            [0.0, 0.0, 0.0],
-            [20.0, 0.0, 0.0],
-            [0.0, 15.0, 0.0],
-        );
+        let smooth = planar_net(&ku, &kv, degree, [0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [0.0, 15.0, 0.0]);
         let mut rough = smooth.clone();
         rough[2 * cu + 2][2] += 5.0;
-        let rows: Vec<Vec<mt::Point3>> = (0..cu)
-            .map(|i| {
-                (0..cv)
-                    .map(|j| {
-                        mt::Point3::new(
-                            rough[j * cu + i][0],
-                            rough[j * cu + i][1],
-                            rough[j * cu + i][2],
-                        )
-                    })
-                    .collect()
-            })
-            .collect();
-        let surface = mt::BSplineSurface::try_new(
-            (mt::KnotVec::from(ku.clone()), mt::KnotVec::from(kv.clone())),
-            rows,
-        )
-        .unwrap();
-        let (faired, report) =
-            fair_bspline_surface(&surface, &FairOptions::new(1.0, 6, true, 8.0).unwrap()).unwrap();
-        eprintln!(
-            "truck surface: energy {:e} → {:e}, {} steps",
-            report.energy_before, report.energy_after, report.steps
-        );
+        let rows: Vec<Vec<mt::Point3>> =
+            (0..cu).map(|i| (0..cv).map(|j| mt::Point3::new(rough[j * cu + i][0], rough[j * cu + i][1], rough[j * cu + i][2])).collect()).collect();
+        let surface = mt::BSplineSurface::try_new((mt::KnotVec::from(ku.clone()), mt::KnotVec::from(kv.clone())), rows).unwrap();
+        let (faired, report) = fair_bspline_surface(&surface, &FairOptions::new(1.0, 6, true, 8.0).unwrap()).unwrap();
+        eprintln!("truck surface: energy {:e} → {:e}, {} steps", report.energy_before, report.energy_after, report.steps);
         for i in 0..cu {
             for j in 0..cv {
                 if i < 2 || i + 2 >= cu || j < 2 || j + 2 >= cv {
-                    assert_eq!(
-                        faired.control_points()[i][j],
-                        surface.control_points()[i][j],
-                        "({i}, {j}) is a boundary layer and moved"
-                    );
+                    assert_eq!(faired.control_points()[i][j], surface.control_points()[i][j], "({i}, {j}) is a boundary layer and moved");
                 }
             }
         }
         assert!(report.energy_after < report.energy_before);
-        assert!(
-            faired.control_points()[2][2].z < surface.control_points()[2][2].z,
-            "the bump should come down"
-        );
+        assert!(faired.control_points()[2][2].z < surface.control_points()[2][2].z, "the bump should come down");
     }
 
     #[test]
@@ -1748,14 +1292,7 @@ mod tests {
         let (ku, kv) = (clamped(3, 3), clamped(3, 3));
         let degree = [3, 3];
         let (cu, cv) = (ku.len() - 4, kv.len() - 4);
-        let smooth = planar_net(
-            &ku,
-            &kv,
-            degree,
-            [0.0, 0.0, 0.0],
-            [20.0, 0.0, 0.0],
-            [0.0, 15.0, 0.0],
-        );
+        let smooth = planar_net(&ku, &kv, degree, [0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [0.0, 15.0, 0.0]);
         let mut rough = smooth.clone();
         rough[2 * cu + 3][2] += 6.0;
         let weights: Vec<f64> = (0..cu * cv).map(|k| 0.75 + (k % 3) as f64 * 0.5).collect();
@@ -1769,25 +1306,14 @@ mod tests {
                     .collect()
             })
             .collect();
-        let bsp = mt::BSplineSurface::try_new(
-            (mt::KnotVec::from(ku.clone()), mt::KnotVec::from(kv.clone())),
-            rows,
-        )
-        .unwrap();
+        let bsp = mt::BSplineSurface::try_new((mt::KnotVec::from(ku.clone()), mt::KnotVec::from(kv.clone())), rows).unwrap();
         let surface = mt::NurbsSurface::new(bsp);
-        let (faired, report) =
-            fair_nurbs_surface(&surface, &FairOptions::new(1.0, 6, false, 0.5).unwrap()).unwrap();
-        eprintln!(
-            "rational surface: energy {:e} → {:e}, movement {:e} mm",
-            report.energy_before, report.energy_after, report.movement
-        );
+        let (faired, report) = fair_nurbs_surface(&surface, &FairOptions::new(1.0, 6, false, 0.5).unwrap()).unwrap();
+        eprintln!("rational surface: energy {:e} → {:e}, movement {:e} mm", report.energy_before, report.energy_after, report.movement);
         assert!(report.movement <= 0.5 && report.energy_after < report.energy_before);
         for i in 0..cu {
             for j in 0..cv {
-                let (before, after) = (
-                    surface.non_rationalized().control_points()[i][j],
-                    faired.non_rationalized().control_points()[i][j],
-                );
+                let (before, after) = (surface.non_rationalized().control_points()[i][j], faired.non_rationalized().control_points()[i][j]);
                 assert_eq!(after.w, before.w, "the weight of ({i}, {j}) changed");
                 if i == 0 || i + 1 == cu || j == 0 || j + 1 == cv {
                     assert_eq!(after, before, "({i}, {j}) is on the boundary and moved");
@@ -1803,55 +1329,25 @@ mod tests {
         let ok = FairOptions::new(1.0, 4, false, 10.0).unwrap();
         // Out-of-range parameters: strength, iterations and tolerance are all input-derived.
         for strength in [0.0, -0.25, 1.000_001, f64::NAN, f64::INFINITY] {
-            assert!(
-                FairOptions::new(strength, 4, false, 10.0).is_err(),
-                "strength {strength}"
-            );
+            assert!(FairOptions::new(strength, 4, false, 10.0).is_err(), "strength {strength}");
         }
         for iterations in [0, MAX_FAIR_ITERATIONS + 1, usize::MAX] {
-            assert!(
-                FairOptions::new(1.0, iterations, false, 10.0).is_err(),
-                "iterations {iterations}"
-            );
+            assert!(FairOptions::new(1.0, iterations, false, 10.0).is_err(), "iterations {iterations}");
         }
         for tolerance in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            assert!(
-                FairOptions::new(1.0, 4, false, tolerance).is_err(),
-                "tolerance {tolerance}"
-            );
+            assert!(FairOptions::new(1.0, 4, false, tolerance).is_err(), "tolerance {tolerance}");
         }
         // A control point that is not a finite number.
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let mut nan = ctrl.clone();
             nan[2][1] = bad;
-            assert!(
-                fair_curve(3, &knots, &nan, &ok).is_err(),
-                "a control point of {bad} was faired"
-            );
+            assert!(fair_curve(3, &knots, &nan, &ok).is_err(), "a control point of {bad} was faired");
         }
         // Knot vectors that do not fit the control points or the degree.
-        assert!(
-            fair_curve(3, &knots[..9], &ctrl, &ok).is_err(),
-            "nine knots for six control points of degree three"
-        );
-        assert!(
-            fair_curve(
-                3,
-                &[0.0, 0.0, 0.0, 0.0, 2.0, 1.0, 3.0, 4.0, 4.0, 4.0],
-                &ctrl,
-                &ok
-            )
-            .is_err(),
-            "knots that decrease"
-        );
-        assert!(
-            fair_curve(3, &vec![f64::NAN; knots.len()], &ctrl, &ok).is_err(),
-            "a knot that is not a number"
-        );
-        assert!(
-            fair_curve(9, &knots, &ctrl, &ok).is_err(),
-            "a degree above the supported maximum"
-        );
+        assert!(fair_curve(3, &knots[..9], &ctrl, &ok).is_err(), "nine knots for six control points of degree three");
+        assert!(fair_curve(3, &[0.0, 0.0, 0.0, 0.0, 2.0, 1.0, 3.0, 4.0, 4.0, 4.0], &ctrl, &ok).is_err(), "knots that decrease");
+        assert!(fair_curve(3, &vec![f64::NAN; knots.len()], &ctrl, &ok).is_err(), "a knot that is not a number");
+        assert!(fair_curve(9, &knots, &ctrl, &ok).is_err(), "a degree above the supported maximum");
         // Fewer than two interior control points: one free point (a triangle of a quadratic), and
         // a 3 × 3 net whose two edge layers leave nothing at all.
         let triangle = [[0.0, 0.0, 0.0], [5.0, 2.0, 0.0], [10.0, 0.0, 1.0]];
@@ -1861,27 +1357,12 @@ mod tests {
         let grid = [[0.0, 0.0, 0.0]; 9];
         let kept = FairOptions::new(1.0, 4, true, 1.0).unwrap();
         assert!(
-            fair_net(
-                [1, 1],
-                [&flat, &flat],
-                &Grid::from_fn([3, 3], |i, j| grid[j * 3 + i]).unwrap(),
-                &kept
-            )
-            .is_err(),
+            fair_net([1, 1], [&flat, &flat], &Grid::from_fn([3, 3], |i, j| grid[j * 3 + i]).unwrap(), &kept).is_err(),
             "keep_edges on a 3 × 3 net"
         );
         // A net too large to fair, refused before anything is allocated for it.
         let line = [0.0, 0.0, 1.0, 1.0];
-        assert!(
-            fair_net(
-                [1, 1],
-                [&line, &line],
-                &Grid::from_fn([65, 65], |_, _| [0.0; 3]).unwrap(),
-                &ok
-            )
-            .is_err(),
-            "4225 control points"
-        );
+        assert!(fair_net([1, 1], [&line, &line], &Grid::from_fn([65, 65], |_, _| [0.0; 3]).unwrap(), &ok).is_err(), "4225 control points");
         // A singular system: a cubic whose last control points lie past the end of its domain
         // (0.5), where they do not move the curve at all, so the interior equations have no
         // unique solution and the run must refuse rather than move anything.
@@ -1902,21 +1383,9 @@ mod tests {
         let degree = [2, 2];
         let (cu, cv) = (ku.len() - 3, kv.len() - 3);
         assert_eq!((cu, cv), (5, 5));
-        let smooth = planar_net(
-            &ku,
-            &kv,
-            degree,
-            [0.0, 0.0, 0.0],
-            [12.0, 1.0, 0.0],
-            [-2.0, 9.0, 0.0],
-        );
+        let smooth = planar_net(&ku, &kv, degree, [0.0, 0.0, 0.0], [12.0, 1.0, 0.0], [-2.0, 9.0, 0.0]);
         let mut rough = smooth.clone();
-        for &(i, j, d) in &[
-            (1usize, 2usize, 2.5),
-            (2, 2, -1.5),
-            (3, 3, 3.0),
-            (2, 1, -2.0),
-        ] {
+        for &(i, j, d) in &[(1usize, 2usize, 2.5), (2, 2, -1.5), (3, 3, 3.0), (2, 1, -2.0)] {
             rough[j * cu + i][2] += d;
         }
         let faired = fair_net(
@@ -1926,26 +1395,13 @@ mod tests {
             &FairOptions::new(1.0, 8, false, 100.0).unwrap(),
         )
         .unwrap();
-        let near = faired
-            .ctrl
-            .cells()
-            .iter()
-            .zip(&smooth)
-            .map(|(a, b)| dist(a, b))
-            .fold(0.0, f64::max);
-        eprintln!(
-            "5 × 5 quadratic net: faired to {near:e} mm, energy {:e} → {:e}",
-            faired.report.energy_before, faired.report.energy_after
-        );
+        let near = faired.ctrl.cells().iter().zip(&smooth).map(|(a, b)| dist(a, b)).fold(0.0, f64::max);
+        eprintln!("5 × 5 quadratic net: faired to {near:e} mm, energy {:e} → {:e}", faired.report.energy_before, faired.report.energy_after);
         assert!(near < 1e-6 && faired.report.energy_after < 1e-9 * faired.report.energy_before);
         for j in 0..cv {
             for i in 0..cu {
                 if i == 0 || i + 1 == cu || j == 0 || j + 1 == cv {
-                    assert_eq!(
-                        faired.ctrl.get(i, j),
-                        Some(&rough[j * cu + i]),
-                        "({i}, {j}) is on the boundary and moved"
-                    );
+                    assert_eq!(faired.ctrl.get(i, j), Some(&rough[j * cu + i]), "({i}, {j}) is on the boundary and moved");
                 }
             }
         }
@@ -1955,20 +1411,9 @@ mod tests {
         let mut rough = smooth.clone();
         rough[3][1] += 3.0;
         rough[4][2] -= 2.0;
-        let faired = fair_curve(
-            5,
-            &knots,
-            &rough,
-            &FairOptions::new(1.0, 8, false, 100.0).unwrap(),
-        )
-        .unwrap();
-        let near = (1..smooth.len() - 1)
-            .map(|i| dist(&faired.ctrl[i], &smooth[i]))
-            .fold(0.0, f64::max);
-        eprintln!(
-            "quintic curve: faired to {near:e} mm, energy {:e} → {:e}",
-            faired.report.energy_before, faired.report.energy_after
-        );
+        let faired = fair_curve(5, &knots, &rough, &FairOptions::new(1.0, 8, false, 100.0).unwrap()).unwrap();
+        let near = (1..smooth.len() - 1).map(|i| dist(&faired.ctrl[i], &smooth[i])).fold(0.0, f64::max);
+        eprintln!("quintic curve: faired to {near:e} mm, energy {:e} → {:e}", faired.report.energy_before, faired.report.energy_after);
         assert!(near < 1e-6 && faired.report.energy_after < 1e-9 * faired.report.energy_before);
         assert_eq!(faired.ctrl[0], rough[0]);
         assert_eq!(faired.ctrl[rough.len() - 1], rough[rough.len() - 1]);
@@ -1980,46 +1425,17 @@ mod tests {
     fn sheet(ku: &[f64], kv: &[f64], net: &[[f64; 3]]) -> Body {
         let (cu, cv) = (ku.len() - 4, kv.len() - 4);
         assert_eq!(net.len(), cu * cv, "the net does not fit the knots");
-        let rows: Vec<Vec<mt::Point3>> = (0..cu)
-            .map(|i| {
-                (0..cv)
-                    .map(|j| {
-                        mt::Point3::new(net[j * cu + i][0], net[j * cu + i][1], net[j * cu + i][2])
-                    })
-                    .collect()
-            })
-            .collect();
-        let bsp = mt::BSplineSurface::try_new(
-            (
-                mt::KnotVec::from(ku.to_vec()),
-                mt::KnotVec::from(kv.to_vec()),
-            ),
-            rows,
-        )
-        .unwrap();
+        let rows: Vec<Vec<mt::Point3>> =
+            (0..cu).map(|i| (0..cv).map(|j| mt::Point3::new(net[j * cu + i][0], net[j * cu + i][1], net[j * cu + i][2])).collect()).collect();
+        let bsp = mt::BSplineSurface::try_new((mt::KnotVec::from(ku.to_vec()), mt::KnotVec::from(kv.to_vec())), rows).unwrap();
         let corner = |i: usize, j: usize| {
             let c = net[j * cu + i];
             mt::Vertex::new(mt::Point3::new(c[0], c[1], c[2]))
         };
-        let v = [
-            corner(0, 0),
-            corner(cu - 1, 0),
-            corner(cu - 1, cv - 1),
-            corner(0, cv - 1),
-        ];
-        let line = |a: &mt::Vertex, b: &mt::Vertex| {
-            mt::Edge::new(a, b, mt::Curve::Line(mt::Line(a.point(), b.point())))
-        };
-        let wire: mt::Wire = vec![
-            line(&v[0], &v[1]),
-            line(&v[1], &v[2]),
-            line(&v[2], &v[3]),
-            line(&v[3], &v[0]),
-        ]
-        .into();
-        crate::surfaces::surface_body(vec![
-            mt::Face::try_new(vec![wire], mt::Surface::BSplineSurface(bsp)).unwrap(),
-        ])
+        let v = [corner(0, 0), corner(cu - 1, 0), corner(cu - 1, cv - 1), corner(0, cv - 1)];
+        let line = |a: &mt::Vertex, b: &mt::Vertex| mt::Edge::new(a, b, mt::Curve::Line(mt::Line(a.point(), b.point())));
+        let wire: mt::Wire = vec![line(&v[0], &v[1]), line(&v[1], &v[2]), line(&v[2], &v[3]), line(&v[3], &v[0])].into();
+        crate::surfaces::surface_body(vec![mt::Face::try_new(vec![wire], mt::Surface::BSplineSurface(bsp)).unwrap()])
     }
 
     #[test]
@@ -2028,34 +1444,18 @@ mod tests {
         // edge, vertex or neighbouring face of the body, and must leave a history saying so.
         let (ku, kv) = (clamped(3, 3), clamped(3, 3));
         let (cu, cv) = (ku.len() - 4, kv.len() - 4);
-        let smooth = planar_net(
-            &ku,
-            &kv,
-            [3, 3],
-            [0.0, 0.0, 0.0],
-            [20.0, 0.0, 0.0],
-            [0.0, 15.0, 0.0],
-        );
+        let smooth = planar_net(&ku, &kv, [3, 3], [0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [0.0, 15.0, 0.0]);
         let mut rough = smooth.clone();
         for &(i, j, d) in &[(2usize, 2usize, 3.0), (3, 3, -2.0), (2, 3, 1.5)] {
             rough[j * cu + i][2] += d;
         }
         let body = sheet(&ku, &kv, &rough);
-        let before: Vec<_> = body
-            .solid
-            .face_iter()
-            .flat_map(|f| f.absolute_boundaries().iter())
-            .flat_map(|w| w.edge_iter().map(|e| e.id()))
-            .collect();
+        let before: Vec<_> =
+            body.solid.face_iter().flat_map(|f| f.absolute_boundaries().iter()).flat_map(|w| w.edge_iter().map(|e| e.id())).collect();
         assert!(!before.is_empty());
-        let (faired, report) =
-            fair_faces(&body, &[0], &FairOptions::new(1.0, 6, false, 50.0).unwrap()).unwrap();
-        let after: Vec<_> = faired
-            .solid
-            .face_iter()
-            .flat_map(|f| f.absolute_boundaries().iter())
-            .flat_map(|w| w.edge_iter().map(|e| e.id()))
-            .collect();
+        let (faired, report) = fair_faces(&body, &[0], &FairOptions::new(1.0, 6, false, 50.0).unwrap()).unwrap();
+        let after: Vec<_> =
+            faired.solid.face_iter().flat_map(|f| f.absolute_boundaries().iter()).flat_map(|w| w.edge_iter().map(|e| e.id())).collect();
         eprintln!(
             "face: energy {:e} → {:e} in {} steps, movement {:e} mm, {} faces, history {}",
             report.energy_before,
@@ -2065,30 +1465,16 @@ mod tests {
             faired.face_count(),
             faired.history().is_some()
         );
-        assert_eq!(
-            before, after,
-            "the body's edges must be the very ones it had"
-        );
+        assert_eq!(before, after, "the body's edges must be the very ones it had");
         assert_eq!(faired.face_count(), 1);
-        assert!(
-            faired.history().is_some(),
-            "the face came from the one it was faired from"
-        );
+        assert!(faired.history().is_some(), "the face came from the one it was faired from");
         assert!(report.energy_after < 1e-9 * report.energy_before);
         // The face's own surface is back on the plane, boundary rows bit for bit as they were.
-        let Some(mt::Surface::BSplineSurface(s)) =
-            faired.solid.face_iter().next().map(|f| f.surface())
-        else {
-            panic!("a B-spline face")
-        };
+        let Some(mt::Surface::BSplineSurface(s)) = faired.solid.face_iter().next().map(|f| f.surface()) else { panic!("a B-spline face") };
         for j in 0..cv {
             for i in 0..cu {
                 let p = s.control_points()[i][j];
-                let want = if i == 0 || i + 1 == cu || j == 0 || j + 1 == cv {
-                    rough[j * cu + i]
-                } else {
-                    smooth[j * cu + i]
-                };
+                let want = if i == 0 || i + 1 == cu || j == 0 || j + 1 == cv { rough[j * cu + i] } else { smooth[j * cu + i] };
                 assert!(dist(&[p.x, p.y, p.z], &want) < 1e-6, "({i}, {j})");
             }
         }
@@ -2097,63 +1483,26 @@ mod tests {
         // solid of the same shape.
         let solid = crate::thicken(&body, 2.0, false).unwrap();
         assert!(!solid.is_surface());
-        let top = (0..solid.face_count()).find(|&i| {
-            matches!(
-                solid.solid.face_iter().nth(i).map(|f| f.surface()),
-                Some(mt::Surface::BSplineSurface(_))
-            )
-        });
-        let Some(top) = top else {
-            panic!("the thickened sheet keeps its B-spline face")
-        };
-        let edges: Vec<_> = solid
-            .solid
-            .face_iter()
-            .flat_map(|f| f.absolute_boundaries().iter())
-            .flat_map(|w| w.edge_iter().map(|e| e.id()))
-            .collect();
-        let (faired, report) = fair_faces(
-            &solid,
-            &[top],
-            &FairOptions::new(1.0, 6, false, 0.5).unwrap(),
-        )
-        .unwrap();
-        eprintln!(
-            "thickened solid: energy {:e} → {:e}, movement {:e} mm",
-            report.energy_before, report.energy_after, report.movement
-        );
-        assert!(
-            !faired.is_surface()
-                && faired.face_count() == solid.face_count()
-                && faired.shell_count() == solid.shell_count()
-        );
+        let top =
+            (0..solid.face_count()).find(|&i| matches!(solid.solid.face_iter().nth(i).map(|f| f.surface()), Some(mt::Surface::BSplineSurface(_))));
+        let Some(top) = top else { panic!("the thickened sheet keeps its B-spline face") };
+        let edges: Vec<_> =
+            solid.solid.face_iter().flat_map(|f| f.absolute_boundaries().iter()).flat_map(|w| w.edge_iter().map(|e| e.id())).collect();
+        let (faired, report) = fair_faces(&solid, &[top], &FairOptions::new(1.0, 6, false, 0.5).unwrap()).unwrap();
+        eprintln!("thickened solid: energy {:e} → {:e}, movement {:e} mm", report.energy_before, report.energy_after, report.movement);
+        assert!(!faired.is_surface() && faired.face_count() == solid.face_count() && faired.shell_count() == solid.shell_count());
         assert_eq!(
-            faired
-                .solid
-                .face_iter()
-                .flat_map(|f| f.absolute_boundaries().iter())
-                .flat_map(|w| w.edge_iter().map(|e| e.id()))
-                .collect::<Vec<_>>(),
+            faired.solid.face_iter().flat_map(|f| f.absolute_boundaries().iter()).flat_map(|w| w.edge_iter().map(|e| e.id())).collect::<Vec<_>>(),
             edges
         );
         assert!(report.energy_after < report.energy_before);
         // A face with no control points to fair is refused, by name.
         let cube = crate::box_solid(Vec3::ZERO, Vec3::new(10.0, 10.0, 10.0)).unwrap();
-        let refused =
-            fair_faces(&cube, &[0], &FairOptions::new(1.0, 1, false, 1.0).unwrap()).unwrap_err();
+        let refused = fair_faces(&cube, &[0], &FairOptions::new(1.0, 1, false, 1.0).unwrap()).unwrap_err();
         eprintln!("cube face: {refused}");
-        assert!(
-            refused.to_string().contains("not a B-spline face"),
-            "{refused}"
-        );
-        assert!(
-            fair_faces(&body, &[7], &FairOptions::new(1.0, 1, false, 1.0).unwrap()).is_err(),
-            "no such face"
-        );
-        assert!(
-            fair_faces(&body, &[], &FairOptions::new(1.0, 1, false, 1.0).unwrap()).is_err(),
-            "no face picked"
-        );
+        assert!(refused.to_string().contains("not a B-spline face"), "{refused}");
+        assert!(fair_faces(&body, &[7], &FairOptions::new(1.0, 1, false, 1.0).unwrap()).is_err(), "no such face");
+        assert!(fair_faces(&body, &[], &FairOptions::new(1.0, 1, false, 1.0).unwrap()).is_err(), "no face picked");
     }
 
     #[test]
@@ -2166,18 +1515,11 @@ mod tests {
         let faired = fair_curve(3, &knots, &smooth, &opts).unwrap();
         eprintln!(
             "already fair: energy {:e} → {:e}, {} steps, {:e} mm",
-            faired.report.energy_before,
-            faired.report.energy_after,
-            faired.report.steps,
-            faired.report.movement
+            faired.report.energy_before, faired.report.energy_after, faired.report.steps, faired.report.movement
         );
         assert!(faired.report.energy_after <= faired.report.energy_before);
         assert!(faired.report.energy_after >= 0.0);
-        assert!(
-            faired.report.movement < 1e-9,
-            "{:e}",
-            faired.report.movement
-        );
+        assert!(faired.report.movement < 1e-9, "{:e}", faired.report.movement);
         for (i, want) in smooth.iter().enumerate() {
             assert!(dist(&faired.ctrl[i], want) < 1e-9, "control point {i}");
         }
