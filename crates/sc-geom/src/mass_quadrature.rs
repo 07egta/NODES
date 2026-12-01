@@ -208,7 +208,6 @@ mod tests {
             let area = surface_area(&s, 1e-10, 1e-10)?;
             assert!((area.area - expected_area).abs() < 1e-12, "offset {origin:?}: {area:?}");
             assert!(area.evaluations < 5000, "offset {origin:?}: {area:?}");
-            eprintln!("offset {origin:?}: {area:?}");
         }
         Ok(())
     }
