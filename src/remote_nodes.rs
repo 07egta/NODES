@@ -94,6 +94,51 @@ pub fn sources(graph: &Graph) -> BTreeMap<NodeId, NodeId> {
         .collect()
 }
 
+/// Failed dependencies that the canvas should attribute to a live remote link.
+/// Index relevant sender names once; duplicate senders count even if disabled
+/// or fixed, exactly as in `sender_of`.
+pub fn failed_live_inputs(
+    graph: &Graph,
+    is_failed: &dyn Fn(NodeId) -> bool,
+) -> BTreeMap<NodeId, NodeId> {
+    let receivers: Vec<_> = graph
+        .nodes
+        .iter()
+        .filter(|node| {
+            node.kind == NodeKind::RemoteReceive
+                && !node.off
+                && node.baked.is_none()
+                && !node.script.trim().is_empty()
+                && is_failed(node.id)
+        })
+        .collect();
+    if receivers.is_empty() {
+        return BTreeMap::new();
+    }
+    let names: std::collections::BTreeSet<_> =
+        receivers.iter().map(|node| node.script.as_str()).collect();
+    let mut unique: BTreeMap<&str, Option<&Node>> = BTreeMap::new();
+    for node in &graph.nodes {
+        if node.kind == NodeKind::RemoteSend && names.contains(node.script.as_str()) {
+            unique
+                .entry(node.script.as_str())
+                .and_modify(|sender| *sender = None)
+                .or_insert(Some(node));
+        }
+    }
+    receivers
+        .into_iter()
+        .filter_map(|node| {
+            let sender = unique.get(node.script.as_str()).copied().flatten()?;
+            if sender.off || sender.baked.is_some() {
+                return None;
+            }
+            let source = published_source(sender)?;
+            (source != node.id && is_failed(source)).then_some((node.id, source))
+        })
+        .collect()
+}
+
 /// Cache-key text: the name, plus the wiring state that the node's own inputs do not show
 /// (sender count for a sender, sender disabled flag or error for a receiver).
 pub fn key_extra(graph: &Graph, node: &Node) -> String {

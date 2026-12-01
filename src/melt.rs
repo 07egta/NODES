@@ -8,6 +8,7 @@ use eframe::egui::{
     StrokeKind, Ui,
 };
 use nodes::model::{DataType, Graph, NodeId};
+use std::collections::BTreeMap;
 
 /// Port outline per data type, so the type is readable without colour alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,11 +87,12 @@ pub fn wire_width(selected: bool) -> f32 {
     if selected { 3.2 } else { 1.8 }
 }
 
-/// Only connected, declared inputs can explain why a node is blocked.
+/// A node is blocked by its real, active wired or named dependency.
 pub fn failed_input(
     graph: &Graph,
     node: &nodes::model::Node,
     is_failed: &dyn Fn(NodeId) -> bool,
+    remote_inputs: &BTreeMap<NodeId, NodeId>,
 ) -> Option<NodeId> {
     if node.off || node.baked.is_some() {
         return None;
@@ -102,17 +104,23 @@ pub fn failed_input(
         .take(nodes::cluster::real_input_count(graph, node))
         .filter_map(|spec| node.inputs.get(spec.key).copied())
         .find(|&source| source != node.id && is_failed(source))
+        .or_else(|| remote_inputs.get(&node.id).copied())
 }
 
 /// Follows failed inputs upstream until a node whose own inputs are all fine: the root cause.
 /// Bounded, so a malformed graph cannot loop.
-pub fn root_cause(graph: &Graph, is_failed: &dyn Fn(NodeId) -> bool, start: NodeId) -> NodeId {
+pub fn root_cause(
+    graph: &Graph,
+    is_failed: &dyn Fn(NodeId) -> bool,
+    remote_inputs: &BTreeMap<NodeId, NodeId>,
+    start: NodeId,
+) -> NodeId {
     let mut current = start;
     for _ in 0..256 {
         let Some(node) = graph.node(current) else {
             return current;
         };
-        match failed_input(graph, node, is_failed) {
+        match failed_input(graph, node, is_failed, remote_inputs) {
             Some(next) => current = next,
             _ => return current,
         }
@@ -432,9 +440,9 @@ mod tests {
         graph.connect(a, b, "value").unwrap();
         graph.connect(b, c, "value").unwrap();
         let failed = |id: NodeId| id == a || id == b || id == c;
-        assert_eq!(root_cause(&graph, &failed, c), a);
+        assert_eq!(root_cause(&graph, &failed, &BTreeMap::new(), c), a);
         let only_c = |id: NodeId| id == c;
-        assert_eq!(root_cause(&graph, &only_c, c), c);
+        assert_eq!(root_cause(&graph, &only_c, &BTreeMap::new(), c), c);
     }
 
     #[test]
@@ -448,20 +456,123 @@ mod tests {
             .inputs
             .insert("unused".into(), source);
         assert_eq!(
-            failed_input(&graph, graph.node(target).unwrap(), &|_| true),
+            failed_input(
+                &graph,
+                graph.node(target).unwrap(),
+                &|_| true,
+                &BTreeMap::new()
+            ),
             None
         );
         graph.node_mut(target).unwrap().inputs.remove("unused");
         graph.connect(source, target, "value").unwrap();
         assert_eq!(
-            failed_input(&graph, graph.node(target).unwrap(), &|_| true),
+            failed_input(
+                &graph,
+                graph.node(target).unwrap(),
+                &|_| true,
+                &BTreeMap::new()
+            ),
             Some(source)
         );
         graph.node_mut(target).unwrap().off = true;
         assert_eq!(
-            failed_input(&graph, graph.node(target).unwrap(), &|_| true),
+            failed_input(
+                &graph,
+                graph.node(target).unwrap(),
+                &|_| true,
+                &BTreeMap::new()
+            ),
             None
         );
+    }
+
+    fn remote_failure_graph() -> (Graph, NodeId, NodeId, NodeId, NodeId) {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Divide, [0., 0.]).unwrap();
+        let sender = graph.add(NodeKind::RemoteSend, [200., 0.]).unwrap();
+        let receiver = graph.add(NodeKind::RemoteReceive, [400., 0.]).unwrap();
+        let downstream = graph.add(NodeKind::Add, [600., 0.]).unwrap();
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("b".into(), 0.);
+        for id in [sender, receiver] {
+            graph.node_mut(id).unwrap().script = "測定".into();
+        }
+        graph.connect(source, sender, "value").unwrap();
+        graph.connect(receiver, downstream, "a").unwrap();
+        (graph, source, sender, receiver, downstream)
+    }
+
+    #[test]
+    fn live_remote_failure_leads_to_its_real_failed_source() {
+        let (graph, source, sender, receiver, downstream) = remote_failure_graph();
+        let eval = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
+        let failed = |id| eval.outputs.get(&id).is_some_and(Result::is_err);
+        assert!(
+            [source, sender, receiver, downstream]
+                .into_iter()
+                .all(failed)
+        );
+        let remote = nodes::remote_nodes::failed_live_inputs(&graph, &failed);
+        assert_eq!(remote, BTreeMap::from([(receiver, source)]));
+        assert_eq!(
+            failed_input(&graph, graph.node(receiver).unwrap(), &failed, &remote),
+            Some(source)
+        );
+        assert_eq!(root_cause(&graph, &failed, &remote, downstream), source);
+    }
+
+    #[test]
+    fn remote_input_diagnostics_do_not_reclassify_local_or_fixed_states() {
+        use nodes::model::{Tree, Value};
+        let (base, source, sender, receiver, _) = remote_failure_graph();
+        for mode in [
+            "blank",
+            "missing",
+            "duplicate",
+            "no input",
+            "disabled",
+            "fixed sender",
+            "fixed receiver",
+        ] {
+            let mut graph = base.clone();
+            match mode {
+                "blank" => graph.node_mut(receiver).unwrap().script.clear(),
+                "missing" => graph.node_mut(receiver).unwrap().script = "別".into(),
+                "duplicate" => {
+                    let duplicate = graph.add(NodeKind::RemoteSend, [200., 100.]).unwrap();
+                    let node = graph.node_mut(duplicate).unwrap();
+                    node.script = "測定".into();
+                    // It still makes the name ambiguous even though it is disabled.
+                    node.off = true;
+                }
+                "no input" => graph.disconnect(sender, "value"),
+                "disabled" => graph.node_mut(sender).unwrap().off = true,
+                "fixed sender" => graph
+                    .bake_node(sender, &Tree::single(Value::Number(7.)))
+                    .unwrap(),
+                "fixed receiver" => graph
+                    .bake_node(receiver, &Tree::single(Value::Number(7.)))
+                    .unwrap(),
+                _ => unreachable!(),
+            }
+            let eval = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
+            let failed = |id| eval.outputs.get(&id).is_some_and(Result::is_err);
+            assert!(failed(source), "{mode}");
+            assert!(
+                nodes::remote_nodes::failed_live_inputs(&graph, &failed).is_empty(),
+                "{mode}"
+            );
+            let state = &eval.outputs[&receiver];
+            if matches!(mode, "disabled" | "fixed sender" | "fixed receiver") {
+                assert!(state.is_ok(), "{mode}: {state:?}");
+            } else {
+                assert!(state.is_err(), "{mode}: {state:?}");
+            }
+        }
     }
 
     #[test]
