@@ -135,3 +135,8 @@
 
 - [#618](https://github.com/07egta/NODES/pull/618) は、固定したクラスタを保存して開き直しても二つのデータ枝を維持。固定解除すると入力の変更が反映される。[#619](https://github.com/07egta/NODES/pull/619) は、0.001 mm 離れたメッシュの辺を、三角形の並びに左右されず距離で選ぶ。main `98841d3` にこの2件だけを合わせたソースツリー `882db964e34aad4f29d0f74716be1187bdd88bf1` で、実アプリの Rust ライブラリをビルドして保存グラフ回帰2件成功・失敗0。
 - [#617](https://github.com/07egta/NODES/pull/617) はマウスを離した位置で 3D ビューの対象を選ぶ。1フレームに複数のボタン解放が混在する場合は従来の位置解決を維持。対象 egui テスト4件成功。3件ともドラフトで、GitHub の Linux・Windows チェックは未完了。
+
+### 08:18 JST: 最近点の同距離判定と統合確認
+
+- [#448](https://github.com/07egta/NODES/pull/448) は、同距離の点で入力順が守られない例を保存済みグラフで再現。現行の修正先端は `7aeda461a7b4b592715134625937efd9d2cd40f1`。同距離では先頭を選び、異なる距離は極端な座標範囲でも区別する。main `f730fae` に合わせたローカルソースで Data Tree 条件と保存・再読込の45件成功。厳密な距離の比較用517例も成功。さらに後の main 変更はアプリと別のメッシュ処理に限られることを確認したが、[正式 Check](https://github.com/07egta/NODES/actions/runs/46768353009) は未完了のため保留を維持。
+- [#450](https://github.com/07egta/NODES/pull/450) の未接続初期値の表示、[#482](https://github.com/07egta/NODES/pull/482) の Shift+Tab、[#484](https://github.com/07egta/NODES/pull/484) の SubD 反転と [#488](https://github.com/07egta/NODES/pull/488) のレイ方向拡大時の安定性は main への反映を確認。新しい main の Windows 実機・配布物は未確認。次は #448 の正確な候補の正式チェックと、#31/#72 の未完了の受け入れ条件を確認する。
