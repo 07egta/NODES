@@ -982,6 +982,11 @@ pub fn torus(major: f64, minor: f64, stop: Stop) -> R<BrepValue> {
             "トーラスは大半径を小半径より十分大きくし、外半径を座標上限以下にしてください。".into(),
         );
     }
+    // A hair-thin ring (ratio in the thousands) tessellates into enormous meshes and makes
+    // later exact operations run for minutes.
+    if major > minor * 1000. {
+        return Err("トーラスの大半径は小半径の 1000 倍以下にしてください。".into());
+    }
     let body = kernel("トーラス", stop, || sk::torus(Vec3::ZERO, major, minor))?;
     brep(body, stop)
 }
