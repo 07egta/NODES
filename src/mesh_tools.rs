@@ -864,9 +864,9 @@ pub fn fill_holes(m: &Mesh, max_edges: usize, stop: Stop) -> Result<Mesh, String
 
 // ---------------------------------------------------------------- offset and thickening
 
-// Test the signed projected area throughout the straight motion of each face.
-// The area is quadratic, so an interior minimum can reveal a collapse even
-// when both endpoint faces have the original orientation.
+// The face normal is quadratic throughout a linear vertex motion. Check the
+// 3D area at its projected zeroes and minimum, so rotating through an
+// orthogonal normal does not count as a collapse.
 pub(crate) fn check_offset_sweep(m: &Mesh, moved: &[P], stop: Stop) -> Result<(), String> {
     for (i, face) in m.triangles.iter().enumerate() {
         tick(i, stop)?;
@@ -874,31 +874,67 @@ pub(crate) fn check_offset_sweep(m: &Mesh, moved: &[P], stop: Stop) -> Result<()
         let [p, q, r] = face.map(|v| moved[v as usize]);
         let (u, v) = (sub(b, a), sub(c, a));
         let (end_u, end_v) = (sub(q, p), sub(r, p));
-        let (du, dv) = (sub(end_u, u), sub(end_v, v));
-        let n = cross(u, v);
-        let area_squared = dot(n, n);
-        let linear = dot(n, add(cross(du, v), cross(u, dv))) / area_squared;
-        let quadratic = dot(n, cross(du, dv)) / area_squared;
-        let end = dot(n, cross(end_u, end_v)) / area_squared;
-        let min_at = -(linear / 2.) / quadratic;
-        let minimum = if quadratic > 0. && (0.0..1.0).contains(&min_at) {
-            end.min(quadratic.mul_add(min_at, linear).mul_add(min_at, 1.))
-        } else {
-            end
-        };
-        if !(area_squared > 0.
-            && area_squared.is_finite()
-            && linear.is_finite()
-            && quadratic.is_finite()
-            && end.is_finite()
-            && minimum > 1e-10)
-        {
+        if face_collapses_during_offset(u, v, end_u, end_v) {
             return Err(format!(
-                "面 {i} のオフセット途中で投影面積が消失または反転する可能性があります。距離・厚みを小さくしてください。"
+                "面 {i} のオフセット途中に面積が消失する可能性があります。距離・厚みを小さくしてください。"
             ));
         }
     }
     Ok(())
+}
+
+fn face_collapses_during_offset(u: P, v: P, end_u: P, end_v: P) -> bool {
+    let start = cross(u, v);
+    let end = cross(end_u, end_v);
+    let area_squared = dot(start, start);
+    let end_squared = dot(end, end);
+    let threshold = area_squared * 1e-20;
+    if !(area_squared > 0. && area_squared.is_finite() && end_squared.is_finite())
+        || end_squared <= threshold
+    {
+        return true;
+    }
+
+    let (du, dv) = (sub(end_u, u), sub(end_v, v));
+    let linear = dot(start, add(cross(du, v), cross(u, dv))) / area_squared;
+    let quadratic = dot(start, cross(du, dv)) / area_squared;
+    if !(linear.is_finite() && quadratic.is_finite()) {
+        return true;
+    }
+
+    let end_projection = dot(start, end) / area_squared;
+    let minimum_at = -(linear / 2.) / quadratic;
+    let interior_minimum = quadratic > 0. && minimum_at > 0. && minimum_at < 1.;
+    if end_projection > 1e-10
+        && (!interior_minimum
+            || quadratic
+                .mul_add(minimum_at, linear)
+                .mul_add(minimum_at, 1.)
+                > 1e-10)
+    {
+        return false;
+    }
+
+    // Scale the coefficients before solving 1 + linear*t + quadratic*t².
+    // Using both forms of the roots avoids cancellation in the smaller root.
+    let roots = if quadratic == 0. {
+        [-1. / linear, f64::NAN]
+    } else {
+        let scale = linear.abs().max(quadratic.abs()).max(1.);
+        let (a, b, c) = (quadratic / scale, linear / scale, 1. / scale);
+        let discriminant = b.mul_add(b, -4. * a * c);
+        let numerator = -0.5 * (b + discriminant.sqrt().copysign(b));
+        [numerator / a, c / numerator]
+    };
+    [roots[0], roots[1], minimum_at].into_iter().any(|t| {
+        if !(t > 0. && t < 1.) {
+            return false;
+        }
+        let at_u = std::array::from_fn(|i| du[i].mul_add(t, u[i]));
+        let at_v = std::array::from_fn(|i| dv[i].mul_add(t, v[i]));
+        let normal = cross(at_u, at_v);
+        dot(normal, normal) <= threshold
+    })
 }
 
 pub(crate) fn check_offset_source(m: &Mesh, stop: Stop) -> Result<(), String> {
@@ -1238,13 +1274,23 @@ mod tests {
         assert!(
             offset(&tetrahedron, through_centre, GO)
                 .unwrap_err()
-                .contains("投影面積")
+                .contains("面積が消失")
         );
         assert!(
             thicken(&tetrahedron, 0., through_centre, GO)
                 .unwrap_err()
-                .contains("投影面積")
+                .contains("面積が消失")
         );
+    }
+
+    #[test]
+    fn a_face_can_rotate_without_collapsing() {
+        assert!(!face_collapses_during_offset(
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [1., 0., 0.],
+            [0., -1., 1.],
+        ));
     }
 
     #[test]

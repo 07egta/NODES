@@ -272,7 +272,8 @@ fn parse_ascii_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, Stri
 
 /// Parses OBJ `v` and `f` lines only. Simple planar polygons are ear-clipped with
 /// their original winding; self-crossing, nonplanar and degenerate faces fail.
-/// Negative indices count back from the last vertex defined so far. Other lines
+/// Negative indices count back from the last vertex defined so far. A trailing
+/// backslash continues a statement on the next physical line. Other statements
 /// (vt, vn, g, usemtl...) are ignored. Holes in a single face are unsupported.
 pub fn parse_obj(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
     parse_obj_with_budget(bytes, cancel, MAX_OBJ_PREDICATES)
@@ -291,23 +292,34 @@ fn parse_obj_with_budget(
     let text = text.trim_start_matches('\u{feff}');
     let mut raw: Vec<[f64; 3]> = Vec::new();
     let mut builder = Builder::default();
-    for (line_no, line) in text.lines().enumerate() {
+    let mut lines = text.lines().enumerate();
+    while let Some((line_no, line)) = lines.next() {
         if line_no % CHECK_INTERVAL == 0 {
             cancelled(cancel)?;
         }
-        // OBJ allows `#` comments, also after the data on the same line.
-        let line = line.split('#').next().unwrap_or("");
-        let mut words = line.split_whitespace();
-        match words.next() {
+        let (words, continued) = obj_fragment(line);
+        let mut statement = ObjStatement {
+            lines: &mut lines,
+            words,
+            continued,
+            line_no,
+            cancel,
+        };
+        match statement.next_word()? {
             Some("v") => {
                 if raw.len() >= MAX_VERTICES {
                     return Err(TOO_MANY_VERTICES.into());
                 }
-                raw.push(parse_xyz(words)?);
+                let coords = [
+                    statement.next_word()?.ok_or(BAD_NUMBER)?,
+                    statement.next_word()?.ok_or(BAD_NUMBER)?,
+                    statement.next_word()?.ok_or(BAD_NUMBER)?,
+                ];
+                raw.push(parse_xyz(coords.into_iter())?);
             }
             Some("f") => {
                 let mut corners: Vec<[f64; 3]> = Vec::new();
-                for word in words {
+                while let Some(word) = statement.next_word()? {
                     if corners.len() >= crate::polygon_triangulation::MAX_POLYGON_VERTICES {
                         return Err("OBJ の1面の頂点数が上限（2048）を超えています。".into());
                     }
@@ -356,8 +368,64 @@ fn parse_obj_with_budget(
             }
             _ => {}
         }
+        // Ignore the rest of unsupported statements and optional vertex data,
+        // but consume their continuations rather than treating them as geometry.
+        statement.finish()?;
     }
     builder.finish()
+}
+
+fn obj_fragment(line: &str) -> (std::str::SplitWhitespace<'_>, bool) {
+    // A backslash in a comment is literal, not a continuation.
+    let text = line.split('#').next().unwrap_or("").trim_end();
+    match text.strip_suffix('\\') {
+        Some(prefix) => (prefix.split_whitespace(), true),
+        None => (text.split_whitespace(), false),
+    }
+}
+
+/// Stream one logical record without copying or allocating a joined line.
+struct ObjStatement<'text, 'reader> {
+    lines: &'reader mut std::iter::Enumerate<std::str::Lines<'text>>,
+    words: std::str::SplitWhitespace<'text>,
+    continued: bool,
+    line_no: usize,
+    cancel: &'reader dyn Fn() -> bool,
+}
+
+impl<'text> ObjStatement<'text, '_> {
+    fn next_fragment(&mut self) -> Result<(), String> {
+        let (line_no, line) = self.lines.next().ok_or_else(|| {
+            format!(
+                "OBJ の {} 行目: 継続行の途中でファイルが終わっています。",
+                self.line_no + 1
+            )
+        })?;
+        if line_no % CHECK_INTERVAL == 0 {
+            cancelled(self.cancel)?;
+        }
+        (self.words, self.continued) = obj_fragment(line);
+        Ok(())
+    }
+
+    fn next_word(&mut self) -> Result<Option<&'text str>, String> {
+        loop {
+            if let Some(word) = self.words.next() {
+                return Ok(Some(word));
+            }
+            if !self.continued {
+                return Ok(None);
+            }
+            self.next_fragment()?;
+        }
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        while self.continued {
+            self.next_fragment()?;
+        }
+        Ok(())
+    }
 }
 
 /// Three finite numbers from the words after a `vertex` or `v` keyword.

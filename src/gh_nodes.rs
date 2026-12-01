@@ -207,7 +207,7 @@ static GRAPH_PROFILE: NodeSpec = NodeSpec {
 static SHELL: NodeSpec = NodeSpec {
     label: "厚みをつける",
     category: "変形",
-    description: "メッシュを内側へずらし、縁をつないで閉じた壁を作ります。面の反転や自己接触の候補が見つかるとエラーを返します。",
+    description: "メッシュを内側へずらし、縁をつないで閉じた壁を作ります。面がつぶれる可能性や自己接触の候補が見つかるとエラーを返します。",
     keywords: "shell thicken offset wall solid print 厚み 肉厚 壁 オフセット 印刷",
     inputs: &[
         g("geometry", "メッシュ", DataType::Mesh),
@@ -844,7 +844,7 @@ fn graph_profile(
 
 /// Offsets the surface inwards (against the face normals) by `thickness`, keeps the
 /// original as the outside and stitches every open edge with a rim. The offset
-/// is approximate and checked for projected collapse and nonadjacent contacts.
+/// is approximate and checked for face collapse and nonadjacent contacts.
 pub fn shell(m: &Mesh, thickness: f64, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
     if !(thickness.is_finite() && thickness > 0.) {
         return Err("厚みは 0 より大きくしてください。".into());
