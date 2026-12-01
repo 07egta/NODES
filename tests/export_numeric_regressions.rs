@@ -153,7 +153,7 @@ fn binary_stl_reports_topology_after_separated_shells_round_to_contact() {
         let bytes = fs::read(&path).unwrap();
         assert_eq!(bytes.len(), 84 + 24 * 50);
         let mut edges = std::collections::BTreeMap::new();
-        for record in bytes[84..].chunks_exact(50) {
+        for record in bytes[84..].as_chunks::<50>().0 {
             let points: [[u32; 3]; 3] = std::array::from_fn(|i| {
                 std::array::from_fn(|axis| {
                     let start = 12 + i * 12 + axis * 4;
