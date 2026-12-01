@@ -131,12 +131,7 @@ struct Units {
     snap: f64,
 }
 
-const DEFAULT_UNITS: Units = Units {
-    len: 1.0,
-    ang: 1.0,
-    tol: 0.01,
-    snap: 0.01,
-};
+const DEFAULT_UNITS: Units = Units { len: 1.0, ang: 1.0, tol: 0.01, snap: 0.01 };
 
 /// Largest tolerance a file can ask for (mm), however coarse the accuracy it declares.
 const MAX_TOL: f64 = 1.0;
@@ -153,11 +148,7 @@ const SNAP_SHARE: f64 = 1e-3;
 /// export may declare 0.01 mm and join two curves 0.38 mm apart at a vertex between them).
 /// Never more than [`MAX_TOL`], so a far stray point cannot turn the check off.
 fn snap_limit(tol: f64, extent: f64) -> f64 {
-    let share = if extent.is_finite() {
-        extent * SNAP_SHARE
-    } else {
-        0.0
-    };
+    let share = if extent.is_finite() { extent * SNAP_SHARE } else { 0.0 };
     tol.max(share.min(MAX_TOL))
 }
 
@@ -224,11 +215,7 @@ fn context_units(ex: &Exchange, ctx: Option<u64>, cache: &mut HashMap<u64, Units
     let mut u = DEFAULT_UNITS;
     let mut tol_file = None;
     if let Some(e) = ex.get(id) {
-        if let Some(units) = e
-            .record("GLOBAL_UNIT_ASSIGNED_CONTEXT")
-            .and_then(|r| r.first())
-            .and_then(Param::as_list)
-        {
+        if let Some(units) = e.record("GLOBAL_UNIT_ASSIGNED_CONTEXT").and_then(|r| r.first()).and_then(Param::as_list) {
             for uid in units.iter().filter_map(Param::as_ref_id) {
                 match unit_factor(ex, uid, 0) {
                     Some(("length", f)) if f.is_finite() && f > 0.0 => u.len = f,
@@ -237,31 +224,18 @@ fn context_units(ex: &Exchange, ctx: Option<u64>, cache: &mut HashMap<u64, Units
                 }
             }
         }
-        if let Some(unc) = e
-            .record("GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT")
-            .and_then(|r| r.first())
-            .and_then(Param::as_list)
-        {
+        if let Some(unc) = e.record("GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT").and_then(|r| r.first()).and_then(Param::as_list) {
             for uid in unc.iter().filter_map(Param::as_ref_id) {
                 if let Some(m) = ex.get(uid)
                     && let Some(v) = m.params().first().and_then(Param::as_f64)
                 {
-                    let f = m
-                        .params()
-                        .get(1)
-                        .and_then(Param::as_ref_id)
-                        .and_then(|x| unit_factor(ex, x, 0))
-                        .map(|x| x.1);
+                    let f = m.params().get(1).and_then(Param::as_ref_id).and_then(|x| unit_factor(ex, x, 0)).map(|x| x.1);
                     tol_file = Some(v * f.unwrap_or(u.len));
                 }
             }
         }
     }
-    u.tol = tol_file
-        .filter(|t| t.is_finite() && *t > 0.0)
-        .map(|t| (t * 10.0).max(1e-3))
-        .unwrap_or(u.len * 1e-2)
-        .clamp(1e-4, MAX_TOL);
+    u.tol = tol_file.filter(|t| t.is_finite() && *t > 0.0).map(|t| (t * 10.0).max(1e-3)).unwrap_or(u.len * 1e-2).clamp(1e-4, MAX_TOL);
     u.snap = snap_limit(u.tol, ex.vertex_extent() * u.len);
     cache.insert(id, u);
     u
@@ -270,23 +244,14 @@ fn context_units(ex: &Exchange, ctx: Option<u64>, cache: &mut HashMap<u64, Units
 /// Items and context of a representation entity.
 fn representation(e: &Entity) -> Option<(Vec<u64>, Option<u64>)> {
     let p = if e.is_complex() {
-        e.record("REPRESENTATION").or_else(|| {
-            e.records
-                .iter()
-                .find(|r| r.name.ends_with("REPRESENTATION") && r.params.len() >= 3)
-                .map(|r| r.params.as_slice())
-        })?
+        e.record("REPRESENTATION")
+            .or_else(|| e.records.iter().find(|r| r.name.ends_with("REPRESENTATION") && r.params.len() >= 3).map(|r| r.params.as_slice()))?
     } else if e.name().ends_with("REPRESENTATION") {
         e.params()
     } else {
         return None;
     };
-    let items = p
-        .get(1)?
-        .as_list()?
-        .iter()
-        .filter_map(Param::as_ref_id)
-        .collect();
+    let items = p.get(1)?.as_list()?.iter().filter_map(Param::as_ref_id).collect();
     Some((items, p.get(2).and_then(Param::as_ref_id)))
 }
 
@@ -295,12 +260,7 @@ fn mat_mul(a: &mt::Matrix4, b: &mt::Matrix4) -> mt::Matrix4 {
 }
 
 fn to_array(m: &mt::Matrix4) -> [[f64; 4]; 4] {
-    [
-        [m.x.x, m.x.y, m.x.z, m.x.w],
-        [m.y.x, m.y.y, m.y.z, m.y.w],
-        [m.z.x, m.z.y, m.z.z, m.z.w],
-        [m.w.x, m.w.y, m.w.z, m.w.w],
-    ]
+    [[m.x.x, m.x.y, m.x.z, m.x.w], [m.y.x, m.y.y, m.y.z, m.y.w], [m.z.x, m.z.y, m.z.z, m.z.w], [m.w.x, m.w.y, m.w.z, m.w.w]]
 }
 
 /// Inverse of a rigid placement matrix (orthonormal rotation + translation).
@@ -408,11 +368,7 @@ impl Reader {
                 self.cancelled = true;
                 return true;
             }
-            w.progress(
-                "converting",
-                self.converted.min(self.solid_items),
-                self.solid_items,
-            );
+            w.progress("converting", self.converted.min(self.solid_items), self.solid_items);
         }
         false
     }
@@ -445,10 +401,7 @@ impl Reader {
                 // Only inspect shape representations, not presentation/style representations.
                 // A valid solid alongside a wireframe or another unsupported shape must not
                 // silently make the entire import appear complete.
-                if e.records
-                    .iter()
-                    .any(|record| record.name.ends_with("SHAPE_REPRESENTATION"))
-                {
+                if e.records.iter().any(|record| record.name.ends_with("SHAPE_REPRESENTATION")) {
                     for item in &r.0 {
                         let kind = ex.get(*item).map(|entity| entity.name());
                         if !matches!(
@@ -497,17 +450,13 @@ impl Reader {
                         cdsrs.push((r, d));
                     }
                 }
-                "NEXT_ASSEMBLY_USAGE_OCCURRENCE"
-                | "ASSEMBLY_COMPONENT_USAGE"
-                | "SPECIFIED_HIGHER_USAGE_OCCURRENCE" => {
+                "NEXT_ASSEMBLY_USAGE_OCCURRENCE" | "ASSEMBLY_COMPONENT_USAGE" | "SPECIFIED_HIGHER_USAGE_OCCURRENCE" => {
                     repeated = true;
                     if let (Some(a), Some(b)) = (rf(3), rf(4)) {
                         nauos.push((id, a, b));
                     }
                 }
-                "SHAPE_REPRESENTATION_RELATIONSHIP" | "REPRESENTATION_RELATIONSHIP"
-                    if !e.is_complex() =>
-                {
+                "SHAPE_REPRESENTATION_RELATIONSHIP" | "REPRESENTATION_RELATIONSHIP" if !e.is_complex() => {
                     if let (Some(a), Some(b)) = (rf(2), rf(3)) {
                         self.rep_links.entry(a).or_default().push(b);
                         self.rep_links.entry(b).or_default().push(a);
@@ -519,9 +468,7 @@ impl Reader {
                     {
                         self.colors.entry(item).or_insert(c);
                         if let Some(t) = self.find_transparency(p.get(1)) {
-                            self.opacity
-                                .entry(item)
-                                .or_insert((1.0 - t).clamp(0.0, 1.0));
+                            self.opacity.entry(item).or_insert((1.0 - t).clamp(0.0, 1.0));
                         }
                     }
                 }
@@ -529,10 +476,7 @@ impl Reader {
             }
         }
         if unsupported_items > 16 {
-            self.warn(format!(
-                "{} further unsupported or missing shape items",
-                unsupported_items - 16
-            ));
+            self.warn(format!("{} further unsupported or missing shape items", unsupported_items - 16));
         }
         for (d, r) in sdrs {
             if let Some(&pd) = pds.get(&d) {
@@ -602,11 +546,7 @@ impl Reader {
     /// First colour reachable from a style list (bounded search).
     /// SURFACE_STYLE_TRANSPARENT under a style list (0 = opaque, 1 = invisible).
     fn find_transparency(&self, styles: Option<&Param>) -> Option<f32> {
-        let mut queue: Vec<u64> = styles?
-            .as_list()?
-            .iter()
-            .filter_map(Param::as_ref_id)
-            .collect();
+        let mut queue: Vec<u64> = styles?.as_list()?.iter().filter_map(Param::as_ref_id).collect();
         let mut seen = HashSet::new();
         while let Some(id) = queue.pop() {
             if seen.len() > 64 || !seen.insert(id) {
@@ -614,12 +554,7 @@ impl Reader {
             }
             let e = self.ex.get(id)?;
             if e.name() == "SURFACE_STYLE_TRANSPARENT" {
-                return e
-                    .params()
-                    .first()
-                    .and_then(Param::as_f64)
-                    .filter(|x| x.is_finite())
-                    .map(|x| x.clamp(0.0, 1.0) as f32);
+                return e.params().first().and_then(Param::as_f64).filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 1.0) as f32);
             }
             if e.name() == "COLOUR_RGB" {
                 continue;
@@ -638,11 +573,7 @@ impl Reader {
     }
 
     fn find_colour(&self, styles: Option<&Param>) -> Option<[f32; 3]> {
-        let mut queue: Vec<u64> = styles?
-            .as_list()?
-            .iter()
-            .filter_map(Param::as_ref_id)
-            .collect();
+        let mut queue: Vec<u64> = styles?.as_list()?.iter().filter_map(Param::as_ref_id).collect();
         let mut seen = HashSet::new();
         while let Some(id) = queue.pop() {
             if seen.len() > 64 || !seen.insert(id) {
@@ -651,33 +582,25 @@ impl Reader {
             let e = self.ex.get(id)?;
             if e.name() == "COLOUR_RGB" {
                 let p = e.params();
-                let c = |i: usize| {
-                    p.get(i)
-                        .and_then(Param::as_f64)
-                        .map(|x| x.clamp(0.0, 1.0) as f32)
-                };
+                let c = |i: usize| p.get(i).and_then(Param::as_f64).map(|x| x.clamp(0.0, 1.0) as f32);
                 return Some([c(1)?, c(2)?, c(3)?]);
             }
             if e.name() == "DRAUGHTING_PRE_DEFINED_COLOUR" {
-                return Some(
-                    match e.params().first().and_then(Param::as_str).unwrap_or("") {
-                        "red" => [1.0, 0.0, 0.0],
-                        "green" => [0.0, 1.0, 0.0],
-                        "blue" => [0.0, 0.0, 1.0],
-                        "yellow" => [1.0, 1.0, 0.0],
-                        "magenta" => [1.0, 0.0, 1.0],
-                        "cyan" => [0.0, 1.0, 1.0],
-                        "black" => [0.0, 0.0, 0.0],
-                        _ => [1.0, 1.0, 1.0],
-                    },
-                );
+                return Some(match e.params().first().and_then(Param::as_str).unwrap_or("") {
+                    "red" => [1.0, 0.0, 0.0],
+                    "green" => [0.0, 1.0, 0.0],
+                    "blue" => [0.0, 0.0, 1.0],
+                    "yellow" => [1.0, 1.0, 0.0],
+                    "magenta" => [1.0, 0.0, 1.0],
+                    "cyan" => [0.0, 1.0, 1.0],
+                    "black" => [0.0, 0.0, 0.0],
+                    _ => [1.0, 1.0, 1.0],
+                });
             }
             fn walk(p: &Param, out: &mut Vec<u64>, depth: usize) {
                 match p {
                     Param::Ref(r) => out.push(*r),
-                    Param::List(v) | Param::Typed(_, v) if depth < 4 => {
-                        v.iter().for_each(|x| walk(x, out, depth + 1))
-                    }
+                    Param::List(v) | Param::Typed(_, v) if depth < 4 => v.iter().for_each(|x| walk(x, out, depth + 1)),
                     _ => {}
                 }
             }
@@ -696,26 +619,11 @@ impl Reader {
     }
 
     fn placement_matrix(&mut self, item: u64, u: Units) -> R<mt::Matrix4> {
-        let cx = Ctx {
-            ex: &self.ex,
-            len: u.len,
-            ang: u.ang,
-            tol: u.tol,
-            snap: u.snap,
-        };
+        let cx = Ctx { ex: &self.ex, len: u.len, ang: u.ang, tol: u.tol, snap: u.snap };
         let e = geom::entity(&cx, item)?;
-        if matches!(
-            e.name(),
-            "CARTESIAN_TRANSFORMATION_OPERATOR_3D"
-                | "CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM"
-        ) {
+        if matches!(e.name(), "CARTESIAN_TRANSFORMATION_OPERATOR_3D" | "CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM") {
             let p = e.params();
-            let o = geom::point(
-                &cx,
-                p.get(4)
-                    .and_then(Param::as_ref_id)
-                    .ok_or("transformation without origin")?,
-            )?;
+            let o = geom::point(&cx, p.get(4).and_then(Param::as_ref_id).ok_or("transformation without origin")?)?;
             let direction = |i: usize, fallback: mt::Vector3| -> R<mt::Vector3> {
                 match p.get(i) {
                     None | Some(Param::Null) => Ok(fallback),
@@ -726,10 +634,7 @@ impl Reader {
             let scale = |i: usize, fallback: f64| -> R<f64> {
                 match p.get(i) {
                     None | Some(Param::Null) => Ok(fallback),
-                    Some(v) => v
-                        .as_f64()
-                        .filter(|x| x.is_finite() && *x != 0.0)
-                        .ok_or_else(|| "invalid transformation scale".into()),
+                    Some(v) => v.as_f64().filter(|x| x.is_finite() && *x != 0.0).ok_or_else(|| "invalid transformation scale".into()),
                 }
             };
             let sx = scale(5, 1.0)?;
@@ -781,25 +686,12 @@ impl Reader {
             .and_then(|map| self.ex.get(map))
             .and_then(|map| map.params().get(1))
             .and_then(Param::as_ref_id);
-        mapped
-            .map(|rep| self.rep_closure(&[rep]))
-            .unwrap_or_default()
+        mapped.map(|rep| self.rep_closure(&[rep])).unwrap_or_default()
     }
 
     fn label(&self, item: u64) -> String {
-        let name = self
-            .ex
-            .get(item)
-            .and_then(|e| e.params().first())
-            .and_then(Param::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        if name.is_empty() {
-            format!("solid #{item}")
-        } else {
-            format!("solid '{name}'")
-        }
+        let name = self.ex.get(item).and_then(|e| e.params().first()).and_then(Param::as_str).unwrap_or("").trim().to_string();
+        if name.is_empty() { format!("solid #{item}") } else { format!("solid '{name}'") }
     }
 
     /// Bodies of a representation's items (following mapped items), placed by `m`.
@@ -821,29 +713,18 @@ impl Reader {
         }
         self.visits += 1;
         if self.visits > MAX_VISITS {
-            self.warn(format!(
-                "more than {MAX_VISITS} component instances: the rest are left out"
-            ));
+            self.warn(format!("more than {MAX_VISITS} component instances: the rest are left out"));
             return;
         }
         let u = self.units_of(rep);
-        let mut items = self
-            .reps
-            .get(&rep)
-            .map(|r| r.0.clone())
-            .unwrap_or_default()
-            .into_iter()
-            .peekable();
+        let mut items = self.reps.get(&rep).map(|r| r.0.clone()).unwrap_or_default().into_iter().peekable();
         while let Some(item) = items.next() {
             if self.stop() {
                 return;
             }
             let Some(e) = self.ex.get(item) else { continue };
             match e.name() {
-                "MANIFOLD_SOLID_BREP"
-                | "BREP_WITH_VOIDS"
-                | "FACETED_BREP"
-                | "SHELL_BASED_SURFACE_MODEL" => {
+                "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" | "FACETED_BREP" | "SHELL_BASED_SURFACE_MODEL" => {
                     // Only batch consecutive solids: mapped items must retain traversal and
                     // first-use unit/cache order. Bound temporary geometry independently of file size.
                     let mut batch = vec![item];
@@ -851,13 +732,7 @@ impl Reader {
                     while batch.len() < capacity
                         && items.peek().is_some_and(|id| {
                             self.ex.get(*id).is_some_and(|e| {
-                                matches!(
-                                    e.name(),
-                                    "MANIFOLD_SOLID_BREP"
-                                        | "BREP_WITH_VOIDS"
-                                        | "FACETED_BREP"
-                                        | "SHELL_BASED_SURFACE_MODEL"
-                                )
+                                matches!(e.name(), "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" | "FACETED_BREP" | "SHELL_BASED_SURFACE_MODEL")
                             })
                         })
                     {
@@ -866,30 +741,19 @@ impl Reader {
                         }
                     }
                     let id = self.batches.len();
-                    self.batches.push(Batch {
-                        m: *m,
-                        path: path.to_vec(),
-                        product: product.to_string(),
-                        instance: instance.map(str::to_string),
-                    });
+                    self.batches.push(Batch { m: *m, path: path.to_vec(), product: product.to_string(), instance: instance.map(str::to_string) });
                     for item in batch {
                         self.used_items.insert(item);
                         if !seen.insert(item) {
                             continue;
                         }
                         if self.bodies_so_far() >= MAX_BODIES {
-                            self.warn(format!(
-                                "more than {MAX_BODIES} bodies: the rest are left out"
-                            ));
+                            self.warn(format!("more than {MAX_BODIES} bodies: the rest are left out"));
                             return;
                         }
                         // The node lists the planned solid; it becomes a body index once converted.
                         out.push(self.plan.len());
-                        self.plan.push(Planned {
-                            item,
-                            units: u,
-                            batch: id,
-                        });
+                        self.plan.push(Planned { item, units: u, batch: id });
                         let uses = self.uses.entry(item).or_default();
                         *uses += 1;
                         // The indexing pass only visits each representation once per product;
@@ -904,55 +768,33 @@ impl Reader {
                         continue;
                     }
                     let p = e.params();
-                    let (Some(map), Some(target)) = (
-                        p.get(1).and_then(Param::as_ref_id),
-                        p.get(2).and_then(Param::as_ref_id),
-                    ) else {
+                    let (Some(map), Some(target)) = (p.get(1).and_then(Param::as_ref_id), p.get(2).and_then(Param::as_ref_id)) else {
                         self.warn(format!("mapped item #{item}: missing map or target"));
                         continue;
                     };
                     let Some(me) = self.ex.get(map) else {
-                        self.warn(format!(
-                            "mapped item #{item}: undefined representation map #{map}"
-                        ));
+                        self.warn(format!("mapped item #{item}: undefined representation map #{map}"));
                         continue;
                     };
-                    let (Some(origin), Some(mapped)) = (
-                        me.params().first().and_then(Param::as_ref_id),
-                        me.params().get(1).and_then(Param::as_ref_id),
-                    ) else {
-                        self.warn(format!(
-                            "mapped item #{item}: incomplete representation map #{map}"
-                        ));
+                    let (Some(origin), Some(mapped)) =
+                        (me.params().first().and_then(Param::as_ref_id), me.params().get(1).and_then(Param::as_ref_id))
+                    else {
+                        self.warn(format!("mapped item #{item}: incomplete representation map #{map}"));
                         continue;
                     };
                     if !self.reps.contains_key(&mapped) {
-                        self.warn(format!(
-                            "mapped item #{item}: missing mapped representation #{mapped}"
-                        ));
+                        self.warn(format!("mapped item #{item}: missing mapped representation #{mapped}"));
                         continue;
                     }
                     let mu = self.units_of(mapped);
-                    match (
-                        self.placement_matrix(target, u),
-                        self.placement_matrix(origin, mu),
-                    ) {
+                    match (self.placement_matrix(target, u), self.placement_matrix(origin, mu)) {
                         (Ok(t), Ok(o)) => {
                             let mm = mat_mul(m, &mat_mul(&t, &rigid_inverse(&o)));
                             // A distinct MAPPED_ITEM is a distinct placement, even when it
                             // reuses the same source representation and solid identifiers.
                             let mut mapped_seen = HashSet::new();
                             for r in self.rep_closure(&[mapped]) {
-                                self.rep_bodies(
-                                    r,
-                                    &mm,
-                                    path,
-                                    product,
-                                    instance,
-                                    out,
-                                    depth + 1,
-                                    &mut mapped_seen,
-                                );
+                                self.rep_bodies(r, &mm, path, product, instance, out, depth + 1, &mut mapped_seen);
                             }
                         }
                         (Err(e), _) | (_, Err(e)) => self.warn(format!("mapped item #{item}: {e}")),
@@ -983,8 +825,7 @@ impl Reader {
         // waits for the next one, which places the orientation its first instance found.
         let mut last = first + 1;
         if !single {
-            let mut fresh: HashSet<u64> =
-                self.plan.get(first).map(|p| p.item).into_iter().collect();
+            let mut fresh: HashSet<u64> = self.plan.get(first).map(|p| p.item).into_iter().collect();
             while let Some(p) = self.plan.get(last)
                 && last - first < MAX_WINDOW
             {
@@ -1013,17 +854,9 @@ impl Reader {
                 Some(part) => parallel::Source::Oriented(part.clone()),
                 None => parallel::Source::Item { item, units },
             };
-            let placement = self
-                .batches
-                .get(p.batch)
-                .map_or(mt::Matrix4::from_scale(1.0), |b| b.m);
+            let placement = self.batches.get(p.batch).map_or(mt::Matrix4::from_scale(1.0), |b| b.m);
             sources.push((i, item));
-            jobs.push(parallel::Job {
-                source,
-                placement,
-                check_mesh: !self.unmeshed_checked.contains(&item),
-                tol: units.tol,
-            });
+            jobs.push(parallel::Job { source, placement, check_mesh: !self.unmeshed_checked.contains(&item), tol: units.tol });
         }
         // Reading and orienting new parts is shared out between the workers.
         let prepared = parallel::bodies(&ex, &jobs, self.workers);
@@ -1032,19 +865,9 @@ impl Reader {
             let Some(batch) = self.plan.get(i).and_then(|p| self.batches.get(p.batch)) else {
                 continue;
             };
-            let (m, path, product, instance) = (
-                batch.m,
-                batch.path.clone(),
-                batch.product.clone(),
-                batch.instance.clone(),
-            );
+            let (m, path, product, instance) = (batch.m, batch.path.clone(), batch.product.clone(), batch.instance.clone());
             match made {
-                Ok(parallel::Made {
-                    body,
-                    missing,
-                    part,
-                    read,
-                }) => {
+                Ok(parallel::Made { body, missing, part, read }) => {
                     // What the read of the item found, reported once.
                     if let Some(failed) = read {
                         let label = self.label(item);
@@ -1052,23 +875,14 @@ impl Reader {
                             self.warn(format!("{label}: {f}"));
                         }
                         if !part.closed {
-                            self.warn(format!(
-                                "{label}: imported as an open body (the shell is not closed)"
-                            ));
+                            self.warn(format!("{label}: imported as an open body (the shell is not closed)"));
                         }
                     }
                     if !self.once.contains(&item) {
                         self.oriented.entry(item).or_insert_with(|| part.clone());
                     }
-                    let (closed, file_faces, face_origin) =
-                        (part.closed, part.file_faces, part.face_origin.clone());
-                    let own = e
-                        .params()
-                        .first()
-                        .and_then(Param::as_str)
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
+                    let (closed, file_faces, face_origin) = (part.closed, part.file_faces, part.face_origin.clone());
+                    let own = e.params().first().and_then(Param::as_str).unwrap_or("").trim().to_string();
                     let name = if own.is_empty() { product.clone() } else { own };
                     // Faces the mesher gives up on (or that the budget cut short) are reported.
                     if self.unmeshed_checked.insert(item) && missing > 0 {
@@ -1084,37 +898,20 @@ impl Reader {
                         .enumerate()
                         .filter_map(|(i, f)| {
                             let c = self.colors.get(f)?;
-                            Some(crate::FacePaint {
-                                face: i,
-                                color: *c,
-                                opacity: self.opacity.get(f).copied().unwrap_or(1.0),
-                            })
+                            Some(crate::FacePaint { face: i, color: *c, opacity: self.opacity.get(f).copied().unwrap_or(1.0) })
                         })
                         .collect();
-                    let paint = crate::Paint {
-                        opacity: self.opacity.get(&item).copied().unwrap_or(1.0),
-                        faces,
-                    };
+                    let paint = crate::Paint { opacity: self.opacity.get(&item).copied().unwrap_or(1.0), faces };
                     let body = body.with_color(color).with_paint(Some(paint));
                     let identities = face_origin
                         .iter()
-                        .map(|face| {
-                            Some(crate::FaceSource::Imported {
-                                item,
-                                face: *face,
-                                payload_sha256: None,
-                                producer: None,
-                            })
-                        })
+                        .map(|face| Some(crate::FaceSource::Imported { item, face: *face, payload_sha256: None, producer: None }))
                         .collect();
                     let body = body.with_face_sources(Some(std::sync::Arc::new(identities)));
                     // Every instance of a part placed more than once shows its first instance's
                     // mesh, placed (the first one too: meshing its own would mesh the part twice).
                     let body = match self.shown.get(&item) {
-                        Some((shared, first)) => body.with_display_of(
-                            shared.clone(),
-                            to_array(&mat_mul(&m, &rigid_inverse(first))),
-                        ),
+                        Some((shared, first)) => body.with_display_of(shared.clone(), to_array(&mat_mul(&m, &rigid_inverse(first)))),
                         None if self.uses.get(&item).is_some_and(|n| *n > 1) => {
                             let shared = Arc::new(crate::body::SharedDisplay::new(body.clone()));
                             self.shown.insert(item, (shared.clone(), m));
@@ -1150,10 +947,7 @@ impl Reader {
     /// Planned-solid indices (a node's `bodies` after the walk) as body indices, leaving out
     /// the ones that failed.
     fn remap(&self, planned: &[usize]) -> Vec<usize> {
-        planned
-            .iter()
-            .filter_map(|i| self.made.get(*i).copied().flatten())
-            .collect()
+        planned.iter().filter_map(|i| self.made.get(*i).copied().flatten()).collect()
     }
 
     fn remap_node(&self, n: &mut StepNode) {
@@ -1176,20 +970,13 @@ impl Reader {
 
     fn product_name(&self, pd: u64) -> String {
         let name = (|| {
-            let pdf = self
-                .ex
-                .get(self.ex.get(pd)?.params().get(2)?.as_ref_id()?)?;
+            let pdf = self.ex.get(self.ex.get(pd)?.params().get(2)?.as_ref_id()?)?;
             let prod = self.ex.get(pdf.params().get(2)?.as_ref_id()?)?;
             let p = prod.params();
-            let n = p
-                .get(1)
-                .and_then(Param::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| p.first().and_then(Param::as_str))?;
+            let n = p.get(1).and_then(Param::as_str).filter(|s| !s.trim().is_empty()).or_else(|| p.first().and_then(Param::as_str))?;
             Some(n.trim().to_string())
         })();
-        name.filter(|n| !n.is_empty())
-            .unwrap_or_else(|| "Import".into())
+        name.filter(|n| !n.is_empty()).unwrap_or_else(|| "Import".into())
     }
 
     /// Placement of a child occurrence in its parent.
@@ -1200,17 +987,9 @@ impl Reader {
         let ex = self.ex.clone();
         let r = (|| -> R<mt::Matrix4> {
             let e = ex.get(rel).ok_or("missing placement")?;
-            let rr = e
-                .record("REPRESENTATION_RELATIONSHIP")
-                .ok_or("placement without representations")?;
-            let (r1, r2) = (
-                rr.get(2)
-                    .and_then(Param::as_ref_id)
-                    .ok_or("bad placement")?,
-                rr.get(3)
-                    .and_then(Param::as_ref_id)
-                    .ok_or("bad placement")?,
-            );
+            let rr = e.record("REPRESENTATION_RELATIONSHIP").ok_or("placement without representations")?;
+            let (r1, r2) =
+                (rr.get(2).and_then(Param::as_ref_id).ok_or("bad placement")?, rr.get(3).and_then(Param::as_ref_id).ok_or("bad placement")?);
             let op = e
                 .record("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
                 .and_then(|x| x.first())
@@ -1221,22 +1000,14 @@ impl Reader {
             if ope.name() == "ITEM_DEFINED_TRANSFORMATION" {
                 let p = ope.params();
                 let (i1, i2) = (
-                    p.get(2)
-                        .and_then(Param::as_ref_id)
-                        .ok_or("bad transformation")?,
-                    p.get(3)
-                        .and_then(Param::as_ref_id)
-                        .ok_or("bad transformation")?,
+                    p.get(2).and_then(Param::as_ref_id).ok_or("bad transformation")?,
+                    p.get(3).and_then(Param::as_ref_id).ok_or("bad transformation")?,
                 );
                 let m1 = self.placement_matrix(i1, u1)?;
                 let m2 = self.placement_matrix(i2, u2)?;
                 // rep_1 is normally the component: map its item onto the assembly's item.
                 let child_is_1 = child_reps.contains(&r1) || !child_reps.contains(&r2);
-                Ok(if child_is_1 {
-                    mat_mul(&m2, &rigid_inverse(&m1))
-                } else {
-                    mat_mul(&m1, &rigid_inverse(&m2))
-                })
+                Ok(if child_is_1 { mat_mul(&m2, &rigid_inverse(&m1)) } else { mat_mul(&m1, &rigid_inverse(&m2)) })
             } else {
                 self.placement_matrix(op, u2)
             }
@@ -1244,9 +1015,7 @@ impl Reader {
         match r {
             Ok(m) => m,
             Err(e) => {
-                self.warn(format!(
-                    "component placement #{rel}: {e} (placed at the origin)"
-                ));
+                self.warn(format!("component placement #{rel}: {e} (placed at the origin)"));
                 mt::Matrix4::from_scale(1.0)
             }
         }
@@ -1263,12 +1032,7 @@ impl Reader {
         stack: &mut Vec<u64>,
     ) -> StepNode {
         let name = self.product_name(pd);
-        let mut node = StepNode {
-            name: name.clone(),
-            transform: to_array(&local),
-            bodies: Vec::new(),
-            children: Vec::new(),
-        };
+        let mut node = StepNode { name: name.clone(), transform: to_array(&local), bodies: Vec::new(), children: Vec::new() };
         if self.stop() {
             return node;
         }
@@ -1278,9 +1042,7 @@ impl Reader {
         }
         self.visits += 1;
         if self.visits > MAX_VISITS {
-            self.warn(format!(
-                "more than {MAX_VISITS} component instances: the rest are left out"
-            ));
+            self.warn(format!("more than {MAX_VISITS} component instances: the rest are left out"));
             return node;
         }
         stack.push(pd);
@@ -1291,25 +1053,11 @@ impl Reader {
         let mut bodies = Vec::new();
         let mut seen = HashSet::new();
         for r in &reps {
-            self.rep_bodies(
-                *r,
-                &world,
-                &path,
-                &name,
-                instance,
-                &mut bodies,
-                0,
-                &mut seen,
-            );
+            self.rep_bodies(*r, &world, &path, &name, instance, &mut bodies, 0, &mut seen);
         }
         node.bodies = bodies;
         for nauo in self.children.get(&pd).cloned().unwrap_or_default() {
-            let Some(child) = self
-                .ex
-                .get(nauo)
-                .and_then(|e| e.params().get(4))
-                .and_then(Param::as_ref_id)
-            else {
+            let Some(child) = self.ex.get(nauo).and_then(|e| e.params().get(4)).and_then(Param::as_ref_id) else {
                 continue;
             };
             let child_own = self.pd_reps.get(&child).cloned().unwrap_or_default();
@@ -1334,9 +1082,7 @@ impl Reader {
 /// seen from that side. Checked on faces whose loop spans a clear direction (patches, not bands
 /// around a closed surface). Returns one message per bad face.
 pub fn step_orientation_errors(text: &str) -> std::result::Result<Vec<String>, String> {
-    use mt::{
-        BoundedCurve, InnerSpace, ParametricCurve, ParametricSurface3D, SearchNearestParameter,
-    };
+    use mt::{BoundedCurve, InnerSpace, ParametricCurve, ParametricSurface3D, SearchNearestParameter};
     let imp = step_import(text).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for b in &imp.bodies {
@@ -1355,8 +1101,7 @@ pub fn step_orientation_errors(text: &str) -> std::result::Result<Vec<String>, S
                     continue;
                 }
                 // A loop through a vertex twice (a figure eight round a pole) has no single direction.
-                let fronts: std::collections::HashSet<_> =
-                    w.edge_iter().map(|e| e.front().id()).collect();
+                let fronts: std::collections::HashSet<_> = w.edge_iter().map(|e| e.front().id()).collect();
                 if fronts.len() != w.len() {
                     continue;
                 }
@@ -1365,9 +1110,7 @@ pub fn step_orientation_errors(text: &str) -> std::result::Result<Vec<String>, S
                     .flat_map(|e| {
                         let c = e.oriented_curve();
                         let (t0, t1) = c.range_tuple();
-                        (0..16)
-                            .map(move |i| c.subs(t0 + (t1 - t0) * i as f64 / 16.0))
-                            .collect::<Vec<_>>()
+                        (0..16).map(move |i| c.subs(t0 + (t1 - t0) * i as f64 / 16.0)).collect::<Vec<_>>()
                     })
                     .collect();
                 let n = pts.len();
@@ -1411,10 +1154,7 @@ pub fn step_orientation_errors(text: &str) -> std::result::Result<Vec<String>, S
                     continue;
                 }
                 if normal.dot(newell) < 0.0 {
-                    bad.push(format!(
-                        "{}: face {fi} runs clockwise around its normal",
-                        b.name
-                    ));
+                    bad.push(format!("{}: face {fi} runs clockwise around its normal", b.name));
                 }
             }
             Ok(bad)
@@ -1428,10 +1168,7 @@ pub fn step_orientation_errors(text: &str) -> std::result::Result<Vec<String>, S
 pub fn step_validate(text: &str) -> std::result::Result<usize, String> {
     let ex = p21::parse(text)?;
     if let Some(d) = ex.duplicates.first() {
-        return Err(format!(
-            "{} duplicate entity ids (first #{d})",
-            ex.duplicates.len()
-        ));
+        return Err(format!("{} duplicate entity ids (first #{d})", ex.duplicates.len()));
     }
     fn refs(p: &Param, out: &mut Vec<u64>) {
         match p {
@@ -1445,10 +1182,7 @@ pub fn step_validate(text: &str) -> std::result::Result<usize, String> {
     for id in &ids {
         let mut out = Vec::new();
         if let Some(e) = ex.get(**id) {
-            e.records
-                .iter()
-                .flat_map(|r| &r.params)
-                .for_each(|p| refs(p, &mut out));
+            e.records.iter().flat_map(|r| &r.params).for_each(|p| refs(p, &mut out));
         }
         if let Some(r) = out.iter().find(|r| ex.get(**r).is_none()) {
             return Err(format!("#{id} refers to undefined #{r}"));
@@ -1459,10 +1193,7 @@ pub fn step_validate(text: &str) -> std::result::Result<usize, String> {
     let mut used = std::collections::HashSet::new();
     for e in ex.entities.values() {
         let mut out = Vec::new();
-        e.records
-            .iter()
-            .flat_map(|r| &r.params)
-            .for_each(|p| refs(p, &mut out));
+        e.records.iter().flat_map(|r| &r.params).for_each(|p| refs(p, &mut out));
         used.extend(out);
     }
     const ROOTS: &[&str] = &[
@@ -1483,24 +1214,13 @@ pub fn step_validate(text: &str) -> std::result::Result<usize, String> {
             continue;
         }
         let Some(e) = ex.get(**id) else { continue };
-        if !e
-            .records
-            .iter()
-            .any(|r| ROOTS.contains(&r.name.as_str()) || r.name.starts_with("APPLIED_"))
-        {
-            return Err(format!(
-                "#{id} ({}) is not referenced by anything",
-                e.name()
-            ));
+        if !e.records.iter().any(|r| ROOTS.contains(&r.name.as_str()) || r.name.starts_with("APPLIED_")) {
+            return Err(format!("#{id} ({}) is not referenced by anything", e.name()));
         }
     }
     let n = ex.entities.len();
     if ids.last().is_some_and(|m| **m != n as u64) || ids.first().is_some_and(|m| **m != 1) {
-        return Err(format!(
-            "entity ids are not dense: {n} entities, #{}…#{}",
-            ids.first().map_or(0, |x| **x),
-            ids.last().map_or(0, |x| **x)
-        ));
+        return Err(format!("entity ids are not dense: {n} entities, #{}…#{}", ids.first().map_or(0, |x| **x), ids.last().map_or(0, |x| **x)));
     }
     Ok(n)
 }
@@ -1527,10 +1247,7 @@ const KEEP_SMALL_BYTES: usize = 1 << 20;
 pub fn step_import_shared(text: &str) -> Result<std::sync::Arc<StepImport>> {
     let key = text_key(text);
     if let Ok(cache) = RECENT.lock()
-        && let Some(imp) = cache
-            .iter()
-            .filter(|r| r.key == key)
-            .find_map(|r| r.import.upgrade())
+        && let Some(imp) = cache.iter().filter(|r| r.key == key).find_map(|r| r.import.upgrade())
     {
         return Ok(imp);
     }
@@ -1551,11 +1268,7 @@ fn text_key(text: &str) -> (u64, usize) {
 fn remember(key: (u64, usize), imp: &Arc<StepImport>, small: bool) {
     if let Ok(mut cache) = RECENT.lock() {
         cache.retain(|r| r.key != key && r.import.strong_count() > 0);
-        cache.push(Recent {
-            key,
-            import: Arc::downgrade(imp),
-            _small: small.then(|| imp.clone()),
-        });
+        cache.push(Recent { key, import: Arc::downgrade(imp), _small: small.then(|| imp.clone()) });
         while cache.len() > 4 {
             cache.remove(0);
         }
@@ -1565,14 +1278,7 @@ fn remember(key: (u64, usize), imp: &Arc<StepImport>, small: bool) {
 /// Imports the cache still holds alive, and how many STEP bytes they came from (tests and
 /// diagnostics: a closed design must not leave its import behind).
 pub fn step_cache_alive() -> (usize, usize) {
-    RECENT
-        .lock()
-        .map(|c| {
-            c.iter()
-                .filter(|r| r.import.strong_count() > 0)
-                .fold((0, 0), |(n, b), r| (n + 1, b + r.key.1))
-        })
-        .unwrap_or((0, 0))
+    RECENT.lock().map(|c| c.iter().filter(|r| r.import.strong_count() > 0).fold((0, 0), |(n, b), r| (n + 1, b + r.key.1))).unwrap_or((0, 0))
 }
 
 /// Read a STEP file: its solids (as bodies, placed by the assembly structure) and the tree.
@@ -1619,35 +1325,15 @@ impl StepReading {
         rd.solid_items = ex
             .entities
             .values()
-            .filter(|e| {
-                matches!(
-                    e.name(),
-                    "MANIFOLD_SOLID_BREP"
-                        | "BREP_WITH_VOIDS"
-                        | "FACETED_BREP"
-                        | "SHELL_BASED_SURFACE_MODEL"
-                )
-            })
+            .filter(|e| matches!(e.name(), "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" | "FACETED_BREP" | "SHELL_BASED_SURFACE_MODEL"))
             .count();
         rd.watch = watch.clone();
         rd.index();
         // Roots: product definitions that are nobody's component.
-        let child_pds: HashSet<u64> = rd
-            .children
-            .values()
-            .flatten()
-            .filter_map(|n| {
-                ex.get(*n)
-                    .and_then(|e| e.params().get(4))
-                    .and_then(Param::as_ref_id)
-            })
-            .collect();
-        let mut roots: Vec<u64> = ex
-            .entities
-            .iter()
-            .filter(|(id, e)| e.name() == "PRODUCT_DEFINITION" && !child_pds.contains(id))
-            .map(|(id, _)| *id)
-            .collect();
+        let child_pds: HashSet<u64> =
+            rd.children.values().flatten().filter_map(|n| ex.get(*n).and_then(|e| e.params().get(4)).and_then(Param::as_ref_id)).collect();
+        let mut roots: Vec<u64> =
+            ex.entities.iter().filter(|(id, e)| e.name() == "PRODUCT_DEFINITION" && !child_pds.contains(id)).map(|(id, _)| *id).collect();
         roots.sort();
         let identity = mt::Matrix4::from_scale(1.0);
         let mut tree = Vec::new();
@@ -1661,15 +1347,8 @@ impl StepReading {
             .flat_map(|(r, (items, _))| items.iter().map(move |i| (*r, *i)))
             .filter(|(_, i)| !rd.used_items.contains(i))
             .filter(|(_, i)| {
-                ex.get(*i).is_some_and(|e| {
-                    matches!(
-                        e.name(),
-                        "MANIFOLD_SOLID_BREP"
-                            | "BREP_WITH_VOIDS"
-                            | "FACETED_BREP"
-                            | "SHELL_BASED_SURFACE_MODEL"
-                    )
-                })
+                ex.get(*i)
+                    .is_some_and(|e| matches!(e.name(), "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" | "FACETED_BREP" | "SHELL_BASED_SURFACE_MODEL"))
             })
             .map(|(r, _)| r)
             .collect();
@@ -1682,21 +1361,10 @@ impl StepReading {
             for r in loose {
                 rd.rep_bodies(r, &identity, &[], "Import", None, &mut bodies, 0, &mut seen);
             }
-            tree.push(StepNode {
-                name: "Import".into(),
-                transform: to_array(&identity),
-                bodies,
-                children: Vec::new(),
-            });
+            tree.push(StepNode { name: "Import".into(), transform: to_array(&identity), bodies, children: Vec::new() });
         }
         let single = workers <= 1;
-        Ok(StepReading {
-            rd,
-            tree,
-            key,
-            small: text.len() <= KEEP_SMALL_BYTES,
-            single,
-        })
+        Ok(StepReading { rd, tree, key, small: text.len() <= KEEP_SMALL_BYTES, single })
     }
 
     /// Convert the next solid (or batch of solids); false once all are converted (or the
@@ -1725,30 +1393,12 @@ impl StepReading {
         tree.retain(|n| !n.bodies.is_empty() || !n.children.is_empty());
         let ex = rd.ex.clone();
         if let Some(first) = ex.duplicates.first() {
-            rd.warn(format!(
-                "{} entity ids are defined twice (first #{first}); the first definitions were used",
-                ex.duplicates.len()
-            ));
+            rd.warn(format!("{} entity ids are defined twice (first #{first}); the first definitions were used", ex.duplicates.len()));
         }
-        let warnings: Vec<String> = rd
-            .warnings
-            .iter()
-            .map(|(m, n)| {
-                if *n > 1 {
-                    format!("{m} (×{n})")
-                } else {
-                    m.clone()
-                }
-            })
-            .collect();
+        let warnings: Vec<String> = rd.warnings.iter().map(|(m, n)| if *n > 1 { format!("{m} (×{n})") } else { m.clone() }).collect();
         if rd.bodies.is_empty() {
-            let why = warnings
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "the file has no solids".into());
-            return Err(KernelError::Failed(format!(
-                "STEP import: no bodies ({why})"
-            )));
+            let why = warnings.first().cloned().unwrap_or_else(|| "the file has no solids".into());
+            return Err(KernelError::Failed(format!("STEP import: no bodies ({why})")));
         }
         let bodies = std::mem::take(&mut rd.bodies);
         Ok(StepImport {
