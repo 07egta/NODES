@@ -81,3 +81,9 @@
 - [#522](https://github.com/07egta/NODES/pull/522)（`c1ad91a`）は配線の中央以外でも値をプレビューする。曲線の4分の1、中点、空の枝、配線外で表示しないことを、実際の egui ポインタ入力で確認。単独33件・[#498](https://github.com/07egta/NODES/pull/498) 併用36件成功、いずれも失敗0。クリック、中継点、固定は引き続き中央だけ。[Issue #34](https://github.com/07egta/NODES/issues/34) は開いたまま。
 - [#518](https://github.com/07egta/NODES/pull/518)（`38be4cb`）は無線受信側を誤って原因として描かず、送信元をたどって元のエラーと対処を示す。通常の配線、固定、無効、重複、未接続の振る舞いは維持。実際の表示を含む104件と統合テスト27件が成功。[Issue #31](https://github.com/07egta/NODES/issues/31) は開いたまま。
 - 現行 main `0daa5ca` の[正式 Linux CI](https://github.com/07egta/NODES/actions/runs/46714524273)が待機を抜け、厳密な Clippy を通ってテストに進んだことを確認。この時点で現行 Windows 配布物と上のドラフトの正式結果は未確認。
+
+### 04:43 JST: 現行 main の Linux 配布物
+
+- [正式 Check 46714524273](https://github.com/07egta/NODES/actions/runs/46714524273) の現行 main `0daa5ca7f6d2b50374174928c18faee625b2bf1d` は、Linux の厳密な Clippy とテストを通過。テストは1,503件成功・失敗0・23件スキップ。
+- [Linux x64 配布物](https://github.com/07egta/NODES/actions/runs/46714524273/artifacts/15532656054)を取得し、BUILD-INFO の SHA、アーカイブ SHA-256 `15941251bc166a98206a4d70208a70944da16e040b0a60338c870164340eae25` を確認。同梱 CLI で円形配列と麻の葉を検証・計算し、CPU ベクトル加算の一致を確認。入力とパッケージは上書きしていない。
+- この時点で Windows ジョブは開始待ち。実デスクトップの操作やダウンロード物の Windows 実機起動は未確認。ドラフトの変更はこの main パッケージに含まれない。
