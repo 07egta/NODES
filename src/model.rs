@@ -953,6 +953,8 @@ pub enum NodeKind {
     ExactCentroid,
     // Healing bridge, appended.
     ExactHeal,
+    // Tree path mask (`gh_tree_mask`), appended.
+    SplitTree,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1723,6 +1725,7 @@ impl NodeKind {
             Self::ExactArea,
             Self::ExactCentroid,
             Self::ExactHeal,
+            Self::SplitTree,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2530,6 +2533,8 @@ impl Graph {
                 default.into()
             } else if kind == NodeKind::PathMapper {
                 "{A;B}->{B;A}".into()
+            } else if kind == NodeKind::SplitTree {
+                "{0;*}".into()
             } else {
                 String::new()
             },

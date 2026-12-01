@@ -1654,6 +1654,16 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::SplitTree,
+        &[
+            Part::Line(&[[0.5, 0.12], [0.5, 0.4]]),
+            Part::Line(&[[0.5, 0.4], [0.2, 0.7]]),
+            Part::Line(&[[0.5, 0.4], [0.8, 0.7]]),
+            Part::Dot([0.2, 0.85]),
+            Part::Dot([0.8, 0.85]),
+        ],
+    ),
+    (
         NodeKind::CurveSegmentLengths,
         &[
             Part::Line(&[[0.1, 0.7], [0.4, 0.3], [0.7, 0.6], [0.9, 0.25]]),

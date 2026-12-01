@@ -2560,6 +2560,14 @@ impl NodesApp {
                 ui.add(egui::TextEdit::singleline(&mut n.script).char_limit(1024));
             }
         }
+        if node.kind == NodeKind::SplitTree {
+            ui.label(theme::small(
+                "例: {0;*}（番号か * を、パスの段数だけ ; で並べる）",
+            ));
+            if let Some(n) = self.project.graph.node_mut(id) {
+                ui.add(egui::TextEdit::singleline(&mut n.script).char_limit(1024));
+            }
+        }
         if node.kind == NodeKind::Script {
             crate::script_ui::script_editor(ui, &mut self.project.graph, id);
         }
