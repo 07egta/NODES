@@ -178,7 +178,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveTangentAtLength => node_spec!(
             "弧長位置の接線",
             "曲線",
-            "曲線の始点から指定した長さの位置での単位接線（XYZ）。「割合」を 1 にすると長さを 0〜1 の割合として扱います。表示点列から求める近似です。",
+            "曲線の始点から指定した長さの位置での単位接線（XYZ）。「割合」を 1 にすると長さを 0〜1 の割合として扱います。正確な曲線は弧長と導関数から、折れ線はその辺から求めます。",
             "tangent at length curve evaluate 接線 弧長",
             D::Point,
             [
@@ -558,6 +558,40 @@ fn total_length(p: &[[f64; 3]]) -> f64 {
     segment_lengths(p).iter().sum()
 }
 
+fn tangent_at_length(
+    c: &Curve,
+    distance: f64,
+    normalized: bool,
+    stop: &dyn Fn() -> bool,
+) -> Result<[f64; 3], String> {
+    // Degree-one curves keep the existing incoming segment at corners.
+    if let Some(geometry) = &c.geometry
+        && geometry.as_nurbs().is_none_or(|nurbs| nurbs.degree() > 1)
+    {
+        let table = geometry.length_table(stop)?;
+        let total = table.total();
+        if !total.is_finite() || total <= EPS {
+            return Err("曲線の長さが 0 です。".into());
+        }
+        let s = if normalized {
+            distance * total
+        } else {
+            distance
+        };
+        if !s.is_finite() || s < 0. || s > total * (1. + 1e-12) {
+            return Err("長さが曲線の範囲外です。".into());
+        }
+        return geometry.tangent(table.parameter(geometry, s.min(total), stop)?);
+    }
+    let points = path(c);
+    let s = if normalized {
+        distance * total_length(&points)
+    } else {
+        distance
+    };
+    Ok(locate(&points, s)?.1)
+}
+
 /// Closed polygon approximating a circle in the plane spanned by `u` and `v`.
 fn circle_points(
     center: [f64; 3],
@@ -627,14 +661,12 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
         }
         K::BoxArray => box_array(a, stop),
         K::CameraObscura => camera_obscura(a, stop),
-        K::CurveTangentAtLength => {
-            let p = path(curve_arg(a, 0)?);
-            let mut s = num(a, 1)?;
-            if num(a, 2)? != 0. {
-                s *= total_length(&p);
-            }
-            point(locate(&p, s)?.1)
-        }
+        K::CurveTangentAtLength => point(tangent_at_length(
+            curve_arg(a, 0)?,
+            num(a, 1)?,
+            num(a, 2)? != 0.,
+            stop,
+        )?),
         K::CurveShortestSegment | K::CurveLongestSegment => {
             let lens = segment_lengths(&path(curve_arg(a, 0)?));
             let pick = if kind == K::CurveShortestSegment {
@@ -1493,6 +1525,76 @@ mod tests {
                 assert!((x.hypot(y) - ra).abs() < 1e-9);
                 assert!(((x - d).hypot(y) - rb).abs() < 1e-9);
             }
+        }
+    }
+
+    #[test]
+    fn tangent_uses_exact_arc_length_instead_of_preview_chords() {
+        let g = crate::curve_geometry::CurveGeometry::arc(
+            [0.; 3],
+            [100., 0., 0.],
+            [0., 100., 0.],
+            0.,
+            std::f64::consts::FRAC_PI_2,
+        )
+        .unwrap();
+        let curve = Curve {
+            points: (0..=8)
+                .map(|i| g.point(f64::from(i) / 8.).unwrap())
+                .collect(),
+            closed: false,
+            geometry: Some(g.clone()),
+        };
+        let check = |curve: &Curve, distance, normalized, expected: [f64; 3]| {
+            let tangent = tangent_at_length(curve, distance, normalized, &|| false).unwrap();
+            for k in 0..3 {
+                assert!(
+                    (tangent[k] - expected[k]).abs() < 1e-9,
+                    "{tangent:?} != {expected:?}"
+                );
+            }
+        };
+        let total = 50. * std::f64::consts::PI;
+        let (sin, cos) = (0.375 * std::f64::consts::FRAC_PI_2).sin_cos();
+        check(&curve, 0., false, [0., 1., 0.]);
+        check(&curve, 0.375, true, [-sin, cos, 0.]);
+        check(&curve, 0.375 * total, false, [-sin, cos, 0.]);
+        check(&curve, total, false, [-1., 0., 0.]);
+        check(&curve, 1. + 5e-13, true, [-1., 0., 0.]);
+        assert!(tangent_at_length(&curve, 1.001, true, &|| false).is_err());
+        assert!(tangent_at_length(&curve, -0.1, false, &|| false).is_err());
+        assert!(tangent_at_length(&curve, 0.5, true, &|| true).is_err());
+
+        let reversed = Curve {
+            points: curve.points.iter().rev().copied().collect(),
+            closed: false,
+            geometry: Some(g.reversed()),
+        };
+        check(&reversed, 0., true, [1., 0., 0.]);
+        check(&reversed, 1., true, [0., -1., 0.]);
+    }
+
+    #[test]
+    fn tangent_at_polyline_corner_keeps_incoming_segment() {
+        let points = vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.]];
+        let nurbs = crate::curve_geometry::NurbsCurve::polyline(points.clone(), false).unwrap();
+        for geometry in [
+            None,
+            Some(crate::curve_geometry::CurveGeometry::nurbs(nurbs)),
+        ] {
+            let curve = Curve {
+                points: points.clone(),
+                closed: false,
+                geometry,
+            };
+            assert_eq!(
+                tangent_at_length(&curve, 1., false, &|| false).unwrap(),
+                [1., 0., 0.]
+            );
+            assert_eq!(
+                tangent_at_length(&curve, 0.75, true, &|| false).unwrap(),
+                [0., 1., 0.]
+            );
         }
     }
 
