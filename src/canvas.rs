@@ -180,6 +180,10 @@ pub struct CanvasOutcome {
     pub help_index: bool,
     /// Toggle 無効 (bypass) on the selection.
     pub toggle_off: bool,
+    /// 「値として固定」 on the selection (uses the last finished output).
+    pub bake: bool,
+    /// 「固定を解除」 on the selection.
+    pub unbake: bool,
     /// Make a group from the selection.
     pub group: bool,
     /// Open the 値を見る window for the selection.
@@ -1258,8 +1262,16 @@ impl GraphCanvas {
             {
                 self.snap_selected(p);
             }
-            hr.clone()
-                .on_hover_text(format!("{} · {}", n.name, n.kind.spec().description));
+            let fixed_note = if n.baked.is_some() {
+                " · 固定中"
+            } else {
+                ""
+            };
+            hr.clone().on_hover_text(format!(
+                "{} · {}{fixed_note}",
+                n.name,
+                n.kind.spec().description
+            ));
             hr.context_menu(|ui| {
                 if ui.button("このノードを選択").clicked() {
                     self.select_only(n.id);
@@ -1288,6 +1300,17 @@ impl GraphCanvas {
                         self.select_only(n.id);
                     }
                     out.toggle_off = true;
+                    ui.close();
+                }
+                if n.baked.is_some() {
+                    if ui.button("固定を解除").clicked() {
+                        self.select_only(n.id);
+                        out.unbake = true;
+                        ui.close();
+                    }
+                } else if ui.button("値として固定").clicked() {
+                    self.select_only(n.id);
+                    out.bake = true;
                     ui.close();
                 }
                 if ui.button("値を見る").clicked() {

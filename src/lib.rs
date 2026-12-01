@@ -1,4 +1,5 @@
 pub mod annotations;
+pub mod baked;
 mod bio_patterns;
 mod biomorph;
 pub mod brep_edit_nodes;
@@ -46,6 +47,7 @@ mod mesh_fields;
 pub mod mesh_geometry_checks;
 pub mod mesh_gpu;
 pub mod mesh_tools;
+pub mod mesh_topology_queries;
 pub mod model;
 pub mod multi_port;
 pub mod multiscale;

@@ -109,6 +109,10 @@ pub fn permitted(kind: NodeKind) -> bool {
             | MeshBedFit
             | MeshCompact
             | MeshNonManifold
+            | MeshVertexNeighbours
+            | MeshVertexFacets
+            | MeshEdgeFacets
+            | MeshFacetNeighbours
             | MeshContactPairs
             | MeshSplitPlane
             | MeshOrthogonalUnion
