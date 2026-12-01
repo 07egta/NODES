@@ -24,7 +24,6 @@ const ITEM_KINDS: &[K] = &[
     K::PointAngle3,
     K::VectorReflect,
     K::VectorPlaneProject,
-    K::PointBarycentric,
     K::PointProjectAlong,
     K::PlaneFromNormal,
     K::PlaneOffsetNormal,
@@ -35,14 +34,7 @@ const ITEM_KINDS: &[K] = &[
     K::PointsCollinear,
 ];
 
-const LIST_KINDS: &[K] = &[
-    K::PlaneFit,
-    K::PointClosestN,
-    K::PointGroups,
-    K::PointsToNumbers,
-    K::NumbersToPoints,
-    K::VectorSum,
-];
+const LIST_KINDS: &[K] = &[K::PlaneFit, K::PointClosestN, K::PointGroups, K::VectorSum];
 
 /// Nodes evaluated one matched item at a time.
 pub fn is_item_kind(kind: K) -> bool {
@@ -116,20 +108,6 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             [
                 g("vector", "ベクトル", DataType::Point),
                 g("normal", "平面の法線", DataType::Point)
-            ]
-        ),
-        K::PointBarycentric => node_spec!(
-            "三角形の重みつき点",
-            "三角形 ABC の中の点を、3 つの重みで作ります。重みの合計で割ってから A・B・C に掛けるので、合計が 1 でなくても使えます。合計が 0 のときはエラーです。",
-            "barycentric triangle weights uvw interpolate point 重心座標 三角形 重み",
-            DataType::Point,
-            [
-                g("a", "頂点 A", DataType::Point),
-                g("b", "頂点 B", DataType::Point),
-                g("c", "頂点 C", DataType::Point),
-                n("u", "重み A", 0.333333, -BIG, BIG, 0.05),
-                n("v", "重み B", 0.333333, -BIG, BIG, 0.05),
-                n("w", "重み C", 0.333334, -BIG, BIG, 0.05)
             ]
         ),
         K::PointProjectAlong => node_spec!(
@@ -256,20 +234,6 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
                 g("points", "点のリスト", DataType::Point),
                 n("distance", "つなぐ距離", 1., 0.000001, BIG, 0.1)
             ]
-        ),
-        K::PointsToNumbers => node_spec!(
-            "点を数値の列へ",
-            "点のリストを X・Y・Z の順に 1 本の数値リストにします（点が 2 つなら 6 個の数値）。点は 5461 個までです。",
-            "points to numbers flatten xyz coordinates 点 数値 座標 展開",
-            DataType::Number,
-            [g("points", "点のリスト", DataType::Point)]
-        ),
-        K::NumbersToPoints => node_spec!(
-            "数値の列を点へ",
-            "数値のリストを 3 個ずつ（X・Y・Z）に区切って点にします。個数が 3 の倍数でなければエラーです。",
-            "numbers to points group xyz coordinates 数値 点 座標 まとめる",
-            DataType::Point,
-            [g("numbers", "数値のリスト", DataType::Number)]
         ),
         K::VectorSum => node_spec!(
             "ベクトルの総和",
@@ -443,16 +407,6 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             let v = pt(a, 0)?;
             let n = unit(pt(a, 1)?)?;
             point(sub(v, scale(n, dot(v, n))))
-        }
-        K::PointBarycentric => {
-            let (p, q, r) = (pt(a, 0)?, pt(a, 1)?, pt(a, 2)?);
-            let (u, v, w) = (num(a, 3)?, num(a, 4)?, num(a, 5)?);
-            let total = u + v + w;
-            if !total.is_finite() || total.abs() <= TINY {
-                return Err("重みの合計が 0 です。".into());
-            }
-            let sum = add(add(scale(p, u), scale(q, v)), scale(r, w));
-            point(scale(sum, 1. / total))
         }
         K::PointProjectAlong => {
             let (p, d) = (pt(a, 0)?, unit(pt(a, 1)?)?);
@@ -747,35 +701,6 @@ pub fn run_list(
                 .collect())
         }
         K::PointGroups => group_points(&points_of(list)?, setting(lists, 1)?, stop),
-        K::PointsToNumbers => {
-            if list.len() > MAX_ITEMS / 3 {
-                return Err("点が多すぎます。5461 個までです。".into());
-            }
-            Ok(points_of(list)?
-                .into_iter()
-                .flatten()
-                .map(Value::Number)
-                .collect())
-        }
-        K::NumbersToPoints => {
-            let numbers = list
-                .iter()
-                .map(Value::number)
-                .collect::<Result<Vec<f64>, String>>()?;
-            if numbers.len() % 3 != 0 {
-                return Err("数値の個数が 3 の倍数ではありません。".into());
-            }
-            let mut out = Vec::with_capacity(numbers.len() / 3);
-            let mut next = numbers.iter().copied();
-            while let (Some(px), Some(py), Some(pz)) = (next.next(), next.next(), next.next()) {
-                let p = [px, py, pz];
-                if !finite_point(p) {
-                    return Err("座標が大きすぎます。".into());
-                }
-                out.push(Value::Point(p));
-            }
-            Ok(out)
-        }
         K::VectorSum => {
             let vectors = points_of(list)?;
             if vectors.is_empty() {
@@ -890,13 +815,6 @@ mod tests {
 
     #[test]
     fn barycentric_and_projection_along() {
-        let tri = [[0., 0., 0.], [3., 0., 0.], [0., 3., 0.]];
-        let w = |u: f64, v: f64, w: f64| p(items(K::PointBarycentric, &mixed(&tri, &[u, v, w])));
-        near(w(1., 0., 0.), [0., 0., 0.]);
-        near(w(0., 1., 0.), [3., 0., 0.]);
-        near(w(1., 1., 1.), [1., 1., 0.]);
-        near(w(2., 2., 0.), [1.5, 0., 0.]);
-        assert!(items(K::PointBarycentric, &mixed(&tri, &[1., -1., 0.])).is_err());
         let hit = |d: V3| {
             items(
                 K::PointProjectAlong,
@@ -1061,12 +979,6 @@ mod tests {
     #[test]
     fn numbers_points_and_sums() {
         let cloud = pts(&[[1., 2., 3.], [4., 5., 6.]]);
-        let flat = list(K::PointsToNumbers, &[&cloud]).unwrap();
-        assert_eq!(flat, nums(&[1., 2., 3., 4., 5., 6.]));
-        assert_eq!(list(K::NumbersToPoints, &[&flat]), Ok(cloud.clone()));
-        assert!(list(K::NumbersToPoints, &[&nums(&[1., 2.])]).is_err());
-        assert!(list(K::NumbersToPoints, &[&nums(&[1e12, 0., 0.])]).is_err());
-        assert_eq!(list(K::NumbersToPoints, &[&[]]), Ok(Vec::new()));
         near(p(list(K::VectorSum, &[&cloud])), [5., 7., 9.]);
         assert_eq!(list(K::VectorSum, &[&[]]), Ok(Vec::new()));
         assert!(list(K::VectorSum, &[&nums(&[1.])]).is_err());
