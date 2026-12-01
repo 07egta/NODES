@@ -400,7 +400,8 @@ impl NodesApp {
             project,
             history: History::default(),
             canvas,
-            viewport: Viewport::default(),
+            viewport: Viewport::default()
+                .with_dimension_lines(viewport::dimension_lines_shown_from(&settings)),
             worker: Worker::new(cc.egui_ctx.clone()),
             evaluation: None,
             evaluation_serial: 0,
@@ -729,7 +730,7 @@ impl NodesApp {
             self.canvas.restore_graph(&self.project.graph);
             self.cage_edit = Default::default();
             self.canvas.fit_requested = self.file_path.is_none();
-            self.viewport = Viewport::default();
+            self.viewport = Viewport::default().with_dimension_lines(self.viewport.show_dimensions);
             self.preview_revision = None;
             self.evaluation = None;
             self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
@@ -3670,7 +3671,8 @@ impl NodesApp {
                     self.palette_open = false;
                     self.cage_edit = Default::default();
                     self.history = History::default();
-                    self.viewport = Viewport::default();
+                    self.viewport =
+                        Viewport::default().with_dimension_lines(self.viewport.show_dimensions);
                     self.preview_revision = None;
                     self.evaluation = None;
                     self.diagnostics = None;
