@@ -31,6 +31,7 @@ pub mod gh_sets;
 pub mod ghx;
 pub mod graph_api;
 pub mod implicit;
+mod implicit_fields;
 pub mod import;
 pub mod kernel_bridge;
 pub mod kernel_ops;

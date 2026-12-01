@@ -901,6 +901,9 @@ pub enum NodeKind {
     ProjectPlane,
     ProjectAlongPlane,
     BoxMapAxisAligned,
+    // Implicit fields: graded TPMS and signed-distance blends (append-only IDs).
+    TpmsLattice,
+    ImplicitBlend,
     // Independent XPBD form finding; append for stable saved identifiers.
     PhysXpbdCloth,
     // Reworked from closed PRs #50 / #7 / #9 (`gh_extra`), appended.
@@ -1693,6 +1696,8 @@ impl NodeKind {
             Self::ProjectPlane,
             Self::ProjectAlongPlane,
             Self::BoxMapAxisAligned,
+            Self::TpmsLattice,
+            Self::ImplicitBlend,
             Self::PhysXpbdCloth,
             Self::PointBarycentric,
             Self::PointToPolar,
@@ -2423,6 +2428,7 @@ impl NodeKind {
             | Self::MeshBoundaryLoops
             | Self::MeshIslands
             | Self::MeshTopologyStats => crate::mesh_fabrication::spec(self),
+            other if crate::implicit_fields::is_kind(other) => crate::implicit_fields::spec(other),
             other if crate::implicit::is_kind(other) => crate::implicit::spec(other),
             other if crate::mesh_fields::is_kind(other) => crate::mesh_fields::spec(other),
             other if crate::mathematical_surfaces::is_kind(other) => {
