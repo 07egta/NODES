@@ -1597,8 +1597,7 @@ impl Body {
 
     fn reference_display_mesh_angular_untimed(&self, tol: f64, angle: f64) -> Result<Mesh> {
         if let Some((shared, t)) = self.display_of.as_deref()
-            && let Some(placed) =
-                shared.mesh_at(tol, angle).and_then(|m| placed_mesh(m, t))
+            && let Some(placed) = shared.mesh_at(tol, angle).and_then(|m| placed_mesh(m, t))
         {
             return Ok(placed);
         }
