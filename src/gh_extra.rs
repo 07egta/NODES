@@ -1261,12 +1261,17 @@ pub fn run_list(
         K::SetDisjoint => {
             let keys: std::collections::BTreeSet<[u64; 4]> =
                 list.iter().map(set_key).collect::<Result<_, _>>()?;
-            for value in other {
-                if keys.contains(&set_key(value)?) {
-                    return Ok(vec![Value::Number(0.)]);
+            let mut shared = false;
+            for (index, value) in other.iter().enumerate() {
+                if index.is_multiple_of(1024) {
+                    cancelled(stop)?;
                 }
+                // Validate the entire set even after finding an intersection.
+                // An unsupported element must not depend on operand/item order.
+                let key = set_key(value)?;
+                shared = shared || keys.contains(&key);
             }
-            Ok(vec![Value::Number(1.)])
+            Ok(vec![Value::Number(if shared { 0. } else { 1. })])
         }
         K::MeshDeleteFaces | K::MeshCullFaces => {
             let mesh = mesh_of(list)?;
