@@ -6,7 +6,12 @@ use nodes::stl_export::{encode_3mf, encode_3mf_colored};
 #[test]
 fn three_mf_round_trip_keeps_faces_without_emitting_unused_positions() {
     let dense = Mesh {
-        vertices: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 4.0]],
+        vertices: vec![
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [0.0, 3.0, 0.0],
+            [0.0, 0.0, 4.0],
+        ],
         triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
     };
     let sparse = Mesh {
