@@ -42,3 +42,11 @@
 - [#413](https://github.com/07egta/NODES/pull/413)（`b0ee886`）で [Issue #31](https://github.com/07egta/NODES/issues/31) の原因ノードと下流の表示を区別。実際の egui と評価処理を使った絞り込みテストは 25 件成功。実機での画面と現行 main に対する正式チェックは未確認。
 - [#415](https://github.com/07egta/NODES/pull/415)（`58b8b6c`）は初回案内から作品例を開ける。ヘッドレス 5 件成功。既定値表示は別に検証中。[#416](https://github.com/07egta/NODES/pull/416)（`9b969b4`）は限定した名前の 3MF モデルをパッケージ内から読み込む。Linux の実アプリ依存で 7 件、一般入力回帰 26 件成功（独立した STEP 差分も含むローカルビルド）。これらのドラフトはまだ main に入っていない。
 - 次は対象 SHA の Linux・Windows チェックと Issue の画面条件を確認する。無線入力は既存 #374 を再利用し、同じ修正を新規 PR に分けない。
+
+### 01:30 台: 配線の確認・壊れやすい入力の回帰テスト
+
+- `main` に [配線から値を見る #393](https://github.com/07egta/NODES/pull/393)、[内部の開始モデル名が異なる 3MF #416](https://github.com/07egta/NODES/pull/416)、[ほぼ垂直な平面の傾きを保つ #418](https://github.com/07egta/NODES/pull/418) が入った。確認した SHA は `6d9ccfe`。新しい SHA の両 OS 配布物は未確認。
+- #393 の [旧候補 `10a01ac` の公式 Linux ビルド](https://github.com/07egta/NODES/actions/runs/46676120714) を実際に開き、配線と出力端子で 3 枝・11 要素、枝ごとの数と先頭値を確認。右クリックメニューへカーソルを移して固定し、配線から離れても表示が残った。試した UI の該当ソースはマージ版と同じだが、最新 main の Windows 実機では未確認。永続化した操作回帰テストは [#441](https://github.com/07egta/NODES/pull/441)、ローカル 22 件成功。Issue #34 は未完了。
+- [#413](https://github.com/07egta/NODES/pull/413) と [#415](https://github.com/07egta/NODES/pull/415) は旧候補で両 OS の CI に成功。旧 Linux ビルドを実際に開き、原因ノードと下流の表示差、原因と対処のツールチップ、初回ガイド、作品例の読み込みと既定値の見え方を確認。新しい PR ヘッドの検証は別に実行中。
+- [#430](https://github.com/07egta/NODES/pull/430) は無線ノードで Bake の固定値を保つ。再現 4 件、既存統合 23 件、堅牢性 7 件成功（既存の無視テストを除く）。[#428](https://github.com/07egta/NODES/pull/428) の枝ごとの順序照合は関連 40 件、[#438](https://github.com/07egta/NODES/pull/438) の空の編集枝は実グラフの保存・再読込を含め 38 件成功。これらはローカル検証で、正式 CI と Issue の完了条件は未達。
+- [#427](https://github.com/07egta/NODES/pull/427) は連番書き出し先の上書きを確認（25 件）、[#435](https://github.com/07egta/NODES/pull/435) はパッケージ CLI が入力自体を上書きする指定を拒否（22 件）。[#433](https://github.com/07egta/NODES/pull/433) は STEP・IGES のドロップで既存作品を残したまま形状を取り込む（13 件）。ドラフトごとの狭い検証で、最新版の Windows 操作は未確認。
