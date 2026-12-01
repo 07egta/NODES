@@ -634,7 +634,17 @@ impl Loop2 {
     }
     /// Signed area: positive when counter-clockwise.
     pub fn signed_area(&self) -> f64 {
-        self.segs.iter().map(Seg2::area_term).sum()
+        let Some(origin) = self.segs.first().map(Seg2::start) else { return 0.0 };
+        // Green's integral is translation invariant on a closed loop. Moving
+        // the controls first prevents large world-coordinate area terms from
+        // rounding away the small enclosed area when summed.
+        if origin != Vec2::ZERO
+            && let Some(local) = Similarity2::new(1.0, 0.0, -origin)
+        {
+            self.segs.iter().map(|seg| seg.similar(&local).area_term()).sum()
+        } else {
+            self.segs.iter().map(Seg2::area_term).sum()
+        }
     }
     pub fn reversed(&self) -> Loop2 {
         Loop2 { segs: self.segs.iter().rev().map(Seg2::reversed).collect() }
@@ -1155,6 +1165,34 @@ mod tests {
         for [a, b, c] in &tris {
             let m = (*a + *b + *c) / 3.0;
             assert!((*b - *a).cross(*c - *a).abs() < 1e-12 || r.contains(m), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn signed_loop_area_and_winding_survive_large_exact_translations() {
+        use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI};
+        assert_eq!(Loop2::default().signed_area(), 0.0);
+        for o in [Vec2::ZERO, Vec2::new(2f64.powi(27), -2f64.powi(27)), Vec2::new(-2f64.powi(28), 2f64.powi(27))] {
+            let square = Loop2::polygon(&[o, o + Vec2::X, o + Vec2::new(1.0, 2.0), o + Vec2::Y * 2.0]);
+            assert_eq!(square.signed_area(), 2.0);
+            assert_eq!(square.reversed().signed_area(), -2.0);
+            assert!(!square.reversed().is_ccw());
+
+            // Both boundary representations describe the same quarter disk.
+            for curve in [
+                Seg2::Arc { center: o, radius: 1.0, start: 0.0, sweep: FRAC_PI_2 },
+                Seg2::Conic { a: o + Vec2::X, apex: o + Vec2::X + Vec2::Y, b: o + Vec2::Y, w: FRAC_1_SQRT_2 },
+            ] {
+                let sector = Loop2 { segs: vec![Seg2::Line { a: o, b: o + Vec2::X }, curve, Seg2::Line { a: o + Vec2::Y, b: o }] };
+                assert!((sector.signed_area() - FRAC_PI_4).abs() < 1e-12, "offset {o:?}");
+                assert!((sector.reversed().signed_area() + FRAC_PI_4).abs() < 1e-12, "offset {o:?}");
+            }
+
+            let outer = Loop2::polygon(&[o, o + Vec2::X * 4.0, o + Vec2::new(4.0, 4.0), o + Vec2::Y * 4.0]);
+            let hole = Loop2::circle(o + Vec2::new(2.0, 2.0), 1.0).reversed();
+            assert!(!hole.is_ccw());
+            let region = Region2 { outer, holes: vec![hole] };
+            assert!((region.area() - (16.0 - PI)).abs() < 1e-12, "offset {o:?}");
         }
     }
 
