@@ -69,3 +69,9 @@
 - [#430](https://github.com/07egta/NODES/pull/430) は [main `0daa5ca`](https://github.com/07egta/NODES/commit/0daa5ca7f6d2b50374174928c18faee625b2bf1d) に統合済み。現在の関連コードで 27 件成功・0 件失敗・1 件スキップ。実際の日本語チャンネル名で接続・再計算・保存・再読込を確認した。ただし、既存配線の後で名前を変えると循環ができ保存できなくなる別経路を再現したため、[Issue #72](https://github.com/07egta/NODES/issues/72) は未完了。名前変更がグラフを壊さないように修正を進める。
 - [#441](https://github.com/07egta/NODES/pull/441) の配線右クリックの操作回帰テストも main に統合済み。現行 [正式 CI](https://github.com/07egta/NODES/actions/runs/46714524273) の Linux・Windows 両方の最新成果物は未確認。旧候補の成果物を最新 main の結果とは扱わない。
 - [#493](https://github.com/07egta/NODES/pull/493)（`2c475278087625c0c566112e9e113135d8789a2e`）は小さな円との交点を修正し、実際のスケッチ API で両側の交点を選択できた。[#494](https://github.com/07egta/NODES/pull/494)（`f0754828a4b8d24733bd90e3a832d7380ce91089`）はコンパイル不能だった既存スケッチ単体テストを、製品コードを変えずに復旧。Linux のロック済み依存で 129 件成功・0 件失敗・従来のスキップ 1 件。どちらもドラフト、Windows は未確認。
+
+### 04:05 JST: 無線ノード編集の保存保護と分割 3MF
+
+- [Issue #72](https://github.com/07egta/NODES/issues/72) の名前変更 [#499](https://github.com/07egta/NODES/pull/499)（`aaffeba`）と削除 [#502](https://github.com/07egta/NODES/pull/502)（`800f64c`）は、循環を作る操作だけ拒否し、元の名前・配線・選択を保つ。名前変更は実際の egui 操作と保存を含む 61 件成功。削除は実メニューからの選択と保存保護を含む 108 件成功（[#498](https://github.com/07egta/NODES/pull/498) と同時検証）。各候補で正規のライブラリソースをビルドし、デスクトップソースの型検査と統合テスト 27 件成功。部品化・貼り付け・固定解除・保存にすでにある拒否経路も追加で 5 件確認済み。どちらもドラフトで、Issue は閉じない。
+- [#503](https://github.com/07egta/NODES/pull/503)（`2f9ab8d`）は分割 3MF の色をまとめて書き出したときと一致させる。10 部品の色と再読込形状が一致、関連テスト 2 件と書き出し回帰 7 件成功。別の 3MF 読込ライブラリでも 10 件開けた。プリンタや Windows 実機は未検証。
+- 確認した main は [`0daa5ca`](https://github.com/07egta/NODES/commit/0daa5ca7f6d2b50374174928c18faee625b2bf1d)。[正式 Check](https://github.com/07egta/NODES/actions/runs/46714524273) は確認時点で Linux の実行機割り当て待ち。未開始はテスト失敗ではなく、別の候補の Windows ZIP は現行 main の動作証明ではない。
