@@ -809,6 +809,9 @@ pub fn run_list(
             if !(0. ..=1.).contains(&strength) {
                 return Err("強さは 0〜1 にしてください。".into());
             }
+            if strength == 0. {
+                return many(v);
+            }
             let count = v.len();
             for _ in 0..rounds {
                 cancelled(stop)?;
@@ -828,7 +831,19 @@ pub fn run_list(
                         neighbours += 1.;
                     }
                     if neighbours > 0. {
-                        *slot = old[k] * (1. - strength) + strength * sum / neighbours;
+                        let blended = old[k] * (1. - strength) + strength * sum / neighbours;
+                        *slot = if blended.is_finite() {
+                            blended
+                        } else {
+                            // The mean and its convex blend are finite even if
+                            // the legacy intermediate sum or blend overflowed.
+                            let mean = if neighbours == 2. {
+                                old[k - 1].midpoint(old[k + 1])
+                            } else {
+                                sum
+                            };
+                            lerp(old[k], mean, strength)
+                        };
                     }
                 }
             }
