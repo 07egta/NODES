@@ -1278,19 +1278,34 @@ fn encode_3mf_inner(bodies: &[Mesh], colored: bool) -> Result<Vec<u8>, String> {
                 "  <object id=\"{id}\" type=\"model\">\n   <mesh>\n    <vertices>\n"
             ));
         }
-        // Rust's shortest round-trip representation avoids 6-decimal rounding
-        // that could collapse close vertices. Coordinates are checked beforehand.
-        for p in &body.vertices {
+        // 3MF vertices describe the indexed triangles. Unused modelling points do
+        // not belong to the manufactured geometry and can inflate consumer bounds.
+        // Keep used indices distinct and in their original order; do not weld shells.
+        let mut remap = vec![u32::MAX; body.vertices.len()];
+        for &t in &body.triangles {
+            for index in t {
+                remap[index as usize] = 0; // Validated by ensure_writable.
+            }
+        }
+        let mut next = 0;
+        for (p, mapped) in body.vertices.iter().zip(&mut remap) {
+            if *mapped == u32::MAX {
+                continue;
+            }
+            *mapped = next;
+            next += 1;
+            // Rust's shortest round-trip representation avoids 6-decimal rounding
+            // that could collapse close vertices. Coordinates are checked beforehand.
             model.push_str(&format!(
                 "     <vertex x=\"{}\" y=\"{}\" z=\"{}\"/>\n",
                 p[0], p[1], p[2]
             ));
         }
         model.push_str("    </vertices>\n    <triangles>\n");
-        for t in &body.triangles {
+        for &t in &body.triangles {
+            let [a, b, c] = t.map(|index| remap[index as usize]);
             model.push_str(&format!(
-                "     <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"/>\n",
-                t[0], t[1], t[2]
+                "     <triangle v1=\"{a}\" v2=\"{b}\" v3=\"{c}\"/>\n"
             ));
         }
         model.push_str("    </triangles>\n   </mesh>\n  </object>\n");
