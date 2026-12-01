@@ -1064,9 +1064,8 @@ pub fn run_list(
                 let times = counts
                     .get(index % counts.len())
                     .copied()
-                    .ok_or("回数がありません。")?
-                    .round();
-                if !(0. ..=MAX_ITEMS as f64).contains(&times) {
+                    .ok_or("回数がありません。")?;
+                if times.fract() != 0. || !(0. ..=MAX_ITEMS as f64).contains(&times) {
                     return Err("回数は 0 以上の整数にしてください。".into());
                 }
                 too_many(out.len().saturating_add(times as usize))?;
