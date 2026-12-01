@@ -2573,17 +2573,7 @@ impl NodesApp {
                             }
                         } else if let (Some(default), false) = (input.default, needs_link) {
                             if let Some(n) = self.project.graph.node_mut(id) {
-                                let mut value = n.params.get(input.key).copied().unwrap_or(default);
-                                let before = value.to_bits();
-                                parameter_editor(ui, &mut value, input)
-                                    .on_hover_text("数式入力: pi/4, 20*3, sin(30deg)");
-                                if ui.small_button("↺").on_hover_text("既定値に戻す").clicked()
-                                {
-                                    value = default;
-                                }
-                                if value.to_bits() != before {
-                                    n.params.insert(input.key.into(), value);
-                                }
+                                inspector_numeric_parameter(ui, n, input, default);
                             }
                         } else if optional {
                             ui.label(theme::small("つながなくても動きます（任意）"));
@@ -4213,6 +4203,24 @@ fn recovery_path() -> Option<PathBuf> {
 // metadata step is interaction speed, not an origin-offset grid of valid values.
 /// A bulk edit is available only for a real, unconnected numeric parameter
 /// shared by every selected node. Clusters have definition-dependent ports.
+fn inspector_numeric_parameter(
+    ui: &mut egui::Ui,
+    node: &mut Node,
+    input: &InputSpec,
+    default: f64,
+) {
+    let mut value = node.params.get(input.key).copied().unwrap_or(default);
+    let before = value.to_bits();
+    parameter_editor(ui, &mut value, input).on_hover_text("数式入力: pi/4, 20*3, sin(30deg)");
+    if ui.small_button("↺").on_hover_text("既定値に戻す").clicked() {
+        // Inherit the metadata default again, including when the explicit
+        // override already had the same numeric value.
+        node.params.remove(input.key);
+    } else if value.to_bits() != before {
+        node.params.insert(input.key.into(), value);
+    }
+}
+
 fn batch_parameter_state(
     graph: &Graph,
     selected: &BTreeSet<NodeId>,
