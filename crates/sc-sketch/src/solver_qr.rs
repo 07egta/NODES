@@ -123,6 +123,35 @@ pub fn rank_profile(j: &Mat, tolerance: f64) -> Option<RankProfile> {
     })
 }
 
+/// Full-column-rank overdetermined least squares using the existing pivoted QR.
+/// Reject rank-deficient and non-finite systems rather than silently using a pseudoinverse.
+pub fn least_squares(j: &Mat, rhs: &[f64]) -> Option<Vec<f64>> {
+    let n = j.cols;
+    if n == 0 || n > QR_MAX_COLS || j.rows < n || j.rows > QR_MAX_ROWS || !valid(j) {
+        return None;
+    }
+    let mut a = j.clone();
+    let mut b = rhs.to_vec();
+    let (permutation, diagonal) = factor(&mut a, Some(&mut b))?;
+    if diagonal.len() != n {
+        return None;
+    }
+    let cutoff = 16.0 * f64::EPSILON * a.rows.max(n) as f64 * diagonal[0];
+    if diagonal.iter().any(|d| *d <= cutoff) {
+        return None;
+    }
+    let mut pivoted = vec![0.0; n];
+    for k in (0..n).rev() {
+        let tail = (k + 1..n).map(|c| a.get(k, c) * pivoted[c]).sum::<f64>();
+        pivoted[k] = (b[k] - tail) / a.get(k, k);
+    }
+    let mut x = vec![0.0; n];
+    for (i, p) in permutation.into_iter().enumerate() {
+        x[p] = pivoted[i];
+    }
+    x.iter().all(|v| v.is_finite()).then_some(x)
+}
+
 /// Solve min ||J step + r||² + sum((lambda*w + 1e-12)*step²).
 /// QR on the augmented least-squares matrix avoids squaring J's condition number.
 pub(crate) fn damped_step(j: &Mat, r: &[f64], weight: &[f64], lambda: f64) -> Option<Vec<f64>> {

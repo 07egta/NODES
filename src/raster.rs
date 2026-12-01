@@ -24,6 +24,8 @@ pub struct Frame {
     height: usize,
     rgba: Vec<u8>,
     key: Vec<f32>,
+    // Optional per-pixel owner of the exact winning depth sample (0 = no owner).
+    owners: Option<Vec<u32>>,
 }
 
 impl Frame {
@@ -34,7 +36,15 @@ impl Frame {
             height,
             rgba: vec![0; pixels.saturating_mul(4)],
             key: vec![f32::NEG_INFINITY; pixels],
+            owners: None,
         }
+    }
+
+    /// Enable depth-coherent picking without changing the colour or depth rules.
+    pub fn with_picking(width: usize, height: usize) -> Self {
+        let mut frame = Self::new(width, height);
+        frame.owners = Some(vec![0; frame.key.len()]);
+        frame
     }
 
     pub fn size(&self) -> [usize; 2] {
@@ -45,9 +55,20 @@ impl Frame {
         self.rgba
     }
 
+    /// Consume the frame, including the optional pick buffer. The owner at a
+    /// pixel changes only when the same pixel wins the colour/depth test.
+    pub fn into_rgba_and_owners(self) -> (Vec<u8>, Option<Vec<u32>>) {
+        (self.rgba, self.owners)
+    }
+
     /// Shade the pixels whose centres lie inside `v`, where they are nearer than
     /// what is already stored. Degenerate or non-finite triangles are skipped.
     pub fn triangle(&mut self, v: [Vertex; 3]) {
+        self.triangle_with_owner(v, 0);
+    }
+
+    /// `owner` is a caller-provided nonzero index, or zero for an unpickable face.
+    pub fn triangle_with_owner(&mut self, v: [Vertex; 3], owner: u32) {
         if self.width == 0 || self.height == 0 {
             return;
         }
@@ -76,6 +97,9 @@ impl Frame {
                     continue;
                 }
                 self.key[index] = key;
+                if let Some(owners) = &mut self.owners {
+                    owners[index] = owner;
+                }
                 let channel = |i: usize| {
                     (wa * a.rgb[i] + wb * b.rgb[i] + wc * c.rgb[i]).clamp(0.0, 255.0) as u8
                 };
@@ -182,6 +206,55 @@ mod tests {
         }
         assert_eq!(sample_key(slanted, 7.5, 7.5), None);
         assert_eq!(sample_key([slanted[0]; 3], 0.5, 0.5), None);
+    }
+
+    #[test]
+    fn pick_buffer_matches_depth_sampling_and_keeps_rgba_identical() {
+        let mut a = tri([-2.0, 8.0, 0.0], [0.0, 1.0, 8.0], 0.0, [255.0, 0.0, 0.0]);
+        a[0].key = 6.0;
+        let b = tri([0.0, 8.0, 0.0], [0.0, 0.0, 8.0], 2.5, [0.0, 255.0, 0.0]);
+        let mut c = b;
+        c.swap(1, 2);
+        let invalid = [a[0]; 3];
+        let faces = [(a, 1), (b, 2), (c, 3), (invalid, 4)];
+        let mut plain = Frame::new(8, 8);
+        let mut picking = Frame::with_picking(8, 8);
+        for (face, owner) in faces {
+            plain.triangle(face);
+            picking.triangle_with_owner(face, owner);
+        }
+        let (rgba, owners) = picking.into_rgba_and_owners();
+        assert_eq!(rgba, plain.into_rgba());
+        let owners = owners.unwrap();
+        for y in 0..8 {
+            for x in 0..8 {
+                let mut best = f32::NEG_INFINITY;
+                let mut expected = 0;
+                for (face, owner) in faces {
+                    if let Some(key) = sample_key(face, x as f32 + 0.5, y as f32 + 0.5)
+                        && key > best
+                    {
+                        best = key;
+                        expected = owner;
+                    }
+                }
+                assert_eq!(owners[y * 8 + x], expected, "pixel {x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn unpickable_nearer_face_clears_owner_but_ties_keep_first() {
+        let x = [0.0, 4.0, 0.0];
+        let y = [0.0, 0.0, 4.0];
+        let mut frame = Frame::with_picking(4, 4);
+        let a = tri(x, y, 1.0, [255.0; 3]);
+        frame.triangle_with_owner(a, 7);
+        frame.triangle_with_owner(a, 8);
+        assert_eq!(frame.owners.as_ref().unwrap()[0], 7);
+        frame.triangle(tri(x, y, 2.0, [0.0; 3]));
+        assert_eq!(frame.owners.as_ref().unwrap()[0], 0);
+        assert!(Frame::new(1, 1).into_rgba_and_owners().1.is_none());
     }
 
     #[test]
