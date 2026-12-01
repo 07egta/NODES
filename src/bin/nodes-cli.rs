@@ -394,6 +394,17 @@ fn export_stl(
             "STL output must differ from the input project.",
         ));
     }
+    // Keep extensionless output for existing automation, but never write
+    // binary STL to a filename that explicitly advertises another format.
+    if destination
+        .extension()
+        .is_some_and(|extension| !extension.eq_ignore_ascii_case("stl"))
+    {
+        return Err(problem(
+            "invalid_destination",
+            "STL output extension must be .stl if specified.",
+        ));
+    }
     let project = load_project(project_path)?;
     let mut evaluation = checked_evaluate(&project, budget)?;
     let outputs: Vec<_> = project
