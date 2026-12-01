@@ -263,6 +263,7 @@ pub struct NodesApp {
     focus_mode: bool,
     saved_workspace: (bool, bool, bool),
     clipboard: Vec<Node>,
+    clipboard_marker: Option<String>,
     palette_open: bool,
     palette_focus: bool,
     palette_position: [f32; 2],
@@ -427,6 +428,7 @@ impl NodesApp {
             focus_mode: false,
             saved_workspace: layout,
             clipboard: Vec::new(),
+            clipboard_marker: None,
             library_purpose: None,
             palette_open: false,
             palette_focus: false,
@@ -712,6 +714,7 @@ impl NodesApp {
             self.stl_export.project_changed();
             self.tutorial.project_changed();
             self.clipboard.clear();
+            self.clipboard_marker = None;
             self.wire_source = None;
             self.palette_open = false;
             self.file_path = path;
@@ -1209,10 +1212,20 @@ impl NodesApp {
             .cloned()
             .collect()
     }
-    fn copy_selected(&mut self) {
+    fn copy_selected(&mut self, ctx: &egui::Context) {
         let nodes = self.selected_nodes();
         if !nodes.is_empty() {
             self.clipboard = nodes;
+            // eframe emits Paste only when its OS clipboard contains nonempty text.
+            // Put a reference marker there, never the graph or its parameters.
+            static NEXT_MARKER: AtomicU64 = AtomicU64::new(0);
+            let marker = format!(
+                "NODES: ノードをコピーしました（アプリ内のみ） [{}-{}]",
+                std::process::id(),
+                NEXT_MARKER.fetch_add(1, Ordering::Relaxed),
+            );
+            ctx.copy_text(marker.clone());
+            self.clipboard_marker = Some(marker);
             self.notify(
                 format!("{} ノードをコピーしました", self.clipboard.len()),
                 false,
@@ -1556,10 +1569,30 @@ impl NodesApp {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::R)) {
                 self.repeat_last_add();
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::C)) {
-                self.copy_selected();
+            // Native eframe converts clipboard shortcuts to Copy/Paste, not
+            // pressed Key events. Keep the key fallback for other input hosts.
+            let (copy, paste) = ctx.input_mut(|input| {
+                let mut copy = input.consume_key(egui::Modifiers::COMMAND, egui::Key::C);
+                let mut paste = input.consume_key(egui::Modifiers::COMMAND, egui::Key::V);
+                input.events.retain(|event| match event {
+                    egui::Event::Copy => {
+                        copy = true;
+                        false
+                    }
+                    egui::Event::Paste(text)
+                        if self.clipboard_marker.as_deref() == Some(text.as_str()) =>
+                    {
+                        paste = true;
+                        false
+                    }
+                    _ => true,
+                });
+                (copy, paste)
+            });
+            if copy {
+                self.copy_selected(ctx);
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::V)) {
+            if paste {
                 self.paste_selected();
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::E)) {
@@ -1797,7 +1830,7 @@ impl NodesApp {
                                 .add_enabled(selected, egui::Button::new("コピー  Ctrl+C"))
                                 .clicked()
                             {
-                                self.copy_selected();
+                                self.copy_selected(ctx);
                                 ui.close();
                             }
                             if ui
@@ -3621,6 +3654,7 @@ impl NodesApp {
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();
                     self.clipboard.clear();
+                    self.clipboard_marker = None;
                     self.canvas.selected.clear();
                     self.canvas.restore_graph(&self.project.graph);
                     self.wire_source = None;
