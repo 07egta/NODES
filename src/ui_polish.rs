@@ -356,13 +356,14 @@ impl SearchQuery {
                 if tokens.is_empty() {
                     return Some(0);
                 }
-                // Keep the three beginner lesson's English names discoverable without
-                // hiding other related nodes from the result list.
+                // Prefer explicit lesson names and numeric slider aliases without
+                // hiding other matches (such as the number panel for "numeric").
                 if matches!(
                     (kind, compact.as_str()),
                     (NodeKind::Box, "box")
                         | (NodeKind::Move, "move")
                         | (NodeKind::Output, "output")
+                        | (NodeKind::Number, "numeric" | "数値すらいだー")
                 ) {
                     return Some(200);
                 }
@@ -1013,6 +1014,44 @@ mod tests {
                 "{query}"
             );
         }
+    }
+
+    #[test]
+    fn exact_number_slider_aliases_rank_the_scalar_first() {
+        let mut recent = Recent::default();
+        recent.push(NodeKind::ParamNumberPanel);
+        recent.push(NodeKind::ParamRangeSlider);
+        for query in [
+            "numeric",
+            "ＮＵＭＥＲＩＣ",
+            "数値スライダー",
+            "数値　スライダー",
+            "Number Slider",
+        ] {
+            assert_eq!(
+                rank(&all(), query, &recent, None).first(),
+                Some(&NodeKind::Number),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn slider_aliases_preserve_other_matches_and_wire_filters() {
+        let recent = Recent::default();
+        let all = all();
+        assert!(rank(&all, "numeric", &recent, None).contains(&NodeKind::ParamNumberPanel));
+        for (query, expected) in [
+            ("範囲つきスライダー", NodeKind::ParamRangeSlider),
+            ("2D スライダー", NodeKind::ParamMdSlider),
+        ] {
+            assert_eq!(rank(&all, query, &recent, None).first(), Some(&expected));
+        }
+        assert!(
+            !rank(&all, "数値スライダー", &recent, Some(DataType::Curve))
+                .contains(&NodeKind::Number)
+        );
+        assert!(query_score(NodeKind::Number, "numeric remap").is_none());
     }
 
     #[test]
