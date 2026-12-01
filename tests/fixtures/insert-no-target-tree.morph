@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "name": "Insert Items missing tree vs explicit empty target",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "series",
+        "name": "series",
+        "position": [
+          0,
+          0
+        ],
+        "params": {
+          "start": 10,
+          "step": 10,
+          "count": 0
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 1,
+        "kind": "tree_clean",
+        "name": "tree_clean",
+        "position": [
+          120,
+          0
+        ],
+        "params": {
+          "empty": 1
+        },
+        "inputs": {
+          "tree": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 2,
+        "kind": "number",
+        "name": "number",
+        "position": [
+          240,
+          0
+        ],
+        "params": {
+          "value": 42
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 3,
+        "kind": "insert_items",
+        "name": "insert_items",
+        "position": [
+          360,
+          0
+        ],
+        "params": {
+          "index": 0
+        },
+        "inputs": {
+          "list": 1,
+          "value": 2
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 4
+  },
+  "pan": [
+    0,
+    0
+  ],
+  "zoom": 1
+}
