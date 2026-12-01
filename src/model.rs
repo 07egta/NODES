@@ -1,7 +1,7 @@
 //! Serializable, renderer-independent graph model. Geometry is evaluated separately.
 use crate::cluster::ClusterDef;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub type NodeId = u64;
@@ -807,6 +807,19 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Mesh contact / transverse plane split, append-only serialized IDs.
+    MeshContactPairs,
+    MeshSplitPlane,
+    MeshOrthogonalUnion,
+    MeshOrthogonalDifference,
+    MeshOrthogonalIntersection,
+    MeshExactContactPairs,
+    CloudVoxelCentroids,
+    CloudStatisticalFilter,
+    CloudEstimateNormals,
+    CloudPlaneDeviation,
+    CloudDirectedDeviation,
+    CloudDeviationRms,
     // Independent scalar fields and bounded implicit meshing.
     ImplicitFormula,
     ImplicitSchwarzP,
@@ -888,6 +901,11 @@ pub enum NodeKind {
     ProjectPlane,
     ProjectAlongPlane,
     BoxMapAxisAligned,
+    // Implicit fields: graded TPMS and signed-distance blends (append-only IDs).
+    TpmsLattice,
+    ImplicitBlend,
+    // Independent XPBD form finding; append for stable saved identifiers.
+    PhysXpbdCloth,
     // Reworked from closed PRs #50 / #7 / #9 (`gh_extra`), appended.
     PointBarycentric,
     PointToPolar,
@@ -960,6 +978,10 @@ pub enum NodeKind {
     // Loop history and evolution solver, appended.
     IterationHistory,
     OptEvolution,
+    // Flow and pull, appended.
+    FlowMesh,
+    FlowCurve,
+    PullCurveToMesh,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1599,6 +1621,18 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::MeshContactPairs,
+            Self::MeshSplitPlane,
+            Self::MeshOrthogonalUnion,
+            Self::MeshOrthogonalDifference,
+            Self::MeshOrthogonalIntersection,
+            Self::MeshExactContactPairs,
+            Self::CloudVoxelCentroids,
+            Self::CloudStatisticalFilter,
+            Self::CloudEstimateNormals,
+            Self::CloudPlaneDeviation,
+            Self::CloudDirectedDeviation,
+            Self::CloudDeviationRms,
             Self::ImplicitFormula,
             Self::ImplicitSchwarzP,
             Self::ImplicitSchwarzD,
@@ -1673,6 +1707,9 @@ impl NodeKind {
             Self::ProjectPlane,
             Self::ProjectAlongPlane,
             Self::BoxMapAxisAligned,
+            Self::TpmsLattice,
+            Self::ImplicitBlend,
+            Self::PhysXpbdCloth,
             Self::PointBarycentric,
             Self::PointToPolar,
             Self::PointsToNumbers,
@@ -1735,6 +1772,9 @@ impl NodeKind {
             Self::ImplicitLatticeType,
             Self::IterationHistory,
             Self::OptEvolution,
+            Self::FlowMesh,
+            Self::FlowCurve,
+            Self::PullCurveToMesh,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2398,9 +2438,16 @@ impl NodeKind {
             | Self::MeshBedFit
             | Self::MeshCompact
             | Self::MeshNonManifold
+            | Self::MeshContactPairs
+            | Self::MeshSplitPlane
+            | Self::MeshOrthogonalUnion
+            | Self::MeshOrthogonalDifference
+            | Self::MeshOrthogonalIntersection
+            | Self::MeshExactContactPairs
             | Self::MeshBoundaryLoops
             | Self::MeshIslands
             | Self::MeshTopologyStats => crate::mesh_fabrication::spec(self),
+            other if crate::implicit_fields::is_kind(other) => crate::implicit_fields::spec(other),
             other if crate::implicit::is_kind(other) => crate::implicit::spec(other),
             other if crate::mesh_fields::is_kind(other) => crate::mesh_fields::spec(other),
             other if crate::mathematical_surfaces::is_kind(other) => {
@@ -2415,7 +2462,9 @@ impl NodeKind {
                 .or_else(|| crate::gh_sets::spec(other))
                 .or_else(|| crate::gh_params_mesh::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))
+                .or_else(|| crate::gh_flow::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
+                .or_else(|| crate::point_cloud::spec(other))
                 .or_else(|| crate::gh_extra::spec(other))
                 .or_else(|| crate::scientific::spec(other))
                 .or_else(|| crate::time_view_nodes::spec(other))
@@ -2611,6 +2660,25 @@ impl Graph {
             let input = n.kind.canonical_input_key(input);
             n.inputs.remove(input);
         }
+    }
+    /// Live nodes wired directly into a node in `ids` (one step upstream).
+    /// `ids` itself is left out.
+    pub fn direct_upstream(&self, ids: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+        self.nodes
+            .iter()
+            .filter(|n| ids.contains(&n.id))
+            .flat_map(|n| n.inputs.values().copied())
+            .filter(|id| !ids.contains(id) && self.node(*id).is_some())
+            .collect()
+    }
+    /// Live nodes that take a wire from a node in `ids` (one step downstream).
+    /// `ids` itself is left out.
+    pub fn direct_downstream(&self, ids: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+        self.nodes
+            .iter()
+            .filter(|n| !ids.contains(&n.id) && n.inputs.values().any(|s| ids.contains(s)))
+            .map(|n| n.id)
+            .collect()
     }
     pub fn validate(&self) -> Result<(), String> {
         self.topological_order()?;
@@ -2813,6 +2881,20 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_neighbours_follow_wires_one_step_each_way() {
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let b = graph.add(NodeKind::Add, [260., 0.]).unwrap();
+        let c = graph.add(NodeKind::Add, [520., 0.]).unwrap();
+        graph.connect(a, b, "a").unwrap();
+        graph.connect(b, c, "a").unwrap();
+        let mid = BTreeSet::from([b]);
+        assert_eq!(graph.direct_upstream(&mid), BTreeSet::from([a]));
+        assert_eq!(graph.direct_downstream(&mid), BTreeSet::from([c]));
+        assert!(graph.direct_upstream(&BTreeSet::from([a])).is_empty());
+        assert!(graph.direct_downstream(&BTreeSet::from([c])).is_empty());
+    }
     #[test]
     fn sparse_reordered_nodes_with_repeated_parents_keep_stable_order() {
         let mut graph = Graph::default();

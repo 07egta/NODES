@@ -378,7 +378,10 @@ pub fn top_face(b: &BrepValue, stop: Stop) -> R<usize> {
         .ok_or_else(|| "面がありません。".to_string())
 }
 
-/// Fillet one straight edge with radius `r0` at its start and `r1` at its end.
+/// Fillet one edge with radius `r0` at its start and `r1` at its end. A straight edge between two
+/// planar faces takes the exact straight-edge blend. A curved edge (an arc, or a NURBS edge from a
+/// boolean) is rolled by a ball whose radius follows the same law along it, as long as the kernel
+/// can fit that blend; where it cannot, the error says why and what to change.
 pub fn fillet_variable(b: &BrepValue, edge: usize, r0: f64, r1: f64, stop: Stop) -> R<BrepValue> {
     let (r0, r1) = (positive("始点の半径", r0)?, positive("終点の半径", r1)?);
     kb::require_closed_brep("可変フィレット", b, stop)?;
@@ -395,8 +398,21 @@ pub fn fillet_variable(b: &BrepValue, edge: usize, r0: f64, r1: f64, stop: Stop)
     let body = kernel("可変フィレット", stop, || {
         sk::fillet_variable(b.body(), e.mid, start, r0, r1)
     })
-    .map_err(|m| format!("{m}（可変フィレットは今のところ直線の稜線に対応しています。）"))?;
+    .map_err(variable_fillet_refusal)?;
     kb::solid_result("可変フィレット", body, stop)
+}
+
+/// The refusal of a variable fillet in Japanese, with the way out. The kernel names the cause in
+/// English inside `message`; the cases a user can change get their own advice.
+fn variable_fillet_refusal(message: String) -> String {
+    let advice = if message.contains("runs to zero along a curved edge") {
+        "曲線の稜線では、端の半径を 0 にできません。端の半径を正の値にするか、直線の稜線で試してください。"
+    } else if message.contains("accuracy and section limits") {
+        "曲線に沿って半径が変わる形を、許容差の中で作れませんでした。両端の半径の差を小さくするか、稜線を分けて別々に丸めてください。"
+    } else {
+        "曲線の稜線では、稜線の形と両側の面の組み合わせによって計算できない場合があります。両側の面を確かめるか、半径を変えて試してください。"
+    };
+    format!("{message} {advice}")
 }
 
 /// Every face offset by `distance` along its outward normal (negative: inward), as one sheet.
