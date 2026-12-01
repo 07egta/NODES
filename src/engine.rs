@@ -801,6 +801,8 @@ pub(crate) fn evaluate_node(
                 crate::gh_sets::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_maths::is_list_kind(node.kind) {
                 crate::gh_maths::run_list(node.kind, &lists, cancel)?
+            } else if crate::gh_vector::is_list_kind(node.kind) {
+                crate::gh_vector::run_list(node.kind, &lists, cancel)?
             } else if curve_list {
                 crate::curve_nodes::run_list(node.kind, &lists, cancel)?
             } else if list_kind {
@@ -1048,6 +1050,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         k if crate::gh_flow::is_item_kind(k) => crate::gh_flow::run_item(k, a, cancel),
         k if crate::gh_extra::is_item_kind(k) => crate::gh_extra::run_item(k, a, cancel),
         k if crate::gh_maths::is_item_kind(k) => crate::gh_maths::run_item(k, a, cancel),
+        k if crate::gh_vector::is_item_kind(k) => crate::gh_vector::run_item(k, a, cancel),
         k if crate::time_view_nodes::is_kind(k) => crate::time_view_nodes::run(k, a, cancel),
         k if crate::nurbs_nodes::is_kind(k) => crate::nurbs_nodes::run(k, a, cancel),
         k if crate::bio_patterns::is_kind(k) => crate::bio_patterns::run_item(k, a, cancel),

@@ -30,6 +30,7 @@ pub mod gh_maths;
 pub mod gh_nodes;
 pub mod gh_params_mesh;
 pub mod gh_sets;
+pub mod gh_vector;
 pub mod ghx;
 pub mod graph_api;
 pub mod implicit;

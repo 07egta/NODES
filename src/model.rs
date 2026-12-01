@@ -807,6 +807,23 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Vector, plane and point components (`gh_vector`), appended.
+    VectorPlaneAngle,
+    PointAngle3,
+    VectorReflect,
+    VectorPlaneProject,
+    PointProjectAlong,
+    PlaneFromNormal,
+    PlaneOffsetNormal,
+    PlaneFlip,
+    PlaneDeconstruct,
+    PlaneFromLinePoint,
+    PlaneSignedDistance,
+    PointsCollinear,
+    PlaneFit,
+    PointClosestN,
+    PointGroups,
+    VectorSum,
     MeshVertexNeighbours,
     MeshVertexFacets,
     MeshEdgeFacets,
@@ -1629,6 +1646,22 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::VectorPlaneAngle,
+            Self::PointAngle3,
+            Self::VectorReflect,
+            Self::VectorPlaneProject,
+            Self::PointProjectAlong,
+            Self::PlaneFromNormal,
+            Self::PlaneOffsetNormal,
+            Self::PlaneFlip,
+            Self::PlaneDeconstruct,
+            Self::PlaneFromLinePoint,
+            Self::PlaneSignedDistance,
+            Self::PointsCollinear,
+            Self::PlaneFit,
+            Self::PointClosestN,
+            Self::PointGroups,
+            Self::VectorSum,
             Self::MeshVertexNeighbours,
             Self::MeshVertexFacets,
             Self::MeshEdgeFacets,
@@ -2483,6 +2516,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_curve_surface::spec(other))
                 .or_else(|| crate::gh_flow::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
+                .or_else(|| crate::gh_vector::spec(other))
                 .or_else(|| crate::point_cloud::spec(other))
                 .or_else(|| crate::gh_extra::spec(other))
                 .or_else(|| crate::scientific::spec(other))
