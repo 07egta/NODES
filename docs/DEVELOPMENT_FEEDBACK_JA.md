@@ -112,3 +112,8 @@
 
 - [#522](https://github.com/07egta/NODES/pull/522) のマージ候補 `4dd80c04310feab98e634e26d87ab8cd9014eb72` の正式 Linux 配布物を起動（アーカイブ SHA-256 `ea62053ddcb20e4d714bfa0c2a75bc1def3ec9715c21a6c61ed3e842321e1188`、実行ファイル SHA-256 `e963cbf5d127198f303871af7f6f6023ce3921ac9953cd538b9f7c3df3ebdf45`）。テスト用グラフは数列とリスト分割の3ノード。
 - マウスを配線の中央から外れた位置に置いて [3枝・11項目の確認](qa/2026-12-02-issue34/wire-hover.jpg)。右クリックして [固定項目にカーソルを移してもメニューが消えない](qa/2026-12-02-issue34/wire-menu.jpg) こと、操作後は [カーソルを離しても表示が残る](qa/2026-12-02-issue34/wire-pinned.jpg) ことを確認。Windows の画面操作、main への取り込みは別の確認。
+
+### 06:12 JST: #522 の main 統合と出力端子の確認
+
+- [#522](https://github.com/07egta/NODES/pull/522) を [main の `98841d3`](https://github.com/07egta/NODES/commit/98841d37cf2dfa6874e552c7d07de56d8ad4efbe) に統合。合成 SHA `4dd80c0` と反映後のソースツリーは同一。Linux 1,505件、Windows 1,502件成功、両方とも失敗0。検証済みのWindows ZIPは [15537479375](https://github.com/07egta/NODES/actions/runs/46727254879/artifacts/15537479375)。
+- 同じ Linux 配布物で、未接続の出力端子上にマウスを置き [6枝・11項目と先頭サンプル](qa/2026-12-02-issue34/output-hover.jpg) を表示。右クリックの固定を選択し、マウスを離しても [枝を展開して値を見られる](qa/2026-12-02-issue34/output-pinned.jpg) ことを確認。配線・出力の両方で確認完了。Windows の実画面操作は未確認。
