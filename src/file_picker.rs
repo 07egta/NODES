@@ -218,6 +218,7 @@ impl FilePicker {
         let list_height = (ctx.content_rect().height() - 285.0).clamp(110.0, 240.0);
         let mut event = None;
         let mut navigate = None;
+        let mut refresh_current = false;
         let mut selection = None;
         let mut activate_file = false;
         let mut go_to_location = false;
@@ -298,7 +299,7 @@ impl FilePicker {
                         }
                     }
                     if ui.small_button("更新").clicked() {
-                        navigate = Some(self.directory.clone());
+                        refresh_current = true;
                     }
                 });
 
@@ -451,6 +452,8 @@ impl FilePicker {
             self.move_to_location();
         } else if let Some(directory) = navigate {
             self.navigate(directory);
+        } else if refresh_current {
+            self.refresh();
         }
         if let Some(path) = selection {
             self.select(path);
@@ -1102,5 +1105,87 @@ mod directory_listing_tests {
         assert_eq!(entries.len(), 2);
         assert!(entries[0].is_dir);
         assert_eq!(entries[1].name, "project.MORPH");
+    }
+    fn find_refresh_qa_label(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.job.text == label => {
+                Some(text.pos + text.galley.size() / 2.0)
+            }
+            egui::Shape::Vec(children) => children
+                .iter()
+                .find_map(|shape| find_refresh_qa_label(shape, label)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn refresh_preserves_filename_but_navigation_clears_it() {
+        let folder = temp_directory("refresh-filename");
+        let other_folder = folder.0.join("別フォルダー");
+        fs::create_dir(&other_folder).unwrap();
+        let mut p = FilePicker::new(FileTask::Open, folder.0.clone(), "日本語の新作".into());
+        let ctx = egui::Context::default();
+        let mut tick = 0;
+        let mut frame = |p: &mut FilePicker, events| {
+            let mut event = None;
+            tick += 1;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100., 720.),
+                    )),
+                    events,
+                    time: Some(tick as f64 * 0.1),
+                    ..Default::default()
+                },
+                |ctx| event = event.take().or_else(|| p.show(ctx)),
+            );
+            (output, event)
+        };
+        let label_pos = |out: &egui::FullOutput, label| {
+            out.shapes
+                .iter()
+                .find_map(|shape| find_refresh_qa_label(&shape.shape, label))
+                .expect("button label")
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        frame(&mut p, vec![]);
+        let (out, _) = frame(&mut p, vec![]);
+        let refresh = label_pos(&out, "更新");
+        let target = folder.0.join("日本語の新作.morph");
+        // Simulate another process supplying the file after the listing was read.
+        fs::write(&target, b"untouched by picker").unwrap();
+        assert!(!p.entries.iter().any(|entry| entry.path == target));
+        frame(
+            &mut p,
+            vec![egui::Event::PointerMoved(refresh), button(refresh, true)],
+        );
+        let (_, result) = frame(&mut p, vec![button(refresh, false)]);
+        assert!(result.is_none());
+        assert!(p.entries.iter().any(|entry| entry.path == target));
+        assert_eq!(p.filename, "日本語の新作");
+        assert!(matches!(p.choose(), Some(PickerEvent::Chosen(path)) if path == target));
+        assert_eq!(fs::read(target).unwrap(), b"untouched by picker");
+
+        let (out, _) = frame(&mut p, vec![]);
+        let directory = label_pos(&out, "▸  別フォルダー");
+        frame(
+            &mut p,
+            vec![
+                egui::Event::PointerMoved(directory),
+                button(directory, true),
+            ],
+        );
+        let (_, result) = frame(&mut p, vec![button(directory, false)]);
+        assert!(result.is_none());
+        assert_eq!(p.directory, other_folder);
+        assert!(p.filename.is_empty());
     }
 }
