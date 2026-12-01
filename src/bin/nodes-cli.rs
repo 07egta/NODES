@@ -136,10 +136,28 @@ struct VectorBatch {
     rhs: Vec<Vector>,
 }
 
+fn vector_adapter_report(info: &wgpu::AdapterInfo) -> Json {
+    let device_type = match info.device_type {
+        wgpu::DeviceType::Other => "other",
+        wgpu::DeviceType::IntegratedGpu => "integrated_gpu",
+        wgpu::DeviceType::DiscreteGpu => "discrete_gpu",
+        wgpu::DeviceType::VirtualGpu => "virtual_gpu",
+        wgpu::DeviceType::Cpu => "cpu",
+    };
+    json!({
+        "name": info.name,
+        "software": info.device_type == wgpu::DeviceType::Cpu,
+        "backend": info.backend.to_str(),
+        "device_type": device_type,
+        "driver": (!info.driver.is_empty()).then_some(info.driver.as_str()),
+        "driver_info": (!info.driver_info.is_empty()).then_some(info.driver_info.as_str()),
+    })
+}
+
 fn vector_add(path: &Path, mode: &OsStr) -> Result<Json, CliError> {
-    let mode = match mode.to_str() {
-        Some("cpu") => ComputeMode::CpuOnly,
-        Some("gpu") => ComputeMode::PreferAccelerator,
+    let (mode, requested_mode) = match mode.to_str() {
+        Some("cpu") => (ComputeMode::CpuOnly, "cpu"),
+        Some("gpu") => (ComputeMode::PreferAccelerator, "gpu"),
         _ => return Err(problem("usage", "Expected cpu or gpu.")),
     };
     let batch: VectorBatch = serde_json::from_slice(&read_request_bytes(path)?)
@@ -181,14 +199,10 @@ fn vector_add(path: &Path, mode: &OsStr) -> Result<Json, CliError> {
         }
         Backend::AcceleratorVerified => ("wgpu_verified", None),
     };
-    let adapter = accelerator.adapter_info().map(|info| {
-        json!({
-            "name": info.name,
-            "software": info.device_type == wgpu::DeviceType::Cpu,
-        })
-    });
+    let adapter = accelerator.adapter_info().map(vector_adapter_report);
     Ok(json!({
         "values": result.values,
+        "requested_mode": requested_mode,
         "backend": backend,
         "fallback": fallback,
         "adapter": adapter,
@@ -652,4 +666,42 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vector_adapter_report_distinguishes_renderer_api_type_and_reported_driver() {
+        let mut info = wgpu::AdapterInfo {
+            name: "fixture renderer".into(),
+            vendor: 0,
+            device: 0,
+            device_type: wgpu::DeviceType::Cpu,
+            driver: String::new(),
+            driver_info: "fixture OpenGL 4.5".into(),
+            backend: wgpu::Backend::Gl,
+        };
+        assert_eq!(
+            vector_adapter_report(&info),
+            json!({
+                "name": "fixture renderer",
+                "software": true,
+                "backend": "gl",
+                "device_type": "cpu",
+                "driver": null,
+                "driver_info": "fixture OpenGL 4.5",
+            }),
+        );
+
+        info.device_type = wgpu::DeviceType::IntegratedGpu;
+        info.driver = "fixture Intel driver".into();
+        info.driver_info.clear();
+        let report = vector_adapter_report(&info);
+        assert_eq!(report["software"], false);
+        assert_eq!(report["device_type"], "integrated_gpu");
+        assert_eq!(report["driver"], "fixture Intel driver");
+        assert!(report["driver_info"].is_null());
+    }
 }
