@@ -74,9 +74,12 @@ fn split_colored_ply_keeps_the_same_palette_position_and_mesh_as_combined_export
         assert_eq!(&data[24..27], &BODY_PALETTE[i % BODY_PALETTE.len()]);
         let faces = &data[data_len..];
         assert_eq!(faces.first(), Some(&3));
-        let corners: Vec<_> = faces[1..]
-            .chunks_exact(4)
-            .map(|v| u32::from_le_bytes(v.try_into().unwrap()))
+        let (encoded_corners, remainder) = faces[1..].as_chunks::<4>();
+        assert!(remainder.is_empty());
+        let corners: Vec<_> = encoded_corners
+            .iter()
+            .copied()
+            .map(u32::from_le_bytes)
             .collect();
         assert_eq!(corners, body.triangles[0]);
         assert_eq!(
