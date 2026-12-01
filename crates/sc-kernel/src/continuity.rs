@@ -281,7 +281,7 @@ fn seam(index: usize, edge: &mt::Edge, face_a: &mt::Face, face_b: &mt::Face, sam
         let signed = if na.dot(nb) < 0.0 { ka + kb } else { ka - kb };
         points.push(at);
         keep(&mut gap, qa.dist(qb), at, f);
-        keep(&mut angle, na.dot(nb).clamp(-1.0, 1.0).acos().to_degrees(), at, f);
+        keep(&mut angle, normal_angle_deg(na, nb), at, f);
         keep(&mut jump, signed.abs(), at, f);
     }
     let (gap, angle, jump) = (gap?, angle?, jump?);
@@ -305,6 +305,12 @@ fn seam(index: usize, edge: &mt::Edge, face_a: &mt::Face, face_b: &mt::Face, sam
         verdict,
         points,
     })
+}
+
+/// The unsigned angle between the two outward normals, from 0° to 180°. The cross
+/// product preserves a shallow crease even when the dot product has rounded to ±1.
+fn normal_angle_deg(a: Vec3, b: Vec3) -> f64 {
+    a.cross(b).len().atan2(a.dot(b)).to_degrees()
 }
 
 /// The direction in which a face's curvature is read at a seam: across the edge, square to it,
@@ -416,6 +422,19 @@ mod tests {
 
     fn report(body: &Body) -> ContinuityReport {
         seam_diagnostics(body, &[], 33, tolerances()).unwrap()
+    }
+
+    #[test]
+    fn normal_angle_resolves_both_ends_of_the_angle_range() {
+        let a = Vec3::new(0.0, 0.0, 1.0);
+        let slope = 2.0_f64.powi(-29);
+        let small = Vec3::new(-slope, 0.0, 1.0).normalized().unwrap();
+        let expected = slope.atan().to_degrees();
+        assert_eq!(normal_angle_deg(a, a), 0.0);
+        assert_eq!(normal_angle_deg(a, -a), 180.0);
+        assert!((normal_angle_deg(a, small) - expected).abs() < 1e-12);
+        assert!((normal_angle_deg(a, -small) - (180.0 - expected)).abs() < 1e-12);
+        assert!(normal_angle_deg(a, -small) < 180.0);
     }
 
     #[test]
