@@ -3,6 +3,7 @@
 use crate::data_tree as dt;
 use crate::engine::cancelled;
 use crate::model::*;
+use std::borrow::Cow;
 
 /// Validate the reserved, non-executable tree settings shared by native graphs
 /// and the structured API. `false` means that this is an ordinary parameter.
@@ -359,7 +360,7 @@ fn validate_port(spec: &InputSpec, values: &[Value]) -> Result<(), String> {
 }
 
 fn checked_list(
-    values: Vec<Value>,
+    values: Cow<'_, [Value]>,
     remaining: usize,
     weight: usize,
     cancel: &dyn Fn() -> bool,
@@ -368,14 +369,14 @@ fn checked_list(
         return Err("生成データの件数が上限を超えました。".into());
     }
     let mut used = 0usize;
-    for value in &values {
+    for value in values.iter() {
         cancelled(cancel)?;
         used = used.saturating_add(value.weight());
         if used > weight.min(MAX_TOTAL_WEIGHT / 2) {
             return Err("生成データの容量が上限を超えました。".into());
         }
     }
-    Ok(values)
+    Ok(values.into_owned())
 }
 
 fn first(inputs: &[Tree], index: usize) -> Result<f64, String> {
@@ -605,6 +606,10 @@ pub fn run_list(
         RepeatData => repeat(list, setting(lists, 1)? as usize, remaining, weight),
         ReplaceItems => {
             let wrap = setting(lists, 3)? != 0.;
+            // An empty index branch requests no edits and needs no payload.
+            if lists[1].is_empty() {
+                return checked_list(Cow::Borrowed(list), remaining, weight, cancel);
+            }
             let mut out = list.to_vec();
             let vals = lists[2];
             if vals.is_empty() {
@@ -617,6 +622,9 @@ pub fn run_list(
             Ok(out)
         }
         InsertItems => {
+            if lists[1].is_empty() {
+                return checked_list(Cow::Borrowed(list), remaining, weight, cancel);
+            }
             let vals = lists[2];
             if vals.is_empty() {
                 return Err("挿入データがありません。".into());
@@ -700,5 +708,5 @@ pub fn run_list(
         }
         _ => Err("リストノードではありません。".into()),
     };
-    checked_list(output?, remaining, weight, cancel)
+    checked_list(Cow::Owned(output?), remaining, weight, cancel)
 }

@@ -108,11 +108,15 @@ impl Planar for [f64; 2] {
 impl<P: Planar> Ring<P> {
     /// The area the ring encloses, positive when it runs counter-clockwise.
     pub fn signed_area(&self) -> f64 {
-        0.5 * self
-            .edges()
-            .map(|(a, b)| {
-                let ((ax, ay), (bx, by)) = (a.xy(), b.xy());
-                ax * by - ay * bx
+        let Some((first, rest)) = self.items.split_first() else { return 0.0 };
+        let (x0, y0) = first.xy();
+        // The same oriented area as the shoelace sum, but about a vertex
+        // instead of the origin so a small translated ring keeps its area.
+        0.5 * rest
+            .windows(2)
+            .map(|p| {
+                let ((ax, ay), (bx, by)) = (p[0].xy(), p[1].xy());
+                (ax - x0) * (by - y0) - (ay - y0) * (bx - x0)
             })
             .sum::<f64>()
     }
@@ -219,5 +223,20 @@ mod tests {
         assert!(uv.contains([1.0, 1.0]) && !uv.contains([3.0, 1.0]));
         assert_eq!(square.bounds(), Aabb2 { min: Vec2::new(0.0, 0.0), max: Vec2::new(2.0, 2.0) });
         assert!(Path::<Vec2>::default().bounds().is_empty());
+    }
+
+    #[test]
+    fn tiny_translated_concave_ring_preserves_area_and_winding() {
+        let d = 2_f64.powi(-9);
+        for o in [0., 950272., -950272.] {
+            let xy = [[0., 0.], [3., 0.], [3., 1.], [1., 1.], [1., 2.], [0., 2.]].map(|[x, y]| [o + d * x, o + d * y]);
+            let uv = Ring::from(xy);
+            assert_eq!(uv.signed_area(), 4. * d * d);
+            let corners = xy.map(|[x, y]| Vec2::new(x, y));
+            let reverse = corners.into_iter().rev().collect::<Ring<_>>();
+            assert_eq!(reverse.signed_area(), -4. * d * d);
+            assert_eq!(Ring::from([xy[0], xy[1]]).signed_area(), 0.);
+        }
+        assert_eq!(Ring::<Vec2>::default().signed_area(), 0.);
     }
 }

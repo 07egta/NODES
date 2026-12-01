@@ -55,10 +55,19 @@ pub fn surface_partials(s: &NurbsSurface, u: f64, v: f64) -> SplineResult<(Vec3,
     let (iu, bu) = active_basis(s, 0, u)?;
     let (iv, bv) = active_basis(s, 1, v)?;
     let [pu, pv] = s.degree();
+    // Translation does not affect partial derivatives. Work in the local
+    // control net so the rational quotient rule does not subtract large world
+    // coordinates to recover small model-space slopes.
+    let origin = s.point(iu, iv).project().unwrap_or(Vec3::ZERO);
     let (mut h, mut hu, mut hv) = (HPoint::ZERO, HPoint::ZERO, HPoint::ZERO);
     for (j, &[b, db]) in bv.iter().enumerate().take(pv + 1) {
         for (i, &[a, da]) in bu.iter().enumerate().take(pu + 1) {
             let p = s.point(iu + i, iv + j);
+            let p = if origin == Vec3::ZERO {
+                p
+            } else {
+                HPoint { x: (-origin.x).mul_add(p.w, p.x), y: (-origin.y).mul_add(p.w, p.y), z: (-origin.z).mul_add(p.w, p.z), w: p.w }
+            };
             h += p * (a * b);
             hu += p * (da * b);
             hv += p * (a * db);
@@ -175,6 +184,31 @@ mod tests {
         assert!((area.area - 12.0).abs() < 1e-10);
         assert_eq!(area.evaluations, 34);
         assert!(surface_area(&s, f64::NAN, 0.0).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn small_rational_parallelogram_integrates_at_large_world_offsets() -> SplineResult<()> {
+        let u = Vec3::new(1.0 / 64.0, 1.0 / 64.0, 0.0);
+        let v = Vec3::new(0.0, 1.0 / 16.0, 1.0 / 16.0);
+        let far = Vec3::new(2f64.powi(27), -2f64.powi(26), 2f64.powi(25));
+        let expected_area = u.cross(v).len();
+        for origin in [Vec3::ZERO, far, -far] {
+            // Dyadic positions and weights preserve the same represented shape
+            // with or without the large world translation. Separable weights
+            // reparameterize each straight axis by 2t/(1+t).
+            let s = NurbsSurface::new([1, 1], [knots(), knots()], &[origin, origin + u, origin + v, origin + u + v], &[0.5, 1.0, 1.0, 2.0])?;
+            for (a, b) in [(0.0, 0.0), (0.3, 0.7), (0.8, 0.2), (1.0, 1.0)] {
+                let (du, dv) = surface_partials(&s, a, b)?;
+                let expected_du = u * (2.0 / (1.0_f64 + a).powi(2));
+                let expected_dv = v * (2.0 / (1.0_f64 + b).powi(2));
+                assert!(du.dist(expected_du) < 1e-13, "offset {origin:?}: {du:?}");
+                assert!(dv.dist(expected_dv) < 1e-13, "offset {origin:?}: {dv:?}");
+            }
+            let area = surface_area(&s, 1e-10, 1e-10)?;
+            assert!((area.area - expected_area).abs() < 1e-12, "offset {origin:?}: {area:?}");
+            assert!(area.evaluations < 5000, "offset {origin:?}: {area:?}");
+        }
         Ok(())
     }
 
