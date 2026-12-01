@@ -23,3 +23,12 @@
 - [#382](https://github.com/07egta/NODES/pull/382) は原点から離すだけで離れた曲線が G2 と誤判定される問題を修正。NURBS の 34 件成功、1 件無視、実 CLI で原点付近と約 100 m 離した例を評価。
 - [#384](https://github.com/07egta/NODES/pull/384) は GPU CLI で利用した API・デバイス種別・ドライバーを表示。CLI 16 件、診断表示 1 件成功。6 万ベクトルで Mesa ソフトウェアと CPU の一致を確認。物理 GPU は未検証。
 - いずれもこの時点では main 未統合。次はブランチと最新 main の組み合わせで必須 CI が成功した差分から統合し、最新 Windows 配布物を照合する。
+
+### 23:15 JST: Rhino / Grasshopper の操作と互換性
+
+- [#382](https://github.com/07egta/NODES/pull/382) の曲線連続性修正は、Linux・Windows を通過した候補と実際のマージのツリーが一致。現行 main は [f809ac4](https://github.com/07egta/NODES/commit/f809ac40c2d20e0ad4792c55ef619621ca3da1de)。この main の配布 CI は別に実行中。
+- 一つ前の [41f2913 Windows 試用版](https://github.com/07egta/NODES/actions/runs/46647348764/artifacts/15493865835) は 1,375 件成功、0 件失敗、21 件無視。ZIP 内 1,015 ファイルの長さとハッシュ、展開後の CLI を確認。Windows 実機での UI、Intel Arc、印刷は未検証。
+- [#391](https://github.com/07egta/NODES/pull/391) は Rhino 8 の操作を参考に、Ctrl/Cmd＋縦ホイールで画面中央を保つ。通常ホイールのカーソル基準はそのまま。実 egui の入力テスト 13 件成功。[#390](https://github.com/07egta/NODES/pull/390) は Space でパンした後やウィンドウ切替時に検索が誤って開く症状を修正。実 egui 54 件成功、1 件無視。
+- [#393](https://github.com/07egta/NODES/pull/393) では配線中央を Shift＋クリックして枝と値をページ表示。通常クリックの中継点は維持。実アプリのキャンバステスト 21 件成功。33 番目の空の枝に到達でき、再計算中は旧値を表示しない。さらに入力イベントの Shift 状態を使う修正を検証中。
+- [#392](https://github.com/07egta/NODES/pull/392) は限られた GHX で元の配線順を保持。合成した2つの入力ファイルを読み、足し算の結果 `[12, 15]` と `[15, 12]` の差を保存・再読込後も確認。実アプリのグラフ 3 件、CLI 16 件成功（独立した別修正を含むローカルビルド）。Rhino で保存した実ファイル・binary GH と一般の GHX は未検証。
+- [#394](https://github.com/07egta/NODES/pull/394) は等間隔曲線分割の終点／継ぎ目重複を修正。実アプリ 4 件成功。[#395](https://github.com/07egta/NODES/pull/395) は `数値スライダー` と `numeric` の検索順位を改善。実検索テスト 50 件成功、1 件無視。これらのドラフトと #390–393 は main 未統合。
