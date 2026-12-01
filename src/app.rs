@@ -263,6 +263,7 @@ pub struct NodesApp {
     focus_mode: bool,
     saved_workspace: (bool, bool, bool),
     clipboard: Vec<Node>,
+    clipboard_marker: Option<String>,
     palette_open: bool,
     palette_focus: bool,
     palette_position: [f32; 2],
@@ -427,6 +428,7 @@ impl NodesApp {
             focus_mode: false,
             saved_workspace: layout,
             clipboard: Vec::new(),
+            clipboard_marker: None,
             library_purpose: None,
             palette_open: false,
             palette_focus: false,
@@ -712,6 +714,7 @@ impl NodesApp {
             self.stl_export.project_changed();
             self.tutorial.project_changed();
             self.clipboard.clear();
+            self.clipboard_marker = None;
             self.wire_source = None;
             self.palette_open = false;
             self.file_path = path;
@@ -1209,10 +1212,20 @@ impl NodesApp {
             .cloned()
             .collect()
     }
-    fn copy_selected(&mut self) {
+    fn copy_selected(&mut self, ctx: &egui::Context) {
         let nodes = self.selected_nodes();
         if !nodes.is_empty() {
             self.clipboard = nodes;
+            // eframe emits Paste only when its OS clipboard contains nonempty text.
+            // Put a reference marker there, never the graph or its parameters.
+            static NEXT_MARKER: AtomicU64 = AtomicU64::new(0);
+            let marker = format!(
+                "NODES: ノードをコピーしました（アプリ内のみ） [{}-{}]",
+                std::process::id(),
+                NEXT_MARKER.fetch_add(1, Ordering::Relaxed),
+            );
+            ctx.copy_text(marker.clone());
+            self.clipboard_marker = Some(marker);
             self.notify(
                 format!("{} ノードをコピーしました", self.clipboard.len()),
                 false,
@@ -1556,10 +1569,30 @@ impl NodesApp {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::R)) {
                 self.repeat_last_add();
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::C)) {
-                self.copy_selected();
+            // Native eframe converts clipboard shortcuts to Copy/Paste, not
+            // pressed Key events. Keep the key fallback for other input hosts.
+            let (copy, paste) = ctx.input_mut(|input| {
+                let mut copy = input.consume_key(egui::Modifiers::COMMAND, egui::Key::C);
+                let mut paste = input.consume_key(egui::Modifiers::COMMAND, egui::Key::V);
+                input.events.retain(|event| match event {
+                    egui::Event::Copy => {
+                        copy = true;
+                        false
+                    }
+                    egui::Event::Paste(text)
+                        if self.clipboard_marker.as_deref() == Some(text.as_str()) =>
+                    {
+                        paste = true;
+                        false
+                    }
+                    _ => true,
+                });
+                (copy, paste)
+            });
+            if copy {
+                self.copy_selected(ctx);
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::V)) {
+            if paste {
                 self.paste_selected();
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::E)) {
@@ -1631,7 +1664,7 @@ impl NodesApp {
                 )
             }) {
                 self.open_connected_palette();
-            } else if ctx.input(|i| i.key_pressed(egui::Key::Tab))
+            } else if plain_palette_tab_pressed(ctx)
                 || ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K))
             {
                 self.open_palette(self.palette_anchor(ctx), None);
@@ -1797,7 +1830,7 @@ impl NodesApp {
                                 .add_enabled(selected, egui::Button::new("コピー  Ctrl+C"))
                                 .clicked()
                             {
-                                self.copy_selected();
+                                self.copy_selected(ctx);
                                 ui.close();
                             }
                             if ui
@@ -3548,30 +3581,38 @@ impl NodesApp {
         let Some(action) = self.confirm_action.clone() else {
             return;
         };
-        egui::Modal::new(egui::Id::new("unsaved_changes")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("unsaved_changes")).show(ctx, |ui| {
             ui.set_width(390.);
             ui.heading("作品に未保存の変更があります");
             ui.add_space(9.);
             ui.label("変更を保存してから進みますか？");
             ui.add_space(14.);
             ui.horizontal(|ui| {
-                if ui.button("保存して進む").clicked() {
-                    self.confirm_action = None;
-                    if self.save(false) {
-                        self.perform(action.clone(), ctx);
-                    } else if self.file_picker.is_some() {
-                        self.after_save = Some(action.clone());
-                    }
-                }
-                if ui.button("保存せず進む").clicked() {
-                    self.confirm_action = None;
-                    self.perform(action.clone(), ctx);
-                }
-                if ui.button("戻る").clicked() {
-                    self.confirm_action = None;
-                }
-            });
+                let save = ui.button("保存して進む").clicked();
+                let discard = ui.button("保存せず進む").clicked();
+                let back = ui.button("戻る").clicked();
+                (save, discard, back)
+            })
+            .inner
         });
+        let (save, discard, back) = modal.inner;
+        // Escape is equivalent to Back, without changing backdrop behavior.
+        let escape = modal.is_top_modal
+            && !modal.any_popup_open
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if back || escape {
+            self.confirm_action = None;
+        } else if save {
+            self.confirm_action = None;
+            if self.save(false) {
+                self.perform(action, ctx);
+            } else if self.file_picker.is_some() {
+                self.after_save = Some(action);
+            }
+        } else if discard {
+            self.confirm_action = None;
+            self.perform(action, ctx);
+        }
     }
     fn recovery_dialog(&mut self, ctx: &egui::Context) {
         if self.recovery.is_empty() {
@@ -3613,6 +3654,7 @@ impl NodesApp {
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();
                     self.clipboard.clear();
+                    self.clipboard_marker = None;
                     self.canvas.selected.clear();
                     self.canvas.restore_graph(&self.project.graph);
                     self.wire_source = None;
@@ -4099,6 +4141,23 @@ fn same_calculation(a: &Graph, b: &Graph) -> bool {
 #[cfg(test)]
 #[path = "signed_zero_tests.rs"]
 mod signed_zero_tests;
+
+// Leave Shift+Tab and other modified Tab events to the normal focus/input route.
+fn plain_palette_tab_pressed(ctx: &egui::Context) -> bool {
+    ctx.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Tab,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.is_none()
+            )
+        })
+    })
+}
 
 #[cfg(test)]
 fn matches_search(kind: NodeKind, query: &str) -> bool {
@@ -4644,6 +4703,69 @@ mod tests {
         );
         assert!(history.undo(&mut project));
         assert_eq!(project, edited);
+    }
+
+    fn palette_tab_event(modifiers: egui::Modifiers, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: Some(egui::Key::Tab),
+            pressed,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn palette_tab_requires_an_unmodified_press_in_the_event() {
+        let none = egui::Modifiers::NONE;
+        let shift = egui::Modifiers::SHIFT;
+        let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+        for (event, frame, pressed, should_open) in [
+            (none, none, true, true),
+            (none, shift, true, true),
+            (none, none, false, false),
+            (shift, shift, true, false),
+            (shift, none, true, false),
+            (ctrl, ctrl, true, false),
+        ] {
+            let context = egui::Context::default();
+            let _ = context.run(
+                egui::RawInput {
+                    events: vec![palette_tab_event(event, pressed)],
+                    modifiers: frame,
+                    ..Default::default()
+                },
+                |ctx| assert_eq!(plain_palette_tab_pressed(ctx), should_open),
+            );
+        }
+    }
+
+    #[test]
+    fn shift_tab_remains_available_for_egui_to_focus_the_previous_widget() {
+        let context = egui::Context::default();
+        let frame = |events, request_second| {
+            let mut first_has_focus = false;
+            let _ = context.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(!plain_palette_tab_pressed(ctx));
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        first_has_focus = ui.button("first").has_focus();
+                        let second = ui.button("second");
+                        if request_second {
+                            second.request_focus();
+                        }
+                    });
+                },
+            );
+            first_has_focus
+        };
+        assert!(!frame(vec![], true));
+        frame(vec![palette_tab_event(egui::Modifiers::SHIFT, true)], false);
+        assert!(frame(vec![], false));
     }
 
     #[test]
