@@ -31,6 +31,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod cold_open;
+
 struct ComputeRequest {
     revision: u64,
     graph: Graph,
@@ -246,6 +248,7 @@ pub struct NodesApp {
     worker_failed: bool,
     last_submit: Instant,
     file_path: Option<PathBuf>,
+    external_open_failure: Option<cold_open::Failure>,
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
     dirty: bool,
@@ -263,6 +266,7 @@ pub struct NodesApp {
     focus_mode: bool,
     saved_workspace: (bool, bool, bool),
     clipboard: Vec<Node>,
+    clipboard_marker: Option<String>,
     palette_open: bool,
     palette_focus: bool,
     palette_position: [f32; 2],
@@ -338,15 +342,16 @@ impl NodesApp {
         // The demo project is only built when no project was opened successfully.
         let mut opened = None;
         let mut file_path = None;
+        let mut external_open_failure = None;
         let mut initial_error = None;
         let normal_launch = open_file.is_none() && screenshot.is_none();
         if let Some(path) = open_file {
-            match persistence::load(&path) {
-                Ok(p) => {
-                    opened = Some(p);
-                    file_path = Some(path)
+            match cold_open::load(path) {
+                Ok((project, path)) => {
+                    opened = Some(project);
+                    file_path = Some(path);
                 }
-                Err(e) => initial_error = Some(e),
+                Err(failure) => external_open_failure = Some(failure),
             }
         }
         let project = opened.unwrap_or_else(|| templates::create(0));
@@ -412,6 +417,7 @@ impl NodesApp {
             worker_failed: false,
             last_submit: Instant::now() - Duration::from_secs(1),
             file_path,
+            external_open_failure,
             file_picker: None,
             after_save: None,
             dirty: false,
@@ -427,6 +433,7 @@ impl NodesApp {
             focus_mode: false,
             saved_workspace: layout,
             clipboard: Vec::new(),
+            clipboard_marker: None,
             library_purpose: None,
             palette_open: false,
             palette_focus: false,
@@ -712,6 +719,7 @@ impl NodesApp {
             self.stl_export.project_changed();
             self.tutorial.project_changed();
             self.clipboard.clear();
+            self.clipboard_marker = None;
             self.wire_source = None;
             self.palette_open = false;
             self.file_path = path;
@@ -1209,10 +1217,20 @@ impl NodesApp {
             .cloned()
             .collect()
     }
-    fn copy_selected(&mut self) {
+    fn copy_selected(&mut self, ctx: &egui::Context) {
         let nodes = self.selected_nodes();
         if !nodes.is_empty() {
             self.clipboard = nodes;
+            // eframe emits Paste only when its OS clipboard contains nonempty text.
+            // Put a reference marker there, never the graph or its parameters.
+            static NEXT_MARKER: AtomicU64 = AtomicU64::new(0);
+            let marker = format!(
+                "NODES: ノードをコピーしました（アプリ内のみ） [{}-{}]",
+                std::process::id(),
+                NEXT_MARKER.fetch_add(1, Ordering::Relaxed),
+            );
+            ctx.copy_text(marker.clone());
+            self.clipboard_marker = Some(marker);
             self.notify(
                 format!("{} ノードをコピーしました", self.clipboard.len()),
                 false,
@@ -1556,10 +1574,30 @@ impl NodesApp {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::R)) {
                 self.repeat_last_add();
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::C)) {
-                self.copy_selected();
+            // Native eframe converts clipboard shortcuts to Copy/Paste, not
+            // pressed Key events. Keep the key fallback for other input hosts.
+            let (copy, paste) = ctx.input_mut(|input| {
+                let mut copy = input.consume_key(egui::Modifiers::COMMAND, egui::Key::C);
+                let mut paste = input.consume_key(egui::Modifiers::COMMAND, egui::Key::V);
+                input.events.retain(|event| match event {
+                    egui::Event::Copy => {
+                        copy = true;
+                        false
+                    }
+                    egui::Event::Paste(text)
+                        if self.clipboard_marker.as_deref() == Some(text.as_str()) =>
+                    {
+                        paste = true;
+                        false
+                    }
+                    _ => true,
+                });
+                (copy, paste)
+            });
+            if copy {
+                self.copy_selected(ctx);
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::V)) {
+            if paste {
                 self.paste_selected();
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::E)) {
@@ -1631,7 +1669,7 @@ impl NodesApp {
                 )
             }) {
                 self.open_connected_palette();
-            } else if ctx.input(|i| i.key_pressed(egui::Key::Tab))
+            } else if plain_palette_tab_pressed(ctx)
                 || ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K))
             {
                 self.open_palette(self.palette_anchor(ctx), None);
@@ -1797,7 +1835,7 @@ impl NodesApp {
                                 .add_enabled(selected, egui::Button::new("コピー  Ctrl+C"))
                                 .clicked()
                             {
-                                self.copy_selected();
+                                self.copy_selected(ctx);
                                 ui.close();
                             }
                             if ui
@@ -3384,35 +3422,44 @@ impl NodesApp {
         }
         let mut open = true;
         let mut chosen = None;
+        let viewport = ctx.content_rect();
+        let width = (viewport.width() - 48.).clamp(160., 570.);
+        // Reserve space for the title bar, introduction and window margins.
+        let list_height = (viewport.height() - 128.).max(64.);
         egui::Window::new("作品例からはじめる")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(570.)
+            .default_width(width)
+            .max_width(width)
             .anchor(egui::Align2::CENTER_CENTER, [0., 0.])
             .show(ctx, |ui| {
                 ui.label("完成したグラフを開いて、ひとつ数値を変えてみよう。");
                 ui.add_space(12.);
-                for (index, t) in templates::TEMPLATES.iter().enumerate() {
-                    egui::Frame::new()
-                        .fill(theme::card_bg())
-                        .corner_radius(8)
-                        .inner_margin(14)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(RichText::new(t.name).strong().size(15.));
-                                    ui.label(theme::small(t.description));
+                egui::ScrollArea::vertical()
+                    .id_salt("template_cards")
+                    .max_height(list_height)
+                    .show(ui, |ui| {
+                        for (index, t) in templates::TEMPLATES.iter().enumerate() {
+                            egui::Frame::new()
+                                .fill(theme::card_bg())
+                                .corner_radius(8)
+                                .inner_margin(14)
+                                .show(ui, |ui| {
+                                    // Reserve the action's width before wrapping the description.
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui.button("開く →").clicked() {
+                                            chosen = Some(index);
+                                        }
+                                        ui.vertical(|ui| {
+                                            ui.label(RichText::new(t.name).strong().size(15.));
+                                            ui.label(theme::small(t.description));
+                                        });
+                                    });
                                 });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.button("開く →").clicked() {
-                                        chosen = Some(index);
-                                    }
-                                });
-                            });
-                        });
-                    ui.add_space(3.);
-                }
+                            ui.add_space(3.);
+                        }
+                    });
             });
         self.template_open = open;
         if let Some(index) = chosen {
@@ -3548,30 +3595,38 @@ impl NodesApp {
         let Some(action) = self.confirm_action.clone() else {
             return;
         };
-        egui::Modal::new(egui::Id::new("unsaved_changes")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("unsaved_changes")).show(ctx, |ui| {
             ui.set_width(390.);
             ui.heading("作品に未保存の変更があります");
             ui.add_space(9.);
             ui.label("変更を保存してから進みますか？");
             ui.add_space(14.);
             ui.horizontal(|ui| {
-                if ui.button("保存して進む").clicked() {
-                    self.confirm_action = None;
-                    if self.save(false) {
-                        self.perform(action.clone(), ctx);
-                    } else if self.file_picker.is_some() {
-                        self.after_save = Some(action.clone());
-                    }
-                }
-                if ui.button("保存せず進む").clicked() {
-                    self.confirm_action = None;
-                    self.perform(action.clone(), ctx);
-                }
-                if ui.button("戻る").clicked() {
-                    self.confirm_action = None;
-                }
-            });
+                let save = ui.button("保存して進む").clicked();
+                let discard = ui.button("保存せず進む").clicked();
+                let back = ui.button("戻る").clicked();
+                (save, discard, back)
+            })
+            .inner
         });
+        let (save, discard, back) = modal.inner;
+        // Escape is equivalent to Back, without changing backdrop behavior.
+        let escape = modal.is_top_modal
+            && !modal.any_popup_open
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if back || escape {
+            self.confirm_action = None;
+        } else if save {
+            self.confirm_action = None;
+            if self.save(false) {
+                self.perform(action, ctx);
+            } else if self.file_picker.is_some() {
+                self.after_save = Some(action);
+            }
+        } else if discard {
+            self.confirm_action = None;
+            self.perform(action, ctx);
+        }
     }
     fn recovery_dialog(&mut self, ctx: &egui::Context) {
         if self.recovery.is_empty() {
@@ -3613,6 +3668,7 @@ impl NodesApp {
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();
                     self.clipboard.clear();
+                    self.clipboard_marker = None;
                     self.canvas.selected.clear();
                     self.canvas.restore_graph(&self.project.graph);
                     self.wire_source = None;
@@ -3659,7 +3715,7 @@ impl NodesApp {
         let message: String = pick.1.chars().take(90).collect();
         Some(format!("「{name}」: {message}"))
     }
-    fn values_window(&mut self, ctx: &egui::Context) {
+    fn values_window(&mut self, ctx: &egui::Context, stale: bool) {
         if !self.values_open {
             return;
         }
@@ -3682,25 +3738,11 @@ impl NodesApp {
                     ));
                     return;
                 };
-                if self.stale() {
-                    ui.label(theme::small("更新を待っています…"));
-                }
-                match self.evaluation.as_ref().and_then(|e| e.outputs.get(&id)) {
-                    Some(Ok(tree)) => {
-                        let h = (ui.available_height() - 30.).max(160.);
-                        data_view::show_tree(ui, tree, "window", h);
-                    }
-                    Some(Err(e)) => {
-                        ui.colored_label(theme::error(), e);
-                    }
-                    None => {
-                        ui.label(theme::small("未計算"));
-                    }
-                }
-                ui.label(theme::small(format!(
-                    "数値は省略表示です。詳しい値はホバー・右クリックで確認できます。最大 {} 行。",
-                    data_view::MAX_ROWS
-                )));
+                show_values_window_result(
+                    ui,
+                    stale,
+                    self.evaluation.as_ref().and_then(|e| e.outputs.get(&id)),
+                );
             });
         self.values_open = open;
     }
@@ -3738,6 +3780,7 @@ impl eframe::App for NodesApp {
             .begin(&self.project, ctx.input(|i| i.pointer.any_pressed()));
         if self.confirm_action.is_none()
             && self.recovery.is_empty()
+            && self.external_open_failure.is_none()
             && !self.palette_open
             && !self.template_open
             && !self.help_open
@@ -3791,12 +3834,12 @@ impl eframe::App for NodesApp {
         if let Some(kind) = self.help_window.show(ctx) {
             self.add_node(kind, None);
         }
-        self.values_window(ctx);
-        // Edits earlier in this frame queue their revision below. Do not allow
-        // navigation using a prior result during that brief interval either.
+        // Edits earlier in this frame queue their revision below. Neither
+        // result window should act on the previous result during that interval.
         let stale = self.stale()
-            || (self.diagnostics_window.open
+            || ((self.values_open || self.diagnostics_window.open)
                 && !same_calculation(&self.edits.previous.graph, &self.project.graph));
+        self.values_window(ctx, stale);
         if let Some(id) = self.diagnostics_window.show(
             ctx,
             self.diagnostics.as_ref(),
@@ -3811,7 +3854,19 @@ impl eframe::App for NodesApp {
             self.show_workspace = true;
         }
         self.confirm_dialog(ctx);
+        let showing_recovery = !self.recovery.is_empty();
         self.recovery_dialog(ctx);
+        if !showing_recovery
+            && self.confirm_action.is_none()
+            && self.file_picker.is_none()
+            && let Some(failure) = &self.external_open_failure
+            && let Some(action) = failure.show(ctx)
+        {
+            self.external_open_failure = None;
+            if action == cold_open::Action::Retry {
+                self.open_dialog(ctx);
+            }
+        }
         // Dropped files run before the change check below, so a node they add is
         // checkpointed and computed in this frame.
         for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
@@ -4008,6 +4063,149 @@ fn collect_export_trees(
         .collect()
 }
 
+fn show_values_window_result(
+    ui: &mut egui::Ui,
+    stale: bool,
+    result: Option<&Result<Tree, String>>,
+) {
+    if stale {
+        ui.label(theme::small("更新を待っています…"));
+        return;
+    }
+    match result {
+        Some(Ok(tree)) => {
+            let h = (ui.available_height() - 30.).max(160.);
+            data_view::show_tree(ui, tree, "window", h);
+        }
+        Some(Err(e)) => {
+            ui.colored_label(theme::error(), e);
+        }
+        None => {
+            ui.label(theme::small("未計算"));
+        }
+    }
+    ui.label(theme::small(format!(
+        "数値は省略表示です。詳しい値はホバー・右クリックで確認できます。最大 {} 行。",
+        data_view::MAX_ROWS
+    )));
+}
+
+#[cfg(test)]
+mod values_window_tests {
+    use super::*;
+
+    fn number_value(number: f64) -> Result<Tree, String> {
+        Ok(Tree {
+            branches: [(vec![0], vec![nodes::model::Value::Number(number)])].into(),
+        })
+    }
+
+    fn values_frame(
+        ctx: &egui::Context,
+        stale: bool,
+        result: &Result<Tree, String>,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700., 500.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_values_window_result(ui, stale, Some(result));
+                });
+            },
+        )
+    }
+
+    fn find_text(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, label)),
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| find(&shape.shape, label))
+    }
+
+    fn click_values(
+        ctx: &egui::Context,
+        stale: bool,
+        value: &Result<Tree, String>,
+        pos: egui::Pos2,
+        button: egui::PointerButton,
+    ) -> egui::FullOutput {
+        values_frame(ctx, stale, value, vec![egui::Event::PointerMoved(pos)]);
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button,
+            modifiers: egui::Modifiers::NONE,
+        };
+        values_frame(ctx, stale, value, vec![press(true)]);
+        values_frame(ctx, stale, value, vec![press(false)])
+    }
+
+    #[test]
+    fn detached_values_wait_instead_of_showing_and_copying_old_revision() {
+        let ctx = egui::Context::default();
+        let old = number_value(123.456);
+        let current = values_frame(&ctx, false, &old, vec![]);
+        let number = find_text(&current, "123.4560").expect("current number must be rendered");
+        click_values(&ctx, false, &old, number, egui::PointerButton::Secondary);
+        let popup = values_frame(&ctx, false, &old, vec![]);
+        let copy =
+            find_text(&popup, "詳しい値をコピー").expect("value copy action must be present");
+        let waiting = values_frame(&ctx, true, &old, vec![]);
+        assert!(find_text(&waiting, "更新を待っています…").is_some());
+        assert!(find_text(&waiting, "123.4560").is_none());
+        assert!(find_text(&waiting, "詳しい値をコピー").is_none());
+        let attempted = click_values(&ctx, true, &old, copy, egui::PointerButton::Primary);
+        assert!(
+            !attempted
+                .platform_output
+                .commands
+                .iter()
+                .any(|command| { matches!(command, egui::OutputCommand::CopyText(_)) })
+        );
+
+        let fresh = number_value(456.789);
+        let fresh_frame = values_frame(&ctx, false, &fresh, vec![]);
+        let number =
+            find_text(&fresh_frame, "456.7890").expect("new revision must display normally");
+        click_values(&ctx, false, &fresh, number, egui::PointerButton::Secondary);
+        let popup = values_frame(&ctx, false, &fresh, vec![]);
+        let copy = find_text(&popup, "詳しい値をコピー").unwrap();
+        let copied = click_values(&ctx, false, &fresh, copy, egui::PointerButton::Primary);
+        assert!(copied.platform_output.commands.iter().any(|command| {
+            matches!(command, egui::OutputCommand::CopyText(value) if value.parse::<f64>().ok() == Some(456.789))
+        }));
+    }
+
+    #[test]
+    fn detached_values_never_present_an_old_error_as_the_current_result() {
+        let ctx = egui::Context::default();
+        let error = Err("前回の出力エラー".to_string());
+        let waiting = values_frame(&ctx, true, &error, vec![]);
+        assert!(find_text(&waiting, "更新を待っています…").is_some());
+        assert!(find_text(&waiting, "前回の出力エラー").is_none());
+        let current = values_frame(&ctx, false, &error, vec![]);
+        assert!(find_text(&current, "前回の出力エラー").is_some());
+        assert!(find_text(&current, "更新を待っています…").is_none());
+    }
+}
+
 /// A drag gets one undo entry. Merely painting, panning or pressing a button
 /// keeps the existing graph snapshot, including when a worker requests a repaint.
 struct EditTracker {
@@ -4099,6 +4297,23 @@ fn same_calculation(a: &Graph, b: &Graph) -> bool {
 #[cfg(test)]
 #[path = "signed_zero_tests.rs"]
 mod signed_zero_tests;
+
+// Leave Shift+Tab and other modified Tab events to the normal focus/input route.
+fn plain_palette_tab_pressed(ctx: &egui::Context) -> bool {
+    ctx.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Tab,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.is_none()
+            )
+        })
+    })
+}
 
 #[cfg(test)]
 fn matches_search(kind: NodeKind, query: &str) -> bool {
@@ -4644,6 +4859,69 @@ mod tests {
         );
         assert!(history.undo(&mut project));
         assert_eq!(project, edited);
+    }
+
+    fn palette_tab_event(modifiers: egui::Modifiers, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: Some(egui::Key::Tab),
+            pressed,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn palette_tab_requires_an_unmodified_press_in_the_event() {
+        let none = egui::Modifiers::NONE;
+        let shift = egui::Modifiers::SHIFT;
+        let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+        for (event, frame, pressed, should_open) in [
+            (none, none, true, true),
+            (none, shift, true, true),
+            (none, none, false, false),
+            (shift, shift, true, false),
+            (shift, none, true, false),
+            (ctrl, ctrl, true, false),
+        ] {
+            let context = egui::Context::default();
+            let _ = context.run(
+                egui::RawInput {
+                    events: vec![palette_tab_event(event, pressed)],
+                    modifiers: frame,
+                    ..Default::default()
+                },
+                |ctx| assert_eq!(plain_palette_tab_pressed(ctx), should_open),
+            );
+        }
+    }
+
+    #[test]
+    fn shift_tab_remains_available_for_egui_to_focus_the_previous_widget() {
+        let context = egui::Context::default();
+        let frame = |events, request_second| {
+            let mut first_has_focus = false;
+            let _ = context.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(!plain_palette_tab_pressed(ctx));
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        first_has_focus = ui.button("first").has_focus();
+                        let second = ui.button("second");
+                        if request_second {
+                            second.request_focus();
+                        }
+                    });
+                },
+            );
+            first_has_focus
+        };
+        assert!(!frame(vec![], true));
+        frame(vec![palette_tab_event(egui::Modifiers::SHIFT, true)], false);
+        assert!(frame(vec![], false));
     }
 
     #[test]

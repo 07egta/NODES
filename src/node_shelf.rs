@@ -447,7 +447,8 @@ pub struct Shelf {
     tab: Tab,
     favorites: Vec<NodeKind>,
     usage: Usage,
-    drag: Option<NodeKind>,
+    // Kind and last frame in which the shelf actually observed the gesture.
+    drag: Option<(NodeKind, u64)>,
     /// Space went down over the canvas and no pointer press has happened since.
     space_armed_frame: Option<u64>,
 }
@@ -665,11 +666,41 @@ impl Shelf {
                 });
             });
 
-        // A button dragged onto the canvas follows the pointer; releasing it places the node.
-        if let Some(kind) = self.drag {
-            let pointer = ctx.input(|i| i.pointer.latest_pos());
-            if ctx.input(|i| i.pointer.primary_down()) {
-                if let Some(pos) = pointer {
+        let frame = ctx.cumulative_frame_nr();
+        if let Some((kind, last_seen)) = self.drag.take()
+            && frame.saturating_sub(last_seen) <= 1
+        {
+            let (interrupted, released_at, dragging, pointer) = ctx.input(|input| {
+                let interrupted = !input.focused
+                    || input
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, egui::Event::WindowFocused(false)));
+                let released_at = input.events.iter().find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        ..
+                    } => Some(*pos),
+                    _ => None,
+                });
+                (
+                    interrupted,
+                    released_at,
+                    input.pointer.primary_down(),
+                    input.pointer.latest_pos(),
+                )
+            });
+            // A lost press is not a drop. Use the actual release coordinates, not a
+            // later motion or the release from a second click in the same frame.
+            if !interrupted {
+                if let Some(pos) = released_at {
+                    if action.is_none() && canvas.is_some_and(|rect| rect.contains(pos)) {
+                        action = Some(ShelfAction::Place(kind, pos));
+                    }
+                } else if dragging && let Some(pos) = pointer {
+                    self.drag = Some((kind, frame));
                     let painter = ctx.layer_painter(egui::LayerId::new(
                         egui::Order::Tooltip,
                         egui::Id::new("shelf_ghost"),
@@ -682,14 +713,6 @@ impl Shelf {
                         category,
                         theme::category_color(category),
                     );
-                }
-            } else {
-                self.drag = None;
-                if action.is_none()
-                    && let (Some(pos), Some(rect)) = (pointer, canvas)
-                    && rect.contains(pos)
-                {
-                    action = Some(ShelfAction::Place(kind, pos));
                 }
             }
         }
@@ -715,8 +738,8 @@ impl Shelf {
                         icon_button(ui, kind, self.is_favorite(kind), toggled)
                     })
                     .inner;
-                if response.drag_started() {
-                    self.drag = Some(kind);
+                if response.drag_started_by(egui::PointerButton::Primary) {
+                    self.drag = Some((kind, ui.ctx().cumulative_frame_nr()));
                 }
                 if response.clicked() && action.is_none() {
                     *action = Some(match from {
@@ -815,6 +838,41 @@ mod tests {
             button: egui::PointerButton::Primary,
             pressed,
             modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn prior_drag_uses_first_primary_release_in_a_batched_frame() {
+        let canvas = Rect::from_min_max(egui::pos2(0., 250.), egui::pos2(1000., 720.));
+        let inside = egui::pos2(400., 360.);
+        let outside = egui::pos2(400., 225.);
+        for (first, second, expected) in [(outside, inside, None), (inside, outside, Some(inside))]
+        {
+            let ctx = egui::Context::default();
+            let mut shelf = shelf_for_space_test();
+            shelf.drag = Some((NodeKind::Number, ctx.cumulative_frame_nr()));
+            let mut placed = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000., 720.))),
+                    focused: true,
+                    events: vec![
+                        primary_button(first, false),
+                        egui::Event::PointerMoved(second),
+                        primary_button(second, true),
+                        primary_button(second, false),
+                    ],
+                    ..Default::default()
+                },
+                |ctx| {
+                    placed = match shelf.show(ctx, &[], None, None, Some(canvas)) {
+                        Some(ShelfAction::Place(NodeKind::Number, pos)) => Some(pos),
+                        None => None,
+                        _ => panic!("unexpected shelf action"),
+                    };
+                },
+            );
+            assert_eq!(placed, expected);
         }
     }
 
