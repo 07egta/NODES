@@ -32,3 +32,13 @@
 - [#393](https://github.com/07egta/NODES/pull/393) では配線中央を Shift＋クリックして枝と値をページ表示。通常クリックの中継点は維持。実アプリのキャンバステスト 21 件成功。33 番目の空の枝に到達でき、再計算中は旧値を表示しない。さらに入力イベントの Shift 状態を使う修正を検証中。
 - [#392](https://github.com/07egta/NODES/pull/392) は限られた GHX で元の配線順を保持。合成した2つの入力ファイルを読み、足し算の結果 `[12, 15]` と `[15, 12]` の差を保存・再読込後も確認。実アプリのグラフ 3 件、CLI 16 件成功（独立した別修正を含むローカルビルド）。Rhino で保存した実ファイル・binary GH と一般の GHX は未検証。
 - [#394](https://github.com/07egta/NODES/pull/394) は等間隔曲線分割の終点／継ぎ目重複を修正。実アプリ 4 件成功。[#395](https://github.com/07egta/NODES/pull/395) は `数値スライダー` と `numeric` の検索順位を改善。実検索テスト 50 件成功、1 件無視。これらのドラフトと #390–393 は main 未統合。
+
+## 2026-12-02（日本時間）
+
+### 00:10 台: Issue の再現・修正
+
+- 確認時点の main は [0245102](https://github.com/07egta/NODES/commit/02451027e5486a117b9fbd40abd11d93f94f44e2)。数値スライダー検索の #395 と画面中央基準ズームの #391 が統合済み。[この main のビルド](https://github.com/07egta/NODES/actions/runs/46675315009) は確認時点で実行中。
+- [#393](https://github.com/07egta/NODES/pull/393)（`d5c3053`）で [Issue #34](https://github.com/07egta/NODES/issues/34) の右クリックメニューを修正。実際の egui 入力で配線から約 70 px 離れたメニューまで移動して固定でき、切断が選択した線だけに効くことを確認。ヘッドレス 23 件成功。[Linux・Windows の正式チェック](https://github.com/07egta/NODES/actions/runs/46676120714) と Windows 実機の操作は別途確認。
+- [#413](https://github.com/07egta/NODES/pull/413)（`b0ee886`）で [Issue #31](https://github.com/07egta/NODES/issues/31) の原因ノードと下流の表示を区別。実際の egui と評価処理を使った絞り込みテストは 25 件成功。実機での画面と現行 main に対する正式チェックは未確認。
+- [#415](https://github.com/07egta/NODES/pull/415)（`58b8b6c`）は初回案内から作品例を開ける。ヘッドレス 5 件成功。既定値表示は別に検証中。[#416](https://github.com/07egta/NODES/pull/416)（`9b969b4`）は限定した名前の 3MF モデルをパッケージ内から読み込む。Linux の実アプリ依存で 7 件、一般入力回帰 26 件成功（独立した STEP 差分も含むローカルビルド）。これらのドラフトはまだ main に入っていない。
+- 次は対象 SHA の Linux・Windows チェックと Issue の画面条件を確認する。無線入力は既存 #374 を再利用し、同じ修正を新規 PR に分けない。
