@@ -3548,30 +3548,38 @@ impl NodesApp {
         let Some(action) = self.confirm_action.clone() else {
             return;
         };
-        egui::Modal::new(egui::Id::new("unsaved_changes")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("unsaved_changes")).show(ctx, |ui| {
             ui.set_width(390.);
             ui.heading("作品に未保存の変更があります");
             ui.add_space(9.);
             ui.label("変更を保存してから進みますか？");
             ui.add_space(14.);
             ui.horizontal(|ui| {
-                if ui.button("保存して進む").clicked() {
-                    self.confirm_action = None;
-                    if self.save(false) {
-                        self.perform(action.clone(), ctx);
-                    } else if self.file_picker.is_some() {
-                        self.after_save = Some(action.clone());
-                    }
-                }
-                if ui.button("保存せず進む").clicked() {
-                    self.confirm_action = None;
-                    self.perform(action.clone(), ctx);
-                }
-                if ui.button("戻る").clicked() {
-                    self.confirm_action = None;
-                }
-            });
+                let save = ui.button("保存して進む").clicked();
+                let discard = ui.button("保存せず進む").clicked();
+                let back = ui.button("戻る").clicked();
+                (save, discard, back)
+            })
+            .inner
         });
+        let (save, discard, back) = modal.inner;
+        // Escape is equivalent to Back, without changing backdrop behavior.
+        let escape = modal.is_top_modal
+            && !modal.any_popup_open
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if back || escape {
+            self.confirm_action = None;
+        } else if save {
+            self.confirm_action = None;
+            if self.save(false) {
+                self.perform(action, ctx);
+            } else if self.file_picker.is_some() {
+                self.after_save = Some(action);
+            }
+        } else if discard {
+            self.confirm_action = None;
+            self.perform(action, ctx);
+        }
     }
     fn recovery_dialog(&mut self, ctx: &egui::Context) {
         if self.recovery.is_empty() {
