@@ -699,9 +699,13 @@ pub(crate) fn evaluate_node(
     // accidental extra root branch when one of the inputs has been grafted.
     // Old .morph files omit MATCH_PARAM and keep the original exact-path behaviour.
     // When a matching mode is selected, use ordinal branch matching instead.
-    let matched = if matching.is_some() || crate::node_access::uses_ordinal_matching(node.kind) {
+    let use_ordinal = matching.is_some() || crate::node_access::uses_ordinal_matching(node.kind);
+    let mut ordinal;
+    let mut legacy;
+    let matched: &mut dyn Iterator<Item = dt::BranchMatch<'_>> = if use_ordinal {
         let borrowed: Vec<_> = inputs.iter().map(|tree| tree.as_ref()).collect();
-        dt::match_borrowed_branches(&borrowed)?
+        ordinal = dt::branch_matches(&borrowed)?;
+        &mut ordinal
     } else {
         let mut paths = BTreeSet::new();
         for tree in inputs
@@ -715,7 +719,7 @@ pub(crate) fn evaluate_node(
                 paths.extend(tree.branches.keys().cloned());
             }
         }
-        paths
+        legacy = paths
             .into_iter()
             .map(|path| {
                 let lists: Vec<&[Value]> = inputs
@@ -736,7 +740,9 @@ pub(crate) fn evaluate_node(
                     .collect();
                 dt::BranchMatch { path, lists }
             })
-            .collect()
+            .collect::<Vec<_>>()
+            .into_iter();
+        &mut legacy
     };
     let mut result = Tree::default();
     let mut total_items = 0usize;
