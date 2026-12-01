@@ -1448,6 +1448,9 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | SurfaceGaussianCurvature
         | SurfaceMeanCurvature
         | SurfacePrincipalCurvatures
+        | SurfacePrincipalLines
+        | SurfaceNormalCurvature
+        | SurfaceUvCondition
         | SurfaceInsertKnot => crate::surface_nodes::run(kind, a, cancel),
         MeshArea
         | MeshVolume
