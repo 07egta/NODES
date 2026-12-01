@@ -3417,35 +3417,44 @@ impl NodesApp {
         }
         let mut open = true;
         let mut chosen = None;
+        let viewport = ctx.content_rect();
+        let width = (viewport.width() - 48.).clamp(160., 570.);
+        // Reserve space for the title bar, introduction and window margins.
+        let list_height = (viewport.height() - 128.).max(64.);
         egui::Window::new("作品例からはじめる")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(570.)
+            .default_width(width)
+            .max_width(width)
             .anchor(egui::Align2::CENTER_CENTER, [0., 0.])
             .show(ctx, |ui| {
                 ui.label("完成したグラフを開いて、ひとつ数値を変えてみよう。");
                 ui.add_space(12.);
-                for (index, t) in templates::TEMPLATES.iter().enumerate() {
-                    egui::Frame::new()
-                        .fill(theme::card_bg())
-                        .corner_radius(8)
-                        .inner_margin(14)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(RichText::new(t.name).strong().size(15.));
-                                    ui.label(theme::small(t.description));
+                egui::ScrollArea::vertical()
+                    .id_salt("template_cards")
+                    .max_height(list_height)
+                    .show(ui, |ui| {
+                        for (index, t) in templates::TEMPLATES.iter().enumerate() {
+                            egui::Frame::new()
+                                .fill(theme::card_bg())
+                                .corner_radius(8)
+                                .inner_margin(14)
+                                .show(ui, |ui| {
+                                    // Reserve the action's width before wrapping the description.
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui.button("開く →").clicked() {
+                                            chosen = Some(index);
+                                        }
+                                        ui.vertical(|ui| {
+                                            ui.label(RichText::new(t.name).strong().size(15.));
+                                            ui.label(theme::small(t.description));
+                                        });
+                                    });
                                 });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.button("開く →").clicked() {
-                                        chosen = Some(index);
-                                    }
-                                });
-                            });
-                        });
-                    ui.add_space(3.);
-                }
+                            ui.add_space(3.);
+                        }
+                    });
             });
         self.template_open = open;
         if let Some(index) = chosen {
