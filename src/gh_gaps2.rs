@@ -250,7 +250,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveJoin => node_spec!(
             "曲線をつなぐ",
             "曲線",
-            "端点どうしが許容距離以内にある曲線をつないで長い折れ線にします。向きが逆でも自動でそろえ、一周すれば閉じた曲線にします。曲線は 512 本まで。",
+            "端点どうしが許容距離以内にある曲線をつないで長い折れ線にします。向きが逆でも自動でそろえ、一周すれば閉じた曲線にします。つながらず閉じない曲線は元の形のまま返します。曲線は 512 本まで。",
             "join curves connect polyline 結合 つなぐ 曲線",
             DataType::Curve,
             [
@@ -586,7 +586,7 @@ fn join_curves(
         return Err("つなぐ曲線が多すぎます（512 本まで）。".into());
     }
     let mut out = Vec::new();
-    let mut pieces: Vec<Vec<[f64; 3]>> = Vec::new();
+    let mut pieces = Vec::new();
     for v in list {
         let Value::Curve(c) = v else {
             return Err("曲線のリストを接続してください。".into());
@@ -594,7 +594,7 @@ fn join_curves(
         if c.closed {
             out.push(v.clone());
         } else if c.points.len() >= 2 {
-            pieces.push(c.points.clone());
+            pieces.push(c);
         }
     }
     let close = |p: [f64; 3], q: [f64; 3]| length(sub(p, q)) <= tolerance;
@@ -604,7 +604,8 @@ fn join_curves(
             continue;
         }
         used[start] = true;
-        let mut chain = pieces[start].clone();
+        let mut chain = pieces[start].points.clone();
+        let mut joined = false;
         loop {
             cancelled(stop)?;
             let mut grown = false;
@@ -612,7 +613,7 @@ fn join_curves(
                 if used[k] {
                     continue;
                 }
-                let piece = &pieces[k];
+                let piece = &pieces[k].points;
                 let (Some(&ps), Some(&pe)) = (piece.first(), piece.last()) else {
                     continue;
                 };
@@ -637,6 +638,7 @@ fn join_curves(
                     continue;
                 }
                 used[k] = true;
+                joined = true;
                 grown = true;
             }
             if !grown {
@@ -647,10 +649,16 @@ fn join_curves(
             (Some(&f), Some(&l)) => chain.len() >= 4 && close(f, l),
             _ => false,
         };
-        if closed {
-            chain.pop();
+        if !joined && !closed && chain.iter().all(|&p| finite_point(p)) {
+            // Do not replace a standalone exact curve with its display chords.
+            // The untouched value also preserves the existing parameterization.
+            out.push(Value::Curve(Arc::clone(pieces[start])));
+        } else {
+            if closed {
+                chain.pop();
+            }
+            out.push(plain_curve(chain, closed)?);
         }
-        out.push(plain_curve(chain, closed)?);
     }
     Ok(out)
 }
@@ -1414,6 +1422,88 @@ mod tests {
             Ok([Value::Curve(c)]) => assert!(c.closed && c.points.len() == 3),
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    fn exact_quarter_circle() -> Value {
+        let g = crate::curve_geometry::CurveGeometry::arc(
+            [0.; 3],
+            [100., 0., 0.],
+            [0., 100., 0.],
+            0.,
+            std::f64::consts::FRAC_PI_2,
+        )
+        .unwrap();
+        let points = (0..=8)
+            .map(|i| g.point(f64::from(i) / 8.).unwrap())
+            .collect();
+        Value::Curve(Arc::new(Curve {
+            points,
+            closed: false,
+            geometry: Some(g),
+        }))
+    }
+
+    #[test]
+    fn unmatched_exact_curve_keeps_geometry_among_joined_others() {
+        let arc = exact_quarter_circle();
+        let Value::Curve(original) = &arc else {
+            panic!("expected arc");
+        };
+        let joined = join_curves(std::slice::from_ref(&arc), 0.001, &|| false).unwrap();
+        let [Value::Curve(single)] = joined.as_slice() else {
+            panic!("expected one result");
+        };
+        assert!(Arc::ptr_eq(original, single));
+        let length = single
+            .geometry
+            .as_ref()
+            .unwrap()
+            .length_table(&|| false)
+            .unwrap()
+            .total();
+        assert!((length - 50. * std::f64::consts::PI).abs() < 1e-8);
+
+        let a = polyline(&[[200., 0., 0.], [201., 0., 0.]], false);
+        let b = polyline(&[[202., 0., 0.], [201., 0., 0.]], false);
+        let joined = join_curves(&[a, b, arc.clone()], 0.001, &|| false).unwrap();
+        let [Value::Curve(chain), Value::Curve(unmatched)] = joined.as_slice() else {
+            panic!("expected joined and unmatched results");
+        };
+        assert_eq!(
+            chain.points,
+            [[200., 0., 0.], [201., 0., 0.], [202., 0., 0.]]
+        );
+        assert!(Arc::ptr_eq(original, unmatched));
+    }
+
+    #[test]
+    fn endpoint_changes_remain_polylines_and_invalid_input_still_fails() {
+        let arc = exact_quarter_circle();
+        let Value::Curve(original) = &arc else {
+            panic!("expected arc");
+        };
+        let end = *original.points.last().unwrap();
+        let joined = join_curves(
+            &[arc, polyline(&[end, [0., 101., 0.]], false)],
+            0.001,
+            &|| false,
+        )
+        .unwrap();
+        let [Value::Curve(chain)] = joined.as_slice() else {
+            panic!("expected joined curve");
+        };
+        assert_eq!(chain.points.len(), 10);
+        assert!(chain.geometry.is_none());
+
+        let almost_loop = polyline(
+            &[[0.; 3], [2., 0., 0.], [1., 2., 0.], [0.0001, 0., 0.]],
+            false,
+        );
+        let closed = join_curves(&[almost_loop], 0.001, &|| false).unwrap();
+        assert!(matches!(closed.as_slice(), [Value::Curve(c)] if c.closed && c.points.len() == 3));
+        let invalid = polyline(&[[0.; 3], [f64::NAN, 0., 0.]], false);
+        assert!(join_curves(&[invalid], 0.001, &|| false).is_err());
+        assert!(join_curves(&[exact_quarter_circle()], 0.001, &|| true).is_err());
     }
 
     #[test]
