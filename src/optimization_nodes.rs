@@ -392,8 +392,8 @@ fn evolve(inputs: &[Tree], f: &expr::Expr, budget: &Budget<'_>) -> Result<Vec<f6
     let generations = whole(scalar(inputs, 3)?, 1., 200.)?;
     let seed = whole(scalar(inputs, 4)?, 0., 4294967295.)? as u64;
     let maximize = match scalar(inputs, 5)? {
-        v if v == 0. => false,
-        v if v == 1. => true,
+        0. => false,
+        1. => true,
         _ => return Err("最大化の設定は 0 か 1 にしてください。".into()),
     };
     let score_of = |genes: &[f64]| -> Result<f64, String> {
