@@ -308,7 +308,7 @@ pub fn evaluate_any(
         NodeKind::RemoteSend | NodeKind::RemoteReceive if node.baked.is_none() => {
             crate::remote_nodes::evaluate(graph, node, outputs)
         }
-        NodeKind::Cluster => {
+        NodeKind::Cluster if node.baked.is_none() => {
             let budget = Cell::new(MAX_CLUSTER_EVAL_NODES);
             let mut stack = Vec::new();
             eval_cluster_node(
