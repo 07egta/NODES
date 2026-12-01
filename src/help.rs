@@ -568,7 +568,7 @@ impl HelpWindow {
         add
     }
     fn index(&mut self, ui: &mut egui::Ui) {
-        let mut kinds: Vec<NodeKind> = NodeKind::all()
+        let mut kinds: Vec<NodeKind> = NodeKind::library()
             .iter()
             .copied()
             .filter(|k| matches(*k, &self.search))

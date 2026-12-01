@@ -143,7 +143,7 @@ pub fn group_by_category(kinds: &[NodeKind]) -> Vec<(&'static str, Vec<NodeKind>
 
 /// Category names in library order (first appearance in `NodeKind::all()`).
 pub fn categories() -> Vec<&'static str> {
-    group_by_category(NodeKind::all())
+    group_by_category(&NodeKind::library())
         .into_iter()
         .map(|(name, _)| name)
         .collect()
@@ -151,9 +151,8 @@ pub fn categories() -> Vec<&'static str> {
 
 /// Every node of one category, in library order.
 pub fn kinds_in(category: &str) -> Vec<NodeKind> {
-    NodeKind::all()
-        .iter()
-        .copied()
+    NodeKind::library()
+        .into_iter()
         .filter(|kind| kind.spec().category == category)
         .collect()
 }
@@ -178,8 +177,9 @@ fn suggestions(
     limit: usize,
 ) -> Vec<NodeKind> {
     let in_task = |kind: &&NodeKind| purpose.is_some_and(|p| LibraryPurpose::of(**kind) == p);
-    let task = NodeKind::all().iter().filter(in_task);
-    let fallback = NodeKind::all().iter().filter(|_| output.is_some());
+    let library = NodeKind::library();
+    let task = library.iter().filter(in_task);
+    let fallback = library.iter().filter(|_| output.is_some());
     let mut picks = Vec::new();
     for &kind in favorites
         .iter()
@@ -192,6 +192,9 @@ fn suggestions(
     {
         if picks.len() >= limit {
             break;
+        }
+        if kind.is_library_alias() {
+            continue;
         }
         if !picks.contains(&kind) && output.is_none_or(|source| first_input_accepts(kind, source)) {
             picks.push(kind);
@@ -237,9 +240,9 @@ impl Usage {
             enabled,
             ..Self::default()
         };
-        let keys: BTreeMap<_, _> = NodeKind::all()
-            .iter()
-            .map(|&kind| (kind_key(kind), kind))
+        let keys: BTreeMap<_, _> = NodeKind::library()
+            .into_iter()
+            .map(|kind| (kind_key(kind), kind))
             .collect();
         for entry in entries.split(',').take(keys.len() * 2) {
             let Some((key, value)) = entry.split_once(':') else {

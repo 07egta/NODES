@@ -4106,7 +4106,7 @@ fn matches_search(kind: NodeKind, query: &str) -> bool {
 }
 /// Node kinds in library order: by category, then by the order in `NodeKind::all`.
 fn ordered_kinds() -> Vec<NodeKind> {
-    let mut ordered: Vec<_> = NodeKind::all().to_vec();
+    let mut ordered: Vec<_> = NodeKind::library();
     ordered.sort_by_key(|kind| category_rank(kind.spec().category));
     ordered
 }
