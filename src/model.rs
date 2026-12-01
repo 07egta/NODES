@@ -826,6 +826,10 @@ pub enum NodeKind {
     PointsToNumbers,
     NumbersToPoints,
     VectorSum,
+    // Explicit mesh-only GPU preparation; appended to preserve saved identifiers.
+    MeshGpuVertexFetch,
+    MeshGpuCacheOptimize,
+    MeshGpuCacheMissRatio,
     // Bounded scalar optimization and iteration.
     OptGridSearch,
     OptGradientDescent,
@@ -1573,6 +1577,9 @@ impl NodeKind {
             Self::PointsToNumbers,
             Self::NumbersToPoints,
             Self::VectorSum,
+            Self::MeshGpuVertexFetch,
+            Self::MeshGpuCacheOptimize,
+            Self::MeshGpuCacheMissRatio,
             Self::OptGridSearch,
             Self::OptGradientDescent,
             Self::OptAnnealing,
