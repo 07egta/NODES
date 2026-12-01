@@ -444,7 +444,15 @@ impl Viewport {
             }
         }
 
-        let delta = response.drag_delta();
+        // Click-and-drag waits for the click threshold. On the first drag
+        // frame, include movement accumulated before the threshold was crossed.
+        let delta = if response.drag_started() {
+            response
+                .total_drag_delta()
+                .unwrap_or_else(|| response.drag_delta())
+        } else {
+            response.drag_delta()
+        };
         let shift = ui.input(|i| i.modifiers.shift);
         let ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
         // Cage editing: picks and Ctrl+drags go to the cage, not the camera.
