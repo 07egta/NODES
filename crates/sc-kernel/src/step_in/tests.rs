@@ -2,6 +2,7 @@ use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
 
 use super::*;
 use crate::{BoolOp, boolean, box_solid, cylinder, extrude, fillet, measure, revolve, sphere, step_export, torus};
+use crate::{ExportBody, ExportProduct, StepHeader, step_export_products};
 
 fn rel(a: f64, b: f64) -> f64 {
     (a - b).abs() / b.abs().max(1e-9)
@@ -2329,4 +2330,50 @@ fn a_rim_that_runs_back_and_forth_imports_whole() {
     // The exact rod is 74 898.5 mm³; the rim's crossings left out shave a little off.
     assert!(rel(m.volume, 74_898.5) < 2e-3, "volume {}", m.volume);
     assert_eq!(m.merged.faces, 5);
+}
+
+fn near_parallel_source() -> String {
+    let solid = box_solid(Vec3::ZERO, Vec3::new(2., 3., 5.)).unwrap();
+    let transform = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.], [40., -3., 1., 1.]];
+    step_export_products(
+        &[
+            ExportProduct { name: "Parent".into(), bodies: vec![], children: vec![(1, transform, "placed".into())] },
+            ExportProduct { name: "Part".into(), bodies: vec![ExportBody { name: "Test".into(), body: &solid, color: None }], children: vec![] },
+        ],
+        0,
+        &StepHeader::default(),
+    )
+    .unwrap()
+}
+
+fn install_reference(source: &str, ref_ratios: &str) -> String {
+    let record = source.lines().find(|l| l.contains("=ITEM_DEFINED_TRANSFORMATION(")).unwrap();
+    let target = record.strip_suffix(");").unwrap().rsplit(',').next().unwrap();
+    let def = source.lines().find(|l| l.starts_with(&format!("{target}=AXIS2_PLACEMENT_3D"))).unwrap();
+    let (fields, _) = def.strip_suffix(");").unwrap().rsplit_once(',').unwrap();
+    source.replace(def, &format!("#9001=DIRECTION('',({ref_ratios}));\n{fields},#9001);"))
+}
+
+#[test]
+fn nonparallel_placement_reference_is_not_replaced_by_arbitrary_fallback() {
+    let text = near_parallel_source();
+    let explicit = step_import(&install_reference(&text, "0.,1.,0.")).unwrap();
+    let v = measure(&explicit.bodies[0].body).unwrap();
+    for reference in ["0.,1.E-12,1.", "0.,1.E-12,-1.", "0.,1.E-200,1."] {
+        let doc = step_import(&install_reference(&text, reference)).unwrap();
+        let [body] = doc.bodies.as_slice() else { panic!("{reference}: {:?}", doc.warnings) };
+        assert!(doc.warnings.is_empty() && body.closed && body.file_faces == 6);
+        let m = measure(&body.body).unwrap();
+        let x = doc.tree[0].children[0].transform[0];
+        assert!(Vec3::new(x[0], x[1], x[2]).dist(Vec3::Y) < 1e-12, "{reference}: {x:?}");
+        assert!(m.bbox.min.dist(v.bbox.min) < 1e-12 && m.bbox.max.dist(v.bbox.max) < 1e-12);
+        assert!((m.volume - 30.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn exactly_parallel_placement_reports_an_error_instead_of_silently_choosing_an_axis() {
+    let text = near_parallel_source();
+    let doc = step_import(&install_reference(&text, "0.,0.,1.")).unwrap();
+    assert!(doc.warnings.iter().any(|w| w.contains("parallel placement axis")), "{:?}", doc.warnings);
 }
