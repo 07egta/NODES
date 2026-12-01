@@ -69,6 +69,7 @@ const KINDS: &[K] = &[
     K::MeshPlaneSection,
     K::MeshEvalPoint,
     K::MeshFaceSlope,
+    K::MeshSupportColumns,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -488,6 +489,21 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             DataType::Number,
             [g("mesh", "メッシュ", DataType::Mesh)]
         ),
+        K::MeshSupportColumns => node_spec!(
+            "サポート候補（柱）",
+            "立体",
+            "張り出し面（床から見て傾きが張り出し角より急な面）の真下に、床または下の面へ向かう柱を候補として別のメッシュで作ります。柱の先端は面から先端の隙間だけ離れ、元の形状と交差する柱は作りません。柱は候補の提示までで、自動では確定しません。柱の本数は上限までです。実機での印刷と除去のしやすさは未検証です。",
+            "support overhang column pillar candidate tower 柱 サポート 張り出し 候補 造形 支え",
+            DataType::Mesh,
+            [
+                g("mesh", "メッシュ", DataType::Mesh),
+                n("limit", "張り出し角（度）", 45., 0., 90., 1.),
+                n("gap", "先端の隙間 (mm)", 0.2, 0., 5., 0.05),
+                n("radius", "柱の半径 (mm)", 1., 0.2, 10., 0.1),
+                n("spacing", "柱の間隔 (mm)", 10., 1., 100., 0.5),
+                n("max", "柱の本数の上限", 100., 1., 300., 1.)
+            ]
+        ),
         _ => None,
     }
 }
@@ -784,6 +800,222 @@ fn ray_hits(
     hits.sort_by(|p, q| p.total_cmp(q));
     hits.dedup_by(|later, earlier| (*later - *earlier).abs() <= 1e-9 * (1. + earlier.abs()));
     Ok(hits)
+}
+
+/// Largest triangle count the support-column search reads.
+const SUPPORT_MAX_TRIANGLES: usize = 20_000;
+/// Most overhang anchors one run tests. Each costs nine vertical scans of the mesh.
+const SUPPORT_MAX_CANDIDATES: usize = 600;
+/// Largest number of columns one run writes.
+pub const SUPPORT_MAX_COLUMNS: usize = 300;
+/// Sides of each column. Its rim also gives the eight sample lines around the centre.
+const SUPPORT_SIDES: usize = 8;
+/// Shortest column that is written, in mm.
+const SUPPORT_MIN_HEIGHT: f64 = 0.2;
+
+/// Settings of the support-column node: angles in degrees, lengths in mm.
+struct SupportSettings {
+    limit_deg: f64,
+    gap: f64,
+    radius: f64,
+    spacing: f64,
+    max_columns: usize,
+}
+
+/// Every crossing of the vertical line through (x, y) with the mesh, sorted by height.
+/// Each crossing is `(z, faces_up)`; grazing faces that are parallel to the line are skipped.
+fn vertical_crossings(
+    mesh: &Mesh,
+    x: f64,
+    y: f64,
+    start_z: f64,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<(f64, bool)>, String> {
+    let mut out = Vec::new();
+    for (index, t) in mesh.triangles.iter().enumerate() {
+        if index.is_multiple_of(4096) {
+            cancelled(stop)?;
+        }
+        let c = corners(mesh, *t)?;
+        let (e1, e2) = (sub(c[1], c[0]), sub(c[2], c[0]));
+        let nz = e1[0] * e2[1] - e1[1] * e2[0];
+        if nz.abs() < 1e-12 {
+            continue;
+        }
+        if let Some(s) = ray_triangle([x, y, start_z], [0., 0., 1.], c) {
+            out.push((start_z + s, nz > 0.));
+        }
+    }
+    out.sort_by(|p, q| p.0.total_cmp(&q.0));
+    out.dedup_by(|later, earlier| (later.0 - earlier.0).abs() <= 1e-9);
+    Ok(out)
+}
+
+/// Finds the column for one overhang anchor at (x, y), whose underside is at `top0`.
+/// The foot stands on the highest upward face under the anchor (or on the bed). The head
+/// stops below the lowest face above the foot, at every sample line. Returns `None` when the
+/// column would be shorter than the minimum height.
+fn support_column(
+    mesh: &Mesh,
+    anchor: [f64; 3],
+    bed: f64,
+    start_z: f64,
+    s: &SupportSettings,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<[f64; 4]>, String> {
+    let [x, y, top0] = anchor;
+    let mut lines = vec![[x, y]];
+    for j in 0..SUPPORT_SIDES {
+        let a = TAU * j as f64 / SUPPORT_SIDES as f64;
+        lines.push([x + s.radius * a.cos(), y + s.radius * a.sin()]);
+    }
+    let crossings = lines
+        .iter()
+        .map(|p| vertical_crossings(mesh, p[0], p[1], start_z, stop))
+        .collect::<Result<Vec<_>, String>>()?;
+    let mut base = bed;
+    for list in &crossings {
+        let support = list
+            .iter()
+            .filter(|(z, up)| *up && *z < top0 - 1e-9)
+            .map(|(z, _)| *z)
+            .fold(None, |acc: Option<f64>, z| {
+                Some(acc.map_or(z, |a| a.max(z)))
+            });
+        if let Some(z) = support {
+            base = base.max(z);
+        }
+    }
+    let mut top = top0;
+    for list in &crossings {
+        if let Some(z) = list.iter().map(|(z, _)| *z).find(|z| *z > base + 1e-9) {
+            top = top.min(z - s.gap);
+        }
+    }
+    if top - base < SUPPORT_MIN_HEIGHT {
+        return Ok(None);
+    }
+    let blocked = crossings.iter().any(|list| {
+        list.iter()
+            .any(|(z, _)| *z > base + 1e-6 && *z < top - 1e-6)
+    });
+    if blocked {
+        return Ok(None);
+    }
+    Ok(Some([x, y, base, top]))
+}
+
+/// Candidate columns under the overhangs of `mesh`, one per grid cell (spacing `s.spacing`).
+/// Each column is a closed prism; the columns are separate bodies in one mesh.
+fn support_columns(
+    mesh: &Mesh,
+    s: &SupportSettings,
+    stop: &dyn Fn() -> bool,
+) -> Result<Mesh, String> {
+    checked_mesh(mesh, SUPPORT_MAX_TRIANGLES)?;
+    let finite = [s.limit_deg, s.gap, s.radius, s.spacing]
+        .iter()
+        .all(|v| v.is_finite());
+    if !finite || s.gap < 0. || s.radius <= 0. || s.spacing <= 0. {
+        return Err("柱の隙間・半径・間隔の設定が無効です。".into());
+    }
+    if s.spacing < 2. * s.radius {
+        return Err("柱の間隔は柱の直径（半径の 2 倍）以上にしてください。".into());
+    }
+    let lo = mesh
+        .vertices
+        .iter()
+        .map(|p| p[2])
+        .fold(f64::INFINITY, f64::min);
+    if !lo.is_finite() {
+        return Err("メッシュに頂点がありません。".into());
+    }
+    let bed = lo.min(0.);
+    let start_z = lo - 1.;
+    let sin_limit = s.limit_deg.clamp(0., 90.).to_radians().sin().max(0.);
+    let mut anchors: BTreeMap<[i64; 3], [f64; 3]> = BTreeMap::new();
+    for (k, t) in mesh.triangles.iter().enumerate() {
+        if k % 512 == 0 {
+            cancelled(stop)?;
+        }
+        let c = corners(mesh, *t)?;
+        let Some(n) = unit(cross(sub(c[1], c[0]), sub(c[2], c[0]))) else {
+            continue;
+        };
+        let on_floor = c.iter().all(|p| (p[2] - lo).abs() < 1e-6);
+        let down = -n[2];
+        if on_floor || down <= 1e-9 || down <= sin_limit + 1e-12 {
+            continue;
+        }
+        let centre = [0, 1, 2].map(|axis| (c[0][axis] + c[1][axis] + c[2][axis]) / 3.);
+        let top = centre[2] - s.gap;
+        if top - bed < SUPPORT_MIN_HEIGHT {
+            continue;
+        }
+        let key = [
+            (centre[0] / s.spacing).floor() as i64,
+            (centre[1] / s.spacing).floor() as i64,
+            (top / s.spacing).floor() as i64,
+        ];
+        anchors.entry(key).or_insert([centre[0], centre[1], top]);
+    }
+    if anchors.len() > SUPPORT_MAX_CANDIDATES {
+        return Err(format!(
+            "張り出しの候補が {SUPPORT_MAX_CANDIDATES} 個を超えました。柱の間隔を広げてください。"
+        ));
+    }
+    let mut columns = Vec::new();
+    for anchor in anchors.into_values() {
+        cancelled(stop)?;
+        if let Some(column) = support_column(mesh, anchor, bed, start_z, s, stop)? {
+            columns.push(column);
+        }
+    }
+    if columns.is_empty() {
+        return Err("柱を置ける張り出し面がありません。張り出し角を確認してください。".into());
+    }
+    if columns.len() > s.max_columns {
+        return Err(format!(
+            "柱が上限の {} 本を超えました（候補 {} 本）。柱の間隔を広げるか、上限を増やしてください。",
+            s.max_columns,
+            columns.len()
+        ));
+    }
+    Ok(column_mesh(&columns, s.radius))
+}
+
+/// Closed prisms, one per column `[x, y, foot, head]`.
+fn column_mesh(columns: &[[f64; 4]], radius: f64) -> Mesh {
+    let n = SUPPORT_SIDES;
+    let mut vertices = Vec::with_capacity(columns.len() * (2 * n + 2));
+    let mut triangles = Vec::with_capacity(columns.len() * 4 * n);
+    let sides = n as u32;
+    for &[x, y, foot, head] in columns {
+        let v0 = vertices.len() as u32;
+        let ring = move |z: f64| {
+            (0..n).map(move |j| {
+                let a = TAU * j as f64 / n as f64;
+                [x + radius * a.cos(), y + radius * a.sin(), z]
+            })
+        };
+        vertices.extend(ring(foot));
+        vertices.extend(ring(head));
+        vertices.push([x, y, foot]);
+        vertices.push([x, y, head]);
+        let (fc, hc) = (v0 + 2 * sides, v0 + 2 * sides + 1);
+        for j in 0..sides {
+            let k = (j + 1) % sides;
+            let (f0, f1, h0, h1) = (v0 + j, v0 + k, v0 + sides + j, v0 + sides + k);
+            triangles.push([f0, f1, h1]);
+            triangles.push([f0, h1, h0]);
+            triangles.push([fc, f1, f0]);
+            triangles.push([hc, h0, h1]);
+        }
+    }
+    Mesh {
+        vertices,
+        triangles,
+    }
 }
 
 /// Directions used for the inside test (unnormalised, deliberately not axis-aligned).
@@ -1554,6 +1786,22 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             );
             point(at)
         }
+        K::MeshSupportColumns => {
+            let mesh = mesh_ref(a)?;
+            let settings = SupportSettings {
+                limit_deg: num(a, 1)?,
+                gap: num(a, 2)?,
+                radius: num(a, 3)?,
+                spacing: num(a, 4)?,
+                max_columns: within(
+                    num(a, 5)?.round(),
+                    1.,
+                    SUPPORT_MAX_COLUMNS as f64,
+                    "柱の本数の上限は 1 〜 300 にしてください。",
+                )? as usize,
+            };
+            as_mesh(support_columns(mesh, &settings, stop)?, stop)
+        }
         K::MeshFaceSlope => {
             let mesh = mesh_ref(a)?;
             checked_mesh(mesh, MAX_ITEMS)?;
@@ -1898,6 +2146,142 @@ mod tests {
         let same = mesh_of(run(K::MeshDecimate, &[cube(), Value::Number(0.6)]));
         assert_eq!(same.map(|m| m.triangles.len()), Some(12));
         assert!(run(K::MeshDecimate, &[cube(), Value::Number(10.)]).is_err());
+    }
+
+    /// A 40 x 40 x 10 mm block: eight vertices and twelve outward triangles.
+    fn block() -> Mesh {
+        Mesh {
+            vertices: vec![
+                [0., 0., 0.],
+                [40., 0., 0.],
+                [40., 40., 0.],
+                [0., 40., 0.],
+                [0., 0., 10.],
+                [40., 0., 10.],
+                [40., 40., 10.],
+                [0., 40., 10.],
+            ],
+            triangles: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        }
+    }
+
+    /// Adds a two-triangle board whose underside faces down. Its corner at (10, 10, z) runs
+    /// by (dx, 0, dz) along x and by 10 mm along y, so its slope is atan(dz / dx) from horizontal.
+    fn add_board(mut m: Mesh, z_at_10: f64, dx: f64, dz: f64) -> Mesh {
+        let base = m.vertices.len() as u32;
+        let a = [10., 10., z_at_10];
+        let b = [a[0] + dx, 10., a[2] + dz];
+        let c = [b[0], 20., b[2]];
+        let d = [10., 20., z_at_10];
+        m.vertices.extend([a, b, c, d]);
+        m.triangles.push([base, base + 2, base + 1]);
+        m.triangles.push([base, base + 3, base + 2]);
+        m
+    }
+
+    fn support_run(mesh: Mesh, settings: [f64; 5]) -> Result<Mesh, String> {
+        let mut values = vec![Value::Mesh(Arc::new(mesh))];
+        values.extend(nums(&settings));
+        match run(K::MeshSupportColumns, &values)?.as_slice() {
+            [Value::Mesh(m)] => Ok((**m).clone()),
+            _ => Err("no mesh".into()),
+        }
+    }
+
+    #[test]
+    fn support_columns_stand_under_a_steep_overhang_and_stop_at_the_floor() {
+        // Board inclined 30 degrees from horizontal (5 mm rise per 8.66 mm): an overhang at 45.
+        let board_z = |x: f64| 30. + (x - 10.) * 5. / 8.66;
+        let centre_x = (10. + 18.66 + 18.66) / 3.;
+        let head = board_z(centre_x - 1.) - 0.2;
+        let settings = [45., 0.2, 1., 10., 100.];
+
+        // On top of a block: the foot rests on the block top (z = 10).
+        let on_block = support_run(add_board(block(), 30., 8.66, 5.), settings).unwrap();
+        assert_eq!(
+            on_block.vertices.len(),
+            18,
+            "one column, not one per triangle"
+        );
+        assert_eq!(on_block.triangles.len(), 32);
+        let zs: Vec<f64> = on_block.vertices.iter().map(|p| p[2]).collect();
+        let (lo, hi) = (
+            zs.iter().copied().fold(f64::INFINITY, f64::min),
+            zs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        );
+        assert!((lo - 10.).abs() < 1e-6, "foot at {lo}");
+        assert!((hi - head).abs() < 1e-6, "head at {hi}, expected {head}");
+        // Stays under the board: no head vertex rises into it.
+        for p in on_block
+            .vertices
+            .iter()
+            .filter(|p| (p[2] - hi).abs() < 1e-9)
+        {
+            assert!(
+                board_z(p[0]) - p[2] >= 0.2 - 1e-6,
+                "column meets board at {p:?}"
+            );
+        }
+        assert!(
+            on_block
+                .vertices
+                .iter()
+                .all(|p| (9.0..=20.).contains(&p[0]) && (9.0..=21.).contains(&p[1]))
+        );
+
+        // Floating board with nothing below: the foot reaches the bed (z = 0).
+        let floating = support_run(
+            add_board(
+                Mesh {
+                    vertices: vec![],
+                    triangles: vec![],
+                },
+                30.,
+                8.66,
+                5.,
+            ),
+            settings,
+        )
+        .unwrap();
+        let low = floating
+            .vertices
+            .iter()
+            .map(|p| p[2])
+            .fold(f64::INFINITY, f64::min);
+        assert!(low.abs() < 1e-6, "floating column foot at {low}");
+    }
+
+    #[test]
+    fn support_columns_ignore_shallow_faces_and_reject_bad_settings() {
+        // A board inclined 60 degrees from horizontal is not an overhang at 45 degrees.
+        let shallow = add_board(block(), 30., 5., 8.66);
+        assert!(support_run(shallow, [45., 0.2, 1., 10., 100.]).is_err());
+        let steep = add_board(block(), 30., 8.66, 5.);
+        assert!(
+            support_run(steep.clone(), [45., 0.2, 1., 1., 100.]).is_err(),
+            "spacing below diameter"
+        );
+        assert!(
+            support_run(steep.clone(), [45., 0.2, 1., 10., 0.]).is_err(),
+            "column cap"
+        );
+        assert!(
+            support_run(steep, [45., -0.5, 1., 10., 100.]).is_err(),
+            "negative gap"
+        );
     }
 
     #[test]
