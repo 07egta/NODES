@@ -455,6 +455,147 @@ fn nearest_wire_target(
     nearest.map(|(_, target)| target)
 }
 
+/// How far (in world units, beyond half the node's height) a dragged node's centre may be
+/// from a wire for the wire to count as the drop target.
+const WIRE_DROP_MARGIN: f32 = 12.;
+
+/// A single node dropped on a wire: `from` -> `dragged.input`, then `dragged` -> `to.key`.
+#[derive(Clone, Debug, PartialEq)]
+struct WireInsert {
+    from: NodeId,
+    to: NodeId,
+    key: String,
+    dragged: NodeId,
+    input: String,
+}
+
+/// The wire nearest to a dragged node's centre, with its screen ends and either the
+/// insertion or the reason it cannot be made. Wires touching the dragged node are skipped.
+fn wire_insert_plan(
+    p: &Project,
+    indices: &NodeIndices,
+    rect: Rect,
+    dragged: NodeId,
+) -> Option<(Pos2, Pos2, Result<WireInsert, String>)> {
+    let node = p.graph.node(dragged)?;
+    let size = node_size(node);
+    let centre = to_screen(
+        [
+            node.position[0] + size.x / 2.,
+            node.position[1] + size.y / 2.,
+        ],
+        rect,
+        p.pan,
+        p.zoom,
+    );
+    let reach = (size.y / 2. + WIRE_DROP_MARGIN) * p.zoom;
+    let mut nearest: Option<(f32, Pos2, Pos2, Result<WireInsert, String>)> = None;
+    for n in &p.graph.nodes {
+        if n.id == dragged {
+            continue;
+        }
+        for (key, from) in &n.inputs {
+            if *from == dragged {
+                continue;
+            }
+            let Some(source_index) = indices.get(*from) else {
+                continue;
+            };
+            let Some(index) = n
+                .kind
+                .spec()
+                .inputs
+                .iter()
+                .position(|s| s.key == key.as_str())
+            else {
+                continue;
+            };
+            let a = output_pos(&p.graph.nodes[source_index], rect, p.pan, p.zoom);
+            let b = input_pos(n, index, rect, p.pan, p.zoom);
+            let distance = distance_sq_to_wire(a, b, centre);
+            if distance > reach * reach
+                || nearest.as_ref().is_some_and(|(best, ..)| *best <= distance)
+            {
+                continue;
+            }
+            let verdict =
+                insert_verdict(&p.graph, indices, dragged, *from, n.id, key).map(|input| {
+                    WireInsert {
+                        from: *from,
+                        to: n.id,
+                        key: key.clone(),
+                        dragged,
+                        input,
+                    }
+                });
+            nearest = Some((distance, a, b, verdict));
+        }
+    }
+    nearest.map(|(_, a, b, verdict)| (a, b, verdict))
+}
+
+/// Whether `dragged` can take the value of `from` and feed `to.{key}` without a cycle.
+/// Returns the input of `dragged` to use (an unconnected one when possible), or the reason.
+fn insert_verdict(
+    graph: &Graph,
+    indices: &NodeIndices,
+    dragged: NodeId,
+    from: NodeId,
+    to: NodeId,
+    key: &str,
+) -> Result<String, String> {
+    let (Some(node), Some(source), Some(target)) =
+        (graph.node(dragged), graph.node(from), graph.node(to))
+    else {
+        return Err("ノードが見つからないため、挿入できません。".into());
+    };
+    let Some(target_input) = target.kind.spec().inputs.iter().find(|s| s.key == key) else {
+        return Err("接続先の入力が見つからないため、挿入できません。".into());
+    };
+    let spec = node.kind.spec();
+    if !target_input.kind.accepts(spec.output) {
+        return Err("入力と出力の型が合わないため、この線には挿入できません。".into());
+    }
+    let source_type = source.kind.spec().output;
+    let input = spec
+        .inputs
+        .iter()
+        .filter(|s| s.kind.accepts(source_type))
+        .min_by_key(|s| node.inputs.contains_key(s.key))
+        .map(|s| s.key);
+    let Some(input) = input else {
+        return Err("このノードには、線の型を受け取れる入力がありません。".into());
+    };
+    if wire_ancestors(graph, indices, from).contains(&dragged)
+        || wire_ancestors(graph, indices, dragged).contains(&to)
+    {
+        return Err("循環する接続になるため、この線には挿入できません。".into());
+    }
+    Ok(input.to_string())
+}
+
+/// Splices `hit.dragged` into the wire `hit.from -> hit.to.key` as one graph edit.
+/// Nothing changes when that wire was edited after the plan was made.
+fn insert_on_wire(graph: &mut Graph, hit: &WireInsert) -> Result<(), String> {
+    if graph.node(hit.to).and_then(|n| n.inputs.get(&hit.key)) != Some(&hit.from) {
+        return Err("線が変更されたため、挿入できません。".into());
+    }
+    let previous = graph
+        .node(hit.dragged)
+        .and_then(|n| n.inputs.get(&hit.input).copied());
+    graph.connect(hit.from, hit.dragged, &hit.input)?;
+    if let Err(error) = graph.connect(hit.dragged, hit.to, &hit.key) {
+        match previous {
+            Some(old) => {
+                let _ = graph.connect(old, hit.dragged, &hit.input);
+            }
+            None => graph.disconnect(hit.dragged, &hit.input),
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 /// Insert a relay only on the exact live edge; a failed edit preserves both
 /// its previous connection and the next ID (so it creates no undo entry).
 fn insert_reroute(
@@ -1829,6 +1970,37 @@ impl GraphCanvas {
         if let Some(source) = to_disconnect_all {
             disconnect_output(&mut p.graph, source);
         }
+        // A single node dragged over a wire shows where it would go; releasing it splices it in.
+        let insert_plan = self
+            .dragging
+            .filter(|_| self.selected.len() == 1)
+            .and_then(|id| wire_insert_plan(p, &self.node_indices, rect, id));
+        if let Some((a, b, plan)) = &insert_plan {
+            let (color, hint) = match plan {
+                Ok(_) => (theme::teal(), "ここに挿入します"),
+                Err(reason) => (theme::error(), reason.as_str()),
+            };
+            bezier(&painter, *a, *b, Stroke::new(4.5, color));
+            painter.text(
+                a.lerp(*b, 0.5) + egui::vec2(0., -10.),
+                Align2::CENTER_BOTTOM,
+                hint,
+                FontId::proportional(12.),
+                color,
+            );
+        }
+        if !ui.input(|i| i.pointer.primary_down())
+            && let Some((_, _, plan)) = insert_plan
+        {
+            match plan {
+                Ok(hit) => {
+                    if let Err(error) = insert_on_wire(&mut p.graph, &hit) {
+                        out.error = Some(error);
+                    }
+                }
+                Err(reason) => out.error = Some(reason),
+            }
+        }
         if let Some((from, to, key, at)) = to_insert {
             let world = to_world(at, rect, p.pan, p.zoom);
             let position = [world[0] - DOT_W / 2., world[1] - DOT_H / 2.];
@@ -2423,8 +2595,14 @@ fn wire_probe_distance(a: Pos2, b: Pos2, bounds: Rect, pointer: Pos2) -> Option<
     if !bounds.expand(RADIUS).contains(pointer) {
         return None;
     }
+    let distance = distance_sq_to_wire(a, b, pointer);
+    (distance <= RADIUS * RADIUS).then_some(distance)
+}
+
+/// Squared screen distance from `pointer` to the wire drawn between `a` and `b`.
+fn distance_sq_to_wire(a: Pos2, b: Pos2, pointer: Pos2) -> f32 {
     let points = cubic::<41>(a, b);
-    let distance = points.windows(2).fold(f32::INFINITY, |best, segment| {
+    points.windows(2).fold(f32::INFINITY, |best, segment| {
         let delta = segment[1] - segment[0];
         let length_sq = delta.length_sq();
         let t = if length_sq > 0. {
@@ -2433,8 +2611,7 @@ fn wire_probe_distance(a: Pos2, b: Pos2, bounds: Rect, pointer: Pos2) -> Option<
             0.
         };
         best.min(pointer.distance_sq(segment[0] + delta * t))
-    });
-    (distance <= RADIUS * RADIUS).then_some(distance)
+    })
 }
 
 /// Parametric interval of a line segment inside the clip rectangle.
@@ -2715,6 +2892,50 @@ fn bezier(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
 #[cfg(test)]
 mod premium_tests {
     use super::*;
+
+    #[test]
+    fn dropping_a_node_on_a_wire_splices_it_in_one_edit() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let sink = graph.add(NodeKind::Reroute, [300., 0.]).unwrap();
+        let middle = graph.add(NodeKind::Reroute, [150., 200.]).unwrap();
+        graph.connect(source, sink, "value").unwrap();
+        let hit = WireInsert {
+            from: source,
+            to: sink,
+            key: "value".into(),
+            dragged: middle,
+            input: "value".into(),
+        };
+        insert_on_wire(&mut graph, &hit).unwrap();
+        assert_eq!(graph.node(sink).unwrap().inputs["value"], middle);
+        assert_eq!(graph.node(middle).unwrap().inputs["value"], source);
+        // The same plan is stale now: it is refused and the graph is untouched.
+        let before = graph.clone();
+        assert!(insert_on_wire(&mut graph, &hit).is_err());
+        assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn insertion_refuses_a_cycle_with_a_reason() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Reroute, [0., 0.]).unwrap();
+        let sink = graph.add(NodeKind::Reroute, [300., 0.]).unwrap();
+        let middle = graph.add(NodeKind::Reroute, [150., 200.]).unwrap();
+        graph.connect(middle, source, "value").unwrap();
+        graph.connect(source, sink, "value").unwrap();
+        let mut indices = NodeIndices::default();
+        indices.update(&graph.nodes);
+        let reason = insert_verdict(&graph, &indices, middle, source, sink, "value").unwrap_err();
+        assert!(reason.contains("循環"));
+        // A free node can take the wire, using its own input.
+        let free = graph.add(NodeKind::Reroute, [150., -200.]).unwrap();
+        indices.update(&graph.nodes);
+        assert_eq!(
+            insert_verdict(&graph, &indices, free, source, sink, "value"),
+            Ok("value".to_string())
+        );
+    }
 
     #[test]
     fn wire_focus_dims_only_wires_unrelated_to_a_selection() {
