@@ -971,6 +971,10 @@ pub enum NodeKind {
     ExactCentroid,
     // Healing bridge, appended.
     ExactHeal,
+    // Flow and pull, appended.
+    FlowMesh,
+    FlowCurve,
+    PullCurveToMesh,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1756,6 +1760,9 @@ impl NodeKind {
             Self::ExactArea,
             Self::ExactCentroid,
             Self::ExactHeal,
+            Self::FlowMesh,
+            Self::FlowCurve,
+            Self::PullCurveToMesh,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2443,6 +2450,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_sets::spec(other))
                 .or_else(|| crate::gh_params_mesh::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))
+                .or_else(|| crate::gh_flow::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
                 .or_else(|| crate::point_cloud::spec(other))
                 .or_else(|| crate::gh_extra::spec(other))
