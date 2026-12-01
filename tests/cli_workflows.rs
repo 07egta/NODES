@@ -764,6 +764,86 @@ fn timeout_never_replaces_outputs_of_evaluating_commands() {
     assert_eq!(response["error"]["code"], "usage");
 }
 
+fn utf16_le_request(document: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0xff, 0xfe];
+    bytes.extend(
+        std::str::from_utf8(document)
+            .unwrap()
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes),
+    );
+    bytes
+}
+
+#[test]
+fn bom_build_accepts_utf8_and_never_rewrites_rejected_outputs() {
+    let dir = TemporaryDirectory::new();
+    let request = dir.path("日本語の 設計リクエスト.json");
+    let output = dir.path("出力.morph");
+    let document = include_bytes!("../examples/interop/ai-add.json");
+    let prefix = b"\xef\xbb\xbf";
+    let mut bytes = [prefix.as_slice(), document.as_slice()].concat();
+    bytes.resize(1024 * 1024, b' ');
+    fs::write(&request, &bytes).unwrap();
+    let built = successful("build", &[&request, &output]);
+    assert!(!built["evaluation"]["nodes"].as_array().unwrap().is_empty());
+    assert_eq!(fs::read(&request).unwrap(), bytes);
+    let original = fs::read(&output).unwrap();
+
+    bytes.push(b' ');
+    fs::write(&request, &bytes).unwrap();
+    assert_eq!(
+        failed("build", &[&request, &output])["code"],
+        "request_size"
+    );
+    assert_eq!(fs::read(&output).unwrap(), original);
+    assert_eq!(fs::read(&request).unwrap(), bytes);
+
+    for rejected in [
+        utf16_le_request(document),
+        [prefix.as_slice(), prefix.as_slice(), document.as_slice()].concat(),
+    ] {
+        fs::write(&request, &rejected).unwrap();
+        assert_eq!(
+            failed("build", &[&request, &output])["code"],
+            "invalid_request"
+        );
+        assert_eq!(fs::read(&output).unwrap(), original);
+        assert_eq!(fs::read(&request).unwrap(), rejected);
+    }
+}
+
+#[test]
+fn bom_vector_cpu_accepts_utf8_but_preserves_the_original_size_limit() {
+    let dir = TemporaryDirectory::new();
+    let request = dir.path("日本語の ベクトル入力.json");
+    let cpu = Path::new("cpu");
+    let document = br#"{"lhs":[[1,2,3]],"rhs":[[4,5,6]]}"#;
+    let prefix = b"\xef\xbb\xbf";
+    let mut bytes = [prefix.as_slice(), document.as_slice()].concat();
+    bytes.resize(1024 * 1024, b' ');
+    fs::write(&request, &bytes).unwrap();
+    let computed = successful("vector-add", &[&request, cpu]);
+    assert_eq!(computed["values"], json!([[5.0, 7.0, 9.0]]));
+    assert_eq!(fs::read(&request).unwrap(), bytes);
+
+    bytes.push(b' ');
+    fs::write(&request, &bytes).unwrap();
+    assert_eq!(
+        failed("vector-add", &[&request, cpu])["code"],
+        "request_size"
+    );
+    assert_eq!(fs::read(&request).unwrap(), bytes);
+
+    let utf16 = utf16_le_request(document);
+    fs::write(&request, &utf16).unwrap();
+    assert_eq!(
+        failed("vector-add", &[&request, cpu])["code"],
+        "invalid_request"
+    );
+    assert_eq!(fs::read(&request).unwrap(), utf16);
+}
+
 #[test]
 fn console_vector_add_accepts_batch_and_rejects_invalid_input() {
     let dir = TemporaryDirectory::new();
