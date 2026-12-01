@@ -106,7 +106,6 @@ pub struct Viewport {
     first_fit: bool,
     fit_requested: bool,
     texture: Option<egui::TextureHandle>,
-
     #[cfg(test)]
     cache_work: CacheWork,
 }
