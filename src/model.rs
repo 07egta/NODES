@@ -894,6 +894,8 @@ pub enum NodeKind {
     ProjectPlane,
     ProjectAlongPlane,
     BoxMapAxisAligned,
+    // Independent XPBD form finding; append for stable saved identifiers.
+    PhysXpbdCloth,
     // Reworked from closed PRs #50 / #7 / #9 (`gh_extra`), appended.
     PointBarycentric,
     PointToPolar,
@@ -1678,6 +1680,7 @@ impl NodeKind {
             Self::ProjectPlane,
             Self::ProjectAlongPlane,
             Self::BoxMapAxisAligned,
+            Self::PhysXpbdCloth,
             Self::PointBarycentric,
             Self::PointToPolar,
             Self::PointsToNumbers,
