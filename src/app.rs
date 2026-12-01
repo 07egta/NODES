@@ -1308,6 +1308,58 @@ impl NodesApp {
             self.shelf.toggle(kind);
         }
     }
+    /// 「値として固定」 / 「固定を解除」 on the selection. Fixing uses each node's output from
+    /// the last finished calculation and is all-or-nothing.
+    fn bake_selected(&mut self, unbake: bool) {
+        let ids: Vec<_> = self.canvas.selected.iter().copied().collect();
+        if ids.is_empty() {
+            self.notify("固定するノードを選んでください", true);
+            return;
+        }
+        let mut candidate = self.project.graph.clone();
+        if unbake {
+            for id in ids {
+                if let Err(e) = candidate.unbake_node(id) {
+                    self.notify(e, true);
+                    return;
+                }
+            }
+            self.project.graph = candidate;
+            self.notify("固定を解除しました。上流の接続を戻しました", false);
+            return;
+        }
+        if self.stale() {
+            self.notify("計算が終わってから固定してください", true);
+            return;
+        }
+        for id in ids {
+            let output = self
+                .evaluation
+                .as_ref()
+                .and_then(|e| e.outputs.get(&id))
+                .cloned();
+            let tree = match output {
+                Some(Ok(tree)) => tree,
+                Some(Err(e)) => {
+                    self.notify(e, true);
+                    return;
+                }
+                None => {
+                    self.notify("このノードの出力がありません", true);
+                    return;
+                }
+            };
+            if let Err(e) = candidate.bake_node(id, &tree) {
+                self.notify(e, true);
+                return;
+            }
+        }
+        self.project.graph = candidate;
+        self.notify(
+            "値として固定しました。上流との接続を切り離しました（Ctrl+Z で戻せます）",
+            false,
+        );
+    }
     /// Toggle 無効 on the selection: if any selected node is on, turn all off; else on.
     fn toggle_off_selected(&mut self) {
         let ids: Vec<_> = self.canvas.selected.iter().copied().collect();
@@ -3050,6 +3102,12 @@ impl NodesApp {
                 if outcome.toggle_off {
                     self.toggle_off_selected();
                 }
+                if outcome.bake {
+                    self.bake_selected(false);
+                }
+                if outcome.unbake {
+                    self.bake_selected(true);
+                }
                 if outcome.group {
                     self.make_group();
                 }
@@ -3840,6 +3898,7 @@ fn insert_nodes(
         n.script = old.script.clone();
         n.cluster = old.cluster;
         n.off = old.off;
+        n.baked = old.baked.clone();
     }
     for old in nodes {
         let new = candidate
@@ -3856,6 +3915,20 @@ fn insert_nodes(
                     .map(|id| (key.clone(), id))
             })
             .collect();
+        // A fixed node keeps its cut wires, remapped the same way.
+        if let (Some(baked), Some(old_baked)) = (new.baked.as_mut(), old.baked.as_ref()) {
+            baked.inputs = old_baked
+                .inputs
+                .iter()
+                .filter_map(|(key, source)| {
+                    mapping
+                        .get(source)
+                        .copied()
+                        .or_else(|| retain_external.then_some(*source))
+                        .map(|id| (key.clone(), id))
+                })
+                .collect();
+        }
     }
     candidate.validate()?;
     *graph = candidate;
@@ -3985,6 +4058,7 @@ fn same_calculation(a: &Graph, b: &Graph) -> bool {
                 && x.script == y.script
                 && x.cluster == y.cluster
                 && x.off == y.off
+                && x.baked == y.baked
         })
 }
 #[cfg(test)]

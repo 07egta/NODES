@@ -1,10 +1,12 @@
 //! Core integration contracts: these tests intentionally use the public model API.
 use nodes::cluster::{self, ClusterDef};
 use nodes::engine::{Evaluation, Evaluator};
-use nodes::model::{Graph, MAX_NODES, NodeId, NodeKind, Tree, Value};
+use nodes::model::{Graph, MAX_NODES, Mesh, NodeId, NodeKind, Tree, Value};
+use nodes::persistence::{self, Project};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 fn add(graph: &mut Graph, kind: NodeKind) -> NodeId {
@@ -487,4 +489,96 @@ fn cache_preserves_the_sign_of_zero_and_invalidates_after_node_removal() {
     graph.nodes.push(old_node);
     let restored = evaluator.evaluate(&graph, &|| false);
     assert_eq!((restored.computed, restored.cached), (1, 1));
+}
+
+#[test]
+fn fixed_value_round_trips_and_keeps_working_after_upstream_is_cut() {
+    let mut graph = Graph::default();
+    let source = add(&mut graph, NodeKind::Number);
+    let sum = add(&mut graph, NodeKind::Add);
+    graph.connect(source, sum, "a").unwrap();
+    let mut evaluator = Evaluator::default();
+    let ev = evaluator.evaluate(&graph, &|| false);
+    assert_eq!(number(&ev, sum), 11.);
+    let tree = ev.outputs[&sum].as_ref().unwrap().clone();
+    graph.bake_node(sum, &tree).unwrap();
+    assert!(graph.node(sum).unwrap().inputs.is_empty());
+    // Connecting into a fixed node is refused; the graph is unchanged.
+    let before = graph.clone();
+    assert!(graph.connect(source, sum, "b").is_err());
+    assert_eq!(graph, before);
+
+    // Save and load through the public project format.
+    let bytes = serde_json::to_vec(&Project::new("bake", graph.clone())).unwrap();
+    let loaded = persistence::decode_project(&bytes).unwrap();
+    assert_eq!(loaded.graph, graph);
+
+    // Changing or removing the upstream does not change the fixed output.
+    graph
+        .node_mut(source)
+        .unwrap()
+        .params
+        .insert("value".into(), 100.);
+    let ev = evaluator.evaluate(&graph, &|| false);
+    assert_eq!(number(&ev, sum), 11.);
+    graph.remove(source);
+    let ev = evaluator.evaluate(&graph, &|| false);
+    assert_eq!(number(&ev, sum), 11.);
+}
+
+#[test]
+fn unfixing_restores_the_cut_wire() {
+    let mut graph = Graph::default();
+    let source = add(&mut graph, NodeKind::Number);
+    let sum = add(&mut graph, NodeKind::Add);
+    graph.connect(source, sum, "a").unwrap();
+    let mut evaluator = Evaluator::default();
+    let ev = evaluator.evaluate(&graph, &|| false);
+    let tree = ev.outputs[&sum].as_ref().unwrap().clone();
+    graph.bake_node(sum, &tree).unwrap();
+    assert!(graph.bake_node(sum, &tree).is_err());
+    graph
+        .node_mut(source)
+        .unwrap()
+        .params
+        .insert("value".into(), 100.);
+    let ev = evaluator.evaluate(&graph, &|| false);
+    assert_eq!(number(&ev, sum), 11.);
+    graph.unbake_node(sum).unwrap();
+    assert!(graph.node(sum).unwrap().baked.is_none());
+    let ev = evaluator.evaluate(&graph, &|| false);
+    assert_eq!(number(&ev, sum), 110.);
+    assert!(graph.unbake_node(sum).is_err());
+}
+
+#[test]
+fn fixing_refuses_values_over_one_megabyte_and_leaves_the_graph_unchanged() {
+    let mut graph = Graph::default();
+    let node = add(&mut graph, NodeKind::Number);
+    let vertices = (0..100_000)
+        .map(|i| {
+            let t = f64::from(i);
+            [
+                t * 0.123_456_789_123,
+                t * 0.987_654_321_987,
+                t * 0.555_555_555_555,
+            ]
+        })
+        .collect();
+    let tree = Tree::single(Value::Mesh(Arc::new(Mesh {
+        vertices,
+        triangles: Vec::new(),
+    })));
+    let before = graph.clone();
+    let error = graph.bake_node(node, &tree).unwrap_err();
+    assert!(error.contains("1 MB"));
+    assert_eq!(graph, before);
+}
+
+#[test]
+fn graphs_without_fixed_nodes_are_written_without_the_new_field() {
+    let mut graph = Graph::default();
+    add(&mut graph, NodeKind::Number);
+    let json = serde_json::to_string(&graph).unwrap();
+    assert!(!json.contains("baked"));
 }
