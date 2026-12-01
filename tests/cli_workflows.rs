@@ -491,6 +491,39 @@ fn explicit_mesh_output_roundtrips_stl_and_excludes_intermediate_meshes() {
 }
 
 #[test]
+fn stl_suffix_rejects_a_valid_morph_destination_without_replacing_it() {
+    let temporary = TemporaryDirectory::new();
+    let source = temporary.path("入力の 作品.MORPH");
+    let wrong = temporary.path("別の 作品.morph");
+    let wrong_new = temporary.path("ここには作らない.OBJ");
+    save_graph(&source, mesh_graph(true));
+    save_graph(&wrong, mesh_graph(false));
+    let original_source = fs::read(&source).unwrap();
+    let original_wrong = fs::read(&wrong).unwrap();
+
+    successful("validate", &[&wrong]);
+    for dest in [&wrong, &wrong_new] {
+        assert_eq!(
+            failed("export-stl", &[&source, dest])["code"],
+            "invalid_destination"
+        );
+    }
+    assert_eq!(fs::read(&wrong).unwrap(), original_wrong);
+    assert!(!wrong_new.exists());
+    successful("validate", &[&wrong]);
+
+    let uppercase = temporary.path("書き出し.STL");
+    let extensionless = temporary.path("拡張子なし");
+    successful("export-stl", &[&source, &uppercase]);
+    successful("export-stl", &[&source, &extensionless]);
+    assert_eq!(
+        fs::read(uppercase).unwrap(),
+        fs::read(extensionless).unwrap()
+    );
+    assert_eq!(fs::read(source).unwrap(), original_source);
+}
+
+#[test]
 fn export_rejects_missing_mixed_and_disabled_outputs_before_writing() {
     let temporary = TemporaryDirectory::new();
     let project = temporary.path("selection.morph");
