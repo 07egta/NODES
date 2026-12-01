@@ -2696,6 +2696,14 @@ impl NodesApp {
         if node.kind == NodeKind::Script {
             crate::script_ui::script_editor(ui, &mut self.project.graph, id);
         }
+        if matches!(node.kind, NodeKind::RemoteSend | NodeKind::RemoteReceive) {
+            ui.label(theme::small(
+                "送信名（同じ名前の送信と受信を結びます。送信名は1つだけ）",
+            ));
+            if let Some(n) = self.project.graph.node_mut(id) {
+                ui.add(egui::TextEdit::singleline(&mut n.script).char_limit(256));
+            }
+        }
         if matches!(node.kind, NodeKind::Expression | NodeKind::ImplicitFormula) {
             crate::script_ui::expression_editor(ui, &mut self.project.graph, id);
         }

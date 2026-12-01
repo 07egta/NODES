@@ -418,6 +418,22 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::RemoteSend,
+        &[
+            Part::Dot([0.2, 0.5]),
+            Part::Line(&[[0.4, 0.34], [0.55, 0.5], [0.4, 0.66]]),
+            Part::Line(&[[0.6, 0.18], [0.82, 0.5], [0.6, 0.82]]),
+        ],
+    ),
+    (
+        NodeKind::RemoteReceive,
+        &[
+            Part::Dot([0.8, 0.5]),
+            Part::Line(&[[0.6, 0.34], [0.45, 0.5], [0.6, 0.66]]),
+            Part::Line(&[[0.4, 0.18], [0.18, 0.5], [0.4, 0.82]]),
+        ],
+    ),
+    (
         NodeKind::ExactHeal,
         &[
             Part::Line(&[[0.12, 0.7], [0.44, 0.7]]),

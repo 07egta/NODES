@@ -123,6 +123,9 @@ pub fn key_extra(graph: &Graph, node: &Node) -> String {
             .cluster
             .map(|id| signature(&graph.clusters, id))
             .unwrap_or_default(),
+        NodeKind::RemoteSend | NodeKind::RemoteReceive => {
+            crate::remote_nodes::key_extra(graph, node)
+        }
         _ => String::new(),
     }
 }
@@ -300,6 +303,9 @@ pub fn evaluate_any(
 ) -> Result<Tree, String> {
     match node.kind {
         NodeKind::Script => crate::script::evaluate_node(node, outputs, cancel),
+        NodeKind::RemoteSend | NodeKind::RemoteReceive => {
+            crate::remote_nodes::evaluate(graph, node, outputs)
+        }
         NodeKind::Cluster => {
             let budget = Cell::new(MAX_CLUSTER_EVAL_NODES);
             let mut stack = Vec::new();
@@ -438,6 +444,10 @@ fn run_def(
             NodeKind::Cluster => {
                 eval_cluster_node(defs, &node, &local, depth + 1, stack, budget, cancel)
             }
+            NodeKind::RemoteSend | NodeKind::RemoteReceive => Err(format!(
+                "「{}」の無線入力は、まとめノードの内部では使えません。",
+                def.name
+            )),
             _ => engine::evaluate_node(&node, &local, cancel),
         };
         let tree = result.map_err(|e| {
