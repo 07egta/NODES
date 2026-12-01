@@ -54,6 +54,52 @@ pub struct GraphCanvas {
     wire_menu: Option<Id>,
     /// A replacement project may reuse node IDs and port names.
     wire_menu_epoch: u64,
+    /// The node or port the pointer rests on, for its name (#675).
+    hover: ui_polish::HoverDelay<CanvasTarget>,
+}
+
+/// A node or a port that can get a name when the pointer rests on it (#675).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CanvasTarget {
+    Node(NodeId),
+    InputPort(NodeId, usize),
+    OutputPort(NodeId),
+}
+
+impl CanvasTarget {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Node(_) => "ノード",
+            Self::InputPort(..) => "入力ポート",
+            Self::OutputPort(_) => "出力ポート",
+        }
+    }
+}
+
+/// The port or node under `pointer`, with the spot to mark. Ports win over the node body,
+/// and the nodes drawn last (on top) are checked first.
+fn canvas_target_at(p: &Project, rect: Rect, pointer: Pos2) -> Option<(CanvasTarget, Pos2)> {
+    let (pan, zoom) = (p.pan, p.zoom);
+    let reach = (9.0 * zoom).max(7.0);
+    for n in p.graph.nodes.iter().rev() {
+        for index in 0..n.kind.spec().inputs.len() {
+            let at = input_pos(n, index, rect, pan, zoom);
+            if at.distance(pointer) <= reach {
+                return Some((CanvasTarget::InputPort(n.id, index), at));
+            }
+        }
+        let out = output_pos(n, rect, pan, zoom);
+        if out.distance(pointer) <= reach {
+            return Some((CanvasTarget::OutputPort(n.id), out));
+        }
+    }
+    for n in p.graph.nodes.iter().rev() {
+        let body = Rect::from_min_size(to_screen(n.position, rect, pan, zoom), node_size(n) * zoom);
+        if body.contains(pointer) {
+            return Some((CanvasTarget::Node(n.id), pointer));
+        }
+    }
+    None
 }
 
 #[derive(Default)]
@@ -1984,6 +2030,36 @@ impl GraphCanvas {
             } else {
                 self.probe_source = None;
             }
+        }
+
+        // The name of the node or port under a still pointer (#675). Dragging, wiring and
+        // box selection show none, and nothing shows while the pointer moves.
+        let hover_ok = ui_polish::hover_labels_enabled()
+            && !over_map
+            && self.dragging.is_none()
+            && !self.wire_drag
+            && self.box_start.is_none()
+            && self.connecting.is_none()
+            && response.hovered()
+            && !response.dragged()
+            && !ui.ctx().wants_keyboard_input();
+        let target = match pointer {
+            Some(at) if hover_ok => canvas_target_at(p, rect, at),
+            _ => None,
+        };
+        let moving = ui.input(|i| i.pointer.delta().length() > 0.5);
+        let now = ui.input(|i| i.time);
+        let shown = self.hover.ready(now, target.map(|(kind, _)| kind), moving);
+        if let (true, Some((kind, at))) = (shown, target) {
+            let painter = ui.painter_at(rect);
+            painter.circle_filled(at, 3.0, Color32::BLACK);
+            painter.circle_stroke(at, 3.0, Stroke::new(1.0_f32, Color32::WHITE));
+            theme::paint_hover_label(&painter, at, kind.label());
+        } else if target.is_some() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(
+                    ui_polish::HOVER_LABEL_DELAY,
+                ));
         }
         out
     }

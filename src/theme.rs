@@ -632,3 +632,20 @@ mod tests {
         );
     }
 }
+
+/// Name of the object under the pointer (#675). Drawn on a plate so it reads over any face or wire.
+pub fn paint_hover_label(painter: &egui::Painter, at: egui::Pos2, text: &str) {
+    let anchor = at + egui::vec2(12.0, -16.0);
+    let plate = painter.add(egui::epaint::Shape::Noop);
+    let rect = painter.text(
+        anchor,
+        egui::Align2::LEFT_CENTER,
+        text,
+        egui::FontId::proportional(11.0),
+        ink(),
+    );
+    painter.set(
+        plate,
+        egui::epaint::Shape::rect_filled(rect.expand(4.0), 4, panel_bg()),
+    );
+}

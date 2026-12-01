@@ -22,6 +22,8 @@ use nodes::persistence::{self, ExportReport};
 use nodes::print_info::{self, Printer};
 use nodes::raster::{Frame, Vertex as RasterVertex};
 
+use crate::{theme, ui_polish};
+
 type V3 = [f64; 3];
 
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
@@ -46,6 +48,24 @@ pub struct PreviewItem {
     pub node_id: u64,
     pub tree: Tree,
     pub selected: bool,
+}
+
+/// What the pointer is over in the preview: a point, an edge or a surface (#675).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ElementKind {
+    Point,
+    Edge,
+    Face,
+}
+
+impl ElementKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Point => "点",
+            Self::Edge => "辺",
+            Self::Face => "面",
+        }
+    }
 }
 
 pub struct Viewport {
@@ -84,6 +104,8 @@ pub struct Viewport {
     first_fit: bool,
     fit_requested: bool,
     texture: Option<egui::TextureHandle>,
+    /// Name of the point, edge or surface under a still pointer (#675).
+    hover: ui_polish::HoverDelay<(u64, ElementKind)>,
     #[cfg(test)]
     cache_work: CacheWork,
 }
@@ -116,6 +138,7 @@ impl Default for Viewport {
             first_fit: true,
             fit_requested: false,
             texture: None,
+            hover: ui_polish::HoverDelay::default(),
             #[cfg(test)]
             cache_work: CacheWork::default(),
         }
@@ -433,6 +456,17 @@ impl Viewport {
         }
 
         let pointer = ui.input(|i| i.pointer.hover_pos());
+        // The name shown for what is under a still pointer (#675). Dragging and orbiting show none.
+        let hover_target = match pointer {
+            Some(p)
+                if ui_polish::hover_labels_enabled()
+                    && response.hovered()
+                    && !response.dragged() =>
+            {
+                self.element_at(p)
+            }
+            _ => None,
+        };
         if response.hovered() {
             let options = ui.ctx().options(|options| options.input_options);
             if let Some((factor, from_center)) = ui.input(|input| Self::wheel_zoom(input, options))
@@ -595,6 +629,20 @@ impl Viewport {
             muted,
         );
         self.paint_axes(&painter, rect, camera, dark);
+
+        let moving = ui.input(|i| i.pointer.delta().length() > 0.5);
+        let now = ui.input(|i| i.time);
+        let shown = self.hover.ready(now, hover_target, moving);
+        if let (true, Some((_, kind)), Some(at)) = (shown, hover_target, pointer) {
+            painter.circle_filled(at, 3.0, Color32::BLACK);
+            painter.circle_stroke(at, 3.0, Stroke::new(1.0_f32, Color32::WHITE));
+            theme::paint_hover_label(&painter, at, kind.label());
+        } else if hover_target.is_some() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(
+                    ui_polish::HOVER_LABEL_DELAY,
+                ));
+        }
 
         if self.scene.reduced || self.scene.invalid > 0 {
             let message = if self.scene.reduced {
@@ -1410,6 +1458,11 @@ impl Viewport {
     }
 
     fn pick(&self, point: Pos2) -> Option<u64> {
+        self.element_at(point).map(|(node_id, _)| node_id)
+    }
+
+    /// The node and the kind of element (point, edge or surface) under `point`.
+    fn element_at(&self, point: Pos2) -> Option<(u64, ElementKind)> {
         let projection = self.projected.as_ref()?;
         if !projection.rect.contains(point) {
             return None;
@@ -1418,12 +1471,12 @@ impl Viewport {
         // Reverse their paint order, keeping the existing hit tolerance.
         for p in projection.points.iter().rev() {
             if p.p.distance(point) < 8.0 {
-                return Some(p.node_id);
+                return Some((p.node_id, ElementKind::Point));
             }
         }
         for segment in projection.segments.iter().rev() {
             if segment_distance(point, segment.a, segment.b) < 6.0 {
-                return Some(segment.node_id);
+                return Some((segment.node_id, ElementKind::Edge));
             }
         }
         if !projection.raster {
@@ -1434,7 +1487,7 @@ impl Viewport {
                 .iter()
                 .rev()
                 .find(|t| in_triangle(point, t.p))
-                .map(|t| t.node_id);
+                .map(|t| (t.node_id, ElementKind::Face));
         }
 
         // Use the centre of the actual texture pixel under the pointer. This
@@ -1455,6 +1508,7 @@ impl Viewport {
             .raster_nodes
             .get(owner.checked_sub(1)? as usize)
             .copied()
+            .map(|node_id| (node_id, ElementKind::Face))
     }
 
     fn paint_axes(&self, painter: &egui::Painter, rect: Rect, camera: Camera, dark: bool) {
@@ -2227,6 +2281,19 @@ mod rendering_tests {
         assert_eq!(viewport.pick(Pos2::new(20.0, 20.0)), Some(3));
         assert_eq!(viewport.pick(Pos2::new(40.0, 20.0)), Some(2));
         assert_eq!(viewport.pick(Pos2::new(40.0, 40.0)), Some(1));
+        // The same hits name what is under the pointer, for the hover label (#675).
+        assert_eq!(
+            viewport.element_at(Pos2::new(20.0, 20.0)),
+            Some((3, ElementKind::Point))
+        );
+        assert_eq!(
+            viewport.element_at(Pos2::new(40.0, 20.0)),
+            Some((2, ElementKind::Edge))
+        );
+        assert_eq!(
+            viewport.element_at(Pos2::new(40.0, 40.0)),
+            Some((1, ElementKind::Face))
+        );
     }
 }
 
@@ -2246,5 +2313,22 @@ mod lod_tests {
         let kept = (0..64).filter(|&i| !skip_tiny(true, i, 0.2, 0.2)).count();
         assert_eq!(kept, 64 / LOD_KEEP_EVERY);
         assert!(!skip_tiny(true, 0, 0.2, 0.2));
+    }
+
+    #[test]
+    fn element_labels_name_points_edges_and_faces() {
+        assert_eq!(ElementKind::Point.label(), "点");
+        assert_eq!(ElementKind::Edge.label(), "辺");
+        assert_eq!(ElementKind::Face.label(), "面");
+    }
+
+    #[test]
+    fn hover_label_follows_the_element_under_a_still_pointer() {
+        let mut hover = ui_polish::HoverDelay::default();
+        let target = Some((7_u64, ElementKind::Edge));
+        assert!(!hover.ready(0.0, target, false));
+        assert!(hover.ready(0.5, target, false));
+        assert!(!hover.ready(0.6, target, true));
+        assert!(!hover.ready(0.7, Some((7_u64, ElementKind::Face)), false));
     }
 }

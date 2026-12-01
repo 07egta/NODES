@@ -649,6 +649,62 @@ fn parse_ui_scale(value: &str) -> Option<f32> {
     UI_SCALE_RANGE.contains(&scale).then_some(scale)
 }
 
+/// Seconds the pointer must rest on a target before its name appears (#675).
+pub const HOVER_LABEL_DELAY: f64 = 0.35;
+
+/// Whether the name of the object under the pointer is shown. On unless the settings say off.
+static HOVER_LABELS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn hover_labels_enabled() -> bool {
+    HOVER_LABELS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_hover_labels(on: bool) {
+    HOVER_LABELS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Reads `hover_labels=on|off`. A missing or unknown value keeps the labels on.
+pub fn load_hover_labels(settings: &SettingsSnapshot) -> bool {
+    !matches!(settings.get("hover_labels").as_deref(), Some("off"))
+}
+
+pub fn save_hover_labels(on: bool) -> Result<(), String> {
+    save_setting_line(if on {
+        "hover_labels=on"
+    } else {
+        "hover_labels=off"
+    })
+}
+
+/// Tracks one hovered target over frames. The name shows only after the pointer has
+/// rested on the same target for `HOVER_LABEL_DELAY`, and never while it is moving.
+#[derive(Debug)]
+pub struct HoverDelay<T> {
+    target: Option<T>,
+    since: f64,
+}
+
+impl<T> Default for HoverDelay<T> {
+    fn default() -> Self {
+        Self {
+            target: None,
+            since: 0.0,
+        }
+    }
+}
+
+impl<T: PartialEq + Copy> HoverDelay<T> {
+    /// `true` when `target` has been under the pointer, still, for the whole delay.
+    pub fn ready(&mut self, now: f64, target: Option<T>, moving: bool) -> bool {
+        let target = if moving { None } else { target };
+        if target != self.target {
+            self.target = target;
+            self.since = now;
+        }
+        self.target.is_some() && now - self.since >= HOVER_LABEL_DELAY
+    }
+}
+
 pub fn load_ui_scale(settings: &SettingsSnapshot) -> f32 {
     settings
         .get("ui_scale")
@@ -1141,6 +1197,34 @@ mod tests {
             assert_eq!(rank_commands(query).unwrap().first(), Some(&expected));
         }
         assert!(rank_commands(">sv").unwrap().is_empty());
+    }
+
+    #[test]
+    fn hover_label_waits_for_a_still_pointer_and_restarts_on_change() {
+        let mut hover = HoverDelay::default();
+        assert!(!hover.ready(0.0, Some(1), false));
+        assert!(!hover.ready(0.2, Some(1), false));
+        assert!(hover.ready(0.4, Some(1), false));
+        // A different target starts the wait again.
+        assert!(!hover.ready(0.5, Some(2), false));
+        // Moving hides the label at once; it comes back only after the pointer rests again.
+        assert!(!hover.ready(0.6, Some(2), true));
+        assert!(!hover.ready(0.7, Some(2), false));
+        assert!(hover.ready(1.1, Some(2), false));
+        assert!(!hover.ready(1.2, None, false));
+    }
+
+    #[test]
+    fn hover_labels_default_on_and_read_the_off_setting() {
+        assert!(load_hover_labels(&SettingsSnapshot::from_text(
+            "theme=dark\n"
+        )));
+        assert!(!load_hover_labels(&SettingsSnapshot::from_text(
+            "hover_labels=off\n"
+        )));
+        assert!(load_hover_labels(&SettingsSnapshot::from_text(
+            "hover_labels=on\n"
+        )));
     }
 
     #[test]
