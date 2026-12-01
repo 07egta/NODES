@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "name": "レンズ状陰関数",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "implicit_smooth_intersection",
+        "name": "レンズ状陰関数",
+        "position": [
+          20,
+          30
+        ],
+        "params": {
+          "extent": 32,
+          "radius_a": 18,
+          "radius_b": 18,
+          "separation": 18,
+          "smoothness": 3,
+          "resolution": 28
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "output",
+        "name": "出力",
+        "position": [
+          290,
+          30
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 0
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 2
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.86
+}
