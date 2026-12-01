@@ -93,3 +93,10 @@
 - [#538](https://github.com/07egta/NODES/pull/538)（`785e0aa`）では同じフレームの文字入力を反映してから Ctrl/Cmd+S で保存する。実際のタイトル編集・ファイル書き込み・再読込を含む Linux ネイティブデスクトップテスト181件成功・失敗0・4件スキップ。別名保存は従来どおりダイアログを出す。Windows 実機は未確認。
 - [#533](https://github.com/07egta/NODES/pull/533)（`1a1f619`）は IGES の双一次面で指定した60 mm²の範囲を、支持面全体200 mm²に広げない。実カーネルの公開APIテスト5件成功。高次の制限付き自然境界は、誤った拡張ではなく未対応として報告する。
 - [#499 の Linux 候補](https://github.com/07egta/NODES/actions/runs/46720167445/artifacts/15531742810)は CI 1,505件成功・失敗0・23件スキップ。配布物を取得し、埋め込み SHA と同梱 CLI を確認。Windows CI は開始済みだが結果・配布物は未確認。上記の候補はまだ main 未統合。
+
+### 05:28 JST: 配線の検証と操作・読み込みの回帰修正
+
+- 配線プレビュー [#522](https://github.com/07egta/NODES/pull/522) の正式 Linux 配布物（`4dd80c04310feab98e634e26d87ab8cd9014eb72`、SHA-256 `ea62053ddcb20e4d714bfa0c2a75bc1def3ec9715c21a6c61ed3e842321e1188`）を取得し、同梱 CLI で #34 用プロジェクトの出力が3枝・11項目になることを確認。Windows CI は実行中。画面上でのホバーとピン留めの確認は別途必要。
+- [#546](https://github.com/07egta/NODES/pull/546)（`76f29cc`）では短い折れ線でも両端点を保持する。保存プロジェクトを使った回帰テスト2件成功。[#545](https://github.com/07egta/NODES/pull/545)（`736fbe2`）では Sift が小数ラベルを勝手に丸めない。保存グラフテスト1件と既存 Data Tree テスト21件成功。
+- [#544](https://github.com/07egta/NODES/pull/544)（`ded9b7f`）ではオプションの面選択付き3MFを読み込み、形状・単位・配置を保つ。アプリの回帰テスト3件成功。必須・未知・不正な拡張は引き続き拒否する。
+- キーボードでファイルを開く [#548](https://github.com/07egta/NODES/pull/548)（`c1b0a40`）はネイティブ Linux デスクトップテスト183件成功・失敗0・4件スキップ。値ビューでページ切替後に先頭枝を表示する [#549](https://github.com/07egta/NODES/pull/549)（`d11b9ae`）は182件成功・失敗0・4件スキップ。いずれもドラフトで、main への統合と実画面・Windows 確認は未実施。
