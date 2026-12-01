@@ -1192,8 +1192,8 @@ mod split_overwrite_tests {
         assert!(ui.pick_request(&src).is_some());
         ui.finish_picker(&src, &base);
         assert_eq!(
-            ui.split_overwrite.as_ref().unwrap().existing,
-            [first.clone()]
+            ui.split_overwrite.as_ref().unwrap().existing.as_slice(),
+            std::slice::from_ref(&first)
         );
 
         std::fs::write(&second, b"late second").unwrap();
@@ -1294,8 +1294,8 @@ mod split_overwrite_tests {
         src.revision += 1;
         assert!(ui.quick(&src).is_none());
         assert_eq!(
-            ui.split_overwrite.as_ref().unwrap().existing,
-            [base.clone()]
+            ui.split_overwrite.as_ref().unwrap().existing.as_slice(),
+            std::slice::from_ref(&base)
         );
         assert_eq!(std::fs::read(&base).unwrap(), b"unrelated base");
         assert!(!ui.take_output_stl_success());
@@ -1306,7 +1306,7 @@ mod split_overwrite_tests {
                 .unwrap()
                 .starts_with(b"NODES binary STL")
         );
-        assert_eq!(ui.last_files, [base.clone()]);
+        assert_eq!(ui.last_files.as_slice(), std::slice::from_ref(&base));
 
         // After this project explicitly wrote the base, hot reload is one step again.
         assert!(ui.quick(&src).is_none());
