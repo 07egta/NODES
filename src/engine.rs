@@ -50,6 +50,8 @@ struct Key {
     inputs: Vec<(String, NodeId, u64)>,
     /// Script text or cluster-definition fingerprint (empty for ordinary nodes).
     extra: crate::cluster::CacheExtra,
+    /// Value source of a remote receiver, with its revision (see `remote_nodes::sources`).
+    remote: Option<(NodeId, u64)>,
 }
 impl Key {
     fn matches(
@@ -57,9 +59,11 @@ impl Key {
         node: &Node,
         revisions: &BTreeMap<NodeId, u64>,
         extra: &crate::cluster::CacheExtra,
+        remote: Option<NodeId>,
     ) -> bool {
         self.kind == node.kind
             && &self.extra == extra
+            && self.remote == Key::remote_of(remote, revisions)
             && self.params.iter().map(|(key, bits)| (key, *bits)).eq(node
                 .params
                 .iter()
@@ -74,13 +78,22 @@ impl Key {
                     .map(|(key, id)| (key, *id, revisions.get(id).copied().unwrap_or(0))))
     }
 
+    fn remote_of(
+        remote: Option<NodeId>,
+        revisions: &BTreeMap<NodeId, u64>,
+    ) -> Option<(NodeId, u64)> {
+        remote.map(|source| (source, revisions.get(&source).copied().unwrap_or(0)))
+    }
+
     fn new(
         node: &Node,
         revisions: &BTreeMap<NodeId, u64>,
         extra: crate::cluster::CacheExtra,
+        remote: Option<NodeId>,
     ) -> Self {
         Self {
             kind: node.kind,
+            remote: Self::remote_of(remote, revisions),
             // Keep exact bit equality for signed-zero-sensitive numeric operations.
             params: node
                 .params
@@ -200,6 +213,7 @@ impl Evaluator {
                 return out;
             }
         };
+        let hidden = crate::remote_nodes::sources(graph);
         let existing: BTreeSet<_> = graph.nodes.iter().map(|n| n.id).collect();
         let removed: Vec<_> = self
             .cache
@@ -220,7 +234,7 @@ impl Evaluator {
         };
         let mut revisions = BTreeMap::new();
         let mut retained = 0usize;
-        'levels: for level in levels(&order) {
+        'levels: for level in levels(&order, &hidden) {
             if stop() {
                 out.cancelled = true;
                 break;
@@ -244,15 +258,16 @@ impl Evaluator {
                     continue;
                 }
                 let extra = self.cluster_keys.key_for(graph, node);
+                let remote = hidden.get(&id).copied();
                 let hit = self
                     .cache
                     .get(&id)
-                    .filter(|c| c.key.matches(node, &revisions, &extra))
+                    .filter(|c| c.key.matches(node, &revisions, &extra, remote))
                     .map(|c| (c.result.clone(), c.revision, c.weight));
                 let key = if hit.is_some() {
                     None
                 } else {
-                    Some(Key::new(node, &revisions, extra))
+                    Some(Key::new(node, &revisions, extra, remote))
                 };
                 slots.push(Slot {
                     id,
@@ -450,13 +465,14 @@ struct Slot<'a> {
 /// `MAX_LEVEL_BATCH_NODES` is cut into consecutive batches; no batch crosses a level, so all
 /// parents of a batch are already published. Order follows `order`, which keeps the
 /// budget decisions deterministic.
-fn levels<'a>(order: &[&'a Node]) -> Vec<Vec<&'a Node>> {
+fn levels<'a>(order: &[&'a Node], hidden: &BTreeMap<NodeId, NodeId>) -> Vec<Vec<&'a Node>> {
     let mut level_of: BTreeMap<NodeId, usize> = BTreeMap::new();
     let mut out: Vec<Vec<&'a Node>> = Vec::new();
     for &node in order {
         let level = node
             .inputs
             .values()
+            .chain(hidden.get(&node.id))
             .filter_map(|p| level_of.get(p))
             .map(|l| l + 1)
             .max()
@@ -2323,7 +2339,7 @@ mod tests {
         let tip = add(&mut graph, NodeKind::Add);
         graph.connect(roots[0], tip, "a").unwrap();
         let order = graph.topological_nodes().unwrap();
-        let batches = levels(&order);
+        let batches = levels(&order, &BTreeMap::new());
         assert!(
             batches
                 .iter()

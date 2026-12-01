@@ -488,3 +488,100 @@ fn cache_preserves_the_sign_of_zero_and_invalidates_after_node_removal() {
     let restored = evaluator.evaluate(&graph, &|| false);
     assert_eq!((restored.computed, restored.cached), (1, 1));
 }
+
+fn remote_pair(value: f64) -> (Graph, NodeId, NodeId, NodeId) {
+    let mut graph = Graph::default();
+    let source = add(&mut graph, NodeKind::Number);
+    graph
+        .node_mut(source)
+        .unwrap()
+        .params
+        .insert("value".into(), value);
+    let send = add(&mut graph, NodeKind::RemoteSend);
+    graph.node_mut(send).unwrap().script = "x".into();
+    graph.connect(source, send, "value").unwrap();
+    let receive = add(&mut graph, NodeKind::RemoteReceive);
+    graph.node_mut(receive).unwrap().script = "x".into();
+    (graph, source, send, receive)
+}
+
+#[test]
+fn remote_receiver_reads_its_sender_without_a_wire_and_runs_after_the_sender_input() {
+    let (mut graph, source, _send, receive) = remote_pair(5.);
+    graph.nodes.reverse();
+    let order = graph.topological_order().unwrap();
+    let at = |id| order.iter().position(|&n| n == id).unwrap();
+    assert!(at(source) < at(receive));
+    let ev = Evaluator::default().evaluate(&graph, &|| false);
+    assert_eq!(number(&ev, receive), 5.);
+}
+
+#[test]
+fn remote_cache_follows_the_sender_value_and_the_names() {
+    let (mut graph, source, send, receive) = remote_pair(5.);
+    let mut evaluator = Evaluator::default();
+    assert_eq!(number(&evaluator.evaluate(&graph, &|| false), receive), 5.);
+    let again = evaluator.evaluate(&graph, &|| false);
+    assert_eq!((again.computed, again.cached), (0, 3));
+    graph
+        .node_mut(source)
+        .unwrap()
+        .params
+        .insert("value".into(), 9.);
+    let ev = evaluator.evaluate(&graph, &|| false);
+    assert_eq!(number(&ev, receive), 9.);
+    graph.node_mut(send).unwrap().script = "y".into();
+    let ev = evaluator.evaluate(&graph, &|| false);
+    assert!(ev.outputs[&receive].is_err());
+}
+
+#[test]
+fn remote_names_need_exactly_one_sender_and_cycles_are_refused() {
+    let (mut graph, source, send, receive) = remote_pair(1.);
+    graph.node_mut(send).unwrap().script = "other".into();
+    let ev = Evaluator::default().evaluate(&graph, &|| false);
+    let err = ev.outputs[&receive].as_ref().unwrap_err();
+    assert!(
+        err.contains("送信名「x」の無線送信ノードがありません"),
+        "{err}"
+    );
+
+    graph.node_mut(send).unwrap().script = "x".into();
+    let dup = add(&mut graph, NodeKind::RemoteSend);
+    graph.node_mut(dup).unwrap().script = "x".into();
+    graph.connect(source, dup, "value").unwrap();
+    let ev = Evaluator::default().evaluate(&graph, &|| false);
+    assert!(
+        ev.outputs[&receive]
+            .as_ref()
+            .unwrap_err()
+            .contains("2個あります")
+    );
+    assert!(
+        ev.outputs[&send]
+            .as_ref()
+            .unwrap_err()
+            .contains("2個あります")
+    );
+    graph.remove(dup);
+
+    // Receiver -> Add -> sender input: the hidden edge closes a loop.
+    let add_node = add(&mut graph, NodeKind::Add);
+    graph.connect(receive, add_node, "a").unwrap();
+    graph
+        .node_mut(send)
+        .unwrap()
+        .inputs
+        .insert("value".into(), add_node);
+    assert!(graph.topological_order().is_err());
+    let ev = Evaluator::default().evaluate(&graph, &|| false);
+    assert!(ev.outputs.values().all(Result::is_err));
+}
+
+#[test]
+fn a_disabled_sender_gives_its_receivers_an_empty_value() {
+    let (mut graph, _source, send, receive) = remote_pair(3.);
+    graph.node_mut(send).unwrap().off = true;
+    let ev = Evaluator::default().evaluate(&graph, &|| false);
+    assert!(ev.outputs[&receive].as_ref().unwrap().branches.is_empty());
+}
