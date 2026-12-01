@@ -333,7 +333,7 @@ fn weave(
 ) -> Result<Vec<Value>, String> {
     let mut order = Vec::with_capacity(pattern.len());
     for v in pattern {
-        let x = v.number()?.round();
+        let x = v.number()?;
         if x == 0. {
             order.push(0usize);
         } else if x == 1. {
