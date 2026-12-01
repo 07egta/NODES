@@ -324,7 +324,7 @@ pub struct MassProperties {
 
 impl Mesh {
     /// [`MassProperties`] of a closed mesh, by the divergence theorem over the tetrahedra its
-    /// triangles make with the origin. `None` unless every edge (by vertex index: weld first) is
+    /// triangles make with a referenced vertex. `None` unless every edge (by vertex index: weld first) is
     /// shared by exactly two triangles that cross it in opposite directions (closed, consistently
     /// oriented), or for a mesh without volume or with non-finite values.
     pub fn mass_properties(&self) -> Option<MassProperties> {
@@ -338,10 +338,14 @@ impl Mesh {
         if edges.is_empty() || edges.iter().any(|(&(a, b), n)| *n != 1 || edges.get(&(b, a)) != Some(&1)) {
             return None;
         }
+        // Only a closed mesh may be recentered without changing its signed
+        // volume. Keep moments local until the inertia tensor is assembled;
+        // subtracting world-space second moments erases small distant bodies.
+        let origin = self.tri(self.triangles.first()?)?[0];
         let xyz = |v: Vec3| [v.x, v.y, v.z];
         let (mut v6, mut first, mut second) = (0.0, Vec3::ZERO, [[0.0f64; 3]; 3]);
         for t in &self.triangles {
-            let [a, b, c] = self.tri(t)?;
+            let [a, b, c] = self.tri(t)?.map(|p| p - origin);
             let det = a.dot(b.cross(c));
             v6 += det;
             first += (a + b + c) * det;
@@ -374,7 +378,8 @@ impl Mesh {
                 inertia[i][j] = if i == j { trace } else { 0.0 } - about[i][j];
             }
         }
-        let finite = volume.is_finite() && c.iter().all(|x| x.is_finite()) && inertia.iter().flatten().all(|x| x.is_finite());
+        let centroid = origin + centroid;
+        let finite = volume.is_finite() && centroid.is_finite() && inertia.iter().flatten().all(|x| x.is_finite());
         finite.then_some(MassProperties { volume, centroid, inertia })
     }
 }

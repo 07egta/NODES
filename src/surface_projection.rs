@@ -28,7 +28,7 @@ struct Cell {
 }
 
 impl Cell {
-    fn sample(self, surface: &NurbsSurface, uv: [f64; 2]) -> R<Sample> {
+    fn native(self, uv: [f64; 2]) -> [f64; 2] {
         let native = |bounds: [f64; 2], t: f64| {
             if t == 0. {
                 bounds[0]
@@ -40,7 +40,12 @@ impl Cell {
                     .clamp(bounds[0], bounds[1])
             }
         };
-        let mut s = surface.evaluate_native(native(self.u, uv[0]), native(self.v, uv[1]))?;
+        [native(self.u, uv[0]), native(self.v, uv[1])]
+    }
+
+    fn sample(self, surface: &NurbsSurface, uv: [f64; 2]) -> R<Sample> {
+        let [u, v] = self.native(uv);
+        let mut s = surface.evaluate_native(u, v)?;
         s.du = s.du.map(|x| x * (self.u[1] - self.u[0]));
         s.dv = s.dv.map(|x| x * (self.v[1] - self.v[0]));
         Ok(s)
@@ -60,7 +65,7 @@ fn improve(
     mut seed: Seed,
     target: Point3,
     stop: &dyn Fn() -> bool,
-) -> R<Point3> {
+) -> R<Seed> {
     let mut radius = 0.25_f64;
     for _ in 0..MAX_ITERATIONS {
         check_cancel(stop)?;
@@ -82,6 +87,19 @@ fn improve(
                     (-correlation).mul_add(y, x) / det / lu,
                     (-correlation).mul_add(x, y) / det / lv,
                 ];
+                // A blocked outward step at an active edge must not set the
+                // scale of the step along that edge, especially for distant
+                // targets and cells whose tangent lengths differ greatly.
+                let outward = |t, d| (t == 0. && d < 0.) || (t == 1. && d > 0.);
+                let delta = match (
+                    outward(start.uv[0], delta[0]),
+                    outward(start.uv[1], delta[1]),
+                ) {
+                    (true, true) => [0., 0.],
+                    (true, false) => [0., y / lv],
+                    (false, true) => [x / lu, 0.],
+                    (false, false) => delta,
+                };
                 if delta.iter().all(|x| x.is_finite()) {
                     let scale = 1_f64.max(delta[0].abs()).max(delta[1].abs());
                     for i in 0..6 {
@@ -129,10 +147,10 @@ fn improve(
             }
         }
     }
-    Ok(seed.sample.point)
+    Ok(seed)
 }
 
-fn project_nurbs(surface: &NurbsSurface, target: Point3, stop: &dyn Fn() -> bool) -> R<Point3> {
+fn project_nurbs(surface: &NurbsSurface, target: Point3, stop: &dyn Fn() -> bool) -> R<Seed> {
     // Every nonzero native knot cell contributes its three best 3x3 samples.
     // This avoids a uniform normalized grid missing narrow knot spans.
     let mut seeds = Vec::new();
@@ -168,15 +186,11 @@ fn project_nurbs(surface: &NurbsSurface, target: Point3, stop: &dyn Fn() -> bool
         }
     }
     seeds.sort_by(|a, b| a.distance.total_cmp(&b.distance));
-    let mut best = seeds
-        .first()
-        .ok_or("NURBS の探索区間がありません。")?
-        .sample
-        .point;
+    let mut best = *seeds.first().ok_or("NURBS の探索区間がありません。")?;
     for seed in seeds.into_iter().take(MAX_STARTS) {
         check_cancel(stop)?;
         let candidate = improve(surface, seed, target, stop)?;
-        if better(candidate, best, target) {
+        if better(candidate.sample.point, best.sample.point, target) {
             best = candidate;
         }
     }
@@ -194,9 +208,32 @@ impl Surface {
             return fail("点の座標が無効です。");
         }
         match &self.0 {
-            Geometry::Nurbs(surface) => project_nurbs(surface, p, stop),
+            Geometry::Nurbs(surface) => Ok(project_nurbs(surface, p, stop)?.sample.point),
             _ => self.closest_point(p),
         }
+    }
+
+    /// Reuse the NURBS closest-point search for its normalized UV. Analytic
+    /// surfaces return None so existing callers can keep their own fallback.
+    pub(crate) fn closest_nurbs_uv_cancellable(
+        &self,
+        p: Point3,
+        stop: &dyn Fn() -> bool,
+    ) -> R<Option<[f64; 2]>> {
+        let Geometry::Nurbs(surface) = &self.0 else {
+            return Ok(None);
+        };
+        check_cancel(stop)?;
+        if !finite(p) {
+            return fail("点の座標が無効です。");
+        }
+        let seed = project_nurbs(surface, p, stop)?;
+        let native = seed.cell.native(seed.uv);
+        let domain = surface.native_domain();
+        Ok(Some(std::array::from_fn(|i| {
+            let [lo, hi] = domain[i];
+            ((native[i] - lo) / (hi - lo)).clamp(0., 1.)
+        })))
     }
 }
 

@@ -992,6 +992,8 @@ pub enum NodeKind {
     ExactCentroid,
     // Healing bridge, appended.
     ExactHeal,
+    // Tree path mask (`gh_tree_mask`), appended.
+    SplitTree,
     // SDF hollow shells and lattice types, appended.
     ImplicitHollowSphere,
     ImplicitHollowBox,
@@ -1007,6 +1009,10 @@ pub enum NodeKind {
     FlowMesh,
     FlowCurve,
     PullCurveToMesh,
+    /// Remote parameter: publishes its input under the name in `Node::script` (see `remote_nodes.rs`).
+    RemoteSend,
+    /// Remote parameter: outputs the value of the sender with the same name.
+    RemoteReceive,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1812,6 +1818,7 @@ impl NodeKind {
             Self::ExactArea,
             Self::ExactCentroid,
             Self::ExactHeal,
+            Self::SplitTree,
             Self::ImplicitHollowSphere,
             Self::ImplicitHollowBox,
             Self::ImplicitLatticeType,
@@ -1823,6 +1830,8 @@ impl NodeKind {
             Self::FlowMesh,
             Self::FlowCurve,
             Self::PullCurveToMesh,
+            Self::RemoteSend,
+            Self::RemoteReceive,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2449,6 +2458,7 @@ impl NodeKind {
             other if crate::surface_nodes::KINDS.contains(&other) => {
                 crate::surface_nodes::spec(other)
             }
+            other if crate::remote_nodes::is_kind(other) => crate::remote_nodes::spec(other),
             other if crate::nurbs_nodes::is_kind(other) => crate::nurbs_nodes::spec(other),
             other if crate::gcode_nodes::is_kind(other) => crate::gcode_nodes::spec(other),
             other if crate::bio_patterns::is_kind(other) => crate::bio_patterns::spec(other),
@@ -2656,6 +2666,8 @@ impl Graph {
                 default.into()
             } else if kind == NodeKind::PathMapper {
                 "{A;B}->{B;A}".into()
+            } else if kind == NodeKind::SplitTree {
+                "{0;*}".into()
             } else {
                 String::new()
             },
@@ -2788,6 +2800,16 @@ impl Graph {
         let mut first = vec![usize::MAX; nodes.len()];
         let mut last = vec![usize::MAX; nodes.len()];
         let mut edges: Vec<(usize, usize)> = Vec::new();
+        // Receivers of remote parameters depend on the input of their sender (hidden wire).
+        let remote = crate::remote_nodes::sources(self);
+        let find_parent = |source: NodeId| -> Option<usize> {
+            if dense_ids {
+                usize::try_from(source).ok().filter(|&i| i < nodes.len())
+            } else {
+                nodes.binary_search_by_key(&source, |node| node.id).ok()
+            }
+        };
+        let mut parents: Vec<usize> = Vec::new();
         for (index, &node) in nodes.iter().enumerate() {
             if node.id >= self.next_id {
                 return Err("次のノード ID が無効です。".into());
@@ -2805,17 +2827,13 @@ impl Graph {
                     return Err(format!("「{}」のパラメータが無効です。", node.name));
                 }
             }
+            parents.clear();
             for (key, source) in &node.inputs {
                 let spec = specs
                     .iter()
                     .find(|s| s.key == key)
                     .ok_or("不明な入力への接続があります。")?;
-                let parent = if dense_ids {
-                    usize::try_from(*source).ok().filter(|&i| i < nodes.len())
-                } else {
-                    nodes.binary_search_by_key(source, |node| node.id).ok()
-                }
-                .ok_or("存在しないノードへの接続があります。")?;
+                let parent = find_parent(*source).ok_or("存在しないノードへの接続があります。")?;
                 let other = nodes[parent];
                 if !spec.kind.accepts(other.kind.spec().output) {
                     return Err(format!(
@@ -2823,6 +2841,12 @@ impl Graph {
                         node.name, spec.label
                     ));
                 }
+                parents.push(parent);
+            }
+            if let Some(&source) = remote.get(&node.id) {
+                parents.push(find_parent(source).ok_or("存在しないノードへの接続があります。")?);
+            }
+            for &parent in &parents {
                 // Count wires, so the same source feeding two ports is released twice.
                 // Visiting children by node ID also provides their stable enqueue order.
                 let edge = edges.len();

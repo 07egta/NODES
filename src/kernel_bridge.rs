@@ -1815,14 +1815,14 @@ fn segment_closest(a0: P3, a1: P3, b0: P3, b1: P3) -> (f64, f64, f64) {
     (s, t, dist(pa, pb))
 }
 
-/// Points where two curves meet (within [`tol::ABS`] after refinement on the exact pieces).
+/// Candidate intersections, with a fixed maximum residual of ten times [`tol::ABS`]
+/// after refinement on the exact pieces.
 pub fn curve_curve(a: &Curve, b: &Curve, stop: Stop) -> R<Vec<P3>> {
     let (pa, sa) = dense(a, stop)?;
     let (pb, sb) = dense(b, stop)?;
-    let size = sa
-        .iter()
-        .chain(&sb)
-        .fold(1f64, |m, (_, _, p)| m.max(norm(*p)));
+    // Keep the existing residual allowance for numerical refinement, without
+    // loosening it as the same curves are moved farther from the world origin.
+    let intersection_distance = tol::ABS * 10.;
     let mut found: Vec<P3> = Vec::new();
     let mut pairs = 0usize;
     for wa in sa.windows(2) {
@@ -1877,7 +1877,7 @@ pub fn curve_curve(a: &Curve, b: &Curve, stop: Stop) -> R<Vec<P3>> {
                 }
             }
             let (p, q) = (qa.point_at(u), qb.point_at(v));
-            if dist(p, q) <= tol::ABS.max(size * 1e-10) * 10. {
+            if dist(p, q) <= intersection_distance {
                 let m = scale(add(p, q), 0.5);
                 if !found.iter().any(|f| dist(*f, m) <= tol::ABS * 100.) {
                     found.push(m);
