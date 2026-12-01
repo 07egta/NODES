@@ -10,6 +10,7 @@
 use crate::model::{Baked, Graph, Mesh, NodeId, Tree, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Write};
 use std::sync::Arc;
 
 /// Serialized size limit of one fixed value.
@@ -21,15 +22,15 @@ const MAX_PATH_LEN: usize = 32;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TreeJson {
-    branches: Vec<BranchJson>,
+struct TreeJson<T> {
+    branches: Vec<BranchJson<T>>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct BranchJson {
+struct BranchJson<T> {
     path: Vec<u32>,
-    items: Vec<ItemJson>,
+    items: Vec<T>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -47,17 +48,54 @@ enum ItemJson {
     },
 }
 
+// Keep the same JSON tags as ItemJson, without copying shared mesh arrays.
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ItemRef<'a> {
+    Number {
+        value: f64,
+    },
+    Point {
+        point: [f64; 3],
+    },
+    Mesh {
+        vertices: &'a [[f64; 3]],
+        triangles: &'a [[u32; 3]],
+    },
+}
+
+#[derive(Default)]
+struct LimitedJson {
+    bytes: Vec<u8>,
+    attempted: usize,
+}
+
+impl Write for LimitedJson {
+    fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+        self.attempted = self.bytes.len().saturating_add(chunk.len());
+        if self.attempted > MAX_BAKED_BYTES {
+            return Err(io::Error::other("fixed value size limit"));
+        }
+        self.bytes.extend_from_slice(chunk);
+        Ok(chunk.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 fn finite(p: [f64; 3]) -> bool {
     p.iter().all(|c| c.is_finite())
 }
 
-fn encode_item(value: &Value) -> Result<ItemJson, String> {
+fn encode_item(value: &Value) -> Result<ItemRef<'_>, String> {
     match value {
-        Value::Number(v) if v.is_finite() => Ok(ItemJson::Number { value: *v }),
-        Value::Point(p) if finite(*p) => Ok(ItemJson::Point { point: *p }),
+        Value::Number(v) if v.is_finite() => Ok(ItemRef::Number { value: *v }),
+        Value::Point(p) if finite(*p) => Ok(ItemRef::Point { point: *p }),
         Value::Mesh(m) => {
-            // Each vertex or triangle needs at least 8 bytes of JSON, so refuse huge meshes
-            // before copying them.
+            // Refuse a single oversized mesh before scanning its coordinates.
+            // Each JSON triplet plus its separators needs about eight bytes.
             let lower_bound = (m.vertices.len() + m.triangles.len()).saturating_mul(8);
             if lower_bound > MAX_BAKED_BYTES {
                 return Err(size_error(lower_bound));
@@ -65,9 +103,9 @@ fn encode_item(value: &Value) -> Result<ItemJson, String> {
             if !m.vertices.iter().all(|p| finite(*p)) {
                 return Err("メッシュの座標が有限の数値ではありません。".into());
             }
-            Ok(ItemJson::Mesh {
-                vertices: m.vertices.clone(),
-                triangles: m.triangles.clone(),
+            Ok(ItemRef::Mesh {
+                vertices: &m.vertices,
+                triangles: &m.triangles,
             })
         }
         other => Err(format!(
@@ -97,14 +135,16 @@ fn encode_data(tree: &Tree) -> Result<(serde_json::Value, usize), String> {
             items,
         });
     }
-    let text = serde_json::to_string(&TreeJson { branches })
-        .map_err(|_| "値を固定用の形式に変換できませんでした。".to_string())?;
-    if text.len() > MAX_BAKED_BYTES {
-        return Err(size_error(text.len()));
+    let mut limited = LimitedJson::default();
+    if serde_json::to_writer(&mut limited, &TreeJson { branches }).is_err() {
+        if limited.attempted > MAX_BAKED_BYTES {
+            return Err(size_error(limited.attempted));
+        }
+        return Err("値を固定用の形式に変換できませんでした。".into());
     }
-    let data = serde_json::from_str(&text)
+    let data = serde_json::from_slice(&limited.bytes)
         .map_err(|_| "値を固定用の形式に変換できませんでした。".to_string())?;
-    Ok((data, text.len()))
+    Ok((data, limited.bytes.len()))
 }
 
 fn stored_bytes(data: &serde_json::Value) -> usize {
@@ -117,7 +157,7 @@ pub(crate) fn decode_tree(
     data: &serde_json::Value,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
-    let json = <TreeJson as Deserialize>::deserialize(data)
+    let json = <TreeJson<ItemJson> as Deserialize>::deserialize(data)
         .map_err(|_| "固定された値を読み込めません。ファイルが壊れている可能性があります。")?;
     let mut branches = BTreeMap::new();
     for branch in json.branches {
@@ -235,4 +275,46 @@ pub(crate) fn validate(graph: &Graph) -> Result<(), String> {
         return Err("固定した値の合計が上限を超えています。".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writer_never_stores_past_the_fixed_value_limit() {
+        let mut writer = LimitedJson::default();
+        writer.write_all(&vec![b'0'; MAX_BAKED_BYTES]).unwrap();
+        assert!(writer.write_all(b"1").is_err());
+        assert_eq!(writer.bytes.len(), MAX_BAKED_BYTES);
+        assert_eq!(writer.attempted, MAX_BAKED_BYTES + 1);
+    }
+
+    #[test]
+    fn repeated_mesh_values_are_bounded_and_small_mixed_tree_round_trips() {
+        let mesh = Arc::new(Mesh {
+            vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            triangles: vec![[0, 1, 2]],
+        });
+        let values = vec![
+            Value::Mesh(mesh.clone()),
+            Value::Number(1.25),
+            Value::Point([2., 3., 4.]),
+        ];
+        let input = Tree {
+            branches: BTreeMap::from([(vec![2, 3], values)]),
+        };
+        let (data, bytes) = encode_data(&input).unwrap();
+        assert_eq!(stored_bytes(&data), bytes);
+        assert_eq!(decode_tree(&data, &|| false).unwrap(), input);
+
+        let large = Arc::new(Mesh {
+            vertices: vec![[0.125, 0.25, 0.5]; 10_000],
+            triangles: Vec::new(),
+        });
+        let input = Tree {
+            branches: BTreeMap::from([(vec![0], vec![Value::Mesh(large); 10])]),
+        };
+        assert!(encode_data(&input).unwrap_err().contains("1 MB"));
+    }
 }
