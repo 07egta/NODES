@@ -558,9 +558,7 @@ fn shell_use(s: &S, id: u64) -> Result<(u64, bool)> {
     let wrapper = s.e(id)?;
     let (id, forward) = if wrapper.name() == "ORIENTED_CLOSED_SHELL" {
         let p = wrapper.params();
-        let orientation = p.get(3).and_then(Param::as_bool).ok_or_else(|| {
-            KernelError::Failed("IGES export: missing shell orientation".into())
-        })?;
+        let orientation = p.get(3).and_then(Param::as_bool).ok_or_else(|| KernelError::Failed("IGES export: missing shell orientation".into()))?;
         (s.r(p.get(2))?, orientation)
     } else {
         (id, true)
@@ -600,10 +598,13 @@ fn iges_from_step(step: &str, header: &StepHeader) -> Result<String> {
         let outer = shell(&mut w, &s, outer_id, &colors)?;
         let mut p = vec![outer.to_string(), u8::from(outer_forward).to_string()];
         let voids: Vec<(i64, bool)> = if e.name() == "BREP_WITH_VOIDS" {
-            s.list(e.params().get(2))?.iter().map(|v| {
-                let (id, forward) = shell_use(&s, s.r(Some(v))?)?;
-                Ok((shell(&mut w, &s, id, &colors)?, forward))
-            }).collect::<Result<_>>()?
+            s.list(e.params().get(2))?
+                .iter()
+                .map(|v| {
+                    let (id, forward) = shell_use(&s, s.r(Some(v))?)?;
+                    Ok((shell(&mut w, &s, id, &colors)?, forward))
+                })
+                .collect::<Result<_>>()?
         } else {
             Vec::new()
         };
@@ -748,20 +749,14 @@ mod tests {
         let core = crate::box_solid(Vec3::new(3., 3., 3.), Vec3::new(7., 7., 7.)).unwrap();
         let hollow = crate::boolean(&outer, &core, crate::BoolOp::Cut).unwrap().unwrap();
         assert_eq!(hollow.shell_count(), 2);
-        let text = iges_export_bodies(
-            &[ExportBody { body: &hollow, name: "Hollow".into(), color: None }],
-            &StepHeader::default(),
-        ).unwrap();
+        let text = iges_export_bodies(&[ExportBody { body: &hollow, name: "Hollow".into(), color: None }], &StepHeader::default()).unwrap();
         assert_eq!(void_flag(&text), "1");
         assert_void(&text);
     }
 
     fn void_flag(text: &str) -> String {
-        let seq = text.lines().filter(|l| l.as_bytes()[72] == b'D')
-            .step_by(2).find(|l| l[..8].trim() == "186").unwrap()[73..].trim();
-        let data: String = text.lines()
-            .filter(|l| l.as_bytes()[72] == b'P' && l[64..72].trim() == seq)
-            .map(|l| &l[..64]).collect();
+        let seq = text.lines().filter(|l| l.as_bytes()[72] == b'D').step_by(2).find(|l| l[..8].trim() == "186").unwrap()[73..].trim();
+        let data: String = text.lines().filter(|l| l.as_bytes()[72] == b'P' && l[64..72].trim() == seq).map(|l| &l[..64]).collect();
         data.split(',').nth(5).unwrap().trim().to_owned()
     }
 
@@ -781,16 +776,18 @@ mod tests {
         let outer = crate::box_solid(Vec3::ZERO, Vec3::new(10., 10., 10.)).unwrap();
         let core = crate::box_solid(Vec3::new(3., 3., 3.), Vec3::new(7., 7., 7.)).unwrap();
         let header = StepHeader::default();
-        let base = crate::step_export_bodies(&[
-            ExportBody { body: &outer, name: "Outer".into(), color: None },
-            ExportBody { body: &core, name: "Inner".into(), color: None },
-        ], &header).unwrap();
+        let base = crate::step_export_bodies(
+            &[ExportBody { body: &outer, name: "Outer".into(), color: None }, ExportBody { body: &core, name: "Inner".into(), color: None }],
+            &header,
+        )
+        .unwrap();
         let ex = p21::parse(&base).unwrap();
         let find_solid = |name: &str| {
-            let (&id, ent) = ex.entities.iter().find(|(_, ent)| {
-                ent.name() == "MANIFOLD_SOLID_BREP"
-                    && ent.params().first().and_then(Param::as_str) == Some(name)
-            }).unwrap();
+            let (&id, ent) = ex
+                .entities
+                .iter()
+                .find(|(_, ent)| ent.name() == "MANIFOLD_SOLID_BREP" && ent.params().first().and_then(Param::as_str) == Some(name))
+                .unwrap();
             (id, ent.params()[1].as_ref_id().unwrap())
         };
         let (outer_id, outer_shell) = find_solid("Outer");
