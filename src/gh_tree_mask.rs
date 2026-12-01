@@ -4,12 +4,11 @@
 //! Each `;`-separated part is either a branch index or `*` (any index). A mask matches only
 //! paths with the same number of indices. This is NODES' own reading of the idea of a path
 //! mask (public descriptions only); it is not checked against Grasshopper output yet.
+use crate::data_tree::{MAX_DEPTH, validate_path};
 use crate::model::Tree;
 
-/// Longest mask text accepted (characters). Longer text is rejected before parsing.
+/// Longest mask text accepted in UTF-8 bytes. Longer text is rejected before parsing.
 const MAX_MASK_TEXT: usize = 1024;
-/// Most parts in one mask, so a hostile mask cannot allocate without limit.
-const MAX_MASK_PARTS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MaskPart {
@@ -17,7 +16,8 @@ pub enum MaskPart {
     Index(u32),
 }
 
-/// Parse a mask such as `{0;*}`. Blank text, a missing brace or a non-index part is an error.
+/// Parse a mask such as `{0;*}` within the same depth and index bounds as tree paths.
+/// Blank text, a missing brace or a non-index part is an error.
 pub fn parse_mask(text: &str) -> Result<Vec<MaskPart>, String> {
     if text.len() > MAX_MASK_TEXT {
         return Err("パスのマスクが長すぎます。".into());
@@ -29,17 +29,20 @@ pub fn parse_mask(text: &str) -> Result<Vec<MaskPart>, String> {
         .ok_or("マスクは {0;1} や {0;*} の形で書いてください。")?;
     let mut parts = Vec::new();
     for raw in inner.split(';') {
-        if parts.len() >= MAX_MASK_PARTS {
+        if parts.len() >= MAX_DEPTH {
             return Err("マスクの段数が多すぎます。".into());
         }
         let raw = raw.trim();
         parts.push(if raw == "*" {
             MaskPart::Any
         } else {
-            MaskPart::Index(
-                raw.parse::<u32>()
-                    .map_err(|_| "マスクには 0 以上の番号か * だけを使えます。")?,
-            )
+            // Keep the existing unsigned-token syntax (including leading zeros
+            // and +, but not -0). Validate the literal as a one-index path.
+            let index = raw
+                .parse::<u32>()
+                .map_err(|_| "マスクには 0 以上の番号か * だけを使えます。")?;
+            validate_path(&[index]).map_err(|err| format!("マスクの番号: {err}"))?;
+            MaskPart::Index(index)
         });
     }
     if parts.is_empty() {
@@ -126,5 +129,61 @@ mod tests {
     #[test]
     fn bad_mask_is_an_error_not_an_empty_result() {
         assert!(split_tree(&tree(&[&[0]]), "", 0).is_err());
+    }
+
+    #[test]
+    fn mask_bounds_match_tree_path_bounds_without_changing_valid_syntax() {
+        let max = i32::MAX as u32;
+        let valid = format!(" {{ +0 ; 002 ; * ; {max} }} ");
+        assert_eq!(
+            parse_mask(&valid),
+            Ok(vec![
+                MaskPart::Index(0),
+                MaskPart::Index(2),
+                MaskPart::Any,
+                MaskPart::Index(max),
+            ])
+        );
+        assert!(parse_mask("{-0}").is_err());
+        assert!(parse_mask(&format!("{{{}}}", max + 1)).is_err());
+        assert!(parse_mask("{4294967295}").is_err());
+
+        let mask = |count| format!("{{{}}}", vec!["*"; count].join(";"));
+        assert_eq!(parse_mask(&mask(MAX_DEPTH)).unwrap().len(), MAX_DEPTH);
+        assert!(
+            parse_mask(&mask(MAX_DEPTH + 1))
+                .unwrap_err()
+                .contains("段数")
+        );
+        assert!(parse_mask(&format!("{{{}1}}", "0".repeat(1021))).is_ok());
+        assert!(parse_mask(&format!("{{{}1}}", "0".repeat(1022))).is_err());
+    }
+
+    #[test]
+    fn boundary_mask_keeps_explicit_empty_branch_and_the_mixed_depth_complement() {
+        let mut deep = vec![0; MAX_DEPTH];
+        deep[MAX_DEPTH - 1] = i32::MAX as u32;
+        let mut adjacent = deep.clone();
+        adjacent[MAX_DEPTH - 1] -= 1;
+        let input = Tree {
+            branches: [
+                (deep.clone(), vec![]),
+                (adjacent, vec![Value::Number(2.)]),
+                (vec![0], vec![]),
+            ]
+            .into(),
+        };
+        let mask = format!("{{{};{}}}", vec!["*"; MAX_DEPTH - 1].join(";"), i32::MAX);
+        assert_eq!(
+            split_tree(&input, &mask, 0).unwrap().branches,
+            [(deep.clone(), vec![])].into()
+        );
+        let mut complement = input.clone();
+        complement.branches.remove(&deep);
+        assert_eq!(split_tree(&input, &mask, 1).unwrap(), complement);
+
+        let impossible_mask = format!("{{{}}}", i32::MAX as u32 + 1);
+        assert!(split_tree(&input, &impossible_mask, 0).is_err());
+        assert!(split_tree(&input, &impossible_mask, 1).is_err());
     }
 }
