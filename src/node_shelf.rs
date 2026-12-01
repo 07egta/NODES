@@ -449,7 +449,7 @@ pub struct Shelf {
     usage: Usage,
     drag: Option<NodeKind>,
     /// Space went down over the canvas and no pointer press has happened since.
-    space_armed: bool,
+    space_armed_frame: Option<u64>,
 }
 
 impl Shelf {
@@ -471,7 +471,7 @@ impl Shelf {
                 .map(Usage::parse)
                 .unwrap_or_default(),
             drag: None,
-            space_armed: false,
+            space_armed_frame: None,
         }
     }
 
@@ -508,24 +508,56 @@ impl Shelf {
     }
 
     /// True on the frame Space is released when it was pressed over the canvas and the
-    /// pointer did not press in between. Space + drag still pans the canvas.
+    /// pointer did not press in between. Blur or an unobserved frame cancels the tap.
+    /// Space + drag still pans the canvas.
     pub fn space_opens_search(&mut self, ctx: &egui::Context, canvas: Option<Rect>) -> bool {
+        let frame = ctx.cumulative_frame_nr();
         let over_canvas = pointer_in(ctx, canvas).is_some();
-        let (pressed, released, pointer_pressed) = ctx.input(|i| {
+        let (focus_interrupted, fresh_press, released, pointer_pressed) = ctx.input(|i| {
             (
-                i.key_pressed(egui::Key::Space),
+                !i.focused
+                    || i.events
+                        .iter()
+                        .any(|event| matches!(event, egui::Event::WindowFocused(_))),
+                // Holding Space after a pan must not rearm the canceled tap.
+                i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Space,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                }),
                 i.key_released(egui::Key::Space),
                 i.pointer.any_pressed(),
             )
         });
-        if pressed && over_canvas && !ctx.wants_keyboard_input() {
-            self.space_armed = true;
+        // Some native backends send a synthetic release during blur. The app
+        // can also skip polling while keyboard input is captured by a widget.
+        if focus_interrupted || ctx.wants_keyboard_input() {
+            self.space_armed_frame = None;
+            return false;
+        }
+        if self
+            .space_armed_frame
+            .is_some_and(|last| frame.saturating_sub(last) > 1)
+        {
+            self.space_armed_frame = None;
+        }
+        if fresh_press && over_canvas {
+            self.space_armed_frame = Some(frame);
         }
         if pointer_pressed {
-            self.space_armed = false;
+            self.space_armed_frame = None;
         }
         if released {
-            return std::mem::take(&mut self.space_armed);
+            return self.space_armed_frame.take().is_some();
+        }
+        if self.space_armed_frame.is_some() {
+            self.space_armed_frame = Some(frame);
         }
         false
     }
@@ -756,6 +788,191 @@ fn icon_button(
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    fn shelf_for_space_test() -> Shelf {
+        Shelf {
+            tab: Tab::Favorites,
+            favorites: Vec::new(),
+            usage: Usage::default(),
+            drag: None,
+            space_armed_frame: None,
+        }
+    }
+
+    fn space_key(pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Space,
+            physical_key: Some(egui::Key::Space),
+            pressed,
+            repeat: false, // egui derives repeats from a second press without a release.
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn primary_button(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn shelf_frame(ctx: &egui::Context, shelf: &mut Shelf, events: Vec<egui::Event>) -> bool {
+        shelf_focus_frame(ctx, shelf, events, true, true)
+    }
+
+    fn shelf_focus_frame(
+        ctx: &egui::Context,
+        shelf: &mut Shelf,
+        events: Vec<egui::Event>,
+        focused: bool,
+        poll_shortcut: bool,
+    ) -> bool {
+        let canvas = Rect::from_min_max(egui::pos2(100., 100.), egui::pos2(300., 300.));
+        let mut opened = false;
+        let _ = ctx.run(
+            egui::RawInput {
+                events,
+                focused,
+                ..Default::default()
+            },
+            |ctx| {
+                if poll_shortcut {
+                    opened = shelf.space_opens_search(ctx, Some(canvas));
+                }
+            },
+        );
+        opened
+    }
+
+    #[test]
+    fn space_synthetic_release_on_blur_does_not_open_search() {
+        for blur in [
+            vec![space_key(false), egui::Event::WindowFocused(false)],
+            vec![egui::Event::WindowFocused(false), space_key(false)],
+        ] {
+            let ctx = egui::Context::default();
+            let mut shelf = shelf_for_space_test();
+            let point = egui::pos2(150., 150.);
+            assert!(!shelf_frame(
+                &ctx,
+                &mut shelf,
+                vec![egui::Event::PointerMoved(point), space_key(true)],
+            ));
+            assert!(!shelf_focus_frame(&ctx, &mut shelf, blur, false, true));
+            assert!(!shelf_frame(
+                &ctx,
+                &mut shelf,
+                vec![egui::Event::WindowFocused(true)]
+            ));
+            assert!(!shelf_frame(&ctx, &mut shelf, vec![space_key(true)]));
+            assert!(shelf_frame(&ctx, &mut shelf, vec![space_key(false)]));
+        }
+    }
+
+    #[test]
+    fn space_blur_and_regain_in_the_same_frame_cancel_tap() {
+        let ctx = egui::Context::default();
+        let mut shelf = shelf_for_space_test();
+        assert!(!shelf_frame(
+            &ctx,
+            &mut shelf,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(150., 150.)),
+                space_key(true)
+            ],
+        ));
+        assert!(!shelf_frame(
+            &ctx,
+            &mut shelf,
+            vec![
+                egui::Event::WindowFocused(false),
+                space_key(false),
+                egui::Event::WindowFocused(true)
+            ],
+        ));
+    }
+
+    #[test]
+    fn space_does_not_carry_arming_across_an_unobserved_blur_frame() {
+        let ctx = egui::Context::default();
+        let mut shelf = shelf_for_space_test();
+        assert!(!shelf_frame(
+            &ctx,
+            &mut shelf,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(150., 150.)),
+                space_key(true)
+            ],
+        ));
+        // The application may skip polling shortcuts while a text widget owns focus.
+        assert!(!shelf_focus_frame(
+            &ctx,
+            &mut shelf,
+            vec![egui::Event::WindowFocused(false)],
+            false,
+            false,
+        ));
+        assert!(!shelf_frame(&ctx, &mut shelf, vec![space_key(false)]));
+    }
+
+    #[test]
+    fn space_repeat_after_panning_does_not_rearm_search() {
+        let ctx = egui::Context::default();
+        let mut shelf = shelf_for_space_test();
+        let start = egui::pos2(150., 150.);
+        let end = egui::pos2(200., 200.);
+        for events in [
+            vec![egui::Event::PointerMoved(start), space_key(true)],
+            vec![primary_button(start, true)],
+            vec![egui::Event::PointerMoved(end)],
+            vec![primary_button(end, false)],
+            vec![space_key(true)],
+        ] {
+            assert!(!shelf_frame(&ctx, &mut shelf, events));
+        }
+        assert!(!shelf_frame(&ctx, &mut shelf, vec![space_key(false)]));
+
+        // The next genuine tap is still recognized.
+        assert!(!shelf_frame(&ctx, &mut shelf, vec![space_key(true)]));
+        assert!(shelf_frame(&ctx, &mut shelf, vec![space_key(false)]));
+    }
+
+    #[test]
+    fn space_repeat_cannot_start_search_after_entering_canvas() {
+        let ctx = egui::Context::default();
+        let mut shelf = shelf_for_space_test();
+        for events in [
+            vec![
+                egui::Event::PointerMoved(egui::pos2(50., 50.)),
+                space_key(true),
+            ],
+            vec![egui::Event::PointerMoved(egui::pos2(150., 150.))],
+            vec![space_key(true)],
+            vec![space_key(false)],
+        ] {
+            assert!(!shelf_frame(&ctx, &mut shelf, events));
+        }
+    }
+
+    #[test]
+    fn repeated_space_without_panning_still_opens_search_once() {
+        let ctx = egui::Context::default();
+        let mut shelf = shelf_for_space_test();
+        for events in [
+            vec![
+                egui::Event::PointerMoved(egui::pos2(150., 150.)),
+                space_key(true),
+            ],
+            vec![space_key(true)],
+            vec![space_key(true)],
+        ] {
+            assert!(!shelf_frame(&ctx, &mut shelf, events));
+        }
+        assert!(shelf_frame(&ctx, &mut shelf, vec![space_key(false)]));
+        assert!(!shelf_frame(&ctx, &mut shelf, vec![]));
+    }
 
     #[test]
     fn library_filters_group_common_tasks_across_node_categories() {

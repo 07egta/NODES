@@ -456,7 +456,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::SurfaceClosestUv => node_spec!(
             "曲面上の最近点の UV",
             "精密曲面",
-            "点に最も近い曲面上の位置を、[U, V]（0〜1）の 2 つの数値で返します。格子で当たりをつけ、細かく絞り込む近似です。",
+            "点に最も近い曲面上の位置を、[U, V]（0〜1）の 2 つの数値で返します。NURBS はノットの区間ごとに探索する近似です。",
             "surface closest point uv parameter 最近点 UV パラメータ",
             Number,
             [SURFACE, g("point", "点", DataType::Point)]
@@ -1216,8 +1216,11 @@ fn coons_surface(
     grid_surface(points, count, count, 1, stop)
 }
 
-/// Nearest UV by a coarse grid followed by shrinking pattern search.
+/// Nearest normalized UV; use native knot cells when present.
 fn closest_uv(s: &Surface, target: P, stop: &dyn Fn() -> bool) -> R<(f64, f64)> {
+    if let Some([u, v]) = s.closest_nurbs_uv_cancellable(target, stop)? {
+        return Ok((u, v));
+    }
     const COARSE: usize = 24;
     let cost = |u: f64, v: f64| -> R<f64> { Ok(dist(s.evaluate(u, v)?.point, target)) };
     let (mut bu, mut bv, mut best) = (0., 0., f64::INFINITY);

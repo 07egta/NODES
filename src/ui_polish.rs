@@ -210,6 +210,8 @@ pub fn gh_name(kind: NodeKind) -> &'static str {
         Populate => "Populate 2D",
         Distance => "Distance",
         Jitter => "Jitter",
+        RemoteSend => "Remote Send",
+        RemoteReceive => "Remote Receive",
         Negate => "Negative",
         Round => "Round",
         Floor => "Floor",
