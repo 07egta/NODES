@@ -68,8 +68,8 @@ fn flow_maps_points_on_the_base_to_the_scaled_target() {
 #[test]
 fn flow_keeps_the_offset_from_the_base_curve() {
     let (base, target) = base_and_target();
-    let point = curve(&[[5., 1., 0.]], false);
-    let out = item(K::FlowCurve, &[point, base, target]).unwrap();
+    let line = curve(&[[5., 1., 0.], [6., 1., 0.]], false);
+    let out = item(K::FlowCurve, &[line, base, target]).unwrap();
     let p = points_of(&out)[0];
     // The offset has length 1 in the frame, so the distance to the target point is 1.
     let d = ((p[0]).powi(2) + (p[1] - 10.).powi(2) + p[2].powi(2)).sqrt();
@@ -79,14 +79,17 @@ fn flow_keeps_the_offset_from_the_base_curve() {
 #[test]
 fn flow_mesh_keeps_faces_and_moves_vertices() {
     let (base, target) = base_and_target();
-    let m = mesh(&[[5., 0., 0.], [0., 0., 0.], [10., 0., 0.]], &[[0, 1, 2]]);
+    let m = mesh(&[[5., 0., 0.], [0., 0., 0.], [10., 1., 0.]], &[[0, 1, 2]]);
     let out = item(K::FlowMesh, &[m, base, target]).unwrap();
     match out.first() {
         Some(Value::Mesh(m)) => {
             assert_eq!(m.triangles, vec![[0, 1, 2]]);
             assert!(close(m.vertices[0], [0., 10., 0.]));
             assert!(close(m.vertices[1], [0., 0., 0.]));
-            assert!(close(m.vertices[2], [0., 20., 0.]));
+            // (10, 1, 0) sits at arc length 10 with offset 1, so it lands 1 away from (0, 20, 0).
+            let p = m.vertices[2];
+            let d = (p[0].powi(2) + (p[1] - 20.).powi(2) + p[2].powi(2)).sqrt();
+            assert!((d - 1.).abs() < 1e-9, "{p:?}");
         }
         _ => panic!("expected a mesh"),
     }
