@@ -386,8 +386,16 @@ fn first(inputs: &[Tree], index: usize) -> Result<f64, String> {
         .number()
 }
 fn input_path(inputs: &[Tree]) -> Result<dt::Path, String> {
+    let mut lists = inputs[1]
+        .branches
+        .values()
+        .filter(|values| !values.is_empty());
+    let values = lists.next().map(Vec::as_slice).unwrap_or_default();
+    if lists.next().is_some() {
+        return Err("パスは整数のリスト 1 本で指定してください。複数の枝を 1 本にするなら「フラット化」をつないでください。".into());
+    }
     let mut path = Vec::new();
-    for value in inputs[1].branches.values().flatten() {
+    for value in values {
         let n = value.number()?;
         if n.fract() != 0. || n < 0. || n > i32::MAX as f64 {
             return Err("パスの各番号は非負整数です。".into());
