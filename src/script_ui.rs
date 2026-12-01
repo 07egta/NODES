@@ -39,13 +39,13 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
     let response = ui.add(
         egui::TextEdit::multiline(&mut buffer)
             .code_editor()
+            // One extra scalar lets an overlong ASCII paste stay visibly invalid, rather
+            // than silently becoming an executable prefix. UTF-8 bytes are checked below.
+            .char_limit(script::MAX_SCRIPT_BYTES + 1)
             .desired_rows(12)
             .desired_width(f32::INFINITY)
             .hint_text("例: a * 2"),
     );
-    while buffer.len() > script::MAX_SCRIPT_BYTES {
-        buffer.pop();
-    }
     let mut apply = response.lost_focus();
     ui.horizontal(|ui| {
         if ui
@@ -74,7 +74,12 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
             ""
         }
     )));
-    if apply && buffer != node.script {
+    if buffer.len() > script::MAX_SCRIPT_BYTES {
+        ui.colored_label(
+            theme::error(),
+            "長すぎるため適用していません。以前のスクリプトを保持しています。",
+        );
+    } else if apply && buffer != node.script {
         node.script = buffer.clone();
         base = buffer.clone();
     }
