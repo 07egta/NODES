@@ -1144,16 +1144,11 @@ fn spiral_paths(
     let mut spiral: Vec<[f64; 3]> = Vec::new();
     let mut prev_start: Option<[f64; 2]> = None;
     let mut last_ring_start: Option<[f64; 3]> = None;
+    let mut nesting_budget = gcode::MAX_VASE_NESTING_CHECKS;
     for (layer, slice) in job.slices.iter().enumerate() {
         cancelled(cancel)?;
-        let outer = slice
-            .loops
-            .iter()
-            .max_by(|a, b| {
-                gcode::signed_area(a)
-                    .abs()
-                    .total_cmp(&gcode::signed_area(b).abs())
-            })
+        let outer = gcode::vase_outer(&slice.loops, &mut nesting_budget, cancel)
+            .map_err(|e| format!("層 {}: {e}", layer + 1))?
             .ok_or_else(|| format!("層 {} に輪郭がありません。", layer + 1))?;
         let base = gcode::resample_ring(outer, spacing)
             .ok_or("断面の輪郭が小さすぎるため、らせんにできません。")?;
@@ -1506,5 +1501,42 @@ mod tests {
                 assert!(!e.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn spiral_node_rejects_disjoint_slice_but_keeps_a_nested_boundary() {
+        let ring = |x: f64, y: f64, size: f64| {
+            vec![[x, y], [x + size, y], [x + size, y + size], [x, y + size]]
+        };
+        let outer = ring(10., 10., 20.);
+        let mut job = GcodeJob::new(Printer::from_preset(Preset::GenericMarlin));
+        let h = job.profile.layer_h;
+        job.slices = (1..=4)
+            .map(|k| Slice {
+                z_top: f64::from(k) * h,
+                loops: vec![outer.clone(), ring(35., 10., 7.)],
+            })
+            .collect();
+        assert!(matches!(
+            spiral_paths(&job, 1, 1., false, &|| false),
+            Err(error) if error.contains("別々の外側輪郭")
+        ));
+        for slice in &mut job.slices {
+            slice.loops[1] = ring(15., 15., 7.);
+        }
+        let paths = spiral_paths(&job, 1, 1., false, &|| false).unwrap();
+        assert!(paths.iter().any(|path| path.kind == PathKind::Spiral));
+        for slice in &mut job.slices {
+            // Sibling cavity remains valid and source ring order is irrelevant.
+            slice.loops = vec![ring(25., 25., 3.), slice.loops[1].clone(), outer.clone()];
+        }
+        assert!(spiral_paths(&job, 1, 1., false, &|| false).is_ok());
+        for slice in &mut job.slices {
+            slice.loops.insert(0, ring(16., 16., 2.));
+        }
+        assert!(matches!(
+            spiral_paths(&job, 1, 1., false, &|| false),
+            Err(error) if error.contains("別々の外側輪郭")
+        ));
     }
 }
