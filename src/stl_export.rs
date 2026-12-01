@@ -215,7 +215,11 @@ fn printable_bounds(bodies: &[Mesh]) -> Option<([f64; 3], [f64; 3])> {
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
     for body in bodies {
-        for (a, b, c) in body.triangles.iter().filter_map(|&tri| tri_points(body, tri)) {
+        for (a, b, c) in body
+            .triangles
+            .iter()
+            .filter_map(|&tri| tri_points(body, tri))
+        {
             for p in [a, b, c] {
                 for (axis, value) in p.into_iter().enumerate() {
                     lo[axis] = lo[axis].min(value);
