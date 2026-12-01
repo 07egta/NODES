@@ -3,7 +3,7 @@
 //! TPMS, smooth blends, metaballs and noise are level-set approximations.
 use crate::engine::{as_mesh, num};
 use crate::model::{DataType, InputSpec, Mesh, NodeKind as K, NodeSpec, Value, i, n};
-use crate::nodes_shape::mesh_scalar_field;
+use crate::nodes_shape::{EMPTY_SCALAR_BOUNDARY, mesh_scalar_field};
 use std::f64::consts::TAU;
 
 pub const DEFAULT_FORMULA: &str = "sqrt(x*x+y*y+z*z)-w";
@@ -189,7 +189,7 @@ mesh_spec!(
 mesh_spec!(
     LATTICE_TYPE,
     "SDF 格子（種類選択）",
-    "種類 0=立方（軸方向の棒）、1=体心立方（対角の棒）、2=ジャイロイド（帯幅は棒の太さ/周期）。外側は立方体で切って閉じた立体にします。",
+    "種類 0=立方（軸方向の棒）、1=体心立方（対角の棒）、2=ジャイロイド（帯幅は棒の太さ/周期）。外側は立方体で切って閉じた立体にします。ジャイロイドが見つからないときは分解能を1変えてください。",
     "lattice bcc body centered cubic gyroid cube infill 格子 体心立方 ジャイロイド 立方 軽量化",
     &[
         EXTENT,
@@ -450,6 +450,23 @@ pub(crate) fn run_formula(
     )
 }
 
+// A half-step lattice can miss the entire narrow gyroid band when its
+// grid pitch lines up with the period. Do not silently change the stored
+// sampling resolution (or the resulting geometry); suggest the nearby grid.
+fn lattice_meshing_error(kind: K, style: f64, resolution: u32, error: String) -> String {
+    if kind != K::ImplicitLatticeType || style != 2. || error != EMPTY_SCALAR_BOUNDARY {
+        return error;
+    }
+    let suggested = if resolution < RES.max as u32 {
+        resolution + 1
+    } else {
+        resolution - 1
+    };
+    format!(
+        "{error} ジャイロイドの帯を格子点で拾えない場合があります。分解能を {resolution} から {suggested} に変えるか、棒の太さを増やしてください。"
+    )
+}
+
 pub(crate) fn run(
     kind: K,
     args: &[&Value],
@@ -539,7 +556,15 @@ pub(crate) fn run(
             Ok(f)
         },
         cancel,
-    )?;
+    )
+    .map_err(|e| {
+        lattice_meshing_error(
+            kind,
+            a.get(3).copied().unwrap_or_default(),
+            a[a.len() - 1] as u32,
+            e,
+        )
+    })?;
     as_mesh(mesh, cancel)
 }
 
@@ -633,6 +658,52 @@ mod tests {
         assert_ne!(perlin(p, 5).to_bits(), perlin(p, 6).to_bits());
         assert!(cellular(p, 7).is_finite());
         assert_eq!(perlin([0., 0., 0.], 5), 0.);
+    }
+
+    #[test]
+    fn narrow_gyroid_explains_missing_grid_samples_and_a_nearby_resolution_works() {
+        let mut graph = Graph::default();
+        let id = graph.add(K::ImplicitLatticeType, [0., 0.]).unwrap();
+        let node = graph.node_mut(id).unwrap();
+        for (key, value) in [
+            ("extent", 24.),
+            ("cell", 12.),
+            ("strut", 2.),
+            ("cell_type", 2.),
+            ("resolution", 32.),
+        ] {
+            node.params.insert(key.into(), value);
+        }
+        let mut evaluator = Evaluator::default();
+        let result = evaluator.evaluate(&graph, &|| false);
+        let error = result.outputs[&id].as_ref().unwrap_err();
+        assert!(error.contains("分解能を 32 から 33"), "{error}");
+
+        graph
+            .node_mut(id)
+            .unwrap()
+            .params
+            .insert("resolution".into(), 33.);
+        let result = evaluator.evaluate(&graph, &|| false);
+        assert!(result.outputs[&id].is_ok(), "{:?}", result.outputs[&id]);
+    }
+
+    #[test]
+    fn gyroid_suggestion_keeps_the_bound_and_other_errors() {
+        let error = EMPTY_SCALAR_BOUNDARY.to_string();
+        assert!(
+            lattice_meshing_error(K::ImplicitLatticeType, 2., 64, error.clone())
+                .contains("分解能を 64 から 63")
+        );
+        assert_eq!(
+            lattice_meshing_error(K::ImplicitLatticeType, 1., 32, error.clone()),
+            error
+        );
+        let cancelled = "計算を停止しました。".to_string();
+        assert_eq!(
+            lattice_meshing_error(K::ImplicitLatticeType, 2., 32, cancelled.clone()),
+            cancelled
+        );
     }
 
     #[test]

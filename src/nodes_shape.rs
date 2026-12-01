@@ -1579,6 +1579,8 @@ fn gyroid(
     Ok(mesh)
 }
 
+pub(crate) const EMPTY_SCALAR_BOUNDARY: &str = "指定範囲に陰関数の境界が見つかりません。";
+
 /// Mesh a scalar field in a centered cube, using two sampled planes and a rolling
 /// edge-vertex cache. Negative is inside. The bounding cube clips the field, with
 /// one exterior sample layer to close surfaces that meet its walls.
@@ -1651,7 +1653,7 @@ pub(crate) fn mesh_scalar_field(
         ids.retain(|&(a, _), _| a >= next);
     }
     if mesh.triangles.is_empty() {
-        return Err("指定範囲に陰関数の境界が見つかりません。".into());
+        return Err(EMPTY_SCALAR_BOUNDARY.into());
     }
     Ok(mesh)
 }
