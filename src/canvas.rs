@@ -2210,6 +2210,7 @@ fn show_pinned_probe_result(
     stale: bool,
     id: NodeId,
 ) {
+    ui.label(theme::small("接続元の出力（入力変換前）"));
     if !stale && let Some(Ok(tree)) = evaluation.and_then(|evaluation| evaluation.outputs.get(&id))
     {
         data_view::show_tree(ui, tree, &format!("wire-probe-{id}"), 260.);
@@ -2943,6 +2944,67 @@ mod premium_tests {
         assert_eq!(canvas.probe_source, Some(from));
         assert_eq!(project.graph.nodes.len(), 2);
         assert_eq!(project.graph.node(to).unwrap().inputs.get("a"), Some(&from));
+    }
+
+    fn detail_probe_frame(stale: bool, page: usize) -> Vec<String> {
+        fn gather(shape: &Shape, labels: &mut Vec<String>) {
+            match shape {
+                Shape::Text(text) => labels.push(text.galley.text().to_owned()),
+                Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        gather(shape, labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let tree = nodes::model::Tree {
+            branches: (0..33)
+                .map(|branch| {
+                    let values = if branch == 32 {
+                        vec![]
+                    } else {
+                        vec![nodes::model::Value::Number(f64::from(branch))]
+                    };
+                    (vec![branch], values)
+                })
+                .collect(),
+        };
+        let eval = Evaluation {
+            outputs: [(1, Ok(tree))].into(),
+            ..Evaluation::default()
+        };
+        let result = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let page_id = ui.make_persistent_id(("wire-probe-1", "branches"));
+                    ui.data_mut(|data| data.insert_temp(page_id, page));
+                    show_pinned_probe_result(ui, Some(&eval), stale, 1);
+                });
+            },
+        );
+        let mut labels = Vec::new();
+        for shape in &result.shapes {
+            gather(&shape.shape, &mut labels);
+        }
+        labels
+    }
+
+    #[test]
+    fn pinned_probe_shows_full_second_page_and_waits_for_fresh_values() {
+        let fresh = detail_probe_frame(false, 1);
+        assert!(fresh.iter().any(|s| s.contains("接続元の出力")));
+        assert!(fresh.iter().any(|s| s.contains("{32}")), "{fresh:?}");
+        assert!(fresh.iter().any(|s| s.contains("2 / 2")), "{fresh:?}");
+        let stale = detail_probe_frame(true, 1);
+        assert!(stale.iter().any(|s| s.contains("最新の値を待っています")));
+        assert!(!stale.iter().any(|s| s.contains("{32}")));
     }
 
     #[test]
