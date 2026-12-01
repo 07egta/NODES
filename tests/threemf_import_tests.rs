@@ -115,3 +115,97 @@ fn compressed_core_fixture_imports() {
     assert_eq!(back.vertices[1], [10., 0., 0.]);
     assert_eq!(back.triangles, tetra().triangles);
 }
+
+#[test]
+fn package_start_part_selects_exact_named_core_mesh() {
+    let xml = model("centimeter", r#"<item objectid="1"/>"#);
+    let decoy = model("meter", r#"<item objectid="1"/>"#);
+    let rels = RELS.replace("/3D/3dmodel.model", "/3D/Print-job_2026.model");
+    let archive = zip_stored(&[
+        ("[Content_Types].xml", TYPES.as_bytes()),
+        ("_rels/.rels", rels.as_bytes()),
+        ("3D/3dmodel.model", decoy.as_bytes()),
+        ("3D/Print-job_2026.model", xml.as_bytes()),
+    ])
+    .unwrap();
+    let parsed = parse_3mf(&archive, &|| false).unwrap();
+    let canonical = parse_3mf(&package(&xml, RELS), &|| false).unwrap();
+    assert_eq!(parsed, canonical);
+    assert_eq!(parsed.vertices[1], [10., 0., 0.]);
+
+    // Older canonical relative relationships stay accepted.
+    let relative = RELS.replace("/3D/3dmodel.model", "3D/3dmodel.model");
+    assert_eq!(
+        parse_3mf(&package(&xml, &relative), &|| false).unwrap(),
+        canonical
+    );
+}
+
+#[test]
+fn named_start_part_never_falls_back_to_decoy_or_returns_partial_geometry() {
+    let valid = model("millimeter", r#"<item objectid="1"/>"#);
+    let invalid = model("millimeter", r#"<item objectid="1"/><item objectid="9"/>"#);
+    let rels = RELS.replace("/3D/3dmodel.model", "/3D/Print-job.model");
+    let make = |name: &str, xml: &str| {
+        zip_stored(&[
+            ("[Content_Types].xml", TYPES.as_bytes()),
+            ("_rels/.rels", rels.as_bytes()),
+            ("3D/3dmodel.model", valid.as_bytes()),
+            (name, xml.as_bytes()),
+        ])
+        .unwrap()
+    };
+    assert!(
+        parse_3mf(&package(&valid, &rels), &|| false)
+            .unwrap_err()
+            .contains("3D/Print-job.model")
+    );
+    assert!(parse_3mf(&make("3D/print-job.model", &valid), &|| false).is_err());
+    assert_eq!(
+        parse_3mf(&make("3D/Print-job.model", &invalid), &|| false).unwrap_err(),
+        "3MF の XML 構造または数値が不正です。"
+    );
+    assert!(parse_3mf(&make("3D/Print-job.model", &valid), &|| true).is_err());
+
+    let entries = [
+        ("_rels/.rels", rels.as_bytes()),
+        ("3D/Print-job.model", valid.as_bytes()),
+        ("3D/Print-job.model", valid.as_bytes()),
+    ];
+    assert!(parse_3mf(&zip_stored(&entries).unwrap(), &|| false).is_err());
+}
+
+#[test]
+fn other_start_part_forms_and_multiple_start_parts_stay_unsupported() {
+    let xml = model("millimeter", r#"<item objectid="1"/>"#);
+    for target in [
+        "",
+        "3D/named.model",
+        "/3D/.model",
+        "/3D/named.txt",
+        "/Nested/named.model",
+        "/3D/Folder/named.model",
+        "/3D/named%20model.model",
+        "/3D/named.model#ref",
+        r"/3D/named\foo.model",
+        "/3D/nâméd.model",
+    ] {
+        let rels = RELS.replace("/3D/3dmodel.model", target);
+        assert!(
+            parse_3mf(&package(&xml, &rels), &|| false)
+                .unwrap_err()
+                .contains("未対応の 3MF 構造"),
+            "{target}"
+        );
+    }
+    let too_long = format!("/3D/{}.model", "a".repeat(250));
+    let rels = RELS.replace("/3D/3dmodel.model", &too_long);
+    assert!(parse_3mf(&package(&xml, &rels), &|| false).is_err());
+    let external = RELS.replace("Target=", "TargetMode=\"External\" Target=");
+    assert!(parse_3mf(&package(&xml, &external), &|| false).is_err());
+    let two = RELS.replace(
+        "</Relationships>",
+        r#"<Relationship Id="extra" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/named.model"/></Relationships>"#,
+    );
+    assert!(parse_3mf(&package(&xml, &two), &|| false).is_err());
+}
