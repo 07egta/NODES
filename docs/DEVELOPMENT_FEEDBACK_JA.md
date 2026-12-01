@@ -57,3 +57,9 @@
 - [#454](https://github.com/07egta/NODES/pull/454)（`f47dc70`）は旧式 STEP の文字コード指定を文字列単位で読む。固定した依存関係で実カーネルをビルドし、9 ページと 5 件の対照例をインポート。部品名を復元し、全例が閉じた 30 mm³ の立体と確認。別の構文ハーネスは 6 件成功。main 未統合、正式 CI・Windows は未確認。
 - [Issue #34](https://github.com/07egta/NODES/issues/34) の対象だった配線の値確認について、[#393 の旧 Windows 検証パッケージ](https://github.com/07egta/NODES/actions/runs/46676120714/artifacts/15509058367) を照合。候補 `10a01ac` の Windows 自動テストは 1,411 件成功、0 件失敗、21 件無視。ZIP 内 1,016 件のマニフェストが一致し、該当 UI 2 ファイルは確認時点の main と同じ。最新 main の実機操作とは別なので、Issue は開いたまま。
 - 次は最新 main の Linux・Windows 成果物を照合し、[#413](https://github.com/07egta/NODES/pull/413) と [#430](https://github.com/07egta/NODES/pull/430) の現在の候補が正式検証を通ったか確認する。
+
+### 02:26 JST: エラー表示の統合と実データでの回帰検証
+
+- [Issue #31](https://github.com/07egta/NODES/issues/31) の [PR #413](https://github.com/07egta/NODES/pull/413) は [`43952d6`](https://github.com/07egta/NODES/commit/43952d6e6b257e1ff741469b61a27b3663289d83) に統合済み。実際の統合と同じ画面ソースを使った egui 検証では 101 件成功、0 件失敗、3 件無視。原因と下流エラーを見分けながら、独立した配線を Shift で固定できる。再計算待ちでは旧値を表示しない。
+- [マージ後の正式 CI](https://github.com/07egta/NODES/actions/runs/46702952245) は確認時点で開始待ち。[旧候補の Windows ZIP](https://github.com/07egta/NODES/actions/runs/46688657383/artifacts/15515507791) は 1,454 テスト成功、0 失敗、21 無視。1,016 ファイルを照合済みだが最新 main とは別。Issue #31・#34・#72 は開いたまま。
+- [#459](https://github.com/07egta/NODES/pull/459) は面が欠けていた多角形 STEP を修正。実カーネルで 2 通りの面の向きが閉じた 6 面・30 mm³ に読み込まれ、誤った向きは引き続き拒否された。[#460](https://github.com/07egta/NODES/pull/460) はケージのマウス解放時の選択が正しくなり、実入力 8 件成功。[#461](https://github.com/07egta/NODES/pull/461) は未使用の遠方頂点に左右される面積・重心を修正し、比較テスト 11 件成功。3 件はドラフト、最新 Windows は検証待ち。
