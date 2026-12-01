@@ -1174,7 +1174,7 @@ impl Viewport {
             |plan| plan.ground,
         );
         match bed {
-            Some(plan) => paint_bed(&mut under, &mut over, camera, plan, dark),
+            Some(plan) => paint_bed(&mut under, &mut over, camera, plan, self.show_grid, dark),
             None if self.show_grid => paint_grid(&mut under, camera, self.span, ground, dark),
             None => {}
         }
@@ -1781,6 +1781,7 @@ fn paint_bed(
     over: &mut Vec<Shape>,
     camera: Camera,
     plan: BedPlan,
+    show_grid: bool,
     dark: bool,
 ) {
     let [w, d, h] = plan.volume;
@@ -1801,30 +1802,32 @@ fn paint_bed(
     let corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[x, y]| camera.project([x, y, z]));
     under.push(Shape::convex_polygon(corners.to_vec(), fill, Stroke::NONE));
 
-    let grid = accent.gamma_multiply(0.35);
-    let lines_x = ((w / BED_GRID_MM).floor() as usize).min(200);
-    for i in 0..=lines_x {
-        let x = x0 + i as f64 * BED_GRID_MM;
-        let width: f32 = if i % 5 == 0 { 0.9 } else { 0.5 };
-        segment(
-            under,
-            camera,
-            [x, y0, z],
-            [x, y1, z],
-            Stroke::new(width, grid),
-        );
-    }
-    let lines_y = ((d / BED_GRID_MM).floor() as usize).min(200);
-    for i in 0..=lines_y {
-        let y = y0 + i as f64 * BED_GRID_MM;
-        let width: f32 = if i % 5 == 0 { 0.9 } else { 0.5 };
-        segment(
-            under,
-            camera,
-            [x0, y, z],
-            [x1, y, z],
-            Stroke::new(width, grid),
-        );
+    if show_grid {
+        let grid = accent.gamma_multiply(0.35);
+        let lines_x = ((w / BED_GRID_MM).floor() as usize).min(200);
+        for i in 0..=lines_x {
+            let x = x0 + i as f64 * BED_GRID_MM;
+            let width: f32 = if i % 5 == 0 { 0.9 } else { 0.5 };
+            segment(
+                under,
+                camera,
+                [x, y0, z],
+                [x, y1, z],
+                Stroke::new(width, grid),
+            );
+        }
+        let lines_y = ((d / BED_GRID_MM).floor() as usize).min(200);
+        for i in 0..=lines_y {
+            let y = y0 + i as f64 * BED_GRID_MM;
+            let width: f32 = if i % 5 == 0 { 0.9 } else { 0.5 };
+            segment(
+                under,
+                camera,
+                [x0, y, z],
+                [x1, y, z],
+                Stroke::new(width, grid),
+            );
+        }
     }
     let outline = Stroke::new(1.4_f32, accent);
     for (a, b) in [
@@ -2085,6 +2088,158 @@ mod rendering_tests {
             render_input(&mut view, modifiers, egui::Event::Zoom(1.15));
             assert_eq!((view.span, view.target), original);
         }
+    }
+
+    struct BedGridFixture {
+        ctx: egui::Context,
+        viewport: Viewport,
+        items: Vec<PreviewItem>,
+        project: persistence::Project,
+        saved: Vec<u8>,
+    }
+
+    impl BedGridFixture {
+        fn new() -> Self {
+            use nodes::model::{Graph, NodeKind};
+            let mut graph = Graph::default();
+            let id = graph.add(NodeKind::Point, [50., 40.]).unwrap();
+            let node = graph.node_mut(id).unwrap();
+            for (key, value) in [("x", 12.), ("y", 20.), ("z", 8.)] {
+                node.params.insert(key.into(), value);
+            }
+            let saved =
+                serde_json::to_vec(&persistence::Project::new("Bed grid test", graph)).unwrap();
+            let project = persistence::decode_project(&saved).unwrap();
+            let node = project.graph.node(id).unwrap();
+            let point = ["x", "y", "z"].map(|key| node.params[key]);
+            let items = vec![PreviewItem {
+                node_id: id,
+                tree: Tree::single(Value::Point(point)),
+                selected: true,
+            }];
+            let mut viewport = Viewport::default();
+            viewport.first_fit = false;
+            viewport.span = 300.;
+            Self {
+                ctx: egui::Context::default(),
+                viewport,
+                items,
+                project,
+                saved,
+            }
+        }
+        fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            self.ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(730., 560.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        self.viewport.controls(ui);
+                        self.viewport.show(ui, &self.items);
+                    });
+                },
+            )
+        }
+        fn click(&mut self, caption: &str) {
+            fn label(s: &Shape, clip: Rect, caption: &str) -> Option<Pos2> {
+                match s {
+                    Shape::Text(t) if t.galley.text() == caption => {
+                        let pos = t.visual_bounding_rect().center();
+                        clip.contains(pos).then_some(pos)
+                    }
+                    Shape::Vec(shapes) => shapes.iter().find_map(|s| label(s, clip, caption)),
+                    _ => None,
+                }
+            }
+            self.frame(vec![]);
+            let output = self.frame(vec![]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|s| label(&s.shape, s.clip_rect, caption))
+                .unwrap_or_else(|| panic!("{caption:?} not visible"));
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            self.frame(vec![]);
+        }
+        fn floor_lines(&self) -> usize {
+            self.viewport
+                .projected
+                .as_ref()
+                .unwrap()
+                .under
+                .iter()
+                .filter(|s| matches!(s, Shape::LineSegment { .. }))
+                .count()
+        }
+        fn volume_lines(&self) -> usize {
+            self.viewport
+                .projected
+                .as_ref()
+                .unwrap()
+                .over
+                .iter()
+                .filter(|s| matches!(s, Shape::LineSegment { .. }))
+                .count()
+        }
+    }
+
+    #[test]
+    fn grid_toggle_hides_only_bed_ruling_after_choosing_a_printer() {
+        let mut f = BedGridFixture::new();
+        f.click("なし");
+        f.click("Bambu A1");
+        assert_eq!(f.viewport.printer, Printer::BambuA1);
+        let ruled_lines = f.floor_lines();
+        let volume_lines = f.volume_lines();
+        assert!(ruled_lines > 4);
+        assert_eq!(volume_lines, 8);
+        f.click("グリッド");
+        assert!(!f.viewport.show_grid);
+        assert_eq!(f.floor_lines(), 4, "off should keep just the plate outline");
+        assert_eq!(
+            f.volume_lines(),
+            volume_lines,
+            "printer volume stays visible"
+        );
+        assert_eq!(
+            f.viewport.projected.as_ref().unwrap().points.len(),
+            1,
+            "model remains visible"
+        );
+        f.click("グリッド");
+        assert_eq!(
+            f.floor_lines(),
+            ruled_lines,
+            "turning Grid back on restores its ruling"
+        );
+        assert_eq!(
+            serde_json::to_vec(&f.project).unwrap(),
+            f.saved,
+            "viewport options must not rewrite the saved graph"
+        );
+    }
+
+    #[test]
+    fn grid_toggle_still_controls_world_ruling_without_a_printer() {
+        let mut f = BedGridFixture::new();
+        f.frame(vec![]);
+        assert!(f.floor_lines() > 4);
+        f.click("グリッド");
+        assert_eq!(f.floor_lines(), 0);
+        assert_eq!(f.volume_lines(), 0);
+        f.click("グリッド");
+        assert!(f.floor_lines() > 4);
     }
 
     #[test]
