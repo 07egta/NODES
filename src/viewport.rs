@@ -84,27 +84,6 @@ pub struct Viewport {
     first_fit: bool,
     fit_requested: bool,
     texture: Option<egui::TextureHandle>,
-
-
-#[cfg(test)]
-mod lod_tests {
-    use super::*;
-
-    #[test]
-    fn small_scenes_and_big_triangles_are_never_thinned() {
-        assert!((0..64).all(|i| !skip_tiny(false, i, 0.1, 0.1)));
-        assert!((0..64).all(|i| !skip_tiny(true, i, 1.0, 0.1)));
-        assert!((0..64).all(|i| !skip_tiny(true, i, 0.1, 5.0)));
-    }
-
-    #[test]
-    fn tiny_triangles_keep_every_fourth() {
-        let kept = (0..64).filter(|&i| !skip_tiny(true, i, 0.2, 0.2)).count();
-        assert_eq!(kept, 64 / LOD_KEEP_EVERY);
-        assert!(!skip_tiny(true, 0, 0.2, 0.2));
-    }
-}
-
     #[cfg(test)]
     cache_work: CacheWork,
 }
@@ -2306,5 +2285,24 @@ mod display_sampling_tests {
         assert_eq!(viewport.scene.points.len(), MAX_POINTS);
         let last_x = viewport.scene.points.last().map(|point| point.p[0]);
         assert!(last_x.is_some_and(|x| x >= 19_990.0));
+    }
+}
+
+#[cfg(test)]
+mod lod_tests {
+    use super::*;
+
+    #[test]
+    fn small_scenes_and_big_triangles_are_never_thinned() {
+        assert!((0..64).all(|i| !skip_tiny(false, i, 0.1, 0.1)));
+        assert!((0..64).all(|i| !skip_tiny(true, i, 1.0, 0.1)));
+        assert!((0..64).all(|i| !skip_tiny(true, i, 0.1, 5.0)));
+    }
+
+    #[test]
+    fn tiny_triangles_keep_every_fourth() {
+        let kept = (0..64).filter(|&i| !skip_tiny(true, i, 0.2, 0.2)).count();
+        assert_eq!(kept, 64 / LOD_KEEP_EVERY);
+        assert!(!skip_tiny(true, 0, 0.2, 0.2));
     }
 }
