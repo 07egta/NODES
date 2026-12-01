@@ -188,11 +188,16 @@ pub fn delete_faces(body: &Body, faces: &[usize]) -> Result<Body> {
         // Neighbours rebuilt from themselves, moved edges pieces of themselves; the edges that
         // close the gap are new.
         let mut rec = crate::record::Rebuild::default();
-        let mut out: Vec<mt::Face> = Vec::new();
-        for (fi, f) in all.iter().enumerate() {
+        // Keep every surviving face in its own input shell, in the original order.
+        // A valid body may have several disconnected pieces or an enclosed void.
+        let boundaries = body.solid.boundaries();
+        let shell_indices = boundaries.iter().enumerate().flat_map(|(i, shell)| std::iter::repeat_n(i, shell.len()));
+        let mut shells = vec![Vec::new(); boundaries.len()];
+        for ((fi, f), shell) in all.iter().enumerate().zip(shell_indices) {
             if del.contains(&fi) {
                 continue;
             }
+            let out = shells.get_mut(shell).ok_or_else(|| fail("face has no input shell"))?;
             if !neighbours.contains(&fi) {
                 // Untouched, unless one of its corners moves.
                 if f.vertex_iter().any(|v| moved.contains_key(&v.id())) {
@@ -328,8 +333,8 @@ pub fn delete_faces(body: &Body, faces: &[usize]) -> Result<Body> {
             rec.face(&face, f);
             out.push(face);
         }
-        let shell: mt::Shell = out.into();
-        let solid = Solid::try_new(vec![shell]).map_err(|e| fail(format!("the neighbouring faces do not close the gap ({e})")))?;
+        let shells = shells.into_iter().filter(|faces| !faces.is_empty()).map(mt::Shell::from).collect();
+        let solid = Solid::try_new(shells).map_err(|e| fail(format!("the neighbouring faces do not close the gap ({e})")))?;
         crate::record::rebuilt(solid, &[&body.solid], &rec)
     })
 }
