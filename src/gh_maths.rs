@@ -740,15 +740,15 @@ pub fn run_list(
     cancelled(stop)?;
     let list: &[Value] = lists.first().copied().unwrap_or(&[]);
     match kind {
-        K::MathMassAddition | K::MathMassMultiplication => {
-            let mut total = if kind == K::MathMassAddition { 0. } else { 1. };
+        K::MathMassAddition => many(crate::number_aggregates::prefix_sums(
+            &numbers(list)?,
+            stop,
+        )?),
+        K::MathMassMultiplication => {
+            let mut total = 1.;
             let mut out = Vec::with_capacity(list.len());
             for v in numbers(list)? {
-                total = if kind == K::MathMassAddition {
-                    total + v
-                } else {
-                    total * v
-                };
+                total *= v;
                 out.push(total);
             }
             many(out)
