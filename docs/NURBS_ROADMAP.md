@@ -92,5 +92,7 @@ CI での確認前の記録です。性能は未計測です。
 ## 2026-11-30 精密カーネル進化の状況（OSS 取り込み）
 
 - 取り込み済み: 曲面の最近点（解析曲面＋NURBS の数値探索、#290）、SMLib 型の NURBS 面積求積（#296。まだ B-rep の計測経路には未接続）、STEP/IGES の厳密な文書読み込み（#293）。
-- 未対応で残り: 可変フィレットの曲線稜線対応（curvo／Monstertruck fillet）、Monstertruck の `healing`（naked_edge_weld / split_closed_edges）の橋渡し、トリム面の求積と閉シェルの体積・重心（SMLib 型）、solidcore バックエンドの opt-in 切り替え、Rhino 3DM（#350 別担当）。
+- 取り込み済み（2026-12-01 追記）: 面の削除・修復の重複整理（#359。`ExactHealFace` は `ExactDeleteFace` と同じ処理を共有する旧ノード名）、B-rep の修復（隙間の溶接、#362）、厳密性の回帰テスト（水密性・オイラー数・許容差・STEP往復、#364）、閉じた立体の体積・重心と開いた面の表面積ノード（#363。分割ベースの近似で、体積・重心は閉じた立体のみ）。
+- 未対応で残り: 可変フィレットの曲線稜線対応（今は直線の稜線のみ。curvo／Monstertruck fillet は未検討）、Monstertruck の `healing`（split_closed_edges）の橋渡し、トリム面の NURBS 求積（カーネルがトリム曲線を公開していないため、#296 の求積には未接続）、solidcore バックエンドの opt-in 切り替え、Rhino 3DM（#350 別担当）。
+- 注意: `ExactRemoveFace` は `sk::remove_faces` を直接呼び、修復を行わないため `ExactDeleteFace` とは別処理のまま残しています（動作が違うため統合しない）。
 - 出典とライセンスは [DEPENDENCIES.md](DEPENDENCIES.md) を参照。

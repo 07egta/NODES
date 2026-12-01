@@ -670,6 +670,7 @@ pub enum NodeKind {
     ExactDiagnose,
     SubdTsplinePatch,
     ExactThicken,
+    SpurGearProfile,
     MeshBoundaryLoops,
     MeshIslands,
     MeshTopologyStats,
@@ -806,6 +807,10 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Explicit mesh-only GPU preparation; appended to preserve saved identifiers.
+    MeshGpuVertexFetch,
+    MeshGpuCacheOptimize,
+    MeshGpuCacheMissRatio,
     // Bounded scalar optimization and iteration.
     OptGridSearch,
     OptGradientDescent,
@@ -901,6 +906,14 @@ pub enum NodeKind {
     MeshFaceCircles,
     MeshTriangle,
     MeshQuad,
+    // Scientific computing: append stable serialized identifiers.
+    ScientificLeastSquares,
+    ScientificPolynomialFit,
+    ScientificSparseMatVec,
+    ScientificParetoIndices,
+    ScientificBoxLeastSquares,
+    ScientificBoxConvergence,
+    ScientificSampleIntegral,
     // Intrinsic mesh fields (append-only IDs).
     MeshGeodesicContours,
     MeshGeodesicRipple,
@@ -922,6 +935,9 @@ pub enum NodeKind {
     ExactHealFace,
     ExactUntrimFace,
     ExactReverseSheet,
+    // Mass properties, appended.
+    ExactArea,
+    ExactCentroid,
     // Healing bridge, appended.
     ExactHeal,
 }
@@ -1431,6 +1447,7 @@ impl NodeKind {
             Self::ExactDiagnose,
             Self::SubdTsplinePatch,
             Self::ExactThicken,
+            Self::SpurGearProfile,
             Self::MeshBoundaryLoops,
             Self::MeshIslands,
             Self::MeshTopologyStats,
@@ -1562,6 +1579,9 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::MeshGpuVertexFetch,
+            Self::MeshGpuCacheOptimize,
+            Self::MeshGpuCacheMissRatio,
             Self::OptGridSearch,
             Self::OptGradientDescent,
             Self::OptAnnealing,
@@ -1651,6 +1671,13 @@ impl NodeKind {
             Self::MeshFaceCircles,
             Self::MeshTriangle,
             Self::MeshQuad,
+            Self::ScientificLeastSquares,
+            Self::ScientificPolynomialFit,
+            Self::ScientificSparseMatVec,
+            Self::ScientificParetoIndices,
+            Self::ScientificBoxLeastSquares,
+            Self::ScientificBoxConvergence,
+            Self::ScientificSampleIntegral,
             Self::MeshGeodesicContours,
             Self::MeshGeodesicRipple,
             Self::MeshDiffuseRelief,
@@ -1668,6 +1695,8 @@ impl NodeKind {
             Self::ExactHealFace,
             Self::ExactUntrimFace,
             Self::ExactReverseSheet,
+            Self::ExactArea,
+            Self::ExactCentroid,
             Self::ExactHeal,
         ]
     }
@@ -2350,6 +2379,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_curve_surface::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
                 .or_else(|| crate::gh_extra::spec(other))
+                .or_else(|| crate::scientific::spec(other))
                 .or_else(|| crate::time_view_nodes::spec(other))
                 .or_else(|| {
                     crate::generative::is_kind(other).then(|| crate::generative::spec(other))

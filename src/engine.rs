@@ -780,6 +780,8 @@ pub(crate) fn evaluate_node(
                 crate::gh_gaps2::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_extra::is_list_kind(node.kind) {
                 crate::gh_extra::run_list(node.kind, &lists, cancel)?
+            } else if crate::scientific::is_kind(node.kind) {
+                crate::scientific::run(node.kind, &lists, cancel)?
             } else if crate::gh_sets::is_list_kind(node.kind) {
                 crate::gh_sets::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_maths::is_list_kind(node.kind) {
