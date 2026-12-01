@@ -14,7 +14,11 @@ use crate::{KernelError, Result, guard};
 const MAX_SEGS: usize = 20_000;
 
 fn finite(x: f64, what: &str) -> Result<f64> {
-    if x.is_finite() && x.abs() < 1e7 { Ok(x) } else { Err(KernelError::Invalid(format!("{what} = {x}"))) }
+    if x.is_finite() && x.abs() < 1e7 {
+        Ok(x)
+    } else {
+        Err(KernelError::Invalid(format!("{what} = {x}")))
+    }
 }
 
 /// A closed wire in 3D from a sketch loop, with each edge's segment and that segment's
@@ -38,37 +42,62 @@ pub(crate) fn chain_wire(plane: &Plane, segs: &[Seg2]) -> Result<mt::Wire> {
 
 /// [`chain_wire`], with each edge's id and the position in the chain of the segment it was
 /// built from (a big arc makes two edges), in wire order.
-pub(crate) fn chain_wire_seeds(plane: &Plane, segs: &[Seg2]) -> Result<(mt::Wire, Vec<(mt::EdgeID, usize)>)> {
+pub(crate) fn chain_wire_seeds(
+    plane: &Plane,
+    segs: &[Seg2],
+) -> Result<(mt::Wire, Vec<(mt::EdgeID, usize)>)> {
     let n = segs.len();
     if n == 0 || n > MAX_SEGS {
-        return Err(KernelError::Invalid(format!("curve chain with {n} segments")));
+        return Err(KernelError::Invalid(format!(
+            "curve chain with {n} segments"
+        )));
     }
     if !segs.iter().all(seg_ok) {
         return Err(KernelError::Invalid("non-finite curve".into()));
     }
     for (s, t) in segs.iter().zip(segs.iter().skip(1)) {
         if s.end().dist(t.start()) > 1e-6 {
-            return Err(KernelError::Invalid("the curves are not connected end to end".into()));
+            return Err(KernelError::Invalid(
+                "the curves are not connected end to end".into(),
+            ));
         }
     }
-    let closed = segs.first().zip(segs.last()).is_some_and(|(f, l)| l.end().dist(f.start()) <= 1e-6);
+    let closed = segs
+        .first()
+        .zip(segs.last())
+        .is_some_and(|(f, l)| l.end().dist(f.start()) <= 1e-6);
     let (wire, sources) = chain_sources(plane, segs, closed)?;
-    Ok((wire, sources.into_iter().map(|(e, _, i)| (e.id(), i)).collect()))
+    Ok((
+        wire,
+        sources.into_iter().map(|(e, _, i)| (e.id(), i)).collect(),
+    ))
 }
 
 /// The edges of a chain of segments (closed: the last one ends on the first's start vertex),
 /// with each edge's segment and that segment's position in the chain (a big arc makes two
 /// edges).
-fn chain_sources(plane: &Plane, segs: &[Seg2], closed: bool) -> Result<(mt::Wire, Vec<(mt::Edge, Seg2, usize)>)> {
+fn chain_sources(
+    plane: &Plane,
+    segs: &[Seg2],
+    closed: bool,
+) -> Result<(mt::Wire, Vec<(mt::Edge, Seg2, usize)>)> {
     let n = segs.len();
-    let mut verts: Vec<mt::Vertex> = segs.iter().map(|s| builder::vertex(p3(plane.to_world(s.start())))).collect();
+    let mut verts: Vec<mt::Vertex> = segs
+        .iter()
+        .map(|s| builder::vertex(p3(plane.to_world(s.start()))))
+        .collect();
     if !closed && let Some(last) = segs.last() {
         verts.push(builder::vertex(p3(plane.to_world(last.end()))));
     }
     let mut edges = Vec::with_capacity(n);
     let mut sources = Vec::with_capacity(n);
     for (i, s) in segs.iter().enumerate() {
-        let (Some(a), Some(b)) = (verts.get(i), verts.get(if closed { (i + 1) % n } else { i + 1 })) else { continue };
+        let (Some(a), Some(b)) = (
+            verts.get(i),
+            verts.get(if closed { (i + 1) % n } else { i + 1 }),
+        ) else {
+            continue;
+        };
         for e in seg_edges(plane, s, a, b)? {
             sources.push((e.clone(), *s, i));
             edges.push(e);
@@ -97,7 +126,10 @@ fn seg_edges(plane: &Plane, s: &Seg2, a: &mt::Vertex, b: &mt::Vertex) -> Result<
             }
         }
         Seg2::Cubic { .. } | Seg2::Conic { .. } | Seg2::Bezier { .. } => {
-            vec![crate::freeform::edge(plane, s, a, b).ok_or_else(|| KernelError::Invalid("profile curve".into()))?]
+            vec![
+                crate::freeform::edge(plane, s, a, b)
+                    .ok_or_else(|| KernelError::Invalid("profile curve".into()))?,
+            ]
         }
     })
 }
@@ -121,7 +153,14 @@ fn region_wires(plane: &Plane, r: &NumberedRegion) -> Result<Vec<ProfileWire>> {
     r.loops()
         .map(|lp| {
             let (wire, s) = wire_sources(plane, &lp.lp)?;
-            let edges = s.into_iter().map(|(edge, segment, i)| ProfileEdge { edge, segment, numbers: lp.numbers(i).to_vec() }).collect();
+            let edges = s
+                .into_iter()
+                .map(|(edge, segment, i)| ProfileEdge {
+                    edge,
+                    segment,
+                    numbers: lp.numbers(i).to_vec(),
+                })
+                .collect();
             Ok(ProfileWire { wire, edges })
         })
         .collect()
@@ -134,12 +173,18 @@ fn wires_of(profile: &[ProfileWire]) -> Vec<mt::Wire> {
 
 /// The profile edges as sweep seeds: each edge with the profile segments under it.
 fn seeds(profile: &[ProfileWire]) -> Vec<(mt::EdgeID, Vec<usize>)> {
-    profile.iter().flat_map(|p| &p.edges).map(|e| (e.edge.id(), e.numbers.clone())).collect()
+    profile
+        .iter()
+        .flat_map(|p| &p.edges)
+        .map(|e| (e.edge.id(), e.numbers.clone()))
+        .collect()
 }
 
 /// A region numbered on its own, as given.
 fn numbered_region(r: &Region2) -> Result<NumberedRegion> {
-    numbered::number_regions(std::slice::from_ref(r)).pop().ok_or_else(|| KernelError::Invalid("profile".into()))
+    numbered::number_regions(std::slice::from_ref(r))
+        .pop()
+        .ok_or_else(|| KernelError::Invalid("profile".into()))
 }
 
 /// A region numbered on its own and oriented as the builders build it.
@@ -153,14 +198,20 @@ pub(crate) fn face(plane: &Plane, r: &Region2) -> Result<mt::Face> {
 }
 
 fn attach_profile(wires: &[mt::Wire]) -> Result<mt::Face> {
-    guard("face", || builder::try_attach_plane(wires).map_err(|e| KernelError::Invalid(format!("profile: {e}"))))
+    guard("face", || {
+        builder::try_attach_plane(wires).map_err(|e| KernelError::Invalid(format!("profile: {e}")))
+    })
 }
 
 fn region_ok(r: &Region2) -> Result<()> {
     if r.area().abs() < 1e-9 {
         return Err(KernelError::Invalid("profile has no area".into()));
     }
-    if !std::iter::once(&r.outer).chain(&r.holes).flat_map(|l| &l.segs).all(seg_ok) {
+    if !std::iter::once(&r.outer)
+        .chain(&r.holes)
+        .flat_map(|l| &l.segs)
+        .all(seg_ok)
+    {
         return Err(KernelError::Invalid("non-finite profile".into()));
     }
     Ok(())
@@ -170,12 +221,28 @@ fn region_ok(r: &Region2) -> Result<()> {
 fn seg_ok(s: &Seg2) -> bool {
     match *s {
         Seg2::Line { a, b } => a.is_finite() && b.is_finite(),
-        Seg2::Arc { center, radius, start, sweep } => {
-            center.is_finite() && radius.is_finite() && radius > 1e-9 && start.is_finite() && sweep.is_finite()
+        Seg2::Arc {
+            center,
+            radius,
+            start,
+            sweep,
+        } => {
+            center.is_finite()
+                && radius.is_finite()
+                && radius > 1e-9
+                && start.is_finite()
+                && sweep.is_finite()
         }
-        Seg2::Cubic { p0, p1, p2, p3 } => p0.is_finite() && p1.is_finite() && p2.is_finite() && p3.is_finite(),
-        Seg2::Conic { a, apex, b, w } => a.is_finite() && apex.is_finite() && b.is_finite() && w.is_finite() && w > 1e-9,
-        Seg2::Bezier { n, p } => (4..=solidcraft_geom::MAX_BEZIER_DEGREE as u8).contains(&n) && p.iter().all(|q| q.is_finite()),
+        Seg2::Cubic { p0, p1, p2, p3 } => {
+            p0.is_finite() && p1.is_finite() && p2.is_finite() && p3.is_finite()
+        }
+        Seg2::Conic { a, apex, b, w } => {
+            a.is_finite() && apex.is_finite() && b.is_finite() && w.is_finite() && w > 1e-9
+        }
+        Seg2::Bezier { n, p } => {
+            (4..=solidcraft_geom::MAX_BEZIER_DEGREE as u8).contains(&n)
+                && p.iter().all(|q| q.is_finite())
+        }
     }
 }
 
@@ -199,16 +266,33 @@ pub fn extrude(plane: &Plane, regions: &[Region2], start: f64, end: f64) -> Resu
 /// all its pieces, rather than coplanar faces with an edge between them (#1788). The side's
 /// history lists every piece under it. For the Extrude feature; other builders (sheet metal's
 /// flat pattern, tools) keep a face per segment.
-pub fn extrude_whole_sides(plane: &Plane, regions: &[Region2], start: f64, end: f64) -> Result<Vec<Body>> {
+pub fn extrude_whole_sides(
+    plane: &Plane,
+    regions: &[Region2],
+    start: f64,
+    end: f64,
+) -> Result<Vec<Body>> {
     extrude_with(plane, regions, start, end, true)
 }
 
-fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, whole_sides: bool) -> Result<Vec<Body>> {
+fn extrude_with(
+    plane: &Plane,
+    regions: &[Region2],
+    start: f64,
+    end: f64,
+    whole_sides: bool,
+) -> Result<Vec<Body>> {
     if !frame_ok(plane) {
-        return Err(KernelError::Invalid("extrude frame is not finite and orthonormal".into()));
+        return Err(KernelError::Invalid(
+            "extrude frame is not finite and orthonormal".into(),
+        ));
     }
     let (start, end) = (finite(start, "start")?, finite(end, "end")?);
-    let (lo, hi) = if end >= start { (start, end) } else { (end, start) };
+    let (lo, hi) = if end >= start {
+        (start, end)
+    } else {
+        (end, start)
+    };
     if hi - lo < 1e-6 {
         return Err(KernelError::Invalid("extrude distance is zero".into()));
     }
@@ -221,7 +305,11 @@ fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, whole_
         region_ok(r)?;
         let base = plane.offset(lo);
         let pieces = oriented(r)?;
-        let numbered = if whole_sides { pieces.map_loops(|l| l.merged_lines(continues_straight)) } else { pieces.clone() };
+        let numbered = if whole_sides {
+            pieces.map_loops(|l| l.merged_lines(continues_straight))
+        } else {
+            pieces.clone()
+        };
         // A joined side's source is its first piece, a segment of the profile as drawn (the side
         // lies along it): the sketch curve it is certified and named by, as when it stood alone.
         let first_piece = |side: &ProfileEdge| {
@@ -234,7 +322,10 @@ fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, whole_
         };
         let profile = region_wires(&base, &numbered)?;
         let wires = wires_of(&profile);
-        let f = guard("extrude profile", || builder::try_attach_plane(&wires).map_err(|e| KernelError::Invalid(format!("profile: {e}"))))?;
+        let f = guard("extrude profile", || {
+            builder::try_attach_plane(&wires)
+                .map_err(|e| KernelError::Invalid(format!("profile: {e}")))
+        })?;
         let solid: Solid = guard("extrude", || Ok(builder::tsweep(&f, v3(n * (hi - lo)))))?;
         let body = Body::new(solid)?;
         // tsweep retains each actual input boundary edge on its generated side: one pass over
@@ -242,8 +333,11 @@ fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, whole_
         // centroids) for both the face sources and the history. The profile face is the start
         // cap, the one face holding no profile edge the end cap.
         let (sources, history) = guard("extrude source identities", || {
-            let by_edge: std::collections::HashMap<mt::EdgeID, &ProfileEdge> =
-                profile.iter().flat_map(|p| &p.edges).map(|e| (e.edge.id(), e)).collect();
+            let by_edge: std::collections::HashMap<mt::EdgeID, &ProfileEdge> = profile
+                .iter()
+                .flat_map(|p| &p.edges)
+                .map(|e| (e.edge.id(), e))
+                .collect();
             let mut faces: Vec<(mt::FaceID, Vec<&ProfileEdge>)> = Vec::new();
             let mut visits = 0usize;
             for generated in body.solid.face_iter() {
@@ -256,13 +350,18 @@ fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, whole_
                 }
                 faces.push((generated.id(), matching));
             }
-            let mut ends = faces.iter().filter(|(id, matching)| *id != f.id() && matching.is_empty()).map(|(id, _)| *id);
+            let mut ends = faces
+                .iter()
+                .filter(|(id, matching)| *id != f.id() && matching.is_empty())
+                .map(|(id, _)| *id);
             let end = match (ends.next(), ends.next()) {
                 (Some(id), None) => Some(id),
                 _ => None,
             };
             let upper = end.filter(|_| faces.len() <= 50_000 && visits <= 200_000);
-            let small = r.outer.segs.len() + r.holes.iter().map(|hole| hole.segs.len()).sum::<usize>() <= 4096;
+            let small = r.outer.segs.len()
+                + r.holes.iter().map(|hole| hole.segs.len()).sum::<usize>()
+                <= 4096;
             let mut sources = Vec::with_capacity(faces.len());
             let mut history = Some(Vec::with_capacity(faces.len()));
             for (id, matching) in &faces {
@@ -271,12 +370,23 @@ fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, whole_
                         small.then(|| crate::FaceSource::ExtrudeCap {
                             high: false,
                             region: r.clone(),
-                            plane: Plane { origin: base.origin, x: plane.x, y: -plane.y },
+                            plane: Plane {
+                                origin: base.origin,
+                                x: plane.x,
+                                y: -plane.y,
+                            },
                         })
                     });
                     (source, Some(record::cap(false)))
                 } else if Some(*id) == upper {
-                    (small.then(|| crate::FaceSource::ExtrudeCap { high: true, region: r.clone(), plane: plane.offset(hi) }), Some(record::cap(true)))
+                    (
+                        small.then(|| crate::FaceSource::ExtrudeCap {
+                            high: true,
+                            region: r.clone(),
+                            plane: plane.offset(hi),
+                        }),
+                        Some(record::cap(true)),
+                    )
                 } else if let [side] = matching.as_slice() {
                     let basis = match side.segment {
                         Seg2::Line { a, b } => {
@@ -289,7 +399,11 @@ fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, whole_
                         _ => None,
                     };
                     (
-                        Some(crate::FaceSource::ExtrudeSide { segment: first_piece(side), plane: basis, coalesced: false }),
+                        Some(crate::FaceSource::ExtrudeSide {
+                            segment: first_piece(side),
+                            plane: basis,
+                            coalesced: false,
+                        }),
                         Some(record::profile(&side.numbers)),
                     )
                 } else if Some(*id) == end {
@@ -316,29 +430,63 @@ fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, whole_
 fn continues_straight(s: &Seg2, t: &Seg2) -> bool {
     let (u, v) = (s.end() - s.start(), t.end() - t.start());
     let (lu, lv) = (u.len(), v.len());
-    lu > 0.0 && lv > 0.0 && s.end().dist(t.start()) <= 1e-9 * (lu + lv) && u.dot(v) > 0.0 && u.cross(v).abs() <= 1e-9 * lu * lv
+    lu > 0.0
+        && lv > 0.0
+        && s.end().dist(t.start()) <= 1e-9 * (lu + lv)
+        && u.dot(v) > 0.0
+        && u.cross(v).abs() <= 1e-9 * lu * lv
 }
 
 /// Choose the per-profile axis sign whose positive rotation follows the sketch normal.
-pub fn canonical_revolve_axis(plane: &Plane, region: &Region2, axis_origin: Vec2, axis_dir: Vec2) -> Result<Vec3> {
-    if !axis_origin.is_finite() || !axis_dir.is_finite() || !plane.origin.is_finite() || !plane.x.is_finite() || !plane.y.is_finite() {
+pub fn canonical_revolve_axis(
+    plane: &Plane,
+    region: &Region2,
+    axis_origin: Vec2,
+    axis_dir: Vec2,
+) -> Result<Vec3> {
+    if !axis_origin.is_finite()
+        || !axis_dir.is_finite()
+        || !plane.origin.is_finite()
+        || !plane.x.is_finite()
+        || !plane.y.is_finite()
+    {
         return Err(KernelError::Invalid("non-finite revolve frame".into()));
     }
-    if (plane.x.len2() - 1.).abs() > 1e-8 || (plane.y.len2() - 1.).abs() > 1e-8 || plane.x.dot(plane.y).abs() > 1e-8 {
-        return Err(KernelError::Invalid("revolve frame is not orthonormal".into()));
+    if (plane.x.len2() - 1.).abs() > 1e-8
+        || (plane.y.len2() - 1.).abs() > 1e-8
+        || plane.x.dot(plane.y).abs() > 1e-8
+    {
+        return Err(KernelError::Invalid(
+            "revolve frame is not orthonormal".into(),
+        ));
     }
     region_ok(region)?;
-    let direction = axis_dir.normalized().ok_or_else(|| KernelError::Invalid("revolve axis has no direction".into()))?;
-    let axis = plane.dir_to_world(direction).normalized().ok_or_else(|| KernelError::Invalid("revolve frame has no axis".into()))?;
+    let direction = axis_dir
+        .normalized()
+        .ok_or_else(|| KernelError::Invalid("revolve axis has no direction".into()))?;
+    let axis = plane
+        .dir_to_world(direction)
+        .normalized()
+        .ok_or_else(|| KernelError::Invalid("revolve frame has no axis".into()))?;
     let origin = plane.to_world(axis_origin);
     let center = plane.to_world(region.centroid());
     let radial = center - origin - axis * (center - origin).dot(axis);
-    Ok(if axis.cross(radial).dot(plane.normal()) < 0. { -axis } else { axis })
+    Ok(if axis.cross(radial).dot(plane.normal()) < 0. {
+        -axis
+    } else {
+        axis
+    })
 }
 
 /// Revolve each region about the sketch axis by `angle` radians.
 /// This legacy API preserves its historical sweep sign behavior.
-pub fn revolve(plane: &Plane, regions: &[Region2], axis_origin: Vec2, axis_dir: Vec2, angle: f64) -> Result<Vec<Body>> {
+pub fn revolve(
+    plane: &Plane,
+    regions: &[Region2],
+    axis_origin: Vec2,
+    axis_dir: Vec2,
+    angle: f64,
+) -> Result<Vec<Body>> {
     revolved(plane, regions, axis_origin, axis_dir, angle, false)
 }
 
@@ -346,16 +494,31 @@ pub fn revolve(plane: &Plane, regions: &[Region2], axis_origin: Vec2, axis_dir: 
 /// planar faces come out whole too, as a full turn's always do (#726). A tool is left as swept:
 /// healed, its planar faces meet a target exactly where they are tangent to it, and the
 /// boolean leaves pieces there that touch. The boolean heals its own result anyway.
-pub fn revolve_whole(plane: &Plane, regions: &[Region2], axis_origin: Vec2, axis_dir: Vec2, angle: f64) -> Result<Vec<Body>> {
+pub fn revolve_whole(
+    plane: &Plane,
+    regions: &[Region2],
+    axis_origin: Vec2,
+    axis_dir: Vec2,
+    angle: f64,
+) -> Result<Vec<Body>> {
     revolved(plane, regions, axis_origin, axis_dir, angle, true)
 }
 
-fn revolved(plane: &Plane, regions: &[Region2], axis_origin: Vec2, axis_dir: Vec2, angle: f64, whole: bool) -> Result<Vec<Body>> {
+fn revolved(
+    plane: &Plane,
+    regions: &[Region2],
+    axis_origin: Vec2,
+    axis_dir: Vec2,
+    angle: f64,
+    whole: bool,
+) -> Result<Vec<Body>> {
     let angle = finite(angle, "angle")?;
     if angle.abs() < 1e-6 {
         return Err(KernelError::Invalid("revolve angle is zero".into()));
     }
-    let d = axis_dir.normalized().ok_or_else(|| KernelError::Invalid("revolve axis has no direction".into()))?;
+    let d = axis_dir
+        .normalized()
+        .ok_or_else(|| KernelError::Invalid("revolve axis has no direction".into()))?;
     if regions.is_empty() {
         return Err(KernelError::Invalid("no profile selected".into()));
     }
@@ -372,7 +535,9 @@ fn revolved(plane: &Plane, regions: &[Region2], axis_origin: Vec2, axis_dir: Vec
             pos |= s > 1e-7;
         }
         if neg && pos {
-            return Err(KernelError::Invalid("the profile crosses the revolve axis".into()));
+            return Err(KernelError::Invalid(
+                "the profile crosses the revolve axis".into(),
+            ));
         }
         // Points on the axis (within solver tolerance) go exactly onto it, so the sweep does not
         // create hair-thin faces.
@@ -383,7 +548,10 @@ fn revolved(plane: &Plane, regions: &[Region2], axis_origin: Vec2, axis_dir: Vec
         };
         let snap_loop = |l: &NumberedLoop| {
             l.map_segs(|s| match *s {
-                Seg2::Line { a, b } => Seg2::Line { a: snap(a), b: snap(b) },
+                Seg2::Line { a, b } => Seg2::Line {
+                    a: snap(a),
+                    b: snap(b),
+                },
                 arc => arc,
             })
         };
@@ -397,7 +565,9 @@ fn revolved(plane: &Plane, regions: &[Region2], axis_origin: Vec2, axis_dir: Vec
                 _ => None,
             };
             // (A circle touching the axis keeps its vertex there.)
-            let touches = c.is_some_and(|(center, radius)| (d.cross(center - axis_origin).abs() - radius).abs() < 1e-7);
+            let touches = c.is_some_and(|(center, radius)| {
+                (d.cross(center - axis_origin).abs() - radius).abs() < 1e-7
+            });
             match c {
                 Some((center, radius))
                     if !touches
@@ -460,22 +630,47 @@ fn revolved(plane: &Plane, regions: &[Region2], axis_origin: Vec2, axis_dir: Vec
         // there, which truck only tessellates reliably with the axis through the world origin. Off
         // it, the body measured too large and booleans with it failed or removed the wrong side.
         // Build such a profile there and move it into place, as `revolve_touching_axis` does.
-        let axis_edges = r.outer.segs.iter().filter(|s| matches!(**s, Seg2::Line { a, b } if on_axis(a) && on_axis(b))).count();
+        let axis_edges = r
+            .outer
+            .segs
+            .iter()
+            .filter(|s| matches!(**s, Seg2::Line { a, b } if on_axis(a) && on_axis(b)))
+            .count();
         let shift = if axis_edges > 0 { o } else { Vec3::ZERO };
         let (profile, f) = if shift.len() > 0.0 {
-            let local = Plane { origin: plane.origin - shift, ..*plane };
+            let local = Plane {
+                origin: plane.origin - shift,
+                ..*plane
+            };
             let profile = region_wires(&local, &given.oriented())?;
             let f = attach_profile(&wires_of(&profile))?;
             (profile, f)
         } else {
             (profile, f)
         };
-        let solid: Solid = guard("revolve", || Ok(builder::rsweep(&f, p3(o - shift), v3(axis), mt::Rad(angle))))?;
+        let solid: Solid = guard("revolve", || {
+            Ok(builder::rsweep(&f, p3(o - shift), v3(axis), mt::Rad(angle)))
+        })?;
         let closed = angle.abs() >= std::f64::consts::TAU;
-        let history = guard("revolve history", || Ok(record::swept_face(&solid, &f, &seeds(&profile), closed)))?;
-        let solid = if shift.len() > 0.0 { builder::translated(&solid, v3(shift)) } else { solid };
-        let (solid, history) = if closed || whole { turned_whole(solid, history) } else { (solid, history) };
-        out.push(record::attach(Body::new(solid)?, &[], history, Default::default())?);
+        let history = guard("revolve history", || {
+            Ok(record::swept_face(&solid, &f, &seeds(&profile), closed))
+        })?;
+        let solid = if shift.len() > 0.0 {
+            builder::translated(&solid, v3(shift))
+        } else {
+            solid
+        };
+        let (solid, history) = if closed || whole {
+            turned_whole(solid, history)
+        } else {
+            (solid, history)
+        };
+        out.push(record::attach(
+            Body::new(solid)?,
+            &[],
+            history,
+            Default::default(),
+        )?);
     }
     Ok(out)
 }
@@ -486,8 +681,12 @@ fn revolved(plane: &Plane, regions: &[Region2], axis_origin: Vec2, axis_dir: Vec
 /// their results, each face is still generated, from the profile edges of the patches merged
 /// into it. The solid as it was when healing fails or can't be followed.
 fn turned_whole(solid: Solid, faces: Option<Vec<FaceProv>>) -> (Solid, Option<Vec<FaceProv>>) {
-    let Some(given) = faces.as_ref() else { return (solid, faces) };
-    let Ok(size) = Body::new(solid.clone()).map(|b| b.size()) else { return (solid, faces) };
+    let Some(given) = faces.as_ref() else {
+        return (solid, faces);
+    };
+    let Ok(size) = Body::new(solid.clone()).map(|b| b.size()) else {
+        return (solid, faces);
+    };
     let healed = guard("heal revolve", || {
         let (healed, map) = crate::heal::heal_traced(solid.clone(), size, &[]);
         let failed = || KernelError::Failed("heal revolve".into());
@@ -499,10 +698,17 @@ fn turned_whole(solid: Solid, faces: Option<Vec<FaceProv>>) -> (Solid, Option<Ve
             .faces
             .iter()
             .map(|under| {
-                let mut origins: Vec<_> = under.iter().map(|i| given.get(*i).map(|f| f.origins.clone())).collect::<Option<Vec<_>>>()?.concat();
+                let mut origins: Vec<_> = under
+                    .iter()
+                    .map(|i| given.get(*i).map(|f| f.origins.clone()))
+                    .collect::<Option<Vec<_>>>()?
+                    .concat();
                 origins.sort();
                 origins.dedup();
-                Some(FaceProv { origins, change: crate::history::Change::Generated })
+                Some(FaceProv {
+                    origins,
+                    change: crate::history::Change::Generated,
+                })
             })
             .collect::<Option<Vec<_>>>()
             .ok_or_else(failed)?;
@@ -519,24 +725,45 @@ pub fn box_solid(a: Vec3, b: Vec3) -> Result<Body> {
     let (lo, hi) = (a.min(b), a.max(b));
     let s = hi - lo;
     if !(s.x > 1e-6 && s.y > 1e-6 && s.z > 1e-6 && s.is_finite() && s.len() < 1e7) {
-        return Err(KernelError::Invalid("box needs a positive size in x, y and z".into()));
+        return Err(KernelError::Invalid(
+            "box needs a positive size in x, y and z".into(),
+        ));
     }
     let r = Region2 {
-        outer: Loop2::polygon(&[Vec2::new(lo.x, lo.y), Vec2::new(hi.x, lo.y), Vec2::new(hi.x, hi.y), Vec2::new(lo.x, hi.y)]),
+        outer: Loop2::polygon(&[
+            Vec2::new(lo.x, lo.y),
+            Vec2::new(hi.x, lo.y),
+            Vec2::new(hi.x, hi.y),
+            Vec2::new(lo.x, hi.y),
+        ]),
         holes: vec![],
     };
     let mut v = extrude(&Plane::XY, &[r], lo.z, hi.z)?;
     let body = v.pop().ok_or_else(|| KernelError::Failed("box".into()))?;
-    let sources = body.face_sources().ok_or_else(|| KernelError::Failed("box construction source".into()))?;
+    let sources = body
+        .face_sources()
+        .ok_or_else(|| KernelError::Failed("box construction source".into()))?;
     let mut roles = std::collections::HashSet::new();
     let mut certified = Vec::new();
     for source in sources {
         let role = match source {
             Some(crate::FaceSource::ExtrudeCap { high, .. }) => Some((2u8, *high)),
-            Some(crate::FaceSource::ExtrudeSide { segment: Seg2::Line { a, b }, .. }) if a.x == b.x && a.x == lo.x => Some((0, false)),
-            Some(crate::FaceSource::ExtrudeSide { segment: Seg2::Line { a, b }, .. }) if a.x == b.x && a.x == hi.x => Some((0, true)),
-            Some(crate::FaceSource::ExtrudeSide { segment: Seg2::Line { a, b }, .. }) if a.y == b.y && a.y == lo.y => Some((1, false)),
-            Some(crate::FaceSource::ExtrudeSide { segment: Seg2::Line { a, b }, .. }) if a.y == b.y && a.y == hi.y => Some((1, true)),
+            Some(crate::FaceSource::ExtrudeSide {
+                segment: Seg2::Line { a, b },
+                ..
+            }) if a.x == b.x && a.x == lo.x => Some((0, false)),
+            Some(crate::FaceSource::ExtrudeSide {
+                segment: Seg2::Line { a, b },
+                ..
+            }) if a.x == b.x && a.x == hi.x => Some((0, true)),
+            Some(crate::FaceSource::ExtrudeSide {
+                segment: Seg2::Line { a, b },
+                ..
+            }) if a.y == b.y && a.y == lo.y => Some((1, false)),
+            Some(crate::FaceSource::ExtrudeSide {
+                segment: Seg2::Line { a, b },
+                ..
+            }) if a.y == b.y && a.y == hi.y => Some((1, true)),
             _ => None,
         }
         .ok_or_else(|| KernelError::Failed("box role correspondence".into()))?;
@@ -546,11 +773,28 @@ pub fn box_solid(a: Vec3, b: Vec3) -> Result<Body> {
         let (axis, high) = role;
         let sign = if high { 1. } else { -1. };
         let plane = match axis {
-            0 => Plane { origin: Vec3::X * if high { hi.x } else { lo.x }, x: Vec3::Y, y: Vec3::Z * sign },
-            1 => Plane { origin: Vec3::Y * if high { hi.y } else { lo.y }, x: Vec3::X, y: -Vec3::Z * sign },
-            _ => Plane { origin: Vec3::Z * if high { hi.z } else { lo.z }, x: Vec3::X, y: Vec3::Y * sign },
+            0 => Plane {
+                origin: Vec3::X * if high { hi.x } else { lo.x },
+                x: Vec3::Y,
+                y: Vec3::Z * sign,
+            },
+            1 => Plane {
+                origin: Vec3::Y * if high { hi.y } else { lo.y },
+                x: Vec3::X,
+                y: -Vec3::Z * sign,
+            },
+            _ => Plane {
+                origin: Vec3::Z * if high { hi.z } else { lo.z },
+                x: Vec3::X,
+                y: Vec3::Y * sign,
+            },
         };
-        certified.push(Some(crate::FaceSource::Box { producer: None, axis, high, plane }));
+        certified.push(Some(crate::FaceSource::Box {
+            producer: None,
+            axis,
+            high,
+            plane,
+        }));
     }
     if roles.len() != 6 {
         return Err(KernelError::Failed("box role count".into()));
@@ -563,16 +807,21 @@ pub(crate) const SEAM_ANGLE: f64 = 0.6131;
 
 /// Cylinder with base centre `base`, axis direction `axis`, radius and height.
 pub fn cylinder(base: Vec3, axis: Vec3, radius: f64, height: f64) -> Result<Body> {
-    let plane = Plane::from_normal(base, axis).ok_or_else(|| KernelError::Invalid("cylinder axis".into()))?;
+    let plane = Plane::from_normal(base, axis)
+        .ok_or_else(|| KernelError::Invalid("cylinder axis".into()))?;
     let radius = finite(radius, "radius")?;
     if radius <= 1e-6 {
         return Err(KernelError::Invalid("radius must be positive".into()));
     }
     // The seams at an odd angle: on the frame's axes they would lie exactly where faces placed
     // on a grid cut the cylinder (along a seam edge, which booleans don't survive).
-    let r = Region2 { outer: Loop2::circle_from(Vec2::ZERO, radius, SEAM_ANGLE), holes: vec![] };
+    let r = Region2 {
+        outer: Loop2::circle_from(Vec2::ZERO, radius, SEAM_ANGLE),
+        holes: vec![],
+    };
     let mut v = extrude(&plane, &[r], 0.0, finite(height, "height")?)?;
-    v.pop().ok_or_else(|| KernelError::Failed("cylinder".into()))
+    v.pop()
+        .ok_or_else(|| KernelError::Failed("cylinder".into()))
 }
 
 /// Sphere: revolve a half disc.
@@ -582,12 +831,21 @@ pub fn sphere(center: Vec3, radius: f64) -> Result<Body> {
 
 /// Torus about the Z axis through `center`.
 pub fn torus(center: Vec3, major: f64, minor: f64) -> Result<Body> {
-    let (major, minor) = (finite(major, "major radius")?, finite(minor, "minor radius")?);
+    let (major, minor) = (
+        finite(major, "major radius")?,
+        finite(minor, "minor radius")?,
+    );
     if !(minor > 1e-6 && major > minor) {
         return Err(KernelError::Invalid("torus needs major > minor > 0".into()));
     }
-    let plane = Plane { origin: center, ..Plane::XZ };
-    let r = Region2 { outer: Loop2::circle(Vec2::new(major, 0.0), minor), holes: vec![] };
+    let plane = Plane {
+        origin: center,
+        ..Plane::XZ
+    };
+    let r = Region2 {
+        outer: Loop2::circle(Vec2::new(major, 0.0), minor),
+        holes: vec![],
+    };
     let mut v = revolve(&plane, &[r], Vec2::ZERO, Vec2::Y, std::f64::consts::TAU)?;
     v.pop().ok_or_else(|| KernelError::Failed("torus".into()))
 }
@@ -607,10 +865,20 @@ fn offset_loop(lp: &Loop2, d: f64) -> Result<Vec<Option<Seg2>>> {
             .segs
             .iter()
             .map(|s| match *s {
-                Seg2::Arc { center, radius, start, sweep } => {
+                Seg2::Arc {
+                    center,
+                    radius,
+                    start,
+                    sweep,
+                } => {
                     let r = radius + sweep.signum() * d;
                     if r > 1e-6 {
-                        Ok(Seg2::Arc { center, radius: r, start, sweep })
+                        Ok(Seg2::Arc {
+                            center,
+                            radius: r,
+                            start,
+                            sweep,
+                        })
                     } else {
                         Err(KernelError::Invalid("the taper closes the profile".into()))
                     }
@@ -642,8 +910,25 @@ fn arc_corners(lp: &Loop2, moved: Vec<Seg2>) -> Result<Vec<Seg2>> {
         .collect::<Result<_>>()?;
     for i in 0..n {
         let k = (i + n - 1) % n;
-        let (Some(prev), Some(this), Some(Seg2::Arc { center: c1, radius: r1, .. }), Some(Seg2::Arc { center: c2, radius: r2, .. })) =
-            (lp.segs.get(k), lp.segs.get(i), moved.get(k).copied(), moved.get(i).copied())
+        let (
+            Some(prev),
+            Some(this),
+            Some(Seg2::Arc {
+                center: c1,
+                radius: r1,
+                ..
+            }),
+            Some(Seg2::Arc {
+                center: c2,
+                radius: r2,
+                ..
+            }),
+        ) = (
+            lp.segs.get(k),
+            lp.segs.get(i),
+            moved.get(k).copied(),
+            moved.get(i).copied(),
+        )
         else {
             return Err(bad());
         };
@@ -665,7 +950,12 @@ fn arc_corners(lp: &Loop2, moved: Vec<Seg2>) -> Result<Vec<Seg2>> {
         .iter()
         .zip(&ang)
         .map(|(s, &(a0, a1))| match *s {
-            Seg2::Arc { center, radius, sweep, .. } => {
+            Seg2::Arc {
+                center,
+                radius,
+                sweep,
+                ..
+            } => {
                 // The same turning sense, the whole-turn equivalent nearest the old sweep.
                 let tau = std::f64::consts::TAU;
                 let mut sw = a1 - a0;
@@ -673,7 +963,12 @@ fn arc_corners(lp: &Loop2, moved: Vec<Seg2>) -> Result<Vec<Seg2>> {
                 if sw * sweep <= 0.0 || sw.abs() < 1e-9 {
                     return Err(closes());
                 }
-                Ok(Seg2::Arc { center, radius, start: a0, sweep: sw })
+                Ok(Seg2::Arc {
+                    center,
+                    radius,
+                    start: a0,
+                    sweep: sw,
+                })
             }
             _ => Err(bad()),
         })
@@ -702,7 +997,11 @@ fn mitre(p: Vec2, tin: Vec2, q: Vec2, tout: Vec2, d: f64) -> Vec2 {
     let right = |t: Vec2| Vec2::new(t.y, -t.x);
     let (p0, p1) = (p + right(tin) * d, q + right(tout) * d);
     let den = tin.cross(tout);
-    if den.abs() < 1e-12 { p1 } else { p0 + tin * ((p1 - p0).cross(tout) / den) }
+    if den.abs() < 1e-12 {
+        p1
+    } else {
+        p0 + tin * ((p1 - p0).cross(tout) / den)
+    }
 }
 
 /// A free curve's control polygon moved `d` to its right, from `a` to `b` (where its moved
@@ -711,10 +1010,21 @@ fn mitre(p: Vec2, tin: Vec2, q: Vec2, tout: Vec2, d: f64) -> Vec2 {
 /// true offset, and its ends run along the curve's end tangents, so its side meets its
 /// neighbours' along straight rulings.
 fn offset_polygon(ctrl: &[Vec2], a: Vec2, b: Vec2, d: f64) -> Option<Vec<Vec2>> {
-    let legs: Vec<Option<Vec2>> = ctrl.iter().zip(ctrl.iter().skip(1)).map(|(p, q)| (*q - *p).normalized()).collect();
+    let legs: Vec<Option<Vec2>> = ctrl
+        .iter()
+        .zip(ctrl.iter().skip(1))
+        .map(|(p, q)| (*q - *p).normalized())
+        .collect();
     // A leg of no length takes the direction of the nearest leg after it, else before it.
     let dirs: Vec<Vec2> = (0..legs.len())
-        .map(|i| legs.iter().skip(i).flatten().next().or_else(|| legs.iter().take(i).rev().flatten().next()).copied())
+        .map(|i| {
+            legs.iter()
+                .skip(i)
+                .flatten()
+                .next()
+                .or_else(|| legs.iter().take(i).rev().flatten().next())
+                .copied()
+        })
         .collect::<Option<_>>()?;
     let m = ctrl.len();
     let mut out = Vec::with_capacity(m);
@@ -771,7 +1081,10 @@ fn offset_curve(s: &Seg2, a: Vec2, b: Vec2, d: f64) -> Option<Seg2> {
             }
             let det = m[0][0] * m[1][1] - m[0][1] * m[0][1];
             let (alpha, beta) = if det.abs() > 1e-12 * (m[0][0] * m[1][1]).max(1e-30) {
-                ((r[0] * m[1][1] - r[1] * m[0][1]) / det, (m[0][0] * r[1] - m[0][1] * r[0]) / det)
+                (
+                    (r[0] * m[1][1] - r[1] * m[0][1]) / det,
+                    (m[0][0] * r[1] - m[0][1] * r[0]) / det,
+                )
             } else {
                 (f64::NAN, f64::NAN)
             };
@@ -781,18 +1094,33 @@ fn offset_curve(s: &Seg2, a: Vec2, b: Vec2, d: f64) -> Option<Seg2> {
                 // Handles that would turn back: the moved control polygon, its middle on the offset.
                 let mut q = offset_polygon(&[p0, p1, p2, p3], n0, n1, d)?;
                 let [q0, q1, q2, q3] = q[..] else { return None };
-                let shift = middle(&Seg2::Cubic { p0: q0, p1: q1, p2: q2, p3: q3 })? * (8.0 / 6.0);
+                let shift = middle(&Seg2::Cubic {
+                    p0: q0,
+                    p1: q1,
+                    p2: q2,
+                    p3: q3,
+                })? * (8.0 / 6.0);
                 for point in q.iter_mut().take(3).skip(1) {
                     *point += shift;
                 }
                 q
             }
         }
-        Seg2::Conic { a: c0, apex, b: c1, w } => {
+        Seg2::Conic {
+            a: c0,
+            apex,
+            b: c1,
+            w,
+        } => {
             let mut q = offset_polygon(&[c0, apex, c1], n0, n1, d)?;
             let [q0, qa, q1] = q[..] else { return None };
             // The middle is (a + 2w·apex + b) / (2 + 2w).
-            let shift = middle(&Seg2::Conic { a: q0, apex: qa, b: q1, w })? * ((2.0 + 2.0 * w) / (2.0 * w));
+            let shift = middle(&Seg2::Conic {
+                a: q0,
+                apex: qa,
+                b: q1,
+                w,
+            })? * ((2.0 + 2.0 * w) / (2.0 * w));
             if let Some(apex) = q.get_mut(1) {
                 *apex += shift;
             }
@@ -806,7 +1134,8 @@ fn offset_curve(s: &Seg2, a: Vec2, b: Vec2, d: f64) -> Option<Seg2> {
                 *dst = *src;
             }
             // The middle weighs the inner points by binomials summing to 2^k − 2.
-            let shift = middle(&Seg2::Bezier { n, p: all })? * (2f64.powi(k as i32) / (2f64.powi(k as i32) - 2.0));
+            let shift = middle(&Seg2::Bezier { n, p: all })?
+                * (2f64.powi(k as i32) / (2f64.powi(k as i32) - 2.0));
             for point in q.iter_mut().take(k).skip(1) {
                 *point += shift;
             }
@@ -856,7 +1185,9 @@ pub(crate) fn offset_error(s: &Seg2, d: f64) -> Option<f64> {
     let (a, b) = (true_offset(s, 0.0, d)?, true_offset(s, 1.0, d)?);
     let moved = offset_curve(s, a, b, d)?;
     let n = OFFSET_SAMPLES * 2;
-    let truth: Vec<Vec2> = (0..=n).map(|k| true_offset(s, k as f64 / n as f64, d)).collect::<Option<_>>()?;
+    let truth: Vec<Vec2> = (0..=n)
+        .map(|k| true_offset(s, k as f64 / n as f64, d))
+        .collect::<Option<_>>()?;
     let near = |p: Vec2| {
         truth
             .iter()
@@ -865,7 +1196,11 @@ pub(crate) fn offset_error(s: &Seg2, d: f64) -> Option<f64> {
             .map(|l| l.point_at(l.closest_param(p)).dist(p))
             .fold(f64::INFINITY, f64::min)
     };
-    Some((0..=n).map(|k| near(moved.point_at(k as f64 / n as f64))).fold(0.0, f64::max))
+    Some(
+        (0..=n)
+            .map(|k| near(moved.point_at(k as f64 / n as f64)))
+            .fold(0.0, f64::max),
+    )
 }
 
 /// How close a moved free curve is kept to its true offset by `d`: 2 % of it, or 10 µm (a
@@ -885,7 +1220,10 @@ fn tighter_than(s: &Seg2, d: f64) -> bool {
     let h = 1e-4;
     (0..=OFFSET_SAMPLES).any(|k| {
         let t = (k as f64 / OFFSET_SAMPLES as f64).clamp(h, 1.0 - h);
-        let (v, a) = (s.derivative(t), (s.derivative(t + h) - s.derivative(t - h)) * (0.5 / h));
+        let (v, a) = (
+            s.derivative(t),
+            (s.derivative(t + h) - s.derivative(t - h)) * (0.5 / h),
+        );
         let speed = v.len();
         speed > 1e-12 && v.cross(a).abs() * d.abs() >= speed.powi(3)
     })
@@ -934,7 +1272,12 @@ pub(crate) fn offset_splits(lp: &Loop2, d: f64) -> (Loop2, Vec<usize>) {
 /// conic, not a straight ruling.
 fn offset_segments(lp: &Loop2, d: f64) -> Result<Vec<Option<Seg2>>> {
     let closes = || KernelError::Invalid("the taper closes the profile".into());
-    let at_corner = || KernelError::Failed("not supported yet: tapered profiles where an arc meets another edge at a corner".into());
+    let at_corner = || {
+        KernelError::Failed(
+            "not supported yet: tapered profiles where an arc meets another edge at a corner"
+                .into(),
+        )
+    };
     let bad = || KernelError::Failed("taper: profile loop".into());
     let right = |t: Vec2| Vec2::new(t.y, -t.x);
     let n = lp.segs.len();
@@ -942,9 +1285,23 @@ fn offset_segments(lp: &Loop2, d: f64) -> Result<Vec<Option<Seg2>>> {
         .segs
         .iter()
         .map(|s| match *s {
-            Seg2::Arc { center, radius, start, sweep } => {
+            Seg2::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            } => {
                 let r = radius + sweep.signum() * d;
-                if r > 1e-6 { Ok(Some(Seg2::Arc { center, radius: r, start, sweep })) } else { Err(closes()) }
+                if r > 1e-6 {
+                    Ok(Some(Seg2::Arc {
+                        center,
+                        radius: r,
+                        start,
+                        sweep,
+                    }))
+                } else {
+                    Err(closes())
+                }
             }
             _ => Ok(None),
         })
@@ -952,7 +1309,9 @@ fn offset_segments(lp: &Loop2, d: f64) -> Result<Vec<Option<Seg2>>> {
     let mut gone = vec![false; n];
     // Each round takes away at least one line, or ends.
     let pieces = loop {
-        let kept: Vec<usize> = (0..n).filter(|&i| !gone.get(i).copied().unwrap_or(true)).collect();
+        let kept: Vec<usize> = (0..n)
+            .filter(|&i| !gone.get(i).copied().unwrap_or(true))
+            .collect();
         if kept.len() < 2 {
             return Err(closes());
         }
@@ -961,8 +1320,12 @@ fn offset_segments(lp: &Loop2, d: f64) -> Result<Vec<Option<Seg2>>> {
         let (mut starts, mut ends) = (vec![Vec2::ZERO; n], vec![Vec2::ZERO; n]);
         let mut into: Vec<(usize, usize)> = Vec::new();
         for (j, &i) in kept.iter().enumerate() {
-            let Some(&k) = kept.get((j + kept.len() - 1) % kept.len()) else { return Err(bad()) };
-            let (Some(prev), Some(s), Some(prev_moved), Some(this_moved)) = (lp.segs.get(k), lp.segs.get(i), moved.get(k), moved.get(i)) else {
+            let Some(&k) = kept.get((j + kept.len() - 1) % kept.len()) else {
+                return Err(bad());
+            };
+            let (Some(prev), Some(s), Some(prev_moved), Some(this_moved)) =
+                (lp.segs.get(k), lp.segs.get(i), moved.get(k), moved.get(i))
+            else {
                 return Err(bad());
             };
             let (tin, tout) = (prev.end_tangent(), s.start_tangent());
@@ -997,7 +1360,11 @@ fn offset_segments(lp: &Loop2, d: f64) -> Result<Vec<Option<Seg2>>> {
         }
         let mut pieces: Vec<Option<Seg2>> = vec![None; n];
         for &i in &kept {
-            let (Some(s), Some(m), Some(&a), Some(&b)) = (lp.segs.get(i), moved.get(i), starts.get(i), ends.get(i)) else { return Err(bad()) };
+            let (Some(s), Some(m), Some(&a), Some(&b)) =
+                (lp.segs.get(i), moved.get(i), starts.get(i), ends.get(i))
+            else {
+                return Err(bad());
+            };
             let piece = match (m, *s) {
                 (Some(arc), _) => {
                     if arc.start().dist(a) > 1e-6 || arc.end().dist(b) > 1e-6 {
@@ -1016,9 +1383,15 @@ fn offset_segments(lp: &Loop2, d: f64) -> Result<Vec<Option<Seg2>>> {
         // Cut the two pieces at each corner the offset goes into where they cross; pieces that
         // don't cross meet where their end tangents do.
         for &(k, i) in &into {
-            let (Some(Some(p)), Some(Some(q))) = (pieces.get(k).copied(), pieces.get(i).copied()) else { return Err(bad()) };
+            let (Some(Some(p)), Some(Some(q))) = (pieces.get(k).copied(), pieces.get(i).copied())
+            else {
+                return Err(bad());
+            };
             let (p, q) = match meet(&p, &q) {
-                Some((tp, tq, x)) => (with_end(&p.split_at(tp).0, x), with_start(&q.split_at(tq).1, x)),
+                Some((tp, tq, x)) => (
+                    with_end(&p.split_at(tp).0, x),
+                    with_start(&q.split_at(tq).1, x),
+                ),
                 None => {
                     let x = mitre(p.end(), p.end_tangent(), q.start(), q.start_tangent(), 0.0);
                     (with_end(&p, x), with_start(&q, x))
@@ -1034,7 +1407,8 @@ fn offset_segments(lp: &Loop2, d: f64) -> Result<Vec<Option<Seg2>>> {
         let mut more = false;
         for &i in &kept {
             // A line that turned around has been swallowed by its neighbours.
-            if let (Some(Seg2::Line { a: s0, b: s1 }), Some(Some(Seg2::Line { a, b }))) = (lp.segs.get(i), pieces.get(i))
+            if let (Some(Seg2::Line { a: s0, b: s1 }), Some(Some(Seg2::Line { a, b }))) =
+                (lp.segs.get(i), pieces.get(i))
                 && (*b - *a).dot(*s1 - *s0) <= 0.0
                 && let Some(g) = gone.get_mut(i)
             {
@@ -1046,7 +1420,9 @@ fn offset_segments(lp: &Loop2, d: f64) -> Result<Vec<Option<Seg2>>> {
             break pieces;
         }
     };
-    let out = Loop2 { segs: pieces.iter().flatten().copied().collect() };
+    let out = Loop2 {
+        segs: pieces.iter().flatten().copied().collect(),
+    };
     if out.signed_area().signum() != lp.signed_area().signum() || out.signed_area().abs() < 1e-9 {
         return Err(closes());
     }
@@ -1064,8 +1440,15 @@ fn offset_segments(lp: &Loop2, d: f64) -> Result<Vec<Option<Seg2>>> {
 fn meet(p: &Seg2, q: &Seg2) -> Option<(f64, f64, Vec2)> {
     const SAMPLES: usize = MEET_SAMPLES;
     let samples = |s: &Seg2| -> Vec<(f64, Vec2)> {
-        let n = if matches!(s, Seg2::Line { .. }) { 1 } else { SAMPLES };
-        (0..=n).map(|k| k as f64 / n as f64).map(|t| (t, s.point_at(t))).collect()
+        let n = if matches!(s, Seg2::Line { .. }) {
+            1
+        } else {
+            SAMPLES
+        };
+        (0..=n)
+            .map(|k| k as f64 / n as f64)
+            .map(|t| (t, s.point_at(t)))
+            .collect()
     };
     let (sp, sq) = (samples(p), samples(q));
     let mut best: Option<(f64, f64)> = None;
@@ -1109,7 +1492,8 @@ fn with_end(s: &Seg2, x: Vec2) -> Seg2 {
         Seg2::Conic { a, apex, w, .. } => Seg2::Conic { a, apex, b: x, w },
         Seg2::Bezier { n, p } => {
             let mut q = p;
-            if let Some(last) = q.get_mut((n as usize).clamp(1, solidcraft_geom::MAX_BEZIER_DEGREE)) {
+            if let Some(last) = q.get_mut((n as usize).clamp(1, solidcraft_geom::MAX_BEZIER_DEGREE))
+            {
                 *last = x;
             }
             Seg2::Bezier { n, p: q }
@@ -1199,7 +1583,10 @@ fn offset_crosses(loops: &[Vec<Option<Seg2>>], tol: f64) -> Option<bool> {
 /// segment's two offsets, through straight edges shared with its neighbours; a line swallowed
 /// at one level makes a flat triangle up to where its neighbours meet. `numbers`: the profile
 /// segments under each segment.
-fn taper_loop(levels: &[(Plane, &[Option<Seg2>])], numbers: impl Fn(usize) -> Vec<usize>) -> Result<(Vec<Side>, mt::Wire, mt::Wire)> {
+fn taper_loop(
+    levels: &[(Plane, &[Option<Seg2>])],
+    numbers: impl Fn(usize) -> Vec<usize>,
+) -> Result<(Vec<Side>, mt::Wire, mt::Wire)> {
     let bad = || KernelError::Failed("taper: profile loop".into());
     let n = levels.first().map_or(0, |(_, segs)| segs.len());
     if levels.len() < 2 || levels.iter().any(|(_, segs)| segs.len() != n) {
@@ -1211,30 +1598,61 @@ fn taper_loop(levels: &[(Plane, &[Option<Seg2>])], numbers: impl Fn(usize) -> Ve
     let built: Vec<Level> = levels
         .iter()
         .map(|(plane, segs)| {
-            let own: Vec<Option<mt::Vertex>> = segs.iter().map(|s| s.map(|s| builder::vertex(p3(plane.to_world(s.start()))))).collect();
-            let v: Vec<mt::Vertex> =
-                (0..n).map(|i| (0..n).find_map(|k| own.get((i + k) % n).cloned().flatten()).ok_or_else(bad)).collect::<Result<_>>()?;
-            let edges = (0..n)
-                .map(|i| match (segs.get(i).copied().flatten(), v.get(i), v.get((i + 1) % n)) {
-                    (Some(s), Some(a), Some(b)) => seg_edges(plane, &s, a, b).map(Some),
-                    _ => Ok(None),
+            let own: Vec<Option<mt::Vertex>> = segs
+                .iter()
+                .map(|s| s.map(|s| builder::vertex(p3(plane.to_world(s.start())))))
+                .collect();
+            let v: Vec<mt::Vertex> = (0..n)
+                .map(|i| {
+                    (0..n)
+                        .find_map(|k| own.get((i + k) % n).cloned().flatten())
+                        .ok_or_else(bad)
                 })
+                .collect::<Result<_>>()?;
+            let edges = (0..n)
+                .map(
+                    |i| match (segs.get(i).copied().flatten(), v.get(i), v.get((i + 1) % n)) {
+                        (Some(s), Some(a), Some(b)) => seg_edges(plane, &s, a, b).map(Some),
+                        _ => Ok(None),
+                    },
+                )
                 .collect::<Result<_>>()?;
             Ok((v, edges))
         })
         .collect::<Result<_>>()?;
-    let mut rulings: std::collections::HashMap<(mt::VertexID, mt::VertexID), mt::Edge> = std::collections::HashMap::new();
-    let mut ruling = |a: &mt::Vertex, b: &mt::Vertex| rulings.entry((a.id(), b.id())).or_insert_with(|| builder::line(a, b)).clone();
-    let flat = |wire: mt::Wire| builder::try_attach_plane(&[wire]).map_err(|e| KernelError::Failed(format!("taper sides: {e}")));
+    let mut rulings: std::collections::HashMap<(mt::VertexID, mt::VertexID), mt::Edge> =
+        std::collections::HashMap::new();
+    let mut ruling = |a: &mt::Vertex, b: &mt::Vertex| {
+        rulings
+            .entry((a.id(), b.id()))
+            .or_insert_with(|| builder::line(a, b))
+            .clone()
+    };
+    let flat = |wire: mt::Wire| {
+        builder::try_attach_plane(&[wire])
+            .map_err(|e| KernelError::Failed(format!("taper sides: {e}")))
+    };
     let mut sides = Vec::new();
     for (((bv, bottom), (tv, top)), (low_segs, high_segs)) in
-        built.iter().zip(built.iter().skip(1)).zip(levels.iter().map(|(_, s)| s).zip(levels.iter().skip(1).map(|(_, s)| s)))
+        built.iter().zip(built.iter().skip(1)).zip(
+            levels
+                .iter()
+                .map(|(_, s)| s)
+                .zip(levels.iter().skip(1).map(|(_, s)| s)),
+        )
     {
         for i in 0..n {
             let j = (i + 1) % n;
-            let (Some(b0), Some(b1), Some(t0), Some(t1)) = (bv.get(i), bv.get(j), tv.get(i), tv.get(j)) else { return Err(bad()) };
+            let (Some(b0), Some(b1), Some(t0), Some(t1)) =
+                (bv.get(i), bv.get(j), tv.get(i), tv.get(j))
+            else {
+                return Err(bad());
+            };
             let prov = Some(record::profile(&numbers(i)));
-            match (bottom.get(i).and_then(Option::as_ref), top.get(i).and_then(Option::as_ref)) {
+            match (
+                bottom.get(i).and_then(Option::as_ref),
+                top.get(i).and_then(Option::as_ref),
+            ) {
                 (Some(low), Some(high)) => {
                     if low.len() != high.len() {
                         return Err(bad());
@@ -1242,39 +1660,86 @@ fn taper_loop(levels: &[(Plane, &[Option<Seg2>])], numbers: impl Fn(usize) -> Ve
                     // A line and its moved copy run side by side: their side is a plane, kept
                     // one (a flat side the booleans meet exactly, however slight the taper).
                     let lines = matches!(
-                        (low_segs.get(i).copied().flatten(), high_segs.get(i).copied().flatten()),
+                        (
+                            low_segs.get(i).copied().flatten(),
+                            high_segs.get(i).copied().flatten()
+                        ),
                         (Some(Seg2::Line { .. }), Some(Seg2::Line { .. }))
                     );
                     for (e, t) in low.iter().zip(high) {
-                        let wire: mt::Wire = vec![e.clone(), ruling(e.back(), t.back()), t.inverse(), ruling(e.front(), t.front()).inverse()].into();
+                        let wire: mt::Wire = vec![
+                            e.clone(),
+                            ruling(e.back(), t.back()),
+                            t.inverse(),
+                            ruling(e.front(), t.front()).inverse(),
+                        ]
+                        .into();
                         if lines {
                             sides.push((flat(wire)?, prov.clone()));
                             continue;
                         }
-                        let surface = mt::BSplineSurface::homotopy(e.oriented_curve().lift_up(), t.oriented_curve().lift_up());
-                        sides.push((mt::Face::new(vec![wire], mt::Surface::NurbsSurface(mt::NurbsSurface::new(surface))), prov.clone()));
+                        let surface = mt::BSplineSurface::homotopy(
+                            e.oriented_curve().lift_up(),
+                            t.oriented_curve().lift_up(),
+                        );
+                        sides.push((
+                            mt::Face::new(
+                                vec![wire],
+                                mt::Surface::NurbsSurface(mt::NurbsSurface::new(surface)),
+                            ),
+                            prov.clone(),
+                        ));
                     }
                 }
                 (Some(low), None) => {
                     let [e] = &low[..] else { return Err(bad()) };
-                    sides.push((flat(vec![e.clone(), ruling(e.back(), t1), ruling(e.front(), t0).inverse()].into())?, prov));
+                    sides.push((
+                        flat(
+                            vec![
+                                e.clone(),
+                                ruling(e.back(), t1),
+                                ruling(e.front(), t0).inverse(),
+                            ]
+                            .into(),
+                        )?,
+                        prov,
+                    ));
                 }
                 (None, Some(high)) => {
                     let [t] = &high[..] else { return Err(bad()) };
-                    sides.push((flat(vec![ruling(b1, t.back()), t.inverse(), ruling(b0, t.front()).inverse()].into())?, prov));
+                    sides.push((
+                        flat(
+                            vec![
+                                ruling(b1, t.back()),
+                                t.inverse(),
+                                ruling(b0, t.front()).inverse(),
+                            ]
+                            .into(),
+                        )?,
+                        prov,
+                    ));
                 }
                 (None, None) => {}
             }
         }
     }
-    let wire =
-        |level: Option<&Level>| -> mt::Wire { level.map(|(_, edges)| edges.iter().flatten().flatten().cloned().collect()).unwrap_or_default() };
+    let wire = |level: Option<&Level>| -> mt::Wire {
+        level
+            .map(|(_, edges)| edges.iter().flatten().flatten().cloned().collect())
+            .unwrap_or_default()
+    };
     Ok((sides, wire(built.first()), wire(built.last())))
 }
 
 /// Extrude one region by `length` along `dir_sign` × the plane normal with a taper angle
 /// (radians; positive grows the profile).
-pub fn extrude_tapered(plane: &Plane, region: &Region2, length: f64, dir_sign: f64, taper: f64) -> Result<Body> {
+pub fn extrude_tapered(
+    plane: &Plane,
+    region: &Region2,
+    length: f64,
+    dir_sign: f64,
+    taper: f64,
+) -> Result<Body> {
     extrude_tapered_between(plane, region, 0.0, length, 0.0, dir_sign, taper)
 }
 
@@ -1284,8 +1749,21 @@ pub fn extrude_tapered(plane: &Plane, region: &Region2, length: f64, dir_sign: f
 /// grown by the taper. With a `foot` (a height, less than `to - from`), the sides stand
 /// straight for that height above `from` and only then slope, up to the same top: a face the
 /// solid stands on can then be pushed into the body it joins, as a prism's can.
-pub fn extrude_tapered_between(plane: &Plane, region: &Region2, from: f64, to: f64, foot: f64, dir_sign: f64, taper: f64) -> Result<Body> {
-    let (from, to, foot, taper) = (finite(from, "start")?, finite(to, "distance")?, finite(foot, "foot")?, finite(taper, "taper")?);
+pub fn extrude_tapered_between(
+    plane: &Plane,
+    region: &Region2,
+    from: f64,
+    to: f64,
+    foot: f64,
+    dir_sign: f64,
+    taper: f64,
+) -> Result<Body> {
+    let (from, to, foot, taper) = (
+        finite(from, "start")?,
+        finite(to, "distance")?,
+        finite(foot, "foot")?,
+        finite(taper, "taper")?,
+    );
     if to - from <= 1e-6 {
         return Err(KernelError::Invalid("extrude distance is zero".into()));
     }
@@ -1293,7 +1771,9 @@ pub fn extrude_tapered_between(plane: &Plane, region: &Region2, from: f64, to: f
         return Err(KernelError::Invalid(format!("taper foot = {foot}")));
     }
     if taper.abs() >= std::f64::consts::FRAC_PI_2 - 1e-3 {
-        return Err(KernelError::Invalid("taper must be between −90° and 90°".into()));
+        return Err(KernelError::Invalid(
+            "taper must be between −90° and 90°".into(),
+        ));
     }
     region_ok(region)?;
     let (t, sign) = (taper.tan(), dir_sign.signum());
@@ -1301,8 +1781,16 @@ pub fn extrude_tapered_between(plane: &Plane, region: &Region2, from: f64, to: f
     // A side drawn in collinear pieces slopes as one face over all of them, as a straight
     // extrude's does (#1788).
     let loops0 = oriented(region)?.map_loops(|l| l.merged_lines(continues_straight));
-    let split: Vec<(Loop2, Vec<usize>)> = loops0.loops().map(|l| offset_splits(&l.lp, from.abs().max(to.abs()) * t)).collect();
-    let ends = |h: f64| split.iter().map(|(lp, _)| offset_loop(lp, h * t)).collect::<Result<Vec<_>>>();
+    let split: Vec<(Loop2, Vec<usize>)> = loops0
+        .loops()
+        .map(|l| offset_splits(&l.lp, from.abs().max(to.abs()) * t))
+        .collect();
+    let ends = |h: f64| {
+        split
+            .iter()
+            .map(|(lp, _)| offset_loop(lp, h * t))
+            .collect::<Result<Vec<_>>>()
+    };
     let (bottoms, tops) = (ends(from)?, ends(to)?);
     // Polylines within a small part of the larger offset of it.
     let tol = (from.abs().max(to.abs()) * t.abs() * 0.02).max(1e-6);
@@ -1330,17 +1818,26 @@ pub fn extrude_tapered_between(plane: &Plane, region: &Region2, from: f64, to: f
                 levels.push((plane.offset((from + foot) * sign), &b[..]));
             }
             levels.push((top_plane, &t[..]));
-            let (s, below, above) = taper_loop(&levels, |i| origin.get(i).map(|&k| l.numbers(k).to_vec()).unwrap_or_default())?;
+            let (s, below, above) = taper_loop(&levels, |i| {
+                origin
+                    .get(i)
+                    .map(|&k| l.numbers(k).to_vec())
+                    .unwrap_or_default()
+            })?;
             sides.extend(s);
             w0.push(below);
             w1.push(above);
         }
         let (faces, prov): (Vec<mt::Face>, Vec<Option<FaceProv>>) = sides.into_iter().unzip();
         // The sides, then the bottom and top as pushed below.
-        let history: Option<Vec<FaceProv>> = prov.into_iter().chain([Some(record::cap(false)), Some(record::cap(true))]).collect();
+        let history: Option<Vec<FaceProv>> = prov
+            .into_iter()
+            .chain([Some(record::cap(false)), Some(record::cap(true))])
+            .collect();
         let bottom = builder::try_attach_plane(&w0.iter().map(|w| w.inverse()).collect::<Vec<_>>())
             .map_err(|e| KernelError::Failed(format!("taper bottom: {e}")))?;
-        let top = builder::try_attach_plane(&w1).map_err(|e| KernelError::Failed(format!("taper top: {e}")))?;
+        let top = builder::try_attach_plane(&w1)
+            .map_err(|e| KernelError::Failed(format!("taper top: {e}")))?;
         let mut tries: Vec<(mt::Face, mt::Face)> = vec![(bottom.clone(), top.clone())];
         tries.push((bottom.inverse(), top.inverse()));
         let mut last = String::new();
@@ -1366,25 +1863,43 @@ fn half_disc(lp: &Loop2, axis_origin: Vec2, d: Vec2) -> Option<(Vec2, f64)> {
     for s in &lp.segs {
         match *s {
             Seg2::Line { a, b } if on_axis(a) && on_axis(b) => {}
-            Seg2::Arc { center, radius, sweep, .. } if on_axis(center) => arcs.push((center, radius, sweep)),
+            Seg2::Arc {
+                center,
+                radius,
+                sweep,
+                ..
+            } if on_axis(center) => arcs.push((center, radius, sweep)),
             _ => return None,
         }
     }
     let (c, r, _) = *arcs.first()?;
     let total: f64 = arcs.iter().map(|a| a.2.abs()).sum();
-    let same = arcs.iter().all(|(c2, r2, _)| c2.dist(c) < 1e-7 * (1.0 + r) && (r2 - r).abs() < 1e-7 * (1.0 + r));
+    let same = arcs
+        .iter()
+        .all(|(c2, r2, _)| c2.dist(c) < 1e-7 * (1.0 + r) && (r2 - r).abs() < 1e-7 * (1.0 + r));
     (same && (total - std::f64::consts::PI).abs() < 1e-6).then_some((c, r))
 }
 
 /// A full turn of a loop with edges on the axis, built without the zero-area faces truck sweeps
 /// from them (booleans can't handle those). `None` when no builder here takes the loop.
-fn full_turn_on_axis(plane: &Plane, nl: &NumberedLoop, axis_origin: Vec2, d: Vec2, angle: f64) -> Result<Option<Body>> {
+fn full_turn_on_axis(
+    plane: &Plane,
+    nl: &NumberedLoop,
+    axis_origin: Vec2,
+    d: Vec2,
+    angle: f64,
+) -> Result<Option<Body>> {
     let lp = &nl.lp;
     // A half disc on the axis revolved fully is a sphere: build it without poles. Every
     // patch is swept from the half disc's arcs.
     if let Some((c, rad)) = half_disc(lp, axis_origin, d) {
-        let arcs: Vec<usize> =
-            lp.segs.iter().enumerate().filter(|(_, s)| matches!(s, Seg2::Arc { .. })).flat_map(|(i, _)| nl.numbers(i).to_vec()).collect();
+        let arcs: Vec<usize> = lp
+            .segs
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| matches!(s, Seg2::Arc { .. }))
+            .flat_map(|(i, _)| nl.numbers(i).to_vec())
+            .collect();
         return sphere_solid(plane.to_world(c), rad, [Vec3::X, Vec3::Y, Vec3::Z], &arcs).map(Some);
     }
     // A full turn of a profile that comes back to the axis along a curve (a half slot about
@@ -1408,21 +1923,54 @@ fn full_turn_on_axis(plane: &Plane, nl: &NumberedLoop, axis_origin: Vec2, d: Vec
     // there failed (#451).
     let on_axis = |s: &Seg2| matches!(*s, Seg2::Line { a, b } if d.cross(a - axis_origin).abs() < 1e-9 && d.cross(b - axis_origin).abs() < 1e-9);
     let n = lp.segs.len();
-    let axis_segs: Vec<usize> = (0..n).filter(|i| lp.segs.get(*i).is_some_and(on_axis)).collect();
-    let [k0, _, ..] = axis_segs[..] else { return Ok(None) };
+    let axis_segs: Vec<usize> = (0..n)
+        .filter(|i| lp.segs.get(*i).is_some_and(on_axis))
+        .collect();
+    let [k0, _, ..] = axis_segs[..] else {
+        return Ok(None);
+    };
     let mut parts = Vec::new();
     for (i, &k) in axis_segs.iter().enumerate() {
-        let run: Vec<usize> = (k + 1..axis_segs.get(i + 1).copied().unwrap_or(k0 + n)).map(|j| j % n).collect();
-        let mut segs: Vec<Seg2> = run.iter().filter_map(|j| lp.segs.get(*j).copied()).collect();
-        let (Some(first), Some(last)) = (segs.first(), segs.last()) else { return Ok(None) };
-        segs.push(Seg2::Line { a: last.end(), b: first.start() });
-        let sub = NumberedLoop { lp: Loop2 { segs }, from: run.iter().map(|j| nl.numbers(*j).to_vec()).chain([Vec::new()]).collect() };
+        let run: Vec<usize> = (k + 1..axis_segs.get(i + 1).copied().unwrap_or(k0 + n))
+            .map(|j| j % n)
+            .collect();
+        let mut segs: Vec<Seg2> = run
+            .iter()
+            .filter_map(|j| lp.segs.get(*j).copied())
+            .collect();
+        let (Some(first), Some(last)) = (segs.first(), segs.last()) else {
+            return Ok(None);
+        };
+        segs.push(Seg2::Line {
+            a: last.end(),
+            b: first.start(),
+        });
+        let sub = NumberedLoop {
+            lp: Loop2 { segs },
+            from: run
+                .iter()
+                .map(|j| nl.numbers(*j).to_vec())
+                .chain([Vec::new()])
+                .collect(),
+        };
         let void = sub.lp.is_ccw() != lp.is_ccw();
-        let Some(b) = full_turn_on_axis(plane, &if void { sub.reversed() } else { sub }, axis_origin, d, angle)? else { return Ok(None) };
+        let Some(b) = full_turn_on_axis(
+            plane,
+            &if void { sub.reversed() } else { sub },
+            axis_origin,
+            d,
+            angle,
+        )?
+        else {
+            return Ok(None);
+        };
         parts.push((b, void));
     }
-    let faces: Option<Vec<FaceProv>> =
-        parts.iter().map(|(b, _)| b.history().map(|h| h.faces.clone())).collect::<Option<Vec<_>>>().map(|f| f.concat());
+    let faces: Option<Vec<FaceProv>> = parts
+        .iter()
+        .map(|(b, _)| b.history().map(|h| h.faces.clone()))
+        .collect::<Option<Vec<_>>>()
+        .map(|f| f.concat());
     let solid = guard("revolve", || {
         let mut shells = Vec::new();
         for (b, void) in &parts {
@@ -1443,10 +1991,17 @@ fn full_turn_on_axis(plane: &Plane, nl: &NumberedLoop, axis_origin: Vec2, d: Vec
 fn pole_at_end(lp: &Loop2, axis_origin: Vec2, d: Vec2) -> bool {
     let on_axis = |p: Vec2| d.cross(p - axis_origin).abs() < 1e-9;
     let n = lp.segs.len();
-    let axis_segs: Vec<usize> =
-        (0..n).filter(|i| lp.segs.get(*i).is_some_and(|s| matches!(s, Seg2::Line { a, b } if on_axis(*a) && on_axis(*b)))).collect();
+    let axis_segs: Vec<usize> = (0..n)
+        .filter(|i| {
+            lp.segs
+                .get(*i)
+                .is_some_and(|s| matches!(s, Seg2::Line { a, b } if on_axis(*a) && on_axis(*b)))
+        })
+        .collect();
     let [k] = axis_segs[..] else { return false };
-    lp.segs.get((k + n - 1) % n).is_some_and(|s| !on_axis(s.start()) && !matches!(s, Seg2::Line { .. }))
+    lp.segs
+        .get((k + n - 1) % n)
+        .is_some_and(|s| !on_axis(s.start()) && !matches!(s, Seg2::Line { .. }))
 }
 
 /// The edge from `a` to `b` along the profile segment `sg` (in `plane`), for a revolve's sweep.
@@ -1455,7 +2010,13 @@ fn pole_at_end(lp: &Loop2, axis_origin: Vec2, d: Vec2) -> bool {
 /// reads a point on its axis at the start of its curve with the angle of the point before it,
 /// but one at the end with an angle of 2π when it has no hint, past a part turn's span: the face
 /// came out as another region (#1853).
-fn swept_edge(plane: &Plane, sg: &Seg2, a: &mt::Vertex, b: &mt::Vertex, ends_on_axis: bool) -> mt::Edge {
+fn swept_edge(
+    plane: &Plane,
+    sg: &Seg2,
+    a: &mt::Vertex,
+    b: &mt::Vertex,
+    ends_on_axis: bool,
+) -> mt::Edge {
     if ends_on_axis {
         return swept_edge(plane, &sg.reversed(), b, a, false).inverse();
     }
@@ -1476,40 +2037,73 @@ const FULL_TURN_START: f64 = 0.4142;
 /// turn at most each. A partial turn is closed by two caps (the profile at the start and at the
 /// end), which share the axis edge; a full turn ends where it started. `None` when the loop
 /// isn't like that.
-fn revolve_on_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Vec2, d: Vec2, angle: f64) -> Result<Option<Body>> {
-    use mt::{BoundedCurve, ParametricCurve, ParametricSurface3D, SearchNearestParameter, Transformed};
+fn revolve_on_axis(
+    plane: &Plane,
+    numbered: &NumberedLoop,
+    axis_origin: Vec2,
+    d: Vec2,
+    angle: f64,
+) -> Result<Option<Body>> {
+    use mt::{
+        BoundedCurve, ParametricCurve, ParametricSurface3D, SearchNearestParameter, Transformed,
+    };
     let lp = &numbered.lp;
     let on_axis = |p: Vec2| d.cross(p - axis_origin).abs() < 1e-9;
     let n = lp.segs.len();
-    let axis_segs: Vec<usize> =
-        (0..n).filter(|i| lp.segs.get(*i).is_some_and(|s| matches!(s, Seg2::Line { a, b } if on_axis(*a) && on_axis(*b)))).collect();
+    let axis_segs: Vec<usize> = (0..n)
+        .filter(|i| {
+            lp.segs
+                .get(*i)
+                .is_some_and(|s| matches!(s, Seg2::Line { a, b } if on_axis(*a) && on_axis(*b)))
+        })
+        .collect();
     let [k] = axis_segs[..] else { return Ok(None) };
     // The open chain after the axis segment, back around to it: only its ends on the axis.
-    let chain: Vec<Seg2> = (1..n).filter_map(|j| lp.segs.get((k + j) % n).copied()).collect();
-    if chain.is_empty() || chain.iter().skip(1).any(|s| on_axis(s.start())) || chain.iter().any(|s| on_axis(s.mid())) {
+    let chain: Vec<Seg2> = (1..n)
+        .filter_map(|j| lp.segs.get((k + j) % n).copied())
+        .collect();
+    if chain.is_empty()
+        || chain.iter().skip(1).any(|s| on_axis(s.start()))
+        || chain.iter().any(|s| on_axis(s.mid()))
+    {
         return Ok(None);
     }
     let full = angle.abs() >= std::f64::consts::TAU - 1e-9;
     // Faces of a third of a turn at most, as truck sweeps a full turn: a boolean could not
     // intersect a half turn's faces and the half circles bounding them (a half slot turned half a
     // turn into a plate, #1853), and a sphere's face needs room for its poles (below).
-    let pieces = (angle.abs() / (std::f64::consts::TAU / 3.0) - 1e-9).ceil().max(1.0) as usize;
+    let pieces = (angle.abs() / (std::f64::consts::TAU / 3.0) - 1e-9)
+        .ceil()
+        .max(1.0) as usize;
     let step = angle / pieces as f64;
     // Built with the axis through the world origin, then moved into place.
     let shift = plane.to_world(axis_origin);
-    let local = Plane { origin: plane.origin - shift, ..*plane };
+    let local = Plane {
+        origin: plane.origin - shift,
+        ..*plane
+    };
     let plane = &local;
     let axis = plane.dir_to_world(d);
     let turned = |by: f64| mt::Matrix4::from_axis_angle(v3(axis), mt::Rad(by));
-    let turn = |m: &mt::Matrix4, p: Vec3| from_p3(mt::EuclideanSpace::from_vec((m * p3(p).to_homogeneous()).truncate()));
+    let turn = |m: &mt::Matrix4, p: Vec3| {
+        from_p3(mt::EuclideanSpace::from_vec(
+            (m * p3(p).to_homogeneous()).truncate(),
+        ))
+    };
     guard("revolve", || {
         let fail = |m: &str| KernelError::Failed(format!("revolve: {m}"));
-        let pts: Vec<Vec3> = chain.iter().map(|s| plane.to_world(s.start())).chain(chain.last().map(|s| plane.to_world(s.end()))).collect();
+        let pts: Vec<Vec3> = chain
+            .iter()
+            .map(|s| plane.to_world(s.start()))
+            .chain(chain.last().map(|s| plane.to_world(s.end())))
+            .collect();
         let last = pts.len() - 1;
         let pv: Vec<mt::Vertex> = pts.iter().map(|p| builder::vertex(p3(*p))).collect();
         let mut e: Vec<mt::Edge> = Vec::new();
         for (i, sg) in chain.iter().enumerate() {
-            let (Some(a), Some(b)) = (pv.get(i), pv.get(i + 1)) else { return Err(fail("chain")) };
+            let (Some(a), Some(b)) = (pv.get(i), pv.get(i + 1)) else {
+                return Err(fail("chain"));
+            };
             e.push(swept_edge(plane, sg, a, b, on_axis(sg.end())));
         }
         // The profile's vertices and edges where each piece starts and ends: turned by the step,
@@ -1534,7 +2128,9 @@ fn revolve_on_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Vec2, d:
                 .enumerate()
                 .map(|(i, p)| {
                     if i == 0 || i == last {
-                        pv.get(i).cloned().unwrap_or_else(|| builder::vertex(p3(*p)))
+                        pv.get(i)
+                            .cloned()
+                            .unwrap_or_else(|| builder::vertex(p3(*p)))
                     } else {
                         builder::vertex(p3(turn(&rot, *p)))
                     }
@@ -1542,9 +2138,15 @@ fn revolve_on_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Vec2, d:
                 .collect();
             let mut er: Vec<mt::Edge> = Vec::new();
             for (i, edge) in e.iter().enumerate() {
-                let (Some(qa), Some(qb)) = (qv.get(i), qv.get(i + 1)) else { return Err(fail("chain")) };
+                let (Some(qa), Some(qb)) = (qv.get(i), qv.get(i + 1)) else {
+                    return Err(fail("chain"));
+                };
                 let curve = edge.curve().transformed(rot);
-                er.push(if edge.orientation() { mt::Edge::new(qa, qb, curve) } else { mt::Edge::new(qb, qa, curve).inverse() });
+                er.push(if edge.orientation() {
+                    mt::Edge::new(qa, qb, curve)
+                } else {
+                    mt::Edge::new(qb, qa, curve).inverse()
+                });
             }
             levels.push((qv, er));
         }
@@ -1552,18 +2154,24 @@ fn revolve_on_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Vec2, d:
         // profile segment the edge was built from.
         let mut faces: Vec<(mt::Face, FaceProv)> = Vec::new();
         for (j, piece) in levels.windows(2).enumerate() {
-            let [(pv, e), (qv, er)] = piece else { return Err(fail("pieces")) };
+            let [(pv, e), (qv, er)] = piece else {
+                return Err(fail("pieces"));
+            };
             let half = turned(start + step * (j as f64 + 0.5));
             // Arcs swept by the vertices off the axis.
             let mut arcs: Vec<Option<mt::Edge>> = vec![None; pts.len()];
             for i in 1..last {
-                let (Some(a), Some(b), Some(p)) = (pv.get(i), qv.get(i), pts.get(i)) else { continue };
+                let (Some(a), Some(b), Some(p)) = (pv.get(i), qv.get(i), pts.get(i)) else {
+                    continue;
+                };
                 if let Some(slot) = arcs.get_mut(i) {
                     *slot = Some(builder::circle_arc(a, b, p3(turn(&half, *p))));
                 }
             }
             for (i, sg) in chain.iter().enumerate() {
-                let (Some(ei), Some(eri)) = (e.get(i), er.get(i)) else { return Err(fail("edges")) };
+                let (Some(ei), Some(eri)) = (e.get(i), er.get(i)) else {
+                    return Err(fail("edges"));
+                };
                 let mut ws: Vec<mt::Edge> = vec![ei.clone()];
                 if let Some(Some(c)) = arcs.get(i + 1) {
                     ws.push(c.clone());
@@ -1583,7 +2191,11 @@ fn revolve_on_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Vec2, d:
                     // points (and a pole without a hint) read as 0, the far side, and the face
                     // meshed and intersected as the wrong region (#1853). The face is turned
                     // round instead.
-                    let (dir, by) = if step < 0.0 { (-axis, -step) } else { (axis, step) };
+                    let (dir, by) = if step < 0.0 {
+                        (-axis, -step)
+                    } else {
+                        (axis, step)
+                    };
                     let surface = match *sg {
                         // An arc about a centre on the axis that reaches it sweeps part of a sphere
                         // with its pole there, and a boolean can't follow an intersection into a
@@ -1592,25 +2204,40 @@ fn revolve_on_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Vec2, d:
                         // square to the revolve's and to the face's middle, as `sphere_solid`'s
                         // patches do: its poles are a quarter turn from that middle, past the
                         // face's third of a turn, and its seam runs round the back.
-                        Seg2::Arc { center, radius, .. } if on_axis(center) && (on_axis(sg.start()) || on_axis(sg.end())) => {
+                        Seg2::Arc { center, radius, .. }
+                            if on_axis(center) && (on_axis(sg.start()) || on_axis(sg.end())) =>
+                        {
                             let c = plane.to_world(center);
                             let out = turn(&half, plane.to_world(sg.mid())) - c;
-                            let out = (out - axis * out.dot(axis)).normalized().ok_or_else(|| fail("sphere"))?;
+                            let out = (out - axis * out.dot(axis))
+                                .normalized()
+                                .ok_or_else(|| fail("sphere"))?;
                             let pole = axis.cross(out);
                             let meridian = builder::circle_arc(
                                 &builder::vertex(p3(c + pole * radius)),
                                 &builder::vertex(p3(c - pole * radius)),
                                 p3(c - out * radius),
                             );
-                            mt::Surface::RevolutedCurve(mt::Processor::new(mt::RevolutedCurve::by_revolution(
-                                meridian.oriented_curve(),
-                                p3(c),
-                                v3(pole),
-                            )))
+                            mt::Surface::RevolutedCurve(mt::Processor::new(
+                                mt::RevolutedCurve::by_revolution(
+                                    meridian.oriented_curve(),
+                                    p3(c),
+                                    v3(pole),
+                                ),
+                            ))
                         }
                         _ => {
-                            let template = builder::rsweep(ei, mt::Point3::new(0.0, 0.0, 0.0), v3(dir), mt::Rad(by));
-                            template.face_iter().next().map(|f| f.surface()).ok_or_else(|| fail("swept face"))?
+                            let template = builder::rsweep(
+                                ei,
+                                mt::Point3::new(0.0, 0.0, 0.0),
+                                v3(dir),
+                                mt::Rad(by),
+                            );
+                            template
+                                .face_iter()
+                                .next()
+                                .map(|f| f.surface())
+                                .ok_or_else(|| fail("swept face"))?
                         }
                     };
                     // The loop's turning (Newell) against the surface normal halfway round.
@@ -1619,16 +2246,23 @@ fn revolve_on_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Vec2, d:
                         .flat_map(|ed| {
                             let c = ed.oriented_curve();
                             let (t0, t1) = c.range_tuple();
-                            (0..8).map(move |j| from_p3(c.subs(t0 + (t1 - t0) * j as f64 / 8.0))).collect::<Vec<_>>()
+                            (0..8)
+                                .map(move |j| from_p3(c.subs(t0 + (t1 - t0) * j as f64 / 8.0)))
+                                .collect::<Vec<_>>()
                         })
                         .collect();
                     let nw = poly.area_vector();
                     let probe = turn(&half, plane.to_world(sg.mid()));
-                    let sn = surface.search_nearest_parameter(p3(probe), None, 100).map(|(u, v)| surface.normal(u, v));
+                    let sn = surface
+                        .search_nearest_parameter(p3(probe), None, 100)
+                        .map(|(u, v)| surface.normal(u, v));
                     if sn.is_some_and(|m| nw.dot(Vec3::new(m.x, m.y, m.z)) < 0.0) {
-                        mt::Face::try_new(vec![wire.inverse()], surface).map_err(|er| fail(&er.to_string()))?.inverse()
+                        mt::Face::try_new(vec![wire.inverse()], surface)
+                            .map_err(|er| fail(&er.to_string()))?
+                            .inverse()
                     } else {
-                        mt::Face::try_new(vec![wire], surface).map_err(|er| fail(&er.to_string()))?
+                        mt::Face::try_new(vec![wire], surface)
+                            .map_err(|er| fail(&er.to_string()))?
                     }
                 };
                 faces.push((f, record::profile(numbered.numbers((k + 1 + i) % n))));
@@ -1636,25 +2270,54 @@ fn revolve_on_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Vec2, d:
         }
         let (faces, mut history): (Vec<mt::Face>, Vec<FaceProv>) = faces.into_iter().unzip();
         let close = |solid: Solid, history: Vec<FaceProv>| {
-            let solid = if shift.len() > 0.0 { builder::translated(&solid, v3(shift)) } else { solid };
+            let solid = if shift.len() > 0.0 {
+                builder::translated(&solid, v3(shift))
+            } else {
+                solid
+            };
             record::attach(Body::new(solid)?, &[], Some(history), Default::default()).map(Some)
         };
         if full {
-            return close(Solid::try_new(vec![faces.into()]).map_err(|er| fail(&er.to_string()))?, history);
+            return close(
+                Solid::try_new(vec![faces.into()]).map_err(|er| fail(&er.to_string()))?,
+                history,
+            );
         }
         // Caps: the profile at the start and at the end, sharing the axis edge.
-        let ((Some(a0), Some(an)), Some((_, er))) = ((pv.first(), pv.get(last)), levels.last()) else { return Err(fail("ends")) };
+        let ((Some(a0), Some(an)), Some((_, er))) = ((pv.first(), pv.get(last)), levels.last())
+        else {
+            return Err(fail("ends"));
+        };
         let axis_edge = builder::line(an, a0);
-        let start: mt::Wire = e.iter().rev().map(|x| x.inverse()).chain(std::iter::once(axis_edge.inverse())).collect::<Vec<_>>().into();
-        let end: mt::Wire = er.iter().cloned().chain(std::iter::once(axis_edge.clone())).collect::<Vec<_>>().into();
+        let start: mt::Wire = e
+            .iter()
+            .rev()
+            .map(|x| x.inverse())
+            .chain(std::iter::once(axis_edge.inverse()))
+            .collect::<Vec<_>>()
+            .into();
+        let end: mt::Wire = er
+            .iter()
+            .cloned()
+            .chain(std::iter::once(axis_edge.clone()))
+            .collect::<Vec<_>>()
+            .into();
         let cs = builder::try_attach_plane(&[start]).map_err(|er| fail(&er.to_string()))?;
         let ce = builder::try_attach_plane(&[end]).map_err(|er| fail(&er.to_string()))?;
         history.extend([record::cap(false), record::cap(true)]);
         let mut last_err = String::new();
         for flip in 0..4 {
             let mut all = faces.clone();
-            all.push(if flip & 1 == 0 { cs.clone() } else { cs.inverse() });
-            all.push(if flip & 2 == 0 { ce.clone() } else { ce.inverse() });
+            all.push(if flip & 1 == 0 {
+                cs.clone()
+            } else {
+                cs.inverse()
+            });
+            all.push(if flip & 2 == 0 {
+                ce.clone()
+            } else {
+                ce.inverse()
+            });
             match Solid::try_new(vec![all.into()]) {
                 Ok(solid) => return close(solid, history),
                 Err(er) => last_err = er.to_string(),
@@ -1664,34 +2327,73 @@ fn revolve_on_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Vec2, d:
     })
 }
 
-fn revolve_touching_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Vec2, d: Vec2) -> Result<Option<Body>> {
+fn revolve_touching_axis(
+    plane: &Plane,
+    numbered: &NumberedLoop,
+    axis_origin: Vec2,
+    d: Vec2,
+) -> Result<Option<Body>> {
     let lp = &numbered.lp;
     let on_axis = |p: Vec2| d.cross(p - axis_origin).abs() < 1e-9;
     let n = lp.segs.len();
-    let axis_segs: Vec<usize> =
-        (0..n).filter(|i| lp.segs.get(*i).is_some_and(|s| matches!(s, Seg2::Line { a, b } if on_axis(*a) && on_axis(*b)))).collect();
+    let axis_segs: Vec<usize> = (0..n)
+        .filter(|i| {
+            lp.segs
+                .get(*i)
+                .is_some_and(|s| matches!(s, Seg2::Line { a, b } if on_axis(*a) && on_axis(*b)))
+        })
+        .collect();
     let [k] = axis_segs[..] else { return Ok(None) };
     // The open chain after the axis segment, back around to it, with the profile segments
     // under each piece.
-    let mut chain: Vec<Seg2> = (1..n).filter_map(|j| lp.segs.get((k + j) % n).copied()).collect();
+    let mut chain: Vec<Seg2> = (1..n)
+        .filter_map(|j| lp.segs.get((k + j) % n).copied())
+        .collect();
     let mut chain_src: Vec<&[usize]> = (1..n).map(|j| numbered.numbers((k + j) % n)).collect();
     // A single arc (a sphere) is split off-centre: a seam on the equator would lie in the very
     // planes other bodies are often cut with.
-    if let [Seg2::Arc { center, radius, start, sweep }] = chain[..] {
+    if let [
+        Seg2::Arc {
+            center,
+            radius,
+            start,
+            sweep,
+        },
+    ] = chain[..]
+    {
         let f = 0.37;
         chain = vec![
-            Seg2::Arc { center, radius, start, sweep: sweep * f },
-            Seg2::Arc { center, radius, start: start + sweep * f, sweep: sweep * (1.0 - f) },
+            Seg2::Arc {
+                center,
+                radius,
+                start,
+                sweep: sweep * f,
+            },
+            Seg2::Arc {
+                center,
+                radius,
+                start: start + sweep * f,
+                sweep: sweep * (1.0 - f),
+            },
         ];
         chain_src = vec![numbered.numbers((k + 1) % n); 2];
     }
-    if chain.is_empty() || chain.iter().skip(1).take(chain.len().saturating_sub(2)).any(|s| on_axis(s.start()) && on_axis(s.end())) {
+    if chain.is_empty()
+        || chain
+            .iter()
+            .skip(1)
+            .take(chain.len().saturating_sub(2))
+            .any(|s| on_axis(s.start()) && on_axis(s.end()))
+    {
         return Ok(None);
     }
     // Built with the axis through the world origin (truck tessellates such cones reliably), then
     // moved into place.
     let shift = plane.to_world(axis_origin);
-    let local = Plane { origin: plane.origin - shift, ..*plane };
+    let local = Plane {
+        origin: plane.origin - shift,
+        ..*plane
+    };
     let plane = &local;
     // Radial lines at the ends become planar caps (no degenerate disc centres).
     let radial = |sg: &Seg2| matches!(*sg, Seg2::Line { a, b } if (b - a).normalized().is_some_and(|u| u.dot(d).abs() < 1e-9));
@@ -1707,7 +2409,9 @@ fn revolve_touching_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Ve
     if mid.last().is_some_and(|l| radial(l) && on_axis(l.end())) {
         mid = mid.get(..mid.len().saturating_sub(1)).unwrap_or(&[]);
         end_cap = mid_src.last().copied();
-        mid_src = mid_src.get(..mid_src.len().saturating_sub(1)).unwrap_or(&[]);
+        mid_src = mid_src
+            .get(..mid_src.len().saturating_sub(1))
+            .unwrap_or(&[]);
     }
     if mid.is_empty() {
         return Ok(None);
@@ -1718,22 +2422,33 @@ fn revolve_touching_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Ve
         let verts: Vec<mt::Vertex> = mid
             .iter()
             .map(|s| builder::vertex(p3(plane.to_world(s.start()))))
-            .chain(mid.last().map(|s| builder::vertex(p3(plane.to_world(s.end())))))
+            .chain(
+                mid.last()
+                    .map(|s| builder::vertex(p3(plane.to_world(s.end())))),
+            )
             .collect();
         let mut edges: Vec<mt::Edge> = Vec::new();
         for (i, s) in mid.iter().enumerate() {
-            let (Some(a), Some(b)) = (verts.get(i), verts.get(i + 1)) else { continue };
+            let (Some(a), Some(b)) = (verts.get(i), verts.get(i + 1)) else {
+                continue;
+            };
             edges.push(match *s {
                 Seg2::Line { .. } => builder::line(a, b),
                 Seg2::Arc { .. } => builder::circle_arc(a, b, p3(plane.to_world(s.mid()))),
-                Seg2::Cubic { .. } | Seg2::Conic { .. } | Seg2::Bezier { .. } => match crate::freeform::edge(plane, s, a, b) {
-                    Some(e) => e,
-                    None => builder::line(a, b),
-                },
+                Seg2::Cubic { .. } | Seg2::Conic { .. } | Seg2::Bezier { .. } => {
+                    match crate::freeform::edge(plane, s, a, b) {
+                        Some(e) => e,
+                        None => builder::line(a, b),
+                    }
+                }
             });
         }
         // Each edge with the profile segments under it, before the wire may be turned round.
-        let seeds: Vec<(mt::EdgeID, Vec<usize>)> = edges.iter().map(|e| e.id()).zip(mid_src.iter().map(|s| s.to_vec())).collect();
+        let seeds: Vec<(mt::EdgeID, Vec<usize>)> = edges
+            .iter()
+            .map(|e| e.id())
+            .zip(mid_src.iter().map(|s| s.to_vec()))
+            .collect();
         let mut w: mt::Wire = edges.into();
         let axis = plane.dir_to_world(d);
         let mut shell = if apex_start || apex_end {
@@ -1743,21 +2458,38 @@ fn revolve_touching_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Ve
             }
             builder::cone(&w, v3(axis), mt::Rad(std::f64::consts::TAU))
         } else {
-            builder::rsweep(&w, p3(plane.to_world(axis_origin)), v3(axis), mt::Rad(std::f64::consts::TAU))
+            builder::rsweep(
+                &w,
+                p3(plane.to_world(axis_origin)),
+                v3(axis),
+                mt::Rad(std::f64::consts::TAU),
+            )
         };
         let sides = shell.len();
         // History. truck sweeps each wire edge round into a column of faces (triangles at an
         // apex, which stays put); each cap is the disc a trimmed radial line sweeps, found by
         // the profile vertex on its rim.
-        let fixed: Vec<mt::VertexID> =
-            [(apex_start, verts.first()), (apex_end, verts.last())].into_iter().filter_map(|(apex, v)| v.filter(|_| apex).map(|v| v.id())).collect();
+        let fixed: Vec<mt::VertexID> = [(apex_start, verts.first()), (apex_end, verts.last())]
+            .into_iter()
+            .filter_map(|(apex, v)| v.filter(|_| apex).map(|v| v.id()))
+            .collect();
         let mut history: Option<Vec<FaceProv>> = (seeds.len() == mid.len())
-            .then(|| record::columns(shell.face_iter(), &seeds, None, record::Column::ToEnd, &fixed))
+            .then(|| {
+                record::columns(
+                    shell.face_iter(),
+                    &seeds,
+                    None,
+                    record::Column::ToEnd,
+                    &fixed,
+                )
+            })
             .flatten()
             .and_then(|sides| sides.into_iter().collect());
-        let (first_vertex, last_vertex) = (verts.first().map(|v| v.id()), verts.last().map(|v| v.id()));
+        let (first_vertex, last_vertex) =
+            (verts.first().map(|v| v.id()), verts.last().map(|v| v.id()));
         for b in shell.extract_boundaries() {
-            let at = |v: Option<mt::VertexID>| v.is_some_and(|v| b.vertex_iter().any(|x| x.id() == v));
+            let at =
+                |v: Option<mt::VertexID>| v.is_some_and(|v| b.vertex_iter().any(|x| x.id() == v));
             let src = if at(first_vertex) {
                 start_cap
             } else if at(last_vertex) {
@@ -1769,7 +2501,8 @@ fn revolve_touching_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Ve
                 h.push(record::profile(numbers));
                 h
             });
-            let cap = builder::try_attach_plane(&[b]).map_err(|e| KernelError::Failed(format!("revolve cap: {e}")))?;
+            let cap = builder::try_attach_plane(&[b])
+                .map_err(|e| KernelError::Failed(format!("revolve cap: {e}")))?;
             shell.push(cap);
         }
         let solid = Solid::try_new(vec![shell.clone()]).or_else(|_| {
@@ -1781,7 +2514,11 @@ fn revolve_touching_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Ve
             Solid::try_new(vec![s2])
         });
         let solid = solid.map_err(|e| KernelError::Failed(format!("revolve: {e}")))?;
-        let solid = if shift.len() > 0.0 { builder::translated(&solid, v3(shift)) } else { solid };
+        let solid = if shift.len() > 0.0 {
+            builder::translated(&solid, v3(shift))
+        } else {
+            solid
+        };
         record::attach(Body::new(solid)?, &[], history, Default::default()).map(Some)
     })
 }
@@ -1789,14 +2526,28 @@ fn revolve_touching_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Ve
 /// Close a ruled shell (side faces between matching wires, with their provenance as built)
 /// with planar caps into a body, whose history is the sides' and the caps': the profile at
 /// `w0` is the start cap and at `w1` the end cap (the other way round when `from_end`).
-pub(crate) fn cap_and_close(sides: Vec<Side>, w0: &[mt::Wire], w1: &[mt::Wire], from_end: bool) -> Result<Body> {
+pub(crate) fn cap_and_close(
+    sides: Vec<Side>,
+    w0: &[mt::Wire],
+    w1: &[mt::Wire],
+    from_end: bool,
+) -> Result<Body> {
     let (mut faces, prov): (Vec<mt::Face>, Vec<Option<FaceProv>>) = sides.into_iter().unzip();
-    let history: Option<Vec<FaceProv>> = prov.into_iter().chain([Some(record::cap(from_end)), Some(record::cap(!from_end))]).collect();
-    let bottom =
-        builder::try_attach_plane(&w0.iter().map(|w| w.inverse()).collect::<Vec<_>>()).map_err(|e| KernelError::Failed(format!("cap: {e}")))?;
-    let top = builder::try_attach_plane(w1).map_err(|e| KernelError::Failed(format!("cap: {e}")))?;
+    let history: Option<Vec<FaceProv>> = prov
+        .into_iter()
+        .chain([Some(record::cap(from_end)), Some(record::cap(!from_end))])
+        .collect();
+    let bottom = builder::try_attach_plane(&w0.iter().map(|w| w.inverse()).collect::<Vec<_>>())
+        .map_err(|e| KernelError::Failed(format!("cap: {e}")))?;
+    let top =
+        builder::try_attach_plane(w1).map_err(|e| KernelError::Failed(format!("cap: {e}")))?;
     let mut last = String::new();
-    for (b, t) in [(bottom.clone(), top.clone()), (bottom.inverse(), top.inverse()), (bottom.clone(), top.inverse()), (bottom.inverse(), top)] {
+    for (b, t) in [
+        (bottom.clone(), top.clone()),
+        (bottom.inverse(), top.inverse()),
+        (bottom.clone(), top.inverse()),
+        (bottom.inverse(), top),
+    ] {
         let mut all = std::mem::take(&mut faces);
         let keep = all.clone();
         all.push(b);
@@ -1813,10 +2564,15 @@ pub(crate) fn cap_and_close(sides: Vec<Side>, w0: &[mt::Wire], w1: &[mt::Wire], 
 
 /// A sweep whose walls already close, including separate shells around profile holes.
 pub(crate) fn close_sweep(sides: Vec<Side>) -> Result<Body> {
-    let sources: std::collections::HashMap<_, _> = sides.iter().map(|(f, p)| (f.id(), p.clone())).collect();
+    let sources: std::collections::HashMap<_, _> =
+        sides.iter().map(|(f, p)| (f.id(), p.clone())).collect();
     let shell: mt::Shell = sides.into_iter().map(|(f, _)| f).collect();
-    let solid = Solid::try_new(shell.connected_components()).map_err(|e| KernelError::Failed(format!("closing the sweep: {e}")))?;
-    let history = solid.face_iter().map(|f| sources.get(&f.id()).cloned().flatten()).collect();
+    let solid = Solid::try_new(shell.connected_components())
+        .map_err(|e| KernelError::Failed(format!("closing the sweep: {e}")))?;
+    let history = solid
+        .face_iter()
+        .map(|f| sources.get(&f.id()).cloned().flatten())
+        .collect();
     record::attach(Body::new(solid)?, &[], history, Default::default())
 }
 
@@ -1829,21 +2585,34 @@ pub fn loft(sections: &[(Plane, Loop2)]) -> Result<Body> {
 /// [`loft`] following one or two guide rails (polylines from the first section to the last,
 /// through every section's curve; see [`crate::loft_rails`]), `fit` saying how they reshape the
 /// sections between. Without rails, the plain loft.
-pub fn loft_with_rails(sections: &[(Plane, Loop2)], rails: &[Vec<Vec3>], fit: RailFit) -> Result<Body> {
+pub fn loft_with_rails(
+    sections: &[(Plane, Loop2)],
+    rails: &[Vec<Vec3>],
+    fit: RailFit,
+) -> Result<Body> {
     let (wires, edge_sources, reversed) = loft_wires(sections)?;
-    let (Some(first), Some(last)) = (wires.first(), wires.last()) else { return Err(KernelError::Failed("loft: sections".into())) };
+    let (Some(first), Some(last)) = (wires.first(), wires.last()) else {
+        return Err(KernelError::Failed("loft: sections".into()));
+    };
     let mut planes: Vec<Plane> = sections.iter().map(|(p, _)| *p).collect();
     if reversed {
         planes.reverse();
     }
-    let all = guard("loft", || crate::loft_rails::railed_wires(&planes, &wires, true, rails, fit))?;
+    let all = guard("loft", || {
+        crate::loft_rails::railed_wires(&planes, &wires, true, rails, fit)
+    })?;
     // The wires run from the first section given, or (turned round) the last.
     // Three wires or more: one smooth surface through them all for each segment. A plain loft
     // falls back to ruled faces where that fails; a railed one has to follow its rails.
     if all.len() >= 3 {
         let smooth = guard("loft", || {
             let faces = smooth_loft_faces(&all, &edge_sources, true)?;
-            cap_and_close(faces, std::slice::from_ref(first), std::slice::from_ref(last), reversed)
+            cap_and_close(
+                faces,
+                std::slice::from_ref(first),
+                std::slice::from_ref(last),
+                reversed,
+            )
         });
         if smooth.is_ok() || !rails.is_empty() {
             return smooth;
@@ -1851,7 +2620,12 @@ pub fn loft_with_rails(sections: &[(Plane, Loop2)], rails: &[Vec<Vec3>], fit: Ra
     }
     guard("loft", || {
         let sides = ruled_loft_faces(&wires, &edge_sources)?;
-        cap_and_close(sides, std::slice::from_ref(first), std::slice::from_ref(last), reversed)
+        cap_and_close(
+            sides,
+            std::slice::from_ref(first),
+            std::slice::from_ref(last),
+            reversed,
+        )
     })
 }
 
@@ -1865,27 +2639,56 @@ pub fn loft_regions(sections: &[(Plane, Region2)]) -> Result<Body> {
     }
     let holes = sections.first().map_or(0, |(_, r)| r.holes.len());
     if sections.iter().any(|(_, r)| r.holes.len() != holes) {
-        return Err(KernelError::Invalid("every loft section must have the same number of holes".into()));
+        return Err(KernelError::Invalid(
+            "every loft section must have the same number of holes".into(),
+        ));
     }
     // Bound the quadratic matching work as well as the geometry built per section.
-    if holes > 128 || sections.iter().any(|(_, r)| numbered::profile_loops(std::slice::from_ref(r)).map(|l| l.segs.len()).sum::<usize>() > MAX_SEGS) {
-        return Err(KernelError::Invalid("too many loops or segments in a loft section".into()));
+    if holes > 128
+        || sections.iter().any(|(_, r)| {
+            numbered::profile_loops(std::slice::from_ref(r))
+                .map(|l| l.segs.len())
+                .sum::<usize>()
+                > MAX_SEGS
+        })
+    {
+        return Err(KernelError::Invalid(
+            "too many loops or segments in a loft section".into(),
+        ));
     }
     for (_, r) in sections {
         region_ok(r)?;
     }
     if holes == 0 {
-        return loft(&sections.iter().map(|(p, r)| (*p, r.outer.clone())).collect::<Vec<_>>());
+        return loft(
+            &sections
+                .iter()
+                .map(|(p, r)| (*p, r.outer.clone()))
+                .collect::<Vec<_>>(),
+        );
     }
     let regions: Vec<Region2> = sections.iter().map(|(_, r)| r.clone()).collect();
     let mut numbered = numbered::number_regions(&regions);
-    let outlines: Vec<_> = sections.iter().map(|(p, _)| *p).zip(numbered.iter().map(|r| r.outer.clone())).collect();
-    let reversed = loft_reversed(&sections.iter().map(|(p, r)| (*p, r.outer.clone())).collect::<Vec<_>>())?;
+    let outlines: Vec<_> = sections
+        .iter()
+        .map(|(p, _)| *p)
+        .zip(numbered.iter().map(|r| r.outer.clone()))
+        .collect();
+    let reversed = loft_reversed(
+        &sections
+            .iter()
+            .map(|(p, r)| (*p, r.outer.clone()))
+            .collect::<Vec<_>>(),
+    )?;
     // Match in canonical section order, so reversing the input cannot change the pairing.
     if reversed {
         numbered.reverse();
     }
-    let planes: Vec<_> = if reversed { sections.iter().rev().map(|(p, _)| *p).collect() } else { sections.iter().map(|(p, _)| *p).collect() };
+    let planes: Vec<_> = if reversed {
+        sections.iter().rev().map(|(p, _)| *p).collect()
+    } else {
+        sections.iter().map(|(p, _)| *p).collect()
+    };
     let mut previous: Vec<Vec3> = Vec::new();
     for (p, r) in planes.iter().zip(&mut numbered) {
         let centre = r.outer.lp.centroid();
@@ -1905,19 +2708,30 @@ pub fn loft_regions(sections: &[(Plane, Region2)]) -> Result<Body> {
                     .map(|(k, p)| (k, p.dist(*point)))
                     .min_by(|(_, a), (_, b)| a.total_cmp(b))
                     .ok_or_else(|| KernelError::Invalid("missing loft hole".into()))?;
-                let occupied = used.get_mut(k).ok_or_else(|| KernelError::Invalid("missing loft hole".into()))?;
+                let occupied = used
+                    .get_mut(k)
+                    .ok_or_else(|| KernelError::Invalid("missing loft hole".into()))?;
                 if *occupied
                     || !distance.is_finite()
-                    || positions.iter().enumerate().any(|(j, p)| j != k && (p.dist(*point) - distance).abs() <= 1e-9)
+                    || positions
+                        .iter()
+                        .enumerate()
+                        .any(|(j, p)| j != k && (p.dist(*point) - distance).abs() <= 1e-9)
                 {
                     return Err(KernelError::Invalid("loft hole correspondence is ambiguous; each hole needs a unique nearest match".into()));
                 }
                 *occupied = true;
                 order.push(k);
             }
-            let mut remaining: Vec<_> = std::mem::take(&mut r.holes).into_iter().map(Some).collect();
+            let mut remaining: Vec<_> =
+                std::mem::take(&mut r.holes).into_iter().map(Some).collect();
             for k in order {
-                r.holes.push(remaining.get_mut(k).and_then(Option::take).ok_or_else(|| KernelError::Invalid("missing loft hole".into()))?);
+                r.holes.push(
+                    remaining
+                        .get_mut(k)
+                        .and_then(Option::take)
+                        .ok_or_else(|| KernelError::Invalid("missing loft hole".into()))?,
+                );
             }
         }
         previous = r.holes.iter().map(position).collect();
@@ -1932,7 +2746,9 @@ pub fn loft_regions(sections: &[(Plane, Region2)]) -> Result<Body> {
         }
     }
     if counts.iter().sum::<usize>() > MAX_SEGS {
-        return Err(KernelError::Invalid("matching loft sections would create too many segments".into()));
+        return Err(KernelError::Invalid(
+            "matching loft sections would create too many segments".into(),
+        ));
     }
     guard("loft with holes", || {
         let mut loops = vec![loft_numbered_wires(&outlines, reversed)?];
@@ -1940,7 +2756,13 @@ pub fn loft_regions(sections: &[(Plane, Region2)]) -> Result<Body> {
             let secs = planes
                 .iter()
                 .zip(&numbered)
-                .map(|(p, r)| r.holes.get(i).cloned().map(|h| (*p, h)).ok_or_else(|| KernelError::Invalid("missing loft hole".into())))
+                .map(|(p, r)| {
+                    r.holes
+                        .get(i)
+                        .cloned()
+                        .map(|h| (*p, h))
+                        .ok_or_else(|| KernelError::Invalid("missing loft hole".into()))
+                })
                 .collect::<Result<Vec<_>>>()?;
             // The holes have already been ordered with the outline.
             loops.push(loft_numbered_wires(&secs, false)?);
@@ -1950,8 +2772,14 @@ pub fn loft_regions(sections: &[(Plane, Region2)]) -> Result<Body> {
             let mut first = Vec::new();
             let mut last = Vec::new();
             for (i, (wires, sources)) in loops.iter().enumerate() {
-                let faces = if smooth { smooth_loft_faces(wires, sources, true)? } else { ruled_loft_faces(wires, sources)? };
-                let (Some(a), Some(b)) = (wires.first(), wires.last()) else { return Err(KernelError::Invalid("no loft sections".into())) };
+                let faces = if smooth {
+                    smooth_loft_faces(wires, sources, true)?
+                } else {
+                    ruled_loft_faces(wires, sources)?
+                };
+                let (Some(a), Some(b)) = (wires.first(), wires.last()) else {
+                    return Err(KernelError::Invalid("no loft sections".into()));
+                };
                 if i == 0 {
                     sides.extend(faces);
                     first.push(a.clone());
@@ -1976,9 +2804,15 @@ pub fn loft_regions(sections: &[(Plane, Region2)]) -> Result<Body> {
 /// The wires of a loft's closed sections, matched: oriented alike, resampled to the same
 /// segment count and turned to start alike; with the profile segments under each wire edge, and
 /// whether the sections were turned round into the canonical order.
-pub(crate) fn loft_wires(sections: &[(Plane, Loop2)]) -> Result<(Vec<mt::Wire>, Vec<Vec<Vec<usize>>>, bool)> {
+pub(crate) fn loft_wires(
+    sections: &[(Plane, Loop2)],
+) -> Result<(Vec<mt::Wire>, Vec<Vec<Vec<usize>>>, bool)> {
     let reversed = loft_reversed(sections)?;
-    let ordered = sections.iter().map(|(p, _)| *p).zip(numbered::number_loops(sections.iter().map(|(_, l)| l))).collect::<Vec<_>>();
+    let ordered = sections
+        .iter()
+        .map(|(p, _)| *p)
+        .zip(numbered::number_loops(sections.iter().map(|(_, l)| l)))
+        .collect::<Vec<_>>();
     let (wires, sources) = guard("loft sections", || loft_numbered_wires(&ordered, reversed))?;
     Ok((wires, sources, reversed))
 }
@@ -1987,7 +2821,11 @@ fn loft_reversed(sections: &[(Plane, Loop2)]) -> Result<bool> {
     if sections.len() < 2 || sections.len() > 50 {
         return Err(KernelError::Invalid("a loft needs 2…50 sections".into()));
     }
-    let n = sections.iter().map(|(_, l)| l.segs.len()).max().unwrap_or(0);
+    let n = sections
+        .iter()
+        .map(|(_, l)| l.segs.len())
+        .max()
+        .unwrap_or(0);
     if n == 0 || n > MAX_SEGS {
         return Err(KernelError::Invalid("empty section".into()));
     }
@@ -2002,20 +2840,35 @@ fn loft_reversed(sections: &[(Plane, Loop2)]) -> Result<bool> {
     for (i, w) in sections.windows(2).enumerate() {
         let (a, b) = (&w[0], &w[1]);
         let n = a.0.normal();
-        let size = (centre(a) - a.0.origin).len().max((centre(b) - b.0.origin).len()).max(1.0);
+        let size = (centre(a) - a.0.origin)
+            .len()
+            .max((centre(b) - b.0.origin).len())
+            .max(1.0);
         let parallel = n.cross(b.0.normal()).len() < 1e-9;
         let in_plane = (centre(b) - centre(a)).dot(n).abs() < 1e-9 * size;
         if parallel && in_plane {
-            return Err(KernelError::Invalid(format!("loft sections {} and {} lie in the same plane (no volume between them)", i + 1, i + 2)));
+            return Err(KernelError::Invalid(format!(
+                "loft sections {} and {} lie in the same plane (no volume between them)",
+                i + 1,
+                i + 2
+            )));
         }
     }
-    let (Some(first), Some(last)) = (sections.first(), sections.last()) else { return Err(KernelError::Invalid("no sections".into())) };
+    let (Some(first), Some(last)) = (sections.first(), sections.last()) else {
+        return Err(KernelError::Invalid("no sections".into()));
+    };
     let step = centre(last) - centre(first);
-    let big = [step.x, step.y, step.z].into_iter().max_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0);
+    let big = [step.x, step.y, step.z]
+        .into_iter()
+        .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+        .unwrap_or(0.0);
     Ok(big < 0.0)
 }
 
-fn loft_numbered_wires(sections: &[(Plane, NumberedLoop)], reversed: bool) -> Result<(Vec<mt::Wire>, Vec<Vec<Vec<usize>>>)> {
+fn loft_numbered_wires(
+    sections: &[(Plane, NumberedLoop)],
+    reversed: bool,
+) -> Result<(Vec<mt::Wire>, Vec<Vec<Vec<usize>>>)> {
     let mut wires: Vec<mt::Wire> = Vec::new();
     // Per section, the profile segments under each of its wire's edges.
     let mut edge_sources: Vec<Vec<Vec<usize>>> = Vec::new();
@@ -2028,8 +2881,15 @@ fn loft_numbered_wires(sections: &[(Plane, NumberedLoop)], reversed: bool) -> Re
 
 /// The sections of a loft as the wires are built from them: in loft order, oriented alike,
 /// re-split to the same number of segments and started where they line up best.
-pub(crate) fn loft_section_loops(sections: &[(Plane, NumberedLoop)], reversed: bool) -> Result<Vec<(Plane, NumberedLoop)>> {
-    let n = sections.iter().map(|(_, l)| l.lp.segs.len()).max().unwrap_or(0);
+pub(crate) fn loft_section_loops(
+    sections: &[(Plane, NumberedLoop)],
+    reversed: bool,
+) -> Result<Vec<(Plane, NumberedLoop)>> {
+    let n = sections
+        .iter()
+        .map(|(_, l)| l.lp.segs.len())
+        .max()
+        .unwrap_or(0);
     if n == 0 || n > MAX_SEGS {
         return Err(KernelError::Invalid("empty section".into()));
     }
@@ -2042,7 +2902,9 @@ pub(crate) fn loft_section_loops(sections: &[(Plane, NumberedLoop)], reversed: b
     // turns the solid outward), then match segment counts and starting points to the section
     // with the most segments.
     let n0 = ordered.first().map(|(p, _)| p.normal()).unwrap_or(Vec3::Z);
-    let parallel = ordered.iter().all(|(p, _)| p.normal().dot(n0).abs() > 1.0 - 1e-9);
+    let parallel = ordered
+        .iter()
+        .all(|(p, _)| p.normal().dot(n0).abs() > 1.0 - 1e-9);
     // Whether a section faces the first one's way is followed neighbour to neighbour, not by its
     // normal against the first's: planes turning about an axis pass 90 degrees and would be
     // flipped, folding the loft (#2847).
@@ -2059,9 +2921,18 @@ pub(crate) fn loft_section_loops(sections: &[(Plane, NumberedLoop)], reversed: b
             (*p, l.oriented(!facing))
         })
         .collect();
-    let lead = oriented.iter().max_by_key(|(_, l)| l.lp.segs.len()).ok_or_else(|| KernelError::Invalid("no sections".into()))?;
+    let lead = oriented
+        .iter()
+        .max_by_key(|(_, l)| l.lp.segs.len())
+        .ok_or_else(|| KernelError::Invalid("no sections".into()))?;
     let lead_c = lead.0.to_world(lead.1.lp.centroid());
-    let lead_dirs: Vec<Vec3> = lead.1.lp.segs.iter().map(|s| lead.0.to_world(s.start()) - lead_c).collect();
+    let lead_dirs: Vec<Vec3> = lead
+        .1
+        .lp
+        .segs
+        .iter()
+        .map(|s| lead.0.to_world(s.start()) - lead_c)
+        .collect();
     // The share of the lead's perimeter before each of its vertices: where a circle section
     // breaks when the lead's vertex directions do not go round in order.
     let lead_len: f64 = lead.1.lp.segs.iter().map(Seg2::length).sum();
@@ -2080,7 +2951,10 @@ pub(crate) fn loft_section_loops(sections: &[(Plane, NumberedLoop)], reversed: b
     for (p, l) in &oriented {
         let c = l.lp.centroid();
         // Break angles: the lead section's vertex directions seen in this plane.
-        let angles: Vec<f64> = lead_dirs.iter().map(|d| Vec2::new(d.dot(p.x), d.dot(p.y)).angle()).collect();
+        let angles: Vec<f64> = lead_dirs
+            .iter()
+            .map(|d| Vec2::new(d.dot(p.x), d.dot(p.y)).angle())
+            .collect();
         // Circle resampling creates increasing local angles. An antiparallel sketch
         // plane must run clockwise locally to keep the same winding in world space (the lead's
         // directions go round clockwise there). Curving a run through a right angle does not
@@ -2095,10 +2969,17 @@ pub(crate) fn loft_section_loops(sections: &[(Plane, NumberedLoop)], reversed: b
         // closest in direction to the lead's first vertex twisted non-convex sections (#881): a
         // zig-zag's centroid sits off its outline, so its first vertex can point away from the
         // lead's.
-        let dirs: Vec<Vec2> = lead_dirs.iter().map(|d| Vec2::new(d.dot(p.x), d.dot(p.y))).collect();
+        let dirs: Vec<Vec2> = lead_dirs
+            .iter()
+            .map(|d| Vec2::new(d.dot(p.x), d.dot(p.y)))
+            .collect();
         let m = r.lp.segs.len();
-        let fit =
-            |k: usize| -> f64 { dirs.iter().enumerate().filter_map(|(i, d)| r.lp.segs.get((i + k) % m).map(|s| (s.start() - c).dot(*d))).sum() };
+        let fit = |k: usize| -> f64 {
+            dirs.iter()
+                .enumerate()
+                .filter_map(|(i, d)| r.lp.segs.get((i + k) % m).map(|s| (s.start() - c).dot(*d)))
+                .sum()
+        };
         if let Some(k) = (0..m).min_by(|a, b| fit(*b).total_cmp(&fit(*a))) {
             r.rotate_left(k);
         }
@@ -2109,11 +2990,17 @@ pub(crate) fn loft_section_loops(sections: &[(Plane, NumberedLoop)], reversed: b
 
 /// Ruled faces between each two neighbouring section wires; each comes from the section edges
 /// it spans.
-pub(crate) fn ruled_loft_faces(wires: &[mt::Wire], edge_sources: &[Vec<Vec<usize>>]) -> Result<Vec<Side>> {
+pub(crate) fn ruled_loft_faces(
+    wires: &[mt::Wire],
+    edge_sources: &[Vec<Vec<usize>>],
+) -> Result<Vec<Side>> {
     let mut sides: Vec<Side> = Vec::new();
     for (k, w) in wires.windows(2).enumerate() {
-        let (Some(a), Some(b)) = (w.first(), w.get(1)) else { continue };
-        let shell = builder::try_wire_homotopy(a, b).map_err(|e| KernelError::Failed(format!("loft: {e}")))?;
+        let (Some(a), Some(b)) = (w.first(), w.get(1)) else {
+            continue;
+        };
+        let shell = builder::try_wire_homotopy(a, b)
+            .map_err(|e| KernelError::Failed(format!("loft: {e}")))?;
         match (edge_sources.get(k), edge_sources.get(k + 1)) {
             (Some(na), Some(nb)) => sides.extend(record::ruled(&shell, a, b, na, nb)),
             _ => sides.extend(shell.face_iter().map(|f| (f.clone(), None))),
@@ -2133,7 +3020,8 @@ pub(crate) fn across(pts: &[Vec3], u: &[f64]) -> Option<mt::BSplineCurve<mt::Poi
             if !(t > 0.0 && t < 1.0) {
                 return None;
             }
-            let m = (*b - *a * ((1.0 - t) * (1.0 - t)) - *c * (t * t)) * (1.0 / (2.0 * t * (1.0 - t)));
+            let m =
+                (*b - *a * ((1.0 - t) * (1.0 - t)) - *c * (t * t)) * (1.0 / (2.0 * t * (1.0 - t)));
             mt::BSplineCurve::try_new(mt::KnotVec::bezier_knot(2), vec![p3(*a), p3(m), p3(*c)]).ok()
         }
         _ => interpolate_cubic_at(pts, u),
@@ -2147,11 +3035,20 @@ pub(crate) fn across(pts: &[Vec3], u: &[f64]) -> Option<mt::BSplineCurve<mt::Poi
 /// Evenly spaced sections give the uniform parameters.
 pub(crate) fn section_parameters(edges: &[Vec<mt::Edge>]) -> Vec<f64> {
     let m = edges.len();
-    let uniform = || (0..m).map(|i| i as f64 / (m.max(2) - 1) as f64).collect::<Vec<f64>>();
-    let corners: Vec<Vec<Vec3>> = edges.iter().map(|es| es.iter().map(|e| from_p3(e.front().point())).collect()).collect();
+    let uniform = || {
+        (0..m)
+            .map(|i| i as f64 / (m.max(2) - 1) as f64)
+            .collect::<Vec<f64>>()
+    };
+    let corners: Vec<Vec<Vec3>> = edges
+        .iter()
+        .map(|es| es.iter().map(|e| from_p3(e.front().point())).collect())
+        .collect();
     let mut u = vec![0.0];
     for w in corners.windows(2) {
-        let (Some(a), Some(b)) = (w.first(), w.get(1)) else { return uniform() };
+        let (Some(a), Some(b)) = (w.first(), w.get(1)) else {
+            return uniform();
+        };
         let n = a.len().min(b.len());
         if n == 0 {
             return uniform();
@@ -2159,10 +3056,14 @@ pub(crate) fn section_parameters(edges: &[Vec<mt::Edge>]) -> Vec<f64> {
         let step = a.iter().zip(b).map(|(p, q)| p.dist(*q)).sum::<f64>() / n as f64;
         u.push(u.last().copied().unwrap_or(0.0) + step);
     }
-    let Some(total) = u.last().copied().filter(|t| t.is_finite() && *t > 0.0) else { return uniform() };
+    let Some(total) = u.last().copied().filter(|t| t.is_finite() && *t > 0.0) else {
+        return uniform();
+    };
     let u: Vec<f64> = u.iter().map(|x| x / total).collect();
     // A section on top of its neighbour: no parameter for it, so the uniform ones.
-    if u.windows(2).any(|w| w.get(1).zip(w.first()).is_none_or(|(b, a)| b - a < 1e-6)) {
+    if u.windows(2)
+        .any(|w| w.get(1).zip(w.first()).is_none_or(|(b, a)| b - a < 1e-6))
+    {
         return uniform();
     }
     u
@@ -2176,10 +3077,20 @@ pub(crate) fn section_parameters(edges: &[Vec<mt::Edge>]) -> Vec<f64> {
 /// One smooth face through every section for each wire edge (cubic across four sections or
 /// more, quadratic across three), neighbours sharing their seams. `closed` wires join their
 /// last edge to their first; open ones have a seam at each end.
-pub(crate) fn smooth_loft_faces(wires: &[mt::Wire], numbers: &[Vec<Vec<usize>>], closed: bool) -> Result<Vec<Side>> {
+pub(crate) fn smooth_loft_faces(
+    wires: &[mt::Wire],
+    numbers: &[Vec<Vec<usize>>],
+    closed: bool,
+) -> Result<Vec<Side>> {
     let fail = |m: &str| KernelError::Failed(format!("smooth loft: {m}"));
-    let edges: Vec<Vec<mt::Edge>> = wires.iter().map(|w| w.edge_iter().cloned().collect()).collect();
-    let n = edges.first().map(Vec::len).ok_or_else(|| fail("no sections"))?;
+    let edges: Vec<Vec<mt::Edge>> = wires
+        .iter()
+        .map(|w| w.edge_iter().cloned().collect())
+        .collect();
+    let n = edges
+        .first()
+        .map(Vec::len)
+        .ok_or_else(|| fail("no sections"))?;
     if edges.iter().any(|e| e.len() != n) {
         return Err(fail("sections with different edge counts"));
     }
@@ -2189,48 +3100,84 @@ pub(crate) fn smooth_loft_faces(wires: &[mt::Wire], numbers: &[Vec<Vec<usize>>],
             _ => None,
         }
     };
-    let (Some(first), Some(last)) = (edges.first(), edges.last()) else { return Err(fail("sections")) };
+    let (Some(first), Some(last)) = (edges.first(), edges.last()) else {
+        return Err(fail("sections"));
+    };
     let along = section_parameters(&edges);
     // Seams: through the k-th vertex of every section (an open wire's last one at the end of
     // its last edge).
-    let vertex = |e: &mt::Edge, end: bool| if end { e.back().clone() } else { e.front().clone() };
+    let vertex = |e: &mt::Edge, end: bool| {
+        if end {
+            e.back().clone()
+        } else {
+            e.front().clone()
+        }
+    };
     let seam_count = if closed { n } else { n + 1 };
     let mut seams: Vec<mt::Edge> = Vec::with_capacity(seam_count);
     for k in 0..seam_count {
         let (at, end) = if k < n { (k, false) } else { (n - 1, true) };
-        let pts: Vec<Vec3> = edges.iter().filter_map(|es| es.get(at).map(|e| from_p3(vertex(e, end).point()))).collect();
+        let pts: Vec<Vec3> = edges
+            .iter()
+            .filter_map(|es| es.get(at).map(|e| from_p3(vertex(e, end).point())))
+            .collect();
         let c = across(&pts, &along).ok_or_else(|| fail("seam"))?;
-        let (Some(a), Some(b)) = (first.get(at), last.get(at)) else { return Err(fail("seam")) };
-        seams.push(mt::Edge::new(&vertex(a, end), &vertex(b, end), mt::Curve::BSplineCurve(c)));
+        let (Some(a), Some(b)) = (first.get(at), last.get(at)) else {
+            return Err(fail("seam"));
+        };
+        seams.push(mt::Edge::new(
+            &vertex(a, end),
+            &vertex(b, end),
+            mt::Curve::BSplineCurve(c),
+        ));
     }
     let mut faces = Vec::with_capacity(n);
     for k in 0..n {
-        let curves: Vec<mt::BSplineCurve<mt::Point3>> =
-            edges.iter().map(|es| es.get(k).and_then(curve_of)).collect::<Option<_>>().ok_or_else(|| fail("section curves"))?;
+        let curves: Vec<mt::BSplineCurve<mt::Point3>> = edges
+            .iter()
+            .map(|es| es.get(k).and_then(curve_of))
+            .collect::<Option<_>>()
+            .ok_or_else(|| fail("section curves"))?;
         let c0 = curves.first().ok_or_else(|| fail("section curves"))?;
         let uk = c0.knot_vec().clone();
         let m = c0.control_points().len();
-        if curves.iter().any(|c| c.control_points().len() != m || c.knot_vec() != &uk) {
+        if curves
+            .iter()
+            .any(|c| c.control_points().len() != m || c.knot_vec() != &uk)
+        {
             return Err(fail("sections parameterised differently"));
         }
         let mut ctrl: Vec<Vec<mt::Point3>> = Vec::with_capacity(m);
         let mut vk = None;
         for j in 0..m {
-            let pts: Vec<Vec3> = curves.iter().filter_map(|c| c.control_points().get(j).map(|p| from_p3(*p))).collect();
+            let pts: Vec<Vec3> = curves
+                .iter()
+                .filter_map(|c| c.control_points().get(j).map(|p| from_p3(*p)))
+                .collect();
             let c = across(&pts, &along).ok_or_else(|| fail("surface"))?;
             vk = Some(c.knot_vec().clone());
             ctrl.push(c.control_points().clone());
         }
         let vk = vk.ok_or_else(|| fail("surface"))?;
-        let surface = mt::BSplineSurface::try_new((uk, vk), ctrl).map_err(|e| fail(&e.to_string()))?;
-        let (Some(e0), Some(e1), Some(s0), Some(s1)) = (first.get(k), last.get(k), seams.get(k), seams.get((k + 1) % seam_count)) else {
+        let surface =
+            mt::BSplineSurface::try_new((uk, vk), ctrl).map_err(|e| fail(&e.to_string()))?;
+        let (Some(e0), Some(e1), Some(s0), Some(s1)) = (
+            first.get(k),
+            last.get(k),
+            seams.get(k),
+            seams.get((k + 1) % seam_count),
+        ) else {
             return Err(fail("face"));
         };
         // u along the section edge, v across the sections: counter-clockwise in (u, v).
         let w: mt::Wire = vec![e0.clone(), s1.clone(), e1.inverse(), s0.inverse()].into();
-        let face = mt::Face::try_new(vec![w], mt::Surface::BSplineSurface(surface)).map_err(|e| fail(&e.to_string()))?;
+        let face = mt::Face::try_new(vec![w], mt::Surface::BSplineSurface(surface))
+            .map_err(|e| fail(&e.to_string()))?;
         let under: Vec<&usize> = numbers.iter().filter_map(|s| s.get(k)).flatten().collect();
-        faces.push((face, (under.len() >= numbers.len().max(1)).then(|| record::profile(under))));
+        faces.push((
+            face,
+            (under.len() >= numbers.len().max(1)).then(|| record::profile(under)),
+        ));
     }
     Ok(faces)
 }
@@ -2259,10 +3206,20 @@ impl PathSeg {
                 let t = (b - a).normalized()?;
                 Some((t, t))
             }
-            PathSeg::Arc { a, center, axis, angle } => {
+            PathSeg::Arc {
+                a,
+                center,
+                axis,
+                angle,
+            } => {
                 let k = axis.normalized()?;
                 let end = rotate_about(a, center, k, angle);
-                Some((k.cross(a - center).normalized()?, k.cross(end - center).normalized()?))
+                // The angular velocity is along -k for a negative sweep.
+                let travel = if angle < 0.0 { -k } else { k };
+                Some((
+                    travel.cross(a - center).normalized()?,
+                    travel.cross(end - center).normalized()?,
+                ))
             }
         }
     }
@@ -2271,12 +3228,25 @@ impl PathSeg {
     pub(crate) fn points_after_start(&self, tol: f64) -> Vec<Vec3> {
         match *self {
             PathSeg::Line { b, .. } => vec![b],
-            PathSeg::Arc { a, center, axis, angle } => {
-                let Some(k) = axis.normalized() else { return vec![a] };
+            PathSeg::Arc {
+                a,
+                center,
+                axis,
+                angle,
+            } => {
+                let Some(k) = axis.normalized() else {
+                    return vec![a];
+                };
                 let r = (a - center).len();
-                let step = if r > tol { 2.0 * (1.0 - tol / r).acos() } else { angle.abs() };
+                let step = if r > tol {
+                    2.0 * (1.0 - tol / r).acos()
+                } else {
+                    angle.abs()
+                };
                 let n = ((angle.abs() / step.max(1e-6)).ceil() as usize).clamp(1, 512);
-                (1..=n).map(|i| rotate_about(a, center, k, angle * i as f64 / n as f64)).collect()
+                (1..=n)
+                    .map(|i| rotate_about(a, center, k, angle * i as f64 / n as f64))
+                    .collect()
             }
         }
     }
@@ -2294,7 +3264,11 @@ pub(crate) fn rotate_about(p: Vec3, center: Vec3, k: Vec3, angle: f64) -> Vec3 {
 pub fn path_polyline(path: &[PathSeg]) -> Result<Vec<Vec3>> {
     let first = match path.first() {
         Some(PathSeg::Line { a, .. } | PathSeg::Arc { a, .. }) => *a,
-        None => return Err(KernelError::Invalid("the path needs 1…1000 segments".into())),
+        None => {
+            return Err(KernelError::Invalid(
+                "the path needs 1…1000 segments".into(),
+            ));
+        }
     };
     let mut pts = vec![first];
     for seg in path {
@@ -2306,17 +3280,26 @@ pub fn path_polyline(path: &[PathSeg]) -> Result<Vec<Vec3>> {
 /// [`sweep`] with sweep options. The default options are exactly [`sweep`]; any other
 /// orientation, a twist or an end scale follow the path as a polyline through stations (see
 /// [`crate::sweep_path_with`]).
-pub fn sweep_with(plane: &Plane, region: &Region2, path: &[PathSeg], ctl: &crate::SweepControl) -> Result<Body> {
+pub fn sweep_with(
+    plane: &Plane,
+    region: &Region2,
+    path: &[PathSeg],
+    ctl: &crate::SweepControl,
+) -> Result<Body> {
     if ctl.is_default() {
         return sweep(plane, region, path);
     }
     ctl.check()?;
     region_ok(region)?;
     if path.is_empty() || path.len() > 1000 {
-        return Err(KernelError::Invalid("the path needs 1…1000 segments".into()));
+        return Err(KernelError::Invalid(
+            "the path needs 1…1000 segments".into(),
+        ));
     }
     if path.iter().any(|s| s.tangents().is_none()) {
-        return Err(KernelError::Invalid("a path segment has no direction".into()));
+        return Err(KernelError::Invalid(
+            "a path segment has no direction".into(),
+        ));
     }
     crate::sweep_path::sweep_path_with(plane, region, &path_polyline(path)?, ctl)
 }
@@ -2327,13 +3310,20 @@ pub fn sweep_with(plane: &Plane, region: &Region2, path: &[PathSeg], ctl: &crate
 pub fn sweep(plane: &Plane, region: &Region2, path: &[PathSeg]) -> Result<Body> {
     region_ok(region)?;
     if path.is_empty() || path.len() > 1000 {
-        return Err(KernelError::Invalid("the path needs 1…1000 segments".into()));
+        return Err(KernelError::Invalid(
+            "the path needs 1…1000 segments".into(),
+        ));
     }
     // Segment by segment the profile only follows a path whose direction runs on across each
     // joint: at a corner the next line would slide the profile within its own plane.
-    let ends: Vec<(Vec3, Vec3)> =
-        path.iter().map(PathSeg::tangents).collect::<Option<_>>().ok_or_else(|| KernelError::Invalid("a path segment has no direction".into()))?;
-    let corner = ends.windows(2).any(|w| w[0].1.dot(w[1].0) < (1e-3f64).cos());
+    let ends: Vec<(Vec3, Vec3)> = path
+        .iter()
+        .map(PathSeg::tangents)
+        .collect::<Option<_>>()
+        .ok_or_else(|| KernelError::Invalid("a path segment has no direction".into()))?;
+    let corner = ends
+        .windows(2)
+        .any(|w| w[0].1.dot(w[1].0) < (1e-3f64).cos());
     if corner {
         return crate::sweep_path::sweep_path(plane, region, &path_polyline(path)?);
     }
@@ -2346,10 +3336,22 @@ pub fn sweep(plane: &Plane, region: &Region2, path: &[PathSeg]) -> Result<Body> 
                 let profile = region_wires(plane, &oriented(region)?)?;
                 let mut sides = Vec::new();
                 for p in &profile {
-                    let shell: mt::Shell = builder::rsweep(&p.wire, p3(center), v3(axis), mt::Rad(angle));
+                    let shell: mt::Shell =
+                        builder::rsweep(&p.wire, p3(center), v3(axis), mt::Rad(angle));
                     let numbers = seeds(std::slice::from_ref(p));
-                    let prov = record::columns(shell.face_iter(), &numbers, None, record::Column::ToEnd, &[]);
-                    sides.extend(shell.face_iter().enumerate().map(|(i, f)| (f.clone(), prov.as_ref().and_then(|p| p.get(i)).cloned().flatten())));
+                    let prov = record::columns(
+                        shell.face_iter(),
+                        &numbers,
+                        None,
+                        record::Column::ToEnd,
+                        &[],
+                    );
+                    sides.extend(shell.face_iter().enumerate().map(|(i, f)| {
+                        (
+                            f.clone(),
+                            prov.as_ref().and_then(|p| p.get(i)).cloned().flatten(),
+                        )
+                    }));
                 }
                 close_sweep(sides)
             });
@@ -2367,15 +3369,25 @@ pub fn sweep(plane: &Plane, region: &Region2, path: &[PathSeg]) -> Result<Body> 
             for seg in path {
                 let mut part: mt::Shell = match *seg {
                     PathSeg::Line { a, b } => builder::tsweep(&cur, v3(b - a)),
-                    PathSeg::Arc { center, axis, angle, .. } => {
-                        let ax = axis.normalized().ok_or_else(|| KernelError::Invalid("arc axis".into()))?;
+                    PathSeg::Arc {
+                        center,
+                        axis,
+                        angle,
+                        ..
+                    } => {
+                        let ax = axis
+                            .normalized()
+                            .ok_or_else(|| KernelError::Invalid("arc axis".into()))?;
                         builder::rsweep(&cur, p3(center), v3(ax), mt::Rad(angle))
                     }
                 };
                 let next = part
                     .extract_boundaries()
                     .into_iter()
-                    .find(|w| w.edge_iter().all(|e| !cur.edge_iter().any(|c| c.id() == e.id())))
+                    .find(|w| {
+                        w.edge_iter()
+                            .all(|e| !cur.edge_iter().any(|c| c.id() == e.id()))
+                    })
                     .ok_or_else(|| KernelError::Failed("sweep: lost the profile".into()))?;
                 shell.append(&mut part);
                 cur = next.inverse();
@@ -2385,7 +3397,9 @@ pub fn sweep(plane: &Plane, region: &Region2, path: &[PathSeg]) -> Result<Body> 
         // A straight profile edge square to an arc's axis turns in its own plane: that face is
         // given a plane, so that it is found lying on a planar face of another body.
         let mut bounds = solidcraft_geom::Aabb3::EMPTY;
-        shell.vertex_iter().for_each(|v| bounds.add(from_p3(v.point())));
+        shell
+            .vertex_iter()
+            .for_each(|v| bounds.add(from_p3(v.point())));
         let size = bounds.size().len();
         if size.is_finite()
             && let Some(flat) = crate::heal::planar_surfaces(&shell, (size * 1e-7).max(1e-9))
@@ -2394,7 +3408,13 @@ pub fn sweep(plane: &Plane, region: &Region2, path: &[PathSeg]) -> Result<Body> 
         }
         // truck sweeps the faces: each profile edge's run along the whole path, path segment
         // after segment.
-        let sides: Vec<Side> = match record::columns(shell.face_iter(), &seeds(&profile), None, record::Column::ToEnd, &[]) {
+        let sides: Vec<Side> = match record::columns(
+            shell.face_iter(),
+            &seeds(&profile),
+            None,
+            record::Column::ToEnd,
+            &[],
+        ) {
             Some(prov) => shell.face_iter().cloned().zip(prov).collect(),
             None => shell.face_iter().map(|f| (f.clone(), None)).collect(),
         };
@@ -2404,13 +3424,33 @@ pub fn sweep(plane: &Plane, region: &Region2, path: &[PathSeg]) -> Result<Body> 
 
 /// A connected, single turn about one centre and axis, possibly split into sketch arcs.
 fn full_circle(path: &[PathSeg]) -> Option<(Vec3, Vec3, f64)> {
-    let PathSeg::Arc { a: first, center, axis, .. } = *path.first()? else { return None };
+    let PathSeg::Arc {
+        a: first,
+        center,
+        axis,
+        ..
+    } = *path.first()?
+    else {
+        return None;
+    };
     let axis = axis.normalized()?;
     let mut end = first;
     let mut total = 0.0;
     for seg in path {
-        let PathSeg::Arc { a, center: c, axis: k, angle } = *seg else { return None };
-        if a.dist(end) > 1e-7 || c.dist(center) > 1e-7 || k.normalized()?.dist(axis) > 1e-9 || !angle.is_finite() {
+        let PathSeg::Arc {
+            a,
+            center: c,
+            axis: k,
+            angle,
+        } = *seg
+        else {
+            return None;
+        };
+        if a.dist(end) > 1e-7
+            || c.dist(center) > 1e-7
+            || k.normalized()?.dist(axis) > 1e-9
+            || !angle.is_finite()
+        {
             return None;
         }
         total += angle;
@@ -2426,7 +3466,9 @@ fn cubic_basis(knots: &[f64], n_ctrl: usize, u: f64) -> Vec<f64> {
     let mut n = vec![0.0; m.saturating_sub(1)];
     let last = n_ctrl.saturating_sub(1);
     for (j, v) in n.iter_mut().enumerate() {
-        let (Some(&a), Some(&b)) = (knots.get(j), knots.get(j + 1)) else { continue };
+        let (Some(&a), Some(&b)) = (knots.get(j), knots.get(j + 1)) else {
+            continue;
+        };
         // Half-open spans, with the last span closed at the end.
         if (a <= u && u < b) || (u >= b && (b - a) > 0.0 && j == last && (u - b).abs() < 1e-12) {
             *v = 1.0;
@@ -2434,11 +3476,24 @@ fn cubic_basis(knots: &[f64], n_ctrl: usize, u: f64) -> Vec<f64> {
     }
     for k in 1..=p {
         for j in 0..m.saturating_sub(1 + k) {
-            let (Some(&tj), Some(&tjk), Some(&tj1), Some(&tjk1)) = (knots.get(j), knots.get(j + k), knots.get(j + 1), knots.get(j + k + 1)) else {
+            let (Some(&tj), Some(&tjk), Some(&tj1), Some(&tjk1)) = (
+                knots.get(j),
+                knots.get(j + k),
+                knots.get(j + 1),
+                knots.get(j + k + 1),
+            ) else {
                 continue;
             };
-            let left = if tjk - tj > 0.0 { (u - tj) / (tjk - tj) * n.get(j).copied().unwrap_or(0.0) } else { 0.0 };
-            let right = if tjk1 - tj1 > 0.0 { (tjk1 - u) / (tjk1 - tj1) * n.get(j + 1).copied().unwrap_or(0.0) } else { 0.0 };
+            let left = if tjk - tj > 0.0 {
+                (u - tj) / (tjk - tj) * n.get(j).copied().unwrap_or(0.0)
+            } else {
+                0.0
+            };
+            let right = if tjk1 - tj1 > 0.0 {
+                (tjk1 - u) / (tjk1 - tj1) * n.get(j + 1).copied().unwrap_or(0.0)
+            } else {
+                0.0
+            };
             if let Some(v) = n.get_mut(j) {
                 *v = left + right;
             }
@@ -2467,21 +3522,37 @@ pub(crate) struct NetFit {
 
 /// [`NetFit`] through `samples`; `None` with fewer than four samples across either direction.
 pub(crate) fn interpolate_net(samples: &Grid<Vec3>) -> Option<NetFit> {
-    let across_v: Vec<mt::BSplineCurve<mt::Point3>> = samples.transposed().lines().map(interpolate_cubic).collect::<Option<_>>()?;
-    let across_u: Vec<mt::BSplineCurve<mt::Point3>> =
-        control_net(&across_v)?.lines().map(|run| interpolate_cubic(&run.iter().map(|&p| from_p3(p)).collect::<Vec<_>>())).collect::<Option<_>>()?;
+    let across_v: Vec<mt::BSplineCurve<mt::Point3>> = samples
+        .transposed()
+        .lines()
+        .map(interpolate_cubic)
+        .collect::<Option<_>>()?;
+    let across_u: Vec<mt::BSplineCurve<mt::Point3>> = control_net(&across_v)?
+        .lines()
+        .map(|run| interpolate_cubic(&run.iter().map(|&p| from_p3(p)).collect::<Vec<_>>()))
+        .collect::<Option<_>>()?;
     let net = control_net(&across_u)?.transposed().into_u_rows();
-    let knots = (across_u.first()?.knot_vec().clone(), across_v.first()?.knot_vec().clone());
+    let knots = (
+        across_u.first()?.knot_vec().clone(),
+        across_v.first()?.knot_vec().clone(),
+    );
     let surface = mt::BSplineSurface::try_new(knots, net).ok()?;
     let u_ends = [across_v.first()?.clone(), across_v.last()?.clone()];
     let v_ends = [across_u.first()?.clone(), across_u.last()?.clone()];
-    Some(NetFit { surface, u_ends, v_ends })
+    Some(NetFit {
+        surface,
+        u_ends,
+        v_ends,
+    })
 }
 
 /// The control points of `curves` as a grid: value `(i, j)` is control point `j` of curve `i`.
 /// `None` unless every curve has as many control points.
 fn control_net(curves: &[mt::BSplineCurve<mt::Point3>]) -> Option<Grid<mt::Point3>> {
-    let rows: Vec<&[mt::Point3]> = curves.iter().map(|c| c.control_points().as_slice()).collect();
+    let rows: Vec<&[mt::Point3]> = curves
+        .iter()
+        .map(|c| c.control_points().as_slice())
+        .collect();
     Grid::from_u_rows(&rows)
 }
 
@@ -2489,10 +3560,14 @@ fn control_net(curves: &[mt::BSplineCurve<mt::Point3>]) -> Option<Grid<mt::Point
 /// along the points. Points closer together toward an end (where a curve leaves another
 /// tangentially) then don't slow the curve to a stop there, where a uniform parameter lets it
 /// double back on itself.
-pub(crate) fn interpolate_cubic_chordal(pts: &[Vec3]) -> Option<(mt::BSplineCurve<mt::Point3>, Vec<f64>)> {
+pub(crate) fn interpolate_cubic_chordal(
+    pts: &[Vec3],
+) -> Option<(mt::BSplineCurve<mt::Point3>, Vec<f64>)> {
     let mut u = vec![0.0];
     for w in pts.windows(2) {
-        let (Some(a), Some(b)) = (w.first(), w.get(1)) else { return None };
+        let (Some(a), Some(b)) = (w.first(), w.get(1)) else {
+            return None;
+        };
         u.push(u.last().copied().unwrap_or(0.0) + a.dist(*b));
     }
     let total = u.last().copied().filter(|t| t.is_finite() && *t > 0.0)?;
@@ -2542,7 +3617,9 @@ fn interpolate_cubic_at(pts: &[Vec3], u: &[f64]) -> Option<mt::BSplineCurve<mt::
             }
         }
     }
-    let ctrl: Vec<mt::Point3> = (0..m).map(|i| mt::Point3::new(q[i][0] / a[i][i], q[i][1] / a[i][i], q[i][2] / a[i][i])).collect();
+    let ctrl: Vec<mt::Point3> = (0..m)
+        .map(|i| mt::Point3::new(q[i][0] / a[i][i], q[i][1] / a[i][i], q[i][2] / a[i][i]))
+        .collect();
     mt::BSplineCurve::try_new(mt::KnotVec::from(knots), ctrl).ok()
 }
 
@@ -2556,15 +3633,26 @@ pub(crate) fn uniform_wire(plane: &Plane, lp: &Loop2) -> Result<mt::Wire> {
 pub(crate) fn uniform_chain_wire(plane: &Plane, segs: &[Seg2], closed: bool) -> Result<mt::Wire> {
     const SAMPLES: usize = 24;
     let n = segs.len();
-    let mut verts: Vec<mt::Vertex> = segs.iter().map(|s| builder::vertex(p3(plane.to_world(s.start())))).collect();
+    let mut verts: Vec<mt::Vertex> = segs
+        .iter()
+        .map(|s| builder::vertex(p3(plane.to_world(s.start()))))
+        .collect();
     if !closed && let Some(last) = segs.last() {
         verts.push(builder::vertex(p3(plane.to_world(last.end()))));
     }
     let mut edges = Vec::with_capacity(n);
     for (i, s) in segs.iter().enumerate() {
-        let (Some(a), Some(b)) = (verts.get(i), verts.get(if closed { (i + 1) % n } else { i + 1 })) else { continue };
-        let pts: Vec<Vec3> = (0..SAMPLES).map(|k| plane.to_world(s.point_at(k as f64 / (SAMPLES - 1) as f64))).collect();
-        let curve = interpolate_cubic(&pts).ok_or_else(|| KernelError::Failed("loft curve".into()))?;
+        let (Some(a), Some(b)) = (
+            verts.get(i),
+            verts.get(if closed { (i + 1) % n } else { i + 1 }),
+        ) else {
+            continue;
+        };
+        let pts: Vec<Vec3> = (0..SAMPLES)
+            .map(|k| plane.to_world(s.point_at(k as f64 / (SAMPLES - 1) as f64)))
+            .collect();
+        let curve =
+            interpolate_cubic(&pts).ok_or_else(|| KernelError::Failed("loft curve".into()))?;
         edges.push(mt::Edge::new(a, b, mt::Curve::BSplineCurve(curve)));
     }
     Ok(edges.into())
@@ -2587,13 +3675,23 @@ pub fn sphere_patches_rotated(center: Vec3, radius: f64, rot: [Vec3; 3]) -> Resu
 fn sphere_solid(center: Vec3, radius: f64, rot: [Vec3; 3], arcs: &[usize]) -> Result<Body> {
     guard("sphere", || {
         let shell: mt::Shell = sphere_patch_faces(center, radius, rot)?.into();
-        let solid = Solid::try_new(vec![shell]).map_err(|e| KernelError::Failed(format!("sphere: {e}")))?;
-        record::attach(Body::new(solid)?, &[], Some(vec![record::profile(arcs); 6]), Default::default())
+        let solid =
+            Solid::try_new(vec![shell]).map_err(|e| KernelError::Failed(format!("sphere: {e}")))?;
+        record::attach(
+            Body::new(solid)?,
+            &[],
+            Some(vec![record::profile(arcs); 6]),
+            Default::default(),
+        )
     })
 }
 
 /// The six outward patch faces of [`sphere_patches_rotated`]; truck calls, so callers guard them.
-pub(crate) fn sphere_patch_faces(center: Vec3, radius: f64, rot: [Vec3; 3]) -> Result<Vec<mt::Face>> {
+pub(crate) fn sphere_patch_faces(
+    center: Vec3,
+    radius: f64,
+    rot: [Vec3; 3],
+) -> Result<Vec<mt::Face>> {
     let radius = finite(radius, "radius")?;
     let turn = |v: Vec3| rot[0] * v.x + rot[1] * v.y + rot[2] * v.z;
     if radius <= 1e-6 || !center.is_finite() {
@@ -2604,17 +3702,79 @@ pub(crate) fn sphere_patch_faces(center: Vec3, radius: f64, rot: [Vec3; 3]) -> R
     // Cube faces: outward direction, rotation axis for the patch's surface (perpendicular to it),
     // and the four corner sign triples counter-clockwise seen from outside.
     let faces: [(Vec3, Vec3, [[f64; 3]; 4]); 6] = [
-        (Vec3::X, Vec3::Z, [[1.0, -1.0, -1.0], [1.0, 1.0, -1.0], [1.0, 1.0, 1.0], [1.0, -1.0, 1.0]]),
-        (-Vec3::X, Vec3::Z, [[-1.0, 1.0, -1.0], [-1.0, -1.0, -1.0], [-1.0, -1.0, 1.0], [-1.0, 1.0, 1.0]]),
-        (Vec3::Y, Vec3::Z, [[1.0, 1.0, -1.0], [-1.0, 1.0, -1.0], [-1.0, 1.0, 1.0], [1.0, 1.0, 1.0]]),
-        (-Vec3::Y, Vec3::Z, [[-1.0, -1.0, -1.0], [1.0, -1.0, -1.0], [1.0, -1.0, 1.0], [-1.0, -1.0, 1.0]]),
-        (Vec3::Z, Vec3::X, [[-1.0, -1.0, 1.0], [1.0, -1.0, 1.0], [1.0, 1.0, 1.0], [-1.0, 1.0, 1.0]]),
-        (-Vec3::Z, Vec3::X, [[-1.0, 1.0, -1.0], [1.0, 1.0, -1.0], [1.0, -1.0, -1.0], [-1.0, -1.0, -1.0]]),
+        (
+            Vec3::X,
+            Vec3::Z,
+            [
+                [1.0, -1.0, -1.0],
+                [1.0, 1.0, -1.0],
+                [1.0, 1.0, 1.0],
+                [1.0, -1.0, 1.0],
+            ],
+        ),
+        (
+            -Vec3::X,
+            Vec3::Z,
+            [
+                [-1.0, 1.0, -1.0],
+                [-1.0, -1.0, -1.0],
+                [-1.0, -1.0, 1.0],
+                [-1.0, 1.0, 1.0],
+            ],
+        ),
+        (
+            Vec3::Y,
+            Vec3::Z,
+            [
+                [1.0, 1.0, -1.0],
+                [-1.0, 1.0, -1.0],
+                [-1.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0],
+            ],
+        ),
+        (
+            -Vec3::Y,
+            Vec3::Z,
+            [
+                [-1.0, -1.0, -1.0],
+                [1.0, -1.0, -1.0],
+                [1.0, -1.0, 1.0],
+                [-1.0, -1.0, 1.0],
+            ],
+        ),
+        (
+            Vec3::Z,
+            Vec3::X,
+            [
+                [-1.0, -1.0, 1.0],
+                [1.0, -1.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [-1.0, 1.0, 1.0],
+            ],
+        ),
+        (
+            -Vec3::Z,
+            Vec3::X,
+            [
+                [-1.0, 1.0, -1.0],
+                [1.0, 1.0, -1.0],
+                [1.0, -1.0, -1.0],
+                [-1.0, -1.0, -1.0],
+            ],
+        ),
     ];
-    let key = |s: [f64; 3]| ((s[0] > 0.0) as usize) | (((s[1] > 0.0) as usize) << 1) | (((s[2] > 0.0) as usize) << 2);
+    let key = |s: [f64; 3]| {
+        ((s[0] > 0.0) as usize) | (((s[1] > 0.0) as usize) << 1) | (((s[2] > 0.0) as usize) << 2)
+    };
     let mut verts: std::collections::HashMap<usize, mt::Vertex> = std::collections::HashMap::new();
-    let mut vert = |s: [f64; 3]| verts.entry(key(s)).or_insert_with(|| builder::vertex(p3(corner(s[0], s[1], s[2])))).clone();
-    let mut edges: std::collections::HashMap<(usize, usize), mt::Edge> = std::collections::HashMap::new();
+    let mut vert = |s: [f64; 3]| {
+        verts
+            .entry(key(s))
+            .or_insert_with(|| builder::vertex(p3(corner(s[0], s[1], s[2]))))
+            .clone()
+    };
+    let mut edges: std::collections::HashMap<(usize, usize), mt::Edge> =
+        std::collections::HashMap::new();
     let mut out: Vec<mt::Face> = Vec::new();
     for (dir, axis, cs) in faces {
         let (dir, axis) = (turn(dir), turn(axis));
@@ -2627,7 +3787,8 @@ pub(crate) fn sphere_patch_faces(center: Vec3, radius: f64, rot: [Vec3; 3]) -> R
                 None => {
                     let (lo, hi) = if ka < kb { (a, b) } else { (b, a) };
                     let (va, vb) = (vert(lo), vert(hi));
-                    let mid = (corner(lo[0], lo[1], lo[2]) + corner(hi[0], hi[1], hi[2])) * 0.5 - center;
+                    let mid =
+                        (corner(lo[0], lo[1], lo[2]) + corner(hi[0], hi[1], hi[2])) * 0.5 - center;
                     let transit = center + mid.normalized().unwrap_or(dir) * radius;
                     let e = builder::circle_arc(&va, &vb, p3(transit));
                     edges.insert((ka.min(kb), ka.max(kb)), e.clone());
@@ -2637,10 +3798,16 @@ pub(crate) fn sphere_patch_faces(center: Vec3, radius: f64, rot: [Vec3; 3]) -> R
             wire.push(if ka < kb { e } else { e.inverse() });
         }
         // The meridian runs pole to pole through the side away from the patch.
-        let (np, sp, back) = (center + axis * radius, center - axis * radius, center - dir * radius);
-        let meridian = builder::circle_arc(&builder::vertex(p3(np)), &builder::vertex(p3(sp)), p3(back));
-        let mut surface =
-            mt::Surface::RevolutedCurve(mt::Processor::new(mt::RevolutedCurve::by_revolution(meridian.oriented_curve(), p3(center), v3(axis))));
+        let (np, sp, back) = (
+            center + axis * radius,
+            center - axis * radius,
+            center - dir * radius,
+        );
+        let meridian =
+            builder::circle_arc(&builder::vertex(p3(np)), &builder::vertex(p3(sp)), p3(back));
+        let mut surface = mt::Surface::RevolutedCurve(mt::Processor::new(
+            mt::RevolutedCurve::by_revolution(meridian.oriented_curve(), p3(center), v3(axis)),
+        ));
         // Outward normal at the patch centre.
         let probe = p3(center + dir * radius);
         use mt::{ParametricSurface3D, SearchParameter};
