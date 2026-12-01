@@ -99,6 +99,7 @@ pub struct StlExportUi {
     last_files: Vec<PathBuf>,
     status: Option<(String, bool)>,
     notice: Option<(String, bool)>,
+    output_stl_success: bool,
 }
 
 impl Default for StlExportUi {
@@ -123,6 +124,7 @@ impl StlExportUi {
             last_files: Vec::new(),
             status: None,
             notice: None,
+            output_stl_success: false,
         }
     }
 
@@ -152,6 +154,18 @@ impl StlExportUi {
         self.ensure_settings();
         self.open = true;
         self.status = None;
+    }
+
+    /// Open the existing export dialog for the beginner exercise, without writing a file.
+    pub fn open_tutorial_stl(&mut self) {
+        self.mode = SourceMode::Output;
+        self.options.format = OutputFormat::StlBinary;
+        self.open_dialog();
+    }
+
+    /// A successful, non-empty STL export of explicit Output nodes. Taken once.
+    pub fn take_output_stl_success(&mut self) -> bool {
+        std::mem::take(&mut self.output_stl_success)
     }
 
     /// A message for the app's toast line. Taken once.
@@ -324,6 +338,7 @@ impl StlExportUi {
         self.last_files.clear();
         self.status = None;
         self.notice = None;
+        self.output_stl_success = false;
     }
 
     pub fn finish_picker(&mut self, sources: &StlSources, base: &Path) {
@@ -342,8 +357,17 @@ impl StlExportUi {
 
     /// Writes to `base` (the chosen name; split bodies get numbered suffixes).
     fn export_to(&mut self, sources: &StlSources, base: &Path) {
+        self.output_stl_success = false;
         match self.write(sources, base) {
             Ok(summary) => {
+                self.output_stl_success = self.mode == SourceMode::Output
+                    && !sources.output_follows_selection
+                    && matches!(
+                        self.options.format,
+                        OutputFormat::StlBinary | OutputFormat::StlAscii
+                    )
+                    && summary.triangles > 0
+                    && !summary.files.is_empty();
                 let text = match summary.files.first() {
                     Some(first) if summary.files.len() == 1 => format!(
                         "{} 面を書き出しました: {}",
@@ -849,6 +873,12 @@ mod tests {
         first.output_follows_selection = false;
         let mut dialog = StlExportUi::new();
         dialog.load_settings_from(None);
+        dialog.config = None;
+        dialog.stored = StoredSettings::default();
+        dialog.options = ExportOptions::default();
+        dialog.open_tutorial_stl();
+        assert_eq!(dialog.mode, SourceMode::Output);
+        assert_eq!(dialog.options.format, OutputFormat::StlBinary);
         let serial = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
@@ -863,15 +893,19 @@ mod tests {
         dialog.options.scale = 2.0;
         dialog.finish_picker(&first, &path);
         assert!(!path.exists());
+        assert!(!dialog.take_output_stl_success());
 
         assert!(dialog.pick_request(&first).is_some());
         first.revision += 1;
         dialog.finish_picker(&first, &path);
         assert!(!path.exists());
+        assert!(!dialog.take_output_stl_success());
 
         assert!(dialog.pick_request(&first).is_some());
         first.selection = vec![2];
         dialog.finish_picker(&first, &path);
+        assert!(dialog.take_output_stl_success());
+        assert!(!dialog.take_output_stl_success());
         let bytes = std::fs::read(&path).unwrap();
         let mesh = nodes::import::parse_stl(&bytes, &|| false).unwrap();
         let (_, stats) = check_bodies(&[mesh], 256.0).unwrap();
@@ -879,6 +913,20 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
 
         assert_eq!(dialog.project_destination.as_deref(), Some(path.as_path()));
+        dialog.mode = SourceMode::Selected;
+        dialog.export_to(&first, &path);
+        assert!(path.exists());
+        assert!(!dialog.take_output_stl_success());
+        std::fs::remove_file(&path).unwrap();
+
+        dialog.mode = SourceMode::Output;
+        dialog.options.format = OutputFormat::Obj;
+        let obj_path = directory.join("result.obj");
+        dialog.export_to(&first, &obj_path);
+        assert!(obj_path.exists());
+        assert!(!dialog.take_output_stl_success());
+        std::fs::remove_file(&obj_path).unwrap();
+
         dialog.project_changed();
         assert!(dialog.quick(&first).is_some());
         assert!(!path.exists());
