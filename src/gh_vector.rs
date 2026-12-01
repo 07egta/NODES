@@ -124,7 +124,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::PlaneFromNormal => node_spec!(
             "原点と法線から平面",
-            "原点と法線から平面を作り、選んだ部品を返します。X 軸は世界の Z 軸と法線の外積から決め（法線が Z と平行なら世界の X 軸）、Y 軸はそこから右手系で決まります。",
+            "原点と法線から平面を作り、選んだ部品を返します。X 軸は世界の Z 軸と法線の外積から決めます。法線が Z 軸にほぼ平行なら、世界の X 軸を平面へ投影して使います。Y 軸は右手系で決まります。",
             "plane normal origin construct frame 平面 法線 原点 作る",
             DataType::Point,
             [
@@ -421,12 +421,16 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
         K::PlaneFromNormal => {
             let z = unit(pt(a, 1)?)?;
             let side = cross([0., 0., 1.], z);
-            let x = if length(side) <= 1e-9 {
-                [1., 0., 0.]
+            let (x, y) = if length(side) <= 1e-9 {
+                // Use world X as a guide, not the final axis: a near-Z normal
+                // can still have a nonzero X component. Rebuild X from Y and Z
+                // so the emitted parts describe the same right-handed plane.
+                let y = unit(cross(z, [1., 0., 0.]))?;
+                (unit(cross(y, z))?, y)
             } else {
-                unit(side)?
+                let x = unit(side)?;
+                (x, unit(cross(z, x))?)
             };
-            let y = unit(cross(z, x))?;
             Frame {
                 origin: pt(a, 0)?,
                 x,
@@ -892,6 +896,43 @@ mod tests {
         assert!((dist([5., 5., 4.]) - 3.).abs() < 1e-12);
         assert!((dist([5., 5., -1.]) + 2.).abs() < 1e-12);
         assert!(dist([0., 0., 1.]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn near_world_z_plane_parts_roundtrip_the_given_normal() {
+        let origin = [2., -3., 4.];
+        // Dyadic components survive the graph unmodified. Exercise near each
+        // pole, both signs of the X deviation, exact poles, and a normal just
+        // outside the near-pole fallback.
+        for normal in [
+            [2f64.powi(-31), 2f64.powi(-32), 1.],
+            [-2f64.powi(-31), 2f64.powi(-32), -1.],
+            [2f64.powi(-34), -2f64.powi(-33), -1.],
+            [2f64.powi(-29), 2f64.powi(-30), 1.],
+            [0., 0., 2.],
+            [0., 0., -2.],
+        ] {
+            let part = |part| {
+                p(items(
+                    K::PlaneFromNormal,
+                    &mixed(&[origin, normal], &[part]),
+                ))
+            };
+            assert_eq!(part(0.), origin);
+            let (x, y, z) = (part(1.), part(2.), part(3.));
+            assert!((length(x) - 1.).abs() <= 8. * f64::EPSILON);
+            assert!((length(y) - 1.).abs() <= 8. * f64::EPSILON);
+            assert!(dot(x, z).abs() <= 8. * f64::EPSILON, "{x:?} · {z:?}");
+            let recovered = p(items(K::PlaneDeconstruct, &mixed(&[origin, x, y], &[3.])));
+            for axis in 0..3 {
+                assert!((cross(x, y)[axis] - z[axis]).abs() <= 8. * f64::EPSILON);
+                assert!((recovered[axis] - z[axis]).abs() <= 8. * f64::EPSILON);
+            }
+            if normal[0] == 0. {
+                assert_eq!(x, [1., 0., 0.]);
+                assert_eq!(y, [0., normal[2].signum(), 0.]);
+            }
+        }
     }
 
     #[test]
