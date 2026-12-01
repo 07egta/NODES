@@ -953,6 +953,10 @@ pub enum NodeKind {
     ExactCentroid,
     // Healing bridge, appended.
     ExactHeal,
+    // SDF hollow shells and lattice types, appended.
+    ImplicitHollowSphere,
+    ImplicitHollowBox,
+    ImplicitLatticeType,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1723,6 +1727,9 @@ impl NodeKind {
             Self::ExactArea,
             Self::ExactCentroid,
             Self::ExactHeal,
+            Self::ImplicitHollowSphere,
+            Self::ImplicitHollowBox,
+            Self::ImplicitLatticeType,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {

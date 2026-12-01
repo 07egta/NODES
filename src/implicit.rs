@@ -159,6 +159,53 @@ static BOX_SDF: NodeSpec = NodeSpec {
     output: DataType::Number,
 };
 
+mesh_spec!(
+    HOLLOW_SPHERE,
+    "SDF 中空球",
+    "球の外形を壁厚で中空化した殻。壁厚は外形より小さくします。",
+    "hollow shell sphere sdf wall thickness 中空 殻 球 壁厚",
+    &[
+        EXTENT,
+        n("radius", "外半径 (mm)", 14., 0.5, 1000., 0.5),
+        n("wall", "壁厚 (mm)", 2., 0.05, 1000., 0.05),
+        RES,
+    ]
+);
+mesh_spec!(
+    HOLLOW_BOX,
+    "SDF 中空直方体",
+    "直方体の外形を壁厚で中空化。角の丸み半径つき。角丸は外形の半分以下にしてください。",
+    "hollow shell box sdf wall thickness rounded 中空 殻 箱 直方体 角丸 壁厚",
+    &[
+        EXTENT,
+        n("hx", "X 半幅 (mm)", 12., 0.5, 1000., 0.5),
+        n("hy", "Y 半幅 (mm)", 12., 0.5, 1000., 0.5),
+        n("hz", "Z 半幅 (mm)", 12., 0.5, 1000., 0.5),
+        n("round", "角の丸み (mm)", 0., 0., 1000., 0.5),
+        n("wall", "壁厚 (mm)", 2., 0.05, 1000., 0.05),
+        RES,
+    ]
+);
+mesh_spec!(
+    LATTICE_TYPE,
+    "SDF 格子（種類選択）",
+    "種類 0=立方（軸方向の棒）、1=体心立方（対角の棒）、2=ジャイロイド（帯幅は棒の太さ/周期）。外側は立方体で切って閉じた立体にします。",
+    "lattice bcc body centered cubic gyroid cube infill 格子 体心立方 ジャイロイド 立方 軽量化",
+    &[
+        EXTENT,
+        CELL,
+        n("strut", "棒の太さ (mm)", 3., 0.01, 500., 0.1),
+        i(
+            "cell_type",
+            "種類 (0 立方・1 体心立方・2 ジャイロイド)",
+            1.,
+            0.,
+            2.
+        ),
+        RES,
+    ]
+);
+
 const KINDS: &[K] = &[
     K::ImplicitFormula,
     K::ImplicitSchwarzP,
@@ -172,6 +219,9 @@ const KINDS: &[K] = &[
     K::ImplicitCellularSurface,
     K::ImplicitSphereSdf,
     K::ImplicitBoxSdf,
+    K::ImplicitHollowSphere,
+    K::ImplicitHollowBox,
+    K::ImplicitLatticeType,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -186,6 +236,9 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         K::ImplicitSmoothUnion => &UNION,
         K::ImplicitSmoothDifference => &DIFFERENCE,
         K::ImplicitSmoothIntersection => &INTERSECTION,
+        K::ImplicitHollowSphere => &HOLLOW_SPHERE,
+        K::ImplicitHollowBox => &HOLLOW_BOX,
+        K::ImplicitLatticeType => &LATTICE_TYPE,
         K::ImplicitLattice => &LATTICE,
         K::ImplicitMetaballs => &METABALLS,
         K::ImplicitPerlinSurface => &PERLIN,
@@ -253,6 +306,37 @@ pub fn smooth_max(a: f64, b: f64, k: f64) -> f64 {
 
 fn shifted(p: [f64; 3], x: f64) -> [f64; 3] {
     [p[0] - x, p[1], p[2]]
+}
+
+/// Shell of a solid with signed distance `d`: keeps the band -wall < d < 0.
+fn hollow(d: f64, wall: f64) -> f64 {
+    d.max(-d - wall)
+}
+
+/// Body-centred cubic struts: segments from each cell centre to its eight corners.
+/// The cell is taken periodically, so every strut inside it is one of these eight.
+fn bcc_struts(p: [f64; 3], cell: f64) -> f64 {
+    let q = p.map(|v| (v + cell * 0.5).rem_euclid(cell) - cell * 0.5);
+    let root3 = 3f64.sqrt();
+    let length = cell * 0.5 * root3;
+    let mut best = f64::INFINITY;
+    for sx in [-1., 1.] {
+        for sy in [-1., 1.] {
+            for sz in [-1., 1.] {
+                let u = [sx / root3, sy / root3, sz / root3];
+                let t = (q[0] * u[0] + q[1] * u[1] + q[2] * u[2]).clamp(0., length);
+                let d = [q[0] - t * u[0], q[1] - t * u[1], q[2] - t * u[2]];
+                best = best.min(d[0].hypot(d[1]).hypot(d[2]));
+            }
+        }
+    }
+    best
+}
+
+/// Gyroid level function, normalised to one period `cell` in each axis.
+fn gyroid(p: [f64; 3], cell: f64) -> f64 {
+    let [x, y, z] = p.map(|v| v * TAU / cell);
+    x.sin() * y.cos() + y.sin() * z.cos() + z.sin() * x.cos()
 }
 
 fn schwarz(p: [f64; 3], cell: f64, diamond: bool) -> f64 {
@@ -387,6 +471,21 @@ pub(crate) fn run(
     if kind == K::ImplicitLattice && a[2] >= a[1] * 0.5 {
         return Err("格子棒半径を周期の半分未満にしてください。".into());
     }
+    if kind == K::ImplicitHollowSphere && a[2] >= a[1] {
+        return Err("壁厚は外半径より小さくしてください。".into());
+    }
+    if kind == K::ImplicitHollowBox {
+        let half_min = a[1].min(a[2]).min(a[3]);
+        if a[4] >= half_min || a[5] >= half_min {
+            return Err("壁厚と角丸は最も短い半幅より小さくしてください。".into());
+        }
+    }
+    if kind == K::ImplicitLatticeType {
+        let limit = if a[3] == 2. { a[1] } else { a[1] * 0.5 };
+        if a[2] >= limit {
+            return Err("棒の太さが周期に対して大きすぎます。".into());
+        }
+    }
     let mesh = mesh_scalar_field(
         a[0],
         a[a.len() - 1] as usize,
@@ -421,6 +520,20 @@ pub(crate) fn run(
                     sphere_sdf(p, a[1]) + a[3] * fbm(p.map(|v| v / a[2]), a[4] as u64)
                 }
                 K::ImplicitCellularSurface => a[2] - cellular(p.map(|v| v / a[1]), a[3] as u64),
+                K::ImplicitHollowSphere => hollow(sphere_sdf(p, a[1]), a[2]),
+                K::ImplicitHollowBox => {
+                    let (r, half) = (a[4], [a[1], a[2], a[3]]);
+                    let inner = half.map(|h| h - r);
+                    hollow(box_sdf(p, inner) - r, a[5])
+                }
+                K::ImplicitLatticeType => match a[3] as u8 {
+                    0 => {
+                        let q = p.map(|v| (v + a[1] * 0.5).rem_euclid(a[1]) - a[1] * 0.5);
+                        q[0].hypot(q[1]).min(q[1].hypot(q[2])).min(q[2].hypot(q[0])) - a[2]
+                    }
+                    1 => bcc_struts(p, a[1]) - a[2],
+                    _ => gyroid(p, a[1]).abs() - a[2] / a[1],
+                },
                 _ => return Err("未対応の陰関数です。".into()),
             };
             Ok(f)
@@ -464,6 +577,20 @@ mod tests {
                 .values()
                 .all(|&(count, orientation)| count == 2 && orientation == 0)
         );
+    }
+
+    #[test]
+    fn hollow_keeps_only_the_wall_band() {
+        assert!(hollow(-0.1, 0.2) < 0.);
+        assert!(hollow(-1.0, 0.2) > 0.);
+        assert!(hollow(0.5, 0.2) > 0.);
+    }
+
+    #[test]
+    fn bcc_struts_pass_through_centres_and_corners() {
+        assert!(bcc_struts([0., 0., 0.], 1.).abs() < 1e-12);
+        assert!(bcc_struts([0.5, 0.5, 0.5], 1.).abs() < 1e-9);
+        assert!(bcc_struts([0.25, 0., 0.], 1.) > 0.);
     }
 
     #[test]

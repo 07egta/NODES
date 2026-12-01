@@ -226,6 +226,35 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::ImplicitHollowSphere,
+        &[Part::Ring([0.5, 0.5, 0.4]), Part::Ring([0.5, 0.5, 0.26])],
+    ),
+    (
+        NodeKind::ImplicitHollowBox,
+        &[
+            Part::Line(&[
+                [0.12, 0.12],
+                [0.88, 0.12],
+                [0.88, 0.88],
+                [0.12, 0.88],
+                [0.12, 0.12],
+            ]),
+            Part::Line(&[[0.3, 0.3], [0.7, 0.3], [0.7, 0.7], [0.3, 0.7], [0.3, 0.3]]),
+        ],
+    ),
+    (
+        NodeKind::ImplicitLatticeType,
+        &[
+            Part::Line(&[[0.12, 0.12], [0.12, 0.88]]),
+            Part::Line(&[[0.88, 0.12], [0.88, 0.88]]),
+            Part::Line(&[[0.12, 0.12], [0.88, 0.12]]),
+            Part::Line(&[[0.12, 0.88], [0.88, 0.88]]),
+            Part::Line(&[[0.12, 0.12], [0.5, 0.5], [0.88, 0.88]]),
+            Part::Line(&[[0.88, 0.12], [0.5, 0.5], [0.12, 0.88]]),
+            Part::Dot([0.5, 0.5]),
+        ],
+    ),
+    (
         NodeKind::ExactTorus,
         &[Part::Ring([0.5, 0.5, 0.4]), Part::Ring([0.5, 0.5, 0.18])],
     ),
