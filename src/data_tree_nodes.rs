@@ -321,7 +321,7 @@ pub fn is_list_kind(kind: NodeKind) -> bool {
 /// The legacy Script/Cluster evaluator is separate. Tree and list nodes have
 /// their own access rules; only ordinary item nodes expose item matching modes.
 pub fn supports_transform(kind: NodeKind) -> bool {
-    !matches!(kind, NodeKind::Script | NodeKind::Cluster)
+    kind != NodeKind::Script && !crate::cluster::is_definition_node(kind)
 }
 pub fn supports_matching(kind: NodeKind) -> bool {
     crate::node_access::supports_item_matching(kind)

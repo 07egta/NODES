@@ -1017,6 +1017,8 @@ pub enum NodeKind {
     SurfacePrincipalLines,
     SurfaceNormalCurvature,
     SurfaceUvCondition,
+    // Cluster loop: repeats a definition N times, appended (see `cluster.rs`).
+    ClusterLoop,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -2461,6 +2463,7 @@ impl NodeKind {
             }
             Self::Script => &crate::script::SCRIPT_SPEC,
             Self::Cluster => &crate::cluster::CLUSTER_SPEC,
+            Self::ClusterLoop => &crate::cluster::LOOP_SPEC,
             other if crate::curve_nodes::is_curve_kind(other) => crate::curve_nodes::spec(other),
             other if crate::surface_nodes::KINDS.contains(&other) => {
                 crate::surface_nodes::spec(other)
