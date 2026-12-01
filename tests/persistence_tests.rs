@@ -1556,6 +1556,45 @@ fn bed_fit_reports_overflow_per_axis() {
 }
 
 #[test]
+fn creator_5_build_volume_is_shared_and_custom_axes_override_it() {
+    let mut graph = Graph::default();
+    let printer = graph.add(NodeKind::GcodePrinter, [0., 0.]).unwrap();
+    let fit = graph.add(NodeKind::MeshBedFit, [0., 0.]).unwrap();
+    let shape = graph.add(NodeKind::Box, [0., 0.]).unwrap();
+    graph.connect(shape, fit, "mesh").unwrap();
+    set(
+        &mut graph,
+        shape,
+        &[("width", 256.), ("depth", 257.), ("height", 250.)],
+    );
+
+    for id in [printer, fit] {
+        set(&mut graph, id, &[("preset", 2.)]);
+    }
+    let printer_bed = |graph: &Graph| {
+        let output = evaluate_one(graph, printer).unwrap();
+        let Some(Value::Gcode(job)) = output.branches.values().flatten().next() else {
+            panic!("expected the printer's G-code job");
+        };
+        job.printer.bed
+    };
+    assert_eq!(printer_bed(&graph), [256., 256., 256.]);
+    assert_eq!(
+        numbers_of(&evaluate_one(&graph, fit).unwrap()),
+        [0., 1., 0., 0.]
+    );
+
+    for id in [printer, fit] {
+        set(&mut graph, id, &[("bed_y", 260.)]);
+    }
+    assert_eq!(printer_bed(&graph), [256., 260., 256.]);
+    assert_eq!(
+        numbers_of(&evaluate_one(&graph, fit).unwrap()),
+        [0., 0., 0., 1.]
+    );
+}
+
+#[test]
 fn precise_project_roundtrip_preserves_parameter_bits_and_wires() {
     let temp = TempDir::new();
     let path = temp.file("精度と接続.morph");

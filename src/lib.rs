@@ -40,6 +40,7 @@ pub mod mechanism_nodes;
 pub mod mesh_fabrication;
 mod mesh_fields;
 pub mod mesh_geometry_checks;
+pub mod mesh_gpu;
 pub mod mesh_tools;
 pub mod model;
 pub mod multi_port;
