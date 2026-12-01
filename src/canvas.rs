@@ -50,6 +50,10 @@ pub struct GraphCanvas {
     minimap: Option<MinimapDrawing>,
     /// Transient live probe, cleared on project/history replacement.
     probe_source: Option<NodeId>,
+    /// The one wire menu being shown, independent of current pointer hover.
+    wire_menu: Option<Id>,
+    /// A replacement project may reuse node IDs and port names.
+    wire_menu_epoch: u64,
 }
 
 #[derive(Default)]
@@ -491,6 +495,8 @@ impl GraphCanvas {
         self.note_focus = false;
         self.fit_selection_requested = false;
         self.probe_source = None;
+        self.wire_menu = None;
+        self.wire_menu_epoch = self.wire_menu_epoch.wrapping_add(1);
     }
 
     pub fn center_for_add(&self, p: &Project) -> [f32; 2] {
@@ -934,6 +940,7 @@ impl GraphCanvas {
         let mut to_insert: Option<(NodeId, NodeId, String, Pos2)> = None;
         // Reuse one buffer for visible wire parameter lookups.
         let mut display_key = String::new();
+        let mut kept_wire_menu = false;
         for n in &p.graph.nodes {
             for (key, from) in &n.inputs {
                 *output_fanout.entry(*from).or_default() += 1;
@@ -973,18 +980,23 @@ impl GraphCanvas {
                         color
                     };
                     wire(&painter, a, b, shape, color, selected, p.zoom);
-                    // Hovering the middle of a wire offers a reroute dot at that spot.
-                    if self.connecting.is_none()
+                    // Hover hints and reroute action belong to the midpoint. An
+                    // open context menu must outlive hover while the pointer is in it.
+                    let mid = a.lerp(b, 0.5);
+                    let near = self.connecting.is_none()
                         && !over_map
-                        && let Some(pos) = pointer
-                    {
-                        let mid = a.lerp(b, 0.5);
-                        if pos.distance(mid) < 14. {
-                            painter.circle_stroke(mid, 6., Stroke::new(1.4_f32, theme::teal()));
-                            painter.circle_filled(mid, 2., theme::teal());
+                        && pointer.is_some_and(|pos| pos.distance(mid) < 14.);
+                    if near || self.wire_menu.is_some() {
+                        let id =
+                            Id::new(("wire_dot", self.wire_menu_epoch, *from, n.id, key.as_str()));
+                        if near || self.wire_menu == Some(id) {
+                            if near {
+                                painter.circle_stroke(mid, 6., Stroke::new(1.4_f32, theme::teal()));
+                                painter.circle_filled(mid, 2., theme::teal());
+                            }
                             let hit = ui.interact(
                                 Rect::from_center_size(mid, egui::vec2(18., 18.)),
-                                Id::new(("wire_dot", n.id, key.as_str())),
+                                id,
                                 Sense::click(),
                             );
                             hit.context_menu(|ui| {
@@ -997,17 +1009,31 @@ impl GraphCanvas {
                                     ui.close();
                                 }
                             });
-                            let hit = hit.on_hover_ui(|ui| {
-                                ui.label("クリックで中継点 · 右クリックで切断／プローブ");
-                                show_probe_result(ui, evaluation, stale, *from);
-                            });
-                            if hit.clicked() {
-                                to_insert = Some((*from, n.id, key.clone(), mid));
+                            if hit.context_menu_opened() {
+                                self.wire_menu = Some(id);
+                                kept_wire_menu = true;
+                            }
+                            if near {
+                                let hit = hit.on_hover_ui(|ui| {
+                                    ui.label("クリックで中継点 · Shift＋クリックで値を見る");
+                                    ui.label(theme::small("右クリックで切断／プローブ"));
+                                    show_probe_result(ui, evaluation, stale, *from);
+                                });
+                                if hit.clicked() {
+                                    if wire_click_has_shift(ui, &hit) {
+                                        self.probe_source = Some(*from);
+                                    } else {
+                                        to_insert = Some((*from, n.id, key.clone(), mid));
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+        if !kept_wire_menu && let Some(id) = self.wire_menu.take() {
+            egui::Popup::close_id(ui.ctx(), id.with("popup"));
         }
         // The source snapshot belongs to the gesture already in progress, not
         // an output that might be clicked later during this frame's card loop.
@@ -1888,13 +1914,13 @@ impl GraphCanvas {
         if let Some(id) = self.probe_source {
             if let Some(node) = p.graph.node(id) {
                 let mut open = true;
-                egui::Window::new("固定プローブ")
+                egui::Window::new("ワイヤの値")
                     .id(Id::new("canvas_data_probe"))
                     .open(&mut open)
-                    .default_width(280.)
+                    .default_width(340.)
                     .show(ui.ctx(), |ui| {
                         ui.label(&node.name);
-                        show_probe_result(ui, evaluation, stale, id);
+                        show_pinned_probe_result(ui, evaluation, stale, id);
                     });
                 if !open {
                     self.probe_source = None;
@@ -2199,6 +2225,38 @@ impl GraphCanvas {
     }
 }
 
+/// Mouse modifiers are captured at the release event, before subsequent keys.
+fn wire_click_has_shift(ui: &egui::Ui, hit: &egui::Response) -> bool {
+    if !hit.clicked_by(egui::PointerButton::Primary) {
+        // Keep keyboard/accessibility activation as the existing plain click.
+        return false;
+    }
+    let to_local = ui.ctx().layer_transform_from_global(hit.layer_id);
+    ui.input(|input| {
+        input
+            .events
+            .iter()
+            .rev()
+            .find_map(|event| {
+                if let egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers,
+                } = event
+                    && hit
+                        .interact_rect
+                        .contains(to_local.map_or(*pos, |t| t * *pos))
+                {
+                    Some(modifiers.shift)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(false)
+    })
+}
+
 fn show_probe_result(ui: &mut egui::Ui, evaluation: Option<&Evaluation>, stale: bool, id: NodeId) {
     if stale {
         ui.label(theme::small("更新中 · 最新の値を待っています"));
@@ -2212,6 +2270,22 @@ fn show_probe_result(ui: &mut egui::Ui, evaluation: Option<&Evaluation>, stale: 
         None => {
             ui.label(theme::small("未計算"));
         }
+    }
+}
+
+/// A pinned probe uses the complete paginated viewer; hover remains lightweight.
+fn show_pinned_probe_result(
+    ui: &mut egui::Ui,
+    evaluation: Option<&Evaluation>,
+    stale: bool,
+    id: NodeId,
+) {
+    ui.label(theme::small("接続元の出力（入力変換前）"));
+    if !stale && let Some(Ok(tree)) = evaluation.and_then(|evaluation| evaluation.outputs.get(&id))
+    {
+        data_view::show_tree(ui, tree, &format!("wire-probe-{id}"), 260.);
+    } else {
+        show_probe_result(ui, evaluation, stale, id);
     }
 }
 
@@ -2867,6 +2941,159 @@ mod premium_tests {
         indices.update(&graph.nodes);
         assert_eq!(indices.get(a), None);
         assert_eq!(indices.get(c), Some(1));
+    }
+
+    fn click_wire_midpoint(
+        shift: bool,
+        frame_shift: bool,
+    ) -> (GraphCanvas, Project, NodeId, NodeId) {
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::default();
+        let mut graph = Graph::default();
+        let from = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+        let to = graph.add(NodeKind::Add, [560., 40.]).unwrap();
+        graph.connect(from, to, "a").unwrap();
+        let mut project = Project::new("wire probe test", graph);
+        project.pan = [0., 0.];
+        project.zoom = 1.;
+        let modifiers = egui::Modifiers {
+            shift,
+            ..Default::default()
+        };
+        let frame = |canvas: &mut GraphCanvas, project: &mut Project, events| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.))),
+                    modifiers: egui::Modifiers {
+                        shift: frame_shift,
+                        ..Default::default()
+                    },
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        canvas.show(ui, project, None, false);
+                    });
+                },
+            );
+        };
+        frame(&mut canvas, &mut project, vec![]);
+        let rect = canvas.last_rect.unwrap();
+        let from_pos = output_pos(
+            project.graph.node(from).unwrap(),
+            rect,
+            project.pan,
+            project.zoom,
+        );
+        let to_pos = input_pos(
+            project.graph.node(to).unwrap(),
+            0,
+            rect,
+            project.pan,
+            project.zoom,
+        );
+        let pos = from_pos.lerp(to_pos, 0.5);
+        frame(
+            &mut canvas,
+            &mut project,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        for pressed in [true, false] {
+            frame(
+                &mut canvas,
+                &mut project,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                }],
+            );
+        }
+        (canvas, project, from, to)
+    }
+
+    #[test]
+    fn shift_click_wire_pins_source_without_changing_connections() {
+        let (canvas, project, from, to) = click_wire_midpoint(true, false);
+        assert_eq!(canvas.probe_source, Some(from));
+        assert_eq!(project.graph.nodes.len(), 2);
+        assert_eq!(project.graph.node(to).unwrap().inputs.get("a"), Some(&from));
+    }
+
+    fn detail_probe_frame(stale: bool, page: usize) -> Vec<String> {
+        fn gather(shape: &Shape, labels: &mut Vec<String>) {
+            match shape {
+                Shape::Text(text) => labels.push(text.galley.text().to_owned()),
+                Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        gather(shape, labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let tree = nodes::model::Tree {
+            branches: (0..33)
+                .map(|branch| {
+                    let values = if branch == 32 {
+                        vec![]
+                    } else {
+                        vec![nodes::model::Value::Number(f64::from(branch))]
+                    };
+                    (vec![branch], values)
+                })
+                .collect(),
+        };
+        let eval = Evaluation {
+            outputs: [(1, Ok(tree))].into(),
+            ..Evaluation::default()
+        };
+        let result = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let page_id = ui.make_persistent_id(("wire-probe-1", "branches"));
+                    ui.data_mut(|data| data.insert_temp(page_id, page));
+                    show_pinned_probe_result(ui, Some(&eval), stale, 1);
+                });
+            },
+        );
+        let mut labels = Vec::new();
+        for shape in &result.shapes {
+            gather(&shape.shape, &mut labels);
+        }
+        labels
+    }
+
+    #[test]
+    fn pinned_probe_shows_full_second_page_and_waits_for_fresh_values() {
+        let fresh = detail_probe_frame(false, 1);
+        assert!(fresh.iter().any(|s| s.contains("接続元の出力")));
+        assert!(fresh.iter().any(|s| s.contains("{32}")), "{fresh:?}");
+        assert!(fresh.iter().any(|s| s.contains("2 / 2")), "{fresh:?}");
+        let stale = detail_probe_frame(true, 1);
+        assert!(stale.iter().any(|s| s.contains("最新の値を待っています")));
+        assert!(!stale.iter().any(|s| s.contains("{32}")));
+    }
+
+    #[test]
+    fn plain_click_wire_still_inserts_only_a_reroute() {
+        let (canvas, project, from, to) = click_wire_midpoint(false, true);
+        assert!(canvas.probe_source.is_none());
+        assert_eq!(project.graph.nodes.len(), 3);
+        let reroute = project
+            .graph
+            .node(project.graph.node(to).unwrap().inputs["a"])
+            .unwrap();
+        assert_eq!(reroute.kind, NodeKind::Reroute);
+        assert_eq!(reroute.inputs.values().copied().collect::<Vec<_>>(), [from]);
     }
 
     #[test]
