@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "name": "点数が異なる曲線のモーフ",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "point",
+        "name": "直線の始点",
+        "position": [
+          30,
+          30
+        ],
+        "params": {
+          "x": 20,
+          "y": 0,
+          "z": 40
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "point",
+        "name": "直線の終点",
+        "position": [
+          30,
+          185
+        ],
+        "params": {
+          "x": -20,
+          "y": 0,
+          "z": 40
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "curve_line",
+        "name": "直線",
+        "position": [
+          270,
+          80
+        ],
+        "params": {},
+        "inputs": {
+          "a": 0,
+          "b": 1
+        },
+        "preview": false
+      },
+      {
+        "id": 3,
+        "kind": "point",
+        "name": "円弧の中心",
+        "position": [
+          30,
+          350
+        ],
+        "params": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 4,
+        "kind": "curve_arc",
+        "name": "半円の輪郭",
+        "position": [
+          270,
+          330
+        ],
+        "params": {
+          "radius": 20,
+          "start": 0,
+          "sweep": 180,
+          "segments": 32
+        },
+        "inputs": {
+          "center": 3
+        },
+        "preview": false
+      },
+      {
+        "id": 5,
+        "kind": "shape_morph",
+        "name": "直線から円弧へ",
+        "position": [
+          520,
+          170
+        ],
+        "params": {
+          "t": 0.5
+        },
+        "inputs": {
+          "a": 2,
+          "b": 4
+        },
+        "preview": false
+      },
+      {
+        "id": 6,
+        "kind": "output",
+        "name": "補間した曲線",
+        "position": [
+          775,
+          170
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 5
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 7
+  },
+  "pan": [
+    12,
+    35
+  ],
+  "zoom": 0.85
+}

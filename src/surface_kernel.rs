@@ -8,6 +8,7 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 mod adaptive;
+pub mod certified_intersection;
 #[path = "surface_projection.rs"]
 mod projection;
 pub use adaptive::AdaptiveMesh;
