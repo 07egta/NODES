@@ -250,9 +250,6 @@ fn parameter_number(
     zoom: f32,
 ) -> egui::Response {
     let full_value = value.to_string();
-    let is_default = spec
-        .default
-        .is_some_and(|default| default.to_bits() == value.to_bits());
     ui.scope_builder(
         egui::UiBuilder::new()
             // Auto IDs based on drawing order lose focus when cards are culled,
@@ -270,26 +267,12 @@ fn parameter_number(
             ui.spacing_mut().button_padding = egui::vec2(2., 1.) * zoom;
             ui.style_mut().override_font_id = Some(FontId::proportional(10. * zoom));
             ui.style_mut().explanation_tooltips = false;
-            // This helper is used only for unconnected inputs. Keep normal ink
-            // while the value is hovered or receives keyboard input.
-            let id = ui.next_auto_id();
-            if is_default && !ui.rect_contains_pointer(rect) && !ui.memory(|mem| mem.has_focus(id))
-            {
-                ui.visuals_mut().override_text_color = Some(theme::muted());
-            }
             ui.add(crate::app::parameter_drag_value(value, spec))
         },
     )
     .inner
-    .on_hover_text(format!(
-        "{}{full_value}\nクリックで直接入力 · ドラッグで調整",
-        if is_default { "既定値: " } else { "" }
-    ))
+    .on_hover_text(format!("{full_value}\nクリックで直接入力 · ドラッグで調整"))
 }
-
-#[cfg(test)]
-#[path = "canvas_parameter_default_tests.rs"]
-mod parameter_default_tests;
 
 fn to_screen(world: [f32; 2], rect: Rect, pan: [f32; 2], zoom: f32) -> Pos2 {
     rect.min + egui::vec2(world[0] * zoom + pan[0], world[1] * zoom + pan[1])
