@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "name": "Masked and valid sibling point branches drive Polyline",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "series",
+        "name": "series",
+        "position": [
+          0,
+          0
+        ],
+        "params": {
+          "start": 10,
+          "step": 10,
+          "count": 0
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 1,
+        "kind": "numbers_to_points",
+        "name": "numbers_to_points",
+        "position": [
+          120,
+          0
+        ],
+        "params": {
+          "mask": 1
+        },
+        "inputs": {
+          "values": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 2,
+        "kind": "series",
+        "name": "series",
+        "position": [
+          240,
+          0
+        ],
+        "params": {
+          "start": 10,
+          "step": 10,
+          "count": 2
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 3,
+        "kind": "numbers_to_points",
+        "name": "numbers_to_points",
+        "position": [
+          360,
+          0
+        ],
+        "params": {
+          "mask": 1
+        },
+        "inputs": {
+          "values": 2
+        },
+        "preview": true
+      },
+      {
+        "id": 4,
+        "kind": "entwine_tree",
+        "name": "entwine_tree",
+        "position": [
+          480,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "a": 1,
+          "b": 3
+        },
+        "preview": true
+      },
+      {
+        "id": 5,
+        "kind": "curve_polyline",
+        "name": "curve_polyline",
+        "position": [
+          600,
+          0
+        ],
+        "params": {
+          "closed": 0
+        },
+        "inputs": {
+          "points": 4
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 6
+  },
+  "pan": [
+    0,
+    0
+  ],
+  "zoom": 1
+}
