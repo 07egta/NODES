@@ -943,6 +943,9 @@ impl PlaneSurface {
     /// Constrained least-squares solution for a planar parallelogram. An
     /// orthogonal frame avoids squaring the conditioning of skew plane axes.
     pub fn closest(&self, p: Point3) -> R<Point3> {
+        self.closest_with_uv(p).map(|(point, _)| point)
+    }
+    fn closest_with_uv(&self, p: Point3) -> R<(Point3, [f64; 2])> {
         if !finite(p) {
             return fail("点の座標が無効です。");
         }
@@ -960,25 +963,29 @@ impl PlaneSurface {
         if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) {
             // Project in world coordinates instead of reconstructing from
             // ill-conditioned UV. An interior point on the plane stays put.
-            return Ok(projected);
+            return Ok((projected, [x, y]));
         }
 
-        let on_segment = |origin: Point3, axis: Point3| {
+        let on_segment = |origin: Point3, axis: Point3, uv: fn(f64) -> [f64; 2]| {
             let t = (dot(sub(projected, origin), axis) / dot(axis, axis)).clamp(0., 1.);
-            std::array::from_fn(|i| t.mul_add(axis[i], origin[i]))
+            (
+                std::array::from_fn(|i| t.mul_add(axis[i], origin[i])),
+                uv(t),
+            )
         };
         let candidates = [
-            on_segment(self.origin, self.u),
-            on_segment(self.origin, self.v),
-            on_segment(add(self.origin, self.u), self.v),
-            on_segment(add(self.origin, self.v), self.u),
+            on_segment(self.origin, self.u, |t| [t, 0.]),
+            on_segment(self.origin, self.v, |t| [0., t]),
+            on_segment(add(self.origin, self.u), self.v, |t| [1., t]),
+            on_segment(add(self.origin, self.v), self.u, |t| [t, 1.]),
         ];
         let mut best = candidates[0];
         // The squared normal distance is common to all candidates. Excluding
         // it preserves small in-plane differences for distant query points.
-        let mut distance = dot(sub(best, projected), sub(best, projected));
+        let residual = sub(best.0, projected);
+        let mut distance = dot(residual, residual);
         for candidate in candidates.into_iter().skip(1) {
-            let delta = sub(candidate, projected);
+            let delta = sub(candidate.0, projected);
             let candidate_distance = dot(delta, delta);
             if candidate_distance < distance {
                 best = candidate;
@@ -1161,6 +1168,13 @@ impl Surface {
         match &self.0 {
             Geometry::Plane(plane) => plane.closest(p),
             _ => fail("最近点は現在、平面曲面だけに対応しています。"),
+        }
+    }
+    /// Exact bounded closest-point UV for analytic planes only.
+    pub(crate) fn closest_plane_uv(&self, p: Point3) -> R<Option<[f64; 2]>> {
+        match &self.0 {
+            Geometry::Plane(plane) => plane.closest_with_uv(p).map(|(_, uv)| Some(uv)),
+            _ => Ok(None),
         }
     }
     /// Local stretch ratio in normalized UV coordinates.
