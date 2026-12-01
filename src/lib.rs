@@ -64,6 +64,7 @@ pub mod print_info;
 pub mod project_diff;
 pub mod raster;
 pub mod robust_geometry;
+pub mod scientific;
 pub mod script;
 pub mod sketch_nodes;
 pub mod stl_export;

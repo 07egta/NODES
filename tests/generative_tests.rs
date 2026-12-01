@@ -37,7 +37,7 @@ fn generative_examples_load_evaluate_and_react_to_changes() {
         );
         count += 1;
     }
-    assert_eq!(count, 10);
+    assert_eq!(count, 11);
 
     let mut graph = Graph::default();
     let grid = graph.add(NodeKind::RectGrid, [0., 0.]).unwrap();
@@ -51,6 +51,49 @@ fn generative_examples_load_evaluate_and_react_to_changes() {
         .unwrap();
     assert_ne!(before, after);
     assert_eq!(after.item_count(), 18);
+}
+
+#[test]
+fn shape_morph_example_interpolates_unequal_curve_samples_and_preserves_endpoints() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/generative/11-curve-shape-morph.morph");
+    let mut project = persistence::load(&path).unwrap();
+    let mut evaluator = Evaluator::default();
+    let evaluated = evaluator.evaluate(&project.graph, &|| false);
+    let curve = |result: &nodes::engine::Evaluation, id| {
+        let tree = result.outputs[&id].as_ref().unwrap();
+        match &tree.branches.values().next().unwrap()[0] {
+            Value::Curve(curve) => curve.clone(),
+            other => panic!("expected a curve, got {other:?}"),
+        }
+    };
+    let line = curve(&evaluated, 2);
+    let arc = curve(&evaluated, 4);
+    let blended = curve(&evaluated, 6);
+    assert_ne!(line.points.len(), arc.points.len());
+    assert_eq!(blended.points.len(), arc.points.len());
+    assert!(blended.geometry.is_none());
+    assert!(!blended.closed);
+    for (got, want) in [
+        (blended.points[0], [20., 0., 20.]),
+        (blended.points[blended.points.len() / 2], [0., 10., 20.]),
+        (*blended.points.last().unwrap(), [-20., 0., 20.]),
+    ] {
+        for (actual, expected) in got.into_iter().zip(want) {
+            assert!((actual - expected).abs() < 1e-9, "{got:?} != {want:?}");
+        }
+    }
+
+    for (t, source) in [(0., line), (1., arc)] {
+        project
+            .graph
+            .node_mut(5)
+            .unwrap()
+            .params
+            .insert("t".into(), t);
+        let evaluated = evaluator.evaluate(&project.graph, &|| false);
+        assert_eq!(curve(&evaluated, 6), source);
+    }
 }
 
 #[test]

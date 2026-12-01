@@ -778,6 +778,8 @@ pub(crate) fn evaluate_node(
                 crate::gh_curve_surface::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_gaps2::is_list_kind(node.kind) {
                 crate::gh_gaps2::run_list(node.kind, &lists, cancel)?
+            } else if crate::scientific::is_kind(node.kind) {
+                crate::scientific::run(node.kind, &lists, cancel)?
             } else if crate::gh_sets::is_list_kind(node.kind) {
                 crate::gh_sets::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_maths::is_list_kind(node.kind) {
