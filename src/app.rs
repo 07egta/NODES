@@ -328,6 +328,7 @@ impl NodesApp {
         // One read of the settings file for everything the constructor needs.
         let settings = ui_polish::SettingsSnapshot::load();
         let theme_mode = ui_polish::load_theme_from(&settings);
+        ui_polish::set_nav_preset(ui_polish::load_nav_preset(&settings));
         theme::configure(&cc.egui_ctx, theme_mode);
         let ui_scale = if screenshot.is_some() {
             1.
