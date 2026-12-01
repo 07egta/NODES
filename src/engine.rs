@@ -48,6 +48,8 @@ struct Key {
     kind: NodeKind,
     params: Vec<(String, u64)>,
     inputs: Vec<(String, NodeId, u64)>,
+    /// Fixed value (「値として固定」); a changed fixed value must not reuse the old entry.
+    baked: Option<Baked>,
     /// Script text or cluster-definition fingerprint (empty for ordinary nodes).
     extra: crate::cluster::CacheExtra,
 }
@@ -59,6 +61,7 @@ impl Key {
         extra: &crate::cluster::CacheExtra,
     ) -> bool {
         self.kind == node.kind
+            && self.baked == node.baked
             && &self.extra == extra
             && self.params.iter().map(|(key, bits)| (key, *bits)).eq(node
                 .params
@@ -81,6 +84,7 @@ impl Key {
     ) -> Self {
         Self {
             kind: node.kind,
+            baked: node.baked.clone(),
             // Keep exact bit equality for signed-zero-sensitive numeric operations.
             params: node
                 .params
@@ -564,6 +568,10 @@ pub(crate) fn evaluate_node(
     outputs: &BTreeMap<NodeId, Result<Tree, String>>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
+    // A fixed node returns its stored value and never runs its (cut) upstream computation.
+    if let Some(baked) = &node.baked {
+        return crate::baked::decode_tree(&baked.data, cancel);
+    }
     let inputs = node_inputs(node, outputs, cancel)?;
     if crate::optimization_nodes::is_kind(node.kind) {
         let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();

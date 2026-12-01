@@ -2528,6 +2528,18 @@ pub struct Node {
     /// Disabled (bypassed) node: outputs an empty tree. Not written when `false`.
     #[serde(default, skip_serializing_if = "crate::annotations::is_false")]
     pub off: bool,
+    /// Value fixed into the work by 「値として固定」 (see `baked.rs`). Not written when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baked: Option<Baked>,
+}
+/// A fixed output. `inputs` are the wires cut at fixing time and restored on unfix; `data`
+/// is the stored tree (JSON, see `baked.rs`). While present the node has no live inputs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Baked {
+    #[serde(default, deserialize_with = "deserialize_unique_map")]
+    pub inputs: BTreeMap<String, NodeId>,
+    pub data: serde_json::Value,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2584,6 +2596,7 @@ impl Graph {
             },
             cluster: None,
             off: false,
+            baked: None,
         });
         self.next_id = next;
         Ok(id)
@@ -2598,6 +2611,9 @@ impl Graph {
         self.nodes.retain(|n| n.id != id);
         for n in &mut self.nodes {
             n.inputs.retain(|_, source| *source != id);
+            if let Some(baked) = &mut n.baked {
+                baked.inputs.retain(|_, source| *source != id);
+            }
         }
     }
     pub fn connect(&mut self, from: NodeId, to: NodeId, input: &str) -> Result<(), String> {
@@ -2608,6 +2624,11 @@ impl Graph {
             .spec()
             .output;
         let node = self.node(to).ok_or("接続先が見つかりません。")?;
+        if node.baked.is_some() {
+            return Err(
+                "固定中のノードには接続できません。先に「固定を解除」してください。".into(),
+            );
+        }
         let input = node.kind.canonical_input_key(input);
         let target = node
             .kind
@@ -2671,6 +2692,7 @@ impl Graph {
     pub fn validate(&self) -> Result<(), String> {
         self.topological_order()?;
         crate::annotations::validate(self)?;
+        crate::baked::validate(self)?;
         crate::cluster::validate_graph(self)
     }
     pub fn topological_order(&self) -> Result<Vec<NodeId>, String> {
