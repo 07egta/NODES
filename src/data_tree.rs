@@ -762,6 +762,8 @@ pub fn path_mapper(tree: &Tree, rule: &str) -> Result<Tree, String> {
 }
 
 /// Partition every branch into consecutive chunks, retaining empty branches.
+/// Child indices advance in chunk order, skipping existing empty child paths
+/// in mixed-depth trees so that a chunk cannot fill a preserved empty branch.
 pub fn partition(tree: &Tree, size: usize) -> Result<Tree, String> {
     validate_topology(tree)?;
     if size == 0 {
@@ -771,11 +773,22 @@ pub fn partition(tree: &Tree, size: usize) -> Result<Tree, String> {
     for (p, v) in &tree.branches {
         if v.is_empty() {
             b.append(p, &[])?;
+            continue;
         }
-        for (i, chunk) in v.chunks(size).enumerate() {
-            let mut path = p.clone();
-            path.push(i as u32);
+        // At most MAX_ITEMS chunks and MAX_ITEMS existing branch keys
+        // can advance this counter, well within the valid path-index range.
+        let mut index = 0u32;
+        let mut path = p.clone();
+        path.push(0);
+        let last = p.len();
+        for chunk in v.chunks(size) {
+            while tree.branches.get(&path).is_some_and(Vec::is_empty) {
+                index += 1;
+                path[last] = index;
+            }
             b.append(&path, chunk)?;
+            index += 1;
+            path[last] = index;
         }
     }
     Ok(b.finish())
