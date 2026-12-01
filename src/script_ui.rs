@@ -145,6 +145,77 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
     ui.data_mut(|d| d.insert_temp(key, (buffer, base)));
 }
 
+
+/// Cluster node details. Returns an action for the app to carry out.
+pub fn cluster_panel(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) -> Option<PartAction> {
+    let def_id = graph.node(id)?.cluster?;
+    let def = graph.clusters.iter_mut().find(|d| d.id == def_id)?;
+    ui.add_space(6.);
+    ui.label(RichText::new("部品（まとめノード）").strong());
+    ui.horizontal(|ui| {
+        ui.label("部品名");
+        ui.text_edit_singleline(&mut def.name);
+    });
+    if def.name.len() > 200 {
+        def.name = def.name.chars().take(60).collect();
+    }
+    ui.label(theme::small(format!(
+        "内部ノード {} 個 / 公開する入力 {} 個（最大 {}）",
+        def.graph.nodes.len(),
+        def.inputs.len(),
+        cluster::MAX_CLUSTER_INPUTS
+    )));
+    ui.collapsing("公開入力の接続先", |ui| {
+        for (index, port) in def.inputs.iter().enumerate() {
+            ui.label(format!("入力 {}: {}", index + 1, port.label));
+            for (target, key) in port.targets() {
+                let name = def
+                    .graph
+                    .node(target)
+                    .map_or("不明", |node| node.name.as_str());
+                ui.label(theme::small(format!("  {name} (ID {target}) / {key}")));
+            }
+        }
+    });
+    let mut action = None;
+    if ui
+        .button("部品として書き出す（.morphpart）")
+        .on_hover_text("ほかの作品でも読み込んで使えます")
+        .clicked()
+    {
+        action = Some(PartAction::Export(def_id));
+    }
+    action
+}
+
+/// Library section listing the work's parts. Returns what the user asked for.
+pub fn library_parts(ui: &mut egui::Ui, graph: &Graph) -> Option<PartAction> {
+    let mut action = None;
+    ui.add_space(8.);
+    ui.label(theme::small("部品（まとめノード）"));
+    if graph.clusters.is_empty() {
+        ui.label(theme::small("ノードを複数選び「まとめる」で作れます。"));
+    }
+    for def in &graph.clusters {
+        ui.horizontal(|ui| {
+            if ui
+                .button(format!("＋ {}", def.name))
+                .on_hover_text("この部品を置く")
+                .clicked()
+            {
+                action = Some(PartAction::Add(def.id));
+            }
+            if ui.small_button("書き出し").clicked() {
+                action = Some(PartAction::Export(def.id));
+            }
+        });
+    }
+    if ui.small_button("部品を読み込む…").clicked() {
+        action = Some(PartAction::Import);
+    }
+    action
+}
+
 #[cfg(test)]
 mod formula_overflow_tests {
     use super::*;
@@ -300,74 +371,4 @@ mod formula_overflow_tests {
         edit.click("適用");
         assert_eq!(edit.applied(), prefix);
     }
-}
-
-/// Cluster node details. Returns an action for the app to carry out.
-pub fn cluster_panel(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) -> Option<PartAction> {
-    let def_id = graph.node(id)?.cluster?;
-    let def = graph.clusters.iter_mut().find(|d| d.id == def_id)?;
-    ui.add_space(6.);
-    ui.label(RichText::new("部品（まとめノード）").strong());
-    ui.horizontal(|ui| {
-        ui.label("部品名");
-        ui.text_edit_singleline(&mut def.name);
-    });
-    if def.name.len() > 200 {
-        def.name = def.name.chars().take(60).collect();
-    }
-    ui.label(theme::small(format!(
-        "内部ノード {} 個 / 公開する入力 {} 個（最大 {}）",
-        def.graph.nodes.len(),
-        def.inputs.len(),
-        cluster::MAX_CLUSTER_INPUTS
-    )));
-    ui.collapsing("公開入力の接続先", |ui| {
-        for (index, port) in def.inputs.iter().enumerate() {
-            ui.label(format!("入力 {}: {}", index + 1, port.label));
-            for (target, key) in port.targets() {
-                let name = def
-                    .graph
-                    .node(target)
-                    .map_or("不明", |node| node.name.as_str());
-                ui.label(theme::small(format!("  {name} (ID {target}) / {key}")));
-            }
-        }
-    });
-    let mut action = None;
-    if ui
-        .button("部品として書き出す（.morphpart）")
-        .on_hover_text("ほかの作品でも読み込んで使えます")
-        .clicked()
-    {
-        action = Some(PartAction::Export(def_id));
-    }
-    action
-}
-
-/// Library section listing the work's parts. Returns what the user asked for.
-pub fn library_parts(ui: &mut egui::Ui, graph: &Graph) -> Option<PartAction> {
-    let mut action = None;
-    ui.add_space(8.);
-    ui.label(theme::small("部品（まとめノード）"));
-    if graph.clusters.is_empty() {
-        ui.label(theme::small("ノードを複数選び「まとめる」で作れます。"));
-    }
-    for def in &graph.clusters {
-        ui.horizontal(|ui| {
-            if ui
-                .button(format!("＋ {}", def.name))
-                .on_hover_text("この部品を置く")
-                .clicked()
-            {
-                action = Some(PartAction::Add(def.id));
-            }
-            if ui.small_button("書き出し").clicked() {
-                action = Some(PartAction::Export(def.id));
-            }
-        });
-    }
-    if ui.small_button("部品を読み込む…").clicked() {
-        action = Some(PartAction::Import);
-    }
-    action
 }
