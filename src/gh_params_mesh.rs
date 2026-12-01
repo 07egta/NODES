@@ -19,6 +19,17 @@ const EPS: f64 = 1e-12;
 const MAX_FACES: usize = 65_536;
 /// Largest value of a point coordinate that is passed on.
 const COORD_LIMIT: f64 = 1e9;
+/// Key of the press counter of a `ManualTrigger` (edited by the node's button).
+pub const TRIGGER_PRESS_KEY: &str = "press";
+/// Largest press count. Keeps repeated presses finite and bounded.
+pub const TRIGGER_MAX_PRESSES: f64 = 1_000_000.;
+/// Shortest timer interval in seconds. Shorter intervals are refused, so a
+/// timer can never be asked to fire faster than this floor.
+pub const TIMER_MIN_INTERVAL: f64 = 0.1;
+/// Largest number of ticks a timer reports. Downstream loops stop here.
+pub const TIMER_MAX_TICKS: f64 = 10_000.;
+const TIMER_MAX_ELAPSED: f64 = 1e9;
+const TIMER_MAX_INTERVAL: f64 = 1e6;
 
 const KINDS: &[K] = &[
     K::ParamInteger,
@@ -26,6 +37,9 @@ const KINDS: &[K] = &[
     K::ParamRangeSlider,
     K::ParamMdSlider,
     K::ParamBoolean,
+    K::ManualTrigger,
+    K::Timer,
+    K::Invert,
     K::ParamMesh,
     K::ParamCurve,
     K::ParamPoint,
@@ -126,6 +140,44 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             "boolean param convert true false nonzero 真偽 変換 論理",
             DataType::Number,
             [n("value", "値", 1., -BIG, BIG, 1.)]
+        ),
+        K::ManualTrigger => node_spec!(
+            "手動トリガー",
+            "数値",
+            "「押す」ボタンを押すたびに回数を 1 増やし、その回数を渡します。押したときだけ後ろの計算が更新されます。「通す」を 0 にすると 0 を渡して止めます。回数の上限は 1,000,000 回です。",
+            "trigger button press pulse counter manual 手動 トリガー ボタン 押す 回数",
+            DataType::Number,
+            [
+                i(TRIGGER_PRESS_KEY, "押した回数", 0., 0., TRIGGER_MAX_PRESSES),
+                i("pass", "通す (1) / 止める (0)", 1., 0., 1.)
+            ]
+        ),
+        K::Timer => node_spec!(
+            "タイマー",
+            "数値",
+            "経過秒と間隔秒から、間隔が何回ぶん過ぎたかを数えて渡します。実時計は使わず、経過秒は入力で受け取ります。「動作」を 0 にすると 0 回のまま止まります。間隔は 0.1 秒以上、回数は最大 10,000 回です。",
+            "timer interval tick clock stop elapsed delay タイマー 間隔 時計 停止 経過",
+            DataType::Number,
+            [
+                n("elapsed", "経過秒", 0., 0., TIMER_MAX_ELAPSED, 0.1),
+                n(
+                    "interval",
+                    "間隔 (秒, 0.1 以上)",
+                    1.,
+                    TIMER_MIN_INTERVAL,
+                    TIMER_MAX_INTERVAL,
+                    0.1
+                ),
+                i("run", "動作 (1) / 停止 (0)", 0., 0., 1.)
+            ]
+        ),
+        K::Invert => node_spec!(
+            "反転",
+            "数値",
+            "0 を 1 に、0 以外を 0 に変えて渡します。オン・オフの反対を作るときや、条件を逆にしたいときに使います。",
+            "invert not negate boolean toggle 反転 否定 真偽 論理",
+            DataType::Number,
+            [n("value", "値", 0., -BIG, BIG, 1.)]
         ),
         K::ParamMesh => node_spec!(
             "メッシュ入力",
@@ -994,6 +1046,34 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             point([x * num(a, 2)?, y * num(a, 3)?, 0.])
         }
         K::ParamBoolean => number(if num(a, 0)? != 0. { 1. } else { 0. }),
+        K::ManualTrigger => {
+            let presses = within(
+                num(a, 0)?.round(),
+                0.,
+                TRIGGER_MAX_PRESSES,
+                "押した回数は 0 〜 1,000,000 にしてください。",
+            )?;
+            number(if num(a, 1)? != 0. { presses } else { 0. })
+        }
+        K::Timer => {
+            let elapsed = within(
+                num(a, 0)?,
+                0.,
+                TIMER_MAX_ELAPSED,
+                "経過秒は 0 〜 1e9 にしてください。",
+            )?;
+            let interval = within(
+                num(a, 1)?,
+                TIMER_MIN_INTERVAL,
+                TIMER_MAX_INTERVAL,
+                "間隔は 0.1 秒以上にしてください。",
+            )?;
+            if num(a, 2)? == 0. {
+                return number(0.);
+            }
+            number((elapsed / interval).floor().min(TIMER_MAX_TICKS))
+        }
+        K::Invert => number(if num(a, 0)? != 0. { 0. } else { 1. }),
         K::ParamMesh => match a.first().copied() {
             Some(Value::Mesh(m)) => Ok(vec![Value::Mesh(m.clone())]),
             _ => Err("メッシュを接続してください。".into()),
@@ -1537,7 +1617,7 @@ mod tests {
         for kind in K::all() {
             assert_eq!(is_kind(*kind), spec(*kind).is_some(), "{kind:?}");
         }
-        assert_eq!(KINDS.len(), 34);
+        assert_eq!(KINDS.len(), 37);
         for kind in KINDS {
             assert!(K::all().contains(kind), "{kind:?} missing from all()");
         }
@@ -1826,5 +1906,49 @@ mod tests {
             &[cube(), pnt([0., 0., 5.]), pnt([0., 0., 1.])],
         );
         assert_eq!(none.map(|v| v.len()), Ok(0));
+    }
+
+    #[test]
+    fn manual_trigger_counts_presses_and_the_pass_gate_stops_it() {
+        let t = |press: f64, pass: f64| scalar(run(K::ManualTrigger, &nums(&[press, pass])));
+        assert_eq!(t(0., 1.), 0.);
+        assert_eq!(t(3., 1.), 3.);
+        assert_eq!(t(3., 0.), 0.);
+        assert_eq!(t(2.6, 1.), 3.);
+        assert!(run(K::ManualTrigger, &nums(&[-1., 1.])).is_err());
+        assert!(run(K::ManualTrigger, &nums(&[TRIGGER_MAX_PRESSES + 1., 1.])).is_err());
+    }
+
+    #[test]
+    fn timer_counts_whole_intervals_and_stops_at_its_limits() {
+        let t = |e: f64, i: f64, run_flag: f64| scalar(run(K::Timer, &nums(&[e, i, run_flag])));
+        assert_eq!(t(0., 1., 1.), 0.);
+        assert_eq!(t(2.9, 1., 1.), 2.);
+        assert_eq!(t(2.9, 1., 0.), 0.);
+        assert_eq!(t(1., 0.5, 1.), 2.);
+        assert_eq!(t(1e9, 0.1, 1.), TIMER_MAX_TICKS);
+        assert!(run(K::Timer, &nums(&[1., 0.05, 1.])).is_err());
+        assert!(run(K::Timer, &nums(&[-1., 1., 1.])).is_err());
+        assert!(run(K::Timer, &nums(&[f64::NAN, 1., 1.])).is_err());
+    }
+
+    #[test]
+    fn invert_maps_zero_to_one_and_anything_else_to_zero() {
+        assert_eq!(scalar(run(K::Invert, &nums(&[0.]))), 1.);
+        assert_eq!(scalar(run(K::Invert, &nums(&[1.]))), 0.);
+        assert_eq!(scalar(run(K::Invert, &nums(&[-4.]))), 0.);
+    }
+
+    #[test]
+    fn new_kinds_keep_their_snake_case_names_for_saved_files() {
+        assert_eq!(
+            serde_json::to_string(&K::ManualTrigger).unwrap(),
+            "\"manual_trigger\""
+        );
+        assert_eq!(serde_json::to_string(&K::Timer).unwrap(), "\"timer\"");
+        assert_eq!(serde_json::to_string(&K::Invert).unwrap(), "\"invert\"");
+        assert!(K::all().contains(&K::ManualTrigger));
+        assert!(K::all().contains(&K::Timer));
+        assert!(K::all().contains(&K::Invert));
     }
 }

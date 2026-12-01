@@ -975,6 +975,10 @@ pub enum NodeKind {
     ExactCentroid,
     // Healing bridge, appended.
     ExactHeal,
+    // Trigger, timer and invert (counter-driven, no wall clock), appended.
+    ManualTrigger,
+    Timer,
+    Invert,
     // Flow and pull, appended.
     FlowMesh,
     FlowCurve,
@@ -1768,6 +1772,9 @@ impl NodeKind {
             Self::ExactArea,
             Self::ExactCentroid,
             Self::ExactHeal,
+            Self::ManualTrigger,
+            Self::Timer,
+            Self::Invert,
             Self::FlowMesh,
             Self::FlowCurve,
             Self::PullCurveToMesh,
