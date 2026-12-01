@@ -855,6 +855,10 @@ fn fit_points(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
 
 /// Closest points of two segments (clamped to both segments).
 pub(crate) fn closest_segments(p1: P, q1: P, p2: P, q2: P) -> (P, P) {
+    closest_segments_impl(p1, q1, p2, q2, false)
+}
+
+fn closest_segments_impl(p1: P, q1: P, p2: P, q2: P, shallow_seed: bool) -> (P, P) {
     let d1 = sub(q1, p1);
     let d2 = sub(q2, p2);
     let r = sub(p1, p2);
@@ -879,6 +883,17 @@ pub(crate) fn closest_segments(p1: P, q1: P, p2: P, q2: P) -> (P, P) {
             let denom = a * e - b * b;
             let mut s1 = if denom > 1e-12 * a * e {
                 ((b * f - c * e) / denom).clamp(0., 1.)
+            } else if shallow_seed {
+                // (d1 × d2)² is the same determinant without subtracting
+                // nearly equal squared dot products. Exact parallels still
+                // use the old endpoint seed; the bounds are enforced below.
+                let normal = cross(d1, d2);
+                let normal2 = dot(normal, normal);
+                if normal2 > 0. {
+                    (dot(cross(d2, r), normal) / normal2).clamp(0., 1.)
+                } else {
+                    0.
+                }
             } else {
                 0.
             };
@@ -906,7 +921,7 @@ fn closest_paths(pa: &[P], pb: &[P], stop: &dyn Fn() -> bool) -> R<(P, P, f64)> 
     for wa in pa.windows(2) {
         cancelled(stop)?;
         for wb in pb.windows(2) {
-            let (x, y) = closest_segments(wa[0], wa[1], wb[0], wb[1]);
+            let (x, y) = closest_segments_impl(wa[0], wa[1], wb[0], wb[1], true);
             let d = dist(x, y);
             if d < best.2 {
                 best = (x, y, d);
