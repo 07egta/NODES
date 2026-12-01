@@ -116,7 +116,9 @@ fn renaming_an_inner_node_updates_the_outside_port_label() {
     let outer = graph.node(cluster_id).unwrap().clone();
     let spec = &NodeKind::Add.spec().inputs[0];
     let before = cluster::input_label(&graph, &outer, 0, spec);
-    assert!(before.contains(&graph.node(add).unwrap().name));
+    // The node now lives inside the definition, so look it up there.
+    let inner_name = graph.clusters[0].graph.node(add).unwrap().name.clone();
+    assert!(before.contains(&inner_name));
     graph.clusters[0].graph.node_mut(add).unwrap().name = "足し算の新しい名前".into();
     let after = cluster::input_label(&graph, &outer, 0, spec);
     assert!(after.starts_with("足し算の新しい名前"), "got {after}");
