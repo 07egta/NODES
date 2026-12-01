@@ -46,6 +46,7 @@ mod mesh_fields;
 pub mod mesh_geometry_checks;
 pub mod mesh_gpu;
 pub mod mesh_tools;
+pub mod mesh_topology_queries;
 pub mod model;
 pub mod multi_port;
 pub mod multiscale;

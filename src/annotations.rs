@@ -110,6 +110,17 @@ pub fn add_group(graph: &mut Graph, ids: &[NodeId], name: &str) -> Result<usize,
     Ok(graph.groups.len() - 1)
 }
 
+/// Remove every group that holds one of `ids` (the nodes themselves stay).
+/// Returns how many groups were removed.
+pub fn ungroup(graph: &mut Graph, ids: &[NodeId]) -> usize {
+    let target: BTreeSet<NodeId> = ids.iter().copied().collect();
+    let before = graph.groups.len();
+    graph
+        .groups
+        .retain(|g| !g.nodes.iter().any(|id| target.contains(id)));
+    before - graph.groups.len()
+}
+
 /// Add a note at `position`. Returns its index.
 pub fn add_note(graph: &mut Graph, text: &str, position: [f32; 2]) -> Result<usize, String> {
     if graph.notes.len() >= MAX_NOTES {
@@ -141,4 +152,23 @@ pub fn truncate_bytes(text: &str, max: usize) -> String {
         out.push(c);
     }
     out
+}
+
+#[cfg(test)]
+mod ungroup_tests {
+    use super::*;
+    use crate::model::{Graph, NodeKind};
+
+    #[test]
+    fn ungroup_removes_only_groups_that_hold_a_selected_node() {
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let b = graph.add(NodeKind::Number, [0., 200.]).unwrap();
+        add_group(&mut graph, &[a], "left").unwrap();
+        add_group(&mut graph, &[b], "right").unwrap();
+        assert_eq!(ungroup(&mut graph, &[a]), 1);
+        assert_eq!(graph.groups.len(), 1);
+        assert_eq!(graph.groups[0].name, "right");
+        assert_eq!(ungroup(&mut graph, &[a]), 0);
+    }
 }

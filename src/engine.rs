@@ -1460,6 +1460,9 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | MeshBoundaryLoops
         | MeshIslands
         | MeshTopologyStats => crate::mesh_fabrication::run_item(kind, a, cancel),
+        MeshVertexNeighbours | MeshVertexFacets | MeshEdgeFacets | MeshFacetNeighbours => {
+            crate::mesh_topology_queries::run(kind, a, cancel)
+        }
         MeshConstruct | Loft | Merge | Flatten | Graft | Output | Reroute | Script | Cluster
         | ListItem | ListLength | ReverseList | SortList | CullPattern | ShiftList | ConcatList
         | SubList | Bounds | Remap | Expression | GraphProfile | ImportMesh | SimplifyTree

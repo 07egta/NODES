@@ -1368,6 +1368,49 @@ impl NodesApp {
             Err(e) => self.notify(e, true),
         }
     }
+    /// Ctrl+Shift+U: take the groups that hold a selected node apart.
+    fn ungroup_selected(&mut self) {
+        let ids: Vec<_> = self.canvas.selected.iter().copied().collect();
+        let removed = annotations::ungroup(&mut self.project.graph, &ids);
+        if removed == 0 {
+            self.notify("選んだノードはグループに入っていません", true);
+        } else {
+            self.notify(format!("{removed} 個のグループを解除しました"), false);
+        }
+    }
+    /// Ctrl+I: select every node that is not selected now.
+    fn invert_selection(&mut self) {
+        let selected = &self.canvas.selected;
+        self.canvas.selected = self
+            .project
+            .graph
+            .nodes
+            .iter()
+            .map(|n| n.id)
+            .filter(|id| !selected.contains(id))
+            .collect();
+    }
+    /// Ctrl+Left / Ctrl+Right: move the selection to the nodes wired directly
+    /// upstream (left) or downstream (right) of the current selection.
+    fn select_neighbours(&mut self, downstream: bool) {
+        let next = if downstream {
+            self.project.graph.direct_downstream(&self.canvas.selected)
+        } else {
+            self.project.graph.direct_upstream(&self.canvas.selected)
+        };
+        if next.is_empty() {
+            self.notify(
+                if downstream {
+                    "下流につながるノードがありません"
+                } else {
+                    "上流につながるノードがありません"
+                },
+                false,
+            );
+        } else {
+            self.canvas.selected = next;
+        }
+    }
     fn add_note(&mut self, at: [f32; 2]) {
         match annotations::add_note(&mut self.project.graph, "", at) {
             Ok(index) => self.canvas.edit_note(index),
@@ -1483,6 +1526,25 @@ impl NodesApp {
                 self.toggle_snap();
             } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::G)) {
                 self.make_group();
+            }
+            // Ctrl+Shift+G is taken by the grid snap toggle, so ungroup uses Ctrl+Shift+U.
+            if ctx.input_mut(|i| {
+                i.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::U,
+                )
+            }) {
+                self.ungroup_selected();
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I)) {
+                self.invert_selection();
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::ArrowLeft)) {
+                self.select_neighbours(false);
+            } else if ctx
+                .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::ArrowRight))
+            {
+                self.select_neighbours(true);
             }
             if ctx.input(|i| i.key_pressed(egui::Key::Home)) {
                 self.canvas.fit_requested = true;
