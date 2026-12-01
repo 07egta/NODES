@@ -405,23 +405,67 @@ fn gap(a: &Value, b: &Value) -> Result<Gap, String> {
                 Gap::OverflowScaled((0.25 * x - 0.25 * y).abs())
             })
         }
-        (Value::Point(p), Value::Point(q)) if p.iter().chain(q.iter()).all(|c| c.is_finite()) => {
-            let norm = |scale| {
-                let x: f64 = scale * p[0] - scale * q[0];
-                let y = scale * p[1] - scale * q[1];
-                let z = scale * p[2] - scale * q[2];
-                x.hypot(y).hypot(z)
-            };
-            // hypot scales internally, avoiding squared-length underflow.
-            let d = norm(1.);
-            Ok(if d.is_finite() {
-                Gap::Finite(d)
-            } else {
-                Gap::OverflowScaled(norm(0.25))
-            })
-        }
         _ => Err("数値どうし、または点どうしで比べてください。".into()),
     }
+}
+
+/// A normal rounded squared distance is a cheap approximation. Subtractions,
+/// squaring and two additions contribute only a few ulps, including underflow
+/// of negligible addends. Non-normal sums always fall back to the exact test.
+fn approximate_point_distance_squared(a: [f64; 3], p: [f64; 3]) -> Option<f64> {
+    let [x, y, z] = crate::engine::sub(a, p);
+    let squared = x * x + y * y + z * z;
+    squared.is_normal().then_some(squared)
+}
+
+fn point_candidate(v: &Value) -> Result<[f64; 3], String> {
+    match v {
+        Value::Point(p) if p.iter().all(|x| x.is_finite()) => Ok(*p),
+        _ => Err("数値どうし、または点どうしで比べてください。".into()),
+    }
+}
+
+fn point_is_closer(
+    target: [f64; 3],
+    (candidate, candidate_squared): ([f64; 3], Option<f64>),
+    (best, best_squared): ([f64; 3], Option<f64>),
+) -> bool {
+    if let (Some(a), Some(b)) = (candidate_squared, best_squared) {
+        let gap = a - b;
+        // A deliberately loose bound covers the two approximations' roundoff
+        // and the final subtraction. This is a filter, never a tie tolerance.
+        if gap.abs() > (32. * f64::EPSILON) * a.max(b) {
+            return gap < 0.;
+        }
+    }
+    crate::robust_geometry::compare_squared_distances(target, candidate, best)
+        == Some(std::cmp::Ordering::Less)
+}
+
+fn closest_point_index(
+    first: &Value,
+    remaining: &[Value],
+    target: [f64; 3],
+    stop: &dyn Fn() -> bool,
+) -> Result<usize, String> {
+    let p = point_candidate(first)?;
+    let mut best = (p, approximate_point_distance_squared(p, target));
+    let mut chosen = 0;
+    for (index, value) in remaining.iter().enumerate() {
+        if index.is_multiple_of(256) {
+            cancelled(stop)?;
+        }
+        let candidate = point_candidate(value)?;
+        let candidate = (
+            candidate,
+            approximate_point_distance_squared(candidate, target),
+        );
+        if point_is_closer(target, candidate, best) {
+            best = candidate;
+            chosen = index + 1;
+        }
+    }
+    Ok(chosen)
 }
 
 fn closest_indices(
@@ -441,6 +485,15 @@ fn closest_indices(
     let mut out = Vec::with_capacity(targets.len());
     for target in targets {
         cancelled(stop)?;
+        if matches!(target, Value::Point(_)) {
+            out.push(closest_point_index(
+                first,
+                remaining,
+                point_candidate(target)?,
+                stop,
+            )?);
+            continue;
+        }
         let mut best = (0, gap(first, target)?);
         for (index, candidate) in remaining.iter().enumerate() {
             let d = gap(candidate, target)?;
