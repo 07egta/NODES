@@ -1163,6 +1163,13 @@ impl Surface {
             _ => fail("最近点は現在、平面曲面だけに対応しています。"),
         }
     }
+    /// Local stretch ratio in normalized UV coordinates.
+    pub fn uv_condition(&self, u: f64, v: f64) -> R<f64> {
+        if matches!(&self.0, Geometry::Sphere { .. }) && (v == 0. || v == 1.) {
+            return fail("球の極はUV特異点です。極から離れたUVで評価してください。");
+        }
+        crate::surface_curvature::uv_condition(self.evaluate(u, v)?)
+    }
     /// Exact projection on supported analytic surfaces, including boundary
     /// circles of a finite frustum. Ties use a deterministic representative.
     /// General NURBS projection is deliberately unsupported rather than

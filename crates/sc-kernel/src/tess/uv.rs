@@ -97,12 +97,28 @@ pub(crate) fn project(s: &EvalSurface, dom: &Domain, p: Vec3, hint: Option<[f64;
     if let EvalSurface::Plane { origin, du, dv } = s {
         let r = p - *origin;
         let (a, b, c) = (du.len2(), du.dot(*dv), dv.len2());
-        let det = a * c - b * b;
-        if !(det > 0.0 && det.is_finite()) {
-            return None;
-        }
-        let (g0, g1) = (du.dot(r), dv.dot(r));
-        let uv = [(c * g0 - b * g1) / det, (a * g1 - b * g0) / det];
+        let product = a * c;
+        let det = product - b * b;
+        let uv = if product.is_normal() && det.is_finite() && det > 1e-8 * product {
+            // Preserve the ordinary well-conditioned arithmetic path.
+            let (g0, g1) = (du.dot(r), dv.dot(r));
+            [(c * g0 - b * g1) / det, (a * g1 - b * g0) / det]
+        } else {
+            // A valid, sheared basis can lose the Gram determinant to roundoff.
+            // Work with individually scaled axes and form the small cross first.
+            let scaled = |d: Vec3| {
+                let m = d.x.abs().max(d.y.abs()).max(d.z.abs());
+                (d.is_finite() && m > 0.0).then(|| (d / m, m))
+            };
+            let ((u, us), (v, vs)) = (scaled(*du)?, scaled(*dv)?);
+            let n = u.cross(v);
+            let normal_len = n.len();
+            if !(normal_len > 0.0 && normal_len.is_finite()) {
+                return None;
+            }
+            let n = n / normal_len;
+            [(r.cross(v).dot(n) / normal_len) / us, (u.cross(r).dot(n) / normal_len) / vs]
+        };
         if !uv[0].is_finite() || !uv[1].is_finite() {
             return None;
         }
@@ -338,6 +354,36 @@ mod tests {
         assert!(project(&s, &dom, on, None, f64::NAN).is_none());
         assert!(project(&s, &dom, Vec3::new(0.0, 0.0, f64::INFINITY), None, f64::INFINITY).is_none());
         assert_eq!(project(&s, &dom, off, None, f64::INFINITY), Some([0.5, 1.0]));
+    }
+
+    #[test]
+    fn sheared_plane_does_not_lose_valid_uv_to_cancelled_gram_determinant() {
+        let origin = Vec3::new(2f64.powi(24), 0.0, 7.0);
+        let expected = [0.25, 0.5];
+        for h in [2f64.powi(-14), 2f64.powi(-30), -2f64.powi(-38)] {
+            let du = Vec3::X;
+            let dv = Vec3::new(1.0, h, 0.0);
+            let s = EvalSurface::Plane { origin, du, dv };
+            let dom = domain(&s);
+            let p = origin + du * expected[0] + dv * expected[1];
+            assert_eq!(project(&s, &dom, p, None, 0.0), Some(expected), "shear {h:e}");
+            let off = p + Vec3::Z * 0.125;
+            assert_eq!(project(&s, &dom, off, None, 0.125), Some(expected));
+            assert!(project(&s, &dom, off, None, 0.124).is_none());
+        }
+        let collapsed = EvalSurface::Plane { origin, du: Vec3::X, dv: Vec3::X * 2.0 };
+        assert!(project(&collapsed, &domain(&collapsed), origin, None, 0.0).is_none());
+    }
+
+    #[test]
+    fn dyadic_planar_coordinates_survive_small_or_large_basis_units() {
+        let expected = [0.25, -0.625];
+        for scale in [2f64.powi(-300), 2f64.powi(-265), 1.0, 2f64.powi(300)] {
+            let (du, dv) = (Vec3::Y * scale, Vec3::Z * scale);
+            let s = EvalSurface::Plane { origin: Vec3::ZERO, du, dv };
+            let p = du * expected[0] + dv * expected[1];
+            assert_eq!(project(&s, &domain(&s), p, None, 0.0), Some(expected), "scale {scale:e}");
+        }
     }
 
     #[test]

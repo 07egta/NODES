@@ -63,7 +63,7 @@ fn long_empty_wires() -> (Graph, Evaluation) {
     (graph, evaluation)
 }
 
-/// Run with cargo test --release --locked --bin NODES benchmark_canvas_pan -- --ignored --nocapture
+/// Run with cargo test --release --locked --bin NODES canvas::perf::benchmark_canvas_pan -- --exact --ignored --nocapture
 #[test]
 #[ignore = "manual release benchmark of egui canvas drawing and tessellation"]
 fn benchmark_canvas_pan() {
@@ -93,33 +93,63 @@ fn benchmark_canvas_pan() {
         ),
     ];
     for (name, graph, evaluation) in scenarios {
-        let ctx = egui::Context::default();
-        let mut canvas = GraphCanvas::default();
-        let mut project = Project::new(name, graph);
-        project.zoom = 1.;
-        let mut elapsed = Vec::new();
-        let mut shape_count = 0;
-        for frame in 0..90 {
-            project.pan = [26. - (frame % 30) as f32 * 29., 27.];
-            let started = Instant::now();
-            let output = canvas_frame(&ctx, &mut canvas, &mut project, evaluation);
-            let shapes = output.shapes.len();
-            black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
-            if frame >= 10 {
-                elapsed.push(started.elapsed().as_secs_f64() * 1_000.);
-                shape_count += shapes;
-            }
-        }
-        elapsed.sort_unstable_by(f64::total_cmp);
-        let median = elapsed[elapsed.len() / 2];
-        let p95 = elapsed[(elapsed.len() * 95).div_ceil(100) - 1];
-        let p99 = elapsed[(elapsed.len() * 99).div_ceil(100) - 1];
-        println!(
-            "{name} nodes={} frames={} p50_ms={median:.3} p95_ms={p95:.3} p99_ms={p99:.3} cpu_frame_capacity_fps={:.1} shapes_per_frame={:.1}",
-            project.graph.nodes.len(),
-            elapsed.len(),
-            1000. / median.max(f64::MIN_POSITIVE),
-            shape_count as f64 / elapsed.len() as f64
-        );
+        report_canvas_pan(name, graph, evaluation, 1.);
     }
+}
+
+/// Run with cargo test --release --locked --bin NODES benchmark_canvas_pan_1000 -- --ignored --nocapture
+/// Measures headless CPU drawing and tessellation only; different zoom levels
+/// show different numbers of nodes, so these rows are not an equal-coverage LOD comparison.
+#[test]
+#[ignore = "manual 1,000-node canvas benchmark for issue #33"]
+fn benchmark_canvas_pan_1000() {
+    let graph = grid(1_000, 40);
+    assert_eq!(graph.nodes.len(), 1_000);
+    assert_eq!(
+        graph
+            .nodes
+            .iter()
+            .map(|node| node.inputs.len())
+            .sum::<usize>(),
+        975
+    );
+    assert!(graph.validate().is_ok());
+    for (name, zoom) in [
+        ("issue-33-grid-full-1.00", 1.),
+        ("issue-33-grid-header-0.50", 0.5),
+        ("issue-33-grid-shape-0.30", 0.3),
+    ] {
+        report_canvas_pan(name, graph.clone(), None, zoom);
+    }
+}
+
+fn report_canvas_pan(name: &str, graph: Graph, evaluation: Option<&Evaluation>, zoom: f32) {
+    let ctx = egui::Context::default();
+    let mut canvas = GraphCanvas::default();
+    let mut project = Project::new(name, graph);
+    project.zoom = zoom;
+    let mut elapsed = Vec::new();
+    let mut shape_count = 0;
+    for frame in 0..90 {
+        project.pan = [26. - (frame % 30) as f32 * 29., 27.];
+        let started = Instant::now();
+        let output = canvas_frame(&ctx, &mut canvas, &mut project, evaluation);
+        let shapes = output.shapes.len();
+        black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
+        if frame >= 10 {
+            elapsed.push(started.elapsed().as_secs_f64() * 1_000.);
+            shape_count += shapes;
+        }
+    }
+    elapsed.sort_unstable_by(f64::total_cmp);
+    let median = elapsed[elapsed.len() / 2];
+    let p95 = elapsed[(elapsed.len() * 95).div_ceil(100) - 1];
+    let p99 = elapsed[(elapsed.len() * 99).div_ceil(100) - 1];
+    println!(
+        "{name} nodes={} frames={} p50_ms={median:.3} p95_ms={p95:.3} p99_ms={p99:.3} cpu_frame_capacity_fps={:.1} shapes_per_frame={:.1}",
+        project.graph.nodes.len(),
+        elapsed.len(),
+        1000. / median.max(f64::MIN_POSITIVE),
+        shape_count as f64 / elapsed.len() as f64
+    );
 }

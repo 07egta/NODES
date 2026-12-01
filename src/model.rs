@@ -1013,6 +1013,10 @@ pub enum NodeKind {
     RemoteSend,
     /// Remote parameter: outputs the value of the sender with the same name.
     RemoteReceive,
+    // Differential surface measurements, appended.
+    SurfacePrincipalLines,
+    SurfaceNormalCurvature,
+    SurfaceUvCondition,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1328,6 +1332,9 @@ impl NodeKind {
             Self::SurfaceGaussianCurvature,
             Self::SurfaceMeanCurvature,
             Self::SurfacePrincipalCurvatures,
+            Self::SurfacePrincipalLines,
+            Self::SurfaceNormalCurvature,
+            Self::SurfaceUvCondition,
             Self::SurfaceInsertKnot,
             Self::ArcCurve,
             Self::Polyline,

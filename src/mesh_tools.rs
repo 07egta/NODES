@@ -864,12 +864,125 @@ pub fn fill_holes(m: &Mesh, max_edges: usize, stop: Stop) -> Result<Mesh, String
 
 // ---------------------------------------------------------------- offset and thickening
 
+// The face normal is quadratic throughout a linear vertex motion. Check the
+// 3D area at its projected zeroes and minimum, so rotating through an
+// orthogonal normal does not count as a collapse.
+pub(crate) fn check_offset_sweep(m: &Mesh, moved: &[P], stop: Stop) -> Result<(), String> {
+    for (i, face) in m.triangles.iter().enumerate() {
+        tick(i, stop)?;
+        let [a, b, c] = face.map(|v| m.vertices[v as usize]);
+        let [p, q, r] = face.map(|v| moved[v as usize]);
+        let (u, v) = (sub(b, a), sub(c, a));
+        let (end_u, end_v) = (sub(q, p), sub(r, p));
+        if face_collapses_during_offset(u, v, end_u, end_v) {
+            return Err(format!(
+                "面 {i} のオフセット途中に面積が消失する可能性があります。距離・厚みを小さくしてください。"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn face_collapses_during_offset(u: P, v: P, end_u: P, end_v: P) -> bool {
+    let start = cross(u, v);
+    let end = cross(end_u, end_v);
+    let area_squared = dot(start, start);
+    let end_squared = dot(end, end);
+    let threshold = area_squared * 1e-20;
+    if !(area_squared > 0. && area_squared.is_finite() && end_squared.is_finite())
+        || end_squared <= threshold
+    {
+        return true;
+    }
+
+    let (du, dv) = (sub(end_u, u), sub(end_v, v));
+    let linear = dot(start, add(cross(du, v), cross(u, dv))) / area_squared;
+    let quadratic = dot(start, cross(du, dv)) / area_squared;
+    if !(linear.is_finite() && quadratic.is_finite()) {
+        return true;
+    }
+
+    let end_projection = dot(start, end) / area_squared;
+    let minimum_at = -(linear / 2.) / quadratic;
+    let interior_minimum = quadratic > 0. && minimum_at > 0. && minimum_at < 1.;
+    if end_projection > 1e-10
+        && (!interior_minimum
+            || quadratic
+                .mul_add(minimum_at, linear)
+                .mul_add(minimum_at, 1.)
+                > 1e-10)
+    {
+        return false;
+    }
+
+    // Scale the coefficients before solving 1 + linear*t + quadratic*t².
+    // Using both forms of the roots avoids cancellation in the smaller root.
+    let roots = if quadratic == 0. {
+        [-1. / linear, f64::NAN]
+    } else {
+        let scale = linear.abs().max(quadratic.abs()).max(1.);
+        let (a, b, c) = (quadratic / scale, linear / scale, 1. / scale);
+        let discriminant = b.mul_add(b, -4. * a * c);
+        let numerator = -0.5 * (b + discriminant.sqrt().copysign(b));
+        [numerator / a, c / numerator]
+    };
+    [roots[0], roots[1], minimum_at].into_iter().any(|t| {
+        if !(t > 0. && t < 1.) {
+            return false;
+        }
+        let at_u = std::array::from_fn(|i| du[i].mul_add(t, u[i]));
+        let at_v = std::array::from_fn(|i| dv[i].mul_add(t, v[i]));
+        let normal = cross(at_u, at_v);
+        dot(normal, normal) <= threshold
+    })
+}
+
+pub(crate) fn check_offset_source(m: &Mesh, stop: Stop) -> Result<(), String> {
+    let audit = crate::mesh_fabrication::audit(m, stop)?;
+    if m.triangles.is_empty() {
+        return Err("面のないメッシュです。".into());
+    }
+    if audit.non_manifold_edges != 0
+        || audit.non_manifold_vertices != 0
+        || audit.orientation_conflicts != 0
+        || audit.duplicate_faces != 0
+        || audit.degenerate_faces != 0
+        || audit.isolated_vertices != 0
+    {
+        return Err("面の向き、重複面、退化面、非多様体や孤立頂点を修正してください。".into());
+    }
+    check_offset_contacts(m, stop)
+}
+
+fn check_offset_contacts(m: &Mesh, stop: Stop) -> Result<(), String> {
+    let count = crate::mesh_geometry_checks::nonadjacent_contacts(m, stop)?;
+    if count != 0 {
+        return Err(format!(
+            "共有頂点のない面の自己接触候補が {count} 組あります。厚みや元の形状の隙間を確認してください。"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_closed_offset(m: &Mesh, stop: Stop) -> Result<f64, String> {
+    let volume = crate::mesh_fabrication::signed_volume(m, stop)?;
+    if volume == 0. {
+        return Err("厚み付け後のメッシュの体積がありません。".into());
+    }
+    check_offset_contacts(m, stop)?;
+    Ok(volume)
+}
+
 /// Move every vertex along its normal by `distance` (topology unchanged).
 pub fn offset(m: &Mesh, distance: f64, stop: Stop) -> Result<Mesh, String> {
     raw_check(m, stop)?;
     if !distance.is_finite() {
         return Err("距離が無効です。".into());
     }
+    if distance == 0. {
+        return Ok(m.clone());
+    }
+    check_offset_source(m, stop)?;
     let n = vertex_normals(&m.vertices, &m.triangles);
     let vertices: Vec<P> = m
         .vertices
@@ -877,10 +990,13 @@ pub fn offset(m: &Mesh, distance: f64, stop: Stop) -> Result<Mesh, String> {
         .zip(&n)
         .map(|(p, n)| add(*p, mul(*n, distance)))
         .collect();
-    Ok(Mesh {
+    check_offset_sweep(m, &vertices, stop)?;
+    let out = Mesh {
         vertices,
         triangles: m.triangles.clone(),
-    })
+    };
+    check_offset_contacts(&out, stop)?;
+    Ok(out)
 }
 /// Turn a surface into a solid shell. The outer skin is `outer` along the normal and the
 /// inner skin `inner` (outer > inner); open edges get side walls. Closed meshes become
@@ -890,9 +1006,7 @@ pub fn thicken(m: &Mesh, outer: f64, inner: f64, stop: Stop) -> Result<Mesh, Str
     if !(outer.is_finite() && inner.is_finite() && outer > inner) {
         return Err("厚みの設定が無効です。".into());
     }
-    if m.triangles.is_empty() {
-        return Err("面のないメッシュです。".into());
-    }
+    check_offset_source(m, stop)?;
     let nv = m.vertices.len();
     let edges = edge_map(&m.triangles, stop)?;
     let open: Vec<&EdgeUse> = edges
@@ -917,6 +1031,8 @@ pub fn thicken(m: &Mesh, outer: f64, inner: f64, stop: Stop) -> Result<Mesh, Str
             .zip(&n)
             .map(|(p, n)| add(*p, mul(*n, inner))),
     );
+    check_offset_sweep(m, &vertices[..nv], stop)?;
+    check_offset_sweep(m, &vertices[nv..], stop)?;
     let off = nv as u32;
     let mut triangles = m.triangles.clone();
     triangles.extend(
@@ -929,10 +1045,14 @@ pub fn thicken(m: &Mesh, outer: f64, inner: f64, stop: Stop) -> Result<Mesh, Str
         triangles.push([b, a, a + off]);
         triangles.push([b, a + off, b + off]);
     }
-    Ok(Mesh {
+    let out = Mesh {
         vertices,
         triangles,
-    })
+    };
+    if check_closed_offset(&out, stop)? < 0. {
+        return Err("厚み付け後の面の向きが反転しています。".into());
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1140,6 +1260,76 @@ mod tests {
         assert!(o.vertices.iter().all(|p| (p[2].abs() - 2.).abs() < 1e-9));
         assert!(thicken(&g, 0., 0., GO).is_err());
     }
+    #[test]
+    fn offsets_reject_a_face_collapsing_mid_sweep() {
+        let tetrahedron = Mesh {
+            vertices: vec![[1., 1., 1.], [-1., -1., 1.], [-1., 1., -1.], [1., -1., -1.]],
+            triangles: vec![[1, 2, 3], [0, 3, 2], [0, 1, 3], [0, 2, 1]],
+        };
+        let radial_distance = 3.0_f64.sqrt();
+        let through_centre = -2. * radial_distance;
+        let small = -0.25 * radial_distance;
+        assert!(offset(&tetrahedron, small, GO).is_ok());
+        assert!(thicken(&tetrahedron, 0., small, GO).is_ok());
+        assert!(
+            offset(&tetrahedron, through_centre, GO)
+                .unwrap_err()
+                .contains("面積が消失")
+        );
+        assert!(
+            thicken(&tetrahedron, 0., through_centre, GO)
+                .unwrap_err()
+                .contains("面積が消失")
+        );
+    }
+
+    #[test]
+    fn a_face_can_rotate_without_collapsing() {
+        assert!(!face_collapses_during_offset(
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [1., 0., 0.],
+            [0., -1., 1.],
+        ));
+    }
+
+    #[test]
+    fn thickening_rejects_contact_between_separate_sheets() {
+        let mut mesh = grid(1, 10.);
+        let other_vertex = mesh.vertices.len() as u32;
+        let upper = mesh
+            .vertices
+            .iter()
+            .map(|p| [p[0], p[1], p[2] + 1.])
+            .collect::<Vec<_>>();
+        let triangles: Vec<_> = mesh
+            .triangles
+            .iter()
+            .map(|t| t.map(|v| v + other_vertex))
+            .collect();
+        mesh.vertices.extend(upper);
+        mesh.triangles.extend(triangles);
+
+        let safe = thicken(&mesh, 0.4, -0.4, GO).unwrap();
+        assert!((crate::mesh_fabrication::signed_volume(&safe, GO).unwrap() - 160.).abs() < 1e-9);
+        assert!(
+            thicken(&mesh, 0.6, -0.6, GO)
+                .unwrap_err()
+                .contains("自己接触")
+        );
+    }
+
+    #[test]
+    fn legacy_shell_accepts_a_tilted_sheet_thinner_than_its_wall() {
+        let mut sheet = grid(1, 10.);
+        for p in &mut sheet.vertices {
+            p[2] = p[0] * 0.01;
+        }
+        let shell = crate::gh_nodes::shell(&sheet, 1., GO).unwrap();
+        let volume = crate::mesh_fabrication::signed_volume(&shell, GO).unwrap();
+        assert!((volume - 100. * 1.0001_f64.sqrt()).abs() < 1e-8);
+    }
+
     #[test]
     fn remesh_keeps_a_flat_sheet_flat_and_its_area() {
         let g = grid(8, 1.);
