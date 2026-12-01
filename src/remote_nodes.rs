@@ -2,7 +2,7 @@
 //! `RemoteReceive` outputs the value of the sender with the same name.
 //!
 //! The name lives in `Node::script`. A receiver has no wire to its sender, so
-//! `Graph::topological_nodes` gives it a hidden dependency on the sender's input source
+//! `Graph::topological_nodes` gives it a hidden dependency on the published value's source
 //! (see `sources`). Ordering, levels, cache revisions and cycle checks then work unchanged.
 use crate::model::*;
 use std::collections::BTreeMap;
@@ -71,16 +71,25 @@ pub fn sender_of<'a>(graph: &'a Graph, receiver: &Node) -> Result<&'a Node, Stri
     }
 }
 
-/// Hidden dependencies: each receiver that resolves to a connected sender, mapped to the
-/// sender's input source. The engine and `topological_nodes` treat that source as a parent.
+/// A live sender publishes its input; a fixed sender publishes its own stored output.
+fn published_source(sender: &Node) -> Option<NodeId> {
+    if sender.baked.is_some() {
+        Some(sender.id)
+    } else {
+        sender.inputs.get(VALUE_KEY).copied()
+    }
+}
+
+/// Hidden dependency of each live receiver on the value's source.
+/// A fixed receiver has no live dependency; fixed senders are themselves sources.
 pub fn sources(graph: &Graph) -> BTreeMap<NodeId, NodeId> {
     graph
         .nodes
         .iter()
-        .filter(|n| n.kind == NodeKind::RemoteReceive)
+        .filter(|n| n.kind == NodeKind::RemoteReceive && n.baked.is_none())
         .filter_map(|receiver| {
             let sender = sender_of(graph, receiver).ok()?;
-            Some((receiver.id, *sender.inputs.get(VALUE_KEY)?))
+            Some((receiver.id, published_source(sender)?))
         })
         .collect()
 }
@@ -140,13 +149,13 @@ pub fn evaluate(
             if sender.off {
                 return Ok(Tree::default());
             }
-            let source = sender.inputs.get(VALUE_KEY).ok_or_else(|| {
+            let source = published_source(sender).ok_or_else(|| {
                 format!(
                     "送信名「{}」の送信ノードの「値」を接続してください。",
                     node.script
                 )
             })?;
-            value_of(outputs, *source)
+            value_of(outputs, source)
         }
     }
 }

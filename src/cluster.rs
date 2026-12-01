@@ -304,7 +304,8 @@ pub fn evaluate_any(
 ) -> Result<Tree, String> {
     match node.kind {
         NodeKind::Script => crate::script::evaluate_node(node, outputs, cancel),
-        NodeKind::RemoteSend | NodeKind::RemoteReceive => {
+        // Fixed remote nodes use the ordinary stored-value decoder below.
+        NodeKind::RemoteSend | NodeKind::RemoteReceive if node.baked.is_none() => {
             crate::remote_nodes::evaluate(graph, node, outputs)
         }
         NodeKind::Cluster => {
