@@ -523,6 +523,7 @@ pub struct ExportReport {
     pub vertices: usize,
     pub triangles: usize,
     /// Edges incident to one triangle, after coordinate welding at 0.000001 mm.
+    /// For binary STL this uses the positions after conversion to the stored f32.
     pub open_edges: usize,
     pub non_manifold_edges: usize,
     /// Welded vertices whose incident faces do not form one manifold fan.
@@ -591,16 +592,38 @@ fn meshes_of<'a>(trees: impl Iterator<Item = &'a Tree>) -> Result<(Vec<&'a Mesh>
 /// Counts are topological checks, not proof of printable wall thickness or absence
 /// of self-intersections. Coincident positions are quantized to 0.000001 mm.
 pub fn mesh_stats(trees: &[Tree]) -> Result<ExportReport, String> {
-    mesh_stats_of(meshes(trees)?)
+    let (meshes, skipped) = meshes(trees)?;
+    mesh_stats_of(&meshes, skipped, TopologyCoordinates::Model)
 }
 
 /// `mesh_stats` for trees that are only borrowed, e.g. the viewport's preview items.
 pub fn mesh_stats_refs<'a>(trees: impl Iterator<Item = &'a Tree>) -> Result<ExportReport, String> {
-    mesh_stats_of(meshes_of(trees)?)
+    let (meshes, skipped) = meshes_of(trees)?;
+    mesh_stats_of(&meshes, skipped, TopologyCoordinates::Model)
 }
 
-fn mesh_stats_of(found: (Vec<&Mesh>, usize)) -> Result<ExportReport, String> {
-    let (all_meshes, skipped) = found;
+#[derive(Clone, Copy)]
+enum TopologyCoordinates {
+    Model,
+    BinaryStl,
+}
+
+fn weld_key(point: [f64; 3]) -> [i64; 3] {
+    point.map(|v| (v * WELD_QUANTIZATION).round() as i64)
+}
+
+fn binary_stl_point(point: [f64; 3]) -> [f64; 3] {
+    point.map(|v| f64::from(v as f32))
+}
+
+fn mesh_stats_of(
+    all_meshes: &[&Mesh],
+    skipped: usize,
+    coordinates: TopologyCoordinates,
+) -> Result<ExportReport, String> {
+    let binary_stl = matches!(coordinates, TopologyCoordinates::BinaryStl);
+    let mut invalid_model_faces = 0;
+    let mut collapsed_stl_face = false;
     let mut report = ExportReport {
         skipped_values: skipped,
         ..ExportReport::default()
@@ -626,7 +649,11 @@ fn mesh_stats_of(found: (Vec<&Mesh>, usize)) -> Result<ExportReport, String> {
                 minimum[axis] = minimum[axis].min(point[axis]);
                 maximum[axis] = maximum[axis].max(point[axis]);
             }
-            let key = point.map(|v| (v * WELD_QUANTIZATION).round() as i64);
+            let key = weld_key(if binary_stl {
+                binary_stl_point(point)
+            } else {
+                point
+            });
             let next = welded.len();
             ids.push(*welded.entry(key).or_insert(next));
         }
@@ -646,7 +673,23 @@ fn mesh_stats_of(found: (Vec<&Mesh>, usize)) -> Result<ExportReport, String> {
             let (Some(&wa), Some(&wb), Some(&wc)) = (ids.get(ia), ids.get(ib), ids.get(ic)) else {
                 return Err("頂点の対応を確認できませんでした。".into());
             };
-            if area_squared <= 1.0e-24 || wa == wb || wb == wc || wc == wa {
+            let collapsed_weld = wa == wb || wb == wc || wc == wa;
+            if binary_stl {
+                // Keep the original source geometry validation, regardless of
+                // how quantization would move the three vertices relative to it.
+                let [ka, kb, kc] = [a, b, c].map(weld_key);
+                if area_squared <= 1.0e-24 || ka == kb || kb == kc || kc == ka {
+                    invalid_model_faces += 1;
+                    continue;
+                }
+                let [a, b, c] = [a, b, c].map(binary_stl_point);
+                let normal = cross(sub(b, a), sub(c, a));
+                if dot(normal, normal) <= 1.0e-24 {
+                    collapsed_stl_face = true;
+                    continue;
+                }
+            }
+            if (!binary_stl && area_squared <= 1.0e-24) || collapsed_weld {
                 report.degenerate_triangles += 1;
                 continue;
             }
@@ -659,6 +702,15 @@ fn mesh_stats_of(found: (Vec<&Mesh>, usize)) -> Result<ExportReport, String> {
             // when every separately indexed source is individually manifold.
             faces.push([wa as u32, wb as u32, wc as u32]);
         }
+    }
+    if invalid_model_faces > 0 {
+        return Err(degenerate_model_message(invalid_model_faces));
+    }
+    if collapsed_stl_face {
+        return Err(
+            "STL の座標精度では小さすぎる面があります。原点へ移動するか OBJ を選んでください。"
+                .into(),
+        );
     }
     let topology = crate::mesh_fabrication::audit_topology(welded.len(), &faces, &|| false)?;
     report.open_edges = topology.boundary_edges;
@@ -686,37 +738,24 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+fn degenerate_model_message(faces: usize) -> String {
+    format!("面積が 0 の面が {faces} 枚あります。形状の設定を見直してください。")
+}
+
 fn export_check(trees: &[Tree]) -> Result<ExportReport, String> {
     let report = mesh_stats(trees)?;
     if report.degenerate_triangles > 0 {
-        return Err(format!(
-            "面積が 0 の面が {} 枚あります。形状の設定を見直してください。",
-            report.degenerate_triangles
-        ));
+        return Err(degenerate_model_message(report.degenerate_triangles));
     }
     Ok(report)
 }
 
 pub fn export_stl(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
-    let report = export_check(trees)?;
-    let (all_meshes, _) = meshes(trees)?;
-    // STL stores f32 coordinates. Check after rounding too: far-away small faces
-    // can collapse even when their f64 source is valid.
-    for mesh in &all_meshes {
-        for triangle in &mesh.triangles {
-            let mut points = [[0.0f64; 3]; 3];
-            for (corner, &index) in triangle.iter().enumerate() {
-                let Some(point) = mesh.vertices.get(index as usize) else {
-                    return Err("面の頂点を読み取れませんでした。".into());
-                };
-                points[corner] = point.map(|v| (v as f32) as f64);
-            }
-            let normal = cross(sub(points[1], points[0]), sub(points[2], points[0]));
-            if dot(normal, normal) <= 1.0e-24 {
-                return Err("STL の座標精度では小さすぎる面があります。原点へ移動するか OBJ を選んでください。".into());
-            }
-        }
-    }
+    let (all_meshes, skipped) = meshes(trees)?;
+    // Use one topology audit at the same coordinate precision as the bytes.
+    // Only actual malformed/collapsed source or f32 faces prevent the write:
+    // open or non-manifold shells still export with an accurate report.
+    let report = mesh_stats_of(&all_meshes, skipped, TopologyCoordinates::BinaryStl)?;
     atomic_write(path, |file| {
         let mut header = [0u8; 80];
         let label = b"NODES binary STL | units: millimeters | mesh geometry";
@@ -727,8 +766,7 @@ pub fn export_stl(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
             for triangle in &mesh.triangles {
                 // Compute the stored normal from the exact f32 coordinates that
                 // the receiving application will see, not the higher precision source.
-                let [a, b, c] =
-                    triangle.map(|i| mesh.vertices[i as usize].map(|v| f64::from(v as f32)));
+                let [a, b, c] = triangle.map(|i| binary_stl_point(mesh.vertices[i as usize]));
                 let n = cross(sub(b, a), sub(c, a));
                 let length = dot(n, n).sqrt();
                 for value in n.map(|v| (v / length) as f32) {

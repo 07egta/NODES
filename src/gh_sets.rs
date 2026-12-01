@@ -36,6 +36,7 @@ const TREE_KINDS: &[K] = &[
     K::TreePathLength,
     K::TreeExplodeIndex,
     K::TreeMergeMany,
+    K::SplitTree,
 ];
 
 /// Nodes that read a whole list per matched branch.
@@ -193,6 +194,16 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
                 i("gate", "ゲート", 0., 0., 1000.),
                 g("data", "データ", DataType::Any),
                 i("output", "出力番号", 0., 0., 1000.)
+            ]
+        ),
+        K::SplitTree => node_spec!(
+            "ツリーを分割",
+            "各枝のパスが「マスク」（script欄、例 {0;*}）に合うかで枝を分けます。出力は「出力番号」で選びます（0 は合う枝、1 は合わない枝）。マスクは番号か * だけで、パスの段数と同じ数が必要です。",
+            "split tree path mask divide filter パス マスク 分割 振り分け 枝",
+            DataType::Any,
+            [
+                g("tree", "ツリー", DataType::Any),
+                i("side", "出力番号 (0:合う 1:合わない)", 0., 0., 1.)
             ]
         ),
         K::TreeClean => node_spec!(
@@ -614,6 +625,10 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
                 Tree::default()
             }
         }
+        K::SplitTree => {
+            let side = whole_setting(inputs, 1, 1)?;
+            crate::gh_tree_mask::split_tree(tree, &node.script, side)?
+        }
         K::TreeClean => {
             if whole_setting(inputs, 1, 1)? == 1 {
                 dt::prune_empty(tree)?
@@ -707,7 +722,7 @@ mod tests {
             assert_eq!(is_kind(*kind), spec(*kind).is_some(), "{kind:?}");
             assert!(!(is_list_kind(*kind) && is_tree_kind(*kind)), "{kind:?}");
         }
-        assert_eq!(LIST_KINDS.len() + TREE_KINDS.len(), 18);
+        assert_eq!(LIST_KINDS.len() + TREE_KINDS.len(), 19);
         for kind in LIST_KINDS.iter().chain(TREE_KINDS) {
             assert!(K::all().contains(kind), "{kind:?} missing from all()");
         }

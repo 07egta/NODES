@@ -13,7 +13,7 @@ nodes-cli vector-add vectors.json gpu
 nodes-cli vector-add vectors.json cpu
 ```
 
-実行結果の `values` は `[[5.0,7.0,9.0]]`。使用した経路は `backend`（`wgpu_verified`、`cpu`、`cpu_fallback`）に出る。取得できたアダプターの名前とソフトウェア実装かどうかは `adapter` で確認できる。CPU 照合を毎回行うため、この機能の用途は GPU の計算結果と互換性の確認。GUI の描画や精密 NURBS・B-rep は従来の経路を使う。
+実行結果の `values` は `[[5.0,7.0,9.0]]`。使用した経路は `backend`（`wgpu_verified`、`cpu`、`cpu_fallback`）に出る。指定したモードは `requested_mode` で区別できる。アダプターが取得できた場合、`adapter` に名前、ソフトウェア判定、実際のグラフィックス API（例: `gl`）、デバイス種別、ドライバー名・バージョン情報が出る。アダプターやドライバー情報が報告されない場合、それぞれの項目は `null`。CPU 照合を毎回行うため、この機能の用途は GPU の計算結果と互換性の確認。GUI の描画や精密 NURBS・B-rep は従来の経路を使う。
 
 入力ファイルは既存 CLI と同じ 1 MiB 上限。ライブラリのバッチ上限は 262,144 ベクトルで、その場合の論理 GPU バッファ合計は 16 MiB。読み戻しの待機に上限を設ける。グラフィックスドライバーが同期呼び出しの中で停止した場合、同じプロセスからの待機期限では中断できない。
 

@@ -440,6 +440,24 @@ fn match_and_blend_curves_reach_g2() {
 }
 
 #[test]
+fn continuity_join_does_not_depend_on_world_origin() {
+    let line = |a, b| {
+        let curve =
+            nodes::curve_geometry::NurbsCurve::bezier(vec![[a, 0., 0.], [b, 0., 0.]]).unwrap();
+        kb::curve_value(CurveGeometry::nurbs(curve), &go).unwrap()
+    };
+    for x in [0., 99_990.] {
+        let a = line(x - 1., x);
+        for (gap, grade) in [(0., 2.), (5e-7, 2.), (3e-5, -1.)] {
+            let b = line(x + gap, x + gap + 1.);
+            let result = nodes::kernel_ops::continuity(&a, &b).unwrap();
+            assert_eq!(result[0], grade, "x={x}, gap={gap}: {result:?}");
+            assert!((result[1] - gap).abs() < 1e-10, "{result:?}");
+        }
+    }
+}
+
+#[test]
 fn curved_cup_is_shelled() {
     let cyl = kb::cylinder([0., 0., 0.], [0., 0., 1.], 20., 40., &go).unwrap();
     let cup = kb::shell(&cyl, 2., Some(usize::MAX), &go).unwrap();

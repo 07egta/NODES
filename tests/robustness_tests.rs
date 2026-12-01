@@ -246,9 +246,16 @@ fn random_in_range_mixes_never_panic() {
         .iter()
         .copied()
         .filter(|k| {
+            // Remote parameters need a sender name that `randomise` cannot supply; they are
+            // covered by tests/core_integration.rs. Their addition also reshuffles this fixed
+            // random sequence into a heavy, pre-existing tessellation case (see PR #374).
             !matches!(
                 k,
-                NodeKind::Cluster | NodeKind::Script | NodeKind::ImportMesh
+                NodeKind::Cluster
+                    | NodeKind::Script
+                    | NodeKind::ImportMesh
+                    | NodeKind::RemoteSend
+                    | NodeKind::RemoteReceive
             )
         })
         .collect();

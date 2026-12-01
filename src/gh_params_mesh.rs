@@ -155,7 +155,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::Timer => node_spec!(
             "タイマー",
             "数値",
-            "経過秒と間隔秒から、間隔が何回ぶん過ぎたかを数えて渡します。実時計は使わず、経過秒は入力で受け取ります。「動作」を 0 にすると 0 回のまま止まります。間隔は 0.1 秒以上、回数は最大 10,000 回です。",
+            "経過秒と間隔秒から、間隔が何回ぶん過ぎたかを数えて渡します。実時計は使わず、経過秒は入力で受け取ります。「動作」を 0 にすると 0 回のまま止まります。小数の区切り（0.3 秒 ÷ 0.1 秒など）も数えます。間隔は 0.1 秒以上、回数は最大 10,000 回です。",
             "timer interval tick clock stop elapsed delay タイマー 間隔 時計 停止 経過",
             DataType::Number,
             [
@@ -540,6 +540,42 @@ fn pt(a: &[&Value], at: usize) -> Result<[f64; 3], String> {
         Some(Value::Point(p)) if p.iter().all(|c| c.is_finite()) => Ok(*p),
         _ => Err("点を接続してください。".into()),
     }
+}
+
+// Interpret inputs as their shortest round-trip decimals, not as rounded
+// binary quotients. Decimal boundaries count; a distinct value below does not.
+fn timer_tick_count(elapsed: f64, interval: f64) -> Option<u32> {
+    if elapsed < interval {
+        return Some(0);
+    }
+
+    fn digits(value: f64) -> Option<(u128, u32)> {
+        let mut n = 0u128;
+        let mut fractional = false;
+        let mut scale = 0u32;
+        // Both remaining operands are validated in [0.1, 1e9]. Display uses
+        // ordinary fixed-point notation over this range.
+        for ch in value.to_string().bytes() {
+            match ch {
+                b'.' if !fractional => fractional = true,
+                b'0'..=b'9' => {
+                    n = n.checked_mul(10)?.checked_add(u128::from(ch - b'0'))?;
+                    if fractional {
+                        scale = scale.checked_add(1)?;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some((n, scale))
+    }
+
+    let (a, a_scale) = digits(elapsed)?;
+    let (b, b_scale) = digits(interval)?;
+    let scale = a_scale.max(b_scale);
+    let a = a.checked_mul(10u128.checked_pow(scale - a_scale)?)?;
+    let b = b.checked_mul(10u128.checked_pow(scale - b_scale)?)?;
+    u32::try_from(a.checked_div(b)?.min(TIMER_MAX_TICKS as u128)).ok()
 }
 
 fn within(x: f64, lo: f64, hi: f64, message: &str) -> Result<f64, String> {
@@ -1071,7 +1107,10 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             if num(a, 2)? == 0. {
                 return number(0.);
             }
-            number((elapsed / interval).floor().min(TIMER_MAX_TICKS))
+            number(f64::from(
+                timer_tick_count(elapsed, interval)
+                    .ok_or("経過秒と間隔を10進数として比較できません。")?,
+            ))
         }
         K::Invert => number(if num(a, 0)? != 0. { 0. } else { 1. }),
         K::ParamMesh => match a.first().copied() {
@@ -1926,6 +1965,12 @@ mod tests {
         assert_eq!(t(2.9, 1., 1.), 2.);
         assert_eq!(t(2.9, 1., 0.), 0.);
         assert_eq!(t(1., 0.5, 1.), 2.);
+        assert_eq!(t(0.3, 0.1, 1.), 3.);
+        assert_eq!(t(8.12, 0.28, 1.), 29.);
+        assert_eq!(t(8.11, 0.28, 1.), 28.);
+        assert_eq!(t(0.999_999_999_999_999_9, 1., 1.), 0.);
+        assert_eq!(t(1.0, 1., 1.), 1.);
+        assert_eq!(t(999.999_999_999_999_9, 0.1, 1.), 9_999.);
         assert_eq!(t(1e9, 0.1, 1.), TIMER_MAX_TICKS);
         assert!(run(K::Timer, &nums(&[1., 0.05, 1.])).is_err());
         assert!(run(K::Timer, &nums(&[-1., 1., 1.])).is_err());

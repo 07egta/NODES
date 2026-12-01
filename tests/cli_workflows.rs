@@ -775,6 +775,7 @@ fn console_vector_add_accepts_batch_and_rejects_invalid_input() {
     )
     .unwrap();
     let result = successful("vector-add", &[&request, cpu]);
+    assert_eq!(result["requested_mode"], "cpu");
     assert_eq!(result["backend"], "cpu");
     let values = result["values"].as_array().unwrap();
     assert_eq!(values[0], json!([5.0, 0.0, 2.0]));
@@ -788,6 +789,7 @@ fn console_vector_add_accepts_batch_and_rejects_invalid_input() {
     fs::write(&request, r#"{"lhs":[],"rhs":[]}"#).unwrap();
     let empty = successful("vector-add", &[&request, Path::new("gpu")]);
     assert_eq!(empty["values"], json!([]));
+    assert_eq!(empty["requested_mode"], "gpu");
     assert_eq!(empty["backend"], "cpu");
     assert!(empty["adapter"].is_null());
 }
