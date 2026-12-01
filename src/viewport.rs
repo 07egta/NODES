@@ -41,6 +41,63 @@ const LOD_MIN_TRIANGLES: usize = 100_000;
 const LOD_KEEP_EVERY: usize = 4; // must stay a power of two
 /// Build-plate grid spacing in mm.
 const BED_GRID_MM: f64 = 10.0;
+/// Settings line that shows the dimension lines (`viewport_dimensions=on`). Off by default.
+const DIMENSION_SETTING: &str = "viewport_dimensions";
+
+/// One dimension line of the model's bounding box, placed outside the box.
+#[derive(Clone, Debug, PartialEq)]
+struct DimensionLine {
+    /// 0 = X, 1 = Y, 2 = Z.
+    axis: usize,
+    /// The box's size along `axis`, in mm: the same figure as the size text above the preview.
+    text: String,
+    /// The two ends of the dimension line.
+    start: V3,
+    end: V3,
+    /// Box corners that the extension lines leave from, one for each end.
+    from: [V3; 2],
+}
+
+/// Whether the dimension lines are shown at startup. Off unless `viewport_dimensions=on`.
+pub fn dimension_lines_shown_from(settings: &ui_polish::SettingsSnapshot) -> bool {
+    matches!(settings.get(DIMENSION_SETTING).as_deref(), Some("on"))
+}
+
+/// The three dimension lines of a box. Each sits a short distance outside the box, so the
+/// numbers do not land on the model's own edges.
+fn dimension_lines(min: V3, max: V3) -> [DimensionLine; 3] {
+    let size = print_info::size_of(min, max);
+    let diagonal = dot(sub(max, min), sub(max, min)).sqrt();
+    let m = if diagonal.is_finite() && diagonal > 0.0 {
+        diagonal * 0.08
+    } else {
+        1.0
+    };
+    let text = |axis: usize| format!("{:.1} mm", size[axis]);
+    [
+        DimensionLine {
+            axis: 0,
+            text: text(0),
+            start: [min[0], max[1] + m, min[2] - m],
+            end: [max[0], max[1] + m, min[2] - m],
+            from: [[min[0], max[1], min[2]], [max[0], max[1], min[2]]],
+        },
+        DimensionLine {
+            axis: 1,
+            text: text(1),
+            start: [max[0] + m, min[1], min[2] - m],
+            end: [max[0] + m, max[1], min[2] - m],
+            from: [[max[0], min[1], min[2]], [max[0], max[1], min[2]]],
+        },
+        DimensionLine {
+            axis: 2,
+            text: text(2),
+            start: [max[0] + m, min[1] - m, min[2]],
+            end: [max[0] + m, min[1] - m, max[2]],
+            from: [[max[0], min[1], min[2]], [max[0], min[1], max[2]]],
+        },
+    ]
+}
 
 pub struct PreviewItem {
     pub node_id: u64,
@@ -63,6 +120,10 @@ pub struct Viewport {
     pub overhang_limit_deg: f64,
     /// Use the z-buffer for solid surfaces (on by default).
     pub accurate_depth: bool,
+    /// Draw mm dimension lines outside the model's bounding box.
+    pub show_dimensions: bool,
+    /// Which axes (X, Y, Z) get a dimension line while `show_dimensions` is on.
+    pub dimension_axes: [bool; 3],
     /// Control net of the ケージ編集 node being edited (set by the app every frame).
     pub cage_overlay: Option<crate::cage_edit::CageOverlay>,
     /// Picks and drags on the cage since the app last took them.
@@ -100,6 +161,8 @@ impl Default for Viewport {
             overhang_preview: false,
             overhang_limit_deg: 45.0,
             accurate_depth: true,
+            show_dimensions: false,
+            dimension_axes: [true; 3],
             cage_overlay: None,
             cage_events: Vec::new(),
             yaw: -PI / 3.0,
@@ -595,6 +658,9 @@ impl Viewport {
             muted,
         );
         self.paint_axes(&painter, rect, camera, dark);
+        if self.show_dimensions && rect.width() >= 250.0 && rect.height() >= 160.0 {
+            self.paint_dimensions(&painter, camera);
+        }
 
         if self.scene.reduced || self.scene.invalid > 0 {
             let message = if self.scene.reduced {
@@ -665,6 +731,48 @@ impl Viewport {
         self.projected = None;
     }
 
+    /// Startup value for the dimension lines (see `dimension_lines_shown_from`).
+    pub fn with_dimension_lines(mut self, shown: bool) -> Self {
+        self.show_dimensions = shown;
+        self
+    }
+
+    /// Dimension lines of the model's box, drawn over the model in theme colours. Each label
+    /// has a plate behind it, so it stays readable over faces from any view.
+    fn paint_dimensions(&self, painter: &egui::Painter, camera: Camera) {
+        let Some((min, max)) = self.model_box() else {
+            return;
+        };
+        let colour = theme::muted();
+        for line in dimension_lines(min, max) {
+            if !self.dimension_axes[line.axis] {
+                continue;
+            }
+            for (from, to) in line.from.into_iter().zip([line.start, line.end]) {
+                painter.line_segment(
+                    [camera.project(from), camera.project(to)],
+                    Stroke::new(0.8_f32, colour.gamma_multiply(0.6)),
+                );
+            }
+            let (a, b) = (camera.project(line.start), camera.project(line.end));
+            painter.line_segment([a, b], Stroke::new(1.0_f32, colour));
+            painter.circle_filled(a, 2.0, colour);
+            painter.circle_filled(b, 2.0, colour);
+            let plate = painter.add(Shape::Noop);
+            let text_rect = painter.text(
+                a + (b - a) * 0.5,
+                Align2::CENTER_CENTER,
+                &line.text,
+                FontId::proportional(11.0),
+                theme::ink(),
+            );
+            painter.set(
+                plate,
+                Shape::rect_filled(text_rect.expand(3.0), 4, theme::panel_bg()),
+            );
+        }
+    }
+
     /// Toolbar for the parent panel: display toggles, view presets, print options.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
@@ -674,6 +782,20 @@ impl Viewport {
                 .on_hover_text("外すと透視投影になります");
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
                 .on_hover_text("交差する面も前後を正しく描きます。ワイヤー表示中は従来の描画です");
+            if ui
+                .checkbox(&mut self.show_dimensions, "寸法線")
+                .on_hover_text("形の外側に寸法線と mm の数字を表示します")
+                .changed()
+            {
+                let state = if self.show_dimensions { "on" } else { "off" };
+                // A failed save only means the choice is not remembered next time.
+                let _ = ui_polish::save_setting_line(&format!("{DIMENSION_SETTING}={state}"));
+            }
+            ui.add_enabled_ui(self.show_dimensions, |ui| {
+                for (axis, label) in ["X", "Y", "Z"].into_iter().enumerate() {
+                    ui.checkbox(&mut self.dimension_axes[axis], label);
+                }
+            });
         });
         ui.horizontal_wrapped(|ui| {
             for (label, view) in [
@@ -2246,5 +2368,30 @@ mod lod_tests {
         let kept = (0..64).filter(|&i| !skip_tiny(true, i, 0.2, 0.2)).count();
         assert_eq!(kept, 64 / LOD_KEEP_EVERY);
         assert!(!skip_tiny(true, 0, 0.2, 0.2));
+    }
+
+    #[test]
+    fn dimension_labels_match_the_known_box() {
+        let lines = dimension_lines([0.0, 0.0, 0.0], [40.0, 20.0, 10.0]);
+        let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["40.0 mm", "20.0 mm", "10.0 mm"]);
+        // Each line spans its own axis of the box.
+        assert_eq!((lines[0].start[0], lines[0].end[0]), (0.0, 40.0));
+        assert_eq!((lines[1].start[1], lines[1].end[1]), (0.0, 20.0));
+        assert_eq!((lines[2].start[2], lines[2].end[2]), (0.0, 10.0));
+        // A degenerate box still gets finite lines.
+        let flat = dimension_lines([5.0, 5.0, 5.0], [5.0, 5.0, 5.0]);
+        assert!(flat.iter().all(|l| l.start.iter().all(|v| v.is_finite())));
+    }
+
+    #[test]
+    fn dimension_lines_are_off_by_default_and_read_from_settings() {
+        let viewport = Viewport::default();
+        assert!(!viewport.show_dimensions);
+        assert!(viewport.dimension_axes.iter().all(|on| *on));
+        let on = ui_polish::SettingsSnapshot::from_text("viewport_dimensions=on\n");
+        assert!(dimension_lines_shown_from(&on));
+        let unset = ui_polish::SettingsSnapshot::from_text("theme=dark\n");
+        assert!(!dimension_lines_shown_from(&unset));
     }
 }
