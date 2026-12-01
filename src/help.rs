@@ -546,7 +546,7 @@ impl HelpWindow {
                     ui.separator();
                     ui.vertical(|ui| {
                         egui::ScrollArea::vertical()
-                            .id_salt("help_page")
+                            .id_salt(("help_page", self.kind.map(|kind| kind as usize)))
                             .max_height(440.)
                             .auto_shrink([false, false])
                             .show(ui, |ui| match self.kind {

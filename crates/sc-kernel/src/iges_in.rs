@@ -220,7 +220,14 @@ fn parse(text: &str) -> R<Iges> {
     let gf = tokens(&rest, delim, rdelim);
     // Field k (1-based) is gf[k - 3].
     let field = |k: usize| gf.get(k.wrapping_sub(3)).map(String::as_str).unwrap_or("");
-    let unit = match int(field(14)).unwrap_or(2) {
+    // IGES 5.3 §2.2.4.3.14: an explicitly defaulted Units Flag is inches.
+    // Keep the historical fallback for truncated or unrecognized global data.
+    let unit_flag = match gf.get(14 - 3).map(|value| value.trim()) {
+        Some("") => 1,
+        Some(value) => int(value).unwrap_or(2),
+        None => 2,
+    };
+    let unit = match unit_flag {
         1 => 25.4,
         2 => 1.0,
         3 => match field(15).trim().to_ascii_uppercase().as_str() {

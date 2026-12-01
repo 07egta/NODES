@@ -212,10 +212,23 @@ impl Tutorial {
                             }
                         } else {
                             ui.label(RichText::new("はじめての形づくり").strong().size(14.));
-                            ui.label("空の作品から箱を作り、移動して STL に保存する練習です。今の作品を変更せずに、いつでも開始できます。");
-                            if ui.button("新規作品で練習").clicked() {
-                                action = Some(Action::NewPractice);
+                            for line in [
+                                "1. 作品例を開いて形を見る。",
+                                "2. ノードの数値を変えてみる。",
+                                "3. 丸から丸へドラッグしてノードをつなぐ。",
+                            ] {
+                                ui.label(theme::small(line));
                             }
+                            ui.add_space(8.);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("作品例を見る").clicked() {
+                                    action = Some(Action::Examples);
+                                }
+                                if ui.button("新規作品で練習").clicked() {
+                                    action = Some(Action::NewPractice);
+                                }
+                            });
+                            ui.label(theme::small("練習では、空の作品から箱を作り、STL に書き出すまでの5ステップを案内します。"));
                         }
                         if !self.exported {
                             ui.add_space(8.);
@@ -227,6 +240,9 @@ impl Tutorial {
             });
         if close {
             self.finish();
+        } else if matches!(action, Some(Action::Examples)) {
+            // Give the picker the foreground without marking the exercise complete.
+            self.active = false;
         }
         action
     }
@@ -330,5 +346,103 @@ mod tests {
         t.project_changed();
         assert_eq!(t.observe_graph(&graph), None);
         assert_eq!(Tutorial::default().observe_graph(&graph), None);
+    }
+
+    fn intro_frame(
+        ctx: &egui::Context,
+        tutorial: &mut Tutorial,
+        graph: &Graph,
+        events: Vec<egui::Event>,
+    ) -> (egui::FullOutput, Option<Action>) {
+        let mut action = None;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(480., 420.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| action = tutorial.show(ctx, graph),
+        );
+        (output, action)
+    }
+
+    fn label_position(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            egui::Shape::Vec(shapes) => {
+                shapes.iter().find_map(|shape| label_position(shape, label))
+            }
+            _ => None,
+        }
+    }
+
+    fn press_intro_button(
+        ctx: &egui::Context,
+        tutorial: &mut Tutorial,
+        graph: &Graph,
+        label: &str,
+    ) -> Option<Action> {
+        intro_frame(ctx, tutorial, graph, vec![]);
+        let (visible, _) = intro_frame(ctx, tutorial, graph, vec![]);
+        let position = visible
+            .shapes
+            .iter()
+            .find_map(|shape| label_position(&shape.shape, label))
+            .unwrap_or_else(|| panic!("first-run card didn't display {label}"));
+        intro_frame(
+            ctx,
+            tutorial,
+            graph,
+            vec![egui::Event::PointerMoved(position)],
+        );
+        let button = |pressed| egui::Event::PointerButton {
+            pos: position,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        intro_frame(ctx, tutorial, graph, vec![button(true)]);
+        intro_frame(ctx, tutorial, graph, vec![button(false)]).1
+    }
+
+    #[test]
+    fn startup_example_opens_the_example_picker_before_export() {
+        let context = egui::Context::default();
+        let graph = nodes::templates::create(0).graph;
+        assert!(
+            !graph.nodes.is_empty(),
+            "the normal startup shows a template"
+        );
+        let mut tutorial = guide();
+        assert!(matches!(
+            press_intro_button(&context, &mut tutorial, &graph, "作品例を見る"),
+            Some(Action::Examples)
+        ));
+        assert!(
+            !tutorial.active,
+            "the foreground card should not cover the picker"
+        );
+        assert!(!tutorial.practice_started && !tutorial.exported);
+        tutorial.start();
+        assert!(tutorial.active, "the guide can be manually reopened");
+    }
+
+    #[test]
+    fn startup_can_still_start_the_five_step_exercise() {
+        let context = egui::Context::default();
+        let graph = nodes::templates::create(0).graph;
+        let mut tutorial = guide();
+        assert!(matches!(
+            press_intro_button(&context, &mut tutorial, &graph, "新規作品で練習"),
+            Some(Action::NewPractice)
+        ));
+        assert!(tutorial.active);
+        assert_eq!(STEPS.len(), 5);
+        assert_eq!(tutorial.observe_graph(&Graph::default()), Some(0));
     }
 }

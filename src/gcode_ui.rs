@@ -47,6 +47,7 @@ impl GcodeDialog {
                     "未検証の機能です。初回は必ず印刷を見守ってください。",
                 ));
                 ui.add_space(8.0);
+                let previous_settings = self.settings.clone();
                 egui::Grid::new("gcode_settings")
                     .num_columns(2)
                     .spacing([16.0, 8.0])
@@ -165,6 +166,11 @@ impl GcodeDialog {
                         );
                         ui.end_row();
                     });
+                // Do not offer Save on estimates computed with different settings,
+                // including a value committed by losing focus on the Save click.
+                if self.settings != previous_settings {
+                    self.estimate = None;
+                }
                 ui.add_space(8.0);
                 ui.label(theme::small(
                     "開始・終了の G-code は一般的な例です。機種の説明書と照らしてください。Bambu Lab は Bambu Studio の .gcode.3mf が公式の方法です。",
