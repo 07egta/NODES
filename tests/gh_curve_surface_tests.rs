@@ -436,7 +436,7 @@ fn values(result: &Evaluation, id: NodeId) -> &[Value] {
     &result.outputs[&id].as_ref().unwrap().branches[&vec![0]]
 }
 
-fn near(p: &Value, expected: [f64; 3]) {
+fn near_point(p: &Value, expected: [f64; 3]) {
     let Value::Point(actual) = p else {
         panic!("expected a point")
     };
@@ -474,8 +474,8 @@ fn saved_graph_finds_shallow_crossing_in_both_directions() {
         assert!((distance[0].number().unwrap() - z).abs() < 1e-12);
         assert_eq!(pair.len(), 2);
         let z_ab = if swap { [z, 0.] } else { [0., z] };
-        near(&pair[0], [0., 0., z_ab[0]]);
-        near(&pair[1], [0., 0., z_ab[1]]);
+        near_point(&pair[0], [0., 0., z_ab[0]]);
+        near_point(&pair[1], [0., 0., z_ab[1]]);
     }
 }
 
