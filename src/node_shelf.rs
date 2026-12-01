@@ -99,7 +99,12 @@ impl LibraryPurpose {
             | CurveCircleCenter
             | CurveCircleRadius
             | SurfaceClosestUv
-            | SurfacePlanarCheck => Self::Measure,
+            | SurfacePlanarCheck
+            | CurveShortestSegment
+            | CurveLongestSegment
+            | CurveOrientationXy
+            | CurvePlaneNormal
+            | MeshFaceAspectRatio => Self::Measure,
             Merge | Shell | MeshFlip | MeshWeldExact | MeshUnweld | MeshUnify | MeshSmooth
             | MeshSubdivide | MeshCatmullClark | MeshOnBed | MeshDeleteFace | MeshCompact
             | CurveSubcurve | CurveShatter | CurveReverse | CurveOffsetPreview
