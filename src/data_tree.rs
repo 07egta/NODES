@@ -1,7 +1,7 @@
 //! Bounded, deterministic data-tree operations independent of geometry.
 //! GH1-inspired matching; see docs/DATA_TREE_ENGINE.md for deliberate differences.
 use crate::model::{MAX_ITEMS, MAX_TOTAL_WEIGHT, Tree, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub type Path = Vec<u32>;
 pub const MAX_DEPTH: usize = 32;
@@ -633,16 +633,20 @@ fn check_reference_cancel(cancel: &dyn Fn() -> bool) -> Result<(), String> {
 }
 
 /// Path mapper subset: literals and single uppercase variables only.
-/// No expression evaluation, scripting, I/O, globbing or external dependencies.
-/// Unmatched branches are retained. Destination collisions append in source order.
+/// Separate rules with `|`. For each original path, the first matching rule
+/// wins and is applied just once. Unmatched paths stay unchanged; destination
+/// collisions append in source order, including explicitly empty branches.
+/// No executable expressions, I/O, globbing or external dependencies.
 pub fn path_mapper(tree: &Tree, rule: &str) -> Result<Tree, String> {
+    const MAX_RULES: usize = 32;
     if rule.len() > 1024 {
         return Err("パスマップが長すぎます。".into());
     }
+
     #[derive(Clone, Copy)]
     enum Token {
         Literal(u32),
-        Variable(u8),
+        Variable(usize),
     }
     fn parse(s: &str) -> Result<Vec<Token>, String> {
         let s = s
@@ -655,7 +659,7 @@ pub fn path_mapper(tree: &Tree, rule: &str) -> Result<Tree, String> {
             let x = x.trim();
             let raw = x.as_bytes();
             let token = if raw.len() == 1 && raw[0].is_ascii_uppercase() {
-                Token::Variable(raw[0])
+                Token::Variable(usize::from(raw[0] - b'A'))
             } else if !raw.is_empty() && raw.iter().all(u8::is_ascii_digit) {
                 let v = x.parse::<u32>().map_err(|_| "パス番号が範囲外です。")?;
                 validate_path(&[v])?;
@@ -670,45 +674,72 @@ pub fn path_mapper(tree: &Tree, rule: &str) -> Result<Tree, String> {
         }
         Ok(tokens)
     }
-    let (left, right) = rule
-        .split_once("->")
-        .ok_or("パスマップは {A;B}->{B;A} 形式です。")?;
-    let src = parse(left)?;
-    let dst = parse(right)?;
-    let declared: BTreeSet<_> = src
-        .iter()
-        .filter_map(|t| match t {
-            Token::Variable(v) => Some(*v),
-            _ => None,
-        })
-        .collect();
-    if dst
-        .iter()
-        .any(|t| matches!(t, Token::Variable(v) if !declared.contains(v)))
-    {
-        return Err("出力パスに未定義の変数があります。".into());
+    struct Rule {
+        src: Vec<Token>,
+        dst: Vec<Token>,
     }
-    remap_paths(tree, |p| {
-        if p.len() != src.len() {
-            return Ok(p.to_vec());
-        }
-        let mut vars = BTreeMap::new();
-        for (&index, token) in p.iter().zip(&src) {
-            match *token {
-                Token::Literal(v) if v != index => return Ok(p.to_vec()),
-                Token::Variable(v) if vars.insert(v, index).is_some_and(|prev| prev != index) => {
-                    return Ok(p.to_vec());
+    impl Rule {
+        fn parse(text: &str) -> Result<Self, String> {
+            let (left, right) = text
+                .split_once("->")
+                .ok_or("パスマップは {A;B}->{B;A} 形式です。複数の場合は | で区切ります。")?;
+            let src = parse(left)?;
+            let dst = parse(right)?;
+            let mut declared = [false; 26];
+            for token in &src {
+                if let Token::Variable(v) = *token {
+                    declared[v] = true;
                 }
-                _ => {}
             }
+            if dst
+                .iter()
+                .any(|t| matches!(*t, Token::Variable(v) if !declared[v]))
+            {
+                return Err("出力パスに未定義の変数があります。".into());
+            }
+            Ok(Self { src, dst })
         }
-        Ok(dst
+
+        fn match_path(&self, path: &[u32]) -> Option<Path> {
+            if path.len() != self.src.len() {
+                return None;
+            }
+            let mut vars = [None; 26];
+            for (&index, token) in path.iter().zip(&self.src) {
+                match *token {
+                    Token::Literal(v) if v != index => return None,
+                    Token::Variable(v)
+                        if vars[v].replace(index).is_some_and(|prev| prev != index) =>
+                    {
+                        return None;
+                    }
+                    _ => {}
+                }
+            }
+            self.dst
+                .iter()
+                .map(|t| match *t {
+                    Token::Literal(v) => Some(v),
+                    Token::Variable(v) => vars[v],
+                })
+                .collect()
+        }
+    }
+
+    // Parse all rules before mapping, so a typo in an unused rule is not
+    // silently accepted just because an earlier rule matched the data.
+    let mut rules = Vec::new();
+    for (i, part) in rule.split('|').enumerate() {
+        if i >= MAX_RULES {
+            return Err("パスマップの規則は 32 個までです。".into());
+        }
+        rules.push(Rule::parse(part)?);
+    }
+    remap_paths(tree, |path| {
+        Ok(rules
             .iter()
-            .map(|t| match *t {
-                Token::Literal(v) => v,
-                Token::Variable(v) => vars[&v],
-            })
-            .collect())
+            .find_map(|r| r.match_path(path))
+            .unwrap_or_else(|| path.to_vec()))
     })
 }
 
