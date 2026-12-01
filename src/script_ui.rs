@@ -145,7 +145,6 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
     ui.data_mut(|d| d.insert_temp(key, (buffer, base)));
 }
 
-
 /// Cluster node details. Returns an action for the app to carry out.
 pub fn cluster_panel(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) -> Option<PartAction> {
     let def_id = graph.node(id)?.cluster?;
