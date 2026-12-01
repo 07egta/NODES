@@ -387,10 +387,9 @@ impl Nurbs {
     fn restrict(&mut self, start: f64, end: f64) -> R<()> {
         use truck_modeling::{BSplineCurve, Cut, KnotVec, Vector4};
 
-        let mut curve = BSplineCurve::try_new(
-            KnotVec::from(self.knots.clone()),
-            self.pts.iter().map(|&[x, y, z, w]| Vector4::new(x, y, z, w)).collect(),
-        ).map_err(|error| format!("cannot trim B-spline: {error}"))?;
+        let mut curve =
+            BSplineCurve::try_new(KnotVec::from(self.knots.clone()), self.pts.iter().map(|&[x, y, z, w]| Vector4::new(x, y, z, w)).collect())
+                .map_err(|error| format!("cannot trim B-spline: {error}"))?;
         if start > curve.knot(0) {
             curve = curve.cut(start);
         }
@@ -402,17 +401,13 @@ impl Nurbs {
         }
         // Truck may snap a cut very near a neighbouring knot. An exact import
         // must not silently translate a different trim span in that case.
-        if curve.control_points().is_empty()
-            || curve.knot(curve.knot_vec().len() - 1) != end
-            || curve.degree() != self.deg
-        {
+        if curve.control_points().is_empty() || curve.knot(curve.knot_vec().len() - 1) != end || curve.degree() != self.deg {
             return Err("B-spline trim interval cannot be retained exactly".into());
         }
         self.knots = curve.knot_vec().iter().copied().collect();
         self.pts = curve.control_points().iter().map(|p| [p.x, p.y, p.z, p.w]).collect();
         Ok(())
     }
-
 }
 
 /// A circular arc in its definition plane (at height `c[2]`), counter-clockwise from `a0` to

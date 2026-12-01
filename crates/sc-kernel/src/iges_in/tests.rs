@@ -563,13 +563,11 @@ fn the_global_sections_native_system_becomes_the_originating_system() {
 fn bounded_curve_box(start: f64, end: f64, span: f64) -> String {
     let mut ents = Vec::new();
     trimmed_box(&mut ents, 0.0);
-    assert_eq!(ents[1].0,110);
+    assert_eq!(ents[1].0, 110);
     // First trim segment runs from (0,0,0) to (0,20,0); its base NURBS line
     // goes from (0,-20,0) to (0,40,0) with a domain of 3 * span.
-    ents[1] = (
-        126, 0,
-        format!("1,1,0,0,1,0,0.,0.,{:.14e},{:.14e},1.,1.,0.,-20.,0.,0.,40.,0.,{start:.14e},{end:.14e},0.,0.,1.",3.*span,3.*span),
-    );
+    ents[1] =
+        (126, 0, format!("1,1,0,0,1,0,0.,0.,{:.14e},{:.14e},1.,1.,0.,-20.,0.,0.,40.,0.,{start:.14e},{end:.14e},0.,0.,1.", 3. * span, 3. * span));
     iges_file(&ents)
 }
 #[test]
@@ -590,10 +588,7 @@ fn type_126_declared_interval_keeps_an_iges_box_closed() {
 
 fn arc_carrier(start: f64, end: f64) -> R<Nurbs> {
     let w = std::f64::consts::FRAC_1_SQRT_2;
-    let archive = iges_file(&[(
-        126, 2,
-        format!("2,2,1,0,0,0,0.,0.,0.,1.,1.,1.,1.,{w},1.,1.,0.,0.,1.,1.,0.,0.,1.,0.,{start},{end},0.,0.,1."),
-    )]);
+    let archive = iges_file(&[(126, 2, format!("2,2,1,0,0,0,0.,0.,0.,1.,1.,1.,1.,{w},1.,1.,0.,0.,1.,1.,0.,0.,1.,0.,{start},{end},0.,0.,1."))]);
     let f = parse(&archive)?;
     let reader = Tr {
         f: &f,
