@@ -1523,6 +1523,9 @@ pub fn launch_slicer(exe: &Path, file: &Path) -> Result<(), String> {
     if !exe.is_file() {
         return Err("スライサーの exe が見つかりません。選び直してください。".into());
     }
+    if !file.is_file() {
+        return Err("書き出したファイルが見つかりません。もう一度書き出してください。".into());
+    }
     slicer_command(exe, file)
         .spawn()
         .map(|_child| ())

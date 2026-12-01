@@ -2,8 +2,8 @@ use nodes::model::{Mesh, Tree, Value};
 use nodes::persistence;
 use nodes::stl_export::{
     ExportOptions, OutputFormat, check_bodies, crc32, encode_3mf, encode_3mf_colored, encode_ply,
-    gather_meshes, numbered_path, prepare_bodies, repair_meshes, slicer_command, split_bodies,
-    timestamp_jst, write_bodies,
+    gather_meshes, launch_slicer, numbered_path, prepare_bodies, repair_meshes, slicer_command,
+    split_bodies, timestamp_jst, write_bodies,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -286,13 +286,31 @@ fn threemf_zip_has_valid_local_headers_and_mm_units() {
 #[test]
 fn slicer_is_started_directly_without_a_shell() {
     let exe = Path::new(r"C:\Program Files\Bambu Studio\bambu-studio.exe");
-    let file = Path::new(r"C:\out\vase_20261126-2130.stl");
+    let file = Path::new(r"C:\作品データ\日本語の花器 20261126-2130.stl");
     let command = slicer_command(exe, file);
     assert_eq!(command.get_program(), exe.as_os_str());
     let args: Vec<_> = command.get_args().collect();
     assert_eq!(args, vec![file.as_os_str()]);
     let program = command.get_program().to_string_lossy().to_lowercase();
     assert!(!program.ends_with("cmd.exe") && !program.ends_with("sh"));
+}
+
+#[test]
+fn missing_export_is_rejected_before_starting_a_slicer() {
+    let dir = TempDir::new();
+    // A regular file passes the program-path preflight, but cannot be run.
+    let exe = dir.file("stand-in.exe");
+    fs::write(&exe, b"not an executable").unwrap();
+    let missing = dir.file("削除した作品.stl");
+    let directory = dir.file("作品名のフォルダー.3mf");
+    fs::create_dir(&directory).unwrap();
+    for path in [missing, directory] {
+        let error = launch_slicer(&exe, &path).unwrap_err();
+        assert!(
+            error.starts_with("書き出したファイルが見つかりません"),
+            "{error}"
+        );
+    }
 }
 
 #[test]

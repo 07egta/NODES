@@ -452,7 +452,7 @@ impl StlExportUi {
             Ok(()) => {
                 self.stored.slicer_exe = Some(exe);
                 self.persist();
-                self.say("スライサーで開きました。", false);
+                self.say("スライサーを起動しました。", false);
             }
             Err(error) => self.say(error, true),
         }
