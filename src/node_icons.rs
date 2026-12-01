@@ -193,6 +193,29 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::ExactArea,
+        &[
+            Part::Line(&[
+                [0.18, 0.25],
+                [0.82, 0.25],
+                [0.82, 0.75],
+                [0.18, 0.75],
+                [0.18, 0.25],
+            ]),
+            Part::Line(&[[0.18, 0.5], [0.82, 0.5]]),
+            Part::Line(&[[0.5, 0.25], [0.5, 0.75]]),
+        ],
+    ),
+    (
+        NodeKind::ExactCentroid,
+        &[
+            Part::Ring([0.5, 0.5, 0.34]),
+            Part::Line(&[[0.5, 0.1], [0.5, 0.9]]),
+            Part::Line(&[[0.1, 0.5], [0.9, 0.5]]),
+            Part::Dot([0.5, 0.5]),
+        ],
+    ),
+    (
         NodeKind::ExactHeal,
         &[
             Part::Line(&[[0.12, 0.7], [0.44, 0.7]]),

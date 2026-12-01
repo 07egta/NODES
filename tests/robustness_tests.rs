@@ -447,3 +447,122 @@ fn bench_examples_evaluation_time() {
         "wide: 32 independent spheres cold(min of 5): parallel {cold:.2} ms, 1 thread {sequential:.2} ms"
     );
 }
+
+/// Small deterministic generator, so a failure can be replayed from its seed and round.
+struct Xorshift(u64);
+impl Xorshift {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+}
+
+/// Byte-level damage typical of broken files: flips, cuts, inserted runs, repeated chunks.
+fn mutate(seed: &[u8], rng: &mut Xorshift) -> Vec<u8> {
+    let mut bytes = seed.to_vec();
+    for _ in 0..=rng.below(4) {
+        match rng.below(5) {
+            0 if !bytes.is_empty() => {
+                let at = rng.below(bytes.len());
+                bytes[at] ^= 1 << rng.below(8);
+            }
+            1 if !bytes.is_empty() => bytes.truncate(rng.below(bytes.len())),
+            2 => {
+                let at = rng.below(bytes.len() + 1);
+                let run = [
+                    b"9" as &[u8],
+                    b"-",
+                    b"e",
+                    b"NaN",
+                    b"inf",
+                    b"\n",
+                    b"0",
+                    b"1e999",
+                ][rng.below(8)];
+                for (i, b) in run.iter().enumerate() {
+                    bytes.insert(at + i, *b);
+                }
+            }
+            3 if bytes.len() > 4 => {
+                let from = rng.below(bytes.len() - 1);
+                let to = (from + 1 + rng.below(64)).min(bytes.len());
+                let chunk = bytes[from..to].to_vec();
+                let at = rng.below(bytes.len() + 1);
+                for (i, b) in chunk.iter().enumerate() {
+                    bytes.insert(at + i, *b);
+                }
+            }
+            _ if !bytes.is_empty() => {
+                let at = rng.below(bytes.len());
+                bytes[at] = rng.next() as u8;
+            }
+            _ => {}
+        }
+    }
+    bytes
+}
+
+#[test]
+fn file_parsers_survive_seeded_byte_mutations() {
+    let ascii_stl = b"solid cube\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nfacet normal 0 0 1\nouter loop\nvertex 1 0 0\nvertex 1 1 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid cube\n".to_vec();
+    let mut binary_stl = vec![0u8; 80];
+    binary_stl.extend(2u32.to_le_bytes());
+    // Non-collinear corners, so both triangles are valid (not degenerate) and survive import.
+    let corners = [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    for tri in 0..2u32 {
+        binary_stl.extend([0u8; 12]);
+        for corner in corners {
+            for value in corner {
+                binary_stl.extend((value + tri as f32).to_le_bytes());
+            }
+        }
+        binary_stl.extend([0u8; 2]);
+    }
+    let obj = b"# square\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\nf -4 -3 -2\n".to_vec();
+    let xyz = b"# scan\n0 0 0\n1.5 2 3\n-4 5e-3 6\n".to_vec();
+    let expression = b"sin(x) * 2 + max(a, b) ^ 3 - (4 / y)".to_vec();
+    let project = nodes::templates::create(0);
+    let morph = serde_json::to_vec(&project).unwrap();
+    let dir = std::env::temp_dir().join(format!("nodes-fuzz-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("mutated.morph");
+    let stop = || false;
+    let start = Instant::now();
+    // The unmutated seeds must parse, so the mutations start from valid input.
+    assert!(nodes::import::parse_stl(&ascii_stl, &stop).is_ok());
+    assert!(nodes::import::parse_stl(&binary_stl, &stop).is_ok());
+    assert!(nodes::import::parse_obj(&obj, &stop).is_ok());
+    assert!(nodes::point_cloud::parse_xyz(&xyz, &stop).is_ok());
+    for seed in 1..=4u64 {
+        let mut rng = Xorshift(0x9E37_79B9_7F4A_7C15 ^ seed);
+        for round in 0..250 {
+            let case = format!("seed {seed} round {round}");
+            let _ = nodes::import::parse_stl(&mutate(&ascii_stl, &mut rng), &stop);
+            let _ = nodes::import::parse_stl(&mutate(&binary_stl, &mut rng), &stop);
+            let _ = nodes::import::parse_obj(&mutate(&obj, &mut rng), &stop);
+            let _ = nodes::point_cloud::parse_xyz(&mutate(&xyz, &mut rng), &stop);
+            let text = String::from_utf8_lossy(&mutate(&expression, &mut rng)).into_owned();
+            let _ = nodes::expr::parse(&text);
+            if round % 10 == 0 {
+                std::fs::write(&path, mutate(&morph, &mut rng)).unwrap();
+                // A mutated project either fails with a message or validates; it never panics.
+                if let Ok(loaded) = nodes::persistence::load(&path) {
+                    loaded
+                        .validate()
+                        .unwrap_or_else(|e| panic!("{case}: loaded but invalid: {e}"));
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        start.elapsed().as_secs() < 120,
+        "took {:?}",
+        start.elapsed()
+    );
+}
