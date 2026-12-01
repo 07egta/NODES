@@ -34,7 +34,7 @@ const MAX_BOUND_SAMPLES: usize = 200_000;
 const MAX_COORDINATE: f64 = 1.0e14;
 /// Pixel budget for the z-buffer texture. Above this the supersampling scale
 /// is reduced so that large windows keep a usable frame rate.
-const MAX_RASTER_PIXELS: f32 = 1_500_000.0;
+const MAX_RASTER_PIXELS: usize = 1_500_000;
 /// Scenes with more triangles than this thin out triangles smaller than one pixel (LOD).
 const LOD_MIN_TRIANGLES: usize = 100_000;
 /// Of those sub-pixel triangles, every n-th one is still drawn so the shape does not vanish.
@@ -1224,10 +1224,8 @@ impl Viewport {
         }
 
         let mut frame = raster_on.then(|| {
-            Frame::with_picking(
-                (rect.width() * scale).round().max(1.0) as usize,
-                (rect.height() * scale).round().max(1.0) as usize,
-            )
+            let [width, height] = raster_dimensions(rect, scale);
+            Frame::with_picking(width, height)
         });
         let raster_size = frame.as_ref().map_or([0, 0], Frame::size);
         let mut surface = egui::Mesh::default();
@@ -1871,11 +1869,31 @@ fn raster_position(rect: Rect, size: [usize; 2], p: Pos2) -> Pos2 {
 fn raster_scale(rect: Rect, pixels_per_point: f32) -> f32 {
     let ppp = pixels_per_point.max(1.0);
     let pixels = rect.width() * rect.height() * ppp * ppp;
-    if pixels <= MAX_RASTER_PIXELS {
+    let budget = MAX_RASTER_PIXELS as f32;
+    if pixels <= budget {
         ppp
     } else {
-        (ppp * (MAX_RASTER_PIXELS / pixels).sqrt()).max(0.5)
+        (ppp * (budget / pixels).sqrt()).max(0.5)
     }
+}
+
+/// Apply the final cap after floating-point scale and integer rounding.
+fn raster_dimensions(rect: Rect, scale: f32) -> [usize; 2] {
+    let mut width = (rect.width() * scale).round().max(1.0) as usize;
+    let mut height = (rect.height() * scale).round().max(1.0) as usize;
+    if width.saturating_mul(height) > MAX_RASTER_PIXELS {
+        let ratio = (MAX_RASTER_PIXELS as f64 / (width as f64 * height as f64)).sqrt();
+        width = (width as f64 * ratio).floor().max(1.0) as usize;
+        height = (height as f64 * ratio).floor().max(1.0) as usize;
+        // A very thin view can round one side up to 1; enforce the cap in
+        // integer space even when that prevents an exact aspect ratio.
+        if width >= height {
+            width = width.min(MAX_RASTER_PIXELS / height);
+        } else {
+            height = height.min(MAX_RASTER_PIXELS / width);
+        }
+    }
+    [width, height]
 }
 
 fn mesh_state(report: &ExportReport) -> String {
@@ -2182,6 +2200,54 @@ mod rendering_tests {
             viewport.projected = Some(viewport.project(camera, rect, 1.0, true, 0));
             assert_eq!(viewport.pick(Pos2::new(15.0, 15.0)), Some(2));
         }
+    }
+
+    #[test]
+    fn raster_preserves_normal_dimensions_and_respects_the_pixel_budget() {
+        let size = |w, h, ppp| {
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+            raster_dimensions(rect, raster_scale(rect, ppp))
+        };
+        assert_eq!(size(1200.0, 720.0, 1.0), [1200, 720]);
+        assert_eq!(size(100.0, 100.0, 1.375), [138, 138]);
+        for (w, h, ppp) in [
+            (1200.0, 720.0, 2.0),
+            (5000.0, 1600.0, 1.0),
+            (7600.0, 2000.0, 1.5),
+            (2000.0, 7600.0, 1.5),
+            (10_000_000.0, 0.1, 1.0),
+        ] {
+            let [width, height] = size(w, h, ppp);
+            assert!(width > 0 && height > 0);
+            assert!(
+                width * height <= MAX_RASTER_PIXELS,
+                "{w}×{h} at {ppp}: {width}×{height}"
+            );
+        }
+    }
+
+    #[test]
+    fn reduced_raster_keeps_rendered_depth_and_picking_in_sync() {
+        let camera = camera(false);
+        let mut viewport = Viewport::default();
+        viewport.scene.triangles = vec![
+            triangle(camera, [60.0, 0.0, 0.0], 1),
+            triangle(camera, [25.0; 3], 2),
+        ];
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(7600.0, 2000.0));
+        viewport.projected = Some(viewport.project(camera, rect, raster_scale(rect, 1.5), true, 0));
+        let projection = viewport.projected.as_ref().unwrap();
+        let image = projection.image.as_ref().unwrap();
+        assert_eq!(projection.raster_size, image.size);
+        assert!(image.size[0] * image.size[1] <= MAX_RASTER_PIXELS);
+        for (point, expected) in [(Pos2::new(15.0, 15.0), 1), (Pos2::new(75.0, 15.0), 2)] {
+            let p = raster_position(rect, projection.raster_size, point);
+            let pixel = image.pixels[p.y.floor() as usize * image.size[0] + p.x.floor() as usize];
+            assert_eq!(pixel.a(), 255);
+            assert_eq!(pixel.g() > pixel.b(), expected == 1);
+            assert_eq!(viewport.pick(point), Some(expected));
+        }
+        assert_eq!(viewport.pick(Pos2::new(95.0, 95.0)), None);
     }
 
     #[test]
