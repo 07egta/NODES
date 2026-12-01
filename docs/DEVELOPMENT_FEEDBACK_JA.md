@@ -75,3 +75,9 @@
 - [Issue #72](https://github.com/07egta/NODES/issues/72) の名前変更 [#499](https://github.com/07egta/NODES/pull/499)（`aaffeba`）と削除 [#502](https://github.com/07egta/NODES/pull/502)（`800f64c`）は、循環を作る操作だけ拒否し、元の名前・配線・選択を保つ。名前変更は実際の egui 操作と保存を含む 61 件成功。削除は実メニューからの選択と保存保護を含む 108 件成功（[#498](https://github.com/07egta/NODES/pull/498) と同時検証）。各候補で正規のライブラリソースをビルドし、デスクトップソースの型検査と統合テスト 27 件成功。部品化・貼り付け・固定解除・保存にすでにある拒否経路も追加で 5 件確認済み。どちらもドラフトで、Issue は閉じない。
 - [#503](https://github.com/07egta/NODES/pull/503)（`2f9ab8d`）は分割 3MF の色をまとめて書き出したときと一致させる。10 部品の色と再読込形状が一致、関連テスト 2 件と書き出し回帰 7 件成功。別の 3MF 読込ライブラリでも 10 件開けた。プリンタや Windows 実機は未検証。
 - 確認した main は [`0daa5ca`](https://github.com/07egta/NODES/commit/0daa5ca7f6d2b50374174928c18faee625b2bf1d)。[正式 Check](https://github.com/07egta/NODES/actions/runs/46714524273) は確認時点で Linux の実行機割り当て待ち。未開始はテスト失敗ではなく、別の候補の Windows ZIP は現行 main の動作証明ではない。
+
+### 04:30 JST: 配線全体の値と無線エラーの原因
+
+- [#522](https://github.com/07egta/NODES/pull/522)（`c1ad91a`）は配線の中央以外でも値をプレビューする。曲線の4分の1、中点、空の枝、配線外で表示しないことを、実際の egui ポインタ入力で確認。単独33件・[#498](https://github.com/07egta/NODES/pull/498) 併用36件成功、いずれも失敗0。クリック、中継点、固定は引き続き中央だけ。[Issue #34](https://github.com/07egta/NODES/issues/34) は開いたまま。
+- [#518](https://github.com/07egta/NODES/pull/518)（`38be4cb`）は無線受信側を誤って原因として描かず、送信元をたどって元のエラーと対処を示す。通常の配線、固定、無効、重複、未接続の振る舞いは維持。実際の表示を含む104件と統合テスト27件が成功。[Issue #31](https://github.com/07egta/NODES/issues/31) は開いたまま。
+- 現行 main `0daa5ca` の[正式 Linux CI](https://github.com/07egta/NODES/actions/runs/46714524273)が待機を抜け、厳密な Clippy を通ってテストに進んだことを確認。この時点で現行 Windows 配布物と上のドラフトの正式結果は未確認。
