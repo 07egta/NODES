@@ -164,10 +164,33 @@ fn id(attrs: &[OwnedAttribute], key: &str) -> Res<u32> {
         .parse::<u32>()
         .map_err(|_| BAD_XML.into())
 }
-fn check_start_part(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<()> {
+/// Accept the original canonical spelling, including its legacy relative form,
+/// or a simple named Core model in /3D/. Return an exact, archive-local ZIP
+/// name: no URI decoding, path normalization or lookup outside the archive.
+fn core_model_entry(target: &str) -> Res<&str> {
+    if target.strip_prefix('/').unwrap_or(target) == MODEL_PATH {
+        return Ok(MODEL_PATH);
+    }
+    let name = target.strip_prefix("/3D/").ok_or(UNSUPPORTED)?;
+    let stem = name.strip_suffix(".model").ok_or(UNSUPPORTED)?;
+    if name.len() > 255
+        || !stem
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        || !stem
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return Err(UNSUPPORTED.into());
+    }
+    Ok(&target[1..])
+}
+
+fn start_part(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<String> {
     xml_guard(bytes)?;
     let mut depth = 0usize;
-    let mut found = false;
+    let mut found = None;
     for event in EventReader::new(bytes) {
         cancelled(stop)?;
         match event.map_err(|_| BAD_XML)? {
@@ -187,14 +210,13 @@ fn check_start_part(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<()> {
                     (1, "Relationship") => {
                         if required(&attributes, "Type")? == MODEL_REL {
                             let target = required(&attributes, "Target")?;
-                            if found
+                            if found.is_some()
                                 || attr(&attributes, "TargetMode").unwrap_or("Internal")
                                     != "Internal"
-                                || target.strip_prefix('/').unwrap_or(target) != MODEL_PATH
                             {
                                 return Err(UNSUPPORTED.into());
                             }
-                            found = true;
+                            found = Some(core_model_entry(target)?.to_owned());
                         }
                     }
                     _ => return Err(BAD_XML.into()),
@@ -212,10 +234,10 @@ fn check_start_part(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<()> {
             _ => return Err(BAD_XML.into()),
         }
     }
-    if !found || depth != 0 {
+    if depth != 0 {
         return Err(BAD_XML.into());
     }
-    Ok(())
+    found.ok_or_else(|| BAD_XML.into())
 }
 
 fn unit_mm(attrs: &[OwnedAttribute]) -> Res<f64> {
@@ -448,7 +470,7 @@ pub fn parse_3mf(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
     }
     cancelled(stop)?;
     let rels = zip_part(bytes, "_rels/.rels", MAX_RELS, stop)?;
-    check_start_part(&rels, stop)?;
-    let model = zip_part(bytes, MODEL_PATH, MAX_BYTES, stop)?;
+    let entry = start_part(&rels, stop)?;
+    let model = zip_part(bytes, &entry, MAX_BYTES, stop)?;
     parse_model(&model, stop)
 }
