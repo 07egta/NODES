@@ -78,17 +78,10 @@ const ROWS_PER_SOLVE: usize = 16;
 /// sections of unequal station counts or a `samples` below [`MIN_BLEND_STATIONS`] or above
 /// [`MAX_BLEND_STATIONS`], a frame that is not finite or a `leave` with no direction, a crown
 /// outside its range, and two neighbouring sections that meet at a station (no room for a blend).
-pub fn loft_blend(
-    sections: &[Vec<Frame>],
-    orders: [Continuity; 2],
-    crown: [f64; 2],
-    samples: usize,
-) -> Result<Body> {
+pub fn loft_blend(sections: &[Vec<Frame>], orders: [Continuity; 2], crown: [f64; 2], samples: usize) -> Result<Body> {
     let blend = Blend::new(sections, orders, crown, samples)?;
     let net = blend.net()?;
-    guard("loft blend surface", || {
-        crate::spline_conv::tensor_face(&net).map(|f| surface_body(vec![f]))
-    })
+    guard("loft blend surface", || crate::spline_conv::tensor_face(&net).map(|f| surface_body(vec![f])))
 }
 
 /// The frames of one cross-section picked as an edge chain of a body, sampled at `stations`
@@ -100,32 +93,18 @@ pub fn loft_blend(
 /// face that holds the whole chain and faces the run best; `leave` must have a part in that face's
 /// tangent plane (a direction normal to it has no tangent plane to leave in). The last section's
 /// `leave` runs back into the blend, towards the section before it.
-pub fn section_frames(
-    body: &Body,
-    edges: &[Vec3],
-    leave: Vec3,
-    stations: usize,
-) -> Result<Vec<Frame>> {
+pub fn section_frames(body: &Body, edges: &[Vec3], leave: Vec3, stations: usize) -> Result<Vec<Frame>> {
     guard("loft blend section", || {
         let chain = crate::bridge::chain(body, edges)?;
-        let leave = leave
-            .normalized()
-            .filter(|l| l.is_finite())
-            .ok_or_else(|| {
-                KernelError::Invalid("the leave direction must be a finite vector".into())
-            })?;
-        let first = chain
-            .first()
-            .ok_or_else(|| KernelError::Failed("loft blend: no chain".into()))?;
+        let leave =
+            leave.normalized().filter(|l| l.is_finite()).ok_or_else(|| KernelError::Invalid("the leave direction must be a finite vector".into()))?;
+        let first = chain.first().ok_or_else(|| KernelError::Failed("loft blend: no chain".into()))?;
         let mid = (from_p3(first.front().point()) + from_p3(first.back().point())) * 0.5;
         // The face the chain lies on that the blend leaves through: the one whose tangent plane
         // holds as much of `leave` as possible.
         let mut best: Option<(f64, mt::Face)> = None;
         for face in body.solid.face_iter() {
-            if !chain
-                .iter()
-                .all(|e| face.edge_iter().any(|f| f.id() == e.id()))
-            {
+            if !chain.iter().all(|e| face.edge_iter().any(|f| f.id() == e.id())) {
                 continue;
             }
             let surf = face.surface();
@@ -133,21 +112,15 @@ pub fn section_frames(
                 continue;
             };
             let normal = surf.normal(u, v);
-            let n = Vec3::new(normal.x, normal.y, normal.z)
-                .normalized()
-                .unwrap_or(Vec3::ZERO);
+            let n = Vec3::new(normal.x, normal.y, normal.z).normalized().unwrap_or(Vec3::ZERO);
             let score = (leave - n * leave.dot(n)).len();
             if best.as_ref().is_none_or(|(b, _)| score > *b) {
                 best = Some((score, face.clone()));
             }
         }
-        let (score, face) = best.ok_or_else(|| {
-            KernelError::Invalid("no face of the body holds the picked edges".into())
-        })?;
+        let (score, face) = best.ok_or_else(|| KernelError::Invalid("no face of the body holds the picked edges".into()))?;
         if score < 0.2 {
-            return Err(KernelError::Invalid(
-                "the direction towards the next section lies in no face at the picked edges".into(),
-            ));
+            return Err(KernelError::Invalid("the direction towards the next section lies in no face at the picked edges".into()));
         }
         crate::bridge::frames(&face, &chain, leave, stations)
     })
@@ -177,12 +150,7 @@ struct Blend<'a> {
 }
 
 impl<'a> Blend<'a> {
-    fn new(
-        sections: &'a [Vec<Frame>],
-        orders: [Continuity; 2],
-        crown: [f64; 2],
-        samples: usize,
-    ) -> Result<Blend<'a>> {
+    fn new(sections: &'a [Vec<Frame>], orders: [Continuity; 2], crown: [f64; 2], samples: usize) -> Result<Blend<'a>> {
         if !(MIN_BLEND_STATIONS..=MAX_BLEND_STATIONS).contains(&samples) {
             return Err(KernelError::Invalid(format!(
                 "a blend needs {MIN_BLEND_STATIONS} to {MAX_BLEND_STATIONS} stations per cross-section, not {samples}"
@@ -190,15 +158,11 @@ impl<'a> Blend<'a> {
         }
         let run = sections.len();
         if !(2..=MAX_BLEND_SECTIONS).contains(&run) {
-            return Err(KernelError::Invalid(format!(
-                "a blend runs through 2 to {MAX_BLEND_SECTIONS} cross-sections, not {run}"
-            )));
+            return Err(KernelError::Invalid(format!("a blend runs through 2 to {MAX_BLEND_SECTIONS} cross-sections, not {run}")));
         }
         for c in crown {
             if !c.is_finite() || !(-0.9..=3.0).contains(&c) {
-                return Err(KernelError::Invalid(
-                    "a blend's crown must be between -0.9 and 3".into(),
-                ));
+                return Err(KernelError::Invalid("a blend's crown must be between -0.9 and 3".into()));
             }
         }
         for (i, section) in sections.iter().enumerate() {
@@ -209,18 +173,11 @@ impl<'a> Blend<'a> {
                 )));
             }
             for (s, f) in section.iter().enumerate() {
-                if ![f.p, f.leave, f.bend, f.bend_change]
-                    .into_iter()
-                    .all(Vec3::is_finite)
-                {
-                    return Err(KernelError::Invalid(format!(
-                        "the frame at section {i}, station {s} is not finite"
-                    )));
+                if ![f.p, f.leave, f.bend, f.bend_change].into_iter().all(Vec3::is_finite) {
+                    return Err(KernelError::Invalid(format!("the frame at section {i}, station {s} is not finite")));
                 }
                 if f.leave.normalized().is_none() {
-                    return Err(KernelError::Invalid(format!(
-                        "the leave direction at section {i}, station {s} is zero"
-                    )));
+                    return Err(KernelError::Invalid(format!("the leave direction at section {i}, station {s} is zero")));
                 }
             }
         }
@@ -229,11 +186,7 @@ impl<'a> Blend<'a> {
         for i in 0..run - 1 {
             for s in 0..samples {
                 if !(point(sections, i, s)?.dist(point(sections, i + 1, s)?) > 1e-9) {
-                    return Err(KernelError::Invalid(format!(
-                        "sections {} and {} meet at station {s}: there is no room for a blend",
-                        i + 1,
-                        i + 2
-                    )));
+                    return Err(KernelError::Invalid(format!("sections {} and {} meet at station {s}: there is no room for a blend", i + 1, i + 2)));
                 }
             }
         }
@@ -250,11 +203,7 @@ impl<'a> Blend<'a> {
         }
         for i in 1..run.saturating_sub(1) {
             if let Some(slot) = conditions.get_mut(i) {
-                *slot = if third_difference_available(i, run) {
-                    4
-                } else {
-                    3
-                };
+                *slot = if third_difference_available(i, run) { 4 } else { 3 };
             }
         }
         // The run direction's degree is the largest `c + c′ − 1` of a span. Four conditions a
@@ -272,27 +221,15 @@ impl<'a> Blend<'a> {
             degree = span_degree(&conditions);
         }
         if degree == 0 || degree > MAX_SPLINE_DEGREE {
-            return Err(KernelError::Failed(
-                "loft blend: the requested continuity needs a degree above the kernel's".into(),
-            ));
+            return Err(KernelError::Failed("loft blend: the requested continuity needs a degree above the kernel's".into()));
         }
-        Ok(Blend {
-            sections,
-            crown,
-            samples,
-            run,
-            step: 1.0 / (run - 1) as f64,
-            degree,
-            conditions,
-        })
+        Ok(Blend { sections, crown, samples, run, step: 1.0 / (run - 1) as f64, degree, conditions })
     }
 
     /// What the face has to do at section `i`: the run direction's derivatives at every station.
     fn shape(&self, i: usize) -> Result<Shape> {
         let samples = self.samples;
-        let p: Vec<Vec3> = (0..samples)
-            .map(|s| point(self.sections, i, s))
-            .collect::<Result<Vec<_>>>()?;
+        let p: Vec<Vec3> = (0..samples).map(|s| point(self.sections, i, s)).collect::<Result<Vec<_>>>()?;
         let conditions = self.conditions.get(i).copied().unwrap_or(1);
         let mut d1 = vec![Vec3::ZERO; samples];
         let mut d2 = vec![Vec3::ZERO; samples];
@@ -300,14 +237,10 @@ impl<'a> Blend<'a> {
         if i == 0 {
             for s in 0..samples {
                 let f = frame(self.sections, 0, s)?;
-                let leave = f
-                    .leave
-                    .normalized()
-                    .ok_or_else(|| KernelError::Failed("loft blend: the leave direction".into()))?;
+                let leave = f.leave.normalized().ok_or_else(|| KernelError::Failed("loft blend: the leave direction".into()))?;
                 // The speed a bridge gives a boundary: a third of the station's chord to the
                 // section it leaves for, the crown, over this span's parameter interval.
-                let speed =
-                    f.p.dist(point(self.sections, 1, s)?) / 3.0 * (1.0 + self.crown[0]) / self.step;
+                let speed = f.p.dist(point(self.sections, 1, s)?) / 3.0 * (1.0 + self.crown[0]) / self.step;
                 if let (Some(v1), Some(v2)) = (d1.get_mut(s), d2.get_mut(s)) {
                     *v1 = leave * speed;
                     *v2 = f.bend * (speed * speed);
@@ -316,12 +249,8 @@ impl<'a> Blend<'a> {
         } else if i + 1 == self.run {
             for s in 0..samples {
                 let f = frame(self.sections, i, s)?;
-                let leave = f
-                    .leave
-                    .normalized()
-                    .ok_or_else(|| KernelError::Failed("loft blend: the leave direction".into()))?;
-                let speed = f.p.dist(point(self.sections, i - 1, s)?) / 3.0 * (1.0 + self.crown[1])
-                    / self.step;
+                let leave = f.leave.normalized().ok_or_else(|| KernelError::Failed("loft blend: the leave direction".into()))?;
+                let speed = f.p.dist(point(self.sections, i - 1, s)?) / 3.0 * (1.0 + self.crown[1]) / self.step;
                 if let (Some(v1), Some(v2)) = (d1.get_mut(s), d2.get_mut(s)) {
                     // The run leaves the last section outwards; the caller's frames there point
                     // back into it, so the odd derivatives turn round.
@@ -346,9 +275,7 @@ impl<'a> Blend<'a> {
         if let Some(third) = d3.as_mut() {
             for s in 0..samples {
                 let (Some(&a), Some(&b)) = (d1.get(s), d2.get(s)) else {
-                    return Err(KernelError::Failed(
-                        "loft blend: a section's derivatives".into(),
-                    ));
+                    return Err(KernelError::Failed("loft blend: a section's derivatives".into()));
                 };
                 let value = if i == 0 {
                     let f = frame(self.sections, 0, s)?;
@@ -377,36 +304,29 @@ impl<'a> Blend<'a> {
         let value = match (before, i + 2 < self.run) {
             // Both sides: the symmetric five-point difference.
             (Some(k), true) => {
-                (point(self.sections, i + 2, s)? - point(self.sections, i + 1, s)? * 2.0
-                    + point(self.sections, i - 1, s)? * 2.0
+                (point(self.sections, i + 2, s)? - point(self.sections, i + 1, s)? * 2.0 + point(self.sections, i - 1, s)? * 2.0
                     - point(self.sections, k, s)?)
                     * (1.0 / (2.0 * cube))
             }
             // Only ahead: the forward four-point stencil at the second of them.
             (None, true) => {
-                (point(self.sections, i + 2, s)? - point(self.sections, i + 1, s)? * 3.0
-                    + point(self.sections, i, s)? * 3.0
+                (point(self.sections, i + 2, s)? - point(self.sections, i + 1, s)? * 3.0 + point(self.sections, i, s)? * 3.0
                     - point(self.sections, i - 1, s)?)
                     * (1.0 / cube)
             }
             // Only behind: order the samples by increasing u here too. The stencil is
             // shifted toward the start of the run, but the derivative still points forward.
             (Some(k), false) => {
-                (point(self.sections, i + 1, s)? - point(self.sections, i, s)? * 3.0
-                    + point(self.sections, i - 1, s)? * 3.0
+                (point(self.sections, i + 1, s)? - point(self.sections, i, s)? * 3.0 + point(self.sections, i - 1, s)? * 3.0
                     - point(self.sections, k, s)?)
                     * (1.0 / cube)
             }
             (None, false) => {
-                return Err(KernelError::Failed(
-                    "loft blend: no fourth station for a change of curvature".into(),
-                ));
+                return Err(KernelError::Failed("loft blend: no fourth station for a change of curvature".into()));
             }
         };
         if !value.is_finite() {
-            return Err(KernelError::Failed(
-                "loft blend: the sections' third difference is not finite".into(),
-            ));
+            return Err(KernelError::Failed("loft blend: the sections' third difference is not finite".into()));
         }
         Ok(value)
     }
@@ -416,9 +336,7 @@ impl<'a> Blend<'a> {
     /// tensor surface. Row `k` of the span is control row `j·degree + k` of the face.
     fn span(&self, j: usize, left: &Shape, right: &Shape) -> Result<Vec<Vec<Vec3>>> {
         let (Some(&kl), Some(&kr)) = (self.conditions.get(j), self.conditions.get(j + 1)) else {
-            return Err(KernelError::Failed(
-                "loft blend: a section with no conditions".into(),
-            ));
+            return Err(KernelError::Failed("loft blend: a section with no conditions".into()));
         };
         let m = kl.saturating_add(kr).saturating_sub(1);
         if !(1..=MAX_SPLINE_DEGREE).contains(&m) {
@@ -427,16 +345,8 @@ impl<'a> Blend<'a> {
         let k = m as f64;
         let delta = self.step;
         let one = delta / k;
-        let two = if m >= 2 {
-            delta * delta / (k * (k - 1.0))
-        } else {
-            0.0
-        };
-        let three = if m >= 3 {
-            delta * delta * delta / (k * (k - 1.0) * (k - 2.0))
-        } else {
-            0.0
-        };
+        let two = if m >= 2 { delta * delta / (k * (k - 1.0)) } else { 0.0 };
+        let three = if m >= 3 { delta * delta * delta / (k * (k - 1.0) * (k - 2.0)) } else { 0.0 };
         let mut out = vec![vec![Vec3::ZERO; self.samples]; m + 1];
         let missing = || KernelError::Failed("loft blend: a section's derivatives".into());
         for s in 0..self.samples {
@@ -452,12 +362,7 @@ impl<'a> Blend<'a> {
                     let q2 = d2 * two + q1 * 2.0 - p;
                     put(&mut out, 2, s, q2)?;
                     if kl >= 4 {
-                        let d3 = left
-                            .d3
-                            .as_ref()
-                            .and_then(|d| d.get(s))
-                            .copied()
-                            .ok_or_else(missing)?;
+                        let d3 = left.d3.as_ref().and_then(|d| d.get(s)).copied().ok_or_else(missing)?;
                         put(&mut out, 3, s, d3 * three + q2 * 3.0 - q1 * 3.0 + p)?;
                     }
                 }
@@ -474,12 +379,7 @@ impl<'a> Blend<'a> {
                     let r2 = d2 * two + r1 * 2.0 - e;
                     put(&mut out, m - 2, s, r2)?;
                     if kr >= 4 {
-                        let d3 = right
-                            .d3
-                            .as_ref()
-                            .and_then(|d| d.get(s))
-                            .copied()
-                            .ok_or_else(missing)?;
+                        let d3 = right.d3.as_ref().and_then(|d| d.get(s)).copied().ok_or_else(missing)?;
                         put(&mut out, m - 3, s, r2 * 3.0 - r1 * 3.0 + e - d3 * three)?;
                     }
                 }
@@ -499,10 +399,7 @@ impl<'a> Blend<'a> {
         let degree = self.degree;
         let mut knots = vec![0.0; degree + 1];
         for i in 1..self.run.saturating_sub(1) {
-            knots.extend(std::iter::repeat_n(
-                i as f64 / (self.run - 1) as f64,
-                degree,
-            ));
+            knots.extend(std::iter::repeat_n(i as f64 / (self.run - 1) as f64, degree));
         }
         knots.extend(std::iter::repeat_n(1.0, degree + 1));
         knots
@@ -510,9 +407,7 @@ impl<'a> Blend<'a> {
 
     /// The face's control net: u runs with the sections, v along each section's curve.
     fn net(&self) -> Result<NurbsSurface> {
-        let shapes: Vec<Shape> = (0..self.run)
-            .map(|i| self.shape(i))
-            .collect::<Result<Vec<_>>>()?;
+        let shapes: Vec<Shape> = (0..self.run).map(|i| self.shape(i)).collect::<Result<Vec<_>>>()?;
         // One span per pair of neighbouring sections. The first row of a span is the last row of
         // the one before it — the shared section — so only the first span writes it.
         let mut rows: Vec<Vec<Vec3>> = Vec::with_capacity((self.run - 1) * self.degree + 1);
@@ -520,11 +415,7 @@ impl<'a> Blend<'a> {
             let (Some(left), Some(right)) = (shapes.get(j), shapes.get(j + 1)) else {
                 return Err(KernelError::Failed("loft blend: a section's shape".into()));
             };
-            for row in self
-                .span(j, left, right)?
-                .into_iter()
-                .skip(usize::from(j > 0))
-            {
+            for row in self.span(j, left, right)?.into_iter().skip(usize::from(j > 0)) {
                 rows.push(row);
             }
         }
@@ -533,9 +424,7 @@ impl<'a> Blend<'a> {
         // stations: the same parameters and degree for every row, so every row has one knot
         // vector. Rows are solved in batches of `ROWS_PER_SOLVE` (three coordinates each), which
         // shares one elimination between them.
-        let params: Vec<f64> = (0..self.samples)
-            .map(|s| s as f64 / (self.samples - 1) as f64)
-            .collect();
+        let params: Vec<f64> = (0..self.samples).map(|s| s as f64 / (self.samples - 1) as f64).collect();
         let degree_v = 3.min(self.samples - 1);
         let mut ctrl = vec![HPoint::ZERO; count_u * self.samples];
         let mut knots_v: Option<Vec<f64>> = None;
@@ -553,8 +442,7 @@ impl<'a> Blend<'a> {
                 }
                 points.push(q);
             }
-            let curve = CurveN::<WIDTH>::interpolate(&params, &points, degree_v)
-                .map_err(|e| KernelError::Failed(format!("loft blend: {e}")))?;
+            let curve = CurveN::<WIDTH>::interpolate(&params, &points, degree_v).map_err(|e| KernelError::Failed(format!("loft blend: {e}")))?;
             if knots_v.is_none() {
                 knots_v = Some(curve.knots.clone());
             }
@@ -567,11 +455,7 @@ impl<'a> Blend<'a> {
                         break;
                     }
                     if let [x, y, z] = *xyz {
-                        let Some(slot) = s
-                            .checked_mul(count_u)
-                            .and_then(|base| base.checked_add(i))
-                            .and_then(|k| ctrl.get_mut(k))
-                        else {
+                        let Some(slot) = s.checked_mul(count_u).and_then(|base| base.checked_add(i)).and_then(|k| ctrl.get_mut(k)) else {
                             continue;
                         };
                         *slot = HPoint::weighted(Vec3::new(x, y, z), 1.0);
@@ -579,9 +463,7 @@ impl<'a> Blend<'a> {
                 }
             }
         }
-        let knots_v = knots_v.ok_or_else(|| {
-            KernelError::Failed("loft blend: no row could be interpolated".into())
-        })?;
+        let knots_v = knots_v.ok_or_else(|| KernelError::Failed("loft blend: no row could be interpolated".into()))?;
         NurbsSurface::from_homogeneous([self.degree, degree_v], [self.run_knots(), knots_v], ctrl)
             .map_err(|e| KernelError::Failed(format!("loft blend: {e}")))
     }
@@ -589,10 +471,7 @@ impl<'a> Blend<'a> {
 
 /// The frame at section `i`, station `s`.
 fn frame(sections: &[Vec<Frame>], i: usize, s: usize) -> Result<&Frame> {
-    sections
-        .get(i)
-        .and_then(|section| section.get(s))
-        .ok_or_else(|| KernelError::Failed("loft blend: a section is missing a station".into()))
+    sections.get(i).and_then(|section| section.get(s)).ok_or_else(|| KernelError::Failed("loft blend: a section is missing a station".into()))
 }
 
 /// The point of section `i` at station `s`.
@@ -607,9 +486,7 @@ fn put(rows: &mut [Vec<Vec3>], k: usize, s: usize, v: Vec3) -> Result<()> {
             *slot = v;
             Ok(())
         }
-        None => Err(KernelError::Failed(
-            "loft blend: the control net is too small".into(),
-        )),
+        None => Err(KernelError::Failed("loft blend: the control net is too small".into())),
     }
 }
 
@@ -625,13 +502,7 @@ fn elevate(rows: &[Vec<Vec3>]) -> Vec<Vec<Vec3>> {
     for i in 1..=degree {
         if let (Some(before), Some(here)) = (rows.get(i - 1), rows.get(i)) {
             let a = i as f64 / up;
-            out.push(
-                before
-                    .iter()
-                    .zip(here)
-                    .map(|(x, y)| *x * a + *y * (1.0 - a))
-                    .collect(),
-            );
+            out.push(before.iter().zip(here).map(|(x, y)| *x * a + *y * (1.0 - a)).collect());
         }
     }
     if let Some(last) = rows.last() {
@@ -666,20 +537,15 @@ fn span_degree(conditions: &[usize]) -> usize {
 fn third_derivative(d1: Vec3, d2: Vec3, target: Vec3) -> Result<Vec3> {
     let sigma = d1.len();
     if !(sigma > 1e-12) || !sigma.is_finite() {
-        return Err(KernelError::Failed(
-            "loft blend: no room for the curvature condition".into(),
-        ));
+        return Err(KernelError::Failed("loft blend: no room for the curvature condition".into()));
     }
     let t = d1 * (1.0 / sigma);
     let tp = d2 * (1.0 / sigma) - d1 * (d1.dot(d2) / (sigma * sigma * sigma));
     let nn = d2 - t * d2.dot(t);
     let r = tp * (-d2.dot(t)) - t * d2.dot(tp);
-    let x = (target * (sigma.powi(5)) - r * (sigma * sigma) + nn * (2.0 * d1.dot(d2)))
-        * (1.0 / (sigma * sigma));
+    let x = (target * (sigma.powi(5)) - r * (sigma * sigma) + nn * (2.0 * d1.dot(d2))) * (1.0 / (sigma * sigma));
     if !x.is_finite() {
-        return Err(KernelError::Failed(
-            "loft blend: the change of curvature is not finite".into(),
-        ));
+        return Err(KernelError::Failed("loft blend: the change of curvature is not finite".into()));
     }
     Ok(x - t * x.dot(t))
 }
