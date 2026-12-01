@@ -992,6 +992,8 @@ pub enum NodeKind {
     ExactCentroid,
     // Healing bridge, appended.
     ExactHeal,
+    // Tree path mask (`gh_tree_mask`), appended.
+    SplitTree,
     // SDF hollow shells and lattice types, appended.
     ImplicitHollowSphere,
     ImplicitHollowBox,
@@ -1816,6 +1818,7 @@ impl NodeKind {
             Self::ExactArea,
             Self::ExactCentroid,
             Self::ExactHeal,
+            Self::SplitTree,
             Self::ImplicitHollowSphere,
             Self::ImplicitHollowBox,
             Self::ImplicitLatticeType,
@@ -2663,6 +2666,8 @@ impl Graph {
                 default.into()
             } else if kind == NodeKind::PathMapper {
                 "{A;B}->{B;A}".into()
+            } else if kind == NodeKind::SplitTree {
+                "{0;*}".into()
             } else {
                 String::new()
             },
