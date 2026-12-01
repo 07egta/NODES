@@ -470,9 +470,27 @@ pub fn input_label(graph: &Graph, node: &Node, index: usize, spec: &InputSpec) -
         && let Some(def) = node.cluster.and_then(|id| find(&graph.clusters, id))
         && let Some(port) = def.inputs.get(index)
     {
-        return port.label.clone();
+        return live_port_label(def, port).unwrap_or_else(|| port.label.clone());
     }
     spec.label.to_string()
+}
+
+/// The outside label of an exposed port, read from the inner node now, so renaming
+/// the inner node shows outside too. The stored `port.label` is only the fallback
+/// (for example when the inner node is gone or is itself a cluster).
+fn live_port_label(def: &ClusterDef, port: &ClusterPort) -> Option<String> {
+    let inner = def.graph.node(port.node)?;
+    if inner.kind == NodeKind::Cluster {
+        return None;
+    }
+    let specs = inner.kind.spec().inputs;
+    let index = specs.iter().position(|s| s.key == port.key)?;
+    let label = format!(
+        "{}・{}",
+        inner.name,
+        input_label(&def.graph, inner, index, &specs[index])
+    );
+    Some(label.chars().take(60).collect())
 }
 /// The Script node's shape input `g` may stay unconnected.
 pub fn input_is_optional(node: &Node, spec: &InputSpec) -> bool {

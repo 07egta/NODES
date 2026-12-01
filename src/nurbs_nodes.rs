@@ -443,7 +443,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactFilletVariable => spec!(
             "可変フィレット",
-            "1 本の稜線を、始点と終点で違う半径で丸めます（直線の稜線）。",
+            "1 本の稜線を、始点と終点で違う半径で丸めます。直線の稜線と、円弧などの曲線の稜線に対応します（曲線は計算できないことがあり、その場合は理由を表示します）。",
             "variable fillet filletedge 可変 フィレット",
             Brep,
             [

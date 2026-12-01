@@ -731,6 +731,19 @@ impl CurveGeometry {
             interval: [self.interval[1], self.interval[0]],
         }
     }
+    /// The same shape with its parameter running over [0, 1] (keeping direction).
+    /// Only the interval changes; the basis is shared.
+    pub fn unit_domain(&self) -> Self {
+        let interval = if self.interval[0] <= self.interval[1] {
+            [0., 1.]
+        } else {
+            [1., 0.]
+        };
+        Self {
+            basis: self.basis.clone(),
+            interval,
+        }
+    }
     pub fn affine(&self, f: impl Fn(Point3) -> Point3) -> R<Self> {
         let basis = match self.basis.as_ref() {
             Basis::Nurbs(n) => Basis::Nurbs(n.affine(&f)?),

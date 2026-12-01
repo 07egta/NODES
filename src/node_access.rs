@@ -65,6 +65,7 @@ pub fn uses_list_access(kind: NodeKind) -> bool {
         || crate::gh_sets::is_list_kind(kind)
         || crate::gh_curve_surface::is_list_kind(kind)
         || crate::gh_maths::is_list_kind(kind)
+        || crate::point_cloud::is_list_kind(kind)
         || crate::gh_extra::is_list_kind(kind)
         || crate::scientific::is_kind(kind)
 }
@@ -154,7 +155,8 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         {
             List
         }
-        MathWeightedAverage if index <= 1 => List,
+        SetSortByKeys | SetStack | SetSymmetricDifference | SetIsSubset if index <= 1 => List,
+        MathWeightedAverage | CloudDirectedDeviation if index <= 1 => List,
         k if crate::scientific::is_kind(k) => {
             if crate::scientific::input_is_list(k, index) {
                 List
