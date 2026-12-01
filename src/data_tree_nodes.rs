@@ -8,6 +8,11 @@ use std::borrow::Cow;
 /// Validate the reserved, non-executable tree settings shared by native graphs
 /// and the structured API. `false` means that this is an ordinary parameter.
 pub fn validate_parameter(kind: NodeKind, key: &str, value: f64) -> Result<bool, String> {
+    // The repetition count of a loop node is not a spec input; it is checked here.
+    if kind == NodeKind::ClusterLoop && key == crate::cluster::LOOP_COUNT_KEY {
+        crate::cluster::check_loop_count(value)?;
+        return Ok(true);
+    }
     if key == dt::MATCH_PARAM {
         if !supports_matching(kind) {
             return Err("このノードはデータ照合を変更できません。".into());

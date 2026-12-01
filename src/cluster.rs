@@ -436,11 +436,16 @@ impl Drop for DeadlineOwner {
 
 /// Repetition count of a loop node: an integer from 1 to `MAX_LOOP_COUNT`.
 pub fn loop_count(node: &Node) -> Result<usize, String> {
-    let value = node
-        .params
-        .get(LOOP_COUNT_KEY)
-        .copied()
-        .unwrap_or(LOOP_DEFAULT_COUNT);
+    check_loop_count(
+        node.params
+            .get(LOOP_COUNT_KEY)
+            .copied()
+            .unwrap_or(LOOP_DEFAULT_COUNT),
+    )
+}
+
+/// Checks a repetition count value (also used when a parameter is set).
+pub fn check_loop_count(value: f64) -> Result<usize, String> {
     if value.fract() != 0. || !(1.0..=MAX_LOOP_COUNT as f64).contains(&value) {
         return Err(format!(
             "反復回数は 1 から {MAX_LOOP_COUNT} までの整数にしてください。"
