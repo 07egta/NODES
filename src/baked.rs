@@ -5,7 +5,7 @@
 //! 保持した値を返す（評価側は `decode_tree` を通す。結果はキャッシュされる）。
 //!
 //! 保存形式は `.morph` のノードの任意フィールド `baked`（末尾追加・既定では書かない）。
-//! 対応する値は数値・点・メッシュ。曲線・曲面・ソリッド・SubD・Gコードは、厳密な形状を
+//! 対応する値は数値・点・メッシュ・パス・Null。曲線・曲面・ソリッド・SubD・Gコードは、厳密な形状を
 //! 戻せないため固定を拒否する。
 use crate::model::{Baked, Graph, Mesh, NodeId, Tree, Value};
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,10 @@ enum ItemJson {
         vertices: Vec<[f64; 3]>,
         triangles: Vec<[u32; 3]>,
     },
+    Path {
+        path: Vec<u32>,
+    },
+    Null,
 }
 
 // Keep the same JSON tags as ItemJson, without copying shared mesh arrays.
@@ -62,6 +66,10 @@ enum ItemRef<'a> {
         vertices: &'a [[f64; 3]],
         triangles: &'a [[u32; 3]],
     },
+    Path {
+        path: &'a [u32],
+    },
+    Null,
 }
 
 #[derive(Default)]
@@ -108,8 +116,13 @@ fn encode_item(value: &Value) -> Result<ItemRef<'_>, String> {
                 triangles: &m.triangles,
             })
         }
+        Value::Path(p) => {
+            crate::data_tree::validate_path(p)?;
+            Ok(ItemRef::Path { path: p.as_slice() })
+        }
+        Value::Null => Ok(ItemRef::Null),
         other => Err(format!(
-            "「{}」は値として固定できません。固定できるのは数値・点・メッシュです。",
+            "「{}」は値として固定できません。固定できるのは数値・点・メッシュ・パス・Nullです。",
             other.kind().label()
         )),
     }
@@ -167,18 +180,25 @@ pub(crate) fn decode_tree(
         let items = branch
             .items
             .into_iter()
-            .map(|item| match item {
-                ItemJson::Number { value } => Value::Number(value),
-                ItemJson::Point { point } => Value::Point(point),
-                ItemJson::Mesh {
-                    vertices,
-                    triangles,
-                } => Value::Mesh(Arc::new(Mesh {
-                    vertices,
-                    triangles,
-                })),
+            .map(|item| -> Result<Value, String> {
+                Ok(match item {
+                    ItemJson::Number { value } => Value::Number(value),
+                    ItemJson::Point { point } => Value::Point(point),
+                    ItemJson::Mesh {
+                        vertices,
+                        triangles,
+                    } => Value::Mesh(Arc::new(Mesh {
+                        vertices,
+                        triangles,
+                    })),
+                    ItemJson::Path { path } => {
+                        crate::data_tree::validate_path(&path)?;
+                        Value::Path(path)
+                    }
+                    ItemJson::Null => Value::Null,
+                })
             })
-            .collect();
+            .collect::<Result<Vec<Value>, String>>()?;
         if branches.insert(branch.path, items).is_some() {
             return Err("固定された値の枝が重複しています。".into());
         }

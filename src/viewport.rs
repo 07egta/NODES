@@ -1033,6 +1033,11 @@ impl Viewport {
                             8u8.hash(&mut hasher);
                             (Arc::as_ptr(j) as usize).hash(&mut hasher);
                         }
+                        Value::Path(p) => {
+                            9u8.hash(&mut hasher);
+                            p.hash(&mut hasher);
+                        }
+                        Value::Null => 10u8.hash(&mut hasher),
                     }
                 }
             }
@@ -1121,6 +1126,7 @@ impl Viewport {
                         Value::Gcode(job) => {
                             add_gcode(&mut scene, job, item.node_id, item.selected);
                         }
+                        Value::Path(_) | Value::Null => {}
                     }
                 }
             }

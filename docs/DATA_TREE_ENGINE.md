@@ -31,7 +31,18 @@ BTreeMap gives deterministic lexicographic branch order and Vec preserves
 item order, including explicit empty branches. Paths are bounded to depth 32
 and nonnegative i32 range in the new API. Geometry values still share Arc
 payloads; Number, Point, Curve, Mesh stay distinct. Slot<T> sketches the
-future Missing/Null/Item interface; **it does not add runtime Null**.
+future Missing/Null/Item interface.
+
+### Path and Null items (#401)
+
+`Value::Path(Vec<u32>)` is one item holding a branch path (1 to 32 indices, each a
+nonnegative i32). `Value::Null` is an explicit null item; an empty branch is still
+a different thing. Both are stored in `.morph` through the fixed-value codec
+(`baked.rs`), and older files are unaffected. New nodes: Null, Construct Path,
+Path Compare, Is Null, Replace Null, Replace Paths. Two-input nodes pair branches
+by `match_branches` (ordinal, last branch repeated) and items by Longest, like the
+other tree nodes. Null is rejected by typed ports (for example a Number input).
+Explode Tree with all outputs still needs multi-output ports.
 
 Public entry points:
 - data_tree::{flatten, graft, simplify, trim, merge, entwine, branch, item,
