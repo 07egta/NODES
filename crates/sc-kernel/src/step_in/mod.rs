@@ -692,7 +692,17 @@ impl Reader {
 
     /// Bodies of a representation's items (following mapped items), placed by `m`.
     /// `seen` suppresses aliases across linked representations of this occurrence only.
-    fn rep_bodies(&mut self, rep: u64, m: &mt::Matrix4, path: &[String], product: &str, instance: Option<&str>, out: &mut Vec<usize>, depth: usize, seen: &mut HashSet<u64>) {
+    fn rep_bodies(
+        &mut self,
+        rep: u64,
+        m: &mt::Matrix4,
+        path: &[String],
+        product: &str,
+        instance: Option<&str>,
+        out: &mut Vec<usize>,
+        depth: usize,
+        seen: &mut HashSet<u64>,
+    ) {
         if depth > MAX_ASSEMBLY_DEPTH {
             self.warn("mapped items nested too deeply");
             return;
