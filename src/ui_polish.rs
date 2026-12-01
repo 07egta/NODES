@@ -35,6 +35,8 @@ fn alias(token: &str) -> &str {
     match token {
         "まる" | "えん" => "円",
         "はこ" => "箱",
+        "いどう" => "移動",
+        "しゅつりょく" => "出力",
         "しかく" => "長方形",
         "はなびん" | "かびん" => "花器",
         "ならべる" => "並べる",
@@ -98,6 +100,10 @@ fn intent(query: &str) -> Option<&'static [NodeKind]> {
         "箱を作りたい" | "箱をつくりたい" | "箱を作る" | "箱をつくる" | "はこをつくる" => {
             Some(&[Box])
         }
+        "移動したい" | "いどうしたい" | "形を動かしたい" | "形をずらしたい" => {
+            Some(&[Move])
+        }
+        "出力したい" | "stlに書き出したい" | "stlにしたい" => Some(&[Output]),
         "押し出したい" | "押出したい" | "おしだしたい" | "押し出す" | "押出す" | "おしだす" => {
             Some(&[Extrude])
         }
@@ -311,7 +317,9 @@ fn search_index() -> &'static BTreeMap<NodeKind, SearchEntry> {
 /// Parse each query once, not once per node.
 enum SearchQuery {
     Intent(&'static [NodeKind]),
-    Tokens(Vec<String>),
+    Tokens(Vec<String>, String),
+    /// Nothing can match (for example a lone "を作る").
+    Nothing,
 }
 
 impl SearchQuery {
@@ -325,11 +333,15 @@ impl SearchQuery {
             .iter()
             .find_map(|suffix| normalized.trim().strip_suffix(*suffix))
             .unwrap_or(&normalized);
+        if query.trim().is_empty() && !normalized.trim().is_empty() {
+            return Self::Nothing;
+        }
         Self::Tokens(
             query
                 .split_whitespace()
                 .map(|t| alias(t).to_owned())
                 .collect(),
+            compact,
         )
     }
 
@@ -339,9 +351,20 @@ impl SearchQuery {
                 .iter()
                 .position(|k| *k == kind)
                 .map(|i| 400 - i as i32 * 50),
-            Self::Tokens(tokens) => {
+            Self::Nothing => None,
+            Self::Tokens(tokens, compact) => {
                 if tokens.is_empty() {
                     return Some(0);
+                }
+                // Keep the three beginner lesson's English names discoverable without
+                // hiding other related nodes from the result list.
+                if matches!(
+                    (kind, compact.as_str()),
+                    (NodeKind::Box, "box")
+                        | (NodeKind::Move, "move")
+                        | (NodeKind::Output, "output")
+                ) {
+                    return Some(200);
                 }
                 let fallback;
                 let entry = match search_index().get(&kind) {
@@ -366,7 +389,6 @@ impl SearchQuery {
 }
 
 /// Total match score of a query for one node, or None if any token fails.
-#[cfg(test)]
 pub fn query_score(kind: NodeKind, query: &str) -> Option<i32> {
     SearchQuery::new(query).score(kind)
 }
@@ -463,6 +485,101 @@ pub fn rank(
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     scored.into_iter().map(|(_, _, kind)| kind).collect()
+}
+
+/// Application commands are distinct from node kinds and never serialized.
+/// An explicit '>' prefix keeps node search and wire-drop search unambiguous.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaletteCommand {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Export,
+    Help,
+    Tutorial,
+    Examples,
+    Shortcuts,
+    Diagnostics,
+    Fit,
+}
+
+impl PaletteCommand {
+    pub const ALL: [Self; 11] = [
+        Self::New,
+        Self::Open,
+        Self::Save,
+        Self::SaveAs,
+        Self::Export,
+        Self::Help,
+        Self::Tutorial,
+        Self::Examples,
+        Self::Shortcuts,
+        Self::Diagnostics,
+        Self::Fit,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::New => "新規作品",
+            Self::Open => "作品を開く",
+            Self::Save => "保存",
+            Self::SaveAs => "名前を付けて保存",
+            Self::Export => "STL / OBJ 書き出し",
+            Self::Help => "選択ノードのヘルプ",
+            Self::Tutorial => "初心者実習",
+            Self::Examples => "作品例",
+            Self::Shortcuts => "キー操作一覧",
+            Self::Diagnostics => "診断と処理時間",
+            Self::Fit => "全体表示",
+        }
+    }
+
+    fn keywords(self) -> &'static str {
+        match self {
+            Self::New => "new 新規 あたらしい",
+            Self::Open => "open 読み込み ひらく",
+            Self::Save => "save ほぞん",
+            Self::SaveAs => "saveas 別名保存",
+            Self::Export => "export stl obj 3mf ply 保存 書き出し",
+            Self::Help => "help dictionary f1 辞典 へるぷ",
+            Self::Tutorial => "tutorial learn 練習 初心者 チュートリアル",
+            Self::Examples => "examples template 作例 テンプレート",
+            Self::Shortcuts => "shortcuts keyboard ショートカット",
+            Self::Diagnostics => "diagnostics errors エラー 原因 診断",
+            Self::Fit => "fit zoom 全体 ズーム",
+        }
+    }
+}
+
+/// None means ordinary node search. No fuzzy matching for application actions:
+/// a typo must not silently select a different operation.
+pub fn rank_commands(query: &str) -> Option<Vec<PaletteCommand>> {
+    let normalized = normalize(query);
+    let query = normalized.trim_start().strip_prefix('>')?.trim();
+    let mut scored = Vec::new();
+    for command in PaletteCommand::ALL {
+        let label = normalize(command.label());
+        let keywords = normalize(command.keywords());
+        let score = if query.is_empty() {
+            0
+        } else if label == query {
+            300
+        } else if keywords.split_whitespace().any(|word| word == query) {
+            200
+        } else if query
+            .split_whitespace()
+            .all(|word| label.contains(word) || keywords.contains(word))
+        {
+            100
+        } else {
+            continue;
+        };
+        scored.push((score, command));
+    }
+    // Stable sort preserves the declared order on ties.
+    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    Some(scored.into_iter().map(|(_, command)| command).collect())
 }
 
 /// Frequency-first browsing, with search relevance preserved as a filter.
@@ -676,6 +793,8 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
         "Tab / Ctrl+K",
         "ノードを検索して追加（ポインタがキャンバス上ならその位置）",
     ),
+    ("Ctrl+Shift+K", "選択した1ノードにつなげて追加"),
+    ("Ctrl+PageUp / PageDown", "前 / 次のノードを選択"),
     (
         "Space を押して離す",
         "キャンバス上でノードを検索して追加（Space+ドラッグは移動）",
@@ -894,6 +1013,36 @@ mod tests {
     }
 
     #[test]
+    fn beginner_search_corpus_has_no_top_one_misses() {
+        let mut recent = Recent::default();
+        recent.push(NodeKind::Circle);
+        recent.push(NodeKind::Twist);
+        let cases = [
+            ("箱", NodeKind::Box),
+            ("ハコ", NodeKind::Box),
+            ("box", NodeKind::Box),
+            ("ＢＯＸ", NodeKind::Box),
+            ("箱をつくりたい", NodeKind::Box),
+            ("移動", NodeKind::Move),
+            ("いどう", NodeKind::Move),
+            ("move", NodeKind::Move),
+            ("形をずらしたい", NodeKind::Move),
+            ("出力", NodeKind::Output),
+            ("しゅつりょく", NodeKind::Output),
+            ("output", NodeKind::Output),
+            ("STL に書き出したい", NodeKind::Output),
+        ];
+        for (query, expected) in cases {
+            assert_eq!(
+                rank(&all(), query, &recent, None).first(),
+                Some(&expected),
+                "{query}"
+            );
+        }
+        assert!(rank(&all(), "を作る", &recent, None).is_empty());
+    }
+
+    #[test]
     fn wire_search_never_suggests_an_incompatible_node() {
         for source in [
             DataType::Number,
@@ -930,6 +1079,24 @@ mod tests {
     fn first_compatible_input_skips_incompatible_ports() {
         let key = first_compatible_input(NodeKind::Move, DataType::Number);
         assert!(key.is_some());
+    }
+
+    #[test]
+    fn command_search_is_explicit_and_non_fuzzy() {
+        use PaletteCommand::*;
+        assert!(rank_commands("箱").is_none());
+        assert_eq!(rank_commands(">").unwrap().len(), PaletteCommand::ALL.len());
+        for (query, expected) in [
+            ("> 保存", Save),
+            (">save", Save),
+            ("＞ ＳＴＬ", Export),
+            (">初心者", Tutorial),
+            (">help", Help),
+            (">エラー", Diagnostics),
+        ] {
+            assert_eq!(rank_commands(query).unwrap().first(), Some(&expected));
+        }
+        assert!(rank_commands(">sv").unwrap().is_empty());
     }
 
     #[test]

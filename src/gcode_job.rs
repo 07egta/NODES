@@ -76,12 +76,12 @@ impl Preset {
         }
     }
 
-    /// Build volume in mm. These are starting values: check them against the printer's
-    /// own specification. The FlashForge value is the smallest common size.
+    /// Manufacturer-rated build volume in mm for named models.
+    /// Generic Marlin uses example dimensions. See docs/IO_NOTES.md for sources.
     pub fn bed(self) -> [f64; 3] {
         match self {
             Preset::BambuA1MiniCorner | Preset::BambuA1MiniCenter => [180.0, 180.0, 180.0],
-            Preset::FlashForgeCreator5 => [220.0, 220.0, 220.0],
+            Preset::FlashForgeCreator5 => [256.0, 256.0, 256.0],
             Preset::TronxyMoore1Clay => [180.0, 180.0, 180.0],
             Preset::GenericMarlin => [220.0, 220.0, 250.0],
         }

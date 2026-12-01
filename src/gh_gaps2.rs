@@ -33,6 +33,9 @@ const ITEM_KINDS: &[K] = &[
     K::MeshFaceAreas,
     K::MeshFaceCenters,
     K::MeshSplitParts,
+    K::MeshGpuVertexFetch,
+    K::MeshGpuCacheOptimize,
+    K::MeshGpuCacheMissRatio,
     K::DisplayArrow,
     K::DisplayBoundingBox,
     K::DisplayAxes,
@@ -308,6 +311,30 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             "頂点を共有してつながっている部分ごとに、メッシュを別々のメッシュに分けます。離れた部品が複数あるとき便利です。",
             "disjoint mesh split parts islands components 分離 部品 連結",
             DataType::Mesh,
+            [g("mesh", "メッシュ", DataType::Mesh)]
+        ),
+        K::MeshGpuVertexFetch => node_spec!(
+            "GPU頂点配置の最適化",
+            "立体",
+            "面順序・座標・未使用頂点を保持し、頂点を初出順に並べ替えます。頂点番号は変わります。",
+            "mesh gpu vertex fetch reorder 頂点 キャッシュ 最適化",
+            DataType::Mesh,
+            [g("mesh", "メッシュ", DataType::Mesh)]
+        ),
+        K::MeshGpuCacheOptimize => node_spec!(
+            "GPU面順序の最適化",
+            "立体",
+            "頂点番号と各面の向きを保持し、FIFOキャッシュモデルで改善する場合のみ面の順序を変更します。面番号が変わります。",
+            "mesh gpu triangle index cache optimize 面 キャッシュ 最適化",
+            DataType::Mesh,
+            [g("mesh", "メッシュ", DataType::Mesh)]
+        ),
+        K::MeshGpuCacheMissRatio => node_spec!(
+            "GPUキャッシュミス比",
+            "立体",
+            "16頂点FIFOモデルの三角形あたりキャッシュミス数。実機GPUの測定値ではありません。",
+            "mesh gpu cache miss ratio acmr キャッシュ ミス 評価",
+            DataType::Number,
             [g("mesh", "メッシュ", DataType::Mesh)]
         ),
         K::DisplayArrow => node_spec!(
@@ -869,6 +896,16 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             Ok(out)
         }
         K::MeshSplitParts => split_parts(mesh_arg(a)?, stop),
+        K::MeshGpuVertexFetch => Ok(vec![Value::Mesh(Arc::new(
+            crate::mesh_gpu::optimize_vertex_fetch(mesh_arg(a)?, stop)?,
+        ))]),
+        K::MeshGpuCacheOptimize => Ok(vec![Value::Mesh(Arc::new(
+            crate::mesh_gpu::optimize_triangle_cache(mesh_arg(a)?, stop)?,
+        ))]),
+        K::MeshGpuCacheMissRatio => Ok(vec![Value::Number(crate::mesh_gpu::cache_miss_ratio(
+            mesh_arg(a)?,
+            stop,
+        )?)]),
         K::DisplayArrow => {
             let (origin, vector, scale) = (pt(a, 0)?, pt(a, 1)?, num(a, 2)?);
             let l = length(vector);
@@ -1210,7 +1247,7 @@ mod tests {
             assert_eq!(is_kind(*kind), spec(*kind).is_some(), "{kind:?}");
             assert!(!(is_item_kind(*kind) && is_list_kind(*kind)), "{kind:?}");
         }
-        assert_eq!(ITEM_KINDS.len() + LIST_KINDS.len(), 27);
+        assert_eq!(ITEM_KINDS.len() + LIST_KINDS.len(), 30);
     }
 
     #[test]
