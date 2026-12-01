@@ -1631,7 +1631,7 @@ impl NodesApp {
                 )
             }) {
                 self.open_connected_palette();
-            } else if ctx.input(|i| i.key_pressed(egui::Key::Tab))
+            } else if plain_palette_tab_pressed(ctx)
                 || ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K))
             {
                 self.open_palette(self.palette_anchor(ctx), None);
@@ -4100,6 +4100,23 @@ fn same_calculation(a: &Graph, b: &Graph) -> bool {
 #[path = "signed_zero_tests.rs"]
 mod signed_zero_tests;
 
+// Leave Shift+Tab and other modified Tab events to the normal focus/input route.
+fn plain_palette_tab_pressed(ctx: &egui::Context) -> bool {
+    ctx.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Tab,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.is_none()
+            )
+        })
+    })
+}
+
 #[cfg(test)]
 fn matches_search(kind: NodeKind, query: &str) -> bool {
     ui_polish::query_score(kind, query).is_some()
@@ -4644,6 +4661,69 @@ mod tests {
         );
         assert!(history.undo(&mut project));
         assert_eq!(project, edited);
+    }
+
+    fn palette_tab_event(modifiers: egui::Modifiers, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: Some(egui::Key::Tab),
+            pressed,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn palette_tab_requires_an_unmodified_press_in_the_event() {
+        let none = egui::Modifiers::NONE;
+        let shift = egui::Modifiers::SHIFT;
+        let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+        for (event, frame, pressed, should_open) in [
+            (none, none, true, true),
+            (none, shift, true, true),
+            (none, none, false, false),
+            (shift, shift, true, false),
+            (shift, none, true, false),
+            (ctrl, ctrl, true, false),
+        ] {
+            let context = egui::Context::default();
+            let _ = context.run(
+                egui::RawInput {
+                    events: vec![palette_tab_event(event, pressed)],
+                    modifiers: frame,
+                    ..Default::default()
+                },
+                |ctx| assert_eq!(plain_palette_tab_pressed(ctx), should_open),
+            );
+        }
+    }
+
+    #[test]
+    fn shift_tab_remains_available_for_egui_to_focus_the_previous_widget() {
+        let context = egui::Context::default();
+        let frame = |events, request_second| {
+            let mut first_has_focus = false;
+            let _ = context.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(!plain_palette_tab_pressed(ctx));
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        first_has_focus = ui.button("first").has_focus();
+                        let second = ui.button("second");
+                        if request_second {
+                            second.request_focus();
+                        }
+                    });
+                },
+            );
+            first_has_focus
+        };
+        assert!(!frame(vec![], true));
+        frame(vec![palette_tab_event(egui::Modifiers::SHIFT, true)], false);
+        assert!(frame(vec![], false));
     }
 
     #[test]
