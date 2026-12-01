@@ -117,6 +117,26 @@ impl Cage {
         Ok(cage)
     }
 
+    /// Rebuilds a plain polygon cage (no grid, no T-spline) from its stored parts, for
+    /// 「値として固定」 (`baked.rs`). Crease and sharpness indices must name real points.
+    pub fn from_stored(
+        vertices: Vec<P3>,
+        faces: Vec<Vec<u32>>,
+        creases: BTreeSet<(u32, u32)>,
+        semi_sharp: BTreeMap<(u32, u32), f64>,
+        stop: Stop,
+    ) -> R<Self> {
+        let n = vertices.len() as u32;
+        let edge_ok = |&(a, b): &(u32, u32)| a < n && b < n;
+        if !creases.iter().all(edge_ok) || !semi_sharp.keys().all(edge_ok) {
+            return Err("ケージの折り目が点を参照していません。".into());
+        }
+        if semi_sharp.values().any(|w| !w.is_finite()) {
+            return Err("ケージの折り目の重みが無効です。".into());
+        }
+        Self::build(vertices, faces, creases, semi_sharp, None, stop)
+    }
+
     /// A box cage centred on the XY origin standing on Z = 0 (8 points, 6 quads).
     pub fn box_cage(w: f64, d: f64, h: f64, stop: Stop) -> R<Self> {
         for (v, name) in [(w, "幅"), (d, "奥行"), (h, "高さ")] {

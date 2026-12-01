@@ -451,6 +451,22 @@ impl CurveGeometry {
             _ => None,
         }
     }
+    /// Rebuilds a NURBS geometry on the parameter interval it had when it was fixed
+    /// (「値として固定」, see `baked.rs`). The interval must lie inside the curve's domain.
+    pub fn nurbs_on_interval(nurbs: NurbsCurve, interval: [f64; 2]) -> R<Self> {
+        let d = nurbs.domain();
+        let (lo, hi) = (d[0].min(d[1]), d[0].max(d[1]));
+        let inside = interval
+            .iter()
+            .all(|t| t.is_finite() && *t >= lo - 1e-12 && *t <= hi + 1e-12);
+        if !inside || interval[0] == interval[1] {
+            return Err("固定した曲線の範囲が無効です。".into());
+        }
+        Ok(Self {
+            basis: Arc::new(Basis::Nurbs(nurbs)),
+            interval,
+        })
+    }
     pub fn domain(&self) -> [f64; 2] {
         self.interval
     }
