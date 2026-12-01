@@ -146,3 +146,9 @@
 - [#621](https://github.com/07egta/NODES/pull/621) が参照していた7個のテスト用3MFを、その既存ドラフトに復元。先端は `2f65a878c5a5b321d96d06e181096ed2c54c704d`。変更は7ファイルの追加のみ。ZIP の整合性を個別に照合し、対象のネイティブテストは2件成功。パーサーとテストソースは変更なし。[正式 Check](https://github.com/07egta/NODES/actions/runs/46769072353) は未完了。マージはしていない。
 - main では、[#457](https://github.com/07egta/NODES/pull/457) のノード棚からのドラッグ位置、[#477](https://github.com/07egta/NODES/pull/477) のズーム開始前の視点移動、[#478](https://github.com/07egta/NODES/pull/478) の書き出し先が存在しない場合のスライサー起動防止が反映済み。確認した main `c22b091` の [Check](https://github.com/07egta/NODES/actions/runs/46769318319) は確認時点で Linux 待ち。新しい Windows 配布物は未確認。
 - [#448](https://github.com/07egta/NODES/pull/448) は正式 CI の古い土台での結果を流用せず、正確な候補の検証がそろうまで保留を継続。
+
+### 08:36 JST: スライダーとエラー表示の検証
+
+- [#520](https://github.com/07egta/NODES/pull/520) の先端 `482aff38` を main `f70b0c2` と合わせ、Canvas とインスペクターの数値入力をネイティブで再検証。20件成功。押したままポインターを止めてもスライダーの値が変わらず、直接入力や元に戻す操作も通った。ローカル候補ツリーは `79e15e32808d2a8b9e0f07a210556ce8ebcbb376`。[正式 Check](https://github.com/07egta/NODES/actions/runs/46770169848) は確認時点で未完了、マージはしていない。
+- [#31](https://github.com/07egta/NODES/issues/31) の [#518](https://github.com/07egta/NODES/pull/518) と [#524](https://github.com/07egta/NODES/pull/524) を同じ main に合わせたローカルツリー `f9c26c587b6159ea71ab0376e26627915167a848` は、現在の Canvas を使った画面テスト113件成功、失敗0、手動3件は未実行。256段を超える中継の先にある元の計算エラーまでたどるテストも成功。両ドラフトは未統合、Windows 実機では未確認。
+- main `861e4ed` の [Check](https://github.com/07egta/NODES/actions/runs/46770663507) は確認時点で待機中。次は最新 main と各PRの正確な組み合わせに対する正式チェックを確認してから、保護された手順で統合する。
