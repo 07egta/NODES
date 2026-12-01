@@ -651,9 +651,14 @@ pub(crate) fn evaluate_node(
             cancel,
         );
     }
-    // Compile the 式 node once; every list item reuses the checked scalar IR.
     let formula = if node.kind == NodeKind::Expression {
         Some(crate::expr::CompiledExpr::compile(&node.script)?)
+    } else {
+        None
+    };
+    // The implicit formula node parses its text once; every grid sample reuses it.
+    let implicit_formula = if node.kind == NodeKind::ImplicitFormula {
+        Some(crate::expr::parse(&node.script)?)
     } else {
         None
     };
@@ -811,14 +816,15 @@ pub(crate) fn evaluate_node(
                         (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight),
                         MAX_ITEMS.saturating_sub(total_items.saturating_add(values.len())),
                     )?;
-                    let made = match &formula {
-                        Some(f) => vec![Value::Number(f.eval([
+                    let made = match (&formula, &implicit_formula) {
+                        (_, Some(f)) => crate::implicit::run_formula(f, &args, cancel)?,
+                        (Some(f), None) => vec![Value::Number(f.eval([
                             num(&args, 0)?,
                             num(&args, 1)?,
                             num(&args, 2)?,
                             num(&args, 3)?,
                         ])?)],
-                        None => run(node.kind, &args, cancel)?,
+                        (None, None) => run(node.kind, &args, cancel)?,
                     };
                     if values.len().saturating_add(made.len()) > MAX_ITEMS {
                         return Err(
@@ -937,6 +943,7 @@ fn preflight_run(
         }
         // Outer and inner copies plus the stitched rim.
         NodeKind::Shell => (shape(args)?.weight().saturating_mul(3), 1),
+        k if crate::implicit::is_kind(k) => crate::implicit::estimate(k, args)?,
         k if crate::mathematical_surfaces::is_kind(k) => {
             crate::mathematical_surfaces::estimate(k, args)?
         }
@@ -1008,6 +1015,7 @@ pub(crate) fn as_curve(points: Vec<[f64; 3]>, closed: bool) -> Result<Vec<Value>
 fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
     use NodeKind::*;
     match kind {
+        k if crate::implicit::is_kind(k) => crate::implicit::run(k, a, cancel),
         k if crate::mesh_fields::is_kind(k) => crate::mesh_fields::run(k, a, cancel),
         k if crate::mathematical_surfaces::is_kind(k) => {
             crate::mathematical_surfaces::run(k, a, cancel)

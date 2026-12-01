@@ -807,6 +807,19 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Independent scalar fields and bounded implicit meshing.
+    ImplicitFormula,
+    ImplicitSchwarzP,
+    ImplicitSchwarzD,
+    ImplicitSmoothUnion,
+    ImplicitSmoothDifference,
+    ImplicitSmoothIntersection,
+    ImplicitLattice,
+    ImplicitMetaballs,
+    ImplicitPerlinSurface,
+    ImplicitCellularSurface,
+    ImplicitSphereSdf,
+    ImplicitBoxSdf,
     // Explicit mesh-only GPU preparation; appended to preserve saved identifiers.
     MeshGpuVertexFetch,
     MeshGpuCacheOptimize,
@@ -1548,6 +1561,18 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::ImplicitFormula,
+            Self::ImplicitSchwarzP,
+            Self::ImplicitSchwarzD,
+            Self::ImplicitSmoothUnion,
+            Self::ImplicitSmoothDifference,
+            Self::ImplicitSmoothIntersection,
+            Self::ImplicitLattice,
+            Self::ImplicitMetaballs,
+            Self::ImplicitPerlinSurface,
+            Self::ImplicitCellularSurface,
+            Self::ImplicitSphereSdf,
+            Self::ImplicitBoxSdf,
             Self::MeshGpuVertexFetch,
             Self::MeshGpuCacheOptimize,
             Self::MeshGpuCacheMissRatio,
@@ -2299,11 +2324,12 @@ impl NodeKind {
             | Self::MeshThicknessSample
             | Self::MeshBedFit
             | Self::MeshCompact
-            | Self::MeshNonManifold => crate::mesh_fabrication::spec(self),
+            | Self::MeshNonManifold
+            | Self::MeshBoundaryLoops
+            | Self::MeshIslands
+            | Self::MeshTopologyStats => crate::mesh_fabrication::spec(self),
+            other if crate::implicit::is_kind(other) => crate::implicit::spec(other),
             other if crate::mesh_fields::is_kind(other) => crate::mesh_fields::spec(other),
-            Self::MeshBoundaryLoops | Self::MeshIslands | Self::MeshTopologyStats => {
-                crate::mesh_fabrication::spec(self)
-            }
             other if crate::mathematical_surfaces::is_kind(other) => {
                 crate::mathematical_surfaces::spec(other)
             }
@@ -2436,6 +2462,8 @@ impl Graph {
             preview: kind != NodeKind::Reroute,
             script: if kind == NodeKind::Expression {
                 crate::expr::DEFAULT_EXPRESSION.into()
+            } else if kind == NodeKind::ImplicitFormula {
+                crate::implicit::DEFAULT_FORMULA.into()
             } else if let Some(default) = crate::optimization_nodes::default_expression(kind) {
                 default.into()
             } else if kind == NodeKind::PathMapper {
