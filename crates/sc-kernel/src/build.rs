@@ -2593,11 +2593,7 @@ fn sphere_solid(center: Vec3, radius: f64, rot: [Vec3; 3], arcs: &[usize]) -> Re
         // analytic patch normal has just been checked in its outward radial direction.
         // Do not tessellate this already oriented solid just to infer the same winding
         // from signed volume. Other frames or an inconclusive probe keep the generic path.
-        let body = if outward && rot == [Vec3::X, Vec3::Y, Vec3::Z] {
-            Body::new_placed(solid, false, None, false)?
-        } else {
-            Body::new(solid)?
-        };
+        let body = if outward && rot == [Vec3::X, Vec3::Y, Vec3::Z] { Body::new_placed(solid, false, None, false)? } else { Body::new(solid)? };
         record::attach(body, &[], Some(vec![record::profile(arcs); 6]), Default::default())
     })
 }
