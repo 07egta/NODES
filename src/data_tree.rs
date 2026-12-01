@@ -1,7 +1,7 @@
 //! Bounded, deterministic data-tree operations independent of geometry.
 //! GH1-inspired matching; see docs/DATA_TREE_ENGINE.md for deliberate differences.
 use crate::model::{MAX_ITEMS, MAX_TOTAL_WEIGHT, Tree, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map};
 
 pub type Path = Vec<u32>;
 pub const MAX_DEPTH: usize = 32;
@@ -417,56 +417,71 @@ pub fn match_branches(inputs: &[Tree]) -> Result<Vec<BranchMatch<'_>>, String> {
     if inputs.len() > 64 {
         return Err("入力数の上限を超えました。".into());
     }
-    match_borrowed_branches(&inputs.iter().collect::<Vec<_>>())
+    Ok(branch_matches(&inputs.iter().collect::<Vec<_>>())?.collect())
 }
 
-/// Match borrowed input trees without cloning their branch maps or values.
-pub(crate) fn match_borrowed_branches<'a>(
-    inputs: &[&'a Tree],
-) -> Result<Vec<BranchMatch<'a>>, String> {
+pub(crate) struct BranchMatches<'a> {
+    paths: Option<btree_map::Keys<'a, Path, Vec<Value>>>,
+    lanes: Vec<BranchLane<'a>>,
+}
+
+struct BranchLane<'a> {
+    branches: btree_map::Values<'a, Path, Vec<Value>>,
+    last: &'a [Value],
+}
+
+impl<'a> Iterator for BranchMatches<'a> {
+    type Item = BranchMatch<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let path = self.paths.as_mut()?.next()?.clone();
+        let lists = self
+            .lanes
+            .iter_mut()
+            .map(|lane| {
+                if let Some(branch) = lane.branches.next() {
+                    lane.last = branch.as_slice();
+                }
+                lane.last
+            })
+            .collect();
+        Some(BranchMatch { path, lists })
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let count = self.paths.as_ref().map_or(0, ExactSizeIterator::len);
+        (count, Some(count))
+    }
+}
+
+/// Lazily match borrowed input trees without cloning their branch maps or values.
+pub(crate) fn branch_matches<'a>(inputs: &[&'a Tree]) -> Result<BranchMatches<'a>, String> {
     if inputs.len() > 64 {
         return Err("入力数の上限を超えました。".into());
     }
-    for t in inputs {
-        validate_topology(t)?;
-    }
     let mut master = None;
     let mut best = (0, 0);
-    for (i, t) in inputs.iter().enumerate() {
+    for &tree in inputs {
+        validate_topology(tree)?;
         let score = (
-            t.branches.len(),
-            t.branches.keys().map(Vec::len).max().unwrap_or(0),
+            tree.branches.len(),
+            tree.branches.keys().map(Vec::len).max().unwrap_or(0),
         );
         if score > best {
             best = score;
-            master = Some(i);
+            master = Some(tree);
         }
     }
-    let Some(master) = master else {
-        return Ok(Vec::new());
-    };
-    let branches: Vec<Vec<&[Value]>> = inputs
-        .iter()
-        .map(|&t| t.branches.values().map(Vec::as_slice).collect())
-        .collect();
-    let mut result = Vec::with_capacity(best.0);
-    for (index, path) in inputs[master].branches.keys().enumerate() {
-        let lists = branches
+    Ok(BranchMatches {
+        paths: master.map(|tree| tree.branches.keys()),
+        lanes: inputs
             .iter()
-            .map(|b| {
-                if b.is_empty() {
-                    &[][..]
-                } else {
-                    b[index.min(b.len() - 1)]
-                }
+            .map(|tree| BranchLane {
+                branches: tree.branches.values(),
+                last: &[],
             })
-            .collect();
-        result.push(BranchMatch {
-            path: path.clone(),
-            lists,
-        });
-    }
-    Ok(result)
+            .collect(),
+    })
 }
 
 /// Cardinality is checked before any combination is emitted. No Cartesian matrix
@@ -566,7 +581,10 @@ pub fn match_reference(
     let mut total_weight = 0usize;
     let mut remaining = MAX_ITEMS;
     check_reference_cancel(cancel)?;
-    for m in match_branches(inputs)? {
+    // Consume one alignment at a time so cancellation or a rejected first
+    // branch never builds the full matrix of borrowed branch references.
+    let inputs: Vec<_> = inputs.iter().collect();
+    for m in branch_matches(&inputs)? {
         check_reference_cancel(cancel)?;
         let mut matches = ItemMatches::new(&m.lists, mode, remaining)?;
         remaining -= matches.cardinality();
@@ -789,6 +807,46 @@ pub fn dispatch(list: &[Value], pattern: &[bool]) -> Result<(Vec<Value>, Vec<Val
         }
     }
     Ok((yes, no))
+}
+
+#[cfg(test)]
+mod reference_stream_tests {
+    use super::*;
+
+    fn values(items: &[f64]) -> Vec<Value> {
+        items.iter().copied().map(Value::Number).collect()
+    }
+
+    #[test]
+    fn realignment_repeats_final_branch_and_keeps_explicit_empty_paths() {
+        let a = Tree {
+            branches: [
+                (vec![2], values(&[1., 2.])),
+                (vec![3, 4], vec![]),
+                (vec![8, 0], values(&[3.])),
+            ]
+            .into(),
+        };
+        let b = Tree {
+            branches: [(vec![0], values(&[10.])), (vec![9], values(&[20., 30.]))].into(),
+        };
+
+        for (mode, last_a, last_b) in [
+            (MatchMode::Shortest, &[3.][..], &[20.][..]),
+            (MatchMode::Longest, &[3., 3.][..], &[20., 30.][..]),
+            (MatchMode::Cross, &[3., 3.][..], &[20., 30.][..]),
+        ] {
+            let aligned = match_reference(&[a.clone(), b.clone()], mode, &|| false).unwrap();
+            assert_eq!(
+                aligned[0].branches.keys().collect::<Vec<_>>(),
+                a.branches.keys().collect::<Vec<_>>()
+            );
+            assert_eq!(aligned[0].branches[&vec![3, 4]], vec![]);
+            assert_eq!(aligned[1].branches[&vec![3, 4]], vec![]);
+            assert_eq!(aligned[0].branches[&vec![8, 0]], values(last_a));
+            assert_eq!(aligned[1].branches[&vec![8, 0]], values(last_b));
+        }
+    }
 }
 
 #[cfg(test)]
