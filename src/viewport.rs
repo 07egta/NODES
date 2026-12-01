@@ -434,26 +434,8 @@ impl Viewport {
 
         let pointer = ui.input(|i| i.pointer.hover_pos());
         if response.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll.abs() > 0.01 {
-                let old_camera = self.camera(rect);
-                self.span = (self.span * (-f64::from(scroll.clamp(-500.0, 500.0)) * 0.0025).exp())
-                    .clamp(1.0e-7, 1.0e12);
-                let new_camera = self.camera(rect);
-                if let Some(p) = pointer {
-                    let x = f64::from(p.x - old_camera.center.x);
-                    let y = -f64::from(p.y - old_camera.center.y);
-                    self.target = add(
-                        self.target,
-                        add(
-                            mul(
-                                old_camera.right,
-                                x / old_camera.scale - x / new_camera.scale,
-                            ),
-                            mul(old_camera.up, y / old_camera.scale - y / new_camera.scale),
-                        ),
-                    );
-                }
+            if let Some((factor, from_center)) = ui.input(Self::wheel_zoom) {
+                self.zoom_by(rect, factor, if from_center { None } else { pointer });
             }
             if response.double_clicked() {
                 self.fit_cached();
@@ -599,7 +581,7 @@ impl Viewport {
         }
 
         let help = if rect.width() > 520.0 {
-            "ドラッグで回転   ·   Shift＋ドラッグで移動   ·   ホイールで拡大"
+            "ドラッグで回転   ·   Shift＋ドラッグで移動   ·   ホイールで拡大   ·   Ctrl/Cmd＋ホイールで中央を基準"
         } else {
             "回転：ドラッグ   移動：Shift＋ドラッグ"
         };
@@ -905,6 +887,43 @@ impl Viewport {
             perspective: !self.orthographic,
             // Twice the visible span: a moderate field of view.
             distance: span * 2.0,
+        }
+    }
+
+    /// The ordinary wheel zooms about the cursor. Ctrl/Cmd+wheel arrives as
+    /// an egui zoom gesture rather than a scroll delta and keeps the view center.
+    fn wheel_zoom(input: &egui::InputState) -> Option<(f64, bool)> {
+        if input.modifiers.ctrl || input.modifiers.command {
+            let factor = f64::from(input.zoom_delta());
+            if !factor.is_finite() || factor <= 0.0 || (factor - 1.0).abs() <= 1.0e-6 {
+                return None;
+            }
+            Some((factor.clamp((-1.25_f64).exp(), 1.25_f64.exp()), true))
+        } else {
+            let scroll = input.smooth_scroll_delta.y;
+            (scroll.is_finite() && scroll.abs() > 0.01).then(|| {
+                (
+                    (f64::from(scroll.clamp(-500.0, 500.0)) * 0.0025).exp(),
+                    false,
+                )
+            })
+        }
+    }
+
+    fn zoom_by(&mut self, rect: Rect, factor: f64, anchor: Option<Pos2>) {
+        let camera = anchor.map(|p| (self.camera(rect), p));
+        self.span = (self.span / factor).clamp(1.0e-7, 1.0e12);
+        if let Some((before, p)) = camera {
+            let after = self.camera(rect);
+            let x = f64::from(p.x - before.center.x);
+            let y = -f64::from(p.y - before.center.y);
+            self.target = add(
+                self.target,
+                add(
+                    mul(before.right, x / before.scale - x / after.scale),
+                    mul(before.up, y / before.scale - y / after.scale),
+                ),
+            );
         }
     }
 
@@ -1955,6 +1974,60 @@ fn normalize(a: V3) -> V3 {
 #[cfg(test)]
 mod rendering_tests {
     use super::*;
+
+    fn render_wheel(view: &mut Viewport, modifiers: egui::Modifiers, scroll: f32) {
+        let ctx = egui::Context::default();
+        for events in [
+            vec![egui::Event::PointerMoved(Pos2::new(200., 220.))],
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0., scroll),
+                modifiers,
+            }],
+        ] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
+                    modifiers,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        view.show_previous(ui);
+                    });
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn viewport_ctrl_wheel_zooms_without_moving_target() {
+        let mut view = Viewport::default();
+        let before = view.target;
+        let span = view.span;
+        render_wheel(
+            &mut view,
+            egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            },
+            6.,
+        );
+        assert!(view.span < span);
+        assert_eq!(view.target, before);
+    }
+
+    #[test]
+    fn viewport_plain_wheel_keeps_off_center_cursor_anchor() {
+        let mut view = Viewport::default();
+        let before = view.target;
+        let span = view.span;
+        render_wheel(&mut view, egui::Modifiers::NONE, 6.);
+        assert!(view.span < span);
+        assert_ne!(view.target, before);
+    }
 
     fn camera(perspective: bool) -> Camera {
         Camera {
