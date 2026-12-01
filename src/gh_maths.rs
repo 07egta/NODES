@@ -470,6 +470,17 @@ fn reciprocal_of(denominator: f64, message: &str) -> Result<f64, String> {
     }
 }
 
+/// The origin is exactly representable. Nearby nonzero angles are not poles;
+/// keep the conventional tolerance around other, approximate multiples of π.
+fn checked_sine_for_reciprocal(angle: f64, message: &str) -> Result<f64, String> {
+    let sine = angle.sin();
+    if angle == 0. || (angle.abs() >= std::f64::consts::FRAC_PI_2 && sine.abs() <= POLE) {
+        Err(message.into())
+    } else {
+        Ok(sine)
+    }
+}
+
 /// Inclusive membership in the range between `p` and `q`, in either order.
 fn between(x: f64, p: f64, q: f64) -> bool {
     (p.min(q)..=p.max(q)).contains(&x)
@@ -673,14 +684,12 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             x()?.cos(),
             "正割は cos が 0 になる角では未定義です。",
         )?),
-        K::MathCosecant => number(reciprocal_of(
-            x()?.sin(),
-            "余割は sin が 0 になる角では未定義です。",
-        )?),
+        K::MathCosecant => number(
+            1. / checked_sine_for_reciprocal(x()?, "余割は sin が 0 になる角では未定義です。")?,
+        ),
         K::MathCotangent => {
             let v = x()?;
-            let s = v.sin();
-            reciprocal_of(s, "余接は sin が 0 になる角では未定義です。")?;
+            let s = checked_sine_for_reciprocal(v, "余接は sin が 0 になる角では未定義です。")?;
             number(v.cos() / s)
         }
         K::MathGoldenRatio => number(x()? * (1. + 5f64.sqrt()) / 2.),
