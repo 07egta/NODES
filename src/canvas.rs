@@ -2926,10 +2926,32 @@ mod premium_tests {
         assert_eq!(indices.get(c), Some(1));
     }
 
-    fn click_wire_midpoint(
-        shift: bool,
+    fn wire_frame(
+        ctx: &egui::Context,
+        canvas: &mut GraphCanvas,
+        project: &mut Project,
         frame_shift: bool,
-    ) -> (GraphCanvas, Project, NodeId, NodeId) {
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.))),
+                modifiers: egui::Modifiers {
+                    shift: frame_shift,
+                    ..Default::default()
+                },
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    canvas.show(ui, project, None, false);
+                });
+            },
+        )
+    }
+
+    fn wire_midpoint_fixture() -> (egui::Context, GraphCanvas, Project, NodeId, NodeId, Pos2) {
         let ctx = egui::Context::default();
         let mut canvas = GraphCanvas::default();
         let mut graph = Graph::default();
@@ -2939,29 +2961,7 @@ mod premium_tests {
         let mut project = Project::new("wire probe test", graph);
         project.pan = [0., 0.];
         project.zoom = 1.;
-        let modifiers = egui::Modifiers {
-            shift,
-            ..Default::default()
-        };
-        let frame = |canvas: &mut GraphCanvas, project: &mut Project, events| {
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.))),
-                    modifiers: egui::Modifiers {
-                        shift: frame_shift,
-                        ..Default::default()
-                    },
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        canvas.show(ui, project, None, false);
-                    });
-                },
-            );
-        };
-        frame(&mut canvas, &mut project, vec![]);
+        wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
         let rect = canvas.last_rect.unwrap();
         let from_pos = output_pos(
             project.graph.node(from).unwrap(),
@@ -2976,25 +2976,95 @@ mod premium_tests {
             project.pan,
             project.zoom,
         );
-        let pos = from_pos.lerp(to_pos, 0.5);
-        frame(
-            &mut canvas,
-            &mut project,
-            vec![egui::Event::PointerMoved(pos)],
+        (ctx, canvas, project, from, to, from_pos.lerp(to_pos, 0.5))
+    }
+
+    fn wire_click(
+        mut frame: impl FnMut(Vec<egui::Event>) -> egui::FullOutput,
+        pos: Pos2,
+        button: egui::PointerButton,
+        shift: bool,
+    ) -> egui::FullOutput {
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        let pointer = |pressed| {
+            vec![egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers {
+                    shift,
+                    ..Default::default()
+                },
+            }]
+        };
+        frame(pointer(true));
+        frame(pointer(false))
+    }
+
+    fn click_wire_midpoint(
+        shift: bool,
+        frame_shift: bool,
+    ) -> (GraphCanvas, Project, NodeId, NodeId) {
+        let (ctx, mut canvas, mut project, from, to, pos) = wire_midpoint_fixture();
+        wire_click(
+            |events| wire_frame(&ctx, &mut canvas, &mut project, frame_shift, events),
+            pos,
+            egui::PointerButton::Primary,
+            shift,
         );
-        for pressed in [true, false] {
-            frame(
-                &mut canvas,
-                &mut project,
-                vec![egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers,
-                }],
-            );
-        }
         (canvas, project, from, to)
+    }
+
+    #[test]
+    fn wire_context_pin_reaches_menu_but_not_after_restore() {
+        fn pin_position(shape: &Shape) -> Option<Pos2> {
+            match shape {
+                Shape::Text(text) if text.galley.text() == "値のプローブを固定" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                Shape::Vec(shapes) => shapes.iter().find_map(pin_position),
+                _ => None,
+            }
+        }
+
+        for restore in [false, true] {
+            let (ctx, mut canvas, mut project, from, to, midpoint) = wire_midpoint_fixture();
+            wire_click(
+                |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+                midpoint,
+                egui::PointerButton::Secondary,
+                false,
+            );
+            let menu = wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+            let pin = menu
+                .shapes
+                .iter()
+                .find_map(|shape| pin_position(&shape.shape))
+                .expect("right-click must open the wire probe menu");
+            // Measure the actual button rather than relying on its font or screen coordinates.
+            assert!(pin.distance(midpoint) >= 60., "{pin:?} vs {midpoint:?}");
+            if restore {
+                // Replacing the graph can reuse both node IDs and the input key.
+                canvas.restore_graph(&project.graph);
+                let restored = wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+                assert!(
+                    restored
+                        .shapes
+                        .iter()
+                        .all(|shape| pin_position(&shape.shape).is_none()),
+                    "a pointer still over the restored edge must not revive the old menu"
+                );
+            }
+            wire_click(
+                |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+                pin,
+                egui::PointerButton::Primary,
+                false,
+            );
+            assert_eq!(canvas.probe_source, (!restore).then_some(from));
+            assert_eq!(project.graph.nodes.len(), 2);
+            assert_eq!(project.graph.node(to).unwrap().inputs.get("a"), Some(&from));
+        }
     }
 
     #[test]
