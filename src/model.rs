@@ -806,6 +806,10 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Explicit mesh-only GPU preparation; appended to preserve saved identifiers.
+    MeshGpuVertexFetch,
+    MeshGpuCacheOptimize,
+    MeshGpuCacheMissRatio,
     // Bounded scalar optimization and iteration.
     OptGridSearch,
     OptGradientDescent,
@@ -1534,6 +1538,9 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::MeshGpuVertexFetch,
+            Self::MeshGpuCacheOptimize,
+            Self::MeshGpuCacheMissRatio,
             Self::OptGridSearch,
             Self::OptGradientDescent,
             Self::OptAnnealing,
