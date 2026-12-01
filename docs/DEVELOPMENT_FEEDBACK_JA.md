@@ -63,3 +63,9 @@
 - [Issue #31](https://github.com/07egta/NODES/issues/31) の [PR #413](https://github.com/07egta/NODES/pull/413) は [`43952d6`](https://github.com/07egta/NODES/commit/43952d6e6b257e1ff741469b61a27b3663289d83) に統合済み。実際の統合と同じ画面ソースを使った egui 検証では 101 件成功、0 件失敗、3 件無視。原因と下流エラーを見分けながら、独立した配線を Shift で固定できる。再計算待ちでは旧値を表示しない。
 - [マージ後の正式 CI](https://github.com/07egta/NODES/actions/runs/46702952245) は確認時点で開始待ち。[旧候補の Windows ZIP](https://github.com/07egta/NODES/actions/runs/46688657383/artifacts/15515507791) は 1,454 テスト成功、0 失敗、21 無視。1,016 ファイルを照合済みだが最新 main とは別。Issue #31・#34・#72 は開いたまま。
 - [#459](https://github.com/07egta/NODES/pull/459) は面が欠けていた多角形 STEP を修正。実カーネルで 2 通りの面の向きが閉じた 6 面・30 mm³ に読み込まれ、誤った向きは引き続き拒否された。[#460](https://github.com/07egta/NODES/pull/460) はケージのマウス解放時の選択が正しくなり、実入力 8 件成功。[#461](https://github.com/07egta/NODES/pull/461) は未使用の遠方頂点に左右される面積・重心を修正し、比較テスト 11 件成功。3 件はドラフト、最新 Windows は検証待ち。
+
+### 03:45 JST: 無線ノードの編集とスケッチ
+
+- [#430](https://github.com/07egta/NODES/pull/430) は [main `0daa5ca`](https://github.com/07egta/NODES/commit/0daa5ca7f6d2b50374174928c18faee625b2bf1d) に統合済み。現在の関連コードで 27 件成功・0 件失敗・1 件スキップ。実際の日本語チャンネル名で接続・再計算・保存・再読込を確認した。ただし、既存配線の後で名前を変えると循環ができ保存できなくなる別経路を再現したため、[Issue #72](https://github.com/07egta/NODES/issues/72) は未完了。名前変更がグラフを壊さないように修正を進める。
+- [#441](https://github.com/07egta/NODES/pull/441) の配線右クリックの操作回帰テストも main に統合済み。現行 [正式 CI](https://github.com/07egta/NODES/actions/runs/46714524273) の Linux・Windows 両方の最新成果物は未確認。旧候補の成果物を最新 main の結果とは扱わない。
+- [#493](https://github.com/07egta/NODES/pull/493)（`2c475278087625c0c566112e9e113135d8789a2e`）は小さな円との交点を修正し、実際のスケッチ API で両側の交点を選択できた。[#494](https://github.com/07egta/NODES/pull/494)（`f0754828a4b8d24733bd90e3a832d7380ce91089`）はコンパイル不能だった既存スケッチ単体テストを、製品コードを変えずに復旧。Linux のロック済み依存で 129 件成功・0 件失敗・従来のスキップ 1 件。どちらもドラフト、Windows は未確認。
