@@ -668,6 +668,7 @@ fn value_to_dynamic(value: &Value) -> Dynamic {
         Value::Number(v) => Dynamic::from(*v),
         Value::Point(p) => Dynamic::from(SPoint(*p)),
         Value::Mesh(m) => Dynamic::from(SMesh(m.clone())),
+        Value::Text(t) => Dynamic::from(t.to_string()),
         Value::Surface(_) | Value::Solid(_) | Value::Brep(_) | Value::Cage(_) | Value::Gcode(_) => {
             Dynamic::UNIT
         } // rejected before conversion
