@@ -4,7 +4,7 @@
 #[path = "solver_qr.rs"]
 mod solver_qr;
 pub(crate) use solver_qr::damped_step;
-pub use solver_qr::{QR_MAX_COLS, QR_MAX_ROWS, RankProfile, rank_profile};
+pub use solver_qr::{QR_MAX_COLS, QR_MAX_ROWS, RankProfile, least_squares, rank_profile};
 
 /// Row-major dense matrix.
 #[derive(Clone, Debug)]

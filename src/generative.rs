@@ -1104,22 +1104,7 @@ fn curve_array(
         }
         return Ok(out);
     }
-    if c.points.len() < 2 {
-        return Err("曲線に点が足りません。".into());
-    }
-    let edges = c.points.len() - 1 + (if c.closed { 1 } else { 0 });
-    let mut end = Vec::with_capacity(edges);
-    let mut total = 0.;
-    for k in 0..edges {
-        if k % 256 == 0 {
-            cancelled(cancel)?;
-        }
-        total += length(sub(c.points[(k + 1) % c.points.len()], c.points[k]));
-        end.push(total);
-    }
-    if total <= 1e-12 || !total.is_finite() {
-        return Err("曲線の長さがありません。".into());
-    }
+    let polyline = PolylineLengths::new(c, cancel)?;
     let divisor = if c.closed {
         n
     } else {
@@ -1128,22 +1113,66 @@ fn curve_array(
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         cancelled(cancel)?;
-        let d = total * i as f64 / divisor as f64;
-        let k = end.partition_point(|x| *x <= d).min(edges - 1);
-        let start = if k == 0 { 0. } else { end[k - 1] };
-        let t = if end[k] > start {
-            ((d - start) / (end[k] - start)).clamp(0., 1.)
-        } else {
-            0.
-        };
-        let p = add(
-            c.points[k],
-            mul(sub(c.points[(k + 1) % c.points.len()], c.points[k]), t),
-        );
-        out.push(translated(source, p, cancel)?);
+        let distance = polyline.total() * i as f64 / divisor as f64;
+        out.push(translated(source, polyline.point_at(distance), cancel)?);
     }
     Ok(out)
 }
+
+struct PolylineLengths<'a> {
+    points: &'a [[f64; 3]],
+    ends: Vec<f64>,
+    total: f64,
+}
+
+impl<'a> PolylineLengths<'a> {
+    fn new(curve: &'a Curve, cancel: &dyn Fn() -> bool) -> Result<Self, String> {
+        let points = curve.points.as_slice();
+        if points.len() < 2 {
+            return Err("曲線に点が足りません。".into());
+        }
+        let edges = points.len() - 1 + usize::from(curve.closed);
+        let mut ends = Vec::with_capacity(edges);
+        let mut total = 0.;
+        for k in 0..edges {
+            if k % 256 == 0 {
+                cancelled(cancel)?;
+            }
+            total += length(sub(points[(k + 1) % points.len()], points[k]));
+            ends.push(total);
+        }
+        if total <= 1e-12 || !total.is_finite() {
+            return Err("曲線の長さがありません。".into());
+        }
+        Ok(Self {
+            points,
+            ends,
+            total,
+        })
+    }
+
+    fn total(&self) -> f64 {
+        self.total
+    }
+
+    fn point_at(&self, distance: f64) -> [f64; 3] {
+        let k = self
+            .ends
+            .partition_point(|x| *x <= distance)
+            .min(self.ends.len() - 1);
+        let start = if k == 0 { 0. } else { self.ends[k - 1] };
+        let span = self.ends[k] - start;
+        let t = if span > 0. {
+            ((distance - start) / span).clamp(0., 1.)
+        } else {
+            0.
+        };
+        let a = self.points[k];
+        let b = self.points[(k + 1) % self.points.len()];
+        add(a, mul(sub(b, a), t))
+    }
+}
+
 fn incircle(a: P2, b: P2, c: P2, p: P2) -> Result<Ordering, String> {
     incircle2d(a, b, c, p)
         .map(|result| result.sign)

@@ -109,6 +109,15 @@ pub fn permitted(kind: NodeKind) -> bool {
             | MeshBedFit
             | MeshCompact
             | MeshNonManifold
+            // Bounded, deterministic, in-memory modeling operations used by REALITY.
+            | Pipe
+            | Gyroid
+            | Bend
+            | GridArray3d
+            | ReactionDiffusion
+            | KochSnowflake
+            | TorusKnot
+            | SpurGearProfile
     ) || crate::math_nodes::spec(kind).is_some()
         || crate::curve_nodes::is_curve_kind(kind)
         || crate::surface_nodes::KINDS.contains(&kind)
@@ -119,7 +128,9 @@ pub fn permitted(kind: NodeKind) -> bool {
         || crate::gh_sets::is_kind(kind)
         || crate::gh_params_mesh::is_kind(kind)
         || crate::gh_curve_surface::is_kind(kind)
+        || crate::gh_extra::is_kind(kind)
         || crate::gh_maths::is_kind(kind)
+        || (crate::implicit::is_kind(kind) && kind != ImplicitFormula)
         || crate::time_view_nodes::is_kind(kind)
         || crate::matter::is_kind(kind)
         || crate::physics_nodes::is_kind(kind)

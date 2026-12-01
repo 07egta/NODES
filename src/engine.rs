@@ -651,9 +651,14 @@ pub(crate) fn evaluate_node(
             cancel,
         );
     }
-    // Compile the 式 node once; every list item reuses the checked scalar IR.
     let formula = if node.kind == NodeKind::Expression {
         Some(crate::expr::CompiledExpr::compile(&node.script)?)
+    } else {
+        None
+    };
+    // The implicit formula node parses its text once; every grid sample reuses it.
+    let implicit_formula = if node.kind == NodeKind::ImplicitFormula {
+        Some(crate::expr::parse(&node.script)?)
     } else {
         None
     };
@@ -778,6 +783,10 @@ pub(crate) fn evaluate_node(
                 crate::gh_curve_surface::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_gaps2::is_list_kind(node.kind) {
                 crate::gh_gaps2::run_list(node.kind, &lists, cancel)?
+            } else if crate::gh_extra::is_list_kind(node.kind) {
+                crate::gh_extra::run_list(node.kind, &lists, cancel)?
+            } else if crate::scientific::is_kind(node.kind) {
+                crate::scientific::run(node.kind, &lists, cancel)?
             } else if crate::gh_sets::is_list_kind(node.kind) {
                 crate::gh_sets::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_maths::is_list_kind(node.kind) {
@@ -809,14 +818,15 @@ pub(crate) fn evaluate_node(
                         (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight),
                         MAX_ITEMS.saturating_sub(total_items.saturating_add(values.len())),
                     )?;
-                    let made = match &formula {
-                        Some(f) => vec![Value::Number(f.eval([
+                    let made = match (&formula, &implicit_formula) {
+                        (_, Some(f)) => crate::implicit::run_formula(f, &args, cancel)?,
+                        (Some(f), None) => vec![Value::Number(f.eval([
                             num(&args, 0)?,
                             num(&args, 1)?,
                             num(&args, 2)?,
                             num(&args, 3)?,
                         ])?)],
-                        None => run(node.kind, &args, cancel)?,
+                        (None, None) => run(node.kind, &args, cancel)?,
                     };
                     if values.len().saturating_add(made.len()) > MAX_ITEMS {
                         return Err(
@@ -907,6 +917,10 @@ fn preflight_run(
         | NodeKind::Wave => (shape(args)?.weight(), 1),
         // A mirror that keeps the original can double the shape.
         NodeKind::Mirror => (shape(args)?.weight().saturating_mul(2), 1),
+        NodeKind::BoxArray => {
+            let count = (num(args, 1)? * num(args, 2)? * num(args, 3)?).clamp(0., 1024.) as usize;
+            (shape(args)?.weight().saturating_mul(count), count)
+        }
         NodeKind::Series | NodeKind::Range => {
             let count = num(args, 2)? as usize;
             (count, count)
@@ -936,6 +950,7 @@ fn preflight_run(
         // Outer and inner copies plus the stitched rim.
         NodeKind::Shell => (shape(args)?.weight().saturating_mul(3), 1),
         k if crate::implicit_fields::is_kind(k) => crate::implicit_fields::estimate(k, args)?,
+        k if crate::implicit::is_kind(k) => crate::implicit::estimate(k, args)?,
         k if crate::mathematical_surfaces::is_kind(k) => {
             crate::mathematical_surfaces::estimate(k, args)?
         }
@@ -1008,6 +1023,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
     use NodeKind::*;
     match kind {
         k if crate::implicit_fields::is_kind(k) => crate::implicit_fields::run(k, a, cancel),
+        k if crate::implicit::is_kind(k) => crate::implicit::run(k, a, cancel),
         k if crate::mesh_fields::is_kind(k) => crate::mesh_fields::run(k, a, cancel),
         k if crate::mathematical_surfaces::is_kind(k) => {
             crate::mathematical_surfaces::run(k, a, cancel)
@@ -1019,6 +1035,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         k if crate::gh_curve_surface::is_item_kind(k) => {
             crate::gh_curve_surface::run_item(k, a, cancel)
         }
+        k if crate::gh_extra::is_item_kind(k) => crate::gh_extra::run_item(k, a, cancel),
         k if crate::gh_maths::is_item_kind(k) => crate::gh_maths::run_item(k, a, cancel),
         k if crate::time_view_nodes::is_kind(k) => crate::time_view_nodes::run(k, a, cancel),
         k if crate::nurbs_nodes::is_kind(k) => crate::nurbs_nodes::run(k, a, cancel),

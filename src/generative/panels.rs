@@ -1,4 +1,5 @@
 //! Bounded sampled shape interpolation and panel construction.
+use super::PolylineLengths;
 use crate::engine::{cancelled, cross, finite_point, length, map_affine_shape, num, shape, sub};
 use crate::model::{Curve, DataType, MAX_ITEMS, Mesh, NodeKind, NodeSpec, Value, g, n};
 use std::sync::Arc;
@@ -6,7 +7,7 @@ use std::sync::Arc;
 pub(super) static MORPH: NodeSpec = NodeSpec {
     label: "形状モーフ",
     category: "変形",
-    description: "同じ頂点対応を持つ2形状を補間します。点、同じ点数・閉じ方の曲線、同じ面番号のメッシュに対応。中間曲線は折れ線近似です。",
+    description: "点・曲線・メッシュを補間します。曲線の点数が異なる場合は長さに沿ってそろえます。曲線の閉じ方とメッシュの頂点・面の対応は一致させます。中間曲線は折れ線です。",
     keywords: "shape morph blend interpolation mesh curve 形状 補間 モーフ",
     inputs: &[
         g("a", "開始形状", DataType::Geometry),
@@ -85,7 +86,10 @@ fn morph(a: &Value, b: &Value, t: f64, cancel: &dyn Fn() -> bool) -> Result<Valu
     let compatible = match (a, b) {
         (Value::Point(_), Value::Point(_)) => true,
         (Value::Curve(a), Value::Curve(b)) => {
-            a.closed == b.closed && a.points.len() == b.points.len()
+            if a.closed != b.closed {
+                return Err("開いた曲線同士、または閉じた曲線同士を接続してください。".into());
+            }
+            true
         }
         (Value::Mesh(a), Value::Mesh(b)) => {
             if a.vertices.len() != b.vertices.len() || a.triangles.len() != b.triangles.len() {
@@ -124,7 +128,11 @@ fn morph(a: &Value, b: &Value, t: f64, cancel: &dyn Fn() -> bool) -> Result<Valu
             Ok(Value::Point(p))
         }
         (Value::Curve(a), Value::Curve(b)) => {
-            let points = blend_points(&a.points, &b.points, t, cancel)?;
+            let points = if a.points.len() == b.points.len() {
+                blend_points(&a.points, &b.points, t, cancel)?
+            } else {
+                blend_curves_by_length(a, b, t, cancel)?
+            };
             Ok(Value::Curve(Arc::new(Curve {
                 points,
                 closed: a.closed,
@@ -141,6 +149,35 @@ fn morph(a: &Value, b: &Value, t: f64, cancel: &dyn Fn() -> bool) -> Result<Valu
         }
         _ => Err("点・曲線・メッシュを接続してください。".into()),
     }
+}
+
+fn blend_curves_by_length(
+    a: &Curve,
+    b: &Curve,
+    t: f64,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<[f64; 3]>, String> {
+    let count = a.points.len().max(b.points.len());
+    let divisor = if a.closed { count } else { count - 1 } as f64;
+    let a_lengths = PolylineLengths::new(a, cancel)?;
+    let b_lengths = PolylineLengths::new(b, cancel)?;
+    let mut points = Vec::with_capacity(count);
+    for i in 0..count {
+        if i % 256 == 0 {
+            cancelled(cancel)?;
+        }
+        let fraction = i as f64 / divisor;
+        let point = blend_point(
+            a_lengths.point_at(fraction * a_lengths.total()),
+            b_lengths.point_at(fraction * b_lengths.total()),
+            t,
+        );
+        if !finite_point(point) {
+            return Err("補間結果の座標が無効です。".into());
+        }
+        points.push(point);
+    }
+    Ok(points)
 }
 
 fn inset(value: &Value, factor: f64, cancel: &dyn Fn() -> bool) -> Result<Value, String> {
@@ -236,6 +273,54 @@ mod tests {
             Value::Point([3., 3., 2.])
         );
         assert!(morph(&a, &b, 0.5, &|| true).is_err());
+    }
+
+    #[test]
+    fn resamples_closed_curves_without_repeating_the_seam() {
+        let curve = |points, closed| {
+            Value::Curve(Arc::new(Curve {
+                points,
+                closed,
+                geometry: None,
+            }))
+        };
+        let a = curve(
+            vec![[0., 0., 0.], [2., 0., 0.], [2., 2., 0.], [0., 2., 0.]],
+            true,
+        );
+        let b = curve(
+            vec![
+                [0., 0., 2.],
+                [1., 0., 2.],
+                [2., 0., 2.],
+                [2., 1., 2.],
+                [2., 2., 2.],
+                [1., 2., 2.],
+                [0., 2., 2.],
+                [0., 1., 2.],
+            ],
+            true,
+        );
+        let Value::Curve(result) = morph(&a, &b, 0.5, &|| false).unwrap() else {
+            panic!("expected a curve");
+        };
+        assert!(result.closed);
+        assert_eq!(result.points.len(), 8);
+        assert_eq!(result.points[0], [0., 0., 1.]);
+        assert_eq!(result.points[2], [2., 0., 1.]);
+        assert_eq!(result.points[7], [0., 1., 1.]);
+        let open = curve(vec![[0., 0., 0.], [3., 0., 0.]], false);
+        assert!(
+            morph(&open, &a, 0.5, &|| false)
+                .unwrap_err()
+                .contains("閉じた曲線")
+        );
+        let collapsed = curve(vec![[0., 0., 0.]; 3], false);
+        assert!(
+            morph(&open, &collapsed, 0.5, &|| false)
+                .unwrap_err()
+                .contains("長さ")
+        );
     }
 
     #[test]

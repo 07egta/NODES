@@ -285,6 +285,8 @@ fn point_over_card(p: &Project, rect: Rect, point: Pos2) -> bool {
     })
 }
 
+// Reserve the bottom row for the output so the port cannot overlap an input
+// slider or direct-entry field. Use the same anchor for wires and hit testing.
 fn output_pos(n: &Node, rect: Rect, pan: [f32; 2], zoom: f32) -> Pos2 {
     if n.kind == NodeKind::Reroute {
         return to_screen(
@@ -295,7 +297,7 @@ fn output_pos(n: &Node, rect: Rect, pan: [f32; 2], zoom: f32) -> Pos2 {
         );
     }
     to_screen(
-        [n.position[0] + WIDTH, n.position[1] + HEADER + 14.],
+        [n.position[0] + WIDTH, n.position[1] + height(n) - 13.],
         rect,
         pan,
         zoom,
@@ -314,6 +316,14 @@ fn input_pos(n: &Node, index: usize, rect: Rect, pan: [f32; 2], zoom: f32) -> Po
         pan,
         zoom,
     )
+}
+
+/// Remove every outgoing connection from one legacy primary output. Incoming
+/// connections, other sources, and the node itself are left intact.
+fn disconnect_output(graph: &mut Graph, source: NodeId) {
+    for node in &mut graph.nodes {
+        node.inputs.retain(|_, from| *from != source);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -896,11 +906,16 @@ impl GraphCanvas {
         }
         let mut to_connect = None;
         let mut to_disconnect = None;
+        let mut to_disconnect_wire: Option<(NodeId, String)> = None;
+        let mut to_disconnect_all = None;
+        // Count every connection, including hidden and off-screen wires.
+        let mut output_fanout: HashMap<NodeId, usize> = HashMap::new();
         let mut to_insert: Option<(NodeId, NodeId, String, Pos2)> = None;
         // Reuse one buffer for visible wire parameter lookups.
         let mut display_key = String::new();
         for n in &p.graph.nodes {
             for (key, from) in &n.inputs {
+                *output_fanout.entry(*from).or_default() += 1;
                 if let (Some(source_index), Some(index)) = (
                     self.node_indices.get(*from),
                     n.kind.spec().inputs.iter().position(|s| s.key == key),
@@ -956,9 +971,13 @@ impl GraphCanvas {
                                     self.probe_source = Some(*from);
                                     ui.close();
                                 }
+                                if ui.button("このワイヤを切断").clicked() {
+                                    to_disconnect_wire = Some((n.id, key.clone()));
+                                    ui.close();
+                                }
                             });
                             let hit = hit.on_hover_ui(|ui| {
-                                ui.label("クリックで中継点 · 右クリックでプローブを固定");
+                                ui.label("クリックで中継点 · 右クリックで切断／プローブ");
                                 show_probe_result(ui, evaluation, stale, *from);
                             });
                             if hit.clicked() {
@@ -1413,22 +1432,29 @@ impl GraphCanvas {
                         to_disconnect = Some((n.id, spec.key));
                     }
                 }
-                pr.on_hover_text(format!(
-                    "{} · {}{}{}",
-                    spec.label,
-                    spec.kind.label(),
-                    match status {
-                        Some(WireStatus::Compatible) => "\n接続できます",
-                        Some(WireStatus::Cycle) => "\n循環する接続はできません。",
-                        Some(WireStatus::TypeMismatch) => "\n入力と出力の型が合いません。",
-                        None => "",
-                    },
-                    if linked {
-                        "\n右クリックで切断"
-                    } else {
-                        "\n出力からドラッグ、または出力→入力の順にクリック"
+                pr.on_hover_ui(|ui| {
+                    ui.label(format!(
+                        "{} · {}{}{}",
+                        spec.label,
+                        spec.kind.label(),
+                        match status {
+                            Some(WireStatus::Compatible) => "\n接続できます",
+                            Some(WireStatus::Cycle) => "\n循環する接続はできません。",
+                            Some(WireStatus::TypeMismatch) => "\n入力と出力の型が合いません。",
+                            None => "",
+                        },
+                        if linked {
+                            "\n右クリックで切断"
+                        } else {
+                            "\n出力からドラッグ、または出力→入力の順にクリック"
+                        }
+                    ));
+                    if let Some(source) = n.inputs.get(spec.key) {
+                        ui.separator();
+                        ui.label(theme::small("接続元の出力（入力変換前）"));
+                        show_probe_result(ui, evaluation, stale, *source);
                     }
-                ));
+                });
                 painter.text(
                     ip + egui::vec2(13., 0.) * p.zoom,
                     Align2::LEFT_CENTER,
@@ -1522,17 +1548,33 @@ impl GraphCanvas {
                 }
             }
             let op = output_pos(n, rect, p.pan, p.zoom);
-            let out_col = theme::port_color(n.kind.spec().output);
+            let fanout = output_fanout.get(&n.id).copied().unwrap_or(0);
+            let out_col = if error.is_some() {
+                theme::error()
+            } else {
+                theme::port_color(n.kind.spec().output)
+            };
+            let active = self.connecting == Some(n.id);
             melt::port_marker(
                 &painter,
                 op,
                 6. * p.zoom,
                 n.kind.spec().output,
+                if fanout > 0 || active {
+                    out_col
+                } else {
+                    theme::card_bg()
+                },
                 out_col,
-                out_col,
-                1.0,
+                1.6,
             );
-            painter.circle_filled(op, 2. * p.zoom, Color32::WHITE);
+            // Shape + fill indicate the state independently of hue.
+            if fanout > 0 || active {
+                painter.circle_filled(op, 2. * p.zoom, Color32::WHITE);
+            }
+            if error.is_some() || active {
+                painter.circle_stroke(op, 9. * p.zoom, Stroke::new(1.4_f32, out_col));
+            }
             let or = ui.interact(
                 Rect::from_center_size(op, egui::vec2(24., 24.) * p.zoom),
                 Id::new(("out", n.id)),
@@ -1558,6 +1600,14 @@ impl GraphCanvas {
                         self.probe_source = Some(n.id);
                         ui.close();
                     }
+                    if fanout > 0
+                        && ui
+                            .button(format!("すべての出力ワイヤを切断（{fanout} 本）"))
+                            .clicked()
+                    {
+                        to_disconnect_all = Some(n.id);
+                        ui.close();
+                    }
                 });
             }
             or.on_hover_ui(|ui| {
@@ -1566,6 +1616,7 @@ impl GraphCanvas {
                     n.name,
                     n.kind.spec().output.label()
                 ));
+                ui.label(format!("接続先: {fanout} 本"));
                 show_probe_result(ui, evaluation, stale, n.id);
                 ui.label(theme::small("右クリックでプローブを固定"));
             });
@@ -1576,16 +1627,14 @@ impl GraphCanvas {
             } else if let Some(message) = error {
                 format!("! {}", short(message, 15))
             } else if let Some(Ok(tree)) = evaluation.and_then(|e| e.outputs.get(&n.id)) {
-                format!(
-                    "{} · {} 枝 / {} 個",
-                    n.kind.spec().output.label(),
-                    tree.branches.len(),
-                    tree.item_count()
-                )
+                format!("{} 枝 / {} 個", tree.branches.len(), tree.item_count())
             } else {
                 "入力待ち".into()
             };
-            painter.with_clip_rect(nr).text(
+            let footer_split = nr.left() + 112. * p.zoom;
+            let status_rect =
+                Rect::from_min_max(nr.left_top(), egui::pos2(footer_split, nr.bottom()));
+            painter.with_clip_rect(status_rect).text(
                 nr.left_bottom() + egui::vec2(13., -13.) * p.zoom,
                 Align2::LEFT_CENTER,
                 text,
@@ -1596,11 +1645,23 @@ impl GraphCanvas {
                     theme::muted()
                 },
             );
+            painter
+                .with_clip_rect(Rect::from_min_max(
+                    egui::pos2(footer_split, nr.bottom() - 26. * p.zoom),
+                    nr.right_bottom(),
+                ))
+                .text(
+                    op - egui::vec2(14., 0.) * p.zoom,
+                    Align2::RIGHT_CENTER,
+                    n.kind.spec().output.label(),
+                    FontId::proportional(10. * p.zoom),
+                    out_col,
+                );
             if let Some(message) = error {
                 ui.interact(
                     Rect::from_min_max(
                         nr.left_bottom() - egui::vec2(0., 25. * p.zoom),
-                        nr.right_bottom(),
+                        egui::pos2(footer_split, nr.bottom()),
                     ),
                     Id::new(("error", n.id)),
                     Sense::hover(),
@@ -1635,6 +1696,12 @@ impl GraphCanvas {
         }
         if let Some((to, key)) = to_disconnect {
             p.graph.disconnect(to, key);
+        }
+        if let Some((to, key)) = to_disconnect_wire {
+            p.graph.disconnect(to, &key);
+        }
+        if let Some(source) = to_disconnect_all {
+            disconnect_output(&mut p.graph, source);
         }
         if let Some((from, to, key, at)) = to_insert {
             let world = to_world(at, rect, p.pan, p.zoom);
@@ -2376,6 +2443,53 @@ fn bezier(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
 #[cfg(test)]
 mod premium_tests {
     use super::*;
+
+    #[test]
+    fn primary_output_anchor_uses_footer_without_changing_card_size() {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Add, [24., 48.]).unwrap();
+        let node = graph.node(id).unwrap();
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 600.));
+        for zoom in [0.5, 1., 2.] {
+            let pan = [17., -8.];
+            let output = output_pos(node, rect, pan, zoom);
+            let expected = to_screen(
+                [
+                    node.position[0] + WIDTH,
+                    node.position[1] + height(node) - 13.,
+                ],
+                rect,
+                pan,
+                zoom,
+            );
+            assert_eq!(output, expected);
+            let last = input_pos(node, node.kind.spec().inputs.len() - 1, rect, pan, zoom);
+            assert!(output.y - last.y >= 27. * zoom);
+        }
+    }
+
+    #[test]
+    fn disconnect_output_preserves_other_sources_and_incoming_edges() {
+        let mut graph = Graph::default();
+        let upstream = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let source = graph.add(NodeKind::Add, [260., 0.]).unwrap();
+        let first = graph.add(NodeKind::Add, [520., 0.]).unwrap();
+        let second = graph.add(NodeKind::Add, [520., 250.]).unwrap();
+        graph.connect(upstream, source, "a").unwrap();
+        graph.connect(source, first, "a").unwrap();
+        graph.connect(source, first, "b").unwrap();
+        graph.connect(source, second, "a").unwrap();
+        graph.connect(upstream, second, "b").unwrap();
+        disconnect_output(&mut graph, source);
+        assert!(graph.node(first).unwrap().inputs.is_empty());
+        assert_eq!(graph.node(source).unwrap().inputs.get("a"), Some(&upstream));
+        assert_eq!(graph.node(second).unwrap().inputs.get("b"), Some(&upstream));
+        assert!(!graph.node(second).unwrap().inputs.contains_key("a"));
+        assert!(graph.validate().is_ok());
+        let after = graph.clone();
+        disconnect_output(&mut graph, source);
+        assert_eq!(graph, after);
+    }
 
     #[test]
     fn wire_candidates_reject_ancestors_and_type_mismatches() {
