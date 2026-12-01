@@ -847,25 +847,38 @@ fn circle_circle(a: &[&Value]) -> Result<Vec<Value>, String> {
     }
     let (dx, dy) = (pb[0] - pa[0], pb[1] - pa[1]);
     let d = dx.hypot(dy);
-    let scale = ra.max(rb).max(d);
-    if d <= 1e-12 * scale {
-        return if (ra - rb).abs() <= 1e-12 * scale {
+    if d == 0. {
+        return if ra == rb {
             Err("2 つの円が同じです。".into())
         } else {
             Ok(Vec::new())
         };
     }
-    let along = (d * d + ra * ra - rb * rb) / (2. * d);
-    let h2 = ra * ra - along * along;
-    let tolerance = 1e-12 * scale * scale;
-    if h2 < -tolerance {
+    // Heron's formula with sorted sides keeps the small triangle gap
+    // separate from the large squared radii. A negative gap means no hit.
+    let mut sides = [d, ra, rb];
+    sides.sort_by(|a, b| b.total_cmp(a));
+    let [long, mid, short] = sides;
+    let gap = short - (long - mid);
+    if gap < 0. {
         return Ok(Vec::new());
     }
-    let h = h2.max(0.).sqrt();
+    // Both small factors are at most 2*d for an intersecting pair.
+    // Dividing separately avoids underflow when equal circles are very close.
+    let h = (long + (mid + short)).sqrt()
+        * (long + (mid - short)).sqrt()
+        * (gap / d).sqrt()
+        * ((short + (long - mid)) / d).sqrt()
+        * 0.5;
+    let along = if d >= rb * 0.5 {
+        ((d - rb) * (d + rb) + ra * ra) / (2. * d)
+    } else {
+        d * 0.5 + ((ra - rb) / d) * ((ra + rb) * 0.5)
+    };
     let (ux, uy) = (dx / d, dy / d);
     let base = [pa[0] + ux * along, pa[1] + uy * along, pa[2]];
     let mut out = vec![Value::Point([base[0] - uy * h, base[1] + ux * h, base[2]])];
-    if h > 1e-12 * scale {
+    if h > 0. {
         out.push(Value::Point([base[0] + uy * h, base[1] - ux * h, base[2]]));
     }
     if out
@@ -1450,6 +1463,37 @@ mod tests {
         )
         .unwrap();
         assert!(apart.is_empty());
+    }
+
+    #[test]
+    fn circle_circle_keeps_small_gaps_and_nearly_coincident_centers() {
+        let hits = |d, ra, rb| {
+            item(
+                K::CurveCircleCircleXy,
+                &[
+                    Value::Point([0., 0., 7.]),
+                    Value::Number(ra),
+                    Value::Point([d, 0., -3.]),
+                    Value::Number(rb),
+                ],
+            )
+        };
+        assert!(hits(50_000.021, 0.001, 50_000.).unwrap().is_empty());
+        assert!(hits(49_999.979, 0.001, 50_000.).unwrap().is_empty());
+        assert!(hits(0., 50_000., 50_000.).is_err());
+        assert_eq!(hits(10., 5., 5.).unwrap(), vec![Value::Point([5., 0., 7.])]);
+        for (d, ra, rb) in [(1e-8, 50_000., 50_000.), (50_000., 0.001, 50_000.)] {
+            let points = hits(d, ra, rb).unwrap();
+            assert_eq!(points.len(), 2);
+            for hit in points {
+                let Value::Point([x, y, z]) = hit else {
+                    panic!("expected an intersection point")
+                };
+                assert_eq!(z, 7.);
+                assert!((x.hypot(y) - ra).abs() < 1e-9);
+                assert!(((x - d).hypot(y) - rb).abs() < 1e-9);
+            }
+        }
     }
 
     fn two_quads() -> Value {
