@@ -589,6 +589,16 @@ pub(crate) fn evaluate_node(
         return crate::baked::decode_tree(&baked.data, cancel);
     }
     let inputs = node_inputs(node, outputs, cancel)?;
+    if node.kind == NodeKind::PointComponent
+        && inputs
+            .first()
+            .is_some_and(|points| points.branches.is_empty())
+    {
+        // A coordinate projection cannot gain paths from the axis setting.
+        // Explicit empty point branches still follow ordinary branch matching.
+        cancelled(cancel)?;
+        return Ok(Tree::default());
+    }
     if crate::optimization_nodes::is_kind(node.kind) {
         let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
         return checked_tree(
