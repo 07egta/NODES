@@ -113,7 +113,7 @@ class ReleaseArchiveTests(unittest.TestCase):
                 # Check both sides: neither can leave the next packing attempt stuck.
                 self.assertFalse(output.exists())
                 self.assertFalse(checksum.exists())
-                self.assertEqual(self.pack(name), output)
+                self.assertEqual(self.pack(name), output.resolve())
                 self.assertEqual(checksum.read_bytes(), r.checksum_line(output))
 
     def test_strict_evidence_pack_and_verify(self):
