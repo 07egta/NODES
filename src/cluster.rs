@@ -158,6 +158,7 @@ fn definition_signature(def: &ClusterDef, evaluation: Option<u128>) -> String {
         script: &'a str,
         cluster: Option<u64>,
         off: bool,
+        baked: &'a Option<Baked>,
     }
     let nodes: Vec<_> = def
         .graph
@@ -177,6 +178,7 @@ fn definition_signature(def: &ClusterDef, evaluation: Option<u128>) -> String {
             script: &node.script,
             cluster: node.cluster,
             off: node.off,
+            baked: &node.baked,
         })
         .collect();
     let mut out = serde_json::to_string(&(
@@ -420,6 +422,10 @@ fn run_def(
         // without evaluating scripts, geometry, or nested clusters.
         if original.off {
             local.insert(id, Ok(Tree::default()));
+            continue;
+        }
+        if let Some(baked) = &original.baked {
+            local.insert(id, crate::baked::decode_tree(&baked.data, cancel));
             continue;
         }
         let mut node = original.clone();
