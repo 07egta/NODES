@@ -31,6 +31,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod cold_open;
+
 struct ComputeRequest {
     revision: u64,
     graph: Graph,
@@ -246,6 +248,7 @@ pub struct NodesApp {
     worker_failed: bool,
     last_submit: Instant,
     file_path: Option<PathBuf>,
+    external_open_failure: Option<cold_open::Failure>,
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
     dirty: bool,
@@ -338,15 +341,16 @@ impl NodesApp {
         // The demo project is only built when no project was opened successfully.
         let mut opened = None;
         let mut file_path = None;
+        let mut external_open_failure = None;
         let mut initial_error = None;
         let normal_launch = open_file.is_none() && screenshot.is_none();
         if let Some(path) = open_file {
-            match persistence::load(&path) {
-                Ok(p) => {
-                    opened = Some(p);
-                    file_path = Some(path)
+            match cold_open::load(path) {
+                Ok((project, path)) => {
+                    opened = Some(project);
+                    file_path = Some(path);
                 }
-                Err(e) => initial_error = Some(e),
+                Err(failure) => external_open_failure = Some(failure),
             }
         }
         let project = opened.unwrap_or_else(|| templates::create(0));
@@ -412,6 +416,7 @@ impl NodesApp {
             worker_failed: false,
             last_submit: Instant::now() - Duration::from_secs(1),
             file_path,
+            external_open_failure,
             file_picker: None,
             after_save: None,
             dirty: false,
@@ -3738,6 +3743,7 @@ impl eframe::App for NodesApp {
             .begin(&self.project, ctx.input(|i| i.pointer.any_pressed()));
         if self.confirm_action.is_none()
             && self.recovery.is_empty()
+            && self.external_open_failure.is_none()
             && !self.palette_open
             && !self.template_open
             && !self.help_open
@@ -3811,7 +3817,19 @@ impl eframe::App for NodesApp {
             self.show_workspace = true;
         }
         self.confirm_dialog(ctx);
+        let showing_recovery = !self.recovery.is_empty();
         self.recovery_dialog(ctx);
+        if !showing_recovery
+            && self.confirm_action.is_none()
+            && self.file_picker.is_none()
+            && let Some(failure) = &self.external_open_failure
+            && let Some(action) = failure.show(ctx)
+        {
+            self.external_open_failure = None;
+            if action == cold_open::Action::Retry {
+                self.open_dialog(ctx);
+            }
+        }
         // Dropped files run before the change check below, so a node they add is
         // checkpointed and computed in this frame.
         for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
