@@ -109,6 +109,12 @@ pub fn permitted(kind: NodeKind) -> bool {
             | MeshBedFit
             | MeshCompact
             | MeshNonManifold
+            | MeshContactPairs
+            | MeshSplitPlane
+            | MeshOrthogonalUnion
+            | MeshOrthogonalDifference
+            | MeshOrthogonalIntersection
+            | MeshExactContactPairs
             // Bounded, deterministic, in-memory modeling operations used by REALITY.
             | Pipe
             | Gyroid

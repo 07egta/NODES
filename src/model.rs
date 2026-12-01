@@ -807,6 +807,13 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    // Mesh contact / transverse plane split, append-only serialized IDs.
+    MeshContactPairs,
+    MeshSplitPlane,
+    MeshOrthogonalUnion,
+    MeshOrthogonalDifference,
+    MeshOrthogonalIntersection,
+    MeshExactContactPairs,
     CloudVoxelCentroids,
     CloudStatisticalFilter,
     CloudEstimateNormals,
@@ -1600,6 +1607,12 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::MeshContactPairs,
+            Self::MeshSplitPlane,
+            Self::MeshOrthogonalUnion,
+            Self::MeshOrthogonalDifference,
+            Self::MeshOrthogonalIntersection,
+            Self::MeshExactContactPairs,
             Self::CloudVoxelCentroids,
             Self::CloudStatisticalFilter,
             Self::CloudEstimateNormals,
@@ -2401,6 +2414,12 @@ impl NodeKind {
             | Self::MeshBedFit
             | Self::MeshCompact
             | Self::MeshNonManifold
+            | Self::MeshContactPairs
+            | Self::MeshSplitPlane
+            | Self::MeshOrthogonalUnion
+            | Self::MeshOrthogonalDifference
+            | Self::MeshOrthogonalIntersection
+            | Self::MeshExactContactPairs
             | Self::MeshBoundaryLoops
             | Self::MeshIslands
             | Self::MeshTopologyStats => crate::mesh_fabrication::spec(self),

@@ -146,3 +146,220 @@ fn nonmanifold_edges_do_not_receive_a_watertight_success() {
         .unwrap();
     assert_eq!(watertight.level, Level::Error);
 }
+
+#[test]
+fn transverse_plane_cut_preserves_closed_volume_and_winding() {
+    use nodes::mesh_geometry_checks::split_by_plane;
+    let no = || false;
+    for origin in [[0., 0., 0.], [1e5, -1e5, 1e5]] {
+        let m = cube(2., origin);
+        let plane = [origin[0], origin[1], origin[2] + 0.5];
+        let (positive, negative) = split_by_plane(&m, plane, [0., 0., 5.], true, &no).unwrap();
+        for (part, expected) in [(&positive, 6.), (&negative, 2.)] {
+            assert!(audit(part, &no).unwrap().closed_oriented());
+            near(signed_volume(part, &no).unwrap(), expected);
+        }
+        assert!(positive.vertices.iter().all(|p| p[2] >= plane[2]));
+        assert!(negative.vertices.iter().all(|p| p[2] <= plane[2]));
+        let (upper, lower) = split_by_plane(&m, plane, [0., 0., -1.], true, &no).unwrap();
+        near(signed_volume(&upper, &no).unwrap(), 2.);
+        near(signed_volume(&lower, &no).unwrap(), 6.);
+    }
+}
+
+#[test]
+fn transverse_plane_cut_rejects_ambiguous_and_nested_caps() {
+    use nodes::mesh_geometry_checks::split_by_plane;
+    let no = || false;
+    let mut shell = cube(4., [0.; 3]);
+    let mut void = cube(2., [1.; 3]);
+    reverse(&mut void);
+    shell = append(shell, void);
+    let plane = [0., 0., 2.];
+    let n = [0., 0., 1.];
+    assert!(split_by_plane(&shell, plane, n, true, &no).is_err());
+    let (a, b) = split_by_plane(&shell, plane, n, false, &no).unwrap();
+    assert!(!a.triangles.is_empty() && !b.triangles.is_empty());
+    let mut closed = cube(2., [0.; 3]);
+    assert!(split_by_plane(&closed, [0.; 3], n, false, &no).is_err());
+    assert!(split_by_plane(&closed, [0., 0., 1.], [0.; 3], false, &no).is_err());
+    assert!(split_by_plane(&closed, [0., 0., 1.], n, false, &|| true).is_err());
+    closed.triangles.pop();
+    assert!(split_by_plane(&closed, [0., 0., 1.], n, true, &no).is_err());
+    assert!(split_by_plane(&closed, [0., 0., 1.], n, false, &no).is_ok());
+}
+
+#[test]
+fn transverse_cut_open_area_and_missed_plane() {
+    use nodes::mesh_fabrication::area_center;
+    use nodes::mesh_geometry_checks::split_by_plane;
+    let no = || false;
+    let m = Mesh {
+        vertices: vec![[0., 0., 0.], [2., 0., 0.], [0., 2., 0.]],
+        triangles: vec![[0, 1, 2]],
+    };
+    let (a, b) = split_by_plane(&m, [0.5, 0., 0.], [1., 0., 0.], false, &no).unwrap();
+    near(area_center(&a, &no).unwrap().0, 1.125);
+    near(area_center(&b, &no).unwrap().0, 0.875);
+    let (a, b) = split_by_plane(&m, [-1., 0., 0.], [1., 0., 0.], false, &no).unwrap();
+    near(area_center(&a, &no).unwrap().0, 2.);
+    assert!(b.triangles.is_empty());
+}
+
+#[test]
+fn transverse_cut_multiple_parts_and_thin_input() {
+    use nodes::mesh_geometry_checks::split_by_plane;
+    let no = || false;
+    let a = cube(2., [0.; 3]);
+    let b = cube(2., [10., 0., 0.]);
+    let multiple = append(a, b);
+    let plane = [0., 0., 0.5];
+    let normal = [0., 0., 1.];
+    assert!(split_by_plane(&multiple, plane, normal, true, &no).is_err());
+    let (a, b) = split_by_plane(&multiple, plane, normal, false, &no).unwrap();
+    assert!(!a.triangles.is_empty() && !b.triangles.is_empty());
+    let mut thin = cube(2., [0.; 3]);
+    for p in &mut thin.vertices {
+        p[2] *= 1e-4;
+    }
+    let (a, b) = split_by_plane(&thin, [0., 0., 1e-4], normal, true, &no).unwrap();
+    near(signed_volume(&a, &no).unwrap(), 4e-4);
+    near(signed_volume(&b, &no).unwrap(), 4e-4);
+}
+
+#[test]
+fn orthogonal_boolean_overlap_identical_and_face_contact() {
+    use nodes::mesh_geometry_checks::{OrthogonalOp::*, orthogonal_boolean};
+    let no = || false;
+    let a = cube(2., [0.; 3]);
+    let b = cube(2., [1.; 3]);
+    for (op, expected) in [(Union, 15.), (Difference, 7.), (Intersection, 1.)] {
+        let mesh = orthogonal_boolean(&a, &b, op, &no).unwrap();
+        assert!(audit(&mesh, &no).unwrap().closed_oriented());
+        near(signed_volume(&mesh, &no).unwrap(), expected);
+    }
+    let same = orthogonal_boolean(&a, &a, Union, &no).unwrap();
+    near(signed_volume(&same, &no).unwrap(), 8.);
+    assert!(
+        orthogonal_boolean(&a, &a, Difference, &no)
+            .unwrap()
+            .triangles
+            .is_empty()
+    );
+    let b = cube(2., [2., 0., 0.]);
+    let joined = orthogonal_boolean(&a, &b, Union, &no).unwrap();
+    near(signed_volume(&joined, &no).unwrap(), 16.);
+    assert!(
+        orthogonal_boolean(&a, &b, Intersection, &no)
+            .unwrap()
+            .triangles
+            .is_empty()
+    );
+    let b = cube(2., [2., 2., 0.]);
+    assert!(orthogonal_boolean(&a, &b, Union, &no).is_err());
+    let b = cube(2., [2., 2., 2.]);
+    assert!(orthogonal_boolean(&a, &b, Union, &no).is_err());
+}
+
+#[test]
+fn orthogonal_boolean_cavity_reuse_and_disjoint_components() {
+    use nodes::mesh_geometry_checks::{OrthogonalOp::*, orthogonal_boolean};
+    let no = || false;
+    let outer = cube(4., [0.; 3]);
+    let inner = cube(2., [1.; 3]);
+    let shell = orthogonal_boolean(&outer, &inner, Difference, &no).unwrap();
+    near(signed_volume(&shell, &no).unwrap(), 56.);
+    assert!(
+        orthogonal_boolean(&shell, &inner, Intersection, &no)
+            .unwrap()
+            .triangles
+            .is_empty()
+    );
+    let restored = orthogonal_boolean(&shell, &inner, Union, &no).unwrap();
+    near(signed_volume(&restored, &no).unwrap(), 64.);
+    let b = cube(2., [10., 0., 0.]);
+    let multi = orthogonal_boolean(&outer, &b, Union, &no).unwrap();
+    near(signed_volume(&multi, &no).unwrap(), 72.);
+    let left = orthogonal_boolean(&multi, &b, Difference, &no).unwrap();
+    near(signed_volume(&left, &no).unwrap(), 64.);
+    let mut thin = cube(2., [0.; 3]);
+    for p in &mut thin.vertices {
+        p[2] *= 1e-4;
+    }
+    let mut shifted = thin.clone();
+    for p in &mut shifted.vertices {
+        p[2] += 1e-4;
+    }
+    let overlap = orthogonal_boolean(&thin, &shifted, Intersection, &no).unwrap();
+    near(signed_volume(&overlap, &no).unwrap(), 4e-4);
+}
+
+#[test]
+fn orthogonal_boolean_rejects_unsupported_inputs() {
+    use nodes::mesh_geometry_checks::{OrthogonalOp::*, orthogonal_boolean};
+    let no = || false;
+    let a = cube(2., [0.; 3]);
+    let mut b = a.clone();
+    b.vertices[0][0] += 0.5;
+    assert!(orthogonal_boolean(&a, &b, Union, &no).is_err());
+    let mut b = a.clone();
+    b.triangles.pop();
+    assert!(orthogonal_boolean(&a, &b, Union, &no).is_err());
+    let mut b = a.clone();
+    reverse(&mut b);
+    assert!(orthogonal_boolean(&a, &b, Union, &no).is_err());
+    let bad_nesting = append(cube(4., [0.; 3]), cube(2., [1.; 3]));
+    assert!(orthogonal_boolean(&a, &bad_nesting, Union, &no).is_err());
+    let b = cube(2., [1e-10, 0., 0.]);
+    assert!(orthogonal_boolean(&a, &b, Union, &no).is_err());
+    assert!(orthogonal_boolean(&a, &a, Union, &|| true).is_err());
+}
+
+#[test]
+#[ignore = "Opt-in exhaustive 1029 box cases and timing; run in release mode"]
+fn orthogonal_boolean_box_oracle_stress() {
+    use nodes::mesh_geometry_checks::{OrthogonalOp::*, orthogonal_boolean};
+    let no = || false;
+    let a = cube(2., [0.; 3]);
+    let start = std::time::Instant::now();
+    let mut rejected = 0;
+    let mut count = 0;
+    for x in -3_i32..=3 {
+        for y in -3_i32..=3 {
+            for z in -3_i32..=3 {
+                let offset = [x, y, z];
+                let b = cube(2., offset.map(f64::from));
+                let overlap =
+                    f64::from(offset.map(|q| (2 - q.abs()).max(0)).iter().product::<i32>());
+                let touches = offset.iter().filter(|q| q.abs() == 2).count();
+                let separated = offset.iter().any(|q| q.abs() > 2);
+                for (op, expected, reject) in [
+                    (Union, 16. - overlap, !separated && touches >= 2),
+                    (Difference, 8. - overlap, false),
+                    (Intersection, overlap, false),
+                ] {
+                    count += 1;
+                    let result = orthogonal_boolean(&a, &b, op, &no);
+                    if reject {
+                        assert!(result.is_err());
+                        rejected += 1;
+                    } else {
+                        let mesh = result.unwrap();
+                        if expected == 0. {
+                            assert!(mesh.triangles.is_empty());
+                        } else {
+                            assert!(audit(&mesh, &no).unwrap().closed_oriented());
+                            near(signed_volume(&mesh, &no).unwrap(), expected);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(count, 1029);
+    assert_eq!(rejected, 44);
+    eprintln!(
+        "orthogonal Boolean: {count} cases, {rejected} expected nonmanifold rejections, {:?}",
+        start.elapsed()
+    );
+}

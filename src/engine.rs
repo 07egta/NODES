@@ -1419,16 +1419,41 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | SurfaceMeanCurvature
         | SurfacePrincipalCurvatures
         | SurfaceInsertKnot => crate::surface_nodes::run(kind, a, cancel),
-        MeshArea | MeshVolume | MeshCenter | MeshDimensions | MeshMass | MeshAudit
-        | MeshVertices | MeshFaces | MeshNormals | MeshEdges | MeshBoundary | MeshClosest
-        | MeshFlip | MeshWeldExact | MeshUnweld | MeshUnify | MeshSmooth | MeshSubdivide
-        | MeshCatmullClark | MeshOnBed | MeshDeleteFace | MeshSelfContact | MeshThicknessSample
-        | MeshBedFit | MeshCompact | MeshNonManifold => {
-            crate::mesh_fabrication::run_item(kind, a, cancel)
-        }
-        MeshBoundaryLoops | MeshIslands | MeshTopologyStats => {
-            crate::mesh_fabrication::run_item(kind, a, cancel)
-        }
+        MeshArea
+        | MeshVolume
+        | MeshCenter
+        | MeshDimensions
+        | MeshMass
+        | MeshAudit
+        | MeshVertices
+        | MeshFaces
+        | MeshNormals
+        | MeshEdges
+        | MeshBoundary
+        | MeshClosest
+        | MeshFlip
+        | MeshWeldExact
+        | MeshUnweld
+        | MeshUnify
+        | MeshSmooth
+        | MeshSubdivide
+        | MeshCatmullClark
+        | MeshOnBed
+        | MeshDeleteFace
+        | MeshSelfContact
+        | MeshThicknessSample
+        | MeshBedFit
+        | MeshCompact
+        | MeshNonManifold
+        | MeshContactPairs
+        | MeshSplitPlane
+        | MeshOrthogonalUnion
+        | MeshOrthogonalDifference
+        | MeshOrthogonalIntersection
+        | MeshExactContactPairs
+        | MeshBoundaryLoops
+        | MeshIslands
+        | MeshTopologyStats => crate::mesh_fabrication::run_item(kind, a, cancel),
         MeshConstruct | Loft | Merge | Flatten | Graft | Output | Reroute | Script | Cluster
         | ListItem | ListLength | ReverseList | SortList | CullPattern | ShiftList | ConcatList
         | SubList | Bounds | Remap | Expression | GraphProfile | ImportMesh | SimplifyTree
