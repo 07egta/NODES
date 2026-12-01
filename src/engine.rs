@@ -1035,6 +1035,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         k if crate::gh_curve_surface::is_item_kind(k) => {
             crate::gh_curve_surface::run_item(k, a, cancel)
         }
+        k if crate::gh_flow::is_item_kind(k) => crate::gh_flow::run_item(k, a, cancel),
         k if crate::gh_extra::is_item_kind(k) => crate::gh_extra::run_item(k, a, cancel),
         k if crate::gh_maths::is_item_kind(k) => crate::gh_maths::run_item(k, a, cancel),
         k if crate::time_view_nodes::is_kind(k) => crate::time_view_nodes::run(k, a, cancel),
