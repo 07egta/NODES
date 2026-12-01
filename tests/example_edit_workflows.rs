@@ -118,6 +118,7 @@ example_cases! {
     (implicit_lattice, "implicit/lattice.morph", 0, "strut_radius", 5.0, 1, Mesh, false),
     (implicit_metaballs, "implicit/metaballs.morph", 0, "radius", 15.0, 1, Mesh, false),
     (implicit_perlin, "implicit/perlin.morph", 0, "amplitude", 7.0, 1, Mesh, false),
+    (implicit_rounded_box_intersection, "implicit/rounded-box-intersection.morph", 0, "round_intersection", 0.0, 1, Mesh, false),
     (implicit_schwarz_d, "implicit/schwarz-d.morph", 0, "band", 0.55, 1, Mesh, false),
     (implicit_schwarz_p, "implicit/schwarz-p.morph", 0, "band", 0.5, 1, Mesh, false),
     (implicit_smooth_difference, "implicit/smooth-difference.morph", 0, "smoothness", 4.0, 1, Mesh, false),
