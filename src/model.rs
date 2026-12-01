@@ -953,6 +953,10 @@ pub enum NodeKind {
     ExactCentroid,
     // Healing bridge, appended.
     ExactHeal,
+    // Trigger, timer and invert (counter-driven, no wall clock), appended.
+    ManualTrigger,
+    Timer,
+    Invert,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1723,6 +1727,9 @@ impl NodeKind {
             Self::ExactArea,
             Self::ExactCentroid,
             Self::ExactHeal,
+            Self::ManualTrigger,
+            Self::Timer,
+            Self::Invert,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {

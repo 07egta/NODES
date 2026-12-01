@@ -2560,6 +2560,25 @@ impl NodesApp {
                 ui.add(egui::TextEdit::singleline(&mut n.script).char_limit(1024));
             }
         }
+        if node.kind == NodeKind::ManualTrigger
+            && let Some(n) = self.project.graph.node_mut(id)
+        {
+            use nodes::gh_params_mesh::{TRIGGER_MAX_PRESSES, TRIGGER_PRESS_KEY};
+            let count = n.params.get(TRIGGER_PRESS_KEY).copied().unwrap_or(0.);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(count < TRIGGER_MAX_PRESSES, egui::Button::new("押す"))
+                    .on_hover_text("押した回数を 1 増やします")
+                    .clicked()
+                {
+                    n.params.insert(
+                        TRIGGER_PRESS_KEY.to_string(),
+                        (count + 1.).min(TRIGGER_MAX_PRESSES),
+                    );
+                }
+                ui.label(theme::small(format!("{} 回", count.round())));
+            });
+        }
         if node.kind == NodeKind::Script {
             crate::script_ui::script_editor(ui, &mut self.project.graph, id);
         }
