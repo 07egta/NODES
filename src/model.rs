@@ -1007,6 +1007,10 @@ pub enum NodeKind {
     FlowMesh,
     FlowCurve,
     PullCurveToMesh,
+    // Differential surface measurements, appended.
+    SurfacePrincipalLines,
+    SurfaceNormalCurvature,
+    SurfaceUvCondition,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1322,6 +1326,9 @@ impl NodeKind {
             Self::SurfaceGaussianCurvature,
             Self::SurfaceMeanCurvature,
             Self::SurfacePrincipalCurvatures,
+            Self::SurfacePrincipalLines,
+            Self::SurfaceNormalCurvature,
+            Self::SurfaceUvCondition,
             Self::SurfaceInsertKnot,
             Self::ArcCurve,
             Self::Polyline,

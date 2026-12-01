@@ -151,10 +151,111 @@ fn saved_examples_roundtrip_and_evaluate_after_edits() {
     }
 }
 #[test]
+fn surface_measurement_nodes_report_cylinder_directions_and_umbilics() {
+    let mut g = Graph::default();
+    let cylinder = node(
+        &mut g,
+        K::CylinderSurface,
+        &[("radius", 3.), ("height", 8.)],
+    );
+    let sphere = node(&mut g, K::SphereSurface, &[("radius", 2.)]);
+    let lines = node(
+        &mut g,
+        K::SurfacePrincipalLines,
+        &[("u", 0.), ("length", 2.)],
+    );
+    let umbilic = node(&mut g, K::SurfacePrincipalLines, &[]);
+    link(&mut g, cylinder, lines, "surface");
+    link(&mut g, sphere, umbilic, "surface");
+    let curvature: Vec<_> = [0., 45., 90., -315.]
+        .into_iter()
+        .map(|angle| {
+            let id = node(
+                &mut g,
+                K::SurfaceNormalCurvature,
+                &[("u", 0.), ("angle", angle)],
+            );
+            link(&mut g, cylinder, id, "surface");
+            id
+        })
+        .collect();
+    let uv = node(&mut g, K::SurfaceUvCondition, &[]);
+    link(&mut g, cylinder, uv, "surface");
+
+    let e = Evaluator::default().evaluate(&g, &|| false);
+    let curves: Vec<_> = e.outputs[&lines]
+        .as_ref()
+        .unwrap()
+        .branches
+        .values()
+        .flatten()
+        .collect();
+    assert_eq!(curves.len(), 2);
+    for (line, direction) in curves.into_iter().zip([[0., 4., 0.], [0., 0., 4.]]) {
+        let Value::Curve(line) = line else {
+            panic!("expected a principal line");
+        };
+        let [a, b] = line.points.as_slice() else {
+            panic!("expected two endpoints");
+        };
+        assert!(line.geometry.is_some());
+        xyz(std::array::from_fn(|i| (a[i] + b[i]) / 2.), [3., 0., 4.]);
+        xyz(std::array::from_fn(|i| (b[i] - a[i]).abs()), direction);
+    }
+    for (id, expected) in curvature
+        .into_iter()
+        .zip([-1. / 3., -1. / 6., 0., -1. / 6.])
+    {
+        near(number(&e, id), expected);
+    }
+    near(number(&e, uv), 3. * std::f64::consts::TAU / 8.);
+    assert!(
+        e.outputs[&umbilic]
+            .as_ref()
+            .unwrap_err()
+            .contains("方向が定まりません")
+    );
+}
+
+#[test]
+fn surface_measurements_handle_mixed_derivatives_and_reject_singular_uv() {
+    use nodes::surface_curvature::uv_condition;
+    use nodes::surface_kernel::{NurbsSurface, Surface};
+
+    let saddle = Surface::nurbs(
+        NurbsSurface::bilinear([-1., -1., 1.], [-1., 1., -1.], [1., -1., -1.], [1., 1., 1.])
+            .unwrap(),
+    );
+    let jet = saddle.derivatives2(0.5, 0.5, &|| false).unwrap();
+    let [low, high] = jet.principal_directions().unwrap();
+    near(low[0] * low[1], -0.5);
+    near(high[0] * high[1], 0.5);
+    near(jet.normal_curvature(45.).unwrap(), 1.);
+    near(uv_condition(jet.first).unwrap(), 1.);
+    assert!(jet.normal_curvature(f64::NAN).is_err());
+
+    let plane = Surface::plane(4., 2.).unwrap();
+    let sample = plane.evaluate(0.5, 0.5).unwrap();
+    near(uv_condition(sample).unwrap(), 2.);
+    let mut skew = sample;
+    skew.du = [2., 0., 0.];
+    skew.dv = [1., 1., 0.];
+    near(uv_condition(skew).unwrap(), (3. + 5.0_f64.sqrt()) / 2.);
+    let mut singular = sample;
+    singular.dv = singular.du;
+    assert!(uv_condition(singular).is_err());
+    let sphere = Surface::sphere(2.).unwrap();
+    assert!(sphere.uv_condition(0.37, 0.).is_err());
+    assert!(sphere.uv_condition(0.37, 1.).is_err());
+    assert!(sphere.uv_condition(0.37, 1e-4).unwrap() > 1000.);
+}
+
+#[test]
 fn all_precise_nodes_have_stable_specs_and_evaluate_on_examples() {
     use K::*;
     let mut g = Graph::default();
     let plane = node(&mut g, PlaneSurface, &[]);
+    let cylinder = node(&mut g, CylinderSurface, &[]);
     let solid = node(&mut g, BrepBox, &[]);
     let shifted = node(&mut g, BrepMove, &[]);
     link(&mut g, solid, shifted, "solid");
@@ -175,6 +276,7 @@ fn all_precise_nodes_have_stable_specs_and_evaluate_on_examples() {
         assert_eq!(serde_json::from_str::<K>(&encoded).unwrap(), kind);
         for s in kind.spec().inputs.iter().filter(|s| s.default.is_none()) {
             let from = match s.key {
+                "surface" if kind == SurfacePrincipalLines => cylinder,
                 "surface" => plane,
                 "solid" => solid,
                 "other" => shifted,

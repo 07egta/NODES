@@ -1,5 +1,6 @@
 //! Node adapters for the mathematical surface kernel. One output per node
 //! because the current graph schema has one output per node.
+use crate::curve_geometry::{CurveGeometry, NurbsCurve};
 use crate::engine::{as_mesh, cancelled, num, shape};
 use crate::model::{DataType as D, NodeKind as K, NodeSpec, Value, g, i, n};
 use crate::surface_kernel::{ClosedSolid, NurbsSurface, Surface, SurfaceValue};
@@ -39,6 +40,9 @@ pub const KINDS: &[K] = &[
     K::SurfaceGaussianCurvature,
     K::SurfaceMeanCurvature,
     K::SurfacePrincipalCurvatures,
+    K::SurfacePrincipalLines,
+    K::SurfaceNormalCurvature,
+    K::SurfaceUvCondition,
     K::SurfaceInsertKnot,
 ];
 const S: crate::model::InputSpec = g("surface", "曲面", D::Surface);
@@ -154,6 +158,27 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             "主曲率",
             "符号付き主曲率2値を昇順で返します。法線Su×Sv。外向き球の両曲率は-1/r。",
             "surface principal curvature k1 k2 曲率",
+            Number,
+            [S, U, V]
+        ),
+        K::SurfacePrincipalLines => spec!(
+            "主曲率方向の表示",
+            "最小・最大の主曲率方向を順に2本の線で表示。主曲率が等しい点では方向が定まりません。",
+            "surface principal directions curvature lines 主曲率 方向",
+            Curve,
+            [S, U, V, n("length", "表示の半長", 5., 0.001, 1e6, 0.5)]
+        ),
+        K::SurfaceNormalCurvature => spec!(
+            "法曲率",
+            "U接線からの角度で指定した方向の符号付き法曲率。",
+            "surface normal curvature Euler 法曲率",
+            Number,
+            [S, U, V, n("angle", "角度 °", 0., -360., 360., 1.)]
+        ),
+        K::SurfaceUvCondition => spec!(
+            "UVの歪み",
+            "正規化UVから曲面への局所的な伸び率の最大と最小の比。1は全方向に同じ伸び率。",
+            "surface uv distortion condition number UV 歪み",
             Number,
             [S, U, V]
         ),
@@ -428,6 +453,40 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             };
             Ok(values.into_iter().map(Value::Number).collect())
         }
+        K::SurfacePrincipalLines => {
+            let jet = surface(a)?.derivatives2(num(a, 1)?, num(a, 2)?, stop)?;
+            let length = num(a, 3)?;
+            if !(0.001..=1e6).contains(&length) {
+                return Err("表示の半長は0.001〜1000000 mmにしてください。".into());
+            }
+            let p = jet.first.point;
+            jet.principal_directions()?
+                .into_iter()
+                .map(|d| {
+                    let lo = std::array::from_fn(|i| (-length).mul_add(d[i], p[i]));
+                    let hi = std::array::from_fn(|i| length.mul_add(d[i], p[i]));
+                    if lo == hi {
+                        return Err("この座標では表示の半長が短すぎます。".into());
+                    }
+                    let points = vec![lo, hi];
+                    let geometry =
+                        CurveGeometry::nurbs(NurbsCurve::polyline(points.clone(), false)?);
+                    Ok(Value::Curve(Arc::new(crate::model::Curve {
+                        points,
+                        closed: false,
+                        geometry: Some(geometry),
+                    })))
+                })
+                .collect()
+        }
+        K::SurfaceNormalCurvature => Ok(vec![Value::Number(
+            surface(a)?
+                .derivatives2(num(a, 1)?, num(a, 2)?, stop)?
+                .normal_curvature(num(a, 3)?)?,
+        )]),
+        K::SurfaceUvCondition => Ok(vec![Value::Number(
+            surface(a)?.uv_condition(num(a, 1)?, num(a, 2)?)?,
+        )]),
         K::SurfaceArea => Ok(vec![Value::Number(
             surface(a)?.area(num(a, 1)? as usize, stop)?,
         )]),
