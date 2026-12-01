@@ -158,6 +158,7 @@ impl DiagnosticsWindow {
                                 &mut self.pages[4],
                             );
                         } else {
+                            let inspection_start = ui.next_widget_position();
                             let inspected = if !stale && report.graph_error.is_none() {
                                 evaluation.and_then(|evaluation| {
                                     show_inspection(
@@ -170,6 +171,7 @@ impl DiagnosticsWindow {
                             } else {
                                 None
                             };
+                            let mut requested_inspection = None;
                             selected = show_errors(
                                 ui,
                                 report,
@@ -177,9 +179,19 @@ impl DiagnosticsWindow {
                                 stale,
                                 &filter,
                                 &mut self.pages,
-                                &mut self.inspect_target,
+                                &mut requested_inspection,
                             )
                             .or(inspected);
+                            if let Some(id) = requested_inspection {
+                                self.inspect_target = Some(id);
+                                // The result appears above the failure list on the next frame.
+                                ui.scroll_to_rect_animation(
+                                    egui::Rect::from_min_size(inspection_start, egui::Vec2::ZERO),
+                                    Some(egui::Align::TOP),
+                                    egui::style::ScrollAnimation::none(),
+                                );
+                                ui.ctx().request_repaint();
+                            }
                         }
                     });
             });
