@@ -461,3 +461,227 @@ fn maths_batch_keeps_snake_case_ids_and_evaluates_in_a_graph() {
     assert_eq!(solved.len(), 5);
     assert!((solved[2] - 4.).abs() < 1e-9 && (solved[0] + solved[1] - 90.).abs() < 1e-9);
 }
+
+// ---- Golden values for issue #210 -----------------------------------------
+// Grasshopper was not run here. Every expected value is a closed form worked
+// out by hand from the component definition, so a failure means NODES disagrees
+// with the maths or with the documented rule, not with a copied GH output.
+
+fn assert_near(got: f64, want: f64, rel: f64) {
+    let tol = rel * want.abs().max(1.);
+    assert!((got - want).abs() <= tol, "got {got}, want {want}");
+}
+
+fn golden_nums(xs: &[f64]) -> Vec<Value> {
+    xs.iter().map(|&x| Value::Number(x)).collect()
+}
+
+fn golden_as_nums(values: &[Value]) -> Vec<f64> {
+    values.iter().map(|v| v.number().unwrap()).collect()
+}
+
+/// `got` is a cyclic rotation of `base` (same length, same order, any start).
+fn is_rotation_of(got: &[f64], base: &[f64]) -> bool {
+    got.len() == base.len()
+        && (0..base.len()).any(|k| (0..base.len()).all(|i| got[i] == base[(i + k) % base.len()]))
+}
+
+#[test]
+fn golden_series_range_and_divide_split_values_are_exact() {
+    let mut g = Graph::default();
+    let series = add(&mut g, NodeKind::Series);
+    set(&mut g, series, "start", 3.);
+    set(&mut g, series, "step", -0.5);
+    set(&mut g, series, "count", 4.);
+    // Range with 4 steps gives 5 values including both ends: -1 + 2*i/4.
+    let range = add(&mut g, NodeKind::GhRange);
+    set(&mut g, range, "start", -1.);
+    set(&mut g, range, "end", 1.);
+    set(&mut g, range, "steps", 4.);
+    let divide = add(&mut g, NodeKind::Divide);
+    set(&mut g, divide, "a", 7.);
+    set(&mut g, divide, "b", 2.);
+    let ev = Evaluator::default().evaluate(&g, &|| false);
+    assert_eq!(
+        numbers(ev.outputs[&series].as_ref().unwrap()),
+        vec![3., 2.5, 2., 1.5]
+    );
+    assert_eq!(
+        numbers(ev.outputs[&range].as_ref().unwrap()),
+        vec![-1., -0.5, 0., 0.5, 1.]
+    );
+    assert_eq!(numbers(ev.outputs[&divide].as_ref().unwrap()), vec![3.5]);
+}
+
+#[test]
+fn golden_circle_circumference_is_two_pi_r() {
+    let n = 64;
+    for r in [0.5, 2., 17.5] {
+        let points = (0..n)
+            .map(|i| {
+                let t = std::f64::consts::TAU * i as f64 / n as f64;
+                [r * t.cos(), r * t.sin(), 0.]
+            })
+            .collect();
+        let geometry =
+            nodes::curve_geometry::CurveGeometry::circle([0.; 3], [0., 0., 1.], r).unwrap();
+        let curve = Value::Curve(std::sync::Arc::new(nodes::model::Curve {
+            points,
+            closed: true,
+            geometry: Some(geometry),
+        }));
+        let out =
+            nodes::curve_nodes::run_item(NodeKind::CurveLength, &[&curve], &|| false).unwrap();
+        assert_near(out[0].number().unwrap(), std::f64::consts::TAU * r, 1e-6);
+    }
+}
+
+#[test]
+fn golden_exact_sphere_volume_is_four_thirds_pi_r_cubed() {
+    for r in [1., 3.] {
+        let sphere =
+            nodes::nurbs_nodes::run(NodeKind::ExactSphere, &[&Value::Number(r)], &|| false)
+                .unwrap();
+        let volume =
+            nodes::nurbs_nodes::run(NodeKind::ExactVolume, &[&sphere[0]], &|| false).unwrap();
+        let want = 4. / 3. * std::f64::consts::PI * r.powi(3);
+        // The kernel measures volume numerically: at r = 1 it is about 7e-5 low.
+        // Use the same 1e-3 band as the closed-form tests in nurbs_exactness_regressions.
+        assert_near(volume[0].number().unwrap(), want, 1e-3);
+    }
+}
+
+#[test]
+fn golden_vector_nodes_match_hand_computed_values() {
+    let run = |kind: NodeKind, args: &[Value]| -> Vec<Value> {
+        let refs: Vec<&Value> = args.iter().collect();
+        nodes::math_nodes::run_item(kind, &refs, &|| false).unwrap()
+    };
+    let p = |x: f64, y: f64, z: f64| Value::Point([x, y, z]);
+    assert_eq!(
+        run(NodeKind::VectorLength, &[p(3., 4., 0.)]),
+        vec![Value::Number(5.)]
+    );
+    assert_eq!(
+        run(NodeKind::DotProduct, &[p(1., 2., 3.), p(4., 5., 6.)]),
+        vec![Value::Number(32.)]
+    );
+    assert_eq!(
+        run(NodeKind::CrossProduct, &[p(1., 0., 0.), p(0., 1., 0.)]),
+        vec![p(0., 0., 1.)]
+    );
+    // (1, 2, 2) has length 3.
+    let built = run(
+        NodeKind::ConstructVector,
+        &[Value::Number(1.), Value::Number(2.), Value::Number(2.)],
+    );
+    assert_eq!(run(NodeKind::VectorLength, &built), vec![Value::Number(3.)]);
+    // (0, 3, 4) / 5 = (0, 0.6, 0.8).
+    let unit = run(NodeKind::Unitize, &[p(0., 3., 4.)]);
+    let [ux, uy, uz] = match unit.as_slice() {
+        [Value::Point(v)] => *v,
+        other => panic!("unexpected unitize output {other:?}"),
+    };
+    assert_near(ux, 0., 1e-12);
+    assert_near(uy, 0.6, 1e-12);
+    assert_near(uz, 0.8, 1e-12);
+}
+
+#[test]
+fn golden_shift_list_with_wrap_is_a_cyclic_rotation_modulo_length() {
+    let run = |lists: &[Vec<Value>]| -> Vec<Value> {
+        let refs: Vec<&[Value]> = lists.iter().map(Vec::as_slice).collect();
+        nodes::gh_nodes::run_list(NodeKind::ShiftList, &refs, &|| false).unwrap()
+    };
+    let base = [1., 2., 3., 4.];
+    // The offset is taken modulo the length, so 0, 4 and -4 change nothing.
+    for offset in [0., 4., -4.] {
+        let got = run(&[
+            golden_nums(&base),
+            golden_nums(&[offset]),
+            golden_nums(&[1.]),
+        ]);
+        assert_eq!(got, golden_nums(&base), "offset {offset}");
+    }
+    // Other offsets keep every item once and only change the order.
+    for offset in [1., -1., 3.] {
+        let got = golden_as_nums(&run(&[
+            golden_nums(&base),
+            golden_nums(&[offset]),
+            golden_nums(&[1.]),
+        ]));
+        assert!(is_rotation_of(&got, &base), "offset {offset}: {got:?}");
+        assert_ne!(got, base.to_vec(), "offset {offset} must move items");
+    }
+}
+
+#[test]
+fn golden_cull_pattern_repeats_and_partitions_the_list() {
+    let run = |lists: &[Vec<Value>]| -> Vec<f64> {
+        let refs: Vec<&[Value]> = lists.iter().map(Vec::as_slice).collect();
+        let out = nodes::gh_nodes::run_list(NodeKind::CullPattern, &refs, &|| false).unwrap();
+        golden_as_nums(&out)
+    };
+    let list = golden_nums(&[1., 2., 3., 4., 5., 6.]);
+    let p = run(&[list.clone(), golden_nums(&[1., 0., 0.])]);
+    let q = run(&[list.clone(), golden_nums(&[0., 1., 1.])]);
+    // Complementary masks keep disjoint sets that together cover the list.
+    let mut all: Vec<f64> = p.iter().chain(&q).copied().collect();
+    all.sort_by(|a, b| a.total_cmp(b));
+    assert_eq!(all, vec![1., 2., 3., 4., 5., 6.]);
+    // A 3-item mask on 6 items repeats: membership of item v equals that of v + 3.
+    for v in [1., 2., 3.] {
+        assert_eq!(p.contains(&v), p.contains(&(v + 3.)), "mask p, item {v}");
+        assert_eq!(q.contains(&v), q.contains(&(v + 3.)), "mask q, item {v}");
+    }
+}
+
+#[test]
+fn golden_list_order_index_and_bounds_rules() {
+    let run = |kind: NodeKind, lists: &[Vec<Value>]| -> Vec<Value> {
+        let refs: Vec<&[Value]> = lists.iter().map(Vec::as_slice).collect();
+        nodes::gh_nodes::run_list(kind, &refs, &|| false).unwrap()
+    };
+    assert_eq!(
+        run(NodeKind::ReverseList, &[golden_nums(&[1., 2., 3., 4.])]),
+        golden_nums(&[4., 3., 2., 1.])
+    );
+    assert_eq!(
+        run(NodeKind::SortList, &[golden_nums(&[3., 1., 2.])]),
+        golden_nums(&[1., 2., 3.])
+    );
+    // Zero-based index 2 of [10, 20, 30, 40] is 30.
+    assert_eq!(
+        run(
+            NodeKind::ListItem,
+            &[
+                golden_nums(&[10., 20., 30., 40.]),
+                golden_nums(&[2.]),
+                golden_nums(&[0.])
+            ]
+        ),
+        golden_nums(&[30.])
+    );
+    assert_eq!(
+        run(NodeKind::Bounds, &[golden_nums(&[3., -1., 7., 2.])]),
+        golden_nums(&[-1., 7.])
+    );
+}
+
+#[test]
+fn golden_graft_then_flatten_gives_one_path_per_item_and_restores_order() {
+    let tree = Tree {
+        branches: std::collections::BTreeMap::from([(vec![0], golden_nums(&[1., 2., 3.]))]),
+    };
+    let grafted = nodes::data_tree::graft(&tree).unwrap();
+    let paths: Vec<Vec<u32>> = grafted.branches.keys().cloned().collect();
+    assert_eq!(paths, vec![vec![0, 0], vec![0, 1], vec![0, 2]]);
+    for (i, values) in grafted.branches.values().enumerate() {
+        assert_eq!(values, &golden_nums(&[(i + 1) as f64]));
+    }
+    let flat = nodes::data_tree::flatten(&grafted).unwrap();
+    assert_eq!(
+        flat.branches,
+        std::collections::BTreeMap::from([(vec![0], golden_nums(&[1., 2., 3.]))])
+    );
+}

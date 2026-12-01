@@ -951,6 +951,7 @@ fn preflight_run(
         }
         // Outer and inner copies plus the stitched rim.
         NodeKind::Shell => (shape(args)?.weight().saturating_mul(3), 1),
+        k if crate::implicit_fields::is_kind(k) => crate::implicit_fields::estimate(k, args)?,
         k if crate::implicit::is_kind(k) => crate::implicit::estimate(k, args)?,
         k if crate::mathematical_surfaces::is_kind(k) => {
             crate::mathematical_surfaces::estimate(k, args)?
@@ -1023,6 +1024,7 @@ pub(crate) fn as_curve(points: Vec<[f64; 3]>, closed: bool) -> Result<Vec<Value>
 fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
     use NodeKind::*;
     match kind {
+        k if crate::implicit_fields::is_kind(k) => crate::implicit_fields::run(k, a, cancel),
         k if crate::implicit::is_kind(k) => crate::implicit::run(k, a, cancel),
         k if crate::mesh_fields::is_kind(k) => crate::mesh_fields::run(k, a, cancel),
         k if crate::mathematical_surfaces::is_kind(k) => {
@@ -1035,6 +1037,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         k if crate::gh_curve_surface::is_item_kind(k) => {
             crate::gh_curve_surface::run_item(k, a, cancel)
         }
+        k if crate::gh_flow::is_item_kind(k) => crate::gh_flow::run_item(k, a, cancel),
         k if crate::gh_extra::is_item_kind(k) => crate::gh_extra::run_item(k, a, cancel),
         k if crate::gh_maths::is_item_kind(k) => crate::gh_maths::run_item(k, a, cancel),
         k if crate::time_view_nodes::is_kind(k) => crate::time_view_nodes::run(k, a, cancel),
@@ -1419,18 +1422,43 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | SurfaceMeanCurvature
         | SurfacePrincipalCurvatures
         | SurfaceInsertKnot => crate::surface_nodes::run(kind, a, cancel),
-        MeshArea | MeshVolume | MeshCenter | MeshDimensions | MeshMass | MeshAudit
-        | MeshVertices | MeshFaces | MeshNormals | MeshEdges | MeshBoundary | MeshClosest
-        | MeshFlip | MeshWeldExact | MeshUnweld | MeshUnify | MeshSmooth | MeshSubdivide
-        | MeshCatmullClark | MeshOnBed | MeshDeleteFace | MeshSelfContact | MeshThicknessSample
-        | MeshBedFit | MeshCompact | MeshNonManifold => {
-            crate::mesh_fabrication::run_item(kind, a, cancel)
-        }
+        MeshArea
+        | MeshVolume
+        | MeshCenter
+        | MeshDimensions
+        | MeshMass
+        | MeshAudit
+        | MeshVertices
+        | MeshFaces
+        | MeshNormals
+        | MeshEdges
+        | MeshBoundary
+        | MeshClosest
+        | MeshFlip
+        | MeshWeldExact
+        | MeshUnweld
+        | MeshUnify
+        | MeshSmooth
+        | MeshSubdivide
+        | MeshCatmullClark
+        | MeshOnBed
+        | MeshDeleteFace
+        | MeshSelfContact
+        | MeshThicknessSample
+        | MeshBedFit
+        | MeshCompact
+        | MeshNonManifold
+        | MeshContactPairs
+        | MeshSplitPlane
+        | MeshOrthogonalUnion
+        | MeshOrthogonalDifference
+        | MeshOrthogonalIntersection
+        | MeshExactContactPairs
+        | MeshBoundaryLoops
+        | MeshIslands
+        | MeshTopologyStats => crate::mesh_fabrication::run_item(kind, a, cancel),
         MeshVertexNeighbours | MeshVertexFacets | MeshEdgeFacets | MeshFacetNeighbours => {
             crate::mesh_topology_queries::run(kind, a, cancel)
-        }
-        MeshBoundaryLoops | MeshIslands | MeshTopologyStats => {
-            crate::mesh_fabrication::run_item(kind, a, cancel)
         }
         MeshConstruct | Loft | Merge | Flatten | Graft | Output | Reroute | Script | Cluster
         | ListItem | ListLength | ReverseList | SortList | CullPattern | ShiftList | ConcatList
