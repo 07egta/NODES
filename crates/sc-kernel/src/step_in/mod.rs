@@ -624,10 +624,10 @@ impl Reader {
         if matches!(e.name(), "CARTESIAN_TRANSFORMATION_OPERATOR_3D" | "CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM") {
             let p = e.params();
             let o = geom::point(&cx, p.get(4).and_then(Param::as_ref_id).ok_or("transformation without origin")?)?;
-            let direction = |i: usize, fallback: mt::Vector3| -> R<mt::Vector3> {
+            let direction = |i: usize| -> R<Option<mt::Vector3>> {
                 match p.get(i) {
-                    None | Some(Param::Null) => Ok(fallback),
-                    Some(Param::Ref(id)) => geom::direction(&cx, *id),
+                    None | Some(Param::Null) => Ok(None),
+                    Some(Param::Ref(id)) => geom::direction(&cx, *id).map(Some),
                     _ => Err("invalid transformation direction".into()),
                 }
             };
@@ -639,12 +639,8 @@ impl Reader {
             };
             let sx = scale(5, 1.0)?;
             let (sy, sz) = (scale(7, sx)?, scale(8, sx)?);
-            let m = mt::Matrix4::from_cols(
-                (direction(2, mt::Vector3::unit_x())? * sx).extend(0.0),
-                (direction(3, mt::Vector3::unit_y())? * sy).extend(0.0),
-                (direction(6, mt::Vector3::unit_z())? * sz).extend(0.0),
-                o.to_homogeneous(),
-            );
+            let (x, y, z) = geom::transformation_basis(direction(2)?, direction(3)?, direction(6)?)?;
+            let m = mt::Matrix4::from_cols((x * sx).extend(0.0), (y * sy).extend(0.0), (z * sz).extend(0.0), o.to_homogeneous());
             if !to_array(&m).iter().flatten().all(|x| x.is_finite()) {
                 return Err("invalid transformation scale".into());
             }
