@@ -458,6 +458,15 @@ pub fn run_list(
             if first.is_empty() {
                 return Ok(Vec::new());
             }
+            for (index, entry) in second.iter().enumerate() {
+                cancelled(stop)?;
+                if entry.number()?.fract() != 0. {
+                    return Err(format!(
+                        "パターンの {} 番目には整数を指定してください。",
+                        index + 1
+                    ));
+                }
+            }
             let pattern = pattern_numbers(second)?;
             let output = setting(lists, 2)?.round() as i64;
             let mut out = Vec::new();
