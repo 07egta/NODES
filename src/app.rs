@@ -1166,6 +1166,13 @@ impl NodesApp {
                     Err(e) => self.notify(e, true),
                 }
             }
+            PartAction::AddLoop(def_id) => {
+                let at = self.canvas.center_for_add(&self.project);
+                match cluster::instantiate_loop(&mut self.project.graph, def_id, at) {
+                    Ok(id) => self.canvas.select_only(id),
+                    Err(e) => self.notify(e, true),
+                }
+            }
             PartAction::Export(def_id) => {
                 let name = self
                     .project
@@ -2781,7 +2788,7 @@ impl NodesApp {
                 ));
             }
         }
-        if node.kind == NodeKind::Cluster
+        if crate::cluster::is_definition_node(node.kind)
             && let Some(action) = crate::script_ui::cluster_panel(ui, &mut self.project.graph, id)
         {
             self.part_action(action);
@@ -4244,7 +4251,7 @@ fn batch_parameter_state(
     kind: NodeKind,
     key: &str,
 ) -> Option<(f64, bool)> {
-    if selected.len() < 2 || kind == NodeKind::Cluster {
+    if selected.len() < 2 || crate::cluster::is_definition_node(kind) {
         return None;
     }
     let spec = kind.spec().inputs.iter().find(|input| input.key == key)?;

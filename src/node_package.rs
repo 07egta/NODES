@@ -117,7 +117,8 @@ fn validate_part(bytes: &[u8]) -> Result<PartFile, String> {
     // must be in the reviewed Graph API policy and have no text/script payload.
     for def in &part.clusters {
         for node in &def.graph.nodes {
-            if (node.kind != NodeKind::Cluster && !crate::graph_api::permitted(node.kind))
+            if (!crate::cluster::is_definition_node(node.kind)
+                && !crate::graph_api::permitted(node.kind))
                 || !node.script.is_empty()
             {
                 return Err(format!(
