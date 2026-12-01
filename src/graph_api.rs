@@ -106,6 +106,7 @@ pub fn permitted(kind: NodeKind) -> bool {
             | MeshConstruct
             | MeshSelfContact
             | MeshThicknessSample
+            | MeshMinThickness
             | MeshBedFit
             | MeshCompact
             | MeshNonManifold

@@ -1017,6 +1017,8 @@ pub enum NodeKind {
     SurfacePrincipalLines,
     SurfaceNormalCurvature,
     SurfaceUvCondition,
+    // Minimum wall thickness colour check (per-face classes), appended.
+    MeshMinThickness,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1336,6 +1338,7 @@ impl NodeKind {
             Self::SurfaceNormalCurvature,
             Self::SurfaceUvCondition,
             Self::SurfaceInsertKnot,
+            Self::MeshMinThickness,
             Self::ArcCurve,
             Self::Polyline,
             Self::SmoothCurve,
@@ -2511,7 +2514,8 @@ impl NodeKind {
             | Self::MeshExactContactPairs
             | Self::MeshBoundaryLoops
             | Self::MeshIslands
-            | Self::MeshTopologyStats => crate::mesh_fabrication::spec(self),
+            | Self::MeshTopologyStats
+            | Self::MeshMinThickness => crate::mesh_fabrication::spec(self),
             other if crate::implicit_fields::is_kind(other) => crate::implicit_fields::spec(other),
             other if crate::implicit::is_kind(other) => crate::implicit::spec(other),
             Self::MeshVertexNeighbours
