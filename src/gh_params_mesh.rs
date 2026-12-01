@@ -360,7 +360,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::MeshAngleDefect => node_spec!(
             "頂点の角度の不足",
             "立体",
-            "頂点ごとに、まわりの角の合計が平らな場合 (内側は 360 度、縁は 180 度) からどれだけ足りないかをラジアンで渡します。尖った所ほど大きく、離散的なガウス曲率に当たります。",
+            "頂点ごとに、まわりの角の合計が平らな場合 (内側は 360 度、縁は 180 度) からどれだけ足りないかをラジアンで渡します。尖った所ほど大きく、離散的なガウス曲率に当たります。非多様体や重複面はエラーです。",
             "angle defect gaussian curvature discrete mesh vertex 角度 不足 曲率 頂点",
             DataType::Number,
             [g("mesh", "メッシュ", DataType::Mesh)]
@@ -1357,6 +1357,20 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             let mesh = mesh_ref(a)?;
             if mesh.vertices.len() > MAX_ITEMS {
                 return Err("頂点が多すぎます。16384 個までです。".into());
+            }
+            checked_mesh(mesh, MAX_FACES)?;
+            // A bow-tie vertex can have no edge with more than two faces.
+            // Its disconnected fans don't have a single 180°/360° angle budget.
+            let topology = crate::mesh_fabrication::audit_topology(
+                mesh.vertices.len(),
+                &mesh.triangles,
+                stop,
+            )?;
+            if topology.non_manifold_vertices != 0
+                || topology.non_manifold_edges != 0
+                || topology.duplicate_faces != 0
+            {
+                return Err("角度不足には、重複面のない多様体メッシュが必要です。".into());
             }
             let map = edge_map(mesh, stop)?;
             let count = mesh.vertices.len();
