@@ -3,7 +3,7 @@
 //! so the ranking and persistence rules can be unit tested on their own.
 
 use crate::theme;
-use nodes::model::{DataType, NodeKind};
+use nodes::model::{DataType, Graph, NodeId, NodeKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -394,6 +394,32 @@ impl SearchQuery {
 /// Total match score of a query for one node, or None if any token fails.
 pub fn query_score(kind: NodeKind, query: &str) -> Option<i32> {
     SearchQuery::new(query).score(kind)
+}
+
+/// Nodes of the open work that match a find query, in node order. A node matches
+/// by its name, or (for text queries) by its kind label, search aliases and keywords.
+/// A numeric query also matches any node whose stored setting equals that number.
+pub fn find_in_graph(graph: &Graph, query: &str) -> Vec<NodeId> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let needle = normalize(query);
+    let number = query.parse::<f64>().ok().filter(|v| v.is_finite());
+    graph
+        .nodes
+        .iter()
+        .filter(|node| {
+            let by_name = normalize(&node.name).contains(&needle);
+            let by_number =
+                number.is_some_and(|v| node.params.values().any(|p| (p - v).abs() < 1e-9));
+            let by_kind = number.is_none()
+                && (normalize(node.kind.spec().label).contains(&needle)
+                    || query_score(node.kind, query).is_some());
+            by_name || by_number || by_kind
+        })
+        .map(|node| node.id)
+        .collect()
 }
 
 /// True when some input of `kind` accepts a value of type `source`.
@@ -799,6 +825,10 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+Shift+K", "選択した1ノードにつなげて追加"),
     ("Ctrl+PageUp / PageDown", "前 / 次のノードを選択"),
     (
+        "Ctrl+F",
+        "作品の中のノードを名前・数値・種類で検索（Enter で次へ）",
+    ),
+    (
         "Space を押して離す",
         "キャンバス上でノードを検索して追加（Space+ドラッグは移動）",
     ),
@@ -831,6 +861,24 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_in_graph_matches_name_kind_and_numbers_in_node_order() {
+        let mut graph = Graph::default();
+        let number = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let reroute = graph.add(NodeKind::Reroute, [10., 0.]).unwrap();
+        graph
+            .node_mut(number)
+            .unwrap()
+            .params
+            .insert("value".into(), 12.5);
+        graph.node_mut(reroute).unwrap().name = "境界線".into();
+        assert!(find_in_graph(&graph, "   ").is_empty());
+        assert_eq!(find_in_graph(&graph, "12.5"), vec![number]);
+        assert_eq!(find_in_graph(&graph, "境界"), vec![reroute]);
+        assert_eq!(find_in_graph(&graph, "中継"), vec![reroute]);
+        assert!(find_in_graph(&graph, "存在しない語ゼロ").is_empty());
+    }
 
     #[test]
     fn settings_snapshot_reads_each_key_like_a_fresh_file_read() {

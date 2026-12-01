@@ -266,6 +266,12 @@ pub struct NodesApp {
     palette_open: bool,
     palette_focus: bool,
     palette_position: [f32; 2],
+    /// 作品内検索 (Ctrl+F): open state, query, match cursor, focus and IME composition.
+    find_open: bool,
+    find_query: String,
+    find_cursor: usize,
+    find_focus: bool,
+    find_ime: bool,
     template_open: bool,
     help_open: bool,
     /// Advanced: G-code (vase mode) from the その他の書き出し menu.
@@ -430,6 +436,11 @@ impl NodesApp {
             library_purpose: None,
             palette_open: false,
             palette_focus: false,
+            find_open: false,
+            find_query: String::new(),
+            find_cursor: 0,
+            find_focus: false,
+            find_ime: false,
             palette_position: [0., 0.],
             template_open: false,
             help_open: false,
@@ -1535,6 +1546,11 @@ impl NodesApp {
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
             self.open_dialog(ctx);
+        }
+        // Finds nodes already in the work; Tab / Ctrl+K still add new nodes.
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+            self.find_open = true;
+            self.find_focus = true;
         }
         if !wants {
             if ctx.input_mut(|i| {
@@ -3170,6 +3186,107 @@ impl NodesApp {
                 }
             });
     }
+    /// 作品内検索 (Ctrl+F). Finds nodes of the open work and frames them; it never adds
+    /// a node. Enter / ↓ moves to the next match, Shift+Enter / ↑ to the previous one,
+    /// and Esc closes it. Keys are ignored while an IME composition is in progress.
+    fn find_window(&mut self, ctx: &egui::Context) {
+        if !self.find_open {
+            self.find_ime = false;
+            return;
+        }
+        let mut ime_event = false;
+        ctx.input(|i| {
+            for event in &i.events {
+                if let egui::Event::Ime(event) = event {
+                    ime_event = true;
+                    match event {
+                        egui::ImeEvent::Preedit(text) => self.find_ime = !text.is_empty(),
+                        egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled => {
+                            self.find_ime = false
+                        }
+                        egui::ImeEvent::Enabled => {}
+                    }
+                }
+            }
+        });
+        let composing = ime_event || self.find_ime;
+        let shift_enter = !composing
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter));
+        let enter =
+            !composing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let down = !composing
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+        let up = !composing
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+        let escape = !composing
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let mut open = true;
+        let mut goto = None;
+        egui::Window::new("作品内を検索")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(300.)
+            .anchor(egui::Align2::RIGHT_TOP, [-16., 56.])
+            .show(ctx, |ui| {
+                ui.set_width(300.);
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.find_query)
+                        .id(egui::Id::new("graph_find_query"))
+                        .hint_text("名前・数値・種類で探す")
+                        .char_limit(160)
+                        .desired_width(f32::INFINITY),
+                );
+                if self.find_focus {
+                    r.request_focus();
+                    self.find_focus = false;
+                }
+                // Matches are read after the edit so that this frame shows the new query.
+                let matches = ui_polish::find_in_graph(&self.project.graph, &self.find_query);
+                let count = matches.len();
+                let mut moved = false;
+                if r.changed() {
+                    self.find_cursor = 0;
+                    moved = true;
+                } else if count > 0 {
+                    if enter || down {
+                        self.find_cursor = (self.find_cursor + 1) % count;
+                        moved = true;
+                    }
+                    if shift_enter || up {
+                        self.find_cursor = (self.find_cursor + count - 1) % count;
+                        moved = true;
+                    }
+                }
+                self.find_cursor = self.find_cursor.min(count.saturating_sub(1));
+                if moved {
+                    goto = matches.get(self.find_cursor).copied();
+                }
+                if self.find_query.trim().is_empty() {
+                    ui.label(theme::small(
+                        "Enter で次へ · Shift+Enter で前へ · Esc で閉じる",
+                    ));
+                } else if count == 0 {
+                    ui.colored_label(theme::error(), "一致するノードはありません。");
+                } else {
+                    ui.label(theme::small(format!(
+                        "{} 件 · {} / {}",
+                        count,
+                        self.find_cursor + 1,
+                        count
+                    )));
+                }
+            });
+        if let Some(id) = goto {
+            self.canvas.select_only(id);
+            self.canvas.fit_selection_requested = true;
+            self.focus_mode = false;
+            self.show_workspace = true;
+        }
+        if !open || escape {
+            self.find_open = false;
+        }
+    }
     /// Node search popup (Tab / Ctrl+K / double-click / a wire dropped on empty canvas).
     /// Fuzzy ranking, recently used nodes first, ↑ ↓ to move and Enter to add.
     fn palette(&mut self, ctx: &egui::Context) {
@@ -3766,6 +3883,7 @@ impl eframe::App for NodesApp {
         }
         self.center_panel(ctx);
         self.palette(ctx);
+        self.find_window(ctx);
         self.persist_shelf_lists();
         if self.screenshot.is_none()
             && let Err(e) = self.shelf.persist_usage()
