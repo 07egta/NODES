@@ -262,10 +262,19 @@ pub fn signed_volume(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<f64, String> {
     if m.triangles.is_empty() || !r.closed_oriented() {
         return Err("体積には閉じた一貫したメッシュが必要です。".into());
     }
-    let origin = m.vertices[0];
+    // A shared world origin produces cancellation between distant shells, and
+    // an unused vertex must not choose the origin. After the manifold audit,
+    // vertex-connected components and surface shells are the same here.
+    let mut shells: Vec<usize> = (0..m.vertices.len()).collect();
+    for (i, &[a, b, c]) in m.triangles.iter().enumerate() {
+        tick(i, stop)?;
+        union(&mut shells, a as usize, b as usize);
+        union(&mut shells, a as usize, c as usize);
+    }
     let (mut sum, mut correction) = (0., 0.);
     for (i, t) in m.triangles.iter().enumerate() {
         tick(i, stop)?;
+        let origin = m.vertices[root(&mut shells, t[0] as usize)];
         let [a, b, c] = t.map(|v| sub(m.vertices[v as usize], origin));
         let x = dot(a, cross(b, c)) / 6. - correction;
         let next = sum + x;
