@@ -445,7 +445,9 @@ impl Seg2 {
     /// The segment split at parameter `t` in (0, 1) (same kind, exact; conic halves are
     /// re-normalised so their end weights stay 1).
     pub fn split_at(&self, t: f64) -> (Seg2, Seg2) {
-        let t = t.clamp(1e-9, 1.0 - 1e-9);
+        // A valid interior parameter can be near an end of a long edge and
+        // still cut off a distinguishable piece. Only guard invalid inputs.
+        let t = if 0.0 < t && t < 1.0 { t } else { t.clamp(1e-9, 1.0 - 1e-9) };
         match *self {
             Seg2::Line { a, b } => {
                 let m = a.lerp(b, t);
