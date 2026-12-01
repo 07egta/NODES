@@ -671,6 +671,11 @@ fn value_to_dynamic(value: &Value) -> Dynamic {
         Value::Surface(_) | Value::Solid(_) | Value::Brep(_) | Value::Cage(_) | Value::Gcode(_) => {
             Dynamic::UNIT
         } // rejected before conversion
+        // A path is given to scripts as its list of indices; null as the unit value.
+        Value::Path(p) => {
+            Dynamic::from_array(p.iter().map(|n| Dynamic::from(f64::from(*n))).collect())
+        }
+        Value::Null => Dynamic::UNIT,
         // A curve is given to scripts as a list of points (open/closed is not kept).
         Value::Curve(c) => {
             Dynamic::from_array(c.points.iter().map(|p| Dynamic::from(SPoint(*p))).collect())

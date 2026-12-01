@@ -316,6 +316,8 @@ fn type_hint(kind: DataType) -> &'static str {
         DataType::Brep => "厳密な B-rep（NURBS 面の立体・面）",
         DataType::Cage => "SubD / T-spline の制御ケージ",
         DataType::Gcode => "Gコード（機種・設定・経路）",
+        DataType::Path => "データツリーの枝のパス（番号の並び）",
+        DataType::Null => "値がないこと（空の枝とは別）",
     }
 }
 
