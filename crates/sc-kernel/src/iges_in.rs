@@ -51,7 +51,11 @@ fn unit(a: V3) -> Option<V3> {
 struct Xf([[f64; 4]; 3]);
 
 impl Xf {
-    const ID: Xf = Xf([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+    const ID: Xf = Xf([
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ]);
     fn point(&self, p: V3) -> V3 {
         let m = &self.0;
         [0, 1, 2].map(|i| m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2] + m[i][3])
@@ -66,7 +70,8 @@ impl Xf {
         let mut m = [[0.0; 4]; 3];
         for i in 0..3 {
             for j in 0..4 {
-                m[i][j] = (0..3).map(|k| a[i][k] * b[k][j]).sum::<f64>() + if j == 3 { a[i][3] } else { 0.0 };
+                m[i][j] = (0..3).map(|k| a[i][k] * b[k][j]).sum::<f64>()
+                    + if j == 3 { a[i][3] } else { 0.0 };
             }
         }
         Xf(m)
@@ -74,7 +79,8 @@ impl Xf {
     /// Scale of lengths (cube root of the determinant's size).
     fn scale(&self) -> f64 {
         let m = &self.0;
-        let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
             + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
         det.abs().cbrt()
     }
@@ -122,11 +128,17 @@ fn tokens(s: &str, delim: char, rdelim: char) -> Vec<String> {
             i += 1;
             continue;
         }
-        if (c == 'H' || c == 'h') && !cur.trim().is_empty() && cur.trim().chars().all(|d| d.is_ascii_digit()) {
+        if (c == 'H' || c == 'h')
+            && !cur.trim().is_empty()
+            && cur.trim().chars().all(|d| d.is_ascii_digit())
+        {
             let n: usize = cur.trim().parse().unwrap_or(0).min(chars.len());
             let start = i + 1;
             let end = (start + n).min(chars.len());
-            cur = chars.get(start..end).map(|x| x.iter().collect::<String>()).unwrap_or_default();
+            cur = chars
+                .get(start..end)
+                .map(|x| x.iter().collect::<String>())
+                .unwrap_or_default();
             out.push(cur.clone());
             cur.clear();
             i = end;
@@ -164,7 +176,11 @@ fn int(s: &str) -> Option<i64> {
     if t.is_empty() {
         return Some(0);
     }
-    t.parse::<i64>().ok().or_else(|| num(t).filter(|x| x.fract() == 0.0 && x.abs() < 1e15).map(|x| x as i64))
+    t.parse::<i64>().ok().or_else(|| {
+        num(t)
+            .filter(|x| x.fract() == 0.0 && x.abs() < 1e15)
+            .map(|x| x as i64)
+    })
 }
 
 fn parse(text: &str) -> R<Iges> {
@@ -181,7 +197,12 @@ fn parse(text: &str) -> R<Iges> {
             continue;
         }
         let sect = chars[72];
-        let body = |a: usize, b: usize| chars.get(a..b.min(chars.len())).map(|x| x.iter().collect::<String>()).unwrap_or_default();
+        let body = |a: usize, b: usize| {
+            chars
+                .get(a..b.min(chars.len()))
+                .map(|x| x.iter().collect::<String>())
+                .unwrap_or_default()
+        };
         match sect {
             'S' => {}
             'G' => g.push_str(&body(0, 72)),
@@ -216,7 +237,10 @@ fn parse(text: &str) -> R<Iges> {
     if gc.get(pos) == Some(&delim) {
         pos += 1;
     }
-    let rest: String = gc.get(pos..).map(|x| x.iter().collect()).unwrap_or_default();
+    let rest: String = gc
+        .get(pos..)
+        .map(|x| x.iter().collect())
+        .unwrap_or_default();
     let gf = tokens(&rest, delim, rdelim);
     // Field k (1-based) is gf[k - 3].
     let field = |k: usize| gf.get(k.wrapping_sub(3)).map(String::as_str).unwrap_or("");
@@ -283,7 +307,13 @@ fn parse(text: &str) -> R<Iges> {
     if des.is_empty() {
         return Err("the file has no entities".into());
     }
-    Ok(Iges { des, params, unit, resolution, native_system: field(5).trim().to_string() })
+    Ok(Iges {
+        des,
+        params,
+        unit,
+        resolution,
+        native_system: field(5).trim().to_string(),
+    })
 }
 
 /// A model curve segment ready for an edge: STEP curve id, its end points, points a quarter and
@@ -302,10 +332,25 @@ struct Seg {
 
 impl Seg {
     fn along(curve: u64, f: impl Fn(f64) -> V3) -> Seg {
-        Seg { curve, a: f(0.0), b: f(1.0), q: f(0.25), q3: f(0.75), mid: f(0.5), rev: false }
+        Seg {
+            curve,
+            a: f(0.0),
+            b: f(1.0),
+            q: f(0.25),
+            q3: f(0.75),
+            mid: f(0.5),
+            rev: false,
+        }
     }
     fn reversed(self) -> Seg {
-        Seg { a: self.b, b: self.a, q: self.q3, q3: self.q, rev: !self.rev, ..self }
+        Seg {
+            a: self.b,
+            b: self.a,
+            q: self.q3,
+            q3: self.q,
+            rev: !self.rev,
+            ..self
+        }
     }
 }
 
@@ -320,10 +365,20 @@ impl Out {
         self.lines.len() as u64
     }
     fn point(&mut self, p: V3) -> u64 {
-        self.add(format!("CARTESIAN_POINT('',({},{},{}))", r(p[0]), r(p[1]), r(p[2])))
+        self.add(format!(
+            "CARTESIAN_POINT('',({},{},{}))",
+            r(p[0]),
+            r(p[1]),
+            r(p[2])
+        ))
     }
     fn dir(&mut self, d: V3) -> u64 {
-        self.add(format!("DIRECTION('',({},{},{}))", r(d[0]), r(d[1]), r(d[2])))
+        self.add(format!(
+            "DIRECTION('',({},{},{}))",
+            r(d[0]),
+            r(d[1]),
+            r(d[2])
+        ))
     }
     fn placement(&mut self, o: V3, z: V3, x: V3) -> u64 {
         let (a, b, c) = (self.point(o), self.dir(z), self.dir(x));
@@ -333,12 +388,20 @@ impl Out {
 
 fn r(x: f64) -> String {
     let s = format!("{x:?}");
-    if s.contains('.') || s.contains('e') || s.contains('E') { s.replace('e', "E") } else { format!("{s}.") }
+    if s.contains('.') || s.contains('e') || s.contains('E') {
+        s.replace('e', "E")
+    } else {
+        format!("{s}.")
+    }
 }
 
 /// Any direction square to `z`.
 fn perp(z: V3) -> V3 {
-    let a = if z[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let a = if z[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
     unit(sub(a, mul(z, dot(a, z)))).unwrap_or([1.0, 0.0, 0.0])
 }
 
@@ -367,11 +430,16 @@ impl Nurbs {
         while k + 1 < n && self.knots[k + 1] <= t {
             k += 1;
         }
-        let mut d: Vec<[f64; 4]> = (0..=p).map(|j| self.pts[(k + j).saturating_sub(p).min(n - 1)]).collect();
+        let mut d: Vec<[f64; 4]> = (0..=p)
+            .map(|j| self.pts[(k + j).saturating_sub(p).min(n - 1)])
+            .collect();
         for rr in 1..=p {
             for j in (rr..=p).rev() {
                 let i = k + j - p;
-                let (a0, a1) = (self.knots[i], self.knots[(i + p + 1 - rr).min(self.knots.len() - 1)]);
+                let (a0, a1) = (
+                    self.knots[i],
+                    self.knots[(i + p + 1 - rr).min(self.knots.len() - 1)],
+                );
                 let alpha = if a1 > a0 { (t - a0) / (a1 - a0) } else { 0.0 };
                 let (x, y) = (d[j - 1], d[j]);
                 d[j] = [0, 1, 2, 3].map(|c| (1.0 - alpha) * x[c] + alpha * y[c]);
@@ -380,7 +448,10 @@ impl Nurbs {
         d.get(p).copied()
     }
     fn range(&self) -> (f64, f64) {
-        (self.knots.get(self.deg).copied().unwrap_or(0.0), self.knots.get(self.pts.len()).copied().unwrap_or(0.0))
+        (
+            self.knots.get(self.deg).copied().unwrap_or(0.0),
+            self.knots.get(self.pts.len()).copied().unwrap_or(0.0),
+        )
     }
 }
 
@@ -401,7 +472,8 @@ impl Arc {
         let pieces = (sweep / std::f64::consts::FRAC_PI_2).ceil().clamp(1.0, 8.0) as usize;
         let step = sweep / pieces as f64;
         let w = (step / 2.0).cos();
-        let on = |t: f64, k: f64| x.point([self.c[0] + k * t.cos(), self.c[1] + k * t.sin(), self.c[2]]);
+        let on =
+            |t: f64, k: f64| x.point([self.c[0] + k * t.cos(), self.c[1] + k * t.sin(), self.c[2]]);
         let mut pts = Vec::with_capacity(2 * pieces + 1);
         let mut knots = vec![0.0; 3];
         for i in 0..pieces {
@@ -454,18 +526,31 @@ impl<'a> Tr<'a> {
     }
     fn de(&self, seq: i64) -> R<&'a De> {
         let f = self.f;
-        usize::try_from(seq).ok().and_then(|s| f.des.get(&s)).ok_or_else(|| format!("missing entity {seq}"))
+        usize::try_from(seq)
+            .ok()
+            .and_then(|s| f.des.get(&s))
+            .ok_or_else(|| format!("missing entity {seq}"))
     }
     fn p(&self, seq: i64) -> R<&'a [String]> {
         let f = self.f;
-        usize::try_from(seq).ok().and_then(|s| f.params.get(&s)).map(Vec::as_slice).ok_or_else(|| format!("missing parameters of entity {seq}"))
+        usize::try_from(seq)
+            .ok()
+            .and_then(|s| f.params.get(&s))
+            .map(Vec::as_slice)
+            .ok_or_else(|| format!("missing parameters of entity {seq}"))
     }
     /// Field `i` of an entity (field 0 is the entity type).
     fn n(&self, seq: i64, i: usize) -> R<f64> {
-        self.p(seq)?.get(i).and_then(|s| num(s)).ok_or_else(|| format!("entity {seq}: bad number in field {i}"))
+        self.p(seq)?
+            .get(i)
+            .and_then(|s| num(s))
+            .ok_or_else(|| format!("entity {seq}: bad number in field {i}"))
     }
     fn i(&self, seq: i64, i: usize) -> R<i64> {
-        self.p(seq)?.get(i).and_then(|s| int(s)).ok_or_else(|| format!("entity {seq}: bad integer in field {i}"))
+        self.p(seq)?
+            .get(i)
+            .and_then(|s| int(s))
+            .ok_or_else(|| format!("entity {seq}: bad integer in field {i}"))
     }
     /// The entity's own transformation (its chain), in millimetres.
     fn own_xf(&self, seq: i64, depth: usize) -> R<Xf> {
@@ -497,7 +582,11 @@ impl<'a> Tr<'a> {
         self.pt_in(seq, i, self.f.unit)
     }
     fn pt_in(&self, seq: i64, i: usize, u: f64) -> R<V3> {
-        Ok([self.n(seq, i)? * u, self.n(seq, i + 1)? * u, self.n(seq, i + 2)? * u])
+        Ok([
+            self.n(seq, i)? * u,
+            self.n(seq, i + 1)? * u,
+            self.n(seq, i + 2)? * u,
+        ])
     }
     /// A point entity (116) or direction (123), placed.
     fn point_entity(&self, seq: i64, xf: &Xf) -> R<V3> {
@@ -506,7 +595,8 @@ impl<'a> Tr<'a> {
     }
     fn dir_entity(&self, seq: i64, xf: &Xf) -> R<V3> {
         let x = xf.then(&self.own_xf(seq, 0)?);
-        unit(x.dir([self.n(seq, 1)?, self.n(seq, 2)?, self.n(seq, 3)?])).ok_or_else(|| format!("entity {seq}: zero direction"))
+        unit(x.dir([self.n(seq, 1)?, self.n(seq, 2)?, self.n(seq, 3)?]))
+            .ok_or_else(|| format!("entity {seq}: zero direction"))
     }
 
     /// Curve segments of a model-space curve entity (composite curves give several).
@@ -526,21 +616,80 @@ impl<'a> Tr<'a> {
         Ok(out)
     }
 
+    fn line_segment(&mut self, a: V3, b: V3) -> R<Option<Seg>> {
+        let delta = sub(b, a);
+        let len = norm(delta);
+        if !(len > 0.0) {
+            return Ok(None);
+        }
+        let (pa, d) = (self.o.point(a), unit(delta).ok_or("zero-length line")?);
+        let dd = self.o.dir(d);
+        let v = self.o.add(format!("VECTOR('',#{dd},{})", r(len)));
+        let c = self.o.add(format!("LINE('',#{pa},#{v})"));
+        Ok(Some(Seg::along(c, |t| add(a, mul(delta, t)))))
+    }
+
+    /// Model-space IGES linear paths: form 11 uses a shared Z, form 12 XYZ tuples.
+    fn linear_path(&mut self, seq: i64, form: i64, x: &Xf) -> R<Vec<Seg>> {
+        let (stride, start, z) = match (form, self.i(seq, 1)?) {
+            (11, 1) => (2, 4, self.n(seq, 3)? * self.f.unit),
+            (12, 2) => (3, 3, 0.0),
+            _ => return Err(format!("entity {seq}: invalid linear path interpretation")),
+        };
+        let n = usize::try_from(self.i(seq, 2)?)
+            .ok()
+            .filter(|n| (2..=MAX_LIST).contains(n))
+            .ok_or_else(|| format!("entity {seq}: invalid linear path point count"))?;
+        if self.p(seq)?.len() < start + stride * n {
+            return Err(format!("entity {seq}: truncated linear path"));
+        }
+        // Charge the attempted segments, including coincident pairs and a
+        // partially decoded path, against the shared document work budget.
+        self.curve_work = self.curve_work.saturating_add(n - 1);
+        if self.curve_work > MAX_CURVE_WORK {
+            return Err("a curve has too many segments".into());
+        }
+        let point = |this: &Self, n: usize| -> R<V3> {
+            let i = start + stride * n;
+            let p = if stride == 2 {
+                [
+                    this.n(seq, i)? * this.f.unit,
+                    this.n(seq, i + 1)? * this.f.unit,
+                    z,
+                ]
+            } else {
+                this.pt(seq, i)?
+            };
+            Ok(x.point(p))
+        };
+        let mut a = point(self, 0)?;
+        let mut segments = Vec::new();
+        let watch = crate::watch::current();
+        for i in 1..n {
+            if i % 4096 == 0 && watch.as_ref().is_some_and(|w| w.cancelled()) {
+                return Err("IGES import cancelled".into());
+            }
+            let b = point(self, i)?;
+            if let Some(seg) = self.line_segment(a, b)? {
+                segments.push(seg);
+            }
+            a = b;
+        }
+        // The outer curve wrapper counts these emitted segments itself.
+        // Only the work not represented by an emitted segment stays charged here.
+        self.curve_work -= segments.len();
+        Ok(segments)
+    }
+
     fn curve_parts(&mut self, seq: i64, xf: &Xf, depth: usize) -> R<Vec<Seg>> {
         let de = self.de(seq)?;
         let x = xf.then(&self.own_xf(seq, 0)?);
         match de.typ {
             110 => {
                 let (a, b) = (x.point(self.pt(seq, 1)?), x.point(self.pt(seq, 4)?));
-                if !(norm(sub(b, a)) > 0.0) {
-                    return Ok(Vec::new());
-                }
-                let (pa, d) = (self.o.point(a), unit(sub(b, a)).ok_or("zero-length line")?);
-                let dd = self.o.dir(d);
-                let v = self.o.add(format!("VECTOR('',#{dd},{})", r(norm(sub(b, a)))));
-                let c = self.o.add(format!("LINE('',#{pa},#{v})"));
-                Ok(vec![Seg::along(c, |t| add(a, mul(sub(b, a), t)))])
+                Ok(self.line_segment(a, b)?.into_iter().collect())
             }
+            106 if matches!(de.form, 11 | 12) => self.linear_path(seq, de.form, &x),
             100 => {
                 let Arc { c, rad, a0, a1 } = self.arc(seq)?;
                 let zt = c[2];
@@ -548,7 +697,9 @@ impl<'a> Tr<'a> {
                 let z = unit(x.dir([0.0, 0.0, 1.0])).ok_or("degenerate arc frame")?;
                 let xa = unit(x.dir([1.0, 0.0, 0.0])).ok_or("degenerate arc frame")?;
                 let ax = self.o.placement(x.point(c), z, xa);
-                let cid = self.o.add(format!("CIRCLE('',#{ax},{})", r(rad * x.scale())));
+                let cid = self
+                    .o
+                    .add(format!("CIRCLE('',#{ax},{})", r(rad * x.scale())));
                 Ok(vec![Seg::along(cid, |t| at(a0 + (a1 - a0) * t))])
             }
             102 => {
@@ -574,17 +725,32 @@ impl<'a> Tr<'a> {
                 let nb = self.nurbs_curve(seq, &x)?;
                 let (t0, t1) = nb.range();
                 for k in 0..=4 {
-                    nb.eval(t0 + (t1 - t0) * k as f64 / 4.0).ok_or_else(|| format!("entity {seq}: B-spline cannot be evaluated"))?;
+                    nb.eval(t0 + (t1 - t0) * k as f64 / 4.0)
+                        .ok_or_else(|| format!("entity {seq}: B-spline cannot be evaluated"))?;
                 }
                 let c = self.write_nurbs_curve(&nb);
-                Ok(vec![Seg::along(c, |t| nb.eval(t0 + (t1 - t0) * t).unwrap_or([0.0; 3]))])
+                Ok(vec![Seg::along(c, |t| {
+                    nb.eval(t0 + (t1 - t0) * t).unwrap_or([0.0; 3])
+                })])
             }
             104 => {
                 // Ellipse (form 1) in canonical position: A x² + C y² + F = 0.
                 let u = self.f.unit;
-                let (a, b, c, d, e, f) = (self.n(seq, 1)?, self.n(seq, 2)?, self.n(seq, 3)?, self.n(seq, 4)?, self.n(seq, 5)?, self.n(seq, 6)?);
+                let (a, b, c, d, e, f) = (
+                    self.n(seq, 1)?,
+                    self.n(seq, 2)?,
+                    self.n(seq, 3)?,
+                    self.n(seq, 4)?,
+                    self.n(seq, 5)?,
+                    self.n(seq, 6)?,
+                );
                 let zt = self.n(seq, 7)? * u;
-                if de.form != 1 || b.abs() > 1e-12 || d.abs() > 1e-12 || e.abs() > 1e-12 || !(a * f < 0.0 && c * f < 0.0) {
+                if de.form != 1
+                    || b.abs() > 1e-12
+                    || d.abs() > 1e-12
+                    || e.abs() > 1e-12
+                    || !(a * f < 0.0 && c * f < 0.0)
+                {
                     return Err(format!("entity {seq}: only canonical ellipses are read"));
                 }
                 let (ra, rb) = ((-f / a).sqrt() * u, (-f / c).sqrt() * u);
@@ -603,7 +769,8 @@ impl<'a> Tr<'a> {
                 let cid = if (ra - rb).abs() < 1e-12 * ra {
                     self.o.add(format!("CIRCLE('',#{ax},{})", r(ra * k)))
                 } else {
-                    self.o.add(format!("ELLIPSE('',#{ax},{},{})", r(ra * k), r(rb * k)))
+                    self.o
+                        .add(format!("ELLIPSE('',#{ax},{},{})", r(ra * k), r(rb * k)))
                 };
                 Ok(vec![Seg::along(cid, |t| at(t0 + (t1 - t0) * t))])
             }
@@ -649,17 +816,23 @@ impl<'a> Tr<'a> {
         if dot(n, d).abs() < 1e-7 && dot(off, n).abs() <= tol {
             let ax = self.o.placement(add(o, mul(d, h)), d, perp(d));
             if rho <= tol {
-                return Ok(self.o.add(format!("SPHERICAL_SURFACE('',#{ax},{})", r(rad))));
+                return Ok(self
+                    .o
+                    .add(format!("SPHERICAL_SURFACE('',#{ax},{})", r(rad))));
             }
             if rad < rho {
-                return Ok(self.o.add(format!("TOROIDAL_SURFACE('',#{ax},{},{})", r(rho), r(rad))));
+                return Ok(self
+                    .o
+                    .add(format!("TOROIDAL_SURFACE('',#{ax},{},{})", r(rho), r(rad))));
             }
         }
         let nb = arc.nurbs(&x);
         let curve = self.write_nurbs_curve(&nb);
         let (pa, dd) = (self.o.point(o), self.o.dir(d));
         let a1 = self.o.add(format!("AXIS1_PLACEMENT('',#{pa},#{dd})"));
-        Ok(self.o.add(format!("SURFACE_OF_REVOLUTION('',#{curve},#{a1})")))
+        Ok(self
+            .o
+            .add(format!("SURFACE_OF_REVOLUTION('',#{curve},#{a1})")))
     }
 
     fn nurbs_curve(&self, seq: i64, x: &Xf) -> R<Nurbs> {
@@ -727,11 +900,21 @@ impl<'a> Tr<'a> {
                 }
             }
         }
-        (ms.iter().map(|m| m.to_string()).collect::<Vec<_>>().join(","), ks.iter().map(|k| r(*k)).collect::<Vec<_>>().join(","))
+        (
+            ms.iter()
+                .map(|m| m.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+            ks.iter().map(|k| r(*k)).collect::<Vec<_>>().join(","),
+        )
     }
 
     fn write_nurbs_curve(&mut self, nb: &Nurbs) -> u64 {
-        let ids: Vec<String> = nb.pts.iter().map(|h| format!("#{}", self.o.point([h[0] / h[3], h[1] / h[3], h[2] / h[3]]))).collect();
+        let ids: Vec<String> = nb
+            .pts
+            .iter()
+            .map(|h| format!("#{}", self.o.point([h[0] / h[3], h[1] / h[3], h[2] / h[3]])))
+            .collect();
         let (ms, ks) = Self::knot_text(&nb.knots);
         let rational = nb.pts.iter().any(|h| (h[3] - 1.0).abs() > 1e-12);
         if rational {
@@ -765,8 +948,17 @@ impl<'a> Tr<'a> {
         let k = x.scale();
         match de.typ {
             128 => {
-                let (k1, k2, m1, m2) = (self.i(seq, 1)?, self.i(seq, 2)?, self.i(seq, 3)?, self.i(seq, 4)?);
-                if !(0..=4096).contains(&k1) || !(0..=4096).contains(&k2) || !(1..=32).contains(&m1) || !(1..=32).contains(&m2) {
+                let (k1, k2, m1, m2) = (
+                    self.i(seq, 1)?,
+                    self.i(seq, 2)?,
+                    self.i(seq, 3)?,
+                    self.i(seq, 4)?,
+                );
+                if !(0..=4096).contains(&k1)
+                    || !(0..=4096).contains(&k2)
+                    || !(1..=32).contains(&m1)
+                    || !(1..=32).contains(&m2)
+                {
                     return Err(format!("entity {seq}: bad B-spline surface size"));
                 }
                 let (k1, k2, m1, m2) = (k1 as usize, k2 as usize, m1 as usize, m2 as usize);
@@ -834,7 +1026,9 @@ impl<'a> Tr<'a> {
                 let o = self.point_entity(self.i(seq, 1)?, &x)?;
                 let z = self.dir_entity(self.i(seq, 2)?, &x)?;
                 let xd = match self.i(seq, 3) {
-                    Ok(p) if p > 0 && de.form == 1 => self.dir_entity(p, &x).unwrap_or_else(|_| perp(z)),
+                    Ok(p) if p > 0 && de.form == 1 => {
+                        self.dir_entity(p, &x).unwrap_or_else(|_| perp(z))
+                    }
                     _ => perp(z),
                 };
                 let ax = self.o.placement(o, z, xd);
@@ -844,41 +1038,59 @@ impl<'a> Tr<'a> {
                 let o = self.point_entity(self.i(seq, 1)?, &x)?;
                 let z = self.dir_entity(self.i(seq, 2)?, &x)?;
                 let rad = self.n(seq, 3)? * u * k;
-                let (angle, ref_field) = if de.typ == 194 { (self.n(seq, 4)?.to_radians(), 5) } else { (0.0, 4) };
+                let (angle, ref_field) = if de.typ == 194 {
+                    (self.n(seq, 4)?.to_radians(), 5)
+                } else {
+                    (0.0, 4)
+                };
                 let xd = match self.i(seq, ref_field) {
-                    Ok(p) if p > 0 && de.form == 1 => self.dir_entity(p, &x).unwrap_or_else(|_| perp(z)),
+                    Ok(p) if p > 0 && de.form == 1 => {
+                        self.dir_entity(p, &x).unwrap_or_else(|_| perp(z))
+                    }
                     _ => perp(z),
                 };
                 let ax = self.o.placement(o, z, xd);
                 Ok(if de.typ == 192 {
-                    self.o.add(format!("CYLINDRICAL_SURFACE('',#{ax},{})", r(rad)))
+                    self.o
+                        .add(format!("CYLINDRICAL_SURFACE('',#{ax},{})", r(rad)))
                 } else {
-                    self.o.add(format!("CONICAL_SURFACE('',#{ax},{},{})", r(rad), r(angle)))
+                    self.o
+                        .add(format!("CONICAL_SURFACE('',#{ax},{},{})", r(rad), r(angle)))
                 })
             }
             196 => {
                 let o = self.point_entity(self.i(seq, 1)?, &x)?;
                 let rad = self.n(seq, 2)? * u * k;
                 let (z, xd) = match (self.i(seq, 3), self.i(seq, 4)) {
-                    (Ok(a), Ok(b)) if a > 0 && b > 0 && de.form == 1 => (self.dir_entity(a, &x)?, self.dir_entity(b, &x)?),
+                    (Ok(a), Ok(b)) if a > 0 && b > 0 && de.form == 1 => {
+                        (self.dir_entity(a, &x)?, self.dir_entity(b, &x)?)
+                    }
                     _ => (
                         unit(x.dir([0.0, 0.0, 1.0])).ok_or("degenerate sphere frame")?,
                         unit(x.dir([1.0, 0.0, 0.0])).ok_or("degenerate sphere frame")?,
                     ),
                 };
                 let ax = self.o.placement(o, z, xd);
-                Ok(self.o.add(format!("SPHERICAL_SURFACE('',#{ax},{})", r(rad))))
+                Ok(self
+                    .o
+                    .add(format!("SPHERICAL_SURFACE('',#{ax},{})", r(rad))))
             }
             198 => {
                 let o = self.point_entity(self.i(seq, 1)?, &x)?;
                 let z = self.dir_entity(self.i(seq, 2)?, &x)?;
                 let (big, small) = (self.n(seq, 3)? * u * k, self.n(seq, 4)? * u * k);
                 let xd = match self.i(seq, 5) {
-                    Ok(p) if p > 0 && de.form == 1 => self.dir_entity(p, &x).unwrap_or_else(|_| perp(z)),
+                    Ok(p) if p > 0 && de.form == 1 => {
+                        self.dir_entity(p, &x).unwrap_or_else(|_| perp(z))
+                    }
                     _ => perp(z),
                 };
                 let ax = self.o.placement(o, z, xd);
-                Ok(self.o.add(format!("TOROIDAL_SURFACE('',#{ax},{},{})", r(big), r(small))))
+                Ok(self.o.add(format!(
+                    "TOROIDAL_SURFACE('',#{ax},{},{})",
+                    r(big),
+                    r(small)
+                )))
             }
             120 => {
                 // Axis line, generatrix, start and end angles (the face's trim bounds the turn).
@@ -894,20 +1106,29 @@ impl<'a> Tr<'a> {
                     return self.revolved_arc(generatrix, &x, a, d);
                 }
                 let segs = self.curve(generatrix, &x, 1)?;
-                let [seg] = segs.as_slice() else { return Err(format!("entity {seq}: composite generatrix is not read")) };
+                let [seg] = segs.as_slice() else {
+                    return Err(format!("entity {seq}: composite generatrix is not read"));
+                };
                 let (pa, dd) = (self.o.point(a), self.o.dir(d));
                 let a1 = self.o.add(format!("AXIS1_PLACEMENT('',#{pa},#{dd})"));
-                Ok(self.o.add(format!("SURFACE_OF_REVOLUTION('',#{},#{a1})", seg.curve)))
+                Ok(self
+                    .o
+                    .add(format!("SURFACE_OF_REVOLUTION('',#{},#{a1})", seg.curve)))
             }
             122 => {
                 let segs = self.curve(self.i(seq, 1)?, &x, 1)?;
-                let [seg] = segs.as_slice() else { return Err(format!("entity {seq}: composite directrix is not read")) };
+                let [seg] = segs.as_slice() else {
+                    return Err(format!("entity {seq}: composite directrix is not read"));
+                };
                 let end = x.point(self.pt(seq, 2)?);
                 let v = sub(end, seg.a);
                 let d = unit(v).ok_or("zero-length extrusion")?;
                 let dd = self.o.dir(d);
                 let vec = self.o.add(format!("VECTOR('',#{dd},{})", r(norm(v))));
-                Ok(self.o.add(format!("SURFACE_OF_LINEAR_EXTRUSION('',#{},#{vec})", seg.curve)))
+                Ok(self.o.add(format!(
+                    "SURFACE_OF_LINEAR_EXTRUSION('',#{},#{vec})",
+                    seg.curve
+                )))
             }
             118 => Err(format!("entity {seq}: ruled surfaces are not read yet")),
             140 => Err(format!("entity {seq}: offset surfaces are not read")),
@@ -929,7 +1150,8 @@ impl<'a> Tr<'a> {
             100 => [self.n(seq, 4)?, self.n(seq, 5)?, self.n(seq, 1)?],
             126 => {
                 let nb = self.nurbs_curve_in(seq, &Xf::ID, 1.0)?;
-                nb.eval(nb.range().0).ok_or_else(|| format!("entity {seq}: B-spline cannot be evaluated"))?
+                nb.eval(nb.range().0)
+                    .ok_or_else(|| format!("entity {seq}: B-spline cannot be evaluated"))?
             }
             102 if self.i(seq, 1)? > 0 => self.param_start(self.i(seq, 2)?, depth + 1)?,
             t => return Err(format!("parameter-space curve type {t} is not read")),
@@ -940,17 +1162,30 @@ impl<'a> Tr<'a> {
     /// The point of a B-spline surface (128) at parameters (u, v), placed as `surface` places it.
     fn surface_point(&self, seq: i64, xf: &Xf, u: f64, v: f64) -> R<V3> {
         if self.de(seq)?.typ != 128 {
-            return Err(format!("entity {seq}: only B-spline surfaces are evaluated"));
+            return Err(format!(
+                "entity {seq}: only B-spline surfaces are evaluated"
+            ));
         }
         let x = xf.then(&self.own_xf(seq, 0)?);
-        let (k1, k2, m1, m2) = (self.i(seq, 1)?, self.i(seq, 2)?, self.i(seq, 3)?, self.i(seq, 4)?);
-        if !(0..=4096).contains(&k1) || !(0..=4096).contains(&k2) || !(1..=32).contains(&m1) || !(1..=32).contains(&m2) {
+        let (k1, k2, m1, m2) = (
+            self.i(seq, 1)?,
+            self.i(seq, 2)?,
+            self.i(seq, 3)?,
+            self.i(seq, 4)?,
+        );
+        if !(0..=4096).contains(&k1)
+            || !(0..=4096).contains(&k2)
+            || !(1..=32).contains(&m1)
+            || !(1..=32).contains(&m2)
+        {
             return Err(format!("entity {seq}: bad B-spline surface size"));
         }
         let (k1, k2, m1, m2) = (k1 as usize, k2 as usize, m1 as usize, m2 as usize);
         let (n1, n2) = (k1 + m1 + 2, k2 + m2 + 2);
         let s_knots: Vec<f64> = (0..n1).map(|j| self.n(seq, 10 + j)).collect::<R<_>>()?;
-        let t_knots: Vec<f64> = (0..n2).map(|j| self.n(seq, 10 + n1 + j)).collect::<R<_>>()?;
+        let t_knots: Vec<f64> = (0..n2)
+            .map(|j| self.n(seq, 10 + n1 + j))
+            .collect::<R<_>>()?;
         let base_w = 10 + n1 + n2;
         let base_p = base_w + (k1 + 1) * (k2 + 1);
         // Each row of the net at u, then the column of those points at v (homogeneous, so the
@@ -964,10 +1199,22 @@ impl<'a> Tr<'a> {
                 let p = x.point(self.pt(seq, base_p + 3 * idx)?);
                 row.push([p[0] * w, p[1] * w, p[2] * w, w]);
             }
-            let h = Nurbs { deg: m1, knots: s_knots.clone(), pts: row }.eval_h(u).ok_or("surface cannot be evaluated")?;
+            let h = Nurbs {
+                deg: m1,
+                knots: s_knots.clone(),
+                pts: row,
+            }
+            .eval_h(u)
+            .ok_or("surface cannot be evaluated")?;
             column.push(h);
         }
-        Nurbs { deg: m2, knots: t_knots, pts: column }.eval(v).ok_or_else(|| "surface cannot be evaluated".into())
+        Nurbs {
+            deg: m2,
+            knots: t_knots,
+            pts: column,
+        }
+        .eval(v)
+        .ok_or_else(|| "surface cannot be evaluated".into())
     }
 
     /// The natural boundary of a B-spline surface (its four edge curves), for trimmed surfaces
@@ -975,13 +1222,23 @@ impl<'a> Tr<'a> {
     fn natural_boundary(&mut self, seq: i64, xf: &Xf) -> R<Vec<Seg>> {
         let de = self.de(seq)?;
         if de.typ != 128 {
-            return Err(format!("entity {seq}: an untrimmed {} surface has no boundary", de.typ));
+            return Err(format!(
+                "entity {seq}: an untrimmed {} surface has no boundary",
+                de.typ
+            ));
         }
         let x = xf.then(&self.own_xf(seq, 0)?);
-        let (k1, k2, m1, m2) = (self.i(seq, 1)? as usize, self.i(seq, 2)? as usize, self.i(seq, 3)? as usize, self.i(seq, 4)? as usize);
+        let (k1, k2, m1, m2) = (
+            self.i(seq, 1)? as usize,
+            self.i(seq, 2)? as usize,
+            self.i(seq, 3)? as usize,
+            self.i(seq, 4)? as usize,
+        );
         let (n1, n2) = (k1 + m1 + 2, k2 + m2 + 2);
         let s_knots: Vec<f64> = (0..n1).map(|j| self.n(seq, 10 + j)).collect::<R<_>>()?;
-        let t_knots: Vec<f64> = (0..n2).map(|j| self.n(seq, 10 + n1 + j)).collect::<R<_>>()?;
+        let t_knots: Vec<f64> = (0..n2)
+            .map(|j| self.n(seq, 10 + n1 + j))
+            .collect::<R<_>>()?;
         let base_w = 10 + n1 + n2;
         let base_p = base_w + (k1 + 1) * (k2 + 1);
         let h = |i: usize, j: usize| -> R<[f64; 4]> {
@@ -991,15 +1248,34 @@ impl<'a> Tr<'a> {
             Ok([p[0] * w, p[1] * w, p[2] * w, w])
         };
         // Clamped knot vectors: the boundary rows are the boundary curves.
-        let row = |j: usize| -> R<Nurbs> { Ok(Nurbs { deg: m1, knots: s_knots.clone(), pts: (0..=k1).map(|i| h(i, j)).collect::<R<_>>()? }) };
-        let col = |i: usize| -> R<Nurbs> { Ok(Nurbs { deg: m2, knots: t_knots.clone(), pts: (0..=k2).map(|j| h(i, j)).collect::<R<_>>()? }) };
+        let row = |j: usize| -> R<Nurbs> {
+            Ok(Nurbs {
+                deg: m1,
+                knots: s_knots.clone(),
+                pts: (0..=k1).map(|i| h(i, j)).collect::<R<_>>()?,
+            })
+        };
+        let col = |i: usize| -> R<Nurbs> {
+            Ok(Nurbs {
+                deg: m2,
+                knots: t_knots.clone(),
+                pts: (0..=k2).map(|j| h(i, j)).collect::<R<_>>()?,
+            })
+        };
         // Counter-clockwise in parameter space: v = v0 forward, u = u1 forward, v = v1 back, u = u0 back.
-        let curves = [(row(0)?, false), (col(k1)?, false), (row(k2)?, true), (col(0)?, true)];
+        let curves = [
+            (row(0)?, false),
+            (col(k1)?, false),
+            (row(k2)?, true),
+            (col(0)?, true),
+        ];
         let mut out = Vec::new();
         for (nb, rev) in curves {
             let (t0, t1) = nb.range();
             let ev = |t: f64| nb.eval(t0 + (t1 - t0) * t);
-            let (Some(a), Some(b), Some(mid)) = (ev(0.0), ev(1.0), ev(0.5)) else { return Err("boundary cannot be evaluated".into()) };
+            let (Some(a), Some(b), Some(mid)) = (ev(0.0), ev(1.0), ev(0.5)) else {
+                return Err("boundary cannot be evaluated".into());
+            };
             if norm(sub(a, b)) <= self.tol && norm(sub(a, mid)) <= self.tol {
                 continue; // a pole
             }
@@ -1052,7 +1328,11 @@ impl Sewer {
                 for dz in -1..=1 {
                     if let Some(list) = self.grid.get(&[key[0] + dx, key[1] + dy, key[2] + dz]) {
                         for &i in list {
-                            if self.verts.get(i).is_some_and(|q| norm(sub(*q, p)) <= self.tol) {
+                            if self
+                                .verts
+                                .get(i)
+                                .is_some_and(|q| norm(sub(*q, p)) <= self.tol)
+                            {
                                 return Some(i);
                             }
                         }
@@ -1079,7 +1359,9 @@ impl Sewer {
         let close = |x: V3, y: V3| norm(sub(x, y)) <= self.tol * 10.0 + 1e-9;
         if let Some(list) = self.by_ends.get(&key) {
             for &e in list {
-                let Some(ed) = self.edges.get(e) else { continue };
+                let Some(ed) = self.edges.get(e) else {
+                    continue;
+                };
                 if !close(ed.mid, s.mid) {
                     continue;
                 }
@@ -1092,7 +1374,13 @@ impl Sewer {
                 return (e, fwd);
             }
         }
-        self.edges.push(Edge { curve: s.curve, rev: s.rev, v: [a, b], q: s.q, mid: s.mid });
+        self.edges.push(Edge {
+            curve: s.curve,
+            rev: s.rev,
+            v: [a, b],
+            q: s.q,
+            mid: s.mid,
+        });
         let e = self.edges.len() - 1;
         self.by_ends.entry(key).or_default().push(e);
         (e, true)
@@ -1168,7 +1456,12 @@ fn color_of(t: &Tr, seq: i64) -> Option<[f32; 3]> {
 }
 
 /// Write faces sewn by `sw` as a shell; the shell's id and whether it closes.
-fn write_shell(o: &mut Out, sw: &Sewer, faces: &[FaceB], styles: &mut Vec<(u64, [f32; 3])>) -> (u64, bool) {
+fn write_shell(
+    o: &mut Out,
+    sw: &Sewer,
+    faces: &[FaceB],
+    styles: &mut Vec<(u64, [f32; 3])>,
+) -> (u64, bool) {
     // Vertices are written as the shell's edges use them (a sewer may hold several shells).
     let mut vids: HashMap<usize, u64> = HashMap::new();
     let mut vertex = |o: &mut Out, i: usize| -> Option<u64> {
@@ -1200,25 +1493,46 @@ fn write_shell(o: &mut Out, sw: &Sewer, faces: &[FaceB], styles: &mut Vec<(u64, 
                 let id = match eids.get(&e) {
                     Some(id) => *id,
                     None => {
-                        let (Some(a), Some(b)) = (vertex(o, ed.v[0]), vertex(o, ed.v[1])) else { continue };
-                        let id = o.add(format!("EDGE_CURVE('',#{a},#{b},#{},{})", ed.curve, if ed.rev { ".F." } else { ".T." }));
+                        let (Some(a), Some(b)) = (vertex(o, ed.v[0]), vertex(o, ed.v[1])) else {
+                            continue;
+                        };
+                        let id = o.add(format!(
+                            "EDGE_CURVE('',#{a},#{b},#{},{})",
+                            ed.curve,
+                            if ed.rev { ".F." } else { ".T." }
+                        ));
                         eids.insert(e, id);
                         id
                     }
                 };
-                oes.push(format!("#{}", o.add(format!("ORIENTED_EDGE('',*,*,#{id},{})", if d { ".T." } else { ".F." }))));
+                oes.push(format!(
+                    "#{}",
+                    o.add(format!(
+                        "ORIENTED_EDGE('',*,*,#{id},{})",
+                        if d { ".T." } else { ".F." }
+                    ))
+                ));
             }
             if oes.is_empty() {
                 continue;
             }
             let lp = o.add(format!("EDGE_LOOP('',({}))", oes.join(",")));
-            let kind = if k == 0 { "FACE_OUTER_BOUND" } else { "FACE_BOUND" };
+            let kind = if k == 0 {
+                "FACE_OUTER_BOUND"
+            } else {
+                "FACE_BOUND"
+            };
             bounds.push(format!("#{}", o.add(format!("{kind}('',#{lp},.T.)"))));
         }
         if bounds.is_empty() {
             continue;
         }
-        let id = o.add(format!("ADVANCED_FACE('',({}),#{},{})", bounds.join(","), f.surface, if f.sense { ".T." } else { ".F." }));
+        let id = o.add(format!(
+            "ADVANCED_FACE('',({}),#{},{})",
+            bounds.join(","),
+            f.surface,
+            if f.sense { ".T." } else { ".F." }
+        ));
         if let Some(c) = f.color {
             styles.push((id, c));
         }
@@ -1233,7 +1547,10 @@ fn write_shell(o: &mut Out, sw: &Sewer, faces: &[FaceB], styles: &mut Vec<(u64, 
 /// This was the one importer stage outside every panic guard, so a panic here reached the CLI
 /// and the wasm build, where nothing catches it.
 pub fn iges_to_step(text: &str) -> std::result::Result<(String, Vec<String>), String> {
-    crate::guard("IGES import", || translate(text).map_err(crate::KernelError::Invalid)).map_err(|e| match e {
+    crate::guard("IGES import", || {
+        translate(text).map_err(crate::KernelError::Invalid)
+    })
+    .map_err(|e| match e {
         crate::KernelError::Invalid(m) => m,
         other => other.to_string(),
     })
@@ -1256,11 +1573,17 @@ fn translate(text: &str) -> std::result::Result<(String, Vec<String>), String> {
         snapped: 0.0,
     };
     // Header: units and context.
-    let mm = t.o.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
-    let rad = t.o.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
-    let sr = t.o.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())");
+    let mm =
+        t.o.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
+    let rad =
+        t.o.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
+    let sr =
+        t.o.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())");
     let unc_line = t.o.lines.len();
-    let unc = t.o.add(format!("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{mm},'distance_accuracy_value','')", r(tol)));
+    let unc = t.o.add(format!(
+        "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{mm},'distance_accuracy_value','')",
+        r(tol)
+    ));
     let ctx = t.o.add(format!(
         "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{unc}))GLOBAL_UNIT_ASSIGNED_CONTEXT((#{mm},#{rad},#{sr}))REPRESENTATION_CONTEXT('',''))"
     ));
@@ -1309,11 +1632,19 @@ fn translate(text: &str) -> std::result::Result<(String, Vec<String>), String> {
         // The STEP reader takes vertices up to ten times the stated accuracy off their curves:
         // state enough to cover the ends `close_gaps` moved, and no more.
         if let Some(l) = t.o.lines.get_mut(unc_line) {
-            *l = format!("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{mm},'distance_accuracy_value','')", r(tol.max(t.snapped * 0.2)));
+            *l = format!(
+                "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{mm},'distance_accuracy_value','')",
+                r(tol.max(t.snapped * 0.2))
+            );
         }
     }
     for (item, c) in styles {
-        let rgb = t.o.add(format!("COLOUR_RGB('',{},{},{})", r(c[0] as f64), r(c[1] as f64), r(c[2] as f64)));
+        let rgb = t.o.add(format!(
+            "COLOUR_RGB('',{},{},{})",
+            r(c[0] as f64),
+            r(c[1] as f64),
+            r(c[2] as f64)
+        ));
         let fasc = t.o.add(format!("FILL_AREA_STYLE_COLOUR('',#{rgb})"));
         let fas = t.o.add(format!("FILL_AREA_STYLE('',(#{fasc}))"));
         let ssfa = t.o.add(format!("SURFACE_STYLE_FILL_AREA(#{fas})"));
@@ -1368,8 +1699,17 @@ fn sew_surfaces(
     }
     close_gaps(t, &mut drafts, sw.tol);
     for d in drafts {
-        let loops = d.loops.iter().map(|l| l.iter().map(|s| sw.edge(s)).collect()).collect();
-        faces.push(FaceB { surface: d.surface, sense: true, loops, color: d.color });
+        let loops = d
+            .loops
+            .iter()
+            .map(|l| l.iter().map(|s| sw.edge(s)).collect())
+            .collect();
+        faces.push(FaceB {
+            surface: d.surface,
+            sense: true,
+            loops,
+            color: d.color,
+        });
     }
     if faces.is_empty() {
         return Ok(Vec::new());
@@ -1382,7 +1722,11 @@ fn sew_surfaces(
     let mut items = Vec::with_capacity(pieces.len());
     for (k, piece) in pieces.into_iter().enumerate() {
         let (shell, closed) = write_shell(&mut t.o, sw, &piece, styles);
-        let name = if k == 0 { name.clone() } else { format!("{name} {}", k + 1) };
+        let name = if k == 0 {
+            name.clone()
+        } else {
+            format!("{name} {}", k + 1)
+        };
         items.push(if closed {
             t.o.add(format!("MANIFOLD_SOLID_BREP('{name}',#{shell})"))
         } else {
@@ -1449,9 +1793,17 @@ const MAX_TRIM_GAP_SHARE: f64 = 0.05;
 /// their mean, so all the faces there sew to one vertex. A gap wider than `MAX_TRIM_GAP`, or not
 /// small next to its pieces, is left open; the sewing tolerance stays the file's.
 fn close_gaps(t: &mut Tr, faces: &mut [Draft], tol: f64) {
-    let length = |s: &Seg| norm(sub(s.q, s.a)) + norm(sub(s.mid, s.q)) + norm(sub(s.q3, s.mid)) + norm(sub(s.b, s.q3));
+    let length = |s: &Seg| {
+        norm(sub(s.q, s.a)) + norm(sub(s.mid, s.q)) + norm(sub(s.q3, s.mid)) + norm(sub(s.b, s.q3))
+    };
     // The gaps' ends as vertices, joined into groups (union-find).
-    let mut ends = Sewer { tol, verts: Vec::new(), grid: HashMap::new(), edges: Vec::new(), by_ends: HashMap::new() };
+    let mut ends = Sewer {
+        tol,
+        verts: Vec::new(),
+        grid: HashMap::new(),
+        edges: Vec::new(),
+        by_ends: HashMap::new(),
+    };
     let mut parent: Vec<usize> = Vec::new();
     let root = |parent: &[usize], mut i: usize| {
         while let Some(&p) = parent.get(i).filter(|p| **p != i) {
@@ -1461,9 +1813,14 @@ fn close_gaps(t: &mut Tr, faces: &mut [Draft], tol: f64) {
     };
     for l in faces.iter().flat_map(|f| f.loops.iter()) {
         for (i, prev) in l.iter().enumerate() {
-            let Some(next) = l.get((i + 1) % l.len()) else { continue };
+            let Some(next) = l.get((i + 1) % l.len()) else {
+                continue;
+            };
             let gap = norm(sub(next.a, prev.b));
-            if gap <= tol || gap > MAX_TRIM_GAP || gap > MAX_TRIM_GAP_SHARE * length(prev).min(length(next)) {
+            if gap <= tol
+                || gap > MAX_TRIM_GAP
+                || gap > MAX_TRIM_GAP_SHARE * length(prev).min(length(next))
+            {
                 continue;
             }
             let (a, b) = (ends.vertex(prev.b), ends.vertex(next.a));
@@ -1486,10 +1843,23 @@ fn close_gaps(t: &mut Tr, faces: &mut [Draft], tol: f64) {
         e.0 = add(e.0, *p);
         e.1 += 1;
     }
-    let mean: HashMap<usize, V3> = sums.into_iter().map(|(r, (s, n))| (r, mul(s, 1.0 / n as f64))).collect();
-    let mut to: Vec<Option<V3>> = ends.verts.iter().enumerate().map(|(i, _)| mean.get(&root(&parent, i)).copied()).collect();
+    let mean: HashMap<usize, V3> = sums
+        .into_iter()
+        .map(|(r, (s, n))| (r, mul(s, 1.0 / n as f64)))
+        .collect();
+    let mut to: Vec<Option<V3>> = ends
+        .verts
+        .iter()
+        .enumerate()
+        .map(|(i, _)| mean.get(&root(&parent, i)).copied())
+        .collect();
     for (i, p) in ends.verts.iter().enumerate() {
-        if to.get(i).copied().flatten().is_some_and(|m| norm(sub(m, *p)) > MAX_TRIM_GAP / 2.0) {
+        if to
+            .get(i)
+            .copied()
+            .flatten()
+            .is_some_and(|m| norm(sub(m, *p)) > MAX_TRIM_GAP / 2.0)
+        {
             let r = root(&parent, i);
             for (k, x) in to.iter_mut().enumerate() {
                 if root(&parent, k) == r {
@@ -1505,7 +1875,11 @@ fn close_gaps(t: &mut Tr, faces: &mut [Draft], tol: f64) {
             *p = m;
         }
     };
-    for s in faces.iter_mut().flat_map(|f| f.loops.iter_mut()).flat_map(|l| l.iter_mut()) {
+    for s in faces
+        .iter_mut()
+        .flat_map(|f| f.loops.iter_mut())
+        .flat_map(|l| l.iter_mut())
+    {
         snap(&mut s.a);
         snap(&mut s.b);
     }
@@ -1517,7 +1891,11 @@ fn trimmed(t: &mut Tr, tol: f64, seq: i64) -> R<Draft> {
     let de = t.de(seq)?;
     let xf = t.own_xf(seq, 0)?;
     let color = color_of(t, seq);
-    let loop_of = |segs: Vec<Seg>| -> Vec<Seg> { segs.into_iter().filter(|s| norm(sub(s.a, s.b)) > tol || norm(sub(s.a, s.mid)) > tol).collect() };
+    let loop_of = |segs: Vec<Seg>| -> Vec<Seg> {
+        segs.into_iter()
+            .filter(|s| norm(sub(s.a, s.b)) > tol || norm(sub(s.a, s.mid)) > tol)
+            .collect()
+    };
     match de.typ {
         144 => {
             let surf_seq = t.i(seq, 1)?;
@@ -1525,7 +1903,11 @@ fn trimmed(t: &mut Tr, tol: f64, seq: i64) -> R<Draft> {
             let n1 = t.i(seq, 2)?;
             let n2 = t.i(seq, 3)?.clamp(0, MAX_LIST as i64) as usize;
             let mut loops = Vec::new();
-            let outer = if n1 == 0 { t.natural_boundary(surf_seq, &xf)? } else { cos_curve(t, t.i(seq, 4)?, &xf, surf_seq)? };
+            let outer = if n1 == 0 {
+                t.natural_boundary(surf_seq, &xf)?
+            } else {
+                cos_curve(t, t.i(seq, 4)?, &xf, surf_seq)?
+            };
             loops.push(loop_of(outer));
             for k in 0..n2 {
                 let segs = cos_curve(t, t.i(seq, 5 + k)?, &xf, surf_seq)?;
@@ -1535,7 +1917,11 @@ fn trimmed(t: &mut Tr, tol: f64, seq: i64) -> R<Draft> {
             if loops.is_empty() {
                 return Err("no boundary".into());
             }
-            Ok(Draft { surface, loops, color })
+            Ok(Draft {
+                surface,
+                loops,
+                color,
+            })
         }
         143 => {
             let surf_seq = t.i(seq, 2)?;
@@ -1551,13 +1937,21 @@ fn trimmed(t: &mut Tr, tol: f64, seq: i64) -> R<Draft> {
             if loops.is_empty() {
                 return Err("no boundary".into());
             }
-            Ok(Draft { surface, loops, color })
+            Ok(Draft {
+                surface,
+                loops,
+                color,
+            })
         }
         _ => {
             let surface = t.surface(seq, &Xf::ID)?;
             let outer = t.natural_boundary(seq, &Xf::ID)?;
             let l = loop_of(outer);
-            Ok(Draft { surface, loops: vec![l], color })
+            Ok(Draft {
+                surface,
+                loops: vec![l],
+                color,
+            })
         }
     }
 }
@@ -1583,7 +1977,13 @@ fn cos_curve(t: &mut Tr, seq: i64, xf: &Xf, surface: i64) -> R<Vec<Seg>> {
     }
     let segs = t.curve(c, &x, 0)?;
     let b = t.i(seq, 3).unwrap_or(0);
-    let start = if b > 0 { t.param_start(b, 0).and_then(|p| t.surface_point(surface, xf, p[0], p[1])).ok() } else { None };
+    let start = if b > 0 {
+        t.param_start(b, 0)
+            .and_then(|p| t.surface_point(surface, xf, p[0], p[1]))
+            .ok()
+    } else {
+        None
+    };
     Ok(head_to_tail(segs, start, t.tol))
 }
 
@@ -1595,7 +1995,9 @@ fn head_to_tail(segs: Vec<Seg>, start: Option<V3>, tol: f64) -> Vec<Seg> {
     segs.into_iter()
         .map(|s| {
             let s = match prev {
-                Some(p) if norm(sub(s.a, s.b)) > tol && norm(sub(s.b, p)) < norm(sub(s.a, p)) => s.reversed(),
+                Some(p) if norm(sub(s.a, s.b)) > tol && norm(sub(s.b, p)) < norm(sub(s.a, p)) => {
+                    s.reversed()
+                }
                 _ => s,
             };
             prev = Some(s.b);
@@ -1629,7 +2031,11 @@ fn boundary_141(t: &mut Tr, seq: i64, xf: &Xf) -> R<Vec<Seg>> {
 }
 
 /// A manifold solid B-rep (186): its solid id and colour.
-fn brep(t: &mut Tr, seq: i64, face_styles: &mut Vec<(u64, [f32; 3])>) -> R<(u64, Option<[f32; 3]>)> {
+fn brep(
+    t: &mut Tr,
+    seq: i64,
+    face_styles: &mut Vec<(u64, [f32; 3])>,
+) -> R<(u64, Option<[f32; 3]>)> {
     let xf = t.own_xf(seq, 0)?;
     let shell = t.i(seq, 1)?;
     let sof = t.i(seq, 2)? != 0;
@@ -1658,12 +2064,24 @@ fn brep(t: &mut Tr, seq: i64, face_styles: &mut Vec<(u64, [f32; 3])>) -> R<(u64,
 }
 
 /// A B-rep shell (514) of vertex lists (502), edge lists (504), loops (508) and faces (510).
-fn brep_shell(t: &mut Tr, seq: i64, outward: bool, xf: &Xf, styles: &mut Vec<(u64, [f32; 3])>) -> R<(u64, bool)> {
+fn brep_shell(
+    t: &mut Tr,
+    seq: i64,
+    outward: bool,
+    xf: &Xf,
+    styles: &mut Vec<(u64, [f32; 3])>,
+) -> R<(u64, bool)> {
     if t.de(seq)?.typ != 514 {
         return Err(format!("entity {seq} is not a shell"));
     }
     let nf = t.i(seq, 1)?.clamp(0, MAX_LIST as i64) as usize;
-    let mut sw = Sewer { tol: t.tol, verts: Vec::new(), grid: HashMap::new(), edges: Vec::new(), by_ends: HashMap::new() };
+    let mut sw = Sewer {
+        tol: t.tol,
+        verts: Vec::new(),
+        grid: HashMap::new(),
+        edges: Vec::new(),
+        by_ends: HashMap::new(),
+    };
     // Edge-list edges already turned into sewn edges.
     let mut done: HashMap<(i64, i64), (usize, bool)> = HashMap::new();
     let mut faces = Vec::new();
@@ -1695,7 +2113,13 @@ fn brep_shell(t: &mut Tr, seq: i64, outward: bool, xf: &Xf, styles: &mut Vec<(u6
     Ok(write_shell(&mut t.o, &sw, &faces, styles))
 }
 
-fn brep_face(t: &mut Tr, sw: &mut Sewer, done: &mut HashMap<(i64, i64), (usize, bool)>, seq: i64, xf: &Xf) -> R<FaceB> {
+fn brep_face(
+    t: &mut Tr,
+    sw: &mut Sewer,
+    done: &mut HashMap<(i64, i64), (usize, bool)>,
+    seq: i64,
+    xf: &Xf,
+) -> R<FaceB> {
     if t.de(seq)?.typ != 510 {
         return Err(format!("entity {seq} is not a face"));
     }
@@ -1737,7 +2161,12 @@ fn brep_face(t: &mut Tr, sw: &mut Sewer, done: &mut HashMap<(i64, i64), (usize, 
     if loops.is_empty() {
         return Err("no loops".into());
     }
-    Ok(FaceB { surface, sense: true, loops, color: color_of(t, seq) })
+    Ok(FaceB {
+        surface,
+        sense: true,
+        loops,
+        color: color_of(t, seq),
+    })
 }
 
 /// Edge `ndx` (1-based) of an edge list (504) as a sewn edge.
@@ -1765,7 +2194,9 @@ fn brep_edge(t: &mut Tr, sw: &mut Sewer, list: i64, ndx: i64, xf: &Xf) -> R<(usi
     let a = vertex(t, t.i(list, base + 1)?, t.i(list, base + 2)?)?;
     let b = vertex(t, t.i(list, base + 3)?, t.i(list, base + 4)?)?;
     let segs = t.curve(curve, xf, 0)?;
-    let [s] = segs.as_slice() else { return Err("composite edge curves are not read".into()) };
+    let [s] = segs.as_slice() else {
+        return Err("composite edge curves are not read".into());
+    };
     // The edge runs from its start vertex to its end vertex; the curve may run the other way.
     let along = norm(sub(s.a, a)) + norm(sub(s.b, b)) <= norm(sub(s.a, b)) + norm(sub(s.b, a));
     let mut s = if along { *s } else { s.reversed() };
