@@ -391,3 +391,43 @@ fn secondary_drag_on_a_node_does_not_move_it_or_start_a_wire() {
         assert!(!test.canvas.wire_drag);
     }
 }
+
+#[test]
+fn fixed_pointer_does_not_shrink_a_canvas_slider_range() {
+    let mut graph = Graph::default();
+    let sphere = graph.add(NodeKind::Sphere, [40., 40.]).unwrap();
+    graph
+        .node_mut(sphere)
+        .unwrap()
+        .params
+        .insert("radius".into(), 600.);
+    let mut test = CanvasTest::new(graph, 1.);
+    test.frame(vec![]);
+    let anchor = input_pos(
+        test.project.graph.node(sphere).unwrap(),
+        0,
+        test.canvas.last_rect.unwrap(),
+        test.project.pan,
+        test.project.zoom,
+    );
+    let from = anchor + egui::vec2(140., 0.);
+    let to = anchor + egui::vec2(125., 0.);
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: egui::Modifiers::NONE,
+    };
+    test.frame(vec![egui::Event::PointerMoved(from)]);
+    test.frame(vec![press(from, true)]);
+    test.frame(vec![egui::Event::PointerMoved(to)]);
+    let get = |test: &CanvasTest| test.project.graph.node(sphere).unwrap().params["radius"];
+    let dragged = get(&test);
+    assert!(dragged > 120. && dragged < 600.);
+    for _ in 0..6 {
+        test.frame(vec![]);
+        assert_eq!(get(&test), dragged);
+    }
+    test.frame(vec![press(to, false)]);
+    assert_eq!(get(&test), dragged);
+}
