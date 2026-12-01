@@ -140,3 +140,9 @@
 
 - [#448](https://github.com/07egta/NODES/pull/448) は、同距離の点で入力順が守られない例を保存済みグラフで再現。現行の修正先端は `7aeda461a7b4b592715134625937efd9d2cd40f1`。同距離では先頭を選び、異なる距離は極端な座標範囲でも区別する。main `f730fae` に合わせたローカルソースで Data Tree 条件と保存・再読込の45件成功。厳密な距離の比較用517例も成功。さらに後の main 変更はアプリと別のメッシュ処理に限られることを確認したが、[正式 Check](https://github.com/07egta/NODES/actions/runs/46768353009) は未完了のため保留を維持。
 - [#450](https://github.com/07egta/NODES/pull/450) の未接続初期値の表示、[#482](https://github.com/07egta/NODES/pull/482) の Shift+Tab、[#484](https://github.com/07egta/NODES/pull/484) の SubD 反転と [#488](https://github.com/07egta/NODES/pull/488) のレイ方向拡大時の安定性は main への反映を確認。新しい main の Windows 実機・配布物は未確認。次は #448 の正確な候補の正式チェックと、#31/#72 の未完了の受け入れ条件を確認する。
+
+### 08:26 JST: 3MF の検証用ファイルを復元
+
+- [#621](https://github.com/07egta/NODES/pull/621) が参照していた7個のテスト用3MFを、その既存ドラフトに復元。先端は `2f65a878c5a5b321d96d06e181096ed2c54c704d`。変更は7ファイルの追加のみ。ZIP の整合性を個別に照合し、対象のネイティブテストは2件成功。パーサーとテストソースは変更なし。[正式 Check](https://github.com/07egta/NODES/actions/runs/46769072353) は未完了。マージはしていない。
+- main では、[#457](https://github.com/07egta/NODES/pull/457) のノード棚からのドラッグ位置、[#477](https://github.com/07egta/NODES/pull/477) のズーム開始前の視点移動、[#478](https://github.com/07egta/NODES/pull/478) の書き出し先が存在しない場合のスライサー起動防止が反映済み。確認した main `c22b091` の [Check](https://github.com/07egta/NODES/actions/runs/46769318319) は確認時点で Linux 待ち。新しい Windows 配布物は未確認。
+- [#448](https://github.com/07egta/NODES/pull/448) は正式 CI の古い土台での結果を流用せず、正確な候補の検証がそろうまで保留を継続。
