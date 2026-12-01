@@ -1063,12 +1063,20 @@ impl GraphCanvas {
                 .filter(|_| !stale && !n.off)
                 .and_then(|e| e.outputs.get(&n.id))
                 .and_then(|r| r.as_ref().err());
+            let is_failed = |id| {
+                evaluation
+                    .and_then(|e| e.outputs.get(&id))
+                    .is_some_and(Result::is_err)
+            };
+            let blocked_by_failure =
+                error.is_some() && melt::failed_input(&p.graph, n, &is_failed).is_some();
+            let root_error = error.is_some() && !blocked_by_failure;
             if n.kind == NodeKind::Reroute {
                 // A reroute dot: a small pill with an input on the left and an output on the right.
                 let centre = nr.center();
                 let ring = if selected {
                     theme::teal()
-                } else if error.is_some() {
+                } else if root_error {
                     theme::error()
                 } else {
                     theme::card_border()
@@ -1205,7 +1213,7 @@ impl GraphCanvas {
                     if selected { 2. } else { 1_f32 },
                     if selected {
                         theme::teal()
-                    } else if error.is_some() {
+                    } else if root_error {
                         theme::error()
                     } else {
                         theme::card_border()
@@ -1357,16 +1365,14 @@ impl GraphCanvas {
                 }
             });
             if let Some(message) = error {
-                let badge = melt::error_badge(&painter, nr, p.zoom);
+                let badge = melt::error_badge(&painter, nr, p.zoom, blocked_by_failure);
                 let id = n.id;
                 ui.interact(badge, Id::new(("error_badge", id)), Sense::hover())
                     .on_hover_ui(|ui| {
-                        let failed = |x: NodeId| {
-                            evaluation
-                                .and_then(|e| e.outputs.get(&x))
-                                .is_some_and(|r| r.is_err())
-                        };
-                        let root = melt::root_cause(&p.graph, &failed, id);
+                        if blocked_by_failure {
+                            ui.label("上流のエラーで停止しています。");
+                        }
+                        let root = melt::root_cause(&p.graph, &is_failed, id);
                         let root_message = evaluation
                             .and_then(|e| e.outputs.get(&root))
                             .and_then(|r| r.as_ref().err())
@@ -1376,6 +1382,11 @@ impl GraphCanvas {
                             &format!("原因: 「{name}」{root_message}"),
                             80,
                         ));
+                        ui.label(theme::small(if blocked_by_failure {
+                            "赤い原因ノードの入力と設定を確認してください。"
+                        } else {
+                            "このノードの入力と設定を確認してください。"
+                        }));
                     });
             }
             if overview {
@@ -1673,6 +1684,8 @@ impl GraphCanvas {
                 "更新中".to_owned()
             } else if n.off {
                 "無効 · 出力なし".into()
+            } else if blocked_by_failure {
+                "上流のエラー".into()
             } else if let Some(message) = error {
                 format!("! {}", short(message, 15))
             } else if let Some(Ok(tree)) = evaluation.and_then(|e| e.outputs.get(&n.id)) {
@@ -1688,7 +1701,7 @@ impl GraphCanvas {
                 Align2::LEFT_CENTER,
                 text,
                 FontId::proportional(10. * p.zoom),
-                if error.is_some() {
+                if root_error {
                     theme::error()
                 } else {
                     theme::muted()
@@ -2753,6 +2766,65 @@ mod premium_tests {
                     (bound(card, card_size) - bound(dot, dot_size)).abs() < 0.001,
                     "axis {axis}, edge {edge}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn issue31_separates_blocked_nodes_from_the_actual_failure() {
+        fn collect_text(shape: &Shape, labels: &mut Vec<String>) {
+            match shape {
+                Shape::Text(text) => labels.push(text.galley.text().to_owned()),
+                Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_text(shape, labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut graph = Graph::default();
+        let cause = graph.add(NodeKind::Divide, [35., 45.]).unwrap();
+        let downstream = graph.add(NodeKind::Add, [410., 45.]).unwrap();
+        graph.node_mut(cause).unwrap().params.insert("b".into(), 0.);
+        graph.connect(cause, downstream, "a").unwrap();
+        let checked = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
+        assert!(checked.outputs[&cause].is_err());
+        assert!(checked.outputs[&downstream].is_err());
+        let mut project = Project::new("issue 31", graph);
+        project.pan = [0., 0.];
+        project.zoom = 1.;
+        let mut canvas = GraphCanvas::default();
+        let ctx = egui::Context::default();
+        for stale in [false, true] {
+            let result = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        canvas.show(ui, &mut project, Some(&checked), stale);
+                    });
+                },
+            );
+            let mut labels = Vec::new();
+            for shape in &result.shapes {
+                collect_text(&shape.shape, &mut labels);
+            }
+            assert_eq!(
+                labels
+                    .iter()
+                    .filter(|s| s.as_str() == "上流のエラー")
+                    .count(),
+                usize::from(!stale),
+                "{labels:?}"
+            );
+            if !stale {
+                assert!(labels.iter().any(|s| s.starts_with("! ")), "{labels:?}");
+            } else {
+                assert!(labels.iter().any(|s| s == "更新中"), "{labels:?}");
             }
         }
     }
