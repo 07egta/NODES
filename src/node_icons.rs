@@ -1295,6 +1295,15 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::GcodeColorPlan,
+        &[
+            Part::Line(&[[0.2, 0.1], [0.2, 0.9]]),
+            Part::Line(&[[0.2, 0.3], [0.8, 0.3]]),
+            Part::Line(&[[0.2, 0.6], [0.8, 0.6]]),
+            Part::Line(&[[0.2, 0.9], [0.8, 0.9]]),
+        ],
+    ),
+    (
         NodeKind::GcodeColorGradient,
         &[
             Part::Line(&[[0.12, 0.85], [0.88, 0.85]]),

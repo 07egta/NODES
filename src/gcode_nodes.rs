@@ -13,8 +13,9 @@
 use crate::engine::cancelled;
 use crate::gcode;
 use crate::gcode_job::{
-    ColorBy, GcodeJob, MAX_COLOR_CHANGES, MAX_POINTS, Nonplanar, PathKind, PathSeg, Preset,
-    Preview, Printer, Script, ScriptMode, Slice, Texture, dist3, gradient_layers, validate_script,
+    ColorBy, GcodeJob, MAX_COLOR_BOUNDARIES, MAX_COLOR_CHANGES, MAX_POINTS, Nonplanar, PathKind,
+    PathSeg, Preset, Preview, Printer, Script, ScriptMode, Slice, Texture, dist3, gradient_layers,
+    height_colour_plan, validate_script,
 };
 use crate::model::{
     DataType as D, InputSpec, Mesh, Node, NodeKind as K, NodeSpec, Tree, Value, g, i, n,
@@ -47,6 +48,7 @@ pub const KINDS: &[K] = &[
     K::GcodeSafety,
     K::GcodeColorChange,
     K::GcodeColorGradient,
+    K::GcodeColorPlan,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -387,6 +389,21 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 i("count", "色替えの回数", 5., 1., 256.)
             ]
         ),
+        K::GcodeColorPlan => spec!(
+            "色替え計画（高さ）",
+            "高さ（mm）の境目で色を分け、その境目から始まる最初の層の直前に色替え M600 を入れます。境目が層の境界に揃わないときは、次の層の境界へ切り上げます。境目は 5 か所までで、0 は使いません。計画（色ごとの層の範囲）と、フィラメントの本数が足りない警告は「値を見る」に出ます。3MF の色割り当ては未対応です。実機の M600 動作は未確認です。",
+            "color plan height boundary filament change m600 multicolor 色替え 計画 高さ 境目 フィラメント 多色 gcode",
+            Gcode,
+            [
+                JOB,
+                n("b1", "境目 1（mm・0 は使わない）", 0., 0., 100000., 0.1),
+                n("b2", "境目 2（mm）", 0., 0., 100000., 0.1),
+                n("b3", "境目 3（mm）", 0., 0., 100000., 0.1),
+                n("b4", "境目 4（mm）", 0., 0., 100000., 0.1),
+                n("b5", "境目 5（mm）", 0., 0., 100000., 0.1),
+                i("filaments", "使うフィラメントの本数", 2., 1., 64.)
+            ]
+        ),
         K::GcodeSafety => spec!(
             "安全チェック",
             "ベッドの外、数値でない座標、過押出、Zホップなしで印刷済みの部分を横切る移動、急な傾斜を調べます。結果は「値を見る」に日本語で出ます。厳格 1 にすると、エラーがあるときこのノードが赤くなります。",
@@ -665,6 +682,18 @@ fn apply(
                 .map(|k| layer.saturating_add(k.saturating_mul(every)))
                 .collect();
             job.add_color_changes(&layers)?;
+        }
+        K::GcodeColorPlan => {
+            let mut boundaries = Vec::with_capacity(MAX_COLOR_BOUNDARIES);
+            for k in 1..=MAX_COLOR_BOUNDARIES {
+                boundaries.push(scalar(inputs, k)?);
+            }
+            let filaments = index_of(inputs, MAX_COLOR_BOUNDARIES + 1)?.clamp(1, 64) as u32;
+            let total = job.layer_count().max(job.slices.len() as u32);
+            let (layers, notes) =
+                height_colour_plan(job.profile.layer_h, total, &boundaries, filaments)?;
+            job.add_color_changes(&layers)?;
+            job.notes.extend(notes);
         }
         K::GcodeColorGradient => {
             require_paths(&job)?;
@@ -1489,6 +1518,41 @@ mod tests {
         let (text, stats) = job.render(&never).unwrap();
         assert_eq!(text.matches("M600").count(), 4);
         assert_eq!(stats.color_changes, 4);
+    }
+
+    #[test]
+    fn height_colour_plan_writes_m600_before_each_boundary_layer() {
+        let mut g = Graph::default();
+        let cube = g.add(K::Box, [0., 0.]).unwrap();
+        let printer = g.add(K::GcodePrinter, [0., 0.]).unwrap();
+        let slice = g.add(K::GcodeSlice, [0., 0.]).unwrap();
+        g.connect(cube, slice, "mesh").unwrap();
+        g.connect(printer, slice, "job").unwrap();
+        g.node_mut(slice)
+            .unwrap()
+            .params
+            .extend([("layer_height".to_string(), 0.2)]);
+        let plan = g.add(K::GcodeColorPlan, [0., 0.]).unwrap();
+        g.connect(slice, plan, "job").unwrap();
+        g.node_mut(plan).unwrap().params.extend([
+            ("b1".to_string(), 2.),
+            ("b2".to_string(), 4.),
+            ("filaments".to_string(), 3.),
+        ]);
+        g.node_mut(printer).unwrap().params.extend([
+            ("preset".to_string(), 4.),
+            ("m600_confirmed".to_string(), 1.),
+        ]);
+        let tree = eval(&g, plan).unwrap();
+        let Some(Value::Gcode(job)) = tree.branches.values().flatten().next() else {
+            panic!("no job");
+        };
+        assert_eq!(job.color_changes, vec![10, 20]);
+        let (text, stats) = job.render(&never).unwrap();
+        assert_eq!(text.matches("M600").count(), 2);
+        assert_eq!(stats.color_changes, 2);
+        assert!(text.contains("M600 ; 色替え（層 11 の前）"));
+        assert!(text.contains("M600 ; 色替え（層 21 の前）"));
     }
 
     #[test]

@@ -785,6 +785,107 @@ pub fn gradient_layers(from: u32, to: u32, count: u32) -> Result<Vec<u32>, Strin
     Ok(out)
 }
 
+/// Most height boundaries one colour plan takes (the node has this many inputs).
+pub const MAX_COLOR_BOUNDARIES: usize = 5;
+
+/// Colour plan from height boundaries in mm. Returns the filament-change layers (0-based,
+/// sorted, no layer 0) and the plan as notes: one line per colour, one line for each
+/// boundary that is rounded up, and a warning when there are fewer filaments than colours.
+///
+/// A boundary at height `h` starts the next colour at the first layer whose bottom is at or
+/// above `h`, so a boundary that does not sit on a layer edge is rounded up to the next edge.
+/// `total_layers` is the known layer count (0 when unknown) and only decides the warnings.
+pub fn height_colour_plan(
+    layer_h: f64,
+    total_layers: u32,
+    boundaries_mm: &[f64],
+    filaments: u32,
+) -> Result<(Vec<u32>, Vec<Issue>), String> {
+    if !(layer_h.is_finite() && layer_h > 0.) {
+        return Err("層の高さが 0 より大きくありません。プリンタ設定を確認してください。".into());
+    }
+    if boundaries_mm.len() > MAX_COLOR_BOUNDARIES {
+        return Err(format!("境目は {MAX_COLOR_BOUNDARIES} か所までです。"));
+    }
+    if boundaries_mm.iter().any(|b| !b.is_finite() || *b < 0.) {
+        return Err("境目の高さは 0 以上の数で指定してください。".into());
+    }
+    let mut bounds: Vec<f64> = boundaries_mm.iter().copied().filter(|&b| b > 0.).collect();
+    bounds.sort_by(f64::total_cmp);
+    bounds.dedup();
+    let mut notes = Vec::new();
+    let mut layers: Vec<u32> = Vec::new();
+    for &b in &bounds {
+        let exact = b / layer_h;
+        let aligned = (exact - exact.round()).abs() < 1e-6;
+        let layer = if aligned { exact.round() } else { exact.ceil() };
+        let layer = layer.clamp(0., 100_000.) as u32;
+        if layer == 0 {
+            notes.push(Issue {
+                error: false,
+                text: format!("境目 {b:.2} mm は 1 層目より下のため、色替えは入りません。"),
+            });
+            continue;
+        }
+        if !aligned {
+            notes.push(Issue {
+                error: false,
+                text: format!(
+                    "境目 {b:.2} mm は層の境界に揃わないため、切り上げて {:.2} mm（層 {} の前）で色を替えます。",
+                    f64::from(layer) * layer_h,
+                    layer + 1
+                ),
+            });
+        }
+        if total_layers > 0 && layer >= total_layers {
+            notes.push(Issue {
+                error: false,
+                text: format!(
+                    "境目 {b:.2} mm は全 {total_layers} 層より上のため、色替えは書き出されません。"
+                ),
+            });
+        }
+        layers.push(layer);
+    }
+    layers.sort_unstable();
+    layers.dedup();
+    // Colour starts: the first colour from layer 0, then each change.
+    let mut starts = vec![0u32];
+    starts.extend(layers.iter().copied());
+    for (k, &from) in starts.iter().enumerate() {
+        let to = starts.get(k + 1).map_or_else(
+            || {
+                if total_layers > 0 {
+                    format!("{total_layers}")
+                } else {
+                    "最後".into()
+                }
+            },
+            |next| next.to_string(),
+        );
+        notes.push(Issue {
+            error: false,
+            text: format!(
+                "{}色目（フィラメント {}）: 層 {}〜{}",
+                k + 1,
+                k + 1,
+                from + 1,
+                to
+            ),
+        });
+    }
+    let colours = starts.len();
+    if (filaments as usize) < colours {
+        notes.push(Issue {
+            error: false,
+            text: format!(
+                "フィラメントが足りません。{colours} 色に対して {filaments} 本です。足りない色は、色替えのときに入れ替えてください。"
+            ),
+        });
+    }
+    Ok((layers, notes))
+}
+
 // ---------------------------------------------------------------------------
 // Safety check
 // ---------------------------------------------------------------------------
@@ -1980,6 +2081,47 @@ mod tests {
         assert!(gradient_layers(5, 3, 2).is_err());
         assert!(gradient_layers(0, 10, 0).is_err());
         assert!(gradient_layers(0, 10, 100_000).is_err());
+    }
+
+    #[test]
+    fn height_plan_starts_each_colour_at_the_first_layer_at_or_above_the_boundary() {
+        // 0.2 mm layers: 5 and 10 mm sit on layer edges (0-based layers 25 and 50).
+        let (layers, notes) = height_colour_plan(0.2, 100, &[10., 5.], 3).unwrap();
+        assert_eq!(layers, vec![25, 50]);
+        assert!(notes.iter().all(|n| !n.error));
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.text.contains("1色目") && n.text.contains("層 1〜25"))
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.text.contains("3色目") && n.text.contains("層 51〜100"))
+        );
+        // 5.1 mm is not on an edge: it rounds up to 5.20 mm, the layer after 5.00 mm.
+        let (layers, notes) = height_colour_plan(0.2, 100, &[5.1], 2).unwrap();
+        assert_eq!(layers, vec![26]);
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.text.contains("切り上げ") && n.text.contains("5.20 mm"))
+        );
+        // Fewer filaments than colours is a warning; enough filaments is silent.
+        let (_, notes) = height_colour_plan(0.2, 0, &[5., 10.], 2).unwrap();
+        assert!(
+            notes
+                .iter()
+                .any(|n| !n.error && n.text.contains("フィラメントが足りません"))
+        );
+        let (_, notes) = height_colour_plan(0.2, 0, &[5., 10.], 3).unwrap();
+        assert!(!notes.iter().any(|n| n.text.contains("足りません")));
+        // A zero boundary is unused; bad inputs are errors.
+        let (layers, _) = height_colour_plan(0.2, 0, &[0., 0.], 1).unwrap();
+        assert!(layers.is_empty());
+        assert!(height_colour_plan(0., 0, &[5.], 2).is_err());
+        assert!(height_colour_plan(0.2, 0, &[-1.], 2).is_err());
+        assert!(height_colour_plan(0.2, 0, &[1.; 6], 2).is_err());
     }
 
     #[test]

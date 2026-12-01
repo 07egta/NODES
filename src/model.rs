@@ -1017,6 +1017,8 @@ pub enum NodeKind {
     SurfacePrincipalLines,
     SurfaceNormalCurvature,
     SurfaceUvCondition,
+    // Colour plan from height boundaries (`gcode_nodes`), appended.
+    GcodeColorPlan,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1839,6 +1841,7 @@ impl NodeKind {
             Self::PullCurveToMesh,
             Self::RemoteSend,
             Self::RemoteReceive,
+            Self::GcodeColorPlan,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
