@@ -120,16 +120,19 @@ const ARC_TOL: f64 = 1e-3;
 /// circle is out of range.
 pub fn arc_from_3_points(start: Vec3, through: Vec3, end: Vec3) -> Option<WireArc> {
     let (b, c) = (through - start, end - start);
-    if b.len2() < 1e-18 || c.len2() < 1e-18 {
+    let (b2, c2) = (b.len2(), c.len2());
+    if b2 < 1e-18 || c2 < 1e-18 {
         return None;
     }
     let n = b.cross(c);
-    // Collinear points make |n| vanish relative to the chord lengths; scale the test with them.
-    if n.len2() < 1e-18 * b.len2() * c.len2() {
+    let n2 = n.len2();
+    // Collinear points make |n| vanish relative to the chord lengths. Once
+    // this test passes, normalize the area vector without a length-unit cutoff.
+    if !n2.is_finite() || n2 == 0.0 || n2 < 1e-18 * b2 * c2 {
         return None;
     }
-    let normal = n.normalized()?;
-    let center = start + (n.cross(b) * c.len2() + c.cross(n) * b.len2()) * (0.5 / n.len2());
+    let normal = n / n2.sqrt();
+    let center = start + (n.cross(b) * c2 + c.cross(n) * b2) * (0.5 / n2);
     let radius = center.dist(start);
     if !center.is_finite() || !radius_in_range(radius) {
         return None;
@@ -490,6 +493,41 @@ mod tests {
         assert!((tilted.radius - 10.0).abs() < 1e-9);
         assert!((arc_sweep(&tilted) - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
         assert!(tilted.normal.dot(up.cross(right).normalized().unwrap()).abs() > 1.0 - 1e-9);
+    }
+
+    #[test]
+    fn a_short_shallow_arc_has_a_finite_normal_and_is_stored() {
+        let (a, sag) = (2_f64.powi(-9), 2_f64.powi(-22));
+        let center_y = (sag * sag - a * a) / (2.0 * sag);
+        let radius = sag - center_y;
+        for (axis, normal) in [(Vec3::Y, -Vec3::Z), (Vec3::Z, Vec3::Y)] {
+            let fit = [-Vec3::X * a, axis * sag, Vec3::X * a];
+            let arc = arc_from_3_points(fit[0], fit[1], fit[2]).unwrap();
+            assert!((arc.radius - radius).abs() < 1e-12);
+            assert!(arc.center.dist(axis * center_y) < 1e-12);
+            assert!(arc.normal.dist(normal) < 1e-15);
+            assert!((arc_sweep(&arc) - 4.0 * (sag / a).atan()).abs() < 1e-15);
+
+            let mut sk = Sketch::new();
+            sk.add_drawn_arc_in(&fit, WireSpace::Component).unwrap();
+            let wire = &sk.wires[0];
+            assert_eq!(wire.fit, fit);
+            assert_eq!(wire.arc, Some(arc));
+            assert_eq!(wire.pts.first(), Some(&fit[0]));
+            assert_eq!(wire.pts.last(), Some(&fit[2]));
+            sk.validate_wires().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_small_regular_arc_keeps_its_radius_and_sweep() {
+        let r = 2_f64.powi(-17);
+        let fit = [Vec3::X * r, Vec3::Y * r, -Vec3::X * r];
+        let arc = arc_from_3_points(fit[0], fit[1], fit[2]).unwrap();
+        assert!((arc.radius - r).abs() < 1e-15);
+        assert!(arc.center.dist(Vec3::ZERO) < 1e-15);
+        assert!(arc.normal.dist(Vec3::Z) < 1e-15);
+        assert!((arc_sweep(&arc) - std::f64::consts::PI).abs() < 1e-15);
     }
 
     #[test]
