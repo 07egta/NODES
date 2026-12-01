@@ -2221,7 +2221,12 @@ impl NodesApp {
                                     egui::Button::new(ui_polish::one_line(spec.label, 10))
                                         .frame(false),
                                 )
-                                .on_hover_text(format!("{}\n{}", spec.label, spec.description))
+                                .on_hover_text(format!(
+                                    "{}\n{}\n{}",
+                                    spec.label,
+                                    spec.description,
+                                    ui_polish::signature(kind)
+                                ))
                                 .clicked()
                             {
                                 add = Some(kind);
