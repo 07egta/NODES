@@ -1,7 +1,7 @@
 //! Serializable, renderer-independent graph model. Geometry is evaluated separately.
 use crate::cluster::ClusterDef;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub type NodeId = u64;
@@ -2600,6 +2600,25 @@ impl Graph {
             n.inputs.remove(input);
         }
     }
+    /// Live nodes wired directly into a node in `ids` (one step upstream).
+    /// `ids` itself is left out.
+    pub fn direct_upstream(&self, ids: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+        self.nodes
+            .iter()
+            .filter(|n| ids.contains(&n.id))
+            .flat_map(|n| n.inputs.values().copied())
+            .filter(|id| !ids.contains(id) && self.node(*id).is_some())
+            .collect()
+    }
+    /// Live nodes that take a wire from a node in `ids` (one step downstream).
+    /// `ids` itself is left out.
+    pub fn direct_downstream(&self, ids: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+        self.nodes
+            .iter()
+            .filter(|n| !ids.contains(&n.id) && n.inputs.values().any(|s| ids.contains(s)))
+            .map(|n| n.id)
+            .collect()
+    }
     pub fn validate(&self) -> Result<(), String> {
         self.topological_order()?;
         crate::annotations::validate(self)?;
@@ -2801,6 +2820,20 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_neighbours_follow_wires_one_step_each_way() {
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let b = graph.add(NodeKind::Add, [260., 0.]).unwrap();
+        let c = graph.add(NodeKind::Add, [520., 0.]).unwrap();
+        graph.connect(a, b, "a").unwrap();
+        graph.connect(b, c, "a").unwrap();
+        let mid = BTreeSet::from([b]);
+        assert_eq!(graph.direct_upstream(&mid), BTreeSet::from([a]));
+        assert_eq!(graph.direct_downstream(&mid), BTreeSet::from([c]));
+        assert!(graph.direct_upstream(&BTreeSet::from([a])).is_empty());
+        assert!(graph.direct_downstream(&BTreeSet::from([c])).is_empty());
+    }
     #[test]
     fn sparse_reordered_nodes_with_repeated_parents_keep_stable_order() {
         let mut graph = Graph::default();

@@ -2317,6 +2317,7 @@ fn port_menu(ui: &mut egui::Ui, node: &mut Node, key: &str, linked: bool) -> boo
             (2., "Graft（1個ずつ枝にする）"),
             (3., "Simplify（共通の枝番号を省く）"),
             (4., "Reverse（各リストを逆順）"),
+            (5., "Reparameterize（曲線のパラメータを0〜1に）"),
         ] {
             if ui.selectable_label(current == value, label).clicked() {
                 if value == 0. {
