@@ -670,6 +670,7 @@ pub enum NodeKind {
     ExactDiagnose,
     SubdTsplinePatch,
     ExactThicken,
+    SpurGearProfile,
     MeshBoundaryLoops,
     MeshIslands,
     MeshTopologyStats,
@@ -887,6 +888,14 @@ pub enum NodeKind {
     ProjectPlane,
     ProjectAlongPlane,
     BoxMapAxisAligned,
+    // Scientific computing: append stable serialized identifiers.
+    ScientificLeastSquares,
+    ScientificPolynomialFit,
+    ScientificSparseMatVec,
+    ScientificParetoIndices,
+    ScientificBoxLeastSquares,
+    ScientificBoxConvergence,
+    ScientificSampleIntegral,
     // Intrinsic mesh fields (append-only IDs).
     MeshGeodesicContours,
     MeshGeodesicRipple,
@@ -1420,6 +1429,7 @@ impl NodeKind {
             Self::ExactDiagnose,
             Self::SubdTsplinePatch,
             Self::ExactThicken,
+            Self::SpurGearProfile,
             Self::MeshBoundaryLoops,
             Self::MeshIslands,
             Self::MeshTopologyStats,
@@ -1625,6 +1635,13 @@ impl NodeKind {
             Self::ProjectPlane,
             Self::ProjectAlongPlane,
             Self::BoxMapAxisAligned,
+            Self::ScientificLeastSquares,
+            Self::ScientificPolynomialFit,
+            Self::ScientificSparseMatVec,
+            Self::ScientificParetoIndices,
+            Self::ScientificBoxLeastSquares,
+            Self::ScientificBoxConvergence,
+            Self::ScientificSampleIntegral,
             Self::MeshGeodesicContours,
             Self::MeshGeodesicRipple,
             Self::MeshDiffuseRelief,
@@ -2326,6 +2343,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_params_mesh::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
+                .or_else(|| crate::scientific::spec(other))
                 .or_else(|| crate::time_view_nodes::spec(other))
                 .or_else(|| {
                     crate::generative::is_kind(other).then(|| crate::generative::spec(other))
