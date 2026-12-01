@@ -751,7 +751,7 @@ pub fn blend_curve(a: &Curve, b: &Curve, g2: bool, bulge: f64, stop: Stop) -> R<
 }
 
 /// Change the end of `a` so that it meets the start of `b` with G0, G1 or G2 continuity, by
-/// moving the last one, two or three control points of `a` (a non-rational, clamped NURBS).
+/// moving the last one, two or three control points of `a` (a non-rational NURBS with a clamped end).
 pub fn match_curve(a: &Curve, b: &Curve, level: usize, stop: Stop) -> R<Curve> {
     let ga = geometry(a)?;
     let n = ga
@@ -774,18 +774,28 @@ pub fn match_curve(a: &Curve, b: &Curve, level: usize, stop: Stop) -> R<Curve> {
         return Err("制御点が足りません。G2 には制御点 4 個以上・次数 2 以上が必要です。".into());
     }
     let last = count - 1;
-    let (pb, tb, kb_) = frame(&geometry(b)?, 0.)?;
-    let k = |i: usize| knots.get(i).copied().unwrap_or(0.);
-    // Native end derivative of `a` now; its length is kept.
-    let [_, d1, _] = n.derivatives(n.domain()[1])?;
-    let speed = norm(d1).max(tol::ABS);
+    let end = n.domain()[1];
+    // With an unclamped end, the last control is not the actual endpoint;
+    // applying these formulas would silently miss the requested continuity.
+    if knots.iter().rev().take(p + 1).any(|&k| k != end) {
+        return Err("曲線 A の終端をクランプしてください。".into());
+    }
+    let target = geometry(b)?;
     let set = |pts: &mut Vec<P3>, i: usize, v: P3| {
         if let Some(slot) = pts.get_mut(i) {
             *slot = v;
         }
     };
-    set(&mut pts, last, pb);
-    if level >= 1 {
+    if level == 0 {
+        // A position match does not require the target's tangent or curvature.
+        set(&mut pts, last, target.point(0.)?);
+    } else {
+        let (pb, tb, kb_) = frame(&target, 0.)?;
+        let k = |i: usize| knots.get(i).copied().unwrap_or(0.);
+        // Native end derivative of `a` now; its length is kept.
+        let [_, d1, _] = n.derivatives(end)?;
+        let speed = norm(d1).max(tol::ABS);
+        set(&mut pts, last, pb);
         let q1 = scale(tb, speed);
         let span = k(last + p) - k(last);
         if span <= 0. {
@@ -1593,4 +1603,61 @@ pub fn curvature_map(b: &BrepValue, gain: f64, stop: Stop) -> R<crate::model::Me
         .map(|v| (v * size * size * gain).clamp(-50., 50.))
         .collect();
     bands(m, &f, stop)
+}
+
+#[cfg(test)]
+mod match_endpoint_tests {
+    use super::*;
+
+    fn quadratic(knots: Vec<f64>) -> Curve {
+        let n = NurbsCurve::new(
+            2,
+            vec![[0., 0., 0.], [1., 0., 0.], [2., 0., 0.], [3., 0., 0.]],
+            vec![1.; 4],
+            knots,
+        )
+        .unwrap();
+        kb::curve_value(CurveGeometry::nurbs(n), &|| false).unwrap()
+    }
+
+    #[test]
+    fn match_cannot_return_unclamped_a_as_a_successful_g0() {
+        let src = quadratic(vec![-2., -1., 0., 0.5, 1., 2., 3.]);
+        let target = Curve {
+            points: vec![[20., 5., 0.], [30., 5., 0.]],
+            closed: false,
+            geometry: None,
+        };
+        for level in 0..=2 {
+            let err = match_curve(&src, &target, level, &|| false).unwrap_err();
+            assert!(err.contains("クランプ"), "{err}");
+        }
+
+        // Only the edited end needs to be clamped; the other end is retained.
+        let valid = quadratic(vec![-2., -1., 0., 0.5, 1., 1., 1.]);
+        let matched = match_curve(&valid, &target, 0, &|| false).unwrap();
+        assert_eq!(
+            geometry(&matched).unwrap().point(1.).unwrap(),
+            target.points[0]
+        );
+        assert_eq!(
+            geometry(&matched).unwrap().point(0.).unwrap(),
+            geometry(&valid).unwrap().point(0.).unwrap()
+        );
+    }
+
+    #[test]
+    fn g0_matches_the_position_even_when_the_target_has_no_start_tangent() {
+        let source = quadratic(vec![0., 0., 0., 0.5, 1., 1., 1.]);
+        let p = [20., 5., 0.];
+        let target = kb::curve_value(
+            CurveGeometry::nurbs(NurbsCurve::bezier(vec![p, p, [22., 5., 0.]]).unwrap()),
+            &|| false,
+        )
+        .unwrap();
+        let matched = match_curve(&source, &target, 0, &|| false).unwrap();
+        assert_eq!(geometry(&matched).unwrap().point(1.).unwrap(), p);
+        assert!(match_curve(&source, &target, 1, &|| false).is_err());
+        assert!(match_curve(&source, &target, 2, &|| false).is_err());
+    }
 }
