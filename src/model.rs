@@ -1017,6 +1017,8 @@ pub enum NodeKind {
     SurfacePrincipalLines,
     SurfaceNormalCurvature,
     SurfaceUvCondition,
+    // Axis-wise tolerance and shrink compensation (`mesh_fabrication`), appended.
+    MeshTolerance,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1531,6 +1533,7 @@ impl NodeKind {
             Self::MeshBoundaryLoops,
             Self::MeshIslands,
             Self::MeshTopologyStats,
+            Self::MeshTolerance,
             Self::MechSpurGearProfile,
             Self::MechGearAngle,
             Self::MechRackTravel,
@@ -2493,6 +2496,7 @@ impl NodeKind {
             | Self::MeshUnweld
             | Self::MeshUnify
             | Self::MeshSmooth
+            | Self::MeshTolerance
             | Self::MeshSubdivide
             | Self::MeshCatmullClark
             | Self::MeshOnBed
@@ -2511,7 +2515,8 @@ impl NodeKind {
             | Self::MeshExactContactPairs
             | Self::MeshBoundaryLoops
             | Self::MeshIslands
-            | Self::MeshTopologyStats => crate::mesh_fabrication::spec(self),
+            | Self::MeshTopologyStats
+            | Self::MeshTolerance => crate::mesh_fabrication::spec(self),
             other if crate::implicit_fields::is_kind(other) => crate::implicit_fields::spec(other),
             other if crate::implicit::is_kind(other) => crate::implicit::spec(other),
             Self::MeshVertexNeighbours
