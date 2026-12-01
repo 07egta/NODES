@@ -614,12 +614,15 @@ impl Cage {
             .iter()
             .filter_map(|&i| self.vertices.get(i as usize).copied())
             .collect();
-        let mut n = [0.; 3];
-        for k in 0..pts.len() {
-            if let (Some(&a), Some(&b)) = (pts.get(k), pts.get((k + 1) % pts.len())) {
-                n = add(n, cross(a, b));
-            }
-        }
+        // Accumulate the same oriented area vector as a local triangle fan.
+        // Crossing absolute positions can erase a small face's area when the
+        // cage is far from the world origin.
+        let n = pts.split_first().map_or([0.; 3], |(&origin, ring)| {
+            let local = |p: P3| [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
+            ring.windows(2).fold([0.; 3], |sum, edge| {
+                add(sum, cross(local(edge[0]), local(edge[1])))
+            })
+        });
         let l = norm(n);
         if l <= 1e-300 {
             return Err("面の向きを決められません（面がつぶれています）。".into());
