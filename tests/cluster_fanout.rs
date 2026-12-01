@@ -105,3 +105,20 @@ fn old_port_json_stays_readable_and_serializes_without_new_field() -> Result<(),
     );
     Ok(())
 }
+
+#[test]
+fn renaming_an_inner_node_updates_the_outside_port_label() {
+    let mut graph = Graph::default();
+    let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let add = graph.add(NodeKind::Add, [260., 0.]).unwrap();
+    graph.connect(source, add, "a").unwrap();
+    let cluster_id = cluster::group_nodes(&mut graph, &[add], "部品").unwrap();
+    let outer = graph.node(cluster_id).unwrap().clone();
+    let spec = &NodeKind::Add.spec().inputs[0];
+    let before = cluster::input_label(&graph, &outer, 0, spec);
+    assert!(before.contains(&graph.node(add).unwrap().name));
+    graph.clusters[0].graph.node_mut(add).unwrap().name = "足し算の新しい名前".into();
+    let after = cluster::input_label(&graph, &outer, 0, spec);
+    assert!(after.starts_with("足し算の新しい名前"), "got {after}");
+    assert_ne!(before, after);
+}
