@@ -867,7 +867,7 @@ pub fn fill_holes(m: &Mesh, max_edges: usize, stop: Stop) -> Result<Mesh, String
 // Test the signed projected area throughout the straight motion of each face.
 // The area is quadratic, so an interior minimum can reveal a collapse even
 // when both endpoint faces have the original orientation.
-fn check_offset_sweep(m: &Mesh, moved: &[P], stop: Stop) -> Result<(), String> {
+pub(crate) fn check_offset_sweep(m: &Mesh, moved: &[P], stop: Stop) -> Result<(), String> {
     for (i, face) in m.triangles.iter().enumerate() {
         tick(i, stop)?;
         let [a, b, c] = face.map(|v| m.vertices[v as usize]);
@@ -901,12 +901,52 @@ fn check_offset_sweep(m: &Mesh, moved: &[P], stop: Stop) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn check_offset_source(m: &Mesh, stop: Stop) -> Result<(), String> {
+    let audit = crate::mesh_fabrication::audit(m, stop)?;
+    if m.triangles.is_empty() {
+        return Err("面のないメッシュです。".into());
+    }
+    if audit.non_manifold_edges != 0
+        || audit.non_manifold_vertices != 0
+        || audit.orientation_conflicts != 0
+        || audit.duplicate_faces != 0
+        || audit.degenerate_faces != 0
+        || audit.isolated_vertices != 0
+    {
+        return Err("面の向き、重複面、退化面、非多様体や孤立頂点を修正してください。".into());
+    }
+    check_offset_contacts(m, stop)
+}
+
+fn check_offset_contacts(m: &Mesh, stop: Stop) -> Result<(), String> {
+    let count = crate::mesh_geometry_checks::nonadjacent_contacts(m, stop)?;
+    if count != 0 {
+        return Err(format!(
+            "共有頂点のない面の自己接触候補が {count} 組あります。厚みや元の形状の隙間を確認してください。"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_closed_offset(m: &Mesh, stop: Stop) -> Result<f64, String> {
+    let volume = crate::mesh_fabrication::signed_volume(m, stop)?;
+    if volume == 0. {
+        return Err("厚み付け後のメッシュの体積がありません。".into());
+    }
+    check_offset_contacts(m, stop)?;
+    Ok(volume)
+}
+
 /// Move every vertex along its normal by `distance` (topology unchanged).
 pub fn offset(m: &Mesh, distance: f64, stop: Stop) -> Result<Mesh, String> {
     raw_check(m, stop)?;
     if !distance.is_finite() {
         return Err("距離が無効です。".into());
     }
+    if distance == 0. {
+        return Ok(m.clone());
+    }
+    check_offset_source(m, stop)?;
     let n = vertex_normals(&m.vertices, &m.triangles);
     let vertices: Vec<P> = m
         .vertices
@@ -914,13 +954,13 @@ pub fn offset(m: &Mesh, distance: f64, stop: Stop) -> Result<Mesh, String> {
         .zip(&n)
         .map(|(p, n)| add(*p, mul(*n, distance)))
         .collect();
-    if distance != 0. {
-        check_offset_sweep(m, &vertices, stop)?;
-    }
-    Ok(Mesh {
+    check_offset_sweep(m, &vertices, stop)?;
+    let out = Mesh {
         vertices,
         triangles: m.triangles.clone(),
-    })
+    };
+    check_offset_contacts(&out, stop)?;
+    Ok(out)
 }
 /// Turn a surface into a solid shell. The outer skin is `outer` along the normal and the
 /// inner skin `inner` (outer > inner); open edges get side walls. Closed meshes become
@@ -930,9 +970,7 @@ pub fn thicken(m: &Mesh, outer: f64, inner: f64, stop: Stop) -> Result<Mesh, Str
     if !(outer.is_finite() && inner.is_finite() && outer > inner) {
         return Err("厚みの設定が無効です。".into());
     }
-    if m.triangles.is_empty() {
-        return Err("面のないメッシュです。".into());
-    }
+    check_offset_source(m, stop)?;
     let nv = m.vertices.len();
     let edges = edge_map(&m.triangles, stop)?;
     let open: Vec<&EdgeUse> = edges
@@ -971,10 +1009,14 @@ pub fn thicken(m: &Mesh, outer: f64, inner: f64, stop: Stop) -> Result<Mesh, Str
         triangles.push([b, a, a + off]);
         triangles.push([b, a + off, b + off]);
     }
-    Ok(Mesh {
+    let out = Mesh {
         vertices,
         triangles,
-    })
+    };
+    if check_closed_offset(&out, stop)? < 0. {
+        return Err("厚み付け後の面の向きが反転しています。".into());
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1203,6 +1245,43 @@ mod tests {
                 .unwrap_err()
                 .contains("投影面積")
         );
+    }
+
+    #[test]
+    fn thickening_rejects_contact_between_separate_sheets() {
+        let mut mesh = grid(1, 10.);
+        let other_vertex = mesh.vertices.len() as u32;
+        let upper = mesh
+            .vertices
+            .iter()
+            .map(|p| [p[0], p[1], p[2] + 1.])
+            .collect::<Vec<_>>();
+        let triangles: Vec<_> = mesh
+            .triangles
+            .iter()
+            .map(|t| t.map(|v| v + other_vertex))
+            .collect();
+        mesh.vertices.extend(upper);
+        mesh.triangles.extend(triangles);
+
+        let safe = thicken(&mesh, 0.4, -0.4, GO).unwrap();
+        assert!((crate::mesh_fabrication::signed_volume(&safe, GO).unwrap() - 160.).abs() < 1e-9);
+        assert!(
+            thicken(&mesh, 0.6, -0.6, GO)
+                .unwrap_err()
+                .contains("自己接触")
+        );
+    }
+
+    #[test]
+    fn legacy_shell_accepts_a_tilted_sheet_thinner_than_its_wall() {
+        let mut sheet = grid(1, 10.);
+        for p in &mut sheet.vertices {
+            p[2] = p[0] * 0.01;
+        }
+        let shell = crate::gh_nodes::shell(&sheet, 1., GO).unwrap();
+        let volume = crate::mesh_fabrication::signed_volume(&shell, GO).unwrap();
+        assert!((volume - 100. * 1.0001_f64.sqrt()).abs() < 1e-8);
     }
 
     #[test]
