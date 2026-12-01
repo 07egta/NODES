@@ -1521,18 +1521,20 @@ impl NodesApp {
             self.cage_edit = Default::default();
         }
     }
-    fn keyboard(&mut self, ctx: &egui::Context) {
+    fn keyboard(&mut self, ctx: &egui::Context) -> Option<bool> {
         let wants = ctx.wants_keyboard_input();
-        if ctx.input_mut(|i| {
+        let save_shortcut = if ctx.input_mut(|i| {
             i.consume_key(
                 egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
                 egui::Key::S,
             )
         }) {
-            self.save(true);
+            Some(true)
         } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
-            self.save(false);
-        }
+            Some(false)
+        } else {
+            None
+        };
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
             self.open_dialog(ctx);
         }
@@ -1654,6 +1656,7 @@ impl NodesApp {
                 self.open_help();
             }
         }
+        save_shortcut
     }
     fn load_workspace_layout(mode: WorkspaceMode) -> (bool, bool, bool) {
         Self::workspace_layout_from(&ui_polish::SettingsSnapshot::load(), mode)
@@ -3734,6 +3737,7 @@ impl eframe::App for NodesApp {
         let _ui_sample = crate::ui_profile::begin(ctx);
         self.compute_tick(ctx);
         self.suppress_history = false;
+        let mut save_shortcut = None;
         self.edits
             .begin(&self.project, ctx.input(|i| i.pointer.any_pressed()));
         if self.confirm_action.is_none()
@@ -3745,7 +3749,7 @@ impl eframe::App for NodesApp {
             && self.file_picker.is_none()
         {
             self.stl_quick_shortcut(ctx);
-            self.keyboard(ctx);
+            save_shortcut = self.keyboard(ctx);
         }
         self.topbar(ctx);
         if !self.focus_mode && self.workspace_mode != WorkspaceMode::Easy {
@@ -3837,6 +3841,17 @@ impl eframe::App for NodesApp {
         self.dirty |= edited;
         if recalculate {
             self.queue_compute();
+        }
+        // Text widgets receive this frame's remaining input after keyboard().
+        // Save their edits, not the previous frame. If another action opened
+        // a modal or replaced the document, leave that action in control.
+        if let Some(save_as) = save_shortcut
+            && !self.suppress_history
+            && self.confirm_action.is_none()
+            && self.file_picker.is_none()
+        {
+            self.save(save_as);
+            ctx.request_repaint();
         }
         if let Some((text, error, start)) = &self.toast
             && start.elapsed() < Duration::from_secs(if *error { 9 } else { 4 })
@@ -4198,6 +4213,91 @@ fn safe_name(name: &str) -> String {
         result
     }
 }
+#[cfg(test)]
+mod save_shortcut_ui_tests {
+    use super::*;
+
+    #[test]
+    fn save_shortcut_writes_text_entered_in_the_same_frame() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-save-shortcut-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let path = root.0.join("test.morph");
+        persistence::save(&path, &Project::new("保存前", Graph::default())).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        // Screenshot mode skips layout persistence and first-run prompts; no
+        // image is written because the test does not deliver a screenshot event.
+        let mut app = NodesApp::new(&cc, Some(path.clone()), Some(root.0.join("unused.png")));
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut run = |events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(2200., 850.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(&mut app, ctx, &mut frame),
+            )
+        };
+        fn find_title(shape: &egui::Shape) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == "保存前" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(find_title),
+                _ => None,
+            }
+        }
+        let title = run(vec![])
+            .shapes
+            .iter()
+            .find_map(|shape| find_title(&shape.shape))
+            .expect("the workspace title TextEdit must be visible");
+        run(vec![egui::Event::PointerMoved(title)]);
+        for pressed in [true, false] {
+            run(vec![egui::Event::PointerButton {
+                pos: title,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+                pressed,
+            }]);
+        }
+        assert!(ctx.wants_keyboard_input());
+        let command = |key| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers: egui::Modifiers::COMMAND,
+            pressed: true,
+            repeat: false,
+        };
+        run(vec![
+            command(egui::Key::A),
+            egui::Event::Text("同じフレームの変更".into()),
+            command(egui::Key::S),
+        ]);
+        assert_eq!(app.project.name, "同じフレームの変更");
+        assert_eq!(persistence::load(&path).unwrap().name, app.project.name);
+        assert!(!app.dirty, "the saved edit should not remain dirty");
+    }
+}
+
 fn recovery_path() -> Option<PathBuf> {
     if cfg!(target_os = "windows") {
         std::env::var_os("LOCALAPPDATA")
