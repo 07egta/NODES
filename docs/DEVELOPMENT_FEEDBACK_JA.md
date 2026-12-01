@@ -50,3 +50,10 @@
 - [#413](https://github.com/07egta/NODES/pull/413) と [#415](https://github.com/07egta/NODES/pull/415) は旧候補で両 OS の CI に成功。旧 Linux ビルドを実際に開き、原因ノードと下流の表示差、原因と対処のツールチップ、初回ガイド、作品例の読み込みと既定値の見え方を確認。新しい PR ヘッドの検証は別に実行中。
 - [#430](https://github.com/07egta/NODES/pull/430) は無線ノードで Bake の固定値を保つ。再現 4 件、既存統合 23 件、堅牢性 7 件成功（既存の無視テストを除く）。[#428](https://github.com/07egta/NODES/pull/428) の枝ごとの順序照合は関連 40 件、[#438](https://github.com/07egta/NODES/pull/438) の空の編集枝は実グラフの保存・再読込を含め 38 件成功。これらはローカル検証で、正式 CI と Issue の完了条件は未達。
 - [#427](https://github.com/07egta/NODES/pull/427) は連番書き出し先の上書きを確認（25 件）、[#435](https://github.com/07egta/NODES/pull/435) はパッケージ CLI が入力自体を上書きする指定を拒否（22 件）。[#433](https://github.com/07egta/NODES/pull/433) は STEP・IGES のドロップで既存作品を残したまま形状を取り込む（13 件）。ドラフトごとの狭い検証で、最新版の Windows 操作は未確認。
+
+### 02:00 台: STEP 文字互換と配線の Windows 証拠
+
+- 確認した main は [`7f23458`](https://github.com/07egta/NODES/commit/7f23458f6e5ae74e9ba893a6235be4fad9378bae)。曲線上の距離から接線を取る [#426](https://github.com/07egta/NODES/pull/426) が統合済み。この main の [正式チェック](https://github.com/07egta/NODES/actions/runs/46697957991) は確認時点で開始待ち。
+- [#454](https://github.com/07egta/NODES/pull/454)（`f47dc70`）は旧式 STEP の文字コード指定を文字列単位で読む。固定した依存関係で実カーネルをビルドし、9 ページと 5 件の対照例をインポート。部品名を復元し、全例が閉じた 30 mm³ の立体と確認。別の構文ハーネスは 6 件成功。main 未統合、正式 CI・Windows は未確認。
+- [Issue #34](https://github.com/07egta/NODES/issues/34) の対象だった配線の値確認について、[#393 の旧 Windows 検証パッケージ](https://github.com/07egta/NODES/actions/runs/46676120714/artifacts/15509058367) を照合。候補 `10a01ac` の Windows 自動テストは 1,411 件成功、0 件失敗、21 件無視。ZIP 内 1,016 件のマニフェストが一致し、該当 UI 2 ファイルは確認時点の main と同じ。最新 main の実機操作とは別なので、Issue は開いたまま。
+- 次は最新 main の Linux・Windows 成果物を照合し、[#413](https://github.com/07egta/NODES/pull/413) と [#430](https://github.com/07egta/NODES/pull/430) の現在の候補が正式検証を通ったか確認する。
