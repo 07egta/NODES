@@ -17,11 +17,14 @@ const SHADER: &str = include_str!("compute_wgpu/vector_add.wgsl");
 #[derive(Default)]
 pub struct WgpuVectorAccelerator {
     device: Option<Session>,
+    last_adapter: Option<wgpu::AdapterInfo>,
 }
 
 impl WgpuVectorAccelerator {
+    /// The latest adapter selected by an initialization attempt, including
+    /// after its session is retired. No receipt is carried to a new attempt.
     pub fn adapter_info(&self) -> Option<&wgpu::AdapterInfo> {
-        self.device.as_ref().map(|session| &session.info)
+        self.last_adapter.as_ref()
     }
 }
 
@@ -40,7 +43,11 @@ impl VectorAccelerator for WgpuVectorAccelerator {
         }
         let session = match &self.device {
             Some(session) => session,
-            None => self.device.insert(Session::open(cancel)?),
+            None => {
+                self.last_adapter = None;
+                self.device
+                    .insert(Session::open(cancel, &mut self.last_adapter)?)
+            }
         };
         let result = session.add(lhs, rhs, cancel);
         if result.is_err() {
@@ -57,13 +64,15 @@ struct Session {
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
-    info: wgpu::AdapterInfo,
     device_lost: Arc<AtomicBool>,
     dispatch_failed: Arc<AtomicBool>,
 }
 
 impl Session {
-    fn open(cancel: &AtomicBool) -> Result<Self, Failure> {
+    fn open(
+        cancel: &AtomicBool,
+        last_adapter: &mut Option<wgpu::AdapterInfo>,
+    ) -> Result<Self, Failure> {
         let deadline = Instant::now() + WAIT_LIMIT;
         check_wait(cancel, deadline, Failure::Unavailable)?;
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
@@ -77,7 +86,7 @@ impl Session {
             Failure::Unavailable,
         )?
         .map_err(|_| Failure::Unavailable)?;
-        let info = adapter.get_info();
+        *last_adapter = Some(adapter.get_info());
         let (device, queue) = wait_for(
             adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("NODES vector batch"),
@@ -125,7 +134,6 @@ impl Session {
             queue,
             pipeline,
             layout,
-            info,
             device_lost,
             dispatch_failed,
         })
@@ -337,5 +345,66 @@ mod tests {
             assert_eq!(result.values[size - 1], [(size - 1) as f32 + 2.0, 1.0, 2.0]);
         }
         eprintln!("wgpu adapter: {:?}", gpu.adapter_info().unwrap());
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu GL adapter (a software adapter suffices)"]
+    fn device_loss_fallback_preserves_adapter_receipt_without_reusing_device() {
+        use crate::compute::{Backend, ComputeMode, add_vectors};
+
+        let lhs = [[1., 2., 3.]];
+        let rhs = [[4., 5., 6.]];
+        let cancel = AtomicBool::new(false);
+        let mut accelerator = WgpuVectorAccelerator::default();
+        let first = add_vectors(
+            &lhs,
+            &rhs,
+            ComputeMode::PreferAccelerator,
+            Some(&mut accelerator),
+            &cancel,
+        )
+        .expect("initial vector dispatch");
+        assert_eq!(first.backend, Backend::AcceleratorVerified);
+        let adapter_name = accelerator
+            .adapter_info()
+            .expect("selected adapter")
+            .name
+            .clone();
+        assert!(!adapter_name.is_empty());
+
+        // Simulate the real device-lost callback without destabilizing a driver.
+        accelerator
+            .device
+            .as_ref()
+            .expect("active session")
+            .device_lost
+            .store(true, Ordering::Relaxed);
+        let fallback = add_vectors(
+            &lhs,
+            &rhs,
+            ComputeMode::PreferAccelerator,
+            Some(&mut accelerator),
+            &cancel,
+        )
+        .expect("CPU fallback");
+        assert_eq!(fallback.backend, Backend::CpuFallback(Failure::DeviceLost));
+        assert_eq!(fallback.values, [[5., 7., 9.]]);
+        assert!(
+            accelerator.device.is_none(),
+            "lost devices must never be reused"
+        );
+        assert_eq!(
+            accelerator.adapter_info().map(|info| info.name.as_str()),
+            Some(adapter_name.as_str())
+        );
+
+        // A distinct reinitialization cancelled before adapter selection must
+        // not attribute that fresh failure to a previous adapter.
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            accelerator.add(&lhs, &rhs, &cancel),
+            Err(Failure::Unavailable)
+        );
+        assert!(accelerator.adapter_info().is_none());
     }
 }
