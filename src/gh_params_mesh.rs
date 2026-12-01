@@ -1056,6 +1056,23 @@ fn plane_section(
     Ok(out)
 }
 
+/// Use the internal B–D diagonal only when a planar concavity makes the
+/// old A–C diagonal produce opposite windings.
+fn quad_triangles([a, b, c, d]: [[f64; 3]; 4]) -> [[u32; 3]; 2] {
+    let (ab, ac, ad) = (sub(b, a), sub(c, a), sub(d, a));
+    let abc = cross(ab, ac);
+    let acd = cross(ac, ad);
+    if dot(abc, acd) < 0. {
+        let planar = dot(abc, ad).abs() <= EPS * dot(abc, abc).sqrt() * dot(ad, ad).sqrt();
+        let abd = cross(ab, ad);
+        let bcd = cross(sub(c, b), sub(d, b));
+        if planar && dot(abd, bcd) > 0. {
+            return [[0, 1, 3], [1, 2, 3]];
+        }
+    }
+    [[0, 1, 2], [0, 2, 3]]
+}
+
 // ---------------------------------------------------------------- evaluation
 
 pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
@@ -1437,9 +1454,10 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             as_mesh(mesh, stop)
         }
         K::MeshQuadFrom4 => {
+            let points = [pt(a, 0)?, pt(a, 1)?, pt(a, 2)?, pt(a, 3)?];
             let mesh = Mesh {
-                vertices: vec![pt(a, 0)?, pt(a, 1)?, pt(a, 2)?, pt(a, 3)?],
-                triangles: vec![[0, 1, 2], [0, 2, 3]],
+                vertices: points.to_vec(),
+                triangles: quad_triangles(points).to_vec(),
             };
             as_mesh(mesh, stop)
         }
