@@ -521,6 +521,13 @@ impl FilePicker {
                 return home.join(&text[2..]);
             }
         }
+        // Windows Explorer's Copy as path wraps one absolute path in quotes.
+        // Keep this after home expansion: quotes do not introduce shell syntax.
+        let text = if cfg!(windows) {
+            quoted_absolute_path(text).unwrap_or(text)
+        } else {
+            text
+        };
         let path = PathBuf::from(text);
         if path.is_absolute() {
             path
@@ -594,6 +601,12 @@ impl FilePicker {
             }
         }
     }
+}
+
+/// Accept one fully qualified path and a single matching pair of double quotes.
+fn quoted_absolute_path(text: &str) -> Option<&str> {
+    let inner = text.strip_prefix('"')?.strip_suffix('"')?;
+    (!inner.contains(['"', '\r', '\n', '\0']) && Path::new(inner).is_absolute()).then_some(inner)
 }
 
 fn display_filename(path: &Path) -> String {
@@ -786,6 +799,122 @@ mod directory_listing_tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn temp_directory(label: &str) -> TempDirectory {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "nodes-picker-{label}-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&path).unwrap();
+        TempDirectory(path)
+    }
+
+    #[test]
+    fn pasted_quote_unwrapping_requires_one_absolute_path() {
+        let path = std::env::temp_dir().join("保存 data").join("shape.morph");
+        let path = path.to_str().unwrap();
+        assert_eq!(quoted_absolute_path(&format!("\"{path}\"")), Some(path));
+        for text in [
+            path.to_owned(),
+            format!("\"{path}"),
+            format!("{path}\""),
+            format!("\"\"{path}\"\""),
+            format!("\"{path}\"\r\n\"{path}\""),
+            format!("\"{path}\" trailing"),
+            format!(" \"{path}\""),
+            format!("\"{path}\r\""),
+            format!("\"{path}\0\""),
+            "\"relative.morph\"".into(),
+            "\"~\\shape.morph\"".into(),
+            "\"%USERPROFILE%\\shape.morph\"".into(),
+            "\"\"".into(),
+        ] {
+            assert_eq!(quoted_absolute_path(&text), None, "{text:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn explorer_quoted_path_keeps_open_and_safe_overwrite_behavior() {
+        let directory = temp_directory("quoted");
+        let folder = directory.0.join("保存 data");
+        fs::create_dir(&folder).unwrap();
+        let expected = folder.join("作品.MORPH");
+        fs::write(&expected, b"original").unwrap();
+        let quoted = |path: &Path| format!("\"{}\"", path.display());
+
+        let mut picker = FilePicker::new(FileTask::Open, directory.0.clone(), quoted(&expected));
+        assert!(matches!(picker.choose(), Some(PickerEvent::Chosen(path)) if path == expected));
+        picker.location = quoted(&folder);
+        picker.move_to_location();
+        assert_eq!(picker.directory, folder);
+        picker.location = quoted(&expected);
+        picker.move_to_location();
+        assert_eq!(picker.selected_file.as_deref(), Some(expected.as_path()));
+        assert!(matches!(picker.choose(), Some(PickerEvent::Chosen(path)) if path == expected));
+
+        let wrong_extension = folder.join("作品.stl");
+        let mut picker = FilePicker::new(
+            FileTask::Save,
+            directory.0.clone(),
+            quoted(&wrong_extension),
+        );
+        assert!(picker.choose().is_none());
+        assert!(picker.error.as_ref().unwrap().contains("対応する拡張子"));
+        assert!(picker.overwrite.is_none());
+        assert!(!wrong_extension.exists());
+
+        let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), quoted(&expected));
+        assert!(picker.choose().is_none());
+        assert_eq!(picker.overwrite.as_deref(), Some(expected.as_path()));
+        let ctx = egui::Context::default();
+        let mut event = None;
+        for events in [
+            vec![],
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100., 720.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| event = event.take().or_else(|| picker.show(ctx)),
+            );
+        }
+        assert!(matches!(event, Some(PickerEvent::Cancelled)));
+        assert_eq!(fs::read(&expected).unwrap(), b"original");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn non_windows_picker_preserves_literal_quote_names() {
+        let directory = temp_directory("literal-quotes");
+        let folder = directory.0.join("\"quoted folder\"");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("test\"shape.morph");
+        fs::write(&path, b"original").unwrap();
+
+        let mut picker = FilePicker::new(FileTask::Open, directory.0.clone(), String::new());
+        picker.location = "\"quoted folder\"".into();
+        picker.move_to_location();
+        assert_eq!(picker.directory, folder);
+        picker.filename = "test\"shape.morph".into();
+        assert!(matches!(picker.choose(), Some(PickerEvent::Chosen(chosen)) if chosen == path));
     }
 
     #[test]
