@@ -1,6 +1,7 @@
 //! STEP topology (ISO 10303-42 topology entities) to kernel solids: breps, shells, faces, loops,
 //! edges and vertices. A face that cannot be built is left out and reported; the rest of the
-//! body is still imported (as an open body when a face is missing).
+//! body is still imported (as an open body when a face is missing), except that an
+//! unreadable declared cavity rejects the item rather than changing its material volume.
 
 use std::collections::HashMap;
 
@@ -458,15 +459,28 @@ impl Builder {
         }
     }
 
-    fn shell(&mut self, cx: &Ctx, id: u64, failed: &mut Vec<String>) -> R<(mt::Shell, bool, usize, Vec<u64>)> {
+    fn shell(&mut self, cx: &Ctx, id: u64, failed: &mut Vec<String>, require_all_faces: bool) -> R<(mt::Shell, bool, usize, Vec<u64>)> {
         let e = entity(cx, id)?;
         let p = e.params();
+        let face_refs = |value: Option<&Param>| -> R<Vec<u64>> {
+            if !require_all_faces {
+                return Ok(refs(value));
+            }
+            let list = value.and_then(Param::as_list).ok_or("void shell without a face list")?;
+            if list.len() > MAX_FACES {
+                return Err(format!("shell with {} faces", list.len()));
+            }
+            list.iter().map(|face| rid(Some(face), "void shell face")).collect()
+        };
         let (faces, flip, closed) = match e.name() {
-            "CLOSED_SHELL" => (refs(p.get(1)), false, true),
-            "OPEN_SHELL" => (refs(p.get(1)), false, false),
+            "CLOSED_SHELL" => (face_refs(p.get(1))?, false, true),
+            "OPEN_SHELL" => (face_refs(p.get(1))?, false, false),
             "ORIENTED_CLOSED_SHELL" | "ORIENTED_OPEN_SHELL" => {
                 let inner = entity(cx, rid(p.get(2), "oriented shell")?)?;
-                (refs(inner.params().get(1)), !p.get(3).and_then(Param::as_bool).unwrap_or(true), e.name() == "ORIENTED_CLOSED_SHELL")
+                if require_all_faces && inner.name() != "CLOSED_SHELL" {
+                    return Err(format!("oriented void shell #{id} does not reference a closed shell"));
+                }
+                (face_refs(inner.params().get(1))?, !p.get(3).and_then(Param::as_bool).unwrap_or(true), e.name() == "ORIENTED_CLOSED_SHELL")
             }
             n => return Err(format!("unsupported shell {n}")),
         };
@@ -488,7 +502,11 @@ impl Builder {
                     if self.faces > MAX_FACES {
                         return Err(err);
                     }
-                    failed.push(format!("face #{f}: {err}"));
+                    let detail = format!("face #{f}: {err}");
+                    if require_all_faces {
+                        return Err(detail);
+                    }
+                    failed.push(detail);
                 }
             }
         }
@@ -581,28 +599,30 @@ pub(crate) fn read_item(cx: &Ctx, id: u64) -> R<BrepOut> {
     let mut face_origin = Vec::new();
     match e.name() {
         "MANIFOLD_SOLID_BREP" | "FACETED_BREP" | "BREP_WITH_VOIDS" => {
-            let (s, c, n, o) = b.shell(cx, rid(p.get(1), "brep outer shell")?, &mut failed)?;
+            let (s, c, n, o) = b.shell(cx, rid(p.get(1), "brep outer shell")?, &mut failed, false)?;
             closed &= c;
             file_faces += n;
             shells.push(s);
             face_origin.extend(o);
             if e.name() == "BREP_WITH_VOIDS" {
-                for v in refs(p.get(2)) {
-                    match b.shell(cx, v, &mut failed) {
-                        Ok((s, c, n, o)) => {
-                            closed &= c;
-                            file_faces += n;
-                            shells.push(s);
-                            face_origin.extend(o);
-                        }
-                        Err(err) => failed.push(format!("void shell #{v}: {err}")),
+                // Omitting an unreadable cavity would turn this item into a
+                // different, sometimes still closed and exportable, solid.
+                let voids = p.get(2).and_then(Param::as_list).filter(|list| !list.is_empty()).ok_or("BREP_WITH_VOIDS without a void shell list")?;
+                for entry in voids {
+                    let v = rid(Some(entry), "void shell")?;
+                    let (s, is_closed, n, o) = b.shell(cx, v, &mut failed, true).map_err(|err| format!("void shell #{v}: {err}"))?;
+                    if !is_closed {
+                        return Err(format!("void shell #{v} is not closed"));
                     }
+                    file_faces += n;
+                    shells.push(s);
+                    face_origin.extend(o);
                 }
             }
         }
         "SHELL_BASED_SURFACE_MODEL" => {
             for s in refs(p.get(1)) {
-                match b.shell(cx, s, &mut failed) {
+                match b.shell(cx, s, &mut failed, false) {
                     Ok((s, c, n, o)) => {
                         closed &= c;
                         file_faces += n;
