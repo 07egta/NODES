@@ -2,7 +2,7 @@
 //!
 //! Tips live in a lookup table (not an exhaustive `match`) so node kinds added later
 //! still get a page; they fall back to [`FALLBACK_TIP`] until someone writes one.
-use crate::theme;
+use crate::{theme, ui_polish};
 use eframe::egui::{self, Align, Layout, RichText};
 use nodes::model::{DataType, NodeKind};
 
@@ -75,7 +75,7 @@ const TIPS: &[(NodeKind, &str)] = &[
     ),
     (
         NodeKind::Sine,
-        "入力に「範囲」(0〜1) をつなぐと 1 周期分の波のリストになります。高さや半径にずらして使うと波打つ形が作れます。",
+        "周波数 1 のとき、入力に「範囲」(0〜1) をつなぐと 1 周期分の波のリストになります。高さや半径にずらして使うと波打つ形が作れます。",
     ),
     (
         NodeKind::Series,
@@ -151,7 +151,7 @@ const TIPS: &[(NodeKind, &str)] = &[
     ),
     (
         NodeKind::Move,
-        "X・Y・Z に数列をつなぐと、1 つの形が数列の数だけ並びます（配列の代わりにもなります）。",
+        "「形状」が未接続なら、まず箱や円などの出力をつなぎます。X・Y・Z に数列をつなぐと照合方式に従って複数配置できます。",
     ),
     (
         NodeKind::Rotate,
@@ -199,7 +199,7 @@ const TIPS: &[(NodeKind, &str)] = &[
     ),
     (
         NodeKind::Output,
-        "完成形として表示・書き出しする形をつなぎます。複数置くと全部が書き出されます。",
+        "完成形につなぎます。複数の出力があるときはすべて確認してください。STL はメッシュなど対応する形状が必要で、計算エラーがあれば原因を直してから書き出します。",
     ),
     (
         NodeKind::Script,
@@ -320,28 +320,29 @@ fn type_hint(kind: DataType) -> &'static str {
 }
 
 fn trim_number(v: f64) -> String {
-    let s = format!("{v:.3}");
-    let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" { "0".into() } else { s.into() }
+    // Do not round small tolerances to zero or lose the sign of negative zero.
+    v.to_string()
 }
 
 fn matches(kind: NodeKind, query: &str) -> bool {
-    let q = query.trim().to_lowercase().replace('　', " ");
-    if q.is_empty() {
+    if ui_polish::query_score(kind, query).is_some() {
         return true;
     }
-    let s = kind.spec();
-    let hay = format!(
-        "{} {} {} {}",
-        s.label, s.keywords, s.category, s.description
-    )
-    .to_lowercase();
-    q.split_whitespace().all(|w| hay.contains(w))
+    // The dictionary can also search explanations, beyond palette aliases.
+    let q = ui_polish::normalize(query);
+    let description = ui_polish::normalize(kind.spec().description);
+    q.split_whitespace().all(|word| description.contains(word))
 }
 
-/// A short worked example built from the spec: which inputs to wire, which numbers to set,
-/// and what comes out.
+/// Small worked examples for the beginner lesson; other kinds get a clearly
+/// labelled input guide generated from their spec, not an execution guarantee.
 pub fn example(kind: NodeKind) -> String {
+    match kind {
+        NodeKind::Box => return "幅・奥行・高さを 40 にする。出力: 40 × 40 × 40 の直方体メッシュ。底は Z = 0。".into(),
+        NodeKind::Move => return "箱の出力を「形状」につなぐ。X = 20、Y = Z = 0。出力: X 方向に 20 移動した箱。大きさは変わりません。".into(),
+        NodeKind::Output => return "移動の出力を「形状」につなぐ。出力: 完成形。STL ファイルは別途、書き出し画面から保存します。".into(),
+        _ => {}
+    }
     let spec = kind.spec();
     let mut wired: Vec<&str> = Vec::new();
     let mut set: Vec<String> = Vec::new();
@@ -360,7 +361,7 @@ pub fn example(kind: NodeKind) -> String {
         text.push_str("入力なしで、そのまま使えます。");
     } else {
         if !wired.is_empty() {
-            text.push_str(&format!("線でつなぐ: {}。", wired.join("・")));
+            text.push_str(&format!("既定値がない入力: {}。", wired.join("・")));
         }
         if !set.is_empty() {
             if !text.is_empty() {
@@ -397,13 +398,19 @@ pub fn node_page(ui: &mut egui::Ui, kind: NodeKind) {
                 ui.label(theme::small("既定値"));
                 ui.label(theme::small("範囲"));
                 ui.end_row();
-                for input in spec.inputs {
+                for (index, input) in spec.inputs.iter().enumerate() {
                     ui.label(RichText::new(input.label).size(12.));
-                    ui.label(
-                        RichText::new(type_hint(input.kind))
-                            .size(11.)
-                            .color(theme::teal()),
-                    );
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(type_hint(input.kind))
+                                .size(11.)
+                                .color(theme::teal()),
+                        );
+                        if let Some(access) = nodes::node_access::for_input(kind, index) {
+                            ui.label(theme::small(access.label()))
+                                .on_hover_text(access.description());
+                        }
+                    });
                     match input.default {
                         Some(d) => {
                             ui.label(RichText::new(trim_number(d)).size(11.));
@@ -420,18 +427,14 @@ pub fn node_page(ui: &mut egui::Ui, kind: NodeKind) {
                         }
                         None => {
                             ui.label(RichText::new("—").size(11.).color(theme::muted()));
-                            ui.label(
-                                RichText::new("線でつなぐ（必須）")
-                                    .size(11.)
-                                    .color(theme::error()),
-                            );
+                            ui.label(RichText::new("既定値なし").size(11.).color(theme::muted()));
                         }
                     }
                     ui.end_row();
                 }
             });
         ui.label(theme::small(
-            "数値の入力は、つながないときはノード上の値を使います。数列などのリストをつなぐと、要素ごとに計算します。",
+            "既定値がある数値入力は、線をつながないときにノード上の値を使います。Item・List・Tree などの処理方法は入力ごとに異なります。種類の説明にカーソルを合わせて確認できます。",
         ));
     }
     ui.add_space(8.);
@@ -440,7 +443,12 @@ pub fn node_page(ui: &mut egui::Ui, kind: NodeKind) {
         ui.label(RichText::new(type_hint(spec.output)).color(theme::teal()));
     });
     ui.add_space(4.);
-    ui.label(RichText::new("入出力の例").strong());
+    let example_heading = if matches!(kind, NodeKind::Box | NodeKind::Move | NodeKind::Output) {
+        "小さな実習"
+    } else {
+        "入出力の手がかり（実行例ではありません）"
+    };
+    ui.label(RichText::new(example_heading).strong());
     ui.label(theme::small(example(kind)));
     ui.add_space(8.);
     egui::Frame::new()
@@ -477,7 +485,7 @@ fn shapes_page(ui: &mut egui::Ui) {
         });
     }
     ui.label(theme::small(
-        "リストどうしは同じ番号どうしで計算し、短い側は最後の値をくり返します。中身はノードを選んで「値を見る」で確認できます。",
+        "Item 入力の照合方式はノードと設定によって異なります。Longest は短い側の末尾を使い、Shortest は短い側の長さまで、Cross は組み合わせを扱います。List・Tree 入力には別の規則があります。値はノードを選んで「値を見る」で確認できます。",
     ));
 }
 
@@ -492,6 +500,8 @@ impl HelpWindow {
     pub fn open_for(&mut self, kind: NodeKind) {
         self.open = true;
         self.kind = Some(kind);
+        // A stale filter must not hide the node requested by contextual help.
+        self.search.clear();
     }
     pub fn open_index(&mut self) {
         self.open = true;
@@ -607,8 +617,25 @@ mod tests {
         }
         assert_eq!(trim_number(2.5), "2.5");
         assert_eq!(trim_number(64.), "64");
+        assert_eq!(trim_number(0.000001), "0.000001");
+        assert_eq!(trim_number(-0.), "-0");
         assert!(matches(NodeKind::Twist, "twist"));
+        assert!(matches(NodeKind::Box, "ハコ"));
+        assert!(matches(NodeKind::Move, "形をずらしたい"));
+        assert!(matches(NodeKind::Output, "ＳＴＬ に書き出したい"));
     }
+    #[test]
+    fn contextual_help_clears_an_unrelated_search() {
+        let mut help = HelpWindow {
+            search: "twist".into(),
+            ..HelpWindow::default()
+        };
+        help.open_for(NodeKind::Box);
+        assert!(help.open);
+        assert_eq!(help.kind, Some(NodeKind::Box));
+        assert!(help.search.is_empty());
+    }
+
     #[test]
     fn every_kind_has_a_short_example() {
         for kind in NodeKind::all() {
