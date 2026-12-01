@@ -87,3 +87,9 @@
 - [正式 Check 46714524273](https://github.com/07egta/NODES/actions/runs/46714524273) の現行 main `0daa5ca7f6d2b50374174928c18faee625b2bf1d` は、Linux の厳密な Clippy とテストを通過。テストは1,503件成功・失敗0・23件スキップ。
 - [Linux x64 配布物](https://github.com/07egta/NODES/actions/runs/46714524273/artifacts/15532656054)を取得し、BUILD-INFO の SHA、アーカイブ SHA-256 `15941251bc166a98206a4d70208a70944da16e040b0a60338c870164340eae25` を確認。同梱 CLI で円形配列と麻の葉を検証・計算し、CPU ベクトル加算の一致を確認。入力とパッケージは上書きしていない。
 - この時点で Windows ジョブは開始待ち。実デスクトップの操作やダウンロード物の Windows 実機起動は未確認。ドラフトの変更はこの main パッケージに含まれない。
+
+### 05:03 JST: 保存ショートカットと IGES の指定範囲
+
+- [#538](https://github.com/07egta/NODES/pull/538)（`785e0aa`）では同じフレームの文字入力を反映してから Ctrl/Cmd+S で保存する。実際のタイトル編集・ファイル書き込み・再読込を含む Linux ネイティブデスクトップテスト181件成功・失敗0・4件スキップ。別名保存は従来どおりダイアログを出す。Windows 実機は未確認。
+- [#533](https://github.com/07egta/NODES/pull/533)（`1a1f619`）は IGES の双一次面で指定した60 mm²の範囲を、支持面全体200 mm²に広げない。実カーネルの公開APIテスト5件成功。高次の制限付き自然境界は、誤った拡張ではなく未対応として報告する。
+- [#499 の Linux 候補](https://github.com/07egta/NODES/actions/runs/46720167445/artifacts/15531742810)は CI 1,505件成功・失敗0・23件スキップ。配布物を取得し、埋め込み SHA と同梱 CLI を確認。Windows CI は開始済みだが結果・配布物は未確認。上記の候補はまだ main 未統合。
