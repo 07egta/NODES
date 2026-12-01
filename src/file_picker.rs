@@ -30,6 +30,18 @@ pub enum FileTask {
 }
 
 impl FileTask {
+    /// Choose the same importer for a file drop as the explicit open-file dialog.
+    pub(crate) fn dropped_import_kind(path: &Path) -> Option<nodes::model::NodeKind> {
+        use nodes::model::NodeKind;
+        if Self::ImportMesh.accepts(path) {
+            Some(NodeKind::ImportMesh)
+        } else if Self::ImportStep.accepts(path) {
+            Some(NodeKind::ExactStepImport)
+        } else {
+            None
+        }
+    }
+
     /// Tasks that pick an existing file (the others name a file to write).
     fn picks_existing(self) -> bool {
         matches!(
@@ -915,6 +927,27 @@ mod directory_listing_tests {
         assert_eq!(picker.directory, folder);
         picker.filename = "test\"shape.morph".into();
         assert!(matches!(picker.choose(), Some(PickerEvent::Chosen(chosen)) if chosen == path));
+    }
+
+    #[test]
+    fn dropped_cad_paths_use_the_same_node_kind_as_the_picker() {
+        use nodes::model::NodeKind;
+        for name in ["model.STEP", "model.stp", "模型.IGES", "model.IgS"] {
+            let p = Path::new(name);
+            assert!(FileTask::ImportStep.accepts(p));
+            assert_eq!(
+                FileTask::dropped_import_kind(p),
+                Some(NodeKind::ExactStepImport)
+            );
+        }
+        for name in ["model.STL", "model.OBJ", "model.3mf", "model.3dm"] {
+            let p = Path::new(name);
+            assert!(FileTask::ImportMesh.accepts(p));
+            assert_eq!(FileTask::dropped_import_kind(p), Some(NodeKind::ImportMesh));
+        }
+        for name in ["project.morph", "part.step.txt", "part.igs.old", "part"] {
+            assert_eq!(FileTask::dropped_import_kind(Path::new(name)), None);
+        }
     }
 
     #[test]

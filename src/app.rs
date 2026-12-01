@@ -3816,12 +3816,12 @@ impl eframe::App for NodesApp {
         // checkpointed and computed in this frame.
         for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let Some(path) = dropped.path {
-                if nodes::import::format_of(&path).is_some() {
+                if let Some(kind) = FileTask::dropped_import_kind(&path) {
                     // The drop itself carries no position; the last pointer position is used.
                     let at = ctx
                         .input(|i| i.pointer.latest_pos())
                         .and_then(|p| self.canvas.world_at(&self.project, p));
-                    self.set_import_file(&path, NodeKind::ImportMesh, None, at);
+                    self.set_import_file(&path, kind, None, at);
                 } else {
                     self.request(PendingAction::Open(path), ctx);
                 }
