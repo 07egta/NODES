@@ -2206,7 +2206,7 @@ pub fn place_matrix(body: &Body, m: [[f64; 4]; 4]) -> Result<Body> {
     transform_matrix_keeping(body, m, body.phased)
 }
 
-fn transform_matrix_keeping(body: &Body, m: [[f64; 4]; 4], phased: bool) -> Result<Body> {
+fn transform_matrix_keeping(body: &Body, mut m: [[f64; 4]; 4], phased: bool) -> Result<Body> {
     if m.iter().flatten().any(|x| !x.is_finite()) {
         return Err(KernelError::Invalid("non-finite transform".into()));
     }
@@ -2216,6 +2216,10 @@ fn transform_matrix_keeping(body: &Body, m: [[f64; 4]; 4], phased: bool) -> Resu
     if m[0][3].abs() > 1e-12 || m[1][3].abs() > 1e-12 || m[2][3].abs() > 1e-12 || (m[3][3] - 1.0).abs() > 1e-12 {
         return Err(KernelError::Invalid("the transform is not affine: its last row must be 0, 0, 0, 1".into()));
     }
+    // The last-row tolerance accepts numerical noise, not a perspective transform.
+    // Leaving even tiny terms here before Truck projects points can move an entire
+    // body when its coordinates are large, and does not match the mesh path.
+    [m[0][3], m[1][3], m[2][3], m[3][3]] = [0.0, 0.0, 0.0, 1.0];
     if det3(&m).abs() <= 1e-12 * scale.powi(3) {
         return Err(KernelError::Invalid("the transform flattens the body: its linear part is singular".into()));
     }
