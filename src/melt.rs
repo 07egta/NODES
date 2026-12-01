@@ -378,7 +378,7 @@ pub fn tool_button(
         ui.painter().rect_stroke(
             rect.shrink(1.0),
             5,
-            Stroke::new(2.0_f32, Color32::WHITE),
+            Stroke::new(2.0_f32, theme::MELT_FOCUS),
             StrokeKind::Inside,
         );
     }
@@ -467,7 +467,7 @@ mod tests {
 
     fn focus_ring(output: &egui::FullOutput, button: &Response) -> bool {
         button_rect(output, button.rect.shrink(1.0)).is_some_and(|shape| {
-            shape.stroke == Stroke::new(2.0_f32, Color32::WHITE)
+            shape.stroke == Stroke::new(2.0_f32, theme::MELT_FOCUS)
                 && shape.fill == Color32::TRANSPARENT
         })
     }
