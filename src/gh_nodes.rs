@@ -108,7 +108,7 @@ static BOUNDS: NodeSpec = NodeSpec {
 static REMAP: NodeSpec = NodeSpec {
     label: "再マップ",
     category: "数値",
-    description: "数値を元の範囲から新しい範囲へ比例で置き換えます。元の範囲は、0 ならリスト自身の最小〜最大、1 なら指定した値を使います。",
+    description: "数値を元の範囲から新しい範囲へ比例で置き換えます。元の範囲は、0 ならリスト自身の最小〜最大、1 なら指定した値を使います。元の範囲の両端が等しい場合だけ、新しい範囲の中央に移します。",
     keywords: "remap map normalize rescale range 再マップ 正規化 置き換え 割合 変換",
     inputs: &[
         NUMBERS,
@@ -449,7 +449,7 @@ pub fn run_list(
                 .iter()
                 .map(|v| {
                     // A zero-width source range has no proportion: use the middle.
-                    let mut t = if span.abs() < 1e-12 {
+                    let mut t = if span == 0. {
                         0.5
                     } else {
                         (v - source[0]) / span
