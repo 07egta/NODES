@@ -1,0 +1,131 @@
+{
+  "schema_version": 1,
+  "name": "Cumulative product recovers after a rounded zero prefix",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "math_pow2",
+        "name": "math_pow2",
+        "position": [
+          0,
+          0
+        ],
+        "params": {
+          "x": -700
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 1,
+        "kind": "math_pow2",
+        "name": "math_pow2",
+        "position": [
+          120,
+          0
+        ],
+        "params": {
+          "x": 700
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 2,
+        "kind": "concat_list",
+        "name": "concat_list",
+        "position": [
+          240,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "a": 0,
+          "b": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 3,
+        "kind": "concat_list",
+        "name": "concat_list",
+        "position": [
+          360,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "a": 2,
+          "b": 1
+        },
+        "preview": true
+      },
+      {
+        "id": 4,
+        "kind": "concat_list",
+        "name": "concat_list",
+        "position": [
+          480,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "a": 0,
+          "b": 1
+        },
+        "preview": true
+      },
+      {
+        "id": 5,
+        "kind": "concat_list",
+        "name": "concat_list",
+        "position": [
+          600,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "a": 4,
+          "b": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 6,
+        "kind": "entwine_tree",
+        "name": "entwine_tree",
+        "position": [
+          720,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "a": 3,
+          "b": 5
+        },
+        "preview": true
+      },
+      {
+        "id": 7,
+        "kind": "math_mass_multiplication",
+        "name": "math_mass_multiplication",
+        "position": [
+          840,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "values": 6
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 8
+  },
+  "pan": [
+    0,
+    0
+  ],
+  "zoom": 1
+}

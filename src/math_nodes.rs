@@ -1493,7 +1493,7 @@ fn stable_sum(a: &[f64]) -> f64 {
 
 /// A positive finite nonzero float as mantissa in [1, 2) times 2^exponent.
 /// Normalizing subnormals with an exact power of two avoids reciprocal overflow.
-fn binary_parts(value: f64) -> (f64, i64) {
+pub(crate) fn binary_parts(value: f64) -> (f64, i64) {
     let (value, correction) = if value < f64::MIN_POSITIVE {
         (value * 4_503_599_627_370_496.0, -52)
     } else {
