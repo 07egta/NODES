@@ -214,16 +214,32 @@ impl EvalSurface {
         if let Some(n) = n.normalized().filter(|_| n.len2() > 1e-20 * (du.len2() * dv.len2()).max(1e-300)) {
             return (p, n);
         }
+        if let Some(n) = self.scaled_normal(du, dv, 1e-10) {
+            return (p, n);
+        }
         // Step into the parameter domain around the degenerate point.
         let h = 1e-6 * (1.0 + u.abs().max(v.abs()));
         for (su, sv) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
             if let Some((_, a, b)) = self.derivs(u + su * h, v + sv * h)
-                && let Some(n) = self.oriented(a.cross(b)).normalized()
+                && let Some(n) = self.oriented(a.cross(b)).normalized().or_else(|| self.scaled_normal(a, b, 0.0))
             {
                 return (p, n);
             }
         }
         (p, Vec3::Z)
+    }
+
+    // Retry with dimensionless tangents, not the small (or overflowing)
+    // world-scale area vector. Keep the ordinary normal fast path above.
+    fn scaled_normal(&self, du: Vec3, dv: Vec3, min_sine: f64) -> Option<Vec3> {
+        let scaled = |d: Vec3| {
+            let m = d.x.abs().max(d.y.abs()).max(d.z.abs());
+            (d.is_finite() && m > 0.0).then(|| d / m)
+        };
+        let (u, v) = (scaled(du)?, scaled(dv)?);
+        let cross = self.oriented(u.cross(v));
+        let len = cross.len();
+        (len.is_finite() && len > min_sine * u.len() * v.len()).then(|| cross / len)
     }
 
     /// Mirror transforms reverse the cross product of the mapped derivatives.
@@ -455,6 +471,62 @@ mod tests {
         let (p, n) = s.eval(2.0, 3.0);
         assert!(close(p, Vec3::new(3.0, 5.0, 3.0), 1e-12));
         assert!(close(n, Vec3::Z, 1e-12));
+    }
+
+    #[test]
+    fn regular_surface_normal_does_not_depend_on_derivative_scale() {
+        for scale in [2f64.powi(-20), 1.0, 2f64.powi(600)] {
+            let yz = EvalSurface::Plane { origin: Vec3::ZERO, du: Vec3::Y * scale, dv: Vec3::Z * scale };
+            assert_eq!(yz.eval(0.25, 0.5), (Vec3::new(0.0, 0.25 * scale, 0.5 * scale), Vec3::X));
+            let zy = EvalSurface::Plane { origin: Vec3::ZERO, du: Vec3::Z * scale, dv: Vec3::Y * scale };
+            assert_eq!(zy.eval(0.25, 0.5).1, -Vec3::X);
+        }
+        let asymmetric = EvalSurface::Plane { origin: Vec3::ZERO, du: Vec3::Y * 2f64.powi(-500), dv: Vec3::Z * 2f64.powi(600) };
+        assert_eq!(asymmetric.eval(0.0, 0.0).1, Vec3::X);
+        let singular = EvalSurface::Plane { origin: Vec3::ZERO, du: Vec3::Y, dv: Vec3::Y * 2.0 };
+        assert_eq!(singular.eval(0.25, 0.5).1, Vec3::Z);
+
+        // The small cone's apex has a zero angular derivative. Nearby valid
+        // samples should still supply the documented fallback normal.
+        let s = 2f64.powi(-20);
+        let cone = EvalSurface::Revolved {
+            profile: EvalCurve { degree: 1, knots: vec![0.0, 0.0, 1.0, 1.0], ctrl: vec![[0.0, 0.0, 0.0, 1.0], [s, 0.0, s, 1.0]] },
+            origin: Vec3::ZERO,
+            axis: Vec3::Z,
+            transform: IDENTITY,
+            swap: false,
+        };
+        let r = std::f64::consts::FRAC_1_SQRT_2;
+        let (tip, normal) = cone.eval(0.0, 0.0);
+        assert_eq!(tip, Vec3::ZERO);
+        assert!(normal.dist(Vec3::new(-r, 0.0, r)) < 2e-6, "{normal:?}");
+    }
+
+    #[test]
+    fn small_rational_patch_keeps_face_orientation_in_cpu_plan() {
+        let k = || vec![0.0, 0.0, 1.0, 1.0];
+        let s = 2f64.powi(-20);
+        let rational = EvalSurface::Nurbs {
+            degree: [1, 1],
+            knots: [k(), k()],
+            count: [2, 2],
+            ctrl: vec![[0.0, 0.0, 0.0, 0.5], [0.0, s, 0.0, 1.0], [0.0, 0.0, s, 1.0], [0.0, 2.0 * s, 2.0 * s, 2.0]],
+            closed: [false, false],
+        };
+        let plan = TessPlan {
+            surfaces: vec![rational],
+            faces: vec![FacePlan {
+                surface: Some(0),
+                flip: true,
+                uv: vec![[0.0, 0.0], [0.75, 0.25], [1.0, 1.0]],
+                triangles: vec![[0, 2, 1]],
+                ..FacePlan::default()
+            }],
+            ..TessPlan::default()
+        };
+        let mesh = plan.evaluate();
+        assert_eq!(mesh.normals, vec![-Vec3::X; 3]);
+        assert_eq!(mesh.triangles, vec![[0, 2, 1]]);
     }
 
     #[test]
