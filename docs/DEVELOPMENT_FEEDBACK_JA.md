@@ -14,3 +14,12 @@
 - [ドラフト PR #377](https://github.com/07egta/NODES/pull/377)、検証したソースは `cc41025fdbf92a885e597ba9c18ac1294d63a774`。半径差が大きく接していない2円で、交点が出る症状を修正。近接する別々の中心を同一点扱いしない。
 - 修正版 Linux CLI の新規作成・保存・再評価で6ケースを確認。交わらない内側・外側は0点、実際の接点は1点、中心がごく近くても別々なら2点。ライブラリテストは414件成功、0件失敗、5件無視。
 - [正式 CI](https://github.com/07egta/NODES/actions/runs/46633793256) は実行中。main には未統合。次は Linux・Windows の必要チェックで同じ変更を検証する。
+
+### 22:00 JST: 面・曲線編集と出力の再現試験
+
+- 確認した main は [41f2913](https://github.com/07egta/NODES/commit/41f2913d273c4ed10f800e67fbaa78abaf57e550)。以前の [Windows 試用版](https://github.com/07egta/NODES/actions/runs/46637646179/artifacts/15488045888) は `5b23e05f189af991841247a527c7a0d17858ce46`。Windows CI は 1,370 成功、0 失敗、21 無視。ZIP の 1,015 ファイルを照合したが、Windows 実機の GUI・印刷は未検証。起動時の DLL エラーと診断方法を [#383](https://github.com/07egta/NODES/pull/383) へまとめた。
+- [#378](https://github.com/07egta/NODES/pull/378) は Bake の JSON 読込量を制限し、不要な Mesh の複製を減らした。ローカルで 421 ライブラリ・19 統合テスト成功。[#379](https://github.com/07egta/NODES/pull/379) は Timer の小数刻み境界を修正。実 CLI で `0.3 / 0.1` のステップが 2 → 3 に戻ることを確認。
+- [#380](https://github.com/07egta/NODES/pull/380) は STL へ記録される座標でトポロジーを判定。当初の Clippy エラーをテスト側のみ修正。遠方の 0.002 mm の隙間に起因する結合を実 CLI で検出。[#381](https://github.com/07egta/NODES/pull/381) は Path Mapper が先に一致するルールだけを適用。アプリにリンクした 35 件が成功。
+- [#382](https://github.com/07egta/NODES/pull/382) は原点から離すだけで離れた曲線が G2 と誤判定される問題を修正。NURBS の 34 件成功、1 件無視、実 CLI で原点付近と約 100 m 離した例を評価。
+- [#384](https://github.com/07egta/NODES/pull/384) は GPU CLI で利用した API・デバイス種別・ドライバーを表示。CLI 16 件、診断表示 1 件成功。6 万ベクトルで Mesa ソフトウェアと CPU の一致を確認。物理 GPU は未検証。
+- いずれもこの時点では main 未統合。次はブランチと最新 main の組み合わせで必須 CI が成功した差分から統合し、最新 Windows 配布物を照合する。
