@@ -792,7 +792,22 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             if y == 0. {
                 return Err("0 では割れません。B を 0 以外にしてください。".into());
             }
-            number((x / y).trunc())
+            let rounded = x / y;
+            let magnitude = rounded.abs();
+            let truncated = magnitude.trunc();
+            const MAX_UNIT_QUOTIENT: f64 = (1_u64 << 53) as f64;
+            // Division may round a value just below an integer up to that
+            // integer. A fused residual detects the side without rounding
+            // the product first. Only correct where subtracting one is exact.
+            let corrected = if magnitude == truncated
+                && (1. ..=MAX_UNIT_QUOTIENT).contains(&magnitude)
+                && (-magnitude).mul_add(y.abs(), x.abs()) < 0.
+            {
+                truncated - 1.
+            } else {
+                truncated
+            };
+            number(corrected.copysign(rounded))
         }
         K::MathSimilar => {
             let (x, y, tolerance) = (num(a, 0)?, num(a, 1)?, num(a, 2)?);
