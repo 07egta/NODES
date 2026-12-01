@@ -824,6 +824,13 @@ pub enum NodeKind {
     PointClosestN,
     PointGroups,
     VectorSum,
+    // Mesh contact / transverse plane split, append-only serialized IDs.
+    MeshContactPairs,
+    MeshSplitPlane,
+    MeshOrthogonalUnion,
+    MeshOrthogonalDifference,
+    MeshOrthogonalIntersection,
+    MeshExactContactPairs,
     CloudVoxelCentroids,
     CloudStatisticalFilter,
     CloudEstimateNormals,
@@ -911,6 +918,9 @@ pub enum NodeKind {
     ProjectPlane,
     ProjectAlongPlane,
     BoxMapAxisAligned,
+    // Implicit fields: graded TPMS and signed-distance blends (append-only IDs).
+    TpmsLattice,
+    ImplicitBlend,
     // Independent XPBD form finding; append for stable saved identifiers.
     PhysXpbdCloth,
     // Reworked from closed PRs #50 / #7 / #9 (`gh_extra`), appended.
@@ -978,6 +988,10 @@ pub enum NodeKind {
     ExactCentroid,
     // Healing bridge, appended.
     ExactHeal,
+    // Flow and pull, appended.
+    FlowMesh,
+    FlowCurve,
+    PullCurveToMesh,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1633,6 +1647,12 @@ impl NodeKind {
             Self::PointClosestN,
             Self::PointGroups,
             Self::VectorSum,
+            Self::MeshContactPairs,
+            Self::MeshSplitPlane,
+            Self::MeshOrthogonalUnion,
+            Self::MeshOrthogonalDifference,
+            Self::MeshOrthogonalIntersection,
+            Self::MeshExactContactPairs,
             Self::CloudVoxelCentroids,
             Self::CloudStatisticalFilter,
             Self::CloudEstimateNormals,
@@ -1713,6 +1733,8 @@ impl NodeKind {
             Self::ProjectPlane,
             Self::ProjectAlongPlane,
             Self::BoxMapAxisAligned,
+            Self::TpmsLattice,
+            Self::ImplicitBlend,
             Self::PhysXpbdCloth,
             Self::PointBarycentric,
             Self::PointToPolar,
@@ -1771,6 +1793,9 @@ impl NodeKind {
             Self::ExactArea,
             Self::ExactCentroid,
             Self::ExactHeal,
+            Self::FlowMesh,
+            Self::FlowCurve,
+            Self::PullCurveToMesh,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2434,9 +2459,16 @@ impl NodeKind {
             | Self::MeshBedFit
             | Self::MeshCompact
             | Self::MeshNonManifold
+            | Self::MeshContactPairs
+            | Self::MeshSplitPlane
+            | Self::MeshOrthogonalUnion
+            | Self::MeshOrthogonalDifference
+            | Self::MeshOrthogonalIntersection
+            | Self::MeshExactContactPairs
             | Self::MeshBoundaryLoops
             | Self::MeshIslands
             | Self::MeshTopologyStats => crate::mesh_fabrication::spec(self),
+            other if crate::implicit_fields::is_kind(other) => crate::implicit_fields::spec(other),
             other if crate::implicit::is_kind(other) => crate::implicit::spec(other),
             other if crate::mesh_fields::is_kind(other) => crate::mesh_fields::spec(other),
             other if crate::mathematical_surfaces::is_kind(other) => {
@@ -2451,6 +2483,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_sets::spec(other))
                 .or_else(|| crate::gh_params_mesh::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))
+                .or_else(|| crate::gh_flow::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
                 .or_else(|| crate::gh_vector::spec(other))
                 .or_else(|| crate::point_cloud::spec(other))

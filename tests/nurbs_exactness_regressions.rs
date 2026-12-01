@@ -1,6 +1,7 @@
 //! Exactness regressions for the exact B-rep path: watertight previews, Euler characteristic,
 //! closed-form volumes within the documented tolerance, and STEP round trips.
 use nodes::kernel_bridge::{self as kb, Bool, BrepValue};
+use nodes::kernel_ops as ko;
 use nodes::model::Mesh;
 use std::collections::HashSet;
 use std::f64::consts::PI;
@@ -132,4 +133,115 @@ fn display_tolerance_follows_the_one_policy() {
     assert_eq!(tol::chord(f64::NAN), tol::CHORD_MAX);
     assert_eq!(tol::chord(-1.), tol::CHORD_MAX);
     const { assert!(tol::ABS < tol::STITCH && tol::STITCH < tol::CLOSE) };
+}
+
+/// The index of the edge whose middle is nearest `at`.
+fn edge_at(b: &BrepValue, at: [f64; 3]) -> usize {
+    let d2 =
+        |x: f64, y: f64, z: f64| (x - at[0]).powi(2) + (y - at[1]).powi(2) + (z - at[2]).powi(2);
+    let edges = b.body().edges(kb::tol::chord(b.body().size())).unwrap();
+    edges
+        .iter()
+        .min_by(|p, q| d2(p.mid.x, p.mid.y, p.mid.z).total_cmp(&d2(q.mid.x, q.mid.y, q.mid.z)))
+        .map(|e| e.index)
+        .unwrap()
+}
+
+/// A 40 x 40 x 20 block whose front wall is an arc of radius 40 (the body of the kernel's curved
+/// edge tests). The edge where the arc wall meets the floor has its middle at (0, 10, 0).
+fn arc_walled_block() -> BrepValue {
+    let block = kb::box_solid(40., 40., 20., &go).unwrap();
+    let tool = kb::cylinder([0., 50., 0.], [0., 0., 1.], 40., 20., &go).unwrap();
+    kb::boolean(&block, &tool, Bool::Intersection, &go).unwrap()
+}
+
+#[test]
+fn variable_fillet_on_an_arc_edge_stays_closed_and_watertight() {
+    let body = arc_walled_block();
+    let edge = edge_at(&body, [0., 10., 0.]);
+    let r = ko::fillet_variable(&body, edge, 2., 3.4, &go).unwrap();
+    assert!(r.is_closed(), "arc fillet is not closed");
+    assert!(
+        kb::is_watertight(r.preview()),
+        "arc fillet preview is not watertight"
+    );
+    assert!(
+        kb::boundary_edges(r.preview()).is_empty(),
+        "arc fillet has open edges"
+    );
+    assert_eq!(euler(r.preview()), 2, "arc fillet Euler characteristic");
+    // A fillet only removes material: about 1.6 mm^2 of section over the ~42 mm arc, so ~67 mm^3.
+    let removed = body.volume().unwrap() - r.volume().unwrap();
+    assert!(removed > 0.5 && removed < 200., "removed {removed} mm^3");
+    let mesh_v = kb::mesh_volume(r.preview()).abs();
+    assert!(
+        rel(mesh_v, r.volume().unwrap()) < 1e-2,
+        "mesh {mesh_v} vs exact"
+    );
+}
+
+#[test]
+fn variable_fillet_on_an_arc_edge_refuses_a_law_it_cannot_fit_in_japanese() {
+    let body = arc_walled_block();
+    let edge = edge_at(&body, [0., 10., 0.]);
+    // The kernel's own limit for this edge: 2 -> 4 is outside the fitted strip.
+    let e = ko::fillet_variable(&body, edge, 2., 4., &go).unwrap_err();
+    assert!(e.starts_with("可変フィレット"), "{e}");
+    assert!(e.contains("許容差"), "{e}");
+    assert!(e.contains("両端の半径の差を小さく"), "{e}");
+}
+
+#[test]
+fn variable_fillet_rejects_a_non_positive_radius_without_panicking() {
+    let body = arc_walled_block();
+    let edge = edge_at(&body, [0., 10., 0.]);
+    for (r0, r1) in [(0., 2.), (2., -1.), (f64::NAN, 2.)] {
+        let e = ko::fillet_variable(&body, edge, r0, r1, &go).unwrap_err();
+        assert!(e.contains("半径"), "{r0}, {r1}: {e}");
+    }
+}
+
+#[test]
+fn variable_fillet_on_a_straight_edge_is_closed_and_watertight() {
+    let body = kb::box_solid(40., 30., 20., &go).unwrap();
+    // The top edge at the back of the box (x runs along it, y = 15, z = 20).
+    let edge = edge_at(&body, [0., 15., 20.]);
+    let r = ko::fillet_variable(&body, edge, 2., 5., &go).unwrap();
+    assert!(r.is_closed(), "straight fillet is not closed");
+    assert!(
+        kb::is_watertight(r.preview()),
+        "straight fillet preview is not watertight"
+    );
+    assert_eq!(
+        euler(r.preview()),
+        2,
+        "straight fillet Euler characteristic"
+    );
+    assert!(r.volume().unwrap() < body.volume().unwrap());
+}
+
+#[test]
+fn variable_fillet_on_a_nurbs_edge_is_closed_or_refused_in_japanese() {
+    // A cylinder meets a sphere off its centre: the edge where they meet is a space curve that is
+    // not a circle, so the kernel carries it as a NURBS curve.
+    let cylinder = kb::cylinder([0., 0., -30.], [0., 0., 1.], 10., 60., &go).unwrap();
+    let sphere = kb::sphere([6., 0., 0.], 20., &go).unwrap();
+    let body = kb::boolean(&cylinder, &sphere, Bool::Union, &go).unwrap();
+    // (-10, 0, 12) lies on the cylinder wall and on the sphere.
+    let edge = edge_at(&body, [-10., 0., 12.]);
+    match ko::fillet_variable(&body, edge, 1., 2., &go) {
+        Ok(r) => {
+            assert!(r.is_closed(), "NURBS-edge fillet is not closed");
+            assert!(
+                kb::is_watertight(r.preview()),
+                "NURBS-edge fillet preview is not watertight"
+            );
+            assert_eq!(
+                euler(r.preview()),
+                2,
+                "NURBS-edge fillet Euler characteristic"
+            );
+        }
+        Err(e) => assert!(e.starts_with("可変フィレット") && e.contains("。"), "{e}"),
+    }
 }

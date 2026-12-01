@@ -109,6 +109,12 @@ pub fn permitted(kind: NodeKind) -> bool {
             | MeshBedFit
             | MeshCompact
             | MeshNonManifold
+            | MeshContactPairs
+            | MeshSplitPlane
+            | MeshOrthogonalUnion
+            | MeshOrthogonalDifference
+            | MeshOrthogonalIntersection
+            | MeshExactContactPairs
             // Bounded, deterministic, in-memory modeling operations used by REALITY.
             | Pipe
             | Gyroid
@@ -128,6 +134,7 @@ pub fn permitted(kind: NodeKind) -> bool {
         || crate::gh_sets::is_kind(kind)
         || crate::gh_params_mesh::is_kind(kind)
         || crate::gh_curve_surface::is_kind(kind)
+        || crate::gh_flow::is_kind(kind)
         || crate::gh_extra::is_kind(kind)
         || crate::gh_maths::is_kind(kind)
         || crate::gh_vector::is_kind(kind)
