@@ -97,7 +97,9 @@ class ReleaseArchiveTests(unittest.TestCase):
         for name, fail_checksum in (("sidecar-error.zip", True), ("archive-error.zip", False)):
             output = self.root / name
             checksum = r.checksum_path(output)
-            fail_target = checksum if fail_checksum else output
+            # pack() resolves its output, so compare against the resolved target
+            # (Windows temp paths may use 8.3 short names).
+            fail_target = (checksum if fail_checksum else output).resolve()
             with self.subTest(fail_target=fail_target.name):
                 def fail_one_publication(src, target):
                     if target == fail_target:
