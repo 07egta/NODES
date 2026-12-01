@@ -130,3 +130,8 @@
 
 - [main `98841d3` の Windows x64 ZIP](https://github.com/07egta/NODES/actions/runs/46745165897/artifacts/15545977632) は Windows CI で 1,502 件成功、0 件失敗、23 件スキップ。同梱の `BUILD-INFO.txt` は `98841d37cf2dfa6874e552c7d07de56d8ad4efbe`。ZIP の全 1,016 項目の整合性と、GUI・CLI 両方の x64 PE32+ 形式を照合。ZIP SHA-256: `10583b0213872a35f4e343eb107138ec0d804b40c35a8d8a0c8ab272e3bc1945`。Windows 実機の操作や Intel Arc は未検証。
 - [#518](https://github.com/07egta/NODES/pull/518) は旧土台で Linux・Windows CI が成功し、旧 Windows ZIP も照合。新しい土台の先端 `38f2ad88dab38bef6b54ae0bbaa80e218e60292c` は [Check](https://github.com/07egta/NODES/actions/runs/46760698746) 待ち。未統合。次は #31 と #72 の修正を、取り込む候補そのものの CI と実操作で確認する。
+
+### 07:53 JST: 保存済みグラフと 3D ビューの回帰
+
+- [#618](https://github.com/07egta/NODES/pull/618) は、固定したクラスタを保存して開き直しても二つのデータ枝を維持。固定解除すると入力の変更が反映される。[#619](https://github.com/07egta/NODES/pull/619) は、0.001 mm 離れたメッシュの辺を、三角形の並びに左右されず距離で選ぶ。main `98841d3` にこの2件だけを合わせたソースツリー `882db964e34aad4f29d0f74716be1187bdd88bf1` で、実アプリの Rust ライブラリをビルドして保存グラフ回帰2件成功・失敗0。
+- [#617](https://github.com/07egta/NODES/pull/617) はマウスを離した位置で 3D ビューの対象を選ぶ。1フレームに複数のボタン解放が混在する場合は従来の位置解決を維持。対象 egui テスト4件成功。3件ともドラフトで、GitHub の Linux・Windows チェックは未完了。
