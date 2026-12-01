@@ -807,6 +807,12 @@ pub enum NodeKind {
     MathBounds2d,
     MatrixSwapRows,
     MatrixSwapColumns,
+    CloudVoxelCentroids,
+    CloudStatisticalFilter,
+    CloudEstimateNormals,
+    CloudPlaneDeviation,
+    CloudDirectedDeviation,
+    CloudDeviationRms,
     // Independent scalar fields and bounded implicit meshing.
     ImplicitFormula,
     ImplicitSchwarzP,
@@ -891,6 +897,8 @@ pub enum NodeKind {
     // Implicit fields: graded TPMS and signed-distance blends (append-only IDs).
     TpmsLattice,
     ImplicitBlend,
+    // Independent XPBD form finding; append for stable saved identifiers.
+    PhysXpbdCloth,
     // Reworked from closed PRs #50 / #7 / #9 (`gh_extra`), appended.
     PointBarycentric,
     PointToPolar,
@@ -1595,6 +1603,12 @@ impl NodeKind {
             Self::MathBounds2d,
             Self::MatrixSwapRows,
             Self::MatrixSwapColumns,
+            Self::CloudVoxelCentroids,
+            Self::CloudStatisticalFilter,
+            Self::CloudEstimateNormals,
+            Self::CloudPlaneDeviation,
+            Self::CloudDirectedDeviation,
+            Self::CloudDeviationRms,
             Self::ImplicitFormula,
             Self::ImplicitSchwarzP,
             Self::ImplicitSchwarzD,
@@ -1671,6 +1685,7 @@ impl NodeKind {
             Self::BoxMapAxisAligned,
             Self::TpmsLattice,
             Self::ImplicitBlend,
+            Self::PhysXpbdCloth,
             Self::PointBarycentric,
             Self::PointToPolar,
             Self::PointsToNumbers,
@@ -2410,6 +2425,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_params_mesh::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
+                .or_else(|| crate::point_cloud::spec(other))
                 .or_else(|| crate::gh_extra::spec(other))
                 .or_else(|| crate::scientific::spec(other))
                 .or_else(|| crate::time_view_nodes::spec(other))
