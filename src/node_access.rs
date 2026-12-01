@@ -65,6 +65,7 @@ pub fn uses_list_access(kind: NodeKind) -> bool {
         || crate::gh_sets::is_list_kind(kind)
         || crate::gh_curve_surface::is_list_kind(kind)
         || crate::gh_maths::is_list_kind(kind)
+        || crate::gh_vector::is_list_kind(kind)
         || crate::point_cloud::is_list_kind(kind)
         || crate::gh_extra::is_list_kind(kind)
         || crate::scientific::is_kind(kind)

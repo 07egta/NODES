@@ -66,6 +66,32 @@ pub(crate) const GLYPHS: &[(K, Glyph)] = &[
             Part::Line(&[[0.3, 0.52], [0.45, 0.68], [0.72, 0.34]]),
         ],
     ),
+    // Button press: a finger-width stem pushing down onto a base, with an arrow.
+    (
+        K::ManualTrigger,
+        &[
+            Part::Line(&[[0.2, 0.84], [0.8, 0.84]]),
+            Part::Line(&[[0.5, 0.14], [0.5, 0.64]]),
+            Part::Line(&[[0.36, 0.5], [0.5, 0.64], [0.64, 0.5]]),
+        ],
+    ),
+    // Stopwatch: a dial with a hand and a crown on top.
+    (
+        K::Timer,
+        &[
+            Part::Ring([0.5, 0.56, 0.32]),
+            Part::Line(&[[0.5, 0.56], [0.5, 0.38]]),
+            Part::Line(&[[0.42, 0.1], [0.58, 0.1]]),
+        ],
+    ),
+    // NOT symbol: a ring with a slash through it.
+    (
+        K::Invert,
+        &[
+            Part::Ring([0.5, 0.5, 0.36]),
+            Part::Line(&[[0.22, 0.78], [0.78, 0.22]]),
+        ],
+    ),
     // Typed holders: a frame around the shape.
     (
         K::ParamMesh,

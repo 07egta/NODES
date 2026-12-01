@@ -704,8 +704,9 @@ pub fn continuity(a: &Curve, b: &Curve) -> R<[f64; 4]> {
     let gap = norm(sub(pa, pb));
     let angle = dot(ta, tb).clamp(-1., 1.).acos().to_degrees();
     let dk = norm(sub(ka, kb_));
-    let size = [pa, pb].iter().fold(1f64, |m, p| m.max(norm(*p)));
-    let level = if gap > tol::ABS.max(size * 1e-9) {
+    // A continuity grade is intrinsic to the join, not its distance from the origin.
+    // Use the exact-modelling coincidence tolerance in model units.
+    let level = if gap > tol::ABS {
         -1.
     } else if angle > 0.01 {
         0.

@@ -48,6 +48,8 @@ struct Key {
     kind: NodeKind,
     params: Vec<(String, u64)>,
     inputs: Vec<(String, NodeId, u64)>,
+    /// Fixed value (「値として固定」); a changed fixed value must not reuse the old entry.
+    baked: Option<Baked>,
     /// Script text or cluster-definition fingerprint (empty for ordinary nodes).
     extra: crate::cluster::CacheExtra,
     /// Value source of a remote receiver, with its revision (see `remote_nodes::sources`).
@@ -62,6 +64,7 @@ impl Key {
         remote: Option<NodeId>,
     ) -> bool {
         self.kind == node.kind
+            && self.baked == node.baked
             && &self.extra == extra
             && self.remote == Key::remote_of(remote, revisions)
             && self.params.iter().map(|(key, bits)| (key, *bits)).eq(node
@@ -94,6 +97,7 @@ impl Key {
         Self {
             kind: node.kind,
             remote: Self::remote_of(remote, revisions),
+            baked: node.baked.clone(),
             // Keep exact bit equality for signed-zero-sensitive numeric operations.
             params: node
                 .params
@@ -580,6 +584,10 @@ pub(crate) fn evaluate_node(
     outputs: &BTreeMap<NodeId, Result<Tree, String>>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
+    // A fixed node returns its stored value and never runs its (cut) upstream computation.
+    if let Some(baked) = &node.baked {
+        return crate::baked::decode_tree(&baked.data, cancel);
+    }
     let inputs = node_inputs(node, outputs, cancel)?;
     if crate::optimization_nodes::is_kind(node.kind) {
         let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
@@ -809,6 +817,8 @@ pub(crate) fn evaluate_node(
                 crate::gh_sets::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_maths::is_list_kind(node.kind) {
                 crate::gh_maths::run_list(node.kind, &lists, cancel)?
+            } else if crate::gh_vector::is_list_kind(node.kind) {
+                crate::gh_vector::run_list(node.kind, &lists, cancel)?
             } else if curve_list {
                 crate::curve_nodes::run_list(node.kind, &lists, cancel)?
             } else if list_kind {
@@ -1056,6 +1066,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         k if crate::gh_flow::is_item_kind(k) => crate::gh_flow::run_item(k, a, cancel),
         k if crate::gh_extra::is_item_kind(k) => crate::gh_extra::run_item(k, a, cancel),
         k if crate::gh_maths::is_item_kind(k) => crate::gh_maths::run_item(k, a, cancel),
+        k if crate::gh_vector::is_item_kind(k) => crate::gh_vector::run_item(k, a, cancel),
         k if crate::time_view_nodes::is_kind(k) => crate::time_view_nodes::run(k, a, cancel),
         k if crate::nurbs_nodes::is_kind(k) => crate::nurbs_nodes::run(k, a, cancel),
         k if crate::bio_patterns::is_kind(k) => crate::bio_patterns::run_item(k, a, cancel),
@@ -1473,6 +1484,9 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | MeshBoundaryLoops
         | MeshIslands
         | MeshTopologyStats => crate::mesh_fabrication::run_item(kind, a, cancel),
+        MeshVertexNeighbours | MeshVertexFacets | MeshEdgeFacets | MeshFacetNeighbours => {
+            crate::mesh_topology_queries::run(kind, a, cancel)
+        }
         MeshConstruct | Loft | Merge | Flatten | Graft | Output | Reroute | Script | Cluster
         | ListItem | ListLength | ReverseList | SortList | CullPattern | ShiftList | ConcatList
         | SubList | Bounds | Remap | Expression | GraphProfile | ImportMesh | SimplifyTree
