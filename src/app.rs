@@ -3659,7 +3659,7 @@ impl NodesApp {
         let message: String = pick.1.chars().take(90).collect();
         Some(format!("「{name}」: {message}"))
     }
-    fn values_window(&mut self, ctx: &egui::Context) {
+    fn values_window(&mut self, ctx: &egui::Context, stale: bool) {
         if !self.values_open {
             return;
         }
@@ -3682,25 +3682,11 @@ impl NodesApp {
                     ));
                     return;
                 };
-                if self.stale() {
-                    ui.label(theme::small("更新を待っています…"));
-                }
-                match self.evaluation.as_ref().and_then(|e| e.outputs.get(&id)) {
-                    Some(Ok(tree)) => {
-                        let h = (ui.available_height() - 30.).max(160.);
-                        data_view::show_tree(ui, tree, "window", h);
-                    }
-                    Some(Err(e)) => {
-                        ui.colored_label(theme::error(), e);
-                    }
-                    None => {
-                        ui.label(theme::small("未計算"));
-                    }
-                }
-                ui.label(theme::small(format!(
-                    "数値は省略表示です。詳しい値はホバー・右クリックで確認できます。最大 {} 行。",
-                    data_view::MAX_ROWS
-                )));
+                show_values_window_result(
+                    ui,
+                    stale,
+                    self.evaluation.as_ref().and_then(|e| e.outputs.get(&id)),
+                );
             });
         self.values_open = open;
     }
@@ -3791,12 +3777,12 @@ impl eframe::App for NodesApp {
         if let Some(kind) = self.help_window.show(ctx) {
             self.add_node(kind, None);
         }
-        self.values_window(ctx);
-        // Edits earlier in this frame queue their revision below. Do not allow
-        // navigation using a prior result during that brief interval either.
+        // Edits earlier in this frame queue their revision below. Neither
+        // result window should act on the previous result during that interval.
         let stale = self.stale()
-            || (self.diagnostics_window.open
+            || ((self.values_open || self.diagnostics_window.open)
                 && !same_calculation(&self.edits.previous.graph, &self.project.graph));
+        self.values_window(ctx, stale);
         if let Some(id) = self.diagnostics_window.show(
             ctx,
             self.diagnostics.as_ref(),
@@ -4006,6 +3992,149 @@ fn collect_export_trees(
             None => Err(format!("「{}」の計算結果がまだありません。", node.name)),
         })
         .collect()
+}
+
+fn show_values_window_result(
+    ui: &mut egui::Ui,
+    stale: bool,
+    result: Option<&Result<Tree, String>>,
+) {
+    if stale {
+        ui.label(theme::small("更新を待っています…"));
+        return;
+    }
+    match result {
+        Some(Ok(tree)) => {
+            let h = (ui.available_height() - 30.).max(160.);
+            data_view::show_tree(ui, tree, "window", h);
+        }
+        Some(Err(e)) => {
+            ui.colored_label(theme::error(), e);
+        }
+        None => {
+            ui.label(theme::small("未計算"));
+        }
+    }
+    ui.label(theme::small(format!(
+        "数値は省略表示です。詳しい値はホバー・右クリックで確認できます。最大 {} 行。",
+        data_view::MAX_ROWS
+    )));
+}
+
+#[cfg(test)]
+mod values_window_tests {
+    use super::*;
+
+    fn number_value(number: f64) -> Result<Tree, String> {
+        Ok(Tree {
+            branches: [(vec![0], vec![nodes::model::Value::Number(number)])].into(),
+        })
+    }
+
+    fn values_frame(
+        ctx: &egui::Context,
+        stale: bool,
+        result: &Result<Tree, String>,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700., 500.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_values_window_result(ui, stale, Some(result));
+                });
+            },
+        )
+    }
+
+    fn find_text(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, label)),
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| find(&shape.shape, label))
+    }
+
+    fn click_values(
+        ctx: &egui::Context,
+        stale: bool,
+        value: &Result<Tree, String>,
+        pos: egui::Pos2,
+        button: egui::PointerButton,
+    ) -> egui::FullOutput {
+        values_frame(ctx, stale, value, vec![egui::Event::PointerMoved(pos)]);
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button,
+            modifiers: egui::Modifiers::NONE,
+        };
+        values_frame(ctx, stale, value, vec![press(true)]);
+        values_frame(ctx, stale, value, vec![press(false)])
+    }
+
+    #[test]
+    fn detached_values_wait_instead_of_showing_and_copying_old_revision() {
+        let ctx = egui::Context::default();
+        let old = number_value(123.456);
+        let current = values_frame(&ctx, false, &old, vec![]);
+        let number = find_text(&current, "123.4560").expect("current number must be rendered");
+        click_values(&ctx, false, &old, number, egui::PointerButton::Secondary);
+        let popup = values_frame(&ctx, false, &old, vec![]);
+        let copy =
+            find_text(&popup, "詳しい値をコピー").expect("value copy action must be present");
+        let waiting = values_frame(&ctx, true, &old, vec![]);
+        assert!(find_text(&waiting, "更新を待っています…").is_some());
+        assert!(find_text(&waiting, "123.4560").is_none());
+        assert!(find_text(&waiting, "詳しい値をコピー").is_none());
+        let attempted = click_values(&ctx, true, &old, copy, egui::PointerButton::Primary);
+        assert!(
+            !attempted
+                .platform_output
+                .commands
+                .iter()
+                .any(|command| { matches!(command, egui::OutputCommand::CopyText(_)) })
+        );
+
+        let fresh = number_value(456.789);
+        let fresh_frame = values_frame(&ctx, false, &fresh, vec![]);
+        let number =
+            find_text(&fresh_frame, "456.7890").expect("new revision must display normally");
+        click_values(&ctx, false, &fresh, number, egui::PointerButton::Secondary);
+        let popup = values_frame(&ctx, false, &fresh, vec![]);
+        let copy = find_text(&popup, "詳しい値をコピー").unwrap();
+        let copied = click_values(&ctx, false, &fresh, copy, egui::PointerButton::Primary);
+        assert!(copied.platform_output.commands.iter().any(|command| {
+            matches!(command, egui::OutputCommand::CopyText(value) if value.parse::<f64>().ok() == Some(456.789))
+        }));
+    }
+
+    #[test]
+    fn detached_values_never_present_an_old_error_as_the_current_result() {
+        let ctx = egui::Context::default();
+        let error = Err("前回の出力エラー".to_string());
+        let waiting = values_frame(&ctx, true, &error, vec![]);
+        assert!(find_text(&waiting, "更新を待っています…").is_some());
+        assert!(find_text(&waiting, "前回の出力エラー").is_none());
+        let current = values_frame(&ctx, false, &error, vec![]);
+        assert!(find_text(&current, "前回の出力エラー").is_some());
+        assert!(find_text(&current, "更新を待っています…").is_none());
+    }
 }
 
 /// A drag gets one undo entry. Merely painting, panning or pressing a button
