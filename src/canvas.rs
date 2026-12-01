@@ -1980,7 +1980,7 @@ impl GraphCanvas {
                 Ok(_) => (theme::teal(), "ここに挿入します"),
                 Err(reason) => (theme::error(), reason.as_str()),
             };
-            bezier(&painter, *a, *b, Stroke::new(4.5, color));
+            bezier(&painter, *a, *b, Stroke::new(4.5_f32, color));
             painter.text(
                 a.lerp(*b, 0.5) + egui::vec2(0., -10.),
                 Align2::CENTER_BOTTOM,
