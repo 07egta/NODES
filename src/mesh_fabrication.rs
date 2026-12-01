@@ -589,7 +589,7 @@ pub fn closest_point(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<P, Strin
     if !finite_point(p) {
         return Err("無効な点です。".into());
     }
-    let mut best = None::<(f64, P)>;
+    let mut best = None::<P>;
     for (i, t) in m.triangles.iter().enumerate() {
         tick(i, stop)?;
         let [a, b, c] = t.map(|v| m.vertices[v as usize]);
@@ -599,10 +599,11 @@ pub fn closest_point(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<P, Strin
             && dot(cross(sub(c, b), sub(q, b)), n) >= 0.
             && dot(cross(sub(a, c), sub(q, c)), n) >= 0.;
         let mut consider = |x: P| {
-            let d = sub(p, x);
-            let d = dot(d, d);
-            if best.is_none_or(|(s, _)| d < s) {
-                best = Some((d, x));
+            if best.is_none_or(|previous| {
+                crate::robust_geometry::compare_squared_distances(p, x, previous)
+                    == Some(std::cmp::Ordering::Less)
+            }) {
+                best = Some(x);
             }
         };
         if inside {
@@ -613,8 +614,7 @@ pub fn closest_point(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<P, Strin
             }
         }
     }
-    best.map(|(_, p)| p)
-        .ok_or_else(|| "面がありません。".into())
+    best.ok_or_else(|| "面がありません。".into())
 }
 fn bounds(m: &Mesh) -> Result<(P, P), String> {
     let mut lo = *m.vertices.first().ok_or("頂点がありません。")?;
