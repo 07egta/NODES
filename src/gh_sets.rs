@@ -6,7 +6,7 @@
 //! per output. There is no native Null value, so null-based parts are not included.
 //! Sets compare numbers and points only (exact equality), like the other set nodes.
 use crate::data_tree as dt;
-use crate::engine::{cancelled, length, sub};
+use crate::engine::cancelled;
 use crate::model::{DataType, MAX_ITEMS, Node, NodeKind as K, NodeSpec, Tree, Value, g, i};
 use std::collections::BTreeMap;
 
@@ -386,11 +386,39 @@ fn weave(
     Ok(out)
 }
 
-fn gap(a: &Value, b: &Value) -> Result<f64, String> {
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Gap {
+    Finite(f64),
+    // Every overflowed distance is larger than a finite one. The stored
+    // magnitude is one quarter of the separation so even the longest
+    // 3D diagonal between finite coordinates fits in f64.
+    OverflowScaled(f64),
+}
+
+fn gap(a: &Value, b: &Value) -> Result<Gap, String> {
     match (a, b) {
-        (Value::Number(x), Value::Number(y)) if x.is_finite() && y.is_finite() => Ok((x - y).abs()),
+        (Value::Number(x), Value::Number(y)) if x.is_finite() && y.is_finite() => {
+            let d = (x - y).abs();
+            Ok(if d.is_finite() {
+                Gap::Finite(d)
+            } else {
+                Gap::OverflowScaled((0.25 * x - 0.25 * y).abs())
+            })
+        }
         (Value::Point(p), Value::Point(q)) if p.iter().chain(q.iter()).all(|c| c.is_finite()) => {
-            Ok(length(sub(*p, *q)))
+            let norm = |scale| {
+                let x: f64 = scale * p[0] - scale * q[0];
+                let y = scale * p[1] - scale * q[1];
+                let z = scale * p[2] - scale * q[2];
+                x.hypot(y).hypot(z)
+            };
+            // hypot scales internally, avoiding squared-length underflow.
+            let d = norm(1.);
+            Ok(if d.is_finite() {
+                Gap::Finite(d)
+            } else {
+                Gap::OverflowScaled(norm(0.25))
+            })
         }
         _ => Err("数値どうし、または点どうしで比べてください。".into()),
     }
@@ -404,20 +432,20 @@ fn closest_indices(
     if targets.is_empty() {
         return Ok(Vec::new());
     }
-    if set.is_empty() {
+    let Some((first, remaining)) = set.split_first() else {
         return Err("リストが空です。近い要素を探せません。".into());
-    }
+    };
     if set.len().saturating_mul(targets.len()) > MAX_SEARCH {
         return Err("比べる組み合わせが多すぎます。リストを短くしてください。".into());
     }
     let mut out = Vec::with_capacity(targets.len());
     for target in targets {
         cancelled(stop)?;
-        let mut best = (0usize, f64::INFINITY);
-        for (index, candidate) in set.iter().enumerate() {
+        let mut best = (0, gap(first, target)?);
+        for (index, candidate) in remaining.iter().enumerate() {
             let d = gap(candidate, target)?;
             if d < best.1 {
-                best = (index, d);
+                best = (index + 1, d);
             }
         }
         out.push(best.0);
