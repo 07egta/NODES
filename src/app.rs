@@ -4489,10 +4489,21 @@ mod inspector_name_tests {
         let mut editor = NameEditor::new();
         editor.focus();
         editor.replace_with("形".repeat(171)); // 513 UTF-8 bytes.
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("name.morph");
-        persistence::save(&path, &editor.project).expect("a rejected rename must not block Save");
-        assert_eq!(persistence::load(&path).unwrap(), editor.project);
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "nodes-inspector-name-{}-{nonce}",
+            std::process::id(),
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("name.morph");
+        let saved = persistence::save(&path, &editor.project);
+        let loaded = saved.is_ok().then(|| persistence::load(&path));
+        std::fs::remove_dir_all(dir).unwrap();
+        saved.expect("a rejected rename must not block Save");
+        assert_eq!(loaded.unwrap().unwrap(), editor.project);
         assert_eq!(editor.name(), "元の名前");
         assert!(
             find_text(
