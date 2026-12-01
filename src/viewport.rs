@@ -434,7 +434,9 @@ impl Viewport {
 
         let pointer = ui.input(|i| i.pointer.hover_pos());
         if response.hovered() {
-            if let Some((factor, from_center)) = ui.input(Self::wheel_zoom) {
+            let options = ui.ctx().options(|options| options.input_options);
+            if let Some((factor, from_center)) = ui.input(|input| Self::wheel_zoom(input, options))
+            {
                 self.zoom_by(rect, factor, if from_center { None } else { pointer });
             }
             if response.double_clicked() {
@@ -890,24 +892,44 @@ impl Viewport {
         }
     }
 
-    /// The ordinary wheel zooms about the cursor. Ctrl/Cmd+wheel arrives as
-    /// an egui zoom gesture rather than a scroll delta and keeps the view center.
-    fn wheel_zoom(input: &egui::InputState) -> Option<(f64, bool)> {
-        if input.modifiers.ctrl || input.modifiers.command {
-            let factor = f64::from(input.zoom_delta());
-            if !factor.is_finite() || factor <= 0.0 || (factor - 1.0).abs() <= 1.0e-6 {
-                return None;
-            }
-            Some((factor.clamp((-1.25_f64).exp(), 1.25_f64.exp()), true))
-        } else {
-            let scroll = input.smooth_scroll_delta.y;
-            (scroll.is_finite() && scroll.abs() > 0.01).then(|| {
-                (
-                    (f64::from(scroll.clamp(-500.0, 500.0)) * 0.0025).exp(),
-                    false,
-                )
+    /// The ordinary wheel zooms about the cursor. A modified vertical wheel
+    /// event, unlike horizontal tilt or pinch, keeps the view center.
+    fn wheel_zoom(input: &egui::InputState, options: egui::InputOptions) -> Option<(f64, bool)> {
+        let modified_vertical = input
+            .events
+            .iter()
+            .filter_map(|event| {
+                let egui::Event::MouseWheel {
+                    unit,
+                    delta,
+                    modifiers,
+                } = event
+                else {
+                    return None;
+                };
+                if !(modifiers.ctrl || modifiers.command) || !delta.y.is_finite() {
+                    return None;
+                }
+                let scale = match unit {
+                    egui::MouseWheelUnit::Point => 1.0,
+                    egui::MouseWheelUnit::Line => options.line_scroll_speed,
+                    egui::MouseWheelUnit::Page => input.viewport_rect().height(),
+                };
+                Some(f64::from(scale) * f64::from(delta.y))
             })
+            .sum::<f64>();
+        let exponent = modified_vertical * f64::from(options.scroll_zoom_speed);
+        if exponent.is_finite() && exponent.abs() > 1.0e-6 {
+            return Some((exponent.clamp(-1.25, 1.25).exp(), true));
         }
+
+        let scroll = input.smooth_scroll_delta.y;
+        (scroll.is_finite() && scroll.abs() > 0.01).then(|| {
+            (
+                (f64::from(scroll.clamp(-500.0, 500.0)) * 0.0025).exp(),
+                false,
+            )
+        })
     }
 
     fn zoom_by(&mut self, rect: Rect, factor: f64, anchor: Option<Pos2>) {
@@ -1975,20 +1997,20 @@ fn normalize(a: V3) -> V3 {
 mod rendering_tests {
     use super::*;
 
-    fn render_wheel(view: &mut Viewport, modifiers: egui::Modifiers, scroll: f32) {
+    fn render_input(
+        view: &mut Viewport,
+        frame_modifiers: egui::Modifiers,
+        wheel_or_pinch: egui::Event,
+    ) {
         let ctx = egui::Context::default();
         for events in [
             vec![egui::Event::PointerMoved(Pos2::new(200., 220.))],
-            vec![egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: Vec2::new(0., scroll),
-                modifiers,
-            }],
+            vec![wheel_or_pinch],
         ] {
             let _ = ctx.run(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
-                    modifiers,
+                    modifiers: frame_modifiers,
                     events,
                     ..Default::default()
                 },
@@ -1998,6 +2020,70 @@ mod rendering_tests {
                     });
                 },
             );
+        }
+    }
+
+    fn render_wheel(view: &mut Viewport, modifiers: egui::Modifiers, scroll: f32) {
+        render_input(
+            view,
+            modifiers,
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0., scroll),
+                modifiers,
+            },
+        );
+    }
+
+    fn ctrl_modifier() -> egui::Modifiers {
+        egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn viewport_ctrl_horizontal_wheel_does_not_zoom() {
+        let mut view = Viewport::default();
+        let original = (view.span, view.target);
+        let ctrl = ctrl_modifier();
+        render_input(
+            &mut view,
+            ctrl,
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(1., 0.),
+                modifiers: ctrl,
+            },
+        );
+        assert_eq!((view.span, view.target), original);
+    }
+
+    #[test]
+    fn viewport_ctrl_vertical_wheel_survives_modifiers_clearing_in_same_frame() {
+        let mut view = Viewport::default();
+        let original = (view.span, view.target);
+        render_input(
+            &mut view,
+            egui::Modifiers::NONE,
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0., 1.),
+                modifiers: ctrl_modifier(),
+            },
+        );
+        assert!(view.span < original.0);
+        assert_eq!(view.target, original.1);
+    }
+
+    #[test]
+    fn viewport_explicit_pinch_is_not_treated_as_a_modified_wheel() {
+        for modifiers in [egui::Modifiers::NONE, ctrl_modifier()] {
+            let mut view = Viewport::default();
+            let original = (view.span, view.target);
+            render_input(&mut view, modifiers, egui::Event::Zoom(1.15));
+            assert_eq!((view.span, view.target), original);
         }
     }
 
