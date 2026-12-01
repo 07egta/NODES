@@ -93,6 +93,8 @@ pub const KINDS: &[K] = &[
     K::ExactHealFace,
     K::ExactUntrimFace,
     K::ExactReverseSheet,
+    K::ExactArea,
+    K::ExactCentroid,
     K::ExactHeal,
 ];
 
@@ -864,6 +866,20 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 i("outer", "外側も復元 (1=はい)", 0., 0., 1.)
             ]
         ),
+        K::ExactArea => spec!(
+            "B-rep の表面積",
+            "B-rep の表面積（mm²）。開いた曲面にも使えます。カーネルの細かい分割（弦誤差は大きさの 5e-5 以下）で求めます。",
+            "area surface brep 表面積 面積 mass",
+            Number,
+            [B]
+        ),
+        K::ExactCentroid => spec!(
+            "B-rep の重心",
+            "閉じた B-rep 立体の重心（体積重心）の点。密度は一様とします。開いた B-rep には「穴をふさぐ」で閉じてから使います。",
+            "centroid center of mass brep 重心 質量 体積重心",
+            Point,
+            [B]
+        ),
         K::ExactHeal => spec!(
             "B-rep の修復（隙間の溶接）",
             "開いた B-rep の、許容差以内で離れている頂点と稜線を 1 つにつなぎ（溶接）、閉じる立体にします。すでに閉じた立体はそのまま返します。溶接できる隙間がないときは、その理由を返します。",
@@ -990,6 +1006,18 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             [num(a, 1)?, num(a, 2)?, num(a, 3)?],
             stop,
         )?),
+        K::ExactArea => Ok(vec![Value::Number(
+            ko::mass_properties(brep(a, 0)?, stop)?.area,
+        )]),
+        K::ExactCentroid => {
+            if !brep(a, 0)?.is_closed() {
+                return Err(
+                    "開いた B-rep には重心がありません。「穴をふさぐ」で閉じてください。".into(),
+                );
+            }
+            let m = ko::mass_properties(brep(a, 0)?, stop)?;
+            Ok(vec![Value::Point(m.centroid)])
+        }
         K::ExactVolume => {
             let v = brep(a, 0)?
                 .volume()
