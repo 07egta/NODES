@@ -126,3 +126,7 @@
 - [#588](https://github.com/07egta/NODES/pull/588) と [#595](https://github.com/07egta/NODES/pull/595) でバイナリ STL の退化面と旧改行を含む ASCII STL を修正。アプリの読み込みテスト34件成功。[#603](https://github.com/07egta/NODES/pull/603) は IGES の MI・KM・MIL・UIN をミリと解釈しない。8ファイルの寸法・体積を Open CASCADE で照合し、対象の変換テスト18件成功。すべてドラフト。
 - 次は #448・#499・#524 の最新土台で実行される Check を照合し、#518 と #502 も現行 main での条件を満たしてから順に統合する。未確認の項目が残る Issue は閉じない。
 
+### 07:33 JST: 現行 main の Windows 試用版を確認
+
+- [main `98841d3` の Windows x64 ZIP](https://github.com/07egta/NODES/actions/runs/46745165897/artifacts/15545977632) は Windows CI で 1,502 件成功、0 件失敗、23 件スキップ。同梱の `BUILD-INFO.txt` は `98841d37cf2dfa6874e552c7d07de56d8ad4efbe`。ZIP の全 1,016 項目の整合性と、GUI・CLI 両方の x64 PE32+ 形式を照合。ZIP SHA-256: `10583b0213872a35f4e343eb107138ec0d804b40c35a8d8a0c8ab272e3bc1945`。Windows 実機の操作や Intel Arc は未検証。
+- [#518](https://github.com/07egta/NODES/pull/518) は旧土台で Linux・Windows CI が成功し、旧 Windows ZIP も照合。新しい土台の先端 `38f2ad88dab38bef6b54ae0bbaa80e218e60292c` は [Check](https://github.com/07egta/NODES/actions/runs/46760698746) 待ち。未統合。次は #31 と #72 の修正を、取り込む候補そのものの CI と実操作で確認する。
