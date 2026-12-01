@@ -438,17 +438,25 @@ pub fn run_list(
     match kind {
         K::SetWeave => weave(first, second, third, stop),
         K::SetDispatch => {
-            if second.is_empty() && first.is_empty() {
-                return Ok(Vec::new());
+            if second.is_empty() {
+                return if first.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    Err("パターンが空です。".into())
+                };
             }
-            let pattern = pattern_numbers(second)?;
+            // Dispatch is a boolean mask, not an integer group assignment.
+            let pattern = second
+                .iter()
+                .map(|value| value.number().map(|number| number != 0.))
+                .collect::<Result<Vec<_>, _>>()?;
             let want_true = setting(lists, 2)? == 0.;
             let mut out = Vec::new();
             for (index, item) in first.iter().enumerate() {
                 if index.is_multiple_of(1024) {
                     cancelled(stop)?;
                 }
-                if (pattern_at(&pattern, index) != 0) == want_true {
+                if pattern[index % pattern.len()] == want_true {
                     out.push(item.clone());
                 }
             }
