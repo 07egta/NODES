@@ -1017,6 +1017,9 @@ pub enum NodeKind {
     SurfacePrincipalLines,
     SurfaceNormalCurvature,
     SurfaceUvCondition,
+    // Curve torsion and surface U/V transpose, appended.
+    CurveTorsion,
+    SurfaceTranspose,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1839,6 +1842,8 @@ impl NodeKind {
             Self::PullCurveToMesh,
             Self::RemoteSend,
             Self::RemoteReceive,
+            Self::CurveTorsion,
+            Self::SurfaceTranspose,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {

@@ -354,3 +354,17 @@ fn arc_start_inside_one_turn_is_unchanged() {
         1e-15,
     );
 }
+
+#[test]
+fn helix_torsion_matches_closed_form_and_planar_curve_has_none() {
+    // r(theta) = (a cos theta, a sin theta, b theta) has torsion b / (a^2 + b^2).
+    let (a, h, turns) = (3., 7., 2.);
+    let g =
+        CurveGeometry::helix([0.; 3], [a, 0., 0.], [0., a, 0.], [0., 0., h], turns, 0.).unwrap();
+    let b = h / (TAU * turns);
+    for t in [0.1, 0.37, 0.9] {
+        close(g.torsion(t).unwrap(), b / (a * a + b * b), 1e-10);
+    }
+    let flat = CurveGeometry::helix([0.; 3], [a, 0., 0.], [0., a, 0.], [0.; 3], turns, 0.).unwrap();
+    close(flat.torsion(0.5).unwrap(), 0., 1e-12);
+}

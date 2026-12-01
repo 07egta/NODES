@@ -670,6 +670,50 @@ impl CurveGeometry {
             Err("曲率が有限ではありません。".into())
         }
     }
+    /// Third derivative with respect to the normalized parameter. Helix bases are
+    /// analytic; NURBS use a central difference of the second derivative (approximate).
+    fn third_derivative(&self, t: f64) -> R<Point3> {
+        if let Basis::Helix {
+            x,
+            y,
+            turns,
+            radial_change,
+            ..
+        } = self.basis.as_ref()
+        {
+            let u = self.native(t)?;
+            let w = TAU * turns;
+            let (s, c) = (w * u).sin_cos();
+            let r = 1. + radial_change * u;
+            let q = add(scale(*x, c), scale(*y, s));
+            let q1 = scale(add(scale(*x, -s), scale(*y, c)), w);
+            // (r q)''' = r q''' + 3 k q'' with q''' = -w^2 q' and q'' = -w^2 q.
+            let f3 = add(scale(q1, -r * w * w), scale(q, -3. * radial_change * w * w));
+            let d_u = self.interval[1] - self.interval[0];
+            return checked(scale(f3, d_u * d_u * d_u));
+        }
+        let h = 1e-5;
+        let t0 = (t - h).max(0.);
+        let t1 = (t + h).min(1.);
+        let before = self.derivatives(t0)?[2];
+        let after = self.derivatives(t1)?[2];
+        checked(scale(sub(after, before), 1. / (t1 - t0)))
+    }
+    /// Frenet torsion tau = ((r' x r'') . r''') / |r' x r''|^2 (sign: right-handed helix is positive).
+    pub fn torsion(&self, t: f64) -> R<f64> {
+        let [_, d, dd] = self.derivatives(t)?;
+        let cr = cross(d, dd);
+        let denom = dot(cr, cr);
+        if !(denom > f64::MIN_POSITIVE) || !denom.is_finite() {
+            return Err("曲率が0の点ではねじれを定義できません。".into());
+        }
+        let tau = dot(cr, self.third_derivative(t)?) / denom;
+        if tau.is_finite() {
+            Ok(tau)
+        } else {
+            Err("ねじれが有限ではありません。".into())
+        }
+    }
     pub fn closed(&self) -> R<bool> {
         let a = self.point(0.)?;
         let b = self.point(1.)?;

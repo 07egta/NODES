@@ -821,3 +821,46 @@ fn exact_pipe_rejects_the_multi_turn_polyline_before_sweeping() {
     let failure = nodes::kernel_ops::pipe(&rail, 0.010_01, &|| false);
     assert!(failure.err().unwrap().contains("自己交差"));
 }
+
+#[test]
+fn transposed_surfaces_swap_uv_exactly() {
+    use nodes::surface_kernel::{NurbsSurface, PlaneSurface, Surface};
+    // 3 x 4 grid: quadratic in U, cubic in V, with non-uniform weights.
+    let ku = vec![0., 0., 0., 1., 1., 1.];
+    let kv = vec![0., 0., 0., 0., 1., 1., 1., 1.];
+    let (nu, nv) = (3usize, 4usize);
+    let points: Vec<[f64; 3]> = (0..nu)
+        .flat_map(|i| {
+            (0..nv).map(move |j| {
+                [
+                    i as f64 + 0.25 * j as f64,
+                    (j * j) as f64 * 0.1 - i as f64,
+                    (i * j) as f64 * 0.5,
+                ]
+            })
+        })
+        .collect();
+    let weights: Vec<f64> = (0..nu * nv).map(|k| 1. + 0.1 * (k % 5) as f64).collect();
+    let grid = NurbsSurface::new(nu, nv, 2, 3, ku, kv, points, weights).unwrap();
+    let s = Surface::nurbs(grid);
+    let t = s.transposed().unwrap();
+    for (u, v) in [(0.1, 0.2), (0.5, 0.9), (0.33, 0.71)] {
+        let a = s.evaluate(u, v).unwrap().point;
+        let b = t.evaluate(v, u).unwrap().point;
+        for c in 0..3 {
+            assert!((a[c] - b[c]).abs() < 1e-12, "{a:?} != {b:?}");
+        }
+    }
+    // Plane: origin + u*U + v*V becomes origin + u*V + v*U.
+    let plane =
+        Surface::from_plane(PlaneSurface::new([1., 2., 3.], [2., 0., 0.], [0., 3., 1.]).unwrap());
+    let p = plane
+        .transposed()
+        .unwrap()
+        .evaluate(0.7, 0.2)
+        .unwrap()
+        .point;
+    for (c, want) in [1.4, 4.1, 3.7].into_iter().enumerate() {
+        assert!((p[c] - want).abs() < 1e-12, "{p:?}");
+    }
+}
