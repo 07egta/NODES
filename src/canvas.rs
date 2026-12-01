@@ -986,7 +986,7 @@ impl GraphCanvas {
                                 show_probe_result(ui, evaluation, stale, *from);
                             });
                             if hit.clicked() {
-                                if ui.input(|i| i.modifiers.shift) {
+                                if wire_click_has_shift(ui, &hit) {
                                     self.probe_source = Some(*from);
                                 } else {
                                     to_insert = Some((*from, n.id, key.clone(), mid));
@@ -2187,6 +2187,38 @@ impl GraphCanvas {
     }
 }
 
+/// Mouse modifiers are captured at the release event, before subsequent keys.
+fn wire_click_has_shift(ui: &egui::Ui, hit: &egui::Response) -> bool {
+    if !hit.clicked_by(egui::PointerButton::Primary) {
+        // Keep keyboard/accessibility activation as the existing plain click.
+        return false;
+    }
+    let to_local = ui.ctx().layer_transform_from_global(hit.layer_id);
+    ui.input(|input| {
+        input
+            .events
+            .iter()
+            .rev()
+            .find_map(|event| {
+                if let egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers,
+                } = event
+                    && hit
+                        .interact_rect
+                        .contains(to_local.map_or(*pos, |t| t * *pos))
+                {
+                    Some(modifiers.shift)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(false)
+    })
+}
+
 fn show_probe_result(ui: &mut egui::Ui, evaluation: Option<&Evaluation>, stale: bool, id: NodeId) {
     if stale {
         ui.label(theme::small("更新中 · 最新の値を待っています"));
@@ -2873,7 +2905,10 @@ mod premium_tests {
         assert_eq!(indices.get(c), Some(1));
     }
 
-    fn click_wire_midpoint(shift: bool) -> (GraphCanvas, Project, NodeId, NodeId) {
+    fn click_wire_midpoint(
+        shift: bool,
+        frame_shift: bool,
+    ) -> (GraphCanvas, Project, NodeId, NodeId) {
         let ctx = egui::Context::default();
         let mut canvas = GraphCanvas::default();
         let mut graph = Graph::default();
@@ -2891,7 +2926,10 @@ mod premium_tests {
             let _ = ctx.run(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.))),
-                    modifiers,
+                    modifiers: egui::Modifiers {
+                        shift: frame_shift,
+                        ..Default::default()
+                    },
                     events,
                     ..Default::default()
                 },
@@ -2940,7 +2978,7 @@ mod premium_tests {
 
     #[test]
     fn shift_click_wire_pins_source_without_changing_connections() {
-        let (canvas, project, from, to) = click_wire_midpoint(true);
+        let (canvas, project, from, to) = click_wire_midpoint(true, false);
         assert_eq!(canvas.probe_source, Some(from));
         assert_eq!(project.graph.nodes.len(), 2);
         assert_eq!(project.graph.node(to).unwrap().inputs.get("a"), Some(&from));
@@ -3009,7 +3047,7 @@ mod premium_tests {
 
     #[test]
     fn plain_click_wire_still_inserts_only_a_reroute() {
-        let (canvas, project, from, to) = click_wire_midpoint(false);
+        let (canvas, project, from, to) = click_wire_midpoint(false, true);
         assert!(canvas.probe_source.is_none());
         assert_eq!(project.graph.nodes.len(), 3);
         let reroute = project
