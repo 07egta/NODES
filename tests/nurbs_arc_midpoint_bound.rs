@@ -45,13 +45,12 @@ impl Drop for Scratch {
     }
 }
 fn run(command: &str, path: &Path) -> (i32, Json) {
-    let output = Command::new(env!("CARGO_BIN_EXE_nodes-cli"))
-        .arg(command)
-        .arg(path)
-        .arg("--timeout-ms")
-        .arg("10000")
-        .output()
-        .unwrap();
+    let mut cli = Command::new(env!("CARGO_BIN_EXE_nodes-cli"));
+    cli.arg(command).arg(path);
+    if command == "evaluate" {
+        cli.args(["--timeout-ms", "10000"]);
+    }
+    let output = cli.output().unwrap();
     let report = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
         panic!(
             "{command} returned non-JSON: {e}; stdout={}; stderr={}",
@@ -172,4 +171,58 @@ fn a_closed_weighted_turn_never_reports_an_unsupported_length() {
         assert_eq!(b["upstream_roots"], json!([MEASURE]));
     }
     assert_eq!(fs::read(&path).unwrap(), PROJECT);
+}
+
+#[test]
+fn an_almost_closed_weighted_turn_never_reports_only_the_return_leg() {
+    let temp = Scratch::new();
+    let mut project: Json = serde_json::from_slice(PROJECT).unwrap();
+    let nodes = project["graph"]["nodes"].as_array_mut().unwrap();
+    assert_eq!(nodes[2]["kind"], "point");
+    nodes[2]["params"]["x"] = json!(0.01);
+    let bytes = serde_json::to_vec(&project).unwrap();
+    let path = temp.save("almost-closed-weighted-turn.morph", &bytes);
+    assert_eq!(run("validate", &path).0, 0);
+
+    let (code, report) = run("evaluate", &path);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    if code == 0 {
+        // Independent scalar analytic maximum of the rational quadratic
+        // (a,b,c) = (0,12,.01), (w0,w1,w2) = (2^-38,1,1).
+        // Use the positive derivative root on v=t/(1-t).
+        let a = 0.01 - 12.;
+        let b = 2_f64.powi(-38) * 0.01;
+        let c = 2_f64.powi(-38) * 12.;
+        let v = (-b - (b * b - 4. * a * c).sqrt()) / (2. * a);
+        let peak = (24. * v + 0.01 * v * v) / (2_f64.powi(-38) + 2. * v + v * v);
+        let length = preview(&report, MEASURE)["value"].as_f64().unwrap();
+        assert!(
+            (length - (2. * peak - 0.01)).abs() <= CERTIFIED_RESULT_ABS_MM,
+            "successful but invalid weighted arc: {length} vs {}",
+            2. * peak - 0.01
+        );
+        assert_axis_point(&report, AT_HALF, peak - 0.005, CERTIFIED_RESULT_ABS_MM);
+        assert_axis_point(&report, AT_END, 0.01, CERTIFIED_RESULT_ABS_MM);
+        return;
+    }
+    assert_eq!(code, 1, "{report}");
+    assert_eq!(report["error"]["code"], "evaluation_failed");
+    let diag = &report["error"]["diagnostics"];
+    assert_eq!(diag["summary"]["complete"], true);
+    assert_eq!(diag["summary"]["cancelled"], false);
+    let roots = diag["root_failures"].as_array().unwrap();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0]["node"]["id"], MEASURE);
+    assert_eq!(roots[0]["node"]["kind"], "curve_length");
+    assert!(roots[0]["message"].as_str().unwrap().contains("途中の点"));
+    let blocked = diag["blocked_nodes"].as_array().unwrap();
+    assert_eq!(blocked.len(), 3);
+    let ids: BTreeSet<_> = blocked
+        .iter()
+        .map(|r| {
+            assert_eq!(r["upstream_roots"], json!([MEASURE]));
+            r["node"]["id"].as_u64().unwrap()
+        })
+        .collect();
+    assert_eq!(ids, BTreeSet::from([HALF, AT_HALF, AT_END]));
 }
