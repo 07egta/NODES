@@ -343,3 +343,8 @@
 
 - 現行main `077a6e7` の実カーネルから10 mm角の閉じた箱の形状を抽出し、固定した [solidcore-record](https://github.com/tangency-labs/solidcore/tree/b921c02a7735c8aeb68e5339fa3b355170574601/crates/solidcore-record) でv5へ変換。局所Rust検証4件成功。入出力の形状は、[実SolidCraft CIビルド](https://github.com/tangency-labs/solidcraft/actions/runs/46872933609) が別に作った箱と頂点8・辺12・面ループ6・外向き方向が一致。境界の世界座標120点を双方で検査。両アプリが別々に作った箱の体積は1,000 mm³、表面積600 mm²。変換した箱をSolidCore本体で再構築した結果ではない。一般曲面、穴、製品への反映は未確認。
 - 質量特性の再計算を減らす局所候補を、実 `077a6e7` カーネルの箱と平行移動した円柱で試験。同じ6読取りで測定呼出し6→1、体積・面積・重心の値はビット一致。取消時に結果を保存しないことも確認。アプリ全体またはBooleanの速度改善ではなく、未統合。
+
+### 22:18 JST: 実NODES円柱をSolidCoreで読込み・測定
+
+- 固定した [SolidCore Linux CI](https://github.com/tangency-labs/solidcore/actions/runs/46873055434) の公開検証ツールで、実NODESから変換した10 mm箱と、半径5 mm・高さ10 mmの円柱を、通常の検査付き入力（`trusted=false`）で復元。体積はそれぞれ1,000／785.3981633974 mm³。円柱は1体・4面・6辺・4頂点、再出力・再読込み後のLevel 2検査も成功。壊れた辺参照と、円柱の非正の有理重みは拒否された。この検証ツールでは体積のみ。任意の曲面、面積・速度、製品への組み込みは未確認。
+- [#504 現行Linux候補](https://github.com/07egta/NODES/actions/runs/46885600652/artifacts/15607367352) では、表示の有無に加え、実ノードで枝パスの番号も確認。無効時に架空の `{0}` を生成せず、意図的な空枝 `{8;2}` と混合枝 `{2;3}`・`{5}` を保持。無効化・再有効化の各保存ファイルを別プロセスで開き、24個の出力内容が一致。最新Windows確認待ち。
