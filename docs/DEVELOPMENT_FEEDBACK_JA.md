@@ -450,3 +450,8 @@
 ### 01:40 回の検証（12/3 JST）
 
 - **SolidCraft Formsをmainへ統合:** [#726](https://github.com/07egta/NODES/pull/726) が[通常の自動マージ](https://github.com/07egta/NODES/actions/runs/46926877192)で [main `5489d43`](https://github.com/07egta/NODES/commit/5489d43f346f3435ba40c13e0c0a3bcb6fa78d04) に入った。MITの上流実コードを使い、SubDケージの辺を1本選んで「辺ループを選択」でまとめて選べる。マージ前とマージ後の親順とファイルツリーは一致。Windows 1,733件、Linux 1,737件成功、失敗0件。[同じコードのWindows候補ZIP](https://github.com/07egta/NODES/actions/runs/46915708433/artifacts/15631089368) 全1,020ファイルとMITライセンスを確認済み。main名義のビルド、Windows実機のGUI、SolidCore本体の組み込みは未確認または未実施。Light表示の色・新しいキーボード案・日本語ガイド案はこのマージに含まれない。
+
+### 01:50 回の検証（12/3 JST）
+
+- **曲線:** [#668](https://github.com/07egta/NODES/pull/668) の旧mainベース `c2f1a99` は Windows 1,737件・Linux 1,741件成功、失敗0件。[旧候補Windows ZIP](https://github.com/07egta/NODES/actions/runs/46917672478/artifacts/15632273408) 全1,019ファイルを照合。Formsを含む最新mainを取り込み、10ファイルの曲線側差分を変えずに候補 `93126d9` へ更新。旧候補の検証だけでマージせず、最新の検証を待つ。
+- **Gコード:** [#721](https://github.com/07egta/NODES/pull/721) に、8,192バイトの上限、別作品・Undo/Redoでの下書き分離、新規・終了の直前に有効な下書きを旧作品で保存確認する処理をまとめた。最新mainとの差分は2ファイルのみ。局所7件と、実eguiのクリック・ウィンドウ終了イベント再生5件で検証（同じ作品で戻る、保存して進む、上限超過・古い下書きは適用しない）。ドラフト候補 `c073e86`。本体の最新CI待ち、プリンターは未検証。
