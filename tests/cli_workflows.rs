@@ -906,3 +906,32 @@ fn console_vector_add_accepts_batch_and_rejects_invalid_input() {
     assert_eq!(empty["backend"], "cpu");
     assert!(empty["adapter"].is_null());
 }
+
+#[test]
+fn torsion_refuses_only_the_projected_nondifferentiable_knots_in_a_real_saved_graph() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/normalized-knot-torsion.morph");
+    let before = fs::read(&source).unwrap();
+    let validation = successful("validate", &[&source]);
+    assert_eq!(validation["project"]["node_count"], 42);
+    let error = failed("evaluate", &[&source]);
+    assert_eq!(error["code"], "evaluation_failed");
+    let failures = error["diagnostics"]["root_failures"].as_array().unwrap();
+    let mut actual = failures
+        .iter()
+        .map(|failure| {
+            assert_eq!(failure["node"]["kind"], "curve_torsion");
+            assert!(
+                failure["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("3階までの導関数の連続性を確認できない")
+            );
+            failure["node"]["id"].as_u64().unwrap()
+        })
+        .collect::<Vec<_>>();
+    actual.sort_unstable();
+    // Each neighboring control must remain finite in its own span.
+    assert_eq!(actual, [37, 41]);
+    assert_eq!(fs::read(source).unwrap(), before);
+}

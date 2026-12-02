@@ -272,6 +272,32 @@ fn require_second_order_continuity(k: &[f64], n: usize, p: usize, t: f64) -> R<(
 }
 
 impl NurbsSurface {
+    /// Control grid, knots and degrees with U and V swapped. A surface closed in U
+    /// is refused because the result would need closure in V.
+    pub fn transposed(&self) -> R<Self> {
+        if self.closed_u {
+            return fail("閉じた曲面は転置できません。");
+        }
+        let mut points = Vec::with_capacity(self.points.len());
+        let mut weights = Vec::with_capacity(self.weights.len());
+        for j in 0..self.nv {
+            for i in 0..self.nu {
+                let k = i * self.nv + j;
+                points.push(self.points[k]);
+                weights.push(self.weights[k]);
+            }
+        }
+        Self::new(
+            self.nv,
+            self.nu,
+            self.pv,
+            self.pu,
+            self.kv.clone(),
+            self.ku.clone(),
+            points,
+            weights,
+        )
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         nu: usize,
@@ -1336,6 +1362,15 @@ impl Surface {
         }
     }
 
+    /// Swaps the U and V directions of a NURBS or planar surface: S(u, v) of the
+    /// result equals the original S(v, u). Surfaces of revolution are refused.
+    pub fn transposed(&self) -> R<Self> {
+        match &self.0 {
+            Geometry::Nurbs(n) => Ok(Self::nurbs(n.transposed()?)),
+            Geometry::Plane(p) => Ok(Self::from_plane(PlaneSurface::new(p.origin, p.v, p.u)?)),
+            _ => fail("転置できるのは NURBS と平面だけです。"),
+        }
+    }
     /// Refine an exact NURBS surface (or convert an exact plane first).
     /// Other analytic representations are not silently approximated.
     pub fn insert_nurbs_knot(&self, along_u: bool, t: f64, stop: &dyn Fn() -> bool) -> R<Self> {
