@@ -270,3 +270,9 @@
 
 - [#718](https://github.com/07egta/NODES/pull/718) は通常の自動マージで `cc11849954b08862ee21913230a731e8c288205a`。マージのツリー・親が両OS成功の候補と一致。ハッシュ確認済みの実Linux配布CLIを交互に20組比較し、軸に平行な256個の箱を使う和演算ノードの中央値は11.52→9.85 ms（組ごとの中央値で14.26%短縮）。4例でSTLはバイト一致、空の積は正常な空のまま。1箱の時間は改善せず、一般 B-rep や Windows の測定ではない。
 - [#715](https://github.com/07egta/NODES/pull/715) は旧公式Linux版の実マウス操作で、メニューが地図上に重なっても値17.2500を固定でき、地図に隠れた出力からは開かないことを確認。[重なったメニュー](https://github.com/07egta/NODES/blob/e538170eac5b45ed41fbf2927c0650107f6f7858/docs/qa/2026-12-02-715-overlap-linux.jpg) · [固定結果](https://github.com/07egta/NODES/blob/e538170eac5b45ed41fbf2927c0650107f6f7858/docs/qa/2026-12-02-715-pinned-linux.jpg)。現行mainとのCanvas末尾テスト登録の競合のみを整理し、新候補の正式検証待ち。画像は新候補やWindows実機の証拠ではない。
+
+### 19:24 JST: 複数出力の空枝と精密曲面の非対称ノットを確認
+
+- [#504 の Linux 候補](https://github.com/07egta/NODES/actions/runs/46853690638/artifacts/15592666128) `028427e24b8947a6d39d750c8735d64cf3eb0d8e` を、修正前の配布 CLI と実際の保存ファイルで比較。無効な Point の X/Y/Z に架空の空枝が各1本出ていたが0本になり、意図した空枝はパス `{8;2}` のまま残る。通常の座標出力と、値がある枝と空枝を混ぜた場合も確認。保存・再読込済み。
+- [#668 の Linux 候補](https://github.com/07egta/NODES/actions/runs/46850310421/artifacts/15589547951) `e94ebe1021b4f5ee4e6d6ab17fa7350a0f2cbda8` で、Uに1つ、Vに2つのノットを入れた曲面を、転置後に軸を逆にして同じ位置にノットを入れた曲面と比較。3寸法スケールで端点とノット周辺の位置・接線・法線360項目が解析解と許容誤差内で一致し、保存・再読込で同じ出力を得た。閉曲面や一般のトリム、Windows実機は別検証。
+- 両PRとも未統合で、検証した候補は `dc9c67745b2ba287cf67e5462689315705868c01` ベース。Windows CIを完走させてから、直交 Boolean 修正後の main との組み合わせを検証する。現行mainベースの [#715](https://github.com/07egta/NODES/pull/715) は [Check](https://github.com/07egta/NODES/actions/runs/46859024988) 待ち。
