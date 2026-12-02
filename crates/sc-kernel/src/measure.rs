@@ -206,15 +206,57 @@ pub fn measure_mass(b: &Body) -> Result<MassMeasure> {
 /// made alongside them.
 fn mass(b: &Body, topology: bool) -> Result<(MassMeasure, Option<Mesh>)> {
     let size = b.size();
+    if let Some(local) = separated_mass_scale(b, size)
+        && let Ok(measured) = mass_at_size(b, topology, local, true)
+    {
+        return Ok(measured);
+    }
+    mass_at_size(b, topology, size, false)
+}
+
+/// For a compact shell, the gap to another shell is not a feature size.
+/// Measure at the largest local shell span, not at the span of the assembly.
+/// Keep the optimization bounded and opt out for open and degenerate shells.
+fn separated_mass_scale(b: &Body, size: f64) -> Option<f64> {
+    use truck_topology::shell::ShellCondition;
+    let shells = b.solid.boundaries();
+    if !(2..=16).contains(&shells.len()) || b.solid.face_iter().take(257).count() > 256 {
+        return None;
+    }
+    let mut largest: f64 = 0.0;
+    for shell in shells {
+        if shell.shell_condition() != ShellCondition::Closed {
+            return None;
+        }
+        let mut bounds = Aabb3::EMPTY;
+        for vertex in shell.vertex_iter() {
+            let p = vertex.point();
+            let point = Vec3::new(p.x, p.y, p.z);
+            if !point.is_finite() {
+                return None;
+            }
+            bounds.add(point);
+        }
+        let span = bounds.diagonal();
+        if bounds.is_empty() || !span.is_finite() || span <= 0.0 {
+            return None;
+        }
+        largest = largest.max(span);
+    }
+    (size.is_finite() && size / largest >= 8.0).then_some(largest)
+}
+
+fn mass_at_size(b: &Body, topology: bool, size: f64, require_closed: bool) -> Result<(MassMeasure, Option<Mesh>)> {
     let coarse_tol = (size * 1e-3).max(1e-3);
-    let coarse = b.tessellate_with(coarse_tol, true)?;
+    let coarse = b.tessellate_mass_at(coarse_tol, size)?;
     // Chord error relative to a radius sets the volume error: keep it near 3e-4 of the
     // smallest radius (thin tubes, small fillets).
     let tight = min_edge_radius(&coarse).map(|r| r * 3e-4).unwrap_or(f64::INFINITY);
     let fine_tol = (size * 5e-5).min(tight).max(size * 5e-6).max(1e-4);
     let mut jobs = vec![(fine_tol, true), ((fine_tol * 5.0).max(2e-4), true)];
     if topology {
-        jobs.push((coarse_tol, false));
+        // Topology uses the original mesh; only mass changes its tolerance.
+        jobs.push(((b.size() * 1e-3).max(1e-3), false));
     }
     // Independent tessellations of one body: each on its own thread, the calling thread's
     // profile counting their wall time once as tessellation. Not from inside a worker pool: a
@@ -225,7 +267,7 @@ fn mass(b: &Body, topology: bool) -> Result<(MassMeasure, Option<Mesh>)> {
     #[cfg(target_arch = "wasm32")]
     let threads = 1;
     let made = crate::profile::timed(crate::profile::Kind::Tessellate, || {
-        crate::par::map_on_threads(&jobs, threads, |&(tol, refine)| b.tessellate_with(tol, refine))
+        crate::par::map_on_threads(&jobs, threads, |&(tol, refine)| if refine { b.tessellate_mass_at(tol, size) } else { b.tessellate(tol) })
     });
     let mut made = made.into_iter().map(|m| m.unwrap_or_else(|| Err(crate::KernelError::Internal("tessellation failed".into()))));
     let missing = || crate::KernelError::Internal("tessellation missing".into());
@@ -257,6 +299,9 @@ fn mass(b: &Body, topology: bool) -> Result<(MassMeasure, Option<Mesh>)> {
     };
     drop(fine_diagnostics);
     let [sf, sm, sc] = checked_quadratures([&fine, &medium, &coarse], nf, o, &counts, &mut local_origins);
+    if require_closed && local_origins.is_empty() {
+        return Err(crate::KernelError::Failed("measure: incomplete local shell tessellation".into()));
+    }
     let (mut area, mut v6, mut mom) = (0.0, 0.0, Vec3::ZERO);
     let (mut volume_error, mut moment_error) = (0.0, Vec3::ZERO);
     for (face, ((f, m), c)) in sf.iter().zip(&sm).zip(&sc).enumerate() {

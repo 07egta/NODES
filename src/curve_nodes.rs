@@ -51,6 +51,7 @@ pub fn is_curve_kind(k: NodeKind) -> bool {
             | CurveMiddle
             | CurveTangent
             | CurveCurvature
+            | CurveTorsion
             | CurveDomain
             | CurveClosed
             | CurveDivide
@@ -265,6 +266,13 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
             "曲率",
             "curve curvature",
             "解析導関数から曲率の大きさを求める。角は片側微分。",
+            Number,
+            [C, T]
+        ),
+        CurveTorsion => spec!(
+            "ねじれ",
+            "curve torsion frenet ねじれ 捩れ",
+            "曲線のねじれを解析的な3階導関数から求めます。滑らかな平面曲線は0です。曲率が0の点や、3階までの導関数が連続でない内部ノットでは計算できません。",
             Number,
             [C, T]
         ),
@@ -802,6 +810,7 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
                 CurveEnd => Value::Point(g.point(1.)?),
                 CurveTangent => Value::Point(g.tangent(num(a, 1)?)?),
                 CurveCurvature => Value::Number(g.curvature(num(a, 1)?)?),
+                CurveTorsion => Value::Number(g.torsion(num(a, 1)?)?),
                 CurveDomain => return Ok(g.domain().into_iter().map(Value::Number).collect()),
                 CurveClosed => Value::Number(if g.closed()? { 1. } else { 0. }),
                 CurveDivide | CurveDivideLength => {

@@ -1019,6 +1019,9 @@ pub enum NodeKind {
     SurfaceUvCondition,
     // Support candidates for overhangs (`gh_params_mesh`), appended.
     MeshSupportColumns,
+    // Curve torsion and surface U/V transpose, appended.
+    CurveTorsion,
+    SurfaceTranspose,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1866,6 +1869,8 @@ impl NodeKind {
             Self::RemoteSend,
             Self::RemoteReceive,
             Self::MeshSupportColumns,
+            Self::CurveTorsion,
+            Self::SurfaceTranspose,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
