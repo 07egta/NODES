@@ -833,7 +833,7 @@ impl CurveGeometry {
             .flatten();
         let jet = if let Some((curve, k)) = knot {
             let step = self.interval[1] - self.interval[0];
-            let normalized_jet = |curve: &NurbsCurve, side| -> R<Vec<Point3>> {
+            let normalized_jet = |curve: &NurbsCurve, side, step| -> R<Vec<Point3>> {
                 let mut values = curve.derivative_jet(k, 3, side)?;
                 for (order, value) in values.iter_mut().enumerate().skip(1) {
                     for _ in 0..order {
@@ -847,8 +847,8 @@ impl CurveGeometry {
             } else {
                 (KnotSide::Left, KnotSide::Right)
             };
-            let left = normalized_jet(curve, before)?;
-            let right = normalized_jet(curve, after)?;
+            let left = normalized_jet(curve, before, step)?;
+            let right = normalized_jet(curve, after, step)?;
             let continuous = left.iter().zip(&right).skip(1).all(|(a, b)| {
                 let magnitude = a.iter().chain(b).fold(0.0_f64, |m, v| m.max(v.abs()));
                 a.iter()
@@ -858,7 +858,40 @@ impl CurveGeometry {
             if continuous {
                 right
             } else if let Some(witness) = curve.cubic_insertion_witness(k) {
-                normalized_jet(&witness, after)?
+                // The replay can have multiple representable preimages. Near
+                // zero speed or curvature, one of them can turn control-point
+                // roundoff into a finite but meaningless torsion. In full knot
+                // domain units the guard is independent of trim and direction.
+                let [a, b] = witness.domain();
+                let jet = normalized_jet(&witness, after, b - a)?;
+                let extent = curve
+                    .h
+                    .iter()
+                    .chain(&witness.h)
+                    .flat_map(|h| h[..3].iter())
+                    .fold(0.0_f64, |m, x| m.max(x.abs()));
+                let next = extent.next_up();
+                let ulp = if next.is_finite() {
+                    next - extent
+                } else {
+                    extent - extent.next_down()
+                };
+                // A cubic's first and second derivative amplify individual
+                // control errors by at most 6 and 24, respectively. Use a
+                // conservative margin for several ULPs and jet arithmetic;
+                // this is not an interval certificate for arbitrary inputs.
+                let noise = 2048.0 * ulp;
+                let speed = norm(jet[1]);
+                if !speed.is_finite()
+                    || speed <= noise
+                    || norm(cross(jet[1].map(|x| x / speed), jet[2])) <= noise
+                {
+                    return Err(
+                        "ノット近傍の曲率を十分な精度で確認できないため、ねじれを定義できません。"
+                            .into(),
+                    );
+                }
+                jet
             } else {
                 return Err(
                     "ノットで3階までの導関数の連続性を確認できないため、ねじれを定義できません。"

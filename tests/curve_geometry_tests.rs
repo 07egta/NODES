@@ -625,3 +625,50 @@ fn cubic_torsion_preserves_rounded_smooth_insertions_without_hiding_small_breaks
         }
     }
 }
+
+#[test]
+fn cubic_torsion_witness_does_not_invent_curvature_or_speed() {
+    let dir = [1., 3., 7.];
+    let straight =
+        NurbsCurve::bezier((0..=3).map(|i| dir.map(|v| v * f64::from(i))).collect()).unwrap();
+    for j in [15, 103] {
+        let t = f64::from(j) / 257.;
+        assert!(CurveGeometry::nurbs(straight.clone()).torsion(t).is_err());
+        let refined = CurveGeometry::nurbs(straight.insert_knot(t).unwrap());
+        for (c, parameter) in [(refined.clone(), t), (refined.reversed(), 1. - t)] {
+            assert!(c.torsion(parameter).unwrap_err().contains("曲率"));
+        }
+    }
+
+    let stationary = NurbsCurve::bezier(vec![
+        [3., -1., 0.],
+        [-1., 1., 0.],
+        [-1., -1., 0.],
+        [3., 1., 0.],
+    ])
+    .unwrap();
+    assert!(
+        CurveGeometry::nurbs(stationary.insert_knot(0.5).unwrap())
+            .torsion(0.5)
+            .is_err()
+    );
+}
+
+#[test]
+fn cubic_torsion_witness_retains_resolved_small_curvature_in_both_directions() {
+    let delta = 1e-6_f64;
+    let t = 15_f64 / 257.;
+    let curve = NurbsCurve::bezier(vec![
+        [0.; 3],
+        [1. / 3., 0., 0.],
+        [2. / 3., delta / 3., 0.],
+        [1., delta, delta],
+    ])
+    .unwrap();
+    let refined = CurveGeometry::nurbs(curve.insert_knot(t).unwrap());
+    // For C(t)=(t, delta*t^2, delta*t^3), cancel delta^2 in the torsion formula.
+    let expected = 12. / (36. * delta.powi(2) * t.powi(4) + 36. * t.powi(2) + 4.);
+    for (c, parameter) in [(refined.clone(), t), (refined.reversed(), 1. - t)] {
+        assert!((c.torsion(parameter).unwrap() - expected).abs() < 2e-10);
+    }
+}
