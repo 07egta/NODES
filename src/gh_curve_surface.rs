@@ -456,7 +456,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::SurfaceClosestUv => node_spec!(
             "曲面上の最近点の UV",
             "精密曲面",
-            "点に最も近い曲面上の位置を、[U, V]（0〜1）の 2 つの数値で返します。NURBS はノットの区間ごとに探索する近似です。",
+            "点に最も近い曲面上の位置を [U, V]（0〜1）で返します。解析平面は直接計算し、NURBS はノット区間ごと、その他の解析曲面は格子から探索する近似です。",
             "surface closest point uv parameter 最近点 UV パラメータ",
             Number,
             [SURFACE, g("point", "点", DataType::Point)]
@@ -1238,6 +1238,10 @@ fn coons_surface(
 
 /// Nearest normalized UV; use native knot cells when present.
 fn closest_uv(s: &Surface, target: P, stop: &dyn Fn() -> bool) -> R<(f64, f64)> {
+    cancelled(stop)?;
+    if let Some([u, v]) = s.closest_plane_uv(target)? {
+        return Ok((u, v));
+    }
     if let Some([u, v]) = s.closest_nurbs_uv_cancellable(target, stop)? {
         return Ok((u, v));
     }
