@@ -291,3 +291,8 @@
 ### 20:03 JST: 直交メッシュ Boolean 改善入りの Windows 試用版
 
 - [現行 main `cc11849954b08862ee21913230a731e8c288205a` の Windows x64 ZIP](https://github.com/07egta/NODES/actions/runs/46857117781/artifacts/15596576359) を実物で確認。Windows CI 1,717件成功、失敗0、無視23。公開値とZIPのSHA-256が一致し、内部1,017件のCRC、ビルド情報、2本の実行ファイルのx64形式を照合した。直交メッシュBooleanの改善入り。Windows実機の対話操作は未検証。
+
+### 20:17 JST: ミニマップ上でも出力メニューを操作できる修正を統合
+
+- [#715](https://github.com/07egta/NODES/pull/715) が通常の自動マージで [`23c775fd6993d68af7fdb7af6054f7a0e8467e61`](https://github.com/07egta/NODES/commit/23c775fd6993d68af7fdb7af6054f7a0e8467e61) に入った。マージの親とツリーが [Linux・Windows成功の候補](https://github.com/07egta/NODES/actions/runs/46859024988) と一致。[Linuxの実画面](https://github.com/07egta/NODES/blob/23c775fd6993d68af7fdb7af6054f7a0e8467e61/docs/qa/2026-12-02-715-pinned-linux.jpg)は旧公式候補で同じ操作処理を確認したもの。20:03 JSTに案内したWindows ZIPはこのマージ前。
+- [#668](https://github.com/07egta/NODES/pull/668) は前候補 `791e67b` の両OSが成功。今回のmainのGUI3ファイルだけを取り込み、NURBS側8ファイルは変更なし。候補 `99bc91abd567f26d17727029e00a6d53e5326258` の [新しいCheck](https://github.com/07egta/NODES/actions/runs/46869771370) は別に検証中。まだ未統合。
