@@ -322,3 +322,8 @@
 - main `23c775fd6993d68af7fdb7af6054f7a0e8467e61` の [Windows x64 ZIP](https://github.com/07egta/NODES/actions/runs/46869555856/artifacts/15602617485) を検証。Windows 1,719件・Linux 1,723件成功、両方失敗0件。Windows ZIPのチェックサムと1,019ファイルの一覧を照合。Windows実機GUIは未検証で、下記のForm機能はこのZIPに未収録。
 - SolidCraft `ca720fa791dbd50fbadcda6916574ae11872b529` の [Forms辺ループ実装](https://github.com/tangency-labs/solidcraft/blob/ca720fa791dbd50fbadcda6916574ae11872b529/crates/ui-egui/src/forms_prototype/selection.rs#L110-L148) をMITの条件でNODESの既存ケージ編集に移植。形や保存形式は変更せず、選んだ辺から曖昧な分岐までを選択。ライセンス原本・出典を保存。局所テスト4件成功、78辺の選択結果が元実装と一致。本体確認中、未統合。
 - [#668](https://github.com/07egta/NODES/pull/668) 現行候補 `2bb9c5316dacc6bad4b83779e224a13394ca0c79` を同じドラフトへ保存。独立レビューで、直線をノット挿入した場合に微小な丸め誤差で有限のねじれを返す例が見つかった。曲率を判定できない場合に拒否する別修正は独立局所18件成功。現行候補自体は未解決のため、統合しない。
+
+### 21:36 JST: SolidCraftの実行比較とケージ選択
+
+- [#726](https://github.com/07egta/NODES/pull/726) にFormsの実コードを取り込んだ辺ループ選択を保存。head `f22d468812723041f12019934a7a892afaef2c0e`、[必須Check](https://github.com/07egta/NODES/actions/runs/46881225982) は確認中。Linux実行本体とWindowsは未検証のためドラフト。エラー時の無効理由、狭幅、マウスとInspector内のTab/Enterは独立egui試験4件に成功。上流形状変更後に古い選択番号が別の辺を指す事例も確認し、別の局所修正を試験中。
+- [SolidCraft現行CIビルド](https://github.com/tangency-labs/solidcraft/actions/runs/46872933609) `ca720fa791dbd50fbadcda6916574ae11872b529` で円筒の貫通・側面・接触・微小隙間を実際に評価。4条件とも閉じた1殻で、解析体積との誤差は 8e−13 mm³ 未満。NODESの同一寸法は閉じた形を保ち、全体体積の誤差は最大約0.089 mm³。現行NODESの測定は細分したメッシュに基づく。この比較は測定精度、速度や既定カーネルの交換可否は判断しない。
