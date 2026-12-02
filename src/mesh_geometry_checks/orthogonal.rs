@@ -164,6 +164,60 @@ fn faces(mesh: &Mesh, grid: &Grid, stop: &dyn Fn() -> bool) -> Result<[Vec<Face>
     Ok(groups)
 }
 
+// A sample is rejected by Face::hits before the robust predicates whenever
+// it lies outside either projected face interval. Bin exactly those inclusive
+// bounds and append in original face order to leave each ray's events unchanged.
+fn ray_candidates(
+    u: &[f64],
+    v: &[f64],
+    faces: &[Face],
+    visits: usize,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<Vec<Vec<u32>>>, String> {
+    // Retain the allocation-free scan for small or dense sweeps.
+    if visits < 4096 {
+        return Ok(None);
+    }
+    let covered = |centers: &[f64], lo, hi| {
+        centers.partition_point(|&x| x < lo)..centers.partition_point(|&x| x <= hi)
+    };
+    let mut count = 0;
+    let mut spans = Vec::with_capacity(faces.len());
+    for (i, face) in faces.iter().enumerate() {
+        if i.is_multiple_of(512) {
+            cancelled(stop)?;
+        }
+        let a = covered(u, face.lo[0], face.hi[0]);
+        let b = covered(v, face.lo[1], face.hi[1]);
+        count += a.len() * b.len();
+        if count > visits / 2 {
+            return Ok(None);
+        }
+        spans.push((a, b));
+    }
+    let mut bins = vec![Vec::new(); u.len() * v.len()];
+    let mut refs_since_cancel = 0;
+    for (face, (rows, cols)) in spans.into_iter().enumerate() {
+        if face.is_multiple_of(512) {
+            cancelled(stop)?;
+            refs_since_cancel = 0;
+        }
+        for i in rows {
+            // Long faces can cover many rays; bound work between polls
+            // without checking once per ray added.
+            if refs_since_cancel + cols.len() >= 512 {
+                cancelled(stop)?;
+                refs_since_cancel = 0;
+            }
+            refs_since_cancel += cols.len();
+            for j in cols.clone() {
+                bins[i * v.len() + j].push(face as u32);
+            }
+        }
+    }
+    Ok(Some(bins))
+}
+
 fn sweep(
     grid: &Grid,
     axis: usize,
@@ -172,21 +226,25 @@ fn sweep(
 ) -> Result<Vec<bool>, String> {
     let u = (axis + 1) % 3;
     let v = (axis + 2) % 3;
-    if faces
+    let visits = faces
         .len()
         .saturating_mul(grid.dims[u])
-        .saturating_mul(grid.dims[v])
-        > MAX_FACE_VISITS
-    {
+        .saturating_mul(grid.dims[v]);
+    if visits > MAX_FACE_VISITS {
         return Err("直交Boolean: 内外判定の計算上限です。".into());
     }
+    let candidates = ray_candidates(&grid.centers[u], &grid.centers[v], faces, visits, stop)?;
     let mut mask = vec![false; grid.len()];
     let mut events = vec![0_i8; grid.levels[axis].len()];
     for (i, &x) in grid.centers[u].iter().enumerate() {
         for (j, &y) in grid.centers[v].iter().enumerate() {
             cancelled(stop)?;
             events.fill(0);
-            for (n, face) in faces.iter().enumerate() {
+            let bin = candidates
+                .as_ref()
+                .map(|bins| bins[i * grid.dims[v] + j].as_slice());
+            for n in 0..bin.map_or(faces.len(), |indices| indices.len()) {
+                let face = &faces[bin.map_or(n, |indices| indices[n] as usize)];
                 if n.is_multiple_of(512) {
                     cancelled(stop)?;
                 }
@@ -338,4 +396,84 @@ pub fn orthogonal_boolean(
     }
     cancelled(stop)?;
     Ok(mesh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_ray_bins_match_inclusive_face_bounds_in_input_order() {
+        let centers: Vec<_> = (0..16).map(f64::from).collect();
+        let face = |lo, hi| Face {
+            level: 0,
+            p: [[0.; 2]; 3],
+            lo,
+            hi,
+            sign: 1,
+        };
+        let faces: Vec<_> = (0..32)
+            .map(|i| {
+                let x = f64::from(i % 4) + 4.;
+                face([x, 6.], [x + 1., 7.])
+            })
+            .collect();
+        let visits = faces.len() * centers.len() * centers.len();
+        let bins = ray_candidates(&centers, &centers, &faces, visits, &|| false)
+            .unwrap()
+            .unwrap();
+        for (i, &x) in centers.iter().enumerate() {
+            for (j, &y) in centers.iter().enumerate() {
+                let expected: Vec<_> = faces
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| {
+                        (f.lo[0]..=f.hi[0]).contains(&x) && (f.lo[1]..=f.hi[1]).contains(&y)
+                    })
+                    .map(|(n, _)| n as u32)
+                    .collect();
+                assert_eq!(bins[i * centers.len() + j], expected);
+            }
+        }
+
+        let dense: Vec<_> = (0..32).map(|_| face([0.; 2], [15.; 2])).collect();
+        assert!(
+            ray_candidates(&centers, &centers, &dense, visits, &|| false)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            ray_candidates(&centers, &centers, &faces[..1], 256, &|| false)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn sparse_ray_bins_can_stop_while_adding_one_long_face() {
+        use std::cell::Cell;
+
+        let centers: Vec<_> = (0..64).map(f64::from).collect();
+        let face = |lo, hi| Face {
+            level: 0,
+            p: [[0.; 2]; 3],
+            lo,
+            hi,
+            sign: 1,
+        };
+        let faces = [
+            face([0., 0.], [63., 63.]),
+            face([0., 0.], [0., 0.]),
+            face([63., 63.], [63., 63.]),
+        ];
+        let visits = faces.len() * centers.len() * centers.len();
+        let calls = Cell::new(0);
+        let stop = || {
+            calls.set(calls.get() + 1);
+            calls.get() == 3
+        };
+        let error = ray_candidates(&centers, &centers, &faces, visits, &stop).unwrap_err();
+        assert_eq!(error, "計算を停止しました。");
+        assert_eq!(calls.get(), 3);
+    }
 }
