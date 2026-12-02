@@ -293,7 +293,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveSeam => node_spec!(
             "閉曲線の継ぎ目を動かす",
             "曲線",
-            "閉じた曲線の始点（継ぎ目）を、全長に対する割合（0〜1）の位置へ動かします。形は変わりません。",
+            "閉じた曲線の始点（継ぎ目）を、全長に対する割合（0〜1）の位置へ動かします。0 と 1 では元の曲線を保ち、それ以外では曲線を点列で近似する場合があります。",
             "seam closed curve start move 継ぎ目 始点 閉曲線",
             Curve,
             [CURVE, n("position", "位置 (0〜1)", 0.5, 0., 1., 0.01)]
@@ -1573,10 +1573,16 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             if !c.closed {
                 return Err("閉じた曲線を接続してください。".into());
             }
+            let position = num(a, 1)?;
+            // Both ends of the normalized range denote the original seam.
+            // A no-op must not replace an exact curve with its sampled polyline.
+            if position == 0. || position == 1. {
+                return Ok(vec![Value::clone(a[0])]);
+            }
             let path = dense_path(c, stop)?;
             let cum = cumulative(&path);
             let total = cum.last().copied().unwrap_or(0.);
-            let at = num(a, 1)? * total;
+            let at = position * total;
             let mut out = vec![point_on(&path, &cum, at)];
             let last = path.len() - 1;
             for k in 1..last {
