@@ -786,6 +786,42 @@ mod paste_limit_tests {
     }
 
     #[test]
+    fn local_undo_cannot_replace_a_script_just_restored_by_project_history() {
+        use nodes::persistence::{History, Project};
+
+        const APPLIED: &str = "; 前の版の文章";
+        const RESTORED: &str = "; 履歴から戻した原文";
+        let mut editor = Editor::new(NodeKind::GcodeStart);
+        let painted = editor.frame(vec![]);
+        let input = position(&painted, ORIGINAL).unwrap();
+        let outside = position(&painted, "別のボタン").unwrap();
+        editor.paste(input, APPLIED.into());
+        editor.click(outside);
+        assert_eq!(editor.text(), APPLIED);
+
+        let mut previous = editor.graph.clone();
+        previous.node_mut(editor.id).unwrap().script = RESTORED.into();
+        let mut history = History::default();
+        history.checkpoint_owned(Project::new("previous", previous));
+        let mut current = Project::new("current", std::mem::take(&mut editor.graph));
+        let replaced = history.undo_replacing(&mut current).unwrap();
+        script_graph_restored(&editor.ctx, &replaced.graph, &current.graph);
+        editor.graph = current.graph;
+
+        let painted = editor.frame(vec![]);
+        editor.click(position(&painted, RESTORED).unwrap());
+        editor.frame(vec![Event::Key {
+            key: Key::Z,
+            physical_key: Some(Key::Z),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND | Modifiers::CTRL,
+        }]);
+        editor.click(outside);
+        assert_eq!(editor.text(), RESTORED);
+    }
+
+    #[test]
     fn valid_script_at_the_byte_limit_can_commit_on_blur() {
         let mut editor = Editor::new(NodeKind::GcodeStart);
         let painted = editor.frame(vec![]);
