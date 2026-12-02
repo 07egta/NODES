@@ -185,6 +185,48 @@ fn tspline_box_cage_refines_to_a_smooth_closed_surface() {
 }
 
 #[test]
+fn quadball_cage_is_closed_on_the_requested_sphere() {
+    let cage = Cage::quadball_cage(25., 4, &go).unwrap();
+    assert_eq!(cage.vertices().len(), 6 * 4 * 4 + 2);
+    assert_eq!(cage.faces().len(), 6 * 4 * 4);
+    for p in cage.vertices() {
+        let r = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        assert!((r - 25.).abs() < 1e-9, "radius {r}");
+    }
+    assert!(kb::is_watertight(cage.preview()));
+    let fine = cage.subdivide(&go).unwrap().subdivide(&go).unwrap();
+    assert!(kb::is_watertight(fine.preview()));
+    let far = fine
+        .preview()
+        .vertices
+        .iter()
+        .map(|p| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt())
+        .fold(0f64, |m, r| m.max((r - 25.).abs()));
+    assert!(
+        far < 25. * 0.2,
+        "refined surface strays {far} from the sphere"
+    );
+    assert!(Cage::quadball_cage(25., 1, &go).is_err());
+    assert!(Cage::quadball_cage(f64::NAN, 4, &go).is_err());
+}
+
+#[test]
+fn plane_cage_stays_flat_and_inside_its_footprint() {
+    let cage = Cage::plane_cage(60., 40., 3, 2, &go).unwrap();
+    assert_eq!(cage.faces().len(), 6);
+    assert!(cage.vertices().iter().all(|p| p[2] == 0.));
+    let fine = cage.subdivide(&go).unwrap();
+    for p in &fine.preview().vertices {
+        assert!(p[2].abs() < 1e-9, "z {}", p[2]);
+        assert!(
+            p[0].abs() <= 30. + 1e-9 && p[1].abs() <= 20. + 1e-9,
+            "{p:?}"
+        );
+    }
+    assert!(Cage::plane_cage(60., 40., 0, 2, &go).is_err());
+}
+
+#[test]
 fn subd_dart_crease_corner_masks_and_child_edges() {
     let cage = Cage::box_cage(40., 40., 40., &go).unwrap();
     let smooth = cage.subdivide(&go).unwrap();
