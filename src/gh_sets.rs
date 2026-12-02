@@ -400,6 +400,11 @@ fn tied_scalar_is_closer(target: f64, candidate: f64, previous: f64) -> bool {
     if candidate >= target && previous >= target {
         return candidate < previous;
     }
+    // The exact midpoint of opposite symmetric values is zero. A zero
+    // query is a true tie and keeps the previously selected member.
+    if candidate == -previous {
+        return target != 0. && candidate.is_sign_negative() == target.is_sign_negative();
+    }
     crate::robust_geometry::compare_squared_distances(
         [target, 0., 0.],
         [candidate, 0., 0.],

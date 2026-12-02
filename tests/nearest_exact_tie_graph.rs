@@ -98,3 +98,27 @@ fn saved_scalar_rounding_tie_selects_the_truly_closer_value() {
         );
     }
 }
+
+#[test]
+fn symmetric_scalar_midpoint_preserves_zero_and_selects_either_side() {
+    let eps = 2_f64.powi(-55);
+    for (pair, query, index) in [
+        ([-1., 1.], -0., 0),
+        ([1., -1.], 0., 0),
+        ([-1., 1.], eps, 1),
+        ([1., -1.], -eps, 1),
+        ([-f64::MAX, f64::MAX], f64::from_bits(1), 1),
+        ([f64::MAX, -f64::MAX], -f64::from_bits(1), 1),
+    ] {
+        let set = pair.map(Value::Number);
+        let q = [Value::Number(query)];
+        assert_eq!(
+            run_list(NodeKind::SetClosestIndex, &[&set, &q], &|| false).unwrap(),
+            [Value::Number(index as f64)]
+        );
+        assert_eq!(
+            run_list(NodeKind::SetClosestMember, &[&set, &q], &|| false).unwrap(),
+            [set[index].clone()]
+        );
+    }
+}
