@@ -259,3 +259,9 @@
 
 - [#668](https://github.com/07egta/NODES/pull/668) の旧ベースの Linux・Windows Check は成功。最新 main に併合し、追加された MeshSupportColumns と精密曲面の保存・UV処理を残したまま、既存ドラフトを `10704d16602efb4c8baf16f924fd5149c1944eb6` へ更新。局所ネイティブ曲線13/13・曲面3/3。UV入れ替えの接線・法線と精密曲面データの保存形式の往復を検証。[現行 Check](https://github.com/07egta/NODES/actions/runs/46850310421) 実行中、未統合。
 - [#718](https://github.com/07egta/NODES/pull/718) の変更対象は直交メッシュBooleanのみ。旧ベース両OS成功後、処理の1ファイルは変えずに最新mainに合わせ `e94c9a33b1d2b8cab0856a8d396222f0a8efd601` に更新。[現行 Check](https://github.com/07egta/NODES/actions/runs/46848663409) 実行中。一般B-repの高速化としては扱わない。
+
+### 18:52 JST: UV の実ファイルと、点・最近傍・体積の再検証
+
+- [#668 の正確なLinux候補](https://github.com/07egta/NODES/actions/runs/46850310421/artifacts/15589547951) で、117ノードの実ファイルを保存・再読込。3寸法スケールの位置・接線・法線の解析値計108件が通り、再読込の出力は完全一致。Windowsの候補テストは実行中、未統合。
+- [#720](https://github.com/07egta/NODES/pull/720) は体積・重心計算本体を変えず、既存の回帰ファイルへ2ケースを移し、現行 main の Check 46851981646 で検証中。[#504](https://github.com/07egta/NODES/pull/504) の既存候補を現行 main に合わせて再検証中。両版の配布CLIで、点無効時に X/Y/Z が架空の空枝を返さなくなり、有効時の 2/7/19 は変わらないことを確認した。いずれも未統合。
+- [#714](https://github.com/07egta/NODES/pull/714) は、新しいリスト操作を残す形で現行mainに合わせた。旧候補と現行mainの保存ファイルで、最近傍の丸め同値の問題が現行には残り、旧候補で直ることを再確認。最新候補の正式検証はこれから。
