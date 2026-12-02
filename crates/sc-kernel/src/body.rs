@@ -83,16 +83,24 @@ pub(crate) struct MeshMemo {
 const MEMO_MESHES: usize = 4;
 
 /// The display mesh of a body that several placed copies show (see `Body::display_of`): the
-/// body, and its mesh once made.
+/// body, and its mesh for the first requested tolerance and angle once made.
 #[derive(Debug)]
 pub(crate) struct SharedDisplay {
     pub(crate) original: Body,
-    mesh: std::sync::OnceLock<Option<Mesh>>,
+    mesh: std::sync::OnceLock<((u64, u64), Option<Mesh>)>,
 }
 
 impl SharedDisplay {
     pub(crate) fn new(original: Body) -> Self {
         SharedDisplay { original: Body { display_of: None, meshes: None, ..original }, mesh: std::sync::OnceLock::new() }
+    }
+
+    fn mesh_at(&self, tol: f64, angle: f64) -> Option<&Mesh> {
+        let key = (tol.to_bits(), angle.to_bits());
+        let (cached, mesh) = self.mesh.get_or_init(|| (key, self.original.reference_display_mesh_angular(tol, angle).ok()));
+        // Keep one bounded shared entry. Other settings must tessellate the
+        // requesting body rather than silently use the first resolution.
+        if *cached == key { mesh.as_ref() } else { None }
     }
 }
 
@@ -1589,8 +1597,7 @@ impl Body {
 
     fn reference_display_mesh_angular_untimed(&self, tol: f64, angle: f64) -> Result<Mesh> {
         if let Some((shared, t)) = self.display_of.as_deref()
-            && let Some(placed) =
-                shared.mesh.get_or_init(|| shared.original.reference_display_mesh_angular(tol, angle).ok()).as_ref().and_then(|m| placed_mesh(m, t))
+            && let Some(placed) = shared.mesh_at(tol, angle).and_then(|m| placed_mesh(m, t))
         {
             return Ok(placed);
         }

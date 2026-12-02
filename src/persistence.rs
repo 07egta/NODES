@@ -156,15 +156,27 @@ impl<W: Write> Write for ProjectWriter<W> {
 }
 
 pub fn save(path: &Path, project: &Project) -> Result<(), String> {
+    save_after_staging(path, project, || Ok(()))
+}
+
+fn save_after_staging(
+    path: &Path,
+    project: &Project,
+    after_staging: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     project.validate()?;
-    atomic_write(path, |file| {
-        let mut bounded = ProjectWriter {
-            inner: file,
-            remaining: MAX_PROJECT_BYTES,
-        };
-        serde_json::to_writer_pretty(&mut bounded, project).map_err(std::io::Error::other)?;
-        bounded.write_all(b"\n")
-    })
+    atomic_write_after_staging(
+        path,
+        |file| {
+            let mut bounded = ProjectWriter {
+                inner: file,
+                remaining: MAX_PROJECT_BYTES,
+            };
+            serde_json::to_writer_pretty(&mut bounded, project).map_err(std::io::Error::other)?;
+            bounded.write_all(b"\n")
+        },
+        after_staging,
+    )
 }
 
 /// Atomically replace a small auxiliary file (such as desktop settings).
@@ -176,30 +188,32 @@ pub fn save_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// Manual saves retain the previous validated document, byte for byte, in a
 /// per-filename backup directory. The v1 file itself is unchanged. A broken,
 /// unsupported, or read-only destination is never replaced by this operation.
-/// If the backup cannot be written, the manual save fails before replacement.
+/// An unsuccessful staging write never rotates the backup. If the backup
+/// cannot be written, the manual save still fails before replacement.
 pub fn save_with_backup(path: &Path, project: &Project) -> Result<(), String> {
-    project.validate()?;
-    if writable_target(path)? {
-        let previous = read_project_bytes(path)?;
-        decode_project(&previous).map_err(|e| {
-            format!("既存作品を安全にバックアップできません。別名で保存してください: {e}")
-        })?;
-        let name = path
-            .file_name()
-            .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let backup_root = parent.join(".nodes-backups");
-        ensure_backup_directory(&backup_root)?;
-        let directory = backup_root.join(name);
-        ensure_backup_directory(&directory)?;
-        let backup = directory.join("previous.morph");
-        atomic_write(&backup, |file| file.write_all(&previous))
-            .map_err(|e| format!("バックアップに失敗しました: {e}"))?;
-    }
-    save(path, project)
+    save_after_staging(path, project, || {
+        if writable_target(path)? {
+            let previous = read_project_bytes(path)?;
+            decode_project(&previous).map_err(|e| {
+                format!("既存作品を安全にバックアップできません。別名で保存してください: {e}")
+            })?;
+            let name = path
+                .file_name()
+                .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let backup_root = parent.join(".nodes-backups");
+            ensure_backup_directory(&backup_root)?;
+            let directory = backup_root.join(name);
+            ensure_backup_directory(&directory)?;
+            let backup = directory.join("previous.morph");
+            atomic_write(&backup, |file| file.write_all(&previous))
+                .map_err(|e| format!("バックアップに失敗しました: {e}"))?;
+        }
+        Ok(())
+    })
 }
 
 /// Do not follow a symlink into an unrelated backup directory.
@@ -238,6 +252,14 @@ fn writable_target(path: &Path) -> Result<bool, String> {
 pub(crate) fn atomic_write(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
+) -> Result<(), String> {
+    atomic_write_after_staging(path, write, || Ok(()))
+}
+
+fn atomic_write_after_staging(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
+    after_staging: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     path.file_name()
         .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
@@ -285,9 +307,13 @@ pub(crate) fn atomic_write(
             "書き込みに失敗しました。元のファイルは保持されています: {e}"
         ));
     }
-    // Check again after staging, in case the target changed while writing.
-    // This is a best-effort guard, not a cross-process file lock.
-    if let Err(e) = writable_target(path) {
+    // Rotate backups only once the replacement bytes are durable and a
+    // current target check succeeds. Neither the check nor the second one
+    // after the callback makes the two file renames an atomic transaction.
+    let before_rename = writable_target(path)
+        .and_then(|_| after_staging())
+        .and_then(|()| writable_target(path));
+    if let Err(e) = before_rename {
         let _ = fs::remove_file(&temporary_path);
         return Err(e);
     }
@@ -363,9 +389,11 @@ impl RecoverySlot {
             {
                 return Ok(());
             }
-            atomic_write(&self.path.with_file_name("previous.morph"), |file| {
-                file.write_all(&bytes)
-            })?;
+            return save_after_staging(&self.path, project, || {
+                atomic_write(&self.path.with_file_name("previous.morph"), |file| {
+                    file.write_all(&bytes)
+                })
+            });
         }
         save(&self.path, project)
     }
@@ -600,6 +628,52 @@ pub fn mesh_stats(trees: &[Tree]) -> Result<ExportReport, String> {
 pub fn mesh_stats_refs<'a>(trees: impl Iterator<Item = &'a Tree>) -> Result<ExportReport, String> {
     let (meshes, skipped) = meshes_of(trees)?;
     mesh_stats_of(&meshes, skipped, TopologyCoordinates::Model)
+}
+
+/// Validate the original indices and f64 coordinates for an indexed exporter.
+/// A PLY file preserves the source vertices; do not weld them as for print checks.
+pub(crate) fn indexed_mesh_export_counts(bodies: &[Mesh]) -> Result<(usize, usize), String> {
+    let mut vertices = 0_usize;
+    let mut triangles = 0_usize;
+    for body in bodies {
+        vertices = vertices.saturating_add(body.vertices.len());
+        triangles = triangles.saturating_add(body.triangles.len());
+        if vertices > MAX_EXPORT_VERTICES || triangles > MAX_EXPORT_TRIANGLES {
+            return Err("形状が大きすぎます。分割数または複製数を減らしてください。".into());
+        }
+    }
+    if triangles == 0 {
+        return Err(
+            "書き出せる立体がありません。曲線には「押し出し」などをつないでください。".into(),
+        );
+    }
+    let mut degenerate = 0;
+    for body in bodies {
+        if body
+            .vertices
+            .iter()
+            .flatten()
+            .any(|v| !v.is_finite() || v.abs() > MAX_COORDINATE)
+        {
+            return Err("形状に無限大、非数、または大きすぎる座標が含まれています。".into());
+        }
+        for triangle in &body.triangles {
+            let [Some(&a), Some(&b), Some(&c)] = triangle.map(|i| body.vertices.get(i as usize))
+            else {
+                return Err(
+                    "面が存在しない頂点を参照しています。形状を作り直してください。".into(),
+                );
+            };
+            let normal = cross(sub(b, a), sub(c, a));
+            if dot(normal, normal) <= 1.0e-24 {
+                degenerate += 1;
+            }
+        }
+    }
+    if degenerate > 0 {
+        return Err(degenerate_model_message(degenerate));
+    }
+    Ok((vertices, triangles))
 }
 
 #[derive(Clone, Copy)]

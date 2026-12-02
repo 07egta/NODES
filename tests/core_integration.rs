@@ -679,3 +679,281 @@ fn a_disabled_sender_gives_its_receivers_an_empty_value() {
     let ev = Evaluator::default().evaluate(&graph, &|| false);
     assert!(ev.outputs[&receive].as_ref().unwrap().branches.is_empty());
 }
+
+fn remote_bake_pair() -> (Graph, NodeId, NodeId, NodeId) {
+    let mut graph = Graph::default();
+    let number = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+    graph
+        .node_mut(number)
+        .unwrap()
+        .params
+        .insert("value".into(), 5.);
+    let send = graph.add(NodeKind::RemoteSend, [0.; 2]).unwrap();
+    let recv = graph.add(NodeKind::RemoteReceive, [0.; 2]).unwrap();
+    for node in [send, recv] {
+        graph.node_mut(node).unwrap().script = "slot-a".into();
+    }
+    graph.connect(number, send, "value").unwrap();
+    let baseline = Evaluator::default().evaluate(&graph, &|| false);
+    assert_eq!(baseline.outputs[&recv], Ok(remote_scalar(5.)));
+    (graph, number, send, recv)
+}
+
+fn remote_scalar(n: f64) -> Tree {
+    Tree::single(Value::Number(n))
+}
+
+fn remote_reload(graph: Graph) -> Graph {
+    let bytes = serde_json::to_vec(&Project::new("Remote Bake repro", graph)).unwrap();
+    persistence::decode_project(&bytes).unwrap().graph
+}
+
+#[test]
+fn baked_receive_uses_frozen_value_after_save_reload_and_then_resumes() {
+    let (mut graph, source, _send, recv) = remote_bake_pair();
+    let mut evaluator = Evaluator::default();
+    assert_eq!(
+        evaluator.evaluate(&graph, &|| false).outputs[&recv],
+        Ok(remote_scalar(5.))
+    );
+
+    graph.bake_node(recv, &remote_scalar(41.)).unwrap();
+    let mut graph = remote_reload(graph);
+    graph
+        .node_mut(source)
+        .unwrap()
+        .params
+        .insert("value".into(), 7.);
+    assert_eq!(
+        evaluator.evaluate(&graph, &|| false).outputs[&recv],
+        Ok(remote_scalar(41.))
+    );
+
+    graph.unbake_node(recv).unwrap();
+    assert_eq!(
+        evaluator.evaluate(&graph, &|| false).outputs[&recv],
+        Ok(remote_scalar(7.))
+    );
+}
+
+#[test]
+fn baked_send_publishes_stored_tree_until_unfixed_with_no_stale_cache() {
+    let (mut graph, source, send, recv) = remote_bake_pair();
+    let mut evaluator = Evaluator::default();
+    assert_eq!(
+        evaluator.evaluate(&graph, &|| false).outputs[&recv],
+        Ok(remote_scalar(5.))
+    );
+    let frozen = Tree {
+        branches: [
+            (vec![2, 4], vec![Value::Number(19.), Value::Number(-0.)]),
+            (vec![8], vec![]),
+        ]
+        .into(),
+    };
+    graph.bake_node(send, &frozen).unwrap();
+    graph = remote_reload(graph);
+    assert!(!graph.node(send).unwrap().inputs.contains_key("value"));
+
+    let fixed = evaluator.evaluate(&graph, &|| false);
+    for id in [send, recv] {
+        assert_eq!(fixed.outputs[&id], Ok(frozen.clone()));
+        let values = &fixed.outputs[&id].as_ref().unwrap().branches[&vec![2, 4]];
+        assert!(values[1].number().unwrap().is_sign_negative());
+    }
+    graph
+        .node_mut(source)
+        .unwrap()
+        .params
+        .insert("value".into(), 9.);
+    let edited = evaluator.evaluate(&graph, &|| false);
+    assert!(edited.node_timings[&recv].cached);
+    assert_eq!(edited.outputs[&recv], Ok(frozen));
+
+    graph.unbake_node(send).unwrap();
+    let live = evaluator.evaluate(&graph, &|| false);
+    for id in [send, recv] {
+        assert_eq!(live.outputs[&id], Ok(remote_scalar(9.)));
+    }
+    assert!(!live.node_timings[&recv].cached);
+}
+
+#[test]
+fn fixed_receiver_breaks_hidden_cycle_but_unbake_rolls_back_real_cycle() {
+    let (mut graph, _source, send, recv) = remote_bake_pair();
+    assert!(graph.connect(recv, send, "value").is_err());
+
+    graph.bake_node(recv, &remote_scalar(41.)).unwrap();
+    graph.connect(recv, send, "value").unwrap();
+    let mut graph = remote_reload(graph);
+    assert_eq!(
+        Evaluator::default().evaluate(&graph, &|| false).outputs[&send],
+        Ok(remote_scalar(41.))
+    );
+
+    let snapshot = graph.clone();
+    assert!(graph.unbake_node(recv).is_err());
+    assert_eq!(graph, snapshot);
+    let result = Evaluator::default().evaluate(&graph, &|| false);
+    for id in [send, recv] {
+        assert_eq!(result.outputs[&id], Ok(remote_scalar(41.)));
+    }
+}
+
+#[test]
+fn disabling_and_reenabling_a_fixed_sender_invalidates_receiver_cache() {
+    let (mut graph, _source, send, recv) = remote_bake_pair();
+    graph.bake_node(send, &remote_scalar(19.)).unwrap();
+    let mut evaluator = Evaluator::default();
+    assert_eq!(
+        evaluator.evaluate(&graph, &|| false).outputs[&recv],
+        Ok(remote_scalar(19.))
+    );
+
+    graph.node_mut(send).unwrap().off = true;
+    assert_eq!(
+        evaluator.evaluate(&graph, &|| false).outputs[&recv],
+        Ok(Tree::default())
+    );
+    graph.node_mut(send).unwrap().off = false;
+    assert_eq!(
+        evaluator.evaluate(&graph, &|| false).outputs[&recv],
+        Ok(remote_scalar(19.))
+    );
+}
+
+// 「値として固定」の厳密形状（#403）。固定 → 保存 → 読み込み後も形状が一致することを確かめる。
+
+fn evaluated_tree(graph: &Graph, id: NodeId) -> Tree {
+    let mut evaluator = Evaluator::default();
+    evaluator.evaluate(graph, &|| false).outputs[&id]
+        .as_ref()
+        .unwrap()
+        .clone()
+}
+
+fn reloaded_graph(graph: &Graph) -> Graph {
+    let bytes = serde_json::to_vec(&Project::new("bake", graph.clone())).unwrap();
+    persistence::decode_project(&bytes).unwrap().graph
+}
+
+fn fixed_output(graph: &Graph, id: NodeId) -> Value {
+    evaluated_tree(graph, id).branches[&vec![0]][0].clone()
+}
+
+#[test]
+fn fixed_brep_round_trips_with_the_same_closed_shell_and_volume() {
+    let mut graph = Graph::default();
+    let b = add(&mut graph, NodeKind::ExactBox);
+    for (key, value) in [("width", 20.), ("depth", 10.), ("height", 5.)] {
+        graph.node_mut(b).unwrap().params.insert(key.into(), value);
+    }
+    let before = match fixed_output(&graph, b) {
+        Value::Brep(v) => v,
+        other => panic!("expected B-rep, got {other:?}"),
+    };
+    // Analytic volume of a 20 x 10 x 5 box.
+    assert!((before.volume().unwrap() - 1000.).abs() < 1e-6);
+
+    let tree = evaluated_tree(&graph, b);
+    graph.bake_node(b, &tree).unwrap();
+    let loaded = reloaded_graph(&graph);
+    let after = match fixed_output(&loaded, b) {
+        Value::Brep(v) => v,
+        other => panic!("expected B-rep, got {other:?}"),
+    };
+    // A box has F = 6 and E = 12 (with V = 8, V - E + F = 2); the restored shell must match.
+    assert!(after.is_closed() && after.mesh_is_watertight());
+    assert_eq!(after.face_count(), 6);
+    assert_eq!(after.edge_count(), 12);
+    assert!((after.volume().unwrap() - 1000.).abs() < 1e-6);
+}
+
+#[test]
+fn fixed_nurbs_curve_keeps_its_control_net_weights_knots_and_interval() {
+    let mut graph = Graph::default();
+    let c = add(&mut graph, NodeKind::Circle);
+    let before = match fixed_output(&graph, c) {
+        Value::Curve(v) => v,
+        other => panic!("expected curve, got {other:?}"),
+    };
+    let tree = evaluated_tree(&graph, c);
+    graph.bake_node(c, &tree).unwrap();
+    let loaded = reloaded_graph(&graph);
+    let after = match fixed_output(&loaded, c) {
+        Value::Curve(v) => v,
+        other => panic!("expected curve, got {other:?}"),
+    };
+    assert_eq!(after.closed, before.closed);
+    assert_eq!(after.points, before.points);
+    let (g0, g1) = (
+        before.geometry.as_ref().unwrap(),
+        after.geometry.as_ref().unwrap(),
+    );
+    assert_eq!(g0.domain(), g1.domain());
+    let (n0, n1) = (g0.as_nurbs().unwrap(), g1.as_nurbs().unwrap());
+    assert_eq!(n0.control_points(), n1.control_points());
+    assert_eq!(n0.weights(), n1.weights());
+    assert_eq!(n0.knots(), n1.knots());
+    assert_eq!(n0.degree(), n1.degree());
+}
+
+#[test]
+fn fixed_analytic_surface_keeps_its_exact_parameters() {
+    let mut graph = Graph::default();
+    let s = add(&mut graph, NodeKind::SphereSurface);
+    let before = match fixed_output(&graph, s) {
+        Value::Surface(v) => v,
+        other => panic!("expected surface, got {other:?}"),
+    };
+    let tree = evaluated_tree(&graph, s);
+    graph.bake_node(s, &tree).unwrap();
+    let loaded = reloaded_graph(&graph);
+    let after = match fixed_output(&loaded, s) {
+        Value::Surface(v) => v,
+        other => panic!("expected surface, got {other:?}"),
+    };
+    assert_eq!(
+        after.geometry().exact_form().unwrap(),
+        before.geometry().exact_form().unwrap()
+    );
+}
+
+#[test]
+fn fixed_subd_box_cage_keeps_points_faces_and_creases() {
+    let mut graph = Graph::default();
+    let c = add(&mut graph, NodeKind::SubdBoxCage);
+    let before = match fixed_output(&graph, c) {
+        Value::Cage(v) => v,
+        other => panic!("expected cage, got {other:?}"),
+    };
+    let tree = evaluated_tree(&graph, c);
+    graph.bake_node(c, &tree).unwrap();
+    let loaded = reloaded_graph(&graph);
+    let after = match fixed_output(&loaded, c) {
+        Value::Cage(v) => v,
+        other => panic!("expected cage, got {other:?}"),
+    };
+    assert_eq!(after.vertices(), before.vertices());
+    assert_eq!(after.faces(), before.faces());
+    assert_eq!(after.creases(), before.creases());
+    assert_eq!(after.semi_sharp_edges(), before.semi_sharp_edges());
+}
+
+#[test]
+fn helix_and_grid_cages_are_refused_in_japanese_and_leave_the_graph_unchanged() {
+    let mut graph = Graph::default();
+    let helix = add(&mut graph, NodeKind::Helix);
+    let tree = evaluated_tree(&graph, helix);
+    let before = graph.clone();
+    let error = graph.bake_node(helix, &tree).unwrap_err();
+    assert!(error.contains("らせん"));
+    assert_eq!(graph, before);
+
+    let cage = add(&mut graph, NodeKind::SubdCylinderCage);
+    let tree = evaluated_tree(&graph, cage);
+    let before = graph.clone();
+    let error = graph.bake_node(cage, &tree).unwrap_err();
+    assert!(error.contains("格子"));
+    assert_eq!(graph, before);
+}

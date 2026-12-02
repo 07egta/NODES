@@ -22,6 +22,8 @@ use nodes::persistence::{self, ExportReport};
 use nodes::print_info::{self, Printer};
 use nodes::raster::{Frame, Vertex as RasterVertex};
 
+use crate::ui_polish;
+
 type V3 = [f64; 3];
 
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
@@ -34,13 +36,15 @@ const MAX_BOUND_SAMPLES: usize = 200_000;
 const MAX_COORDINATE: f64 = 1.0e14;
 /// Pixel budget for the z-buffer texture. Above this the supersampling scale
 /// is reduced so that large windows keep a usable frame rate.
-const MAX_RASTER_PIXELS: f32 = 1_500_000.0;
+const MAX_RASTER_PIXELS: usize = 1_500_000;
 /// Scenes with more triangles than this thin out triangles smaller than one pixel (LOD).
 const LOD_MIN_TRIANGLES: usize = 100_000;
 /// Of those sub-pixel triangles, every n-th one is still drawn so the shape does not vanish.
 const LOD_KEEP_EVERY: usize = 4; // must stay a power of two
 /// Build-plate grid spacing in mm.
 const BED_GRID_MM: f64 = 10.0;
+const PERSPECTIVE_DISTANCE_SPANS: f64 = 2.0;
+const MIN_EYE_DISTANCE_FRACTION: f64 = 0.05;
 
 pub struct PreviewItem {
     pub node_id: u64,
@@ -84,6 +88,7 @@ pub struct Viewport {
     first_fit: bool,
     fit_requested: bool,
     texture: Option<egui::TextureHandle>,
+
     #[cfg(test)]
     cache_work: CacheWork,
 }
@@ -301,7 +306,7 @@ struct Camera {
 impl Camera {
     /// Distance from the eye to `p`, clamped to stay positive.
     fn eye_distance(self, p: V3) -> f64 {
-        (self.distance - self.depth(p)).max(self.distance * 0.05)
+        (self.distance - self.depth(p)).max(self.distance * MIN_EYE_DISTANCE_FRACTION)
     }
 
     /// Screen scale for `p`: 1 in parallel projection, larger when closer.
@@ -435,16 +440,38 @@ impl Viewport {
         let pointer = ui.input(|i| i.pointer.hover_pos());
         if response.hovered() {
             let options = ui.ctx().options(|options| options.input_options);
-            if let Some((factor, from_center)) = ui.input(|input| Self::wheel_zoom(input, options))
-            {
-                self.zoom_by(rect, factor, if from_center { None } else { pointer });
+            let preset = ui_polish::nav_preset();
+            let wheel = ui.input(|input| Self::wheel_zoom(input, options));
+            if let Some((factor, from_center)) = wheel {
+                if ui_polish::scroll_action(preset, from_center) == ui_polish::NavAction::Pan {
+                    let scroll = ui.input(|i| i.smooth_scroll_delta);
+                    self.pan_by_screen(rect, scroll);
+                } else {
+                    self.zoom_by(rect, factor, if from_center { None } else { pointer });
+                }
+            }
+            // Trackpad pinch zooms about the cursor. A Ctrl+scroll already zoomed above.
+            let modified_wheel = wheel.is_some_and(|(_, from_center)| from_center);
+            if preset == ui_polish::NavPreset::Trackpad && !modified_wheel {
+                let pinch = f64::from(ui.input(|i| i.zoom_delta()));
+                if pinch.is_finite() && pinch > 0.0 && (pinch - 1.0).abs() > 1.0e-4 {
+                    self.zoom_by(rect, pinch, pointer);
+                }
             }
             if response.double_clicked() {
                 self.fit_cached();
             }
         }
 
-        let delta = response.drag_delta();
+        // Click-and-drag waits for the click threshold. On the first drag
+        // frame, include movement accumulated before the threshold was crossed.
+        let delta = if response.drag_started() {
+            response
+                .total_drag_delta()
+                .unwrap_or_else(|| response.drag_delta())
+        } else {
+            response.drag_delta()
+        };
         let shift = ui.input(|i| i.modifiers.shift);
         let ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
         // Cage editing: picks and Ctrl+drags go to the cage, not the camera.
@@ -461,21 +488,23 @@ impl Viewport {
             cage_used = overlay.interact(&response, ctrl, shift, &view, &mut self.cage_events);
         }
         let cage_drag = self.cage_overlay.is_some() && ctrl;
-        if !cage_used
-            && (response.dragged_by(PointerButton::Middle)
-                || (shift && response.dragged_by(PointerButton::Primary)))
-        {
-            let camera = self.camera(rect);
-            self.target = add(
-                self.target,
-                add(
-                    mul(camera.right, -f64::from(delta.x) / camera.scale),
-                    mul(camera.up, f64::from(delta.y) / camera.scale),
-                ),
-            );
-        } else if !cage_used && response.dragged_by(PointerButton::Primary) && !cage_drag {
-            self.yaw -= f64::from(delta.x) * 0.008;
-            self.pitch = (self.pitch + f64::from(delta.y) * 0.008).clamp(-1.54, 1.54);
+        // The drag's meaning comes from the navigation preset (see `ui_polish::drag_action`).
+        let drag = ui_polish::drag_action(
+            ui_polish::nav_preset(),
+            ui_polish::DragInput {
+                primary: response.dragged_by(PointerButton::Primary),
+                middle: response.dragged_by(PointerButton::Middle),
+                secondary: response.dragged_by(PointerButton::Secondary),
+                shift,
+            },
+        );
+        match drag {
+            Some(ui_polish::NavAction::Pan) if !cage_used => self.pan_by_screen(rect, delta),
+            Some(ui_polish::NavAction::Orbit) if !cage_used && !cage_drag => {
+                self.yaw -= f64::from(delta.x) * 0.008;
+                self.pitch = (self.pitch + f64::from(delta.y) * 0.008).clamp(-1.54, 1.54);
+            }
+            _ => {}
         }
 
         if self.auto_rotate && !response.dragged() {
@@ -667,6 +696,39 @@ impl Viewport {
 
     /// Toolbar for the parent panel: display toggles, view presets, print options.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            let before = ui_polish::nav_preset();
+            let mut preset = before;
+            ui.label("操作");
+            egui::ComboBox::from_id_salt("nav-preset")
+                .selected_text(preset.label())
+                .show_ui(ui, |ui| {
+                    for choice in ui_polish::NavPreset::ALL {
+                        ui.selectable_value(&mut preset, choice, choice.label());
+                    }
+                });
+            if preset != before {
+                ui_polish::set_nav_preset(preset);
+                // A failed save only means the choice is not remembered next time.
+                let _ = ui_polish::save_nav_preset(preset);
+            }
+        });
+        egui::CollapsingHeader::new("操作の割り当て")
+            .default_open(false)
+            .show(ui, |ui| {
+                egui::Grid::new("nav-table").striped(true).show(ui, |ui| {
+                    ui.label("");
+                    ui.label("3D ビュー");
+                    ui.label("キャンバス");
+                    ui.end_row();
+                    for (action, view, canvas) in ui_polish::nav_preset().table() {
+                        ui.label(action);
+                        ui.label(view);
+                        ui.label(canvas);
+                        ui.end_row();
+                    }
+                });
+            });
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.wireframe, "ワイヤー");
             ui.checkbox(&mut self.show_grid, "グリッド");
@@ -888,7 +950,7 @@ impl Viewport {
             center: rect.center() + Vec2::new(0.0, 6.0),
             perspective: !self.orthographic,
             // Twice the visible span: a moderate field of view.
-            distance: span * 2.0,
+            distance: span * PERSPECTIVE_DISTANCE_SPANS,
         }
     }
 
@@ -949,21 +1011,50 @@ impl Viewport {
         }
     }
 
+    /// Moves the target so the model follows a drag of `delta` screen points.
+    fn pan_by_screen(&mut self, rect: Rect, delta: Vec2) {
+        let camera = self.camera(rect);
+        self.target = add(
+            self.target,
+            add(
+                mul(camera.right, -f64::from(delta.x) / camera.scale),
+                mul(camera.up, f64::from(delta.y) / camera.scale),
+            ),
+        );
+    }
+
     fn fit_cached(&mut self) {
         if let Some(bounds) = self.scene.bounds {
             self.target = bounds.center();
-            let (right, up, _) = self.basis();
+            let (right, up, eye) = self.basis();
+            let min_size = self.last_size.x.min(self.last_size.y).max(1.0);
+            let width_scale = f64::from(min_size / self.last_size.x.max(1.0));
+            let height_scale = f64::from(min_size / self.last_size.y.max(1.0));
             let mut width: f64 = 0.0;
             let mut height: f64 = 0.0;
+            let mut perspective_span: f64 = 0.0;
             for corner in bounds.corners() {
                 let p = sub(corner, self.target);
-                width = width.max(dot(p, right).abs() * 2.0);
-                height = height.max(dot(p, up).abs() * 2.0);
+                let w = dot(p, right).abs() * 2.0;
+                let h = dot(p, up).abs() * 2.0;
+                width = width.max(w);
+                height = height.max(h);
+                if !self.orthographic {
+                    // Perspective scale is proportional to 1/(distance - depth).
+                    // Apply the same framing margin at each corner's own depth.
+                    let extent = (w * width_scale).max(h * height_scale);
+                    let depth = dot(p, eye) / PERSPECTIVE_DISTANCE_SPANS;
+                    perspective_span = perspective_span
+                        .max(extent * 1.52 + depth)
+                        .max(depth / (1.0 - MIN_EYE_DISTANCE_FRACTION));
+                }
             }
-            let min_size = self.last_size.x.min(self.last_size.y).max(1.0);
-            let extent = (width * f64::from(min_size / self.last_size.x.max(1.0)))
-                .max(height * f64::from(min_size / self.last_size.y.max(1.0)));
-            self.span = (extent * 1.52).clamp(1.0, 1.0e12);
+            let span = if self.orthographic {
+                (width * width_scale).max(height * height_scale) * 1.52
+            } else {
+                perspective_span
+            };
+            self.span = span.clamp(1.0, 1.0e12);
         } else {
             self.target = [0.0; 3];
             self.span = 140.0;
@@ -1084,15 +1175,12 @@ impl Viewport {
                                 continue;
                             }
                             scene.include(*p);
-                            if scene.points.len() < MAX_POINTS {
-                                scene.points.push(WorldPoint {
-                                    p: *p,
-                                    node_id: item.node_id,
-                                    selected: item.selected,
-                                });
-                            } else {
-                                scene.reduced = true;
-                            }
+                            // Bounded by MAX_VALUES; thinned evenly once the scene is complete.
+                            scene.points.push(WorldPoint {
+                                p: *p,
+                                node_id: item.node_id,
+                                selected: item.selected,
+                            });
                         }
                         Value::Curve(curve) => {
                             add_curve(&mut scene, curve, item.node_id, item.selected);
@@ -1124,6 +1212,11 @@ impl Viewport {
                     }
                 }
             }
+        }
+        if scene.points.len() > MAX_POINTS {
+            // Keep a spread across the whole list instead of only its first entries.
+            scene.points = thin_evenly(std::mem::take(&mut scene.points), MAX_POINTS);
+            scene.reduced = true;
         }
         scene.report = persistence::mesh_stats_refs(items.iter().map(|item| &item.tree)).ok();
         #[cfg(test)]
@@ -1174,7 +1267,7 @@ impl Viewport {
             |plan| plan.ground,
         );
         match bed {
-            Some(plan) => paint_bed(&mut under, &mut over, camera, plan, dark),
+            Some(plan) => paint_bed(&mut under, &mut over, camera, plan, self.show_grid, dark),
             None if self.show_grid => paint_grid(&mut under, camera, self.span, ground, dark),
             None => {}
         }
@@ -1224,10 +1317,8 @@ impl Viewport {
         }
 
         let mut frame = raster_on.then(|| {
-            Frame::with_picking(
-                (rect.width() * scale).round().max(1.0) as usize,
-                (rect.height() * scale).round().max(1.0) as usize,
-            )
+            let [width, height] = raster_dimensions(rect, scale);
+            Frame::with_picking(width, height)
         });
         let raster_size = frame.as_ref().map_or([0, 0], Frame::size);
         let mut surface = egui::Mesh::default();
@@ -1579,7 +1670,7 @@ fn add_curve(scene: &mut Scene, curve: &Curve, node_id: u64, selected: bool) {
             color: None,
         });
     }
-    if n == 1 && valid(curve.points[0]) && scene.points.len() < MAX_POINTS {
+    if n == 1 && valid(curve.points[0]) {
         scene.points.push(WorldPoint {
             p: curve.points[0],
             node_id,
@@ -1676,6 +1767,24 @@ fn add_mesh(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bool) {
             selected,
         });
     }
+}
+
+/// Keeps `cap` evenly spaced items in their original order. Lists within `cap` are returned unchanged.
+fn thin_evenly<T>(items: Vec<T>, cap: usize) -> Vec<T> {
+    let len = items.len();
+    if len <= cap {
+        return items;
+    }
+    // `len > cap` makes `i * len / cap` strictly increasing, so no index repeats.
+    let mut kept = Vec::with_capacity(cap);
+    let mut next = 0usize;
+    for (index, item) in items.into_iter().enumerate() {
+        if next < cap && index == next * len / cap {
+            kept.push(item);
+            next += 1;
+        }
+    }
+    kept
 }
 
 /// Level of detail: in a big scene a triangle under one pixel in both directions is drawn only
@@ -1781,6 +1890,7 @@ fn paint_bed(
     over: &mut Vec<Shape>,
     camera: Camera,
     plan: BedPlan,
+    show_grid: bool,
     dark: bool,
 ) {
     let [w, d, h] = plan.volume;
@@ -1801,30 +1911,32 @@ fn paint_bed(
     let corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[x, y]| camera.project([x, y, z]));
     under.push(Shape::convex_polygon(corners.to_vec(), fill, Stroke::NONE));
 
-    let grid = accent.gamma_multiply(0.35);
-    let lines_x = ((w / BED_GRID_MM).floor() as usize).min(200);
-    for i in 0..=lines_x {
-        let x = x0 + i as f64 * BED_GRID_MM;
-        let width: f32 = if i % 5 == 0 { 0.9 } else { 0.5 };
-        segment(
-            under,
-            camera,
-            [x, y0, z],
-            [x, y1, z],
-            Stroke::new(width, grid),
-        );
-    }
-    let lines_y = ((d / BED_GRID_MM).floor() as usize).min(200);
-    for i in 0..=lines_y {
-        let y = y0 + i as f64 * BED_GRID_MM;
-        let width: f32 = if i % 5 == 0 { 0.9 } else { 0.5 };
-        segment(
-            under,
-            camera,
-            [x0, y, z],
-            [x1, y, z],
-            Stroke::new(width, grid),
-        );
+    if show_grid {
+        let grid = accent.gamma_multiply(0.35);
+        let lines_x = ((w / BED_GRID_MM).floor() as usize).min(200);
+        for i in 0..=lines_x {
+            let x = x0 + i as f64 * BED_GRID_MM;
+            let width: f32 = if i % 5 == 0 { 0.9 } else { 0.5 };
+            segment(
+                under,
+                camera,
+                [x, y0, z],
+                [x, y1, z],
+                Stroke::new(width, grid),
+            );
+        }
+        let lines_y = ((d / BED_GRID_MM).floor() as usize).min(200);
+        for i in 0..=lines_y {
+            let y = y0 + i as f64 * BED_GRID_MM;
+            let width: f32 = if i % 5 == 0 { 0.9 } else { 0.5 };
+            segment(
+                under,
+                camera,
+                [x0, y, z],
+                [x1, y, z],
+                Stroke::new(width, grid),
+            );
+        }
     }
     let outline = Stroke::new(1.4_f32, accent);
     for (a, b) in [
@@ -1871,11 +1983,31 @@ fn raster_position(rect: Rect, size: [usize; 2], p: Pos2) -> Pos2 {
 fn raster_scale(rect: Rect, pixels_per_point: f32) -> f32 {
     let ppp = pixels_per_point.max(1.0);
     let pixels = rect.width() * rect.height() * ppp * ppp;
-    if pixels <= MAX_RASTER_PIXELS {
+    let budget = MAX_RASTER_PIXELS as f32;
+    if pixels <= budget {
         ppp
     } else {
-        (ppp * (MAX_RASTER_PIXELS / pixels).sqrt()).max(0.5)
+        (ppp * (budget / pixels).sqrt()).max(0.5)
     }
+}
+
+/// Apply the final cap after floating-point scale and integer rounding.
+fn raster_dimensions(rect: Rect, scale: f32) -> [usize; 2] {
+    let mut width = (rect.width() * scale).round().max(1.0) as usize;
+    let mut height = (rect.height() * scale).round().max(1.0) as usize;
+    if width.saturating_mul(height) > MAX_RASTER_PIXELS {
+        let ratio = (MAX_RASTER_PIXELS as f64 / (width as f64 * height as f64)).sqrt();
+        width = (width as f64 * ratio).floor().max(1.0) as usize;
+        height = (height as f64 * ratio).floor().max(1.0) as usize;
+        // A very thin view can round one side up to 1; enforce the cap in
+        // integer space even when that prevents an exact aspect ratio.
+        if width >= height {
+            width = width.min(MAX_RASTER_PIXELS / height);
+        } else {
+            height = height.min(MAX_RASTER_PIXELS / width);
+        }
+    }
+    [width, height]
 }
 
 fn mesh_state(report: &ExportReport) -> String {
@@ -2087,6 +2219,160 @@ mod rendering_tests {
         }
     }
 
+    struct BedGridFixture {
+        ctx: egui::Context,
+        viewport: Viewport,
+        items: Vec<PreviewItem>,
+        project: persistence::Project,
+        saved: Vec<u8>,
+    }
+
+    impl BedGridFixture {
+        fn new() -> Self {
+            use nodes::model::{Graph, NodeKind};
+            let mut graph = Graph::default();
+            let id = graph.add(NodeKind::Point, [50., 40.]).unwrap();
+            let node = graph.node_mut(id).unwrap();
+            for (key, value) in [("x", 12.), ("y", 20.), ("z", 8.)] {
+                node.params.insert(key.into(), value);
+            }
+            let saved =
+                serde_json::to_vec(&persistence::Project::new("Bed grid test", graph)).unwrap();
+            let project = persistence::decode_project(&saved).unwrap();
+            let node = project.graph.node(id).unwrap();
+            let point = ["x", "y", "z"].map(|key| node.params[key]);
+            let items = vec![PreviewItem {
+                node_id: id,
+                tree: Tree::single(Value::Point(point)),
+                selected: true,
+            }];
+            let viewport = Viewport {
+                first_fit: false,
+                span: 300.,
+                ..Viewport::default()
+            };
+            Self {
+                ctx: egui::Context::default(),
+                viewport,
+                items,
+                project,
+                saved,
+            }
+        }
+        fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            self.ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(730., 560.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        self.viewport.controls(ui);
+                        self.viewport.show(ui, &self.items);
+                    });
+                },
+            )
+        }
+        fn click(&mut self, caption: &str) {
+            fn label(s: &Shape, clip: Rect, caption: &str) -> Option<Pos2> {
+                match s {
+                    Shape::Text(t) if t.galley.text() == caption => {
+                        let pos = t.visual_bounding_rect().center();
+                        clip.contains(pos).then_some(pos)
+                    }
+                    Shape::Vec(shapes) => shapes.iter().find_map(|s| label(s, clip, caption)),
+                    _ => None,
+                }
+            }
+            self.frame(vec![]);
+            let output = self.frame(vec![]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|s| label(&s.shape, s.clip_rect, caption))
+                .unwrap_or_else(|| panic!("{caption:?} not visible"));
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            self.frame(vec![]);
+        }
+        fn floor_lines(&self) -> usize {
+            self.viewport
+                .projected
+                .as_ref()
+                .unwrap()
+                .under
+                .iter()
+                .filter(|s| matches!(s, Shape::LineSegment { .. }))
+                .count()
+        }
+        fn volume_lines(&self) -> usize {
+            self.viewport
+                .projected
+                .as_ref()
+                .unwrap()
+                .over
+                .iter()
+                .filter(|s| matches!(s, Shape::LineSegment { .. }))
+                .count()
+        }
+    }
+
+    #[test]
+    fn grid_toggle_hides_only_bed_ruling_after_choosing_a_printer() {
+        let mut f = BedGridFixture::new();
+        f.click("なし");
+        f.click("Bambu A1");
+        assert_eq!(f.viewport.printer, Printer::BambuA1);
+        let ruled_lines = f.floor_lines();
+        let volume_lines = f.volume_lines();
+        assert!(ruled_lines > 4);
+        assert_eq!(volume_lines, 8);
+        f.click("グリッド");
+        assert!(!f.viewport.show_grid);
+        assert_eq!(f.floor_lines(), 4, "off should keep just the plate outline");
+        assert_eq!(
+            f.volume_lines(),
+            volume_lines,
+            "printer volume stays visible"
+        );
+        assert_eq!(
+            f.viewport.projected.as_ref().unwrap().points.len(),
+            1,
+            "model remains visible"
+        );
+        f.click("グリッド");
+        assert_eq!(
+            f.floor_lines(),
+            ruled_lines,
+            "turning Grid back on restores its ruling"
+        );
+        assert_eq!(
+            serde_json::to_vec(&f.project).unwrap(),
+            f.saved,
+            "viewport options must not rewrite the saved graph"
+        );
+    }
+
+    #[test]
+    fn grid_toggle_still_controls_world_ruling_without_a_printer() {
+        let mut f = BedGridFixture::new();
+        f.frame(vec![]);
+        assert!(f.floor_lines() > 4);
+        f.click("グリッド");
+        assert_eq!(f.floor_lines(), 0);
+        assert_eq!(f.volume_lines(), 0);
+        f.click("グリッド");
+        assert!(f.floor_lines() > 4);
+    }
+
     #[test]
     fn viewport_ctrl_wheel_zooms_without_moving_target() {
         let mut view = Viewport::default();
@@ -2113,6 +2399,125 @@ mod rendering_tests {
         render_wheel(&mut view, egui::Modifiers::NONE, 6.);
         assert!(view.span < span);
         assert_ne!(view.target, before);
+    }
+
+    struct PerspectiveFitTest {
+        ctx: egui::Context,
+        view: Viewport,
+        items: Vec<PreviewItem>,
+        points: Vec<V3>,
+    }
+
+    impl PerspectiveFitTest {
+        fn new(points: Vec<V3>) -> Self {
+            let mut view = Viewport::default();
+            view.set_view("front");
+            view.show_grid = false;
+            let tree = Tree {
+                branches: [(vec![0], points.iter().copied().map(Value::Point).collect())].into(),
+            };
+            Self {
+                ctx: egui::Context::default(),
+                view,
+                items: vec![PreviewItem {
+                    node_id: 1,
+                    tree,
+                    selected: false,
+                }],
+                points,
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            self.ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(430., 580.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        self.view.controls(ui);
+                        self.view.show(ui, &self.items);
+                    });
+                },
+            )
+        }
+
+        fn click(&mut self, label: &str) {
+            fn find(shape: &Shape, label: &str) -> Option<Pos2> {
+                match shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, label)),
+                    _ => None,
+                }
+            }
+            let output = self.frame(vec![]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|shape| find(&shape.shape, label))
+                .expect("viewport control must be drawn");
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+        }
+
+        fn assert_visible(&self) {
+            let rect = self.view.projected.as_ref().unwrap().rect;
+            let cam = self.view.camera(rect);
+            for &world in &self.points {
+                let pos = cam.project(world);
+                assert!(
+                    rect.shrink(8.).contains(pos),
+                    "{world:?} projected to {pos:?} outside {rect:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn perspective_fit_toolbar_frames_a_deep_model() {
+        let points = Bounds {
+            min: [-45., -1200., -35.],
+            max: [45., 1200., 35.],
+        }
+        .corners()
+        .to_vec();
+        let mut test = PerspectiveFitTest::new(points);
+        test.frame(vec![]);
+        test.assert_visible(); // Orthographic fit and toolbar start unchanged.
+        test.click("正投影");
+        assert!(!test.view.orthographic);
+        test.click("全体");
+        test.assert_visible();
+    }
+
+    #[test]
+    fn initial_perspective_fit_keeps_camera_in_front_of_an_axial_model() {
+        let mut test = PerspectiveFitTest::new(vec![[0., -1200., 0.], [0., 1200., 0.]]);
+        test.view.orthographic = false;
+        test.frame(vec![]);
+        let rect = test.view.projected.as_ref().unwrap().rect;
+        let camera = test.view.camera(rect);
+        let min_depth = test
+            .points
+            .iter()
+            .map(|&p| camera.distance - camera.depth(p))
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            min_depth > 0.,
+            "the eye is inside the model depth range: {min_depth}"
+        );
+        test.assert_visible();
     }
 
     fn camera(perspective: bool) -> Camera {
@@ -2185,6 +2590,54 @@ mod rendering_tests {
     }
 
     #[test]
+    fn raster_preserves_normal_dimensions_and_respects_the_pixel_budget() {
+        let size = |w, h, ppp| {
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+            raster_dimensions(rect, raster_scale(rect, ppp))
+        };
+        assert_eq!(size(1200.0, 720.0, 1.0), [1200, 720]);
+        assert_eq!(size(100.0, 100.0, 1.375), [138, 138]);
+        for (w, h, ppp) in [
+            (1200.0, 720.0, 2.0),
+            (5000.0, 1600.0, 1.0),
+            (7600.0, 2000.0, 1.5),
+            (2000.0, 7600.0, 1.5),
+            (10_000_000.0, 0.1, 1.0),
+        ] {
+            let [width, height] = size(w, h, ppp);
+            assert!(width > 0 && height > 0);
+            assert!(
+                width * height <= MAX_RASTER_PIXELS,
+                "{w}×{h} at {ppp}: {width}×{height}"
+            );
+        }
+    }
+
+    #[test]
+    fn reduced_raster_keeps_rendered_depth_and_picking_in_sync() {
+        let camera = camera(false);
+        let mut viewport = Viewport::default();
+        viewport.scene.triangles = vec![
+            triangle(camera, [60.0, 0.0, 0.0], 1),
+            triangle(camera, [25.0; 3], 2),
+        ];
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(7600.0, 2000.0));
+        viewport.projected = Some(viewport.project(camera, rect, raster_scale(rect, 1.5), true, 0));
+        let projection = viewport.projected.as_ref().unwrap();
+        let image = projection.image.as_ref().unwrap();
+        assert_eq!(projection.raster_size, image.size);
+        assert!(image.size[0] * image.size[1] <= MAX_RASTER_PIXELS);
+        for (point, expected) in [(Pos2::new(15.0, 15.0), 1), (Pos2::new(75.0, 15.0), 2)] {
+            let p = raster_position(rect, projection.raster_size, point);
+            let pixel = image.pixels[p.y.floor() as usize * image.size[0] + p.x.floor() as usize];
+            assert_eq!(pixel.a(), 255);
+            assert_eq!(pixel.g() > pixel.b(), expected == 1);
+            assert_eq!(viewport.pick(point), Some(expected));
+        }
+        assert_eq!(viewport.pick(Pos2::new(95.0, 95.0)), None);
+    }
+
+    #[test]
     fn raster_pick_handles_zero_node_id_background_and_equal_depth() {
         let camera = camera(false);
         let mut viewport = Viewport::default();
@@ -2227,6 +2680,44 @@ mod rendering_tests {
         assert_eq!(viewport.pick(Pos2::new(20.0, 20.0)), Some(3));
         assert_eq!(viewport.pick(Pos2::new(40.0, 20.0)), Some(2));
         assert_eq!(viewport.pick(Pos2::new(40.0, 40.0)), Some(1));
+    }
+}
+
+#[cfg(test)]
+mod display_sampling_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn thin_evenly_keeps_order_and_spans_the_whole_list() {
+        let short: Vec<usize> = (0..5).collect();
+        assert_eq!(thin_evenly(short.clone(), 5), short);
+        let kept = thin_evenly((0..20_000).collect::<Vec<usize>>(), MAX_POINTS);
+        assert_eq!(kept.len(), MAX_POINTS);
+        assert_eq!(kept.first(), Some(&0));
+        assert!(kept.windows(2).all(|pair| pair[0] < pair[1]));
+        // The last kept sample sits in the final stride, not in the first 6000 values.
+        assert!(*kept.last().unwrap_or(&0) >= 19_990);
+    }
+
+    #[test]
+    fn large_point_lists_are_thinned_across_their_length() {
+        let points: Vec<Value> = (0..20_000)
+            .map(|i| Value::Point([f64::from(i), 0.0, 0.0]))
+            .collect();
+        let mut branches = BTreeMap::new();
+        branches.insert(vec![0], points);
+        let items = [PreviewItem {
+            node_id: 1,
+            tree: Tree { branches },
+            selected: false,
+        }];
+        let mut viewport = Viewport::default();
+        viewport.ensure_scene(&items);
+        assert!(viewport.scene.reduced);
+        assert_eq!(viewport.scene.points.len(), MAX_POINTS);
+        let last_x = viewport.scene.points.last().map(|point| point.p[0]);
+        assert!(last_x.is_some_and(|x| x >= 19_990.0));
     }
 }
 

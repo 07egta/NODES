@@ -53,8 +53,8 @@ pub struct ImportedBody {
     /// Product names from the root to the part that holds the body (the last is the part's own
     /// name; empty for a solid outside any product).
     pub path: Vec<String>,
-    /// The name of the assembly occurrence (instance) that holds the body: the usage's name in
-    /// the file, else its id. `None` for a body of a root product or outside any product.
+    /// Label of the assembly occurrence containing the body: usage name, reference designator,
+    /// then identifier. `None` for a root product or a body outside any product.
     pub instance: Option<String>,
     /// The body is a closed solid (false: faces were left out, or the file had a surface model).
     pub closed: bool,
@@ -228,9 +228,11 @@ fn context_units(ex: &Exchange, ctx: Option<u64>, cache: &mut HashMap<u64, Units
             for uid in unc.iter().filter_map(Param::as_ref_id) {
                 if let Some(m) = ex.get(uid)
                     && let Some(v) = m.params().first().and_then(Param::as_f64)
+                    && let Some(("length", factor)) = m.params().get(1).and_then(Param::as_ref_id).and_then(|x| unit_factor(ex, x, 0))
                 {
-                    let f = m.params().get(1).and_then(Param::as_ref_id).and_then(|x| unit_factor(ex, x, 0)).map(|x| x.1);
-                    tol_file = Some(v * f.unwrap_or(u.len));
+                    // A context's uncertainty set can cover several dimensions.
+                    // The geometric tolerance is a distance, never an angle.
+                    tol_file = Some(v * factor);
                 }
             }
         }
@@ -622,10 +624,10 @@ impl Reader {
         if matches!(e.name(), "CARTESIAN_TRANSFORMATION_OPERATOR_3D" | "CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM") {
             let p = e.params();
             let o = geom::point(&cx, p.get(4).and_then(Param::as_ref_id).ok_or("transformation without origin")?)?;
-            let direction = |i: usize, fallback: mt::Vector3| -> R<mt::Vector3> {
+            let direction = |i: usize| -> R<Option<mt::Vector3>> {
                 match p.get(i) {
-                    None | Some(Param::Null) => Ok(fallback),
-                    Some(Param::Ref(id)) => geom::direction(&cx, *id),
+                    None | Some(Param::Null) => Ok(None),
+                    Some(Param::Ref(id)) => geom::direction(&cx, *id).map(Some),
                     _ => Err("invalid transformation direction".into()),
                 }
             };
@@ -637,12 +639,8 @@ impl Reader {
             };
             let sx = scale(5, 1.0)?;
             let (sy, sz) = (scale(7, sx)?, scale(8, sx)?);
-            let m = mt::Matrix4::from_cols(
-                (direction(2, mt::Vector3::unit_x())? * sx).extend(0.0),
-                (direction(3, mt::Vector3::unit_y())? * sy).extend(0.0),
-                (direction(6, mt::Vector3::unit_z())? * sz).extend(0.0),
-                o.to_homogeneous(),
-            );
+            let (x, y, z) = geom::transformation_basis(direction(2)?, direction(3)?, direction(6)?)?;
+            let m = mt::Matrix4::from_cols((x * sx).extend(0.0), (y * sy).extend(0.0), (z * sz).extend(0.0), o.to_homogeneous());
             if !to_array(&m).iter().flatten().all(|x| x.is_finite()) {
                 return Err("invalid transformation scale".into());
             }
@@ -951,11 +949,15 @@ impl Reader {
         }
     }
 
-    /// The name of an assembly occurrence: the usage's name, else its id.
+    /// Display name of an assembly occurrence: authored name, designator, then id.
     fn occurrence_name(&self, nauo: u64) -> Option<String> {
         let p = self.ex.get(nauo)?.params();
-        let name = p.get(1).and_then(Param::as_str).filter(|s| !s.trim().is_empty()).or_else(|| p.first().and_then(Param::as_str))?;
-        Some(name.trim().to_string()).filter(|n| !n.is_empty())
+        // The assembly_component_usage reference designator names this placement
+        // (for example a numbered bracket station), not the shared part.
+        [1, 5, 0].into_iter().find_map(|i| {
+            let name = p.get(i)?.as_str()?.trim();
+            (!name.is_empty()).then(|| name.to_string())
+        })
     }
 
     fn product_name(&self, pd: u64) -> String {

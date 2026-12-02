@@ -148,8 +148,8 @@ fn main() -> eframe::Result<()> {
                 eprintln!("Usage: --ui-profile new-report.json");
                 std::process::exit(2);
             };
-            if path.extension().and_then(|ext| ext.to_str()) != Some("json") || path.exists() {
-                eprintln!("UI profile needs a new .json output path");
+            if let Err(error) = ui_profile::validate_destination(&path) {
+                eprintln!("{error}");
                 std::process::exit(2);
             }
             gui_args.drain(index..=index + 1);

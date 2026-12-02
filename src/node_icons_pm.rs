@@ -395,6 +395,16 @@ pub(crate) const GLYPHS: &[(K, Glyph)] = &[
     ),
     // A point placed in a triangle.
     (K::MeshEvalPoint, &[Part::Line(TRI), Part::Dot([0.5, 0.58])]),
+    // Board with columns down to the floor.
+    (
+        K::MeshSupportColumns,
+        &[
+            Part::Line(&[[0.1, 0.35], [0.9, 0.35]]),
+            Part::Line(&[[0.3, 0.35], [0.3, 0.88]]),
+            Part::Line(&[[0.7, 0.35], [0.7, 0.88]]),
+            Part::Line(&[[0.1, 0.92], [0.9, 0.92]]),
+        ],
+    ),
     // Slope against the horizontal.
     (
         K::MeshFaceSlope,

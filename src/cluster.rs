@@ -304,10 +304,11 @@ pub fn evaluate_any(
 ) -> Result<Tree, String> {
     match node.kind {
         NodeKind::Script => crate::script::evaluate_node(node, outputs, cancel),
-        NodeKind::RemoteSend | NodeKind::RemoteReceive => {
+        // Fixed remote nodes use the ordinary stored-value decoder below.
+        NodeKind::RemoteSend | NodeKind::RemoteReceive if node.baked.is_none() => {
             crate::remote_nodes::evaluate(graph, node, outputs)
         }
-        NodeKind::Cluster => {
+        NodeKind::Cluster if node.baked.is_none() => {
             let budget = Cell::new(MAX_CLUSTER_EVAL_NODES);
             let mut stack = Vec::new();
             eval_cluster_node(

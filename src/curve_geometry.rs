@@ -451,6 +451,22 @@ impl CurveGeometry {
             _ => None,
         }
     }
+    /// Rebuilds a NURBS geometry on the parameter interval it had when it was fixed
+    /// (「値として固定」, see `baked.rs`). The interval must lie inside the curve's domain.
+    pub fn nurbs_on_interval(nurbs: NurbsCurve, interval: [f64; 2]) -> R<Self> {
+        let d = nurbs.domain();
+        let (lo, hi) = (d[0].min(d[1]), d[0].max(d[1]));
+        let inside = interval
+            .iter()
+            .all(|t| t.is_finite() && *t >= lo - 1e-12 && *t <= hi + 1e-12);
+        if !inside || interval[0] == interval[1] {
+            return Err("固定した曲線の範囲が無効です。".into());
+        }
+        Ok(Self {
+            basis: Arc::new(Basis::Nurbs(nurbs)),
+            interval,
+        })
+    }
     pub fn domain(&self) -> [f64; 2] {
         self.interval
     }
@@ -658,7 +674,23 @@ impl CurveGeometry {
         unit(self.derivatives(t)?[1])
     }
     pub fn curvature(&self, t: f64) -> R<f64> {
-        let [_, d, dd] = self.derivatives(t)?;
+        let (d, dd) = match self.basis.as_ref() {
+            Basis::Nurbs(curve) => {
+                // Differentiate in local homogeneous coordinates before dividing
+                // by the weights so translation cannot dominate a small feature.
+                // Curvature is invariant under our affine parameter mapping;
+                // preserve the native right-hand knot convention.
+                let jet = curve.derivative_jet(self.native(t)?, 2, KnotSide::Right)?;
+                let [_, d, dd] = jet.as_slice() else {
+                    return Err("曲率に必要な導関数がありません。".into());
+                };
+                (*d, *dd)
+            }
+            Basis::Helix { .. } => {
+                let [_, d, dd] = self.derivatives(t)?;
+                (d, dd)
+            }
+        };
         let speed = norm(d);
         if speed == 0. || !speed.is_finite() {
             return Err("停留点の曲率は定義できません。".into());
@@ -1134,5 +1166,64 @@ impl LengthTable {
             }
         }
         Ok((lo + hi) / 2.)
+    }
+}
+
+#[cfg(test)]
+mod curvature_tests {
+    use super::*;
+
+    #[test]
+    fn rational_quadratic_curvature_is_translation_invariant() {
+        let s = 2_f64.powi(-10);
+        let r = 9. / 8.;
+        // In local coordinates, C(t) = s * (t, r*t*t, 0) / (1-t+t*t).
+        // At t=1/2 this has curvature 2*r/(s*(1+r*r)^(3/2)).
+        let expected = 2. * r / (s * (1_f64 + r * r).powf(1.5));
+        for a in [0., 2_f64.powi(20), -2_f64.powi(27), 2_f64.powi(29)] {
+            let c = NurbsCurve::new(
+                2,
+                vec![[a, -a, a], [a + s, -a, a], [a + s, -a + r * s, a]],
+                vec![1., 0.5, 1.],
+                vec![0., 0., 0., 1., 1., 1.],
+            )
+            .unwrap();
+            let g = CurveGeometry::nurbs(c);
+            for crv in [g.clone(), g.reversed(), g.subcurve(0.25, 0.75).unwrap()] {
+                let actual = crv.curvature(0.5).unwrap();
+                assert!(
+                    (actual - expected).abs() < 1e-10,
+                    "origin {a}: {actual} != {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn curvature_retains_the_native_right_hand_value_at_a_knot() {
+        let c = NurbsCurve::new(
+            2,
+            vec![
+                [0., 0., 0.],
+                [1., 0., 0.],
+                [2., 0., 0.],
+                [3., 0., 0.],
+                [3., 1., 0.],
+            ],
+            vec![1.; 5],
+            vec![0., 0., 0., 0.5, 0.5, 1., 1., 1.],
+        )
+        .unwrap();
+        let g = CurveGeometry::nurbs(c);
+        assert_eq!(g.curvature(0.25).unwrap(), 0.);
+        // At the repeated 0.5, right has tangent (4,0,0), acceleration (-8,8,0).
+        assert!((g.curvature(0.5).unwrap() - 0.5).abs() < 1e-14);
+        assert!((g.reversed().curvature(0.5).unwrap() - 0.5).abs() < 1e-14);
+        assert!((g.subcurve(0., 0.5).unwrap().curvature(1.).unwrap() - 0.5).abs() < 1e-14);
+        assert!(g.curvature(-0.01).is_err() && g.curvature(f64::NAN).is_err());
+
+        let stationary =
+            CurveGeometry::nurbs(NurbsCurve::bezier(vec![[0.; 3], [0.; 3], [1., 0., 0.]]).unwrap());
+        assert!(stationary.curvature(0.).is_err());
     }
 }

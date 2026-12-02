@@ -520,33 +520,41 @@ impl HelpWindow {
             .resizable(true)
             .default_size([760., 540.])
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.search)
-                            .hint_text("さがす: 円 / twist / 並べる")
-                            .desired_width(220.),
-                    );
-                    if ui.small_button("データの形について").clicked() {
-                        self.kind = None;
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(theme::small("オフラインで読めます · F1"));
-                    });
-                });
+                let search_changed = ui
+                    .horizontal(|ui| {
+                        let changed = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.search)
+                                    .hint_text("さがす: 円 / twist / 並べる")
+                                    .desired_width(220.),
+                            )
+                            .changed();
+                        if ui.small_button("データの形について").clicked() {
+                            self.kind = None;
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(theme::small("オフラインで読めます · F1"));
+                        });
+                        changed
+                    })
+                    .inner;
                 ui.separator();
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(200.);
-                        egui::ScrollArea::vertical()
+                        let mut index = egui::ScrollArea::vertical()
                             .id_salt("help_index")
                             .max_height(440.)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| self.index(ui));
+                            .auto_shrink([false, false]);
+                        if search_changed {
+                            index = index.vertical_scroll_offset(0.);
+                        }
+                        index.show(ui, |ui| self.index(ui));
                     });
                     ui.separator();
                     ui.vertical(|ui| {
                         egui::ScrollArea::vertical()
-                            .id_salt("help_page")
+                            .id_salt(("help_page", self.kind.map(|kind| kind as usize)))
                             .max_height(440.)
                             .auto_shrink([false, false])
                             .show(ui, |ui| match self.kind {
@@ -568,7 +576,7 @@ impl HelpWindow {
         add
     }
     fn index(&mut self, ui: &mut egui::Ui) {
-        let mut kinds: Vec<NodeKind> = NodeKind::all()
+        let mut kinds: Vec<NodeKind> = NodeKind::library()
             .iter()
             .copied()
             .filter(|k| matches(*k, &self.search))
@@ -609,6 +617,185 @@ impl HelpWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    struct IndexFixture {
+        ctx: egui::Context,
+        help: HelpWindow,
+    }
+
+    impl IndexFixture {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, theme::Mode::Melt);
+            let mut help = HelpWindow::default();
+            help.open_index();
+            Self { ctx, help }
+        }
+        fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            self.ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200., 800.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(self.help.show(ctx).is_none());
+                },
+            )
+        }
+        fn steady(&mut self) -> egui::FullOutput {
+            for _ in 0..25 {
+                self.frame(vec![]);
+            }
+            self.frame(vec![])
+        }
+        fn click(&mut self, pos: egui::Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+        }
+        fn search_position(&mut self) -> egui::Pos2 {
+            let frame = self.steady();
+            find_text(&frame, "さがす: 円 / twist / 並べる", None)
+                .expect("actual dictionary search field")
+        }
+        fn scroll_index(&mut self, search: egui::Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(
+                search + egui::vec2(0., 160.),
+            )]);
+            self.frame(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., -2600.),
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            self.steady();
+        }
+    }
+
+    fn find_text(
+        output: &egui::FullOutput,
+        label: &str,
+        font_size: Option<f32>,
+    ) -> Option<egui::Pos2> {
+        fn in_shape(
+            shape: &egui::Shape,
+            clip: egui::Rect,
+            label: &str,
+            size: Option<f32>,
+        ) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t)
+                    if t.galley.text() == label
+                        && size.is_none_or(|size| {
+                            t.galley
+                                .job
+                                .sections
+                                .first()
+                                .is_some_and(|s| s.format.font_id.size == size)
+                        }) =>
+                {
+                    let pos = t.visual_bounding_rect().center();
+                    clip.contains(pos).then_some(pos)
+                }
+                egui::Shape::Vec(items) => {
+                    items.iter().find_map(|s| in_shape(s, clip, label, size))
+                }
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|s| in_shape(&s.shape, s.clip_rect, label, font_size))
+    }
+
+    fn first_match(query: &str) -> NodeKind {
+        NodeKind::all()
+            .iter()
+            .copied()
+            .filter(|k| matches(*k, query))
+            .min_by_key(|k| {
+                CATEGORY_ORDER
+                    .iter()
+                    .position(|c| *c == k.spec().category)
+                    .unwrap_or(CATEGORY_ORDER.len())
+            })
+            .expect("test query must return nodes")
+    }
+
+    #[test]
+    fn typing_a_common_japanese_search_reveals_first_matching_dictionary_row() {
+        let mut h = IndexFixture::new();
+        let search = h.search_position();
+        let first = first_match("").spec().label;
+        assert!(find_text(&h.steady(), first, Some(12.)).is_some());
+        h.scroll_index(search);
+        assert!(
+            find_text(&h.steady(), first, Some(12.)).is_none(),
+            "idle frame must keep index scroll"
+        );
+
+        let query = "形";
+        assert!(
+            NodeKind::all()
+                .iter()
+                .filter(|k| matches(**k, query))
+                .count()
+                > 40
+        );
+        let kind = first_match(query);
+        h.click(search);
+        h.frame(vec![egui::Event::Paste(query.into())]);
+        assert_eq!(h.help.search, query);
+        let pos = find_text(&h.steady(), kind.spec().label, Some(12.))
+            .expect("a changed search must show its first result, not an old scroll location");
+        h.click(pos);
+        assert_eq!(h.help.kind, Some(kind));
+    }
+
+    #[test]
+    fn clearing_a_long_result_list_by_keyboard_returns_to_start() {
+        let mut h = IndexFixture::new();
+        let search = h.search_position();
+        h.click(search);
+        h.frame(vec![egui::Event::Paste("形".into())]);
+        assert_eq!(h.help.search, "形");
+        h.scroll_index(search);
+        let first = first_match("").spec().label;
+        assert!(find_text(&h.steady(), first, Some(12.)).is_none());
+
+        h.click(search);
+        h.frame(vec![
+            egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: Some(egui::Key::A),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND | egui::Modifiers::CTRL,
+            },
+            egui::Event::Key {
+                key: egui::Key::Backspace,
+                physical_key: Some(egui::Key::Backspace),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        assert!(h.help.search.is_empty());
+        assert!(
+            find_text(&h.steady(), first, Some(12.)).is_some(),
+            "clearing must return to first dictionary row"
+        );
+    }
+
     #[test]
     fn every_listed_kind_has_a_page_and_a_tip() {
         for kind in NodeKind::all() {

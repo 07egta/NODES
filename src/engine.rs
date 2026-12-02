@@ -589,6 +589,16 @@ pub(crate) fn evaluate_node(
         return crate::baked::decode_tree(&baked.data, cancel);
     }
     let inputs = node_inputs(node, outputs, cancel)?;
+    if node.kind == NodeKind::PointComponent
+        && inputs
+            .first()
+            .is_some_and(|points| points.branches.is_empty())
+    {
+        // A coordinate projection cannot gain paths from the axis setting.
+        // Explicit empty point branches still follow ordinary branch matching.
+        cancelled(cancel)?;
+        return Ok(Tree::default());
+    }
     if crate::optimization_nodes::is_kind(node.kind) {
         let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
         return checked_tree(
@@ -699,9 +709,13 @@ pub(crate) fn evaluate_node(
     // accidental extra root branch when one of the inputs has been grafted.
     // Old .morph files omit MATCH_PARAM and keep the original exact-path behaviour.
     // When a matching mode is selected, use ordinal branch matching instead.
-    let matched = if matching.is_some() || crate::node_access::uses_ordinal_matching(node.kind) {
+    let use_ordinal = matching.is_some() || crate::node_access::uses_ordinal_matching(node.kind);
+    let mut ordinal;
+    let mut legacy;
+    let matched: &mut dyn Iterator<Item = dt::BranchMatch<'_>> = if use_ordinal {
         let borrowed: Vec<_> = inputs.iter().map(|tree| tree.as_ref()).collect();
-        dt::match_borrowed_branches(&borrowed)?
+        ordinal = dt::branch_matches(&borrowed)?;
+        &mut ordinal
     } else {
         let mut paths = BTreeSet::new();
         for tree in inputs
@@ -715,7 +729,7 @@ pub(crate) fn evaluate_node(
                 paths.extend(tree.branches.keys().cloned());
             }
         }
-        paths
+        legacy = paths
             .into_iter()
             .map(|path| {
                 let lists: Vec<&[Value]> = inputs
@@ -736,7 +750,9 @@ pub(crate) fn evaluate_node(
                     .collect();
                 dt::BranchMatch { path, lists }
             })
-            .collect()
+            .collect::<Vec<_>>()
+            .into_iter();
+        &mut legacy
     };
     let mut result = Tree::default();
     let mut total_items = 0usize;
@@ -943,8 +959,18 @@ fn preflight_run(
         | NodeKind::BoxMapAxisAligned
         | NodeKind::Twist
         | NodeKind::Wave => (shape(args)?.weight(), 1),
-        // A mirror that keeps the original can double the shape.
-        NodeKind::Mirror => (shape(args)?.weight().saturating_mul(2), 1),
+        NodeKind::Mirror => {
+            let source = shape(args)?;
+            let copies = if num(args, 2)? == 0. { 1 } else { 2 };
+            // Mesh copies are merged into one value; point and curve copies
+            // remain separate items. Reflect-only needs exactly one copy.
+            let items = if matches!(source, Value::Mesh(_)) {
+                1
+            } else {
+                copies
+            };
+            (source.weight().saturating_mul(copies), items)
+        }
         NodeKind::BoxArray => {
             let count = (num(args, 1)? * num(args, 2)? * num(args, 3)?).clamp(0., 1024.) as usize;
             (shape(args)?.weight().saturating_mul(count), count)

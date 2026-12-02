@@ -22,15 +22,18 @@ pub struct BodyMeasure {
     pub merged: TopoCounts,
 }
 
+type FaceSums = (f64, f64, Vec3, Vec3);
+
 /// Per-face sums: area, 6 × signed volume and 24 × first moments (divergence theorem), taken
 /// about `o` (the moments relative to it), and the sum of the area vectors (zero over a closed
 /// surface). Over a closed surface the volume does not depend on `o`; over one that leaves a
 /// gap, the gap is closed by a cone to `o`, so `o` near the body keeps that cone small.
-fn face_sums(m: &Mesh, nf: usize, o: Vec3) -> Vec<(f64, f64, Vec3, Vec3)> {
+fn face_sums(m: &Mesh, nf: usize, o: Vec3, local_origins: &[Vec3]) -> Vec<FaceSums> {
     let mut out = vec![(0.0, 0.0, Vec3::ZERO, Vec3::ZERO); nf];
     for (t, f) in m.triangles.iter().zip(&m.tri_face) {
         let (Some([a, b, c]), Some(slot)) = (m.tri(t), out.get_mut(*f as usize)) else { continue };
         let n = (b - a).cross(c - a) * 0.5;
+        let o = local_origins.get(*f as usize).copied().unwrap_or(o);
         let (a, b, c) = (a - o, b - o, c - o);
         let d = a.dot(b.cross(c));
         slot.0 += n.len();
@@ -39,6 +42,81 @@ fn face_sums(m: &Mesh, nf: usize, o: Vec3) -> Vec<(f64, f64, Vec3, Vec3)> {
         slot.3 += n;
     }
     out
+}
+
+/// The fine tessellation can omit faces even for a topologically closed shell.
+/// Reuse its existing per-face areas and normals instead of making another mesh pass.
+fn closed_shell_meshes_usable<'a>(face_counts: &[usize], mut diagnostics: impl ExactSizeIterator<Item = &'a FaceSums>) -> bool {
+    for &count in face_counts {
+        if count > diagnostics.len() {
+            return false;
+        }
+        let (mut area, mut gap) = (0.0, Vec3::ZERO);
+        for f in diagnostics.by_ref().take(count) {
+            if !(f.0 > 0.0 && f.0.is_finite() && f.3.is_finite()) {
+                return false;
+            }
+            area += f.0;
+            gap += f.3;
+        }
+        if !(area.is_finite() && area > 0.0 && gap.len() <= 0.01 * area) {
+            return false;
+        }
+    }
+    diagnostics.len() == 0
+}
+
+/// Trust the finest tessellation that agrees with the next coarser one.
+fn pick_face<'a>(fine: &'a FaceSums, medium: &'a FaceSums, coarse: &'a FaceSums) -> &'a FaceSums {
+    let close = |x: f64, y: f64| (x - y).abs() <= 0.01 * x.abs().max(y.abs()) + 1e-9;
+    if close(fine.0, medium.0) {
+        fine
+    } else if close(medium.0, coarse.0) {
+        medium
+    } else {
+        fine
+    }
+}
+
+/// The chosen faces can use different tessellations, so a closed fine mesh alone does not
+/// guarantee that their normals balance. Reject a substantial gap in the selected faces,
+/// then repeat only their quadrature about the legacy shared origin (no re-tessellation).
+fn checked_quadratures(meshes: [&Mesh; 3], nf: usize, origin: Vec3, counts: &[usize], local_origins: &mut Vec<Vec3>) -> [Vec<FaceSums>; 3] {
+    let [fine, medium, coarse] = meshes.map(|mesh| face_sums(mesh, nf, origin, local_origins));
+    if local_origins.is_empty() || closed_shell_meshes_usable(counts, fine.iter().zip(&medium).zip(&coarse).map(|((f, m), c)| pick_face(f, m, c))) {
+        return [fine, medium, coarse];
+    }
+    drop((fine, medium, coarse));
+    local_origins.clear();
+    meshes.map(|mesh| face_sums(mesh, nf, origin, local_origins))
+}
+
+/// Use a common local origin for all faces of each closed shell. The tessellator's
+/// face IDs follow the flattened solid shell/face order.
+fn shell_face_origins(mesh: &Mesh, face_counts: &[usize], nf: usize) -> Option<Vec<Vec3>> {
+    let groups: Vec<usize> = face_counts.iter().enumerate().flat_map(|(shell, &count)| std::iter::repeat_n(shell, count)).collect();
+    if groups.len() != nf {
+        return None;
+    }
+    let mut boxes = vec![Aabb3::EMPTY; face_counts.len()];
+    for (tri, &face) in mesh.triangles.iter().zip(&mesh.tri_face) {
+        let shell = *groups.get(face as usize)?;
+        for point in mesh.tri(tri)? {
+            boxes[shell].add(point);
+        }
+    }
+    if boxes.iter().any(Aabb3::is_empty) {
+        return None;
+    }
+    Some(groups.into_iter().map(|shell| boxes[shell].center()).collect())
+}
+
+/// Neumaier summation preserves the remainder when adding signed shell moments
+/// of very different magnitudes or opposite orientations.
+fn add_compensated(sum: &mut f64, error: &mut f64, value: f64) {
+    let next = *sum + value;
+    *error += if sum.abs() >= value.abs() { (*sum - next) + value } else { (value - next) + *sum };
+    *sum = next;
 }
 
 /// Smallest radius of curvature along the mesh's edge polylines (straight edges ignored).
@@ -162,23 +240,44 @@ fn mass(b: &Body, topology: bool) -> Result<(MassMeasure, Option<Mesh>)> {
     // open on purpose (a surface, or a cup whose lid is still a separate sheet) has no volume of
     // its own; it keeps the origin, so such bodies still compare with each other when the centre
     // of their boxes moves (a crowned lid rises, the open cup under it doesn't change).
-    let (surface, gap) = face_sums(&fine, nf, Vec3::ZERO).iter().fold((0.0, Vec3::ZERO), |s, f| (s.0 + f.0, s.1 + f.3));
+    let fine_diagnostics = face_sums(&fine, nf, Vec3::ZERO, &[]);
+    let (surface, gap) = fine_diagnostics.iter().fold((0.0, Vec3::ZERO), |s, f| (s.0 + f.0, s.1 + f.3));
     let o = Some(fine.bounds().center()).filter(|c| c.is_finite() && gap.len() <= 0.01 * surface).unwrap_or(Vec3::ZERO);
-    let (sf, sm, sc) = (face_sums(&fine, nf, o), face_sums(&medium, nf, o), face_sums(&coarse, nf, o));
-    let close = |x: f64, y: f64| (x - y).abs() <= 0.01 * x.abs().max(y.abs()) + 1e-9;
-    let (mut area, mut v6, mut mom) = (0.0, 0.0, Vec3::ZERO);
-    for ((f, m), c) in sf.iter().zip(&sm).zip(&sc) {
-        // Trust the finest tessellation that agrees with the next coarser one.
-        let pick = if close(f.0, m.0) {
-            f
-        } else if close(m.0, c.0) {
-            m
+    let boundaries = b.solid.boundaries();
+    let counts: Vec<_> =
+        if boundaries.len() > 1 && boundaries.iter().all(|shell| shell.shell_condition() == truck_topology::shell::ShellCondition::Closed) {
+            boundaries.iter().map(|shell| shell.face_iter().count()).collect()
         } else {
-            f
+            Vec::new()
         };
+    let mut local_origins = if !counts.is_empty() && closed_shell_meshes_usable(&counts, fine_diagnostics.iter()) {
+        shell_face_origins(&fine, &counts, nf).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    drop(fine_diagnostics);
+    let [sf, sm, sc] = checked_quadratures([&fine, &medium, &coarse], nf, o, &counts, &mut local_origins);
+    let (mut area, mut v6, mut mom) = (0.0, 0.0, Vec3::ZERO);
+    let (mut volume_error, mut moment_error) = (0.0, Vec3::ZERO);
+    for (face, ((f, m), c)) in sf.iter().zip(&sm).zip(&sc).enumerate() {
+        let pick = pick_face(f, m, c);
         area += pick.0;
-        v6 += pick.1;
-        mom += pick.2;
+        if let Some(&shell_origin) = local_origins.get(face) {
+            // Translate the first moment, not the volume. Inner shells retain
+            // their negative sign, so cavities subtract from both properties.
+            let translated = pick.2 + (shell_origin - o) * (4.0 * pick.1);
+            add_compensated(&mut v6, &mut volume_error, pick.1);
+            add_compensated(&mut mom.x, &mut moment_error.x, translated.x);
+            add_compensated(&mut mom.y, &mut moment_error.y, translated.y);
+            add_compensated(&mut mom.z, &mut moment_error.z, translated.z);
+        } else {
+            v6 += pick.1;
+            mom += pick.2;
+        }
+    }
+    if !local_origins.is_empty() {
+        v6 += volume_error;
+        mom += moment_error;
     }
     // The moments back about the origin. A gap the meshes leave (a crack where a trimmed face
     // meets a hole cut into it) is closed by a cone to the box's centre, which keeps it small
@@ -250,7 +349,7 @@ mod tests {
     /// `measure` passes them on).
     fn sums(m: &Mesh, o: Vec3) -> (f64, f64, Vec3, Vec3) {
         let (area, v6, mom, normal) =
-            face_sums(m, 6, o).iter().fold((0.0, 0.0, Vec3::ZERO, Vec3::ZERO), |s, f| (s.0 + f.0, s.1 + f.1, s.2 + f.2, s.3 + f.3));
+            face_sums(m, 6, o, &[]).iter().fold((0.0, 0.0, Vec3::ZERO, Vec3::ZERO), |s, f| (s.0 + f.0, s.1 + f.1, s.2 + f.2, s.3 + f.3));
         (area, v6, o * (4.0 * v6) + mom, normal)
     }
 
@@ -332,5 +431,61 @@ mod tests {
             let cone = measure(&revolved(&Plane { origin: at, ..Plane::XZ }, &frustum)).unwrap();
             assert!(rel(cone.volume, cone_volume) < 5e-4, "frustum at {at:?}: {} vs {cone_volume}", cone.volume);
         }
+    }
+    #[test]
+    fn closed_topology_nearly_missing_a_mesh_face_uses_legacy_origin() {
+        let axes = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z];
+        let closed: Vec<_> = axes.into_iter().map(|normal| (1.0, 0.0, Vec3::ZERO, normal)).collect();
+        let mut diag = [closed.clone(), closed].concat();
+        assert!(closed_shell_meshes_usable(&[6, 6], diag.iter()));
+        // A small legitimate gap still permits a local origin.
+        diag[0].0 *= 0.99;
+        diag[0].3 = diag[0].3 * 0.99;
+        assert!(closed_shell_meshes_usable(&[6, 6], diag.iter()));
+        // Opposite missing areas cancel globally but cannot cancel per shell.
+        for i in [0, 7] {
+            diag[i].0 = 0.1;
+            diag[i].3 = diag[i].3.normalized().unwrap() * 0.1;
+        }
+        let gap = diag.iter().fold(Vec3::ZERO, |out, f| out + f.3);
+        assert!(gap.len() < 1e-12);
+        assert!(!closed_shell_meshes_usable(&[6, 6], diag.iter()));
+        diag[0].0 = 0.0;
+        assert!(!closed_shell_meshes_usable(&[6, 6], diag.iter()));
+        assert!(!closed_shell_meshes_usable(&[6, 7], diag.iter()));
+    }
+
+    #[test]
+    fn mixed_levels_with_unbalanced_selected_normals_repeat_legacy_quadrature() {
+        fn compound(apex_x: f64) -> Mesh {
+            let mut mesh = Mesh::default();
+            for (shell, offset) in [Vec3::new(10_000.0, 0.0, 10_000.0), Vec3::new(-10_000.0, 2.0, -10_000.0)].into_iter().enumerate() {
+                mesh.positions.extend([Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(apex_x, 0.0, 1.0)].map(|p| p + offset));
+                let start = (shell * 4) as u32;
+                mesh.triangles.extend([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]].map(|face| face.map(|v| v + start)));
+                mesh.tri_face.extend(start..start + 4);
+            }
+            mesh
+        }
+        let (fine, medium) = (compound(0.0), compound(0.1));
+        let counts = [4, 4];
+        let origin = fine.bounds().center();
+        let f = face_sums(&fine, 8, origin, &[]);
+        let m = face_sums(&medium, 8, origin, &[]);
+        assert!(closed_shell_meshes_usable(&counts, f.iter()));
+        assert!(closed_shell_meshes_usable(&counts, m.iter()));
+
+        let meshes = [&fine, &medium, &medium];
+        let mut local = shell_face_origins(&fine, &counts, 8).unwrap();
+        let got = checked_quadratures(meshes, 8, origin, &counts, &mut local);
+        assert!(local.is_empty());
+        assert_eq!(got, [f.clone(), m.clone(), m]);
+        assert_eq!(checked_quadratures(meshes, 8, origin, &[], &mut local), got);
+
+        let local = &mut shell_face_origins(&fine, &counts, 8).unwrap();
+        let fixed = checked_quadratures([&fine; 3], 8, origin, &counts, local);
+        assert_eq!(local.len(), 8);
+        assert_ne!(fixed[0], f);
+        assert!((fixed[0].iter().map(|face| face.1).sum::<f64>() - 2.0).abs() < 1e-12);
     }
 }
