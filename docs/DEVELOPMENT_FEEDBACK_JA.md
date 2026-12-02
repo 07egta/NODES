@@ -218,3 +218,9 @@
 - [#610](https://github.com/07egta/NODES/pull/610) の旧候補はLinux/Windowsの両方で成功。旧候補のWindowsは [15581265508](https://github.com/07egta/NODES/actions/runs/46826683776/artifacts/15581265508) で、現行mainではない。既存ドラフトを `165ea5614647775b8b03885657aeb425e4ce830c` に進め、`f1b9f3066db6f959417515cc43070953cfced44c` の角度・距離許容差の区別と、#610の部品配置識別を両方残した。実カーネルの型検査と配置ヘルパー8件は成功。[正式 Check](https://github.com/07egta/NODES/actions/runs/46834831231) 実行中、ドラフトのまま。
 - [#720](https://github.com/07egta/NODES/pull/720) の先頭候補はLinuxの全ターゲット試験を通過。2件の公開API回帰試験も対象。包装とWindowsは未完了のため、異なる精度の面を選ぶ場合の追加修正は先端に入れず別候補として保持した。
 - 正確なB-rep表示の構造化プランは、円形穴で三角形の構成と近似誤差が変わるため置き換えない。別の同一メッシュを保つキャッシュ案も、治具上の17組で実効差が認められず保留。次は変形なしに処理を区別して計測する。
+
+### 16:55 JST: 座標出力の空枝と出力メニューを最新 main で検証へ
+
+- [#504](https://github.com/07egta/NODES/pull/504) の既存ドラフトを `c725b9f30ccdc8178c0f0f68077a133785faa98f` に更新。点を無効にして入力側の枝が0個になったとき、X/Y/Z出力は架空の空枝を作らない。既存の保存テストと旧2件を残し、実際の無効→保存・再読込→再有効ケースを追加。局所ネイティブ3/3。[正式 Check](https://github.com/07egta/NODES/actions/runs/46836626944) は現行ベース `f1b9f3066db6f959417515cc43070953cfced44c` で実行中、未統合。
+- [#715](https://github.com/07egta/NODES/pull/715) の旧候補はLinux/Windowsの正式Check・配布物とも成功。最新の選択操作修正を含むmainに合わせ `aefd6f55060b151903996b8a61d0db4bf25c901c` へ更新。[新候補 Check](https://github.com/07egta/NODES/actions/runs/46836529778) は実行中。旧ZIPは新候補の結果ではない。
+- B-rep表示の内訳測定では、特定のドリル穴治具で交差曲線6本の評価67.03 ms、共有辺の準備全体67.36 ms。UVや三角形分割より優先して調べる。計測は1治具であり、実アプリやWindowsの高速化結果ではない。
