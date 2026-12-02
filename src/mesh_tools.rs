@@ -128,6 +128,8 @@ pub fn boundary_flags(count: usize, edges: &EdgeMap) -> Vec<bool> {
     }
     flags
 }
+/// Sorted neighbour IDs. Canonical edge keys are ordered by the smaller
+/// endpoint, then the larger one, so lower IDs are visited before higher IDs.
 pub fn neighbours(count: usize, edges: &EdgeMap) -> Vec<Vec<u32>> {
     let mut n = vec![Vec::new(); count];
     for &(a, b) in edges.keys() {
@@ -675,6 +677,31 @@ fn compact(v: &[P], f: &[Tri]) -> Result<Mesh, String> {
         triangles,
     })
 }
+fn collapse_link_matches(mut left: &[u32], mut right: &[u32], opposite: [u32; 2]) -> bool {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+
+    let mut shared = [0; 2];
+    let mut count = 0;
+    while let (Some((&a, left_tail)), Some((&b, right_tail))) =
+        (left.split_first(), right.split_first())
+    {
+        match a.cmp(&b) {
+            Less => left = left_tail,
+            Greater => right = right_tail,
+            Equal => {
+                let Some(slot) = shared.get_mut(count) else {
+                    return false;
+                };
+                *slot = a;
+                count += 1;
+                // Keep membership semantics even for repeated IDs on the input mesh.
+                left = left_tail;
+            }
+        }
+    }
+    count == shared.len() && opposite.iter().all(|id| shared.contains(id))
+}
+
 fn collapse_pass(
     v: &mut [P],
     f: &mut Vec<Tri>,
@@ -724,13 +751,7 @@ fn collapse_pass(
         let [u0, u1] = uses.as_slice() else {
             continue;
         };
-        let (c, d) = (u0.opposite, u1.opposite);
-        let common: Vec<u32> = nb[ai]
-            .iter()
-            .copied()
-            .filter(|x| nb[bi].contains(x))
-            .collect();
-        if common.len() != 2 || !common.contains(&c) || !common.contains(&d) {
+        if !collapse_link_matches(&nb[ai], &nb[bi], [u0.opposite, u1.opposite]) {
             continue;
         }
         let p = mid(v[ai], v[bi]);
@@ -1358,6 +1379,24 @@ mod tests {
         let shell = crate::gh_nodes::shell(&sheet, 1., GO).unwrap();
         let volume = crate::mesh_fabrication::signed_volume(&shell, GO).unwrap();
         assert!((volume - 100. * 1.0001_f64.sqrt()).abs() < 1e-8);
+    }
+
+    #[test]
+    fn collapse_link_uses_ordered_neighbours_and_rejects_a_third_common_vertex() {
+        let edges = edge_map(&[[0, 1, 4], [1, 0, 3], [0, 2, 5]], GO).unwrap();
+        let nb = neighbours(6, &edges);
+        assert_eq!(nb[0], [1, 2, 3, 4, 5]);
+        assert_eq!(nb[1], [0, 3, 4]);
+        assert!(collapse_link_matches(&nb[0], &nb[1], [4, 3]));
+        assert!(!collapse_link_matches(&nb[0], &nb[1], [4, 2]));
+
+        let left: Vec<_> = (0..8192).step_by(2).collect();
+        let mut right: Vec<_> = (1..8192).step_by(2).chain([2, 4096]).collect();
+        right.sort_unstable();
+        assert!(collapse_link_matches(&left, &right, [2, 4096]));
+        right.insert(3, 4);
+        assert!(!collapse_link_matches(&left, &right, [2, 4096]));
+        assert!(!collapse_link_matches(&[2, 2], &[2], [2, 3]));
     }
 
     #[test]
