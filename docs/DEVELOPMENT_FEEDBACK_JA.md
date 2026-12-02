@@ -464,3 +464,8 @@
 ### 02:10 回の検証（12/3 JST）
 
 - **Gコードの候補を更新:** [#721の初回CI](https://github.com/07egta/NODES/actions/runs/46931521972) は、ビューポート試験が以前のUndoの呼び出し方を使っていたためコンパイルで停止。試験に既存の入力コンテキストを渡す修正と、前回再現した「作品のUndo後に入力欄のUndoが古い文章を戻す」問題の修正を同じドラフトに反映。最新mainとの差分は4ファイル、局所実egui 8/8・書式確認済み。新しい候補 `93084fe` は全ターゲットの再検証待ち。Windows成功やマージは未確認。
+
+### 02:30 回の検証（12/3 JST）
+
+- **Formsが入ったmainのWindows配布物:** [`5489d43` のWindows x64試用ZIP](https://github.com/07egta/NODES/actions/runs/46927023540/artifacts/15636865341)。Windows 1,733件、Linux 1,737件成功、失敗0件。両ZIPのCRC、同梱コミット、全1,020ファイル、上流MITライセンスを照合。外側のZIPと中の `NODES-windows.zip` を展開して `NODES.exe` を起動。Windows実機GUI・Intel Arc・プリンターは未確認。円柱の輪と平面の列を試せる日本語の練習作品も作成し、公式Linux CLIで両方の保存・再読込を確認した。
+- **Gコードの回帰検証:** 作品のUndoで復元した文章を入力欄のUndoが上書きしないテストを用意。既存の4件と合わせ、実eguiの局所試験5/5。これはテスト案で、[#721](https://github.com/07egta/NODES/pull/721) 自体の新しい全CIの成功を示すものではない。
