@@ -159,3 +159,8 @@
 - [#498](https://github.com/07egta/NODES/pull/498) では、Shift クリックとキャンセルされた後続ドラッグが同じ描画フレームに入ると選択が外れる問題を再現した。候補では移動距離で後者を除外。旧候補に追加した実際の Canvas 回帰は修正前に失敗、修正後の Canvas テストは42件成功、手動2件は未実行。現行 main および #520 とのローカル合成に競合なし。追加修正は未公開。
 - main の [#712](https://github.com/07egta/NODES/pull/712) は再メッシュの過大な計算を早めに拒否する。main と同じソースツリーの [Check](https://github.com/07egta/NODES/actions/runs/46785598834) は Linux・Windows とも成功。同梱 Linux CLI で 1 mm の立方体を辺長目標 0.5 mm で処理し66面を生成、100000 mm は日本語エラーを確認した。内部予算は近傍行の大きさを合算する目安で、実際の比較回数や処理時間の絶対上限ではない。main の [別途 Check](https://github.com/07egta/NODES/actions/runs/46813595222) は確認時点で Linux 成功、Windows は未確認。
 - [#448](https://github.com/07egta/NODES/pull/448) の [旧候補 Check](https://github.com/07egta/NODES/actions/runs/46768353009) は両 OS 成功。同梱 Linux CLI で同距離の最近点が最初の点を選ぶことを確認したが、現行 main とは異なるため保留継続。[#610](https://github.com/07egta/NODES/pull/610) は #458 とテスト追記位置でのみ競合。両テストを残すローカル差分が現行 main に適用できたが、正式チェックは未完了。
+
+### 15:13 JST: Shift 選択の回帰修正を既存 PR に反映
+
+- [#498](https://github.com/07egta/NODES/pull/498) の新しい先端は `4772f32a3b08f642014b06fbd527a15732896dae`、統合候補のツリーは `4551c163312136c9719dd4196810c97540e064d5`。現行候補と同じ Canvas を使ったネイティブテストで、修正前は選択が2件から1件になる問題を再現、修正後は44件成功、失敗0、手動2件は未実行。テスト用に既存のコアをリンクし、デスクトップ全体や Windows 実機は未検証。整形チェックは成功。[正式 Check](https://github.com/07egta/NODES/actions/runs/46822881743) は実行中。
+- [#520 の最新候補 Check](https://github.com/07egta/NODES/actions/runs/46822264483) も開始。両PRとも main にはまだ統合していない。
