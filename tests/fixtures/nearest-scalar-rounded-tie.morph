@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "name": "Nearest scalar distinguishes a rounded tie",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "number",
+        "name": "number",
+        "position": [
+          0,
+          0
+        ],
+        "params": {
+          "value": -1.0
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 1,
+        "kind": "number",
+        "name": "number",
+        "position": [
+          120,
+          0
+        ],
+        "params": {
+          "value": 1.0
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 2,
+        "kind": "concat_list",
+        "name": "concat_list",
+        "position": [
+          240,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "a": 0,
+          "b": 1
+        },
+        "preview": true
+      },
+      {
+        "id": 3,
+        "kind": "number",
+        "name": "number",
+        "position": [
+          360,
+          0
+        ],
+        "params": {
+          "value": 2.7755575615628914e-17
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 4,
+        "kind": "set_closest_index",
+        "name": "set_closest_index",
+        "position": [
+          480,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "list": 2,
+          "targets": 3
+        },
+        "preview": true
+      },
+      {
+        "id": 5,
+        "kind": "set_closest_member",
+        "name": "set_closest_member",
+        "position": [
+          600,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "list": 2,
+          "targets": 3
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 6
+  },
+  "pan": [
+    0,
+    0
+  ],
+  "zoom": 1
+}
