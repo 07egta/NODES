@@ -704,7 +704,7 @@ impl CurveGeometry {
         let [_, d, dd] = self.derivatives(t)?;
         let cr = cross(d, dd);
         let denom = dot(cr, cr);
-        if !(denom > f64::MIN_POSITIVE) || !denom.is_finite() {
+        if denom <= f64::MIN_POSITIVE || !denom.is_finite() {
             return Err("曲率が0の点ではねじれを定義できません。".into());
         }
         let tau = dot(cr, self.third_derivative(t)?) / denom;
