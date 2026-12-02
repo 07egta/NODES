@@ -305,7 +305,11 @@ fn parse_obj_with_budget(
             line_no,
             cancel,
         };
-        match statement.next_word()? {
+        // Older Wavefront files used fo; the reference reader treats it the same as f.
+        let command = statement
+            .next_word()?
+            .map(|word| if word == "fo" { "f" } else { word });
+        match command {
             Some("v") => {
                 if raw.len() >= MAX_VERTICES {
                     return Err(TOO_MANY_VERTICES.into());
