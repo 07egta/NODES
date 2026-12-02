@@ -1,5 +1,5 @@
 //! Headless regression coverage for the actual numeric widgets used by both editors.
-use super::{InputSpec, NodeKind, parameter_drag_value, parameter_editor, parameter_slider};
+use super::{InputSpec, NodeKind, parameter_drag_value, parameter_editor, parameter_track};
 use eframe::egui;
 
 #[derive(Clone, Copy, Debug)]
@@ -31,7 +31,7 @@ fn frame(
             ui.spacing_mut().item_spacing.x = 8.0;
             response = Some(match editor {
                 Editor::Inspector => parameter_editor(ui, value, spec),
-                Editor::CanvasTrack => ui.add(parameter_slider(value, spec).show_value(false)),
+                Editor::CanvasTrack => ui.add(parameter_track(value, spec, false)),
                 Editor::CanvasNumber => ui.add(parameter_drag_value(value, spec)),
             });
         });
@@ -313,4 +313,83 @@ fn constant_expressions_respect_integer_and_metadata_bounds() {
         assert_eq!(type_value(editor, radius, 25.0, "2000/2+1"), 1000.0);
         assert_eq!(type_value(editor, segments, 48.0, "99/2"), 50.0);
     }
+}
+
+fn held_track_center(
+    context: &egui::Context,
+    editor: Editor,
+    spec: &InputSpec,
+    value: &mut f64,
+) -> (egui::Pos2, f64) {
+    let rect = frame(context, editor, spec, value, vec![]).rect;
+    let from = egui::pos2(rect.left() + 111.0, rect.center().y);
+    let to = egui::pos2(rect.left() + 76.0, rect.center().y);
+    frame(
+        context,
+        editor,
+        spec,
+        value,
+        vec![egui::Event::PointerMoved(from)],
+    );
+    frame(context, editor, spec, value, vec![track_press(from, true)]);
+    frame(
+        context,
+        editor,
+        spec,
+        value,
+        vec![egui::Event::PointerMoved(to)],
+    );
+    (to, *value)
+}
+
+fn track_press(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn track_does_not_change_while_stationary(editor: Editor) {
+    let ctx = egui::Context::default();
+    let radius = &NodeKind::Sphere.spec().inputs[0];
+    let mut value = 600.0;
+    let (point, expected) = held_track_center(&ctx, editor, radius, &mut value);
+    assert!(expected > 120.0 && expected < 600.0);
+    for _ in 0..5 {
+        frame(&ctx, editor, radius, &mut value, vec![]);
+        assert_eq!(value, expected, "stationary pointer drifted in {editor:?}");
+    }
+    frame(
+        &ctx,
+        editor,
+        radius,
+        &mut value,
+        vec![track_press(point, false)],
+    );
+    assert_eq!(value, expected, "release remapped the same point");
+
+    // A cancel/release is not a project range change: the next drag uses
+    // a new value-dependent range instead of reusing the old 600.0 limit.
+    value = 60.0;
+    let (point, current) = held_track_center(&ctx, editor, radius, &mut value);
+    assert!(current <= 120.0, "new gesture inherited the old range");
+    frame(
+        &ctx,
+        editor,
+        radius,
+        &mut value,
+        vec![track_press(point, false)],
+    );
+}
+
+#[test]
+fn inspector_convenience_track_stays_still_during_outlier_drag() {
+    track_does_not_change_while_stationary(Editor::Inspector);
+}
+
+#[test]
+fn canvas_convenience_track_stays_still_during_outlier_drag() {
+    track_does_not_change_while_stationary(Editor::CanvasTrack);
 }

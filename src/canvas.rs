@@ -1610,14 +1610,11 @@ impl GraphCanvas {
                         egui::vec2(60., 18.) * p.zoom,
                     );
                     let width = 60. * p.zoom;
-                    let slider = crate::app::parameter_slider(&mut value, spec)
-                        .show_value(false)
-                        .trailing_fill(true);
                     ui.scope_builder(
                         egui::UiBuilder::new().id(("canvas_parameter_track", n.id, spec.key)),
                         |ui| {
                             ui.spacing_mut().slider_width = width;
-                            ui.put(track, slider)
+                            ui.put(track, crate::app::parameter_track(&mut value, spec, true))
                         },
                     );
                     let number = Rect::from_min_size(
