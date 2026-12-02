@@ -177,7 +177,7 @@ pub struct CanvasOutcome {
     pub add_at: Option<[f32; 2]>,
     pub error: Option<String>,
     pub duplicate: bool,
-    pub delete: bool,
+    pub delete: Option<NodeId>,
     /// Open the node dictionary on this kind.
     pub help: Option<NodeKind>,
     /// Open the node dictionary index.
@@ -1387,8 +1387,7 @@ impl GraphCanvas {
                     ui.close();
                 }
                 if ui.button("削除  Delete").clicked() {
-                    self.select_only(n.id);
-                    out.delete = true;
+                    out.delete = Some(n.id);
                     ui.close();
                 }
                 ui.separator();
