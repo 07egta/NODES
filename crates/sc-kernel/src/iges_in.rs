@@ -220,7 +220,14 @@ fn parse(text: &str) -> R<Iges> {
     let gf = tokens(&rest, delim, rdelim);
     // Field k (1-based) is gf[k - 3].
     let field = |k: usize| gf.get(k.wrapping_sub(3)).map(String::as_str).unwrap_or("");
-    let unit = match int(field(14)).unwrap_or(2) {
+    // IGES 5.3 §2.2.4.3.14: an explicitly defaulted Units Flag is inches.
+    // Keep the historical fallback for truncated or unrecognized global data.
+    let unit_flag = match gf.get(14 - 3).map(|value| value.trim()) {
+        Some("") => 1,
+        Some(value) => int(value).unwrap_or(2),
+        None => 2,
+    };
+    let unit = match unit_flag {
         1 => 25.4,
         2 => 1.0,
         3 => match field(15).trim().to_ascii_uppercase().as_str() {
@@ -381,6 +388,32 @@ impl Nurbs {
     }
     fn range(&self) -> (f64, f64) {
         (self.knots.get(self.deg).copied().unwrap_or(0.0), self.knots.get(self.pts.len()).copied().unwrap_or(0.0))
+    }
+
+    /// Restrict a homogeneous carrier without approximating the geometry.
+    fn restrict(&mut self, start: f64, end: f64) -> R<()> {
+        use truck_modeling::{BSplineCurve, Cut, KnotVec, Vector4};
+
+        let mut curve =
+            BSplineCurve::try_new(KnotVec::from(self.knots.clone()), self.pts.iter().map(|&[x, y, z, w]| Vector4::new(x, y, z, w)).collect())
+                .map_err(|error| format!("cannot trim B-spline: {error}"))?;
+        if start > curve.knot(0) {
+            curve = curve.cut(start);
+        }
+        if curve.control_points().is_empty() || curve.knot(0) != start {
+            return Err("B-spline trim start cannot be retained exactly".into());
+        }
+        if end < curve.knot(curve.knot_vec().len() - 1) {
+            let _ = curve.cut(end);
+        }
+        // Truck may snap a cut very near a neighbouring knot. An exact import
+        // must not silently translate a different trim span in that case.
+        if curve.control_points().is_empty() || curve.knot(curve.knot_vec().len() - 1) != end || curve.degree() != self.deg {
+            return Err("B-spline trim interval cannot be retained exactly".into());
+        }
+        self.knots = curve.knot_vec().iter().copied().collect();
+        self.pts = curve.control_points().iter().map(|p| [p.x, p.y, p.z, p.w]).collect();
+        Ok(())
     }
 }
 
@@ -695,17 +728,36 @@ impl<'a> Tr<'a> {
         }
         let mut nb = Nurbs { deg: m, knots, pts };
         let (a, b) = nb.range();
-        if !(b > a) {
+        let span = b - a;
+        if !span.is_finite() || span <= 0.0 {
             return Err(format!("entity {seq}: empty parameter range"));
         }
-        // Some exporters write a curve over a knot span of 1e-7 or less. The STEP side reads a
-        // span that small as a single value and refused the curve, losing the faces it bounds.
-        // Moving and scaling the knots onto (0, 1) leaves the curve's shape as it is; nothing
-        // else refers to its parameters.
-        if b - a < MIN_KNOT_SPAN {
-            let scale = 1.0 / (b - a);
-            for k in &mut nb.knots {
-                *k = (*k - a) * scale;
+        // Type 126 stores its start/end after the last control point. The
+        // parameter interval need not span the entire knot domain.
+        let first_trim = base_p + 3 * (k + 1);
+        let mut start = self.n(seq, first_trim)?;
+        let mut end = self.n(seq, first_trim + 1)?;
+        if start < a || end > b || end <= start {
+            return Err(format!("entity {seq}: invalid B-spline trim interval"));
+        }
+        let trimmed = start != a || end != b;
+        // The STEP side merges very close knots. Normalise tiny knot spans
+        // before inserting cuts, applying the same map to both trim limits.
+        if span < MIN_KNOT_SPAN {
+            let map = |t: f64| (t - a) / span;
+            for knot in &mut nb.knots {
+                *knot = map(*knot);
+            }
+            start = map(start);
+            end = map(end);
+        }
+        if trimmed {
+            nb.restrict(start, end).map_err(|error| format!("entity {seq}: {error}"))?;
+            // A small retained span can lie inside a wider base domain.
+            if end - start < MIN_KNOT_SPAN {
+                for knot in &mut nb.knots {
+                    *knot = (*knot - start) / (end - start);
+                }
             }
         }
         Ok(nb)

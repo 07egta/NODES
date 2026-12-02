@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import warnings
 import zipfile
 
@@ -90,6 +91,30 @@ class ReleaseArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "refusing to overwrite"):
             self.pack()
         self.assertEqual(before, output.read_bytes())
+
+    def test_publish_failure_leaves_no_partial_pair_and_allows_retry(self):
+        replace = Path.replace
+        for name, fail_checksum in (("sidecar-error.zip", True), ("archive-error.zip", False)):
+            output = self.root / name
+            checksum = r.checksum_path(output)
+            # pack() resolves its output, so compare against the resolved target
+            # (Windows temp paths may use 8.3 short names).
+            fail_target = (checksum if fail_checksum else output).resolve()
+            with self.subTest(fail_target=fail_target.name):
+                def fail_one_publication(src, target):
+                    if target == fail_target:
+                        raise PermissionError("fixture: publication blocked")
+                    return replace(src, target)
+
+                with patch.object(Path, "replace", fail_one_publication):
+                    with self.assertRaisesRegex(PermissionError, "publication blocked"):
+                        self.pack(name)
+
+                # Check both sides: neither can leave the next packing attempt stuck.
+                self.assertFalse(output.exists())
+                self.assertFalse(checksum.exists())
+                self.assertEqual(self.pack(name), output.resolve())
+                self.assertEqual(checksum.read_bytes(), r.checksum_line(output))
 
     def test_strict_evidence_pack_and_verify(self):
         lock = hashlib.sha256((self.stage / "Cargo.lock").read_bytes()).hexdigest()

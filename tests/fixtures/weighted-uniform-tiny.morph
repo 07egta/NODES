@@ -1,0 +1,151 @@
+{
+  "schema_version": 1,
+  "name": "Equal weight arithmetic mean at finite tiny scales",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "series",
+        "name": "series",
+        "position": [
+          0,
+          0
+        ],
+        "params": {
+          "start": -800,
+          "step": 1,
+          "count": 2
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 1,
+        "kind": "math_pow2",
+        "name": "math_pow2",
+        "position": [
+          120,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "x": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 2,
+        "kind": "math_pow2",
+        "name": "math_pow2",
+        "position": [
+          240,
+          0
+        ],
+        "params": {
+          "x": -800
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 3,
+        "kind": "duplicate_data",
+        "name": "duplicate_data",
+        "position": [
+          360,
+          0
+        ],
+        "params": {
+          "count": 2
+        },
+        "inputs": {
+          "list": 2
+        },
+        "preview": true
+      },
+      {
+        "id": 4,
+        "kind": "series",
+        "name": "series",
+        "position": [
+          480,
+          0
+        ],
+        "params": {
+          "start": 2,
+          "step": 4,
+          "count": 2
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 5,
+        "kind": "series",
+        "name": "series",
+        "position": [
+          600,
+          0
+        ],
+        "params": {
+          "start": 1,
+          "step": 0,
+          "count": 2
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 6,
+        "kind": "entwine_tree",
+        "name": "entwine_tree",
+        "position": [
+          720,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "a": 1,
+          "b": 4
+        },
+        "preview": true
+      },
+      {
+        "id": 7,
+        "kind": "entwine_tree",
+        "name": "entwine_tree",
+        "position": [
+          840,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "a": 3,
+          "b": 5
+        },
+        "preview": true
+      },
+      {
+        "id": 8,
+        "kind": "math_weighted_average",
+        "name": "math_weighted_average",
+        "position": [
+          960,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "values": 6,
+          "weights": 7
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 9
+  },
+  "pan": [
+    0,
+    0
+  ],
+  "zoom": 1
+}

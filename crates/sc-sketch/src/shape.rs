@@ -59,6 +59,38 @@ impl Shape {
     }
 }
 
+// Order roots on either side of the axis from the larger centre toward the smaller one.
+fn circle_crossings(small: Vec2, r: f64, large: Vec2, radius: f64, tol: f64) -> Vec<Vec2> {
+    if !r.is_finite() || r < 0.0 || !radius.is_finite() {
+        return Vec::new();
+    }
+    let delta = small - large;
+    let distance = delta.len();
+    if !distance.is_finite() || distance < 1e-12 || distance > radius + r + tol || distance < radius - r - tol {
+        return Vec::new();
+    }
+    let u = delta / distance;
+    if (distance - radius).abs() >= r {
+        // Preserve the large-circle contact point for tolerated tangencies.
+        let contact = large + u * radius;
+        return vec![contact, contact];
+    }
+
+    // Measure the chord from the smaller centre. The large-circle expression
+    // R²-a² loses the entire chord when a small circle lies near a much larger
+    // circle. Factor the subtraction with the closer pair of large terms:
+    // for almost concentric circles use r²-R², otherwise use d²-R².
+    let along = if distance < 0.5 * radius {
+        (r - radius).mul_add(r + radius, distance * distance)
+    } else {
+        (distance - radius).mul_add(distance + radius, r * r)
+    } / (2.0 * distance);
+    let along = along.clamp(-r, r);
+    let height = ((r - along) * (r + along)).sqrt();
+    let foot = small - u * along;
+    vec![foot - u.perp() * height, foot + u.perp() * height]
+}
+
 /// Intersection points of two shapes (as circles/infinite lines; callers filter by range).
 pub fn intersections(x: &Shape, y: &Shape) -> Vec<Vec2> {
     match (*x, *y) {
@@ -83,16 +115,13 @@ pub fn intersections(x: &Shape, y: &Shape) -> Vec<Vec2> {
             vec![a + d * ((-qb - sq) / (2.0 * qa)), a + d * ((-qb + sq) / (2.0 * qa))]
         }
         (Shape::Round { c: c1, r: r1, .. }, Shape::Round { c: c2, r: r2, .. }) => {
-            let dv = c2 - c1;
-            let d = dv.len();
-            if d < 1e-12 || d > r1 + r2 || d < (r1 - r2).abs() {
-                return Vec::new();
+            if r1 <= r2 {
+                circle_crossings(c1, r1, c2, r2, 0.0)
+            } else {
+                let mut roots = circle_crossings(c2, r2, c1, r1, 0.0);
+                roots.reverse();
+                roots
             }
-            let a = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
-            let h = (r1 * r1 - a * a).max(0.0).sqrt();
-            let m = c1 + dv * (a / d);
-            let n = dv.perp() / d;
-            vec![m + n * h, m - n * h]
         }
     }
 }
@@ -118,19 +147,11 @@ pub fn intersections_within(x: &Shape, y: &Shape, tol: f64) -> Vec<Vec2> {
             vec![foot - direction * half, foot + direction * half]
         }
         (Shape::Round { c: c1, r: r1, .. }, Shape::Round { c: c2, r: r2, .. }) => {
-            let ((small, r), (large, radius)) = if r1 <= r2 { ((c1, r1), (c2, r2)) } else { ((c2, r2), (c1, r1)) };
-            let delta = small - large;
-            let distance = delta.len();
-            if distance < 1e-12 || distance > radius + r + tol || distance < radius - r - tol {
-                return Vec::new();
+            if r1 <= r2 {
+                circle_crossings(c1, r1, c2, r2, tol)
+            } else {
+                circle_crossings(c2, r2, c1, r1, tol)
             }
-            let u = delta / distance;
-            // Along the line of centres from the large circle; factoring d² - r² avoids the
-            // cancellation of R² - a² for a small circle crossing a huge one.
-            let along = ((distance - r) * (distance + r) + radius * radius) / (2.0 * distance);
-            let height = ((radius - along).max(0.0) * (radius + along).max(0.0)).sqrt();
-            let foot = large + u * along.clamp(-radius, radius);
-            vec![foot - u.perp() * height, foot + u.perp() * height]
         }
         _ => intersections(x, y),
     }
@@ -274,6 +295,65 @@ mod intersection_snap_tests {
 
     fn v(x: f64, y: f64) -> Vec2 {
         Vec2::new(x, y)
+    }
+
+    fn circle(c: Vec2, r: f64) -> Shape {
+        Shape::Round { c, r, start: 0., sweep: TAU }
+    }
+
+    #[test]
+    fn a_small_circle_crossing_a_large_one_has_two_snappable_roots() {
+        let radius = 2_f64.powi(18);
+        let r = 2_f64.powi(-10);
+        let large = circle(Vec2::ZERO, radius);
+        let small = circle(v(radius, 0.), r);
+        let [lower, upper] = [v(radius, -r), v(radius, r)];
+        // At d=R the analytic offset from the small centre is r²/(2R);
+        // here its x contribution rounds to zero but the small chord height does not.
+        assert_eq!(intersections(&large, &small), [upper, lower]);
+        assert_eq!(intersections(&small, &large), [lower, upper]);
+        assert_eq!(intersections_within(&large, &small, 1e-6), [lower, upper]);
+        assert_eq!(nearest_crossing(&large, &small, upper), Some(upper));
+
+        let mut sk = Sketch::new();
+        let a = sk.add_circle(Vec2::ZERO, radius, None, None).unwrap();
+        let b = sk.add_circle(v(radius, 0.), r, None, None).unwrap();
+        assert_eq!(nearest_curve_intersection(&sk, upper, r / 4.), Some((upper, a, b)));
+        assert_eq!(nearest_curve_intersection(&sk, lower, r / 4.), Some((lower, a, b)));
+    }
+
+    #[test]
+    fn nearly_concentric_equal_circles_keep_the_midpoint_plane() {
+        let r = 2_f64.powi(18);
+        let d = 2_f64.powi(-10);
+        let expected = [v(d / 2., -r), v(d / 2., r)];
+        let a = circle(Vec2::ZERO, r);
+        let b = circle(v(d, 0.), r);
+        assert_eq!(intersections_within(&a, &b, 1e-6), expected.into_iter().rev().collect::<Vec<_>>());
+        assert_eq!(intersections(&a, &b), expected.into_iter().rev().collect::<Vec<_>>());
+        assert!(intersections(&a, &a).is_empty());
+    }
+
+    #[test]
+    fn circle_contacts_keep_the_tolerance_and_ordinary_root_order() {
+        let a = circle(Vec2::ZERO, 5.);
+        let b = circle(v(4., 0.), 3.);
+        let points = [v(4., 3.), v(4., -3.)];
+        assert_eq!(intersections(&a, &b), points);
+        assert_eq!(intersections_within(&b, &a, 1e-6), [points[1], points[0]]);
+
+        let a = circle(Vec2::ZERO, 8.);
+        let touch = [v(8., 0.); 2];
+        let margin = 2_f64.powi(-20);
+        for at in [6., 10.] {
+            assert_eq!(intersections(&a, &circle(v(at, 0.), 2.)), touch);
+        }
+        for at in [6. - margin, 10. + margin] {
+            let b = circle(v(at, 0.), 2.);
+            assert!(intersections(&a, &b).is_empty());
+            assert!(intersections_within(&a, &b, margin / 2.).is_empty());
+            assert_eq!(intersections_within(&a, &b, margin * 2.), touch);
+        }
     }
 
     #[test]

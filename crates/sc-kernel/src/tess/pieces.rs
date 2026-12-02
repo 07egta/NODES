@@ -316,6 +316,24 @@ mod tests {
         assert!((total - 4.0).abs() < 1e-12, "{total}");
     }
 
+    #[test]
+    fn tiny_translated_uv_cross_still_cuts_four_positive_patches() {
+        let d = 2_f64.powi(-7);
+        for o in [0., 950272., -950272.] {
+            let b =
+                [[0., 0.], [1., 0.], [2., 0.], [2., 1.], [2., 2.], [1., 2.], [0., 2.], [0., 1.]].map(|[u, v]| [o + (u - 1.) * d, o + (v - 1.) * d]);
+            let loops = [std::ops::Range { start: 0, end: 8 }];
+            let segs = [1, 3, 5, 7].map(|i| Segment { a: End::Node(i), b: End::Point([o, o]), count: None });
+            let (nodes, patches) = cut(&b, &loops, &segs, [1., 1.], &|_, _, _, _| vec![0.5]).expect("translated UV subdivision");
+            assert_eq!(patches.len(), 4);
+            let all: Vec<_> = b.into_iter().chain(nodes).collect();
+            for patch in patches {
+                assert!(patch.holes.is_empty());
+                assert_eq!(area(&all, &patch.ring), d * d);
+            }
+        }
+    }
+
     /// A segment ending on another (a T-node) splits it there: three patches.
     #[test]
     fn a_t_node_splits_the_segment_it_lands_on() {

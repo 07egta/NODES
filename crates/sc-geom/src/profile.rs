@@ -680,16 +680,25 @@ impl Loop2 {
     }
     /// Area-weighted centroid (of the polyline approximation).
     pub fn centroid(&self) -> Vec2 {
+        let (origin, local) = self.centroid_local();
+        origin + local
+    }
+
+    /// Anchor and offset of the centroid: take moments in local coordinates so a small
+    /// loop far from the sketch origin does not lose its area in large cross products.
+    fn centroid_local(&self) -> (Vec2, Vec2) {
         let poly = self.polyline(1e-3);
+        let origin = poly.first().copied().unwrap_or_default();
         let n = poly.len();
         let (mut a2, mut c) = (0.0, Vec2::ZERO);
         for i in 0..n {
             let (Some(p), Some(q)) = (poly.get(i), poly.get((i + 1) % n)) else { continue };
-            let k = p.cross(*q);
+            let (p, q) = (*p - origin, *q - origin);
+            let k = p.cross(q);
             a2 += k;
-            c += (*p + *q) * k;
+            c += (p + q) * k;
         }
-        if a2.abs() < 1e-15 { poly.first().copied().unwrap_or_default() } else { c / (3.0 * a2) }
+        (origin, if a2.abs() < 1e-15 { Vec2::ZERO } else { c / (3.0 * a2) })
     }
     /// Closed within `tol`?
     pub fn is_closed(&self, tol: f64) -> bool {
@@ -878,14 +887,16 @@ impl Region2 {
     }
     pub fn centroid(&self) -> Vec2 {
         let ao = self.outer.signed_area().abs();
-        let mut c = self.outer.centroid() * ao;
+        let (origin, outer) = self.outer.centroid_local();
+        let mut c = outer * ao;
         let mut a = ao;
         for h in &self.holes {
             let ah = h.signed_area().abs();
-            c -= h.centroid() * ah;
+            let (anchor, local) = h.centroid_local();
+            c -= ((anchor - origin) + local) * ah;
             a -= ah;
         }
-        if a.abs() < 1e-15 { self.outer.centroid() } else { c / a }
+        origin + if a.abs() < 1e-15 { outer } else { c / a }
     }
 }
 
