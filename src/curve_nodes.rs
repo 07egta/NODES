@@ -497,7 +497,16 @@ pub fn run_list(k: NodeKind, l: &[&[Value]], cancel: &dyn Fn() -> bool) -> R<Vec
     cancelled(cancel)?;
     let first = l.first().copied().ok_or("リスト入力がありません。")?;
     let out = match k {
-        CurvePolyline => vec![polyline(pts(first)?, setting(l, 1)? != 0.)?],
+        CurvePolyline => {
+            let points = pts(first)?;
+            let closed = setting(l, 1)? != 0.;
+            if points.is_empty() {
+                // A filtered-out branch should not fail its populated siblings.
+                Vec::new()
+            } else {
+                vec![polyline(points, closed)?]
+            }
+        }
         CurveBezier => vec![preview(
             CurveGeometry::nurbs(NurbsCurve::bezier(pts(first)?)?),
             setting(l, 1)? as usize,

@@ -4519,8 +4519,11 @@ fn parse_parameter_number(text: &str) -> Option<f64> {
     nodes::parameters::parse_numeric_input(text, nodes::parameters::Unit::Scalar).ok()
 }
 
-pub(crate) fn parameter_slider<'a>(value: &'a mut f64, spec: &InputSpec) -> egui::Slider<'a> {
-    let (low, high) = friendly_range(spec.key, spec.min, spec.max, *value);
+fn parameter_slider<'a>(
+    value: &'a mut f64,
+    spec: &InputSpec,
+    (low, high): (f64, f64),
+) -> egui::Slider<'a> {
     egui::Slider::from_get_set(low..=high, parameter_binding(value, *spec))
         // The track uses a convenient range. Text entry uses the full metadata
         // range enforced by the setter, including values beyond the track ends.
@@ -4531,6 +4534,44 @@ pub(crate) fn parameter_slider<'a>(value: &'a mut f64, spec: &InputSpec) -> egui
         // display would silently round a precise value even without an edit.
         .custom_formatter(|number, _| number.to_string())
         .custom_parser(parse_parameter_number)
+}
+
+/// The convenience range follows values between gestures, but changing it
+/// while held would remap a stationary pointer on every repaint.
+pub(crate) fn parameter_track<'a>(
+    value: &'a mut f64,
+    spec: &InputSpec,
+    trailing_fill: bool,
+) -> impl egui::Widget + 'a {
+    let spec = *spec;
+    move |ui: &mut egui::Ui| {
+        let id = ui.next_auto_id().with("parameter_track_range");
+        let (pressed, down, released) = ui.input(|input| {
+            (
+                input.pointer.primary_pressed(),
+                input.pointer.primary_down(),
+                input.pointer.primary_released(),
+            )
+        });
+        let previous = (!pressed && (down || released))
+            .then(|| ui.data(|data| data.get_temp::<(f64, f64)>(id)))
+            .flatten();
+        let range =
+            previous.unwrap_or_else(|| friendly_range(spec.key, spec.min, spec.max, *value));
+        let response = ui.add(
+            parameter_slider(value, &spec, range)
+                .show_value(false)
+                .trailing_fill(trailing_fill),
+        );
+        ui.data_mut(|data| {
+            if down && response.is_pointer_button_down_on() {
+                data.insert_temp(id, range);
+            } else {
+                data.remove::<(f64, f64)>(id);
+            }
+        });
+        response
+    }
 }
 
 pub(crate) fn parameter_drag_value<'a>(
@@ -4556,7 +4597,7 @@ pub(crate) fn parameter_editor(
     let before = value.to_bits();
     let mut response = ui
         .horizontal(|ui| {
-            let track = ui.add(parameter_slider(value, spec).show_value(false));
+            let track = ui.add(parameter_track(value, spec, false));
             let number = ui.add(parameter_drag_value(value, spec));
             track.union(number)
         })

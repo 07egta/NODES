@@ -228,9 +228,11 @@ fn context_units(ex: &Exchange, ctx: Option<u64>, cache: &mut HashMap<u64, Units
             for uid in unc.iter().filter_map(Param::as_ref_id) {
                 if let Some(m) = ex.get(uid)
                     && let Some(v) = m.params().first().and_then(Param::as_f64)
+                    && let Some(("length", factor)) = m.params().get(1).and_then(Param::as_ref_id).and_then(|x| unit_factor(ex, x, 0))
                 {
-                    let f = m.params().get(1).and_then(Param::as_ref_id).and_then(|x| unit_factor(ex, x, 0)).map(|x| x.1);
-                    tol_file = Some(v * f.unwrap_or(u.len));
+                    // A context's uncertainty set can cover several dimensions.
+                    // The geometric tolerance is a distance, never an angle.
+                    tol_file = Some(v * factor);
                 }
             }
         }
