@@ -6,7 +6,7 @@
 //! per output. There is no native Null value, so null-based parts are not included.
 //! Sets compare numbers and points only (exact equality), like the other set nodes.
 use crate::data_tree as dt;
-use crate::engine::{cancelled, length, sub};
+use crate::engine::cancelled;
 use crate::model::{DataType, MAX_ITEMS, Node, NodeKind as K, NodeSpec, Tree, Value, g, i};
 use std::collections::BTreeMap;
 
@@ -36,6 +36,7 @@ const TREE_KINDS: &[K] = &[
     K::TreePathLength,
     K::TreeExplodeIndex,
     K::TreeMergeMany,
+    K::SplitTree,
 ];
 
 /// Nodes that read a whole list per matched branch.
@@ -193,6 +194,16 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
                 i("gate", "ゲート", 0., 0., 1000.),
                 g("data", "データ", DataType::Any),
                 i("output", "出力番号", 0., 0., 1000.)
+            ]
+        ),
+        K::SplitTree => node_spec!(
+            "ツリーを分割",
+            "各枝のパスが「マスク」（script欄、例 {0;*}）に合うかで枝を分けます。出力は「出力番号」で選びます（0 は合う枝、1 は合わない枝）。マスクは番号か * だけで、パスの段数と同じ数が必要です。",
+            "split tree path mask divide filter パス マスク 分割 振り分け 枝",
+            DataType::Any,
+            [
+                g("tree", "ツリー", DataType::Any),
+                i("side", "出力番号 (0:合う 1:合わない)", 0., 0., 1.)
             ]
         ),
         K::TreeClean => node_spec!(
@@ -375,14 +386,86 @@ fn weave(
     Ok(out)
 }
 
-fn gap(a: &Value, b: &Value) -> Result<f64, String> {
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Gap {
+    Finite(f64),
+    // Every overflowed distance is larger than a finite one. The stored
+    // magnitude is one quarter of the separation so even the longest
+    // 3D diagonal between finite coordinates fits in f64.
+    OverflowScaled(f64),
+}
+
+fn gap(a: &Value, b: &Value) -> Result<Gap, String> {
     match (a, b) {
-        (Value::Number(x), Value::Number(y)) if x.is_finite() && y.is_finite() => Ok((x - y).abs()),
-        (Value::Point(p), Value::Point(q)) if p.iter().chain(q.iter()).all(|c| c.is_finite()) => {
-            Ok(length(sub(*p, *q)))
+        (Value::Number(x), Value::Number(y)) if x.is_finite() && y.is_finite() => {
+            let d = (x - y).abs();
+            Ok(if d.is_finite() {
+                Gap::Finite(d)
+            } else {
+                Gap::OverflowScaled((0.25 * x - 0.25 * y).abs())
+            })
         }
         _ => Err("数値どうし、または点どうしで比べてください。".into()),
     }
+}
+
+/// A normal rounded squared distance is a cheap approximation. Subtractions,
+/// squaring and two additions contribute only a few ulps, including underflow
+/// of negligible addends. Non-normal sums always fall back to the exact test.
+fn approximate_point_distance_squared(a: [f64; 3], p: [f64; 3]) -> Option<f64> {
+    let [x, y, z] = crate::engine::sub(a, p);
+    let squared = x * x + y * y + z * z;
+    squared.is_normal().then_some(squared)
+}
+
+fn point_candidate(v: &Value) -> Result<[f64; 3], String> {
+    match v {
+        Value::Point(p) if p.iter().all(|x| x.is_finite()) => Ok(*p),
+        _ => Err("数値どうし、または点どうしで比べてください。".into()),
+    }
+}
+
+fn point_is_closer(
+    target: [f64; 3],
+    (candidate, candidate_squared): ([f64; 3], Option<f64>),
+    (best, best_squared): ([f64; 3], Option<f64>),
+) -> bool {
+    if let (Some(a), Some(b)) = (candidate_squared, best_squared) {
+        let gap = a - b;
+        // A deliberately loose bound covers the two approximations' roundoff
+        // and the final subtraction. This is a filter, never a tie tolerance.
+        if gap.abs() > (32. * f64::EPSILON) * a.max(b) {
+            return gap < 0.;
+        }
+    }
+    crate::robust_geometry::compare_squared_distances(target, candidate, best)
+        == Some(std::cmp::Ordering::Less)
+}
+
+fn closest_point_index(
+    first: &Value,
+    remaining: &[Value],
+    target: [f64; 3],
+    stop: &dyn Fn() -> bool,
+) -> Result<usize, String> {
+    let p = point_candidate(first)?;
+    let mut best = (p, approximate_point_distance_squared(p, target));
+    let mut chosen = 0;
+    for (index, value) in remaining.iter().enumerate() {
+        if index.is_multiple_of(256) {
+            cancelled(stop)?;
+        }
+        let candidate = point_candidate(value)?;
+        let candidate = (
+            candidate,
+            approximate_point_distance_squared(candidate, target),
+        );
+        if point_is_closer(target, candidate, best) {
+            best = candidate;
+            chosen = index + 1;
+        }
+    }
+    Ok(chosen)
 }
 
 fn closest_indices(
@@ -393,20 +476,29 @@ fn closest_indices(
     if targets.is_empty() {
         return Ok(Vec::new());
     }
-    if set.is_empty() {
+    let Some((first, remaining)) = set.split_first() else {
         return Err("リストが空です。近い要素を探せません。".into());
-    }
+    };
     if set.len().saturating_mul(targets.len()) > MAX_SEARCH {
         return Err("比べる組み合わせが多すぎます。リストを短くしてください。".into());
     }
     let mut out = Vec::with_capacity(targets.len());
     for target in targets {
         cancelled(stop)?;
-        let mut best = (0usize, f64::INFINITY);
-        for (index, candidate) in set.iter().enumerate() {
+        if matches!(target, Value::Point(_)) {
+            out.push(closest_point_index(
+                first,
+                remaining,
+                point_candidate(target)?,
+                stop,
+            )?);
+            continue;
+        }
+        let mut best = (0, gap(first, target)?);
+        for (index, candidate) in remaining.iter().enumerate() {
             let d = gap(candidate, target)?;
             if d < best.1 {
-                best = (index, d);
+                best = (index + 1, d);
             }
         }
         out.push(best.0);
@@ -614,6 +706,10 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
                 Tree::default()
             }
         }
+        K::SplitTree => {
+            let side = whole_setting(inputs, 1, 1)?;
+            crate::gh_tree_mask::split_tree(tree, &node.script, side)?
+        }
         K::TreeClean => {
             if whole_setting(inputs, 1, 1)? == 1 {
                 dt::prune_empty(tree)?
@@ -707,7 +803,7 @@ mod tests {
             assert_eq!(is_kind(*kind), spec(*kind).is_some(), "{kind:?}");
             assert!(!(is_list_kind(*kind) && is_tree_kind(*kind)), "{kind:?}");
         }
-        assert_eq!(LIST_KINDS.len() + TREE_KINDS.len(), 18);
+        assert_eq!(LIST_KINDS.len() + TREE_KINDS.len(), 19);
         for kind in LIST_KINDS.iter().chain(TREE_KINDS) {
             assert!(K::all().contains(kind), "{kind:?} missing from all()");
         }

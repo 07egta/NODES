@@ -52,6 +52,8 @@ struct Key {
     baked: Option<Baked>,
     /// Script text or cluster-definition fingerprint (empty for ordinary nodes).
     extra: crate::cluster::CacheExtra,
+    /// Value source of a remote receiver, with its revision (see `remote_nodes::sources`).
+    remote: Option<(NodeId, u64)>,
 }
 impl Key {
     fn matches(
@@ -59,10 +61,12 @@ impl Key {
         node: &Node,
         revisions: &BTreeMap<NodeId, u64>,
         extra: &crate::cluster::CacheExtra,
+        remote: Option<NodeId>,
     ) -> bool {
         self.kind == node.kind
             && self.baked == node.baked
             && &self.extra == extra
+            && self.remote == Key::remote_of(remote, revisions)
             && self.params.iter().map(|(key, bits)| (key, *bits)).eq(node
                 .params
                 .iter()
@@ -77,13 +81,22 @@ impl Key {
                     .map(|(key, id)| (key, *id, revisions.get(id).copied().unwrap_or(0))))
     }
 
+    fn remote_of(
+        remote: Option<NodeId>,
+        revisions: &BTreeMap<NodeId, u64>,
+    ) -> Option<(NodeId, u64)> {
+        remote.map(|source| (source, revisions.get(&source).copied().unwrap_or(0)))
+    }
+
     fn new(
         node: &Node,
         revisions: &BTreeMap<NodeId, u64>,
         extra: crate::cluster::CacheExtra,
+        remote: Option<NodeId>,
     ) -> Self {
         Self {
             kind: node.kind,
+            remote: Self::remote_of(remote, revisions),
             baked: node.baked.clone(),
             // Keep exact bit equality for signed-zero-sensitive numeric operations.
             params: node
@@ -204,6 +217,7 @@ impl Evaluator {
                 return out;
             }
         };
+        let hidden = crate::remote_nodes::sources(graph);
         let existing: BTreeSet<_> = graph.nodes.iter().map(|n| n.id).collect();
         let removed: Vec<_> = self
             .cache
@@ -224,7 +238,7 @@ impl Evaluator {
         };
         let mut revisions = BTreeMap::new();
         let mut retained = 0usize;
-        'levels: for level in levels(&order) {
+        'levels: for level in levels(&order, &hidden) {
             if stop() {
                 out.cancelled = true;
                 break;
@@ -248,15 +262,16 @@ impl Evaluator {
                     continue;
                 }
                 let extra = self.cluster_keys.key_for(graph, node);
+                let remote = hidden.get(&id).copied();
                 let hit = self
                     .cache
                     .get(&id)
-                    .filter(|c| c.key.matches(node, &revisions, &extra))
+                    .filter(|c| c.key.matches(node, &revisions, &extra, remote))
                     .map(|c| (c.result.clone(), c.revision, c.weight));
                 let key = if hit.is_some() {
                     None
                 } else {
-                    Some(Key::new(node, &revisions, extra))
+                    Some(Key::new(node, &revisions, extra, remote))
                 };
                 slots.push(Slot {
                     id,
@@ -454,13 +469,14 @@ struct Slot<'a> {
 /// `MAX_LEVEL_BATCH_NODES` is cut into consecutive batches; no batch crosses a level, so all
 /// parents of a batch are already published. Order follows `order`, which keeps the
 /// budget decisions deterministic.
-fn levels<'a>(order: &[&'a Node]) -> Vec<Vec<&'a Node>> {
+fn levels<'a>(order: &[&'a Node], hidden: &BTreeMap<NodeId, NodeId>) -> Vec<Vec<&'a Node>> {
     let mut level_of: BTreeMap<NodeId, usize> = BTreeMap::new();
     let mut out: Vec<Vec<&'a Node>> = Vec::new();
     for &node in order {
         let level = node
             .inputs
             .values()
+            .chain(hidden.get(&node.id))
             .filter_map(|p| level_of.get(p))
             .map(|l| l + 1)
             .max()
@@ -683,9 +699,13 @@ pub(crate) fn evaluate_node(
     // accidental extra root branch when one of the inputs has been grafted.
     // Old .morph files omit MATCH_PARAM and keep the original exact-path behaviour.
     // When a matching mode is selected, use ordinal branch matching instead.
-    let matched = if matching.is_some() || crate::node_access::uses_ordinal_matching(node.kind) {
+    let use_ordinal = matching.is_some() || crate::node_access::uses_ordinal_matching(node.kind);
+    let mut ordinal;
+    let mut legacy;
+    let matched: &mut dyn Iterator<Item = dt::BranchMatch<'_>> = if use_ordinal {
         let borrowed: Vec<_> = inputs.iter().map(|tree| tree.as_ref()).collect();
-        dt::match_borrowed_branches(&borrowed)?
+        ordinal = dt::branch_matches(&borrowed)?;
+        &mut ordinal
     } else {
         let mut paths = BTreeSet::new();
         for tree in inputs
@@ -699,7 +719,7 @@ pub(crate) fn evaluate_node(
                 paths.extend(tree.branches.keys().cloned());
             }
         }
-        paths
+        legacy = paths
             .into_iter()
             .map(|path| {
                 let lists: Vec<&[Value]> = inputs
@@ -720,7 +740,9 @@ pub(crate) fn evaluate_node(
                     .collect();
                 dt::BranchMatch { path, lists }
             })
-            .collect()
+            .collect::<Vec<_>>()
+            .into_iter();
+        &mut legacy
     };
     let mut result = Tree::default();
     let mut total_items = 0usize;
@@ -1432,6 +1454,9 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | SurfaceGaussianCurvature
         | SurfaceMeanCurvature
         | SurfacePrincipalCurvatures
+        | SurfacePrincipalLines
+        | SurfaceNormalCurvature
+        | SurfaceUvCondition
         | SurfaceInsertKnot => crate::surface_nodes::run(kind, a, cancel),
         MeshArea
         | MeshVolume
@@ -2365,7 +2390,7 @@ mod tests {
         let tip = add(&mut graph, NodeKind::Add);
         graph.connect(roots[0], tip, "a").unwrap();
         let order = graph.topological_nodes().unwrap();
-        let batches = levels(&order);
+        let batches = levels(&order, &BTreeMap::new());
         assert!(
             batches
                 .iter()

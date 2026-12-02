@@ -116,6 +116,22 @@ impl Drop for FrameSample {
     }
 }
 
+/// Reject destinations that are already unusable before starting the UI.
+pub fn validate_destination(path: &Path) -> Result<(), &'static str> {
+    if path.extension().and_then(|ext| ext.to_str()) != Some("json") || path.exists() {
+        return Err("UI profile needs a new .json output path");
+    }
+    // A single filename has an empty parent and resolves against the current directory.
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        && !parent.is_dir()
+    {
+        return Err("UI profile output folder must already exist");
+    }
+    Ok(())
+}
+
 pub fn finish(path: &Path) -> Result<(), String> {
     let profile = PROFILE.with(|slot| slot.borrow_mut().take());
     let Some(profile) = profile else {
@@ -170,6 +186,24 @@ mod tests {
         assert_eq!(report["p50_ms"], 4096.0);
         assert_eq!(report["p95_ms"], 7783.0);
         assert_eq!(report["p99_ms"], 8111.0);
+    }
+
+    #[test]
+    fn rejects_a_missing_profile_parent_before_launch() {
+        let executable = std::env::current_exe().unwrap();
+        let existing = executable.parent().unwrap();
+        let uncreated = existing.join(format!("missing-profile-parent-{}", std::process::id()));
+
+        assert!(!uncreated.exists());
+        assert!(validate_destination(&uncreated.join("計測.json")).is_err());
+        assert!(validate_destination(&executable.join("計測.json")).is_err());
+        assert!(
+            validate_destination(&existing.join(format!("計測-{}.json", std::process::id())))
+                .is_ok()
+        );
+        assert!(
+            validate_destination(Path::new(&format!("計測-{}.json", std::process::id()))).is_ok()
+        );
     }
 
     #[test]

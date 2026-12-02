@@ -327,9 +327,9 @@ fn parallel_import_does_not_prepare_past_body_budget_with_duplicates_or_mapped_i
         let mut reader = Reader::new(ex.clone(), workers);
         reader.index();
         reader.bodies = vec![seed.clone(); MAX_BODIES - 2];
-        reader.node_items.insert(2000);
+        let mut seen = HashSet::from([2000]);
         let mut out = Vec::new();
-        reader.rep_bodies(60, &mt::Matrix4::from_scale(1.0), &[], "Budget", None, &mut out, 0);
+        reader.rep_bodies(60, &mt::Matrix4::from_scale(1.0), &[], "Budget", None, &mut out, 0, &mut seen);
         assert!(reader.oriented.is_empty() && reader.unreadable.is_empty(), "the walk only plans the solids");
         while reader.convert_next(workers == 1) {}
         let out = reader.remap(&out);

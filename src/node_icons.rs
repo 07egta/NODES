@@ -96,6 +96,35 @@ const CATEGORY_GLYPHS: &[(&str, Glyph)] = &[
 /// One icon per node kind. Kinds not listed here fall back to their category.
 const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
     (
+        NodeKind::SurfacePrincipalLines,
+        &[
+            Part::Line(&[[0.1, 0.7], [0.5, 0.5], [0.9, 0.3]]),
+            Part::Line(&[[0.2, 0.25], [0.5, 0.5], [0.8, 0.75]]),
+            Part::Dot([0.5, 0.5]),
+        ],
+    ),
+    (
+        NodeKind::SurfaceNormalCurvature,
+        &[
+            Part::Line(&[
+                [0.1, 0.7],
+                [0.3, 0.35],
+                [0.5, 0.25],
+                [0.7, 0.35],
+                [0.9, 0.7],
+            ]),
+            Part::Line(&[[0.5, 0.25], [0.5, 0.05]]),
+        ],
+    ),
+    (
+        NodeKind::SurfaceUvCondition,
+        &[
+            Part::Line(&[[0.1, 0.2], [0.6, 0.2], [0.9, 0.8], [0.4, 0.8], [0.1, 0.2]]),
+            Part::Line(&[[0.25, 0.5], [0.75, 0.5]]),
+            Part::Line(&[[0.35, 0.2], [0.65, 0.8]]),
+        ],
+    ),
+    (
         NodeKind::MeshContactPairs,
         &[
             Part::Line(&[[0.12, 0.75], [0.48, 0.15], [0.7, 0.75], [0.12, 0.75]]),
@@ -415,6 +444,22 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Line(&[[0.5, 0.1], [0.5, 0.9]]),
             Part::Line(&[[0.1, 0.5], [0.9, 0.5]]),
             Part::Dot([0.5, 0.5]),
+        ],
+    ),
+    (
+        NodeKind::RemoteSend,
+        &[
+            Part::Dot([0.2, 0.5]),
+            Part::Line(&[[0.4, 0.34], [0.55, 0.5], [0.4, 0.66]]),
+            Part::Line(&[[0.6, 0.18], [0.82, 0.5], [0.6, 0.82]]),
+        ],
+    ),
+    (
+        NodeKind::RemoteReceive,
+        &[
+            Part::Dot([0.8, 0.5]),
+            Part::Line(&[[0.6, 0.34], [0.45, 0.5], [0.6, 0.66]]),
+            Part::Line(&[[0.4, 0.18], [0.18, 0.5], [0.4, 0.82]]),
         ],
     ),
     (
@@ -1904,6 +1949,16 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Line(&[[0.15, 0.65], [0.5, 0.5]]),
             Part::Line(&[[0.15, 0.88], [0.5, 0.5]]),
             Part::Line(&[[0.5, 0.5], [0.9, 0.5]]),
+        ],
+    ),
+    (
+        NodeKind::SplitTree,
+        &[
+            Part::Line(&[[0.5, 0.12], [0.5, 0.4]]),
+            Part::Line(&[[0.5, 0.4], [0.2, 0.7]]),
+            Part::Line(&[[0.5, 0.4], [0.8, 0.7]]),
+            Part::Dot([0.2, 0.85]),
+            Part::Dot([0.8, 0.85]),
         ],
     ),
     (

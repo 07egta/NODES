@@ -1,6 +1,10 @@
 use nodes::engine::Evaluator;
+use nodes::gh_nodes;
+use nodes::ghx::{convert, inspect};
 use nodes::model::{Graph, Mesh, NodeId, NodeKind, Tree, Value};
-use nodes::persistence::{self, HISTORY_LIMIT, History, MAX_PROJECT_BYTES, Project};
+use nodes::persistence::{
+    self, HISTORY_LIMIT, History, MAX_PROJECT_BYTES, Project, decode_project,
+};
 use nodes::templates;
 use std::fs;
 use std::path::PathBuf;
@@ -1869,4 +1873,164 @@ fn project_10000_nodes_persistence_baseline() {
         load_time.as_millis(),
         backup_save_time.as_millis()
     );
+}
+
+// Remap keeps proportions for tiny nonzero source ranges.
+fn remap_range_list(input: &[f64], source: Option<[f64; 2]>, clamp: bool) -> Vec<f64> {
+    let values: Vec<_> = input.iter().copied().map(Value::Number).collect();
+    let [lo, hi] = source.unwrap_or([0., 1.]);
+    let output = gh_nodes::run_list(
+        NodeKind::Remap,
+        &[
+            &values,
+            &[Value::Number(10.)],
+            &[Value::Number(30.)],
+            &[Value::Number(f64::from(u8::from(source.is_some())))],
+            &[Value::Number(lo)],
+            &[Value::Number(hi)],
+            &[Value::Number(f64::from(u8::from(clamp)))],
+        ],
+        &|| false,
+    )
+    .unwrap();
+    output.iter().map(|v| v.number().unwrap()).collect()
+}
+
+#[test]
+fn auto_remap_of_tiny_series_survives_native_reload() {
+    let mut graph = Graph::default();
+    let series = graph.add(NodeKind::Series, [0., 0.]).unwrap();
+    graph.node_mut(series).unwrap().params.extend([
+        ("start".into(), 0.),
+        ("step".into(), 2.5e-13),
+        ("count".into(), 3.),
+    ]);
+    let remap = graph.add(NodeKind::Remap, [200., 0.]).unwrap();
+    graph
+        .node_mut(remap)
+        .unwrap()
+        .params
+        .extend([("target_min".into(), 10.), ("target_max".into(), 30.)]);
+    graph.connect(series, remap, "values").unwrap();
+
+    let bytes = serde_json::to_vec(&Project::new("Remap", graph)).unwrap();
+    let reloaded = decode_project(&bytes).unwrap();
+    let output = Evaluator::default().evaluate(&reloaded.graph, &|| false);
+    let tree = output.outputs[&remap].as_ref().unwrap();
+    assert_eq!(
+        tree.branches,
+        [(
+            vec![0],
+            vec![Value::Number(10.), Value::Number(20.), Value::Number(30.)]
+        )]
+        .into()
+    );
+}
+
+#[test]
+fn explicit_tiny_descending_range_retains_clamp_and_extrapolation() {
+    let step = 2.0_f64.powi(-44);
+    let input = [3. * step, 2. * step, step, 0., -step];
+    let source = Some([2. * step, 0.]);
+    assert_eq!(
+        remap_range_list(&input, source, false),
+        [0., 10., 20., 30., 40.]
+    );
+    assert_eq!(
+        remap_range_list(&input, source, true),
+        [10., 10., 20., 30., 30.]
+    );
+}
+
+#[test]
+fn subnormal_nonzero_range_is_distinct_from_equal_endpoints() {
+    let step = f64::from_bits(1);
+    assert_eq!(
+        remap_range_list(&[0., step, 2. * step], None, false),
+        [10., 20., 30.]
+    );
+    assert_eq!(remap_range_list(&[step; 3], None, false), [20.; 3]);
+    assert_eq!(
+        remap_range_list(&[0., step, 2. * step], Some([-0., 0.]), true),
+        [20.; 3]
+    );
+}
+
+// GHX: two Number Slider wires into one Addition input keep archive source order.
+const ORDERED: &str = include_str!("fixtures/ghx/ordered.ghx");
+const REVERSED: &str = include_str!("fixtures/ghx/reversed.ghx");
+const PARAMETER_TYPE: &str = "8ec86459-bf01-4409-baee-174d0d2b13d0";
+
+#[test]
+fn adds_two_slider_sources_in_archive_order_after_native_round_trip() {
+    for (input, expected) in [(ORDERED, [12., 15.]), (REVERSED, [15., 12.])] {
+        let project = convert(input.as_bytes()).unwrap();
+        let serialized = serde_json::to_string(&project).unwrap();
+        let project: Project = serde_json::from_str(&serialized).unwrap();
+        let output = project
+            .graph
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Add)
+            .unwrap();
+        assert_eq!(
+            project
+                .graph
+                .nodes
+                .iter()
+                .filter(|n| n.kind == NodeKind::MergeTree)
+                .count(),
+            1
+        );
+        let eval = Evaluator::default().evaluate(&project.graph, &|| false);
+        assert_eq!(
+            eval.outputs[&output.id].as_ref().unwrap().branches[&vec![0]],
+            expected.map(Value::Number)
+        );
+    }
+}
+
+#[test]
+fn source_indices_determine_order_not_physical_xml_item_order() {
+    const ONE: &str =
+        r#"<item name="Source" index="0">11111111-1111-1111-1111-111111111110</item>"#;
+    const TWO: &str =
+        r#"<item name="Source" index="1">11111111-1111-1111-1111-111111111111</item>"#;
+    assert!(ORDERED.contains(&format!("{ONE}{TWO}")));
+    let input = ORDERED.replace(&format!("{ONE}{TWO}"), &format!("{TWO}{ONE}"));
+    let report = inspect(input.as_bytes()).unwrap();
+    let indices: Vec<_> = report
+        .connections
+        .iter()
+        .filter(|w| w.target_port == Some(0))
+        .map(|w| w.source_object)
+        .collect();
+    assert_eq!(indices, [Some(0), Some(1)]);
+    let project = convert(input.as_bytes()).unwrap();
+    let helper = project
+        .graph
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::MergeTree)
+        .unwrap();
+    assert_eq!(helper.inputs["a"], project.graph.nodes[0].id);
+    assert_eq!(helper.inputs["b"], project.graph.nodes[1].id);
+}
+
+#[test]
+fn still_refuses_duplicate_sources_modifiers_and_unproven_parameter_types() {
+    let duplicate = ORDERED.replace(
+        r#"name="Source" index="1">11111111-1111-1111-1111-111111111111"#,
+        r#"name="Source" index="1">11111111-1111-1111-1111-111111111110"#,
+    );
+    let modifier = ORDERED.replace(
+        r#"<item name="Name">A</item>"#,
+        r#"<item name="Name">A</item><item name="DataMapping">2</item>"#,
+    );
+    let unknown = ORDERED.replace(PARAMETER_TYPE, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+    for input in [duplicate, modifier, unknown] {
+        assert_ne!(input, ORDERED);
+        assert!(inspect(input.as_bytes()).is_ok());
+        assert!(convert(input.as_bytes()).is_err());
+    }
 }

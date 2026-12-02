@@ -15,11 +15,15 @@ centre/bed inputs to retain absolute file placement. Extra node scale is applied
 after unit conversion.
 
 This is geometry-only import: names, colour, base materials, print settings and
-the editable source graph are not retained. Only the conventional
-/3D/3dmodel.model start part and UTF-8 Core flat model meshes are accepted.
-Components/assemblies, required extensions, extension attributes/elements,
-non-model object types, alternative model part paths, ZIP64, encrypted or
-multidisk ZIP are unsupported and rejected. No archive contents are extracted to
+the editable source graph are not retained. UTF-8 Core flat model meshes are
+read from the package's single internal start part. In addition to the
+conventional `/3D/3dmodel.model` (or its legacy relative spelling), a target such
+as `/3D/Print-job_2026.model` is accepted. The name must start with an ASCII
+letter or digit and use only ASCII letters, digits, hyphens and underscores
+before `.model`. The ZIP entry must match exactly; a missing target never falls
+back to the conventional name. Components/assemblies, required extensions,
+extension attributes/elements, non-model object types, other target forms,
+ZIP64, encrypted or multidisk ZIP are unsupported and rejected. No archive contents are extracted to
 disk; no external relationships are followed. This is not a full OPC/3MF
 validator (e.g. content types and unused parts are not validated). It does not
 prove self-intersection freedom, closed topology, shell nesting or printability.

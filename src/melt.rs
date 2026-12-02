@@ -86,6 +86,24 @@ pub fn wire_width(selected: bool) -> f32 {
     if selected { 3.2 } else { 1.8 }
 }
 
+/// Only connected, declared inputs can explain why a node is blocked.
+pub fn failed_input(
+    graph: &Graph,
+    node: &nodes::model::Node,
+    is_failed: &dyn Fn(NodeId) -> bool,
+) -> Option<NodeId> {
+    if node.off || node.baked.is_some() {
+        return None;
+    }
+    node.kind
+        .spec()
+        .inputs
+        .iter()
+        .take(nodes::cluster::real_input_count(graph, node))
+        .filter_map(|spec| node.inputs.get(spec.key).copied())
+        .find(|&source| source != node.id && is_failed(source))
+}
+
 /// Follows failed inputs upstream until a node whose own inputs are all fine: the root cause.
 /// Bounded, so a malformed graph cannot loop.
 pub fn root_cause(graph: &Graph, is_failed: &dyn Fn(NodeId) -> bool, start: NodeId) -> NodeId {
@@ -94,20 +112,28 @@ pub fn root_cause(graph: &Graph, is_failed: &dyn Fn(NodeId) -> bool, start: Node
         let Some(node) = graph.node(current) else {
             return current;
         };
-        match node.inputs.values().copied().find(|id| is_failed(*id)) {
-            Some(next) if next != current => current = next,
+        match failed_input(graph, node, is_failed) {
+            Some(next) => current = next,
             _ => return current,
         }
     }
     current
 }
 
-/// Red dot at the top-right corner of a card.
-pub fn error_badge(painter: &Painter, card: Rect, zoom: f32) -> Rect {
+/// Root errors are red; blocked downstream nodes use the muted theme token.
+pub fn error_badge(painter: &Painter, card: Rect, zoom: f32, blocked: bool) -> Rect {
     let center = card.right_top() + egui::vec2(-3.0, 3.0) * zoom;
     let r = (5.5 * zoom).max(3.5);
     painter.circle_filled(center, r + 1.5, theme::canvas_bg());
-    painter.circle_filled(center, r, theme::error());
+    painter.circle_filled(
+        center,
+        r,
+        if blocked {
+            theme::muted()
+        } else {
+            theme::error()
+        },
+    );
     Rect::from_center_size(center, egui::vec2(r * 2.0 + 6.0, r * 2.0 + 6.0))
 }
 
@@ -399,16 +425,43 @@ mod tests {
     #[test]
     fn root_cause_walks_to_the_first_failed_node() {
         let mut graph = Graph::default();
-        let kind = NodeKind::all()[0];
+        let kind = NodeKind::Reroute;
         let a = graph.add(kind, [0.0, 0.0]).expect("add");
         let b = graph.add(kind, [10.0, 0.0]).expect("add");
         let c = graph.add(kind, [20.0, 0.0]).expect("add");
-        graph.nodes[1].inputs.insert("x".into(), a);
-        graph.nodes[2].inputs.insert("x".into(), b);
+        graph.connect(a, b, "value").unwrap();
+        graph.connect(b, c, "value").unwrap();
         let failed = |id: NodeId| id == a || id == b || id == c;
         assert_eq!(root_cause(&graph, &failed, c), a);
         let only_c = |id: NodeId| id == c;
         assert_eq!(root_cause(&graph, &only_c, c), c);
+    }
+
+    #[test]
+    fn failed_input_ignores_inactive_and_undeclared_edges() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let target = graph.add(NodeKind::Reroute, [1., 0.]).unwrap();
+        graph
+            .node_mut(target)
+            .unwrap()
+            .inputs
+            .insert("unused".into(), source);
+        assert_eq!(
+            failed_input(&graph, graph.node(target).unwrap(), &|_| true),
+            None
+        );
+        graph.node_mut(target).unwrap().inputs.remove("unused");
+        graph.connect(source, target, "value").unwrap();
+        assert_eq!(
+            failed_input(&graph, graph.node(target).unwrap(), &|_| true),
+            Some(source)
+        );
+        graph.node_mut(target).unwrap().off = true;
+        assert_eq!(
+            failed_input(&graph, graph.node(target).unwrap(), &|_| true),
+            None
+        );
     }
 
     #[test]

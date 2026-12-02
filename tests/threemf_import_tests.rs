@@ -1,4 +1,4 @@
-use nodes::import::parse_3mf;
+use nodes::import::{parse_3mf, place};
 use nodes::model::Mesh;
 use nodes::stl_export::{encode_3mf, encode_3mf_colored, zip_stored};
 
@@ -114,4 +114,190 @@ fn compressed_core_fixture_imports() {
     let back = parse_3mf(&archive, &|| false).unwrap();
     assert_eq!(back.vertices[1], [10., 0., 0.]);
     assert_eq!(back.triangles, tetra().triangles);
+}
+
+#[test]
+fn package_start_part_selects_exact_named_core_mesh() {
+    let xml = model("centimeter", r#"<item objectid="1"/>"#);
+    let decoy = model("meter", r#"<item objectid="1"/>"#);
+    let rels = RELS.replace("/3D/3dmodel.model", "/3D/Print-job_2026.model");
+    let archive = zip_stored(&[
+        ("[Content_Types].xml", TYPES.as_bytes()),
+        ("_rels/.rels", rels.as_bytes()),
+        ("3D/3dmodel.model", decoy.as_bytes()),
+        ("3D/Print-job_2026.model", xml.as_bytes()),
+    ])
+    .unwrap();
+    let parsed = parse_3mf(&archive, &|| false).unwrap();
+    let canonical = parse_3mf(&package(&xml, RELS), &|| false).unwrap();
+    assert_eq!(parsed, canonical);
+    assert_eq!(parsed.vertices[1], [10., 0., 0.]);
+
+    // Older canonical relative relationships stay accepted.
+    let relative = RELS.replace("/3D/3dmodel.model", "3D/3dmodel.model");
+    assert_eq!(
+        parse_3mf(&package(&xml, &relative), &|| false).unwrap(),
+        canonical
+    );
+}
+
+#[test]
+fn named_start_part_never_falls_back_to_decoy_or_returns_partial_geometry() {
+    let valid = model("millimeter", r#"<item objectid="1"/>"#);
+    let invalid = model("millimeter", r#"<item objectid="1"/><item objectid="9"/>"#);
+    let rels = RELS.replace("/3D/3dmodel.model", "/3D/Print-job.model");
+    let make = |name: &str, xml: &str| {
+        zip_stored(&[
+            ("[Content_Types].xml", TYPES.as_bytes()),
+            ("_rels/.rels", rels.as_bytes()),
+            ("3D/3dmodel.model", valid.as_bytes()),
+            (name, xml.as_bytes()),
+        ])
+        .unwrap()
+    };
+    assert!(
+        parse_3mf(&package(&valid, &rels), &|| false)
+            .unwrap_err()
+            .contains("3D/Print-job.model")
+    );
+    assert!(parse_3mf(&make("3D/print-job.model", &valid), &|| false).is_err());
+    assert_eq!(
+        parse_3mf(&make("3D/Print-job.model", &invalid), &|| false).unwrap_err(),
+        "3MF の XML 構造または数値が不正です。"
+    );
+    assert!(parse_3mf(&make("3D/Print-job.model", &valid), &|| true).is_err());
+
+    let entries = [
+        ("_rels/.rels", rels.as_bytes()),
+        ("3D/Print-job.model", valid.as_bytes()),
+        ("3D/Print-job.model", valid.as_bytes()),
+    ];
+    assert!(parse_3mf(&zip_stored(&entries).unwrap(), &|| false).is_err());
+}
+
+#[test]
+fn other_start_part_forms_and_multiple_start_parts_stay_unsupported() {
+    let xml = model("millimeter", r#"<item objectid="1"/>"#);
+    for target in [
+        "",
+        "3D/named.model",
+        "/3D/.model",
+        "/3D/named.txt",
+        "/Nested/named.model",
+        "/3D/Folder/named.model",
+        "/3D/named%20model.model",
+        "/3D/named.model#ref",
+        r"/3D/named\foo.model",
+        "/3D/nâméd.model",
+    ] {
+        let rels = RELS.replace("/3D/3dmodel.model", target);
+        assert!(
+            parse_3mf(&package(&xml, &rels), &|| false)
+                .unwrap_err()
+                .contains("未対応の 3MF 構造"),
+            "{target}"
+        );
+    }
+    let too_long = format!("/3D/{}.model", "a".repeat(250));
+    let rels = RELS.replace("/3D/3dmodel.model", &too_long);
+    assert!(parse_3mf(&package(&xml, &rels), &|| false).is_err());
+    let external = RELS.replace("Target=", "TargetMode=\"External\" Target=");
+    assert!(parse_3mf(&package(&xml, &external), &|| false).is_err());
+    let two = RELS.replace(
+        "</Relationships>",
+        r#"<Relationship Id="extra" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/named.model"/></Relationships>"#,
+    );
+    assert!(parse_3mf(&package(&xml, &two), &|| false).is_err());
+}
+
+fn accepted_indexed_mesh() -> Mesh {
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/3dmodel.model"/></Relationships>"#;
+    let types = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>"#;
+    let model = r#"<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices><vertex x="10" y="20" z="30"/><vertex x="12" y="20" z="30"/><vertex x="10" y="24" z="30"/><vertex x="10" y="20" z="36"/><vertex x="1000" y="-2000" z="-3000"/></vertices><triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="1" v3="3"/><triangle v1="0" v2="3" v3="2"/><triangle v1="1" v2="2" v3="3"/></triangles></mesh></object></resources><build><item objectid="1"/></build></model>"#;
+    let bytes = zip_stored(&[
+        ("[Content_Types].xml", types.as_bytes()),
+        ("_rels/.rels", rels.as_bytes()),
+        ("3D/3dmodel.model", model.as_bytes()),
+    ])
+    .unwrap();
+    parse_3mf(&bytes, &|| false).unwrap()
+}
+
+fn face_bounds(mesh: &Mesh) -> [[f64; 3]; 2] {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for &index in mesh.triangles.iter().flatten() {
+        for (axis, &x) in mesh.vertices[index as usize].iter().enumerate() {
+            lo[axis] = lo[axis].min(x);
+            hi[axis] = hi[axis].max(x);
+        }
+    }
+    [lo, hi]
+}
+
+#[test]
+fn imported_faces_center_and_rest_on_bed_without_dropping_unreferenced_vertex() {
+    let original = accepted_indexed_mesh();
+    assert_eq!((original.vertices.len(), original.triangles.len()), (5, 4));
+    assert_eq!(face_bounds(&original), [[10., 20., 30.], [12., 24., 36.]]);
+    for (center, bed, expected_bounds, unused) in [
+        (
+            false,
+            false,
+            [[10., 20., 30.], [12., 24., 36.]],
+            [1000., -2000., -3000.],
+        ),
+        (
+            true,
+            false,
+            [[-1., -2., 30.], [1., 2., 36.]],
+            [989., -2022., -3000.],
+        ),
+        (
+            false,
+            true,
+            [[10., 20., 0.], [12., 24., 6.]],
+            [1000., -2000., -3030.],
+        ),
+        (
+            true,
+            true,
+            [[-1., -2., 0.], [1., 2., 6.]],
+            [989., -2022., -3030.],
+        ),
+    ] {
+        let mut mesh = original.clone();
+        place(&mut mesh, 1., center, bed).unwrap();
+        assert_eq!(face_bounds(&mesh), expected_bounds);
+        assert_eq!(mesh.triangles, original.triangles);
+        assert_eq!(mesh.vertices.len(), 5);
+        assert_eq!(mesh.vertices[4], unused);
+    }
+
+    let mut scaled = original.clone();
+    place(&mut scaled, 2., true, true).unwrap();
+    assert_eq!(face_bounds(&scaled), [[-2., -4., 0.], [2., 4., 12.]]);
+}
+
+#[test]
+fn placement_guards_indices_all_coordinates_and_atomic_failure() {
+    let original = accepted_indexed_mesh();
+    let mut invalid = original.clone();
+    invalid.triangles[0][0] = u32::MAX;
+    let before = invalid.clone();
+    assert!(place(&mut invalid, 2., true, true).is_err());
+    assert_eq!(invalid, before);
+
+    let mut big = original.clone();
+    big.vertices[4][0] = -1.0e9;
+    let before = big.clone();
+    assert!(place(&mut big, 1., true, true).is_err());
+    assert_eq!(big, before);
+
+    let mut loose_points = Mesh {
+        vertices: vec![[10., 20., 30.], [12., 24., 36.]],
+        triangles: vec![],
+    };
+    place(&mut loose_points, 2., true, true).unwrap();
+    assert_eq!(loose_points.vertices, [[-2., -4., 0.], [2., 4., 12.]]);
 }

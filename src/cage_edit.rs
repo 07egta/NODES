@@ -55,6 +55,37 @@ fn mid(a: V3, b: V3) -> V3 {
     [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2., (a[2] + b[2]) / 2.]
 }
 
+// egui reports the most recent pointer position and frame modifiers separately
+// from the click. A release followed by more input may differ from both.
+fn pick_click(response: &Response, fallback_add: bool) -> Option<(Pos2, bool)> {
+    if response.clicked_by(egui::PointerButton::Primary) {
+        let to_local = response.ctx.layer_transform_from_global(response.layer_id);
+        let release = response.ctx.input(|input| {
+            input.events.iter().rev().find_map(|event| match event {
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers,
+                } => {
+                    let pos = to_local.map_or(*pos, |transform| transform * *pos);
+                    response
+                        .interact_rect
+                        .contains(pos)
+                        .then_some((pos, modifiers.shift || modifiers.command || modifiers.ctrl))
+                }
+                _ => None,
+            })
+        });
+        if release.is_some() {
+            return release;
+        }
+    }
+    response
+        .interact_pointer_pos()
+        .map(|pos| (pos, fallback_add))
+}
+
 impl CageOverlay {
     fn point(&self, i: u32) -> V3 {
         let p = self.points.get(i as usize).copied().unwrap_or([0.; 3]);
@@ -185,13 +216,10 @@ impl CageOverlay {
             used = true;
         }
         if response.clicked()
-            && let Some(at) = response.interact_pointer_pos()
+            && let Some((at, add)) = pick_click(response, shift || ctrl)
         {
             match self.pick(at, view) {
-                Some(index) => events.push(CageEvent::Pick {
-                    index,
-                    add: shift || ctrl,
-                }),
+                Some(index) => events.push(CageEvent::Pick { index, add }),
                 None => events.push(CageEvent::Clear),
             }
             used = true;
@@ -612,5 +640,55 @@ impl CageEdit {
         if let Some(m) = &self.message {
             ui.colored_label(theme::error(), m);
         }
+    }
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::*;
+
+    #[test]
+    fn cage_click_uses_release_position_and_modifiers_not_later_frame_input() {
+        let a = egui::pos2(30., 35.);
+        let b = egui::pos2(85., 85.);
+        let click = |pos: Pos2, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        let ctx = egui::Context::default();
+        let mut picked = None;
+        for events in [
+            vec![],
+            vec![egui::Event::PointerMoved(a)],
+            vec![click(a, true)],
+            vec![click(a, false), egui::Event::PointerMoved(b)],
+        ] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(500., 500.),
+                    )),
+                    events,
+                    modifiers: egui::Modifiers::NONE,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let (_, response) = ui.allocate_exact_size(
+                            egui::vec2(120., 120.),
+                            egui::Sense::click_and_drag(),
+                        );
+                        if response.clicked() {
+                            picked = pick_click(&response, false);
+                        }
+                    });
+                },
+            );
+        }
+        assert_eq!(picked, Some((a, true)));
     }
 }

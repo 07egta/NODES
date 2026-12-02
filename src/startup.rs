@@ -35,9 +35,13 @@ impl GuiArgs {
                 Some("--software-rendering") => result.software = true,
                 Some("--compact-window") => result.compact = true,
                 Some("--screenshot") => {
-                    result.screenshot = Some(PathBuf::from(
-                        args.next().ok_or("--screenshot requires a path")?,
-                    ));
+                    let path = args
+                        .next()
+                        .filter(|path| {
+                            !path.is_empty() && !path.as_encoded_bytes().starts_with(b"--")
+                        })
+                        .ok_or("--screenshot requires an output path")?;
+                    result.screenshot = Some(PathBuf::from(path));
                 }
                 _ if Path::new(arg)
                     .extension()
@@ -335,6 +339,32 @@ mod tests {
         );
         assert!(GuiArgs::parse(&args(&["--screenshot"])).is_err());
         assert!(GuiArgs::parse(&args(&["--unknown"])).is_err());
+    }
+
+    #[test]
+    fn screenshot_does_not_consume_a_following_option_as_its_path() {
+        for invalid in [
+            ["--screenshot", "--software-rendering"],
+            ["--screenshot", "--compact-window"],
+            ["--screenshot", ""],
+        ] {
+            assert!(GuiArgs::parse(&args(&invalid)).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn screenshot_path_keeps_software_and_compact_options() {
+        for path in ["保存 画像.png", "./--proof.png"] {
+            let options = GuiArgs::parse(&args(&[
+                "--screenshot",
+                path,
+                "--software-rendering",
+                "--compact-window",
+            ]))
+            .unwrap();
+            assert_eq!(options.screenshot.as_deref(), Some(Path::new(path)));
+            assert!(options.software && options.compact);
+        }
     }
 
     #[test]

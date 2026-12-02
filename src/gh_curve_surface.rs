@@ -456,7 +456,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::SurfaceClosestUv => node_spec!(
             "曲面上の最近点の UV",
             "精密曲面",
-            "点に最も近い曲面上の位置を、[U, V]（0〜1）の 2 つの数値で返します。格子で当たりをつけ、細かく絞り込む近似です。",
+            "点に最も近い曲面上の位置を、[U, V]（0〜1）の 2 つの数値で返します。NURBS はノットの区間ごとに探索する近似です。",
             "surface closest point uv parameter 最近点 UV パラメータ",
             Number,
             [SURFACE, g("point", "点", DataType::Point)]
@@ -853,6 +853,16 @@ fn fit_points(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
 
 // ---------------------------------------------------------------- segment geometry
 
+/// Cross product with the subtracted product's rounding error recovered.
+fn robust_cross(a: P, b: P) -> P {
+    std::array::from_fn(|i| {
+        let j = (i + 1) % 3;
+        let k = (i + 2) % 3;
+        let q = a[k] * b[j];
+        a[j].mul_add(b[k], -q) + (-a[k]).mul_add(b[j], q)
+    })
+}
+
 /// Closest points of two segments (clamped to both segments).
 pub(crate) fn closest_segments(p1: P, q1: P, p2: P, q2: P) -> (P, P) {
     let d1 = sub(q1, p1);
@@ -878,10 +888,20 @@ pub(crate) fn closest_segments(p1: P, q1: P, p2: P, q2: P) -> (P, P) {
             let b = dot(d1, d2);
             let denom = a * e - b * b;
             let mut s1 = if denom > 1e-12 * a * e {
-                ((b * f - c * e) / denom).clamp(0., 1.)
+                (b * f - c * e) / denom
             } else {
-                0.
-            };
+                // A small Gram determinant can lose every significant bit.
+                // The perpendicular direction is still usable for shallow
+                // crossings; keep the old tie if it yields no usable square.
+                let n = robust_cross(d1, d2);
+                let n2 = dot(n, n);
+                if n2 > 0. {
+                    dot(robust_cross(d2, r), n) / n2
+                } else {
+                    0.
+                }
+            }
+            .clamp(0., 1.);
             let mut t1 = (b * s1 + f) / e;
             if t1 < 0. {
                 t1 = 0.;
@@ -1216,8 +1236,11 @@ fn coons_surface(
     grid_surface(points, count, count, 1, stop)
 }
 
-/// Nearest UV by a coarse grid followed by shrinking pattern search.
+/// Nearest normalized UV; use native knot cells when present.
 fn closest_uv(s: &Surface, target: P, stop: &dyn Fn() -> bool) -> R<(f64, f64)> {
+    if let Some([u, v]) = s.closest_nurbs_uv_cancellable(target, stop)? {
+        return Ok((u, v));
+    }
     const COARSE: usize = 24;
     let cost = |u: f64, v: f64| -> R<f64> { Ok(dist(s.evaluate(u, v)?.point, target)) };
     let (mut bu, mut bv, mut best) = (0., 0., f64::INFINITY);
@@ -1845,5 +1868,69 @@ pub fn run_list(kind: K, lists: &[&[Value]], stop: &dyn Fn() -> bool) -> R<Vec<V
             Ok(vec![grid_surface(points, count_u, count_v, degree, stop)?])
         }
         _ => Err("このノードは未対応です。".into()),
+    }
+}
+
+#[cfg(test)]
+mod shallow_segment_tests {
+    use super::*;
+
+    #[test]
+    fn shallow_straight_crossing_is_seen_by_distance_nearest_and_self_intersection() {
+        let l = 2_f64.powi(20);
+        let h = 2_f64.powi(-5);
+        let a = [0., 0., 0.];
+        let b = [l, 0., 0.];
+        let c = [0., -h, 0.];
+        let d = [l, h, 0.];
+        let mid = [l / 2., 0., 0.];
+        let curve = |points: Vec<P>| {
+            Value::Curve(Arc::new(Curve {
+                points,
+                closed: false,
+                geometry: None,
+            }))
+        };
+        let v = [curve(vec![a, b]), curve(vec![c, d])];
+        let values = v.iter().collect::<Vec<_>>();
+        let distance = run_item(K::CurveDistance, &values, &|| false).unwrap();
+        assert!(distance[0].number().unwrap() < 1e-8);
+        let nearest = run_item(K::CurveNearestPoints, &values, &|| false).unwrap();
+        assert_eq!(nearest.len(), 2);
+        assert!(
+            nearest
+                .iter()
+                .all(|v| matches!(v, Value::Point(p) if dist(*p, mid) < 1e-8))
+        );
+        let open = curve(vec![a, b, c, d]);
+        let hits = run_item(
+            K::CurveSelfIntersection,
+            &[&open, &Value::Number(h / 4.)],
+            &|| false,
+        )
+        .unwrap();
+        assert!(matches!(&hits[..], [Value::Point(p)] if dist(*p, mid) < 1e-8));
+    }
+
+    #[test]
+    fn shallow_segments_keep_skew_separation_and_exact_parallel_controls() {
+        let l = 2_f64.powi(20);
+        let h = 2_f64.powi(-5);
+        // Off-axis with a true Z gap: both planar projections cross in the middle.
+        let a = [0., 0., 0.];
+        let b = [l, l, 0.];
+        let c = [0., -h, 0.25];
+        let d = [l, l + h, 0.25];
+        for (x, y) in [closest_segments(a, b, c, d), closest_segments(b, a, d, c)] {
+            assert!(dist(x, [l / 2., l / 2., 0.]) < 1e-8);
+            assert!(dist(y, [l / 2., l / 2., 0.25]) < 1e-8);
+        }
+        // The infinite lines intersect outside both finite intervals.
+        let (x, y) = closest_segments(a, [l, 0., 0.], [0., h, 0.], [l, 2. * h, 0.]);
+        assert_eq!((x, y), (a, [0., h, 0.]));
+        let (x, y) = closest_segments(a, b, [0., 1., 0.], [l, l + 1., 0.]);
+        assert!((dist(x, y) - 0.5_f64.sqrt()).abs() < 1e-12);
+        let (x, y) = closest_segments(a, a, [1., -1., 0.], [1., 1., 0.]);
+        assert_eq!((x, y), (a, [1., 0., 0.]));
     }
 }

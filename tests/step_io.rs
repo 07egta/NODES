@@ -1,4 +1,5 @@
 use nodes::engine::Evaluator;
+use nodes::kernel_bridge::{step_import, step_import_document};
 use nodes::model::{Graph, NodeKind, Value};
 use nodes::nurbs_nodes::write_step;
 use std::fs;
@@ -61,4 +62,83 @@ fn step_graph_evaluation_leaves_legacy_destination_untouched() {
         fs::read_to_string(&destination).unwrap(),
         "invalid STEP file"
     );
+}
+
+// STEP MAPPED_ITEM placements: both placements of one solid survive.
+const MAPPED_OCCURRENCES: &str = include_str!("fixtures/step/mapped-occurrences.step");
+
+fn assert_same_mapped_geometry(text: &str) {
+    let doc = step_import_document(text, &|| false).unwrap();
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    assert_eq!(doc.tree.len(), 1);
+    assert_eq!(doc.tree[0].bodies, [0, 1]);
+    assert_eq!(doc.bodies.len(), 2);
+    assert!(doc.bodies.iter().all(|b| b.closed && b.file_faces == 6));
+    assert_eq!(doc.bodies[0].source_item, doc.bodies[1].source_item);
+
+    let bodies = step_import(text, &|| false).unwrap();
+    assert_eq!(bodies.len(), 2);
+    for (b, want) in bodies.iter().zip([[20., 30.], [55., 65.]]) {
+        let xs = b.preview().vertices.iter().map(|p| p[0]);
+        let limits = xs.fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], x| {
+            [lo.min(x), hi.max(x)]
+        });
+        assert_eq!(limits, want);
+    }
+}
+
+#[test]
+fn step_retains_both_placements_of_one_mapped_solid() {
+    assert_same_mapped_geometry(MAPPED_OCCURRENCES);
+}
+
+#[test]
+fn step_suppresses_linked_aliases_without_suppressing_mapped_occurrences() {
+    const TAIL: &str = "ENDSEC;\nEND-ISO-10303-21;";
+    const ALIASES: &str = "#20135=SHAPE_REPRESENTATION('Linked parent',(#132),#9);
+#20136=SHAPE_REPRESENTATION_RELATIONSHIP('','',#18,#20135);
+#20137=SHAPE_REPRESENTATION('Linked source',(#124),#9);
+#20138=SHAPE_REPRESENTATION_RELATIONSHIP('','',#125,#20137);";
+    // Windows checkouts may use CRLF; the fixture text must match LF line endings.
+    let mapped = MAPPED_OCCURRENCES.replace("\r\n", "\n");
+    assert!(mapped.contains(TAIL));
+    assert_same_mapped_geometry(&mapped.replace(TAIL, &format!("{ALIASES}\n{TAIL}")));
+}
+
+#[test]
+fn step_cartesian_operator_projects_direction_ratios_without_shear() {
+    const OLD: &str = "#129=AXIS2_PLACEMENT_3D('',#128,#11,#12);";
+    let mapped = MAPPED_OCCURRENCES.replace("(#13,#129,#131,#132,#133)", "(#13,#132)");
+    assert!(mapped.contains(OLD));
+    let mapped = mapped.replace(
+        OLD,
+        concat!(
+            "#20128=DIRECTION('',(1.0,0.0,1.0));\n",
+            "#129=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',#20128,$,#128,1.0,$);",
+        ),
+    );
+    let document = step_import_document(&mapped, &|| false).unwrap();
+    assert!(document.warnings.is_empty(), "{:?}", document.warnings);
+    assert_eq!(document.bodies.len(), 1);
+    assert!(document.bodies[0].closed);
+    assert_eq!(document.bodies[0].file_faces, 6);
+
+    let bodies = step_import(&mapped, &|| false).unwrap();
+    let [body] = bodies.as_slice() else {
+        panic!("expected one mapped body");
+    };
+    let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for vertex in &body.preview().vertices {
+        for axis in 0..3 {
+            low[axis] = low[axis].min(vertex[axis]);
+            high[axis] = high[axis].max(vertex[axis]);
+        }
+    }
+    assert_eq!((low, high), ([20., -10., 0.], [30., 10., 5.]));
+    let exact = solidcraft_kernel::step_import(&mapped).unwrap();
+    let [body] = exact.bodies.as_slice() else {
+        panic!("expected one native solid");
+    };
+    let volume = solidcraft_kernel::measure(&body.body).unwrap().volume;
+    assert!((volume - 1000.).abs() < 1e-6, "got {volume} mm³");
 }

@@ -168,15 +168,16 @@ pub fn parse_numeric_input(text: &str, target: Unit) -> Result<f64, String> {
         return Err("数値の式が長すぎます。".into());
     }
     // Preserve binary64 round trips and the sign bit of zero.
-    let direct = text.trim().replace('−', "-");
-    if let Ok(value) = direct.parse::<f64>() {
+    // Normalize the typographic minus for both the fast path and exponent scanning.
+    let normalized = text.replace('−', "-");
+    if let Ok(value) = normalized.trim().parse::<f64>() {
         return if value.is_finite() {
             Ok(value)
         } else {
             Err("有限の数値を入力してください。".into())
         };
     }
-    let expression = expr::parse_with_literal_units(text, |name| {
+    let expression = expr::parse_with_literal_units(&normalized, |name| {
         let unit = match name {
             "mm" => Unit::Mm,
             "cm" => Unit::Cm,
@@ -541,6 +542,22 @@ mod numeric_input_tests {
             parse_numeric_input("pi/4", Unit::Rad).unwrap(),
             std::f64::consts::FRAC_PI_4
         );
+    }
+
+    #[test]
+    fn localized_minus_is_consistent_in_numeric_expressions() {
+        for (localized, ascii, unit) in [
+            ("２−１", "2-1", Unit::Scalar),
+            ("１ｅ−３", "1e-3", Unit::Scalar),
+            ("2cm−5mm", "2cm-5mm", Unit::Mm),
+            ("sin(−30deg)", "sin(-30deg)", Unit::Scalar),
+            ("2 * 1e−3", "2 * 1e-3", Unit::Scalar),
+            ("1e−3m", "1e-3m", Unit::Mm),
+        ] {
+            let result = parse_numeric_input(localized, unit);
+            assert_eq!(result, parse_numeric_input(ascii, unit), "{localized}");
+            assert!(result.is_ok(), "{localized}");
+        }
     }
 
     #[test]

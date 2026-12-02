@@ -302,8 +302,6 @@ struct Reader {
     /// later instance is only placed (orienting meshes the whole part).
     oriented: HashMap<u64, Arc<parallel::Part>>,
     used_items: HashSet<u64>,
-    /// Items already instanced for the product being read.
-    node_items: HashSet<u64>,
     /// Occurrences and mapped representations visited so far.
     visits: usize,
     /// Items whose meshing was checked.
@@ -346,7 +344,6 @@ impl Reader {
             uses: HashMap::new(),
             oriented: HashMap::new(),
             used_items: HashSet::new(),
-            node_items: HashSet::new(),
             visits: 0,
             unmeshed_checked: HashSet::new(),
             bodies: Vec::new(),
@@ -625,10 +622,10 @@ impl Reader {
         if matches!(e.name(), "CARTESIAN_TRANSFORMATION_OPERATOR_3D" | "CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM") {
             let p = e.params();
             let o = geom::point(&cx, p.get(4).and_then(Param::as_ref_id).ok_or("transformation without origin")?)?;
-            let direction = |i: usize, fallback: mt::Vector3| -> R<mt::Vector3> {
+            let direction = |i: usize| -> R<Option<mt::Vector3>> {
                 match p.get(i) {
-                    None | Some(Param::Null) => Ok(fallback),
-                    Some(Param::Ref(id)) => geom::direction(&cx, *id),
+                    None | Some(Param::Null) => Ok(None),
+                    Some(Param::Ref(id)) => geom::direction(&cx, *id).map(Some),
                     _ => Err("invalid transformation direction".into()),
                 }
             };
@@ -640,12 +637,8 @@ impl Reader {
             };
             let sx = scale(5, 1.0)?;
             let (sy, sz) = (scale(7, sx)?, scale(8, sx)?);
-            let m = mt::Matrix4::from_cols(
-                (direction(2, mt::Vector3::unit_x())? * sx).extend(0.0),
-                (direction(3, mt::Vector3::unit_y())? * sy).extend(0.0),
-                (direction(6, mt::Vector3::unit_z())? * sz).extend(0.0),
-                o.to_homogeneous(),
-            );
+            let (x, y, z) = geom::transformation_basis(direction(2)?, direction(3)?, direction(6)?)?;
+            let m = mt::Matrix4::from_cols((x * sx).extend(0.0), (y * sy).extend(0.0), (z * sz).extend(0.0), o.to_homogeneous());
             if !to_array(&m).iter().flatten().all(|x| x.is_finite()) {
                 return Err("invalid transformation scale".into());
             }
@@ -694,7 +687,18 @@ impl Reader {
     }
 
     /// Bodies of a representation's items (following mapped items), placed by `m`.
-    fn rep_bodies(&mut self, rep: u64, m: &mt::Matrix4, path: &[String], product: &str, instance: Option<&str>, out: &mut Vec<usize>, depth: usize) {
+    /// `seen` suppresses aliases across linked representations of this occurrence only.
+    fn rep_bodies(
+        &mut self,
+        rep: u64,
+        m: &mt::Matrix4,
+        path: &[String],
+        product: &str,
+        instance: Option<&str>,
+        out: &mut Vec<usize>,
+        depth: usize,
+        seen: &mut HashSet<u64>,
+    ) {
         if depth > MAX_ASSEMBLY_DEPTH {
             self.warn("mapped items nested too deeply");
             return;
@@ -732,7 +736,7 @@ impl Reader {
                     self.batches.push(Batch { m: *m, path: path.to_vec(), product: product.to_string(), instance: instance.map(str::to_string) });
                     for item in batch {
                         self.used_items.insert(item);
-                        if !self.node_items.insert(item) {
+                        if !seen.insert(item) {
                             continue;
                         }
                         if self.bodies_so_far() >= MAX_BODIES {
@@ -742,10 +746,19 @@ impl Reader {
                         // The node lists the planned solid; it becomes a body index once converted.
                         out.push(self.plan.len());
                         self.plan.push(Planned { item, units: u, batch: id });
-                        *self.uses.entry(item).or_default() += 1;
+                        let uses = self.uses.entry(item).or_default();
+                        *uses += 1;
+                        // The indexing pass only visits each representation once per product;
+                        // planning knows if multiple mapped occurrences actually use this part.
+                        if *uses == 2 {
+                            self.once.remove(&item);
+                        }
                     }
                 }
                 "MAPPED_ITEM" => {
+                    if !seen.insert(item) {
+                        continue;
+                    }
                     let p = e.params();
                     let (Some(map), Some(target)) = (p.get(1).and_then(Param::as_ref_id), p.get(2).and_then(Param::as_ref_id)) else {
                         self.warn(format!("mapped item #{item}: missing map or target"));
@@ -769,8 +782,11 @@ impl Reader {
                     match (self.placement_matrix(target, u), self.placement_matrix(origin, mu)) {
                         (Ok(t), Ok(o)) => {
                             let mm = mat_mul(m, &mat_mul(&t, &rigid_inverse(&o)));
+                            // A distinct MAPPED_ITEM is a distinct placement, even when it
+                            // reuses the same source representation and solid identifiers.
+                            let mut mapped_seen = HashSet::new();
                             for r in self.rep_closure(&[mapped]) {
-                                self.rep_bodies(r, &mm, path, product, instance, out, depth + 1);
+                                self.rep_bodies(r, &mm, path, product, instance, out, depth + 1, &mut mapped_seen);
                             }
                         }
                         (Err(e), _) | (_, Err(e)) => self.warn(format!("mapped item #{item}: {e}")),
@@ -1019,9 +1035,9 @@ impl Reader {
         let own = self.pd_reps.get(&pd).cloned().unwrap_or_default();
         let reps = self.rep_closure(&own);
         let mut bodies = Vec::new();
-        self.node_items.clear();
+        let mut seen = HashSet::new();
         for r in &reps {
-            self.rep_bodies(*r, &world, &path, &name, instance, &mut bodies, 0);
+            self.rep_bodies(*r, &world, &path, &name, instance, &mut bodies, 0, &mut seen);
         }
         node.bodies = bodies;
         for nauo in self.children.get(&pd).cloned().unwrap_or_default() {
@@ -1320,10 +1336,10 @@ impl StepReading {
         loose.dedup();
         if !loose.is_empty() {
             let mut bodies = Vec::new();
-            rd.node_items = rd.used_items.clone();
+            let mut seen = rd.used_items.clone();
             rd.visits = 0;
             for r in loose {
-                rd.rep_bodies(r, &identity, &[], "Import", None, &mut bodies, 0);
+                rd.rep_bodies(r, &identity, &[], "Import", None, &mut bodies, 0, &mut seen);
             }
             tree.push(StepNode { name: "Import".into(), transform: to_array(&identity), bodies, children: Vec::new() });
         }

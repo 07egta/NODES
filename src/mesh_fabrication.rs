@@ -237,23 +237,29 @@ pub(crate) fn audit_topology(
 }
 pub fn area_center(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<(f64, P), String> {
     raw_check(m, stop)?;
-    let origin = m.vertices.first().copied().unwrap_or([0.; 3]);
+    let mut origin = None;
     let (mut area, mut moment) = (0., [0.; 3]);
     for (i, t) in m.triangles.iter().enumerate() {
         tick(i, stop)?;
-        let [a, b, c] = t.map(|v| sub(m.vertices[v as usize], origin));
+        let [a, b, c] = t.map(|v| m.vertices[v as usize]);
+        // Form the edges from the face itself. Subtracting a distant mesh-wide
+        // centroid anchor first can erase a short edge before taking the cross.
         let w = 0.5 * length(cross(sub(b, a), sub(c, a)));
-        area += w;
-        moment = add(moment, mul(add(add(a, b), c), w / 3.));
+        if w > 0. {
+            let base = *origin.get_or_insert(a);
+            area += w;
+            moment = add(
+                moment,
+                mul(add(add(sub(a, base), sub(b, base)), sub(c, base)), w / 3.),
+            );
+        }
     }
-    Ok((
-        area,
-        if area > 0. {
-            add(origin, mul(moment, 1. / area))
-        } else {
-            origin
-        },
-    ))
+    // The first measured face supplies the anchor, not a stray unused vertex.
+    let center = origin.map_or_else(
+        || m.vertices.first().copied().unwrap_or([0.; 3]),
+        |base| add(base, mul(moment, 1. / area)),
+    );
+    Ok((area, center))
 }
 /// Oriented surface integral. Rejects open/non-manifold/inconsistent topology;
 /// intersecting or incorrectly nested shells can still give misleading results.
@@ -262,10 +268,19 @@ pub fn signed_volume(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<f64, String> {
     if m.triangles.is_empty() || !r.closed_oriented() {
         return Err("体積には閉じた一貫したメッシュが必要です。".into());
     }
-    let origin = m.vertices[0];
+    // A shared world origin produces cancellation between distant shells, and
+    // an unused vertex must not choose the origin. After the manifold audit,
+    // vertex-connected components and surface shells are the same here.
+    let mut shells: Vec<usize> = (0..m.vertices.len()).collect();
+    for (i, &[a, b, c]) in m.triangles.iter().enumerate() {
+        tick(i, stop)?;
+        union(&mut shells, a as usize, b as usize);
+        union(&mut shells, a as usize, c as usize);
+    }
     let (mut sum, mut correction) = (0., 0.);
     for (i, t) in m.triangles.iter().enumerate() {
         tick(i, stop)?;
+        let origin = m.vertices[root(&mut shells, t[0] as usize)];
         let [a, b, c] = t.map(|v| sub(m.vertices[v as usize], origin));
         let x = dot(a, cross(b, c)) / 6. - correction;
         let next = sum + x;
@@ -1014,6 +1029,89 @@ pub fn run_item(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn area_and_center_ignore_an_unreferenced_vertex() {
+        let h = 2_f64.powi(-11) + 2_f64.powi(-25);
+        let a = [0., 0., 0.];
+        let b = [25., 0., 0.];
+        let c = [0., h, 0.];
+        let near = Mesh {
+            vertices: vec![a, b, c],
+            triangles: vec![[0, 1, 2]],
+        };
+        let with_stray = Mesh {
+            vertices: vec![[1e9, 1e9, 1e9], a, b, c],
+            triangles: vec![[1, 2, 3]],
+        };
+        let (area, center) = area_center(&near, &no).unwrap();
+        assert_eq!(area, 25. * h / 2.);
+        assert!((center[0] - 25. / 3.).abs() < 1e-14);
+        assert!((center[1] - h / 3.).abs() < 1e-18);
+        assert_eq!(center[2], 0.);
+        assert_eq!(area_center(&with_stray, &no).unwrap(), (area, center));
+    }
+
+    #[test]
+    fn a_distant_measured_face_does_not_round_a_short_local_edge() {
+        let h = 2_f64.powi(-11) + 2_f64.powi(-25);
+        let far = 1e9;
+        let mut mesh = Mesh {
+            vertices: vec![
+                [far, far, 0.],
+                [far - 1., far, 0.],
+                [far, far - 1., 0.],
+                [0., 0., 0.],
+                [25., 0., 0.],
+                [0., h, 0.],
+            ],
+            triangles: vec![[0, 1, 2], [3, 4, 5]],
+        };
+        let w = 25. * h / 2.;
+        let (area, center) = area_center(&mesh, &no).unwrap();
+        assert_eq!(area, 0.5 + w);
+        let far_center = far - 1. / 3.;
+        let expected = [
+            (far_center * 0.5 + (25. / 3.) * w) / area,
+            (far_center * 0.5 + (h / 3.) * w) / area,
+            0.,
+        ];
+        mesh.triangles.reverse();
+        let (reversed_area, reversed_center) = area_center(&mesh, &no).unwrap();
+        assert_eq!(reversed_area, area);
+        for ([a, b], want) in center
+            .into_iter()
+            .zip(reversed_center)
+            .map(|(a, b)| [a, b])
+            .zip(expected)
+        {
+            assert!((a - want).abs() < 1e-6 && (b - want).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn area_keeps_empty_degenerate_and_validation_controls() {
+        let p = [5., 7., 9.];
+        let m = Mesh {
+            vertices: vec![p, [3., 0., 0.], [2., 0., 0.], [1., 0., 0.]],
+            triangles: vec![[1, 3, 2]],
+        };
+        assert_eq!(area_center(&m, &no).unwrap(), (0., p));
+        assert_eq!(area_center(&Mesh::default(), &no).unwrap(), (0., [0.; 3]));
+        assert!(area_center(&m, &|| true).is_err());
+
+        let broken = Mesh {
+            triangles: vec![[1, 3, 4]],
+            ..m
+        };
+        assert!(area_center(&broken, &no).is_err());
+        let invalid = Mesh {
+            vertices: vec![[f64::NAN, 0., 0.]],
+            triangles: vec![],
+        };
+        assert!(area_center(&invalid, &no).is_err());
+    }
+
     fn tetra() -> Mesh {
         Mesh {
             vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],

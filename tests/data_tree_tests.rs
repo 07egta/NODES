@@ -3,8 +3,9 @@
 use nodes::data_tree as dt;
 use nodes::data_tree::{ItemMatches, MATCH_PARAM, MatchMode, PORT_PREFIX, Slot};
 use nodes::engine::Evaluator;
-use nodes::model::{Graph, MAX_ITEMS, NodeKind, Tree, Value};
-use nodes::persistence::{self, History, Project};
+use nodes::gh_sets::run_list;
+use nodes::model::{Graph, MAX_ITEMS, NodeId, NodeKind, Tree, Value};
+use nodes::persistence::{self, History, Project, decode_project};
 
 fn numbers(branches: &[(&[u32], &[f64])]) -> Tree {
     Tree {
@@ -531,4 +532,201 @@ fn sets_and_tree_nodes_run_through_the_graph() {
         .params
         .insert("side".into(), 1.);
     assert_eq!(eval(&graph, dispatch), numbers(&[(&[0], &[1., 3.])]));
+}
+
+fn baked_number(graph: &mut Graph, tree: &Tree) -> NodeId {
+    let id = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    graph.bake_node(id, tree).unwrap();
+    id
+}
+
+fn wire_add(graph: &mut Graph, a: NodeId, b: NodeId, mode: Option<f64>) -> NodeId {
+    let id = graph.add(NodeKind::Add, [0., 0.]).unwrap();
+    for (key, source) in [("a", a), ("b", b)] {
+        graph.connect(source, id, key).unwrap();
+    }
+    if let Some(mode) = mode {
+        graph
+            .node_mut(id)
+            .unwrap()
+            .params
+            .insert(MATCH_PARAM.into(), mode);
+    }
+    id
+}
+
+#[test]
+fn ordinal_and_legacy_keep_distinct_branch_contracts_after_reload() {
+    let mut graph = Graph::default();
+    let a = baked_number(
+        &mut graph,
+        &numbers(&[(&[2], &[1., 2.]), (&[3, 4], &[]), (&[8, 0], &[3.])]),
+    );
+    let b = baked_number(&mut graph, &numbers(&[(&[0], &[10.]), (&[9], &[20., 30.])]));
+    let legacy = wire_add(&mut graph, a, b, None);
+    let ordinal = wire_add(&mut graph, a, b, Some(0.));
+    let cross = wire_add(&mut graph, a, b, Some(2.));
+
+    let bytes = serde_json::to_vec(&Project::new("ordinal path semantics", graph)).unwrap();
+    let loaded = persistence::decode_project(&bytes).unwrap();
+    assert!(
+        !loaded
+            .graph
+            .node(legacy)
+            .unwrap()
+            .params
+            .contains_key(MATCH_PARAM)
+    );
+    let result = Evaluator::default().evaluate(&loaded.graph, &|| false);
+
+    assert_eq!(
+        result.outputs[&legacy],
+        Ok(numbers(&[
+            (&[0], &[]),
+            (&[2], &[]),
+            (&[3, 4], &[]),
+            (&[8, 0], &[]),
+            (&[9], &[])
+        ])),
+    );
+    for id in [ordinal, cross] {
+        assert_eq!(
+            result.outputs[&id],
+            Ok(numbers(&[
+                (&[2], &[11., 12.]),
+                (&[3, 4], &[]),
+                (&[8, 0], &[23., 33.])
+            ])),
+        );
+    }
+}
+
+#[test]
+fn ordinal_cross_budget_error_does_not_return_partial_tree() {
+    let mut graph = Graph::default();
+    let vals = vec![1.; 129]; // 129² > MAX_ITEMS; neither input individually exceeds it.
+    let tree = numbers(&[(&[2], &[1.]), (&[3], &vals)]);
+    let a = baked_number(&mut graph, &tree);
+    let b = baked_number(&mut graph, &tree);
+    let cross = wire_add(&mut graph, a, b, Some(2.));
+    let result = Evaluator::default().evaluate(&graph, &|| false);
+    assert!(!result.cancelled);
+    assert_eq!(
+        result.outputs[&cross].as_ref().unwrap_err(),
+        "枝 {3}: データ照合の件数が上限を超えました。"
+    );
+}
+
+#[test]
+fn cancellation_discards_ordinal_output_and_can_resume_with_the_same_evaluator() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut graph = Graph::default();
+    let input = vec![1.; 64];
+    let tree = numbers(&[(&[2], &[1.]), (&[3], &input)]);
+    let a = baked_number(&mut graph, &tree);
+    let b = baked_number(&mut graph, &tree);
+    let cross = wire_add(&mut graph, a, b, Some(2.));
+    let checks = AtomicUsize::new(0);
+    let mut evaluator = Evaluator::default();
+    let cancelled = evaluator.evaluate(&graph, &|| checks.fetch_add(1, Ordering::Relaxed) >= 800);
+    assert!(cancelled.cancelled);
+    assert!(!cancelled.outputs.contains_key(&cross));
+    assert!(cancelled.outputs[&a].is_ok() && cancelled.outputs[&b].is_ok());
+
+    let resumed = evaluator.evaluate(&graph, &|| false);
+    assert!(!resumed.cancelled);
+    let output = resumed.outputs[&cross].as_ref().unwrap();
+    assert_eq!(output.branches[&vec![2]], vec![Value::Number(2.)]);
+    assert_eq!(output.branches[&vec![3]], vec![Value::Number(2.); 64 * 64]);
+}
+
+fn bake(graph: &mut Graph, tree: Tree) -> NodeId {
+    let id = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+    graph.bake_node(id, &tree).unwrap();
+    id
+}
+
+#[test]
+fn nearest_nodes_preserve_type_paths_and_stable_ties_after_native_reload() {
+    let far_tiny = Value::Point([4e-200, 0., 0.]);
+    let near_tiny = Value::Point([1e-200, 2e-200, 0.]);
+    let far_number = Value::Number(1.6e308);
+    let near_number = Value::Number(9e307);
+    let first_tie = Value::Point([-2., 0., 0.]);
+    let targets = Tree {
+        branches: [
+            (vec![2, 0], vec![Value::Point([0.; 3])]),
+            (vec![4], vec![Value::Number(-1e308)]),
+            (vec![8, 9], vec![Value::Point([0.; 3])]),
+            (vec![11, 1, 1], vec![]),
+        ]
+        .into(),
+    };
+    let inputs = Tree {
+        branches: [
+            (vec![2, 0], vec![far_tiny, near_tiny.clone()]),
+            (vec![4], vec![far_number, near_number.clone()]),
+            (
+                vec![8, 9],
+                vec![first_tie.clone(), Value::Point([2., 0., 0.])],
+            ),
+            (vec![11, 1, 1], vec![Value::Number(0.)]),
+        ]
+        .into(),
+    };
+    let mut graph = Graph::default();
+    let list = bake(&mut graph, inputs);
+    let target = bake(&mut graph, targets);
+    let mut make = |kind| {
+        let id = graph.add(kind, [0.; 2]).unwrap();
+        graph.connect(list, id, "list").unwrap();
+        graph.connect(target, id, "targets").unwrap();
+        id
+    };
+    let nearest = make(NodeKind::SetClosestMember);
+    let index = make(NodeKind::SetClosestIndex);
+
+    let persisted = serde_json::to_vec(&Project::new("nearest tree branches", graph)).unwrap();
+    let graph = decode_project(&persisted).unwrap().graph;
+    let result = Evaluator::default().evaluate(&graph, &|| false);
+    assert_eq!(
+        result.outputs[&index].as_ref().unwrap().branches,
+        [
+            (vec![2, 0], vec![Value::Number(1.)]),
+            (vec![4], vec![Value::Number(1.)]),
+            (vec![8, 9], vec![Value::Number(0.)]),
+            (vec![11, 1, 1], vec![]),
+        ]
+        .into()
+    );
+    assert_eq!(
+        result.outputs[&nearest].as_ref().unwrap().branches,
+        [
+            (vec![2, 0], vec![near_tiny]),
+            (vec![4], vec![near_number]),
+            (vec![8, 9], vec![first_tie]),
+            (vec![11, 1, 1], vec![]),
+        ]
+        .into()
+    );
+}
+
+#[test]
+fn direct_nearest_computes_order_when_all_3d_distances_exceed_f64_max() {
+    // The public branch adapter accepts all finite points; the actual graph's
+    // checked payloads have a smaller coordinate limit.
+    let max = f64::MAX;
+    let target = vec![Value::Point([-max; 3])];
+    let far = Value::Point([max; 3]);
+    let nearer = Value::Point([0.; 3]);
+    let set = vec![far, nearer.clone()];
+    assert_eq!(
+        run_list(NodeKind::SetClosestIndex, &[&set, &target], &|| false),
+        Ok(vec![Value::Number(1.)])
+    );
+    assert_eq!(
+        run_list(NodeKind::SetClosestMember, &[&set, &target], &|| false),
+        Ok(vec![nearer])
+    );
 }

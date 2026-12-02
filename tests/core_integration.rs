@@ -582,3 +582,242 @@ fn graphs_without_fixed_nodes_are_written_without_the_new_field() {
     let json = serde_json::to_string(&graph).unwrap();
     assert!(!json.contains("baked"));
 }
+
+fn remote_pair(value: f64) -> (Graph, NodeId, NodeId, NodeId) {
+    let mut graph = Graph::default();
+    let source = add(&mut graph, NodeKind::Number);
+    graph
+        .node_mut(source)
+        .unwrap()
+        .params
+        .insert("value".into(), value);
+    let send = add(&mut graph, NodeKind::RemoteSend);
+    graph.node_mut(send).unwrap().script = "x".into();
+    graph.connect(source, send, "value").unwrap();
+    let receive = add(&mut graph, NodeKind::RemoteReceive);
+    graph.node_mut(receive).unwrap().script = "x".into();
+    (graph, source, send, receive)
+}
+
+#[test]
+fn remote_receiver_reads_its_sender_without_a_wire_and_runs_after_the_sender_input() {
+    let (mut graph, source, _send, receive) = remote_pair(5.);
+    graph.nodes.reverse();
+    let order = graph.topological_order().unwrap();
+    let at = |id| order.iter().position(|&n| n == id).unwrap();
+    assert!(at(source) < at(receive));
+    let ev = Evaluator::default().evaluate(&graph, &|| false);
+    assert_eq!(number(&ev, receive), 5.);
+}
+
+#[test]
+fn remote_cache_follows_the_sender_value_and_the_names() {
+    let (mut graph, source, send, receive) = remote_pair(5.);
+    let mut evaluator = Evaluator::default();
+    assert_eq!(number(&evaluator.evaluate(&graph, &|| false), receive), 5.);
+    let again = evaluator.evaluate(&graph, &|| false);
+    assert_eq!((again.computed, again.cached), (0, 3));
+    graph
+        .node_mut(source)
+        .unwrap()
+        .params
+        .insert("value".into(), 9.);
+    let ev = evaluator.evaluate(&graph, &|| false);
+    assert_eq!(number(&ev, receive), 9.);
+    graph.node_mut(send).unwrap().script = "y".into();
+    let ev = evaluator.evaluate(&graph, &|| false);
+    assert!(ev.outputs[&receive].is_err());
+}
+
+#[test]
+fn remote_names_need_exactly_one_sender_and_cycles_are_refused() {
+    let (mut graph, source, send, receive) = remote_pair(1.);
+    graph.node_mut(send).unwrap().script = "other".into();
+    let ev = Evaluator::default().evaluate(&graph, &|| false);
+    let err = ev.outputs[&receive].as_ref().unwrap_err();
+    assert!(
+        err.contains("送信名「x」の無線送信ノードがありません"),
+        "{err}"
+    );
+
+    graph.node_mut(send).unwrap().script = "x".into();
+    let dup = add(&mut graph, NodeKind::RemoteSend);
+    graph.node_mut(dup).unwrap().script = "x".into();
+    graph.connect(source, dup, "value").unwrap();
+    let ev = Evaluator::default().evaluate(&graph, &|| false);
+    assert!(
+        ev.outputs[&receive]
+            .as_ref()
+            .unwrap_err()
+            .contains("2個あります")
+    );
+    assert!(
+        ev.outputs[&send]
+            .as_ref()
+            .unwrap_err()
+            .contains("2個あります")
+    );
+    graph.remove(dup);
+
+    // Receiver -> Add -> sender input: the hidden edge closes a loop.
+    let add_node = add(&mut graph, NodeKind::Add);
+    graph.connect(receive, add_node, "a").unwrap();
+    graph
+        .node_mut(send)
+        .unwrap()
+        .inputs
+        .insert("value".into(), add_node);
+    assert!(graph.topological_order().is_err());
+    let ev = Evaluator::default().evaluate(&graph, &|| false);
+    assert!(ev.outputs.values().all(Result::is_err));
+}
+
+#[test]
+fn a_disabled_sender_gives_its_receivers_an_empty_value() {
+    let (mut graph, _source, send, receive) = remote_pair(3.);
+    graph.node_mut(send).unwrap().off = true;
+    let ev = Evaluator::default().evaluate(&graph, &|| false);
+    assert!(ev.outputs[&receive].as_ref().unwrap().branches.is_empty());
+}
+
+fn remote_bake_pair() -> (Graph, NodeId, NodeId, NodeId) {
+    let mut graph = Graph::default();
+    let number = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+    graph
+        .node_mut(number)
+        .unwrap()
+        .params
+        .insert("value".into(), 5.);
+    let send = graph.add(NodeKind::RemoteSend, [0.; 2]).unwrap();
+    let recv = graph.add(NodeKind::RemoteReceive, [0.; 2]).unwrap();
+    for node in [send, recv] {
+        graph.node_mut(node).unwrap().script = "slot-a".into();
+    }
+    graph.connect(number, send, "value").unwrap();
+    let baseline = Evaluator::default().evaluate(&graph, &|| false);
+    assert_eq!(baseline.outputs[&recv], Ok(remote_scalar(5.)));
+    (graph, number, send, recv)
+}
+
+fn remote_scalar(n: f64) -> Tree {
+    Tree::single(Value::Number(n))
+}
+
+fn remote_reload(graph: Graph) -> Graph {
+    let bytes = serde_json::to_vec(&Project::new("Remote Bake repro", graph)).unwrap();
+    persistence::decode_project(&bytes).unwrap().graph
+}
+
+#[test]
+fn baked_receive_uses_frozen_value_after_save_reload_and_then_resumes() {
+    let (mut graph, source, _send, recv) = remote_bake_pair();
+    let mut evaluator = Evaluator::default();
+    assert_eq!(
+        evaluator.evaluate(&graph, &|| false).outputs[&recv],
+        Ok(remote_scalar(5.))
+    );
+
+    graph.bake_node(recv, &remote_scalar(41.)).unwrap();
+    let mut graph = remote_reload(graph);
+    graph
+        .node_mut(source)
+        .unwrap()
+        .params
+        .insert("value".into(), 7.);
+    assert_eq!(
+        evaluator.evaluate(&graph, &|| false).outputs[&recv],
+        Ok(remote_scalar(41.))
+    );
+
+    graph.unbake_node(recv).unwrap();
+    assert_eq!(
+        evaluator.evaluate(&graph, &|| false).outputs[&recv],
+        Ok(remote_scalar(7.))
+    );
+}
+
+#[test]
+fn baked_send_publishes_stored_tree_until_unfixed_with_no_stale_cache() {
+    let (mut graph, source, send, recv) = remote_bake_pair();
+    let mut evaluator = Evaluator::default();
+    assert_eq!(
+        evaluator.evaluate(&graph, &|| false).outputs[&recv],
+        Ok(remote_scalar(5.))
+    );
+    let frozen = Tree {
+        branches: [
+            (vec![2, 4], vec![Value::Number(19.), Value::Number(-0.)]),
+            (vec![8], vec![]),
+        ]
+        .into(),
+    };
+    graph.bake_node(send, &frozen).unwrap();
+    graph = remote_reload(graph);
+    assert!(!graph.node(send).unwrap().inputs.contains_key("value"));
+
+    let fixed = evaluator.evaluate(&graph, &|| false);
+    for id in [send, recv] {
+        assert_eq!(fixed.outputs[&id], Ok(frozen.clone()));
+        let values = &fixed.outputs[&id].as_ref().unwrap().branches[&vec![2, 4]];
+        assert!(values[1].number().unwrap().is_sign_negative());
+    }
+    graph
+        .node_mut(source)
+        .unwrap()
+        .params
+        .insert("value".into(), 9.);
+    let edited = evaluator.evaluate(&graph, &|| false);
+    assert!(edited.node_timings[&recv].cached);
+    assert_eq!(edited.outputs[&recv], Ok(frozen));
+
+    graph.unbake_node(send).unwrap();
+    let live = evaluator.evaluate(&graph, &|| false);
+    for id in [send, recv] {
+        assert_eq!(live.outputs[&id], Ok(remote_scalar(9.)));
+    }
+    assert!(!live.node_timings[&recv].cached);
+}
+
+#[test]
+fn fixed_receiver_breaks_hidden_cycle_but_unbake_rolls_back_real_cycle() {
+    let (mut graph, _source, send, recv) = remote_bake_pair();
+    assert!(graph.connect(recv, send, "value").is_err());
+
+    graph.bake_node(recv, &remote_scalar(41.)).unwrap();
+    graph.connect(recv, send, "value").unwrap();
+    let mut graph = remote_reload(graph);
+    assert_eq!(
+        Evaluator::default().evaluate(&graph, &|| false).outputs[&send],
+        Ok(remote_scalar(41.))
+    );
+
+    let snapshot = graph.clone();
+    assert!(graph.unbake_node(recv).is_err());
+    assert_eq!(graph, snapshot);
+    let result = Evaluator::default().evaluate(&graph, &|| false);
+    for id in [send, recv] {
+        assert_eq!(result.outputs[&id], Ok(remote_scalar(41.)));
+    }
+}
+
+#[test]
+fn disabling_and_reenabling_a_fixed_sender_invalidates_receiver_cache() {
+    let (mut graph, _source, send, recv) = remote_bake_pair();
+    graph.bake_node(send, &remote_scalar(19.)).unwrap();
+    let mut evaluator = Evaluator::default();
+    assert_eq!(
+        evaluator.evaluate(&graph, &|| false).outputs[&recv],
+        Ok(remote_scalar(19.))
+    );
+
+    graph.node_mut(send).unwrap().off = true;
+    assert_eq!(
+        evaluator.evaluate(&graph, &|| false).outputs[&recv],
+        Ok(Tree::default())
+    );
+    graph.node_mut(send).unwrap().off = false;
+    assert_eq!(
+        evaluator.evaluate(&graph, &|| false).outputs[&recv],
+        Ok(remote_scalar(19.))
+    );
+}
