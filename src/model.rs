@@ -1017,6 +1017,9 @@ pub enum NodeKind {
     SurfacePrincipalLines,
     SurfaceNormalCurvature,
     SurfaceUvCondition,
+    // SubD primitives (stage 1 of the SolidCraft Forms import), appended.
+    SubdPlaneCage,
+    SubdQuadballCage,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1526,6 +1529,8 @@ impl NodeKind {
             Self::ExactDraftAnalysis,
             Self::ExactDiagnose,
             Self::SubdTsplinePatch,
+            Self::SubdPlaneCage,
+            Self::SubdQuadballCage,
             Self::ExactThicken,
             Self::SpurGearProfile,
             Self::MeshBoundaryLoops,
