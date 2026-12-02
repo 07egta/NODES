@@ -316,3 +316,9 @@
 - [#668](https://github.com/07egta/NODES/pull/668): 正規化位置の修正だけでは、正しく挿入したノットでも短い区間の丸めで解析的ねじれを拒否する例が残った。単一内部ノットの等重み三次に限り、ノットの再挿入が制御点をビット単位で再現する場合だけ、元の曲線の導関数で判定する修正を用意。独立したRustテスト17件成功。6つのノット区間で正逆3,060点を解析式と比較し、微小な折れの510例はすべて拒否。修正済み配布物とホストCIは未検証。
 - [#720 現行Linux候補](https://github.com/07egta/NODES/actions/runs/46871344630/artifacts/15600371117) `a9c269bfa87f4dacd81bfa548443f2a00b86191a` と main `23c775fd6993d68af7fdb7af6054f7a0e8467e61` の同一4グラフを評価。65,536 mm離れた2殻のネイティブ重心誤差が 0.000559 mm から 0.0000000512 mm に低下。連結形状の計測値は変更なし、全4件のSTLは候補とmainで同一。各16対のLinux計測でBoolean速度の明確な改善は未確認。Windows確認待ち、未統合。
 - [#504](https://github.com/07egta/NODES/pull/504) 後の [#470](https://github.com/07egta/NODES/pull/470) を読み取り検証。合成で同じテストが重複せず、現行候補の保存テスト前半も保持された。#504の統合後に実際のmainで再確認する。
+
+### 21:19 JST: 現行 Windows 配布物と SolidCraft Form の移植
+
+- main `23c775fd6993d68af7fdb7af6054f7a0e8467e61` の [Windows x64 ZIP](https://github.com/07egta/NODES/actions/runs/46869555856/artifacts/15602617485) を検証。Windows 1,719件・Linux 1,723件成功、両方失敗0件。Windows ZIPのチェックサムと1,019ファイルの一覧を照合。Windows実機GUIは未検証で、下記のForm機能はこのZIPに未収録。
+- SolidCraft `ca720fa791dbd50fbadcda6916574ae11872b529` の [Forms辺ループ実装](https://github.com/tangency-labs/solidcraft/blob/ca720fa791dbd50fbadcda6916574ae11872b529/crates/ui-egui/src/forms_prototype/selection.rs#L110-L148) をMITの条件でNODESの既存ケージ編集に移植。形や保存形式は変更せず、選んだ辺から曖昧な分岐までを選択。ライセンス原本・出典を保存。局所テスト4件成功、78辺の選択結果が元実装と一致。本体確認中、未統合。
+- [#668](https://github.com/07egta/NODES/pull/668) 現行候補 `2bb9c5316dacc6bad4b83779e224a13394ca0c79` を同じドラフトへ保存。独立レビューで、直線をノット挿入した場合に微小な丸め誤差で有限のねじれを返す例が見つかった。曲率を判定できない場合に拒否する別修正は独立局所18件成功。現行候補自体は未解決のため、統合しない。
