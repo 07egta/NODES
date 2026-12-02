@@ -1090,8 +1090,164 @@ impl CurveGeometry {
             let whole = self.gauss(w[0], w[1], &mut work)?;
             self.refine([w[0], w[1]], whole, 0, &mut work, &mut table, cancel)?;
         }
+        stopped(cancel)?;
+        if self
+            .as_nurbs()
+            .is_some_and(|n| Self::below_clamped_endpoint_chord(n, self.interval, table.total))
+        {
+            return Err("弧長の推定値が始点と終点の距離より短く、精度を確認できません。".into());
+        }
+        if self.as_nurbs().is_some_and(|n| {
+            Self::below_weighted_quadratic_two_chords(n, self.interval, table.total)
+        }) {
+            return Err("弧長の推定値が途中の点を通る距離より短く、精度を確認できません。".into());
+        }
         Ok(table)
     }
+
+    /// An internal point is a second chord witness, not an arc estimate.
+    /// Return false if the directed arithmetic cannot settle the inequality.
+    fn below_weighted_quadratic_two_chords(
+        n: &NurbsCurve,
+        interval: [f64; 2],
+        estimate: f64,
+    ) -> bool {
+        let [lo, hi] = n.domain();
+        if n.periodic
+            || n.degree != 2
+            || n.h.len() != 3
+            || n.knots != [lo, lo, lo, hi, hi, hi]
+            || interval[0].min(interval[1]) != lo
+            || interval[0].max(interval[1]) != hi
+            || n.h[0][3].min(n.h[2][3]) > 1e-6
+            || !estimate.is_finite()
+            || estimate < 0.
+        {
+            return false;
+        }
+        type Bound = [f64; 2];
+        fn out(lo: f64, hi: f64) -> Option<Bound> {
+            let q = [lo.next_down(), hi.next_up()];
+            (lo <= hi && q.into_iter().all(f64::is_finite)).then_some(q)
+        }
+        fn positive_ratio(n: Bound, w: Bound) -> Option<Bound> {
+            if w[0] <= 0. {
+                return None;
+            }
+            let q = [n[0] / w[0], n[0] / w[1], n[1] / w[0], n[1] / w[1]];
+            if !q.into_iter().all(f64::is_finite) {
+                return None;
+            }
+            out(
+                q.into_iter().fold(f64::INFINITY, f64::min),
+                q.into_iter().fold(f64::NEG_INFINITY, f64::max),
+            )
+        }
+        fn midpoint_h(h: &[H], k: usize) -> Option<Bound> {
+            let a = out(h[0][k] * 0.25, h[0][k] * 0.25)?;
+            let b = out(h[1][k] * 0.5, h[1][k] * 0.5)?;
+            let c = out(h[2][k] * 0.25, h[2][k] * 0.25)?;
+            let d = out(a[0] + b[0], a[1] + b[1])?;
+            out(d[0] + c[0], d[1] + c[1])
+        }
+        let arithmetic = || -> Option<bool> {
+            let h = &n.h;
+            if !h
+                .iter()
+                .all(|p| p.iter().all(|x| x.is_finite()) && p[3] > 0.)
+            {
+                return None;
+            }
+            // This is the exact relative midpoint of the raw clamped quadratic.
+            // Do not form (lo + hi)/2; rounding may collapse a tiny shifted clock.
+            let mid_w = midpoint_h(h, 3)?;
+            let mut chord_sq = [0_f64; 2];
+            for k in 0..3 {
+                let middle = positive_ratio(midpoint_h(h, k)?, mid_w)?;
+                for (j, i) in [0, 2].into_iter().enumerate() {
+                    let x = h[i][k] / h[i][3];
+                    let p = out(x, x)?;
+                    let sep = (p[0] - middle[1]).max(middle[0] - p[1]).next_down().max(0.);
+                    let sep_sq = sep * sep;
+                    if !sep_sq.is_finite() {
+                        return None;
+                    }
+                    let sum = chord_sq[j] + sep_sq.next_down().max(0.);
+                    if !sum.is_finite() {
+                        return None;
+                    }
+                    chord_sq[j] = sum.next_down().max(0.);
+                }
+            }
+            let [u, v] = chord_sq;
+            const SLACK: f64 = 1e-8;
+            let allow = (SLACK + (SLACK * estimate).next_up()).next_up();
+            let upper = (estimate + allow).next_up();
+            let t_sq = (upper * upper).next_up();
+            let sum = u + v;
+            if !t_sq.is_finite() || !sum.is_finite() {
+                return None;
+            }
+            let sum = sum.next_down().max(0.);
+            if sum > t_sq {
+                return Some(true);
+            }
+            // sqrt(u) + sqrt(v) > upper iff
+            // 2*sqrt(u*v) > upper²-u-v on the remaining branch.
+            let rhs = (t_sq - sum).next_up().max(0.);
+            let rhs_sq = (rhs * rhs).next_up();
+            let uv = u * v;
+            let four = 4. * uv.next_down().max(0.);
+            if !uv.is_finite() || !four.is_finite() || !rhs_sq.is_finite() {
+                return None;
+            }
+            Some(four.next_down().max(0.) > rhs_sq)
+        };
+        arithmetic().unwrap_or(false)
+    }
+
+    /// For a full clamped NURBS the exact endpoint positions of its represented
+    /// curve are the first and last stored homogeneous controls divided by w.
+    /// A chord is a lower bound for length even without monotonicity.
+    fn below_clamped_endpoint_chord(n: &NurbsCurve, [a, b]: [f64; 2], estimate: f64) -> bool {
+        let [lo, hi] = n.domain();
+        if n.periodic
+            || a.min(b) != lo
+            || a.max(b) != hi
+            || n.knots.first() != Some(&lo)
+            || n.knots.last() != Some(&hi)
+            || !estimate.is_finite()
+            || estimate < 0.
+        {
+            return false;
+        }
+        let first = n.h[0];
+        let last = n.h[n.h.len() - 1];
+        let mut lower_sq = 0_f64;
+        for i in 0..3 {
+            let x = first[i] / first[3];
+            let y = last[i] / last[3];
+            if !x.is_finite() || !y.is_finite() {
+                return false;
+            }
+            // Enclose each quotient, then round the interval separation and
+            // its square down. A large stationary coordinate costs no other axis.
+            let sep = (x.next_down() - y.next_up())
+                .max(y.next_down() - x.next_up())
+                .next_down()
+                .max(0.);
+            let sep_sq = (sep * sep).next_down().max(0.);
+            lower_sq = (lower_sq + sep_sq).next_down().max(0.);
+        }
+        // Leave normal quadrature noise within an explicit mm/relative margin.
+        // Compare squared lengths to avoid relying on libm hypot precision.
+        const SLACK: f64 = 1e-8;
+        let allowance = (SLACK + (SLACK * estimate).next_up()).next_up();
+        let upper = (estimate + allowance).next_up();
+        let upper_sq = (upper * upper).next_up();
+        lower_sq.is_finite() && upper_sq.is_finite() && lower_sq > upper_sq
+    }
+
     /// Each degree-one rational span is a straight segment, even when the
     /// parameter speed is extremely uneven. Integrating its speed numerically
     /// can miss almost all its length near a tiny endpoint weight.
@@ -1445,5 +1601,129 @@ mod curvature_tests {
         let stationary =
             CurveGeometry::nurbs(NurbsCurve::bezier(vec![[0.; 3], [0.; 3], [1., 0., 0.]]).unwrap());
         assert!(stationary.curvature(0.).is_err());
+    }
+}
+
+#[cfg(test)]
+mod checked_arc_estimate_tests {
+    use super::*;
+
+    #[test]
+    fn closed_turn_witness_catches_wrong_estimate_without_choosing_a_length() {
+        let n = NurbsCurve::new(
+            2,
+            vec![[0., 0., 0.], [12., 0., 0.], [0., 0., 0.]],
+            vec![2_f64.powi(-38), 1., 1.],
+            vec![0., 0., 0., 1., 1., 1.],
+        )
+        .unwrap();
+        let exact = 24. / (1. + 2_f64.powi(-19));
+        for range in [[0., 1.], [1., 0.]] {
+            assert!(!CurveGeometry::below_clamped_endpoint_chord(&n, range, 12.));
+            assert!(CurveGeometry::below_weighted_quadratic_two_chords(
+                &n, range, 12.
+            ));
+            assert!(!CurveGeometry::below_weighted_quadratic_two_chords(
+                &n, range, exact
+            ));
+        }
+        assert!(!CurveGeometry::below_weighted_quadratic_two_chords(
+            &n,
+            [0.25, 1.],
+            12.
+        ));
+    }
+
+    #[test]
+    fn almost_closed_turn_never_returns_the_shorter_leg_as_length() {
+        for shift in [0., 65_536.] {
+            let n = NurbsCurve::new(
+                2,
+                vec![[shift, 0., 0.], [shift, 7.2, 9.6], [shift, 0.006, 0.008]],
+                vec![2_f64.powi(-38), 1., 1.],
+                vec![0., 0., 0., 1., 1., 1.],
+            )
+            .unwrap();
+            let g = CurveGeometry::nurbs(n.clone());
+            let diagnostic = "途中の点を通る距離";
+            for c in [g.clone(), g.reversed()] {
+                let failure = match c.length_table(&|| false) {
+                    Err(e) => e,
+                    Ok(t) => panic!("one-leg total was accepted: {}", t.total),
+                };
+                assert!(failure.contains(diagnostic), "{failure}");
+            }
+        }
+    }
+
+    #[test]
+    fn severe_endpoint_weight_but_monotonic_or_overlapping_bounds_remain_supported() {
+        let n = NurbsCurve::new(
+            2,
+            vec![[0., 0., 0.], [6., 0., 0.], [12., 0., 0.]],
+            vec![2_f64.powi(-38), 1., 1.],
+            vec![0., 0., 0., 1., 1., 1.],
+        )
+        .unwrap();
+        for interval in [[0., 1.], [1., 0.]] {
+            let witness = CurveGeometry::below_weighted_quadratic_two_chords;
+            assert!(!witness(&n, interval, 12.));
+            assert!(!witness(&n, interval, 12. - 1e-9));
+        }
+    }
+    #[test]
+    fn exact_collinear_arc_is_never_rejected_by_midpoint_witness() {
+        // Monotone cases have total |c-a|. If b is outside both endpoints,
+        // v=t/(1-t) yields one positive root of
+        // (c-b)*v^2 + w*(c-a)*v + w*(b-a)=0.
+        for w in [
+            2_f64.powi(-20),
+            2_f64.powi(-24),
+            2_f64.powi(-31),
+            2_f64.powi(-36),
+            2_f64.powi(-38),
+            2_f64.powi(-39),
+            1e-12,
+        ] {
+            for a in [-100_f64, -2., 0., 1., 32.] {
+                for b in [-125_f64, -9., -1., 0.5, 12., 120.] {
+                    for c in [-47_f64, -1.5, 0.01, 2., 91.] {
+                        let total = if b < a.min(c) || b > a.max(c) {
+                            let aa = c - b;
+                            let bb = w * (c - a);
+                            let cc = w * (b - a);
+                            let r = (bb * bb - 4. * aa * cc).sqrt();
+                            let v = if aa.is_sign_positive() {
+                                (-bb + r) / (2. * aa)
+                            } else {
+                                (-bb - r) / (2. * aa)
+                            };
+                            let x = (a * w + 2. * b * v + c * v * v) / (w + 2. * v + v * v);
+                            (x - a).abs() + (c - x).abs()
+                        } else {
+                            (c - a).abs()
+                        };
+                        assert!(total.is_finite());
+                        let n = NurbsCurve::new(
+                            2,
+                            vec![[a, 0., 0.], [b, 0., 0.], [c, 0., 0.]],
+                            vec![w, 1., 1.],
+                            vec![0., 0., 0., 1., 1., 1.],
+                        )
+                        .unwrap();
+                        assert!(!CurveGeometry::below_weighted_quadratic_two_chords(
+                            &n,
+                            [0., 1.],
+                            total
+                        ));
+                        assert!(!CurveGeometry::below_weighted_quadratic_two_chords(
+                            &n,
+                            [1., 0.],
+                            total
+                        ));
+                    }
+                }
+            }
+        }
     }
 }
