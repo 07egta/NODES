@@ -470,3 +470,158 @@ mod exact_torsion {
         assert!(line.torsion(0.5).is_err());
     }
 }
+
+#[test]
+fn normalized_torsion_checks_real_knot_even_when_native_round_trip_misses() {
+    let native_knot = 0.21_f64;
+    let t = native_knot / 3.;
+    assert_ne!(3. * t, native_knot);
+    assert_ne!(3. * t.next_up(), native_knot);
+    let curve = CurveGeometry::nurbs(
+        NurbsCurve::new(
+            3,
+            vec![
+                [0.; 3],
+                [1., 0., 0.],
+                [2., 1., 0.],
+                [3., 1., 1.],
+                [4., 3., 4.],
+            ],
+            vec![1.; 5],
+            vec![0., 0., 0., 0., native_knot, 3., 3., 3., 3.],
+        )
+        .unwrap(),
+    );
+    let before = curve.torsion(t - 1e-8).unwrap();
+    let after = curve.torsion(t + 1e-8).unwrap();
+    assert!((before - after).abs() > 1.);
+    assert!(curve.torsion(t.next_up()).unwrap().is_finite());
+    assert!(curve.torsion(t).unwrap_err().contains("3階まで"));
+    let reversed = curve.reversed();
+    let reverse_t = (native_knot - 3.) / -3.;
+    assert!(reversed.torsion(reverse_t).unwrap_err().contains("3階まで"));
+
+    // Inserting a knot into a smooth cubic preserves its analytic jet.
+    let smooth = NurbsCurve::new(
+        3,
+        vec![[0.; 3], [1. / 3., 0., 0.], [2. / 3., 1. / 3., 0.], [1.; 3]],
+        vec![1.; 4],
+        vec![0., 0., 0., 0., 3., 3., 3., 3.],
+    )
+    .unwrap();
+    let reference = CurveGeometry::nurbs(smooth.clone());
+    let refined = CurveGeometry::nurbs(smooth.insert_knot(native_knot).unwrap());
+    assert!((refined.torsion(t).unwrap() - reference.torsion(t).unwrap()).abs() < 1e-9);
+}
+
+#[test]
+fn torsion_refuses_ambiguous_normalized_knots_and_preserves_exact_trim_endpoint() {
+    let k = 0.21_f64;
+    let near = k.next_up();
+    assert_ne!(k, near);
+    let t = (k + 10.) / 20.;
+    assert_eq!(t, (near + 10.) / 20.);
+    let ambiguous = CurveGeometry::nurbs(
+        NurbsCurve::new(
+            3,
+            vec![
+                [0.; 3],
+                [1., 0., 0.],
+                [2., 1., 0.],
+                [3., 1., 1.],
+                [4., 3., 4.],
+                [5., 5., 6.],
+            ],
+            vec![1.; 6],
+            vec![-10., -10., -10., -10., k, near, 10., 10., 10., 10.],
+        )
+        .unwrap(),
+    );
+    assert!(
+        ambiguous
+            .torsion(t)
+            .unwrap_err()
+            .contains("一意に定義できません")
+    );
+
+    let base = NurbsCurve::new(
+        3,
+        vec![
+            [0.; 3],
+            [1., 0., 0.],
+            [2., 1., 0.],
+            [3., 1., 1.],
+            [4., 3., 4.],
+        ],
+        vec![1.; 5],
+        vec![0., 0., 0., 0., k, 3., 3., 3., 3.],
+    )
+    .unwrap();
+    let before_knot = CurveGeometry::nurbs_on_interval(base.clone(), [0.15, k]).unwrap();
+    let almost_end = 1.0_f64.next_down();
+    assert_eq!((1. - almost_end) * 0.15 + almost_end * k, k);
+    let inward_before = before_knot.torsion(1.).unwrap();
+    assert_eq!(before_knot.torsion(almost_end).unwrap(), inward_before);
+    let reverse_almost_start = 0.0_f64.next_up();
+    let reversed = before_knot.reversed();
+    assert_eq!(
+        (1. - reverse_almost_start) * k + reverse_almost_start * 0.15,
+        k
+    );
+    assert_eq!(
+        reversed.torsion(reverse_almost_start).unwrap(),
+        reversed.torsion(0.).unwrap()
+    );
+
+    let from_knot = CurveGeometry::nurbs_on_interval(base, [k, 3.]).unwrap();
+    let inward = from_knot.torsion(0.).unwrap();
+    assert!(inward.is_finite());
+    assert!((inward - from_knot.reversed().torsion(1.).unwrap()).abs() < 1e-12);
+}
+
+#[test]
+fn cubic_torsion_preserves_rounded_smooth_insertions_without_hiding_small_breaks() {
+    let controls = vec![[0.; 3], [1. / 3., 0., 0.], [2. / 3., 1. / 3., 0.], [1.; 3]];
+    for (a, b) in [
+        (0., 3.),
+        (-10., 10.),
+        (-16., -9.),
+        (127., 128.),
+        (-0.125, 0.0625),
+        (1e7, 1e7 + 63.),
+    ] {
+        let base = NurbsCurve::new(
+            3,
+            controls.clone(),
+            vec![1.; 4],
+            [a; 4].into_iter().chain([b; 4]).collect(),
+        )
+        .unwrap();
+        for j in 1..256 {
+            let t = f64::from(j) / 257.;
+            let k = (1. - t) * a + t * b;
+            let u = (k - a) / (b - a);
+            let inserted = base.insert_knot(k).unwrap();
+            let curve = CurveGeometry::nurbs(inserted.clone());
+            // x=u, y=u², z=u³. Narrow spans amplify control rounding.
+            let expected = 12. / (36. * u.powi(4) + 36. * u.powi(2) + 4.);
+            for (c, q) in [(curve.clone(), u), (curve.reversed(), (k - b) / (a - b))] {
+                assert!((c.torsion(q).unwrap() - expected).abs() < 1e-11);
+            }
+
+            // A distinct stored net with a small but real break must not be
+            // accepted via the smooth-insertion fallback.
+            if a == 0. {
+                for delta in [-1e-10, 1e-10] {
+                    let mut altered = inserted.control_points();
+                    altered[2][1] += delta;
+                    let broken = CurveGeometry::nurbs(
+                        NurbsCurve::new(3, altered, vec![1.; 5], inserted.knots().to_vec())
+                            .unwrap(),
+                    );
+                    assert!(broken.torsion(u).unwrap_err().contains("3階まで"));
+                }
+            }
+        }
+    }
+}
