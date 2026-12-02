@@ -348,3 +348,9 @@
 
 - 固定した [SolidCore Linux CI](https://github.com/tangency-labs/solidcore/actions/runs/46873055434) の公開検証ツールで、実NODESから変換した10 mm箱と、半径5 mm・高さ10 mmの円柱を、通常の検査付き入力（`trusted=false`）で復元。体積はそれぞれ1,000／785.3981633974 mm³。円柱は1体・4面・6辺・4頂点、再出力・再読込み後のLevel 2検査も成功。壊れた辺参照と、円柱の非正の有理重みは拒否された。この検証ツールでは体積のみ。任意の曲面、面積・速度、製品への組み込みは未確認。
 - [#504 現行Linux候補](https://github.com/07egta/NODES/actions/runs/46885600652/artifacts/15607367352) では、表示の有無に加え、実ノードで枝パスの番号も確認。無効時に架空の `{0}` を生成せず、意図的な空枝 `{8;2}` と混合枝 `{2;3}`・`{5}` を保持。無効化・再有効化の各保存ファイルを別プロセスで開き、24個の出力内容が一致。最新Windows確認待ち。
+
+### 22:28 JST: 現行Windows配布物と空洞付き形状の検証
+
+- `077a6e7` の [Windows x64版](https://github.com/07egta/NODES/actions/runs/46883897366/artifacts/15607514645) は1,721件成功・失敗0件、アーカイブのCRC・1,019ファイルのハッシュ・ビルド番号を照合。#720入り。Windows実機GUI、SolidCoreの製品統合はこの配布物では未確認／未実施。
+- 実NODESの別々の箱を合わせた2殻（隙間2 mm）、および10 mm箱から4 mm箱を切り抜いた2殻（最小壁厚3 mm）を、[固定SolidCore検証ツール](https://github.com/tangency-labs/solidcore/actions/runs/46873055434) へ `trusted=false` で入力。体積は2,000／936 mm³、再出力・再読込みのLevel 2検査も成功。空洞の領域参照を欠く入力は拒否。対象形状限定で、接触や任意の入れ子は対象外。
+- [#668](https://github.com/07egta/NODES/pull/668) と [#726](https://github.com/07egta/NODES/pull/726) を検証済みの現行mainへ前進更新。新候補はそれぞれ `89f8af3…` と `6cc3e11…`。既知ガードを含むが、両OSの新CI待ちのドラフト。
