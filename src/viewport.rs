@@ -22,6 +22,8 @@ use nodes::persistence::{self, ExportReport};
 use nodes::print_info::{self, Printer};
 use nodes::raster::{Frame, Vertex as RasterVertex};
 
+use crate::ui_polish;
+
 type V3 = [f64; 3];
 
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
@@ -86,6 +88,7 @@ pub struct Viewport {
     first_fit: bool,
     fit_requested: bool,
     texture: Option<egui::TextureHandle>,
+
     #[cfg(test)]
     cache_work: CacheWork,
 }
@@ -437,9 +440,23 @@ impl Viewport {
         let pointer = ui.input(|i| i.pointer.hover_pos());
         if response.hovered() {
             let options = ui.ctx().options(|options| options.input_options);
-            if let Some((factor, from_center)) = ui.input(|input| Self::wheel_zoom(input, options))
-            {
-                self.zoom_by(rect, factor, if from_center { None } else { pointer });
+            let preset = ui_polish::nav_preset();
+            let wheel = ui.input(|input| Self::wheel_zoom(input, options));
+            if let Some((factor, from_center)) = wheel {
+                if ui_polish::scroll_action(preset, from_center) == ui_polish::NavAction::Pan {
+                    let scroll = ui.input(|i| i.smooth_scroll_delta);
+                    self.pan_by_screen(rect, scroll);
+                } else {
+                    self.zoom_by(rect, factor, if from_center { None } else { pointer });
+                }
+            }
+            // Trackpad pinch zooms about the cursor. A Ctrl+scroll already zoomed above.
+            let modified_wheel = wheel.is_some_and(|(_, from_center)| from_center);
+            if preset == ui_polish::NavPreset::Trackpad && !modified_wheel {
+                let pinch = f64::from(ui.input(|i| i.zoom_delta()));
+                if pinch.is_finite() && pinch > 0.0 && (pinch - 1.0).abs() > 1.0e-4 {
+                    self.zoom_by(rect, pinch, pointer);
+                }
             }
             if response.double_clicked() {
                 self.fit_cached();
@@ -471,21 +488,23 @@ impl Viewport {
             cage_used = overlay.interact(&response, ctrl, shift, &view, &mut self.cage_events);
         }
         let cage_drag = self.cage_overlay.is_some() && ctrl;
-        if !cage_used
-            && (response.dragged_by(PointerButton::Middle)
-                || (shift && response.dragged_by(PointerButton::Primary)))
-        {
-            let camera = self.camera(rect);
-            self.target = add(
-                self.target,
-                add(
-                    mul(camera.right, -f64::from(delta.x) / camera.scale),
-                    mul(camera.up, f64::from(delta.y) / camera.scale),
-                ),
-            );
-        } else if !cage_used && response.dragged_by(PointerButton::Primary) && !cage_drag {
-            self.yaw -= f64::from(delta.x) * 0.008;
-            self.pitch = (self.pitch + f64::from(delta.y) * 0.008).clamp(-1.54, 1.54);
+        // The drag's meaning comes from the navigation preset (see `ui_polish::drag_action`).
+        let drag = ui_polish::drag_action(
+            ui_polish::nav_preset(),
+            ui_polish::DragInput {
+                primary: response.dragged_by(PointerButton::Primary),
+                middle: response.dragged_by(PointerButton::Middle),
+                secondary: response.dragged_by(PointerButton::Secondary),
+                shift,
+            },
+        );
+        match drag {
+            Some(ui_polish::NavAction::Pan) if !cage_used => self.pan_by_screen(rect, delta),
+            Some(ui_polish::NavAction::Orbit) if !cage_used && !cage_drag => {
+                self.yaw -= f64::from(delta.x) * 0.008;
+                self.pitch = (self.pitch + f64::from(delta.y) * 0.008).clamp(-1.54, 1.54);
+            }
+            _ => {}
         }
 
         if self.auto_rotate && !response.dragged() {
@@ -677,6 +696,39 @@ impl Viewport {
 
     /// Toolbar for the parent panel: display toggles, view presets, print options.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            let before = ui_polish::nav_preset();
+            let mut preset = before;
+            ui.label("操作");
+            egui::ComboBox::from_id_salt("nav-preset")
+                .selected_text(preset.label())
+                .show_ui(ui, |ui| {
+                    for choice in ui_polish::NavPreset::ALL {
+                        ui.selectable_value(&mut preset, choice, choice.label());
+                    }
+                });
+            if preset != before {
+                ui_polish::set_nav_preset(preset);
+                // A failed save only means the choice is not remembered next time.
+                let _ = ui_polish::save_nav_preset(preset);
+            }
+        });
+        egui::CollapsingHeader::new("操作の割り当て")
+            .default_open(false)
+            .show(ui, |ui| {
+                egui::Grid::new("nav-table").striped(true).show(ui, |ui| {
+                    ui.label("");
+                    ui.label("3D ビュー");
+                    ui.label("キャンバス");
+                    ui.end_row();
+                    for (action, view, canvas) in ui_polish::nav_preset().table() {
+                        ui.label(action);
+                        ui.label(view);
+                        ui.label(canvas);
+                        ui.end_row();
+                    }
+                });
+            });
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.wireframe, "ワイヤー");
             ui.checkbox(&mut self.show_grid, "グリッド");
@@ -957,6 +1009,18 @@ impl Viewport {
                 ),
             );
         }
+    }
+
+    /// Moves the target so the model follows a drag of `delta` screen points.
+    fn pan_by_screen(&mut self, rect: Rect, delta: Vec2) {
+        let camera = self.camera(rect);
+        self.target = add(
+            self.target,
+            add(
+                mul(camera.right, -f64::from(delta.x) / camera.scale),
+                mul(camera.up, f64::from(delta.y) / camera.scale),
+            ),
+        );
     }
 
     fn fit_cached(&mut self) {

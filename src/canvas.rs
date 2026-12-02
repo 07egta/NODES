@@ -778,11 +778,29 @@ impl GraphCanvas {
         });
         let over_map = pointer.is_some_and(|pos| map_rect.is_some_and(|r| r.contains(pos)));
         if !over_map && response.hovered() && !ui.ctx().wants_keyboard_input() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll.abs() > 0.1
+            let preset = ui_polish::nav_preset();
+            let (scroll, command, pinch) =
+                ui.input(|i| (i.smooth_scroll_delta, i.modifiers.command, i.zoom_delta()));
+            if ui_polish::scroll_action(preset, command) == ui_polish::NavAction::Pan {
+                if scroll.length() > 0.1 {
+                    p.pan[0] = (p.pan[0] + scroll.x).clamp(-1.0e7, 1.0e7);
+                    p.pan[1] = (p.pan[1] + scroll.y).clamp(-1.0e7, 1.0e7);
+                }
+            } else if scroll.y.abs() > 0.1
                 && let Some(pos) = pointer
             {
-                zoom_about(p, rect, pos, scroll);
+                zoom_about(p, rect, pos, scroll.y);
+            }
+            // Trackpad pinch zooms; zoom_about takes the same log-scale step as a wheel.
+            let pinch = f64::from(pinch);
+            if preset == ui_polish::NavPreset::Trackpad
+                && !command
+                && pinch.is_finite()
+                && pinch > 0.0
+                && (pinch - 1.0).abs() > 1.0e-4
+                && let Some(pos) = pointer
+            {
+                zoom_about(p, rect, pos, (pinch.ln() / 0.002) as f32);
             }
         }
         let pan_active = ui.input(|i| {
