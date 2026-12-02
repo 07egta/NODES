@@ -332,3 +332,9 @@
 
 - NODES候補 `a9c269bfa87f4dacd81bfa548443f2a00b86191a` の `diagnose` と SolidCraft現行 `ca720fa791dbd50fbadcda6916574ae11872b529` の `run --results --timings` を、同じLinux・4 CPUアフィニティで交互に10回ずつ実行。コマンド全体（中央値）の NODES／SolidCraft は貫通穴 288.90／75.39 ms、側面カット 213.22／75.51 ms、接触 163.23／66.73 ms、微小隙間 169.08／46.32 ms。1 CPUでも同じ4形状で傾向を確認。両者の検証・表示メッシュ・出力の実装は異なるため、カーネル単体速度やWindowsの改善率ではない。
 - [#668 Linux配布候補](https://github.com/07egta/NODES/actions/runs/46878583937/artifacts/15602318999) で正規化ノット2か所の拒否を確認。同じCLIで平面変曲点の約 −2,048 mm⁻¹ という誤値も順逆とも再現したため、後続の曲率分解能修正が検証できるまでドラフトを維持。
+
+### 21:57 JST: 曲面の接触検証とmain追従
+
+- [#720](https://github.com/07egta/NODES/pull/720) が通常の自動統合で main `077a6e761316828d0bc479b8b4400d91f6ab311d` に入った。実コミットの親順・ツリーは両OS成功候補と一致。新しいmain本体は [Check 46883897366](https://github.com/07egta/NODES/actions/runs/46883897366) で別に確認中。
+- [#504](https://github.com/07egta/NODES/pull/504) の旧候補はWindows 1,722件・Linux 1,726件成功。新mainと合成した現行ドラフト候補 `ac2210b598458a77566a936ed3b98bd3d6fcd3bc` は [Check 46885600652](https://github.com/07egta/NODES/actions/runs/46885600652) 実行中。評価器と保存テストの差分は変更していない。
+- 半径9 mmの球からトーラスの空洞を切る試験で、0.00098 mmの壁が残る例はNODESとSolidCraftの双方で閉じた2殻になった。正確な点接触例ではNODES現行候補は35秒以内に結果を返さず、SolidCraftは閉じた結果を返したが、STEPを独立に検査すると内外境界が頂点を1つ共有していた。このため、体積や一般的な閉鎖判定だけでカーネル変換を自動採用しない。
