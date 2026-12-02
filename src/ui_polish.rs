@@ -308,9 +308,8 @@ impl SearchEntry {
 fn search_index() -> &'static BTreeMap<NodeKind, SearchEntry> {
     static INDEX: OnceLock<BTreeMap<NodeKind, SearchEntry>> = OnceLock::new();
     INDEX.get_or_init(|| {
-        NodeKind::all()
-            .iter()
-            .copied()
+        NodeKind::library()
+            .into_iter()
             .map(|k| (k, SearchEntry::new(k)))
             .collect()
     })
@@ -858,8 +857,8 @@ mod tests {
     #[test]
     fn discovery_index_contains_every_registered_kind() {
         let index = search_index();
-        assert_eq!(index.len(), NodeKind::all().len());
-        for &kind in NodeKind::all() {
+        assert_eq!(index.len(), NodeKind::library().len());
+        for &kind in NodeKind::library().iter() {
             assert!(index.contains_key(&kind));
             assert!(!index[&kind].english.is_empty());
         }

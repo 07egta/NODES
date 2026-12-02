@@ -1030,6 +1030,30 @@ impl NodeKind {
         }
     }
 
+    /// Legacy names of kinds that the library now offers under one canonical node.
+    /// They stay in the enum (and keep computing as before) so saved `.morph` files
+    /// load unchanged, but the shelf, search and suggestions no longer offer them.
+    /// Canonical targets: TPMS lattice (Schwarz P/D), Implicit blend (smooth union),
+    /// Scientific Pareto indices (2 or more objectives).
+    pub fn is_library_alias(self) -> bool {
+        matches!(
+            self,
+            Self::ImplicitSchwarzP
+                | Self::ImplicitSchwarzD
+                | Self::ImplicitSmoothUnion
+                | Self::OptParetoIndices
+        )
+    }
+
+    /// The node kinds offered in the library, in `all()` order without the aliases.
+    pub fn library() -> Vec<Self> {
+        Self::all()
+            .iter()
+            .copied()
+            .filter(|kind| !kind.is_library_alias())
+            .collect()
+    }
+
     pub fn all() -> &'static [Self] {
         &[
             Self::Number,
@@ -3147,6 +3171,27 @@ mod tests {
         g.nodes.pop();
         g.node_mut(a).unwrap().inputs.insert("value".into(), 999);
         assert!(g.validate().is_err());
+    }
+    #[test]
+    fn merged_legacy_kinds_load_from_saved_names_but_leave_the_library() {
+        let merged = [
+            ("implicit_schwarz_p", NodeKind::TpmsLattice),
+            ("implicit_schwarz_d", NodeKind::TpmsLattice),
+            ("implicit_smooth_union", NodeKind::ImplicitBlend),
+            ("opt_pareto_indices", NodeKind::ScientificParetoIndices),
+        ];
+        let library = NodeKind::library();
+        for (saved, canonical) in merged {
+            let kind: NodeKind = serde_json::from_str(&format!("\"{saved}\"")).unwrap();
+            assert!(kind.is_library_alias(), "{saved}");
+            assert!(!library.contains(&kind), "{saved}");
+            assert!(library.contains(&canonical), "{saved}");
+            assert_eq!(
+                serde_json::to_string(&kind).unwrap(),
+                format!("\"{saved}\"")
+            );
+        }
+        assert_eq!(library.len() + merged.len(), NodeKind::all().len());
     }
     #[test]
     fn metadata_and_defaults_cover_every_node() {
