@@ -1724,7 +1724,9 @@ impl GraphCanvas {
             {
                 self.wire_drag = true;
             }
-            if !over_map {
+            // A menu may extend over the map. Keep its popup responsive,
+            // but let the minimap retain precedence when opening a new menu.
+            if !over_map || or.context_menu_opened() {
                 or.context_menu(|ui| {
                     if ui.button("値のプローブを固定").clicked() {
                         self.probe_source = Some(n.id);
@@ -3818,3 +3820,160 @@ mod perf;
 #[cfg(test)]
 #[path = "canvas_numeric_tests.rs"]
 mod numeric_tests;
+
+#[cfg(test)]
+mod output_port_menu_tests {
+    use super::*;
+    use nodes::model::Graph;
+
+    fn frame(
+        ctx: &egui::Context,
+        canvas: &mut GraphCanvas,
+        project: &mut Project,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 570.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    canvas.show(ui, project, None, false);
+                });
+            },
+        )
+    }
+
+    fn button(pos: Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn find_text(output: &egui::FullOutput, expected: &str) -> Option<Pos2> {
+        fn find(shape: &egui::Shape, expected: &str) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == expected => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, expected)),
+                _ => None,
+            }
+        }
+        output.shapes.iter().find_map(|shape| {
+            find(&shape.shape, expected).filter(|point| shape.clip_rect.contains(*point))
+        })
+    }
+
+    fn fixture(distance_from_map: f32) -> (egui::Context, GraphCanvas, Project, NodeId, Rect) {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        for i in 0..9 {
+            graph
+                .add(
+                    NodeKind::Number,
+                    [20. + (i % 3) as f32 * 215., 20. + (i / 3) as f32 * 110.],
+                )
+                .unwrap();
+        }
+        let mut project = Project::new("output menu", graph);
+        project.pan = [0., 0.];
+        project.zoom = 1.;
+        let mut canvas = GraphCanvas::default();
+        frame(&ctx, &mut canvas, &mut project, vec![]);
+        let rect = canvas.last_rect.unwrap();
+        let map = Rect::from_min_size(
+            rect.right_bottom() - egui::vec2(166., 138.),
+            egui::vec2(154., 96.),
+        );
+        let port = map.left_top() + egui::vec2(distance_from_map, 12.);
+        let world = to_world(port, rect, project.pan, project.zoom);
+        let node = project.graph.node_mut(source).unwrap();
+        node.position = [world[0] - WIDTH, world[1] - height(node) + 13.];
+        frame(&ctx, &mut canvas, &mut project, vec![]);
+        assert!(canvas.minimap.is_some());
+        (ctx, canvas, project, source, map)
+    }
+
+    #[test]
+    fn output_port_context_menu_stays_clickable_over_the_minimap() {
+        use egui::{Event::PointerMoved, PointerButton};
+        let (ctx, mut canvas, mut project, source, map) = fixture(-8.);
+        let rect = canvas.last_rect.unwrap();
+        let out = output_pos(
+            project.graph.node(source).unwrap(),
+            rect,
+            project.pan,
+            project.zoom,
+        );
+        assert!(!map.contains(out));
+        frame(&ctx, &mut canvas, &mut project, vec![PointerMoved(out)]);
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut canvas,
+                &mut project,
+                vec![button(out, PointerButton::Secondary, pressed)],
+            );
+        }
+        let painted = frame(&ctx, &mut canvas, &mut project, vec![]);
+        let target =
+            find_text(&painted, "値のプローブを固定").expect("right-click output opens real menu");
+        assert!(
+            map.contains(target),
+            "fixture must actually overlap the menu with the minimap"
+        );
+        let over = frame(&ctx, &mut canvas, &mut project, vec![PointerMoved(target)]);
+        assert!(
+            find_text(&over, "値のプローブを固定").is_some(),
+            "open menu must still paint over the minimap"
+        );
+        let pan = project.pan;
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut canvas,
+                &mut project,
+                vec![button(target, PointerButton::Primary, pressed)],
+            );
+        }
+        assert_eq!(canvas.probe_source, Some(source));
+        assert_eq!(
+            project.pan, pan,
+            "menu interaction must not pan the minimap"
+        );
+    }
+
+    #[test]
+    fn minimap_does_not_open_a_new_output_menu_behind_it() {
+        use egui::{Event::PointerMoved, PointerButton};
+        let (ctx, mut canvas, mut project, source, map) = fixture(15.);
+        let rect = canvas.last_rect.unwrap();
+        let out = output_pos(
+            project.graph.node(source).unwrap(),
+            rect,
+            project.pan,
+            project.zoom,
+        );
+        assert!(map.contains(out));
+        frame(&ctx, &mut canvas, &mut project, vec![PointerMoved(out)]);
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut canvas,
+                &mut project,
+                vec![button(out, PointerButton::Secondary, pressed)],
+            );
+        }
+        let final_frame = frame(&ctx, &mut canvas, &mut project, vec![]);
+        assert!(find_text(&final_frame, "値のプローブを固定").is_none());
+        assert!(canvas.probe_source.is_none());
+    }
+}
