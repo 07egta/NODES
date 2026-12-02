@@ -338,3 +338,8 @@
 - [#720](https://github.com/07egta/NODES/pull/720) が通常の自動統合で main `077a6e761316828d0bc479b8b4400d91f6ab311d` に入った。実コミットの親順・ツリーは両OS成功候補と一致。新しいmain本体は [Check 46883897366](https://github.com/07egta/NODES/actions/runs/46883897366) で別に確認中。
 - [#504](https://github.com/07egta/NODES/pull/504) の旧候補はWindows 1,722件・Linux 1,726件成功。新mainと合成した現行ドラフト候補 `ac2210b598458a77566a936ed3b98bd3d6fcd3bc` は [Check 46885600652](https://github.com/07egta/NODES/actions/runs/46885600652) 実行中。評価器と保存テストの差分は変更していない。
 - 半径9 mmの球からトーラスの空洞を切る試験で、0.00098 mmの壁が残る例はNODESとSolidCraftの双方で閉じた2殻になった。正確な点接触例ではNODES現行候補は35秒以内に結果を返さず、SolidCraftは閉じた結果を返したが、STEPを独立に検査すると内外境界が頂点を1つ共有していた。このため、体積や一般的な閉鎖判定だけでカーネル変換を自動採用しない。
+
+### 22:07 JST: 実NODES箱のSolidCore形式変換を検証
+
+- 現行main `077a6e7` の実カーネルから10 mm角の閉じた箱の形状を抽出し、固定した [solidcore-record](https://github.com/tangency-labs/solidcore/tree/b921c02a7735c8aeb68e5339fa3b355170574601/crates/solidcore-record) でv5へ変換。局所Rust検証4件成功。入出力の形状は、[実SolidCraft CIビルド](https://github.com/tangency-labs/solidcraft/actions/runs/46872933609) が別に作った箱と頂点8・辺12・面ループ6・外向き方向が一致。境界の世界座標120点を双方で検査。両アプリが別々に作った箱の体積は1,000 mm³、表面積600 mm²。変換した箱をSolidCore本体で再構築した結果ではない。一般曲面、穴、製品への反映は未確認。
+- 質量特性の再計算を減らす局所候補を、実 `077a6e7` カーネルの箱と平行移動した円柱で試験。同じ6読取りで測定呼出し6→1、体積・面積・重心の値はビット一致。取消時に結果を保存しないことも確認。アプリ全体またはBooleanの速度改善ではなく、未統合。
