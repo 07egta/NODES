@@ -152,15 +152,22 @@ fn attr<'a>(attrs: &'a [OwnedAttribute], name: &str) -> Option<&'a str> {
 fn required<'a>(attrs: &'a [OwnedAttribute], name: &str) -> Res<&'a str> {
     attr(attrs, name).ok_or_else(|| BAD_XML.into())
 }
+// XSD numeric types collapse XML whitespace. For single tokens, only
+// trimming the edges is needed; interior or non-XML whitespace is not valid.
+fn trim_xml_whitespace(text: &str) -> &str {
+    text.trim_matches([' ', '\t', '\n', '\r'])
+}
 fn number(text: &str) -> Res<f64> {
-    let n = text.parse::<f64>().map_err(|_| BAD_XML)?;
+    let n = trim_xml_whitespace(text)
+        .parse::<f64>()
+        .map_err(|_| BAD_XML)?;
     if !n.is_finite() {
         return Err(BAD_XML.into());
     }
     Ok(n)
 }
 fn id(attrs: &[OwnedAttribute], key: &str) -> Res<u32> {
-    required(attrs, key)?
+    trim_xml_whitespace(required(attrs, key)?)
         .parse::<u32>()
         .map_err(|_| BAD_XML.into())
 }

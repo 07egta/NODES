@@ -108,7 +108,9 @@ pub fn section_frames(body: &Body, edges: &[Vec3], leave: Vec3, stations: usize)
                 continue;
             }
             let surf = face.surface();
-            let Some((u, v)) = surf.search_nearest_parameter(p3(mid), None, 100) else { continue };
+            let Some((u, v)) = surf.search_nearest_parameter(p3(mid), None, 100) else {
+                continue;
+            };
             let normal = surf.normal(u, v);
             let n = Vec3::new(normal.x, normal.y, normal.z).normalized().unwrap_or(Vec3::ZERO);
             let score = (leave - n * leave.dot(n)).len();
@@ -312,13 +314,16 @@ impl<'a> Blend<'a> {
                     - point(self.sections, i - 1, s)?)
                     * (1.0 / cube)
             }
-            // Only behind: the same the other way round.
+            // Only behind: order the samples by increasing u here too. The stencil is
+            // shifted toward the start of the run, but the derivative still points forward.
             (Some(k), false) => {
-                (point(self.sections, k, s)? - point(self.sections, i - 1, s)? * 3.0 + point(self.sections, i, s)? * 3.0
-                    - point(self.sections, i + 1, s)?)
+                (point(self.sections, i + 1, s)? - point(self.sections, i, s)? * 3.0 + point(self.sections, i - 1, s)? * 3.0
+                    - point(self.sections, k, s)?)
                     * (1.0 / cube)
             }
-            (None, false) => return Err(KernelError::Failed("loft blend: no fourth station for a change of curvature".into())),
+            (None, false) => {
+                return Err(KernelError::Failed("loft blend: no fourth station for a change of curvature".into()));
+            }
         };
         if !value.is_finite() {
             return Err(KernelError::Failed("loft blend: the sections' third difference is not finite".into()));
