@@ -1004,9 +1004,102 @@ enum Geometry {
     Sphere { r: f64 },
     Torus { major: f64, minor: f64 },
 }
+/// Exact parameters of a surface, used by 「値として固定」 (`baked.rs`). Only the
+/// constructors below can create a surface from it, so every value goes through the checks.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExactSurface {
+    Plane {
+        origin: Point3,
+        u: Point3,
+        v: Point3,
+    },
+    Nurbs {
+        nu: usize,
+        nv: usize,
+        pu: usize,
+        pv: usize,
+        ku: Vec<f64>,
+        kv: Vec<f64>,
+        points: Vec<Point3>,
+        weights: Vec<f64>,
+    },
+    Frustum {
+        r0: f64,
+        r1: f64,
+        h: f64,
+    },
+    Sphere {
+        r: f64,
+    },
+    Torus {
+        major: f64,
+        minor: f64,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Surface(Geometry);
 impl Surface {
+    /// The exact parameters of this surface. Periodic (closed-U) NURBS are refused.
+    pub fn exact_form(&self) -> R<ExactSurface> {
+        Ok(match &self.0 {
+            Geometry::Plane(p) => ExactSurface::Plane {
+                origin: p.origin,
+                u: p.u,
+                v: p.v,
+            },
+            Geometry::Nurbs(n) => {
+                if n.closed_u {
+                    return fail("周期的な NURBS 曲面は値として固定できません。");
+                }
+                ExactSurface::Nurbs {
+                    nu: n.nu,
+                    nv: n.nv,
+                    pu: n.pu,
+                    pv: n.pv,
+                    ku: n.ku.clone(),
+                    kv: n.kv.clone(),
+                    points: n.points.clone(),
+                    weights: n.weights.clone(),
+                }
+            }
+            Geometry::Frustum { r0, r1, h } => ExactSurface::Frustum {
+                r0: *r0,
+                r1: *r1,
+                h: *h,
+            },
+            Geometry::Sphere { r } => ExactSurface::Sphere { r: *r },
+            Geometry::Torus { major, minor } => ExactSurface::Torus {
+                major: *major,
+                minor: *minor,
+            },
+        })
+    }
+    /// Rebuilds a surface from its exact parameters, with the usual validation.
+    pub fn from_exact_form(form: ExactSurface) -> R<Self> {
+        match form {
+            ExactSurface::Plane { origin, u, v } => {
+                Ok(Self::from_plane(PlaneSurface::new(origin, u, v)?))
+            }
+            ExactSurface::Nurbs {
+                nu,
+                nv,
+                pu,
+                pv,
+                ku,
+                kv,
+                points,
+                weights,
+            } => Ok(Self::nurbs(NurbsSurface::new(
+                nu, nv, pu, pv, ku, kv, points, weights,
+            )?)),
+            ExactSurface::Frustum { r0, r1, h } => Self::frustum(r0, r1, h),
+            ExactSurface::Sphere { r } => Self::sphere(r),
+            ExactSurface::Torus { major, minor } => Self::torus(major, minor),
+        }
+    }
+
     pub fn plane(w: f64, d: f64) -> R<Self> {
         Ok(Self(Geometry::Plane(PlaneSurface::xy(w, d)?)))
     }
