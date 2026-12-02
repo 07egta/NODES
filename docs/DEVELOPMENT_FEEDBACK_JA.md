@@ -327,3 +327,8 @@
 
 - [#726](https://github.com/07egta/NODES/pull/726) にFormsの実コードを取り込んだ辺ループ選択を保存。head `f22d468812723041f12019934a7a892afaef2c0e`、[必須Check](https://github.com/07egta/NODES/actions/runs/46881225982) は確認中。Linux実行本体とWindowsは未検証のためドラフト。エラー時の無効理由、狭幅、マウスとInspector内のTab/Enterは独立egui試験4件に成功。上流形状変更後に古い選択番号が別の辺を指す事例も確認し、別の局所修正を試験中。
 - [SolidCraft現行CIビルド](https://github.com/tangency-labs/solidcraft/actions/runs/46872933609) `ca720fa791dbd50fbadcda6916574ae11872b529` で円筒の貫通・側面・接触・微小隙間を実際に評価。4条件とも閉じた1殻で、解析体積との誤差は 8e−13 mm³ 未満。NODESの同一寸法は閉じた形を保ち、全体体積の誤差は最大約0.089 mm³。現行NODESの測定は細分したメッシュに基づく。この比較は測定精度、速度や既定カーネルの交換可否は判断しない。
+
+### 21:46 JST: 同一Linuxでの円筒カット計測
+
+- NODES候補 `a9c269bfa87f4dacd81bfa548443f2a00b86191a` の `diagnose` と SolidCraft現行 `ca720fa791dbd50fbadcda6916574ae11872b529` の `run --results --timings` を、同じLinux・4 CPUアフィニティで交互に10回ずつ実行。コマンド全体（中央値）の NODES／SolidCraft は貫通穴 288.90／75.39 ms、側面カット 213.22／75.51 ms、接触 163.23／66.73 ms、微小隙間 169.08／46.32 ms。1 CPUでも同じ4形状で傾向を確認。両者の検証・表示メッシュ・出力の実装は異なるため、カーネル単体速度やWindowsの改善率ではない。
+- [#668 Linux配布候補](https://github.com/07egta/NODES/actions/runs/46878583937/artifacts/15602318999) で正規化ノット2か所の拒否を確認。同じCLIで平面変曲点の約 −2,048 mm⁻¹ という誤値も順逆とも再現したため、後続の曲率分解能修正が検証できるまでドラフトを維持。
