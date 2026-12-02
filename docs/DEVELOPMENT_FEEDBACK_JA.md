@@ -152,3 +152,10 @@
 - [#520](https://github.com/07egta/NODES/pull/520) の先端 `482aff38` を main `f70b0c2` と合わせ、Canvas とインスペクターの数値入力をネイティブで再検証。20件成功。押したままポインターを止めてもスライダーの値が変わらず、直接入力や元に戻す操作も通った。ローカル候補ツリーは `79e15e32808d2a8b9e0f07a210556ce8ebcbb376`。[正式 Check](https://github.com/07egta/NODES/actions/runs/46770169848) は確認時点で未完了、マージはしていない。
 - [#31](https://github.com/07egta/NODES/issues/31) の [#518](https://github.com/07egta/NODES/pull/518) と [#524](https://github.com/07egta/NODES/pull/524) を同じ main に合わせたローカルツリー `f9c26c587b6159ea71ab0376e26627915167a848` は、現在の Canvas を使った画面テスト113件成功、失敗0、手動3件は未実行。256段を超える中継の先にある元の計算エラーまでたどるテストも成功。両ドラフトは未統合、Windows 実機では未確認。
 - main `861e4ed` の [Check](https://github.com/07egta/NODES/actions/runs/46770663507) は確認時点で待機中。次は最新 main と各PRの正確な組み合わせに対する正式チェックを確認してから、保護された手順で統合する。
+
+### 15:08 JST: スライダー修正を最新 main に合わせて再検証へ
+
+- [#520](https://github.com/07egta/NODES/pull/520) は旧候補の [Check](https://github.com/07egta/NODES/actions/runs/46770169848) で Linux・Windows とも成功。現行 main `369a2d1f73873fd555f6a9f6abc5d5ed9384e100` と競合なしで合わせ、元の PR ブランチだけを `aa64eb74986be57e43520e7beadb476f53b6d2b1` に fast-forward。統合候補のツリーは `722b239a8a9efa8dc05155bef03581bc775e313f`。新しい組み合わせの正式チェックを待つ。main には未統合。
+- [#498](https://github.com/07egta/NODES/pull/498) では、Shift クリックとキャンセルされた後続ドラッグが同じ描画フレームに入ると選択が外れる問題を再現した。候補では移動距離で後者を除外。旧候補に追加した実際の Canvas 回帰は修正前に失敗、修正後の Canvas テストは42件成功、手動2件は未実行。現行 main および #520 とのローカル合成に競合なし。追加修正は未公開。
+- main の [#712](https://github.com/07egta/NODES/pull/712) は再メッシュの過大な計算を早めに拒否する。main と同じソースツリーの [Check](https://github.com/07egta/NODES/actions/runs/46785598834) は Linux・Windows とも成功。同梱 Linux CLI で 1 mm の立方体を辺長目標 0.5 mm で処理し66面を生成、100000 mm は日本語エラーを確認した。内部予算は近傍行の大きさを合算する目安で、実際の比較回数や処理時間の絶対上限ではない。main の [別途 Check](https://github.com/07egta/NODES/actions/runs/46813595222) は確認時点で Linux 成功、Windows は未確認。
+- [#448](https://github.com/07egta/NODES/pull/448) の [旧候補 Check](https://github.com/07egta/NODES/actions/runs/46768353009) は両 OS 成功。同梱 Linux CLI で同距離の最近点が最初の点を選ぶことを確認したが、現行 main とは異なるため保留継続。[#610](https://github.com/07egta/NODES/pull/610) は #458 とテスト追記位置でのみ競合。両テストを残すローカル差分が現行 main に適用できたが、正式チェックは未完了。
