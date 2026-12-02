@@ -1574,8 +1574,8 @@ impl NodesApp {
         }
     }
     fn undo(&mut self, ctx: &egui::Context) {
-        if self.history.undo(&mut self.project) {
-            crate::gcode_ui::script_graph_restored(ctx, &self.project.graph);
+        if let Some(replaced) = self.history.undo_replacing(&mut self.project) {
+            crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
             self.suppress_history = true;
             self.dirty = true;
             self.queue_compute();
@@ -1585,8 +1585,8 @@ impl NodesApp {
         }
     }
     fn redo(&mut self, ctx: &egui::Context) {
-        if self.history.redo(&mut self.project) {
-            crate::gcode_ui::script_graph_restored(ctx, &self.project.graph);
+        if let Some(replaced) = self.history.redo_replacing(&mut self.project) {
+            crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
             self.suppress_history = true;
             self.dirty = true;
             self.queue_compute();

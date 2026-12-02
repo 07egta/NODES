@@ -305,16 +305,21 @@ fn script_widget_id(revision: u64, id: nodes::model::NodeId) -> egui::Id {
 
 /// A successful history step can retire one node and make its numeric ID
 /// reusable. Keep drafts for editor nodes still present with the same kind.
-pub(crate) fn script_graph_restored(ctx: &egui::Context, graph: &nodes::model::Graph) {
+pub(crate) fn script_graph_restored(
+    ctx: &egui::Context,
+    previous: &nodes::model::Graph,
+    graph: &nodes::model::Graph,
+) {
     let retired = ctx.data_mut(|data| {
         let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
         let revision = edits.revision;
         if edits.widgets.is_empty() {
             return Vec::new();
         }
-        // A history step validates the whole project. Index surviving editor
-        // identities once instead of scanning Graph::nodes for each widget.
-        let retained: std::collections::BTreeSet<_> = graph
+        // Both history snapshots already exist. Compare saved scripts by
+        // borrowed text, and retire a same-kind widget if its base changed:
+        // otherwise the old local TextEdit Undo can replay pre-history text.
+        let scripts: std::collections::BTreeMap<_, _> = previous
             .nodes
             .iter()
             .filter_map(|node| {
@@ -322,6 +327,14 @@ pub(crate) fn script_graph_restored(ctx: &egui::Context, graph: &nodes::model::G
                     .widgets
                     .get(&node.id)
                     .is_some_and(|&kind| kind == node.kind)
+                    .then_some((node.id, (node.kind, node.script.as_str())))
+            })
+            .collect();
+        let retained: std::collections::BTreeSet<_> = graph
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                (scripts.get(&node.id) == Some(&(node.kind, node.script.as_str())))
                     .then_some(node.id)
             })
             .collect();
