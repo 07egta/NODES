@@ -11,6 +11,8 @@ use nodes::model::{Graph, NodeId, NodeKind, Value};
 use nodes::subd::{BrushAction, BrushEdit, Cage, EditOp, Falloff, edits_text, parse_edits};
 use std::collections::BTreeSet;
 
+mod edge_loop;
+
 type V3 = [f64; 3];
 
 /// What the user picks.
@@ -247,12 +249,16 @@ pub struct CageEdit {
     message: Option<String>,
 }
 
-fn output_cage(evaluation: Option<&Evaluation>, id: NodeId) -> Option<Cage> {
+fn output_cage_ref(evaluation: Option<&Evaluation>, id: NodeId) -> Option<&Cage> {
     let tree = evaluation?.outputs.get(&id)?.as_ref().ok()?;
     tree.branches.values().flatten().find_map(|v| match v {
-        Value::Cage(c) => Some(c.as_ref().clone()),
+        Value::Cage(c) => Some(c.as_ref()),
         _ => None,
     })
+}
+
+fn output_cage(evaluation: Option<&Evaluation>, id: NodeId) -> Option<Cage> {
+    output_cage_ref(evaluation, id).cloned()
 }
 
 impl CageEdit {
@@ -285,6 +291,24 @@ impl CageEdit {
             moving,
             offset: self.offset,
         })
+    }
+
+    /// Selection only: no graph edit, recalculation, or undo entry is created.
+    fn select_edge_loop(&mut self, cage: &Cage) {
+        if self.mode != Mode::Edge || self.dragging || self.selected.len() != 1 {
+            return;
+        }
+        let Some(seed) = self.selected.first().copied() else {
+            return;
+        };
+        let edges = cage.edges();
+        if seed >= edges.len() {
+            return;
+        }
+        let result = edge_loop::expand(cage.faces(), &edges, seed);
+        if result.contains(&seed) {
+            self.selected = result;
+        }
     }
 
     fn moving_points(&self, cage: &Cage) -> BTreeSet<usize> {
@@ -489,6 +513,29 @@ impl CageEdit {
                 self.selected.clear();
             }
         });
+        if self.mode == Mode::Edge {
+            let seed_ready = self.selected.len() == 1 && !self.dragging;
+            // An errored/empty evaluation can outlive a previously selected edge.
+            // Borrow the cage rather than cloning it each Inspector frame.
+            let cage = seed_ready
+                .then(|| output_cage_ref(evaluation, id))
+                .flatten();
+            let response = ui
+                .add_enabled(cage.is_some(), egui::Button::new("辺ループを選択"))
+                .on_hover_text(
+                    "選んだ1辺から、分岐せずにつながる辺をまとめて選びます。形は変わりません。",
+                )
+                .on_disabled_hover_text(if !seed_ready {
+                    "ドラッグを終え、辺を1本だけ選んでください。"
+                } else {
+                    "編集できるケージがありません。上流の出力を確認してください。"
+                });
+            if response.clicked()
+                && let Some(cage) = cage
+            {
+                self.select_edge_loop(cage);
+            }
+        }
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
@@ -646,6 +693,32 @@ impl CageEdit {
 #[cfg(test)]
 mod pick_tests {
     use super::*;
+
+    #[test]
+    fn edge_loop_expands_one_ring_without_editing_the_cylinder_cage() {
+        let cage = Cage::cylinder_cage(8., 20., 8, 5, 0.2, &|| false).unwrap();
+        let original_vertices = cage.vertices().to_vec();
+        let original_faces = cage.faces().to_vec();
+        let edges = cage.edges();
+        let seed = edges.iter().position(|&e| e == (8, 9)).unwrap();
+        let mut ui = CageEdit {
+            mode: Mode::Edge,
+            selected: BTreeSet::from([seed]),
+            ..CageEdit::default()
+        };
+        ui.dragging = true;
+        ui.select_edge_loop(&cage);
+        assert_eq!(ui.selected, BTreeSet::from([seed]));
+        ui.dragging = false;
+        ui.select_edge_loop(&cage);
+        assert_eq!(ui.selected.len(), 8);
+        assert_eq!(ui.moving_points(&cage), (8..16).collect());
+        assert_eq!(cage.vertices(), original_vertices);
+        assert_eq!(cage.faces(), original_faces);
+        let selected = ui.selected.clone();
+        ui.select_edge_loop(&cage);
+        assert_eq!(ui.selected, selected);
+    }
 
     #[test]
     fn cage_click_uses_release_position_and_modifiers_not_later_frame_input() {
