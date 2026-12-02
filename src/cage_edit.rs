@@ -10,6 +10,7 @@ use nodes::engine::Evaluation;
 use nodes::model::{Graph, NodeId, NodeKind, Value};
 use nodes::subd::{BrushAction, BrushEdit, Cage, EditOp, Falloff, edits_text, parse_edits};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 mod edge_loop;
 
@@ -234,6 +235,10 @@ impl CageOverlay {
 #[derive(Default)]
 pub struct CageEdit {
     node: Option<NodeId>,
+    source: Option<NodeId>,
+    wait_primary_release: bool,
+    block_viewport_input: bool,
+    reselect: bool,
     mode: Mode,
     selected: BTreeSet<usize>,
     symmetry: Option<u8>,
@@ -249,12 +254,24 @@ pub struct CageEdit {
     message: Option<String>,
 }
 
-fn output_cage_ref(evaluation: Option<&Evaluation>, id: NodeId) -> Option<&Cage> {
+fn output_cage_slot(
+    evaluation: Option<&Evaluation>,
+    id: NodeId,
+) -> Option<(&[u32], usize, &Arc<Cage>)> {
     let tree = evaluation?.outputs.get(&id)?.as_ref().ok()?;
-    tree.branches.values().flatten().find_map(|v| match v {
-        Value::Cage(c) => Some(c.as_ref()),
-        _ => None,
+    tree.branches.iter().find_map(|(path, items)| {
+        items
+            .iter()
+            .enumerate()
+            .find_map(|(index, value)| match value {
+                Value::Cage(cage) => Some((path.as_slice(), index, cage)),
+                _ => None,
+            })
     })
+}
+
+fn output_cage_ref(evaluation: Option<&Evaluation>, id: NodeId) -> Option<&Cage> {
+    output_cage_slot(evaluation, id).map(|(_, _, cage)| cage.as_ref())
 }
 
 fn output_cage(evaluation: Option<&Evaluation>, id: NodeId) -> Option<Cage> {
@@ -262,6 +279,68 @@ fn output_cage(evaluation: Option<&Evaluation>, id: NodeId) -> Option<Cage> {
 }
 
 impl CageEdit {
+    /// Called once per accepted evaluation, before it replaces the old one.
+    pub fn reconcile_evaluation(
+        &mut self,
+        graph: &Graph,
+        previous: Option<&Evaluation>,
+        next: &Evaluation,
+        primary_busy: bool,
+    ) {
+        let Some(id) = self.node else { return };
+        let source = graph
+            .node(id)
+            .and_then(|node| node.inputs.get("cage"))
+            .copied();
+        let before = output_cage_slot(previous, id);
+        let after = output_cage_slot(Some(next), id);
+        let same_binding = self.source == source;
+        let same_slot = match (before, after) {
+            (Some((old_path, old_index, old)), Some((new_path, new_index, new))) => {
+                old_path == new_path
+                    && old_index == new_index
+                    && (Arc::ptr_eq(old, new)
+                        || (old.vertices().len() == new.vertices().len()
+                            && old.faces() == new.faces()))
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        let new_reference = match (before, after) {
+            (Some((_, _, old)), Some((_, _, new))) => !Arc::ptr_eq(old, new),
+            (None, None) => false,
+            _ => true,
+        };
+        self.source = source;
+        let lost_selection_space = !same_binding || !same_slot;
+        if lost_selection_space {
+            self.reselect |= !self.selected.is_empty() || self.dragging;
+            self.selected.clear();
+        }
+        // Keep existing selection on point-only changes, but an in-flight pick
+        // still belongs to the pose that was visible under the original press.
+        let pending_pose_change = !lost_selection_space
+            && !self.wait_primary_release
+            && !self.dragging
+            && primary_busy
+            && new_reference
+            && matches!((before, after), (Some((_, _, old)), Some((_, _, new)))
+                if old.vertices() != new.vertices());
+        // The stale preview omits cage events, so the old drag may not have
+        // received its release even when the result reuses the same cage.
+        if lost_selection_space || self.dragging || pending_pose_change {
+            self.dragging = false;
+            self.offset = [0.; 3];
+            self.wait_primary_release |= primary_busy;
+        }
+    }
+
+    /// Drop the release frame too, including pointer input coalesced with acceptance.
+    pub fn begin_viewport_frame(&mut self, primary_down: bool) {
+        self.block_viewport_input = self.wait_primary_release;
+        self.wait_primary_release &= primary_down;
+    }
+
     /// The overlay for the viewport, when a ケージ編集 node is being edited and has a result.
     pub fn overlay(
         &mut self,
@@ -371,9 +450,13 @@ impl CageEdit {
         graph: &mut Graph,
         evaluation: Option<&Evaluation>,
     ) {
+        if self.block_viewport_input {
+            return;
+        }
         for e in events {
             match e {
                 CageEvent::Pick { index, add } => {
+                    self.reselect = false;
                     if !add {
                         self.selected.clear();
                         self.selected.insert(index);
@@ -417,6 +500,10 @@ impl CageEdit {
             if ui.button("ビューポートで編集を始める").clicked() {
                 *self = CageEdit {
                     node: Some(id),
+                    source: graph
+                        .node(id)
+                        .and_then(|node| node.inputs.get("cage"))
+                        .copied(),
                     extrude: 10.,
                     scale: 1.2,
                     brush_radius: 20.,
@@ -464,6 +551,11 @@ impl CageEdit {
             "選択: {} 個。クリックで選択、Shift＋クリックで追加、Ctrl＋ドラッグで移動。",
             self.selected.len()
         )));
+        if self.reselect {
+            ui.label(theme::small(
+                "ケージ構成が変わりました。選び直してください。",
+            ));
+        }
         ui.horizontal(|ui| {
             for k in 0..3 {
                 ui.add(
@@ -693,6 +785,157 @@ impl CageEdit {
 #[cfg(test)]
 mod pick_tests {
     use super::*;
+
+    fn cage_result(id: NodeId, path: Vec<u32>, cage: Arc<Cage>) -> Evaluation {
+        use nodes::model::Tree;
+        let mut result = Evaluation::default();
+        let mut tree = Tree::default();
+        tree.branches.insert(path, vec![Value::Cage(cage)]);
+        result.outputs.insert(id, Ok(tree));
+        result
+    }
+
+    #[test]
+    fn replacing_cylinder_segments_drops_a_still_in_range_seed_and_queued_release() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::SubdCylinderCage, [0., 0.]).unwrap();
+        let id = graph.add(NodeKind::SubdCageEdit, [180., 0.]).unwrap();
+        graph.connect(source, id, "cage").unwrap();
+        let old = Arc::new(Cage::cylinder_cage(8., 20., 8, 5, 0.2, &|| false).unwrap());
+        let new = Arc::new(Cage::cylinder_cage(8., 20., 4, 5, 0.2, &|| false).unwrap());
+        assert_eq!(old.edges()[7], (3, 4));
+        assert_eq!(new.edges()[7], (3, 7));
+        let before = cage_result(id, vec![0], old);
+        let after = cage_result(id, vec![0], new);
+        let unchanged = graph.clone();
+        let mut edit = CageEdit {
+            node: Some(id),
+            source: Some(source),
+            mode: Mode::Edge,
+            selected: BTreeSet::from([7]),
+            dragging: true,
+            offset: [6., 0., 0.],
+            ..Default::default()
+        };
+        edit.reconcile_evaluation(&graph, Some(&before), &after, true);
+        assert!(edit.selected.is_empty() && edit.reselect && !edit.dragging);
+        assert_eq!(edit.offset, [0.; 3]);
+
+        // The old physical press is still held. Its eventual release must not pick
+        // the new cage or commit the old pending Move.
+        edit.begin_viewport_frame(true);
+        edit.handle(
+            vec![CageEvent::Drag([2., 0., 0.])],
+            &mut graph,
+            Some(&after),
+        );
+        edit.begin_viewport_frame(false);
+        edit.handle(
+            vec![
+                CageEvent::DragEnd,
+                CageEvent::Pick {
+                    index: 7,
+                    add: false,
+                },
+            ],
+            &mut graph,
+            Some(&after),
+        );
+        assert!(edit.selected.is_empty());
+        assert_eq!(graph, unchanged);
+        edit.begin_viewport_frame(false);
+        edit.handle(
+            vec![CageEvent::Pick {
+                index: 7,
+                add: false,
+            }],
+            &mut graph,
+            Some(&after),
+        );
+        assert_eq!(edit.selected, BTreeSet::from([7]));
+        assert!(!edit.reselect);
+        assert_eq!(graph, unchanged);
+    }
+
+    #[test]
+    fn accepted_coordinate_change_keeps_edge_indices_but_new_path_or_source_does_not() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::SubdCylinderCage, [0., 0.]).unwrap();
+        let alternate = graph.add(NodeKind::SubdCylinderCage, [0., 120.]).unwrap();
+        let id = graph.add(NodeKind::SubdCageEdit, [180., 0.]).unwrap();
+        graph.connect(source, id, "cage").unwrap();
+        let old = Arc::new(Cage::cylinder_cage(8., 20., 8, 5, 0.2, &|| false).unwrap());
+        let new = Arc::new(Cage::cylinder_cage(12., 26., 8, 5, 0.3, &|| false).unwrap());
+        assert_ne!(old.vertices(), new.vertices());
+        assert_eq!(old.faces(), new.faces());
+        let before = cage_result(id, vec![0], old);
+        let after = cage_result(id, vec![0], Arc::clone(&new));
+        let shifted = cage_result(id, vec![1], new);
+        let mut edit = CageEdit {
+            node: Some(id),
+            source: Some(source),
+            mode: Mode::Edge,
+            selected: BTreeSet::from([7]),
+            ..Default::default()
+        };
+        edit.reconcile_evaluation(&graph, Some(&before), &after, false);
+        assert_eq!(edit.selected, BTreeSet::from([7]));
+        assert!(!edit.reselect);
+        edit.reconcile_evaluation(&graph, Some(&after), &shifted, false);
+        assert!(edit.selected.is_empty() && edit.reselect);
+
+        edit.selected.insert(7);
+        graph.connect(alternate, id, "cage").unwrap();
+        edit.reconcile_evaluation(&graph, Some(&shifted), &shifted, false);
+        assert!(edit.selected.is_empty());
+
+        edit.selected.insert(7);
+        let no_cage = Evaluation::default();
+        edit.reconcile_evaluation(&graph, Some(&shifted), &no_cage, true);
+        edit.begin_viewport_frame(false);
+        assert!(edit.selected.is_empty() && edit.block_viewport_input);
+        edit.begin_viewport_frame(false);
+        assert!(!edit.block_viewport_input);
+    }
+
+    #[test]
+    fn cached_cage_acceptance_retires_the_drag_whose_release_arrived_while_stale() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::SubdCylinderCage, [0., 0.]).unwrap();
+        let id = graph.add(NodeKind::SubdCageEdit, [180., 0.]).unwrap();
+        graph.connect(source, id, "cage").unwrap();
+        let cage = Arc::new(Cage::cylinder_cage(8., 20., 8, 5, 0.2, &|| false).unwrap());
+        let unchanged = graph.clone();
+        let before = cage_result(id, vec![0], Arc::clone(&cage));
+        let cached = cage_result(id, vec![0], cage);
+        let mut edit = CageEdit {
+            node: Some(id),
+            source: Some(source),
+            mode: Mode::Edge,
+            selected: BTreeSet::from([7]),
+            dragging: true,
+            offset: [34., 0., 0.],
+            ..Default::default()
+        };
+        // The stale preview did not deliver DragEnd before accepting the cache hit.
+        edit.reconcile_evaluation(&graph, Some(&before), &cached, false);
+        assert_eq!(edit.selected, BTreeSet::from([7]));
+        assert!(!edit.dragging);
+        assert_eq!(edit.offset, [0.; 3]);
+        assert_eq!(graph, unchanged);
+
+        edit.begin_viewport_frame(true);
+        edit.handle(
+            vec![CageEvent::Drag([22., 0., 0.]), CageEvent::DragEnd],
+            &mut graph,
+            Some(&cached),
+        );
+        let edits = parse_edits(&graph.node(id).unwrap().script).unwrap();
+        assert!(matches!(
+            edits.as_slice(),
+            [EditOp::Move { verts, d, .. }] if verts.as_slice() == [3, 4] && *d == [22., 0., 0.]
+        ));
+    }
 
     #[test]
     fn edge_loop_expands_one_ring_without_editing_the_cylinder_cage() {
