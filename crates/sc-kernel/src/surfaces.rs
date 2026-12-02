@@ -849,7 +849,14 @@ pub fn thicken(body: &Body, thickness: f64, symmetric: bool) -> Result<Body> {
         // offset tolerance (Offset Surface's).
         let offs: Vec<crate::surface_offset::FaceMover> =
             faces.iter().map(|f| crate::surface_offset::FaceMover::new(f, &[lo, hi], THICKEN_TOLERANCE)).collect::<Result<_>>()?;
-        let near = |a: Vec3, b: Vec3| a.dist(b) <= tol * 1e3;
+        // On a moved side, weld only within a small fraction of its displacement.
+        // A tolerance based only on the sheet's diagonal can merge the offset copies
+        // across a genuine sharp edge, skipping both its gap wall and the fold check.
+        let near = |a: Vec3, b: Vec3, d: f64| {
+            let precision = tol * 1e3;
+            let weld = if d == 0.0 { precision } else { precision.min(d.abs() * 0.01) };
+            a.dist(b) <= weld
+        };
         // Each side's copies of every vertex and edge. Faces that move one to the same place share
         // the copy (they meet smoothly there); across a sharp edge each face has its own.
         let mut vcopies: [HashMap<mt::VertexID, Vec<mt::Vertex>>; 2] = [HashMap::new(), HashMap::new()];
@@ -875,7 +882,7 @@ pub fn thicken(body: &Body, thickness: f64, symmetric: bool) -> Result<Body> {
                         }
                         let at = off.point(from_p3(v.point()), d)?;
                         let list = vcopies[side].entry(v.id()).or_default();
-                        let copy = match list.iter().find(|c| near(from_p3(c.point()), at)) {
+                        let copy = match list.iter().find(|c| near(from_p3(c.point()), at, d)) {
                             Some(c) => c.clone(),
                             None => {
                                 let c = mt::Vertex::new(p3(at));
@@ -896,7 +903,7 @@ pub fn thicken(body: &Body, thickness: f64, symmetric: bool) -> Result<Body> {
                         m.front().id() == a.id() && m.back().id() == b.id() && {
                             let mc = m.curve();
                             let (s0, s1) = mc.range_tuple();
-                            near(from_p3(mc.subs(0.5 * (s0 + s1))), mid)
+                            near(from_p3(mc.subs(0.5 * (s0 + s1))), mid, d)
                         }
                     });
                     let copy = match shared {

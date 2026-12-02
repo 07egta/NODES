@@ -452,7 +452,15 @@ pub fn run_list(
                     let mut t = if span == 0. {
                         0.5
                     } else {
-                        (v - source[0]) / span
+                        let delta = v - source[0];
+                        if span.is_finite() && delta.is_finite() {
+                            delta / span
+                        } else {
+                            // A difference of finite endpoints may overflow,
+                            // even when its ratio is representable. Halve
+                            // before subtraction and cancel the common scale.
+                            (v * 0.5 - source[0] * 0.5) / (source[1] * 0.5 - source[0] * 0.5)
+                        }
                     };
                     if clamp {
                         t = t.clamp(0., 1.);

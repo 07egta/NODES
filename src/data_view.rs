@@ -321,13 +321,18 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
         inspection = None;
         ui.data_mut(|data| data.remove::<brep_inspector_ui::Inspection>(inspection_id));
     }
-    let (start, end) = page_control(
-        ui,
-        ui.make_persistent_id((salt, "branches")),
-        tree.branches.len(),
-        BRANCH_PAGE,
-    );
-    egui::ScrollArea::vertical()
+    let branch_page_id = ui.make_persistent_id((salt, "branches"));
+    let previous_page = ui.data_mut(|d| d.get_temp::<usize>(branch_page_id).unwrap_or_default());
+    let (start, end) = page_control(ui, branch_page_id, tree.branches.len(), BRANCH_PAGE);
+    let scroll = egui::ScrollArea::vertical();
+    // The branch controls sit outside the scroll area. Opening another page
+    // must show that page's first branch without moving the scroll on idle frames.
+    let scroll = if start / BRANCH_PAGE != previous_page {
+        scroll.vertical_scroll_offset(0.)
+    } else {
+        scroll
+    };
+    scroll
         .id_salt(("data_view_scroll", salt))
         .max_height(max_height)
         .auto_shrink([false, true])
@@ -405,6 +410,133 @@ mod tests {
                 })
                 .collect::<BTreeMap<_, _>>(),
         }
+    }
+
+    // Exercise the actual Japanese Values UI, including scrolling and pointer hit-testing.
+    fn viewer_frame(
+        ctx: &egui::Context,
+        tree: &Tree,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(460., 360.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_tree(ui, tree, "test", 140.);
+                });
+            },
+        )
+    }
+
+    fn visible_label(frame: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        frame.shapes.iter().find_map(|clipped| {
+            let egui::Shape::Text(shape) = &clipped.shape else {
+                return None;
+            };
+            let pos = shape.visual_bounding_rect().center();
+            (shape.galley.job.text == label && clipped.clip_rect.contains(pos)).then_some(pos)
+        })
+    }
+
+    fn click_label(
+        ctx: &egui::Context,
+        tree: &Tree,
+        frame: &egui::FullOutput,
+        label: &str,
+    ) -> egui::FullOutput {
+        let pos = visible_label(frame, label).expect("pagination button must be visible");
+        viewer_frame(ctx, tree, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            viewer_frame(
+                ctx,
+                tree,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        viewer_frame(ctx, tree, vec![])
+    }
+
+    fn many_branches() -> Tree {
+        Tree {
+            branches: (0..64)
+                .map(|i| (vec![i], vec![Value::Number(i as f64)]))
+                .collect(),
+        }
+    }
+
+    fn scroll_page_down(ctx: &egui::Context, tree: &Tree, first: &str) -> egui::FullOutput {
+        let frame = viewer_frame(ctx, tree, vec![]);
+        let row =
+            visible_label(&frame, first).expect("a new page should start at its first branch");
+        viewer_frame(ctx, tree, vec![egui::Event::PointerMoved(row)]);
+        viewer_frame(
+            ctx,
+            tree,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., -600.),
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let frame = (0..30).fold(frame, |_, _| viewer_frame(ctx, tree, vec![]));
+        assert!(
+            visible_label(&frame, first).is_none(),
+            "wheel did not scroll the branch list"
+        );
+        frame
+    }
+
+    #[test]
+    fn next_branch_page_starts_at_its_first_row_after_wheel_scrolling() {
+        let ctx = egui::Context::default();
+        let tree = many_branches();
+        let scrolled = scroll_page_down(&ctx, &tree, "{0} · 1 件");
+        let next = click_label(&ctx, &tree, &scrolled, "次へ");
+        assert!(
+            visible_label(&next, "2 / 2").is_some(),
+            "Next must change the selected page"
+        );
+        assert!(
+            visible_label(&next, "{32} · 1 件").is_some(),
+            "Next hid the first branch on the new page"
+        );
+    }
+
+    #[test]
+    fn previous_branch_page_resets_scroll_but_an_ordinary_repaint_does_not() {
+        let ctx = egui::Context::default();
+        let tree = many_branches();
+        let first = viewer_frame(&ctx, &tree, vec![]);
+        click_label(&ctx, &tree, &first, "次へ");
+        let scrolled = scroll_page_down(&ctx, &tree, "{32} · 1 件");
+        let idle = viewer_frame(&ctx, &tree, vec![]);
+        assert!(visible_label(&scrolled, "{63} · 1 件").is_some());
+        assert_eq!(
+            visible_label(&scrolled, "{63} · 1 件"),
+            visible_label(&idle, "{63} · 1 件"),
+        );
+        assert!(visible_label(&idle, "{32} · 1 件").is_none());
+        let previous = click_label(&ctx, &tree, &idle, "前へ");
+        assert!(
+            visible_label(&previous, "1 / 2").is_some(),
+            "Previous must change the selected page"
+        );
+        assert!(
+            visible_label(&previous, "{0} · 1 件").is_some(),
+            "Previous hid the first branch on the new page"
+        );
     }
 
     #[test]

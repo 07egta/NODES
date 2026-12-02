@@ -2128,7 +2128,14 @@ impl GraphCanvas {
                     .collect();
             }
             if !pan_active && lr.dragged_by(egui::PointerButton::Primary) {
-                let d = ui.input(|i| i.pointer.delta()) / p.zoom;
+                // On threshold crossing, include movement since pointer-down.
+                // Subsequent frames apply only their new motion.
+                let delta = if lr.drag_started_by(egui::PointerButton::Primary) {
+                    lr.total_drag_delta().unwrap_or_else(|| lr.drag_delta())
+                } else {
+                    lr.drag_delta()
+                };
+                let d = delta / p.zoom;
                 for id in &group.nodes {
                     if let Some(index) = self.node_indices.get(*id) {
                         let m = &mut p.graph.nodes[index];
@@ -3296,6 +3303,93 @@ mod premium_tests {
                 });
             },
         )
+    }
+
+    // Drive a group label through the same RawInput path as the desktop canvas.
+    fn group_drag_positions(zoom: f32, moves: &[Vec2]) -> ([Vec2; 3], BTreeSet<NodeId>) {
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::default();
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Number, [100., 100.]).unwrap();
+        let b = graph.add(NodeKind::Number, [330., 140.]).unwrap();
+        let other = graph.add(NodeKind::Number, [100., 350.]).unwrap();
+        annotations::add_group(&mut graph, &[a, b], "fixture group").unwrap();
+        let mut project = Project::new("group drag test", graph);
+        project.pan = [0., 0.];
+        project.zoom = zoom;
+        wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+        let bounds = group_rect(
+            &project,
+            &canvas.node_indices,
+            &[a, b],
+            canvas.last_rect.unwrap(),
+        )
+        .unwrap();
+        let start = bounds.min + egui::vec2(44., 12. * zoom);
+        let mut frame = |events| wire_frame(&ctx, &mut canvas, &mut project, false, events);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(start)]);
+        frame(vec![button(start, true)]);
+        for offset in moves {
+            frame(vec![egui::Event::PointerMoved(start + *offset)]);
+        }
+        frame(vec![button(
+            start + moves.last().copied().unwrap_or_default(),
+            false,
+        )]);
+        let delta = |id: NodeId, original: Vec2| {
+            let pos = project.graph.node(id).unwrap().position;
+            egui::vec2(pos[0], pos[1]) - original
+        };
+        assert_eq!(canvas.selected, BTreeSet::from([a, b]));
+        (
+            [
+                delta(a, egui::vec2(100., 100.)),
+                delta(b, egui::vec2(330., 140.)),
+                delta(other, egui::vec2(100., 350.)),
+            ],
+            canvas.selected,
+        )
+    }
+
+    #[test]
+    fn slow_group_drag_moves_as_far_as_one_fast_movement() {
+        let slow = [
+            egui::vec2(2., 0.),
+            egui::vec2(4., 0.),
+            egui::vec2(9., 0.),
+            egui::vec2(18., 6.),
+        ];
+        for zoom in [0.75, 1., 1.25] {
+            let (slow, _) = group_drag_positions(zoom, &slow);
+            let (fast, _) = group_drag_positions(zoom, &[egui::vec2(18., 6.)]);
+            let expected = egui::vec2(18., 6.) / zoom;
+            for result in [fast, slow] {
+                for member in &result[..2] {
+                    assert!(
+                        (*member - expected).length() < 0.0001,
+                        "{member:?} vs {expected:?} at {zoom}"
+                    );
+                }
+                assert_eq!(
+                    result[2],
+                    Vec2::ZERO,
+                    "moving a group must leave outside nodes in place"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clicking_group_label_with_small_pointer_jitter_only_selects_members() {
+        let (delta, selected) = group_drag_positions(1., &[egui::vec2(2., 1.)]);
+        assert_eq!(delta, [Vec2::ZERO; 3]);
+        assert_eq!(selected.len(), 2);
     }
 
     fn wire_midpoint_fixture() -> (egui::Context, GraphCanvas, Project, NodeId, NodeId, Pos2) {
