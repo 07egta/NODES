@@ -104,3 +104,125 @@ fn step_suppresses_linked_aliases_without_suppressing_mapped_occurrences() {
     assert!(mapped.contains(TAIL));
     assert_same_mapped_geometry(&mapped.replace(TAIL, &format!("{ALIASES}\n{TAIL}")));
 }
+
+fn two_cylinders_for_preview() -> String {
+    let cylinder = solidcraft_kernel::cylinder(
+        solidcraft_geom::Vec3::ZERO,
+        solidcraft_geom::Vec3::new(0., 0., 1.),
+        10.,
+        20.,
+    )
+    .unwrap();
+    let at = |x| {
+        [
+            [1., 0., 0., 0.],
+            [0., 1., 0., 0.],
+            [0., 0., 1., 0.],
+            [x, 0., 0., 1.],
+        ]
+    };
+    solidcraft_kernel::step_export_products(
+        &[
+            solidcraft_kernel::ExportProduct {
+                name: "Frame".into(),
+                bodies: Vec::new(),
+                children: vec![(1, at(0.), "First".into()), (1, at(40.), "Second".into())],
+            },
+            solidcraft_kernel::ExportProduct {
+                name: "Post".into(),
+                bodies: vec![solidcraft_kernel::ExportBody {
+                    name: "Post".into(),
+                    body: &cylinder,
+                    color: None,
+                }],
+                children: Vec::new(),
+            },
+        ],
+        0,
+        &solidcraft_kernel::StepHeader::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn repeated_step_part_reference_previews_follow_each_quality_request() {
+    let source = two_cylinders_for_preview();
+    let coarse = (1.0, 0.6);
+    let tighter_distance = (0.02, 0.6);
+    let tighter_angle = (1.0, 0.1);
+    for first_quality in [coarse, tighter_angle] {
+        let file = solidcraft_kernel::step_import(&source).unwrap();
+        assert!(file.warnings.is_empty(), "{:?}", file.warnings);
+        assert_eq!(file.bodies.len(), 2);
+        let first = &file.bodies[0].body;
+        let second = &file.bodies[1].body;
+        let (shared, _) = first.display_share().unwrap();
+        let (other, _) = second.display_share().unwrap();
+        assert_eq!(
+            shared.id(),
+            other.id(),
+            "both instances must share their preview"
+        );
+        let cached = first
+            .reference_display_mesh_angular(first_quality.0, first_quality.1)
+            .unwrap();
+        let same = second
+            .reference_display_mesh_angular(first_quality.0, first_quality.1)
+            .unwrap();
+        assert_eq!(cached.triangles, same.triangles);
+        for (tolerance, angle) in [coarse, tighter_distance, tighter_angle, first_quality] {
+            let independent = shared
+                .original()
+                .reference_display_mesh_angular(tolerance, angle)
+                .unwrap();
+            let copy = second
+                .reference_display_mesh_angular(tolerance, angle)
+                .unwrap();
+            assert_eq!(
+                copy.triangles.len(),
+                independent.triangles.len(),
+                "first preview {first_quality:?}, now requested ({tolerance}, {angle})",
+            );
+            assert!((copy.bounds().min.x - independent.bounds().min.x - 40.0).abs() < 1e-6);
+            assert!((copy.bounds().max.x - independent.bounds().max.x - 40.0).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn step_cartesian_operator_projects_direction_ratios_without_shear() {
+    const OLD: &str = "#129=AXIS2_PLACEMENT_3D('',#128,#11,#12);";
+    let mapped = MAPPED_OCCURRENCES.replace("(#13,#129,#131,#132,#133)", "(#13,#132)");
+    assert!(mapped.contains(OLD));
+    let mapped = mapped.replace(
+        OLD,
+        concat!(
+            "#20128=DIRECTION('',(1.0,0.0,1.0));\n",
+            "#129=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',#20128,$,#128,1.0,$);",
+        ),
+    );
+    let document = step_import_document(&mapped, &|| false).unwrap();
+    assert!(document.warnings.is_empty(), "{:?}", document.warnings);
+    assert_eq!(document.bodies.len(), 1);
+    assert!(document.bodies[0].closed);
+    assert_eq!(document.bodies[0].file_faces, 6);
+
+    let bodies = step_import(&mapped, &|| false).unwrap();
+    let [body] = bodies.as_slice() else {
+        panic!("expected one mapped body");
+    };
+    let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for vertex in &body.preview().vertices {
+        for axis in 0..3 {
+            low[axis] = low[axis].min(vertex[axis]);
+            high[axis] = high[axis].max(vertex[axis]);
+        }
+    }
+    assert_eq!((low, high), ([20., -10., 0.], [30., 10., 5.]));
+    let exact = solidcraft_kernel::step_import(&mapped).unwrap();
+    let [body] = exact.bodies.as_slice() else {
+        panic!("expected one native solid");
+    };
+    let volume = solidcraft_kernel::measure(&body.body).unwrap().volume;
+    assert!((volume - 1000.).abs() < 1e-6, "got {volume} mm³");
+}

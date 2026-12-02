@@ -798,6 +798,18 @@ pub fn run_list(
             if total == 0. {
                 return Err("重みの合計が 0 です。".into());
             }
+            // Equal nonzero weights cancel algebraically. Avoid forming products
+            // that can underflow or overflow even when the mean is representable.
+            if weights
+                .first()
+                .is_some_and(|first| weights.iter().all(|weight| weight == first))
+            {
+                return number(crate::number_aggregates::sum_divided(
+                    &values,
+                    values.len(),
+                    stop,
+                )?);
+            }
             let weighted: f64 = values.iter().zip(&weights).map(|(v, w)| v * w).sum();
             many(vec![weighted / total])
         }
