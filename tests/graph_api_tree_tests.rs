@@ -213,10 +213,9 @@ mod quaternion_coordinates {
 
     #[test]
     fn quaternion_graph_rotates_a_point_and_preserves_ports_after_reopen() {
-        let request = graph_api::parse_request(include_bytes!(
-            "../examples/interop/quaternion-slerp.json"
-        ))
-        .unwrap();
+        let request =
+            graph_api::parse_request(include_bytes!("../examples/interop/quaternion-slerp.json"))
+                .unwrap();
         let mut graph = Graph::default();
         let aliases = graph_api::apply(&mut graph, &request).unwrap();
         let project = Project::new("四元数で点を回転", graph);
@@ -254,6 +253,11 @@ mod quaternion_coordinates {
             serde_json::to_string(&kind).unwrap(),
             "\"quaternion_slerp\""
         );
-        assert!(graph_api::catalog().nodes.iter().any(|node| node.kind == kind));
+        assert!(
+            graph_api::catalog()
+                .nodes
+                .iter()
+                .any(|node| node.kind == kind)
+        );
     }
 }
