@@ -504,3 +504,9 @@
 - **mainに統合:** [ねじれ率と曲面のU/V入れ替え #668](https://github.com/07egta/NODES/pull/668) が[通常の自動マージ](https://github.com/07egta/NODES/actions/runs/46949678836)で `924e009` に入った。[Linux・Windowsの試験を通った候補](https://github.com/07egta/NODES/actions/runs/46930525095)とソースのツリー・親の両方が完全一致。統合後の[本体CI](https://github.com/07egta/NODES/actions/runs/46949885429)は実行中。Windows実機GUIは別途未検証。
 - **B-repの製品回帰:** [#728](https://github.com/07egta/NODES/pull/728) を現行mainと組み合わせ、通常のCIで動くCLIテストを追加（head `31bbdfa`、候補 `07a9d00`）。保存した円柱作品を開き、別ファイルへ保存・再読込した後、体積が個別測定の合計と一致することを検査。旧配布CLIがその体積検査で落ちることまで確認。修正側の本体CIは未確認のためドラフトを継続。
 - **保留中の検証:** 弧長 [#727](https://github.com/07egta/NODES/pull/727) は旧mainとの組み合わせで公式Linux・Windows成功、新mainとの局所Rustは20/20だが新しい公式CIは未確認。日本語の3Dビュー案内をGコード修正と組み合わせた局所egui試験は変更前後とも15/15、X/Y/Z配線候補はアプリ全体の型検査まで成功。どちらも本体での操作とWindows実機は未確認。
+
+### 04:33 回の検証（12/3 JST）
+
+- **NURBSの弧長:** 終点が0.01 mm離れ、約23.989954 mmを約11.99 mmと誤る保存例を [#727](https://github.com/07egta/NODES/pull/727) の検査対象に追加した（head `de50ac1`、現行mainとの候補 `9be9311`）。中間点と両端の距離を別々に評価するので、端点が一致する必要はない。弧長を推測で置き換えず、矛盾した結果だけ拒否する。ねじれ率を含む局所Rust 23/23、旧候補の公式Windows CLIを含む配布物の全1,020ファイルも照合済み。新候補の公式CIは未確認。旧候補の成功を新候補の成功とは扱わない。
+- **B-rep:** [#728の公式Check](https://github.com/07egta/NODES/actions/runs/46951313835) はhead `31bbdfa`／候補 `07a9d00` と一致し、整形・型検査・Clippyを通過。Linuxが保存・再読込を含む製品テスト中。WindowsはLinux成功後に始まるため未結果。
+- **座標配線と操作案内の検証（未反映）:** 既存ファイル形式で、深さの異なる枝・空枝を含む座標の3配線を公式Linux CLIで保存・再読込。全12ノードの出力と空枝を維持した。誤って数値が混じる場合は失敗した枝を明示する。3Dビューの試作は日本語フォントで幅とDPIを変えた63条件で文字の途中切れなし。必要幅がないときは短縮または非表示とし、Windows実機は未確認。
