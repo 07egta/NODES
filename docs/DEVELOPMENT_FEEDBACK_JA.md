@@ -469,3 +469,8 @@
 
 - **Formsが入ったmainのWindows配布物:** [`5489d43` のWindows x64試用ZIP](https://github.com/07egta/NODES/actions/runs/46927023540/artifacts/15636865341)。Windows 1,733件、Linux 1,737件成功、失敗0件。両ZIPのCRC、同梱コミット、全1,020ファイル、上流MITライセンスを照合。外側のZIPと中の `NODES-windows.zip` を展開して `NODES.exe` を起動。Windows実機GUI・Intel Arc・プリンターは未確認。円柱の輪と平面の列を試せる日本語の練習作品も作成し、公式Linux CLIで両方の保存・再読込を確認した。
 - **Gコードの回帰検証:** 作品のUndoで復元した文章を入力欄のUndoが上書きしないテストを用意。既存の4件と合わせ、実eguiの局所試験5/5。これはテスト案で、[#721](https://github.com/07egta/NODES/pull/721) 自体の新しい全CIの成功を示すものではない。
+
+### 02:40 回の検証（12/3 JST）
+
+- **曲線:** [#668 `93126d9` の最新Linux配布物](https://github.com/07egta/NODES/actions/runs/46930525095/artifacts/15635690151) のコミットとZIPを照合。実物CLIの3作品で、不定なねじれだけを拒否し、有効な約0.5 mm⁻¹の曲線は正逆とも保存・再読込後も同じ。Windowsは配布用ビルド中。
+- **Gコード:** [#721](https://github.com/07egta/NODES/pull/721) に同一ID・同種ノードの復元後に入力欄のUndoを押す回帰テストを追加。テストだけの変更で、保存・実行処理は前候補と同じ。局所実eguiで正常版は成功、保存済み文章の一致確認だけを外すと失敗することを独立に確認。最新の全CIは未確認で、ドラフトを維持。
