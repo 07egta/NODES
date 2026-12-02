@@ -254,3 +254,8 @@
 - [#610](https://github.com/07egta/NODES/pull/610) が既存の自動マージで `091646ae017901bba3160ec328e38382691bdf66` として統合。部品名が空なら STEP の参照記号を使い、明記された名前・配置・形状はそのまま。マージ前の正確なテストツリーと一致。[Check](https://github.com/07egta/NODES/actions/runs/46834831231) はLinux 1,654成功、Windows 1,642成功、両方とも失敗0。
 - その後 [#499](https://github.com/07egta/NODES/pull/499)、[#502](https://github.com/07egta/NODES/pull/502)、[#518](https://github.com/07egta/NODES/pull/518) の無線リンク保存・エラー表示と、[#538](https://github.com/07egta/NODES/pull/538) の同フレーム入力を含める保存修正も統合。新しい main と一致するWindows配布物は未確認。
 - [#721](https://github.com/07egta/NODES/pull/721) の旧ベースLinux候補を実際に起動し、日本語の文章欄まで確認。長文貼り付け後の警告はまだ実画面で証明できていないため、ドラフトのまま。
+
+### 18:23 JST: NURBS と直交メッシュ Boolean を最新 main で再検証
+
+- [#668](https://github.com/07egta/NODES/pull/668) の旧ベースの Linux・Windows Check は成功。最新 main に併合し、追加された MeshSupportColumns と精密曲面の保存・UV処理を残したまま、既存ドラフトを `10704d16602efb4c8baf16f924fd5149c1944eb6` へ更新。局所ネイティブ曲線13/13・曲面3/3。UV入れ替えの接線・法線と精密曲面データの保存形式の往復を検証。[現行 Check](https://github.com/07egta/NODES/actions/runs/46850310421) 実行中、未統合。
+- [#718](https://github.com/07egta/NODES/pull/718) の変更対象は直交メッシュBooleanのみ。旧ベース両OS成功後、処理の1ファイルは変えずに最新mainに合わせ `e94c9a33b1d2b8cab0856a8d396222f0a8efd601` に更新。[現行 Check](https://github.com/07egta/NODES/actions/runs/46848663409) 実行中。一般B-repの高速化としては扱わない。
