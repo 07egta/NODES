@@ -682,7 +682,7 @@ impl SettingsSnapshot {
     }
 
     #[cfg(test)]
-    fn from_text(text: &str) -> Self {
+    pub(crate) fn from_text(text: &str) -> Self {
         Self(Some(text.to_owned()))
     }
 

@@ -401,7 +401,7 @@ impl NodesApp {
             history: History::default(),
             canvas,
             viewport: Viewport::default()
-                .with_dimension_lines(viewport::dimension_lines_shown_from(&settings)),
+                .with_dimension_lines(crate::viewport::dimension_lines_shown_from(&settings)),
             worker: Worker::new(cc.egui_ctx.clone()),
             evaluation: None,
             evaluation_serial: 0,
