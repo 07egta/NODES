@@ -1111,15 +1111,12 @@ impl Viewport {
                                 continue;
                             }
                             scene.include(*p);
-                            if scene.points.len() < MAX_POINTS {
-                                scene.points.push(WorldPoint {
-                                    p: *p,
-                                    node_id: item.node_id,
-                                    selected: item.selected,
-                                });
-                            } else {
-                                scene.reduced = true;
-                            }
+                            // Bounded by MAX_VALUES; thinned evenly once the scene is complete.
+                            scene.points.push(WorldPoint {
+                                p: *p,
+                                node_id: item.node_id,
+                                selected: item.selected,
+                            });
                         }
                         Value::Curve(curve) => {
                             add_curve(&mut scene, curve, item.node_id, item.selected);
@@ -1151,6 +1148,11 @@ impl Viewport {
                     }
                 }
             }
+        }
+        if scene.points.len() > MAX_POINTS {
+            // Keep a spread across the whole list instead of only its first entries.
+            scene.points = thin_evenly(std::mem::take(&mut scene.points), MAX_POINTS);
+            scene.reduced = true;
         }
         scene.report = persistence::mesh_stats_refs(items.iter().map(|item| &item.tree)).ok();
         #[cfg(test)]
@@ -1604,7 +1606,7 @@ fn add_curve(scene: &mut Scene, curve: &Curve, node_id: u64, selected: bool) {
             color: None,
         });
     }
-    if n == 1 && valid(curve.points[0]) && scene.points.len() < MAX_POINTS {
+    if n == 1 && valid(curve.points[0]) {
         scene.points.push(WorldPoint {
             p: curve.points[0],
             node_id,
@@ -1701,6 +1703,24 @@ fn add_mesh(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bool) {
             selected,
         });
     }
+}
+
+/// Keeps `cap` evenly spaced items in their original order. Lists within `cap` are returned unchanged.
+fn thin_evenly<T>(items: Vec<T>, cap: usize) -> Vec<T> {
+    let len = items.len();
+    if len <= cap {
+        return items;
+    }
+    // `len > cap` makes `i * len / cap` strictly increasing, so no index repeats.
+    let mut kept = Vec::with_capacity(cap);
+    let mut next = 0usize;
+    for (index, item) in items.into_iter().enumerate() {
+        if next < cap && index == next * len / cap {
+            kept.push(item);
+            next += 1;
+        }
+    }
+    kept
 }
 
 /// Level of detail: in a big scene a triangle under one pixel in both directions is drawn only
@@ -2596,6 +2616,44 @@ mod rendering_tests {
         assert_eq!(viewport.pick(Pos2::new(20.0, 20.0)), Some(3));
         assert_eq!(viewport.pick(Pos2::new(40.0, 20.0)), Some(2));
         assert_eq!(viewport.pick(Pos2::new(40.0, 40.0)), Some(1));
+    }
+}
+
+#[cfg(test)]
+mod display_sampling_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn thin_evenly_keeps_order_and_spans_the_whole_list() {
+        let short: Vec<usize> = (0..5).collect();
+        assert_eq!(thin_evenly(short.clone(), 5), short);
+        let kept = thin_evenly((0..20_000).collect::<Vec<usize>>(), MAX_POINTS);
+        assert_eq!(kept.len(), MAX_POINTS);
+        assert_eq!(kept.first(), Some(&0));
+        assert!(kept.windows(2).all(|pair| pair[0] < pair[1]));
+        // The last kept sample sits in the final stride, not in the first 6000 values.
+        assert!(*kept.last().unwrap_or(&0) >= 19_990);
+    }
+
+    #[test]
+    fn large_point_lists_are_thinned_across_their_length() {
+        let points: Vec<Value> = (0..20_000)
+            .map(|i| Value::Point([f64::from(i), 0.0, 0.0]))
+            .collect();
+        let mut branches = BTreeMap::new();
+        branches.insert(vec![0], points);
+        let items = [PreviewItem {
+            node_id: 1,
+            tree: Tree { branches },
+            selected: false,
+        }];
+        let mut viewport = Viewport::default();
+        viewport.ensure_scene(&items);
+        assert!(viewport.scene.reduced);
+        assert_eq!(viewport.scene.points.len(), MAX_POINTS);
+        let last_x = viewport.scene.points.last().map(|point| point.p[0]);
+        assert!(last_x.is_some_and(|x| x >= 19_990.0));
     }
 }
 
