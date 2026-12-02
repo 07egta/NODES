@@ -310,3 +310,9 @@
 ### 20:56 JST: 複数出力の空枝修正を最新mainで再検証
 
 - [#504](https://github.com/07egta/NODES/pull/504) の前候補 `a05acfe` は [Linux・Windows 成功](https://github.com/07egta/NODES/actions/runs/46865310910)。最新mainの画面修正を取り込み、評価器と保存回帰の2ファイルはそのまま。現行候補 `5475a281b97c78bba2ac163124a392aa1501276b` の [新Check](https://github.com/07egta/NODES/actions/runs/46876104818) は別に検証中。未統合。
+
+### 21:07 JST: 短いNURBS区間と離れたB-repの検証
+
+- [#668](https://github.com/07egta/NODES/pull/668): 正規化位置の修正だけでは、正しく挿入したノットでも短い区間の丸めで解析的ねじれを拒否する例が残った。単一内部ノットの等重み三次に限り、ノットの再挿入が制御点をビット単位で再現する場合だけ、元の曲線の導関数で判定する修正を用意。独立したRustテスト17件成功。6つのノット区間で正逆3,060点を解析式と比較し、微小な折れの510例はすべて拒否。修正済み配布物とホストCIは未検証。
+- [#720 現行Linux候補](https://github.com/07egta/NODES/actions/runs/46871344630/artifacts/15600371117) `a9c269bfa87f4dacd81bfa548443f2a00b86191a` と main `23c775fd6993d68af7fdb7af6054f7a0e8467e61` の同一4グラフを評価。65,536 mm離れた2殻のネイティブ重心誤差が 0.000559 mm から 0.0000000512 mm に低下。連結形状の計測値は変更なし、全4件のSTLは候補とmainで同一。各16対のLinux計測でBoolean速度の明確な改善は未確認。Windows確認待ち、未統合。
+- [#504](https://github.com/07egta/NODES/pull/504) 後の [#470](https://github.com/07egta/NODES/pull/470) を読み取り検証。合成で同じテストが重複せず、現行候補の保存テスト前半も保持された。#504の統合後に実際のmainで再確認する。
