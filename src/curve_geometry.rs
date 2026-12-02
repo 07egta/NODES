@@ -658,7 +658,23 @@ impl CurveGeometry {
         unit(self.derivatives(t)?[1])
     }
     pub fn curvature(&self, t: f64) -> R<f64> {
-        let [_, d, dd] = self.derivatives(t)?;
+        let (d, dd) = match self.basis.as_ref() {
+            Basis::Nurbs(curve) => {
+                // Differentiate in local homogeneous coordinates before dividing
+                // by the weights so translation cannot dominate a small feature.
+                // Curvature is invariant under our affine parameter mapping;
+                // preserve the native right-hand knot convention.
+                let jet = curve.derivative_jet(self.native(t)?, 2, KnotSide::Right)?;
+                let [_, d, dd] = jet.as_slice() else {
+                    return Err("曲率に必要な導関数がありません。".into());
+                };
+                (*d, *dd)
+            }
+            Basis::Helix { .. } => {
+                let [_, d, dd] = self.derivatives(t)?;
+                (d, dd)
+            }
+        };
         let speed = norm(d);
         if speed == 0. || !speed.is_finite() {
             return Err("停留点の曲率は定義できません。".into());
@@ -670,44 +686,39 @@ impl CurveGeometry {
             Err("曲率が有限ではありません。".into())
         }
     }
-    /// Third derivative with respect to the normalized parameter. Helix bases are
-    /// analytic; NURBS use a central difference of the second derivative (approximate).
-    fn third_derivative(&self, t: f64) -> R<Point3> {
-        if let Basis::Helix {
-            x,
-            y,
-            turns,
-            radial_change,
-            ..
-        } = self.basis.as_ref()
-        {
-            let u = self.native(t)?;
-            let w = TAU * turns;
-            let (s, c) = (w * u).sin_cos();
-            let r = 1. + radial_change * u;
-            let q = add(scale(*x, c), scale(*y, s));
-            let q1 = scale(add(scale(*x, -s), scale(*y, c)), w);
-            // (r q)''' = r q''' + 3 k q'' with q''' = -w^2 q' and q'' = -w^2 q.
-            let f3 = add(scale(q1, -r * w * w), scale(q, -3. * radial_change * w * w));
-            let d_u = self.interval[1] - self.interval[0];
-            return checked(scale(f3, d_u * d_u * d_u));
-        }
-        let h = 1e-5;
-        let t0 = (t - h).max(0.);
-        let t1 = (t + h).min(1.);
-        let before = self.derivatives(t0)?[2];
-        let after = self.derivatives(t1)?[2];
-        checked(scale(sub(after, before), 1. / (t1 - t0)))
-    }
-    /// Frenet torsion tau = ((r' x r'') . r''') / |r' x r''|^2 (sign: right-handed helix is positive).
+    /// Frenet torsion from the exact curve derivatives, without sampling across knots.
+    ///
+    /// At a trimmed endpoint use the inward limit. At an interior knot the two-sided
+    /// derivatives through order three must agree (within arithmetic rounding).
     pub fn torsion(&self, t: f64) -> R<f64> {
-        let [_, d, dd] = self.derivatives(t)?;
-        let cr = cross(d, dd);
+        let u = self.native(t)?;
+        let jet = self.derivative_jet(t, 3, KnotSide::Right)?;
+        let at_interior_knot = t > 0.
+            && t < 1.
+            && self.as_nurbs().is_some_and(|c| {
+                let knots = c.knots();
+                knots.get(knots.partition_point(|k| *k < u)) == Some(&u)
+            });
+        if at_interior_knot {
+            let left = self.derivative_jet(t, 3, KnotSide::Left)?;
+            for (a, b) in left.iter().zip(&jet).skip(1) {
+                let magnitude = a.iter().chain(b).fold(0.0_f64, |m, v| m.max(v.abs()));
+                if a.iter()
+                    .zip(b)
+                    .any(|(x, y)| (x - y).abs() > 256.0 * f64::EPSILON * magnitude)
+                {
+                    return Err(
+                        "ノットで3階までの導関数が連続でないため、ねじれを定義できません。".into(),
+                    );
+                }
+            }
+        }
+        let cr = cross(jet[1], jet[2]);
         let denom = dot(cr, cr);
         if denom <= f64::MIN_POSITIVE || !denom.is_finite() {
             return Err("曲率が0の点ではねじれを定義できません。".into());
         }
-        let tau = dot(cr, self.third_derivative(t)?) / denom;
+        let tau = dot(cr, jet[3]) / denom;
         if tau.is_finite() {
             Ok(tau)
         } else {
@@ -1178,5 +1189,64 @@ impl LengthTable {
             }
         }
         Ok((lo + hi) / 2.)
+    }
+}
+
+#[cfg(test)]
+mod curvature_tests {
+    use super::*;
+
+    #[test]
+    fn rational_quadratic_curvature_is_translation_invariant() {
+        let s = 2_f64.powi(-10);
+        let r = 9. / 8.;
+        // In local coordinates, C(t) = s * (t, r*t*t, 0) / (1-t+t*t).
+        // At t=1/2 this has curvature 2*r/(s*(1+r*r)^(3/2)).
+        let expected = 2. * r / (s * (1_f64 + r * r).powf(1.5));
+        for a in [0., 2_f64.powi(20), -2_f64.powi(27), 2_f64.powi(29)] {
+            let c = NurbsCurve::new(
+                2,
+                vec![[a, -a, a], [a + s, -a, a], [a + s, -a + r * s, a]],
+                vec![1., 0.5, 1.],
+                vec![0., 0., 0., 1., 1., 1.],
+            )
+            .unwrap();
+            let g = CurveGeometry::nurbs(c);
+            for crv in [g.clone(), g.reversed(), g.subcurve(0.25, 0.75).unwrap()] {
+                let actual = crv.curvature(0.5).unwrap();
+                assert!(
+                    (actual - expected).abs() < 1e-10,
+                    "origin {a}: {actual} != {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn curvature_retains_the_native_right_hand_value_at_a_knot() {
+        let c = NurbsCurve::new(
+            2,
+            vec![
+                [0., 0., 0.],
+                [1., 0., 0.],
+                [2., 0., 0.],
+                [3., 0., 0.],
+                [3., 1., 0.],
+            ],
+            vec![1.; 5],
+            vec![0., 0., 0., 0.5, 0.5, 1., 1., 1.],
+        )
+        .unwrap();
+        let g = CurveGeometry::nurbs(c);
+        assert_eq!(g.curvature(0.25).unwrap(), 0.);
+        // At the repeated 0.5, right has tangent (4,0,0), acceleration (-8,8,0).
+        assert!((g.curvature(0.5).unwrap() - 0.5).abs() < 1e-14);
+        assert!((g.reversed().curvature(0.5).unwrap() - 0.5).abs() < 1e-14);
+        assert!((g.subcurve(0., 0.5).unwrap().curvature(1.).unwrap() - 0.5).abs() < 1e-14);
+        assert!(g.curvature(-0.01).is_err() && g.curvature(f64::NAN).is_err());
+
+        let stationary =
+            CurveGeometry::nurbs(NurbsCurve::bezier(vec![[0.; 3], [0.; 3], [1., 0., 0.]]).unwrap());
+        assert!(stationary.curvature(0.).is_err());
     }
 }

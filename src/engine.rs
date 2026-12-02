@@ -949,8 +949,18 @@ fn preflight_run(
         | NodeKind::BoxMapAxisAligned
         | NodeKind::Twist
         | NodeKind::Wave => (shape(args)?.weight(), 1),
-        // A mirror that keeps the original can double the shape.
-        NodeKind::Mirror => (shape(args)?.weight().saturating_mul(2), 1),
+        NodeKind::Mirror => {
+            let source = shape(args)?;
+            let copies = if num(args, 2)? == 0. { 1 } else { 2 };
+            // Mesh copies are merged into one value; point and curve copies
+            // remain separate items. Reflect-only needs exactly one copy.
+            let items = if matches!(source, Value::Mesh(_)) {
+                1
+            } else {
+                copies
+            };
+            (source.weight().saturating_mul(copies), items)
+        }
         NodeKind::BoxArray => {
             let count = (num(args, 1)? * num(args, 2)? * num(args, 3)?).clamp(0., 1024.) as usize;
             (shape(args)?.weight().saturating_mul(count), count)

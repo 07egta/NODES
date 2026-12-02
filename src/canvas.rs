@@ -294,7 +294,7 @@ fn to_world(screen: Pos2, rect: Rect, pan: [f32; 2], zoom: f32) -> [f32; 2] {
     let p = (screen - rect.min - egui::vec2(pan[0], pan[1])) / zoom;
     [p.x, p.y]
 }
-/// Check cards at the gesture origin, not at the current pointer after dragging.
+/// Check whether a sampled gesture point lies over a node card.
 fn point_over_card(p: &Project, rect: Rect, point: Pos2) -> bool {
     p.graph.nodes.iter().any(|n| {
         Rect::from_min_size(
@@ -812,6 +812,23 @@ impl GraphCanvas {
                 x += spacing;
             }
         }
+        // A queued pointer move after mouse-up is not part of the wire drag.
+        let wire_release = if self.wire_drag && ui.input(|i| i.pointer.primary_released()) {
+            ui.input(|i| {
+                i.events.iter().find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        ..
+                    } => Some(*pos),
+                    _ => None,
+                })
+            })
+        } else {
+            None
+        };
+        let wire_pointer = wire_release.or(pointer);
         // Hit-test the whole graph only when a canvas gesture needs the result.
         // Plain pointer motion, zoom, pan and worker repaints do not use it.
         let needs_card_hit = response.double_clicked()
@@ -821,16 +838,9 @@ impl GraphCanvas {
         let mut card_under = over_map;
         if !over_map
             && needs_card_hit
-            && let Some(pos) = pointer
+            && let Some(pos) = wire_pointer
         {
-            card_under = p.graph.nodes.iter().any(|n| {
-                Rect::from_min_size(
-                    to_screen(n.position, rect, p.pan, zoom),
-                    node_size(n) * zoom,
-                )
-                .expand(12.)
-                .contains(pos)
-            });
+            card_under = point_over_card(p, rect, pos);
         }
         if response.double_clicked()
             && !card_under
@@ -1090,7 +1100,7 @@ impl GraphCanvas {
         });
         let wire_target = if !over_map && !pan_active {
             active_source.and_then(|(_, source)| {
-                pointer.and_then(|pos| nearest_wire_target(p, rect, pos, source, &blocked))
+                wire_pointer.and_then(|pos| nearest_wire_target(p, rect, pos, source, &blocked))
             })
         } else {
             None
@@ -1796,7 +1806,7 @@ impl GraphCanvas {
         if self.wire_drag && !ui.input(|i| i.pointer.primary_down()) {
             self.wire_drag = false;
             if let Some(from) = self.connecting.take()
-                && ui.input(|i| i.pointer.primary_released())
+                && let Some(at) = wire_release
                 && !pan_active
                 && !over_map
             {
@@ -1806,7 +1816,7 @@ impl GraphCanvas {
                     } else {
                         out.error = Some(target.status.message().into());
                     }
-                } else if !card_under && let Some(at) = pointer.filter(|pos| rect.contains(*pos)) {
+                } else if !card_under && rect.contains(at) {
                     out.drop_wire = Some((from, to_world(at, rect, p.pan, p.zoom)));
                 }
             }
@@ -2118,7 +2128,14 @@ impl GraphCanvas {
                     .collect();
             }
             if !pan_active && lr.dragged_by(egui::PointerButton::Primary) {
-                let d = ui.input(|i| i.pointer.delta()) / p.zoom;
+                // On threshold crossing, include movement since pointer-down.
+                // Subsequent frames apply only their new motion.
+                let delta = if lr.drag_started_by(egui::PointerButton::Primary) {
+                    lr.total_drag_delta().unwrap_or_else(|| lr.drag_delta())
+                } else {
+                    lr.drag_delta()
+                };
+                let d = delta / p.zoom;
                 for id in &group.nodes {
                     if let Some(index) = self.node_indices.get(*id) {
                         let m = &mut p.graph.nodes[index];
@@ -3288,6 +3305,93 @@ mod premium_tests {
         )
     }
 
+    // Drive a group label through the same RawInput path as the desktop canvas.
+    fn group_drag_positions(zoom: f32, moves: &[Vec2]) -> ([Vec2; 3], BTreeSet<NodeId>) {
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::default();
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Number, [100., 100.]).unwrap();
+        let b = graph.add(NodeKind::Number, [330., 140.]).unwrap();
+        let other = graph.add(NodeKind::Number, [100., 350.]).unwrap();
+        annotations::add_group(&mut graph, &[a, b], "fixture group").unwrap();
+        let mut project = Project::new("group drag test", graph);
+        project.pan = [0., 0.];
+        project.zoom = zoom;
+        wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+        let bounds = group_rect(
+            &project,
+            &canvas.node_indices,
+            &[a, b],
+            canvas.last_rect.unwrap(),
+        )
+        .unwrap();
+        let start = bounds.min + egui::vec2(44., 12. * zoom);
+        let mut frame = |events| wire_frame(&ctx, &mut canvas, &mut project, false, events);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(start)]);
+        frame(vec![button(start, true)]);
+        for offset in moves {
+            frame(vec![egui::Event::PointerMoved(start + *offset)]);
+        }
+        frame(vec![button(
+            start + moves.last().copied().unwrap_or_default(),
+            false,
+        )]);
+        let delta = |id: NodeId, original: Vec2| {
+            let pos = project.graph.node(id).unwrap().position;
+            egui::vec2(pos[0], pos[1]) - original
+        };
+        assert_eq!(canvas.selected, BTreeSet::from([a, b]));
+        (
+            [
+                delta(a, egui::vec2(100., 100.)),
+                delta(b, egui::vec2(330., 140.)),
+                delta(other, egui::vec2(100., 350.)),
+            ],
+            canvas.selected,
+        )
+    }
+
+    #[test]
+    fn slow_group_drag_moves_as_far_as_one_fast_movement() {
+        let slow = [
+            egui::vec2(2., 0.),
+            egui::vec2(4., 0.),
+            egui::vec2(9., 0.),
+            egui::vec2(18., 6.),
+        ];
+        for zoom in [0.75, 1., 1.25] {
+            let (slow, _) = group_drag_positions(zoom, &slow);
+            let (fast, _) = group_drag_positions(zoom, &[egui::vec2(18., 6.)]);
+            let expected = egui::vec2(18., 6.) / zoom;
+            for result in [fast, slow] {
+                for member in &result[..2] {
+                    assert!(
+                        (*member - expected).length() < 0.0001,
+                        "{member:?} vs {expected:?} at {zoom}"
+                    );
+                }
+                assert_eq!(
+                    result[2],
+                    Vec2::ZERO,
+                    "moving a group must leave outside nodes in place"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clicking_group_label_with_small_pointer_jitter_only_selects_members() {
+        let (delta, selected) = group_drag_positions(1., &[egui::vec2(2., 1.)]);
+        assert_eq!(delta, [Vec2::ZERO; 3]);
+        assert_eq!(selected.len(), 2);
+    }
+
     fn wire_midpoint_fixture() -> (egui::Context, GraphCanvas, Project, NodeId, NodeId, Pos2) {
         let ctx = egui::Context::default();
         let mut canvas = GraphCanvas::default();
@@ -3484,6 +3588,141 @@ mod premium_tests {
             .unwrap();
         assert_eq!(reroute.kind, NodeKind::Reroute);
         assert_eq!(reroute.inputs.values().copied().collect::<Vec<_>>(), [from]);
+    }
+
+    struct WireDragTest {
+        ctx: egui::Context,
+        canvas: GraphCanvas,
+        project: Project,
+        from: NodeId,
+        inputs: [NodeId; 2],
+    }
+
+    impl WireDragTest {
+        fn start() -> Self {
+            let mut graph = Graph::default();
+            let from = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+            let first = graph.add(NodeKind::Add, [560., 40.]).unwrap();
+            let second = graph.add(NodeKind::Add, [560., 280.]).unwrap();
+            let mut project = Project::new("wire drop", graph);
+            project.pan = [0., 0.];
+            project.zoom = 1.;
+            let mut test = Self {
+                ctx: egui::Context::default(),
+                canvas: GraphCanvas::default(),
+                project,
+                from,
+                inputs: [first, second],
+            };
+            test.frame(vec![]);
+            let output = output_pos(
+                test.project.graph.node(from).unwrap(),
+                test.canvas.last_rect.unwrap(),
+                test.project.pan,
+                test.project.zoom,
+            );
+            test.frame(vec![egui::Event::PointerMoved(output)]);
+            test.frame(vec![Self::button(output, true)]);
+            test.frame(vec![egui::Event::PointerMoved(
+                output + egui::vec2(80., 0.),
+            )]);
+            assert!(test.canvas.wire_drag);
+            test
+        }
+
+        fn button(pos: Pos2, pressed: bool) -> egui::Event {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }
+        }
+
+        fn input(&self, index: usize) -> Pos2 {
+            input_pos(
+                self.project.graph.node(self.inputs[index]).unwrap(),
+                0,
+                self.canvas.last_rect.unwrap(),
+                self.project.pan,
+                self.project.zoom,
+            )
+        }
+
+        fn source_of(&self, index: usize) -> Option<NodeId> {
+            self.project
+                .graph
+                .node(self.inputs[index])
+                .unwrap()
+                .inputs
+                .get("a")
+                .copied()
+        }
+
+        fn release(&mut self, at: Pos2, later: egui::Event) -> CanvasOutcome {
+            let result = self.frame(vec![Self::button(at, false), later]);
+            assert!(!self.canvas.wire_drag);
+            assert!(self.canvas.connecting.is_none());
+            result
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> CanvasOutcome {
+            let mut out = CanvasOutcome::default();
+            let _ = self.ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        out = self.canvas.show(ui, &mut self.project, None, false);
+                    });
+                },
+            );
+            out
+        }
+    }
+
+    #[test]
+    fn wire_drag_uses_released_socket_not_a_later_hovered_socket() {
+        let mut test = WireDragTest::start();
+        let out = test.release(test.input(0), egui::Event::PointerMoved(test.input(1)));
+        assert_eq!(test.source_of(0), Some(test.from));
+        assert_eq!(test.source_of(1), None);
+        assert!(out.drop_wire.is_none() && out.error.is_none());
+    }
+
+    #[test]
+    fn empty_wire_drop_keeps_released_canvas_position() {
+        let mut test = WireDragTest::start();
+        let at = egui::pos2(430., 250.);
+        let expected = to_world(
+            at,
+            test.canvas.last_rect.unwrap(),
+            test.project.pan,
+            test.project.zoom,
+        );
+        let out = test.release(at, egui::Event::PointerMoved(test.input(1)));
+        assert_eq!(out.drop_wire, Some((test.from, expected)));
+        assert_eq!([test.source_of(0), test.source_of(1)], [None, None]);
+    }
+
+    #[test]
+    fn releasing_over_card_body_does_not_open_add_popup_after_move() {
+        let mut test = WireDragTest::start();
+        let card_body = test.input(0) + egui::vec2(100., 0.);
+        let out = test.release(card_body, egui::Event::PointerMoved(egui::pos2(430., 250.)));
+        assert!(out.drop_wire.is_none());
+        assert_eq!([test.source_of(0), test.source_of(1)], [None, None]);
+    }
+
+    #[test]
+    fn wire_drag_keeps_valid_release_before_pointer_leaves_window() {
+        let mut test = WireDragTest::start();
+        let out = test.release(test.input(0), egui::Event::PointerGone);
+        assert_eq!(test.source_of(0), Some(test.from));
+        assert!(out.drop_wire.is_none() && out.error.is_none());
     }
 
     #[test]

@@ -1089,7 +1089,13 @@ impl Surface {
                 }
             }
             Geometry::Sphere { r } => {
-                let (sl, cl) = (PI * (v - 0.5)).sin_cos();
+                // cos(±π/2) is not exactly zero in binary64. At the exact
+                // endpoints all longitudes are the same point with no U tangent.
+                let (sl, cl) = match v {
+                    0. => (-1., 0.),
+                    1. => (1., 0.),
+                    _ => (PI * (v - 0.5)).sin_cos(),
+                };
                 Sample {
                     point: [r * cl * c, r * cl * s, r * sl],
                     du: [-TAU * r * cl * s, TAU * r * cl * c, 0.],
@@ -1115,7 +1121,11 @@ impl Surface {
     pub fn normal(&self, u: f64, v: f64) -> R<Point3> {
         let s = self.evaluate(u, v)?;
         if let Geometry::Sphere { r } = &self.0 {
-            return Ok(mul(s.point, 1. / r));
+            return Ok(if v == 0. || v == 1. {
+                [0., 0., s.point[2] / r]
+            } else {
+                mul(s.point, 1. / r)
+            });
         }
         s.normal()
     }
@@ -1245,8 +1255,6 @@ impl Surface {
         }
     }
 
-    /// Refine an exact NURBS surface (or convert an exact plane first).
-    /// Other analytic representations are not silently approximated.
     /// Swaps the U and V directions of a NURBS or planar surface: S(u, v) of the
     /// result equals the original S(v, u). Surfaces of revolution are refused.
     pub fn transposed(&self) -> R<Self> {
@@ -1256,6 +1264,8 @@ impl Surface {
             _ => fail("転置できるのは NURBS と平面だけです。"),
         }
     }
+    /// Refine an exact NURBS surface (or convert an exact plane first).
+    /// Other analytic representations are not silently approximated.
     pub fn insert_nurbs_knot(&self, along_u: bool, t: f64, stop: &dyn Fn() -> bool) -> R<Self> {
         check_cancel(stop)?;
         let surface = match &self.0 {
@@ -1826,6 +1836,49 @@ impl ClosedSolid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sphere_collapses_every_longitude_at_an_exact_pole() {
+        for r in [0.0013, 1000., MAX_SIZE] {
+            let sphere = Surface::sphere(r).unwrap();
+            for (v, z) in [(0., -1.), (1., 1.)] {
+                for u in [0., 0.13, 0.25, 0.5, 0.75, 1.] {
+                    let sample = sphere.evaluate(u, v).unwrap();
+                    assert_eq!(sample.point, [0., 0., z * r]);
+                    assert_eq!(sample.du, [0.; 3]);
+                    assert_eq!(sample.dv[2], 0.);
+                    assert!((norm(sample.dv) - PI * r).abs() <= r * 1e-14);
+                    assert_eq!(sphere.normal(u, v).unwrap(), [0., 0., z]);
+                    assert!(sample.normal().is_err(), "the raw UV basis is singular");
+                    assert!(sphere.uv_condition(u, v).is_err());
+                    assert!(sphere.derivatives2(u, v, &|| false).is_err());
+                }
+                let meridian = sphere.evaluate(0., v).unwrap().dv;
+                assert_eq!(meridian, [-z * PI * r, 0., 0.]);
+            }
+            for v in [1e-8, 1. - 1e-8] {
+                let sample = sphere.evaluate(0., v).unwrap();
+                assert!(sample.point[0] > 0. && sample.du[1] > 0.);
+            }
+            assert!(sphere.evaluate(0.5, -1e-8).is_err());
+        }
+    }
+
+    #[test]
+    fn sample_grid_has_two_poles_and_three_equatorial_points() {
+        let s = Surface::sphere(1000.).unwrap();
+        let mut points = vec![];
+        for u in [0., 1. / 3., 2. / 3., 1.] {
+            for v in [0., 0.5, 1.] {
+                let p = s.evaluate(u, v).unwrap().point;
+                if !points.contains(&p) {
+                    points.push(p);
+                }
+            }
+        }
+        assert_eq!(points.len(), 5);
+        assert!(points.contains(&[0., 0., -1000.]) && points.contains(&[0., 0., 1000.]));
+    }
     fn near(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-8 * (1. + b.abs()), "{a} vs {b}");
     }

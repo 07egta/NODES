@@ -272,7 +272,7 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
         CurveTorsion => spec!(
             "ねじれ",
             "curve torsion frenet ねじれ 捩れ",
-            "フレネルのねじれを解析導関数と3階導関数から求める。平面曲線は0。曲率0の点はエラー。NURBSの3階導関数は差分近似。",
+            "曲線のねじれを解析的な3階導関数から求めます。滑らかな平面曲線は0です。曲率が0の点や、3階までの導関数が連続でない内部ノットでは計算できません。",
             Number,
             [C, T]
         ),
@@ -505,7 +505,16 @@ pub fn run_list(k: NodeKind, l: &[&[Value]], cancel: &dyn Fn() -> bool) -> R<Vec
     cancelled(cancel)?;
     let first = l.first().copied().ok_or("リスト入力がありません。")?;
     let out = match k {
-        CurvePolyline => vec![polyline(pts(first)?, setting(l, 1)? != 0.)?],
+        CurvePolyline => {
+            let points = pts(first)?;
+            let closed = setting(l, 1)? != 0.;
+            if points.is_empty() {
+                // A filtered-out branch should not fail its populated siblings.
+                Vec::new()
+            } else {
+                vec![polyline(points, closed)?]
+            }
+        }
         CurveBezier => vec![preview(
             CurveGeometry::nurbs(NurbsCurve::bezier(pts(first)?)?),
             setting(l, 1)? as usize,
