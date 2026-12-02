@@ -1037,7 +1037,8 @@ pub fn run_list(
             }
             let mut order: Vec<usize> = (0..list.len()).collect();
             order.sort_by(|x, y| match (keys.get(*x), keys.get(*y)) {
-                (Some(p), Some(q)) => p.total_cmp(q),
+                // Keys are finite; signed zeros are equal numeric values.
+                (Some(p), Some(q)) => p.partial_cmp(q).unwrap_or(Ordering::Equal),
                 _ => Ordering::Equal,
             });
             Ok(order
@@ -1064,9 +1065,8 @@ pub fn run_list(
                 let times = counts
                     .get(index % counts.len())
                     .copied()
-                    .ok_or("回数がありません。")?
-                    .round();
-                if !(0. ..=MAX_ITEMS as f64).contains(&times) {
+                    .ok_or("回数がありません。")?;
+                if times.fract() != 0. || !(0. ..=MAX_ITEMS as f64).contains(&times) {
                     return Err("回数は 0 以上の整数にしてください。".into());
                 }
                 too_many(out.len().saturating_add(times as usize))?;
