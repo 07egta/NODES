@@ -286,18 +286,27 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut nodes::model::Graph, id: nod
         buffer = node.script.clone();
         base = node.script.clone();
     }
+    // A project must also satisfy Graph::validate's persisted node script cap.
+    let max_bytes = nodes::gcode_job::MAX_SCRIPT_BYTES.min(nodes::script::MAX_SCRIPT_BYTES);
     let response = ui.add(
         egui::TextEdit::multiline(&mut buffer)
             .code_editor()
             .desired_rows(5)
             .desired_width(f32::INFINITY)
-            .char_limit(nodes::gcode_job::MAX_SCRIPT_BYTES),
+            // Keep one extra character so an oversized ASCII paste cannot be
+            // silently committed as a valid but incomplete script.
+            .char_limit(max_bytes + 1),
     );
     let mut apply = response.lost_focus();
     if ui.button("適用").clicked() {
         apply = true;
     }
-    if apply && buffer != node.script {
+    if buffer.len() > max_bytes {
+        ui.colored_label(
+            theme::error(),
+            format!("Gコードの文章は {max_bytes} バイトまでです。以前の文章を保持しています。"),
+        );
+    } else if apply && buffer != node.script {
         node.script = buffer.clone();
         base = buffer.clone();
     }
@@ -479,5 +488,146 @@ mod tests {
     #[test]
     fn gcode_estimate_and_save_still_work_at_tall_window_height() {
         estimate_and_save(900.);
+    }
+}
+
+#[cfg(test)]
+mod paste_limit_tests {
+    use super::*;
+    use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect};
+    use nodes::{
+        model::{Graph, NodeId, NodeKind},
+        script::MAX_SCRIPT_BYTES,
+    };
+
+    const ORIGINAL: &str = "; 残す文章";
+    struct Editor {
+        ctx: egui::Context,
+        graph: Graph,
+        id: NodeId,
+    }
+
+    impl Editor {
+        fn new(kind: NodeKind) -> Self {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, theme::Mode::Melt);
+            let mut graph = Graph::default();
+            let id = graph.add(kind, [0., 0.]).unwrap();
+            graph.node_mut(id).unwrap().script = ORIGINAL.into();
+            Self { ctx, graph, id }
+        }
+
+        fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
+            self.ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 650.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let _ = ui.button("別のボタン");
+                        script_editor(ui, &mut self.graph, self.id);
+                    });
+                },
+            )
+        }
+
+        fn click(&mut self, at: Pos2) {
+            self.frame(vec![Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                self.frame(vec![Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+        }
+
+        fn paste(&mut self, into: Pos2, contents: String) -> egui::FullOutput {
+            self.click(into);
+            assert!(self.ctx.wants_keyboard_input());
+            self.frame(vec![
+                Event::Key {
+                    key: Key::A,
+                    physical_key: Some(Key::A),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND | Modifiers::CTRL,
+                },
+                Event::Paste(contents),
+            ])
+        }
+
+        fn text(&self) -> &str {
+            &self.graph.node(self.id).unwrap().script
+        }
+    }
+
+    fn position(output: &egui::FullOutput, text: &str) -> Option<Pos2> {
+        fn find(shape: &egui::Shape, text: &str) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(shape) if shape.galley.text().contains(text) => {
+                    Some(shape.visual_bounding_rect().center())
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, text)),
+                _ => None,
+            }
+        }
+        output.shapes.iter().find_map(|shape| {
+            find(&shape.shape, text).filter(|&point| shape.clip_rect.contains(point))
+        })
+    }
+
+    #[test]
+    fn oversized_ascii_paste_does_not_commit_its_valid_prefix_on_blur() {
+        let mut editor = Editor::new(NodeKind::GcodeStart);
+        let painted = editor.frame(vec![]);
+        let input = position(&painted, ORIGINAL).unwrap();
+        let outside = position(&painted, "別のボタン").unwrap();
+        let valid_prefix = format!(";{}\n", "a".repeat(126)).repeat(MAX_SCRIPT_BYTES / 128);
+        assert_eq!(valid_prefix.len(), MAX_SCRIPT_BYTES);
+        assert!(nodes::gcode_job::validate_script(&valid_prefix).is_ok());
+        editor.paste(input, format!("{valid_prefix}; 最後まで残す"));
+        editor.click(outside);
+        assert!(
+            editor.text() == ORIGINAL,
+            "committed {} bytes",
+            editor.text().len()
+        );
+    }
+
+    #[test]
+    fn utf8_overflow_keeps_prior_script_and_corrected_paste_can_apply() {
+        let mut editor = Editor::new(NodeKind::GcodeEnd);
+        let painted = editor.frame(vec![]);
+        let input = position(&painted, ORIGINAL).unwrap();
+        let outside = position(&painted, "別のボタン").unwrap();
+        let long = format!(";{}\n", "あ".repeat(80)).repeat(34);
+        assert!(long.chars().count() < MAX_SCRIPT_BYTES && long.len() > MAX_SCRIPT_BYTES);
+        editor.paste(input, long);
+        editor.click(outside);
+        assert!(
+            editor.text() == ORIGINAL,
+            "committed {} bytes",
+            editor.text().len()
+        );
+        editor.paste(input, "; 修正できた".into());
+        editor.click(outside);
+        assert_eq!(editor.text(), "; 修正できた");
+    }
+
+    #[test]
+    fn valid_script_at_the_byte_limit_can_commit_on_blur() {
+        let mut editor = Editor::new(NodeKind::GcodeStart);
+        let painted = editor.frame(vec![]);
+        let input = position(&painted, ORIGINAL).unwrap();
+        let outside = position(&painted, "別のボタン").unwrap();
+        let valid = format!(";{}\n", "a".repeat(126)).repeat(MAX_SCRIPT_BYTES / 128);
+        assert_eq!(valid.len(), MAX_SCRIPT_BYTES);
+        editor.paste(input, valid.clone());
+        editor.click(outside);
+        assert!(editor.text() == valid, "expected exact, byte-limit script");
     }
 }
