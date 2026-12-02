@@ -1238,6 +1238,19 @@ impl Body {
     /// [`Body::tessellate_with`] in which no facet turns more than `angle` radians either
     /// (infinite: the chord tolerance alone).
     fn tessellate_within(&self, tol: f64, angle: f64, refine: bool) -> Result<Mesh> {
+        self.tessellate_at(tol, angle, refine, self.size())
+    }
+
+    /// Mass of widely spaced closed shells uses a local chord floor. Include
+    /// the effective chord in the memo key so display and mass meshes cannot
+    /// be confused even when the two callers request the same tolerance.
+    pub(crate) fn tessellate_mass_at(&self, tol: f64, size: f64) -> Result<Mesh> {
+        self.tessellate_at(tol, f64::INFINITY, true, size)
+    }
+
+    fn tessellate_at(&self, tol: f64, angle: f64, refine: bool, size: f64) -> Result<Mesh> {
+        let tol = if tol.is_finite() && tol > 0.0 { tol } else { 0.05 };
+        let tol = tol.max(size * 1e-6);
         let mesh = || crate::profile::timed(crate::profile::Kind::Tessellate, || self.tessellate_within_untimed(tol, angle, refine));
         let memo = self.meshes.as_ref().filter(|m| std::sync::Arc::ptr_eq(&m.solid, &self.solid));
         // Held while meshing: threads asking for the same mesh wait for it rather than make it too.
@@ -1280,8 +1293,6 @@ impl Body {
     }
 
     fn tessellate_within_untimed(&self, tol: f64, angle: f64, refine: bool) -> Result<Mesh> {
-        let tol = if tol.is_finite() && tol > 0.0 { tol } else { 0.05 };
-        let tol = tol.max(self.size() * 1e-6);
         if let Some(m) = &self.mesh {
             return Ok(m.to_mesh());
         }
