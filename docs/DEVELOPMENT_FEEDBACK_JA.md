@@ -224,3 +224,9 @@
 - [#504](https://github.com/07egta/NODES/pull/504) の既存ドラフトを `c725b9f30ccdc8178c0f0f68077a133785faa98f` に更新。点を無効にして入力側の枝が0個になったとき、X/Y/Z出力は架空の空枝を作らない。既存の保存テストと旧2件を残し、実際の無効→保存・再読込→再有効ケースを追加。局所ネイティブ3/3。[正式 Check](https://github.com/07egta/NODES/actions/runs/46836626944) は現行ベース `f1b9f3066db6f959417515cc43070953cfced44c` で実行中、未統合。
 - [#715](https://github.com/07egta/NODES/pull/715) の旧候補はLinux/Windowsの正式Check・配布物とも成功。最新の選択操作修正を含むmainに合わせ `aefd6f55060b151903996b8a61d0db4bf25c901c` へ更新。[新候補 Check](https://github.com/07egta/NODES/actions/runs/46836529778) は実行中。旧ZIPは新候補の結果ではない。
 - B-rep表示の内訳測定では、特定のドリル穴治具で交差曲線6本の評価67.03 ms、共有辺の準備全体67.36 ms。UVや三角形分割より優先して調べる。計測は1治具であり、実アプリやWindowsの高速化結果ではない。
+
+### 17:02 JST: 直交 Boolean の現行確認と、正確表示の独立した高速化実験
+
+- [#718](https://github.com/07egta/NODES/pull/718) の旧候補で Linux と Windows の正式 Check とパッケージ検証が成功。旧 Windows ZIP は [15582402495](https://github.com/07egta/NODES/actions/runs/46830913085/artifacts/15582402495)。メッシュ処理本体を変えず現行 main `f1b9f3066db6f959417515cc43070953cfced44c` に合わせ、既存ドラフトを `9145efc12e0874ca6f654f7409fe21c8caa6d566` へ更新。[新候補 Check](https://github.com/07egta/NODES/actions/runs/46837560581) 実行中、未統合。
+- 別のB-rep表示の局所実験では、交差曲線の固定サンプルの再計算を避けた。用意済みの9面の穴あけ治具で9組、生成時間中央値90.24→12.47 ms。頂点・接続順・法線・UV・辺座標がビット一致。4スレッドでキャッシュ1表上限、0、通常上限を別に検証し、従来処理へ戻る場合も一致。未公開のベンダー実験で、8面のアプリ内保存グラフ・書き出し・Windowsは未確認。
+- [#720](https://github.com/07egta/NODES/pull/720) の現在のLinuxログでは空洞の差引きと遠隔シェルの両公開API試験名を合格として確認した。Windowsの正式テストは実行中なので、追加候補への切替は保留。
