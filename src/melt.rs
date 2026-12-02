@@ -382,6 +382,14 @@ pub fn tool_button(
         Stroke::new(1.0_f32, edge),
         StrokeKind::Inside,
     );
+    if enabled && resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            5,
+            Stroke::new(2.0_f32, theme::MELT_FOCUS),
+            StrokeKind::Inside,
+        );
+    }
     let ink = if !enabled {
         theme::MELT_DIM.gamma_multiply(0.5)
     } else if on {
@@ -426,6 +434,124 @@ mod tests {
         assert_eq!(on_edge, theme::BTN_ON_EDGE);
         let (down, _) = button_colors(1.0, 0.0, true);
         assert_eq!(down, theme::BTN_DOWN);
+    }
+
+    fn paint_tools(
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<egui::Event>,
+        enabled: bool,
+    ) -> ([Response; 2], egui::FullOutput) {
+        let mut controls = None;
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(720.0, 440.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::TopBottomPanel::top("tools").show(ctx, |ui| {
+                    ui.add_enabled_ui(enabled, |ui| {
+                        ui.horizontal(|ui| {
+                            controls = Some([
+                                tool_button(ui, Tool::Open, "開く", "開く", false, false),
+                                tool_button(ui, Tool::Save, "保存", "保存", false, true),
+                            ]);
+                        });
+                    });
+                });
+            },
+        );
+        (controls.unwrap(), out)
+    }
+
+    fn button_rect(output: &egui::FullOutput, target: Rect) -> Option<&egui::epaint::RectShape> {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(printed) if printed.rect == target => Some(printed),
+            _ => None,
+        })
+    }
+
+    fn focus_ring(output: &egui::FullOutput, button: &Response) -> bool {
+        button_rect(output, button.rect.shrink(1.0)).is_some_and(|shape| {
+            shape.stroke == Stroke::new(2.0_f32, theme::MELT_FOCUS)
+                && shape.fill == Color32::TRANSPARENT
+        })
+    }
+
+    fn key_press(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn melt_toolbar_marks_keyboard_focus_and_keeps_enter_activation() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        paint_tools(&ctx, 0.0, vec![], true);
+        let ([open, save], idle) = paint_tools(&ctx, 0.5, vec![], true);
+        assert!(!focus_ring(&idle, &open) && !focus_ring(&idle, &save));
+
+        let ([open, save], first) = paint_tools(&ctx, 1.0, vec![key_press(egui::Key::Tab)], true);
+        assert!(open.has_focus() && !save.has_focus());
+        assert!(focus_ring(&first, &open) && !focus_ring(&first, &save));
+
+        let ([open, save], second) = paint_tools(&ctx, 1.5, vec![key_press(egui::Key::Tab)], true);
+        assert!(!open.has_focus() && save.has_focus());
+        assert!(!focus_ring(&second, &open) && focus_ring(&second, &save));
+
+        let ([open, save], _) = paint_tools(&ctx, 2.0, vec![key_press(egui::Key::Enter)], true);
+        assert!(!open.clicked() && save.clicked());
+    }
+
+    #[test]
+    fn melt_toolbar_preserves_idle_and_pressed_paint_without_a_disabled_ring() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        paint_tools(&ctx, 0.0, vec![], true);
+        let ([open, _], idle) = paint_tools(&ctx, 0.5, vec![], true);
+        let base = button_rect(&idle, open.rect).unwrap();
+        assert_eq!(
+            (base.fill, base.stroke.color),
+            (theme::BTN_FILL, theme::BTN_EDGE)
+        );
+
+        let pos = open.rect.center();
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let ([open, _], pressed) = paint_tools(
+            &ctx,
+            1.0,
+            vec![egui::Event::PointerMoved(pos), pointer(true)],
+            true,
+        );
+        assert!(open.is_pointer_button_down_on());
+        assert_eq!(
+            button_rect(&pressed, open.rect).unwrap().fill,
+            theme::BTN_DOWN
+        );
+
+        let ([open, _], released) = paint_tools(&ctx, 1.5, vec![pointer(false)], true);
+        assert!(open.clicked());
+        open.request_focus();
+        let ([open, _], focused) = paint_tools(&ctx, 2.0, vec![], true);
+        assert!(open.has_focus());
+        assert!(focus_ring(&focused, &open));
+        let ([open, save], disabled) =
+            paint_tools(&ctx, 2.5, vec![key_press(egui::Key::Enter)], false);
+        assert!(!open.clicked() && !save.clicked());
+        assert!(!focus_ring(&disabled, &open) && !focus_ring(&disabled, &save));
+        assert!(button_rect(&released, open.rect).is_some());
     }
 
     use nodes::model::NodeKind;

@@ -120,6 +120,7 @@ pub const MELT_DIM: Color32 = c(158, 158, 158);
 pub const MELT_ACCENT: Color32 = c(52, 178, 120);
 pub const MELT_ACCENT_SOFT: Color32 = c(29, 99, 69);
 pub const MELT_ERROR: Color32 = c(244, 124, 132);
+pub const MELT_FOCUS: Color32 = c(255, 255, 255);
 /// Button surface states (flat fill and a 1px edge).
 pub const BTN_FILL: Color32 = c(42, 42, 44);
 pub const BTN_EDGE: Color32 = c(48, 48, 50);
