@@ -412,3 +412,7 @@
 
 - **Windows 配布物:** [main `8bb61fd` の Windows x64 ZIP](https://github.com/07egta/NODES/actions/runs/46901793420/artifacts/15621217320) を照合済み。Windows 1,724件、Linux 1,728件成功、失敗0件。同梱コミット、ZIPのCRC、全1,019ファイルのハッシュ、同梱CLIのCI起動を確認。外側のZIPと中の `NODES-windows.zip` を展開して `NODES.exe` を開く。Windows実機のGUI、Intel Arc、プリンターは未確認。Formsの辺ループはこの配布物に含まれない。
 - **一点のNURBS:** 弧長0の試作が、保存時に許容されても計算段階で拒否すべき範囲外パラメーターを隠さないように修正。公式CLIで範囲外の固定済み曲線を含む2作品を確認し、計算エラーでも保存先を上書きしないことを再現。試作の局所13/13、範囲外の扱いは旧コードと一致。実際に短い曲線をゼロ扱いする変更ではなく、まだ本体未反映。
+
+### 00:20 回の検証（12/3 JST）
+
+- **SolidCraft Forms を実際に移植:** [#726](https://github.com/07egta/NODES/pull/726) の候補 `11ea384` は、SolidCraft Forms の辺ループ選択の実コードを MIT で取り込み、日本語の SubD ケージ編集に追加。軸の分割数を変えたとき古い選択で別の辺を編集しないことも含め、[現行候補のCI](https://github.com/07egta/NODES/actions/runs/46902777571) は Windows 1,731件、Linux 1,735件成功、失敗0件。[Windows試用ZIP](https://github.com/07egta/NODES/actions/runs/46902777571/artifacts/15624066186) のコミット、CRC、全1,020ファイルのハッシュ、同梱MITライセンスを照合。ドラフトを解除し、GitHubの通常のマージ判定へ。Windows実機GUIおよびmainへの統合はこの時点で未確認。SolidCoreのカーネルはこのPRに含まれない。
