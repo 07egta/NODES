@@ -589,6 +589,21 @@ impl TriGrid {
 /// Isotropic remeshing toward `target` edge length (0 = the current mean edge length).
 /// Splits long edges, collapses short ones, flips toward valence 6 and smooths inside the
 /// tangent plane, projecting back onto the input surface. Boundary vertices stay in place.
+/// Upper bound on neighbourhood visits in one remesh call (deterministic cost cap).
+const REMESH_WORK_LIMIT: usize = 40_000_000;
+
+fn bounding_box(points: &[P]) -> (P, P) {
+    let mut lo = [f64::MAX; 3];
+    let mut hi = [f64::MIN; 3];
+    for p in points {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    (lo, hi)
+}
+
 pub fn remesh(m: &Mesh, target: f64, iterations: usize, stop: Stop) -> Result<Mesh, String> {
     raw_check(m, stop)?;
     if m.triangles.is_empty() {
@@ -614,16 +629,26 @@ pub fn remesh(m: &Mesh, target: f64, iterations: usize, stop: Stop) -> Result<Me
     if area / (0.433 * l * l) > MAX_TRIANGLES as f64 / 2. {
         return Err("辺の長さが短すぎて面が多くなりすぎます。長くしてください。".into());
     }
+    // A target edge longer than the whole input has no meaningful triangles; collapsing
+    // every edge into hub vertices is the slow case, so reject the range up front.
+    let (lo_box, hi_box) = bounding_box(&m.vertices);
+    let diagonal = len(sub(hi_box, lo_box));
+    if l > diagonal {
+        return Err(
+            "辺の長さが形状の大きさより大きすぎます。形状の大きさ以下にしてください。".into(),
+        );
+    }
     // A cell far larger than the input's own edges would put every triangle in a few
     // cells and make each projection scan them all (quadratic time).
     let grid = TriGrid::new(m, (l * 2.).min(mean * 16.), stop)?;
     let (hi, lo) = (l * 4. / 3., l * 4. / 5.);
     let mut v = m.vertices.clone();
     let mut f = m.triangles.clone();
+    let mut work = 0usize;
     for _ in 0..iterations {
         cancelled(stop)?;
         split_long(&mut v, &mut f, hi, stop)?;
-        collapse_pass(&mut v, &mut f, lo, hi, stop)?;
+        collapse_pass(&mut v, &mut f, lo, hi, &mut work, stop)?;
         flip_pass(&v, &mut f, stop)?;
         smooth_pass(&mut v, &f, &grid, stop)?;
     }
@@ -655,6 +680,7 @@ fn collapse_pass(
     f: &mut Vec<Tri>,
     lo: f64,
     hi: f64,
+    work: &mut usize,
     stop: Stop,
 ) -> Result<(), String> {
     let edges = edge_map(f, stop)?;
@@ -687,6 +713,10 @@ fn collapse_pass(
         let (ai, bi) = (a as usize, b as usize);
         if touched[ai] || touched[bi] {
             continue;
+        }
+        *work += vf[ai].len() + vf[bi].len() + nb[ai].len() + nb[bi].len() + 1;
+        if *work > REMESH_WORK_LIMIT {
+            return Err("再メッシュの計算量が上限を超えました。辺の長さを大きくするか、面を減らしてください。".into());
         }
         let Some(uses) = edges.get(&(a, b)) else {
             continue;

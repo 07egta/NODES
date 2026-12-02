@@ -124,6 +124,84 @@ fn type_value(editor: Editor, spec: &InputSpec, initial: f64, text: &str) -> f64
     value
 }
 
+fn reset_inspector_parameter(node: &mut nodes::model::Node, input: &InputSpec) {
+    let ctx = egui::Context::default();
+    let mut frame = |events| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700., 450.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        super::inspector_numeric_parameter(ui, node, input, input.default.unwrap());
+                    });
+                });
+            },
+        )
+    };
+    fn reset_point(shape: &egui::Shape) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == "↺" => Some(t.pos + t.galley.size() * 0.5),
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(reset_point),
+            _ => None,
+        }
+    }
+    let pos = frame(vec![])
+        .shapes
+        .iter()
+        .find_map(|shape| reset_point(&shape.shape))
+        .unwrap();
+    frame(vec![egui::Event::PointerMoved(pos)]);
+    for pressed in [true, false] {
+        frame(vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+}
+
+#[test]
+fn inspector_reset_removes_override_without_changing_sibling_parameter() {
+    let mut graph = nodes::model::Graph::default();
+    let id = graph.add(NodeKind::Add, [0., 0.]).unwrap();
+    let node = graph.node_mut(id).unwrap();
+    let input = &NodeKind::Add.spec().inputs[0];
+    let sibling = NodeKind::Add.spec().inputs[1].key;
+    node.params.insert(input.key.into(), 3.);
+    node.params.insert(sibling.into(), 7.);
+    reset_inspector_parameter(node, input);
+    let bytes = serde_json::to_vec(&nodes::persistence::Project::new("reset", graph)).unwrap();
+    let read = nodes::persistence::decode_project(&bytes).unwrap();
+    let params = &read.graph.node(id).unwrap().params;
+    assert_eq!(
+        params.get(input.key),
+        None,
+        "reset must inherit the metadata default"
+    );
+    assert_eq!(params.get(sibling), Some(&7.));
+}
+
+#[test]
+fn inspector_reset_clears_an_explicit_default_and_preserves_inherit_state() {
+    let mut graph = nodes::model::Graph::default();
+    let id = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let node = graph.node_mut(id).unwrap();
+    let input = &NodeKind::Number.spec().inputs[0];
+    node.params.insert(input.key.into(), input.default.unwrap());
+    reset_inspector_parameter(node, input);
+    assert!(!node.params.contains_key(input.key));
+    reset_inspector_parameter(node, input);
+    assert!(!node.params.contains_key(input.key));
+}
+
 #[test]
 fn passive_numeric_widgets_preserve_every_registered_default() {
     let context = egui::Context::default();
