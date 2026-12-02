@@ -347,7 +347,7 @@ impl FilePicker {
                                     );
                                     let clicked = row.clicked();
                                     let double_clicked = row.double_clicked();
-                                    row.on_hover_text(if entry.is_dir {
+                                    let row = row.on_hover_text(if entry.is_dir {
                                         format!("フォルダーを開く: {}", entry.name)
                                     } else {
                                         entry.path.to_string_lossy().into_owned()
@@ -358,7 +358,11 @@ impl FilePicker {
                                         }
                                     } else if clicked || double_clicked {
                                         selection = Some(entry.path.clone());
-                                        activate_file = double_clicked;
+                                        // Enter activates an existing file when its row has focus.
+                                        // Space and a single mouse click still select, and a
+                                        // save-row activation must not enter overwrite flow.
+                                        activate_file = double_clicked
+                                            || (enter && row.has_focus() && self.task.picks_existing());
                                     }
                                 }
                             });
@@ -1135,6 +1139,153 @@ mod directory_listing_tests {
         assert!(frame(&ctx, &mut picker, vec![]).is_none());
         assert!(frame(&ctx, &mut picker, vec![enter]).is_none());
         assert_eq!(picker.overwrite, Some(existing));
+    }
+
+    fn picker_key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn keyboard_picker_frame(
+        ctx: &egui::Context,
+        picker: &mut FilePicker,
+        modifiers: egui::Modifiers,
+        events: Vec<egui::Event>,
+    ) -> Option<PickerEvent> {
+        let mut event = None;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 720.),
+                )),
+                modifiers,
+                events,
+                ..Default::default()
+            },
+            |ctx| event = event.take().or_else(|| picker.show(ctx)),
+        );
+        event
+    }
+
+    fn focus_previous_file_row(ctx: &egui::Context, picker: &mut FilePicker) {
+        picker.shortcuts.clear();
+        for _ in 0..2 {
+            assert!(keyboard_picker_frame(ctx, picker, egui::Modifiers::NONE, vec![]).is_none());
+        }
+        let filename_id = ctx
+            .memory(|m| m.focused())
+            .expect("filename is initially focused");
+        assert!(
+            keyboard_picker_frame(
+                ctx,
+                picker,
+                egui::Modifiers::SHIFT,
+                vec![picker_key_event(egui::Key::Tab, egui::Modifiers::SHIFT)],
+            )
+            .is_none()
+        );
+        // egui resolves backward traversal at the next pass.
+        assert!(keyboard_picker_frame(ctx, picker, egui::Modifiers::NONE, vec![]).is_none());
+        assert_ne!(ctx.memory(|m| m.focused()).unwrap(), filename_id);
+    }
+
+    #[test]
+    fn enter_on_focused_existing_file_row_opens_it_without_a_mouse() {
+        let directory = temp_directory("open-focused-file");
+        let path = directory.0.join("作品.morph");
+        fs::write(&path, b"fixture").unwrap();
+        let ctx = egui::Context::default();
+        let mut picker = FilePicker::new(FileTask::Open, directory.0.clone(), String::new());
+        focus_previous_file_row(&ctx, &mut picker);
+
+        // Space selects the row without dispatching Open.
+        assert!(
+            keyboard_picker_frame(
+                &ctx,
+                &mut picker,
+                egui::Modifiers::NONE,
+                vec![picker_key_event(egui::Key::Space, egui::Modifiers::NONE)],
+            )
+            .is_none()
+        );
+        assert_eq!(picker.selected_file.as_ref(), Some(&path));
+        assert!(matches!(keyboard_picker_frame(
+            &ctx,
+            &mut picker,
+            egui::Modifiers::NONE,
+            vec![picker_key_event(egui::Key::Enter, egui::Modifiers::NONE)],
+        ), Some(PickerEvent::Chosen(chosen)) if chosen == path));
+    }
+
+    #[test]
+    fn focused_import_row_waits_for_a_separate_enter_after_ime_commit() {
+        let directory = temp_directory("import-focused-file");
+        let path = directory.0.join("形状.step");
+        fs::write(&path, b"fixture").unwrap();
+        let ctx = egui::Context::default();
+        let mut picker = FilePicker::new(FileTask::ImportStep, directory.0.clone(), String::new());
+        focus_previous_file_row(&ctx, &mut picker);
+        let enter = || picker_key_event(egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(
+            keyboard_picker_frame(
+                &ctx,
+                &mut picker,
+                egui::Modifiers::NONE,
+                vec![egui::Event::Ime(egui::ImeEvent::Preedit("形".into()))],
+            )
+            .is_none()
+        );
+        assert!(
+            keyboard_picker_frame(
+                &ctx,
+                &mut picker,
+                egui::Modifiers::NONE,
+                vec![
+                    egui::Event::Ime(egui::ImeEvent::Commit("形".into())),
+                    enter()
+                ],
+            )
+            .is_none()
+        );
+        let mut released = enter();
+        if let egui::Event::Key { pressed, .. } = &mut released {
+            *pressed = false;
+        }
+        assert!(
+            keyboard_picker_frame(&ctx, &mut picker, egui::Modifiers::NONE, vec![released],)
+                .is_none()
+        );
+        assert!(matches!(keyboard_picker_frame(
+            &ctx, &mut picker, egui::Modifiers::NONE, vec![enter()],
+        ), Some(PickerEvent::Chosen(chosen)) if chosen == path));
+    }
+
+    #[test]
+    fn focused_save_row_enter_only_selects_and_cannot_confirm_overwrite() {
+        let directory = temp_directory("save-focused-file");
+        let path = directory.0.join("既存.morph");
+        fs::write(&path, b"original").unwrap();
+        let ctx = egui::Context::default();
+        let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), String::new());
+        focus_previous_file_row(&ctx, &mut picker);
+        assert!(
+            keyboard_picker_frame(
+                &ctx,
+                &mut picker,
+                egui::Modifiers::NONE,
+                vec![picker_key_event(egui::Key::Enter, egui::Modifiers::NONE)],
+            )
+            .is_none()
+        );
+        assert_eq!(picker.selected_file.as_ref(), Some(&path));
+        assert!(picker.overwrite.is_none());
+        assert_eq!(fs::read(path).unwrap(), b"original");
     }
 
     #[test]
