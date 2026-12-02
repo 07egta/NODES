@@ -421,3 +421,8 @@
 
 - **固定したノードへの配線:** [#470](https://github.com/07egta/NODES/pull/470) が通常の自動マージで [main `ef712e0`](https://github.com/07egta/NODES/commit/ef712e08822b7d53432ad3e54d5d1240054a8289) に統合。複数出力の試験形式で新しい配線を固定先に足す操作を拒否し、旧ファイルの既存配線は維持する。マージ前の候補と実際のmainで親順・ファイルツリー一致。候補は Windows 1,726件・Linux 1,730件成功、失敗0件。[候補のWindows ZIP](https://github.com/07egta/NODES/actions/runs/46902747873/artifacts/15624022096) 全1,019ファイル照合済み。[実際のmain固有の配布物のCI](https://github.com/07egta/NODES/actions/runs/46914673025) は確認待ち。
 - **SolidCraft Forms:** [#726](https://github.com/07egta/NODES/pull/726) に新mainを取り込み、変更の重なりがなく、MIT同梱を含む差分5ファイルが前の試用版と同じことを確認。[新しい組み合わせのCheck](https://github.com/07egta/NODES/actions/runs/46915708433) を実行中。旧試用版は新mainの検証結果ではない。実eguiで、フォーカス済みのInspectorからはTab/Enterで「辺ループを選択」を実行できたが、通常のボタンをマウスでクリックしただけではフォーカスが残らず、Tabでノード検索が開くことを確認。短い日本語ガイドはその違いとマウスで選ぶ手順を記載する案を準備（未反映）。
+
+### 00:40 回の検証（12/3 JST）
+
+- **曲線:** [#668 の更新前候補 `180c8a1` の Windows試用ZIP](https://github.com/07egta/NODES/actions/runs/46903924335/artifacts/15625690422) は1,735件成功、失敗0件。同梱コミットと全1,019ファイルを照合。[#470後のmainを取り込んだ新候補 `c2f1a99`](https://github.com/07egta/NODES/actions/runs/46917672478) は元の10ファイルの差分を維持し、再検証開始。旧試用ZIPは最新mainとの組み合わせではない。
+- **Booleanの精度比較:** 公式Linux `8bb61fd` と公式SolidCraft `ca720fa` に同じ円柱の差を10条件で実行。0.0009766 mmだけ重なる場合、解析上は体積が約0.000688 mm³減る。NODESは形状を切り欠いた一方、測定値が約0.01666 mm³増えた。保存・再読込して同じ結果。検証したSolidCraftはこの条件で解析値に一致したが、重なりが0.000003815 mmの条件では両者とも形状が変わらなかった。この結果は対象2円柱の演算・測定に限り、速度比較ではない。NODESの測定は細かさの異なる三角形分割を使う。演算で切り欠きを残せるかと、正しい体積差を表示できるかは別々に改善する。
