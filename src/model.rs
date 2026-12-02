@@ -1017,6 +1017,8 @@ pub enum NodeKind {
     SurfacePrincipalLines,
     SurfaceNormalCurvature,
     SurfaceUvCondition,
+    // Support candidates for overhangs (`gh_params_mesh`), appended.
+    MeshSupportColumns,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1863,6 +1865,7 @@ impl NodeKind {
             Self::PullCurveToMesh,
             Self::RemoteSend,
             Self::RemoteReceive,
+            Self::MeshSupportColumns,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
