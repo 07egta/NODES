@@ -444,7 +444,9 @@ fn a_reversed_inner_shell_still_subtracts_volume() {
         [a, c, b]
     }));
     assert_volume_and_roundtrip(&outer, (64. - 1.) / 6.);
+}
 
+#[test]
 fn remesh_rejects_a_target_edge_longer_than_the_input_quickly() {
     // A 1 mm cube remeshed to 100 m edges used to collapse into hub vertices and take minutes.
     let small = cube(1., [0., 0., 0.]);
