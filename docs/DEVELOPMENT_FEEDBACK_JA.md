@@ -287,3 +287,7 @@
 
 - [#504](https://github.com/07egta/NODES/pull/504) の前候補は [Linux・Windows 両方成功](https://github.com/07egta/NODES/actions/runs/46853690638)。Linux配布CLIで、2つの枝を持つ Axis 入力がある場合も、無効な Point による架空の枝は2→0本。独立した Y の値13、未接続・ゼロ除算の診断は維持。既存ドラフトを現行 main に合わせ、候補 `a05acfeb7b95062f54442671c3231149ab2a7991` の [新 Check](https://github.com/07egta/NODES/actions/runs/46865310910) を開始。main未統合。
 - 別の複数出力の試作では、ある軸を外しても他の軸の内部識別子を動かさない。128本のY側がある同一保存グラフの切替で全出力の値を照合し、再計算257→1件。Linuxの単一コア固定・9組の交互測定の中央値は2.259→1.395 ms/評価。既存の凍結ノード配線互換と組み合わせた局所テスト9/9。未公開の試作で、GUI全体・Windows・一般のモデルの速度ではない。
+
+### 20:03 JST: 直交メッシュ Boolean 改善入りの Windows 試用版
+
+- [現行 main `cc11849954b08862ee21913230a731e8c288205a` の Windows x64 ZIP](https://github.com/07egta/NODES/actions/runs/46857117781/artifacts/15596576359) を実物で確認。Windows CI 1,717件成功、失敗0、無視23。公開値とZIPのSHA-256が一致し、内部1,017件のCRC、ビルド情報、2本の実行ファイルのx64形式を照合した。直交メッシュBooleanの改善入り。Windows実機の対話操作は未検証。
