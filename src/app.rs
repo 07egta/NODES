@@ -484,6 +484,10 @@ impl NodesApp {
             tutorial: crate::tutorial::Tutorial::first_run_from(show_tutorial, &settings),
         };
         app.canvas.hide_grid = settings.get("grid").is_some_and(|v| v == "off");
+        app.canvas.wire_focus = settings
+            .get("wire_focus")
+            .and_then(|v| crate::canvas::WireFocus::parse(&v))
+            .unwrap_or_default();
         if let Some(e) = initial_error {
             app.notify(e, true);
         }
@@ -1928,6 +1932,25 @@ impl NodesApp {
                                 ui.checkbox(&mut self.show_inspector, "詳細設定");
                             });
                             ui.separator();
+                            ui.menu_button("選択外の線の濃さ", |ui| {
+                                for (mode, label) in [
+                                    (crate::canvas::WireFocus::Off, "そのまま"),
+                                    (crate::canvas::WireFocus::Faint, "うっすら（既定）"),
+                                    (crate::canvas::WireFocus::Fainter, "かなり薄く"),
+                                ] {
+                                    let response = ui
+                                        .selectable_value(&mut self.canvas.wire_focus, mode, label)
+                                        .on_hover_text(
+                                            "ノードを選ぶと、そのノードに関係する線だけを目立たせます。計算結果には影響しません",
+                                        );
+                                    if response.changed() {
+                                        let line = format!("wire_focus={}", mode.setting());
+                                        if let Err(e) = ui_polish::save_setting_line(&line) {
+                                            self.notify(e, true);
+                                        }
+                                    }
+                                }
+                            });
                             let mut recommendations = self.shelf.recommendations_enabled();
                             if ui
                                 .checkbox(&mut recommendations, "ローカル推薦")
