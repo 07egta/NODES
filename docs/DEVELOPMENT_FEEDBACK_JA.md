@@ -416,3 +416,8 @@
 ### 00:20 回の検証（12/3 JST）
 
 - **SolidCraft Forms を実際に移植:** [#726](https://github.com/07egta/NODES/pull/726) の候補 `11ea384` は、SolidCraft Forms の辺ループ選択の実コードを MIT で取り込み、日本語の SubD ケージ編集に追加。軸の分割数を変えたとき古い選択で別の辺を編集しないことも含め、[現行候補のCI](https://github.com/07egta/NODES/actions/runs/46902777571) は Windows 1,731件、Linux 1,735件成功、失敗0件。[Windows試用ZIP](https://github.com/07egta/NODES/actions/runs/46902777571/artifacts/15624066186) のコミット、CRC、全1,020ファイルのハッシュ、同梱MITライセンスを照合。ドラフトを解除し、GitHubの通常のマージ判定へ。Windows実機GUIおよびmainへの統合はこの時点で未確認。SolidCoreのカーネルはこのPRに含まれない。
+
+### 00:30 回の検証（12/3 JST）
+
+- **固定したノードへの配線:** [#470](https://github.com/07egta/NODES/pull/470) が通常の自動マージで [main `ef712e0`](https://github.com/07egta/NODES/commit/ef712e08822b7d53432ad3e54d5d1240054a8289) に統合。複数出力の試験形式で新しい配線を固定先に足す操作を拒否し、旧ファイルの既存配線は維持する。マージ前の候補と実際のmainで親順・ファイルツリー一致。候補は Windows 1,726件・Linux 1,730件成功、失敗0件。[候補のWindows ZIP](https://github.com/07egta/NODES/actions/runs/46902747873/artifacts/15624022096) 全1,019ファイル照合済み。[実際のmain固有の配布物のCI](https://github.com/07egta/NODES/actions/runs/46914673025) は確認待ち。
+- **SolidCraft Forms:** [#726](https://github.com/07egta/NODES/pull/726) に新mainを取り込み、変更の重なりがなく、MIT同梱を含む差分5ファイルが前の試用版と同じことを確認。[新しい組み合わせのCheck](https://github.com/07egta/NODES/actions/runs/46915708433) を実行中。旧試用版は新mainの検証結果ではない。実eguiで、フォーカス済みのInspectorからはTab/Enterで「辺ループを選択」を実行できたが、通常のボタンをマウスでクリックしただけではフォーカスが残らず、Tabでノード検索が開くことを確認。短い日本語ガイドはその違いとマウスで選ぶ手順を記載する案を準備（未反映）。
