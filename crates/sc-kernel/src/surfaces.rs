@@ -406,17 +406,19 @@ pub fn loft_sheet_with_rails(sections: &[(Plane, Vec<Seg2>)], rails: &[Vec<Vec3>
     sheet_body(faces)
 }
 
-/// The edge of a body nearest a point (by samples along each edge).
+/// Nearest edge within pick reach: exact for line segments, sampled for curves.
 pub(crate) fn edge_near(body: &Body, p: Vec3) -> Option<mt::Edge> {
     let mut best: Option<(f64, mt::Edge)> = None;
     for e in body.solid.edge_iter() {
         let c = e.curve();
         let (t0, t1) = c.range_tuple();
-        for k in 0..=32 {
-            let d = from_p3(c.subs(t0 + (t1 - t0) * k as f64 / 32.0)).dist(p);
-            if best.as_ref().is_none_or(|(bd, _)| d < *bd) {
-                best = Some((d, e.clone()));
-            }
+        let distance = if matches!(c, mt::Curve::Line(_)) {
+            p.dist_to_segment(from_p3(c.subs(t0)), from_p3(c.subs(t1)))
+        } else {
+            (0..=32).map(|k| from_p3(c.subs(t0 + (t1 - t0) * k as f64 / 32.0)).dist(p)).fold(f64::INFINITY, f64::min)
+        };
+        if distance.is_finite() && best.as_ref().is_none_or(|(d, _)| distance < *d) {
+            best = Some((distance, e.clone()));
         }
     }
     best.filter(|(d, _)| *d <= body.size() * 0.05 + 1e-6).map(|(_, e)| e)
@@ -608,6 +610,25 @@ pub(crate) fn nearest_face(body: &Body, p: Vec3) -> Result<usize> {
     best.map(|(_, f)| f as usize).ok_or_else(|| KernelError::Invalid("no face there".into()))
 }
 
+/// Interior samples can rule out a false Stitch match even when ends and midpoints agree.
+fn stitch_interiors_match(a: &mt::Curve, b: &mt::Curve, tol: f64) -> bool {
+    let ar = a.range_tuple();
+    let br = b.range_tuple();
+    let bounded = |(lo, hi): (f64, f64)| lo.is_finite() && hi.is_finite() && hi > lo;
+    if !(bounded(ar) && bounded(br)) {
+        return false;
+    }
+    let near = |a: &mt::Curve, (a0, a1): (f64, f64), b: &mt::Curve, (b0, b1): (f64, f64), f: f64| {
+        let p = a.subs(a0 + (a1 - a0) * f);
+        let t = b0 + (b1 - b0) * f;
+        // The same geometry may use different parameter speeds; test actual geometric
+        // proximity on the bounded edge if equal fractions alone do not agree.
+        p.distance(b.subs(t)) <= tol
+            || b.search_nearest_parameter(p, Some(t), 20).is_some_and(|u| u.is_finite() && p.distance(b.subs(u.clamp(b0, b1))) <= tol)
+    };
+    [0.25, 0.75].into_iter().all(|f| near(a, ar, b, br, f) && near(b, br, a, ar, f))
+}
+
 /// Sew surface bodies along edges that coincide (within `tol`): one body, a solid when the
 /// faces close up. Faces are turned so that neighbours agree. The result's history is over
 /// `bodies`: each face the one it was sewn from, each edge the edges sewn into it.
@@ -622,7 +643,7 @@ pub fn stitch(bodies: &[&Body], tol: f64) -> Result<Body> {
     let tol = if tol.is_finite() && tol > 0.0 { tol } else { size * 1e-6 + 1e-6 };
     guard("stitch", || {
         let faces: Vec<mt::Face> = bodies.iter().flat_map(|b| b.solid.face_iter().cloned().collect::<Vec<_>>()).collect();
-        // Shared vertices by position, shared edges by their ends and middle.
+        // Shared vertices by position, edges by their ends and geometric interior probes.
         let mut verts: Vec<mt::Vertex> = Vec::new();
         let mut vmap: HashMap<mt::VertexID, mt::Vertex> = HashMap::new();
         let mut canon = |v: &mt::Vertex, verts: &mut Vec<mt::Vertex>| -> mt::Vertex {
@@ -657,13 +678,14 @@ pub fn stitch(bodies: &[&Body], tol: f64) -> Result<Body> {
                         if m.distance(mid) > tol * 10.0 {
                             return None;
                         }
-                        if x.front().id() == a.id() && x.back().id() == b.id() {
-                            Some(x.clone())
+                        let aligned = if x.front().id() == a.id() && x.back().id() == b.id() {
+                            x.clone()
                         } else if x.front().id() == b.id() && x.back().id() == a.id() {
-                            Some(x.inverse())
+                            x.inverse()
                         } else {
-                            None
-                        }
+                            return None;
+                        };
+                        stitch_interiors_match(&c, &aligned.oriented_curve(), tol * 10.0).then_some(aligned)
                     });
                     let ne = match found {
                         Some(x) => x,
