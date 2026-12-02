@@ -1477,7 +1477,8 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | SurfacePrincipalLines
         | SurfaceNormalCurvature
         | SurfaceUvCondition
-        | SurfaceInsertKnot => crate::surface_nodes::run(kind, a, cancel),
+        | SurfaceInsertKnot
+        | SurfaceTranspose => crate::surface_nodes::run(kind, a, cancel),
         MeshArea
         | MeshVolume
         | MeshCenter
