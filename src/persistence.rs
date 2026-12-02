@@ -630,6 +630,52 @@ pub fn mesh_stats_refs<'a>(trees: impl Iterator<Item = &'a Tree>) -> Result<Expo
     mesh_stats_of(&meshes, skipped, TopologyCoordinates::Model)
 }
 
+/// Validate the original indices and f64 coordinates for an indexed exporter.
+/// A PLY file preserves the source vertices; do not weld them as for print checks.
+pub(crate) fn indexed_mesh_export_counts(bodies: &[Mesh]) -> Result<(usize, usize), String> {
+    let mut vertices = 0_usize;
+    let mut triangles = 0_usize;
+    for body in bodies {
+        vertices = vertices.saturating_add(body.vertices.len());
+        triangles = triangles.saturating_add(body.triangles.len());
+        if vertices > MAX_EXPORT_VERTICES || triangles > MAX_EXPORT_TRIANGLES {
+            return Err("形状が大きすぎます。分割数または複製数を減らしてください。".into());
+        }
+    }
+    if triangles == 0 {
+        return Err(
+            "書き出せる立体がありません。曲線には「押し出し」などをつないでください。".into(),
+        );
+    }
+    let mut degenerate = 0;
+    for body in bodies {
+        if body
+            .vertices
+            .iter()
+            .flatten()
+            .any(|v| !v.is_finite() || v.abs() > MAX_COORDINATE)
+        {
+            return Err("形状に無限大、非数、または大きすぎる座標が含まれています。".into());
+        }
+        for triangle in &body.triangles {
+            let [Some(&a), Some(&b), Some(&c)] = triangle.map(|i| body.vertices.get(i as usize))
+            else {
+                return Err(
+                    "面が存在しない頂点を参照しています。形状を作り直してください。".into(),
+                );
+            };
+            let normal = cross(sub(b, a), sub(c, a));
+            if dot(normal, normal) <= 1.0e-24 {
+                degenerate += 1;
+            }
+        }
+    }
+    if degenerate > 0 {
+        return Err(degenerate_model_message(degenerate));
+    }
+    Ok((vertices, triangles))
+}
+
 #[derive(Clone, Copy)]
 enum TopologyCoordinates {
     Model,
