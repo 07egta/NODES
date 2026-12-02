@@ -2586,14 +2586,24 @@ pub fn sphere_patches_rotated(center: Vec3, radius: f64, rot: [Vec3; 3]) -> Resu
 /// [`sphere_patches_rotated`], every patch swept from profile segments `arcs`.
 fn sphere_solid(center: Vec3, radius: f64, rot: [Vec3; 3], arcs: &[usize]) -> Result<Body> {
     guard("sphere", || {
-        let shell: mt::Shell = sphere_patch_faces(center, radius, rot)?.into();
+        let (faces, outward) = sphere_patch_faces_with_orientation(center, radius, rot)?;
+        let shell: mt::Shell = faces.into();
         let solid = Solid::try_new(vec![shell]).map_err(|e| KernelError::Failed(format!("sphere: {e}")))?;
-        record::attach(Body::new(solid)?, &[], Some(vec![record::profile(arcs); 6]), Default::default())
+        // The canonical cube-patch wires are counter-clockwise from outside, and every
+        // analytic patch normal has just been checked in its outward radial direction.
+        // Do not tessellate this already oriented solid just to infer the same winding
+        // from signed volume. Other frames or an inconclusive probe keep the generic path.
+        let body = if outward && rot == [Vec3::X, Vec3::Y, Vec3::Z] { Body::new_placed(solid, false, None, false)? } else { Body::new(solid)? };
+        record::attach(body, &[], Some(vec![record::profile(arcs); 6]), Default::default())
     })
 }
 
 /// The six outward patch faces of [`sphere_patches_rotated`]; truck calls, so callers guard them.
 pub(crate) fn sphere_patch_faces(center: Vec3, radius: f64, rot: [Vec3; 3]) -> Result<Vec<mt::Face>> {
+    sphere_patch_faces_with_orientation(center, radius, rot).map(|(faces, _)| faces)
+}
+
+fn sphere_patch_faces_with_orientation(center: Vec3, radius: f64, rot: [Vec3; 3]) -> Result<(Vec<mt::Face>, bool)> {
     let radius = finite(radius, "radius")?;
     let turn = |v: Vec3| rot[0] * v.x + rot[1] * v.y + rot[2] * v.z;
     if radius <= 1e-6 || !center.is_finite() {
@@ -2616,6 +2626,7 @@ pub(crate) fn sphere_patch_faces(center: Vec3, radius: f64, rot: [Vec3; 3]) -> R
     let mut vert = |s: [f64; 3]| verts.entry(key(s)).or_insert_with(|| builder::vertex(p3(corner(s[0], s[1], s[2])))).clone();
     let mut edges: std::collections::HashMap<(usize, usize), mt::Edge> = std::collections::HashMap::new();
     let mut out: Vec<mt::Face> = Vec::new();
+    let mut outward = true;
     for (dir, axis, cs) in faces {
         let (dir, axis) = (turn(dir), turn(axis));
         let mut wire: Vec<mt::Edge> = Vec::new();
@@ -2645,12 +2656,15 @@ pub(crate) fn sphere_patch_faces(center: Vec3, radius: f64, rot: [Vec3; 3]) -> R
         let probe = p3(center + dir * radius);
         use mt::{ParametricSurface3D, SearchParameter};
         if let Some((u, v)) = surface.search_parameter(probe, mt::SPHint2D::None, 100) {
-            let n = surface.normal(u, v);
-            if mt::InnerSpace::dot(n, v3(dir)) < 0.0 {
+            let radial_alignment = mt::InnerSpace::dot(surface.normal(u, v), v3(dir));
+            if radial_alignment < 0.0 {
                 mt::Invertible::invert(&mut surface);
             }
+            outward &= radial_alignment.is_finite() && radial_alignment.abs() >= 0.999;
+        } else {
+            outward = false;
         }
         out.push(mt::Face::new(vec![wire.into()], surface));
     }
-    Ok(out)
+    Ok((out, outward))
 }
