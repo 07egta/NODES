@@ -18,6 +18,7 @@ use nodes::{
     diagnostics::{self, DiagnosticReport},
     engine::{Evaluation, Evaluator},
     gcode,
+    gh_params_mesh::{self, TimerClock},
     latest_channel::{self, LatestReceiver, LatestSender},
     model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind, Tree},
     persistence::{self, History, Project},
@@ -247,6 +248,8 @@ pub struct NodesApp {
     /// The evaluator thread is gone; nothing can be recomputed until restart.
     worker_failed: bool,
     last_submit: Instant,
+    /// Wall clock for timers whose 経過秒 is not wired (#402). Read only by the UI.
+    timer_clock: TimerClock,
     file_path: Option<PathBuf>,
     external_open_failure: Option<cold_open::Failure>,
     file_picker: Option<FilePicker>,
@@ -423,6 +426,7 @@ impl NodesApp {
             pending_compute: true,
             worker_failed: false,
             last_submit: Instant::now() - Duration::from_secs(1),
+            timer_clock: TimerClock::default(),
             file_path,
             external_open_failure,
             file_picker: None,
@@ -538,6 +542,20 @@ impl NodesApp {
                 }
             }
         }
+        // A counting timer asks for one recompute per minimum interval. Nothing is queued
+        // while a compute is pending or running, so slow graphs never pile up work.
+        if self.timer_clock.running()
+            && !self.stale()
+            && gh_params_mesh::graph_ticks_with_clock(&self.project.graph)
+        {
+            let interval = Duration::from_secs_f64(gh_params_mesh::TIMER_MIN_INTERVAL);
+            let wait = interval.saturating_sub(self.last_submit.elapsed());
+            if wait.is_zero() {
+                self.queue_compute();
+            } else {
+                ctx.request_repaint_after(wait);
+            }
+        }
         if self.pending_compute && self.last_submit.elapsed() >= Duration::from_millis(35) {
             self.worker.latest.store(self.revision, Ordering::Relaxed);
             if self
@@ -545,7 +563,7 @@ impl NodesApp {
                 .sender
                 .send(ComputeRequest {
                     revision: self.revision,
-                    graph: self.project.graph.clone(),
+                    graph: self.submission_graph(),
                 })
                 .is_ok()
             {
@@ -559,6 +577,15 @@ impl NodesApp {
         if self.stale() {
             ctx.request_repaint_after(Duration::from_millis(40));
         }
+    }
+    /// The graph to compute: the project graph, with the clock reading written into
+    /// clock-driven timers. The project itself is never changed by the clock.
+    fn submission_graph(&self) -> Graph {
+        let mut graph = self.project.graph.clone();
+        if let Some(elapsed) = self.timer_clock.reading(Instant::now()) {
+            gh_params_mesh::apply_timer_clock(&mut graph, elapsed);
+        }
+        graph
     }
     fn mark_worker_failed(&mut self) {
         self.worker_failed = true;
@@ -2410,6 +2437,42 @@ impl NodesApp {
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if gh_params_mesh::graph_has_clock_timer(&self.project.graph) {
+                            let running = self.timer_clock.running();
+                            let (rect, response) =
+                                ui.allocate_exact_size(egui::vec2(24., 20.), Sense::click());
+                            let c = rect.center();
+                            let color = theme::teal();
+                            if running {
+                                // Pause mark: stops the counting clock.
+                                for dx in [-3.5_f32, 3.5] {
+                                    ui.painter().line_segment(
+                                        [c + egui::vec2(dx, -5.), c + egui::vec2(dx, 5.)],
+                                        Stroke::new(2.4_f32, color),
+                                    );
+                                }
+                            } else {
+                                // Play triangle: resumes the clock.
+                                ui.painter().add(egui::Shape::convex_polygon(
+                                    vec![
+                                        c + egui::vec2(-4., -5.),
+                                        c + egui::vec2(-4., 5.),
+                                        c + egui::vec2(5., 0.),
+                                    ],
+                                    color,
+                                    Stroke::NONE,
+                                ));
+                            }
+                            if response.clicked() {
+                                self.timer_clock.toggle(Instant::now());
+                                self.queue_compute();
+                            }
+                            response.on_hover_text(if running {
+                                "タイマーの経過秒を止めます（今の値を保ちます）"
+                            } else {
+                                "タイマーの経過秒を自動で進めます"
+                            });
+                        }
                         if ui
                             .small_button("診断")
                             .on_hover_text("エラーの原因と、時間のかかったノードを見る")

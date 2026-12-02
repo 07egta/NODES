@@ -7,11 +7,13 @@
 //! implementations and are not claimed to match Grasshopper (see docs/GH_COVERAGE.md).
 use crate::engine::{as_mesh, cancelled, cross, dot, num, shape, sub};
 use crate::model::{
-    Curve, DataType, MAX_ITEMS, MAX_TRIANGLES, Mesh, NodeKind as K, NodeSpec, Value, g, i, n,
+    Curve, DataType, Graph, MAX_ITEMS, MAX_TRIANGLES, Mesh, Node, NodeKind as K, NodeSpec, Value,
+    g, i, n,
 };
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
+use std::time::Instant;
 
 const BIG: f64 = 1e12;
 const EPS: f64 = 1e-12;
@@ -156,7 +158,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::Timer => node_spec!(
             "タイマー",
             "数値",
-            "経過秒と間隔秒から、間隔が何回ぶん過ぎたかを数えて渡します。実時計は使わず、経過秒は入力で受け取ります。「動作」を 0 にすると 0 回のまま止まります。小数の区切り（0.3 秒 ÷ 0.1 秒など）も数えます。間隔は 0.1 秒以上、回数は最大 10,000 回です。",
+            "経過秒と間隔秒から、間隔が何回ぶん過ぎたかを数えて渡します。経過秒を線でつながないと、状態バーの時計ボタンで経過秒が自動で進みます（止めると、その時点で止まります）。「動作」を 0 にすると 0 回のまま止まります。小数の区切り（0.3 秒 ÷ 0.1 秒など）も数えます。間隔は 0.1 秒以上、回数は最大 10,000 回です。",
             "timer interval tick clock stop elapsed delay タイマー 間隔 時計 停止 経過",
             DataType::Number,
             [
@@ -555,6 +557,93 @@ fn pt(a: &[&Value], at: usize) -> Result<[f64; 3], String> {
     match a.get(at).copied() {
         Some(Value::Point(p)) if p.iter().all(|c| c.is_finite()) => Ok(*p),
         _ => Err("点を接続してください。".into()),
+    }
+}
+
+/// Input key of a timer's 経過秒 (the `K::Timer` spec).
+const TIMER_ELAPSED_KEY: &str = "elapsed";
+/// Input key of a timer's 動作 switch (the `K::Timer` spec).
+const TIMER_RUN_KEY: &str = "run";
+
+/// Wall-clock source for 「タイマー」 nodes whose 経過秒 is not wired (#402).
+///
+/// The engine stays pure. The UI copies the graph, writes [`TimerClock::reading`]
+/// into the copy with [`apply_timer_clock`], and computes that copy. The same graph
+/// and reading always give the same result.
+#[derive(Clone, Debug, Default)]
+pub struct TimerClock {
+    /// Seconds counted before the last resume.
+    banked: f64,
+    /// Moment of the last resume, while the clock is counting.
+    resumed_at: Option<Instant>,
+    /// Set by the first start. Before it, timers keep the value that was typed in.
+    started: bool,
+}
+
+impl TimerClock {
+    /// Whether the clock is counting now.
+    pub fn running(&self) -> bool {
+        self.resumed_at.is_some()
+    }
+
+    /// Elapsed seconds at `now`, or `None` before the clock was ever started.
+    pub fn reading(&self, now: Instant) -> Option<f64> {
+        if !self.started {
+            return None;
+        }
+        let live = self.resumed_at.map_or(0., |since| {
+            now.saturating_duration_since(since).as_secs_f64()
+        });
+        Some((self.banked + live).min(TIMER_MAX_ELAPSED))
+    }
+
+    /// Stops a counting clock and keeps its reading, or resumes a stopped one.
+    pub fn toggle(&mut self, now: Instant) {
+        match self.resumed_at.take() {
+            Some(since) => {
+                let live = now.saturating_duration_since(since).as_secs_f64();
+                self.banked = (self.banked + live).min(TIMER_MAX_ELAPSED);
+            }
+            None => {
+                self.resumed_at = Some(now);
+                self.started = true;
+            }
+        }
+    }
+}
+
+/// A timer whose 経過秒 comes from the clock: not bypassed, not fixed by
+/// 「値として固定」, and with no wire into 経過秒.
+fn timer_takes_clock(node: &Node) -> bool {
+    node.kind == K::Timer
+        && !node.off
+        && node.baked.is_none()
+        && !node.inputs.contains_key(TIMER_ELAPSED_KEY)
+}
+
+/// Whether the graph has at least one timer that the clock drives.
+pub fn graph_has_clock_timer(graph: &Graph) -> bool {
+    graph.nodes.iter().any(timer_takes_clock)
+}
+
+/// Whether a clock-driven timer is also switched on (動作 wired or set to non-zero).
+/// Only then does a counting clock ask for recomputes, so an idle graph never loops.
+pub fn graph_ticks_with_clock(graph: &Graph) -> bool {
+    graph.nodes.iter().any(|node| {
+        timer_takes_clock(node)
+            && (node.inputs.contains_key(TIMER_RUN_KEY)
+                || node.params.get(TIMER_RUN_KEY).is_some_and(|run| *run != 0.))
+    })
+}
+
+/// Writes the clock reading into every clock-driven timer of `graph`.
+pub fn apply_timer_clock(graph: &mut Graph, elapsed: f64) {
+    for node in graph
+        .nodes
+        .iter_mut()
+        .filter(|node| timer_takes_clock(node))
+    {
+        node.params.insert(TIMER_ELAPSED_KEY.into(), elapsed);
     }
 }
 
@@ -2395,6 +2484,53 @@ mod tests {
         assert_eq!(t(2.6, 1.), 3.);
         assert!(run(K::ManualTrigger, &nums(&[-1., 1.])).is_err());
         assert!(run(K::ManualTrigger, &nums(&[TRIGGER_MAX_PRESSES + 1., 1.])).is_err());
+    }
+
+    #[test]
+    fn timer_clock_counts_only_while_running_and_keeps_its_reading_when_stopped() {
+        use std::time::Duration;
+        let t0 = Instant::now();
+        let mut clock = TimerClock::default();
+        assert_eq!(clock.reading(t0), None);
+        clock.toggle(t0);
+        assert!(clock.running());
+        assert_eq!(clock.reading(t0 + Duration::from_millis(2_500)), Some(2.5));
+        clock.toggle(t0 + Duration::from_millis(2_500));
+        assert!(!clock.running());
+        assert_eq!(clock.reading(t0 + Duration::from_secs(60)), Some(2.5));
+        clock.toggle(t0 + Duration::from_secs(10));
+        assert_eq!(clock.reading(t0 + Duration::from_secs(11)), Some(3.5));
+    }
+
+    #[test]
+    fn timer_clock_drives_only_unwired_timers_and_ticks_only_when_switched_on() {
+        let mut graph = Graph::default();
+        let timer = graph.add(K::Timer, [0., 0.]).unwrap();
+        let wired = graph.add(K::Timer, [0., 0.]).unwrap();
+        graph
+            .node_mut(wired)
+            .unwrap()
+            .inputs
+            .insert(TIMER_ELAPSED_KEY.into(), timer);
+        assert!(graph_has_clock_timer(&graph));
+        assert!(!graph_ticks_with_clock(&graph));
+        graph
+            .node_mut(timer)
+            .unwrap()
+            .params
+            .insert(TIMER_RUN_KEY.into(), 1.);
+        assert!(graph_ticks_with_clock(&graph));
+        apply_timer_clock(&mut graph, 4.5);
+        assert_eq!(
+            graph.node(timer).unwrap().params.get(TIMER_ELAPSED_KEY),
+            Some(&4.5)
+        );
+        assert_eq!(
+            graph.node(wired).unwrap().params.get(TIMER_ELAPSED_KEY),
+            None
+        );
+        graph.node_mut(timer).unwrap().off = true;
+        assert!(!graph_has_clock_timer(&graph));
     }
 
     #[test]
