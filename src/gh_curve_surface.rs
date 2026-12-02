@@ -1617,18 +1617,17 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
                 if dist(last, *p) < min_length {
                     let is_end = !c.closed && k + 1 == v.len();
                     let pinned = !c.closed && out.len() == 1;
-                    let merged = if is_end {
-                        *p
-                    } else if pinned {
-                        last
-                    } else {
-                        lerp(last, *p, 0.5)
-                    };
+                    if pinned {
+                        // If both remaining vertices are pinned, preserve the final
+                        // edge even when its length is below the requested minimum.
+                        if is_end {
+                            out.push(*p);
+                        }
+                        continue;
+                    }
+                    let merged = if is_end { *p } else { lerp(last, *p, 0.5) };
                     if let Some(slot) = out.last_mut() {
                         *slot = merged;
-                    }
-                    if is_end && pinned {
-                        out.push(*p);
                     }
                 } else {
                     out.push(*p);
