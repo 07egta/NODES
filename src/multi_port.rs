@@ -159,10 +159,14 @@ impl PortProject {
         Ok(self.lower(&[])?.project)
     }
 
-    /// Replace an input atomically. Failed type/cycle/endpoint validation leaves
-    /// the previous connection untouched.
+    /// Replace an input atomically. A baked input cannot be connected, and
+    /// failed validation leaves the previous connection untouched.
+    /// Legacy documents that already contain such wires remain readable.
     pub fn connect(&mut self, from: PortRef, to: NodeId, input: &str) -> Result<(), String> {
         let node = self.project.graph.node(to).ok_or("unknown target node")?;
+        if node.baked.is_some() {
+            return Err("cannot connect inputs of a baked node; unbake it first".into());
+        }
         let input = node.kind.canonical_input_key(input).to_owned();
         let mut candidate = self.clone();
         candidate
