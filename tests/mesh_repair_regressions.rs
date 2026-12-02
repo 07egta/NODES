@@ -445,3 +445,19 @@ fn a_reversed_inner_shell_still_subtracts_volume() {
     }));
     assert_volume_and_roundtrip(&outer, (64. - 1.) / 6.);
 }
+
+#[test]
+fn remesh_rejects_a_target_edge_longer_than_the_input_quickly() {
+    // A 1 mm cube remeshed to 100 m edges used to collapse into hub vertices and take minutes.
+    let small = cube(1., [0., 0., 0.]);
+    let started = std::time::Instant::now();
+    let error = nodes::mesh_tools::remesh(&small, 1e5, 5, &|| false).unwrap_err();
+    assert!(error.contains("形状の大きさ"), "{error}");
+    assert!(
+        started.elapsed().as_secs() < 5,
+        "took {:?}",
+        started.elapsed()
+    );
+    // A normal target on the same cube still remeshes.
+    assert!(nodes::mesh_tools::remesh(&small, 0.5, 2, &|| false).is_ok());
+}

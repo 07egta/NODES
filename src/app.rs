@@ -31,6 +31,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod cold_open;
+
 struct ComputeRequest {
     revision: u64,
     graph: Graph,
@@ -246,6 +248,7 @@ pub struct NodesApp {
     worker_failed: bool,
     last_submit: Instant,
     file_path: Option<PathBuf>,
+    external_open_failure: Option<cold_open::Failure>,
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
     dirty: bool,
@@ -339,15 +342,16 @@ impl NodesApp {
         // The demo project is only built when no project was opened successfully.
         let mut opened = None;
         let mut file_path = None;
+        let mut external_open_failure = None;
         let mut initial_error = None;
         let normal_launch = open_file.is_none() && screenshot.is_none();
         if let Some(path) = open_file {
-            match persistence::load(&path) {
-                Ok(p) => {
-                    opened = Some(p);
-                    file_path = Some(path)
+            match cold_open::load(path) {
+                Ok((project, path)) => {
+                    opened = Some(project);
+                    file_path = Some(path);
                 }
-                Err(e) => initial_error = Some(e),
+                Err(failure) => external_open_failure = Some(failure),
             }
         }
         let project = opened.unwrap_or_else(|| templates::create(0));
@@ -413,6 +417,7 @@ impl NodesApp {
             worker_failed: false,
             last_submit: Instant::now() - Duration::from_secs(1),
             file_path,
+            external_open_failure,
             file_picker: None,
             after_save: None,
             dirty: false,
@@ -2606,17 +2611,7 @@ impl NodesApp {
                             }
                         } else if let (Some(default), false) = (input.default, needs_link) {
                             if let Some(n) = self.project.graph.node_mut(id) {
-                                let mut value = n.params.get(input.key).copied().unwrap_or(default);
-                                let before = value.to_bits();
-                                parameter_editor(ui, &mut value, input)
-                                    .on_hover_text("数式入力: pi/4, 20*3, sin(30deg)");
-                                if ui.small_button("↺").on_hover_text("既定値に戻す").clicked()
-                                {
-                                    value = default;
-                                }
-                                if value.to_bits() != before {
-                                    n.params.insert(input.key.into(), value);
-                                }
+                                inspector_numeric_parameter(ui, n, input, default);
                             }
                         } else if optional {
                             ui.label(theme::small("つながなくても動きます（任意）"));
@@ -3417,35 +3412,44 @@ impl NodesApp {
         }
         let mut open = true;
         let mut chosen = None;
+        let viewport = ctx.content_rect();
+        let width = (viewport.width() - 48.).clamp(160., 570.);
+        // Reserve space for the title bar, introduction and window margins.
+        let list_height = (viewport.height() - 128.).max(64.);
         egui::Window::new("作品例からはじめる")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(570.)
+            .default_width(width)
+            .max_width(width)
             .anchor(egui::Align2::CENTER_CENTER, [0., 0.])
             .show(ctx, |ui| {
                 ui.label("完成したグラフを開いて、ひとつ数値を変えてみよう。");
                 ui.add_space(12.);
-                for (index, t) in templates::TEMPLATES.iter().enumerate() {
-                    egui::Frame::new()
-                        .fill(theme::card_bg())
-                        .corner_radius(8)
-                        .inner_margin(14)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(RichText::new(t.name).strong().size(15.));
-                                    ui.label(theme::small(t.description));
+                egui::ScrollArea::vertical()
+                    .id_salt("template_cards")
+                    .max_height(list_height)
+                    .show(ui, |ui| {
+                        for (index, t) in templates::TEMPLATES.iter().enumerate() {
+                            egui::Frame::new()
+                                .fill(theme::card_bg())
+                                .corner_radius(8)
+                                .inner_margin(14)
+                                .show(ui, |ui| {
+                                    // Reserve the action's width before wrapping the description.
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui.button("開く →").clicked() {
+                                            chosen = Some(index);
+                                        }
+                                        ui.vertical(|ui| {
+                                            ui.label(RichText::new(t.name).strong().size(15.));
+                                            ui.label(theme::small(t.description));
+                                        });
+                                    });
                                 });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.button("開く →").clicked() {
-                                        chosen = Some(index);
-                                    }
-                                });
-                            });
-                        });
-                    ui.add_space(3.);
-                }
+                            ui.add_space(3.);
+                        }
+                    });
             });
         self.template_open = open;
         if let Some(index) = chosen {
@@ -3701,7 +3705,7 @@ impl NodesApp {
         let message: String = pick.1.chars().take(90).collect();
         Some(format!("「{name}」: {message}"))
     }
-    fn values_window(&mut self, ctx: &egui::Context) {
+    fn values_window(&mut self, ctx: &egui::Context, stale: bool) {
         if !self.values_open {
             return;
         }
@@ -3724,25 +3728,11 @@ impl NodesApp {
                     ));
                     return;
                 };
-                if self.stale() {
-                    ui.label(theme::small("更新を待っています…"));
-                }
-                match self.evaluation.as_ref().and_then(|e| e.outputs.get(&id)) {
-                    Some(Ok(tree)) => {
-                        let h = (ui.available_height() - 30.).max(160.);
-                        data_view::show_tree(ui, tree, "window", h);
-                    }
-                    Some(Err(e)) => {
-                        ui.colored_label(theme::error(), e);
-                    }
-                    None => {
-                        ui.label(theme::small("未計算"));
-                    }
-                }
-                ui.label(theme::small(format!(
-                    "数値は省略表示です。詳しい値はホバー・右クリックで確認できます。最大 {} 行。",
-                    data_view::MAX_ROWS
-                )));
+                show_values_window_result(
+                    ui,
+                    stale,
+                    self.evaluation.as_ref().and_then(|e| e.outputs.get(&id)),
+                );
             });
         self.values_open = open;
     }
@@ -3780,6 +3770,7 @@ impl eframe::App for NodesApp {
             .begin(&self.project, ctx.input(|i| i.pointer.any_pressed()));
         if self.confirm_action.is_none()
             && self.recovery.is_empty()
+            && self.external_open_failure.is_none()
             && !self.palette_open
             && !self.template_open
             && !self.help_open
@@ -3833,12 +3824,12 @@ impl eframe::App for NodesApp {
         if let Some(kind) = self.help_window.show(ctx) {
             self.add_node(kind, None);
         }
-        self.values_window(ctx);
-        // Edits earlier in this frame queue their revision below. Do not allow
-        // navigation using a prior result during that brief interval either.
+        // Edits earlier in this frame queue their revision below. Neither
+        // result window should act on the previous result during that interval.
         let stale = self.stale()
-            || (self.diagnostics_window.open
+            || ((self.values_open || self.diagnostics_window.open)
                 && !same_calculation(&self.edits.previous.graph, &self.project.graph));
+        self.values_window(ctx, stale);
         if let Some(id) = self.diagnostics_window.show(
             ctx,
             self.diagnostics.as_ref(),
@@ -3853,7 +3844,19 @@ impl eframe::App for NodesApp {
             self.show_workspace = true;
         }
         self.confirm_dialog(ctx);
+        let showing_recovery = !self.recovery.is_empty();
         self.recovery_dialog(ctx);
+        if !showing_recovery
+            && self.confirm_action.is_none()
+            && self.file_picker.is_none()
+            && let Some(failure) = &self.external_open_failure
+            && let Some(action) = failure.show(ctx)
+        {
+            self.external_open_failure = None;
+            if action == cold_open::Action::Retry {
+                self.open_dialog(ctx);
+            }
+        }
         // Dropped files run before the change check below, so a node they add is
         // checkpointed and computed in this frame.
         for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
@@ -4048,6 +4051,149 @@ fn collect_export_trees(
             None => Err(format!("「{}」の計算結果がまだありません。", node.name)),
         })
         .collect()
+}
+
+fn show_values_window_result(
+    ui: &mut egui::Ui,
+    stale: bool,
+    result: Option<&Result<Tree, String>>,
+) {
+    if stale {
+        ui.label(theme::small("更新を待っています…"));
+        return;
+    }
+    match result {
+        Some(Ok(tree)) => {
+            let h = (ui.available_height() - 30.).max(160.);
+            data_view::show_tree(ui, tree, "window", h);
+        }
+        Some(Err(e)) => {
+            ui.colored_label(theme::error(), e);
+        }
+        None => {
+            ui.label(theme::small("未計算"));
+        }
+    }
+    ui.label(theme::small(format!(
+        "数値は省略表示です。詳しい値はホバー・右クリックで確認できます。最大 {} 行。",
+        data_view::MAX_ROWS
+    )));
+}
+
+#[cfg(test)]
+mod values_window_tests {
+    use super::*;
+
+    fn number_value(number: f64) -> Result<Tree, String> {
+        Ok(Tree {
+            branches: [(vec![0], vec![nodes::model::Value::Number(number)])].into(),
+        })
+    }
+
+    fn values_frame(
+        ctx: &egui::Context,
+        stale: bool,
+        result: &Result<Tree, String>,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700., 500.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_values_window_result(ui, stale, Some(result));
+                });
+            },
+        )
+    }
+
+    fn find_text(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, label)),
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| find(&shape.shape, label))
+    }
+
+    fn click_values(
+        ctx: &egui::Context,
+        stale: bool,
+        value: &Result<Tree, String>,
+        pos: egui::Pos2,
+        button: egui::PointerButton,
+    ) -> egui::FullOutput {
+        values_frame(ctx, stale, value, vec![egui::Event::PointerMoved(pos)]);
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button,
+            modifiers: egui::Modifiers::NONE,
+        };
+        values_frame(ctx, stale, value, vec![press(true)]);
+        values_frame(ctx, stale, value, vec![press(false)])
+    }
+
+    #[test]
+    fn detached_values_wait_instead_of_showing_and_copying_old_revision() {
+        let ctx = egui::Context::default();
+        let old = number_value(123.456);
+        let current = values_frame(&ctx, false, &old, vec![]);
+        let number = find_text(&current, "123.4560").expect("current number must be rendered");
+        click_values(&ctx, false, &old, number, egui::PointerButton::Secondary);
+        let popup = values_frame(&ctx, false, &old, vec![]);
+        let copy =
+            find_text(&popup, "詳しい値をコピー").expect("value copy action must be present");
+        let waiting = values_frame(&ctx, true, &old, vec![]);
+        assert!(find_text(&waiting, "更新を待っています…").is_some());
+        assert!(find_text(&waiting, "123.4560").is_none());
+        assert!(find_text(&waiting, "詳しい値をコピー").is_none());
+        let attempted = click_values(&ctx, true, &old, copy, egui::PointerButton::Primary);
+        assert!(
+            !attempted
+                .platform_output
+                .commands
+                .iter()
+                .any(|command| { matches!(command, egui::OutputCommand::CopyText(_)) })
+        );
+
+        let fresh = number_value(456.789);
+        let fresh_frame = values_frame(&ctx, false, &fresh, vec![]);
+        let number =
+            find_text(&fresh_frame, "456.7890").expect("new revision must display normally");
+        click_values(&ctx, false, &fresh, number, egui::PointerButton::Secondary);
+        let popup = values_frame(&ctx, false, &fresh, vec![]);
+        let copy = find_text(&popup, "詳しい値をコピー").unwrap();
+        let copied = click_values(&ctx, false, &fresh, copy, egui::PointerButton::Primary);
+        assert!(copied.platform_output.commands.iter().any(|command| {
+            matches!(command, egui::OutputCommand::CopyText(value) if value.parse::<f64>().ok() == Some(456.789))
+        }));
+    }
+
+    #[test]
+    fn detached_values_never_present_an_old_error_as_the_current_result() {
+        let ctx = egui::Context::default();
+        let error = Err("前回の出力エラー".to_string());
+        let waiting = values_frame(&ctx, true, &error, vec![]);
+        assert!(find_text(&waiting, "更新を待っています…").is_some());
+        assert!(find_text(&waiting, "前回の出力エラー").is_none());
+        let current = values_frame(&ctx, false, &error, vec![]);
+        assert!(find_text(&current, "前回の出力エラー").is_some());
+        assert!(find_text(&current, "更新を待っています…").is_none());
+    }
 }
 
 /// A drag gets one undo entry. Merely painting, panning or pressing a button
@@ -4272,6 +4418,24 @@ fn recovery_path() -> Option<PathBuf> {
 // metadata step is interaction speed, not an origin-offset grid of valid values.
 /// A bulk edit is available only for a real, unconnected numeric parameter
 /// shared by every selected node. Clusters have definition-dependent ports.
+fn inspector_numeric_parameter(
+    ui: &mut egui::Ui,
+    node: &mut Node,
+    input: &InputSpec,
+    default: f64,
+) {
+    let mut value = node.params.get(input.key).copied().unwrap_or(default);
+    let before = value.to_bits();
+    parameter_editor(ui, &mut value, input).on_hover_text("数式入力: pi/4, 20*3, sin(30deg)");
+    if ui.small_button("↺").on_hover_text("既定値に戻す").clicked() {
+        // Inherit the metadata default again, including when the explicit
+        // override already had the same numeric value.
+        node.params.remove(input.key);
+    } else if value.to_bits() != before {
+        node.params.insert(input.key.into(), value);
+    }
+}
+
 fn batch_parameter_state(
     graph: &Graph,
     selected: &BTreeSet<NodeId>,
