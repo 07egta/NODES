@@ -26,6 +26,8 @@ const CARD_SLIDERS: usize = 3;
 #[derive(Default)]
 pub struct GraphCanvas {
     pub selected: BTreeSet<NodeId>,
+    /// How faint wires that do not touch the selection are drawn (display only).
+    pub wire_focus: WireFocus,
     pub connecting: Option<NodeId>,
     pub fit_requested: bool,
     pub fit_selection_requested: bool,
@@ -177,7 +179,7 @@ pub struct CanvasOutcome {
     pub add_at: Option<[f32; 2]>,
     pub error: Option<String>,
     pub duplicate: bool,
-    pub delete: bool,
+    pub delete: Option<NodeId>,
     /// Open the node dictionary on this kind.
     pub help: Option<NodeKind>,
     /// Open the node dictionary index.
@@ -776,11 +778,29 @@ impl GraphCanvas {
         });
         let over_map = pointer.is_some_and(|pos| map_rect.is_some_and(|r| r.contains(pos)));
         if !over_map && response.hovered() && !ui.ctx().wants_keyboard_input() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll.abs() > 0.1
+            let preset = ui_polish::nav_preset();
+            let (scroll, command, pinch) =
+                ui.input(|i| (i.smooth_scroll_delta, i.modifiers.command, i.zoom_delta()));
+            if ui_polish::scroll_action(preset, command) == ui_polish::NavAction::Pan {
+                if scroll.length() > 0.1 {
+                    p.pan[0] = (p.pan[0] + scroll.x).clamp(-1.0e7, 1.0e7);
+                    p.pan[1] = (p.pan[1] + scroll.y).clamp(-1.0e7, 1.0e7);
+                }
+            } else if scroll.y.abs() > 0.1
                 && let Some(pos) = pointer
             {
-                zoom_about(p, rect, pos, scroll);
+                zoom_about(p, rect, pos, scroll.y);
+            }
+            // Trackpad pinch zooms; zoom_about takes the same log-scale step as a wheel.
+            let pinch = f64::from(pinch);
+            if preset == ui_polish::NavPreset::Trackpad
+                && !command
+                && pinch.is_finite()
+                && pinch > 0.0
+                && (pinch - 1.0).abs() > 1.0e-4
+                && let Some(pos) = pointer
+            {
+                zoom_about(p, rect, pos, (pinch.ln() / 0.002) as f32);
             }
         }
         let pan_active = ui.input(|i| {
@@ -946,6 +966,7 @@ impl GraphCanvas {
         let mut to_insert: Option<(NodeId, NodeId, String, Pos2)> = None;
         // Reuse one buffer for visible wire parameter lookups.
         let mut display_key = String::new();
+        let any_selected = !self.selected.is_empty();
         let mut kept_wire_menu = false;
         let probe_pointer = pointer.filter(|&pos| {
             rect.contains(pos) && !over_map && !pan_active && self.connecting.is_none()
@@ -990,6 +1011,7 @@ impl GraphCanvas {
                     } else {
                         color
                     };
+                    let color = focus_wire_color(color, self.wire_focus, any_selected, selected);
                     wire(&painter, a, b, shape, color, selected, p.zoom);
                     let mid = a.lerp(b, 0.5);
                     if let Some(pos) = probe_pointer
@@ -1122,6 +1144,9 @@ impl GraphCanvas {
                     .then(|| (index, n.clone(), bounds))
             })
             .collect();
+        // One lazy diagnostic index for all failed cards; successful and
+        // stale frames never inspect remote channels.
+        let failed_remote = std::cell::OnceCell::new();
         for (node_index, n, nr) in &cards {
             let pos = nr.min;
             let nr = *nr;
@@ -1138,8 +1163,13 @@ impl GraphCanvas {
                     .and_then(|e| e.outputs.get(&id))
                     .is_some_and(Result::is_err)
             };
-            let blocked_by_failure =
-                error.is_some() && melt::failed_input(&p.graph, n, &is_failed).is_some();
+            let remote_inputs = error.map(|_| {
+                failed_remote
+                    .get_or_init(|| nodes::remote_nodes::failed_live_inputs(&p.graph, &is_failed))
+            });
+            let blocked_by_failure = remote_inputs.is_some_and(|remote| {
+                melt::failed_input(&p.graph, n, &is_failed, remote).is_some()
+            });
             let root_error = error.is_some() && !blocked_by_failure;
             if n.kind == NodeKind::Reroute {
                 // A reroute dot: a small pill with an input on the left and an output on the right.
@@ -1387,8 +1417,7 @@ impl GraphCanvas {
                     ui.close();
                 }
                 if ui.button("削除  Delete").clicked() {
-                    self.select_only(n.id);
-                    out.delete = true;
+                    out.delete = Some(n.id);
                     ui.close();
                 }
                 ui.separator();
@@ -1434,7 +1463,7 @@ impl GraphCanvas {
                     ui.close();
                 }
             });
-            if let Some(message) = error {
+            if let (Some(message), Some(remote_inputs)) = (error, remote_inputs) {
                 let badge = melt::error_badge(&painter, nr, p.zoom, blocked_by_failure);
                 let id = n.id;
                 ui.interact(badge, Id::new(("error_badge", id)), Sense::hover())
@@ -1442,7 +1471,7 @@ impl GraphCanvas {
                         if blocked_by_failure {
                             ui.label("上流のエラーで停止しています。");
                         }
-                        let root = melt::root_cause(&p.graph, &is_failed, id);
+                        let root = melt::root_cause(&p.graph, &is_failed, remote_inputs, id);
                         let root_message = evaluation
                             .and_then(|e| e.outputs.get(&root))
                             .and_then(|r| r.as_ref().err())
@@ -1721,7 +1750,9 @@ impl GraphCanvas {
             {
                 self.wire_drag = true;
             }
-            if !over_map {
+            // A menu may extend over the map. Keep its popup responsive,
+            // but let the minimap retain precedence when opening a new menu.
+            if !over_map || or.context_menu_opened() {
                 or.context_menu(|ui| {
                     if ui.button("値のプローブを固定").clicked() {
                         self.probe_source = Some(n.id);
@@ -2215,6 +2246,14 @@ impl GraphCanvas {
             let h =
                 (galley.size().y + 20. * p.zoom).max((if editing { 90. } else { 40. }) * p.zoom);
             let nr = Rect::from_min_size(pos, egui::vec2(width, h));
+            let text_id = ui.make_persistent_id(("note_text", ni));
+            if editing && !rect.intersects(nr) {
+                // Hidden text widgets must not hold focus or return in edit mode.
+                ui.memory_mut(|memory| memory.surrender_focus(text_id));
+                self.editing_note = None;
+                self.note_focus = false;
+                continue;
+            }
             if !rect.intersects(nr.expand(10.)) {
                 continue;
             }
@@ -2235,6 +2274,7 @@ impl GraphCanvas {
                     let te = ui.put(
                         nr.shrink(6. * p.zoom),
                         egui::TextEdit::multiline(&mut n.text)
+                            .id(text_id)
                             .font(FontId::proportional(12. * p.zoom))
                             .frame(false)
                             .desired_width(width - 12. * p.zoom),
@@ -2627,6 +2667,63 @@ impl WireStyle {
     }
 }
 
+/// Strength of wires that do not touch the selected nodes. Display only: the
+/// graph, values and previews are the same in every mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WireFocus {
+    /// Every wire keeps the same strength (the look before this setting existed).
+    Off,
+    /// Default: wires of the selection stay strong, the rest are faint.
+    #[default]
+    Faint,
+    /// The rest are drawn very faintly.
+    Fainter,
+}
+
+impl WireFocus {
+    /// Parses the `wire_focus=` line of settings.txt. Unknown text means the default.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "off" => Some(Self::Off),
+            "faint" => Some(Self::Faint),
+            "fainter" => Some(Self::Fainter),
+            _ => None,
+        }
+    }
+
+    pub fn setting(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Faint => "faint",
+            Self::Fainter => "fainter",
+        }
+    }
+
+    /// Multiplier on the alpha of a wire that does not touch the selection.
+    pub fn unrelated_factor(self) -> f32 {
+        match self {
+            Self::Off => 1.,
+            Self::Faint => 0.35,
+            Self::Fainter => 0.12,
+        }
+    }
+}
+
+/// Applies `WireFocus` to one wire colour. Wires touching the selection are unchanged,
+/// and with no selection every wire is unchanged.
+fn focus_wire_color(
+    color: Color32,
+    focus: WireFocus,
+    any_selected: bool,
+    related: bool,
+) -> Color32 {
+    if focus == WireFocus::Off || !any_selected || related {
+        color
+    } else {
+        color.gamma_multiply(focus.unrelated_factor())
+    }
+}
+
 /// A wire styled by the shape of the data flowing through it:
 /// one item = thin solid, list = double line, tree = dashed, empty = thin grey dots.
 fn wire(
@@ -2687,8 +2784,45 @@ fn bezier(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
 }
 
 #[cfg(test)]
+#[path = "canvas_perf.rs"]
+mod perf;
+
+#[cfg(test)]
+#[path = "canvas_numeric_tests.rs"]
+mod numeric_tests;
+
+#[cfg(test)]
 mod premium_tests {
     use super::*;
+
+    #[test]
+    fn wire_focus_dims_only_wires_unrelated_to_a_selection() {
+        let strong = Color32::from_rgb(200, 220, 210);
+        // Off keeps the previous look even with a selection.
+        assert_eq!(
+            focus_wire_color(strong, WireFocus::Off, true, false),
+            strong
+        );
+        // No selection: nothing is dimmed.
+        assert_eq!(
+            focus_wire_color(strong, WireFocus::Faint, false, false),
+            strong
+        );
+        // Related wires stay strong; unrelated ones are faded.
+        assert_eq!(
+            focus_wire_color(strong, WireFocus::Faint, true, true),
+            strong
+        );
+        let faded = focus_wire_color(strong, WireFocus::Faint, true, false);
+        assert!(faded.a() < strong.a());
+        assert!(focus_wire_color(strong, WireFocus::Fainter, true, false).a() < faded.a());
+        assert_eq!(WireFocus::default(), WireFocus::Faint);
+        assert_eq!(WireFocus::parse(" fainter "), Some(WireFocus::Fainter));
+        assert_eq!(WireFocus::parse("loud"), None);
+        for mode in [WireFocus::Off, WireFocus::Faint, WireFocus::Fainter] {
+            assert_eq!(WireFocus::parse(mode.setting()), Some(mode));
+        }
+    }
 
     #[test]
     fn wire_probe_uses_bounded_curve_distance_and_stable_nearest_ties() {
@@ -3277,6 +3411,120 @@ mod premium_tests {
         );
         let offscreen = cubic::<41>(egui::pos2(-1e6, -30.), egui::pos2(1e6, -30.));
         assert!(dashed_wire_shapes(&offscreen, clip, stroke, 3., 4.).is_empty());
+    }
+
+    struct NoteFixture {
+        ctx: egui::Context,
+        canvas: GraphCanvas,
+        project: Project,
+        width: f32,
+    }
+    impl NoteFixture {
+        fn new() -> Self {
+            let mut graph = Graph::default();
+            annotations::add_note(&mut graph, "fixture note", [620., 100.]).unwrap();
+            let mut project = Project::new("Note editing test", graph);
+            project.pan = [0., 0.];
+            project.zoom = 1.;
+            Self {
+                ctx: egui::Context::default(),
+                canvas: GraphCanvas::default(),
+                project,
+                width: 900.,
+            }
+        }
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            let _ = self.ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(self.width, 550.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        self.canvas.show(ui, &mut self.project, None, false);
+                    });
+                },
+            );
+        }
+        fn point(&self) -> Pos2 {
+            to_screen(
+                self.project.graph.notes[0].position,
+                self.canvas.last_rect.unwrap(),
+                self.project.pan,
+                self.project.zoom,
+            ) + egui::vec2(42., 19.)
+        }
+        fn button(&mut self, pos: Pos2, pressed: bool) {
+            self.frame(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        fn open_editor(&mut self) {
+            self.frame(vec![]);
+            self.frame(vec![]);
+            let pos = self.point();
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            for _ in 0..2 {
+                self.button(pos, true);
+                self.button(pos, false);
+            }
+            self.frame(vec![]);
+            assert_eq!(self.canvas.editing_note, Some(0));
+            assert!(self.ctx.wants_keyboard_input());
+        }
+    }
+
+    #[test]
+    fn resized_offscreen_note_does_not_return_stuck_in_an_unfocused_editor() {
+        let mut f = NoteFixture::new();
+        f.open_editor();
+        f.width = 500.;
+        for _ in 0..5 {
+            f.frame(vec![]);
+        }
+        assert!(f.point().x > f.canvas.last_rect.unwrap().right());
+        assert!(
+            !f.ctx.wants_keyboard_input(),
+            "offscreen editor must release keyboard focus"
+        );
+        assert_eq!(f.canvas.editing_note, None);
+        f.frame(vec![egui::Event::Text("hidden-write".into())]);
+        assert_eq!(f.project.graph.notes[0].text, "fixture note");
+        f.width = 900.;
+        for _ in 0..3 {
+            f.frame(vec![]);
+        }
+        assert_eq!(
+            f.canvas.editing_note, None,
+            "a no-longer-focused invisible editor must end its edit"
+        );
+        let pos = f.point();
+        f.frame(vec![egui::Event::PointerMoved(pos)]);
+        f.button(pos, true);
+        let end = pos + egui::vec2(50., 20.);
+        f.frame(vec![egui::Event::PointerMoved(end)]);
+        f.button(end, false);
+        assert_eq!(f.project.graph.notes[0].position, [670., 120.]);
+        assert_eq!(f.project.graph.notes[0].text, "fixture note");
+    }
+
+    #[test]
+    fn note_editor_remains_active_while_visible_and_accepts_normal_typing() {
+        let mut f = NoteFixture::new();
+        f.open_editor();
+        for _ in 0..3 {
+            f.frame(vec![]);
+        }
+        f.frame(vec![egui::Event::Text(" added ".into())]);
+        assert!(f.project.graph.notes[0].text.contains(" added "));
+        assert_eq!(f.canvas.editing_note, Some(0));
     }
 
     #[test]
@@ -3964,9 +4212,158 @@ mod premium_tests {
 }
 
 #[cfg(test)]
-#[path = "canvas_perf.rs"]
-mod perf;
+mod output_port_menu_tests {
+    use super::*;
+    use nodes::model::Graph;
 
-#[cfg(test)]
-#[path = "canvas_numeric_tests.rs"]
-mod numeric_tests;
+    fn frame(
+        ctx: &egui::Context,
+        canvas: &mut GraphCanvas,
+        project: &mut Project,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 570.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    canvas.show(ui, project, None, false);
+                });
+            },
+        )
+    }
+
+    fn button(pos: Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn find_text(output: &egui::FullOutput, expected: &str) -> Option<Pos2> {
+        fn find(shape: &egui::Shape, expected: &str) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == expected => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, expected)),
+                _ => None,
+            }
+        }
+        output.shapes.iter().find_map(|shape| {
+            find(&shape.shape, expected).filter(|point| shape.clip_rect.contains(*point))
+        })
+    }
+
+    fn fixture(distance_from_map: f32) -> (egui::Context, GraphCanvas, Project, NodeId, Rect) {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        for i in 0..9 {
+            graph
+                .add(
+                    NodeKind::Number,
+                    [20. + (i % 3) as f32 * 215., 20. + (i / 3) as f32 * 110.],
+                )
+                .unwrap();
+        }
+        let mut project = Project::new("output menu", graph);
+        project.pan = [0., 0.];
+        project.zoom = 1.;
+        let mut canvas = GraphCanvas::default();
+        frame(&ctx, &mut canvas, &mut project, vec![]);
+        let rect = canvas.last_rect.unwrap();
+        let map = Rect::from_min_size(
+            rect.right_bottom() - egui::vec2(166., 138.),
+            egui::vec2(154., 96.),
+        );
+        let port = map.left_top() + egui::vec2(distance_from_map, 12.);
+        let world = to_world(port, rect, project.pan, project.zoom);
+        let node = project.graph.node_mut(source).unwrap();
+        node.position = [world[0] - WIDTH, world[1] - height(node) + 13.];
+        frame(&ctx, &mut canvas, &mut project, vec![]);
+        assert!(canvas.minimap.is_some());
+        (ctx, canvas, project, source, map)
+    }
+
+    #[test]
+    fn output_port_context_menu_stays_clickable_over_the_minimap() {
+        use egui::{Event::PointerMoved, PointerButton};
+        let (ctx, mut canvas, mut project, source, map) = fixture(-8.);
+        let rect = canvas.last_rect.unwrap();
+        let out = output_pos(
+            project.graph.node(source).unwrap(),
+            rect,
+            project.pan,
+            project.zoom,
+        );
+        assert!(!map.contains(out));
+        frame(&ctx, &mut canvas, &mut project, vec![PointerMoved(out)]);
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut canvas,
+                &mut project,
+                vec![button(out, PointerButton::Secondary, pressed)],
+            );
+        }
+        let painted = frame(&ctx, &mut canvas, &mut project, vec![]);
+        let target =
+            find_text(&painted, "値のプローブを固定").expect("right-click output opens real menu");
+        assert!(
+            map.contains(target),
+            "fixture must actually overlap the menu with the minimap"
+        );
+        let over = frame(&ctx, &mut canvas, &mut project, vec![PointerMoved(target)]);
+        assert!(
+            find_text(&over, "値のプローブを固定").is_some(),
+            "open menu must still paint over the minimap"
+        );
+        let pan = project.pan;
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut canvas,
+                &mut project,
+                vec![button(target, PointerButton::Primary, pressed)],
+            );
+        }
+        assert_eq!(canvas.probe_source, Some(source));
+        assert_eq!(
+            project.pan, pan,
+            "menu interaction must not pan the minimap"
+        );
+    }
+
+    #[test]
+    fn minimap_does_not_open_a_new_output_menu_behind_it() {
+        use egui::{Event::PointerMoved, PointerButton};
+        let (ctx, mut canvas, mut project, source, map) = fixture(15.);
+        let rect = canvas.last_rect.unwrap();
+        let out = output_pos(
+            project.graph.node(source).unwrap(),
+            rect,
+            project.pan,
+            project.zoom,
+        );
+        assert!(map.contains(out));
+        frame(&ctx, &mut canvas, &mut project, vec![PointerMoved(out)]);
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut canvas,
+                &mut project,
+                vec![button(out, PointerButton::Secondary, pressed)],
+            );
+        }
+        let final_frame = frame(&ctx, &mut canvas, &mut project, vec![]);
+        assert!(find_text(&final_frame, "値のプローブを固定").is_none());
+        assert!(canvas.probe_source.is_none());
+    }
+}

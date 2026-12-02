@@ -2164,3 +2164,287 @@ mod backup_staging_regressions {
         assert_no_staging_files(slot.path().parent().unwrap());
     }
 }
+
+#[cfg(test)]
+mod port_empty_topology_graph {
+    use nodes::{
+        engine::Evaluator,
+        model::{Graph, NodeKind, Tree, Value},
+        multi_port::{PortEvaluator, PortProject, PortRef, X_PORT, Y_PORT, Z_PORT},
+        persistence::{Project, decode_project},
+    };
+
+    fn point_input() -> Tree {
+        Tree {
+            branches: [
+                (
+                    vec![2, 3],
+                    vec![Value::Point([7., 8., 9.]), Value::Point([1., 2., 3.])],
+                ),
+                (vec![5], vec![]),
+            ]
+            .into(),
+        }
+    }
+
+    fn projection(axis: usize) -> Tree {
+        Tree {
+            branches: [
+                (
+                    vec![2, 3],
+                    vec![
+                        Value::Number([7., 8., 9.][axis]),
+                        Value::Number([1., 2., 3.][axis]),
+                    ],
+                ),
+                (vec![5], vec![]),
+            ]
+            .into(),
+        }
+    }
+
+    #[test]
+    fn v2_coordinates_preserve_no_branches_and_distinguish_explicit_empties() {
+        let mut graph = Graph::default();
+        let empty = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let mixed = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let stats = graph.add(NodeKind::TreeStatistics, [0.; 2]).unwrap();
+        graph.bake_node(empty, &Tree::default()).unwrap();
+        graph.bake_node(mixed, &point_input()).unwrap();
+        let mut doc = PortProject::from_legacy(Project::new("XYZ tree topology", graph)).unwrap();
+        let x = PortRef {
+            node: empty,
+            port: X_PORT,
+        };
+        doc.connect(x, stats, NodeKind::TreeStatistics.spec().inputs[0].key)
+            .unwrap();
+        let doc = PortProject::decode(&doc.encode().unwrap()).unwrap();
+
+        let mut evaluator = PortEvaluator::default();
+        let requested: Vec<_> = [empty, mixed]
+            .into_iter()
+            .flat_map(|node| [X_PORT, Y_PORT, Z_PORT].map(move |port| PortRef { node, port }))
+            .collect();
+        for _ in 0..2 {
+            let result = evaluator.evaluate(&doc, &requested, &|| false).unwrap();
+            assert_eq!(
+                result.outputs[&PortRef::primary(empty)],
+                Ok(Tree::default())
+            );
+            assert_eq!(result.outputs[&PortRef::primary(mixed)], Ok(point_input()));
+            for (axis, port) in [X_PORT, Y_PORT, Z_PORT].into_iter().enumerate() {
+                assert_eq!(
+                    result.outputs[&PortRef { node: empty, port }],
+                    Ok(Tree::default())
+                );
+                assert_eq!(
+                    result.outputs[&PortRef { node: mixed, port }],
+                    Ok(projection(axis))
+                );
+            }
+            assert_eq!(
+                result.outputs[&PortRef::primary(stats)],
+                Ok(Tree::default())
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_point_component_preserves_zero_branch_source_when_axis_is_given() {
+        let mut graph = Graph::default();
+        let points = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let axes = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let xyz = graph.add(NodeKind::PointComponent, [0.; 2]).unwrap();
+        graph.bake_node(points, &Tree::default()).unwrap();
+        graph
+            .bake_node(
+                axes,
+                &Tree {
+                    branches: [
+                        (vec![4], vec![Value::Number(0.)]),
+                        (vec![6, 1], vec![Value::Number(2.)]),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
+        graph.connect(points, xyz, "point").unwrap();
+        graph.connect(axes, xyz, "axis").unwrap();
+        let bytes = serde_json::to_vec(&Project::new("zero branches versus axes", graph)).unwrap();
+        let graph = decode_project(&bytes).unwrap().graph;
+        let result = Evaluator::default().evaluate(&graph, &|| false);
+        assert_eq!(result.outputs[&xyz], Ok(Tree::default()));
+    }
+
+    #[test]
+    fn disabling_and_reenabling_saved_point_preserves_empty_axis_topology() {
+        use nodes::persistence::{load, save};
+
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let source = graph.node_mut(point).unwrap();
+        source
+            .params
+            .extend([("x".into(), 2.), ("y".into(), 7.), ("z".into(), 19.)]);
+        let axes = [0., 1., 2.].map(|axis| {
+            let id = graph.add(NodeKind::PointComponent, [40., 50.]).unwrap();
+            graph
+                .node_mut(id)
+                .unwrap()
+                .params
+                .insert("axis".into(), axis);
+            graph.connect(point, id, "point").unwrap();
+            id
+        });
+        let mut project = Project::new("Visible XYZ and dormant Point", graph);
+        let dir = std::env::temp_dir().join(format!(
+            "nodes-dormant-axis-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("axes.morph");
+        let mut evaluator = Evaluator::default();
+        for disabled in [false, true, false] {
+            project.graph.node_mut(point).unwrap().off = disabled;
+            save(&path, &project).unwrap();
+            let reopened = load(&path).unwrap();
+            assert_eq!(reopened, project);
+            let results = evaluator.evaluate(&reopened.graph, &|| false);
+            for (axis, want) in axes.into_iter().zip([2., 7., 19.]) {
+                let axis_tree = results.outputs[&axis].as_ref().unwrap();
+                if disabled {
+                    assert_eq!(axis_tree, &Tree::default());
+                } else {
+                    assert_eq!(axis_tree.branches[&vec![0]], [Value::Number(want)]);
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+// Multi-output baked-input port regressions (PR 470)
+mod port_graph_bake_compat_regressions {
+    use nodes::model::{Graph, NodeId, NodeKind, Tree, Value};
+    use nodes::multi_port::{PortEvaluator, PortProject, PortRef, Wire, X_PORT};
+    use nodes::persistence::Project;
+
+    fn make() -> (PortProject, PortRef, PortRef, NodeId, NodeId) {
+        let mut graph = Graph::default();
+        let number = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let fixed = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let live = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        graph
+            .bake_node(point, &Tree::single(Value::Point([3., 7., 11.])))
+            .unwrap();
+        graph.connect(number, fixed, "a").unwrap();
+        graph
+            .bake_node(fixed, &Tree::single(Value::Number(77.)))
+            .unwrap();
+        assert!(
+            graph
+                .connect(number, fixed, "a")
+                .unwrap_err()
+                .contains("固定")
+        );
+        (
+            PortProject::from_legacy(Project::new("frozen ports", graph)).unwrap(),
+            PortRef::primary(number),
+            PortRef {
+                node: point,
+                port: X_PORT,
+            },
+            fixed,
+            live,
+        )
+    }
+
+    #[test]
+    fn frozen_input_rewire_is_atomic_but_frozen_point_output_can_feed_a_live_node() {
+        let (document, primary, x, frozen, live) = make();
+        let mut doc = PortProject::decode(&document.encode().unwrap()).unwrap();
+        assert_eq!(
+            doc.to_legacy().unwrap().graph.node(frozen).unwrap().baked,
+            document.project.graph.node(frozen).unwrap().baked
+        );
+        doc.connect(x, live, "a").unwrap();
+        let before = doc.clone();
+        for source in [primary, x] {
+            let result = doc.connect(source, frozen, "a");
+            assert!(
+                result.as_ref().is_err_and(|error| error.contains("baked")),
+                "got {result:?}"
+            );
+            assert_eq!(doc, before);
+        }
+        let doc = PortProject::decode(&doc.encode().unwrap()).unwrap();
+        let eval = PortEvaluator::default()
+            .evaluate(&doc, &[x], &|| false)
+            .unwrap();
+        for (port, expected) in [
+            (x, 3.),
+            (PortRef::primary(frozen), 77.),
+            (PortRef::primary(live), 13.),
+        ] {
+            assert_eq!(
+                eval.outputs[&port],
+                Ok(Tree::single(Value::Number(expected)))
+            );
+        }
+    }
+
+    #[test]
+    fn previously_saved_frozen_wires_roundtrip_without_blocking_other_work() {
+        let (base, primary, x, frozen, live) = make();
+        // Older .morph inputs are still retained by legacy migration, even if
+        // someone previously constructed a wire on an already baked node.
+        let mut v1 = base.to_legacy().unwrap();
+        v1.graph
+            .node_mut(frozen)
+            .unwrap()
+            .inputs
+            .insert("a".into(), primary.node);
+        let v1_bytes = serde_json::to_vec(&v1).unwrap();
+        let v1_migrated = PortProject::decode(&v1_bytes).unwrap();
+        assert_eq!(v1_migrated.to_legacy().unwrap(), v1);
+
+        for mut previous in [v1_migrated, {
+            let mut v2 = base;
+            v2.wires.push(Wire {
+                from: x,
+                to: frozen,
+                input: "a".into(),
+            });
+            v2
+        }] {
+            // These are the old endpoint schema bytes, with no new flags or rewrite.
+            let bytes = serde_json::to_vec(&previous).unwrap();
+            let mut saved = PortProject::decode(&bytes).unwrap();
+            assert_eq!(saved, previous);
+            previous.connect(x, live, "a").unwrap();
+            saved.connect(x, live, "a").unwrap();
+            let saved = PortProject::decode(&saved.encode().unwrap()).unwrap();
+            assert_eq!(saved, previous);
+            let result = PortEvaluator::default()
+                .evaluate(&saved, &[x], &|| false)
+                .unwrap();
+            assert_eq!(
+                result.outputs[&PortRef::primary(frozen)],
+                Ok(Tree::single(Value::Number(77.)))
+            );
+            assert_eq!(
+                result.outputs[&PortRef::primary(live)],
+                Ok(Tree::single(Value::Number(13.)))
+            );
+            assert_eq!(
+                saved.wires.iter().filter(|wire| wire.to == frozen).count(),
+                1
+            );
+        }
+    }
+}

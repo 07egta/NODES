@@ -53,8 +53,8 @@ pub struct ImportedBody {
     /// Product names from the root to the part that holds the body (the last is the part's own
     /// name; empty for a solid outside any product).
     pub path: Vec<String>,
-    /// The name of the assembly occurrence (instance) that holds the body: the usage's name in
-    /// the file, else its id. `None` for a body of a root product or outside any product.
+    /// Label of the assembly occurrence containing the body: usage name, reference designator,
+    /// then identifier. `None` for a root product or a body outside any product.
     pub instance: Option<String>,
     /// The body is a closed solid (false: faces were left out, or the file had a surface model).
     pub closed: bool,
@@ -949,11 +949,15 @@ impl Reader {
         }
     }
 
-    /// The name of an assembly occurrence: the usage's name, else its id.
+    /// Display name of an assembly occurrence: authored name, designator, then id.
     fn occurrence_name(&self, nauo: u64) -> Option<String> {
         let p = self.ex.get(nauo)?.params();
-        let name = p.get(1).and_then(Param::as_str).filter(|s| !s.trim().is_empty()).or_else(|| p.first().and_then(Param::as_str))?;
-        Some(name.trim().to_string()).filter(|n| !n.is_empty())
+        // The assembly_component_usage reference designator names this placement
+        // (for example a numbered bracket station), not the shared part.
+        [1, 5, 0].into_iter().find_map(|i| {
+            let name = p.get(i)?.as_str()?.trim();
+            (!name.is_empty()).then(|| name.to_string())
+        })
     }
 
     fn product_name(&self, pd: u64) -> String {

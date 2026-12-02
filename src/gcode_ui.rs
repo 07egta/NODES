@@ -267,6 +267,128 @@ impl GcodeDialog {
     }
 }
 
+#[derive(Clone, Default)]
+struct ScriptEditDocument {
+    revision: u64,
+    widgets: std::collections::BTreeMap<nodes::model::NodeId, nodes::model::NodeKind>,
+    buffers: std::collections::BTreeMap<nodes::model::NodeId, (String, String)>,
+}
+
+fn script_edits_key() -> egui::Id {
+    egui::Id::new("gcode_script_edit_document")
+}
+
+/// Clear drafts and the TextEdit identity on document replacement. A different
+/// project can have the same numeric NodeId and the same last-saved text.
+pub(crate) fn script_project_changed(ctx: &egui::Context) {
+    let retired = ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        let revision = edits.revision;
+        let widgets = std::mem::take(&mut edits.widgets);
+        edits.revision = edits.revision.wrapping_add(1);
+        edits.buffers.clear();
+        let retired: Vec<_> = widgets
+            .into_keys()
+            .map(|id| script_widget_id(revision, id))
+            .collect();
+        for &id in &retired {
+            data.remove::<egui::text_edit::TextEditState>(id);
+        }
+        retired
+    });
+    release_retired_script_focus(ctx, &retired);
+}
+
+fn script_widget_id(revision: u64, id: nodes::model::NodeId) -> egui::Id {
+    egui::Id::new(("gcode_script_widget", revision, id))
+}
+
+/// A successful history step can retire one node and make its numeric ID
+/// reusable. Keep drafts for editor nodes still present with the same kind.
+pub(crate) fn script_graph_restored(ctx: &egui::Context, graph: &nodes::model::Graph) {
+    let retired = ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        let revision = edits.revision;
+        if edits.widgets.is_empty() {
+            return Vec::new();
+        }
+        // A history step validates the whole project. Index surviving editor
+        // identities once instead of scanning Graph::nodes for each widget.
+        let retained: std::collections::BTreeSet<_> = graph
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                edits
+                    .widgets
+                    .get(&node.id)
+                    .is_some_and(|&kind| kind == node.kind)
+                    .then_some(node.id)
+            })
+            .collect();
+        let removed: Vec<_> = edits
+            .widgets
+            .keys()
+            .filter(|id| !retained.contains(id))
+            .copied()
+            .collect();
+        for id in &removed {
+            edits.widgets.remove(id);
+            edits.buffers.remove(id);
+        }
+        let retired: Vec<_> = removed
+            .into_iter()
+            .map(|id| script_widget_id(revision, id))
+            .collect();
+        for &id in &retired {
+            data.remove::<egui::text_edit::TextEditState>(id);
+        }
+        retired
+    });
+    release_retired_script_focus(ctx, &retired);
+}
+
+fn release_retired_script_focus(ctx: &egui::Context, retired: &[egui::Id]) {
+    if !retired.is_empty() {
+        ctx.memory_mut(|memory| {
+            if let Some(id) = memory.focused()
+                && retired.contains(&id)
+            {
+                memory.surrender_focus(id);
+            }
+        });
+    }
+}
+
+/// The project switch may run before the currently focused edit renders its
+/// blur. Apply valid drafts to the departing graph so the usual dirty
+/// confirmation can save them. Never transfer a draft or commit stale text.
+pub(crate) fn apply_valid_script_drafts(
+    ctx: &egui::Context,
+    graph: &mut nodes::model::Graph,
+) -> bool {
+    ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        if edits.buffers.is_empty() {
+            return false;
+        }
+        let max = nodes::gcode_job::MAX_SCRIPT_BYTES.min(nodes::script::MAX_SCRIPT_BYTES);
+        let mut changed = false;
+        for node in &mut graph.nodes {
+            if edits.widgets.get(&node.id) != Some(&node.kind) {
+                continue;
+            }
+            let valid = edits.buffers.get(&node.id).is_some_and(|(draft, base)| {
+                base == &node.script && draft != base && draft.len() <= max
+            });
+            if valid && let Some((draft, _)) = edits.buffers.remove(&node.id) {
+                node.script = draft;
+                changed = true;
+            }
+        }
+        changed
+    })
+}
+
 /// Text box for the 開始Gコード / 終了Gコード nodes. The text is applied when the box
 /// loses focus or the button is pressed, so each key press does not re-run the graph.
 pub fn script_editor(ui: &mut egui::Ui, graph: &mut nodes::model::Graph, id: nodes::model::NodeId) {
@@ -278,10 +400,13 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut nodes::model::Graph, id: nod
     ui.label(theme::small(
         "1 行に 1 つ。モードが「標準＋文章」「文章のみ」のときだけ使われます。M82 / M83 と G92 E0 は、あとから必ず出力されます。",
     ));
-    let key = egui::Id::new(("gcode_script_buffer", id));
-    let (mut buffer, mut base): (String, String) = ui
-        .data_mut(|d| d.get_temp::<(String, String)>(key))
-        .unwrap_or_else(|| (node.script.clone(), node.script.clone()));
+    let (revision, draft) = ui.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        edits.widgets.insert(id, node.kind);
+        (edits.revision, edits.buffers.remove(&id))
+    });
+    let (mut buffer, mut base) =
+        draft.unwrap_or_else(|| (node.script.clone(), node.script.clone()));
     if base != node.script {
         buffer = node.script.clone();
         base = node.script.clone();
@@ -290,6 +415,7 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut nodes::model::Graph, id: nod
     let max_bytes = nodes::gcode_job::MAX_SCRIPT_BYTES.min(nodes::script::MAX_SCRIPT_BYTES);
     let response = ui.add(
         egui::TextEdit::multiline(&mut buffer)
+            .id(script_widget_id(revision, id))
             .code_editor()
             .desired_rows(5)
             .desired_width(f32::INFINITY)
@@ -310,7 +436,13 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut nodes::model::Graph, id: nod
         node.script = buffer.clone();
         base = buffer.clone();
     }
-    ui.data_mut(|d| d.insert_temp(key, (buffer, base)));
+    if buffer != base {
+        ui.data_mut(|data| {
+            data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key())
+                .buffers
+                .insert(id, (buffer, base));
+        });
+    }
 }
 
 /// What the Gコード書き出し node shows in the inspector. Returns true when the
@@ -616,6 +748,28 @@ mod paste_limit_tests {
         editor.paste(input, "; 修正できた".into());
         editor.click(outside);
         assert_eq!(editor.text(), "; 修正できた");
+    }
+
+    #[test]
+    fn replacement_project_with_matching_node_id_and_script_drops_its_draft() {
+        let mut editor = Editor::new(NodeKind::GcodeStart);
+        let painted = editor.frame(vec![]);
+        let input = position(&painted, ORIGINAL).unwrap();
+        let draft = "; 前の作品の未保存文";
+        editor.paste(input, draft.into());
+        assert_eq!(editor.text(), ORIGINAL);
+
+        let mut replacement = Graph::default();
+        let replacement_id = replacement.add(NodeKind::GcodeStart, [0., 0.]).unwrap();
+        assert_eq!(replacement_id, editor.id);
+        replacement.node_mut(replacement_id).unwrap().script = ORIGINAL.into();
+        script_project_changed(&editor.ctx);
+        editor.graph = replacement;
+        let replacing = editor.frame(vec![]);
+        let outside = position(&replacing, "別のボタン").unwrap();
+        assert!(position(&replacing, draft).is_none());
+        editor.click(outside);
+        assert_eq!(editor.text(), ORIGINAL);
     }
 
     #[test]

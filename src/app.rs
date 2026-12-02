@@ -270,6 +270,12 @@ pub struct NodesApp {
     palette_open: bool,
     palette_focus: bool,
     palette_position: [f32; 2],
+    /// 作品内検索 (Ctrl+F): open state, query, match cursor, focus and IME composition.
+    find_open: bool,
+    find_query: String,
+    find_cursor: usize,
+    find_focus: bool,
+    find_ime: bool,
     template_open: bool,
     help_open: bool,
     /// Advanced: G-code (vase mode) from the その他の書き出し menu.
@@ -332,6 +338,7 @@ impl NodesApp {
         // One read of the settings file for everything the constructor needs.
         let settings = ui_polish::SettingsSnapshot::load();
         let theme_mode = ui_polish::load_theme_from(&settings);
+        ui_polish::set_nav_preset(ui_polish::load_nav_preset(&settings));
         theme::configure(&cc.egui_ctx, theme_mode);
         let ui_scale = if screenshot.is_some() {
             1.
@@ -437,6 +444,11 @@ impl NodesApp {
             library_purpose: None,
             palette_open: false,
             palette_focus: false,
+            find_open: false,
+            find_query: String::new(),
+            find_cursor: 0,
+            find_focus: false,
+            find_ime: false,
             palette_position: [0., 0.],
             template_open: false,
             help_open: false,
@@ -473,6 +485,10 @@ impl NodesApp {
             tutorial: crate::tutorial::Tutorial::first_run_from(show_tutorial, &settings),
         };
         app.canvas.hide_grid = settings.get("grid").is_some_and(|v| v == "off");
+        app.canvas.wire_focus = settings
+            .get("wire_focus")
+            .and_then(|v| crate::canvas::WireFocus::parse(&v))
+            .unwrap_or_default();
         if let Some(e) = initial_error {
             app.notify(e, true);
         }
@@ -498,6 +514,16 @@ impl NodesApp {
                 Ok(result) => {
                     if result.revision == self.revision {
                         self.result_revision = result.revision;
+                        let primary_busy = ctx.input(|i| {
+                            i.pointer.primary_down()
+                                || i.pointer.button_released(egui::PointerButton::Primary)
+                        });
+                        self.cage_edit.reconcile_evaluation(
+                            &self.project.graph,
+                            self.evaluation.as_ref(),
+                            &result.evaluation,
+                            primary_busy,
+                        );
                         self.evaluation = Some(result.evaluation);
                         self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
                         self.diagnostics = Some(result.diagnostics);
@@ -690,7 +716,15 @@ impl NodesApp {
             }
         }
     }
+    fn apply_departing_gcode_drafts(&mut self, ctx: &egui::Context) {
+        if crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph) {
+            self.dirty = true;
+            self.queue_compute();
+        }
+    }
+
     fn request(&mut self, action: PendingAction, ctx: &egui::Context) {
+        self.apply_departing_gcode_drafts(ctx);
         if self.dirty {
             self.confirm_action = Some(action);
         } else {
@@ -715,6 +749,7 @@ impl NodesApp {
             }
         };
         if let Some((project, path)) = new {
+            crate::gcode_ui::script_project_changed(ctx);
             self.project = project;
             self.stl_export.project_changed();
             self.tutorial.project_changed();
@@ -1200,13 +1235,32 @@ impl NodesApp {
         }
     }
     fn delete_selected(&mut self) {
-        let ids: Vec<_> = self.canvas.selected.iter().copied().collect();
-        for id in ids {
-            self.project.graph.remove(id);
+        self.delete_nodes(None);
+    }
+    fn delete_nodes(&mut self, clicked: Option<NodeId>) {
+        if let Err(error) =
+            Self::apply_canvas_delete(&mut self.project.graph, &mut self.canvas, clicked)
+        {
+            self.notify(format!("削除できません。{error}"), true);
         }
-        annotations::prune(&mut self.project.graph);
-        self.canvas.selected.clear();
-        self.canvas.connecting = None;
+    }
+    fn apply_canvas_delete(
+        graph: &mut Graph,
+        canvas: &mut GraphCanvas,
+        clicked: Option<NodeId>,
+    ) -> Result<(), String> {
+        let single;
+        let ids = if let Some(id) = clicked {
+            single = BTreeSet::from([id]);
+            &single
+        } else {
+            &canvas.selected
+        };
+        graph.remove_nodes_checked(ids)?;
+        annotations::prune(graph);
+        canvas.selected.clear();
+        canvas.connecting = None;
+        Ok(())
     }
     fn selected_nodes(&self) -> Vec<Node> {
         self.project
@@ -1519,8 +1573,9 @@ impl NodesApp {
             self.notify(e, true);
         }
     }
-    fn undo(&mut self) {
+    fn undo(&mut self, ctx: &egui::Context) {
         if self.history.undo(&mut self.project) {
+            crate::gcode_ui::script_graph_restored(ctx, &self.project.graph);
             self.suppress_history = true;
             self.dirty = true;
             self.queue_compute();
@@ -1529,8 +1584,9 @@ impl NodesApp {
             self.cage_edit = Default::default();
         }
     }
-    fn redo(&mut self) {
+    fn redo(&mut self, ctx: &egui::Context) {
         if self.history.redo(&mut self.project) {
+            crate::gcode_ui::script_graph_restored(ctx, &self.project.graph);
             self.suppress_history = true;
             self.dirty = true;
             self.queue_compute();
@@ -1539,20 +1595,27 @@ impl NodesApp {
             self.cage_edit = Default::default();
         }
     }
-    fn keyboard(&mut self, ctx: &egui::Context) {
+    fn keyboard(&mut self, ctx: &egui::Context) -> Option<bool> {
         let wants = ctx.wants_keyboard_input();
-        if ctx.input_mut(|i| {
+        let save_shortcut = if ctx.input_mut(|i| {
             i.consume_key(
                 egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
                 egui::Key::S,
             )
         }) {
-            self.save(true);
+            Some(true)
         } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
-            self.save(false);
-        }
+            Some(false)
+        } else {
+            None
+        };
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
             self.open_dialog(ctx);
+        }
+        // Finds nodes already in the work; Tab / Ctrl+K still add new nodes.
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+            self.find_open = true;
+            self.find_focus = true;
         }
         if !wants {
             if ctx.input_mut(|i| {
@@ -1561,12 +1624,12 @@ impl NodesApp {
                     egui::Key::Z,
                 )
             }) {
-                self.redo();
+                self.redo(ctx);
             } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
-                self.undo();
+                self.undo(ctx);
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)) {
-                self.redo();
+                self.redo(ctx);
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D)) {
                 self.duplicate_selected();
@@ -1692,6 +1755,7 @@ impl NodesApp {
                 self.open_help();
             }
         }
+        save_shortcut
     }
     fn load_workspace_layout(mode: WorkspaceMode) -> (bool, bool, bool) {
         Self::workspace_layout_from(&ui_polish::SettingsSnapshot::load(), mode)
@@ -1816,7 +1880,7 @@ impl NodesApp {
                                 )
                                 .clicked()
                             {
-                                self.undo();
+                                self.undo(ctx);
                                 ui.close();
                             }
                             if ui
@@ -1826,7 +1890,7 @@ impl NodesApp {
                                 )
                                 .clicked()
                             {
-                                self.redo();
+                                self.redo(ctx);
                                 ui.close();
                             }
                             ui.separator();
@@ -1890,6 +1954,25 @@ impl NodesApp {
                                 ui.checkbox(&mut self.show_inspector, "詳細設定");
                             });
                             ui.separator();
+                            ui.menu_button("選択外の線の濃さ", |ui| {
+                                for (mode, label) in [
+                                    (crate::canvas::WireFocus::Off, "そのまま"),
+                                    (crate::canvas::WireFocus::Faint, "うっすら（既定）"),
+                                    (crate::canvas::WireFocus::Fainter, "かなり薄く"),
+                                ] {
+                                    let response = ui
+                                        .selectable_value(&mut self.canvas.wire_focus, mode, label)
+                                        .on_hover_text(
+                                            "ノードを選ぶと、そのノードに関係する線だけを目立たせます。計算結果には影響しません",
+                                        );
+                                    if response.changed() {
+                                        let line = format!("wire_focus={}", mode.setting());
+                                        if let Err(e) = ui_polish::save_setting_line(&line) {
+                                            self.notify(e, true);
+                                        }
+                                    }
+                                }
+                            });
                             let mut recommendations = self.shelf.recommendations_enabled();
                             if ui
                                 .checkbox(&mut recommendations, "ローカル推薦")
@@ -2259,7 +2342,12 @@ impl NodesApp {
                                     egui::Button::new(ui_polish::one_line(spec.label, 10))
                                         .frame(false),
                                 )
-                                .on_hover_text(format!("{}\n{}", spec.label, spec.description))
+                                .on_hover_text(format!(
+                                    "{}\n{}\n{}",
+                                    spec.label,
+                                    spec.description,
+                                    ui_polish::signature(kind)
+                                ))
                                 .clicked()
                             {
                                 add = Some(kind);
@@ -2736,8 +2824,48 @@ impl NodesApp {
             ui.label(theme::small(
                 "送信名（同じ名前の送信と受信を結びます。送信名は1つだけ）",
             ));
-            if let Some(n) = self.project.graph.node_mut(id) {
-                ui.add(egui::TextEdit::singleline(&mut n.script).char_limit(256));
+            #[derive(Clone)]
+            struct ChannelDraft {
+                revision: u64,
+                original: String,
+                text: String,
+                error: Option<String>,
+            }
+            let key = ui.make_persistent_id(("remote_channel_draft", id));
+            let focused = ui.memory(|memory| memory.has_focus(key));
+            let revision = self.revision;
+            let mut draft = ui
+                .data(|data| data.get_temp::<ChannelDraft>(key))
+                .filter(|draft| {
+                    focused && draft.revision == revision && draft.original == node.script
+                })
+                .unwrap_or_else(|| ChannelDraft {
+                    revision,
+                    original: node.script.clone(),
+                    text: node.script.clone(),
+                    error: None,
+                });
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut draft.text)
+                    .id(key)
+                    .char_limit(256),
+            );
+            if field.changed() {
+                match nodes::remote_nodes::set_channel(&mut self.project.graph, id, &draft.text) {
+                    Ok(()) => {
+                        draft.original.clone_from(&draft.text);
+                        draft.error = None;
+                    }
+                    Err(error) => draft.error = Some(error),
+                }
+            }
+            if let Some(error) = &draft.error {
+                ui.colored_label(theme::error(), error);
+            }
+            if field.has_focus() {
+                ui.data_mut(|data| data.insert_temp(key, draft));
+            } else {
+                ui.data_mut(|data| data.remove::<ChannelDraft>(key));
             }
         }
         if matches!(node.kind, NodeKind::Expression | NodeKind::ImplicitFormula) {
@@ -2850,10 +2978,7 @@ impl NodesApp {
             .id_salt("node_settings")
             .show(ui, |ui| {
                 if let Some(n) = self.project.graph.node_mut(id) {
-                    ui.horizontal(|ui| {
-                        ui.label("名前");
-                        ui.text_edit_singleline(&mut n.name);
-                    });
+                    inspector_node_name(ui, id, &mut n.name);
                     ui.checkbox(&mut n.preview, "3D に出す（「表示中」モードで表示）");
                     ui.checkbox(&mut n.off, "無効にする（出力なし） · Ctrl+E");
                 }
@@ -3048,14 +3173,14 @@ impl NodesApp {
                                 .on_hover_text("元に戻す · Ctrl+Z")
                                 .clicked()
                             {
-                                self.undo();
+                                self.undo(ctx);
                             }
                             if ui
                                 .add_enabled(self.history.can_redo(), egui::Button::new("↪"))
                                 .on_hover_text("やり直す · Ctrl+Y")
                                 .clicked()
                             {
-                                self.redo();
+                                self.redo(ctx);
                             }
                             if ui
                                 .small_button("全体")
@@ -3156,8 +3281,8 @@ impl NodesApp {
                 if let Some(e) = outcome.error {
                     self.notify(e, true);
                 }
-                if outcome.delete {
-                    self.delete_selected();
+                if let Some(id) = outcome.delete {
+                    self.delete_nodes(Some(id));
                 }
                 if outcome.duplicate {
                     self.duplicate_selected();
@@ -3197,6 +3322,107 @@ impl NodesApp {
                     self.open_palette(at, Some(from));
                 }
             });
+    }
+    /// 作品内検索 (Ctrl+F). Finds nodes of the open work and frames them; it never adds
+    /// a node. Enter / ↓ moves to the next match, Shift+Enter / ↑ to the previous one,
+    /// and Esc closes it. Keys are ignored while an IME composition is in progress.
+    fn find_window(&mut self, ctx: &egui::Context) {
+        if !self.find_open {
+            self.find_ime = false;
+            return;
+        }
+        let mut ime_event = false;
+        ctx.input(|i| {
+            for event in &i.events {
+                if let egui::Event::Ime(event) = event {
+                    ime_event = true;
+                    match event {
+                        egui::ImeEvent::Preedit(text) => self.find_ime = !text.is_empty(),
+                        egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled => {
+                            self.find_ime = false
+                        }
+                        egui::ImeEvent::Enabled => {}
+                    }
+                }
+            }
+        });
+        let composing = ime_event || self.find_ime;
+        let shift_enter = !composing
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter));
+        let enter =
+            !composing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let down = !composing
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+        let up = !composing
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+        let escape = !composing
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let mut open = true;
+        let mut goto = None;
+        egui::Window::new("作品内を検索")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(300.)
+            .anchor(egui::Align2::RIGHT_TOP, [-16., 56.])
+            .show(ctx, |ui| {
+                ui.set_width(300.);
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.find_query)
+                        .id(egui::Id::new("graph_find_query"))
+                        .hint_text("名前・数値・種類で探す")
+                        .char_limit(160)
+                        .desired_width(f32::INFINITY),
+                );
+                if self.find_focus {
+                    r.request_focus();
+                    self.find_focus = false;
+                }
+                // Matches are read after the edit so that this frame shows the new query.
+                let matches = ui_polish::find_in_graph(&self.project.graph, &self.find_query);
+                let count = matches.len();
+                let mut moved = false;
+                if r.changed() {
+                    self.find_cursor = 0;
+                    moved = true;
+                } else if count > 0 {
+                    if enter || down {
+                        self.find_cursor = (self.find_cursor + 1) % count;
+                        moved = true;
+                    }
+                    if shift_enter || up {
+                        self.find_cursor = (self.find_cursor + count - 1) % count;
+                        moved = true;
+                    }
+                }
+                self.find_cursor = self.find_cursor.min(count.saturating_sub(1));
+                if moved {
+                    goto = matches.get(self.find_cursor).copied();
+                }
+                if self.find_query.trim().is_empty() {
+                    ui.label(theme::small(
+                        "Enter で次へ · Shift+Enter で前へ · Esc で閉じる",
+                    ));
+                } else if count == 0 {
+                    ui.colored_label(theme::error(), "一致するノードはありません。");
+                } else {
+                    ui.label(theme::small(format!(
+                        "{} 件 · {} / {}",
+                        count,
+                        self.find_cursor + 1,
+                        count
+                    )));
+                }
+            });
+        if let Some(id) = goto {
+            self.canvas.select_only(id);
+            self.canvas.fit_selection_requested = true;
+            self.focus_mode = false;
+            self.show_workspace = true;
+        }
+        if !open || escape {
+            self.find_open = false;
+        }
     }
     /// Node search popup (Tab / Ctrl+K / double-click / a wire dropped on empty canvas).
     /// Fuzzy ranking, recently used nodes first, ↑ ↓ to move and Enter to add.
@@ -3653,6 +3879,7 @@ impl NodesApp {
         } else if let Some(path) = selected {
             match persistence::load(&path) {
                 Ok(recovery) => {
+                    crate::gcode_ui::script_project_changed(ctx);
                     self.project = recovery;
                     self.file_path = None;
                     self.stl_export.project_changed();
@@ -3765,7 +3992,10 @@ impl eframe::App for NodesApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let _ui_sample = crate::ui_profile::begin(ctx);
         self.compute_tick(ctx);
+        self.cage_edit
+            .begin_viewport_frame(ctx.input(|i| i.pointer.primary_down()));
         self.suppress_history = false;
+        let mut save_shortcut = None;
         self.edits
             .begin(&self.project, ctx.input(|i| i.pointer.any_pressed()));
         if self.confirm_action.is_none()
@@ -3778,7 +4008,7 @@ impl eframe::App for NodesApp {
             && self.file_picker.is_none()
         {
             self.stl_quick_shortcut(ctx);
-            self.keyboard(ctx);
+            save_shortcut = self.keyboard(ctx);
         }
         self.topbar(ctx);
         if !self.focus_mode && self.workspace_mode != WorkspaceMode::Easy {
@@ -3799,6 +4029,7 @@ impl eframe::App for NodesApp {
         }
         self.center_panel(ctx);
         self.palette(ctx);
+        self.find_window(ctx);
         self.persist_shelf_lists();
         if self.screenshot.is_none()
             && let Err(e) = self.shelf.persist_usage()
@@ -3883,6 +4114,17 @@ impl eframe::App for NodesApp {
         if recalculate {
             self.queue_compute();
         }
+        // Text widgets receive this frame's remaining input after keyboard().
+        // Save their edits, not the previous frame. If another action opened
+        // a modal or replaced the document, leave that action in control.
+        if let Some(save_as) = save_shortcut
+            && !self.suppress_history
+            && self.confirm_action.is_none()
+            && self.file_picker.is_none()
+        {
+            self.save(save_as);
+            ctx.request_repaint();
+        }
         if let Some((text, error, start)) = &self.toast
             && start.elapsed() < Duration::from_secs(if *error { 9 } else { 4 })
         {
@@ -3909,9 +4151,12 @@ impl eframe::App for NodesApp {
                 });
             ctx.request_repaint_after(Duration::from_millis(200));
         }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.dirty {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.confirm_action = Some(PendingAction::Exit);
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            self.apply_departing_gcode_drafts(ctx);
+            if self.dirty {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.confirm_action = Some(PendingAction::Exit);
+            }
         }
         self.save_recovery();
         if self.dirty {
@@ -4311,7 +4556,7 @@ fn matches_search(kind: NodeKind, query: &str) -> bool {
 }
 /// Node kinds in library order: by category, then by the order in `NodeKind::all`.
 fn ordered_kinds() -> Vec<NodeKind> {
-    let mut ordered: Vec<_> = NodeKind::all().to_vec();
+    let mut ordered: Vec<_> = NodeKind::library();
     ordered.sort_by_key(|kind| category_rank(kind.spec().category));
     ordered
 }
@@ -4403,6 +4648,91 @@ fn safe_name(name: &str) -> String {
         result
     }
 }
+#[cfg(test)]
+mod save_shortcut_ui_tests {
+    use super::*;
+
+    #[test]
+    fn save_shortcut_writes_text_entered_in_the_same_frame() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-save-shortcut-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let path = root.0.join("test.morph");
+        persistence::save(&path, &Project::new("保存前", Graph::default())).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        // Screenshot mode skips layout persistence and first-run prompts; no
+        // image is written because the test does not deliver a screenshot event.
+        let mut app = NodesApp::new(&cc, Some(path.clone()), Some(root.0.join("unused.png")));
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut run = |events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(2200., 850.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(&mut app, ctx, &mut frame),
+            )
+        };
+        fn find_title(shape: &egui::Shape) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == "保存前" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(find_title),
+                _ => None,
+            }
+        }
+        let title = run(vec![])
+            .shapes
+            .iter()
+            .find_map(|shape| find_title(&shape.shape))
+            .expect("the workspace title TextEdit must be visible");
+        run(vec![egui::Event::PointerMoved(title)]);
+        for pressed in [true, false] {
+            run(vec![egui::Event::PointerButton {
+                pos: title,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+                pressed,
+            }]);
+        }
+        assert!(ctx.wants_keyboard_input());
+        let command = |key| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers: egui::Modifiers::COMMAND,
+            pressed: true,
+            repeat: false,
+        };
+        run(vec![
+            command(egui::Key::A),
+            egui::Event::Text("同じフレームの変更".into()),
+            command(egui::Key::S),
+        ]);
+        assert_eq!(app.project.name, "同じフレームの変更");
+        assert_eq!(persistence::load(&path).unwrap().name, app.project.name);
+        assert!(!app.dirty, "the saved edit should not remain dirty");
+    }
+}
+
 fn recovery_path() -> Option<PathBuf> {
     if cfg!(target_os = "windows") {
         std::env::var_os("LOCALAPPDATA")
@@ -4499,6 +4829,40 @@ fn apply_batch_parameter(
         }
     }
     changed
+}
+
+/// A display name must fit the UTF-8 byte limit enforced by Graph::validate.
+fn inspector_node_name(ui: &mut egui::Ui, id: NodeId, name: &mut String) {
+    const MAX_NODE_NAME_BYTES: usize = 512;
+    let mut draft = name.clone();
+    let edit = ui
+        .horizontal(|ui| {
+            ui.label("名前");
+            ui.add(
+                egui::TextEdit::singleline(&mut draft)
+                    .id_salt(("inspector_node_name", id))
+                    // Bound the edit, but keep a sentinel character so an
+                    // oversized ASCII paste is rejected, not silently truncated.
+                    .char_limit(MAX_NODE_NAME_BYTES + 1),
+            )
+        })
+        .inner;
+    let rejected = edit.id.with("byte_limit");
+    if edit.changed() {
+        let too_long = draft.len() > MAX_NODE_NAME_BYTES;
+        if !too_long {
+            *name = draft;
+        }
+        ui.data_mut(|data| data.insert_temp(rejected, too_long));
+    } else if !edit.has_focus() {
+        ui.data_mut(|data| data.remove::<bool>(rejected));
+    }
+    if ui.data(|data| data.get_temp::<bool>(rejected).unwrap_or_default()) {
+        ui.colored_label(
+            theme::error(),
+            "名前は512バイト以内です。変更前の名前を保持しました。",
+        );
+    }
 }
 
 fn parameter_binding<'a>(
@@ -4625,6 +4989,153 @@ pub(crate) fn friendly_range(key: &str, min: f64, max: f64, value: f64) -> (f64,
         _ => (min, max),
     };
     (lo.min(value).max(min), hi.max(value).min(max))
+}
+
+#[cfg(test)]
+mod inspector_name_tests {
+    use super::*;
+
+    struct NameEditor {
+        ctx: egui::Context,
+        project: Project,
+        id: NodeId,
+    }
+
+    impl NameEditor {
+        fn new() -> Self {
+            let mut graph = Graph::default();
+            let id = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+            graph.node_mut(id).unwrap().name = "元の名前".into();
+            Self {
+                ctx: egui::Context::default(),
+                project: Project::new("入力確認", graph),
+                id,
+            }
+        }
+
+        fn name(&self) -> &str {
+            &self.project.graph.node(self.id).unwrap().name
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            self.ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700., 400.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let node = self.project.graph.node_mut(self.id).unwrap();
+                        inspector_node_name(ui, self.id, &mut node.name);
+                    });
+                },
+            )
+        }
+
+        fn focus(&mut self) {
+            let output = self.frame(vec![]);
+            let point = find_text(&output, "元の名前").expect("name editor must be drawn");
+            self.frame(vec![egui::Event::PointerMoved(point)]);
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            assert!(self.ctx.wants_keyboard_input());
+        }
+
+        fn replace_with(&mut self, text: String) {
+            self.frame(vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: Some(egui::Key::A),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+                egui::Event::Paste(text),
+            ]);
+        }
+    }
+
+    fn find_text(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, label)),
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| find(&shape.shape, label))
+    }
+
+    #[test]
+    fn inspector_oversized_japanese_name_keeps_project_saveable() {
+        let mut editor = NameEditor::new();
+        editor.focus();
+        editor.replace_with("形".repeat(171)); // 513 UTF-8 bytes.
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "nodes-inspector-name-{}-{nonce}",
+            std::process::id(),
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("name.morph");
+        let saved = persistence::save(&path, &editor.project);
+        let loaded = saved.is_ok().then(|| persistence::load(&path));
+        std::fs::remove_dir_all(dir).unwrap();
+        saved.expect("a rejected rename must not block Save");
+        assert_eq!(loaded.unwrap().unwrap(), editor.project);
+        assert_eq!(editor.name(), "元の名前");
+        assert!(
+            find_text(
+                &editor.frame(vec![]),
+                "名前は512バイト以内です。変更前の名前を保持しました。",
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn inspector_ascii_overflow_is_not_a_truncated_rename_and_boundary_still_saves() {
+        let mut editor = NameEditor::new();
+        editor.focus();
+        let boundary = format!("{}ab", "形".repeat(170)); // Exactly 512 UTF-8 bytes.
+        editor.replace_with(boundary.clone());
+        assert_eq!(editor.name(), boundary);
+        assert!(editor.project.validate().is_ok());
+        editor.replace_with("x".repeat(4096));
+        assert_eq!(
+            editor.name(),
+            boundary,
+            "do not commit a truncated ASCII prefix"
+        );
+        assert!(editor.project.validate().is_ok());
+        editor.replace_with("訂正後".into());
+        assert_eq!(editor.name(), "訂正後");
+        assert!(
+            find_text(
+                &editor.frame(vec![]),
+                "名前は512バイト以内です。変更前の名前を保持しました。",
+            )
+            .is_none()
+        );
+    }
 }
 
 #[cfg(test)]
@@ -5005,5 +5516,46 @@ mod tests {
         assert!(evaluation.outputs[&id].is_err());
         let trees = collect_export_trees(&p.graph, &evaluation, &Default::default()).unwrap();
         assert_eq!(persistence::mesh_stats(&trees).unwrap().mesh_count, 1);
+    }
+}
+
+#[cfg(test)]
+mod checked_canvas_delete_tests {
+    use super::*;
+
+    #[test]
+    fn rejected_context_delete_keeps_prior_selection_and_connection() -> Result<(), String> {
+        let mut graph = Graph::default();
+        let sender = graph.add(NodeKind::RemoteSend, [0., 0.])?;
+        let clicked = graph.add(NodeKind::RemoteSend, [200., 0.])?;
+        let receiver = graph.add(NodeKind::RemoteReceive, [0., 100.])?;
+        let add = graph.add(NodeKind::Add, [200., 100.])?;
+        for id in [sender, clicked, receiver] {
+            graph
+                .node_mut(id)
+                .ok_or("無線ノードが見つかりません。")?
+                .script = "測定".into();
+        }
+        graph.connect(receiver, add, "a")?;
+        graph.connect(add, sender, "value")?;
+        let before = graph.clone();
+        let mut canvas = GraphCanvas::default();
+        canvas.selected.extend([receiver, add]);
+        canvas.connecting = Some(add);
+        let selection = canvas.selected.clone();
+
+        let result = NodesApp::apply_canvas_delete(&mut graph, &mut canvas, Some(clicked));
+        assert!(result.is_err_and(|error| error.contains("循環")));
+        assert_eq!(graph, before);
+        assert_eq!(canvas.selected, selection);
+        assert_eq!(canvas.connecting, Some(add));
+
+        NodesApp::apply_canvas_delete(&mut graph, &mut canvas, None)?;
+        assert!(graph.node(clicked).is_some());
+        assert!(graph.node(receiver).is_none());
+        assert!(graph.node(add).is_none());
+        assert!(canvas.selected.is_empty());
+        assert!(canvas.connecting.is_none());
+        Ok(())
     }
 }
