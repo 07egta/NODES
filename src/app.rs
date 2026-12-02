@@ -2736,8 +2736,48 @@ impl NodesApp {
             ui.label(theme::small(
                 "送信名（同じ名前の送信と受信を結びます。送信名は1つだけ）",
             ));
-            if let Some(n) = self.project.graph.node_mut(id) {
-                ui.add(egui::TextEdit::singleline(&mut n.script).char_limit(256));
+            #[derive(Clone)]
+            struct ChannelDraft {
+                revision: u64,
+                original: String,
+                text: String,
+                error: Option<String>,
+            }
+            let key = ui.make_persistent_id(("remote_channel_draft", id));
+            let focused = ui.memory(|memory| memory.has_focus(key));
+            let revision = self.revision;
+            let mut draft = ui
+                .data(|data| data.get_temp::<ChannelDraft>(key))
+                .filter(|draft| {
+                    focused && draft.revision == revision && draft.original == node.script
+                })
+                .unwrap_or_else(|| ChannelDraft {
+                    revision,
+                    original: node.script.clone(),
+                    text: node.script.clone(),
+                    error: None,
+                });
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut draft.text)
+                    .id(key)
+                    .char_limit(256),
+            );
+            if field.changed() {
+                match nodes::remote_nodes::set_channel(&mut self.project.graph, id, &draft.text) {
+                    Ok(()) => {
+                        draft.original.clone_from(&draft.text);
+                        draft.error = None;
+                    }
+                    Err(error) => draft.error = Some(error),
+                }
+            }
+            if let Some(error) = &draft.error {
+                ui.colored_label(theme::error(), error);
+            }
+            if field.has_focus() {
+                ui.data_mut(|data| data.insert_temp(key, draft));
+            } else {
+                ui.data_mut(|data| data.remove::<ChannelDraft>(key));
             }
         }
         if matches!(node.kind, NodeKind::Expression | NodeKind::ImplicitFormula) {
