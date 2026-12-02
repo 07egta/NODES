@@ -2117,9 +2117,11 @@ mod rendering_tests {
                 tree: Tree::single(Value::Point(point)),
                 selected: true,
             }];
-            let mut viewport = Viewport::default();
-            viewport.first_fit = false;
-            viewport.span = 300.;
+            let viewport = Viewport {
+                first_fit: false,
+                span: 300.,
+                ..Viewport::default()
+            };
             Self {
                 ctx: egui::Context::default(),
                 viewport,
