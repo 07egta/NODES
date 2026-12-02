@@ -536,3 +536,9 @@
 
 - **現行mainのWindows試用版** [`924e009`](https://github.com/07egta/NODES/actions/runs/46949885429/artifacts/15648429258)：公式Windowsで1,744件成功・失敗0・23スキップ。同梱CLIの起動試験も通過。内側のZIPの公表SHA-256とCRC、マニフェスト全1,020ファイル、両実行ファイルのAMD64形式を独立に照合した。GitHub上のZIPを展開し、中の `NODES-windows.zip` を展開して使う。Windows実機GUIは未検証。
 - **試用例:** らせん半径10 mm、巻き数2で高さ40→80 mmにすると、2つの評価点のねじれ率がともに約0.028903→0.045302 mm⁻¹。幅80×奥行40の曲面で元の(U,V)=(0.2,0.75)と、入れ替え後の(0.75,0.2)が同じ座標になる。公式Linuxと同一の実行内容で保存・再読込を照合。試用版には [B-repの #728](https://github.com/07egta/NODES/pull/728) と [弧長の #727](https://github.com/07egta/NODES/pull/727) は未統合。両ドラフトのWindows全ターゲット試験は成功、配布用ビルド・ZIP確認は進行中。
+
+### 05:33 回の検証（12/3 JST）
+
+- **B-rep #728 の両OS合格:** [公式Check](https://github.com/07egta/NODES/actions/runs/46951313835) で候補 `07a9d00` のLinux・Windowsが成功。Windows 1,745成功・失敗0・23スキップ。保存・再読込の実回帰も成功。[Windows配布候補](https://github.com/07egta/NODES/actions/runs/46951313835/artifacts/15650211649) の公開ZIPハッシュ・CRC・1,020ファイルのマニフェスト・AMD64形式を照合。候補の正確な親・ツリー、保留やレビュー待ちなしを確認し、#728のみReady。現時点はまだmain未統合、通常の自動マージを待つ。Windows実機GUIは未検証。
+- **再現できる例を確認:** 間隔を16/512/131072 mmに変える日本語のモデルを、旧mainと公式Linux候補でそれぞれ編集・保存・再読込。16は既存の近似値を維持、512と131072では修正版の2つの体積表示が約1,570.619 mm³で一致。元作品は未変更。
+- **順序:** 弧長 [#727](https://github.com/07egta/NODES/pull/727) は上記と別ドラフト。B-repが統合された後は、新しいmainと組み合わせた候補で改めて確認する。先取りの統合や不要な試験再実行はしない。
