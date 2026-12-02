@@ -3,7 +3,7 @@
 //! so the ranking and persistence rules can be unit tested on their own.
 
 use crate::theme;
-use nodes::model::{DataType, NodeKind};
+use nodes::model::{DataType, Graph, NodeId, NodeKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -308,9 +308,8 @@ impl SearchEntry {
 fn search_index() -> &'static BTreeMap<NodeKind, SearchEntry> {
     static INDEX: OnceLock<BTreeMap<NodeKind, SearchEntry>> = OnceLock::new();
     INDEX.get_or_init(|| {
-        NodeKind::all()
-            .iter()
-            .copied()
+        NodeKind::library()
+            .into_iter()
             .map(|k| (k, SearchEntry::new(k)))
             .collect()
     })
@@ -394,6 +393,32 @@ impl SearchQuery {
 /// Total match score of a query for one node, or None if any token fails.
 pub fn query_score(kind: NodeKind, query: &str) -> Option<i32> {
     SearchQuery::new(query).score(kind)
+}
+
+/// Nodes of the open work that match a find query, in node order. A node matches
+/// by its name, or (for text queries) by its kind label, search aliases and keywords.
+/// A numeric query also matches any node whose stored setting equals that number.
+pub fn find_in_graph(graph: &Graph, query: &str) -> Vec<NodeId> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let needle = normalize(query);
+    let number = query.parse::<f64>().ok().filter(|v| v.is_finite());
+    graph
+        .nodes
+        .iter()
+        .filter(|node| {
+            let by_name = normalize(&node.name).contains(&needle);
+            let by_number =
+                number.is_some_and(|v| node.params.values().any(|p| (p - v).abs() < 1e-9));
+            let by_kind = number.is_none()
+                && (normalize(node.kind.spec().label).contains(&needle)
+                    || query_score(node.kind, query).is_some());
+            by_name || by_number || by_kind
+        })
+        .map(|node| node.id)
+        .collect()
 }
 
 /// True when some input of `kind` accepts a value of type `source`.
@@ -642,6 +667,162 @@ pub fn settings_path() -> Option<PathBuf> {
 }
 
 /// User zoom is independent of the operating system's native display scale.
+/// Mouse and trackpad presets for moving and zooming the 3D view and the canvas (#672).
+/// The standard preset is the behaviour NODES had before presets existed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavPreset {
+    Standard,
+    Trackpad,
+    Mouse,
+}
+
+/// What a drag or a scroll does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavAction {
+    Orbit,
+    Pan,
+    Zoom,
+}
+
+/// Which pointer buttons and modifier keys a drag is made with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DragInput {
+    pub primary: bool,
+    pub middle: bool,
+    pub secondary: bool,
+    pub shift: bool,
+}
+
+/// Preset in use by the 3D view and the canvas. Stored as the `NavPreset` index.
+static NAV_PRESET: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+impl NavPreset {
+    pub const ALL: [Self; 3] = [Self::Standard, Self::Trackpad, Self::Mouse];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "NODES 標準",
+            Self::Trackpad => "トラックパッド",
+            Self::Mouse => "マウス（中ボタン中心）",
+        }
+    }
+
+    /// Key written to the settings file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Trackpad => "trackpad",
+            Self::Mouse => "mouse",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|preset| preset.key() == text.trim())
+    }
+
+    /// Assignment table: (action, 3D view, canvas). The canvas has no rotation.
+    pub fn table(self) -> [(&'static str, &'static str, &'static str); 3] {
+        match self {
+            Self::Standard => [
+                ("回転", "左ドラッグ", "—"),
+                (
+                    "移動",
+                    "Shift＋左ドラッグ、中ボタンドラッグ",
+                    "Space＋左ドラッグ、中ボタンドラッグ",
+                ),
+                ("拡大", "ホイール", "ホイール"),
+            ],
+            Self::Trackpad => [
+                ("回転", "左ドラッグ", "—"),
+                (
+                    "移動",
+                    "2本指スクロール、Shift＋左ドラッグ",
+                    "2本指スクロール、Space＋左ドラッグ",
+                ),
+                (
+                    "拡大",
+                    "ピンチ、Ctrl＋スクロール",
+                    "ピンチ、Ctrl＋スクロール",
+                ),
+            ],
+            Self::Mouse => [
+                ("回転", "中ボタンドラッグ、左ドラッグ", "—"),
+                (
+                    "移動",
+                    "Shift＋中ボタン、右ドラッグ",
+                    "中ボタンドラッグ、Space＋左ドラッグ",
+                ),
+                ("拡大", "ホイール", "ホイール"),
+            ],
+        }
+    }
+}
+
+/// The preset in use. Standard until the settings file says otherwise.
+pub fn nav_preset() -> NavPreset {
+    match NAV_PRESET.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => NavPreset::Trackpad,
+        2 => NavPreset::Mouse,
+        _ => NavPreset::Standard,
+    }
+}
+
+pub fn set_nav_preset(preset: NavPreset) {
+    let index = NavPreset::ALL
+        .iter()
+        .position(|p| *p == preset)
+        .unwrap_or(0);
+    NAV_PRESET.store(index as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Reads `navigation_preset=standard|trackpad|mouse`. A missing or unknown value keeps standard.
+pub fn load_nav_preset(settings: &SettingsSnapshot) -> NavPreset {
+    settings
+        .get("navigation_preset")
+        .and_then(|value| NavPreset::parse(&value))
+        .unwrap_or(NavPreset::Standard)
+}
+
+pub fn save_nav_preset(preset: NavPreset) -> Result<(), String> {
+    save_setting_line(&format!("navigation_preset={}", preset.key()))
+}
+
+/// What a drag does under `preset`. `None` means the drag does nothing.
+/// The canvas uses the same drag rules for panning (Space or middle button).
+pub fn drag_action(preset: NavPreset, input: DragInput) -> Option<NavAction> {
+    match preset {
+        NavPreset::Standard | NavPreset::Trackpad => {
+            if input.middle || (input.shift && input.primary) {
+                Some(NavAction::Pan)
+            } else if input.primary {
+                Some(NavAction::Orbit)
+            } else {
+                None
+            }
+        }
+        NavPreset::Mouse => {
+            if (input.shift && input.middle) || input.secondary {
+                Some(NavAction::Pan)
+            } else if input.middle || input.primary {
+                Some(NavAction::Orbit)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// What a wheel or trackpad scroll does. `modified` means Ctrl or Cmd is held.
+/// Only the trackpad preset uses a plain scroll to move the view; the others zoom.
+pub fn scroll_action(preset: NavPreset, modified: bool) -> NavAction {
+    match preset {
+        NavPreset::Trackpad if !modified => NavAction::Pan,
+        _ => NavAction::Zoom,
+    }
+}
+
 pub const UI_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.85..=1.35;
 
 fn parse_ui_scale(value: &str) -> Option<f32> {
@@ -799,6 +980,10 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+Shift+K", "選択した1ノードにつなげて追加"),
     ("Ctrl+PageUp / PageDown", "前 / 次のノードを選択"),
     (
+        "Ctrl+F",
+        "作品の中のノードを名前・数値・種類で検索（Enter で次へ）",
+    ),
+    (
         "Space を押して離す",
         "キャンバス上でノードを検索して追加（Space+ドラッグは移動）",
     ),
@@ -824,13 +1009,34 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("検索欄: ↑ ↓ / Enter", "候補を選ぶ / 追加"),
     ("Esc", "検索・線の接続を中止"),
     ("Space + ドラッグ / 中ボタン", "キャンバスを動かす"),
-    ("ホイール", "キャンバスの拡大・縮小"),
+    (
+        "ホイール",
+        "キャンバスの拡大・縮小（トラックパッド設定では2本指で移動）",
+    ),
     ("3D: 左ドラッグ / Shift+ドラッグ", "回転 / 移動"),
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn find_in_graph_matches_name_kind_and_numbers_in_node_order() {
+        let mut graph = Graph::default();
+        let number = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let reroute = graph.add(NodeKind::Reroute, [10., 0.]).unwrap();
+        graph
+            .node_mut(number)
+            .unwrap()
+            .params
+            .insert("value".into(), 12.5);
+        graph.node_mut(reroute).unwrap().name = "境界線".into();
+        assert!(find_in_graph(&graph, "   ").is_empty());
+        assert_eq!(find_in_graph(&graph, "12.5"), vec![number]);
+        assert_eq!(find_in_graph(&graph, "境界"), vec![reroute]);
+        assert_eq!(find_in_graph(&graph, "中継"), vec![reroute]);
+        assert!(find_in_graph(&graph, "存在しない語ゼロ").is_empty());
+    }
 
     #[test]
     fn settings_snapshot_reads_each_key_like_a_fresh_file_read() {
@@ -858,8 +1064,8 @@ mod tests {
     #[test]
     fn discovery_index_contains_every_registered_kind() {
         let index = search_index();
-        assert_eq!(index.len(), NodeKind::all().len());
-        for &kind in NodeKind::all() {
+        assert_eq!(index.len(), NodeKind::library().len());
+        for &kind in NodeKind::library().iter() {
             assert!(index.contains_key(&kind));
             assert!(!index[&kind].english.is_empty());
         }
@@ -1141,6 +1347,85 @@ mod tests {
             assert_eq!(rank_commands(query).unwrap().first(), Some(&expected));
         }
         assert!(rank_commands(">sv").unwrap().is_empty());
+    }
+
+    #[test]
+    fn nav_presets_map_drags_and_scrolls() {
+        let primary = DragInput {
+            primary: true,
+            ..Default::default()
+        };
+        let shift_primary = DragInput {
+            primary: true,
+            shift: true,
+            ..Default::default()
+        };
+        let middle = DragInput {
+            middle: true,
+            ..Default::default()
+        };
+        let shift_middle = DragInput {
+            middle: true,
+            shift: true,
+            ..Default::default()
+        };
+        let secondary = DragInput {
+            secondary: true,
+            ..Default::default()
+        };
+        // Standard keeps the existing assignments.
+        assert_eq!(
+            drag_action(NavPreset::Standard, primary),
+            Some(NavAction::Orbit)
+        );
+        assert_eq!(
+            drag_action(NavPreset::Standard, shift_primary),
+            Some(NavAction::Pan)
+        );
+        assert_eq!(
+            drag_action(NavPreset::Standard, middle),
+            Some(NavAction::Pan)
+        );
+        assert_eq!(drag_action(NavPreset::Standard, secondary), None);
+        // Trackpad drags match standard, and its scroll moves the view.
+        assert_eq!(
+            drag_action(NavPreset::Trackpad, primary),
+            Some(NavAction::Orbit)
+        );
+        assert_eq!(
+            drag_action(NavPreset::Trackpad, shift_primary),
+            Some(NavAction::Pan)
+        );
+        assert_eq!(scroll_action(NavPreset::Trackpad, false), NavAction::Pan);
+        assert_eq!(scroll_action(NavPreset::Trackpad, true), NavAction::Zoom);
+        // Mouse: the middle button orbits, shift + middle or right drag moves.
+        assert_eq!(
+            drag_action(NavPreset::Mouse, middle),
+            Some(NavAction::Orbit)
+        );
+        assert_eq!(
+            drag_action(NavPreset::Mouse, shift_middle),
+            Some(NavAction::Pan)
+        );
+        assert_eq!(
+            drag_action(NavPreset::Mouse, secondary),
+            Some(NavAction::Pan)
+        );
+        assert_eq!(scroll_action(NavPreset::Mouse, false), NavAction::Zoom);
+        assert_eq!(scroll_action(NavPreset::Standard, false), NavAction::Zoom);
+    }
+
+    #[test]
+    fn nav_preset_round_trips_through_settings_keys() {
+        for preset in NavPreset::ALL {
+            assert_eq!(NavPreset::parse(preset.key()), Some(preset));
+            assert!(preset.table().iter().all(|(_, view, _)| !view.is_empty()));
+        }
+        assert_eq!(NavPreset::parse("bogus"), None);
+        let settings = SettingsSnapshot::from_text("navigation_preset=mouse\n");
+        assert_eq!(load_nav_preset(&settings), NavPreset::Mouse);
+        let missing = SettingsSnapshot::from_text("theme=dark\n");
+        assert_eq!(load_nav_preset(&missing), NavPreset::Standard);
     }
 
     #[test]

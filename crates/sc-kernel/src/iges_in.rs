@@ -1035,7 +1035,14 @@ impl<'a> Tr<'a> {
         let s_knots: Vec<f64> = (0..n1).map(|j| self.n(seq, 10 + j)).collect::<R<_>>()?;
         let t_knots: Vec<f64> = (0..n2).map(|j| self.n(seq, 10 + n1 + j)).collect::<R<_>>()?;
         let base_w = 10 + n1 + n2;
-        let base_p = base_w + (k1 + 1) * (k2 + 1);
+        let count = (k1 + 1) * (k2 + 1);
+        let base_p = base_w + count;
+        let bounds = base_p + 3 * count;
+        let (u0, u1, v0, v1) = (self.n(seq, bounds)?, self.n(seq, bounds + 1)?, self.n(seq, bounds + 2)?, self.n(seq, bounds + 3)?);
+        let (su0, su1, tv0, tv1) = (s_knots[m1], s_knots[k1 + 1], t_knots[m2], t_knots[k2 + 1]);
+        if u0 < su0 || u1 > su1 || u1 <= u0 || v0 < tv0 || v1 > tv1 || v1 <= v0 || !(su1 - su0).is_finite() || !(tv1 - tv0).is_finite() {
+            return Err(format!("entity {seq}: invalid B-spline surface parameter rectangle"));
+        }
         let h = |i: usize, j: usize| -> R<[f64; 4]> {
             let idx = j * (k1 + 1) + i;
             let w = self.n(seq, base_w + idx)?;
@@ -1046,7 +1053,28 @@ impl<'a> Tr<'a> {
         let row = |j: usize| -> R<Nurbs> { Ok(Nurbs { deg: m1, knots: s_knots.clone(), pts: (0..=k1).map(|i| h(i, j)).collect::<R<_>>()? }) };
         let col = |i: usize| -> R<Nurbs> { Ok(Nurbs { deg: m2, knots: t_knots.clone(), pts: (0..=k2).map(|j| h(i, j)).collect::<R<_>>()? }) };
         // Counter-clockwise in parameter space: v = v0 forward, u = u1 forward, v = v1 back, u = u0 back.
-        let curves = [(row(0)?, false), (col(k1)?, false), (row(k2)?, true), (col(0)?, true)];
+        let curves = if (u0, u1, v0, v1) == (su0, su1, tv0, tv1) {
+            [(row(0)?, false), (col(k1)?, false), (row(k2)?, true), (col(0)?, true)]
+        } else {
+            // A bilinear carrier is bilinear in homogeneous coordinates.
+            // The four edges of its exact subrectangle need only its four
+            // evaluated corners; re-interpolating Euclidean points would
+            // discard rational weights.
+            if (k1, k2, m1, m2) != (1, 1, 1, 1) || s_knots != [su0, su0, su1, su1] || t_knots != [tv0, tv0, tv1, tv1] {
+                return Err(format!("entity {seq}: restricted natural boundary supported only for bilinear surfaces"));
+            }
+            let a = row(0)?;
+            let b = row(1)?;
+            let point = |u, v| -> R<[f64; 4]> {
+                let lo = a.eval_h(u).ok_or("B-spline surface boundary cannot be evaluated")?;
+                let hi = b.eval_h(u).ok_or("B-spline surface boundary cannot be evaluated")?;
+                let t = (v - tv0) / (tv1 - tv0);
+                Ok(std::array::from_fn(|i| (1.0 - t) * lo[i] + t * hi[i]))
+            };
+            let [a, b, c, d] = [point(u0, v0)?, point(u1, v0)?, point(u1, v1)?, point(u0, v1)?];
+            let side = |a, b| Nurbs { deg: 1, knots: vec![0.0, 0.0, 1.0, 1.0], pts: vec![a, b] };
+            [(side(a, b), false), (side(b, c), false), (side(d, c), true), (side(a, d), true)]
+        };
         let mut out = Vec::new();
         for (nb, rev) in curves {
             let (t0, t1) = nb.range();
