@@ -1122,6 +1122,9 @@ impl GraphCanvas {
                     .then(|| (index, n.clone(), bounds))
             })
             .collect();
+        // One lazy diagnostic index for all failed cards; successful and
+        // stale frames never inspect remote channels.
+        let failed_remote = std::cell::OnceCell::new();
         for (node_index, n, nr) in &cards {
             let pos = nr.min;
             let nr = *nr;
@@ -1138,8 +1141,13 @@ impl GraphCanvas {
                     .and_then(|e| e.outputs.get(&id))
                     .is_some_and(Result::is_err)
             };
-            let blocked_by_failure =
-                error.is_some() && melt::failed_input(&p.graph, n, &is_failed).is_some();
+            let remote_inputs = error.map(|_| {
+                failed_remote
+                    .get_or_init(|| nodes::remote_nodes::failed_live_inputs(&p.graph, &is_failed))
+            });
+            let blocked_by_failure = remote_inputs.is_some_and(|remote| {
+                melt::failed_input(&p.graph, n, &is_failed, remote).is_some()
+            });
             let root_error = error.is_some() && !blocked_by_failure;
             if n.kind == NodeKind::Reroute {
                 // A reroute dot: a small pill with an input on the left and an output on the right.
@@ -1433,7 +1441,7 @@ impl GraphCanvas {
                     ui.close();
                 }
             });
-            if let Some(message) = error {
+            if let (Some(message), Some(remote_inputs)) = (error, remote_inputs) {
                 let badge = melt::error_badge(&painter, nr, p.zoom, blocked_by_failure);
                 let id = n.id;
                 ui.interact(badge, Id::new(("error_badge", id)), Sense::hover())
@@ -1441,7 +1449,7 @@ impl GraphCanvas {
                         if blocked_by_failure {
                             ui.label("上流のエラーで停止しています。");
                         }
-                        let root = melt::root_cause(&p.graph, &is_failed, id);
+                        let root = melt::root_cause(&p.graph, &is_failed, remote_inputs, id);
                         let root_message = evaluation
                             .and_then(|e| e.outputs.get(&root))
                             .and_then(|r| r.as_ref().err())
