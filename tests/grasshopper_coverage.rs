@@ -777,3 +777,136 @@ mod remap_finite_graph {
         }
     }
 }
+
+// Sort By Keys signed-zero regressions (PR 473)
+mod sort_keys_graph_regressions {
+    use nodes::engine::Evaluator;
+    use nodes::gh_gaps2::run_list;
+    use nodes::model::{Graph, NodeId, NodeKind, Tree, Value};
+    use nodes::persistence::{Project, decode_project};
+
+    fn numbers(n: &[f64]) -> Vec<Value> {
+        n.iter().copied().map(Value::Number).collect()
+    }
+
+    fn bake(graph: &mut Graph, values: &[f64]) -> NodeId {
+        let node = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let tree = Tree {
+            branches: [(vec![2, 3], numbers(values)), (vec![8], vec![])].into(),
+        };
+        graph.bake_node(node, &tree).unwrap();
+        node
+    }
+
+    #[test]
+    fn signed_zero_equal_keys_keep_their_input_order_after_native_reload() {
+        let mut graph = Graph::default();
+        let values = bake(&mut graph, &[11., 22., 33., 44., 55., 66.]);
+        let keys = bake(&mut graph, &[1., 0., -1., -0., 0., 1.]);
+        let sort = graph.add(NodeKind::SetSortByKeys, [0.; 2]).unwrap();
+        graph.connect(values, sort, "values").unwrap();
+        graph.connect(keys, sort, "keys").unwrap();
+        let bytes = serde_json::to_vec(&Project::new("equal sort keys", graph)).unwrap();
+        let loaded = decode_project(&bytes).unwrap();
+
+        let result = Evaluator::default().evaluate(&loaded.graph, &|| false);
+        let actual_keys = &result.outputs[&keys].as_ref().unwrap().branches[&vec![2, 3]];
+        assert!(!actual_keys[1].number().unwrap().is_sign_negative());
+        assert!(actual_keys[3].number().unwrap().is_sign_negative());
+        assert_eq!(
+            result.outputs[&sort].as_ref().unwrap().branches,
+            [
+                (vec![2, 3], numbers(&[33., 22., 44., 55., 11., 66.])),
+                (vec![8], vec![])
+            ]
+            .into(),
+        );
+    }
+
+    #[test]
+    fn direct_stable_sort_keeps_numeric_order_and_validates_keys() {
+        let data = numbers(&[10., 20., 30., 40.]);
+        let keys = numbers(&[0., -0., -2., 0.]);
+        assert_eq!(
+            run_list(NodeKind::SetSortByKeys, &[&data, &keys], &|| false),
+            Ok(numbers(&[30., 10., 20., 40.]))
+        );
+        assert!(run_list(NodeKind::SetSortByKeys, &[&data, &keys[..2]], &|| false).is_err());
+        let bad = numbers(&[0., f64::NAN, -2., 0.]);
+        assert!(run_list(NodeKind::SetSortByKeys, &[&data, &bad], &|| false).is_err());
+    }
+}
+
+// Set Stack count regressions (PR 455)
+mod set_stack_graph_regressions {
+    use nodes::engine::Evaluator;
+    use nodes::gh_gaps2::run_list;
+    use nodes::model::{Graph, MAX_ITEMS, NodeId, NodeKind, Tree, Value};
+    use nodes::persistence::{Project, decode_project};
+
+    fn nums(items: &[f64]) -> Vec<Value> {
+        items.iter().copied().map(Value::Number).collect()
+    }
+
+    fn baked(graph: &mut Graph, values: &[f64]) -> NodeId {
+        let id = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let tree = Tree {
+            branches: [(vec![7, 1], nums(values))].into(),
+        };
+        graph.bake_node(id, &tree).unwrap();
+        id
+    }
+
+    #[test]
+    fn saved_graph_rejects_fractional_or_negative_counts_without_rounding_them() {
+        let mut graph = Graph::default();
+        let values = baked(&mut graph, &[10., 20., 30.]);
+        let mut targets = Vec::new();
+        for counts in [&[2., 0.][..], &[1., 1.5][..], &[-0.25, 2.][..]] {
+            let count_source = baked(&mut graph, counts);
+            let id = graph.add(NodeKind::SetStack, [0.; 2]).unwrap();
+            graph.connect(values, id, "list").unwrap();
+            graph.connect(count_source, id, "counts").unwrap();
+            targets.push(id);
+        }
+        let serialized = serde_json::to_vec(&Project::new("set stack counts", graph)).unwrap();
+        let reopened = decode_project(&serialized).unwrap();
+        let eval = Evaluator::default().evaluate(&reopened.graph, &|| false);
+        assert_eq!(
+            eval.outputs[&targets[0]].as_ref().unwrap().branches,
+            [(vec![7, 1], nums(&[10., 10., 30., 30.]))].into(),
+        );
+        assert_eq!(
+            [&eval.outputs[&targets[1]], &eval.outputs[&targets[2]]],
+            [
+                &Err("枝 {7;1}: 回数は 0 以上の整数にしてください。".into()),
+                &Err("枝 {7;1}: 回数は 0 以上の整数にしてください。".into()),
+            ],
+        );
+    }
+
+    #[test]
+    fn direct_stack_keeps_integer_and_output_budget_contracts() {
+        let data = nums(&[7.]);
+        let stop = || false;
+        for count in [1.5, -0.25, MAX_ITEMS as f64 + 0.25] {
+            let values = nums(&[count]);
+            assert_eq!(
+                run_list(NodeKind::SetStack, &[&data, &values], &stop),
+                Err("回数は 0 以上の整数にしてください。".into()),
+            );
+        }
+        assert_eq!(
+            run_list(NodeKind::SetStack, &[&data, &nums(&[-0.])], &stop),
+            Ok(Vec::new()),
+        );
+        let largest = nums(&[MAX_ITEMS as f64]);
+        assert_eq!(
+            run_list(NodeKind::SetStack, &[&data, &largest], &stop)
+                .unwrap()
+                .len(),
+            MAX_ITEMS
+        );
+        assert!(run_list(NodeKind::SetStack, &[&nums(&[1., 2.]), &largest], &stop).is_err());
+    }
+}

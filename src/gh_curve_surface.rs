@@ -293,7 +293,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveSeam => node_spec!(
             "閉曲線の継ぎ目を動かす",
             "曲線",
-            "閉じた曲線の始点（継ぎ目）を、全長に対する割合（0〜1）の位置へ動かします。形は変わりません。",
+            "閉じた曲線の始点（継ぎ目）を、全長に対する割合（0〜1）の位置へ動かします。0 と 1 では元の曲線を保ち、それ以外では曲線を点列で近似する場合があります。",
             "seam closed curve start move 継ぎ目 始点 閉曲線",
             Curve,
             [CURVE, n("position", "位置 (0〜1)", 0.5, 0., 1., 0.01)]
@@ -456,7 +456,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::SurfaceClosestUv => node_spec!(
             "曲面上の最近点の UV",
             "精密曲面",
-            "点に最も近い曲面上の位置を、[U, V]（0〜1）の 2 つの数値で返します。NURBS はノットの区間ごとに探索する近似です。",
+            "点に最も近い曲面上の位置を [U, V]（0〜1）で返します。解析平面は直接計算し、NURBS はノット区間ごと、その他の解析曲面は格子から探索する近似です。",
             "surface closest point uv parameter 最近点 UV パラメータ",
             Number,
             [SURFACE, g("point", "点", DataType::Point)]
@@ -1238,6 +1238,10 @@ fn coons_surface(
 
 /// Nearest normalized UV; use native knot cells when present.
 fn closest_uv(s: &Surface, target: P, stop: &dyn Fn() -> bool) -> R<(f64, f64)> {
+    cancelled(stop)?;
+    if let Some([u, v]) = s.closest_plane_uv(target)? {
+        return Ok((u, v));
+    }
     if let Some([u, v]) = s.closest_nurbs_uv_cancellable(target, stop)? {
         return Ok((u, v));
     }
@@ -1573,10 +1577,16 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             if !c.closed {
                 return Err("閉じた曲線を接続してください。".into());
             }
+            let position = num(a, 1)?;
+            // Both ends of the normalized range denote the original seam.
+            // A no-op must not replace an exact curve with its sampled polyline.
+            if position == 0. || position == 1. {
+                return Ok(vec![Value::clone(a[0])]);
+            }
             let path = dense_path(c, stop)?;
             let cum = cumulative(&path);
             let total = cum.last().copied().unwrap_or(0.);
-            let at = num(a, 1)? * total;
+            let at = position * total;
             let mut out = vec![point_on(&path, &cum, at)];
             let last = path.len() - 1;
             for k in 1..last {
@@ -1611,18 +1621,17 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
                 if dist(last, *p) < min_length {
                     let is_end = !c.closed && k + 1 == v.len();
                     let pinned = !c.closed && out.len() == 1;
-                    let merged = if is_end {
-                        *p
-                    } else if pinned {
-                        last
-                    } else {
-                        lerp(last, *p, 0.5)
-                    };
+                    if pinned {
+                        // If both remaining vertices are pinned, preserve the final
+                        // edge even when its length is below the requested minimum.
+                        if is_end {
+                            out.push(*p);
+                        }
+                        continue;
+                    }
+                    let merged = if is_end { *p } else { lerp(last, *p, 0.5) };
                     if let Some(slot) = out.last_mut() {
                         *slot = merged;
-                    }
-                    if is_end && pinned {
-                        out.push(*p);
                     }
                 } else {
                     out.push(*p);
