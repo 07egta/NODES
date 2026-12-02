@@ -446,3 +446,7 @@
 
 - **最新mainのWindows配布物:** [`ef712e0` のWindows x64試用ZIP](https://github.com/07egta/NODES/actions/runs/46914673025/artifacts/15631171418)。Windows 1,726件、Linux 1,730件成功、失敗0件。外側と内側のZIPのCRC、同梱コミット、全1,019ファイルのハッシュ、展開したCLIのCI起動を確認。Windows実機のGUI、Intel Arc、プリンターは未確認。Formsの辺ループはこのZIPに含まれない。
 - **Gコードの作品分離:** 実物CLIのオフライン差分確認で、同じ開始Gコードを持つ2作品を通常の作品として読めることを確認。旧エディタに対応する保存結果では、後の作品のノード0のスクリプトにだけ差分が発生。候補で保持される文章では差分0件。CLIは文章を実行しておらず、エディタの実操作は前回の局所試験と別。
+
+### 01:40 回の検証（12/3 JST）
+
+- **SolidCraft Formsをmainへ統合:** [#726](https://github.com/07egta/NODES/pull/726) が[通常の自動マージ](https://github.com/07egta/NODES/actions/runs/46926877192)で [main `5489d43`](https://github.com/07egta/NODES/commit/5489d43f346f3435ba40c13e0c0a3bcb6fa78d04) に入った。MITの上流実コードを使い、SubDケージの辺を1本選んで「辺ループを選択」でまとめて選べる。マージ前とマージ後の親順とファイルツリーは一致。Windows 1,733件、Linux 1,737件成功、失敗0件。[同じコードのWindows候補ZIP](https://github.com/07egta/NODES/actions/runs/46915708433/artifacts/15631089368) 全1,020ファイルとMITライセンスを確認済み。main名義のビルド、Windows実機のGUI、SolidCore本体の組み込みは未確認または未実施。Light表示の色・新しいキーボード案・日本語ガイド案はこのマージに含まれない。
