@@ -514,6 +514,16 @@ impl NodesApp {
                 Ok(result) => {
                     if result.revision == self.revision {
                         self.result_revision = result.revision;
+                        let primary_busy = ctx.input(|i| {
+                            i.pointer.primary_down()
+                                || i.pointer.button_released(egui::PointerButton::Primary)
+                        });
+                        self.cage_edit.reconcile_evaluation(
+                            &self.project.graph,
+                            self.evaluation.as_ref(),
+                            &result.evaluation,
+                            primary_busy,
+                        );
                         self.evaluation = Some(result.evaluation);
                         self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
                         self.diagnostics = Some(result.diagnostics);
@@ -3970,6 +3980,8 @@ impl eframe::App for NodesApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let _ui_sample = crate::ui_profile::begin(ctx);
         self.compute_tick(ctx);
+        self.cage_edit
+            .begin_viewport_frame(ctx.input(|i| i.pointer.primary_down()));
         self.suppress_history = false;
         let mut save_shortcut = None;
         self.edits
