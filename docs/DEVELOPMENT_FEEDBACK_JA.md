@@ -276,3 +276,9 @@
 - [#504 の Linux 候補](https://github.com/07egta/NODES/actions/runs/46853690638/artifacts/15592666128) `028427e24b8947a6d39d750c8735d64cf3eb0d8e` を、修正前の配布 CLI と実際の保存ファイルで比較。無効な Point の X/Y/Z に架空の空枝が各1本出ていたが0本になり、意図した空枝はパス `{8;2}` のまま残る。通常の座標出力と、値がある枝と空枝を混ぜた場合も確認。保存・再読込済み。
 - [#668 の Linux 候補](https://github.com/07egta/NODES/actions/runs/46850310421/artifacts/15589547951) `e94ebe1021b4f5ee4e6d6ab17fa7350a0f2cbda8` で、Uに1つ、Vに2つのノットを入れた曲面を、転置後に軸を逆にして同じ位置にノットを入れた曲面と比較。3寸法スケールで端点とノット周辺の位置・接線・法線360項目が解析解と許容誤差内で一致し、保存・再読込で同じ出力を得た。閉曲面や一般のトリム、Windows実機は別検証。
 - 両PRとも未統合で、検証した候補は `dc9c67745b2ba287cf67e5462689315705868c01` ベース。Windows CIを完走させてから、直交 Boolean 修正後の main との組み合わせを検証する。現行mainベースの [#715](https://github.com/07egta/NODES/pull/715) は [Check](https://github.com/07egta/NODES/actions/runs/46859024988) 待ち。
+
+### 19:37 JST: 離れて配置した B-rep の体積と重心
+
+- [#720 の公式 Linux 候補](https://github.com/07egta/NODES/actions/runs/46851981646/artifacts/15590538402) `cdb39d9438362b6ab5cd79d53e980e4f6d435f00` を、修正前の Linux 配布 CLI と比較。傾きと高さの異なる2つの小さい閉立体を各軸で原点から ±32,768 mm に置くと、和の解析体積は0.046875 mm³。修正前は0.04576127324 mm³・重心誤差573.57 mm、修正候補は0.046875000000405 mm³・重心誤差0.000000098 mm。どちらも閉じた12面、保存と再読込後も各版の評価結果は同じだった。この具体例の精度であり、高速化ではない。
+- 旧候補の Linux・Windows は質量回帰11件ずつ成功。直交 Boolean 修正後の main へ既存ドラフトを更新（`2cc6db782a6ee6b4bdf2a76e28375c4fa5c1a7ea`、[新 Check](https://github.com/07egta/NODES/actions/runs/46862025399)）。±65,536 mm の別ケースでは両版の表示メッシュの体積判定が和を拒否。同じ原因を再現する局所修正を検証中で、main 未統合。
+- [#668](https://github.com/07egta/NODES/pull/668) に旧公式 Linux 候補の実画面を添付。日本語の棚から U/V の入れ替えを追加し、配線・保存後に再読込。現行候補と Windows 実機は別の確認。
