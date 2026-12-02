@@ -2336,11 +2336,10 @@ fn primary_click_has_shift(ui: &egui::Ui, hit: &egui::Response) -> bool {
                         && hit
                             .interact_rect
                             .contains(to_local.map_or(pos, |t| t * pos))
+                        && shift.replace(modifiers.shift).is_some()
                     {
-                        if shift.replace(modifiers.shift).is_some() {
-                            // egui does not expose which of these clicks the response used.
-                            return input.modifiers.shift;
-                        }
+                        // egui does not expose which of these clicks the response used.
+                        return input.modifiers.shift;
                     }
                     press = None;
                     dragged = false;
