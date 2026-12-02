@@ -531,9 +531,7 @@ impl Reader {
                     if n != 1 {
                         continue;
                     }
-                    let Some(rep) = item_rep.get(&item) else {
-                        continue;
-                    };
+                    let Some(rep) = item_rep.get(&item) else { continue };
                     if entries.get(rep).copied() == Some(1) {
                         once.insert(item);
                     }
@@ -624,10 +622,10 @@ impl Reader {
         if matches!(e.name(), "CARTESIAN_TRANSFORMATION_OPERATOR_3D" | "CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM") {
             let p = e.params();
             let o = geom::point(&cx, p.get(4).and_then(Param::as_ref_id).ok_or("transformation without origin")?)?;
-            let direction = |i: usize, fallback: mt::Vector3| -> R<mt::Vector3> {
+            let direction = |i: usize| -> R<Option<mt::Vector3>> {
                 match p.get(i) {
-                    None | Some(Param::Null) => Ok(fallback),
-                    Some(Param::Ref(id)) => geom::direction(&cx, *id),
+                    None | Some(Param::Null) => Ok(None),
+                    Some(Param::Ref(id)) => geom::direction(&cx, *id).map(Some),
                     _ => Err("invalid transformation direction".into()),
                 }
             };
@@ -639,12 +637,8 @@ impl Reader {
             };
             let sx = scale(5, 1.0)?;
             let (sy, sz) = (scale(7, sx)?, scale(8, sx)?);
-            let m = mt::Matrix4::from_cols(
-                (direction(2, mt::Vector3::unit_x())? * sx).extend(0.0),
-                (direction(3, mt::Vector3::unit_y())? * sy).extend(0.0),
-                (direction(6, mt::Vector3::unit_z())? * sz).extend(0.0),
-                o.to_homogeneous(),
-            );
+            let (x, y, z) = geom::transformation_basis(direction(2)?, direction(3)?, direction(6)?)?;
+            let m = mt::Matrix4::from_cols((x * sx).extend(0.0), (y * sy).extend(0.0), (z * sz).extend(0.0), o.to_homogeneous());
             if !to_array(&m).iter().flatten().all(|x| x.is_finite()) {
                 return Err("invalid transformation scale".into());
             }
@@ -676,9 +670,7 @@ impl Reader {
 
     /// Representations a MAPPED_ITEM walks (empty for any other item).
     fn mapped_targets(&self, item: u64) -> Vec<u64> {
-        let Some(e) = self.ex.get(item).filter(|e| e.name() == "MAPPED_ITEM") else {
-            return Vec::new();
-        };
+        let Some(e) = self.ex.get(item).filter(|e| e.name() == "MAPPED_ITEM") else { return Vec::new() };
         let mapped = e
             .params()
             .get(1)
@@ -862,9 +854,7 @@ impl Reader {
         let prepared = parallel::bodies(&ex, &jobs, self.workers);
         for ((i, item), made) in sources.into_iter().zip(prepared) {
             let Some(e) = ex.get(item) else { continue };
-            let Some(batch) = self.plan.get(i).and_then(|p| self.batches.get(p.batch)) else {
-                continue;
-            };
+            let Some(batch) = self.plan.get(i).and_then(|p| self.batches.get(p.batch)) else { continue };
             let (m, path, product, instance) = (batch.m, batch.path.clone(), batch.product.clone(), batch.instance.clone());
             match made {
                 Ok(parallel::Made { body, missing, part, read }) => {
@@ -981,9 +971,7 @@ impl Reader {
 
     /// Placement of a child occurrence in its parent.
     fn occurrence_matrix(&mut self, nauo: u64, child_reps: &[u64]) -> mt::Matrix4 {
-        let Some(&rel) = self.placements.get(&nauo) else {
-            return mt::Matrix4::from_scale(1.0);
-        };
+        let Some(&rel) = self.placements.get(&nauo) else { return mt::Matrix4::from_scale(1.0) };
         let ex = self.ex.clone();
         let r = (|| -> R<mt::Matrix4> {
             let e = ex.get(rel).ok_or("missing placement")?;
@@ -1057,9 +1045,7 @@ impl Reader {
         }
         node.bodies = bodies;
         for nauo in self.children.get(&pd).cloned().unwrap_or_default() {
-            let Some(child) = self.ex.get(nauo).and_then(|e| e.params().get(4)).and_then(Param::as_ref_id) else {
-                continue;
-            };
+            let Some(child) = self.ex.get(nauo).and_then(|e| e.params().get(4)).and_then(Param::as_ref_id) else { continue };
             let child_own = self.pd_reps.get(&child).cloned().unwrap_or_default();
             let child_reps = self.rep_closure(&child_own);
             let m = self.occurrence_matrix(nauo, &child_reps);
@@ -1121,9 +1107,7 @@ pub fn step_orientation_errors(text: &str) -> std::result::Result<Vec<String>, S
                 let mut c = mt::Vector3::new(0.0, 0.0, 0.0);
                 let mut span: f64 = 0.0;
                 for i in 0..n {
-                    let (Some(a), Some(q)) = (pts.get(i), pts.get((i + 1) % n)) else {
-                        continue;
-                    };
+                    let (Some(a), Some(q)) = (pts.get(i), pts.get((i + 1) % n)) else { continue };
                     newell += (a.to_vec()).cross(q.to_vec());
                     c += a.to_vec();
                     span = span.max((a - pts[0]).magnitude());

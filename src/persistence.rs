@@ -156,15 +156,27 @@ impl<W: Write> Write for ProjectWriter<W> {
 }
 
 pub fn save(path: &Path, project: &Project) -> Result<(), String> {
+    save_after_staging(path, project, || Ok(()))
+}
+
+fn save_after_staging(
+    path: &Path,
+    project: &Project,
+    after_staging: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     project.validate()?;
-    atomic_write(path, |file| {
-        let mut bounded = ProjectWriter {
-            inner: file,
-            remaining: MAX_PROJECT_BYTES,
-        };
-        serde_json::to_writer_pretty(&mut bounded, project).map_err(std::io::Error::other)?;
-        bounded.write_all(b"\n")
-    })
+    atomic_write_after_staging(
+        path,
+        |file| {
+            let mut bounded = ProjectWriter {
+                inner: file,
+                remaining: MAX_PROJECT_BYTES,
+            };
+            serde_json::to_writer_pretty(&mut bounded, project).map_err(std::io::Error::other)?;
+            bounded.write_all(b"\n")
+        },
+        after_staging,
+    )
 }
 
 /// Atomically replace a small auxiliary file (such as desktop settings).
@@ -176,30 +188,32 @@ pub fn save_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// Manual saves retain the previous validated document, byte for byte, in a
 /// per-filename backup directory. The v1 file itself is unchanged. A broken,
 /// unsupported, or read-only destination is never replaced by this operation.
-/// If the backup cannot be written, the manual save fails before replacement.
+/// An unsuccessful staging write never rotates the backup. If the backup
+/// cannot be written, the manual save still fails before replacement.
 pub fn save_with_backup(path: &Path, project: &Project) -> Result<(), String> {
-    project.validate()?;
-    if writable_target(path)? {
-        let previous = read_project_bytes(path)?;
-        decode_project(&previous).map_err(|e| {
-            format!("既存作品を安全にバックアップできません。別名で保存してください: {e}")
-        })?;
-        let name = path
-            .file_name()
-            .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let backup_root = parent.join(".nodes-backups");
-        ensure_backup_directory(&backup_root)?;
-        let directory = backup_root.join(name);
-        ensure_backup_directory(&directory)?;
-        let backup = directory.join("previous.morph");
-        atomic_write(&backup, |file| file.write_all(&previous))
-            .map_err(|e| format!("バックアップに失敗しました: {e}"))?;
-    }
-    save(path, project)
+    save_after_staging(path, project, || {
+        if writable_target(path)? {
+            let previous = read_project_bytes(path)?;
+            decode_project(&previous).map_err(|e| {
+                format!("既存作品を安全にバックアップできません。別名で保存してください: {e}")
+            })?;
+            let name = path
+                .file_name()
+                .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let backup_root = parent.join(".nodes-backups");
+            ensure_backup_directory(&backup_root)?;
+            let directory = backup_root.join(name);
+            ensure_backup_directory(&directory)?;
+            let backup = directory.join("previous.morph");
+            atomic_write(&backup, |file| file.write_all(&previous))
+                .map_err(|e| format!("バックアップに失敗しました: {e}"))?;
+        }
+        Ok(())
+    })
 }
 
 /// Do not follow a symlink into an unrelated backup directory.
@@ -238,6 +252,14 @@ fn writable_target(path: &Path) -> Result<bool, String> {
 pub(crate) fn atomic_write(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
+) -> Result<(), String> {
+    atomic_write_after_staging(path, write, || Ok(()))
+}
+
+fn atomic_write_after_staging(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
+    after_staging: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     path.file_name()
         .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
@@ -285,9 +307,13 @@ pub(crate) fn atomic_write(
             "書き込みに失敗しました。元のファイルは保持されています: {e}"
         ));
     }
-    // Check again after staging, in case the target changed while writing.
-    // This is a best-effort guard, not a cross-process file lock.
-    if let Err(e) = writable_target(path) {
+    // Rotate backups only once the replacement bytes are durable and a
+    // current target check succeeds. Neither the check nor the second one
+    // after the callback makes the two file renames an atomic transaction.
+    let before_rename = writable_target(path)
+        .and_then(|_| after_staging())
+        .and_then(|()| writable_target(path));
+    if let Err(e) = before_rename {
         let _ = fs::remove_file(&temporary_path);
         return Err(e);
     }
@@ -363,9 +389,11 @@ impl RecoverySlot {
             {
                 return Ok(());
             }
-            atomic_write(&self.path.with_file_name("previous.morph"), |file| {
-                file.write_all(&bytes)
-            })?;
+            return save_after_staging(&self.path, project, || {
+                atomic_write(&self.path.with_file_name("previous.morph"), |file| {
+                    file.write_all(&bytes)
+                })
+            });
         }
         save(&self.path, project)
     }

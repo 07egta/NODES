@@ -435,7 +435,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::MeshRayHits => node_spec!(
             "メッシュと光線の交点",
             "立体",
-            "始点から方向 (XYZ) へ伸ばした光線が、メッシュの面と交わる点を、近い順に並べて渡します。始点より後ろは数えません。交点は 16384 個までです。",
+            "始点から方向 (XYZ) へ伸ばした光線が、メッシュの面と交わる点を、近い順に並べて渡します。始点の交点は含み、始点より後ろは数えません。交点は 16384 個までです。",
             "mesh ray intersection raycast line hit 光線 交点 メッシュ 交差",
             DataType::Point,
             [
@@ -740,8 +740,9 @@ fn edge_ends(mesh: &Mesh, edge: (u32, u32)) -> Result<([f64; 3], [f64; 3]), Stri
     }
 }
 
-/// Moller-Trumbore. Returns the ray parameter of a hit in front of the origin.
-fn ray_triangle(o: [f64; 3], d: [f64; 3], c: [[f64; 3]; 3]) -> Option<f64> {
+/// Moller-Trumbore. The explicit ray node includes the origin; containment
+/// keeps its positive minimum distance so a self-hit does not affect parity.
+fn ray_triangle(o: [f64; 3], d: [f64; 3], c: [[f64; 3]; 3], include_origin: bool) -> Option<f64> {
     let e1 = sub(c[1], c[0]);
     let e2 = sub(c[2], c[0]);
     let p = cross(d, e2);
@@ -761,7 +762,8 @@ fn ray_triangle(o: [f64; 3], d: [f64; 3], c: [[f64; 3]; 3]) -> Option<f64> {
         return None;
     }
     let t = dot(e2, q) * inv;
-    (t.is_finite() && t > 1e-9).then_some(t)
+    let forward = if include_origin { t >= 0. } else { t > 1e-9 };
+    (t.is_finite() && forward).then_some(t)
 }
 
 /// Sorted ray parameters of every hit; hits on a shared edge are counted once.
@@ -769,6 +771,7 @@ fn ray_hits(
     mesh: &Mesh,
     o: [f64; 3],
     d: [f64; 3],
+    include_origin: bool,
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<f64>, String> {
     checked_mesh(mesh, MAX_TRIANGLES)?;
@@ -777,7 +780,7 @@ fn ray_hits(
         if index.is_multiple_of(4096) {
             cancelled(stop)?;
         }
-        if let Some(x) = ray_triangle(o, d, corners(mesh, *t)?) {
+        if let Some(x) = ray_triangle(o, d, corners(mesh, *t)?, include_origin) {
             hits.push(x);
         }
     }
@@ -1502,11 +1505,11 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
         }
         K::MeshRayHits => {
             let mesh = mesh_ref(a)?;
-            let (origin, direction) = (pt(a, 1)?, pt(a, 2)?);
-            if unit(direction).is_none() {
-                return Err("方向が 0 です。向きを指定してください。".into());
-            }
-            let hits = ray_hits(mesh, origin, direction, stop)?;
+            let origin = pt(a, 1)?;
+            let direction = unit(pt(a, 2)?).ok_or("方向が 0 です。向きを指定してください。")?;
+            // Ray thresholds and shared-edge deduplication must use distances
+            // in model units, independent of the supplied direction length.
+            let hits = ray_hits(mesh, origin, direction, true, stop)?;
             points_out(
                 hits.into_iter()
                     .map(|t| add3(origin, scaled(direction, t)))
@@ -1518,7 +1521,7 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             let origin = pt(a, 1)?;
             let mut inside = 0;
             for direction in INSIDE_RAYS {
-                if ray_hits(mesh, origin, direction, stop)?.len() % 2 == 1 {
+                if ray_hits(mesh, origin, direction, false, stop)?.len() % 2 == 1 {
                     inside += 1;
                 }
             }
@@ -1945,6 +1948,58 @@ mod tests {
             &[cube(), pnt([0., 0., 5.]), pnt([0., 0., 1.])],
         );
         assert_eq!(none.map(|v| v.len()), Ok(0));
+    }
+
+    #[test]
+    fn mesh_ray_hits_do_not_depend_on_direction_length() {
+        let mut mesh = cube();
+        let Value::Mesh(inner) = &mut mesh else {
+            panic!("box mesh expected")
+        };
+        for p in &mut Arc::make_mut(inner).vertices {
+            p[2] *= 0.125;
+        }
+        for value in [1e-9, 1., 100_000., 1e9] {
+            for origin in [-2., -0.00005] {
+                let hits = run(
+                    K::MeshRayHits,
+                    &[
+                        mesh.clone(),
+                        pnt([0.25, 0.125, origin]),
+                        pnt([0., 0., value]),
+                    ],
+                )
+                .unwrap();
+                assert!(
+                    matches!(
+                        hits.as_slice(),
+                        [Value::Point(a), Value::Point(b)] if near(*a,[0.25,0.125,0.]) && near(*b,[0.25,0.125,0.125])
+                    ),
+                    "direction {value}, origin {origin}: {hits:?}"
+                );
+            }
+            // Both faces are triangulated across this diagonal. Hit each face
+            // once, in ray order, even when travelling in the reverse direction.
+            let hits = run(
+                K::MeshRayHits,
+                &[mesh.clone(), pnt([0.25, 0.25, 1.]), pnt([0., 0., -value])],
+            )
+            .unwrap();
+            assert!(
+                matches!(
+                    hits.as_slice(),
+                    [Value::Point(a), Value::Point(b)] if near(*a,[0.25,0.25,0.125]) && near(*b,[0.25,0.25,0.])
+                ),
+                "direction {}: {hits:?}",
+                -value
+            );
+            let miss = run(
+                K::MeshRayHits,
+                &[mesh.clone(), pnt([0.25, 0.125, -2.]), pnt([0., 0., -value])],
+            )
+            .unwrap();
+            assert!(miss.is_empty());
+        }
     }
 
     #[test]
