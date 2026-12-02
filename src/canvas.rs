@@ -876,7 +876,7 @@ impl GraphCanvas {
         self.draw_groups(ui, &painter, p, rect, pan_active);
         self.draw_notes(ui, &painter, p, rect, pan_active);
         if response.clicked() && !card_under && !self.wire_drag {
-            if !ui.input(|i| i.modifiers.shift) {
+            if !primary_click_has_shift(ui, &response) {
                 self.selected.clear();
             }
             if self.connecting.take().is_none() {
@@ -1040,7 +1040,7 @@ impl GraphCanvas {
                                 kept_wire_menu = true;
                             }
                             if near && hit.clicked() {
-                                if wire_click_has_shift(ui, &hit) {
+                                if primary_click_has_shift(ui, &hit) {
                                     self.probe_source = Some(*from);
                                 } else {
                                     to_insert = Some((*from, n.id, key.clone(), mid));
@@ -1165,7 +1165,7 @@ impl GraphCanvas {
                     Sense::click_and_drag(),
                 );
                 if body.clicked() && !over_map {
-                    if ui.input(|i| i.modifiers.shift) {
+                    if primary_click_has_shift(ui, &body) {
                         if !self.selected.remove(&n.id) {
                             self.selected.insert(n.id);
                         }
@@ -1332,7 +1332,7 @@ impl GraphCanvas {
                 Sense::click_and_drag(),
             );
             if hr.clicked() && !over_map {
-                if ui.input(|i| i.modifiers.shift) {
+                if primary_click_has_shift(ui, &hr) {
                     if !self.selected.remove(&n.id) {
                         self.selected.insert(n.id);
                     }
@@ -2296,34 +2296,55 @@ impl GraphCanvas {
 }
 
 /// Mouse modifiers are captured at the release event, before subsequent keys.
-fn wire_click_has_shift(ui: &egui::Ui, hit: &egui::Response) -> bool {
+fn primary_click_has_shift(ui: &egui::Ui, hit: &egui::Response) -> bool {
     if !hit.clicked_by(egui::PointerButton::Primary) {
-        // Keep keyboard/accessibility activation as the existing plain click.
+        // Keep keyboard/accessibility activation as a plain click.
         return false;
     }
     let to_local = ui.ctx().layer_transform_from_global(hit.layer_id);
+    let max_click_distance = ui
+        .ctx()
+        .options(|options| options.input_options.max_click_dist);
     ui.input(|input| {
-        input
-            .events
-            .iter()
-            .rev()
-            .find_map(|event| {
-                if let egui::Event::PointerButton {
+        let mut press: Option<egui::Pos2> = None;
+        let mut dragged = false;
+        let mut shift = None;
+        for event in &input.events {
+            match *event {
+                egui::Event::PointerMoved(pos) => {
+                    dragged |= press.is_some_and(|start| start.distance(pos) > max_click_distance);
+                }
+                egui::Event::PointerButton {
+                    pos, pressed: true, ..
+                } => {
+                    press = Some(pos);
+                    dragged = false;
+                }
+                egui::Event::PointerButton {
                     pos,
-                    button: egui::PointerButton::Primary,
+                    button,
                     pressed: false,
                     modifiers,
-                } = event
-                    && hit
-                        .interact_rect
-                        .contains(to_local.map_or(*pos, |t| t * *pos))
-                {
-                    Some(modifiers.shift)
-                } else {
-                    None
+                } => {
+                    // A drag that starts and exceeds egui's click distance in this
+                    // frame cannot be the already-qualified click on this response.
+                    if button == egui::PointerButton::Primary
+                        && !dragged
+                        && hit
+                            .interact_rect
+                            .contains(to_local.map_or(pos, |t| t * pos))
+                        && shift.replace(modifiers.shift).is_some()
+                    {
+                        // egui does not expose which of these clicks the response used.
+                        return input.modifiers.shift;
+                    }
+                    press = None;
+                    dragged = false;
                 }
-            })
-            .unwrap_or(false)
+                _ => {}
+            }
+        }
+        shift.unwrap_or(false)
     })
 }
 
@@ -3437,6 +3458,140 @@ mod premium_tests {
         };
         frame(pointer(true));
         frame(pointer(false))
+    }
+
+    fn canvas_selection_fixture(
+        kind: NodeKind,
+        zoom: f32,
+    ) -> (egui::Context, GraphCanvas, Project, NodeId, NodeId) {
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        let first = graph.add(NodeKind::Number, [60., 120.]).unwrap();
+        let second = graph.add(kind, [340., 120.]).unwrap();
+        let mut project = Project::new("canvas selection", graph);
+        project.pan = [0., 0.];
+        project.zoom = zoom;
+        let mut canvas = GraphCanvas::default();
+        canvas.select_only(first);
+        wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+        (ctx, canvas, project, first, second)
+    }
+
+    fn canvas_selection_click(
+        ctx: &egui::Context,
+        canvas: &mut GraphCanvas,
+        project: &mut Project,
+        pos: Pos2,
+        release_shift: bool,
+        end_shift: bool,
+    ) {
+        wire_click(
+            |events| {
+                let is_release = matches!(
+                    events.as_slice(),
+                    [egui::Event::PointerButton { pressed: false, .. }]
+                );
+                let shift = if is_release { end_shift } else { release_shift };
+                wire_frame(ctx, canvas, project, shift, events)
+            },
+            pos,
+            egui::PointerButton::Primary,
+            release_shift,
+        );
+    }
+
+    #[test]
+    fn canvas_shift_click_uses_release_on_full_overview_and_reroute_cards() {
+        for (kind, zoom, dx) in [
+            (NodeKind::Number, 1., 35.),
+            (NodeKind::Number, 0.3, 35.),
+            (NodeKind::Reroute, 0.7, DOT_W / 2.),
+        ] {
+            let (ctx, mut canvas, mut project, first, second) =
+                canvas_selection_fixture(kind, zoom);
+            let pos = to_screen(
+                [340. + dx, 120. + DOT_H / 2.],
+                canvas.last_rect.unwrap(),
+                project.pan,
+                zoom,
+            );
+            canvas_selection_click(&ctx, &mut canvas, &mut project, pos, true, false);
+            assert_eq!(
+                canvas.selected,
+                BTreeSet::from([first, second]),
+                "{kind:?} at {zoom}"
+            );
+        }
+    }
+
+    #[test]
+    fn canvas_shift_click_is_not_overridden_by_later_drag_release() {
+        let (ctx, mut canvas, mut project, first, second) =
+            canvas_selection_fixture(NodeKind::Number, 1.);
+        let pos = to_screen([375., 133.], canvas.last_rect.unwrap(), project.pan, 1.);
+        let moved = pos + egui::vec2(55., 0.);
+        let event = |pos, pressed, shift| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers {
+                shift,
+                ..Default::default()
+            },
+        };
+        wire_frame(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            true,
+            vec![egui::Event::PointerMoved(pos), event(pos, true, true)],
+        );
+        wire_frame(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            false,
+            vec![
+                event(pos, false, true),
+                event(pos, true, false),
+                egui::Event::PointerMoved(moved),
+                event(moved, false, false),
+            ],
+        );
+        assert_eq!(canvas.selected, BTreeSet::from([first, second]));
+    }
+
+    #[test]
+    fn canvas_plain_click_does_not_add_if_shift_was_pressed_after_release() {
+        let (ctx, mut canvas, mut project, _, second) =
+            canvas_selection_fixture(NodeKind::Number, 1.);
+        let pos = to_screen([375., 133.], canvas.last_rect.unwrap(), project.pan, 1.);
+        canvas_selection_click(&ctx, &mut canvas, &mut project, pos, false, true);
+        assert_eq!(canvas.selected, BTreeSet::from([second]));
+    }
+
+    #[test]
+    fn canvas_empty_shift_click_keeps_selection_but_plain_click_clears_it() {
+        let (ctx, mut canvas, mut project, first, _) =
+            canvas_selection_fixture(NodeKind::Number, 1.);
+        canvas_selection_click(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            egui::pos2(800., 450.),
+            true,
+            false,
+        );
+        assert_eq!(canvas.selected, BTreeSet::from([first]));
+        canvas_selection_click(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            egui::pos2(825., 470.),
+            false,
+            false,
+        );
+        assert!(canvas.selected.is_empty());
     }
 
     fn click_wire_midpoint(
