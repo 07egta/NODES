@@ -296,3 +296,8 @@
 
 - [#715](https://github.com/07egta/NODES/pull/715) が通常の自動マージで [`23c775fd6993d68af7fdb7af6054f7a0e8467e61`](https://github.com/07egta/NODES/commit/23c775fd6993d68af7fdb7af6054f7a0e8467e61) に入った。マージの親とツリーが [Linux・Windows成功の候補](https://github.com/07egta/NODES/actions/runs/46859024988) と一致。[Linuxの実画面](https://github.com/07egta/NODES/blob/23c775fd6993d68af7fdb7af6054f7a0e8467e61/docs/qa/2026-12-02-715-pinned-linux.jpg)は旧公式候補で同じ操作処理を確認したもの。20:03 JSTに案内したWindows ZIPはこのマージ前。
 - [#668](https://github.com/07egta/NODES/pull/668) は前候補 `791e67b` の両OSが成功。今回のmainのGUI3ファイルだけを取り込み、NURBS側8ファイルは変更なし。候補 `99bc91abd567f26d17727029e00a6d53e5326258` の [新しいCheck](https://github.com/07egta/NODES/actions/runs/46869771370) は別に検証中。まだ未統合。
+
+### 20:27 JST: B-repの再検証とSTLの座標診断
+
+- [#720](https://github.com/07egta/NODES/pull/720) の前候補 `0e827c5` は [Linux・Windows成功](https://github.com/07egta/NODES/actions/runs/46862025399)。最新mainの画面修正を取り込み、B-repの変更2ファイルはそのまま。候補 `a9c269bfa87f4dacd81bfa548443f2a00b86191a` の [新Check](https://github.com/07egta/NODES/actions/runs/46871344630) は別に検証中、未統合。
+- STLの検証用試作では、ファイルに実際に書く頂点の範囲・XYZ各軸の最大丸め量を追加で測定。従来の書き出しデータと報告は変えず、原点付近・遠方・精度不足での保存拒否・一時ファイル作成後の失敗を含む局所テスト3件が成功。未公開で、造形の保証や新しい保存制限ではない。
