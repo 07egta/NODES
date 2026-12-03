@@ -2372,126 +2372,79 @@ fn resolved_corner_cut(target: &Prism, tool: &Prism, cut: &Section, tol: f64) ->
     }
 }
 
-/// [`prism_boolean`] of single prisms, the operands' indexes given.
-fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2]) -> Option<Result<Option<Body>>> {
-    let size = a.size().max(b.size());
-    let tol = (size * 1e-7).max(1e-9) * 10.0;
-    let trace = op == BoolOp::Intersect
-        && a.face_count() <= 8
-        && b.face_count() <= 8
-        && a.solid.vertex_iter().next().is_some_and(|v| from_p3(v.point()).len() > size * 64.);
-    if trace {
-        eprintln!(
-            "far-prism entry: faces=({},{}), free_form={}, size={size}, tol={tol}",
-            a.face_count(),
-            b.face_count(),
-            FREE_FORM.with(|c| c.get())
-        );
+/// Analytic overlap of a round through-tool with a distant plate corner.
+/// The result is already a checked native shell with complete operand lineage.
+pub(crate) fn certified_far_corner_intersection(a: &Body, b: &Body, size: f64) -> Option<Body> {
+    if a.face_count() != 6 || b.face_count() != 4 || FREE_FORM.with(|c| c.get()) {
+        return None;
     }
-    // Candidate directions (each line once, pointing up).
-    let dirs: Vec<Vec3> = directions(a, b)?.into_iter().map(|n| if n.dot(Vec3::new(1e-3, 1e-6, 1.0)) < 0.0 { -n } else { n }).collect();
-    let centered = || {
-        let anchor = from_p3(a.solid.vertex_iter().next()?.point());
-        if !anchor.is_finite() || anchor.len() <= size * 64. {
-            return None;
-        }
-        dirs.iter().copied().find_map(|d| {
-            // Keep the real operand IDs and express both input loops, slab heights
-            // and lineage in one near-stock chart. Cardinal frames avoid mixing axes
-            // in the final conversion back to the world.
+    let anchor = from_p3(a.solid.vertex_iter().next()?.point());
+    if !anchor.is_finite() || anchor.len() <= size * 64. {
+        return None;
+    }
+    crate::guard("centered analytic prism", || {
+        let op = BoolOp::Intersect;
+        let tol = (size * 1e-7).max(1e-9) * 10.0;
+        let [ia, ib] = [&LazyIndex::new(a, 0), &LazyIndex::new(b, 1)];
+        let Some(dirs) = directions(a, b) else { return Ok(None) };
+        let chosen = dirs.into_iter().find_map(|d| {
+            let d = if d.dot(Vec3::new(1e-3, 1e-6, 1.0)) < 0.0 { -d } else { d };
+            // Both input profiles, offsets and lineage use the same local chart,
+            // without rebuilding either operand or changing its identity.
             let plane = Plane::from_normal(anchor, d)?;
             let cardinal = |axis: Vec3| [Vec3::X, Vec3::Y, Vec3::Z].into_iter().any(|v| axis == v || axis == -v);
             if !cardinal(plane.x) || !cardinal(plane.y) {
                 return None;
             }
-            let pa = prism_tagged(a, d, &plane, tol, ia);
-            let pb = prism_tagged(b, d, &plane, tol, ib);
-            if trace {
-                eprintln!("far-prism chart d={d:?} anchor={anchor:?} stock={} tool={}", pa.is_some(), pb.is_some());
-            }
-            let (pa, pb) = (pa?, pb?);
-            if trace {
-                eprintln!("far-prism through: target=({},{}) tool=({},{})", pa.lo, pa.hi, pb.lo, pb.hi);
-            }
+            let pa = prism_tagged(a, d, &plane, tol, ia)?;
+            let pb = prism_tagged(b, d, &plane, tol, ib)?;
             if !(pb.lo < pa.lo - 2. * tol && pb.hi > pa.hi + 2. * tol) {
                 return None;
             }
             let ([stock], [tool]) = (pa.section.regions.as_slice(), pb.section.regions.as_slice()) else { return None };
-            if trace {
-                eprintln!("far-prism profiles: stock={:?} tool={:?}", stock.outer.segs, tool.outer.segs);
-            }
             if stock.outer.segs.len() != 4 || tool.outer.segs.len() != 2 {
                 return None;
             }
-            let section = boolean2d_tagged(&pa.section, &pb.section, op, tol);
-            if trace {
-                eprintln!("far-prism section count: {:?}", section.as_ref().map(|x| x.regions.len()));
-            }
-            let section = section?;
+            let section = boolean2d_tagged(&pa.section, &pb.section, op, tol)?;
             let [overlap] = section.regions.as_slice() else { return None };
+            let area = overlap.area();
             let real_tool_arc = overlap.outer.segs.iter().enumerate().any(|(i, segment)| {
                 let tag = section.tag(0, 0, i);
                 matches!(segment, Seg2::Arc { sweep, .. } if sweep.abs() <= 0.01) && tag.operand == 1 && tag.free.is_none()
             });
-            let resolved = resolved_corner_overlap(stock, tool, overlap, tol);
-            if trace {
-                eprintln!(
-                    "far-prism overlap: area={:.18e} arc={real_tool_arc} interior={resolved} segments={:?}",
-                    overlap.area(),
-                    overlap.outer.segs
-                );
-                for i in 0..overlap.outer.segs.len() {
-                    let tag = section.tag(0, 0, i);
-                    eprintln!("far-prism tag {i}: operand={} free={}", tag.operand, tag.free.is_some());
-                }
-            }
-            if !real_tool_arc || !(1e-9..=1e-6).contains(&overlap.area()) || !resolved {
+            if !real_tool_arc || !(1e-9..=1e-6).contains(&area) || !resolved_corner_overlap(stock, tool, overlap, tol) {
                 return None;
             }
-            Some((d, plane, pa, pb, Some(section)))
-        })
-    };
-    let build = |(d, plane, pa, pb, local_section): (Vec3, Plane, Prism, Prism, Option<Section>)| {
-        build_simple_prism(a, b, op, [ia, ib], tol, (d, plane, pa, pb, local_section))
-    };
-    let try_centered = || {
-        let Some(pieces) = centered() else { return Ok(None) };
-        let attempt = build(pieces).transpose();
-        if trace {
-            match &attempt {
-                Ok(Some(Some(body))) => eprintln!(
-                    "far-prism build: {} faces, history={} checked={} closed={} coarse-volume={:?}",
-                    body.face_count(),
-                    body.history().is_some(),
-                    body.history().is_some_and(|h| h.check(body, &[a, b]).is_ok()),
-                    crate::boolean_checked::has_closed_native_shells(body),
-                    body.volume_at(body.size() * 2e-3)
-                ),
-                Ok(_) => eprintln!("far-prism build: no body"),
-                Err(e) => eprintln!("far-prism build error: {e}"),
-            }
+            let expected = area * (pa.hi - pa.lo);
+            (expected.is_finite() && expected > 0.).then_some(((d, plane, pa, pb, Some(section)), expected))
+        });
+        let Some((pieces, expected)) = chosen else { return Ok(None) };
+        let Some(body) = build_simple_prism(a, b, op, [ia, ib], tol, pieces).transpose()?.flatten() else { return Ok(None) };
+        if !body.history().is_some_and(|h| h.check(&body, &[a, b]).is_ok()) || !crate::boolean_checked::has_closed_native_shells(&body) {
+            return Ok(None);
         }
-        let Some(body) = attempt?.flatten() else { return Ok(None) };
-        Ok((body.history().is_some_and(|h| h.check(&body, &[a, b]).is_ok()) && crate::boolean_checked::has_closed_native_shells(&body))
-            .then_some(body))
-    };
-    if op == BoolOp::Intersect
-        && a.face_count() == 6
-        && b.face_count() == 4
-        && !FREE_FORM.with(|c| c.get())
-        && let Ok(Some(body)) = crate::guard("centered analytic prism", try_centered)
-    {
-        return Some(Ok(Some(body)));
-    }
-    // A narrow candidate is not a proof of a buildable world-space body. Any
-    // failed construction or provenance check leaves the original path intact.
+        // The coarse mesh's world-origin tetrahedra can flip the sign of a
+        // real but tiny volume. Check the accurate signed native measure
+        // against the certified planar area × through height instead.
+        let measured = crate::measure_mass(&body)?.volume;
+        Ok((measured.is_finite() && measured > 0. && (measured - expected).abs() <= expected * 0.005).then_some(body))
+    })
+    .ok()
+    .flatten()
+}
+
+/// [`prism_boolean`] of single prisms, the operands' indexes given.
+fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2]) -> Option<Result<Option<Body>>> {
+    let size = a.size().max(b.size());
+    let tol = (size * 1e-7).max(1e-9) * 10.0;
+    let dirs: Vec<Vec3> = directions(a, b)?.into_iter().map(|n| if n.dot(Vec3::new(1e-3, 1e-6, 1.0)) < 0.0 { -n } else { n }).collect();
     let legacy = dirs.into_iter().find_map(|d| {
         let plane = Plane::from_normal(Vec3::ZERO, d)?;
         let pa = prism_tagged(a, d, &plane, tol, ia)?;
         let pb = prism_tagged(b, d, &plane, tol, ib)?;
         Some((d, plane, pa, pb, None))
     })?;
-    build(legacy)
+    build_simple_prism(a, b, op, [ia, ib], tol, legacy)
 }
 
 fn build_simple_prism(
