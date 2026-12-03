@@ -851,14 +851,9 @@ pub(crate) fn brep(body: Body, stop: Stop) -> R<BrepValue> {
     BrepValue::new(body, stop)
 }
 
-/// Whether the body is a native B-rep (not a mesh body) whose shells are all closed. A topology
-/// check built on the kernel's public `validity()` report (the kernel source stays unchanged):
-/// only its "not closed" findings count here, so faces that fail to mesh are judged separately.
-/// It is not a self-intersection or geometric validity certificate.
+/// Tests native shell topology only, without tessellation or mass properties.
 pub fn has_closed_brep_topology(body: &Body) -> bool {
-    !body.is_mesh()
-        && body.shell_count() > 0
-        && !body.validity().iter().any(|m| m.contains("not closed"))
+    sk::boolean_checked::has_closed_native_shells(body)
 }
 
 /// Native topology is independent of a watertight faceted display.
@@ -2302,6 +2297,32 @@ pub fn stitch_bodies(bodies: &[Body], stop: Stop) -> R<BrepValue> {
     let refs: Vec<&Body> = bodies.iter().collect();
     let body = kernel("縫い合わせ", stop, || sk::stitch(&refs, tol::STITCH))?;
     brep(body, stop)
+}
+
+#[cfg(test)]
+mod native_closure_tests {
+    use super::*;
+
+    #[test]
+    fn solid_boolean_requires_native_closed_shells_not_just_a_mesh() {
+        let go = || false;
+        let what = "差（ブーリアン）";
+        let solid = sk::box_solid(Vec3::ZERO, Vec3::new(10.0, 10.0, 10.0)).unwrap();
+        let sheet = sk::remove_faces(&solid, &[0]).unwrap();
+        let tetrahedron = sk::mesh_body(
+            &[Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z],
+            &[[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]],
+        )
+        .unwrap();
+        assert!(tetrahedron.validity().is_empty());
+        assert!(require_brep_topology(what, &solid, &go).is_ok());
+        assert!(require_brep_topology(what, &sheet, &go).is_err());
+        assert!(require_brep_topology(what, &tetrahedron, &go).is_err());
+        assert_eq!(
+            require_brep_topology(what, &solid, &|| true),
+            Err(STOPPED.to_owned())
+        );
+    }
 }
 
 #[cfg(test)]

@@ -1,8 +1,10 @@
 use serde_json::{Value, json};
 use std::{
-    fs,
+    collections::BTreeSet,
+    fs, io,
     path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 const SAVED: &[u8] = include_bytes!("fixtures/short-knot-span-overestimate.morph");
@@ -11,13 +13,30 @@ const BAKED: &[u8] = include_bytes!("fixtures/short-knot-span-baked.morph");
 struct Work(PathBuf);
 impl Work {
     fn new() -> Self {
-        let n = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let p = std::env::temp_dir().join(format!("nodes-short-knot-{}-{n}", std::process::id()));
-        fs::create_dir(&p).unwrap();
-        Self(p)
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        Self::create_under(&std::env::temp_dir(), time.as_nanos(), &NEXT).unwrap()
+    }
+
+    fn create_under(parent: &Path, tick: u128, sequence: &AtomicU64) -> io::Result<Self> {
+        // Parallel tests in the same process can share a clock tick on Windows.
+        // A counter separates them; exclusive create also protects stale dirs.
+        for _ in 0..64 {
+            let nonce = sequence.fetch_add(1, Ordering::Relaxed);
+            let path = parent.join(format!(
+                "nodes-short-knot-{}-{tick}-{nonce}",
+                std::process::id()
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not reserve a unique short-knot test directory",
+        ))
     }
 }
 impl Drop for Work {
@@ -59,6 +78,33 @@ fn refuse(result: (i32, Value), kinds: &[u64]) {
                 .contains("ノット区間が狭すぎて")
         );
     }
+}
+
+#[test]
+fn concurrent_scratch_folders_do_not_share_a_clock_tick_or_reuse_an_existing_path() {
+    let parent = Work::new();
+    let tick = 42;
+    let occupied = Work::create_under(&parent.0, tick, &AtomicU64::new(0)).unwrap();
+    let keep = occupied.0.join("retained");
+    fs::write(&keep, b"preserve this directory").unwrap();
+    let counter = AtomicU64::new(0);
+    let work = std::thread::scope(|scope| {
+        let jobs: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| Work::create_under(&parent.0, tick, &counter).unwrap()))
+            .collect();
+        jobs.into_iter()
+            .map(|job| job.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let distinct: BTreeSet<_> = work.iter().map(|dir| &dir.0).collect();
+    assert_eq!(distinct.len(), 8);
+    assert!(!distinct.contains(&occupied.0));
+    for dir in &work {
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+    drop(work);
+    assert_eq!(fs::read(&keep).unwrap(), b"preserve this directory");
+    assert_eq!(fs::read_dir(&parent.0).unwrap().count(), 1);
 }
 
 #[test]
