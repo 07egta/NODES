@@ -917,9 +917,18 @@ impl Viewport {
             };
         // Prioritize a useful number (or a refusal) when only one line fits.
         row(&mass, mass_color);
+        if report.skipped_values > 0 {
+            row(
+                &[
+                    format!("書き出し対象外の値あり（{}件）", report.skipped_values),
+                    "対象外の値あり".into(),
+                ],
+                muted,
+            );
+        }
         row(
             &[format!(
-                "寸法  X {:.1} × Y {:.1} × Z {:.1} mm",
+                "対象メッシュ寸法  X {:.1} × Y {:.1} × Z {:.1} mm",
                 size[0], size[1], size[2]
             )],
             ink,
@@ -945,8 +954,8 @@ impl Viewport {
             if plan.fits {
                 row(
                     &[
-                        format!("外形寸法は造形台（{name}）内"),
-                        "寸法は造形台内".into(),
+                        format!("対象メッシュの外形寸法は造形台（{name}）内"),
+                        "対象メッシュ寸法は台内".into(),
                     ],
                     muted,
                 );
@@ -960,8 +969,8 @@ impl Viewport {
                 let axes = axes.join("・");
                 row(
                     &[
-                        format!("造形台（{name}）より大きい軸: {axes}"),
-                        format!("造形台を超える軸: {axes}"),
+                        format!("対象メッシュが造形台（{name}）を超える軸: {axes}"),
+                        format!("対象メッシュが台を超える軸: {axes}"),
                     ],
                     warn,
                 );
@@ -2180,6 +2189,73 @@ mod rendering_tests {
     use super::*;
 
     #[test]
+    fn bed_report_does_not_measure_preview_values_outside_export() {
+        let box_mesh = nodes::kernel_bridge::box_solid(10., 10., 10., &|| false).unwrap();
+        let visible_only =
+            nodes::surface_kernel::ClosedSolid::box_bounds([0.; 3], [300., 10., 10.]).unwrap();
+        let input = [
+            PreviewItem {
+                node_id: 1,
+                tree: Tree::single(Value::Brep(Arc::new(box_mesh))),
+                selected: false,
+            },
+            PreviewItem {
+                node_id: 2,
+                tree: Tree::single(Value::Solid(Arc::new(visible_only))),
+                selected: false,
+            },
+        ];
+        let mut view = Viewport {
+            printer: Printer::BambuA1Mini,
+            ..Default::default()
+        };
+        view.ensure_scene(&input);
+        let b = view.scene.bounds.unwrap();
+        assert!(b.max[0] - b.min[0] >= 300.);
+        assert_eq!(view.scene.report.as_ref().unwrap().skipped_values, 1);
+        let ([xmin, _, _], [xmax, _, _]) = view.model_box().unwrap();
+        assert!((xmax - xmin - 10.).abs() < 1e-7);
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(160., 170.));
+        let mut raw = egui::RawInput {
+            screen_rect: Some(rect),
+            ..Default::default()
+        };
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(2.);
+        let f = ctx.run(raw, |ctx| {
+            let painter = ctx
+                .layer_painter(egui::LayerId::background())
+                .with_clip_rect(rect);
+            view.paint_print_info(&painter, rect, true, Color32::WHITE, Color32::GRAY)
+        });
+        let seen: Vec<_> = f
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                if let Shape::Text(t) = &s.shape {
+                    Some(t.galley.text())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(seen.iter().any(|s| s.contains("対象外の値あり")));
+        assert!(
+            seen.iter().any(|s| s.contains("対象メッシュ寸法は台内")),
+            "{seen:?}"
+        );
+        assert!(
+            !seen
+                .iter()
+                .any(|s| s.contains("全体") || s.contains("印刷可能"))
+        );
+    }
+
+    #[test]
     fn real_overlapping_boxes_show_mesh_estimate_without_print_approval() {
         let go = || false;
         let a = nodes::kernel_bridge::box_solid(10., 10., 10., &go).unwrap();
@@ -2242,7 +2318,7 @@ mod rendering_tests {
             "{texts:?}"
         );
         assert!(
-            texts.iter().any(|s| s.contains("寸法は造形台内")),
+            texts.iter().any(|s| s.contains("対象メッシュ寸法は台内")),
             "{texts:?}"
         );
         assert!(
