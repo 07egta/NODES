@@ -81,7 +81,7 @@ fn tiny_box_corner_cut_is_a_closed_native_part_after_reopen() {
     let radius = 2.5 + 2_f64.powi(-12);
     let u = (radius * radius - 4.).sqrt() - 1.5;
     let v = (radius * radius - 2.25).sqrt() - 2.;
-    for tri in stl[84..].chunks_exact(50) {
+    for tri in stl[84..].as_chunks::<50>().0 {
         let points: [[f32; 3]; 3] = std::array::from_fn(|i| {
             std::array::from_fn(|j| {
                 let at = 12 + i * 12 + j * 4;

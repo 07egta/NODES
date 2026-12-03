@@ -2268,7 +2268,11 @@ fn matches_resolved_corner_boundary(stock: &Region2, cut: &Region2, overlap: &Re
     let (Some(cut_arc), Some(overlap_arc)) = (cut_arcs.next(), overlap_arcs.next()) else {
         return false;
     };
+    let same_reversed_arc = matches!((cut_arc, overlap_arc),
+        (Seg2::Arc { center: a, radius: r, sweep: u, .. }, Seg2::Arc { center: b, radius: s, sweep: v, .. })
+        if a == b && r == s && *u == -*v);
     if cut_arcs.next().is_some()
+        || !same_reversed_arc
         || overlap_arcs.next().is_some()
         || cut_arc.start().dist(overlap_arc.end()) > epsilon
         || cut_arc.end().dist(overlap_arc.start()) > epsilon
