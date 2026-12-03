@@ -2217,6 +2217,161 @@ fn simple_prism_boolean(a: &Body, b: &Body, op: BoolOp) -> Option<Result<Option<
     simple_prism_indexed(a, b, op, [&LazyIndex::new(a, 0), &LazyIndex::new(b, 1)])
 }
 
+/// Only an interior disk larger than the arrangement's uncertainty may revive a near-area Cut.
+fn resolved_corner_overlap(target: &Region2, tool: &Region2, overlap: &Region2, tol: f64) -> bool {
+    let [s0, s1] = tool.outer.segs.as_slice() else { return false };
+    let &[Seg2::Arc { center: c0, radius: r0, sweep: w0, .. }, Seg2::Arc { center: c1, radius: r1, sweep: w1, .. }] = &[*s0, *s1] else {
+        return false;
+    };
+    if !target.holes.is_empty()
+        || !tool.holes.is_empty()
+        || !overlap.holes.is_empty()
+        || target.outer.segs.len() != 4
+        || overlap.outer.segs.len() != 3
+        || !overlap.outer.segs.iter().all(Seg2::is_line_or_arc)
+        || overlap.outer.segs.iter().filter(|s| matches!(s, Seg2::Line { .. })).count() != 2
+        || c0.dist(c1) > tol * 0.0625
+        || (r0 - r1).abs() > tol * 0.0625
+        || w0.signum() != w1.signum()
+        || ((w0 + w1).abs() - std::f64::consts::TAU).abs() > 1e-9
+        || !tool.outer.is_closed(tol * 0.0625)
+    {
+        return false;
+    }
+    let center = overlap.outer.segs.iter().map(Seg2::start).fold(Vec2::ZERO, |sum, p| sum + p) / 3.;
+    let clearance = tol * 2.;
+    if r0 - center.dist(c0) <= clearance || r1 - center.dist(c1) <= clearance {
+        return false;
+    }
+    let sign = target.outer.signed_area().signum();
+    target.outer.segs.iter().all(|s| match *s {
+        Seg2::Line { a, b } => {
+            let edge = b - a;
+            sign * edge.cross(center - a) > edge.len() * clearance
+        }
+        _ => false,
+    })
+}
+
+/// For the near-equality Cut exception, verify that the cut keeps four stock
+/// edges (two shortened at one common corner), and exactly the reversed arc
+/// from the independently intersected region.
+fn matches_resolved_corner_boundary(stock: &Region2, cut: &Region2, overlap: &Region2, tol: f64) -> bool {
+    let epsilon = tol * 0.0625;
+    let cut_segments = &cut.outer.segs;
+    let stock_segments = &stock.outer.segs;
+    if stock_segments.len() != 4 || cut_segments.len() != 5 || !cut.outer.is_closed(epsilon) {
+        return false;
+    }
+    let mut cut_arcs = cut_segments.iter().filter(|s| matches!(s, Seg2::Arc { .. }));
+    let mut overlap_arcs = overlap.outer.segs.iter().filter(|s| matches!(s, Seg2::Arc { .. }));
+    let (Some(cut_arc), Some(overlap_arc)) = (cut_arcs.next(), overlap_arcs.next()) else {
+        return false;
+    };
+    let same_reversed_arc = matches!((cut_arc, overlap_arc),
+        (Seg2::Arc { center: a, radius: r, sweep: u, .. }, Seg2::Arc { center: b, radius: s, sweep: v, .. })
+        if a == b && r == s && *u == -*v);
+    if cut_arcs.next().is_some()
+        || !same_reversed_arc
+        || overlap_arcs.next().is_some()
+        || cut_arc.start().dist(overlap_arc.end()) > epsilon
+        || cut_arc.end().dist(overlap_arc.start()) > epsilon
+        || cut_arc.mid().dist(overlap_arc.mid()) > epsilon
+    {
+        return false;
+    }
+    let near = |a: Vec2, b: Vec2| a.dist(b) <= epsilon;
+    let mut used = [false; 4];
+    let mut ends = [None; 2];
+    for edge in cut_segments {
+        let Seg2::Line { a, b } = *edge else { continue };
+        let mut candidate = None;
+        for (index, old) in stock_segments.iter().enumerate() {
+            let Seg2::Line { a: x, b: y } = *old else { return false };
+            let d = y - x;
+            let length = d.len();
+            if length <= 2. * tol {
+                return false;
+            }
+            let contains = |p| {
+                let along = d.dot(p - x) / length;
+                d.cross(p - x).abs() <= epsilon * length && (-epsilon..=length + epsilon).contains(&along)
+            };
+            if contains(a) && contains(b) {
+                if used[index] || candidate.is_some() {
+                    return false;
+                }
+                candidate = Some((index, x, y));
+            }
+        }
+        let Some((index, x, y)) = candidate else { return false };
+        used[index] = true;
+        if (near(a, x) && near(b, y)) || (near(a, y) && near(b, x)) {
+            continue;
+        }
+        let (Some((cap, opposite)), Some((touches, old_corner))) = (
+            if near(a, cut_arc.start()) {
+                Some((0, b))
+            } else if near(b, cut_arc.start()) {
+                Some((0, a))
+            } else if near(a, cut_arc.end()) {
+                Some((1, b))
+            } else if near(b, cut_arc.end()) {
+                Some((1, a))
+            } else {
+                None
+            },
+            if near(a, x) || near(b, x) {
+                Some((x, y))
+            } else if near(a, y) || near(b, y) {
+                Some((y, x))
+            } else {
+                None
+            },
+        ) else {
+            return false;
+        };
+        if !near(opposite, touches) || ends[cap].is_some() {
+            return false;
+        }
+        let new_corner = if cap == 0 { cut_arc.start() } else { cut_arc.end() };
+        if old_corner.dist(new_corner) <= 2. * tol {
+            return false;
+        }
+        ends[cap] = Some(old_corner);
+    }
+    used.into_iter().all(|u| u) && ends[0].zip(ends[1]).is_some_and(|(a, b)| near(a, b))
+}
+
+/// When a through-tool made a resolved corner trim, small area difference
+/// alone cannot prove that Cut left the original solid unchanged.
+fn resolved_corner_cut(target: &Prism, tool: &Prism, cut: &Section, tol: f64) -> bool {
+    if !(tool.lo < target.lo - 2. * tol && tool.hi > target.hi + 2. * tol) {
+        return false;
+    }
+    let ([stock], [round], [removed]) = (target.section.regions.as_slice(), tool.section.regions.as_slice(), cut.regions.as_slice()) else {
+        return false;
+    };
+    if !removed.holes.is_empty()
+        || removed.outer.segs.len() != 5
+        || !removed.outer.segs.iter().enumerate().any(|(i, s)| {
+            let tag = cut.tag(0, 0, i);
+            matches!(s, Seg2::Arc { .. }) && tag.operand == 1 && tag.free.is_none()
+        })
+        || stock.outer.segs.len() != 4
+        || round.outer.segs.len() != 2
+    {
+        return false;
+    }
+    let Some(section) = boolean2d_tagged(&target.section, &tool.section, BoolOp::Intersect, tol) else {
+        return false;
+    };
+    match section.regions.as_slice() {
+        [overlap] => resolved_corner_overlap(stock, round, overlap, tol) && matches_resolved_corner_boundary(stock, removed, overlap, tol),
+        _ => false,
+    }
+}
+
 /// [`prism_boolean`] of single prisms, the operands' indexes given.
 fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2]) -> Option<Result<Option<Body>>> {
     let size = a.size().max(b.size());
@@ -2253,7 +2408,12 @@ fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2
     let alike = |v: f64| (u - v).abs() <= tol * (1.0 + u);
     // A tool that misses its target (or an intersection that is one operand whole) leaves it
     // as it is: the B-rep boolean reuses that operand itself, where this would rebuild it.
-    if matches!(op, BoolOp::Cut | BoolOp::Intersect) && (same_area(u, x, tol) || (op == BoolOp::Intersect && same_area(u, y, tol))) {
+    let matches_input = match op {
+        BoolOp::Cut => same_area(u, x, tol) && !(u < x && resolved_corner_cut(&pa, &pb, &section, tol)),
+        BoolOp::Intersect => same_area(u, x, tol) || same_area(u, y, tol),
+        BoolOp::Union => false,
+    };
+    if matches_input {
         return None;
     }
     let (lo, hi) = if stacked {
