@@ -25,6 +25,21 @@ impl I {
     fn sub(self, b: Self) -> Self {
         Self::outward(self.lo - b.hi, self.hi - b.lo)
     }
+    fn mul(self, b: Self) -> Option<Self> {
+        let terms = [
+            self.lo * b.lo,
+            self.lo * b.hi,
+            self.hi * b.lo,
+            self.hi * b.hi,
+        ];
+        if terms.into_iter().any(|x| !x.is_finite()) {
+            return None;
+        }
+        Some(Self::outward(
+            terms.into_iter().fold(f64::INFINITY, f64::min),
+            terms.into_iter().fold(f64::NEG_INFINITY, f64::max),
+        ))
+    }
     fn times_positive(self, w: f64) -> Self {
         Self::outward(self.lo * w, self.hi * w)
     }
@@ -131,6 +146,8 @@ pub(super) enum LengthError {
 
 pub(super) fn certified_length(
     input: [[f64; 4]; 3],
+    basis: [f64; 2],
+    active: [f64; 2],
     eps: f64,
     limit: usize,
     cancel: &dyn Fn() -> bool,
@@ -164,6 +181,49 @@ pub(super) fn certified_length(
             }
         })
     });
+    let h = if basis == active {
+        h
+    } else {
+        let [lo, hi] = basis;
+        let span = I::point(hi).sub(I::point(lo));
+        let checked = |t: f64| -> Option<I> {
+            if !(lo..=hi).contains(&t) {
+                return None;
+            }
+            if t == lo {
+                return Some(I::point(0.));
+            }
+            if t == hi {
+                return Some(I::point(1.));
+            }
+            let fraction = I::point(t).sub(I::point(lo)).div(span)?;
+            let [lo, hi] = [fraction.lo.max(0.), fraction.hi.min(1.)];
+            (lo <= hi).then_some(I { lo, hi })
+        };
+        let a = checked(active[0]).ok_or(Refuse::Unsupported)?;
+        let b = checked(active[1]).ok_or(Refuse::Unsupported)?;
+        let lerp = |a: I, b: I, r: I| -> Option<I> {
+            if r.lo == 0. && r.hi == 0. {
+                return Some(a);
+            }
+            if r.lo == 1. && r.hi == 1. {
+                return Some(b);
+            }
+            Some(a.mul(I::point(1.).sub(r))?.add(b.mul(r)?))
+        };
+        let blossom = |s: I, t: I| -> Option<H> {
+            let mut v = [I::point(0.); 4];
+            for i in 0..4 {
+                v[i] = lerp(lerp(h[0][i], h[1][i], s)?, lerp(h[1][i], h[2][i], s)?, t)?;
+            }
+            Some(v)
+        };
+        [
+            blossom(a, a).ok_or(Refuse::Unsupported)?,
+            blossom(a, b).ok_or(Refuse::Unsupported)?,
+            blossom(b, b).ok_or(Refuse::Unsupported)?,
+        ]
+    };
     let first = Leaf::new(h, 0, 0).ok_or(Refuse::Unsupported)?;
     let mut queue = BinaryHeap::from([first]);
     let mut length = first.length;

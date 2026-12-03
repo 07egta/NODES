@@ -1166,22 +1166,23 @@ impl CurveGeometry {
         if previous != ARC_NONCONVERGENCE {
             return Err(previous);
         }
-        let Some(n) = self.as_nurbs() else {
+        let Some(n) = self.clamped_quadratic_basis() else {
             return Err(previous);
         };
-        let [lo, hi] = n.domain();
-        if n.periodic
-            || n.degree != 2
-            || n.h.len() != 3
-            || n.knots != [lo, lo, lo, hi, hi, hi]
-            || self.interval[0].min(self.interval[1]) != lo
-            || self.interval[0].max(self.interval[1]) != hi
-            || n.h[0][3].min(n.h[2][3]) > 1e-6
-        {
+        if n.h[0][3].min(n.h[2][3]) > 1e-6 {
             return Err(previous);
         }
-        let controls = [n.h[0], n.h[1], n.h[2]];
-        let value = certified_quadratic_length::certified_length(controls, 1e-9, 8192, cancel);
+        let [lo, hi] = n.domain();
+        let [a, b] = self.interval;
+        let h = [n.h[0], n.h[1], n.h[2]];
+        let value = certified_quadratic_length::certified_length(
+            h,
+            [lo, hi],
+            [a.min(b), a.max(b)],
+            1e-9,
+            8192,
+            cancel,
+        );
         stopped(cancel)?;
         value.map_err(|_| previous)
     }
