@@ -1002,7 +1002,16 @@ impl GraphCanvas {
             )
         });
         let over_map = pointer.is_some_and(|pos| map_rect.is_some_and(|r| r.contains(pos)));
-        let type_hints = ui_polish::hover_labels_enabled() && !over_map;
+        // Keep the underlying tooltip and its diagnostics intact. Only the
+        // optional type prefix is suppressed while moving or making a wire.
+        let type_hints = ui_polish::hover_labels_enabled()
+            && !over_map
+            && self.connecting.is_none()
+            && ui.input(|input| {
+                input.pointer.delta() == Vec2::ZERO
+                    && !input.pointer.any_down()
+                    && !input.pointer.any_pressed()
+            });
         if !over_map && response.hovered() && !ui.ctx().wants_keyboard_input() {
             let preset = ui_polish::nav_preset();
             let (scroll, command, pinch) =
