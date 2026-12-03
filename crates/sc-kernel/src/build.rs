@@ -152,6 +152,58 @@ pub(crate) fn face(plane: &Plane, r: &Region2) -> Result<mt::Face> {
     attach_profile(&wires_of(&region_wires(plane, &oriented(r)?)?))
 }
 
+/// A short circular arc lies in the convex hull of its endpoints and the
+/// intersection of their tangents. Keep that hull strictly to the inside
+/// of both adjoining lines (apart from their shared endpoints).
+fn simple_short_arc_triangle(outline: &Loop2) -> bool {
+    let Some((arc, (center, sweep))) = outline.segs.iter().find_map(|segment| match *segment {
+        Seg2::Arc { center, sweep, .. } if sweep.abs() <= 0.01 => Some((segment, (center, sweep))),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let start = arc.start();
+    let end = arc.end();
+    let tangent = center + (arc.mid() - center) / (sweep * 0.5).cos();
+    if !tangent.is_finite() {
+        return false;
+    }
+    outline
+        .segs
+        .iter()
+        .filter_map(|segment| match *segment {
+            Seg2::Line { a, b } => Some((a, b)),
+            _ => None,
+        })
+        .all(|(a, b)| {
+            let line = b - a;
+            let signed = |q| line.cross(q - a);
+            let (x, y) = (signed(start), signed(end));
+            let far = if x.abs() > y.abs() { x } else { y };
+            let near = if x.abs() > y.abs() { y } else { x };
+            let tolerance = line.len();
+            near.abs() <= tolerance * 1e-10 && far.abs() > tolerance * 1e-8 && signed(tangent) * far.signum() > tolerance * 1e-8
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn tiny_cap_guard_refuses_a_short_arc_crossing_its_adjoining_line() {
+    let a = Vec2::new(1., 0.);
+    let b = Vec2::new(65535. / 65537., 512. / 65537.);
+    let c = Vec2::new(131071. / 131072., 3. / 512.);
+    let outline = Loop2 {
+        segs: vec![
+            Seg2::Arc { center: Vec2::ZERO, radius: 1., start: 0., sweep: 2. * (1_f64 / 256.).atan() },
+            Seg2::Line { a: b, b: c },
+            Seg2::Line { a: c, b: a },
+        ],
+    };
+    assert!(outline.is_closed(1e-10));
+    assert!((1e-9..=1e-6).contains(&outline.signed_area().abs()));
+    assert!(!simple_short_arc_triangle(&outline));
+}
+
 /// The frame already defines the support of these generated sketch curves.
 fn attach_extrude_profile(base: &Plane, region: &Region2, wires: &[mt::Wire]) -> Result<mt::Face> {
     guard("extrude profile", || {
@@ -165,16 +217,21 @@ fn attach_extrude_profile(base: &Plane, region: &Region2, wires: &[mt::Wire]) ->
         // generated edge lies on the supplied sketch plane.
         if legacy == mt::errors::Error::WireNotInOnePlane
             && wires.len() == 1
+            && wires[0].len() == 3
             && region.holes.is_empty()
             && outline.segs.len() == 3
             && outline.segs.iter().filter(|s| matches!(s, Seg2::Line { .. })).count() == 2
             && outline.segs.iter().filter(|s| matches!(s, Seg2::Arc { sweep, .. } if sweep.abs() <= 0.01)).count() == 1
             && (1e-9..=1e-6).contains(&region.area())
             && outline.is_closed(1e-10)
+            && simple_short_arc_triangle(outline)
         {
             let first = outline.segs[0].start();
             let origin = base.to_world(first);
-            let resolved = origin.is_finite()
+            let cardinal = |axis: Vec3| [Vec3::X, Vec3::Y, Vec3::Z].into_iter().any(|a| axis == a || axis == -a);
+            let resolved = cardinal(base.x)
+                && cardinal(base.y)
+                && origin.is_finite()
                 && origin.len2() <= 1e8
                 && outline
                     .segs
