@@ -2379,9 +2379,6 @@ fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2
     // Candidate directions (each line once, pointing up).
     let dirs: Vec<Vec3> = directions(a, b)?.into_iter().map(|n| if n.dot(Vec3::new(1e-3, 1e-6, 1.0)) < 0.0 { -n } else { n }).collect();
     let centered = || {
-        if op != BoolOp::Intersect || a.face_count() != 6 || b.face_count() != 4 {
-            return None;
-        }
         let anchor = from_p3(a.solid.vertex_iter().next()?.point());
         if !anchor.is_finite() || anchor.len() <= size * 64. {
             return None;
@@ -2419,10 +2416,16 @@ fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2
     let build = |(d, plane, pa, pb, local_section): (Vec3, Plane, Prism, Prism, Option<Section>)| {
         build_simple_prism(a, b, op, [ia, ib], tol, (d, plane, pa, pb, local_section))
     };
-    if let Some(pieces) = centered()
-        && let Some(Ok(Some(body))) = build(pieces)
-        && body.history().is_some_and(|h| h.check(&body, &[a, b]).is_ok())
-        && crate::boolean_checked::has_closed_native_shells(&body)
+    let try_centered = || {
+        let Some(pieces) = centered() else { return Ok(None) };
+        let Some(body) = build(pieces).transpose()?.flatten() else { return Ok(None) };
+        Ok((body.history().is_some_and(|h| h.check(&body, &[a, b]).is_ok()) && crate::boolean_checked::has_closed_native_shells(&body)).then_some(body))
+    };
+    if op == BoolOp::Intersect
+        && a.face_count() == 6
+        && b.face_count() == 4
+        && !FREE_FORM.with(|c| c.get())
+        && let Ok(Some(body)) = crate::guard("centered analytic prism", try_centered)
     {
         return Some(Ok(Some(body)));
     }
@@ -2460,6 +2463,7 @@ fn build_simple_prism(
     if !ok {
         return None;
     }
+    let proved_corner = local_section.is_some();
     let section = local_section.or_else(|| boolean2d_tagged(&pa.section, &pb.section, op, tol))?;
     let regions = &section.regions;
     if regions.is_empty() {
@@ -2494,7 +2498,13 @@ fn build_simple_prism(
         (pa.lo, pa.hi)
     };
     let base = plane.offset(lo);
-    let bodies = match crate::extrude(&base, regions, 0.0, hi - lo) {
+    let extruded = if proved_corner {
+        let [overlap] = regions.as_slice() else { return None };
+        crate::build::extrude_certified_corner(&base, overlap, hi - lo)
+    } else {
+        crate::extrude(&base, regions, 0.0, hi - lo)
+    };
+    let bodies = match extruded {
         Ok(b) => b,
         Err(e) => return Some(Err(e)),
     };

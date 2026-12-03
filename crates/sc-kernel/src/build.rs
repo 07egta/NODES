@@ -205,7 +205,32 @@ fn tiny_cap_guard_refuses_a_short_arc_crossing_its_adjoining_line() {
 }
 
 /// The frame already defines the support of these generated sketch curves.
-fn attach_extrude_profile(base: &Plane, region: &Region2, wires: &[mt::Wire]) -> Result<mt::Face> {
+fn far_cap_preserves_arc(base: &Plane, outline: &Loop2, origin: Vec3, world_error: f64) -> bool {
+    if (origin + base.x) - origin != base.x || (origin + base.y) - origin != base.y {
+        return false;
+    }
+    let Some(arc) = outline.segs.iter().find(|seg| matches!(seg, Seg2::Arc { .. })) else { return false };
+    let a = arc.start();
+    let m = arc.mid();
+    let b = arc.end();
+    let chord = b - a;
+    let height = chord.cross(m - a) / chord.len();
+    let start_world = base.to_world(a);
+    let lift = |p| {
+        let delta = base.to_world(p) - start_world;
+        Vec2::new(delta.dot(base.x), delta.dot(base.y))
+    };
+    let end_world = lift(b);
+    let mapped_height = end_world.cross(lift(m)) / end_world.len();
+    // Short chord length alone cannot prove that a circular cap still curves at
+    // the actual coordinates. Demand a well-resolved sagitta with the same sign
+    // after the exact same world mapping used by the wire builder.
+    height.abs() > 32. * world_error
+        && mapped_height.signum() == height.signum()
+        && (mapped_height - height).abs() <= height.abs() / 16.
+}
+
+fn attach_extrude_profile(base: &Plane, region: &Region2, wires: &[mt::Wire], allow_far_cap: bool) -> Result<mt::Face> {
     guard("extrude profile", || {
         let legacy = match builder::try_attach_plane(wires) {
             Ok(face) => return Ok(face),
@@ -239,7 +264,7 @@ fn attach_extrude_profile(base: &Plane, region: &Region2, wires: &[mt::Wire]) ->
                 && origin.is_finite()
                 && span >= 1e-5
                 && (origin.len2() <= 1e8
-                    || ((origin + base.x) - origin == base.x && (origin + base.y) - origin == base.y && f64::EPSILON * size <= span * 1e-6))
+                    || (allow_far_cap && f64::EPSILON * size <= span * 1e-6 && far_cap_preserves_arc(base, outline, origin, f64::EPSILON * size)))
                 && outline.segs.iter().all(|s| [s.start(), s.mid(), s.end()].into_iter().all(|p| p.dist(first) <= 0.01));
             if resolved {
                 let surface = mt::Surface::Plane(mt::Plane::new(p3(origin), p3(origin + base.x), p3(origin + base.y)));
@@ -291,7 +316,7 @@ pub(crate) fn frame_ok(plane: &Plane) -> bool {
 
 /// Extrude each region from `start` to `end` along the plane normal (offsets in mm, `end > start`).
 pub fn extrude(plane: &Plane, regions: &[Region2], start: f64, end: f64) -> Result<Vec<Body>> {
-    extrude_with(plane, regions, start, end, false)
+    extrude_with(plane, regions, start, end, false, false)
 }
 
 /// [`extrude`] with each run of profile lines that continue one another in a straight line (a side
@@ -300,10 +325,16 @@ pub fn extrude(plane: &Plane, regions: &[Region2], start: f64, end: f64) -> Resu
 /// history lists every piece under it. For the Extrude feature; other builders (sheet metal's
 /// flat pattern, tools) keep a face per segment.
 pub fn extrude_whole_sides(plane: &Plane, regions: &[Region2], start: f64, end: f64) -> Result<Vec<Body>> {
-    extrude_with(plane, regions, start, end, true)
+    extrude_with(plane, regions, start, end, true, false)
 }
 
-fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, whole_sides: bool) -> Result<Vec<Body>> {
+/// The centered prism Boolean proved that this is a genuine positive overlap
+/// supported by original analytic faces. Ordinary extrusions never opt in.
+pub(crate) fn extrude_certified_corner(plane: &Plane, region: &Region2, height: f64) -> Result<Vec<Body>> {
+    extrude_with(plane, std::slice::from_ref(region), 0., height, false, true)
+}
+
+fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, whole_sides: bool, allow_far_cap: bool) -> Result<Vec<Body>> {
     if !frame_ok(plane) {
         return Err(KernelError::Invalid("extrude frame is not finite and orthonormal".into()));
     }
@@ -334,7 +365,7 @@ fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, whole_
         };
         let profile = region_wires(&base, &numbered)?;
         let wires = wires_of(&profile);
-        let f = attach_extrude_profile(&base, r, &wires)?;
+        let f = attach_extrude_profile(&base, r, &wires, allow_far_cap)?;
         let solid: Solid = guard("extrude", || Ok(builder::tsweep(&f, v3(n * (hi - lo)))))?;
         let body = Body::new(solid)?;
         // tsweep retains each actual input boundary edge on its generated side: one pass over
