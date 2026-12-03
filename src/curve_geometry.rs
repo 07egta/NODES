@@ -7,6 +7,7 @@ use std::{
     sync::Arc,
 };
 
+mod certified_quadratic_length;
 mod high_order;
 pub use high_order::{KnotSide, MAX_CURVE_DERIVATIVE};
 
@@ -1140,6 +1141,37 @@ impl CurveGeometry {
             upper.is_finite().then_some(upper)
         };
         estimated.is_finite() && bound().is_some_and(|limit| estimated > limit)
+    }
+
+    /// Scalar-only result; parameter lookup and curve division still use their
+    /// original tables and never consume this aggregate approximation.
+    pub fn length_value(&self, cancel: &dyn Fn() -> bool) -> R<f64> {
+        let previous = match self.length_table(cancel) {
+            Ok(table) => return Ok(table.total()),
+            Err(error) => error,
+        };
+        stopped(cancel)?;
+        if self.has_resolution_limited_full_quadratic_clock() {
+            return Err(previous);
+        }
+        let Some(n) = self.as_nurbs() else {
+            return Err(previous);
+        };
+        let [lo, hi] = n.domain();
+        if n.periodic
+            || n.degree != 2
+            || n.h.len() != 3
+            || n.knots != [lo, lo, lo, hi, hi, hi]
+            || self.interval[0].min(self.interval[1]) != lo
+            || self.interval[0].max(self.interval[1]) != hi
+            || n.h[0][3].min(n.h[2][3]) > 1e-6
+        {
+            return Err(previous);
+        }
+        let controls = [n.h[0], n.h[1], n.h[2]];
+        let value = certified_quadratic_length::certified_length(controls, 1e-9, 8192, cancel);
+        stopped(cancel)?;
+        value.map_err(|_| previous)
     }
 
     pub fn length_table(&self, cancel: &dyn Fn() -> bool) -> R<LengthTable> {
