@@ -1116,61 +1116,73 @@ impl CurveGeometry {
         false
     }
 
-    fn above_quadratic_polygon_bound(&self, estimated: f64) -> bool {
-        let Some(n) = self.clamped_quadratic_basis() else {
-            return false;
-        };
+    fn quadratic_polygon_upper(n: &NurbsCurve) -> Option<f64> {
         // C = P0 + (1-R0)(P1-P0) + R2(P2-P1) for positive Bernstein weights.
         // The two coefficients increase from 0 to 1, so the Euclidean curve
         // length is at most the control polygon length, and thus at most the
         // sum of coordinate separations below. Any active trim has at most
         // the full basis length, so this remains a rejection-only bound.
         // It never substitutes the polygon length as the answer.
-        let bound = || -> Option<f64> {
-            let mut upper = 0.0_f64;
-            for pair in n.h.windows(2) {
-                let [a, b] = pair else { return None };
-                if !(a[3] > 0. && b[3] > 0. && a[3].is_finite() && b[3].is_finite()) {
+        let mut upper = 0.0_f64;
+        for pair in n.h.windows(2) {
+            let [a, b] = pair else { return None };
+            if !(a[3] > 0. && b[3] > 0. && a[3].is_finite() && b[3].is_finite()) {
+                return None;
+            }
+            for k in 0..3 {
+                let x = a[k] / a[3];
+                let y = b[k] / b[3];
+                if !x.is_finite() || !y.is_finite() {
                     return None;
                 }
-                for k in 0..3 {
-                    let x = a[k] / a[3];
-                    let y = b[k] / b[3];
-                    if !x.is_finite() || !y.is_finite() {
-                        return None;
-                    }
-                    let ab = (x.next_up() - y.next_down()).next_up();
-                    let ba = (y.next_up() - x.next_down()).next_up();
-                    upper = (upper + ab.max(ba)).next_up();
-                }
+                let ab = (x.next_up() - y.next_down()).next_up();
+                let ba = (y.next_up() - x.next_down()).next_up();
+                upper = (upper + ab.max(ba)).next_up();
             }
-            // Leave room for harmless numerical drift in the legacy estimate.
-            let slack = 1e-9 + upper * 1e-9;
-            let upper = (upper + slack).next_up();
-            upper.is_finite().then_some(upper)
-        };
-        estimated.is_finite() && bound().is_some_and(|limit| estimated > limit)
+        }
+        // Leave room for harmless numerical drift in the legacy estimate.
+        let slack = 1e-9 + upper * 1e-9;
+        let upper = (upper + slack).next_up();
+        upper.is_finite().then_some(upper)
     }
 
-    /// Scalar-only result; parameter lookup and curve division still use their
-    /// original tables and never consume this aggregate approximation.
+    fn above_quadratic_polygon_bound(&self, estimated: f64) -> bool {
+        estimated.is_finite()
+            && self
+                .clamped_quadratic_basis()
+                .and_then(Self::quadratic_polygon_upper)
+                .is_some_and(|limit| estimated > limit)
+    }
+
+    fn short_quadratic_scalar_clock_risk(&self, n: &NurbsCurve) -> bool {
+        let [a, b] = self.interval;
+        let span = a.max(b) - a.min(b);
+        let step = (a.next_up() - a)
+            .max(a - a.next_down())
+            .max(b.next_up() - b)
+            .max(b - b.next_down());
+        // Select additional work; only the directed interval certifies length.
+        span.is_finite()
+            && span > 0.
+            && step.is_finite()
+            && Self::quadratic_polygon_upper(n).is_some_and(|upper| upper * (step / span) > 1e-9)
+    }
+
+    /// Scalar only; parameter lookup and curve division retain their tables.
     pub fn length_value(&self, cancel: &dyn Fn() -> bool) -> R<f64> {
-        let previous = match self.length_table(cancel) {
-            Ok(table) => return Ok(table.total()),
-            Err(error) => error,
-        };
+        let previous = self.length_table(cancel).map(|table| table.total());
         stopped(cancel)?;
-        // A contradicted estimate is a stronger rejection than nonconvergence.
-        // Keep that diagnostic at CurveLength so dependent inverse nodes are
-        // blocked in the same way as before.
-        if previous != ARC_NONCONVERGENCE {
-            return Err(previous);
+        // Preserve stronger contradictions and the pre-existing short-clock floor.
+        if matches!(&previous, Err(error) if error.as_str() != ARC_NONCONVERGENCE) {
+            return previous;
         }
         let Some(n) = self.clamped_quadratic_basis() else {
-            return Err(previous);
+            return previous;
         };
-        if n.h[0][3].min(n.h[2][3]) > 1e-6 {
-            return Err(previous);
+        if n.h[0][3].min(n.h[2][3]) > 1e-6
+            || (previous.is_ok() && !self.short_quadratic_scalar_clock_risk(n))
+        {
+            return previous;
         }
         let [lo, hi] = n.domain();
         let [a, b] = self.interval;
@@ -1183,8 +1195,13 @@ impl CurveGeometry {
             8192,
             cancel,
         );
-        stopped(cancel)?;
-        value.map_err(|_| previous)
+        stopped(&|| {
+            matches!(
+                &value,
+                Err(certified_quadratic_length::LengthError::Cancelled)
+            ) || cancel()
+        })?;
+        value.or(previous)
     }
 
     pub fn length_table(&self, cancel: &dyn Fn() -> bool) -> R<LengthTable> {
@@ -1845,4 +1862,53 @@ mod checked_arc_estimate_tests {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn accepted_short_clock_uses_scalar_certificate_but_honors_optional_cancellation() {
+    let a = 2f64.powi(-19);
+    let span = 2f64.powi(-8);
+    let [lo, hi] = [1. - span, 1.];
+    let n = NurbsCurve::new(
+        2,
+        vec![[25., 0., 0.], [25., 18.75, 0.], [7., 24., 0.]],
+        vec![5., 4. * a, 5. * a * a],
+        vec![lo, lo, lo, hi, hi, hi],
+    )
+    .unwrap();
+    let g =
+        CurveGeometry::nurbs_on_interval(n.clone(), [1. - a * span, 1. - a * span / 16.]).unwrap();
+    let expected = 14.302_587_777_974_363;
+    let calls = std::cell::Cell::new(0usize);
+    let table = g
+        .length_table(&|| {
+            calls.set(calls.get() + 1);
+            false
+        })
+        .unwrap()
+        .total();
+    assert!(table.is_finite() && g.short_quadratic_scalar_clock_risk(g.as_nurbs().unwrap()));
+    let scalar = g.length_value(&|| false).unwrap();
+    assert!((scalar - expected).abs() < 5.1e-10, "{scalar:.16}");
+    assert_eq!(
+        scalar.to_bits(),
+        g.reversed().length_value(&|| false).unwrap().to_bits()
+    );
+    let abort = calls.get() + 2;
+    calls.set(0);
+    assert_eq!(
+        g.length_value(&|| {
+            calls.set(calls.get() + 1);
+            calls.get() == abort
+        })
+        .unwrap_err(),
+        "計算を停止しました。"
+    );
+    let ordinary = CurveGeometry::nurbs(n).subcurve(0.25, 0.75).unwrap();
+    assert!(!ordinary.short_quadratic_scalar_clock_risk(ordinary.as_nurbs().unwrap()));
+    assert_eq!(
+        ordinary.length_value(&|| false).unwrap().to_bits(),
+        ordinary.length_table(&|| false).unwrap().total().to_bits()
+    );
 }
