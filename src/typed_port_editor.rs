@@ -342,7 +342,7 @@ impl Editor {
         }
         if ui
             .add_enabled(enabled, egui::Button::new("通常形式のコピーを保存"))
-            .on_hover_text("通常版で開ける別ファイルを作ります。点の配線は座標ノードに変わり、元の作品は変更されません。")
+            .on_hover_text("通常版で開けるコピーを作ります。点・ベクトルの X・Y・Z は成分を取り出すノードに置き換わります。元の作品は変更しません。")
             .clicked()
             && !blocked
         {
