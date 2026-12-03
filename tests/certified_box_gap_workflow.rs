@@ -72,10 +72,10 @@ fn inspect_stl(raw: &[u8], expected: f64) {
     assert_eq!(count, 12);
     let mut edges = BTreeMap::new();
     let mut volume = 0.0;
-    for tri in raw[84..].chunks_exact(50) {
+    for tri in raw[84..].as_chunks::<50>().0 {
         let mut vertices = [[0u32; 3]; 3];
-        for (n, bytes) in tri[12..48].chunks_exact(4).enumerate() {
-            let value = f32::from_le_bytes(bytes.try_into().unwrap());
+        for (n, bytes) in tri[12..48].as_chunks::<4>().0.iter().enumerate() {
+            let value = f32::from_le_bytes(*bytes);
             assert!(value.is_finite());
             vertices[n / 3][n % 3] = if value == 0. { 0 } else { value.to_bits() };
         }
