@@ -59,9 +59,13 @@ impl Failure {
 mod tests {
     use super::*;
     use std::{
-        fs,
+        fs, io,
+        path::Path,
+        sync::atomic::{AtomicU64, Ordering},
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    static NEXT_TEMP_DIR: AtomicU64 = AtomicU64::new(0);
 
     struct Temp(PathBuf);
     impl Temp {
@@ -70,16 +74,64 @@ mod tests {
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let path =
-                std::env::temp_dir().join(format!("nodes-cold-open-{}-{now}", std::process::id()));
-            fs::create_dir(&path).unwrap();
-            Self(path)
+            Self::create_unique(&std::env::temp_dir(), now, &NEXT_TEMP_DIR).unwrap()
+        }
+
+        fn candidate(parent: &Path, now: u128, id: u64) -> PathBuf {
+            parent.join(format!("nodes-cold-open-{}-{now}-{id}", std::process::id()))
+        }
+
+        fn create_unique(parent: &Path, now: u128, sequence: &AtomicU64) -> io::Result<Self> {
+            loop {
+                let id = sequence.fetch_add(1, Ordering::Relaxed);
+                let path = Self::candidate(parent, now, id);
+                // Create atomically and only take ownership of a directory
+                // we created, even if the clock or an old fixture name repeats.
+                match fs::create_dir(&path) {
+                    Ok(()) => return Ok(Self(path)),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error),
+                }
+            }
         }
     }
     impl Drop for Temp {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn temp_dir_retries_a_colliding_slot_without_touching_its_contents() {
+        let parent = Temp::new();
+        let sequence = AtomicU64::new(0);
+        let now = 123;
+        let occupied = Temp::candidate(&parent.0, now, 0);
+        fs::create_dir(&occupied).unwrap();
+        let marker = occupied.join("belongs-to-the-existing-fixture");
+        fs::write(&marker, b"do not touch").unwrap();
+
+        let owned = Temp::create_unique(&parent.0, now, &sequence).unwrap();
+        let claimed = Temp::candidate(&parent.0, now, 1);
+        assert_eq!(owned.0, claimed);
+        assert!(claimed.is_dir());
+        drop(owned);
+
+        assert!(!claimed.exists());
+        assert_eq!(fs::read(marker).unwrap(), b"do not touch");
+    }
+
+    #[test]
+    fn temp_dir_propagates_errors_other_than_an_existing_slot() {
+        let parent = Temp::new();
+        let missing = parent.0.join("no-such-parent");
+        let sequence = AtomicU64::new(0);
+        assert!(matches!(
+            Temp::create_unique(&missing, 123, &sequence),
+            Err(ref error) if error.kind() == io::ErrorKind::NotFound
+        ));
+        assert_eq!(sequence.load(Ordering::Relaxed), 1);
+        assert!(!missing.exists());
     }
 
     #[test]
