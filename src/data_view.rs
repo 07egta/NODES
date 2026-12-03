@@ -152,6 +152,22 @@ pub fn value_text(value: &Value) -> String {
     }
 }
 
+fn probe_value_text(value: &Value) -> String {
+    let Value::Gcode(job) = value else {
+        return value_text(value);
+    };
+    // Hover only needs counts. Keep multiline messages and the point/path
+    // traversal in the full Values viewer.
+    let mut summary = format!("Gコード · 経路 {} 本", job.paths.len());
+    if job.paths.is_empty() && !job.slices.is_empty() {
+        summary.push_str(&format!(" · 輪切り {} 層", job.slices.len()));
+    }
+    if !job.notes.is_empty() {
+        summary.push_str(&format!(" · 診断 {} 件", job.notes.len()));
+    }
+    summary
+}
+
 /// Compact, bounded probe shared by wire and output-port tooltips.
 fn probe_lines(tree: &Tree) -> Vec<String> {
     const BRANCH_LIMIT: usize = 4;
@@ -165,7 +181,7 @@ fn probe_lines(tree: &Tree) -> Vec<String> {
         lines.push(format!("{} · {} 個", path_text(path), items.len()));
         for value in items.iter().take(ITEM_LIMIT) {
             // Keep the tooltip narrow even for a long textual geometry summary.
-            let preview: String = value_text(value).chars().take(96).collect();
+            let preview: String = probe_value_text(value).chars().take(96).collect();
             lines.push(format!("  {preview}"));
         }
         if items.len() > ITEM_LIMIT {
@@ -551,6 +567,115 @@ mod tests {
         }
         assert_eq!(page_bounds(3, usize::MAX, 32), (0, 0, 3));
         assert_eq!(page_bounds(101, 99, 100), (1, 100, 101));
+    }
+
+    #[test]
+    fn gcode_hover_keeps_a_single_bounded_row_during_unrelated_ime() {
+        use nodes::gcode_job::{GcodeJob, Issue, PathKind, PathSeg, Preset, Printer};
+        let mut job = GcodeJob::new(Printer::from_preset(Preset::BambuA1MiniCenter));
+        job.paths.push(PathSeg {
+            pts: vec![[0., 0., 0.2], [10., 10., 0.2]],
+            kind: PathKind::Outer,
+            layer: 0,
+            rank: 0,
+            closed: false,
+        });
+        job.notes = (0..10)
+            .map(|i| Issue {
+                error: i < 3,
+                text: format!("詳細診断 {i}\n後続行{}", "あ".repeat(16_384)),
+            })
+            .collect();
+        let value = Value::Gcode(std::sync::Arc::new(job));
+        let tree = Tree::single(value.clone());
+        assert!(value_text(&value).contains("詳細診断 0\n後続行"));
+        assert_eq!(probe_lines(&tree)[2], "  Gコード · 経路 1 本 · 診断 10 件");
+
+        fn labels(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    out.push((t.galley.text().into(), t.visual_bounding_rect()))
+                }
+                egui::Shape::Vec(list) => {
+                    for shape in list {
+                        labels(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for native in [2., 3.] {
+            let bounds =
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(780., 660.) / native);
+            let ptr = bounds.right_bottom() - egui::vec2(18., 16.);
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            ctx.style_mut(|s| s.interaction.tooltip_delay = 0.);
+            let editor = egui::Id::new("gcode_hover_separate_ime_editor");
+            let mut draft = String::new();
+            let mut text = Vec::new();
+            for n in 0..8 {
+                if n == 1 {
+                    ctx.memory_mut(|m| m.request_focus(editor));
+                }
+                let mut events = vec![egui::Event::PointerMoved(ptr)];
+                if n == 2 {
+                    events.push(egui::Event::Ime(egui::ImeEvent::Enabled));
+                    events.push(egui::Event::Ime(egui::ImeEvent::Preedit("仮".into())));
+                }
+                if n == 7 {
+                    events.push(egui::Event::Ime(egui::ImeEvent::Commit("確定".into())));
+                }
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(bounds),
+                    time: Some(f64::from(n) * 0.15),
+                    events,
+                    ..Default::default()
+                };
+                raw.viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(native);
+                let out = ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut draft).id(editor));
+                        ui.interact(
+                            egui::Rect::from_center_size(ptr, egui::vec2(8., 8.)),
+                            egui::Id::new("gcode_during_ime_hover"),
+                            egui::Sense::hover(),
+                        )
+                        .on_hover_ui(|ui| {
+                            ui.label("配線の値");
+                            show_probe(ui, &tree);
+                        });
+                    });
+                });
+                assert!(
+                    !out.platform_output
+                        .commands
+                        .iter()
+                        .any(|c| matches!(c, egui::OutputCommand::CopyText(_)))
+                );
+                text.clear();
+                for sc in out.shapes {
+                    labels(&sc.shape, &mut text);
+                }
+                if n >= 3 {
+                    assert_eq!(ctx.memory(|m| m.focused()), Some(editor));
+                }
+            }
+            assert_eq!(draft, "確定");
+            assert!(
+                text.iter()
+                    .any(|(s, _)| s.contains("経路 1 本 · 診断 10 件"))
+            );
+            assert!(!text.iter().any(|(s, _)| s.contains("詳細診断")));
+            assert!(
+                text.iter()
+                    .all(|(_, ink)| bounds.expand(1.).contains_rect(*ink)),
+                "{native}× viewport overflow: {text:?}"
+            );
+        }
     }
 
     #[test]
