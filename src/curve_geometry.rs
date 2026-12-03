@@ -1074,7 +1074,7 @@ impl CurveGeometry {
             })
             .collect()
     }
-    fn full_clamped_quadratic(&self) -> Option<&NurbsCurve> {
+    fn clamped_quadratic_basis(&self) -> Option<&NurbsCurve> {
         let n = self.as_nurbs()?;
         let [a, b] = n.domain();
         (n.degree == 2
@@ -1084,19 +1084,26 @@ impl CurveGeometry {
             && b.is_finite()
             && a < b
             && n.knots == [a, a, a, b, b, b]
-            && (self.interval == [a, b] || self.interval == [b, a]))
-        .then_some(n)
+            && self
+                .interval
+                .iter()
+                .all(|t| t.is_finite() && *t >= a && *t <= b)
+            && self.interval[0] != self.interval[1])
+            .then_some(n)
     }
 
     // The quadrature clocks are f64 values in the original knot domain.
     // With very few distinct floats, nominally different samples can
     // repeatedly evaluate endpoint derivatives. Reject this bounded case
     // before evaluating any derivatives.
-    fn has_resolution_limited_full_quadratic_clock(&self) -> bool {
-        let Some(n) = self.full_clamped_quadratic() else {
+    fn has_resolution_limited_quadratic_clock(&self) -> bool {
+        if self.clamped_quadratic_basis().is_none() {
             return false;
-        };
-        let [a, b] = n.domain();
+        }
+        let [start, end] = self.interval;
+        // Trimmed and reversed geometry still samples the active native clock,
+        // even if the original basis has a much wider representable domain.
+        let [a, b] = [start.min(end), start.max(end)];
         let mut tick = a;
         for _ in 0..32 {
             tick = tick.next_up();
@@ -1108,14 +1115,15 @@ impl CurveGeometry {
     }
 
     fn above_quadratic_polygon_bound(&self, estimated: f64) -> bool {
-        let Some(n) = self.full_clamped_quadratic() else {
+        let Some(n) = self.clamped_quadratic_basis() else {
             return false;
         };
         // C = P0 + (1-R0)(P1-P0) + R2(P2-P1) for positive Bernstein weights.
         // The two coefficients increase from 0 to 1, so the Euclidean curve
         // length is at most the control polygon length, and thus at most the
-        // sum of coordinate separations below. This is only a rejection
-        // witness; it never substitutes the polygon length as the answer.
+        // sum of coordinate separations below. Any active trim has at most
+        // the full basis length, so this remains a rejection-only bound.
+        // It never substitutes the polygon length as the answer.
         let bound = || -> Option<f64> {
             let mut upper = 0.0_f64;
             for pair in n.h.windows(2) {
@@ -1144,7 +1152,7 @@ impl CurveGeometry {
 
     pub fn length_table(&self, cancel: &dyn Fn() -> bool) -> R<LengthTable> {
         stopped(cancel)?;
-        if self.has_resolution_limited_full_quadratic_clock() {
+        if self.has_resolution_limited_quadratic_clock() {
             return Err("ノット区間が狭すぎて弧長の精度を確認できません。".into());
         }
         if let Some(n) = self.as_nurbs().filter(|n| n.degree() == 1) {
