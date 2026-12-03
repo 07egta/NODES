@@ -83,16 +83,24 @@ pub(crate) struct MeshMemo {
 const MEMO_MESHES: usize = 4;
 
 /// The display mesh of a body that several placed copies show (see `Body::display_of`): the
-/// body, and its mesh once made.
+/// body, and its mesh for the first requested tolerance and angle once made.
 #[derive(Debug)]
 pub(crate) struct SharedDisplay {
     pub(crate) original: Body,
-    mesh: std::sync::OnceLock<Option<Mesh>>,
+    mesh: std::sync::OnceLock<((u64, u64), Option<Mesh>)>,
 }
 
 impl SharedDisplay {
     pub(crate) fn new(original: Body) -> Self {
         SharedDisplay { original: Body { display_of: None, meshes: None, ..original }, mesh: std::sync::OnceLock::new() }
+    }
+
+    fn mesh_at(&self, tol: f64, angle: f64) -> Option<&Mesh> {
+        let key = (tol.to_bits(), angle.to_bits());
+        let (cached, mesh) = self.mesh.get_or_init(|| (key, self.original.reference_display_mesh_angular(tol, angle).ok()));
+        // Keep one bounded shared entry. Other settings must tessellate the
+        // requesting body rather than silently use the first resolution.
+        if *cached == key { mesh.as_ref() } else { None }
     }
 }
 
@@ -1230,6 +1238,19 @@ impl Body {
     /// [`Body::tessellate_with`] in which no facet turns more than `angle` radians either
     /// (infinite: the chord tolerance alone).
     fn tessellate_within(&self, tol: f64, angle: f64, refine: bool) -> Result<Mesh> {
+        self.tessellate_at(tol, angle, refine, self.size())
+    }
+
+    /// Mass of widely spaced closed shells uses a local chord floor. Include
+    /// the effective chord in the memo key so display and mass meshes cannot
+    /// be confused even when the two callers request the same tolerance.
+    pub(crate) fn tessellate_mass_at(&self, tol: f64, size: f64) -> Result<Mesh> {
+        self.tessellate_at(tol, f64::INFINITY, true, size)
+    }
+
+    fn tessellate_at(&self, tol: f64, angle: f64, refine: bool, size: f64) -> Result<Mesh> {
+        let tol = if tol.is_finite() && tol > 0.0 { tol } else { 0.05 };
+        let tol = tol.max(size * 1e-6);
         let mesh = || crate::profile::timed(crate::profile::Kind::Tessellate, || self.tessellate_within_untimed(tol, angle, refine));
         let memo = self.meshes.as_ref().filter(|m| std::sync::Arc::ptr_eq(&m.solid, &self.solid));
         // Held while meshing: threads asking for the same mesh wait for it rather than make it too.
@@ -1272,8 +1293,6 @@ impl Body {
     }
 
     fn tessellate_within_untimed(&self, tol: f64, angle: f64, refine: bool) -> Result<Mesh> {
-        let tol = if tol.is_finite() && tol > 0.0 { tol } else { 0.05 };
-        let tol = tol.max(self.size() * 1e-6);
         if let Some(m) = &self.mesh {
             return Ok(m.to_mesh());
         }
@@ -1379,6 +1398,26 @@ impl Body {
         self.plan_within(tol, None)
     }
 
+    /// A display plan that fails if any face would need flat fallback filling.
+    /// Boundary nodes remain shared between neighbouring trimmed faces.
+    pub fn display_plan_without_fills(&self, tol: f64) -> Result<solidcraft_geom::tess::TessPlan> {
+        let mut edges = std::collections::HashSet::new();
+        let mut instances = 0;
+        for (face_id, face) in self.solid.face_iter().enumerate() {
+            if face_id >= 16 {
+                return Err(KernelError::TooLarge("strict display face budget".into()));
+            }
+            for edge in face.edge_iter() {
+                instances += 1;
+                edges.insert(edge.id());
+                if instances > 192 || edges.len() > 96 {
+                    return Err(KernelError::TooLarge("strict display topology budget".into()));
+                }
+            }
+        }
+        crate::profile::timed(crate::profile::Kind::Tessellate, || self.plan_within_untimed(tol, None, false))
+    }
+
     /// Like [`Body::display_plan`], and no facet turns more than `angle` radians (see
     /// [`Body::display_mesh_angular`]).
     pub fn display_plan_angular(&self, tol: f64, angle: f64) -> Result<solidcraft_geom::tess::TessPlan> {
@@ -1386,10 +1425,10 @@ impl Body {
     }
 
     fn plan_within(&self, tol: f64, angle: Option<f64>) -> Result<solidcraft_geom::tess::TessPlan> {
-        crate::profile::timed(crate::profile::Kind::Tessellate, || self.plan_within_untimed(tol, angle))
+        crate::profile::timed(crate::profile::Kind::Tessellate, || self.plan_within_untimed(tol, angle, true))
     }
 
-    fn plan_within_untimed(&self, tol: f64, angle: Option<f64>) -> Result<solidcraft_geom::tess::TessPlan> {
+    fn plan_within_untimed(&self, tol: f64, angle: Option<f64>, allow_fills: bool) -> Result<solidcraft_geom::tess::TessPlan> {
         if self.is_mesh() {
             return Err(KernelError::Invalid("a mesh body has no surfaces to tessellate".into()));
         }
@@ -1398,7 +1437,13 @@ impl Body {
         // The same angle and floor as the reference mesher's angular display mesh.
         let turn =
             angle.filter(|a| a.is_finite()).map(|a| crate::tess::size::Turn { angle: a.max(MIN_DISPLAY_ANGLE), floor: tol * DISPLAY_ANGLE_FLOOR });
-        guard("tessellate", || crate::tess::plan(&self.solid, tol, turn, self.boundary_tol).map(|(plan, _)| plan))
+        guard("tessellate", || {
+            if allow_fills {
+                crate::tess::plan(&self.solid, tol, turn, self.boundary_tol).map(|(plan, _)| plan)
+            } else {
+                crate::tess::plan_without_fills(&self.solid, tol, self.boundary_tol)
+            }
+        })
     }
 
     /// Planar faces whose boundary crosses itself: two of its loops crossing each other, or a
@@ -1589,8 +1634,7 @@ impl Body {
 
     fn reference_display_mesh_angular_untimed(&self, tol: f64, angle: f64) -> Result<Mesh> {
         if let Some((shared, t)) = self.display_of.as_deref()
-            && let Some(placed) =
-                shared.mesh.get_or_init(|| shared.original.reference_display_mesh_angular(tol, angle).ok()).as_ref().and_then(|m| placed_mesh(m, t))
+            && let Some(placed) = shared.mesh_at(tol, angle).and_then(|m| placed_mesh(m, t))
         {
             return Ok(placed);
         }

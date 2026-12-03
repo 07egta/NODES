@@ -51,3 +51,189 @@ fn quad_mesh_then_vertex_normals_in_a_graph() {
     assert_eq!(out.len(), 4);
     assert!(out.iter().all(|v| *v == Value::Point([0., 0., 1.])));
 }
+
+#[cfg(test)]
+mod mesh_list_edits {
+    use nodes::engine::Evaluator;
+    use nodes::model::{Graph, Mesh, NodeId, NodeKind, Tree, Value};
+    use nodes::persistence::{Project, decode_project};
+    use std::sync::Arc;
+
+    fn grid(offset: f64) -> Value {
+        Value::Mesh(Arc::new(Mesh {
+            vertices: [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]]
+                .map(|[x, y, z]| [x + offset, y, z])
+                .to_vec(),
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+        }))
+    }
+
+    fn after_edit(offset: f64) -> Value {
+        Value::Mesh(Arc::new(Mesh {
+            vertices: vec![[offset, 0., 0.], [offset + 1., 1., 0.], [offset, 1., 0.]],
+            triangles: vec![[0, 1, 2]],
+        }))
+    }
+
+    fn baked(graph: &mut Graph, kind: NodeKind, value: Tree) -> NodeId {
+        let id = graph.add(kind, [0.; 2]).unwrap();
+        graph.bake_node(id, &value).unwrap();
+        id
+    }
+    fn ones(items: &[f64]) -> Tree {
+        Tree {
+            branches: [(vec![0], items.iter().copied().map(Value::Number).collect())].into(),
+        }
+    }
+    fn reopen(graph: Graph) -> Graph {
+        let bytes = serde_json::to_vec(&Project::new("mesh editing lists", graph)).unwrap();
+        decode_project(&bytes).unwrap().graph
+    }
+
+    #[test]
+    fn saved_mesh_edits_keep_every_mesh_and_branch_order() {
+        let mut graph = Graph::default();
+        let list = baked(
+            &mut graph,
+            NodeKind::Box,
+            Tree {
+                branches: [
+                    (vec![2, 3], vec![grid(0.), grid(10.)]),
+                    (vec![8], vec![grid(20.)]),
+                ]
+                .into(),
+            },
+        );
+        let mut nodes = Vec::new();
+        for (kind, key, data) in [
+            (NodeKind::MeshDeleteFaces, "indices", &[0.][..]),
+            (NodeKind::MeshDeleteVertices, "indices", &[1.][..]),
+            (NodeKind::MeshCullFaces, "pattern", &[1., 0.][..]),
+            (NodeKind::MeshCullVertices, "pattern", &[0., 1., 0., 0.][..]),
+        ] {
+            let selection = baked(&mut graph, NodeKind::Number, ones(data));
+            let edit = graph.add(kind, [0.; 2]).unwrap();
+            graph.connect(list, edit, "mesh").unwrap();
+            graph.connect(selection, edit, key).unwrap();
+            nodes.push((kind, edit));
+        }
+        let result = Evaluator::default().evaluate(&reopen(graph), &|| false);
+        let expected = Tree {
+            branches: [
+                (vec![2, 3], vec![after_edit(0.), after_edit(10.)]),
+                (vec![8], vec![after_edit(20.)]),
+            ]
+            .into(),
+        };
+        for (kind, edit) in nodes {
+            assert_eq!(result.outputs[&edit], Ok(expected.clone()), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn linked_empty_mesh_branch_is_preserved_but_missing_mesh_wire_is_an_error() {
+        let mut graph = Graph::default();
+        let list = baked(
+            &mut graph,
+            NodeKind::Box,
+            Tree {
+                branches: [(vec![1], vec![grid(10.)]), (vec![9, 2], vec![])].into(),
+            },
+        );
+        let index = baked(&mut graph, NodeKind::Number, ones(&[0.]));
+        let present = graph.add(NodeKind::MeshDeleteFaces, [0.; 2]).unwrap();
+        let missing = graph.add(NodeKind::MeshDeleteFaces, [0.; 2]).unwrap();
+        for id in [present, missing] {
+            graph.connect(index, id, "indices").unwrap();
+        }
+        graph.connect(list, present, "mesh").unwrap();
+        let result = Evaluator::default().evaluate(&reopen(graph), &|| false);
+        assert_eq!(
+            result.outputs[&present],
+            Ok(Tree {
+                branches: [(vec![1], vec![after_edit(10.)]), (vec![9, 2], vec![])].into(),
+            })
+        );
+        assert!(
+            result.outputs[&missing]
+                .as_ref()
+                .unwrap_err()
+                .contains("接続してください")
+        );
+    }
+
+    #[test]
+    fn later_mesh_selection_and_repeated_selection_work_are_bounded() {
+        use nodes::gh_extra::run_list;
+
+        let pair = [grid(0.), after_edit(10.)];
+        let too_big_for_second = [Value::Number(1.)];
+        let result = run_list(
+            NodeKind::MeshDeleteFaces,
+            &[&pair, &too_big_for_second],
+            &|| false,
+        );
+        assert!(result.unwrap_err().contains("範囲外"));
+
+        let many = vec![grid(0.); 4_000];
+        let repeated_selection = vec![Value::Number(0.); 1_000];
+        let result = run_list(
+            NodeKind::MeshDeleteFaces,
+            &[&many, &repeated_selection],
+            &|| false,
+        );
+        assert!(result.unwrap_err().contains("組み合わせ"));
+    }
+}
+
+// Regression: Sift rejects fractional branch labels in a saved graph without changing integer branches.
+mod sift_integer_branches {
+    use nodes::engine::Evaluator;
+    use nodes::model::{Graph, NodeKind, Value};
+    use nodes::persistence::{self, Project};
+
+    #[test]
+    fn saved_sift_rejects_fractional_labels_without_changing_integer_branches() {
+        let mut graph = Graph::default();
+        let items = graph.add(NodeKind::Series, [0., 0.]).unwrap();
+        let labels = graph.add(NodeKind::Series, [0., 100.]).unwrap();
+        let data = graph.add(NodeKind::Graft, [180., 0.]).unwrap();
+        let pattern = graph.add(NodeKind::Graft, [180., 100.]).unwrap();
+        let sift = graph.add(NodeKind::SetSift, [360., 0.]).unwrap();
+        for (id, start, step) in [(items, 10., 10.), (labels, 0.25, 1.)] {
+            graph.node_mut(id).unwrap().params.extend([
+                ("start".into(), start),
+                ("step".into(), step),
+                ("count".into(), 2.),
+            ]);
+        }
+        graph.connect(items, data, "geometry").unwrap();
+        graph.connect(labels, pattern, "geometry").unwrap();
+        graph.connect(data, sift, "list").unwrap();
+        graph.connect(pattern, sift, "pattern").unwrap();
+
+        let folder = std::env::temp_dir().join(format!("nodes-sift-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("枝の仕分け.morph");
+        let check = |g| {
+            persistence::save(&path, &Project::new("枝の仕分け", g)).unwrap();
+            Evaluator::default().evaluate(&persistence::load(&path).unwrap().graph, &|| false)
+        };
+
+        let bad = check(graph.clone());
+        graph
+            .node_mut(labels)
+            .unwrap()
+            .params
+            .insert("start".into(), 0.);
+        let good = check(graph);
+        std::fs::remove_dir_all(folder).unwrap();
+
+        let valid = good.outputs[&sift].as_ref().unwrap();
+        assert_eq!(valid.branches.len(), 2);
+        assert_eq!(valid.branches[&vec![0, 0]], vec![Value::Number(10.)]);
+        assert!(valid.branches[&vec![0, 1]].is_empty());
+        let invalid = bad.outputs[&sift].as_ref().unwrap_err();
+        assert!(invalid.contains("整数"), "{invalid}");
+    }
+}

@@ -851,14 +851,9 @@ pub(crate) fn brep(body: Body, stop: Stop) -> R<BrepValue> {
     BrepValue::new(body, stop)
 }
 
-/// Whether the body is a native B-rep (not a mesh body) whose shells are all closed. A topology
-/// check built on the kernel's public `validity()` report (the kernel source stays unchanged):
-/// only its "not closed" findings count here, so faces that fail to mesh are judged separately.
-/// It is not a self-intersection or geometric validity certificate.
+/// Tests native shell topology only, without tessellation or mass properties.
 pub fn has_closed_brep_topology(body: &Body) -> bool {
-    !body.is_mesh()
-        && body.shell_count() > 0
-        && !body.validity().iter().any(|m| m.contains("not closed"))
+    sk::boolean_checked::has_closed_native_shells(body)
 }
 
 /// Native topology is independent of a watertight faceted display.
@@ -1292,7 +1287,8 @@ fn faceted_boolean_preview(
     if target.triangles.len().saturating_add(tool.triangles.len())
         > limits::MAX_FACETED_BOOLEAN_TRIANGLES
     {
-        return Err("ブーリアンの表示メッシュが大きすぎます。".into());
+        return planned_native_boolean_preview(result, chord, stop)?
+            .ok_or_else(|| "ブーリアンの表示メッシュが大きすぎます。".into());
     }
     for (body, mesh) in [(&a, &target), (b, &tool)] {
         if !is_watertight(&weld_tessellation(mesh, body.size(), stop)?) {
@@ -1323,6 +1319,73 @@ fn faceted_boolean_preview(
         return Err("表示メッシュがブーリアンの形状と一致しません。".into());
     }
     Ok(mesh)
+}
+
+/// Recover the display of a small native result when a separate faceted Boolean
+/// would exceed its input budget. This is a new mesh of the same trimmed faces,
+/// not a gap fill and not an increase to the faceted-Boolean budget.
+fn planned_native_boolean_preview(
+    result: &Body,
+    original_chord: f64,
+    stop: Stop,
+) -> R<Option<Mesh>> {
+    const MAX_PLAN_FACES: usize = 16;
+    const MAX_PLAN_TRIANGLES: usize = 24_576;
+    const MAX_PLAN_VERTICES: usize = 32_768;
+    stopped(stop)?;
+    let face_count = result.face_count();
+    if !(1..=MAX_PLAN_FACES).contains(&face_count)
+        || !sk::boolean_checked::has_closed_native_shells(result)
+    {
+        return Ok(None);
+    }
+    let plan = match kernel("ブーリアンの表示メッシュ", stop, || {
+        result.display_plan_without_fills(original_chord / 8.)
+    }) {
+        Ok(plan) => plan,
+        Err(e) if e == STOPPED => return Err(e),
+        Err(_) => return Ok(None),
+    };
+    let triangles = plan.faces.iter().map(|f| f.triangles.len()).sum::<usize>();
+    let edges = plan.edges.iter().map(Vec::len).sum::<usize>();
+    if plan.faces.len() != face_count
+        || !(1..=MAX_PLAN_TRIANGLES).contains(&triangles)
+        || plan.vertex_count().saturating_add(edges) > MAX_PLAN_VERTICES
+        || plan.faces.iter().any(|f| f.triangles.is_empty())
+    {
+        return Ok(None);
+    }
+    let raw = kernel("ブーリアンの表示メッシュ", stop, || {
+        Ok(plan.evaluate())
+    })?;
+    if raw.triangles.len() != triangles {
+        return Ok(None);
+    }
+    let mesh = weld_tessellation(&raw, result.size(), stop)?;
+    if !is_watertight(&mesh) {
+        return Ok(None);
+    }
+    let bounds: solidcraft_geom::Aabb3 = mesh
+        .triangles
+        .iter()
+        .flatten()
+        .map(|&id| {
+            let [x, y, z] = mesh.vertices[id as usize];
+            Vec3::new(x, y, z)
+        })
+        .collect();
+    let volume = crate::mesh_fabrication::signed_volume(&mesh, stop)?;
+    let exact = kernel("体積", stop, || sk::measure_mass(result))?;
+    let keep = exact.volume.is_finite()
+        && volume > 0.0
+        && (volume - exact.volume).abs() <= exact.volume * tol::BOOLEAN_PREVIEW_VOLUME_ERROR
+        && bounds
+            .min
+            .dist(exact.bbox.min)
+            .max(bounds.max.dist(exact.bbox.max))
+            <= original_chord * 4.0;
+    stopped(stop)?;
+    Ok(keep.then_some(mesh))
 }
 
 /// Edge pick points: every edge, or the listed edge numbers.
@@ -2302,6 +2365,32 @@ pub fn stitch_bodies(bodies: &[Body], stop: Stop) -> R<BrepValue> {
     let refs: Vec<&Body> = bodies.iter().collect();
     let body = kernel("縫い合わせ", stop, || sk::stitch(&refs, tol::STITCH))?;
     brep(body, stop)
+}
+
+#[cfg(test)]
+mod native_closure_tests {
+    use super::*;
+
+    #[test]
+    fn solid_boolean_requires_native_closed_shells_not_just_a_mesh() {
+        let go = || false;
+        let what = "差（ブーリアン）";
+        let solid = sk::box_solid(Vec3::ZERO, Vec3::new(10.0, 10.0, 10.0)).unwrap();
+        let sheet = sk::remove_faces(&solid, &[0]).unwrap();
+        let tetrahedron = sk::mesh_body(
+            &[Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z],
+            &[[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]],
+        )
+        .unwrap();
+        assert!(tetrahedron.validity().is_empty());
+        assert!(require_brep_topology(what, &solid, &go).is_ok());
+        assert!(require_brep_topology(what, &sheet, &go).is_err());
+        assert!(require_brep_topology(what, &tetrahedron, &go).is_err());
+        assert_eq!(
+            require_brep_topology(what, &solid, &|| true),
+            Err(STOPPED.to_owned())
+        );
+    }
 }
 
 #[cfg(test)]

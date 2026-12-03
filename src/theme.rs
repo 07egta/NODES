@@ -120,6 +120,7 @@ pub const MELT_DIM: Color32 = c(158, 158, 158);
 pub const MELT_ACCENT: Color32 = c(52, 178, 120);
 pub const MELT_ACCENT_SOFT: Color32 = c(29, 99, 69);
 pub const MELT_ERROR: Color32 = c(244, 124, 132);
+pub const MELT_FOCUS: Color32 = c(255, 255, 255);
 /// Button surface states (flat fill and a 1px edge).
 pub const BTN_FILL: Color32 = c(42, 42, 44);
 pub const BTN_EDGE: Color32 = c(48, 48, 50);
@@ -633,19 +634,51 @@ mod tests {
     }
 }
 
-/// Name of the object under the pointer (#675). Drawn on a plate so it reads over any face or wire.
+/// Paint a noninteractive object label fully within the active viewport clip.
 pub fn paint_hover_label(painter: &egui::Painter, at: egui::Pos2, text: &str) {
+    let color = ink();
+    let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(11.0), color);
+    let clip = painter.clip_rect().shrink(2.0);
+    let padding = egui::vec2(4.0, 3.0);
+    let size = galley.size() + 2.0 * padding;
+    if clip.width() < size.x || clip.height() < size.y {
+        return;
+    }
     let anchor = at + egui::vec2(12.0, -16.0);
-    let plate = painter.add(egui::epaint::Shape::Noop);
-    let rect = painter.text(
-        anchor,
-        egui::Align2::LEFT_CENTER,
-        text,
-        egui::FontId::proportional(11.0),
-        ink(),
+    let origin = egui::pos2(
+        anchor.x.clamp(clip.min.x, clip.max.x - size.x),
+        anchor.y.clamp(clip.min.y, clip.max.y - size.y),
     );
-    painter.set(
-        plate,
-        egui::epaint::Shape::rect_filled(rect.expand(4.0), 4, panel_bg()),
-    );
+    painter.rect_filled(egui::Rect::from_min_size(origin, size), 4, panel_bg());
+    painter.galley(origin + padding, galley, color);
+}
+
+#[cfg(test)]
+#[test]
+fn hover_label_plate_stays_inside_clip_at_viewport_edges() {
+    let context = egui::Context::default();
+    let clip = egui::Rect::from_min_size(egui::pos2(27., 33.), egui::vec2(120., 58.));
+    let result = context.run(egui::RawInput::default(), |ctx| {
+        let painter = ctx
+            .layer_painter(egui::LayerId::background())
+            .with_clip_rect(clip);
+        for point in [clip.left_top(), clip.right_bottom()] {
+            paint_hover_label(&painter, point, "曲線・経路");
+        }
+        let tiny = egui::Rect::from_min_size(clip.min, egui::vec2(6., 6.));
+        paint_hover_label(&painter.with_clip_rect(tiny), tiny.center(), "点");
+    });
+    let plates: Vec<_> = result
+        .shapes
+        .iter()
+        .filter_map(|shape| {
+            if let egui::Shape::Rect(r) = &shape.shape {
+                Some(r.rect)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(plates.len(), 2);
+    assert!(plates.iter().all(|r| clip.contains_rect(*r)));
 }

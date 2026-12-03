@@ -75,3 +75,169 @@ fn nodes_are_registered_and_serialise_by_snake_case_name() {
     let m = ko::mass_properties(&kb::box_solid(1., 1., 1., &go).unwrap(), &|| true);
     assert!(m.is_err());
 }
+
+/// Regression tests moved from profile_local_centroid.rs.
+mod profile_local_centroid {
+    // A distant sketch coordinate origin must not move tiny region centroids or flip a revolve.
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
+    use solidcraft_kernel::canonical_revolve_axis;
+
+    fn rect(base: Vec2, w: f64, h: f64) -> Loop2 {
+        Loop2::polygon(&[
+            base,
+            base + Vec2::new(w, 0.0),
+            base + Vec2::new(w, h),
+            base + Vec2::new(0.0, h),
+        ])
+    }
+
+    #[test]
+    fn small_rectangular_loop_centroid_is_not_a_world_scale_moment() {
+        for base in [
+            Vec2::ZERO,
+            Vec2::new(950272.0, 950272.0),
+            Vec2::new(-950272.0, -950272.0),
+        ] {
+            let lp = rect(base, 6.0 / 1024.0, 11.0 / 1024.0);
+            let expected = base + Vec2::new(3.0 / 1024.0, 5.5 / 1024.0);
+            let c = lp.centroid();
+            assert!(
+                c.dist(expected) < 3e-10,
+                "base {base:?}: {c:?} instead of {expected:?}"
+            );
+            assert!(lp.reversed().centroid().dist(expected) < 3e-10);
+        }
+    }
+
+    #[test]
+    fn locally_small_profile_keeps_revolve_direction_after_rebasing_sketch() {
+        for base in [Vec2::ZERO, Vec2::new(950272.0, 950272.0)] {
+            let region = Region2 {
+                outer: rect(base, 6.0 / 1024.0, 11.0 / 1024.0),
+                holes: vec![],
+            };
+            let plane = Plane {
+                origin: Vec3::new(-base.x, -base.y, 0.0),
+                ..Plane::XY
+            };
+            let axis = canonical_revolve_axis(
+                &plane,
+                &region,
+                base + Vec2::new(-0.125, 0.0),
+                Vec2::new(0.0, 1.0),
+            )
+            .expect("valid outside axis");
+            assert_eq!(
+                axis,
+                -Vec3::Y,
+                "plane must send the same physical profile in +Z: base {base:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn asymmetric_void_has_the_same_weighted_center_after_translation() {
+        let outer_area = 0.125 * 0.25;
+        let inner_area = 0.0625 * 0.03125;
+        let expected_local = (Vec2::new(0.0625, 0.125) * outer_area
+            - Vec2::new(0.078125, 0.21875) * inner_area)
+            / (outer_area - inner_area);
+        for base in [Vec2::ZERO, Vec2::new(950272.0, -950272.0)] {
+            let region = Region2 {
+                outer: rect(base, 0.125, 0.25),
+                holes: vec![rect(base + Vec2::new(0.046875, 0.203125), 0.0625, 0.03125).reversed()],
+            };
+            let c = region.centroid();
+            assert!(
+                c.dist(base + expected_local) < 3e-10,
+                "{c:?} expected {:?}",
+                base + expected_local
+            );
+        }
+    }
+
+    #[test]
+    fn partial_revolve_stays_on_the_same_physical_side_after_rebasing() {
+        let rounded = |base: Vec2| {
+            let region = Region2 {
+                outer: rect(base, 6.0 / 1024.0, 11.0 / 1024.0),
+                holes: vec![],
+            };
+            let plane = Plane {
+                origin: Vec3::new(-base.x, -base.y, 0.0),
+                ..Plane::XY
+            };
+            let body = solidcraft_kernel::revolve(
+                &plane,
+                &[region],
+                base + Vec2::new(-0.125, 0.0),
+                Vec2::new(0.0, 1.0),
+                0.6,
+            )
+            .unwrap();
+            body[0].outline_bounds()
+        };
+        let at_origin = rounded(Vec2::ZERO);
+        let rebased = rounded(Vec2::new(950_272.0, 950_272.0));
+        assert!(at_origin.max.z > 0.07 && at_origin.min.z.abs() < 1e-12);
+        assert!(
+            rebased.min.dist(at_origin.min) < 1e-12 && rebased.max.dist(at_origin.max) < 1e-12,
+            "{rebased:?} versus {at_origin:?}"
+        );
+    }
+}
+
+mod separated_closed_shells {
+    use solidcraft_geom::Vec3;
+    use solidcraft_kernel::{BoolOp, boolean, box_solid, measure_mass, transform};
+
+    #[test]
+    fn distant_closed_shells_preserve_volume_and_first_moment() {
+        let size = 0.125;
+        let axis = Vec3::new(1.0, 2.0, 3.0);
+        for distance in [10.0, 1e5, 1e6] {
+            let w = Vec3::new(distance, distance, -distance);
+            let source = box_solid(Vec3::ZERO, Vec3::new(size, 2.0 * size, 4.0 * size)).unwrap();
+            let a = transform(&source, w, Vec3::ZERO, axis, 0.637).unwrap();
+            let b = transform(&source, -w, Vec3::ZERO, axis, -0.389).unwrap();
+            let joined = boolean(&a, &b, BoolOp::Union).unwrap().unwrap();
+            assert_eq!(joined.shell_count(), 2);
+            let (ma, mb) = (measure_mass(&a).unwrap(), measure_mass(&b).unwrap());
+            let mm = measure_mass(&joined).unwrap();
+            let v = ma.volume + mb.volume;
+            assert!(
+                (mm.volume - 0.03125).abs() < 1e-9,
+                "distance {distance}: {}",
+                mm.volume
+            );
+            assert!((mm.volume - v).abs() < 1e-12);
+            assert!((mm.area - 0.875).abs() < 1e-9);
+            let centroid = (ma.centroid * ma.volume + mb.centroid * mb.volume) / v;
+            assert!(
+                (mm.centroid - centroid).len() < 1e-7,
+                "distance {distance}: {:?} vs {centroid:?}",
+                mm.centroid
+            );
+        }
+    }
+
+    #[test]
+    fn closed_cavity_remains_a_negative_signed_shell() {
+        let outer = box_solid(Vec3::new(-5.0, -6.0, -7.0), Vec3::new(5.0, 6.0, 7.0)).unwrap();
+        let inner = box_solid(Vec3::new(1.0, -2.0, -3.0), Vec3::new(3.0, 2.0, 3.0)).unwrap();
+        let hollow = boolean(&outer, &inner, BoolOp::Cut).unwrap().unwrap();
+        assert_eq!(hollow.shell_count(), 2);
+        for offset in [Vec3::ZERO, Vec3::new(1e6, -1e6, 1e6)] {
+            let b = transform(&hollow, offset, Vec3::ZERO, Vec3::Z, 0.0).unwrap();
+            let m = measure_mass(&b).unwrap();
+            assert!((m.volume - 1632.0).abs() < 1e-7);
+            assert!((m.area - 944.0).abs() < 1e-7);
+            let want = offset + Vec3::new(-96.0 / 1632.0, 0.0, 0.0);
+            assert!(
+                (m.centroid - want).len() < 1e-8,
+                "{:?} vs {want:?}",
+                m.centroid
+            );
+        }
+    }
+}
