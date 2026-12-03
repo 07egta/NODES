@@ -68,6 +68,7 @@ pub struct GraphCanvas {
     /// A replacement project may reuse node IDs and port names.
     wire_menu_epoch: u64,
     keyboard_output_popup: Option<(NodeId, u64, Id)>,
+    keyboard_zoom_start_focus_free: bool,
     keyboard_coordinate_focus: Option<Id>,
 }
 
@@ -893,6 +894,10 @@ impl GraphCanvas {
         self.show_with_coordinate_keys(ui, p, evaluation, stale, false)
     }
 
+    pub(crate) fn allow_keyboard_zoom_once(&mut self, focus_free: bool) {
+        self.keyboard_zoom_start_focus_free = focus_free;
+    }
+
     pub(crate) fn close_coordinate_keyboard_popup(&mut self, ctx: &egui::Context) {
         if let Some((_, _, popup)) = self.keyboard_output_popup.take() {
             egui::Popup::close_id(ctx, popup);
@@ -929,6 +934,7 @@ impl GraphCanvas {
     ) -> CanvasOutcome {
         let mut out = CanvasOutcome::default();
         let mut seen_keyboard_popup = false;
+        let keyboard_zoom_focus_free = std::mem::take(&mut self.keyboard_zoom_start_focus_free);
         let keep_keyboard_menu = keyboard_allowed
             && self.connecting.is_none()
             && self.dragging.is_none()
@@ -959,6 +965,18 @@ impl GraphCanvas {
         } else if self.fit_requested {
             self.fit(p, rect);
             self.fit_requested = false;
+        } else if keyboard_idle
+            && keyboard_zoom_focus_free
+            && self.keyboard_output_popup.is_none()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && !ui.ctx().wants_keyboard_input()
+            && rect.width() > 1.
+            && rect.height() > 1.
+        {
+            let delta = ui.input(keyboard_zoom_delta);
+            if delta != 0. {
+                zoom_about(p, rect, rect.center(), delta);
+            }
         }
         let pointer = ui.input(|i| i.pointer.hover_pos());
         // Cancel before processing any release in the same frame.
@@ -2722,6 +2740,43 @@ fn fit_transform(bounds: Rect, rect: Rect) -> ([f32; 2], f32) {
     )
 }
 
+fn keyboard_zoom_delta(i: &egui::InputState) -> f32 {
+    use egui::{Event, Key};
+    if !i.raw.focused
+        || i.pointer.any_down()
+        || i.pointer.any_pressed()
+        || i.raw
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Ime(_) | Event::WindowFocused(false)))
+    {
+        return 0.;
+    }
+    let mut steps = (false, false);
+    for e in &i.events {
+        let Event::Key {
+            key,
+            modifiers,
+            pressed: true,
+            repeat: false,
+            ..
+        } = e
+        else {
+            continue;
+        };
+        if modifiers.command || modifiers.ctrl || modifiers.mac_cmd || modifiers.alt {
+            continue;
+        }
+        match key {
+            Key::Plus => steps.0 = true, // Shift+= on US, plus on JIS, or numpad Add.
+            Key::Minus if !modifiers.shift => steps.1 = true, // Never physical fallback for '_'.
+            _ => {}
+        }
+    }
+    let scroll_10pct = 1.1_f32.ln() / 0.002;
+    (i32::from(steps.0) - i32::from(steps.1)) as f32 * scroll_10pct
+}
+
 fn zoom_about(p: &mut Project, rect: Rect, pos: Pos2, scroll: f32) {
     let old = to_world(pos, rect, p.pan, p.zoom);
     p.zoom = (p.zoom * (scroll.clamp(-500., 500.) * 0.002).exp()).clamp(0.1, 2.5);
@@ -3072,6 +3127,78 @@ mod perf;
 #[cfg(test)]
 #[path = "canvas_numeric_tests.rs"]
 mod numeric_tests;
+
+#[cfg(test)]
+mod keyboard_zoom_tests {
+    use super::*;
+    #[test]
+    fn real_canvas_logical_plus_minus_zoom_only_with_idle_focus() {
+        let ctx = egui::Context::default();
+        let mut p = Project::new("keyboard zoom", Graph::default());
+        let mut canvas = GraphCanvas::default();
+        let tap = |k, mods| {
+            [true, false]
+                .into_iter()
+                .map(|pressed| egui::Event::Key {
+                    key: k,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: mods,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut run = |p: &mut Project, events, gate: bool, start: bool| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(700., 500.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    canvas.allow_keyboard_zoom_once(start);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let _ = canvas.show_with_coordinate_keys(ui, p, None, false, gate);
+                    });
+                },
+            );
+            canvas.last_rect.unwrap()
+        };
+        let initial = run(&mut p, vec![], true, true);
+        let pos = initial.center();
+        let original = p.zoom;
+        let anchor = to_world(pos, initial, p.pan, p.zoom);
+        let mut plus_with_text = tap(egui::Key::Plus, egui::Modifiers::SHIFT);
+        plus_with_text.insert(1, egui::Event::Text("+".into()));
+        let first = run(&mut p, plus_with_text, true, true);
+        assert!((p.zoom - original * 1.1).abs() < 1e-5);
+        assert_eq!(first.center(), pos);
+        let world = to_world(pos, first, p.pan, p.zoom);
+        assert!((world[0] - anchor[0]).abs() < 1e-4 && (world[1] - anchor[1]).abs() < 1e-4);
+        let after = p.zoom;
+        let pan = p.pan;
+        let mut ime = tap(egui::Key::Plus, egui::Modifiers::NONE);
+        ime.insert(0, egui::Event::Ime(egui::ImeEvent::Disabled));
+        for (events, allowed, start) in [
+            (tap(egui::Key::Plus, egui::Modifiers::CTRL), true, true),
+            (tap(egui::Key::Plus, egui::Modifiers::NONE), false, true),
+            (tap(egui::Key::Plus, egui::Modifiers::NONE), true, false),
+            (ime, true, true),
+            (tap(egui::Key::Minus, egui::Modifiers::SHIFT), true, true),
+        ] {
+            run(&mut p, events, allowed, start);
+            assert_eq!(p.zoom, after);
+            assert_eq!(p.pan, pan);
+        }
+        let _ = run(
+            &mut p,
+            tap(egui::Key::Minus, egui::Modifiers::NONE),
+            true,
+            true,
+        );
+        assert!((p.zoom - original).abs() < 1e-5);
+    }
+}
 
 #[cfg(test)]
 mod premium_tests {
