@@ -152,6 +152,45 @@ pub(crate) fn face(plane: &Plane, r: &Region2) -> Result<mt::Face> {
     attach_profile(&wires_of(&region_wires(plane, &oriented(r)?)?))
 }
 
+/// The frame already defines the support of these generated sketch curves.
+fn attach_extrude_profile(base: &Plane, region: &Region2, wires: &[mt::Wire]) -> Result<mt::Face> {
+    guard("extrude profile", || {
+        let legacy = match builder::try_attach_plane(wires) {
+            Ok(face) => return Ok(face),
+            Err(error) => error,
+        };
+        let outline = &region.outer;
+        // Truck derives its normal from an area vector. A resolved, tiny
+        // line-line-arc profile can have too small a vector even though each
+        // generated edge lies on the supplied sketch plane.
+        if legacy == mt::errors::Error::WireNotInOnePlane
+            && wires.len() == 1
+            && region.holes.is_empty()
+            && outline.segs.len() == 3
+            && outline.segs.iter().filter(|s| matches!(s, Seg2::Line { .. })).count() == 2
+            && outline.segs.iter().filter(|s| matches!(s, Seg2::Arc { sweep, .. } if sweep.abs() <= 0.01)).count() == 1
+            && (1e-9..=1e-6).contains(&region.area())
+            && outline.is_closed(1e-10)
+        {
+            let first = outline.segs[0].start();
+            let origin = base.to_world(first);
+            let resolved = origin.is_finite()
+                && origin.len2() <= 1e8
+                && outline
+                    .segs
+                    .iter()
+                    .all(|s| [s.start(), s.mid(), s.end()].into_iter().all(|p| p.dist(first) <= 0.01) && s.start().dist(s.end()) >= 1e-5);
+            if resolved {
+                let surface = mt::Surface::Plane(mt::Plane::new(p3(origin), p3(origin + base.x), p3(origin + base.y)));
+                if let Ok(face) = mt::Face::try_new(wires.to_vec(), surface) {
+                    return Ok(face);
+                }
+            }
+        }
+        Err(KernelError::Invalid(format!("profile: {legacy}")))
+    })
+}
+
 fn attach_profile(wires: &[mt::Wire]) -> Result<mt::Face> {
     guard("face", || builder::try_attach_plane(wires).map_err(|e| KernelError::Invalid(format!("profile: {e}"))))
 }
@@ -234,7 +273,7 @@ fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, whole_
         };
         let profile = region_wires(&base, &numbered)?;
         let wires = wires_of(&profile);
-        let f = guard("extrude profile", || builder::try_attach_plane(&wires).map_err(|e| KernelError::Invalid(format!("profile: {e}"))))?;
+        let f = attach_extrude_profile(&base, r, &wires)?;
         let solid: Solid = guard("extrude", || Ok(builder::tsweep(&f, v3(n * (hi - lo)))))?;
         let body = Body::new(solid)?;
         // tsweep retains each actual input boundary edge on its generated side: one pass over
