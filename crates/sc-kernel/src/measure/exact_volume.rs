@@ -168,16 +168,17 @@ fn crossings(p: Patch, d: u8, visits: &mut u16) -> Option<Crossing> {
     if p.iter().all(|q| q[0].hi < 0.) {
         let a = sign(p[0][1]);
         let b = sign(p[2][1]);
-        if a != 0 && b != 0 {
-            if let Some(direction) = strict_y_direction(p) {
-                if a == b {
-                    return Some(Crossing::NONE);
-                }
-                if a == -direction && b == direction {
-                    return Some(Crossing { winding: direction, events: 1 });
-                }
-                return None;
+        if a != 0
+            && b != 0
+            && let Some(direction) = strict_y_direction(p)
+        {
+            if a == b {
+                return Some(Crossing::NONE);
             }
+            if a == -direction && b == direction {
+                return Some(Crossing { winding: direction, events: 1 });
+            }
+            return None;
         }
     }
     if d == 12 {
