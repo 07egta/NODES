@@ -310,7 +310,12 @@ mod unit_equivalence {
     use solidcraft_kernel::{measure, step_export, step_import};
     const STEP: &str = include_str!("fixtures/step/foreign-full-cylinder.step");
     fn variant(inches: bool, degrees: bool) -> String {
-        let mut input = STEP.to_owned();
+        variant_from(STEP, inches, degrees)
+    }
+
+    fn variant_from(source: &str, inches: bool, degrees: bool) -> String {
+        // Git may check text fixtures out with CRLF on Windows.
+        let mut input = source.replace("\r\n", "\n");
         let mut replace = |a: &str, b: &str| {
             assert_eq!(input.matches(a).count(), 1, "{a}");
             input = input.replacen(a, b, 1);
@@ -431,6 +436,18 @@ mod unit_equivalence {
         }
         b.body
     }
+    #[test]
+    fn unit_witnesses_are_independent_of_checkout_line_endings() {
+        let lf = STEP.replace("\r\n", "\n");
+        let crlf = lf.replace('\n', "\r\n");
+        for (inches, degrees) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert_eq!(
+                variant_from(&lf, inches, degrees),
+                variant_from(&crlf, inches, degrees)
+            );
+        }
+    }
+
     #[test]
     fn four_equivalent_unit_combinations_keep_open_cylinder_on_reopen() {
         for inch in [false, true] {
