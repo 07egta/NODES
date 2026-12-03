@@ -96,17 +96,22 @@ const KNOTS: [f64; 9] = [0., 0., 0., 0.25, 0.5, 0.75, 1., 1., 1.];
 type Pt = [I; 3];
 type Patch = [Pt; 3];
 #[derive(Clone, Copy)]
-struct Edge {
+struct Edge<'a> {
     forward: bool,
-    k: [f64; 9],
-    p: [[f64; 4]; 6],
+    k: &'a [f64],
+    p: &'a [[f64; 4]],
 }
-fn around(e: Edge, center: [f64; 2]) -> Option<[Patch; 4]> {
-    if e.k != KNOTS {
-        return None;
-    }
+const SPLIT_KNOTS: [f64; 8] = [0., 0., 0., 0.5, 0.5, 1., 1., 1.];
+type PatchIter = std::iter::Take<std::array::IntoIter<Patch, 4>>;
+
+fn around(e: Edge<'_>, center: [f64; 2]) -> Option<PatchIter> {
+    let count = match (e.k, e.p.len()) {
+        (k, 6) if k == KNOTS => 6,
+        (k, 5) if k == SPLIT_KNOTS => 5,
+        _ => return None,
+    };
     let mut p = [[I::p(0.)?; 3]; 6];
-    for (q, [x, y, z, w]) in p.iter_mut().zip(e.p) {
+    for (q, &[x, y, z, w]) in p.iter_mut().zip(e.p) {
         if ![x, y, z, w].into_iter().all(f64::is_finite) || !(1e-6..=2.).contains(&w) {
             return None;
         }
@@ -115,12 +120,18 @@ fn around(e: Edge, center: [f64; 2]) -> Option<[Patch; 4]> {
         *q = [I::round(x, x)?, I::round(y, y)?, I::p(w)?];
     }
     if !e.forward {
-        p.reverse();
+        p[..count].reverse();
+    }
+    if count == 5 {
+        // The double interior knot already separates these two Bezier spans.
+        let a = [p[0], p[1], p[2]];
+        let b = [p[2], p[3], p[4]];
+        return Some([a, b, a, b].into_iter().take(2));
     }
     let a = midpoint(p[1], p[2])?;
     let b = midpoint(p[2], p[3])?;
     let c = midpoint(p[3], p[4])?;
-    Some([[p[0], p[1], a], [a, p[2], b], [b, p[3], c], [c, p[4], p[5]]])
+    Some([[p[0], p[1], a], [a, p[2], b], [b, p[3], c], [c, p[4], p[5]]].into_iter().take(4))
 }
 fn sign(x: I) -> i8 {
     if x.lo > 0. {
@@ -189,7 +200,7 @@ fn crossings(p: Patch, d: u8, visits: &mut u16) -> Option<Crossing> {
     let z = midpoint(a, b)?;
     crossings([p[0], a, z], d + 1, visits)?.plus(crossings([z, b, p[2]], d + 1, visits)?)
 }
-fn ray_sum(edges: &[Edge], center: [f64; 2], visits: &mut u16) -> Option<Crossing> {
+fn ray_sum(edges: &[Edge<'_>], center: [f64; 2], visits: &mut u16) -> Option<Crossing> {
     if edges.is_empty() || edges.len() > 4 {
         return None;
     }
@@ -218,13 +229,13 @@ fn cap_levels(sh: &Shell, a: &paired_caps::Candidate<'_>) -> Option<[f64; 2]> {
     };
     Some([height(a.lower)?, height(a.upper)?])
 }
-fn live_edges(sh: &Shell, uses: &[EdgeUse]) -> Option<Vec<Edge>> {
+fn live_edges<'a>(sh: &'a Shell, uses: &[EdgeUse]) -> Option<Vec<Edge<'a>>> {
     uses.iter()
         .map(|e| {
             let Curve::RationalSpline { knots, homogeneous } = &sh.edges.get(e.edge as usize)?.curve else {
                 return None;
             };
-            Some(Edge { forward: e.forward, k: knots.as_slice().try_into().ok()?, p: homogeneous.as_slice().try_into().ok()? })
+            Some(Edge { forward: e.forward, k: knots, p: homogeneous })
         })
         .collect()
 }
