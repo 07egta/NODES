@@ -2376,8 +2376,7 @@ fn resolved_corner_cut(target: &Prism, tool: &Prism, cut: &Section, tol: f64) ->
 fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2]) -> Option<Result<Option<Body>>> {
     let size = a.size().max(b.size());
     let tol = (size * 1e-7).max(1e-9) * 10.0;
-    let trace = cfg!(debug_assertions)
-        && op == BoolOp::Intersect
+    let trace = op == BoolOp::Intersect
         && a.face_count() <= 8
         && b.face_count() <= 8
         && a.solid.vertex_iter().next().is_some_and(|v| from_p3(v.point()).len() > size * 64.);
