@@ -316,7 +316,7 @@ fn pending_pick_cannot_select_a_reused_node_id_after_undo() {
     let previous_triangles = test.app.viewport.test_cache_state().triangles;
     assert!(previous_triangles > 0);
 
-    test.app.undo();
+    test.app.undo(&test.context);
     let replacement = test
         .app
         .project
