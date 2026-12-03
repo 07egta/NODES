@@ -509,7 +509,7 @@ impl eframe::App for Editor {
                 ui.heading("複数出力の配線（試験版）");
                 self.node_filter.show(ui, filter_id)
             }).inner;
-            ui.label("点・ベクトルの出力 X・Y・Z を選び、足し算・直方体・円柱の入力を選んで接続します。元の作品は上書きしません。");
+            ui.label("点・ベクトルの出力 X・Y・Z を選び、足し算・直方体・円柱・球の入力を選んで接続します。元の作品は上書きしません。");
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(self.session.can_undo(), egui::Button::new("元に戻す")).clicked() {
                     self.history(true);
@@ -562,6 +562,7 @@ impl eframe::App for Editor {
             const ADD: &[(&str, &str)] = &[("a", "A"), ("b", "B")];
             const BOX: &[(&str, &str)] = &[("width", "幅"), ("depth", "奥行き"), ("height", "高さ")];
             const CYLINDER: &[(&str, &str)] = &[("radius", "半径"), ("height", "高さ")];
+            const SPHERE: &[(&str, &str)] = &[("radius", "半径")];
             let targets: Vec<_> = model
                 .nodes
                 .iter()
@@ -570,6 +571,7 @@ impl eframe::App for Editor {
                     NodeKind::Add => Some((n.id, node_caption(n, "足し算"), ADD)),
                     NodeKind::ExactBox => Some((n.id, node_caption(n, "直方体"), BOX)),
                     NodeKind::ExactCylinder => Some((n.id, node_caption(n, "円柱"), CYLINDER)),
+                    NodeKind::ExactSphere => Some((n.id, node_caption(n, "厳密球"), SPHERE)),
                     _ => None,
                 })
                 .take(SHOWN_LIMIT)
@@ -646,7 +648,7 @@ impl eframe::App for Editor {
                         });
                     }
                 }
-                ui.label("絞り込み後、点と接続先はそれぞれ最大256ノードまで表示します。");
+                ui.label("絞り込み後、出力元と接続先はそれぞれ最大256ノードまで表示します。");
                 // Focus only after both lists handle their events. A coincident
                 // key must not activate a control that did not yet have focus.
                 if let Some(next) = first_input.or(first_output) {
@@ -2298,6 +2300,169 @@ mod tests {
         assert_eq!(fs::read(&tagged).unwrap(), routed);
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
         eprintln!("circle cylinder 2 mm radius / 3 mm height: {measured:.15} mm^3");
+    }
+    #[test]
+    fn real_sphere_radius_wire_replaces_undoes_and_reopens_in_both_formats() {
+        use nodes::multi_port::PortEvaluator;
+
+        let dir = std::env::temp_dir().join(format!(
+            "nodes-sphere-wire-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Cleanup(dir);
+        let source = dir.0.join("original.json");
+        let mut graph = Graph::default();
+        let vector = graph.add(NodeKind::ConstructVector, [0., 0.]).unwrap();
+        let sphere = graph.add(NodeKind::ExactSphere, [560., 0.]).unwrap();
+        let volume = graph.add(NodeKind::ExactVolume, [800., 0.]).unwrap();
+        let add = graph.add(NodeKind::Add, [560., 280.]).unwrap();
+        for (key, value) in [("x", 2.), ("y", 3.), ("z", 19.)] {
+            graph
+                .node_mut(vector)
+                .unwrap()
+                .params
+                .insert(key.into(), value);
+        }
+        graph.node_mut(add).unwrap().params.insert("b".into(), 100.);
+        let mut project = PortProject::from_legacy(Project::new("球の半径", graph)).unwrap();
+        project
+            .connect(PortRef::primary(sphere), volume, "brep")
+            .unwrap();
+        let original = project.encode().unwrap();
+        fs::write(&source, &original).unwrap();
+        let mut editor = Editor::open(source.clone()).unwrap();
+
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut click = |editor: &mut Editor, label: &str| {
+            let mut paint = |e: &mut Editor, events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(520., 720.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |c| eframe::App::update(e, c, &mut frame),
+                )
+            };
+            let at = paint(editor, vec![])
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, label).filter(|p| s.clip_rect.contains(*p)))
+                .unwrap_or_else(|| panic!("missing {label}"));
+            let event = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = paint(editor, vec![egui::Event::PointerMoved(at), event(true)]);
+            let _ = paint(editor, vec![event(false)]);
+        };
+        let measure = |doc: &PortProject, radius: f64, port| {
+            assert_eq!(
+                doc.wires.iter().find(|w| w.to == sphere).unwrap().from,
+                PortRef { node: vector, port }
+            );
+            let [body, vol, other] = [sphere, volume, add].map(PortRef::primary);
+            let out = PortEvaluator::default()
+                .evaluate_safe(doc, &[body, vol, other], &|| false)
+                .unwrap();
+            let leaf = |id| {
+                out.outputs[&id]
+                    .as_ref()
+                    .unwrap()
+                    .branches
+                    .values()
+                    .flatten()
+                    .next()
+                    .unwrap()
+            };
+            let Value::Brep(body) = leaf(body) else {
+                panic!("expected a native sphere");
+            };
+            assert!(body.native_is_closed() && !body.body().is_mesh());
+            assert_eq!(leaf(other).number().unwrap(), 119.);
+            let measured = leaf(vol).number().unwrap();
+            let analytic = (4. / 3.) * std::f64::consts::PI * radius.powi(3);
+            assert!(
+                (measured - analytic).abs() / analytic < 0.0002,
+                "{measured} vs {analytic}"
+            );
+            measured
+        };
+
+        click(&mut editor, &format!("#{vector} 出力 Z"));
+        click(&mut editor, &format!("#{add} 入力 A"));
+        click(&mut editor, &format!("#{vector} 出力 Y"));
+        click(&mut editor, &format!("#{sphere} 入力 半径"));
+        let y = editor.session.encoded().to_vec();
+        let measured_y = measure(editor.session.document(), 3., Y_PORT);
+        click(&mut editor, &format!("#{vector} 出力 X"));
+        click(&mut editor, &format!("#{sphere} 半径を差し替え"));
+        let x = editor.session.encoded().to_vec();
+        measure(editor.session.document(), 2., X_PORT);
+        click(&mut editor, "元に戻す");
+        assert_eq!(editor.session.encoded(), y);
+        measure(editor.session.document(), 3., Y_PORT);
+        click(&mut editor, "やり直す");
+        assert_eq!(editor.session.encoded(), x);
+        measure(editor.session.document(), 2., X_PORT);
+        click(&mut editor, "元に戻す");
+
+        editor.filename = "sphere-tagged.morph".into();
+        click(&mut editor, "試験形式のコピーを保存");
+        let tagged = dir.0.join("sphere-tagged.morph");
+        assert_eq!(fs::read(&tagged).unwrap(), y);
+        let reopened = PortProject::load_tagged(&tagged).unwrap();
+        assert_eq!(
+            measure(&reopened, 3., Y_PORT).to_bits(),
+            measured_y.to_bits()
+        );
+
+        editor.filename = "sphere-normal.morph".into();
+        click(&mut editor, "通常形式のコピーを保存");
+        let normal = nodes::persistence::load(&dir.0.join("sphere-normal.morph")).unwrap();
+        let out = nodes::engine::Evaluator::default().evaluate(&normal.graph, &|| false);
+        let leaf = |id| {
+            out.outputs[&id]
+                .as_ref()
+                .unwrap()
+                .branches
+                .values()
+                .flatten()
+                .next()
+                .unwrap()
+        };
+        let Value::Brep(body) = leaf(sphere) else {
+            panic!("expected a native sphere after ordinary copy");
+        };
+        assert!(body.native_is_closed() && !body.body().is_mesh());
+        assert_eq!(
+            leaf(volume).number().unwrap().to_bits(),
+            measured_y.to_bits()
+        );
+        assert_eq!(leaf(add).number().unwrap(), 119.);
+        let adapter = normal.graph.node(sphere).unwrap().inputs["radius"];
+        assert_eq!(normal.graph.node(adapter).unwrap().name, "Y 成分");
+        assert_eq!(editor.session.encoded(), y);
+        assert_eq!(fs::read(source).unwrap(), original);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
     }
     #[test]
     fn named_cylinders_show_explicit_replacement_on_only_the_clicked_input() {
