@@ -200,6 +200,28 @@ struct Editor {
     last_copy: Option<PathBuf>,
 }
 
+fn windows_reserved_copy_filename(name: &str) -> bool {
+    if name.contains(['<', '>', '"', '|', '?', '*']) || name.chars().any(|c| c <= '\u{1f}') {
+        return true;
+    }
+    // Windows device names stay reserved even with more than one extension.
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    stem.strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|suffix| {
+            let mut chars = suffix.chars();
+            matches!(chars.next(), Some('1'..='9' | '¹' | '²' | '³')) && chars.next().is_none()
+        })
+}
+
 impl Editor {
     #[cfg(test)]
     fn open(source: PathBuf) -> Result<Self, String> {
@@ -230,6 +252,10 @@ impl Editor {
             || path.extension().and_then(|x| x.to_str()) != Some("morph")
         {
             self.notice = "同じフォルダーに保存する新しい .morph の名前を入力してください。".into();
+            return;
+        }
+        if windows_reserved_copy_filename(name) {
+            self.notice = "Windowsで使えない文字または予約されたファイル名です。別の名前を入力してください。元の作品は変更していません。".into();
             return;
         }
         let destination = self.source.with_file_name(name);
@@ -3487,5 +3513,87 @@ mod tests {
         for invalid in ["", "　", "２ ６０", "２６abc", "+１", "−１", "⑫"] {
             assert_eq!(exact_node_number(invalid), None);
         }
+    }
+    #[test]
+    fn copy_buttons_reject_nonportable_windows_names_before_any_output() {
+        let dir = std::env::temp_dir().join(format!(
+            "nodes-portable-copy-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        struct Guard(PathBuf);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Guard(dir);
+        let original = dir.0.join("元.json");
+        let bytes = PortProject::from_legacy(Project::new("持ち運び", Graph::default()))
+            .unwrap()
+            .encode()
+            .unwrap();
+        fs::write(&original, &bytes).unwrap();
+        let mut editor = Editor::open(original.clone()).unwrap();
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut paint = |e: &mut Editor, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(320., 560.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |c| eframe::App::update(e, c, &mut frame),
+            )
+        };
+        let click = |e: &mut Editor,
+                     paint: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+                     label: &str| {
+            let at = paint(e, vec![])
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, label).filter(|pos| s.clip_rect.contains(*pos)))
+                .unwrap_or_else(|| panic!("missing {label}"));
+            let event = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = paint(e, vec![egui::Event::PointerMoved(at), event(true)]);
+            let _ = paint(e, vec![event(false)]);
+        };
+        for button in ["試験形式のコピーを保存", "通常形式のコピーを保存"] {
+            for invalid in ["CoM¹.archive.morph", "試作?.morph"] {
+                editor.filename = invalid.into();
+                click(&mut editor, &mut paint, button);
+                assert!(
+                    fs::read_dir(&dir.0).unwrap().count() == 1 && editor.last_copy.is_none(),
+                    "nonportable filename published by {button}: {:?}",
+                    editor.last_copy
+                );
+                assert!(editor.notice.contains("Windows") && editor.notice.contains("別の名前"));
+            }
+        }
+        editor.filename = "試作―ｃｏｍ１.morph".into();
+        click(&mut editor, &mut paint, "試験形式のコピーを保存");
+        let tagged = dir.0.join("試作―ｃｏｍ１.morph");
+        assert!(PortProject::load_tagged(&tagged).is_ok());
+        editor.filename = "図面・COM10.v2.morph".into();
+        click(&mut editor, &mut paint, "通常形式のコピーを保存");
+        assert!(nodes::persistence::load(&dir.0.join("図面・COM10.v2.morph")).is_ok());
+        assert_eq!(fs::read(&original).unwrap(), bytes);
+        assert_eq!(editor.session.encoded(), bytes);
+        assert!(!editor.session.can_undo());
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
     }
 }
