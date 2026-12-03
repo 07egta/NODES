@@ -2609,7 +2609,6 @@ mod shortcut_tests {
     }
 }
 
-
 #[cfg(test)]
 mod certified_disjoint_boxes {
     use super::*;
@@ -2622,10 +2621,10 @@ mod certified_disjoint_boxes {
             };
             (box_at(x), box_at(x + 10. + gap))
         };
-        let origin = pair(0., 3./32.);
-        let far = pair(2_f64.powi(40), 3./32.);
-        let far_clear = pair(2_f64.powi(40), 1./8.);
-        for ((a,b), expected) in [(origin, true), (far, false), (far_clear, true)] {
+        let origin = pair(0., 3. / 32.);
+        let far = pair(2_f64.powi(40), 3. / 32.);
+        let far_clear = pair(2_f64.powi(40), 1. / 8.);
+        for ((a, b), expected) in [(origin, true), (far, false), (far_clear, true)] {
             assert!(built_box_bounds(&a).is_some() && built_box_bounds(&b).is_some());
             assert_eq!(built_boxes_clearly_apart(&a, &b), expected);
             assert_eq!(built_boxes_clearly_apart(&b, &a), expected);
