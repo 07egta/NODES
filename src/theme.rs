@@ -2,6 +2,7 @@ use eframe::egui::{
     self, Color32, FontData, FontDefinitions, FontFamily, FontId, RichText, Stroke, TextStyle,
     Visuals,
 };
+#[cfg(not(test))]
 use std::sync::atomic::{AtomicU8, Ordering};
 
 // Light-theme values. Files that do not read the mode (and the light branch of the
@@ -73,13 +74,28 @@ impl Mode {
     }
 }
 
+#[cfg(not(test))]
 static MODE: AtomicU8 = AtomicU8::new(0);
 
+// Test fixtures create independent egui contexts on parallel harness threads.
+// Their selected palette must not leak into another fixture's token lookups.
+#[cfg(test)]
+thread_local! {
+    static MODE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
 pub fn set_mode(mode: Mode) {
+    #[cfg(not(test))]
     MODE.store(mode.code(), Ordering::Relaxed);
+    #[cfg(test)]
+    MODE.set(mode.code());
 }
 pub fn mode() -> Mode {
-    match MODE.load(Ordering::Relaxed) {
+    #[cfg(not(test))]
+    let code = MODE.load(Ordering::Relaxed);
+    #[cfg(test)]
+    let code = MODE.get();
+    match code {
         1 => Mode::Dark,
         2 => Mode::Light,
         3 => Mode::Oled,
@@ -564,6 +580,32 @@ mod tests {
         let a = luminance(foreground);
         let b = luminance(background);
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn simultaneous_egui_fixtures_keep_their_own_palette() {
+        use std::sync::Barrier;
+
+        let melt_configured = Barrier::new(2);
+        let dark_configured = Barrier::new(2);
+        std::thread::scope(|scope| {
+            let melt = scope.spawn(|| {
+                let ctx = egui::Context::default();
+                configure(&ctx, Mode::Melt);
+                melt_configured.wait();
+                dark_configured.wait();
+                (mode(), muted())
+            });
+            let dark = scope.spawn(|| {
+                let ctx = egui::Context::default();
+                melt_configured.wait();
+                configure(&ctx, Mode::Dark);
+                dark_configured.wait();
+                (mode(), muted())
+            });
+            assert_eq!(dark.join().unwrap(), (Mode::Dark, c(140, 158, 160)));
+            assert_eq!(melt.join().unwrap(), (Mode::Melt, MELT_DIM));
+        });
     }
 
     #[test]
