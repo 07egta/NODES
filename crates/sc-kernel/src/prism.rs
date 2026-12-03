@@ -2376,6 +2376,14 @@ fn resolved_corner_cut(target: &Prism, tool: &Prism, cut: &Section, tol: f64) ->
 fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2]) -> Option<Result<Option<Body>>> {
     let size = a.size().max(b.size());
     let tol = (size * 1e-7).max(1e-9) * 10.0;
+    let trace = cfg!(debug_assertions)
+        && op == BoolOp::Intersect
+        && a.face_count() <= 8
+        && b.face_count() <= 8
+        && a.solid.vertex_iter().next().is_some_and(|v| from_p3(v.point()).len() > size * 64.);
+    if trace {
+        eprintln!("far-prism entry: faces=({},{}), free_form={}, size={size}, tol={tol}", a.face_count(), b.face_count(), FREE_FORM.with(|c| c.get()));
+    }
     // Candidate directions (each line once, pointing up).
     let dirs: Vec<Vec3> = directions(a, b)?.into_iter().map(|n| if n.dot(Vec3::new(1e-3, 1e-6, 1.0)) < 0.0 { -n } else { n }).collect();
     let centered = || {
@@ -2392,22 +2400,44 @@ fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2
             if !cardinal(plane.x) || !cardinal(plane.y) {
                 return None;
             }
-            let pa = prism_tagged(a, d, &plane, tol, ia)?;
-            let pb = prism_tagged(b, d, &plane, tol, ib)?;
+            let pa = prism_tagged(a, d, &plane, tol, ia);
+            let pb = prism_tagged(b, d, &plane, tol, ib);
+            if trace {
+                eprintln!("far-prism chart d={d:?} anchor={anchor:?} stock={} tool={}", pa.is_some(), pb.is_some());
+            }
+            let (pa, pb) = (pa?, pb?);
+            if trace {
+                eprintln!("far-prism through: target=({},{}) tool=({},{})", pa.lo, pa.hi, pb.lo, pb.hi);
+            }
             if !(pb.lo < pa.lo - 2. * tol && pb.hi > pa.hi + 2. * tol) {
                 return None;
             }
             let ([stock], [tool]) = (pa.section.regions.as_slice(), pb.section.regions.as_slice()) else { return None };
+            if trace {
+                eprintln!("far-prism profiles: stock={:?} tool={:?}", stock.outer.segs, tool.outer.segs);
+            }
             if stock.outer.segs.len() != 4 || tool.outer.segs.len() != 2 {
                 return None;
             }
-            let section = boolean2d_tagged(&pa.section, &pb.section, op, tol)?;
+            let section = boolean2d_tagged(&pa.section, &pb.section, op, tol);
+            if trace {
+                eprintln!("far-prism section count: {:?}", section.as_ref().map(|x| x.regions.len()));
+            }
+            let section = section?;
             let [overlap] = section.regions.as_slice() else { return None };
             let real_tool_arc = overlap.outer.segs.iter().enumerate().any(|(i, segment)| {
                 let tag = section.tag(0, 0, i);
                 matches!(segment, Seg2::Arc { sweep, .. } if sweep.abs() <= 0.01) && tag.operand == 1 && tag.free.is_none()
             });
-            if !real_tool_arc || !(1e-9..=1e-6).contains(&overlap.area()) || !resolved_corner_overlap(stock, tool, overlap, tol) {
+            let resolved = resolved_corner_overlap(stock, tool, overlap, tol);
+            if trace {
+                eprintln!("far-prism overlap: area={:.18e} arc={real_tool_arc} interior={resolved} segments={:?}", overlap.area(), overlap.outer.segs);
+                for i in 0..overlap.outer.segs.len() {
+                    let tag = section.tag(0, 0, i);
+                    eprintln!("far-prism tag {i}: operand={} free={}", tag.operand, tag.free.is_some());
+                }
+            }
+            if !real_tool_arc || !(1e-9..=1e-6).contains(&overlap.area()) || !resolved {
                 return None;
             }
             Some((d, plane, pa, pb, Some(section)))
@@ -2418,7 +2448,17 @@ fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2
     };
     let try_centered = || {
         let Some(pieces) = centered() else { return Ok(None) };
-        let Some(body) = build(pieces).transpose()?.flatten() else { return Ok(None) };
+        let attempt = build(pieces).transpose();
+        if trace {
+            match &attempt {
+                Ok(Some(Some(body))) => eprintln!("far-prism build: {} faces, history={} checked={} closed={} coarse-volume={:?}",
+                    body.face_count(), body.history().is_some(), body.history().is_some_and(|h| h.check(body, &[a, b]).is_ok()),
+                    crate::boolean_checked::has_closed_native_shells(body), body.volume_at(body.size() * 2e-3)),
+                Ok(_) => eprintln!("far-prism build: no body"),
+                Err(e) => eprintln!("far-prism build error: {e}"),
+            }
+        }
+        let Some(body) = attempt?.flatten() else { return Ok(None) };
         Ok((body.history().is_some_and(|h| h.check(&body, &[a, b]).is_ok()) && crate::boolean_checked::has_closed_native_shells(&body)).then_some(body))
     };
     if op == BoolOp::Intersect
