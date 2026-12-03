@@ -1815,10 +1815,12 @@ fn style(o: &mut Out, item: u64, c: [f32; 3], opacity: f32) -> u64 {
     let fasc = o.add_shared(format!("FILL_AREA_STYLE_COLOUR('',#{rgb})"));
     let fas = o.add_shared(format!("FILL_AREA_STYLE('',(#{fasc}))"));
     let ssfa = o.add_shared(format!("SURFACE_STYLE_FILL_AREA(#{fas})"));
-    // See-through looks add a transparency (1 = invisible) to the side style.
+    // Transparency is a rendering property, not an element of the side
+    // style itself. Keep the fill color for readers that ignore rendering.
     let sides = if opacity < 1.0 {
         let tr = o.add_shared(format!("SURFACE_STYLE_TRANSPARENT({})", real((1.0 - opacity as f64).clamp(0.0, 1.0))));
-        format!("#{ssfa},#{tr}")
+        let rendering = o.add_shared(format!("SURFACE_STYLE_RENDERING_WITH_PROPERTIES(.CONSTANT_SHADING.,#{rgb},(#{tr}))"));
+        format!("#{ssfa},#{rendering}")
     } else {
         format!("#{ssfa}")
     };
