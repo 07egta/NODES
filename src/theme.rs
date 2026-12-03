@@ -641,16 +641,35 @@ pub fn paint_hover_label(painter: &egui::Painter, at: egui::Pos2, text: &str) {
     let clip = painter.clip_rect().shrink(2.0);
     let padding = egui::vec2(4.0, 3.0);
     let size = galley.size() + 2.0 * padding;
-    if clip.width() < size.x || clip.height() < size.y {
-        return;
-    }
     let anchor = at + egui::vec2(12.0, -16.0);
-    let origin = egui::pos2(
-        anchor.x.clamp(clip.min.x, clip.max.x - size.x),
-        anchor.y.clamp(clip.min.y, clip.max.y - size.y),
-    );
+    let Some(origin) = hover_label_origin(clip, anchor, size) else {
+        return;
+    };
     painter.rect_filled(egui::Rect::from_min_size(origin, size), 4, panel_bg());
     painter.galley(origin + padding, galley, color);
+}
+
+fn hover_label_origin(clip: egui::Rect, at: egui::Pos2, size: egui::Vec2) -> Option<egui::Pos2> {
+    // Comparing widths can round differently from max - size. Check the
+    // actual clamp bounds so even an almost fitting fractional clip is safe.
+    let max = clip.max - size;
+    (clip.min.is_finite()
+        && max.is_finite()
+        && at.is_finite()
+        && clip.min.x <= max.x
+        && clip.min.y <= max.y)
+        .then(|| egui::pos2(at.x.clamp(clip.min.x, max.x), at.y.clamp(clip.min.y, max.y)))
+}
+
+#[cfg(test)]
+#[test]
+fn fractional_hover_label_fit_never_inverts_clamp_bounds() {
+    let clip = egui::Rect::from_min_max(egui::pos2(0.02, 0.), egui::pos2(68.3, 30.)).shrink(2.);
+    let almost = egui::vec2(clip.width(), 8.);
+    assert!(clip.max.x - almost.x < clip.min.x);
+    assert_eq!(hover_label_origin(clip, clip.min, almost), None);
+    let fits = egui::vec2(20., 8.);
+    assert_eq!(hover_label_origin(clip, clip.min, fits), Some(clip.min));
 }
 
 #[cfg(test)]
