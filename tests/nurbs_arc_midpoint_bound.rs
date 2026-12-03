@@ -1,10 +1,11 @@
 //! Product acceptance: a weighted apparent convergence cannot publish a bad arc.
 use serde_json::{Value as Json, json};
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::{fs, io};
 
 const PROJECT: &[u8] = include_bytes!("fixtures/weighted-quadratic-arc-turn.morph");
 const WEIGHT: u64 = 5;
@@ -24,14 +25,30 @@ const CERTIFIED_RESULT_ABS_MM: f64 = 1e-7;
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let path = std::env::temp_dir().join(format!(
-            "nodes-arc-bound-{}-{}",
-            std::process::id(),
-            time.as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self::create_under(&std::env::temp_dir(), time.as_nanos(), &NEXT).unwrap()
+    }
+
+    fn create_under(parent: &Path, tick: u128, sequence: &AtomicU64) -> io::Result<Self> {
+        // Parallel tests in the same process can share a clock tick on Windows.
+        // A counter separates them; exclusive create also protects stale dirs.
+        for _ in 0..64 {
+            let nonce = sequence.fetch_add(1, Ordering::Relaxed);
+            let path = parent.join(format!(
+                "nodes-arc-bound-{}-{tick}-{nonce}",
+                std::process::id()
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not reserve a unique arc test directory",
+        ))
     }
     fn save(&self, name: &str, bytes: &[u8]) -> PathBuf {
         let path = self.0.join(name);
@@ -78,6 +95,32 @@ fn assert_axis_point(report: &Json, id: u64, x: f64, tolerance: f64) {
         (actual - x).abs() <= tolerance,
         "node {id}: {actual} vs {x}"
     );
+}
+
+#[test]
+fn concurrent_scratch_folders_do_not_share_a_clock_tick_or_reuse_an_existing_path() {
+    let parent = Scratch::new();
+    let tick = 42;
+    let occupied = Scratch::create_under(&parent.0, tick, &AtomicU64::new(0)).unwrap();
+    let keep = occupied.save("retained", b"preserve this directory");
+    let counter = AtomicU64::new(0);
+    let work = std::thread::scope(|scope| {
+        let jobs: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| Scratch::create_under(&parent.0, tick, &counter).unwrap()))
+            .collect();
+        jobs.into_iter()
+            .map(|job| job.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let distinct: BTreeSet<_> = work.iter().map(|dir| &dir.0).collect();
+    assert_eq!(distinct.len(), 8);
+    assert!(!distinct.contains(&occupied.0));
+    for dir in &work {
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+    drop(work);
+    assert_eq!(fs::read(&keep).unwrap(), b"preserve this directory");
+    assert_eq!(fs::read_dir(&parent.0).unwrap().count(), 1);
 }
 
 #[test]

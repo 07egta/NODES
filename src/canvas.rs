@@ -23,6 +23,17 @@ pub const GRID: f32 = 24.0;
 /// How many numeric inputs of a card are drawn as sliders.
 const CARD_SLIDERS: usize = 3;
 
+const EXTRACT_POINT_COORDINATES: &str = "X・Y・Z 座標を取り出す";
+const POINT_COORDINATE_NAMES: [&str; 3] = ["X 座標", "Y 座標", "Z 座標"];
+
+#[derive(Clone, Copy)]
+pub(crate) struct CoordinateIntent {
+    pub(crate) source: NodeId,
+    epoch: u64,
+    requires_selection: bool,
+    pub(crate) keyboard: bool,
+}
+
 #[derive(Default)]
 pub struct GraphCanvas {
     pub selected: BTreeSet<NodeId>,
@@ -56,6 +67,8 @@ pub struct GraphCanvas {
     wire_menu: Option<Id>,
     /// A replacement project may reuse node IDs and port names.
     wire_menu_epoch: u64,
+    keyboard_output_popup: Option<(NodeId, u64, Id)>,
+    keyboard_coordinate_focus: Option<Id>,
 }
 
 #[derive(Default)]
@@ -200,6 +213,7 @@ pub struct CanvasOutcome {
     pub drop_wire: Option<(NodeId, [f32; 2])>,
     /// 「作品例を開く」 on the empty canvas.
     pub open_templates: bool,
+    pub(crate) coordinates: Option<CoordinateIntent>,
 }
 
 /// Screen rectangle of a group: the union of its live members plus a label band.
@@ -480,6 +494,74 @@ fn insert_reroute(
     Ok(id)
 }
 
+/// Add three ordinary PointComponent cards as one graph edit. This deliberately
+/// keeps v1 wire/source IDs intact instead of creating virtual secondary ports.
+fn insert_point_coordinates(graph: &mut Graph, from: NodeId) -> Result<[NodeId; 3], String> {
+    let source = graph
+        .node(from)
+        .filter(|node| !node.off && node.kind.spec().output == DataType::Point)
+        .ok_or("点を出力するノードが見つかりません。")?;
+    let spec = NodeKind::PointComponent.spec();
+    let size = egui::vec2(WIDTH, HEADER + ROW * spec.inputs.len() as f32 + 27.);
+    let gap = GRID;
+    let step = size.y + gap;
+    let source_pos: Pos2 = source.position.into();
+    let source_width = node_size(source).x;
+    let card_bounds: Vec<_> = graph
+        .nodes
+        .iter()
+        .map(|node| Rect::from_min_size(node.position.into(), node_size(node)))
+        .collect();
+    // Prefer the normal left-to-right data flow. In a crowded graph or near
+    // the coordinate limit, try nearby columns on either side without moving
+    // or hiding the existing cards.
+    let positions: [[f32; 2]; 3] = (0..6)
+        .flat_map(|column| {
+            let advance = column as f32 * (size.x + gap);
+            [
+                source_pos.x + source_width + gap + advance,
+                source_pos.x - size.x - gap - advance,
+            ]
+        })
+        .flat_map(|x| {
+            [0., 1., -1., 2., -2., 3., -3.].map(move |offset| {
+                std::array::from_fn(|i| [x, source_pos.y + (i as f32 + offset - 1.) * step])
+            })
+        })
+        .find(|positions| {
+            positions.iter().all(|pos| {
+                pos.iter().all(|value| value.abs() <= 1e6)
+                    && !card_bounds.iter().any(|bounds| {
+                        bounds.intersects(Rect::from_min_size((*pos).into(), size).expand(8.))
+                    })
+            })
+        })
+        .ok_or("周囲に座標ノードを置く場所がありません。")?;
+
+    let original_len = graph.nodes.len();
+    let original_next_id = graph.next_id;
+    let result = (|| {
+        let mut ids = [0; 3];
+        for (axis, position) in positions.into_iter().enumerate() {
+            let id = graph.add(NodeKind::PointComponent, position)?;
+            if let Some(node) = graph.nodes.last_mut() {
+                node.name = POINT_COORDINATE_NAMES[axis].into();
+                node.params.insert("axis".into(), axis as f64);
+            }
+            graph.connect(from, id, "point")?;
+            ids[axis] = id;
+        }
+        Ok(ids)
+    })();
+    if result.is_err() {
+        // Only the newly appended cards were connected. Do not consume IDs or
+        // leave a partial set behind if a limit or graph invariant is hit.
+        graph.nodes.truncate(original_len);
+        graph.next_id = original_next_id;
+    }
+    result
+}
+
 impl GraphCanvas {
     /// Discard gestures that refer to a previous graph snapshot.
     pub fn restore_graph(&mut self, graph: &nodes::model::Graph) {
@@ -547,6 +629,72 @@ impl GraphCanvas {
             (project.pan, project.zoom) = fit_transform(bounds, rect);
         }
     }
+    /// Move the canvas only when an inserted coordinate card would be clipped.
+    /// Prefer preserving scale and changing each pan axis by the minimum needed.
+    pub(crate) fn reveal_coordinates(
+        &self,
+        project: &mut Project,
+        source: NodeId,
+        ids: [NodeId; 3],
+    ) {
+        let Some(rect) = self.last_rect else { return };
+        let visible = rect.shrink2(egui::vec2(24., 32.));
+        if !visible.is_positive() {
+            return;
+        }
+        let mut bounds = Rect::NOTHING;
+        for id in [source, ids[0], ids[1], ids[2]] {
+            let Some(node) = project.graph.node(id) else {
+                return;
+            };
+            bounds = bounds.union(Rect::from_min_size(node.position.into(), node_size(node)));
+        }
+        let at = to_screen(
+            [bounds.min.x, bounds.min.y],
+            rect,
+            project.pan,
+            project.zoom,
+        );
+        let scaled = bounds.size() * project.zoom;
+        // A comfortable framing margin is only for corrections. Leave an
+        // already visible group exactly where the person placed it.
+        if rect
+            .shrink(8.)
+            .contains_rect(Rect::from_min_size(at, scaled))
+        {
+            return;
+        }
+        if scaled.x <= visible.width() && scaled.y <= visible.height() {
+            let mut min = visible.min - rect.min - bounds.min.to_vec2() * project.zoom;
+            let mut max = visible.max - rect.min - bounds.max.to_vec2() * project.zoom;
+            // Algebraically min <= max; guard cancellation on distant coordinates.
+            (min.x, max.x) = (min.x.min(max.x), min.x.max(max.x));
+            (min.y, max.y) = (min.y.min(max.y), min.y.max(max.y));
+            project.pan = [
+                project.pan[0].clamp(min.x, max.x).clamp(-1.0e7, 1.0e7),
+                project.pan[1].clamp(min.y, max.y).clamp(-1.0e7, 1.0e7),
+            ];
+        } else {
+            (project.pan, project.zoom) = fit_transform(bounds, rect);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn assert_coordinates_in_view(&self, project: &Project, ids: [NodeId; 4]) {
+        let rect = self.last_rect.unwrap();
+        for id in ids {
+            let node = project.graph.node(id).unwrap();
+            let card = Rect::from_min_size(
+                to_screen(node.position, rect, project.pan, project.zoom),
+                node_size(node) * project.zoom,
+            );
+            assert!(
+                rect.shrink(6.).contains_rect(card),
+                "{card:?} outside {rect:?}"
+            );
+        }
+    }
+
     pub fn auto_arrange(&mut self, p: &mut Project) {
         let Ok(order) = p.graph.topological_order() else {
             return;
@@ -742,7 +890,65 @@ impl GraphCanvas {
         evaluation: Option<&Evaluation>,
         stale: bool,
     ) -> CanvasOutcome {
+        self.show_with_coordinate_keys(ui, p, evaluation, stale, false)
+    }
+
+    pub(crate) fn close_coordinate_keyboard_popup(&mut self, ctx: &egui::Context) {
+        if let Some((_, _, popup)) = self.keyboard_output_popup.take() {
+            egui::Popup::close_id(ctx, popup);
+        }
+        if let Some(focus) = self.keyboard_coordinate_focus.take() {
+            ctx.memory_mut(|m| m.surrender_focus(focus));
+        }
+    }
+
+    pub(crate) fn commit_coordinates(
+        &mut self,
+        graph: &mut Graph,
+        action: CoordinateIntent,
+    ) -> Result<Option<[NodeId; 3]>, String> {
+        if action.epoch != self.wire_menu_epoch
+            || graph
+                .node(action.source)
+                .is_none_or(|n| n.off || n.kind.spec().output != DataType::Point)
+            || (action.requires_selection
+                && (self.selected.len() != 1 || !self.selected.contains(&action.source)))
+        {
+            return Ok(None);
+        }
+        insert_point_coordinates(graph, action.source).map(Some)
+    }
+
+    pub(crate) fn show_with_coordinate_keys(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &mut Project,
+        evaluation: Option<&Evaluation>,
+        stale: bool,
+        keyboard_allowed: bool,
+    ) -> CanvasOutcome {
         let mut out = CanvasOutcome::default();
+        let mut seen_keyboard_popup = false;
+        let keep_keyboard_menu = keyboard_allowed
+            && self.connecting.is_none()
+            && self.dragging.is_none()
+            && self.box_start.is_none()
+            && ui.input(|i| {
+                i.raw.focused
+                    && !i.key_pressed(egui::Key::Escape)
+                    && !i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)))
+            });
+        let keyboard_idle =
+            keep_keyboard_menu && ui.input(|i| !i.pointer.any_down() && !i.pointer.any_pressed());
+        if let Some((source, epoch, _)) = self.keyboard_output_popup
+            && (!keep_keyboard_menu
+                || epoch != self.wire_menu_epoch
+                || self.selected.len() != 1
+                || !self.selected.contains(&source)
+                || p.graph.node(source).is_none_or(|n| n.off))
+        {
+            self.close_coordinate_keyboard_popup(ui.ctx());
+        }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.node_indices.update(&p.graph.nodes);
         self.last_rect = Some(rect);
@@ -1733,7 +1939,7 @@ impl GraphCanvas {
             }
             let or = ui.interact(
                 Rect::from_center_size(op, egui::vec2(24., 24.) * p.zoom),
-                Id::new(("out", n.id)),
+                Id::new(("out", self.wire_menu_epoch, n.id)),
                 Sense::click_and_drag(),
             );
             if !over_map
@@ -1752,11 +1958,74 @@ impl GraphCanvas {
             }
             // A menu may extend over the map. Keep its popup responsive,
             // but let the minimap retain precedence when opening a new menu.
-            if !over_map || or.context_menu_opened() {
-                or.context_menu(|ui| {
+            let point_output = !n.off && n.kind.spec().output == DataType::Point;
+            let socket_visible = or.interact_rect.intersect(rect).is_positive()
+                && !map_rect.is_some_and(|r| r.intersects(or.interact_rect));
+            let popup_id = egui::Popup::default_response_id(&or);
+            let popup_key = (n.id, self.wire_menu_epoch, popup_id);
+            let key_open = keyboard_idle
+                && point_output
+                && socket_visible
+                && !pan_active
+                && self.selected.len() == 1
+                && self.selected.contains(&n.id)
+                && ui.memory(|m| m.focused().is_none_or(|f| f == or.id))
+                && !egui::Popup::is_any_open(ui.ctx())
+                && ui.input_mut(|input| {
+                    let at = input.events.iter().position(|e| {
+                        matches!(e, egui::Event::Key {
+                        key: egui::Key::F10, pressed: true, repeat: false, modifiers, ..
+                    } if *modifiers == egui::Modifiers::SHIFT)
+                    });
+                    at.is_some_and(|at| {
+                        input.events.remove(at);
+                        true
+                    })
+                });
+            if or.secondary_clicked() && self.keyboard_output_popup == Some(popup_key) {
+                self.close_coordinate_keyboard_popup(ui.ctx());
+            }
+            if key_open {
+                self.keyboard_output_popup = Some(popup_key);
+            }
+            let mut from_keyboard = self.keyboard_output_popup == Some(popup_key);
+            if from_keyboard && (!socket_visible || !point_output) {
+                self.close_coordinate_keyboard_popup(ui.ctx());
+                from_keyboard = false;
+            }
+            if from_keyboard {
+                seen_keyboard_popup = true;
+            }
+            if key_open || !over_map || or.context_menu_opened() {
+                let mut popup = egui::Popup::context_menu(&or);
+                if from_keyboard {
+                    popup = popup.anchor(&or).open_memory(if key_open {
+                        Some(egui::SetOpenCommand::Bool(true))
+                    } else {
+                        None
+                    });
+                }
+                popup.show(|ui| {
                     if ui.button("値のプローブを固定").clicked() {
                         self.probe_source = Some(n.id);
                         ui.close();
+                    }
+                    if point_output {
+                        let button = ui.button(EXTRACT_POINT_COORDINATES);
+                        if key_open {
+                            self.keyboard_coordinate_focus = Some(button.id);
+                            button.request_focus();
+                        }
+                        if button.clicked() {
+                            out.coordinates = Some(CoordinateIntent {
+                                source: n.id,
+                                epoch: self.wire_menu_epoch,
+                                requires_selection: from_keyboard,
+                                keyboard: from_keyboard
+                                    && !button.clicked_by(egui::PointerButton::Primary),
+                            });
+                            ui.close();
+                        }
                     }
                     if fanout > 0
                         && ui
@@ -1767,6 +2036,9 @@ impl GraphCanvas {
                         ui.close();
                     }
                 });
+                if from_keyboard && !or.context_menu_opened() {
+                    self.close_coordinate_keyboard_popup(ui.ctx());
+                }
             }
             or.on_hover_ui(|ui| {
                 ui.label(format!(
@@ -1776,7 +2048,14 @@ impl GraphCanvas {
                 ));
                 ui.label(format!("接続先: {fanout} 本"));
                 show_probe_result(ui, evaluation, stale, n.id);
-                ui.label(theme::small("右クリックでプローブを固定"));
+                if point_output {
+                    ui.label(theme::small("右クリックで座標メニュー"));
+                    if self.selected.len() == 1 && self.selected.contains(&n.id) {
+                        ui.label(theme::small("Shift+F10 でも開けます"));
+                    }
+                } else {
+                    ui.label(theme::small("右クリックでプローブを固定"));
+                }
             });
             let text = if stale {
                 "更新中".to_owned()
@@ -2022,6 +2301,9 @@ impl GraphCanvas {
             } else {
                 self.probe_source = None;
             }
+        }
+        if !seen_keyboard_popup {
+            self.close_coordinate_keyboard_popup(ui.ctx());
         }
         out
     }
@@ -4365,5 +4647,30 @@ mod output_port_menu_tests {
         let final_frame = frame(&ctx, &mut canvas, &mut project, vec![]);
         assert!(find_text(&final_frame, "値のプローブを固定").is_none());
         assert!(canvas.probe_source.is_none());
+    }
+}
+
+#[cfg(test)]
+mod coordinates_camera_tests {
+    use super::*;
+
+    #[test]
+    fn already_visible_coordinates_do_not_change_the_camera() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Point, [60., 150.]).unwrap();
+        let ids = insert_point_coordinates(&mut graph, source).unwrap();
+        let mut project = Project::new("point", graph);
+        project.pan = [12., 15.];
+        project.zoom = 0.8;
+        let canvas = GraphCanvas {
+            last_rect: Some(Rect::from_min_size(
+                egui::pos2(100., 100.),
+                egui::vec2(930., 700.),
+            )),
+            ..Default::default()
+        };
+        canvas.reveal_coordinates(&mut project, source, ids);
+        canvas.assert_coordinates_in_view(&project, [source, ids[0], ids[1], ids[2]]);
+        assert_eq!((project.pan, project.zoom), ([12., 15.], 0.8));
     }
 }

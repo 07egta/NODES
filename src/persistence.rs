@@ -519,19 +519,25 @@ impl History {
     }
 
     pub fn undo(&mut self, project: &mut Project) -> bool {
-        let Some(previous) = self.undo.pop() else {
-            return false;
-        };
+        self.undo_replacing(project).is_some()
+    }
+
+    /// Returns the replaced project from the redo stack without cloning it.
+    pub fn undo_replacing(&mut self, project: &mut Project) -> Option<&Project> {
+        let previous = self.undo.pop()?;
         self.redo.push(std::mem::replace(project, previous));
-        true
+        self.redo.last()
     }
 
     pub fn redo(&mut self, project: &mut Project) -> bool {
-        let Some(next) = self.redo.pop() else {
-            return false;
-        };
+        self.redo_replacing(project).is_some()
+    }
+
+    /// Returns the replaced project from the undo stack without cloning it.
+    pub fn redo_replacing(&mut self, project: &mut Project) -> Option<&Project> {
+        let next = self.redo.pop()?;
         self.undo.push(std::mem::replace(project, next));
-        true
+        self.undo.last()
     }
 
     pub fn can_undo(&self) -> bool {

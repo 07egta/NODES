@@ -244,7 +244,7 @@ fn context_units(ex: &Exchange, ctx: Option<u64>, cache: &mut HashMap<u64, Units
 }
 
 /// Items and context of a representation entity.
-fn representation(e: &Entity) -> Option<(Vec<u64>, Option<u64>)> {
+fn representation_params(e: &Entity) -> Option<&[Param]> {
     let p = if e.is_complex() {
         e.record("REPRESENTATION")
             .or_else(|| e.records.iter().find(|r| r.name.ends_with("REPRESENTATION") && r.params.len() >= 3).map(|r| r.params.as_slice()))?
@@ -253,6 +253,11 @@ fn representation(e: &Entity) -> Option<(Vec<u64>, Option<u64>)> {
     } else {
         return None;
     };
+    Some(p)
+}
+
+fn representation(e: &Entity) -> Option<(Vec<u64>, Option<u64>)> {
+    let p = representation_params(e)?;
     let items = p.get(1)?.as_list()?.iter().filter_map(Param::as_ref_id).collect();
     Some((items, p.get(2).and_then(Param::as_ref_id)))
 }
@@ -399,11 +404,31 @@ impl Reader {
         ids.sort();
         for &id in ids {
             let Some(e) = ex.get(id) else { continue };
-            if let Some(r) = representation(e) {
+            // Record malformed whole lists too: representation() would
+            // otherwise silently omit that part before the strict reader sees it.
+            let is_shape = e.records.iter().any(|record| {
+                record.name.ends_with("SHAPE_REPRESENTATION")
+                    // This name is a relationship, not a shape item container.
+                    && record.name != "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION"
+            });
+            let rep = representation(e);
+            if is_shape && unsupported_items < 16 {
+                let list = representation_params(e).and_then(|p| p.get(1)).and_then(Param::as_list);
+                let warning = match (list, &rep) {
+                    (None, _) => Some("invalid or missing shape item list"),
+                    (Some(list), Some((items, _))) if list.len() != items.len() => Some("shape list contains a non-reference item"),
+                    _ => None,
+                };
+                if let Some(warning) = warning {
+                    unsupported_items += 1;
+                    self.warn(format!("representation #{id}: {warning}"));
+                }
+            }
+            if let Some(r) = rep {
                 // Only inspect shape representations, not presentation/style representations.
                 // A valid solid alongside a wireframe or another unsupported shape must not
                 // silently make the entire import appear complete.
-                if e.records.iter().any(|record| record.name.ends_with("SHAPE_REPRESENTATION")) {
+                if is_shape {
                     for item in &r.0 {
                         let kind = ex.get(*item).map(|entity| entity.name());
                         if !matches!(
@@ -866,7 +891,7 @@ impl Reader {
                         for f in &failed {
                             self.warn(format!("{label}: {f}"));
                         }
-                        if !part.closed {
+                        if !part.closed && !part.intentional_open {
                             self.warn(format!("{label}: imported as an open body (the shell is not closed)"));
                         }
                     }
