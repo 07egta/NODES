@@ -71,7 +71,9 @@ fn check_binary_stl(stl: &[u8], expected_triangles: u64, native_volume: f64) {
     assert_eq!(stl.len(), 84 + 50 * count as usize);
     let mut edges = HashMap::<([u32; 3], [u32; 3]), u32>::new();
     let mut volume = 0.;
-    for triangle in stl[84..].chunks_exact(50) {
+    let (records, remainder) = stl[84..].as_chunks::<50>();
+    assert!(remainder.is_empty());
+    for triangle in records {
         let p: [[u32; 3]; 3] = std::array::from_fn(|i| {
             std::array::from_fn(|j| {
                 let offset = 12 + 12 * i + 4 * j;
