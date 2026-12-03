@@ -223,9 +223,9 @@ fn check(action: Action) {
             .assert_coordinates_in_view(&app.project, [point, 2, 3, 4]);
     }
     let next = app.project.graph.clone();
-    app.undo();
+    app.undo(&ctx);
     assert_eq!(app.project.graph, graph);
-    app.redo();
+    app.redo(&ctx);
     assert_eq!(app.project.graph, next);
 }
 

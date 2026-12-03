@@ -716,7 +716,15 @@ impl NodesApp {
             }
         }
     }
+    fn apply_departing_gcode_drafts(&mut self, ctx: &egui::Context) {
+        if crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph) {
+            self.dirty = true;
+            self.queue_compute();
+        }
+    }
+
     fn request(&mut self, action: PendingAction, ctx: &egui::Context) {
+        self.apply_departing_gcode_drafts(ctx);
         if self.dirty {
             self.confirm_action = Some(action);
         } else {
@@ -741,6 +749,7 @@ impl NodesApp {
             }
         };
         if let Some((project, path)) = new {
+            crate::gcode_ui::script_project_changed(ctx);
             self.project = project;
             self.stl_export.project_changed();
             self.tutorial.project_changed();
@@ -1564,8 +1573,9 @@ impl NodesApp {
             self.notify(e, true);
         }
     }
-    fn undo(&mut self) {
-        if self.history.undo(&mut self.project) {
+    fn undo(&mut self, ctx: &egui::Context) {
+        if let Some(replaced) = self.history.undo_replacing(&mut self.project) {
+            crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
             self.suppress_history = true;
             self.dirty = true;
             self.queue_compute();
@@ -1574,8 +1584,9 @@ impl NodesApp {
             self.cage_edit = Default::default();
         }
     }
-    fn redo(&mut self) {
-        if self.history.redo(&mut self.project) {
+    fn redo(&mut self, ctx: &egui::Context) {
+        if let Some(replaced) = self.history.redo_replacing(&mut self.project) {
+            crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
             self.suppress_history = true;
             self.dirty = true;
             self.queue_compute();
@@ -1613,12 +1624,12 @@ impl NodesApp {
                     egui::Key::Z,
                 )
             }) {
-                self.redo();
+                self.redo(ctx);
             } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
-                self.undo();
+                self.undo(ctx);
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)) {
-                self.redo();
+                self.redo(ctx);
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D)) {
                 self.duplicate_selected();
@@ -1869,7 +1880,7 @@ impl NodesApp {
                                 )
                                 .clicked()
                             {
-                                self.undo();
+                                self.undo(ctx);
                                 ui.close();
                             }
                             if ui
@@ -1879,7 +1890,7 @@ impl NodesApp {
                                 )
                                 .clicked()
                             {
-                                self.redo();
+                                self.redo(ctx);
                                 ui.close();
                             }
                             ui.separator();
@@ -3177,14 +3188,14 @@ impl NodesApp {
                                 .on_hover_text("元に戻す · Ctrl+Z")
                                 .clicked()
                             {
-                                self.undo();
+                                self.undo(ctx);
                             }
                             if ui
                                 .add_enabled(self.history.can_redo(), egui::Button::new("↪"))
                                 .on_hover_text("やり直す · Ctrl+Y")
                                 .clicked()
                             {
-                                self.redo();
+                                self.redo(ctx);
                             }
                             if ui
                                 .small_button("全体")
@@ -3894,6 +3905,7 @@ impl NodesApp {
         } else if let Some(path) = selected {
             match persistence::load(&path) {
                 Ok(recovery) => {
+                    crate::gcode_ui::script_project_changed(ctx);
                     self.project = recovery;
                     self.file_path = None;
                     self.stl_export.project_changed();
@@ -4190,9 +4202,12 @@ impl eframe::App for NodesApp {
                 });
             ctx.request_repaint_after(Duration::from_millis(200));
         }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.dirty {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.confirm_action = Some(PendingAction::Exit);
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            self.apply_departing_gcode_drafts(ctx);
+            if self.dirty {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.confirm_action = Some(PendingAction::Exit);
+            }
         }
         self.save_recovery();
         if self.dirty {
