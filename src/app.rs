@@ -340,6 +340,7 @@ impl NodesApp {
         let settings = ui_polish::SettingsSnapshot::load();
         let theme_mode = ui_polish::load_theme_from(&settings);
         ui_polish::set_nav_preset(ui_polish::load_nav_preset(&settings));
+        ui_polish::set_hover_labels(ui_polish::load_hover_labels(&settings));
         theme::configure(&cc.egui_ctx, theme_mode);
         let ui_scale = if screenshot.is_some() {
             1.
@@ -1951,6 +1952,17 @@ impl NodesApp {
                             ui.separator();
                             ui.checkbox(&mut self.focus_mode, "ノード編集に集中")
                                 .on_hover_text("一時的に棚・ライブラリ・3Dを隠す。解除すると元の配置へ");
+                            let mut hover_labels = ui_polish::hover_labels_enabled();
+                            if ui
+                                .checkbox(&mut hover_labels, "カーソル下の種類を表示")
+                                .on_hover_text("3Dの点・曲線や経路・面と、ノードやポートの種類を表示")
+                                .changed()
+                            {
+                                ui_polish::set_hover_labels(hover_labels);
+                                if let Err(error) = ui_polish::save_hover_labels(hover_labels) {
+                                    self.notify(error, true);
+                                }
+                            }
                             ui.add_enabled_ui(!self.focus_mode, |ui| {
                                 ui.checkbox(&mut self.show_library, "ノードライブラリ");
                                 ui.checkbox(&mut self.show_workspace, "3D と設定");
