@@ -787,7 +787,7 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
             let c = curve(a, 0)?;
             let g = geometry(c)?;
             match k {
-                CurveLength => Value::Number(g.length_table(cancel)?.total()),
+                CurveLength => Value::Number(g.length_value(cancel)?),
                 CurveEvaluate => Value::Point(g.point(num(a, 1)?)?),
                 CurveEvaluateLength | CurveMiddle => {
                     let tab = g.length_table(cancel)?;
