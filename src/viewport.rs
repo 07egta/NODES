@@ -915,8 +915,6 @@ impl Viewport {
                     warn,
                 )
             };
-        // Prioritize a useful number (or a refusal) when only one line fits.
-        row(&mass, mass_color);
         let bed = self.bed_plan();
         // An out-of-bed warning should survive restricted height and width
         // before informational rows. This only describes the preview mesh.
@@ -933,10 +931,12 @@ impl Viewport {
                     format!("表示メッシュは造形台の範囲外: {axes}"),
                     format!("表示メッシュは台外: {axes}"),
                     "表示メッシュは台外".into(),
+                    "表示は台外".into(),
                 ],
                 warn,
             );
         }
+        row(&mass, mass_color);
         if report.skipped_values > 0 {
             row(
                 &[
@@ -2246,6 +2246,71 @@ mod rendering_tests {
                     "{lines:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn out_of_bed_warning_beats_mass_when_only_one_line_fits() {
+        let solid = nodes::kernel_bridge::box_solid(200., 10., 10., &|| false).unwrap();
+        let mut v = Viewport {
+            printer: Printer::BambuA1Mini,
+            ..Default::default()
+        };
+        v.ensure_scene(&[PreviewItem {
+            node_id: 1,
+            tree: Tree::single(Value::Brep(Arc::new(solid))),
+            selected: false,
+        }]);
+        assert!(!v.bed_plan().unwrap().fits);
+        for (width, height, reduced) in [
+            (160., 70., false),
+            (160., 94., true),
+            (320. / 3., 70., false),
+            (320. / 3., 94., true),
+        ] {
+            v.scene.reduced = reduced;
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height));
+            let mut input = egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(3.);
+            let out = ctx.run(input, |c| {
+                let painter = c
+                    .layer_painter(egui::LayerId::background())
+                    .with_clip_rect(rect);
+                v.paint_print_info(&painter, rect, true, Color32::WHITE, Color32::GRAY);
+            });
+            let lines: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|s| {
+                    if let Shape::Text(t) = &s.shape {
+                        assert!(
+                            rect.contains_rect(t.galley.mesh_bounds.translate(t.pos.to_vec2()))
+                        );
+                        Some(t.galley.text())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert!(
+                lines.iter().any(|label| label.contains("台外")),
+                "{width}x{height}: {lines:?}"
+            );
+            assert!(
+                !lines
+                    .iter()
+                    .any(|label| label.contains("概算") || label.contains("台内")),
+                "{lines:?}"
+            );
         }
     }
 
