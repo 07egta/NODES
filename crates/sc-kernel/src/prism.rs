@@ -197,6 +197,7 @@ pub fn extrude_planar_regions(plane: &Plane, regions: &[Region2], start: f64, en
 
 /// A prism: the plane of its bottom cap (normal along the walls), its height and section (its
 /// segments' tags alongside).
+#[derive(Clone)]
 struct Prism {
     lo: f64,
     hi: f64,
@@ -2419,26 +2420,31 @@ pub(crate) fn certified_far_corner_intersection(a: &Body, b: &Body, size: f64) -
             (expected.is_finite() && expected > 0.).then_some(((d, plane, pa, pb, Some(section)), expected))
         });
         let Some((pieces, expected)) = chosen else { return Ok(None) };
-        let Some(body) = build_simple_prism(a, b, op, [ia, ib], tol, pieces).transpose()?.flatten() else { return Ok(None) };
-        if !body.history().is_some_and(|h| h.check(&body, &[a, b]).is_ok()) || !crate::boolean_checked::has_closed_native_shells(&body) {
-            return Ok(None);
-        }
-        // Validate the analytic result using a positive, signed mass. If the
-        // tiny body is poorly resolved by world-space tessellation, use a
-        // translated measurement witness only. The original B-rep, world
-        // placement, and two-operand history remain the returned result.
+        // Keep the world-built result if verified; a local construction is
+        // a second, independently checked route, never a replacement by fiat.
         let agrees = |v: f64| v.is_finite() && v > 0. && (v - expected).abs() <= expected * 0.005;
-        let world = crate::measure_mass(&body).map(|m| m.volume);
-        if world.as_ref().is_ok_and(|v| agrees(*v)) {
-            return Ok(Some(body));
-        }
-        let local = crate::transform(&body, -anchor, Vec3::ZERO, Vec3::Z, 0.).and_then(|witness| {
-            if !crate::boolean_checked::has_closed_native_shells(&witness) {
-                return Err(crate::KernelError::Invalid("far-corner mass witness is not closed".into()));
+        let attempt = |pieces, place_after_sweep| {
+            let result = build_simple_prism(a, b, op, [ia, ib], tol, pieces, place_after_sweep).transpose();
+            let body = match result {
+                Ok(Some(Some(body))) => body,
+                other => {
+                    log::debug!("small corner extrusion at {anchor:?}, placed={place_after_sweep}: {:?}", other.err());
+                    return None;
+                }
+            };
+            if !body.history().is_some_and(|h| h.check(&body, &[a, b]).is_ok()) || !crate::boolean_checked::has_closed_native_shells(&body) {
+                log::debug!("small corner at {anchor:?}, placed={place_after_sweep}: no world lineage or closed shell");
+                return None;
             }
-            crate::measure_mass(&witness).map(|m| m.volume)
-        });
-        Ok(local.is_ok_and(agrees).then_some(body))
+            if crate::measure_mass(&body).is_ok_and(|m| agrees(m.volume)) {
+                return Some(body);
+            }
+            let witness = crate::transform(&body, -anchor, Vec3::ZERO, Vec3::Z, 0.).ok()?;
+            let certified =
+                crate::boolean_checked::has_closed_native_shells(&witness) && crate::measure_mass(&witness).is_ok_and(|m| agrees(m.volume));
+            certified.then_some(body)
+        };
+        Ok(attempt(pieces.clone(), false).or_else(|| attempt(pieces, true)))
     })
     .ok()
     .flatten()
@@ -2455,7 +2461,7 @@ fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2
         let pb = prism_tagged(b, d, &plane, tol, ib)?;
         Some((d, plane, pa, pb, None))
     })?;
-    build_simple_prism(a, b, op, [ia, ib], tol, legacy)
+    build_simple_prism(a, b, op, [ia, ib], tol, legacy, false)
 }
 
 fn build_simple_prism(
@@ -2465,6 +2471,7 @@ fn build_simple_prism(
     [ia, ib]: [&LazyIndex; 2],
     tol: f64,
     (d, plane, pa, pb, local_section): (Vec3, Plane, Prism, Prism, Option<Section>),
+    place_after_sweep: bool,
 ) -> Option<Result<Option<Body>>> {
     let history = lineage::Context::new(op, [a, b], [ia.get(), ib.get()], plane, tol, Some([(pa.lo, pa.hi), (pb.lo, pb.hi)]));
     let (blo, bhi) = heights_of(b, &plane);
@@ -2518,12 +2525,27 @@ fn build_simple_prism(
     let base = plane.offset(lo);
     let extruded = if proved_corner {
         let [overlap] = regions.as_slice() else { return None };
-        // Construct the same certified section in its local chart, then
-        // place the already-oriented native shell. Placement keeps topology
-        // and face sources; the context below attaches world operand lineage.
-        let local = Plane { origin: Vec3::ZERO, ..base };
-        crate::build::extrude_certified_corner(&local, overlap, hi - lo)
-            .and_then(|bodies| bodies.into_iter().map(|body| crate::transform(&body, base.origin, Vec3::ZERO, Vec3::Z, 0.)).collect())
+        if !place_after_sweep {
+            crate::build::extrude_certified_corner(&base, overlap, hi - lo)
+        } else {
+            // Rigid placement keeps the ordinals of faces and edges and the
+            // local phase, but overwrites temporary lineage with an identity
+            // map. Restore the checked profile/cap record before the Boolean
+            // context composes world lineage over its two original operands.
+            let local = Plane { origin: Vec3::ZERO, ..base };
+            let offset = base.origin;
+            let matrix = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.], [offset.x, offset.y, offset.z, 1.]];
+            crate::build::extrude_certified_corner(&local, overlap, hi - lo).and_then(|bodies| {
+                bodies
+                    .into_iter()
+                    .map(|body| {
+                        let built =
+                            body.history().cloned().ok_or_else(|| crate::KernelError::Invalid("placed sweep lost its construction record".into()))?;
+                        crate::place_matrix(&body, matrix)?.with_history_counts(built, &[])
+                    })
+                    .collect()
+            })
+        }
     } else {
         crate::extrude(&base, regions, 0.0, hi - lo)
     };
