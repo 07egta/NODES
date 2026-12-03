@@ -229,14 +229,18 @@ fn attach_extrude_profile(base: &Plane, region: &Region2, wires: &[mt::Wire]) ->
             let first = outline.segs[0].start();
             let origin = base.to_world(first);
             let cardinal = |axis: Vec3| [Vec3::X, Vec3::Y, Vec3::Z].into_iter().any(|a| axis == a || axis == -a);
+            let size = origin.x.abs().max(origin.y.abs()).max(origin.z.abs());
+            let span = outline.segs.iter().map(|s| s.start().dist(s.end())).fold(f64::INFINITY, f64::min);
+            // The generated world cap is useful only if the two support directions
+            // survive adding a unit vector and coordinate roundoff is well below
+            // the chord sizes. Check the actual scale, not distance from world zero.
             let resolved = cardinal(base.x)
                 && cardinal(base.y)
                 && origin.is_finite()
-                && origin.len2() <= 1e8
-                && outline
-                    .segs
-                    .iter()
-                    .all(|s| [s.start(), s.mid(), s.end()].into_iter().all(|p| p.dist(first) <= 0.01) && s.start().dist(s.end()) >= 1e-5);
+                && span >= 1e-5
+                && (origin.len2() <= 1e8
+                    || ((origin + base.x) - origin == base.x && (origin + base.y) - origin == base.y && f64::EPSILON * size <= span * 1e-6))
+                && outline.segs.iter().all(|s| [s.start(), s.mid(), s.end()].into_iter().all(|p| p.dist(first) <= 0.01));
             if resolved {
                 let surface = mt::Surface::Plane(mt::Plane::new(p3(origin), p3(origin + base.x), p3(origin + base.y)));
                 if let Ok(face) = mt::Face::try_new(wires.to_vec(), surface) {
