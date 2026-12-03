@@ -1002,6 +1002,16 @@ impl GraphCanvas {
             )
         });
         let over_map = pointer.is_some_and(|pos| map_rect.is_some_and(|r| r.contains(pos)));
+        // Keep the underlying tooltip and its diagnostics intact. Only the
+        // optional type prefix is suppressed while moving or making a wire.
+        let type_hints = ui_polish::hover_labels_enabled()
+            && !over_map
+            && self.connecting.is_none()
+            && ui.input(|input| {
+                input.pointer.delta() == Vec2::ZERO
+                    && !input.pointer.any_down()
+                    && !input.pointer.any_pressed()
+            });
         if !over_map && response.hovered() && !ui.ctx().wants_keyboard_input() {
             let preset = ui_polish::nav_preset();
             let (scroll, command, pinch) =
@@ -1483,6 +1493,9 @@ impl GraphCanvas {
                     Id::new(("node_header", n.id)),
                     Sense::click_and_drag(),
                 );
+                if type_hints {
+                    body.clone().on_hover_text("ノード · 中継点");
+                }
                 if body.clicked() && !over_map {
                     if primary_click_has_shift(ui, &body) {
                         if !self.selected.remove(&n.id) {
@@ -1541,6 +1554,9 @@ impl GraphCanvas {
                     Id::new(("in", n.id, "value")),
                     Sense::click_and_drag(),
                 );
+                if type_hints {
+                    pr.clone().on_hover_text("入力ポート · 中継点");
+                }
                 if can == Some(true) {
                     painter.circle_stroke(ip, 8. * p.zoom, Stroke::new(1.4_f32, theme::teal()));
                 }
@@ -1565,6 +1581,9 @@ impl GraphCanvas {
                     Id::new(("out", n.id)),
                     Sense::click_and_drag(),
                 );
+                if type_hints {
+                    or.clone().on_hover_text("出力ポート · 中継点");
+                }
                 if !over_map
                     && !pan_active
                     && !cancel_wire
@@ -1691,7 +1710,8 @@ impl GraphCanvas {
                 ""
             };
             hr.clone().on_hover_text(format!(
-                "{} · {}{fixed_note}",
+                "{}{} · {}{fixed_note}",
+                if type_hints { "ノード · " } else { "" },
                 n.name,
                 n.kind.spec().description
             ));
@@ -1882,7 +1902,12 @@ impl GraphCanvas {
                 }
                 pr.on_hover_ui(|ui| {
                     ui.label(format!(
-                        "{} · {}{}{}",
+                        "{}{} · {}{}{}",
+                        if type_hints {
+                            "入力ポート · "
+                        } else {
+                            ""
+                        },
                         spec.label,
                         spec.kind.label(),
                         match status {
@@ -2125,7 +2150,12 @@ impl GraphCanvas {
             }
             or.on_hover_ui(|ui| {
                 ui.label(format!(
-                    "{}の出力 · {}",
+                    "{}{}の出力 · {}",
+                    if type_hints {
+                        "出力ポート · "
+                    } else {
+                        ""
+                    },
                     n.name,
                     n.kind.spec().output.label()
                 ));

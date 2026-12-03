@@ -152,6 +152,129 @@ pub(crate) fn face(plane: &Plane, r: &Region2) -> Result<mt::Face> {
     attach_profile(&wires_of(&region_wires(plane, &oriented(r)?)?))
 }
 
+/// A short circular arc lies in the convex hull of its endpoints and the
+/// intersection of their tangents. Keep that hull strictly to the inside
+/// of both adjoining lines (apart from their shared endpoints).
+fn simple_short_arc_triangle(outline: &Loop2) -> bool {
+    let Some((arc, (center, sweep))) = outline.segs.iter().find_map(|segment| match *segment {
+        Seg2::Arc { center, sweep, .. } if sweep.abs() <= 0.01 => Some((segment, (center, sweep))),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let start = arc.start();
+    let end = arc.end();
+    let tangent = center + (arc.mid() - center) / (sweep * 0.5).cos();
+    if !tangent.is_finite() {
+        return false;
+    }
+    outline
+        .segs
+        .iter()
+        .filter_map(|segment| match *segment {
+            Seg2::Line { a, b } => Some((a, b)),
+            _ => None,
+        })
+        .all(|(a, b)| {
+            let line = b - a;
+            let signed = |q| line.cross(q - a);
+            let (x, y) = (signed(start), signed(end));
+            let far = if x.abs() > y.abs() { x } else { y };
+            let near = if x.abs() > y.abs() { y } else { x };
+            let tolerance = line.len();
+            near.abs() <= tolerance * 1e-10 && far.abs() > tolerance * 1e-8 && signed(tangent) * far.signum() > tolerance * 1e-8
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn tiny_cap_guard_refuses_a_short_arc_crossing_its_adjoining_line() {
+    let a = Vec2::new(1., 0.);
+    let b = Vec2::new(65535. / 65537., 512. / 65537.);
+    let c = Vec2::new(131071. / 131072., 3. / 512.);
+    let outline = Loop2 {
+        segs: vec![
+            Seg2::Arc { center: Vec2::ZERO, radius: 1., start: 0., sweep: 2. * (1_f64 / 256.).atan() },
+            Seg2::Line { a: b, b: c },
+            Seg2::Line { a: c, b: a },
+        ],
+    };
+    assert!(outline.is_closed(1e-10));
+    assert!((1e-9..=1e-6).contains(&outline.signed_area().abs()));
+    assert!(!simple_short_arc_triangle(&outline));
+}
+
+/// The frame already defines the support of these generated sketch curves.
+fn far_cap_preserves_arc(base: &Plane, outline: &Loop2, origin: Vec3, world_error: f64) -> bool {
+    if (origin + base.x) - origin != base.x || (origin + base.y) - origin != base.y {
+        return false;
+    }
+    let Some(arc) = outline.segs.iter().find(|seg| matches!(seg, Seg2::Arc { .. })) else { return false };
+    let a = arc.start();
+    let m = arc.mid();
+    let b = arc.end();
+    let chord = b - a;
+    let height = chord.cross(m - a) / chord.len();
+    let start_world = base.to_world(a);
+    let lift = |p| {
+        let delta = base.to_world(p) - start_world;
+        Vec2::new(delta.dot(base.x), delta.dot(base.y))
+    };
+    let end_world = lift(b);
+    let mapped_height = end_world.cross(lift(m)) / end_world.len();
+    // Short chord length alone cannot prove that a circular cap still curves at
+    // the actual coordinates. Demand a well-resolved sagitta with the same sign
+    // after the exact same world mapping used by the wire builder.
+    height.abs() > 32. * world_error && mapped_height.signum() == height.signum() && (mapped_height - height).abs() <= height.abs() / 16.
+}
+
+fn attach_extrude_profile(base: &Plane, region: &Region2, wires: &[mt::Wire], allow_far_cap: bool) -> Result<mt::Face> {
+    guard("extrude profile", || {
+        let legacy = match builder::try_attach_plane(wires) {
+            Ok(face) => return Ok(face),
+            Err(error) => error,
+        };
+        let outline = &region.outer;
+        // Truck derives its normal from an area vector. A resolved, tiny
+        // line-line-arc profile can have too small a vector even though each
+        // generated edge lies on the supplied sketch plane.
+        if legacy == mt::errors::Error::WireNotInOnePlane
+            && wires.len() == 1
+            && wires[0].len() == 3
+            && region.holes.is_empty()
+            && outline.segs.len() == 3
+            && outline.segs.iter().filter(|s| matches!(s, Seg2::Line { .. })).count() == 2
+            && outline.segs.iter().filter(|s| matches!(s, Seg2::Arc { sweep, .. } if sweep.abs() <= 0.01)).count() == 1
+            && (1e-9..=1e-6).contains(&region.area())
+            && outline.is_closed(1e-10)
+            && simple_short_arc_triangle(outline)
+        {
+            let first = outline.segs[0].start();
+            let origin = base.to_world(first);
+            let cardinal = |axis: Vec3| [Vec3::X, Vec3::Y, Vec3::Z].into_iter().any(|a| axis == a || axis == -a);
+            let size = origin.x.abs().max(origin.y.abs()).max(origin.z.abs());
+            let span = outline.segs.iter().map(|s| s.start().dist(s.end())).fold(f64::INFINITY, f64::min);
+            // The generated world cap is useful only if the two support directions
+            // survive adding a unit vector and coordinate roundoff is well below
+            // the chord sizes. Check the actual scale, not distance from world zero.
+            let resolved = cardinal(base.x)
+                && cardinal(base.y)
+                && origin.is_finite()
+                && span >= 1e-5
+                && (origin.len2() <= 1e8
+                    || (allow_far_cap && f64::EPSILON * size <= span * 1e-6 && far_cap_preserves_arc(base, outline, origin, f64::EPSILON * size)))
+                && outline.segs.iter().all(|s| [s.start(), s.mid(), s.end()].into_iter().all(|p| p.dist(first) <= 0.01));
+            if resolved {
+                let surface = mt::Surface::Plane(mt::Plane::new(p3(origin), p3(origin + base.x), p3(origin + base.y)));
+                if let Ok(face) = mt::Face::try_new(wires.to_vec(), surface) {
+                    return Ok(face);
+                }
+            }
+        }
+        Err(KernelError::Invalid(format!("profile: {legacy}")))
+    })
+}
+
 fn attach_profile(wires: &[mt::Wire]) -> Result<mt::Face> {
     guard("face", || builder::try_attach_plane(wires).map_err(|e| KernelError::Invalid(format!("profile: {e}"))))
 }
@@ -191,7 +314,7 @@ pub(crate) fn frame_ok(plane: &Plane) -> bool {
 
 /// Extrude each region from `start` to `end` along the plane normal (offsets in mm, `end > start`).
 pub fn extrude(plane: &Plane, regions: &[Region2], start: f64, end: f64) -> Result<Vec<Body>> {
-    extrude_with(plane, regions, start, end, false)
+    extrude_with(plane, regions, start, end, false, false)
 }
 
 /// [`extrude`] with each run of profile lines that continue one another in a straight line (a side
@@ -200,10 +323,54 @@ pub fn extrude(plane: &Plane, regions: &[Region2], start: f64, end: f64) -> Resu
 /// history lists every piece under it. For the Extrude feature; other builders (sheet metal's
 /// flat pattern, tools) keep a face per segment.
 pub fn extrude_whole_sides(plane: &Plane, regions: &[Region2], start: f64, end: f64) -> Result<Vec<Body>> {
-    extrude_with(plane, regions, start, end, true)
+    extrude_with(plane, regions, start, end, true, false)
 }
 
-fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, whole_sides: bool) -> Result<Vec<Body>> {
+/// The centered prism Boolean proved that this is a genuine positive overlap
+/// supported by original analytic faces. Ordinary extrusions never opt in.
+pub(crate) fn extrude_certified_corner(plane: &Plane, region: &Region2, height: f64) -> Result<Vec<Body>> {
+    extrude_with(plane, std::slice::from_ref(region), 0., height, false, true)
+}
+
+/// A one-shell translation sweep is already coherently oriented by the builder.
+/// Determine which sense is exterior from its two generated planar caps. A
+/// micron-scale cap at large coordinates can give the coarse mesh the wrong
+/// signed volume, even though the halfspaces and native topology are resolved.
+fn orient_certified_corner(solid: Solid, base: &Plane, height: f64) -> Result<Body> {
+    let invalid = || KernelError::Invalid("certified corner has ambiguous cap orientation".into());
+    if solid.boundaries().len() != 1 {
+        return Err(invalid());
+    }
+    let normal = base.normal();
+    let tolerance = (height * 1e-12).max(8. * f64::EPSILON * base.origin.len()).max(1e-10);
+    let mut cap_sense = [None, None];
+    for face in solid.face_iter() {
+        let mt::Surface::Plane(cap) = face.oriented_surface() else { continue };
+        let v = cap.normal();
+        let dot = Vec3::new(v.x, v.y, v.z).normalized().ok_or_else(invalid)?.dot(normal);
+        if dot.abs() < 1. - 1e-9 {
+            continue;
+        }
+        let offset = (from_p3(cap.origin()) - base.origin).dot(normal);
+        let (i, expected) = if offset.abs() <= tolerance {
+            (0, -1.)
+        } else if (offset - height).abs() <= tolerance {
+            (1, 1.)
+        } else {
+            return Err(invalid());
+        };
+        if cap_sense[i].replace(dot * expected < 0.).is_some() {
+            return Err(invalid());
+        }
+    }
+    let [Some(lower), Some(upper)] = cap_sense else { return Err(invalid()) };
+    if lower != upper {
+        return Err(invalid());
+    }
+    Body::new_placed(solid, lower, None, false)
+}
+
+fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, whole_sides: bool, allow_far_cap: bool) -> Result<Vec<Body>> {
     if !frame_ok(plane) {
         return Err(KernelError::Invalid("extrude frame is not finite and orthonormal".into()));
     }
@@ -234,9 +401,9 @@ fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, whole_
         };
         let profile = region_wires(&base, &numbered)?;
         let wires = wires_of(&profile);
-        let f = guard("extrude profile", || builder::try_attach_plane(&wires).map_err(|e| KernelError::Invalid(format!("profile: {e}"))))?;
+        let f = attach_extrude_profile(&base, r, &wires, allow_far_cap)?;
         let solid: Solid = guard("extrude", || Ok(builder::tsweep(&f, v3(n * (hi - lo)))))?;
-        let body = Body::new(solid)?;
+        let body = if allow_far_cap { orient_certified_corner(solid, &base, hi - lo)? } else { Body::new(solid)? };
         // tsweep retains each actual input boundary edge on its generated side: one pass over
         // the faces matches topology identity (never face order, surface samples or
         // centroids) for both the face sources and the history. The profile face is the start

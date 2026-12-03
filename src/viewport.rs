@@ -22,7 +22,7 @@ use nodes::persistence::{self, ExportReport};
 use nodes::print_info::{self, Printer};
 use nodes::raster::{Frame, Vertex as RasterVertex};
 
-use crate::ui_polish;
+use crate::{theme, ui_polish};
 
 type V3 = [f64; 3];
 
@@ -50,6 +50,114 @@ pub struct PreviewItem {
     pub node_id: u64,
     pub tree: Tree,
     pub selected: bool,
+}
+
+/// What the pointer is over in the preview: a point, a curve/path or a surface (#675).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ElementKind {
+    Point,
+    Curve,
+    Face,
+}
+
+impl ElementKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Point => "点",
+            Self::Curve => "曲線・経路",
+            Self::Face => "面",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HoverStep {
+    Hidden,
+    Wait(f64),
+    Resolve,
+    Paint(ElementKind),
+}
+
+struct DelayedSelection {
+    point: [f32; 2],
+    projection: u64,
+    since: f64,
+    resolved: Option<Option<ElementKind>>,
+}
+
+#[derive(Default)]
+struct DelayedViewportLabel(Option<DelayedSelection>);
+
+impl DelayedViewportLabel {
+    fn step(
+        &mut self,
+        now: f64,
+        key: Option<([f32; 2], u64)>,
+        moving: bool,
+        dwell: f64,
+    ) -> HoverStep {
+        let Some((point, projection)) = key.filter(|_| now.is_finite()) else {
+            self.0 = None;
+            return HoverStep::Hidden;
+        };
+        if moving
+            || self
+                .0
+                .as_ref()
+                .is_none_or(|p| p.point != point || p.projection != projection || now < p.since)
+        {
+            self.0 = Some(DelayedSelection {
+                point,
+                projection,
+                since: now,
+                resolved: None,
+            });
+        }
+        let p = self.0.as_ref().unwrap();
+        let left = dwell - (now - p.since);
+        if left > 0. {
+            return HoverStep::Wait(left);
+        }
+        match p.resolved {
+            None => HoverStep::Resolve,
+            Some(None) => HoverStep::Hidden,
+            Some(Some(kind)) => HoverStep::Paint(kind),
+        }
+    }
+
+    fn cache(&mut self, kind: Option<ElementKind>) {
+        if let Some(p) = &mut self.0 {
+            p.resolved = Some(kind);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn viewport_hover_does_not_probe_until_stationary_and_drops_stale_result() {
+    let mut probe = DelayedViewportLabel::default();
+    let d = 0.35;
+    let key = Some(([15., 20.], 31));
+    assert!(matches!(probe.step(0.1, key, true, d), HoverStep::Wait(_)));
+    assert!(matches!(probe.step(0.3, key, false, d), HoverStep::Wait(_)));
+    assert_eq!(probe.step(0.46, key, false, d), HoverStep::Resolve);
+    probe.cache(Some(ElementKind::Point));
+    assert_eq!(
+        probe.step(0.47, key, false, d),
+        HoverStep::Paint(ElementKind::Point)
+    );
+    assert_eq!(probe.step(0.48, None, false, d), HoverStep::Hidden);
+    assert!(matches!(
+        probe.step(0.49, key, false, d),
+        HoverStep::Wait(_)
+    ));
+    assert_eq!(probe.step(0.85, key, false, d), HoverStep::Resolve);
+    probe.cache(None);
+    assert_eq!(probe.step(0.86, key, false, d), HoverStep::Hidden);
+    assert!(matches!(
+        probe.step(0.87, Some(([15., 20.], 32)), false, d),
+        HoverStep::Wait(_)
+    ));
 }
 
 pub struct Viewport {
@@ -88,7 +196,8 @@ pub struct Viewport {
     first_fit: bool,
     fit_requested: bool,
     texture: Option<egui::TextureHandle>,
-
+    /// Name of the point, curve/path or surface under a still pointer (#675).
+    hover: DelayedViewportLabel,
     #[cfg(test)]
     cache_work: CacheWork,
 }
@@ -121,6 +230,7 @@ impl Default for Viewport {
             first_fit: true,
             fit_requested: false,
             texture: None,
+            hover: DelayedViewportLabel::default(),
             #[cfg(test)]
             cache_work: CacheWork::default(),
         }
@@ -388,7 +498,7 @@ impl Viewport {
     /// Plain-slice entry point; the app uses `show_shared`.
     #[cfg(test)]
     pub fn show(&mut self, ui: &mut egui::Ui, items: &[PreviewItem]) -> Option<u64> {
-        self.show_snapshot(ui, Some(items), false)
+        self.show_snapshot(ui, Some(items), false, ui_polish::hover_labels_enabled())
     }
 
     /// Same as `show`, for an item list the caller keeps between frames. The same `Arc` is
@@ -398,7 +508,12 @@ impl Viewport {
             .last_items
             .as_ref()
             .is_some_and(|last| Arc::ptr_eq(last, items));
-        let picked = self.show_snapshot(ui, Some(items.as_slice()), unchanged);
+        let picked = self.show_snapshot(
+            ui,
+            Some(items.as_slice()),
+            unchanged,
+            ui_polish::hover_labels_enabled(),
+        );
         self.last_items = Some(Arc::clone(items));
         picked
     }
@@ -406,7 +521,7 @@ impl Viewport {
     /// Keep the completed scene while another evaluation is pending. Camera
     /// controls and picking remain live; the caller labels this as a previous result.
     pub fn show_previous(&mut self, ui: &mut egui::Ui) -> Option<u64> {
-        self.show_snapshot(ui, None, false)
+        self.show_snapshot(ui, None, false, false)
     }
 
     fn show_snapshot(
@@ -414,6 +529,7 @@ impl Viewport {
         ui: &mut egui::Ui,
         items: Option<&[PreviewItem]>,
         unchanged: bool,
+        labels_enabled: bool,
     ) -> Option<u64> {
         // Accept a completed snapshot even if a temporarily tiny viewport cannot
         // paint it; the caller can then safely record which revision is installed.
@@ -424,6 +540,7 @@ impl Viewport {
         }
         let rect = ui.available_rect_before_wrap();
         if rect.width() < 2.0 || rect.height() < 2.0 {
+            self.hover.0 = None;
             return None;
         }
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -624,6 +741,50 @@ impl Viewport {
             muted,
         );
         self.paint_axes(&painter, rect, camera, dark);
+
+        // Probe the current projection once, not the previous scene on every
+        // moving frame. show_previous has no live items and is never labeled.
+        let (now, moving, blocked) = ui.input(|i| {
+            (
+                i.time,
+                i.pointer.delta() != Vec2::ZERO,
+                i.pointer.any_down()
+                    || i.pointer.any_pressed()
+                    || i.smooth_scroll_delta != Vec2::ZERO
+                    || (i.zoom_delta() - 1.0).abs() > 1e-4,
+            )
+        });
+        let key = pointer
+            .filter(|_| {
+                items.is_some()
+                    && labels_enabled
+                    && response.hovered()
+                    && !response.dragged()
+                    && !blocked
+                    && !self.auto_rotate
+                    && self.cage_overlay.is_none()
+            })
+            .map(|p| ([p.x, p.y], projection_hash));
+        match self
+            .hover
+            .step(now, key, moving, ui_polish::HOVER_LABEL_DELAY)
+        {
+            HoverStep::Wait(left) => ui
+                .ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(left)),
+            HoverStep::Resolve => {
+                let at = pointer.unwrap();
+                let kind = self.element_at(at).map(|(_, kind)| kind);
+                self.hover.cache(kind);
+                if let Some(kind) = kind {
+                    theme::paint_hover_label(&painter, at, kind.label());
+                }
+            }
+            HoverStep::Paint(kind) => {
+                theme::paint_hover_label(&painter, pointer.unwrap(), kind.label())
+            }
+            HoverStep::Hidden => {}
+        }
 
         if self.scene.reduced || self.scene.invalid > 0 {
             let message = if self.scene.reduced {
@@ -1501,6 +1662,11 @@ impl Viewport {
     }
 
     fn pick(&self, point: Pos2) -> Option<u64> {
+        self.element_at(point).map(|(node_id, _)| node_id)
+    }
+
+    /// The node and the kind of element (point, edge or surface) under `point`.
+    fn element_at(&self, point: Pos2) -> Option<(u64, ElementKind)> {
         let projection = self.projected.as_ref()?;
         if !projection.rect.contains(point) {
             return None;
@@ -1509,12 +1675,12 @@ impl Viewport {
         // Reverse their paint order, keeping the existing hit tolerance.
         for p in projection.points.iter().rev() {
             if p.p.distance(point) < 8.0 {
-                return Some(p.node_id);
+                return Some((p.node_id, ElementKind::Point));
             }
         }
         for segment in projection.segments.iter().rev() {
             if segment_distance(point, segment.a, segment.b) < 6.0 {
-                return Some(segment.node_id);
+                return Some((segment.node_id, ElementKind::Curve));
             }
         }
         if !projection.raster {
@@ -1525,7 +1691,7 @@ impl Viewport {
                 .iter()
                 .rev()
                 .find(|t| in_triangle(point, t.p))
-                .map(|t| t.node_id);
+                .map(|t| (t.node_id, ElementKind::Face));
         }
 
         // Use the centre of the actual texture pixel under the pointer. This
@@ -1546,6 +1712,7 @@ impl Viewport {
             .raster_nodes
             .get(owner.checked_sub(1)? as usize)
             .copied()
+            .map(|node_id| (node_id, ElementKind::Face))
     }
 
     fn paint_axes(&self, painter: &egui::Painter, rect: Rect, camera: Camera, dark: bool) {
@@ -2326,6 +2493,81 @@ mod rendering_tests {
     }
 
     #[test]
+    fn live_hover_label_waits_and_hides_before_drag_or_on_stale_preview() {
+        fn count(shape: &Shape) -> usize {
+            match shape {
+                Shape::Text(text) if text.galley.text() == "点" => 1,
+                Shape::Vec(shapes) => shapes.iter().map(count).sum(),
+                _ => 0,
+            }
+        }
+        let BedGridFixture {
+            ctx,
+            mut viewport,
+            items,
+            ..
+        } = BedGridFixture::new();
+        let frame = |viewport: &mut Viewport, time, events, live| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(730., 560.))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        // Use an explicit setting: unrelated app instances
+                        // can load a saved "off" option during this test run.
+                        viewport.show_snapshot(ui, live.then_some(items.as_slice()), false, true);
+                    });
+                },
+            )
+            .shapes
+            .iter()
+            .map(|s| count(&s.shape))
+            .sum::<usize>()
+        };
+        assert_eq!(frame(&mut viewport, 0., vec![], true), 0);
+        let projected = viewport
+            .projected
+            .as_ref()
+            .expect("first viewport projection");
+        assert_eq!(projected.points.len(), 1);
+        let point = projected.points[0].p;
+        assert_eq!(
+            frame(
+                &mut viewport,
+                0.10,
+                vec![egui::Event::PointerMoved(point)],
+                true
+            ),
+            0
+        );
+        assert_eq!(frame(&mut viewport, 0.18, vec![], true), 0);
+        let since = viewport
+            .hover
+            .0
+            .as_ref()
+            .expect("settled point hover")
+            .since;
+        assert_eq!(frame(&mut viewport, since + 0.20, vec![], true), 0);
+        assert_eq!(frame(&mut viewport, since + 0.37, vec![], true), 1);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: point,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert_eq!(frame(&mut viewport, 0.57, vec![button(true)], true), 0);
+        assert_eq!(frame(&mut viewport, 0.58, vec![button(false)], true), 0);
+        assert_eq!(frame(&mut viewport, 0.62, vec![], true), 0);
+        assert_eq!(frame(&mut viewport, 1.01, vec![], true), 1);
+        assert_eq!(frame(&mut viewport, 1.02, vec![], false), 0);
+        assert_eq!(frame(&mut viewport, 1.03, vec![], true), 0);
+    }
+
+    #[test]
     fn grid_toggle_hides_only_bed_ruling_after_choosing_a_printer() {
         let mut f = BedGridFixture::new();
         f.click("なし");
@@ -2680,6 +2922,19 @@ mod rendering_tests {
         assert_eq!(viewport.pick(Pos2::new(20.0, 20.0)), Some(3));
         assert_eq!(viewport.pick(Pos2::new(40.0, 20.0)), Some(2));
         assert_eq!(viewport.pick(Pos2::new(40.0, 40.0)), Some(1));
+        // The same hits name what is under the pointer, for the hover label (#675).
+        assert_eq!(
+            viewport.element_at(Pos2::new(20.0, 20.0)),
+            Some((3, ElementKind::Point))
+        );
+        assert_eq!(
+            viewport.element_at(Pos2::new(40.0, 20.0)),
+            Some((2, ElementKind::Curve))
+        );
+        assert_eq!(
+            viewport.element_at(Pos2::new(40.0, 40.0)),
+            Some((1, ElementKind::Face))
+        );
     }
 }
 
@@ -2737,5 +2992,12 @@ mod lod_tests {
         let kept = (0..64).filter(|&i| !skip_tiny(true, i, 0.2, 0.2)).count();
         assert_eq!(kept, 64 / LOD_KEEP_EVERY);
         assert!(!skip_tiny(true, 0, 0.2, 0.2));
+    }
+
+    #[test]
+    fn element_labels_name_points_curves_and_faces() {
+        assert_eq!(ElementKind::Point.label(), "点");
+        assert_eq!(ElementKind::Curve.label(), "曲線・経路");
+        assert_eq!(ElementKind::Face.label(), "面");
     }
 }

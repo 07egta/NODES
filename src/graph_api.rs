@@ -297,10 +297,17 @@ fn validate_numeric(kind: NodeKind, key: &str, value: f64) -> Result<(), String>
 }
 
 pub fn validate_safe(graph: &Graph) -> Result<(), String> {
+    validate_safe_with_cancel(graph, &|| false)
+}
+
+pub(crate) fn validate_safe_with_cancel(
+    graph: &Graph,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), String> {
     if !graph.clusters.is_empty() {
         return Err("clusters not allowed in untrusted API graphs".into());
     }
-    graph.validate()?;
+    graph.validate_with_cancel(cancel)?;
     for node in &graph.nodes {
         if !permitted(node.kind) || !node.script.is_empty() || node.cluster.is_some() {
             return Err("untrusted graph contains an executable or unsupported node".into());
