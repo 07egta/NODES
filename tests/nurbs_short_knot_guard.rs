@@ -128,3 +128,37 @@ fn short_baked_clock_failure_never_overwrites_the_existing_destination() {
     assert_eq!(fs::read(&input).unwrap(), bytes);
     assert_eq!(fs::read(&output).unwrap(), SAVED);
 }
+
+#[test]
+fn span_wider_than_the_preflight_can_still_fail_an_independent_upper_bound() {
+    let work = Work::new();
+    let f = work.0.join("reverse-64.morph");
+    let mut doc: Value = serde_json::from_slice(SAVED).unwrap();
+    let hi = f64::from_bits(1.0_f64.to_bits() + 64);
+    let nodes = doc["graph"]["nodes"].as_array_mut().unwrap();
+    for n in nodes.iter_mut() {
+        if matches!(n["id"].as_u64(), Some(13..=15)) {
+            n["params"]["value"] = hi.into();
+        }
+    }
+    // The forward legacy evaluator refuses for another reason; requesting
+    // the reverse as the only measured direction exposes its false success.
+    nodes.retain(|n| n["id"] != 22);
+    let bytes = serde_json::to_vec(&doc).unwrap();
+    fs::write(&f, &bytes).unwrap();
+    assert_eq!(run("validate", &[&f]).0, 0);
+    let (code, j) = run("evaluate", &[&f]);
+    assert_eq!(code, 1, "{j}");
+    let roots = j["error"]["diagnostics"]["root_failures"]
+        .as_array()
+        .unwrap();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0]["node"]["id"], 27);
+    assert!(
+        roots[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("制御点を結ぶ距離より長く")
+    );
+    assert_eq!(fs::read(&f).unwrap(), bytes);
+}

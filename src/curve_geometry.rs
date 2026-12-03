@@ -1074,28 +1074,29 @@ impl CurveGeometry {
             })
             .collect()
     }
+    fn full_clamped_quadratic(&self) -> Option<&NurbsCurve> {
+        let n = self.as_nurbs()?;
+        let [a, b] = n.domain();
+        (n.degree == 2
+            && !n.periodic
+            && n.h.len() == 3
+            && a.is_finite()
+            && b.is_finite()
+            && a < b
+            && n.knots == [a, a, a, b, b, b]
+            && (self.interval == [a, b] || self.interval == [b, a]))
+        .then_some(n)
+    }
+
     // The quadrature clocks are f64 values in the original knot domain.
-    // At this bounded resolution, sampling nominally distinct positions
-    // can repeatedly evaluate endpoint derivatives and *overestimate* arc
-    // length by many orders of magnitude. Chord lower bounds cannot catch it.
-    // Refuse only complete, clamped, nonperiodic quadratic spans in this
-    // conservative range until a normalized metric can serve all callers.
+    // With very few distinct floats, nominally different samples can
+    // repeatedly evaluate endpoint derivatives. Reject this bounded case
+    // before evaluating any derivatives.
     fn has_resolution_limited_full_quadratic_clock(&self) -> bool {
-        let Some(n) = self.as_nurbs() else {
+        let Some(n) = self.full_clamped_quadratic() else {
             return false;
         };
         let [a, b] = n.domain();
-        if n.degree != 2
-            || n.periodic
-            || n.h.len() != 3
-            || !a.is_finite()
-            || !b.is_finite()
-            || a >= b
-            || n.knots != [a, a, a, b, b, b]
-            || (self.interval != [a, b] && self.interval != [b, a])
-        {
-            return false;
-        }
         let mut tick = a;
         for _ in 0..32 {
             tick = tick.next_up();
@@ -1104,6 +1105,41 @@ impl CurveGeometry {
             }
         }
         false
+    }
+
+    fn above_quadratic_polygon_bound(&self, estimated: f64) -> bool {
+        let Some(n) = self.full_clamped_quadratic() else {
+            return false;
+        };
+        // C = P0 + (1-R0)(P1-P0) + R2(P2-P1) for positive Bernstein weights.
+        // The two coefficients increase from 0 to 1, so the Euclidean curve
+        // length is at most the control polygon length, and thus at most the
+        // sum of coordinate separations below. This is only a rejection
+        // witness; it never substitutes the polygon length as the answer.
+        let bound = || -> Option<f64> {
+            let mut upper = 0.0_f64;
+            for pair in n.h.windows(2) {
+                let [a, b] = pair else { return None };
+                if !(a[3] > 0. && b[3] > 0. && a[3].is_finite() && b[3].is_finite()) {
+                    return None;
+                }
+                for k in 0..3 {
+                    let x = a[k] / a[3];
+                    let y = b[k] / b[3];
+                    if !x.is_finite() || !y.is_finite() {
+                        return None;
+                    }
+                    let ab = (x.next_up() - y.next_down()).next_up();
+                    let ba = (y.next_up() - x.next_down()).next_up();
+                    upper = (upper + ab.max(ba)).next_up();
+                }
+            }
+            // Leave room for harmless numerical drift in the legacy estimate.
+            let slack = 1e-9 + upper * 1e-9;
+            let upper = (upper + slack).next_up();
+            upper.is_finite().then_some(upper)
+        };
+        estimated.is_finite() && bound().is_some_and(|limit| estimated > limit)
     }
 
     pub fn length_table(&self, cancel: &dyn Fn() -> bool) -> R<LengthTable> {
@@ -1136,6 +1172,9 @@ impl CurveGeometry {
             Self::below_weighted_quadratic_two_chords(n, self.interval, table.total)
         }) {
             return Err("弧長の推定値が途中の点を通る距離より短く、精度を確認できません。".into());
+        }
+        if self.above_quadratic_polygon_bound(table.total) {
+            return Err("弧長の推定値が制御点を結ぶ距離より長く、精度を確認できません。".into());
         }
         Ok(table)
     }
