@@ -558,6 +558,13 @@ fn analytic_revolution(ex: &p21::Exchange, e: &p21::Entity) -> Option<Analytic> 
                 // Open the cone along +z: the radius grows that way.
                 let z = if dr * da > 0.0 { a } else { mul(a, -1.0) };
                 let angle = (dr.abs() / da.abs()).atan();
+                // Tiny fitted inclinations can arise from transforming a
+                // cylinder before STEP encoding. Preserve their revolved line
+                // instead of serializing an unsupported cone or flattening
+                // the represented taper.
+                if !(angle > 1.0e-9 && angle < std::f64::consts::FRAC_PI_2 - 1.0e-9) {
+                    return None;
+                }
                 let r = norm(radial(q));
                 let n = sub(mul(eq, angle.cos()), mul(z, angle.sin()));
                 (AnalyticKind::Cone { o: on_axis(q), z, x: eq, r, angle }, n)
