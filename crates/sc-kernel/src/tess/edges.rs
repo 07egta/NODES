@@ -42,6 +42,19 @@ impl Nodes {
 /// missed), at most `h` long, and within the rules' facet angle. The end nodes are the
 /// vertices' own points, so edges meeting at a vertex meet exactly.
 pub(crate) fn sample_edge(edge: &mt::Edge, rules: &Rules, h: f64) -> Nodes {
+    sample_edge_impl(edge, rules, h, None)
+        .unwrap_or_else(|| Nodes::plain(vec![from_p3(edge.absolute_front().point()), from_p3(edge.absolute_back().point())]))
+}
+
+/// Strict preview sampling: decline instead of returning a coarser edge at the cap.
+pub(crate) fn sample_edge_bounded(edge: &mt::Edge, rules: &Rules, h: f64, limit: usize) -> Option<Nodes> {
+    if limit < 2 {
+        return None;
+    }
+    sample_edge_impl(edge, rules, h, Some(limit.min(MAX_EDGE_NODES)))
+}
+
+fn sample_edge_impl(edge: &mt::Edge, rules: &Rules, h: f64, limit: Option<usize>) -> Option<Nodes> {
     let tol = rules.tol;
     let front = from_p3(edge.absolute_front().point());
     let back = from_p3(edge.absolute_back().point());
@@ -51,16 +64,20 @@ pub(crate) fn sample_edge(edge: &mt::Edge, rules: &Rules, h: f64) -> Nodes {
         // points: `front + (back − front) · 1` is not `back` to the last bit, and the face that
         // runs the edge backwards starts its loop with that node, where the face running it
         // forwards takes the next edge's first node (the vertex) — a crack.
-        let n = if h > 0.0 { (front.dist(back) / h).ceil().clamp(1.0, (MAX_EDGE_NODES - 1) as f64) as usize } else { 1 };
+        let wanted = if h > 0.0 { (front.dist(back) / h).ceil() } else { 1.0 };
+        if limit.is_some_and(|limit| !wanted.is_finite() || wanted.max(1.0) > (limit - 1) as f64) {
+            return None;
+        }
+        let n = wanted.clamp(1.0, (MAX_EDGE_NODES - 1) as f64) as usize;
         let mut pts: Vec<Vec3> = (0..=n).map(|i| front + (back - front) * (i as f64 / n as f64)).collect();
         if let Some(p) = pts.last_mut() {
             *p = back;
         }
-        return Nodes::plain(pts);
+        return Some(Nodes::plain(pts));
     }
     let (t0, t1) = curve.range_tuple();
     if !(t0.is_finite() && t1.is_finite() && t1 > t0) {
-        return Nodes::plain(vec![front, back]);
+        return limit.is_none().then(|| Nodes::plain(vec![front, back]));
     }
     // Our evaluators: the curve's own form where it has one (no allocation per point); for an
     // intersection curve, Newton on both surfaces from seeded parameters (see `ssi`), which
@@ -77,10 +94,13 @@ pub(crate) fn sample_edge(edge: &mt::Edge, rules: &Rules, h: f64) -> Nodes {
         }
         .filter(|(p, _)| p.is_finite())
     };
-    let fallback = || Nodes::plain(vec![front, back]);
+    let fallback = || limit.is_none().then(|| Nodes::plain(vec![front, back]));
     // A closed curve's chord between its ends is empty: start it from a few segments. An open
     // one starts whole, so an arc the tolerance leaves flat stays one segment.
     let initial: u32 = if edge.absolute_front().id() == edge.absolute_back().id() { 4 } else { 1 };
+    if limit.is_some_and(|limit| initial as usize + 1 > limit) {
+        return None;
+    }
     let t_at = |i: u32| t0 + (t1 - t0) * f64::from(i) / f64::from(initial);
     let mut ends: Vec<Pt> = Vec::with_capacity(initial as usize + 1);
     for i in 0..=initial {
@@ -126,8 +146,16 @@ pub(crate) fn sample_edge(edge: &mt::Edge, rules: &Rules, h: f64) -> Nodes {
             };
             short && straight && sag <= tol
         };
+        if limit.is_some() && (pm.is_none() || q1.is_none() || q3.is_none() || (done && !fine())) {
+            return None;
+        }
         match pm {
             Some(pm) if !done && !fine() => {
+                // Each pending segment needs an endpoint. Both children must fit
+                // before adding any extra segment work to the queue.
+                if limit.is_some_and(|limit| out.len() + stack.len() + 2 > limit) {
+                    return None;
+                }
                 stack.push(Seg { a: m, b, pa: pm, pb, mid: q3, depth: sg.depth + 1 });
                 stack.push(Seg { a, b: m, pa, pb: pm, mid: q1, depth: sg.depth + 1 });
             }
@@ -141,7 +169,7 @@ pub(crate) fn sample_edge(edge: &mt::Edge, rules: &Rules, h: f64) -> Nodes {
         p.0 = back;
     }
     let on = ssi.map(|ix| (ix.surfaces().clone(), out.iter().map(|p| p.1).collect()));
-    Nodes { points: out.into_iter().map(|p| p.0).collect(), on }
+    Some(Nodes { points: out.into_iter().map(|p| p.0).collect(), on })
 }
 
 /// Angle (radians) between two directions; zero when either is empty.
@@ -228,6 +256,11 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for e in body.solid.edge_iter().filter(|e| seen.insert(e.id()) && matches!(e.curve(), mt::Curve::IntersectionCurve(_))) {
             let n = sample_edge(&e, &rules, f64::INFINITY);
+            let bounded = sample_edge_bounded(&e, &rules, f64::INFINITY, n.points.len()).unwrap();
+            let bits = |p: &Vec3| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()];
+            assert_eq!(bounded.points.iter().map(bits).collect::<Vec<_>>(), n.points.iter().map(bits).collect::<Vec<_>>());
+            assert_eq!(bounded.on, n.on);
+            assert!(sample_edge_bounded(&e, &rules, f64::INFINITY, n.points.len() - 1).is_none());
             let on: Vec<_> = surfaces.iter().filter_map(|s| n.params_on(s).map(|q| (s, q))).collect();
             assert_eq!(on.len(), 2, "both faces of an intersection edge know its parameters");
             edges += 1;
@@ -241,5 +274,41 @@ mod tests {
             }
         }
         assert!(edges > 0 && checked > 20, "{edges} edges, {checked} nodes");
+    }
+}
+
+#[cfg(test)]
+mod bounded_tests {
+    use super::*;
+
+    fn rules() -> Rules {
+        Rules { tol: 0.01, max_len: f64::INFINITY, extent: 20.0, turn: None, boundary_tol: None }
+    }
+
+    #[test]
+    fn strict_line_limit_is_exact_and_large_request_is_refused() {
+        let body = crate::box_solid(Vec3::ZERO, Vec3::new(10.0, 10.0, 10.0)).unwrap();
+        let edge = body.solid.edge_iter().next().unwrap();
+        assert!(matches!(edge.curve(), mt::Curve::Line(_)));
+        let unbounded = sample_edge(&edge, &rules(), 2.0);
+        assert_eq!(unbounded.points.len(), 6);
+        let six = sample_edge_bounded(&edge, &rules(), 2.0, 6).unwrap();
+        assert_eq!(six.points, unbounded.points);
+        assert!(sample_edge_bounded(&edge, &rules(), 2.0, 5).is_none());
+        assert!(sample_edge_bounded(&edge, &rules(), 1e-12, 8).is_none());
+    }
+
+    #[test]
+    fn strict_curved_limit_never_truncates_and_keeps_the_exact_samples() {
+        let body = crate::cylinder(Vec3::ZERO, Vec3::Z, 4.875, 5.0).unwrap();
+        let edge = body.solid.edge_iter().find(|e| !matches!(e.curve(), mt::Curve::Line(_))).unwrap();
+        let normal = sample_edge(&edge, &rules(), 0.4);
+        let n = normal.points.len();
+        assert!(n > 8);
+        let bounded = sample_edge_bounded(&edge, &rules(), 0.4, n).unwrap();
+        assert_eq!(bounded.points, normal.points);
+        assert_eq!(bounded.on, normal.on);
+        assert!(sample_edge_bounded(&edge, &rules(), 0.4, n - 1).is_none());
+        assert!(sample_edge_bounded(&edge, &rules(), 0.4, 1).is_none());
     }
 }
