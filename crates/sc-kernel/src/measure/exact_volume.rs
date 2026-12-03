@@ -4,14 +4,15 @@ use crate::body::Body;
 use solidcraft_geom::brep::{Brep, Curve, Edge as PortableEdge, EdgeUse, Face, Shell, Surface};
 
 pub(super) fn certified_volume(b: &Body) -> Option<f64> {
-    if b.is_mesh() || b.shell_count() != 1 || b.face_count() != 4 || b.vertex_count() != 4 {
+    let shells = b.shell_count();
+    if b.is_mesh() || !(1..=8).contains(&shells) || b.face_count() != 4 * shells || b.vertex_count() != 4 * shells {
         return None;
     }
     let (desc, declared_tolerance) = b.inspection_topology().ok()?;
     if declared_tolerance.is_some() {
         return None;
     }
-    let fence = volume(&desc)?;
+    let fence = certified_compound_interval(desc)?;
     let width = (fence.hi - fence.lo).next_up();
     if fence.lo <= 0. || !width.is_finite() || width > 1e-8_f64.max(fence.lo * 2e-11) {
         return None;
@@ -19,6 +20,76 @@ pub(super) fn certified_volume(b: &Body) -> Option<f64> {
     let value = fence.lo + width * 0.5;
     (value.is_finite() && (fence.lo..=fence.hi).contains(&value)).then_some(value)
 }
+// Every shell is independently a closed, positive prism. Add volumes only
+// when all material is provably separate. A false negative falls through to
+// the existing compound measurement; overlapping/nested shells never add.
+fn certified_compound_interval(desc: Brep) -> Option<I> {
+    if desc.shells.len() == 1 {
+        return volume(&desc);
+    }
+    if !(2..=8).contains(&desc.shells.len()) {
+        return None;
+    }
+    let mut boxes: Vec<[I; 3]> = Vec::with_capacity(desc.shells.len());
+    let mut total = I::p(0.)?;
+    for shell in desc.shells {
+        if shell.faces.len() != 4 || shell.vertices.len() != 4 {
+            return None;
+        }
+        let bound = convex_edge_box(&shell)?;
+        if boxes.iter().any(|other| !bound.iter().zip(other).any(|(a, b)| a.hi < b.lo || b.hi < a.lo)) {
+            return None;
+        }
+        let component = volume(&Brep { version: desc.version, shells: vec![shell] })?;
+        if component.lo <= 0. {
+            return None;
+        }
+        total = total.add(component)?;
+        boxes.push(bound);
+    }
+    Some(total)
+}
+
+// The complete axial-prism proof subsequently validates that the sides use
+// the same two projected cap outlines and that the caps are filled. Positive
+// rational controls bound those outlines by their convex hull. The box of
+// all carried points therefore bounds the entire proven component, not just
+// its vertices or its display tessellation.
+fn convex_edge_box(shell: &Shell) -> Option<[I; 3]> {
+    let mut low = [f64::INFINITY; 3];
+    let mut high = [f64::NEG_INFINITY; 3];
+    let mut extend = |p: [f64; 3], w: f64| -> Option<()> {
+        if !w.is_finite() || w <= 0. {
+            return None;
+        }
+        for i in 0..3 {
+            let v = p[i] / w;
+            let hull = I::round(v, v)?;
+            low[i] = low[i].min(hull.lo);
+            high[i] = high[i].max(hull.hi);
+        }
+        Some(())
+    };
+    for &vertex in &shell.vertices {
+        extend(vertex, 1.)?;
+    }
+    for edge in &shell.edges {
+        match &edge.curve {
+            Curve::Line { start, end } => {
+                extend(*start, 1.)?;
+                extend(*end, 1.)?;
+            }
+            Curve::RationalSpline { homogeneous, .. } => {
+                for &[x, y, z, w] in homogeneous {
+                    extend([x, y, z], w)?;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some([I::new(low[0], high[0])?, I::new(low[1], high[1])?, I::new(low[2], high[2])?])
+}
+
 #[derive(Clone, Copy, Debug)]
 struct I {
     lo: f64,
