@@ -2416,14 +2416,35 @@ fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2
             Some((d, plane, pa, pb, Some(section)))
         })
     };
-    let (d, plane, pa, pb, local_section) = centered().or_else(|| {
-        dirs.into_iter().find_map(|d| {
-            let plane = Plane::from_normal(Vec3::ZERO, d)?;
-            let pa = prism_tagged(a, d, &plane, tol, ia)?;
-            let pb = prism_tagged(b, d, &plane, tol, ib)?;
-            Some((d, plane, pa, pb, None))
-        })
+    let build = |(d, plane, pa, pb, local_section): (Vec3, Plane, Prism, Prism, Option<Section>)| {
+        build_simple_prism(a, b, op, [ia, ib], tol, (d, plane, pa, pb, local_section))
+    };
+    if let Some(pieces) = centered()
+        && let Some(Ok(Some(body))) = build(pieces)
+        && body.history().is_some_and(|h| h.check(&body, &[a, b]).is_ok())
+        && crate::boolean_checked::has_closed_native_shells(&body)
+    {
+        return Some(Ok(Some(body)));
+    }
+    // A narrow candidate is not a proof of a buildable world-space body. Any
+    // failed construction or provenance check leaves the original path intact.
+    let legacy = dirs.into_iter().find_map(|d| {
+        let plane = Plane::from_normal(Vec3::ZERO, d)?;
+        let pa = prism_tagged(a, d, &plane, tol, ia)?;
+        let pb = prism_tagged(b, d, &plane, tol, ib)?;
+        Some((d, plane, pa, pb, None))
     })?;
+    build(legacy)
+}
+
+fn build_simple_prism(
+    a: &Body,
+    b: &Body,
+    op: BoolOp,
+    [ia, ib]: [&LazyIndex; 2],
+    tol: f64,
+    (d, plane, pa, pb, local_section): (Vec3, Plane, Prism, Prism, Option<Section>),
+) -> Option<Result<Option<Body>>> {
     let history = lineage::Context::new(op, [a, b], [ia.get(), ib.get()], plane, tol, Some([(pa.lo, pa.hi), (pb.lo, pb.hi)]));
     let (blo, bhi) = heights_of(b, &plane);
     let spans = blo <= pa.lo + tol && bhi >= pa.hi - tol;
