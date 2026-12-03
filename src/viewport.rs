@@ -917,18 +917,38 @@ impl Viewport {
             };
         // Prioritize a useful number (or a refusal) when only one line fits.
         row(&mass, mass_color);
+        let bed = self.bed_plan();
+        // An out-of-bed warning should survive restricted height and width
+        // before informational rows. This only describes the preview mesh.
+        if let Some(plan) = bed.as_ref().filter(|p| !p.fits) {
+            let axes: Vec<&str> = ["X", "Y", "Z"]
+                .into_iter()
+                .zip(plan.exceeding)
+                .filter(|(_, over)| *over)
+                .map(|(axis, _)| axis)
+                .collect();
+            let axes = axes.join("・");
+            row(
+                &[
+                    format!("表示メッシュは造形台の範囲外: {axes}"),
+                    format!("表示メッシュは台外: {axes}"),
+                    "表示メッシュは台外".into(),
+                ],
+                warn,
+            );
+        }
         if report.skipped_values > 0 {
             row(
                 &[
-                    format!("書き出し対象外の値あり（{}件）", report.skipped_values),
-                    "対象外の値あり".into(),
+                    format!("表示中に計測対象外が{}件", report.skipped_values),
+                    "計測対象外あり".into(),
                 ],
                 muted,
             );
         }
         row(
             &[format!(
-                "対象メッシュ寸法  X {:.1} × Y {:.1} × Z {:.1} mm",
+                "表示メッシュ寸法  X {:.1} × Y {:.1} × Z {:.1} mm",
                 size[0], size[1], size[2]
             )],
             ink,
@@ -948,33 +968,16 @@ impl Viewport {
             ],
             muted,
         );
-        if let Some(plan) = self.bed_plan() {
+        if let Some(plan) = bed.filter(|p| p.fits) {
             let [w, d, h] = plan.volume;
             let name = format!("{} {:.0}×{:.0}×{:.0} mm", self.printer.name(), w, d, h);
-            if plan.fits {
-                row(
-                    &[
-                        format!("対象メッシュの外形寸法は造形台（{name}）内"),
-                        "対象メッシュ寸法は台内".into(),
-                    ],
-                    muted,
-                );
-            } else {
-                let axes: Vec<&str> = ["X", "Y", "Z"]
-                    .into_iter()
-                    .zip(plan.exceeding)
-                    .filter(|(_, over)| *over)
-                    .map(|(axis, _)| axis)
-                    .collect();
-                let axes = axes.join("・");
-                row(
-                    &[
-                        format!("対象メッシュが造形台（{name}）を超える軸: {axes}"),
-                        format!("対象メッシュが台を超える軸: {axes}"),
-                    ],
-                    warn,
-                );
-            }
+            row(
+                &[
+                    format!("表示メッシュの外形寸法は造形台（{name}）内"),
+                    "表示メッシュ寸法は台内".into(),
+                ],
+                muted,
+            );
         }
         if self.overhang_preview {
             row(
@@ -2189,6 +2192,64 @@ mod rendering_tests {
     use super::*;
 
     #[test]
+    fn oversized_display_warning_survives_a_narrow_high_dpi_pane() {
+        for (dims, suffix) in [([200., 10., 10.], Some("X")), ([200., 200., 200.], None)] {
+            let b = nodes::kernel_bridge::box_solid(dims[0], dims[1], dims[2], &|| false).unwrap();
+            let mut v = Viewport {
+                printer: Printer::BambuA1Mini,
+                ..Default::default()
+            };
+            v.ensure_scene(&[PreviewItem {
+                node_id: 1,
+                tree: Tree::single(Value::Brep(Arc::new(b))),
+                selected: false,
+            }]);
+            assert!(!v.bed_plan().unwrap().fits);
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(160., 94.));
+            let mut r = egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            };
+            r.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(2.);
+            let out = ctx.run(r, |c| {
+                let painter = c
+                    .layer_painter(egui::LayerId::background())
+                    .with_clip_rect(rect);
+                v.paint_print_info(&painter, rect, true, Color32::WHITE, Color32::GRAY);
+            });
+            let lines: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|s| {
+                    if let Shape::Text(t) = &s.shape {
+                        Some(t.galley.text())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert!(
+                lines.iter().any(|s| s.contains("表示メッシュは台外")),
+                "{lines:?}"
+            );
+            assert!(!lines.iter().any(|s| s.contains("は台内")));
+            if let Some(expected) = suffix {
+                assert!(
+                    lines
+                        .iter()
+                        .any(|s| s.contains(&format!("台外: {expected}"))),
+                    "{lines:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn bed_report_does_not_measure_preview_values_outside_export() {
         let box_mesh = nodes::kernel_bridge::box_solid(10., 10., 10., &|| false).unwrap();
         let visible_only =
@@ -2243,9 +2304,12 @@ mod rendering_tests {
                 }
             })
             .collect();
-        assert!(seen.iter().any(|s| s.contains("対象外の値あり")));
         assert!(
-            seen.iter().any(|s| s.contains("対象メッシュ寸法は台内")),
+            seen.iter()
+                .any(|s| s.contains("計測対象外あり") || s.contains("表示中に計測対象外"))
+        );
+        assert!(
+            seen.iter().any(|s| s.contains("表示メッシュ寸法は台内")),
             "{seen:?}"
         );
         assert!(
@@ -2318,7 +2382,7 @@ mod rendering_tests {
             "{texts:?}"
         );
         assert!(
-            texts.iter().any(|s| s.contains("対象メッシュ寸法は台内")),
+            texts.iter().any(|s| s.contains("表示メッシュ寸法は台内")),
             "{texts:?}"
         );
         assert!(
