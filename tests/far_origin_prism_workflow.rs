@@ -57,6 +57,9 @@ fn run(op: &str, args: &[&Path]) -> (i32, Value) {
         .args(args)
         .output()
         .unwrap();
+    if !p.status.success() && !p.stderr.is_empty() {
+        eprintln!("native trace: {}", String::from_utf8_lossy(&p.stderr));
+    }
     (
         p.status.code().unwrap(),
         serde_json::from_slice(&p.stdout)

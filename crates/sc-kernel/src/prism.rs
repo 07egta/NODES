@@ -2418,16 +2418,39 @@ pub(crate) fn certified_far_corner_intersection(a: &Body, b: &Body, size: f64) -
             let expected = area * (pa.hi - pa.lo);
             (expected.is_finite() && expected > 0.).then_some(((d, plane, pa, pb, Some(section)), expected))
         });
-        let Some((pieces, expected)) = chosen else { return Ok(None) };
-        let Some(body) = build_simple_prism(a, b, op, [ia, ib], tol, pieces).transpose()?.flatten() else { return Ok(None) };
+        let Some((pieces, expected)) = chosen else {
+            eprintln!("far-corner certification: no analytic section for anchor {anchor:?}");
+            return Ok(None);
+        };
+        let built = build_simple_prism(a, b, op, [ia, ib], tol, pieces).transpose();
+        if let Err(ref error) = built {
+            eprintln!("far-corner certification: extrusion at {anchor:?}: {error}");
+        }
+        let Some(body) = built?.flatten() else {
+            eprintln!("far-corner certification: native extrusion not available for anchor {anchor:?}");
+            return Ok(None);
+        };
         if !body.history().is_some_and(|h| h.check(&body, &[a, b]).is_ok()) || !crate::boolean_checked::has_closed_native_shells(&body) {
+            eprintln!("far-corner certification: missing closed shell or lineage for anchor {anchor:?}");
             return Ok(None);
         }
-        // The coarse mesh's world-origin tetrahedra can flip the sign of a
-        // real but tiny volume. Check the accurate signed native measure
-        // against the certified planar area × through height instead.
-        let measured = crate::measure_mass(&body)?.volume;
-        Ok((measured.is_finite() && measured > 0. && (measured - expected).abs() <= expected * 0.005).then_some(body))
+        // Validate the analytic result using a positive, signed mass. If the
+        // tiny body is poorly resolved by world-space tessellation, use a
+        // translated measurement witness only. The original B-rep, world
+        // placement, and two-operand history remain the returned result.
+        let agrees = |v: f64| v.is_finite() && v > 0. && (v - expected).abs() <= expected * 0.005;
+        let world = crate::measure_mass(&body).map(|m| m.volume);
+        if world.as_ref().is_ok_and(|v| agrees(*v)) {
+            return Ok(Some(body));
+        }
+        let local = crate::transform(&body, -anchor, Vec3::ZERO, Vec3::Z, 0.).and_then(|witness| {
+            if !crate::boolean_checked::has_closed_native_shells(&witness) {
+                return Err(crate::KernelError::Invalid("far-corner mass witness is not closed".into()));
+            }
+            crate::measure_mass(&witness).map(|m| m.volume)
+        });
+        eprintln!("far-corner mass: anchor {anchor:?}, expected {expected:.16e}, world {world:?}, centered {local:?}");
+        Ok(local.is_ok_and(agrees).then_some(body))
     })
     .ok()
     .flatten()
