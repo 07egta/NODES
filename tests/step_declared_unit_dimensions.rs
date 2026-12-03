@@ -220,8 +220,7 @@ mod mapped_unit_context {
         for (keep, wanted) in [("#129,#131,#132", 132), ("#129,#131,#133", 133)] {
             let text = src.replacen(both, keep, 1);
             let error = step_import(&text)
-                .err()
-                .expect("invalid placement unexpectedly imported")
+                .expect_err("invalid placement unexpectedly imported")
                 .to_string();
             assert!(
                 error.contains(&format!(
