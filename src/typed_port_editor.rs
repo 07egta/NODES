@@ -29,6 +29,23 @@ fn source_caption(point_sources: &HashSet<NodeId>, endpoint: PortRef) -> String 
     format!("#{} 出力ポート {}", endpoint.node, endpoint.port)
 }
 
+// Accept only ASCII/full-width decimal digits in explicit node IDs; do not
+// normalize arbitrary authored names or silently treat an overflow as a prefix.
+fn exact_node_number(text: &str) -> Option<NodeId> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    text.chars().try_fold(0_u64, |id, c| {
+        let digit = match c {
+            '0'..='9' => c as u64 - '0' as u64,
+            '０'..='９' => c as u64 - '０' as u64,
+            _ => return None,
+        };
+        id.checked_mul(10)?.checked_add(digit)
+    })
+}
+
 fn node_caption(node: &Node, kind: &str) -> String {
     let name = node.name.lines().next().unwrap_or_default().trim();
     if name.is_empty() || name == node.kind.spec().label || name == kind {
@@ -91,11 +108,94 @@ enum CopyFormat {
     Normal,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImeChange {
+    None,
+    Preview,
+    Commit,
+    Cancel,
+}
+
+// Read before TextEdit, which may consume the frame's IME events.
+fn filename_or_filter_ime_event(ui: &egui::Ui, id: egui::Id, composing: bool) -> ImeChange {
+    use ImeChange::*;
+    if !ui.memory(|memory| memory.has_focus(id)) {
+        return None;
+    }
+    ui.input(|input| {
+        input.events.iter().fold(None, |change, event| match event {
+            egui::Event::Ime(egui::ImeEvent::Preedit(mark)) if mark.is_empty() => Cancel,
+            egui::Event::Ime(egui::ImeEvent::Preedit(_)) => Preview,
+            egui::Event::Ime(egui::ImeEvent::Commit(text)) if !text.is_empty() => Commit,
+            egui::Event::Ime(egui::ImeEvent::Commit(_)) => Cancel,
+            egui::Event::Ime(egui::ImeEvent::Disabled)
+                if change != Commit && (composing || change == Preview) =>
+            {
+                Cancel
+            }
+            _ => change,
+        })
+    })
+}
+
+#[derive(Default)]
+struct CopyIme {
+    checkpoint: Option<String>,
+    suppress_click: bool,
+    wait_for_pointer_release: bool,
+}
+
+#[derive(Default)]
+struct NodeFilter {
+    draft: String,
+    applied: String,
+    composing: bool,
+    ignore_held_enter: bool,
+}
+
+impl NodeFilter {
+    fn show(&mut self, ui: &mut egui::Ui, id: egui::Id) -> bool {
+        let change = filename_or_filter_ime_event(ui, id, self.composing);
+        let response = ui
+            .add(
+                egui::TextEdit::singleline(&mut self.draft)
+                    .id(id)
+                    .hint_text("ノード名または #番号")
+                    .desired_width(ui.available_width().clamp(120., 190.))
+                    .char_limit(96),
+            )
+            .on_hover_text("番号は全角でも入力できます。↓で候補、Enterで選択・接続します。");
+        if change == ImeChange::Cancel
+            || (change != ImeChange::Commit
+                && (self.composing || change == ImeChange::Preview)
+                && !response.has_focus())
+        {
+            self.draft.clone_from(&self.applied);
+            self.composing = false;
+            ui.ctx().request_repaint();
+            return false;
+        }
+        match change {
+            ImeChange::Preview => self.composing = true,
+            ImeChange::Commit => self.composing = false,
+            ImeChange::None | ImeChange::Cancel => {}
+        }
+        if !self.composing && self.applied != self.draft {
+            self.applied.clone_from(&self.draft);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 struct Editor {
     source: PathBuf,
     session: PortSession,
     pending: Option<(PortRef, WireGesture)>,
     filename: String,
+    copy_ime: CopyIme,
+    node_filter: NodeFilter,
     notice: String,
     last_copy: Option<PathBuf>,
 }
@@ -113,6 +213,8 @@ impl Editor {
             session,
             pending: None,
             filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
             notice: String::new(),
             last_copy: None,
         })
@@ -154,6 +256,12 @@ impl Editor {
     }
 
     fn copy_filename(&mut self, ui: &mut egui::Ui, id: egui::Id, full_width: bool) {
+        let composing = self.copy_ime.checkpoint.is_some();
+        let change = filename_or_filter_ime_event(ui, id, composing);
+        self.copy_ime.suppress_click = composing || change != ImeChange::None;
+        if change == ImeChange::Preview && !composing {
+            self.copy_ime.checkpoint = Some(self.filename.clone());
+        }
         let edit = egui::TextEdit::singleline(&mut self.filename)
             .id(id)
             .hint_text("作品-配線.morph")
@@ -163,16 +271,33 @@ impl Editor {
         } else {
             ui.add(edit)
         };
+        if change == ImeChange::Commit {
+            self.copy_ime.checkpoint = None;
+        } else if (change == ImeChange::Cancel || !response.has_focus())
+            && let Some(committed) = self.copy_ime.checkpoint.take()
+        {
+            self.filename = committed;
+            ui.ctx().request_repaint();
+        }
         if !self.filename.trim().is_empty() {
             response.on_hover_text(&self.filename);
         }
     }
 
     fn copy_buttons(&mut self, ui: &mut egui::Ui) {
-        let enabled = !self.filename.trim().is_empty() && self.pending.is_none();
+        // A press can be captured by egui on the IME commit frame and
+        // reported as a click on a later release. Suppress the whole gesture,
+        // without disabling a fresh press after a keyboard-only commit.
+        let pointer_down = ui.input(|input| input.pointer.primary_down());
+        let blocked = self.copy_ime.suppress_click || self.copy_ime.wait_for_pointer_release;
+        self.copy_ime.wait_for_pointer_release = blocked && pointer_down;
+        let enabled = self.copy_ime.checkpoint.is_none()
+            && !self.filename.trim().is_empty()
+            && self.pending.is_none();
         if ui
             .add_enabled(enabled, egui::Button::new("別名でコピーを保存"))
             .clicked()
+            && !blocked
         {
             self.save_copy(CopyFormat::Typed);
         }
@@ -180,6 +305,7 @@ impl Editor {
             .add_enabled(enabled, egui::Button::new("通常形式のコピーを保存"))
             .on_hover_text("通常版で開ける別ファイルを作ります。点の配線は座標ノードに変わり、元の作品は変更されません。")
             .clicked()
+            && !blocked
         {
             self.save_copy(CopyFormat::Normal);
         }
@@ -252,8 +378,43 @@ fn escape_without_ime(ctx: &egui::Context) -> bool {
 impl eframe::App for Editor {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let filename_id = egui::Id::new("typed-port-copy-name");
+        let filter_id = egui::Id::new("typed-port-node-filter");
+        let move_to_match = !self.node_filter.composing
+            && !self.node_filter.applied.trim().is_empty()
+            && ctx.memory(|memory| memory.has_focus(filter_id))
+            && ctx.input_mut(|input| {
+                let down = input.events.iter().any(|event| {
+                    matches!(event, egui::Event::Key {
+                        key: egui::Key::ArrowDown, pressed: true, repeat: false, modifiers, ..
+                    } if *modifiers == egui::Modifiers::NONE)
+                });
+                if !down
+                    || input.key_pressed(egui::Key::Escape)
+                    || input
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, egui::Event::Ime(_)))
+                {
+                    return false;
+                }
+                input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+                input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                true
+            });
+        if move_to_match && ctx.input(|input| input.key_down(egui::Key::Enter)) {
+            self.node_filter.ignore_held_enter = true;
+        }
+        if self.node_filter.ignore_held_enter {
+            self.node_filter.ignore_held_enter = ctx.input_mut(|input| {
+                input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                input.key_down(egui::Key::Enter)
+            });
+        }
         let cancel = escape_without_ime(ctx);
-        if cancel && !ctx.memory(|m| m.has_focus(filename_id)) {
+        if cancel
+            && !self.node_filter.composing
+            && !ctx.memory(|m| m.has_focus(filename_id) || m.has_focus(filter_id))
+        {
             self.pending = None;
         }
         let point_sources: HashSet<_> = self
@@ -267,7 +428,10 @@ impl eframe::App for Editor {
             .map(|node| node.id)
             .collect();
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("複数出力の配線（試験版）");
+            let filter_changed = ui.horizontal_wrapped(|ui| {
+                ui.heading("複数出力の配線（試験版）");
+                self.node_filter.show(ui, filter_id)
+            }).inner;
             ui.label("点の出力 X・Y・Z を選び、足し算・直方体・円柱の入力を選んで接続します。元の作品は上書きしません。");
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(self.session.can_undo(), egui::Button::new("元に戻す")).clicked() {
@@ -296,11 +460,19 @@ impl eframe::App for Editor {
             if !self.notice.is_empty() {
                 ui.add(egui::Label::new(&self.notice).wrap());
             }
+            let query = self.node_filter.applied.trim().to_lowercase();
+            let number = query.strip_prefix(['#', '＃']).map(exact_node_number);
+            let matches_filter = |node: &Node| match number {
+                Some(id) => id == Some(node.id),
+                None => query.is_empty()
+                    || node.name.to_lowercase().contains(&query)
+                    || node.kind.spec().label.to_lowercase().contains(&query),
+            };
             let model = &self.session.document().project.graph;
             let sources: Vec<_> = model
                 .nodes
                 .iter()
-                .filter(|n| n.kind == NodeKind::Point)
+                .filter(|n| n.kind == NodeKind::Point && matches_filter(n))
                 .take(SHOWN_LIMIT)
                 .map(|n| {
                     let kind = if n.baked.is_some() { "点（値として固定）" } else { "点" };
@@ -313,7 +485,7 @@ impl eframe::App for Editor {
             let targets: Vec<_> = model
                 .nodes
                 .iter()
-                .filter(|n| n.baked.is_none())
+                .filter(|n| n.baked.is_none() && matches_filter(n))
                 .filter_map(|n| match &n.kind {
                     NodeKind::Add => Some((n.id, node_caption(n, "足し算"), ADD)),
                     NodeKind::ExactBox => Some((n.id, node_caption(n, "直方体"), BOX)),
@@ -323,7 +495,17 @@ impl eframe::App for Editor {
                 .take(SHOWN_LIMIT)
                 .collect();
 
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            let mut scroll = egui::ScrollArea::vertical();
+            if filter_changed {
+                scroll = scroll.vertical_scroll_offset(0.);
+            }
+            scroll.show(ui, |ui| {
+                if !query.is_empty() && sources.is_empty() && targets.is_empty() {
+                    ui.label("該当する点や接続先がありません。");
+                    return;
+                }
+                let mut first_output = None;
+                let mut first_input = None;
                 ui.heading("点の出力");
                 for (id, title) in sources {
                     ui.add(egui::Label::new(&title).truncate()).on_hover_text(title);
@@ -338,6 +520,9 @@ impl eframe::App for Editor {
                                     Ok(gesture) => self.pending = Some((endpoint, gesture)),
                                     Err(err) => self.notice = err,
                                 }
+                            }
+                            if move_to_match && first_output.is_none() && output.enabled() {
+                                first_output = Some(output);
                             }
                         }
                     });
@@ -359,8 +544,14 @@ impl eframe::App for Editor {
                             } else {
                                 format!("#{id} 入力 {name}")
                             };
-                            if ui.push_id(("target", id, key), |ui| ui.add_enabled(selection.is_some(), egui::Button::new(action))).inner.clicked() {
+                            let input = ui.push_id(("target", id, key), |ui| {
+                                ui.add_enabled(selection.is_some(), egui::Button::new(action))
+                            }).inner;
+                            if input.clicked() {
                                 self.target(id, key, name, replacing);
+                            }
+                            if move_to_match && first_input.is_none() && input.enabled() {
+                                first_input = Some(input);
                             }
 
                             if let Some(source) = self.input_source(id, key) {
@@ -375,7 +566,13 @@ impl eframe::App for Editor {
                         });
                     }
                 }
-                ui.label("点と接続先はそれぞれ最大256ノードまで表示します。");
+                ui.label("絞り込み後、点と接続先はそれぞれ最大256ノードまで表示します。");
+                // Focus only after both lists handle their events. A coincident
+                // key must not activate a control that did not yet have focus.
+                if let Some(next) = first_input.or(first_output) {
+                    next.request_focus();
+                    next.scroll_to_me(None);
+                }
             });
         });
     }
@@ -619,6 +816,8 @@ mod tests {
             session: PortSession::open_tagged(&staged).unwrap(),
             pending: None,
             filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
             notice: String::new(),
             last_copy: None,
         }))
@@ -859,6 +1058,8 @@ mod tests {
                 session: PortSession::open_tagged(&before).unwrap(),
                 pending: None,
                 filename: String::new(),
+                copy_ime: CopyIme::default(),
+                node_filter: NodeFilter::default(),
                 notice: String::new(),
                 last_copy: None,
             };
@@ -926,6 +1127,272 @@ mod tests {
                 assert!(complete, "{w}×{h}: {ordinary} not visible after scrolling");
             }
             assert_eq!(editor.session.encoded(), before);
+        }
+    }
+
+    #[test]
+    fn japanese_copy_name_requires_a_fresh_click_after_conversion() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        for (index, button) in ["別名でコピーを保存", "通常形式のコピーを保存"]
+            .into_iter()
+            .enumerate()
+        {
+            let dir = std::env::temp_dir().join(format!(
+                "nodes-copy-ime-{}-{index}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&dir).unwrap();
+            struct Guard(PathBuf);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    let _ = fs::remove_dir_all(&self.0);
+                }
+            }
+            let dir = Guard(dir);
+            let source = dir.0.join("原本.morph");
+            let bytes = PortProject::from_legacy(Project::new("作品", Graph::default()))
+                .unwrap()
+                .encode()
+                .unwrap();
+            fs::write(&source, &bytes).unwrap();
+            let mut editor = Editor::open(source.clone()).unwrap();
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut paint = |e: &mut Editor, events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(320., 585.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |c| eframe::App::update(e, c, &mut frame),
+                )
+            };
+            let pointer = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let pos = |out: &egui::FullOutput, label| {
+                out.shapes
+                    .iter()
+                    .find_map(|s| find(&s.shape, label))
+                    .unwrap()
+            };
+            let first = paint(&mut editor, vec![]);
+            let field = pos(&first, "作品-配線.morph");
+            let id = egui::Id::new("typed-port-copy-name");
+            let _ = paint(
+                &mut editor,
+                vec![egui::Event::PointerMoved(field), pointer(field, true)],
+            );
+            let _ = paint(&mut editor, vec![pointer(field, false)]);
+            assert!(ctx.memory(|m| m.has_focus(id)));
+            let commit_base = paint(&mut editor, vec![egui::Event::Text(".morph".into())]);
+            let target = pos(&commit_base, button);
+            let home = |pressed| egui::Event::Key {
+                key: egui::Key::Home,
+                pressed,
+                physical_key: None,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = paint(&mut editor, vec![home(true)]);
+            let _ = paint(
+                &mut editor,
+                vec![home(false), egui::Event::Ime(egui::ImeEvent::Enabled)],
+            );
+            let _ = paint(
+                &mut editor,
+                vec![egui::Event::Ime(egui::ImeEvent::Preedit("かり".into()))],
+            );
+            assert_eq!(
+                editor.filename, "かり.morph",
+                "the live egui widget must display the preedit"
+            );
+            let _ = paint(
+                &mut editor,
+                vec![egui::Event::PointerMoved(target), pointer(target, true)],
+            );
+            let _ = paint(&mut editor, vec![pointer(target, false)]);
+            assert!(
+                editor.last_copy.is_none(),
+                "conversion-absorbing click published {:?}",
+                editor.last_copy
+            );
+            assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+            assert_eq!(editor.filename, ".morph");
+            let _ = paint(
+                &mut editor,
+                vec![egui::Event::PointerMoved(field), pointer(field, true)],
+            );
+            let _ = paint(&mut editor, vec![pointer(field, false)]);
+            let _ = paint(&mut editor, vec![home(true)]);
+            let _ = paint(
+                &mut editor,
+                vec![home(false), egui::Event::Ime(egui::ImeEvent::Enabled)],
+            );
+            let _ = paint(
+                &mut editor,
+                vec![egui::Event::Ime(egui::ImeEvent::Preedit("かくてい".into()))],
+            );
+            let _ = paint(
+                &mut editor,
+                vec![egui::Event::Ime(egui::ImeEvent::Commit("確定".into()))],
+            );
+            assert_eq!(editor.filename, "確定.morph");
+            assert!(editor.last_copy.is_none());
+            let _ = paint(
+                &mut editor,
+                vec![egui::Event::PointerMoved(target), pointer(target, true)],
+            );
+            let _ = paint(&mut editor, vec![pointer(target, false)]);
+            let dst = dir.0.join("確定.morph");
+            assert_eq!(
+                editor.last_copy.as_deref(),
+                Some(dst.as_path()),
+                "{}",
+                editor.notice
+            );
+            assert_eq!(fs::read(&source).unwrap(), bytes);
+            assert!(!editor.session.can_undo());
+            if index == 0 {
+                assert!(PortProject::load_tagged(&dst).is_ok());
+            } else {
+                assert!(nodes::persistence::load(&dst).is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn copy_click_press_consumed_by_same_frame_ime_commit_needs_new_press() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        for (index, button) in ["別名でコピーを保存", "通常形式のコピーを保存"]
+            .into_iter()
+            .enumerate()
+        {
+            let dir = std::env::temp_dir().join(format!(
+                "nodes-copy-ime-race-{}-{index}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&dir).unwrap();
+            struct Guard(PathBuf);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    let _ = fs::remove_dir_all(&self.0);
+                }
+            }
+            let dir = Guard(dir);
+            let original = dir.0.join("原本.morph");
+            let bytes = PortProject::from_legacy(Project::new("作品", Graph::default()))
+                .unwrap()
+                .encode()
+                .unwrap();
+            fs::write(&original, &bytes).unwrap();
+            let mut editor = Editor::open(original.clone()).unwrap();
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut paint = |e: &mut Editor, events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(320., 585.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |c| eframe::App::update(e, c, &mut frame),
+                )
+            };
+            let pointer = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let pos = |out: &egui::FullOutput, label| {
+                out.shapes
+                    .iter()
+                    .find_map(|s| find(&s.shape, label))
+                    .unwrap()
+            };
+            let first = paint(&mut editor, vec![]);
+            let field = pos(&first, "作品-配線.morph");
+            let _ = paint(
+                &mut editor,
+                vec![egui::Event::PointerMoved(field), pointer(field, true)],
+            );
+            let _ = paint(&mut editor, vec![pointer(field, false)]);
+            let loaded = paint(
+                &mut editor,
+                vec![egui::Event::Text("元の名前.morph".into())],
+            );
+            let target = pos(&loaded, button);
+            let home = |pressed| egui::Event::Key {
+                key: egui::Key::Home,
+                pressed,
+                physical_key: None,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = paint(&mut editor, vec![home(true)]);
+            let _ = paint(
+                &mut editor,
+                vec![home(false), egui::Event::Ime(egui::ImeEvent::Enabled)],
+            );
+            assert!(ctx.memory(|m| m.has_focus(egui::Id::new("typed-port-copy-name"))));
+            let _ = paint(
+                &mut editor,
+                vec![
+                    egui::Event::Ime(egui::ImeEvent::Preedit("かくてい".into())),
+                    egui::Event::Ime(egui::ImeEvent::Commit("確定".into())),
+                    egui::Event::PointerMoved(target),
+                    pointer(target, true),
+                ],
+            );
+            // Paint a held frame so a one-frame-only guard is insufficient.
+            let _ = paint(&mut editor, vec![]);
+            let _ = paint(&mut editor, vec![pointer(target, false)]);
+            assert!(
+                editor.last_copy.is_none(),
+                "the same gesture saved {:?}",
+                editor.last_copy
+            );
+            assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+            assert_eq!(editor.filename, "確定元の名前.morph");
+            let _ = paint(
+                &mut editor,
+                vec![egui::Event::PointerMoved(target), pointer(target, true)],
+            );
+            let _ = paint(&mut editor, vec![pointer(target, false)]);
+            let dst = dir.0.join("確定元の名前.morph");
+            assert_eq!(
+                editor.last_copy.as_deref(),
+                Some(dst.as_path()),
+                "{}",
+                editor.notice
+            );
+            assert_eq!(fs::read(&original).unwrap(), bytes);
+            if index == 0 {
+                assert!(PortProject::load_tagged(dst.as_path()).is_ok());
+            } else {
+                assert!(nodes::persistence::load(dst.as_path()).is_ok());
+            }
         }
     }
 
@@ -1384,6 +1851,8 @@ mod tests {
             session: PortSession::open_tagged(&document).unwrap(),
             pending: None,
             filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
             notice: String::new(),
             last_copy: None,
         };
@@ -1665,6 +2134,8 @@ mod tests {
             session: PortSession::open_tagged(&before).unwrap(),
             pending: None,
             filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
             notice: String::new(),
             last_copy: None,
         };
@@ -1940,6 +2411,8 @@ mod tests {
             session: PortSession::open_tagged(&d.encode().unwrap()).unwrap(),
             pending: None,
             filename: "未保存のコピー名.morph".into(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
             notice: String::new(),
             last_copy: None,
         };
@@ -2043,6 +2516,8 @@ mod tests {
             session: PortSession::open_tagged(&fresh).unwrap(),
             pending: None,
             filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
             notice: String::new(),
             last_copy: None,
         }))
@@ -2101,6 +2576,8 @@ mod tests {
             session: PortSession::open_tagged(&d.encode().unwrap()).unwrap(),
             pending: None,
             filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
             notice: String::new(),
             last_copy: None,
         }))
@@ -2353,5 +2830,509 @@ mod tests {
             volumes[&vec![5]],
             volumes[&vec![9, 1, 4]]
         );
+    }
+    #[test]
+    fn node_filter_reaches_late_targets_without_changing_project_order_or_history() {
+        let mut g = Graph::default();
+        let point = g.add(NodeKind::Point, [0.; 2]).unwrap();
+        let mut late = 0;
+        for i in 0..260 {
+            late = g.add(NodeKind::Add, [400., 110. * i as f32]).unwrap();
+        }
+        g.node_mut(late).unwrap().name = "末尾の検証ノード".into();
+        let original = PortProject::from_legacy(Project::new("large graph", g)).unwrap();
+        let before = original.encode().unwrap();
+        let mut editor = Editor {
+            source: PathBuf::from("unchanged.json"),
+            session: PortSession::open_tagged(&before).unwrap(),
+            pending: None,
+            filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
+            notice: String::new(),
+            last_copy: None,
+        };
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut paint = |e: &mut Editor, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(420., 640.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |c| eframe::App::update(e, c, &mut frame),
+            )
+        };
+        let visible = |out: &egui::FullOutput, label: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| find(&s.shape, label).filter(|pos| s.clip_rect.contains(*pos)))
+        };
+        let click = |e: &mut Editor,
+                     paint: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+                     label: &str| {
+            let at = visible(&paint(e, vec![]), label).unwrap_or_else(|| panic!("missing {label}"));
+            let event = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = paint(e, vec![egui::Event::PointerMoved(at), event(true)]);
+            let _ = paint(e, vec![event(false)]);
+        };
+        let title = format!("#{late} 足し算：末尾の検証ノード");
+        let input = format!("#{late} 入力 A");
+        assert!(visible(&paint(&mut editor, vec![]), &input).is_none());
+        click(&mut editor, &mut paint, &format!("#{point} 出力 X"));
+        let lease = editor.session.lease();
+        click(&mut editor, &mut paint, "ノード名または #番号");
+        let _ = paint(&mut editor, vec![egui::Event::Text(format!("#{late}"))]);
+        let found = paint(&mut editor, vec![]);
+        assert!(visible(&found, &title).is_some());
+        assert!(visible(&found, &input).is_some());
+        assert!(visible(&found, &format!("#{point} 出力 X")).is_none());
+        assert!(visible(&found, &format!("選択中: #{point} 出力 X")).is_some());
+        assert_eq!(editor.session.encoded(), before);
+        assert!(editor.session.lease_is_current(&lease) && !editor.session.can_undo());
+
+        click(&mut editor, &mut paint, &input);
+        let mut expected = original;
+        expected
+            .connect(
+                PortRef {
+                    node: point,
+                    port: X_PORT,
+                },
+                late,
+                "a",
+            )
+            .unwrap();
+        assert_eq!(editor.session.encoded(), expected.encode().unwrap());
+        click(&mut editor, &mut paint, "元に戻す");
+        assert_eq!(editor.session.encoded(), before);
+        assert!(editor.session.can_redo());
+        let _ = paint(&mut editor, vec![]);
+        click(&mut editor, &mut paint, &format!("#{late}"));
+        let _ = paint(
+            &mut editor,
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+                egui::Event::Text("検証ノード".into()),
+            ],
+        );
+        assert!(visible(&paint(&mut editor, vec![]), &title).is_some());
+        assert_eq!(editor.session.encoded(), before);
+        assert!(editor.session.can_redo());
+    }
+    #[test]
+    fn japanese_filter_preedit_never_retargets_a_pending_wire_before_commit() {
+        let mut g = Graph::default();
+        let point = g.add(NodeKind::Point, [0.; 2]).unwrap();
+        let inlet = g.add(NodeKind::Add, [300., 50.]).unwrap();
+        let outlet = g.add(NodeKind::Add, [700., 50.]).unwrap();
+        g.node_mut(inlet).unwrap().name = "入口側".into();
+        g.node_mut(outlet).unwrap().name = "出口側".into();
+        let original = PortProject::from_legacy(Project::new("日本語入力", g)).unwrap();
+        let before = original.encode().unwrap();
+        let mut editor = Editor {
+            source: PathBuf::from("unchanged.json"),
+            session: PortSession::open_tagged(&before).unwrap(),
+            pending: None,
+            filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
+            notice: String::new(),
+            last_copy: None,
+        };
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut paint = |e: &mut Editor, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(420., 640.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |c| eframe::App::update(e, c, &mut frame),
+            )
+        };
+        let visible = |out: &egui::FullOutput, label: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| find(&s.shape, label).filter(|pos| s.clip_rect.contains(*pos)))
+        };
+        let click = |e: &mut Editor,
+                     paint: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+                     label: &str| {
+            let at = visible(&paint(e, vec![]), label).unwrap_or_else(|| panic!("missing {label}"));
+            let event = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = paint(e, vec![egui::Event::PointerMoved(at), event(true)]);
+            let _ = paint(e, vec![event(false)]);
+        };
+        let key = |key, pressed, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        let x = PortRef {
+            node: point,
+            port: X_PORT,
+        };
+        let inlet_a = format!("#{inlet} 入力 A");
+        let outlet_a = format!("#{outlet} 入力 A");
+        click(&mut editor, &mut paint, &format!("#{point} 出力 X"));
+        click(&mut editor, &mut paint, "ノード名または #番号");
+        let initial = paint(&mut editor, vec![egui::Event::Text("入口".into())]);
+        assert!(visible(&initial, &inlet_a).is_some() && visible(&initial, &outlet_a).is_none());
+        let start_preedit =
+            |e: &mut Editor,
+             paint: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput| {
+                let _ = paint(e, vec![key(egui::Key::A, true, egui::Modifiers::COMMAND)]);
+                let _ = paint(e, vec![key(egui::Key::A, false, egui::Modifiers::COMMAND)]);
+                let _ = paint(e, vec![egui::Event::Ime(egui::ImeEvent::Enabled)]);
+                paint(
+                    e,
+                    vec![egui::Event::Ime(egui::ImeEvent::Preedit("出口".into()))],
+                )
+            };
+        let composing = start_preedit(&mut editor, &mut paint);
+        assert!(
+            visible(&composing, "出口").is_some(),
+            "widget did not receive IME preedit"
+        );
+        assert!(
+            visible(&composing, &inlet_a).is_some() && visible(&composing, &outlet_a).is_none(),
+            "uncommitted Japanese IME candidate moved the actionable target"
+        );
+        let candidate_down = paint(
+            &mut editor,
+            vec![key(egui::Key::ArrowDown, true, egui::Modifiers::NONE)],
+        );
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::new("typed-port-node-filter"))));
+        assert!(visible(&candidate_down, &inlet_a).is_some());
+        let _ = paint(
+            &mut editor,
+            vec![key(egui::Key::ArrowDown, false, egui::Modifiers::NONE)],
+        );
+        let cancelled = paint(
+            &mut editor,
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Preedit(String::new())),
+                key(egui::Key::Escape, true, egui::Modifiers::NONE),
+            ],
+        );
+        assert!(
+            visible(&cancelled, &inlet_a).is_some() && visible(&cancelled, &outlet_a).is_none()
+        );
+        let _ = paint(
+            &mut editor,
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Disabled),
+                key(egui::Key::Escape, false, egui::Modifiers::NONE),
+            ],
+        );
+        assert_eq!(editor.pending.as_ref().map(|s| s.0), Some(x));
+        assert_eq!(editor.session.encoded(), before);
+        assert!(!editor.session.can_undo());
+
+        click(&mut editor, &mut paint, "入口");
+        let _ = start_preedit(&mut editor, &mut paint);
+        let _ = paint(
+            &mut editor,
+            vec![egui::Event::Ime(egui::ImeEvent::Disabled)],
+        );
+        let no_ime = paint(&mut editor, vec![]);
+        assert!(visible(&no_ime, &inlet_a).is_some() && visible(&no_ime, &outlet_a).is_none());
+        assert!(visible(&no_ime, "入口").is_some());
+        assert_eq!(editor.pending.as_ref().map(|s| s.0), Some(x));
+        assert_eq!(editor.session.encoded(), before);
+
+        click(&mut editor, &mut paint, "入口");
+        let _ = start_preedit(&mut editor, &mut paint);
+        let committed = paint(
+            &mut editor,
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Commit("出口".into())),
+                key(egui::Key::Enter, true, egui::Modifiers::NONE),
+            ],
+        );
+        assert!(
+            visible(&committed, &inlet_a).is_none() && visible(&committed, &outlet_a).is_some()
+        );
+        assert_eq!(editor.session.encoded(), before);
+        assert_eq!(editor.pending.as_ref().map(|s| s.0), Some(x));
+        let _ = paint(
+            &mut editor,
+            vec![key(egui::Key::Enter, false, egui::Modifiers::NONE)],
+        );
+        click(&mut editor, &mut paint, &outlet_a);
+        let mut expected = original;
+        expected.connect(x, outlet, "a").unwrap();
+        assert_eq!(editor.session.encoded(), expected.encode().unwrap());
+    }
+    #[test]
+    fn search_result_navigation_uses_down_then_enter_and_only_rewires_first_match() {
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let first = graph.add(NodeKind::Add, [380., 0.]).unwrap();
+        let second = graph.add(NodeKind::Add, [360., 100.]).unwrap();
+        graph.node_mut(point).unwrap().name = "寸法".into();
+        graph.node_mut(first).unwrap().name = "出口A".into();
+        graph.node_mut(second).unwrap().name = "出口B".into();
+        let mut original = PortProject::from_legacy(Project::new("キーボード配線", graph)).unwrap();
+        let x = PortRef {
+            node: point,
+            port: X_PORT,
+        };
+        let y = PortRef {
+            node: point,
+            port: Y_PORT,
+        };
+        let z = PortRef {
+            node: point,
+            port: Z_PORT,
+        };
+        original.connect(y, first, "a").unwrap();
+        original.connect(z, second, "a").unwrap();
+        let before = original.encode().unwrap();
+        let mut editor = Editor {
+            source: PathBuf::from("unchanged.json"),
+            session: PortSession::open_tagged(&before).unwrap(),
+            pending: None,
+            filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
+            notice: String::new(),
+            last_copy: None,
+        };
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut paint = |e: &mut Editor, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(420., 640.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |c| eframe::App::update(e, c, &mut frame),
+            )
+        };
+        let visible = |out: &egui::FullOutput, label: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| find(&s.shape, label).filter(|pos| s.clip_rect.contains(*pos)))
+        };
+        let click = |e: &mut Editor,
+                     paint: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+                     label: &str| {
+            let at = visible(&paint(e, vec![]), label).unwrap_or_else(|| panic!("missing {label}"));
+            let event = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = paint(e, vec![egui::Event::PointerMoved(at), event(true)]);
+            let _ = paint(e, vec![event(false)]);
+        };
+        let key = |key, pressed, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        let down = |pressed| key(egui::Key::ArrowDown, pressed, egui::Modifiers::NONE);
+        let enter = |pressed| key(egui::Key::Enter, pressed, egui::Modifiers::NONE);
+        let filter = egui::Id::new("typed-port-node-filter");
+        click(&mut editor, &mut paint, "ノード名または #番号");
+        let _ = paint(&mut editor, vec![egui::Event::Text("寸法".into())]);
+        assert!(ctx.memory(|m| m.has_focus(filter)));
+        let _ = paint(&mut editor, vec![down(true)]);
+        assert!(
+            ctx.memory(|m| m.focused()).is_some_and(|id| id != filter),
+            "Down did not move from the query into the matching Point outputs"
+        );
+        assert!(editor.pending.is_none());
+        let _ = paint(&mut editor, vec![down(false), enter(true)]);
+        let _ = paint(&mut editor, vec![enter(false)]);
+        assert_eq!(editor.pending.as_ref().map(|s| s.0), Some(x));
+        assert_eq!(editor.session.encoded(), before);
+
+        click(&mut editor, &mut paint, "寸法");
+        let _ = paint(
+            &mut editor,
+            vec![
+                key(egui::Key::A, true, egui::Modifiers::COMMAND),
+                egui::Event::Text("出口".into()),
+            ],
+        );
+        assert!(ctx.memory(|m| m.has_focus(filter)));
+        let pending = paint(&mut editor, vec![down(true), enter(true)]);
+        assert!(visible(&pending, &format!("#{first} Aを差し替え")).is_some());
+        assert!(visible(&pending, &format!("#{second} Aを差し替え")).is_some());
+        assert_eq!(
+            editor.session.encoded(),
+            before,
+            "focus-only navigation performed a wire edit"
+        );
+        assert_eq!(editor.pending.as_ref().map(|s| s.0), Some(x));
+        let _ = paint(
+            &mut editor,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(
+            editor.session.encoded(),
+            before,
+            "held Enter must not select a newly focused input"
+        );
+        let _ = paint(&mut editor, vec![down(false), enter(false)]);
+        let _ = paint(&mut editor, vec![enter(true)]);
+        let _ = paint(&mut editor, vec![enter(false)]);
+        let mut expected = original;
+        expected
+            .replace_input_wire(Some(y), Some(x), first, "a")
+            .unwrap();
+        assert_eq!(editor.session.encoded(), expected.encode().unwrap());
+        assert!(editor.pending.is_none());
+        click(&mut editor, &mut paint, "元に戻す");
+        assert_eq!(editor.session.encoded(), before);
+    }
+    #[test]
+    fn compact_keyboard_can_reach_late_source_by_committed_fullwidth_id() {
+        let mut graph = Graph::default();
+        let mut late = 0;
+        for i in 0..261 {
+            late = graph.add(NodeKind::Point, [100., i as f32 * 110.]).unwrap();
+        }
+        assert_eq!(late, 260);
+        let before = PortProject::from_legacy(Project::new(" compact search ", graph))
+            .unwrap()
+            .encode()
+            .unwrap();
+        let mut e = Editor {
+            source: PathBuf::from("unchanged.json"),
+            session: PortSession::open_tagged(&before).unwrap(),
+            pending: None,
+            filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
+            notice: String::new(),
+            last_copy: None,
+        };
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut paint = |e: &mut Editor, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(320., 440.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |c| eframe::App::update(e, c, &mut frame),
+            )
+        };
+        let visible = |out: &egui::FullOutput, label: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| find(&s.shape, label).filter(|pos| s.clip_rect.contains(*pos)))
+        };
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let item = format!("#{late} 出力 X");
+        assert!(visible(&paint(&mut e, vec![]), &item).is_none());
+        let _ = paint(&mut e, vec![key(egui::Key::Tab, true)]);
+        let _ = paint(&mut e, vec![key(egui::Key::Tab, false)]);
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::new("typed-port-node-filter"))));
+        let _ = paint(&mut e, vec![egui::Event::Ime(egui::ImeEvent::Enabled)]);
+        let hidden = paint(
+            &mut e,
+            vec![egui::Event::Ime(egui::ImeEvent::Preedit("＃２６０".into()))],
+        );
+        assert!(visible(&hidden, "＃２６０").is_some());
+        assert!(
+            visible(&hidden, &item).is_none(),
+            "preedit moved the search result"
+        );
+        let committed = paint(
+            &mut e,
+            vec![egui::Event::Ime(egui::ImeEvent::Commit("＃２６０".into()))],
+        );
+        assert!(
+            visible(&committed, &item).is_some(),
+            "committed full-width node ID did not find #260"
+        );
+        assert!(visible(&committed, "#26 出力 X").is_none());
+        assert!(e.pending.is_none());
+        let _ = paint(&mut e, vec![key(egui::Key::ArrowDown, true)]);
+        let _ = paint(&mut e, vec![key(egui::Key::ArrowDown, false)]);
+        let committed = paint(&mut e, vec![key(egui::Key::Enter, true)]);
+        let _ = paint(&mut e, vec![key(egui::Key::Enter, false)]);
+        assert_eq!(
+            e.pending.as_ref().map(|s| s.0),
+            Some(PortRef {
+                node: late,
+                port: X_PORT
+            })
+        );
+        let next = paint(&mut e, vec![]);
+        assert!(visible(&committed, &item).is_some() && visible(&next, &item).is_some());
+        assert!(visible(&next, &format!("選択中: #{late} 出力 X")).is_some());
+        assert_eq!(e.session.encoded(), before);
+        assert!(!e.session.can_undo());
+    }
+    #[test]
+    fn explicit_node_id_parser_does_not_accept_partial_or_overflowing_values() {
+        assert_eq!(exact_node_number("　２6０　"), Some(260));
+        assert_eq!(
+            exact_node_number(&NodeId::MAX.to_string()),
+            Some(NodeId::MAX)
+        );
+        assert_eq!(exact_node_number(&format!("{}１", NodeId::MAX)), None);
+        for invalid in ["", "　", "２ ６０", "２６abc", "+１", "−１", "⑫"] {
+            assert_eq!(exact_node_number(invalid), None);
+        }
     }
 }
