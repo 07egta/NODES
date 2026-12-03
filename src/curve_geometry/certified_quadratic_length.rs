@@ -325,32 +325,40 @@ pub(super) fn certified_length(
     } else {
         let [lo, hi] = basis;
         let span = I::point(hi).sub(I::point(lo));
-        let checked = |t: f64| -> Option<I> {
+        let checked = |t: f64| -> Option<(I, I)> {
             if !(lo..=hi).contains(&t) {
                 return None;
             }
             if t == lo {
-                return Some(I::point(0.));
+                return Some((I::point(0.), I::point(1.)));
             }
             if t == hi {
-                return Some(I::point(1.));
+                return Some((I::point(1.), I::point(0.)));
             }
-            let fraction = I::point(t).sub(I::point(lo)).div(span)?;
-            let [lo, hi] = [fraction.lo.max(0.), fraction.hi.min(1.)];
-            (lo <= hi).then_some(I { lo, hi })
+            let clamp = |x: I| {
+                let [lo, hi] = [x.lo.max(0.), x.hi.min(1.)];
+                (lo <= hi).then_some(I { lo, hi })
+            };
+            // Compute both Bernstein factors in the original knot chart.
+            // Forming 1-r after r rounded to near 1 can lose most of the
+            // significant bits of a legitimate finite endpoint trim.
+            Some((
+                clamp(I::point(t).sub(I::point(lo)).div(span)?)?,
+                clamp(I::point(hi).sub(I::point(t)).div(span)?)?,
+            ))
         };
         let a = checked(active[0]).ok_or(Refuse::Unsupported)?;
         let b = checked(active[1]).ok_or(Refuse::Unsupported)?;
-        let lerp = |a: I, b: I, r: I| -> Option<I> {
+        let lerp = |a: I, b: I, (r, rest): (I, I)| -> Option<I> {
             if r.lo == 0. && r.hi == 0. {
                 return Some(a);
             }
             if r.lo == 1. && r.hi == 1. {
                 return Some(b);
             }
-            Some(a.mul(I::point(1.).sub(r))?.add(b.mul(r)?))
+            Some(a.mul(rest)?.add(b.mul(r)?))
         };
-        let blossom = |h: Controls, s: I, t: I| -> Option<H> {
+        let blossom = |h: Controls, s: (I, I), t: (I, I)| -> Option<H> {
             let mut v = [I::point(0.); 4];
             for i in 0..4 {
                 v[i] = lerp(lerp(h[0][i], h[1][i], s)?, lerp(h[1][i], h[2][i], s)?, t)?;
@@ -360,7 +368,12 @@ pub(super) fn certified_length(
         let restrict = |h| Some([blossom(h, a, a)?, blossom(h, a, b)?, blossom(h, b, b)?]);
         let n = numerator
             .and_then(restrict)
-            .and_then(|n| scale_controls(n, b.sub(a)));
+            // Subtract exact native knots first. In particular, two
+            // nearby normalized endpoints near 1 can each carry an ulp
+            // wide interval that is disproportionate to their distance.
+            .and_then(|n| {
+                scale_controls(n, I::point(active[1]).sub(I::point(active[0])).div(span)?)
+            });
         (restrict(h).ok_or(Refuse::Unsupported)?, n)
     };
     let first = Leaf::new(h, numerator, 0, 0).ok_or(Refuse::Unsupported)?;
@@ -438,4 +451,85 @@ fn certified_narrow_parameter_circle_keeps_the_curved_length() {
         certified_length(controls, b, active, 1e-9, 8192, &|| true),
         Err(LengthError::Cancelled)
     ));
+}
+
+#[cfg(test)]
+#[test]
+fn stationary_and_near_stationary_curves_keep_the_scalar_fallback() {
+    let w0 = 2f64.powi(-38);
+    let w2 = 2f64.powi(-30);
+    let basis = [0.125, 0.875];
+    let lo = 2f64.powi(-38);
+    let hi = 1. - 2f64.powi(-29);
+    let active = [0.125 + 0.75 * lo, 0.125 + 0.75 * hi];
+    let control = [[0., 0., 0., w0], [12., 0., 0., 1.], [0., 0., 0., w2]];
+    let h = control.map(|p| p.map(I::point));
+    assert!(simpson_length(h, velocity_numerator(h).unwrap()).is_none());
+    let x = |t: f64| {
+        let u = t / (1. - t);
+        24. / (w0 / u + 2. + w2 * u)
+    };
+    let exact = 2.0 * (12. / (1. + 2f64.powi(-34))) - x(lo) - x(hi);
+    let cusp = certified_length(control, basis, active, 1e-9, 8192, &|| false).unwrap();
+    assert!((cusp - exact).abs() < 5.1e-10, "{cusp:.17} vs {exact:.17}");
+
+    let mut near = control;
+    near[2][1] = w2 / 32.;
+    // Independent 90-digit integral of the analytic rational speed in u=t/(1-t).
+    let reference = 6.400_008_133_024_068;
+    let got = certified_length(near, basis, active, 1e-9, 8192, &|| false).unwrap();
+    assert!(
+        (got - reference).abs() < 5.1e-10,
+        "{got:.17} vs {reference:.17}"
+    );
+    assert!((got - cusp).abs() > 8e-6);
+}
+
+#[cfg(test)]
+#[test]
+fn nearby_endpoint_knots_preserve_the_velocity_scale() {
+    let a = 2f64.powi(-24);
+    let controls = [
+        [125., 0., 0., 5.],
+        [100. * a, 75. * a, 0., 4. * a],
+        [35. * a * a, 120. * a * a, 0., 5. * a * a],
+    ];
+    let t = [1. - 2f64.powi(-24), 1. - 2f64.powi(-28)];
+    let active = t.map(|v| 0.125 + 0.75 * v);
+    let want = 14.302_572_576_243_842;
+    for origin in [
+        [0., 0., 0.],
+        [65_536., -32_768., 8_192.],
+        [-65_536., 32_768., -8_192.],
+    ] {
+        let input = controls.map(|p| {
+            [
+                p[0] + origin[0] * p[3],
+                p[1] + origin[1] * p[3],
+                p[2] + origin[2] * p[3],
+                p[3],
+            ]
+        });
+        let got = certified_length(input, [0.125, 0.875], active, 1e-9, 8192, &|| false).unwrap();
+        assert!(
+            (got - want).abs() < 5.1e-10,
+            "{origin:?}: {got:.16} vs {want:.16}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn admitted_reverse_circle_on_a_short_knot_basis_has_known_length() {
+    let a = 2f64.powi(-19);
+    let controls = [
+        [125., 0., 0., 5.],
+        [100. * a, 75. * a, 0., 4. * a],
+        [35. * a * a, 120. * a * a, 0., 5. * a * a],
+    ];
+    let span = 2f64.powi(-18);
+    let basis = [1. - span, 1.];
+    let native = [1. - a * span, 1. - a * span / 16.];
+    let got = certified_length(controls, basis, native, 1e-9, 8192, &|| false).unwrap();
+    assert!((got - 14.302_587_777_974_363).abs() < 5.1e-10, "{got:.17}");
 }
