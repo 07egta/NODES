@@ -70,6 +70,49 @@ fn tiny_box_corner_cut_is_a_closed_native_part_after_reopen() {
         run("diff-content", &[&start, &saved])["result"]["changed"],
         false
     );
+    let exported = d.0.join("corner.stl");
+    run("export-stl", &[&saved, &exported]);
+    let stl = fs::read(exported).unwrap();
+    let triangles = u32::from_le_bytes(stl[80..84].try_into().unwrap()) as usize;
+    assert_eq!(stl.len(), 84 + triangles * 50);
+    let mut edges = std::collections::BTreeMap::<_, (usize, i32)>::new();
+    let mut corners = [false; 3];
+    let mut walls = [false; 2];
+    let radius = 2.5 + 2_f64.powi(-12);
+    let u = (radius * radius - 4.).sqrt() - 1.5;
+    let v = (radius * radius - 2.25).sqrt() - 2.;
+    for tri in stl[84..].chunks_exact(50) {
+        let points: [[f32; 3]; 3] = std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                let at = 12 + i * 12 + j * 4;
+                f32::from_le_bytes(tri[at..at + 4].try_into().unwrap())
+            })
+        });
+        for [x, y, z] in points {
+            assert!(x.is_finite() && y.is_finite() && z.is_finite());
+            assert!(x != 8. || y != 8., "the original cut corner is still there");
+            for (i, c) in [[-8., -8.], [-8., 8.], [8., -8.]].iter().enumerate() {
+                corners[i] |= [x, y] == *c;
+            }
+            walls[0] |= x == 8. && (f64::from(y) - (8. - v)).abs() < 5e-6;
+            walls[1] |= y == 8. && (f64::from(x) - (8. - u)).abs() < 5e-6;
+        }
+        let bits = points.map(|p| p.map(|v| if v == 0. { 0 } else { v.to_bits() }));
+        for (x, y) in [(bits[0], bits[1]), (bits[1], bits[2]), (bits[2], bits[0])] {
+            assert_ne!(x, y);
+            let (edge, sign) = if x < y { ((x, y), 1) } else { ((y, x), -1) };
+            let tally = edges.entry(edge).or_default();
+            tally.0 += 1;
+            tally.1 += sign;
+        }
+    }
+    assert!(corners.into_iter().all(|retained| retained));
+    assert!(
+        walls.into_iter().all(|trimmed| trimmed),
+        "both original walls must trim at the analytical intercepts"
+    );
+    assert!(!edges.is_empty() && edges.values().all(|edge| *edge == (2, 0)));
+
     // Exact tangent and a small gap still leave the same closed six-face stock.
     for radius in [2.5, 2.5 - 2_f64.powi(-8)] {
         let mut control: Value = serde_json::from_slice(INPUT).unwrap();
