@@ -203,13 +203,17 @@ fn a_valid_solid_never_masks_bad_references_in_a_sheet_sibling() {
     let go = || false;
     let cube = kb::box_solid(4., 5., 6., &go).unwrap();
     let solid = kb::step_export(&[&cube], &go).unwrap();
-    let data = SHEET
-        .split_once("\nDATA;\n")
-        .unwrap()
-        .1
-        .split_once("ENDSEC;")
-        .unwrap()
-        .0;
+    fn data_section(input: &str) -> &str {
+        // STEP section tokens are independent of physical line endings.
+        input
+            .split_once("DATA;")
+            .unwrap()
+            .1
+            .split_once("ENDSEC;")
+            .unwrap()
+            .0
+    }
+    let data = data_section(SHEET);
     let append = |incoming: &str| {
         let (prefix, ending) = solid.rsplit_once("ENDSEC;").unwrap();
         format!(
@@ -217,6 +221,12 @@ fn a_valid_solid_never_masks_bad_references_in_a_sheet_sibling() {
             offset_sheet_ids(incoming, 300_000)
         )
     };
+    for eol in ["\n", "\r\n"] {
+        let fixture = SHEET.lines().collect::<Vec<_>>().join(eol);
+        let reread = kb::step_import_document(&append(data_section(&fixture)), &go).unwrap();
+        assert_eq!(reread.bodies.len(), 2);
+        assert!(reread.warnings.is_empty());
+    }
     let intact = append(data);
     let combined = kb::step_import_document(&intact, &go).unwrap();
     assert_eq!(combined.bodies.len(), 2);
