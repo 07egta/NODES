@@ -29,6 +29,8 @@ pub(crate) struct BrepOut {
     pub failed: Vec<String>,
     /// The shells are closed (a solid) rather than open (missing faces, or a surface model).
     pub closed: bool,
+    /// A complete explicitly authored single open manifold shell, not a damaged solid.
+    pub intentional_open: bool,
     /// Faces read from the file (before band faces are split for the kernel).
     pub file_faces: usize,
     /// The file face of each kernel face, in face order.
@@ -41,10 +43,41 @@ struct Builder {
     edges: HashMap<u64, Vec<mt::Edge>>,
     poly_edges: HashMap<(u64, u64), mt::Edge>,
     faces: usize,
+    strict_open: bool,
 }
 
 fn refs(p: Option<&Param>) -> Vec<u64> {
     p.and_then(Param::as_list).map(|v| v.iter().filter_map(Param::as_ref_id).collect()).unwrap_or_default()
+}
+
+fn checked_refs(p: Option<&Param>, what: &str, limit: usize) -> R<Vec<u64>> {
+    let list = p.and_then(Param::as_list).ok_or_else(|| format!("{what}: expected a list"))?;
+    if list.is_empty() || list.len() > limit {
+        return Err(format!("{what}: invalid list length {}", list.len()));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut ids = Vec::with_capacity(list.len());
+    for entry in list {
+        let id = rid(Some(entry), what)?;
+        if !seen.insert(id) {
+            return Err(format!("{what}: duplicate reference #{id}"));
+        }
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+impl Builder {
+    fn source_refs(&self, p: Option<&Param>, what: &str, limit: usize) -> R<Vec<u64>> {
+        if self.strict_open { checked_refs(p, what, limit) } else { Ok(refs(p)) }
+    }
+    fn source_orientation(&self, p: Option<&Param>, what: &str) -> R<bool> {
+        match p.and_then(Param::as_bool) {
+            Some(v) => Ok(v),
+            None if !self.strict_open => Ok(true),
+            None => Err(format!("{what}: expected an orientation flag")),
+        }
+    }
 }
 
 fn rid(p: Option<&Param>, what: &str) -> R<u64> {
@@ -192,7 +225,7 @@ impl Builder {
         let (vs_id, ve_id) = (rid(p.get(1), "edge start")?, rid(p.get(2), "edge end")?);
         let vs = self.vertex(cx, vs_id)?;
         let ve = self.vertex(cx, ve_id)?;
-        let sense = p.get(4).and_then(Param::as_bool).unwrap_or(true);
+        let sense = self.source_orientation(p.get(4), "edge curve")?;
         let g = geom::curve(cx, rid(p.get(3), "edge geometry")?, 0)?;
         let closed = vs_id == ve_id;
         let pieces =
@@ -220,7 +253,7 @@ impl Builder {
             "ORIENTED_EDGE" => {
                 let p = e.params();
                 let inner = self.oriented_edge(cx, rid(p.get(3), "ORIENTED_EDGE")?, depth + 1)?;
-                if p.get(4).and_then(Param::as_bool).unwrap_or(true) { Ok(inner) } else { Ok(inner.iter().rev().map(mt::Edge::inverse).collect()) }
+                if self.source_orientation(p.get(4), "oriented edge")? { Ok(inner) } else { Ok(inner.iter().rev().map(mt::Edge::inverse).collect()) }
             }
             _ => self.edge_curve(cx, id),
         }
@@ -266,11 +299,11 @@ impl Builder {
             return Err(format!("#{id}: unsupported face bound {}", b.name()));
         }
         let lp_id = rid(b.params().get(1), "face bound loop")?;
-        let orient = b.params().get(2).and_then(Param::as_bool).unwrap_or(true);
+        let orient = self.source_orientation(b.params().get(2), "face bound")?;
         let lp = entity(cx, lp_id)?;
         let edges = match lp.name() {
             "EDGE_LOOP" => {
-                let ids = refs(lp.params().get(1));
+                let ids = self.source_refs(lp.params().get(1), "edge loop", MAX_LOOP)?;
                 if ids.is_empty() || ids.len() > MAX_LOOP {
                     return Err(format!("edge loop with {} edges", ids.len()));
                 }
@@ -280,8 +313,8 @@ impl Builder {
                 }
                 v
             }
-            "POLY_LOOP" => self.poly_loop(cx, &refs(lp.params().get(1)))?,
-            "VERTEX_LOOP" => return Ok(None),
+            "POLY_LOOP" => self.poly_loop(cx, &self.source_refs(lp.params().get(1), "polygon loop", MAX_LOOP)?)?,
+            "VERTEX_LOOP" if !self.strict_open => return Ok(None),
             n => return Err(format!("unsupported loop {n}")),
         };
         let mut w: mt::Wire = edges.into();
@@ -307,7 +340,7 @@ impl Builder {
         let p = e.params();
         if e.name() == "ORIENTED_FACE" {
             let mut f = self.face(cx, rid(p.get(2), "ORIENTED_FACE")?, depth + 1)?;
-            if !p.get(3).and_then(Param::as_bool).unwrap_or(true) {
+            if !self.source_orientation(p.get(3), "oriented face")? {
                 f.invert();
             }
             return Ok(f);
@@ -315,7 +348,7 @@ impl Builder {
         if !matches!(e.name(), "ADVANCED_FACE" | "FACE_SURFACE" | "FACE") {
             return Err(format!("unsupported face {}", e.name()));
         }
-        let bounds = refs(p.get(1));
+        let bounds = self.source_refs(p.get(1), "face bounds", MAX_BOUNDS)?;
         if bounds.len() > MAX_BOUNDS {
             return Err(format!("a face with more than {MAX_BOUNDS} boundary loops"));
         }
@@ -366,7 +399,7 @@ impl Builder {
             crate::plane_fit::plane_through(&extent).map(mt::Surface::Plane).ok_or("polygonal face without a plane")?
         } else {
             let sid = rid(p.get(2), "face geometry")?;
-            let sense = p.get(3).and_then(Param::as_bool).unwrap_or(true);
+            let sense = self.source_orientation(p.get(3), "face surface")?;
             guard("step surface", || geom::surface(cx, sid, &extent, &seam, sense, 0).map_err(crate::KernelError::Failed))
                 .map_err(|e| e.to_string())?
         };
@@ -376,7 +409,7 @@ impl Builder {
         // shared topological edges. Winding loops (bands and pole seams) are left alone.
         if e.name() != "FACE" && seam.is_empty() && outer.and_then(|i| wires.get(i)).is_some_and(|w| reversed_outer(&surface, w, cx.tol)) {
             let sid = rid(p.get(2), "face geometry")?;
-            let sense = p.get(3).and_then(Param::as_bool).unwrap_or(true);
+            let sense = self.source_orientation(p.get(3), "face surface")?;
             surface = guard("step surface orientation", || geom::surface(cx, sid, &extent, &seam, !sense, 0).map_err(crate::KernelError::Failed))
                 .map_err(|e| e.to_string())?;
         }
@@ -399,7 +432,7 @@ impl Builder {
             to_apex.push(apex);
             let seam_line = [v.point(), apex];
             let sid = rid(p.get(2), "face geometry")?;
-            let sense = p.get(3).and_then(Param::as_bool).unwrap_or(true);
+            let sense = self.source_orientation(p.get(3), "face surface")?;
             let spanned =
                 guard("step cone to its point", || geom::surface(cx, sid, &to_apex, &seam_line, sense, 0).map_err(crate::KernelError::Failed))
                     .map_err(|e| e.to_string())?;
@@ -454,7 +487,7 @@ impl Builder {
         match mt::Face::try_new(wires.clone(), surface.clone()) {
             Ok(f) => Ok(f),
             // Faces on periodic surfaces run along a seam edge twice: valid in STEP.
-            Err(truck_topology::errors::Error::NotSimpleWire) => Ok(mt::Face::new_unchecked(wires, surface)),
+            Err(truck_topology::errors::Error::NotSimpleWire) if !self.strict_open => Ok(mt::Face::new_unchecked(wires, surface)),
             Err(e) => Err(format!("face: {e}")),
         }
     }
@@ -463,6 +496,9 @@ impl Builder {
         let e = entity(cx, id)?;
         let p = e.params();
         let face_refs = |value: Option<&Param>| -> R<Vec<u64>> {
+            if self.strict_open {
+                return checked_refs(value, "open shell faces", MAX_FACES);
+            }
             if !require_all_faces {
                 return Ok(refs(value));
             }
@@ -480,7 +516,7 @@ impl Builder {
                 if require_all_faces && inner.name() != "CLOSED_SHELL" {
                     return Err(format!("oriented void shell #{id} does not reference a closed shell"));
                 }
-                (face_refs(inner.params().get(1))?, !p.get(3).and_then(Param::as_bool).unwrap_or(true), e.name() == "ORIENTED_CLOSED_SHELL")
+                (face_refs(inner.params().get(1))?, !self.source_orientation(p.get(3), "face surface")?, e.name() == "ORIENTED_CLOSED_SHELL")
             }
             n => return Err(format!("unsupported shell {n}")),
         };
@@ -621,7 +657,29 @@ pub(crate) fn read_item(cx: &Ctx, id: u64) -> R<BrepOut> {
             }
         }
         "SHELL_BASED_SURFACE_MODEL" => {
-            for s in refs(p.get(1)) {
+            let shell_ids = checked_refs(p.get(1), "surface model shells", MAX_FACES)?;
+            if let [id] = shell_ids.as_slice() {
+                let shell = entity(cx, *id)?;
+                b.strict_open = match shell.name() {
+                    "OPEN_SHELL" => true,
+                    "ORIENTED_OPEN_SHELL" => {
+                        let parms = shell.params();
+                        if parms.len() != 4 || !matches!(parms.get(1), Some(Param::Derived)) {
+                            return Err(format!("oriented open shell #{id} lacks its derived face list"));
+                        }
+                        let inner = rid(parms.get(2), "oriented open shell source")?;
+                        if entity(cx, inner)?.name() != "OPEN_SHELL" {
+                            return Err(format!("oriented open shell #{id} does not reference a direct open shell"));
+                        }
+                        if parms[3].as_bool().is_none() {
+                            return Err(format!("oriented open shell #{id} lacks an explicit orientation"));
+                        }
+                        true
+                    }
+                    _ => false,
+                };
+            }
+            for s in shell_ids {
                 match b.shell(cx, s, &mut failed, false) {
                     Ok((s, c, n, o)) => {
                         closed &= c;
@@ -679,5 +737,17 @@ pub(crate) fn read_item(cx: &Ctx, id: u64) -> R<BrepOut> {
             }
         }
     }
-    Ok(BrepOut { solid: mt::Solid::new_unchecked(shells), failed, closed, file_faces, face_origin })
+    let intentional_open = b.strict_open
+        && !closed
+        && failed.is_empty()
+        && shells.len() == 1
+        && guard("explicit open STEP shell", || {
+            let shell = &shells[0];
+            Ok(!shell.is_empty()
+                && shell.is_connected()
+                && shell.shell_condition() == mt::ShellCondition::Oriented
+                && shell.singular_vertices().is_empty())
+        })
+        .unwrap_or(false);
+    Ok(BrepOut { solid: mt::Solid::new_unchecked(shells), failed, closed, intentional_open, file_faces, face_origin })
 }
