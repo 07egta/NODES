@@ -69,6 +69,7 @@ pub struct GraphCanvas {
     wire_menu_epoch: u64,
     keyboard_output_popup: Option<(NodeId, u64, Id)>,
     keyboard_zoom_start_focus_free: bool,
+    space_pan_blocked_until_release: bool,
     keyboard_coordinate_focus: Option<Id>,
 }
 
@@ -1027,12 +1028,76 @@ impl GraphCanvas {
                 zoom_about(p, rect, pos, (pinch.ln() / 0.002) as f32);
             }
         }
-        let pan_active = ui.input(|i| {
-            i.pointer.middle_down() || (i.key_down(egui::Key::Space) && i.pointer.primary_down())
+        let (space_down, space_frame_allowed) = ui.input(|i| {
+            (
+                i.key_down(egui::Key::Space),
+                i.raw.focused
+                    && !i.raw.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::Ime(_) | egui::Event::WindowFocused(false)
+                        )
+                    }),
+            )
         });
+        // A Space used by an editor or its IME cannot become a pan midway
+        // through the same held key, even if the editor closes this frame.
+        let mut mixed_repress_motion = false;
+        if !space_down {
+            self.space_pan_blocked_until_release = false;
+        } else if !keyboard_zoom_focus_free
+            || !space_frame_allowed
+            || ui.ctx().wants_keyboard_input()
+        {
+            self.space_pan_blocked_until_release = true;
+        } else if self.space_pan_blocked_until_release {
+            ui.input(|i| {
+                let events = &i.raw.events;
+                let release = events.iter().rposition(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Space,
+                            pressed: false,
+                            ..
+                        }
+                    )
+                });
+                if let Some(release) = release
+                    && let Some(press) = (release + 1..events.len()).find(|&index| {
+                        matches!(
+                            events[index],
+                            egui::Event::Key {
+                                key: egui::Key::Space,
+                                pressed: true,
+                                ..
+                            }
+                        )
+                    })
+                    && matches!(events[press], egui::Event::Key { repeat: false, .. })
+                {
+                    // Pointer delta aggregates the entire frame. A prefix
+                    // motion cannot be attributed to the newly armed chord.
+                    mixed_repress_motion = events[..press].iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::PointerMoved(_)
+                                | egui::Event::MouseMoved(_)
+                                | egui::Event::PointerButton { .. }
+                                | egui::Event::PointerGone
+                                | egui::Event::Touch { .. }
+                        )
+                    });
+                    self.space_pan_blocked_until_release = false;
+                }
+            });
+        }
+        let keyboard_pan =
+            space_down && !self.space_pan_blocked_until_release && !mixed_repress_motion;
+        let pan_active =
+            ui.input(|i| i.pointer.middle_down() || (keyboard_pan && i.pointer.primary_down()));
         let pan_captured = response.dragged_by(egui::PointerButton::Middle)
-            || (ui.input(|i| i.key_down(egui::Key::Space))
-                && response.dragged_by(egui::PointerButton::Primary));
+            || (keyboard_pan && response.dragged_by(egui::PointerButton::Primary));
         if pan_active && (pan_captured || (!over_map && response.hovered())) {
             let d = ui.input(|i| i.pointer.delta());
             p.pan[0] = (p.pan[0] + d.x).clamp(-1.0e7, 1.0e7);
@@ -5125,5 +5190,165 @@ mod coordinates_camera_tests {
         canvas.reveal_coordinates(&mut project, source, ids);
         canvas.assert_coordinates_in_view(&project, [source, ids[0], ids[1], ids[2]]);
         assert_eq!((project.pan, project.zoom), ([12., 15.], 0.8));
+    }
+}
+
+#[cfg(test)]
+mod japanese_gcode_camera_tests {
+    use super::*;
+    use egui::{Event, ImeEvent, Key, Modifiers, PointerButton};
+
+    #[test]
+    fn ime_space_candidate_does_not_start_a_primary_canvas_pan() {
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let editor = Id::new("gcode_japanese_camera_test");
+        let mut draft = String::new();
+        let mut p = Project::new("G-code candidate input", Graph::default());
+        p.zoom = 1.;
+        p.pan = [0., 0.];
+        let mut canvas = GraphCanvas::default();
+        let mut now = 0.;
+        let mut run = |events: Vec<Event>| {
+            now += 0.15;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(710., 510.))),
+                    time: Some(now),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    canvas.allow_keyboard_zoom_once(!ctx.wants_keyboard_input());
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut draft).id(editor));
+                        canvas.show_with_coordinate_keys(ui, &mut p, None, false, true);
+                    });
+                },
+            );
+            (p.pan, p.zoom, canvas.last_rect.unwrap(), draft.clone())
+        };
+        let key = |pressed| Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let button = |pos, button, pressed| Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let (_, _, rect, _) = run(vec![]);
+        let pt = rect.center();
+        let moved = pt + egui::vec2(23., -9.);
+        run(vec![Event::PointerMoved(pt)]);
+        ctx.memory_mut(|m| m.request_focus(editor));
+        run(vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit("へんかん".into())),
+        ]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(editor));
+        let (before_pan, before_zoom, ..) = run(vec![]);
+        let (started_pan, started_zoom, ..) = run(vec![
+            Event::Ime(ImeEvent::Preedit("変換".into())),
+            key(true),
+            button(pt, PointerButton::Primary, true),
+            Event::PointerMoved(moved),
+        ]);
+        assert_eq!(
+            (started_pan, started_zoom),
+            (before_pan, before_zoom),
+            "IME Space leaked to camera on the same frame"
+        );
+        if ctx.memory(|m| m.focused()) == Some(editor) {
+            ctx.memory_mut(|m| m.surrender_focus(editor));
+        }
+        let moved_again = moved + egui::vec2(11., 4.);
+        let (held_after_handoff, zoom_after_handoff, ..) =
+            run(vec![Event::PointerMoved(moved_again)]);
+        assert_eq!(
+            (held_after_handoff, zoom_after_handoff),
+            (before_pan, before_zoom),
+            "the same already-blocked Space cannot start panning after focus is handed off"
+        );
+
+        let repeat = Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed: true,
+            repeat: true,
+            modifiers: Modifiers::NONE,
+        };
+        let progressed = moved_again + egui::vec2(4., 6.);
+        let (repeat_pan, repeat_zoom, ..) = run(vec![repeat, Event::PointerMoved(progressed)]);
+        assert_eq!((repeat_pan, repeat_zoom), (before_pan, before_zoom));
+
+        // No pre-press motion in this focus-free frame, so the genuine
+        // ordered release-and-press can immediately begin a new pan.
+        let after_fresh = progressed + egui::vec2(7., 3.);
+        let (fresh_pan, fresh_zoom, ..) = run(vec![
+            key(false),
+            key(true),
+            Event::PointerMoved(after_fresh),
+        ]);
+        assert_eq!(
+            (fresh_pan, fresh_zoom),
+            ([before_pan[0] + 7., before_pan[1] + 3.], before_zoom),
+            "ordered release and genuine new Space should re-arm in a focus-free frame"
+        );
+
+        // Re-block this hold through an actual editor IME focus. A later
+        // raw delta crossing the new press must not drag the old motion.
+        ctx.memory_mut(|m| m.request_focus(editor));
+        run(vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit("再変換".into())),
+        ]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(editor));
+        ctx.memory_mut(|m| m.surrender_focus(editor));
+        let too_early = after_fresh + egui::vec2(6., -2.);
+        let after_ambiguous_press = too_early + egui::vec2(5., 4.);
+        let (mixed_pan, mixed_zoom, ..) = run(vec![
+            Event::PointerMoved(too_early),
+            key(false),
+            key(true),
+            Event::PointerMoved(after_ambiguous_press),
+        ]);
+        assert_eq!((mixed_pan, mixed_zoom), (fresh_pan, fresh_zoom));
+        let after_clean_motion = after_ambiguous_press + egui::vec2(2., 9.);
+        let (rearmed_pan, rearmed_zoom, ..) = run(vec![Event::PointerMoved(after_clean_motion)]);
+        assert_eq!(
+            (rearmed_pan, rearmed_zoom),
+            ([fresh_pan[0] + 2., fresh_pan[1] + 9.], before_zoom)
+        );
+        run(vec![
+            key(false),
+            button(after_clean_motion, PointerButton::Primary, false),
+        ]);
+
+        if ctx.memory(|m| m.focused()) == Some(editor) {
+            ctx.memory_mut(|m| m.surrender_focus(editor));
+        }
+        run(vec![
+            Event::Ime(ImeEvent::Disabled),
+            Event::PointerMoved(pt),
+        ]);
+        assert!(ctx.memory(|m| m.focused()).is_none());
+        run(vec![key(true), button(pt, PointerButton::Primary, true)]);
+        let (panned, zoomed, ..) = run(vec![Event::PointerMoved(moved)]);
+        assert_eq!(panned, [rearmed_pan[0] + 23., rearmed_pan[1] - 9.]);
+        assert_eq!(zoomed, before_zoom);
+        run(vec![
+            key(false),
+            button(moved, PointerButton::Primary, false),
+        ]);
+        let (prior_middle, before_middle_zoom, ..) = run(vec![Event::PointerMoved(pt)]);
+        run(vec![button(pt, PointerButton::Middle, true)]);
+        let (middle_pan, middle_zoom, ..) = run(vec![Event::PointerMoved(moved)]);
+        assert_eq!(middle_pan, [prior_middle[0] + 23., prior_middle[1] - 9.]);
+        assert_eq!(middle_zoom, before_middle_zoom);
     }
 }
