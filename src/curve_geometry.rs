@@ -7,6 +7,7 @@ use std::{
     sync::Arc,
 };
 
+mod certified_quadratic_length;
 mod high_order;
 pub use high_order::{KnotSide, MAX_CURVE_DERIVATIVE};
 
@@ -17,6 +18,7 @@ pub const MAX_DEGREE: usize = 12;
 pub const MAX_CONTROLS: usize = 8193;
 pub const MAX_PREVIEW: usize = 4096;
 const MAX_QUAD_WORK: usize = 200_000;
+const ARC_NONCONVERGENCE: &str = "弧長計算が収束しません。曲線を分割してください。";
 
 pub fn add(a: Point3, b: Point3) -> Point3 {
     std::array::from_fn(|i| a[i] + b[i])
@@ -1150,6 +1152,40 @@ impl CurveGeometry {
         estimated.is_finite() && bound().is_some_and(|limit| estimated > limit)
     }
 
+    /// Scalar-only result; parameter lookup and curve division still use their
+    /// original tables and never consume this aggregate approximation.
+    pub fn length_value(&self, cancel: &dyn Fn() -> bool) -> R<f64> {
+        let previous = match self.length_table(cancel) {
+            Ok(table) => return Ok(table.total()),
+            Err(error) => error,
+        };
+        stopped(cancel)?;
+        // A contradicted estimate is a stronger rejection than nonconvergence.
+        // Keep that diagnostic at CurveLength so dependent inverse nodes are
+        // blocked in the same way as before.
+        if previous != ARC_NONCONVERGENCE {
+            return Err(previous);
+        }
+        let Some(n) = self.as_nurbs() else {
+            return Err(previous);
+        };
+        let [lo, hi] = n.domain();
+        if n.periodic
+            || n.degree != 2
+            || n.h.len() != 3
+            || n.knots != [lo, lo, lo, hi, hi, hi]
+            || self.interval[0].min(self.interval[1]) != lo
+            || self.interval[0].max(self.interval[1]) != hi
+            || n.h[0][3].min(n.h[2][3]) > 1e-6
+        {
+            return Err(previous);
+        }
+        let controls = [n.h[0], n.h[1], n.h[2]];
+        let value = certified_quadratic_length::certified_length(controls, 1e-9, 8192, cancel);
+        stopped(cancel)?;
+        value.map_err(|_| previous)
+    }
+
     pub fn length_table(&self, cancel: &dyn Fn() -> bool) -> R<LengthTable> {
         stopped(cancel)?;
         if self.has_resolution_limited_quadratic_clock() {
@@ -1433,7 +1469,7 @@ impl CurveGeometry {
             }
             Ok(())
         } else if depth == 12 {
-            Err("弧長計算が収束しません。曲線を分割してください。".into())
+            Err(ARC_NONCONVERGENCE.into())
         } else {
             self.refine([a, m], left, depth + 1, work, table, cancel)?;
             self.refine([m, b], right, depth + 1, work, table, cancel)
