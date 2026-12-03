@@ -3131,6 +3131,99 @@ mod numeric_tests;
 #[cfg(test)]
 mod keyboard_zoom_tests {
     use super::*;
+
+    #[test]
+    fn real_text_edit_ime_handoff_never_zooms_the_canvas() {
+        use egui::{Event, ImeEvent, Key, Modifiers};
+
+        for disabled_event in [false, true] {
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            let editor = Id::new("keyboard_zoom_ime_handoff");
+            let mut draft = String::new();
+            let mut p = Project::new("keyboard zoom IME handoff", Graph::default());
+            let mut canvas = GraphCanvas::default();
+            let mut time = 0.;
+            let tap = || {
+                [true, false]
+                    .into_iter()
+                    .map(|pressed| Event::Key {
+                        key: Key::Plus,
+                        physical_key: Some(Key::Equals),
+                        pressed,
+                        repeat: false,
+                        modifiers: Modifiers::SHIFT,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let mut run = |p: &mut Project, events, relinquish: bool| {
+                time += 0.15;
+                let frame = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(700., 500.))),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        // Same ordering as NodesApp::update: snapshot focus before
+                        // the earlier panel may close/disable its active editor.
+                        canvas.allow_keyboard_zoom_once(!ctx.wants_keyboard_input());
+                        if relinquish {
+                            assert_eq!(ctx.memory(|m| m.focused()), Some(editor));
+                            ctx.memory_mut(|m| m.surrender_focus(editor));
+                        }
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            ui.add(egui::TextEdit::singleline(&mut draft).id(editor));
+                            if relinquish {
+                                assert!(!ctx.wants_keyboard_input());
+                                ctx.input(|i| {
+                                    let is_ime = |e: &Event| matches!(e, Event::Ime(_));
+                                    assert_eq!(i.raw.events.iter().any(is_ime), disabled_event);
+                                    assert!(!i.events.iter().any(is_ime));
+                                    // The raw veto is independent of the start-focus
+                                    // veto; a no-event handoff exercises the latter.
+                                    assert_eq!(keyboard_zoom_delta(i) == 0., disabled_event);
+                                });
+                            }
+                            canvas.show_with_coordinate_keys(ui, p, None, false, true);
+                        });
+                    },
+                );
+                assert_eq!(
+                    frame.platform_output.ime.is_some(),
+                    ctx.wants_keyboard_input()
+                );
+            };
+            run(&mut p, vec![], false);
+            ctx.memory_mut(|m| m.request_focus(editor));
+            run(&mut p, vec![], false);
+            run(
+                &mut p,
+                vec![
+                    Event::Ime(ImeEvent::Enabled),
+                    Event::Ime(ImeEvent::Preedit("変換中".into())),
+                ],
+                false,
+            );
+            let before = (p.zoom, p.pan);
+            let mut logical_plus = tap();
+            logical_plus.insert(1, Event::Text("+".into()));
+            // A live preedit need not emit a new IME event in every frame.
+            run(&mut p, logical_plus.clone(), false);
+            assert_eq!((p.zoom, p.pan), before);
+            let mut handoff = logical_plus;
+            if disabled_event {
+                handoff.insert(0, Event::Ime(ImeEvent::Disabled));
+            }
+            run(&mut p, handoff, true);
+            assert_eq!((p.zoom, p.pan), before);
+            // Keep keyboard-only navigation available once the handoff is done.
+            run(&mut p, tap(), false);
+            assert!((p.zoom - before.0 * 1.1).abs() < 1e-5);
+        }
+    }
+
     #[test]
     fn real_canvas_logical_plus_minus_zoom_only_with_idle_focus() {
         let ctx = egui::Context::default();
