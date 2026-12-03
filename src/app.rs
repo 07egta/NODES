@@ -1,7 +1,7 @@
 use crate::file_picker::{FilePicker, FileTask, PickerEvent};
 use crate::stl_export_ui::{self, StlExportUi, StlSources, UiRequest};
 use crate::{
-    canvas::GraphCanvas,
+    canvas::{CoordinateIntent, GraphCanvas},
     data_view,
     diagnostics_ui::DiagnosticsWindow,
     gcode_ui::GcodeDialog,
@@ -716,7 +716,15 @@ impl NodesApp {
             }
         }
     }
+    fn apply_departing_gcode_drafts(&mut self, ctx: &egui::Context) {
+        if crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph) {
+            self.dirty = true;
+            self.queue_compute();
+        }
+    }
+
     fn request(&mut self, action: PendingAction, ctx: &egui::Context) {
+        self.apply_departing_gcode_drafts(ctx);
         if self.dirty {
             self.confirm_action = Some(action);
         } else {
@@ -741,6 +749,7 @@ impl NodesApp {
             }
         };
         if let Some((project, path)) = new {
+            crate::gcode_ui::script_project_changed(ctx);
             self.project = project;
             self.stl_export.project_changed();
             self.tutorial.project_changed();
@@ -1564,8 +1573,9 @@ impl NodesApp {
             self.notify(e, true);
         }
     }
-    fn undo(&mut self) {
-        if self.history.undo(&mut self.project) {
+    fn undo(&mut self, ctx: &egui::Context) {
+        if let Some(replaced) = self.history.undo_replacing(&mut self.project) {
+            crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
             self.suppress_history = true;
             self.dirty = true;
             self.queue_compute();
@@ -1574,8 +1584,9 @@ impl NodesApp {
             self.cage_edit = Default::default();
         }
     }
-    fn redo(&mut self) {
-        if self.history.redo(&mut self.project) {
+    fn redo(&mut self, ctx: &egui::Context) {
+        if let Some(replaced) = self.history.redo_replacing(&mut self.project) {
+            crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
             self.suppress_history = true;
             self.dirty = true;
             self.queue_compute();
@@ -1613,12 +1624,12 @@ impl NodesApp {
                     egui::Key::Z,
                 )
             }) {
-                self.redo();
+                self.redo(ctx);
             } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
-                self.undo();
+                self.undo(ctx);
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)) {
-                self.redo();
+                self.redo(ctx);
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D)) {
                 self.duplicate_selected();
@@ -1869,7 +1880,7 @@ impl NodesApp {
                                 )
                                 .clicked()
                             {
-                                self.undo();
+                                self.undo(ctx);
                                 ui.close();
                             }
                             if ui
@@ -1879,7 +1890,7 @@ impl NodesApp {
                                 )
                                 .clicked()
                             {
-                                self.redo();
+                                self.redo(ctx);
                                 ui.close();
                             }
                             ui.separator();
@@ -3102,7 +3113,22 @@ impl NodesApp {
                 }
             });
     }
-    fn center_panel(&mut self, ctx: &egui::Context) {
+    fn coordinate_popup_allowed(&self) -> bool {
+        self.confirm_action.is_none()
+            && self.recovery.is_empty()
+            && self.external_open_failure.is_none()
+            && self.file_picker.is_none()
+            && !self.find_open
+            && !self.palette_open
+            && !self.template_open
+            && !self.help_open
+            && !self.help_window.open
+            && !self.shortcuts_open
+            && !self.stl_export.is_open()
+            && !self.gcode.is_open()
+    }
+
+    fn center_panel(&mut self, ctx: &egui::Context) -> Option<CoordinateIntent> {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::canvas_bg()))
             .show(ctx, |ui| {
@@ -3162,14 +3188,14 @@ impl NodesApp {
                                 .on_hover_text("元に戻す · Ctrl+Z")
                                 .clicked()
                             {
-                                self.undo();
+                                self.undo(ctx);
                             }
                             if ui
                                 .add_enabled(self.history.can_redo(), egui::Button::new("↪"))
                                 .on_hover_text("やり直す · Ctrl+Y")
                                 .clicked()
                             {
-                                self.redo();
+                                self.redo(ctx);
                             }
                             if ui
                                 .small_button("全体")
@@ -3264,9 +3290,18 @@ impl NodesApp {
                         });
                     });
                 let stale = self.stale();
-                let outcome =
+                let outcome = if self.coordinate_popup_allowed() {
+                    self.canvas.show_with_coordinate_keys(
+                        ui,
+                        &mut self.project,
+                        self.evaluation.as_ref(),
+                        stale,
+                        true,
+                    )
+                } else {
                     self.canvas
-                        .show(ui, &mut self.project, self.evaluation.as_ref(), stale);
+                        .show(ui, &mut self.project, self.evaluation.as_ref(), stale)
+                };
                 if let Some(e) = outcome.error {
                     self.notify(e, true);
                 }
@@ -3310,7 +3345,9 @@ impl NodesApp {
                     // Released on empty canvas: search, then connect the chosen node to `from`.
                     self.open_palette(at, Some(from));
                 }
-            });
+                outcome.coordinates
+            })
+            .inner
     }
     /// 作品内検索 (Ctrl+F). Finds nodes of the open work and frames them; it never adds
     /// a node. Enter / ↓ moves to the next match, Shift+Enter / ↑ to the previous one,
@@ -3868,6 +3905,7 @@ impl NodesApp {
         } else if let Some(path) = selected {
             match persistence::load(&path) {
                 Ok(recovery) => {
+                    crate::gcode_ui::script_project_changed(ctx);
                     self.project = recovery;
                     self.file_path = None;
                     self.stl_export.project_changed();
@@ -4015,7 +4053,7 @@ impl eframe::App for NodesApp {
         if workspace {
             self.right_panel(ctx);
         }
-        self.center_panel(ctx);
+        let coordinate_intent = self.center_panel(ctx);
         self.palette(ctx);
         self.find_window(ctx);
         self.persist_shelf_lists();
@@ -4092,6 +4130,31 @@ impl eframe::App for NodesApp {
             }
         }
         self.file_dialog(ctx);
+        let allowed = self.coordinate_popup_allowed()
+            && !self.suppress_history
+            && !ctx.input(|i| i.viewport().close_requested());
+        if !allowed {
+            self.canvas.close_coordinate_keyboard_popup(ctx);
+        } else if let Some(intent) = coordinate_intent
+            && !document_changed(&self.edits.previous, &self.project)
+            && (!intent.keyboard
+                || (self.edits.gesture.is_none()
+                    && ctx.input(|i| i.raw.focused && !i.pointer.any_down())))
+        {
+            match self
+                .canvas
+                .commit_coordinates(&mut self.project.graph, intent)
+            {
+                Ok(Some(ids)) => {
+                    self.canvas
+                        .reveal_coordinates(&mut self.project, intent.source, ids);
+                    self.canvas.selected = ids.into_iter().collect();
+                    self.notify("X・Y・Z の座標ノードを追加しました。", false);
+                }
+                Ok(None) => {}
+                Err(error) => self.notify(error, true),
+            }
+        }
         let (edited, recalculate) = self.edits.finish(
             &self.project,
             ctx.input(|i| i.pointer.any_down()),
@@ -4139,9 +4202,12 @@ impl eframe::App for NodesApp {
                 });
             ctx.request_repaint_after(Duration::from_millis(200));
         }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.dirty {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.confirm_action = Some(PendingAction::Exit);
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            self.apply_departing_gcode_drafts(ctx);
+            if self.dirty {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.confirm_action = Some(PendingAction::Exit);
+            }
         }
         self.save_recovery();
         if self.dirty {
@@ -5544,3 +5610,7 @@ mod checked_canvas_delete_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "coordinates_product_ui_tests.rs"]
+mod coordinates_product_ui_tests;
