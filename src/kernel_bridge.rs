@@ -1686,17 +1686,84 @@ pub fn iges_export(bodies: &[&BrepValue], stop: Stop) -> R<String> {
 // The kernel also supports best-effort import for inspection. NODES' exact CAD node
 // must instead fail closed when the importer reports discarded geometry or repairs.
 // Do not return any of the successfully read bodies if another one was lost.
+const STEP_UNIT_CONFLICT: &str = "conflicting STEP length and angle units";
+
+fn step_units_guidance(detail: &str) -> String {
+    format!(
+        "STEPの単位指定が矛盾しています。元のCADで長さ・角度の単位と許容差を確認し、STEPを書き出し直してください。形状は読み込んでいません。詳細: {detail}"
+    )
+}
+
+fn step_read_error(error: KernelError) -> String {
+    match error {
+        KernelError::Invalid(detail) | KernelError::Failed(detail)
+            if detail.contains(STEP_UNIT_CONFLICT) =>
+        {
+            step_units_guidance(&detail)
+        }
+        other => kernel_error("STEP 読み込み", other),
+    }
+}
+
 fn require_complete_exchange(import: &sk::StepImport, format: &str, stop: Stop) -> R<()> {
     stopped(stop)?;
     if !import.warnings.is_empty() {
         let details = import.warnings.iter().take(8).cloned().collect::<Vec<_>>();
         let details = details.join(" / ");
-        return Err(format!(
+        let summary = format!(
             "{format} の厳密読み込みを中止しました（警告 {} 件、先頭8件まで: {details}）。不完全な形状は出力しません。",
             import.warnings.len()
-        ));
+        );
+        if format == "STEP"
+            && let Some(conflict) = import
+                .warnings
+                .iter()
+                .find(|message| message.contains(STEP_UNIT_CONFLICT))
+        {
+            return Err(format!("{}\n{summary}", step_units_guidance(conflict)));
+        }
+        return Err(summary);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod step_unit_guidance_tests {
+    use super::*;
+
+    #[test]
+    fn late_unit_conflict_keeps_representation_id_and_format_and_stop_are_unchanged() {
+        let mut warnings: Vec<_> = (0..8).map(|i| format!("OTHER_NOTICES_{i}")).collect();
+        warnings.push(format!(
+            "representation #109: {STEP_UNIT_CONFLICT} in geometry uncertainty"
+        ));
+        let import = sk::StepImport {
+            bodies: Vec::new(),
+            tree: Vec::new(),
+            warnings,
+            schema: String::new(),
+            system: String::new(),
+            preprocessor: String::new(),
+            description: String::new(),
+        };
+        let msg = require_complete_exchange(&import, "STEP", &|| false).unwrap_err();
+        assert!(msg.starts_with("STEPの単位指定が矛盾しています。"), "{msg}");
+        assert!(
+            msg.contains("representation #109")
+                && msg.contains("警告 9 件")
+                && msg.contains("OTHER_NOTICES_7"),
+            "{msg}"
+        );
+        let iges = require_complete_exchange(&import, "IGES", &|| false).unwrap_err();
+        assert!(
+            !iges.contains("STEPの単位指定") && !iges.contains("representation #109"),
+            "{iges}"
+        );
+        assert_eq!(
+            require_complete_exchange(&import, "STEP", &|| true).unwrap_err(),
+            STOPPED
+        );
+    }
 }
 
 /// Exact IGES document, including names, assembly metadata, colours and source identifiers
@@ -1734,7 +1801,10 @@ pub fn step_import_document(text: &str, stop: Stop) -> R<sk::StepImport> {
             limits::MAX_STEP_BYTES >> 20
         ));
     }
-    let import = kernel("STEP 読み込み", stop, || sk::step_import(text))?;
+    stopped(stop)?;
+    let import = sk::guard("STEP 読み込み", || sk::step_import(text)).map_err(step_read_error);
+    stopped(stop)?;
+    let import = import?;
     require_complete_exchange(&import, "STEP", stop)?;
     if import.bodies.is_empty() {
         return Err("STEP に読み込める立体がありませんでした。".into());

@@ -1,0 +1,37 @@
+use nodes::kernel_bridge::step_import_document;
+
+const SHEET: &str = include_str!("fixtures/step/uncertainty-open-cylinder.step");
+const CONFLICT: &str = "#900000=UNCERTAINTY_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.3),#5,'angle_accuracy_value','invalid angle');";
+const LEGITIMATE: &str = "#900000=UNCERTAINTY_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.3),#6,'angle_accuracy_value','valid angle');";
+
+fn defined(extra: &str) -> String {
+    SHEET
+        .replace("\r\n", "\n")
+        .replace(
+            "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#8))",
+            "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#8,#900000))",
+        )
+        .replace("ENDSEC;\nEND-ISO", &format!("{extra}\nENDSEC;\nEND-ISO"))
+}
+
+#[test]
+fn step_unit_conflict_points_to_original_cad_and_keeps_the_representation_id() {
+    let Err(msg) = step_import_document(&defined(CONFLICT), &|| false) else {
+        panic!("the contradictory declaration must not produce a document");
+    };
+    assert!(msg.starts_with("STEPの単位指定が矛盾しています。"), "{msg}");
+    assert!(msg.contains("STEPを書き出し直してください"), "{msg}");
+    assert!(msg.contains("representation #109"), "{msg}");
+    assert!(
+        msg.contains("conflicting STEP length and angle units in geometry uncertainty"),
+        "{msg}"
+    );
+    assert_eq!(
+        step_import_document(&defined(CONFLICT), &|| true).unwrap_err(),
+        "計算を停止しました。"
+    );
+
+    let valid = step_import_document(&defined(LEGITIMATE), &|| false).unwrap();
+    assert_eq!(valid.bodies.len(), 1);
+    assert!(valid.warnings.is_empty());
+}
