@@ -4,14 +4,15 @@ use crate::body::Body;
 use solidcraft_geom::brep::{Brep, Curve, Edge as PortableEdge, EdgeUse, Face, Shell, Surface};
 
 pub(super) fn certified_volume(b: &Body) -> Option<f64> {
-    if b.is_mesh() || b.shell_count() != 1 || b.face_count() != 4 || b.vertex_count() != 4 {
+    let shells = b.shell_count();
+    if b.is_mesh() || !(1..=8).contains(&shells) || b.face_count() != 4 * shells || b.vertex_count() != 4 * shells {
         return None;
     }
     let (desc, declared_tolerance) = b.inspection_topology().ok()?;
     if declared_tolerance.is_some() {
         return None;
     }
-    let fence = volume(&desc)?;
+    let fence = certified_compound_interval(desc)?;
     let width = (fence.hi - fence.lo).next_up();
     if fence.lo <= 0. || !width.is_finite() || width > 1e-8_f64.max(fence.lo * 2e-11) {
         return None;
@@ -19,6 +20,76 @@ pub(super) fn certified_volume(b: &Body) -> Option<f64> {
     let value = fence.lo + width * 0.5;
     (value.is_finite() && (fence.lo..=fence.hi).contains(&value)).then_some(value)
 }
+// Every shell is independently a closed, positive prism. Add volumes only
+// when all material is provably separate. A false negative falls through to
+// the existing compound measurement; overlapping/nested shells never add.
+fn certified_compound_interval(desc: Brep) -> Option<I> {
+    if desc.shells.len() == 1 {
+        return volume(&desc);
+    }
+    if !(2..=8).contains(&desc.shells.len()) {
+        return None;
+    }
+    let mut boxes: Vec<[I; 3]> = Vec::with_capacity(desc.shells.len());
+    let mut total = I::p(0.)?;
+    for shell in desc.shells {
+        if shell.faces.len() != 4 || shell.vertices.len() != 4 {
+            return None;
+        }
+        let bound = convex_edge_box(&shell)?;
+        if boxes.iter().any(|other| !bound.iter().zip(other).any(|(a, b)| a.hi < b.lo || b.hi < a.lo)) {
+            return None;
+        }
+        let component = volume(&Brep { version: desc.version, shells: vec![shell] })?;
+        if component.lo <= 0. {
+            return None;
+        }
+        total = total.add(component)?;
+        boxes.push(bound);
+    }
+    Some(total)
+}
+
+// The complete axial-prism proof subsequently validates that the sides use
+// the same two projected cap outlines and that the caps are filled. Positive
+// rational controls bound those outlines by their convex hull. The box of
+// all carried points therefore bounds the entire proven component, not just
+// its vertices or its display tessellation.
+fn convex_edge_box(shell: &Shell) -> Option<[I; 3]> {
+    let mut low = [f64::INFINITY; 3];
+    let mut high = [f64::NEG_INFINITY; 3];
+    let mut extend = |p: [f64; 3], w: f64| -> Option<()> {
+        if !w.is_finite() || w <= 0. {
+            return None;
+        }
+        for i in 0..3 {
+            let v = p[i] / w;
+            let hull = I::round(v, v)?;
+            low[i] = low[i].min(hull.lo);
+            high[i] = high[i].max(hull.hi);
+        }
+        Some(())
+    };
+    for &vertex in &shell.vertices {
+        extend(vertex, 1.)?;
+    }
+    for edge in &shell.edges {
+        match &edge.curve {
+            Curve::Line { start, end } => {
+                extend(*start, 1.)?;
+                extend(*end, 1.)?;
+            }
+            Curve::RationalSpline { homogeneous, .. } => {
+                for &[x, y, z, w] in homogeneous {
+                    extend([x, y, z], w)?;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some([I::new(low[0], high[0])?, I::new(low[1], high[1])?, I::new(low[2], high[2])?])
+}
+
 #[derive(Clone, Copy, Debug)]
 struct I {
     lo: f64,
@@ -96,17 +167,22 @@ const KNOTS: [f64; 9] = [0., 0., 0., 0.25, 0.5, 0.75, 1., 1., 1.];
 type Pt = [I; 3];
 type Patch = [Pt; 3];
 #[derive(Clone, Copy)]
-struct Edge {
+struct Edge<'a> {
     forward: bool,
-    k: [f64; 9],
-    p: [[f64; 4]; 6],
+    k: &'a [f64],
+    p: &'a [[f64; 4]],
 }
-fn around(e: Edge, center: [f64; 2]) -> Option<[Patch; 4]> {
-    if e.k != KNOTS {
-        return None;
-    }
+const SPLIT_KNOTS: [f64; 8] = [0., 0., 0., 0.5, 0.5, 1., 1., 1.];
+type PatchIter = std::iter::Take<std::array::IntoIter<Patch, 4>>;
+
+fn around(e: Edge<'_>, center: [f64; 2]) -> Option<PatchIter> {
+    let count = match (e.k, e.p.len()) {
+        (k, 6) if k == KNOTS => 6,
+        (k, 5) if k == SPLIT_KNOTS => 5,
+        _ => return None,
+    };
     let mut p = [[I::p(0.)?; 3]; 6];
-    for (q, [x, y, z, w]) in p.iter_mut().zip(e.p) {
+    for (q, &[x, y, z, w]) in p.iter_mut().zip(e.p) {
         if ![x, y, z, w].into_iter().all(f64::is_finite) || !(1e-6..=2.).contains(&w) {
             return None;
         }
@@ -115,12 +191,18 @@ fn around(e: Edge, center: [f64; 2]) -> Option<[Patch; 4]> {
         *q = [I::round(x, x)?, I::round(y, y)?, I::p(w)?];
     }
     if !e.forward {
-        p.reverse();
+        p[..count].reverse();
+    }
+    if count == 5 {
+        // The double interior knot already separates these two Bezier spans.
+        let a = [p[0], p[1], p[2]];
+        let b = [p[2], p[3], p[4]];
+        return Some([a, b, a, b].into_iter().take(2));
     }
     let a = midpoint(p[1], p[2])?;
     let b = midpoint(p[2], p[3])?;
     let c = midpoint(p[3], p[4])?;
-    Some([[p[0], p[1], a], [a, p[2], b], [b, p[3], c], [c, p[4], p[5]]])
+    Some([[p[0], p[1], a], [a, p[2], b], [b, p[3], c], [c, p[4], p[5]]].into_iter().take(4))
 }
 fn sign(x: I) -> i8 {
     if x.lo > 0. {
@@ -189,7 +271,7 @@ fn crossings(p: Patch, d: u8, visits: &mut u16) -> Option<Crossing> {
     let z = midpoint(a, b)?;
     crossings([p[0], a, z], d + 1, visits)?.plus(crossings([z, b, p[2]], d + 1, visits)?)
 }
-fn ray_sum(edges: &[Edge], center: [f64; 2], visits: &mut u16) -> Option<Crossing> {
+fn ray_sum(edges: &[Edge<'_>], center: [f64; 2], visits: &mut u16) -> Option<Crossing> {
     if edges.is_empty() || edges.len() > 4 {
         return None;
     }
@@ -218,13 +300,13 @@ fn cap_levels(sh: &Shell, a: &paired_caps::Candidate<'_>) -> Option<[f64; 2]> {
     };
     Some([height(a.lower)?, height(a.upper)?])
 }
-fn live_edges(sh: &Shell, uses: &[EdgeUse]) -> Option<Vec<Edge>> {
+fn live_edges<'a>(sh: &'a Shell, uses: &[EdgeUse]) -> Option<Vec<Edge<'a>>> {
     uses.iter()
         .map(|e| {
             let Curve::RationalSpline { knots, homogeneous } = &sh.edges.get(e.edge as usize)?.curve else {
                 return None;
             };
-            Some(Edge { forward: e.forward, k: knots.as_slice().try_into().ok()?, p: homogeneous.as_slice().try_into().ok()? })
+            Some(Edge { forward: e.forward, k: knots, p: homogeneous })
         })
         .collect()
 }
