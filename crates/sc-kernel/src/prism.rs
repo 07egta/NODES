@@ -2217,6 +2217,71 @@ fn simple_prism_boolean(a: &Body, b: &Body, op: BoolOp) -> Option<Result<Option<
     simple_prism_indexed(a, b, op, [&LazyIndex::new(a, 0), &LazyIndex::new(b, 1)])
 }
 
+/// Only an interior disk larger than the arrangement's uncertainty may revive a near-area Cut.
+fn resolved_corner_overlap(target: &Region2, tool: &Region2, overlap: &Region2, tol: f64) -> bool {
+    let [s0, s1] = tool.outer.segs.as_slice() else { return false };
+    let &[Seg2::Arc { center: c0, radius: r0, sweep: w0, .. }, Seg2::Arc { center: c1, radius: r1, sweep: w1, .. }] = &[*s0, *s1] else {
+        return false;
+    };
+    if !target.holes.is_empty()
+        || !tool.holes.is_empty()
+        || !overlap.holes.is_empty()
+        || target.outer.segs.len() != 4
+        || overlap.outer.segs.len() != 3
+        || !overlap.outer.segs.iter().all(Seg2::is_line_or_arc)
+        || overlap.outer.segs.iter().filter(|s| matches!(s, Seg2::Line { .. })).count() != 2
+        || c0.dist(c1) > tol * 0.0625
+        || (r0 - r1).abs() > tol * 0.0625
+        || w0.signum() != w1.signum()
+        || ((w0 + w1).abs() - std::f64::consts::TAU).abs() > 1e-9
+        || !tool.outer.is_closed(tol * 0.0625)
+    {
+        return false;
+    }
+    let center = overlap.outer.segs.iter().map(Seg2::start).fold(Vec2::ZERO, |sum, p| sum + p) / 3.;
+    let clearance = tol * 2.;
+    if r0 - center.dist(c0) <= clearance || r1 - center.dist(c1) <= clearance {
+        return false;
+    }
+    let sign = target.outer.signed_area().signum();
+    target.outer.segs.iter().all(|s| match *s {
+        Seg2::Line { a, b } => {
+            let edge = b - a;
+            sign * edge.cross(center - a) > edge.len() * clearance
+        }
+        _ => false,
+    })
+}
+
+/// When a through-tool made a resolved corner trim, small area difference
+/// alone cannot prove that Cut left the original solid unchanged.
+fn resolved_corner_cut(target: &Prism, tool: &Prism, cut: &Section, tol: f64) -> bool {
+    if !(tool.lo < target.lo - 2. * tol && tool.hi > target.hi + 2. * tol) {
+        return false;
+    }
+    let ([stock], [round], [removed]) = (target.section.regions.as_slice(), tool.section.regions.as_slice(), cut.regions.as_slice()) else {
+        return false;
+    };
+    if !removed.holes.is_empty()
+        || removed.outer.segs.len() != 5
+        || !removed.outer.segs.iter().enumerate().any(|(i, s)| {
+            let tag = cut.tag(0, 0, i);
+            matches!(s, Seg2::Arc { .. }) && tag.operand == 1 && tag.free.is_none()
+        })
+        || stock.outer.segs.len() != 4
+        || round.outer.segs.len() != 2
+    {
+        return false;
+    }
+    let Some(section) = boolean2d_tagged(&target.section, &tool.section, BoolOp::Intersect, tol) else {
+        return false;
+    };
+    match section.regions.as_slice() {
+        [overlap] => resolved_corner_overlap(stock, round, overlap, tol),
+        _ => false,
+    }
+}
+
 /// [`prism_boolean`] of single prisms, the operands' indexes given.
 fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2]) -> Option<Result<Option<Body>>> {
     let size = a.size().max(b.size());
@@ -2253,7 +2318,12 @@ fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2
     let alike = |v: f64| (u - v).abs() <= tol * (1.0 + u);
     // A tool that misses its target (or an intersection that is one operand whole) leaves it
     // as it is: the B-rep boolean reuses that operand itself, where this would rebuild it.
-    if matches!(op, BoolOp::Cut | BoolOp::Intersect) && (same_area(u, x, tol) || (op == BoolOp::Intersect && same_area(u, y, tol))) {
+    let matches_input = match op {
+        BoolOp::Cut => same_area(u, x, tol) && !resolved_corner_cut(&pa, &pb, &section, tol),
+        BoolOp::Intersect => same_area(u, x, tol) || same_area(u, y, tol),
+        BoolOp::Union => false,
+    };
+    if matches_input {
         return None;
     }
     let (lo, hi) = if stacked {
