@@ -247,8 +247,6 @@ fn authored_full_cylinder_seam(cx: &Ctx, face: &[Param]) -> Option<CylinderSeam>
     let u0 = u0 * cx.ang;
     let u1 = u1 * cx.ang;
     if (u0.abs().max(u1.abs()) > 64. * std::f64::consts::TAU)
-        || ((u0 - u1).abs() - std::f64::consts::TAU).abs() > atol
-        || ((v0 - v1) * cx.len).abs() > dtol
         || d0[0].abs().max(d1[0].abs()) > atol
         || (d0[1] - d1[1]).abs() > atol
         || d0[1] * direction.dot(f.z) <= 0.
@@ -259,7 +257,8 @@ fn authored_full_cylinder_seam(cx: &Ctx, face: &[Param]) -> Option<CylinderSeam>
         return None;
     }
     let endpoint_v = [axial(pa) / cx.len, axial(pb) / cx.len];
-    for (base_u, base_v, [du, dv]) in [(u0, v0, d0), (u1, v1, d1)] {
+    let mut endpoint_u = [[0.; 2]; 2];
+    for ((base_u, base_v, [du, dv]), evaluated) in [(u0, v0, d0), (u1, v1, d1)].into_iter().zip(&mut endpoint_u) {
         let slope = (du / dv) * cx.ang;
         let sweep = slope * (endpoint_v[1] - endpoint_v[0]);
         // Certify the unwrapped parameter run, not merely coincident radii:
@@ -267,8 +266,9 @@ fn authored_full_cylinder_seam(cx: &Ctx, face: &[Param]) -> Option<CylinderSeam>
         if !sweep.is_finite() || sweep.abs() > 2. * atol {
             return None;
         }
-        for (v, p) in endpoint_v.into_iter().zip([pa, pb]) {
+        for ((v, p), actual) in endpoint_v.into_iter().zip([pa, pb]).zip(evaluated) {
             let u = slope.mul_add(v - base_v, base_u);
+            *actual = u;
             if !u.is_finite() || u.abs() > 64. * std::f64::consts::TAU {
                 return None;
             }
@@ -278,6 +278,13 @@ fn authored_full_cylinder_seam(cx: &Ctx, face: &[Param]) -> Option<CylinderSeam>
                 return None;
             }
         }
+    }
+    // Infinite pcurve lines may choose different axial origins. Compare
+    // the two actual branches at corresponding geometric endpoints, not
+    // the arbitrary origin coordinates in their LINE records.
+    let gap = [endpoint_u[0][0] - endpoint_u[1][0], endpoint_u[0][1] - endpoint_u[1][1]];
+    if gap[0].signum() != gap[1].signum() || gap.into_iter().any(|g| (g.abs() - std::f64::consts::TAU).abs() > atol) {
+        return None;
     }
     let mut endpoints = Vec::new();
     for rim in [rim0, rim1] {
