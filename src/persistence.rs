@@ -50,6 +50,10 @@ impl Project {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_with_cancel(&|| false)
+    }
+
+    pub(crate) fn validate_with_cancel(&self, cancel: &dyn Fn() -> bool) -> Result<(), String> {
         check_schema_version(self.schema_version)?;
         if self.name.len() > 1024 || self.name.chars().any(|c| c == '\0') {
             return Err("作品名が長すぎるか、使えない文字が含まれています。".into());
@@ -60,7 +64,7 @@ impl Project {
         {
             return Err("キャンバスの位置または拡大率が正しくありません。".into());
         }
-        self.graph.validate()
+        self.graph.validate_with_cancel(cancel)
     }
 }
 
@@ -83,7 +87,7 @@ fn parse_error(e: serde_json::Error) -> String {
     )
 }
 
-fn read_project_bytes(path: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn read_project_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let metadata = fs::metadata(path).map_err(|e| format!("作品を開けませんでした: {e}"))?;
     if !metadata.is_file() {
         return Err("作品には通常のファイルを指定してください。".into());
@@ -153,6 +157,19 @@ impl<W: Write> Write for ProjectWriter<W> {
     fn flush(&mut self) -> std::io::Result<()> {
         self.inner.flush()
     }
+}
+
+/// Encode the same bounded ordinary v1 bytes as manual save, for a caller
+/// that will publish an independent, non-overwriting copy.
+pub fn encode_normal_copy(project: &Project) -> Result<Vec<u8>, String> {
+    project.validate()?;
+    let mut writer = ProjectWriter {
+        inner: Vec::new(),
+        remaining: MAX_PROJECT_BYTES,
+    };
+    serde_json::to_writer_pretty(&mut writer, project).map_err(|e| e.to_string())?;
+    writer.write_all(b"\n").map_err(|e| e.to_string())?;
+    Ok(writer.inner)
 }
 
 pub fn save(path: &Path, project: &Project) -> Result<(), String> {
