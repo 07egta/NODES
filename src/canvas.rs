@@ -68,6 +68,7 @@ pub struct GraphCanvas {
     /// A replacement project may reuse node IDs and port names.
     wire_menu_epoch: u64,
     keyboard_output_popup: Option<(NodeId, u64, Id)>,
+    keyboard_zoom_start_focus_free: bool,
     keyboard_coordinate_focus: Option<Id>,
 }
 
@@ -893,6 +894,10 @@ impl GraphCanvas {
         self.show_with_coordinate_keys(ui, p, evaluation, stale, false)
     }
 
+    pub(crate) fn allow_keyboard_zoom_once(&mut self, focus_free: bool) {
+        self.keyboard_zoom_start_focus_free = focus_free;
+    }
+
     pub(crate) fn close_coordinate_keyboard_popup(&mut self, ctx: &egui::Context) {
         if let Some((_, _, popup)) = self.keyboard_output_popup.take() {
             egui::Popup::close_id(ctx, popup);
@@ -929,6 +934,7 @@ impl GraphCanvas {
     ) -> CanvasOutcome {
         let mut out = CanvasOutcome::default();
         let mut seen_keyboard_popup = false;
+        let keyboard_zoom_focus_free = std::mem::take(&mut self.keyboard_zoom_start_focus_free);
         let keep_keyboard_menu = keyboard_allowed
             && self.connecting.is_none()
             && self.dragging.is_none()
@@ -959,6 +965,18 @@ impl GraphCanvas {
         } else if self.fit_requested {
             self.fit(p, rect);
             self.fit_requested = false;
+        } else if keyboard_idle
+            && keyboard_zoom_focus_free
+            && self.keyboard_output_popup.is_none()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && !ui.ctx().wants_keyboard_input()
+            && rect.width() > 1.
+            && rect.height() > 1.
+        {
+            let delta = ui.input(keyboard_zoom_delta);
+            if delta != 0. {
+                zoom_about(p, rect, rect.center(), delta);
+            }
         }
         let pointer = ui.input(|i| i.pointer.hover_pos());
         // Cancel before processing any release in the same frame.
@@ -2287,15 +2305,26 @@ impl GraphCanvas {
         if let Some(id) = self.probe_source {
             if let Some(node) = p.graph.node(id) {
                 let mut open = true;
+                let mut close_compact = false;
                 egui::Window::new("ワイヤの値")
                     .id(Id::new("canvas_data_probe"))
                     .open(&mut open)
                     .default_width(340.)
                     .show(ui.ctx(), |ui| {
+                        // At a short viewport the title-bar X stays useful
+                        // for a pointer, but make dismissal discoverable in
+                        // the regular tab order before clipped content.
+                        if ui.ctx().content_rect().height() < 150. {
+                            let dismiss = ui.small_button("プローブを閉じる");
+                            if dismiss.clicked() {
+                                close_compact = true;
+                                ui.memory_mut(|m| m.surrender_focus(dismiss.id));
+                            }
+                        }
                         ui.label(&node.name);
                         show_pinned_probe_result(ui, evaluation, stale, id);
                     });
-                if !open {
+                if !open || close_compact {
                     self.probe_source = None;
                 }
             } else {
@@ -2722,6 +2751,43 @@ fn fit_transform(bounds: Rect, rect: Rect) -> ([f32; 2], f32) {
     )
 }
 
+fn keyboard_zoom_delta(i: &egui::InputState) -> f32 {
+    use egui::{Event, Key};
+    if !i.raw.focused
+        || i.pointer.any_down()
+        || i.pointer.any_pressed()
+        || i.raw
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Ime(_) | Event::WindowFocused(false)))
+    {
+        return 0.;
+    }
+    let mut steps = (false, false);
+    for e in &i.events {
+        let Event::Key {
+            key,
+            modifiers,
+            pressed: true,
+            repeat: false,
+            ..
+        } = e
+        else {
+            continue;
+        };
+        if modifiers.command || modifiers.ctrl || modifiers.mac_cmd || modifiers.alt {
+            continue;
+        }
+        match key {
+            Key::Plus => steps.0 = true, // Shift+= on US, plus on JIS, or numpad Add.
+            Key::Minus if !modifiers.shift => steps.1 = true, // Never physical fallback for '_'.
+            _ => {}
+        }
+    }
+    let scroll_10pct = 1.1_f32.ln() / 0.002;
+    (i32::from(steps.0) - i32::from(steps.1)) as f32 * scroll_10pct
+}
+
 fn zoom_about(p: &mut Project, rect: Rect, pos: Pos2, scroll: f32) {
     let old = to_world(pos, rect, p.pan, p.zoom);
     p.zoom = (p.zoom * (scroll.clamp(-500., 500.) * 0.002).exp()).clamp(0.1, 2.5);
@@ -3072,6 +3138,171 @@ mod perf;
 #[cfg(test)]
 #[path = "canvas_numeric_tests.rs"]
 mod numeric_tests;
+
+#[cfg(test)]
+mod keyboard_zoom_tests {
+    use super::*;
+
+    #[test]
+    fn real_text_edit_ime_handoff_never_zooms_the_canvas() {
+        use egui::{Event, ImeEvent, Key, Modifiers};
+
+        for disabled_event in [false, true] {
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            let editor = Id::new("keyboard_zoom_ime_handoff");
+            let mut draft = String::new();
+            let mut p = Project::new("keyboard zoom IME handoff", Graph::default());
+            let mut canvas = GraphCanvas::default();
+            let mut time = 0.;
+            let tap = || {
+                [true, false]
+                    .into_iter()
+                    .map(|pressed| Event::Key {
+                        key: Key::Plus,
+                        physical_key: Some(Key::Equals),
+                        pressed,
+                        repeat: false,
+                        modifiers: Modifiers::SHIFT,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let mut run = |p: &mut Project, events, relinquish: bool| {
+                time += 0.15;
+                let frame = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(700., 500.))),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        // Same ordering as NodesApp::update: snapshot focus before
+                        // the earlier panel may close/disable its active editor.
+                        canvas.allow_keyboard_zoom_once(!ctx.wants_keyboard_input());
+                        if relinquish {
+                            assert_eq!(ctx.memory(|m| m.focused()), Some(editor));
+                            ctx.memory_mut(|m| m.surrender_focus(editor));
+                        }
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            ui.add(egui::TextEdit::singleline(&mut draft).id(editor));
+                            if relinquish {
+                                assert!(!ctx.wants_keyboard_input());
+                                ctx.input(|i| {
+                                    let is_ime = |e: &Event| matches!(e, Event::Ime(_));
+                                    assert_eq!(i.raw.events.iter().any(is_ime), disabled_event);
+                                    assert!(!i.events.iter().any(is_ime));
+                                    // The raw veto is independent of the start-focus
+                                    // veto; a no-event handoff exercises the latter.
+                                    assert_eq!(keyboard_zoom_delta(i) == 0., disabled_event);
+                                });
+                            }
+                            canvas.show_with_coordinate_keys(ui, p, None, false, true);
+                        });
+                    },
+                );
+                assert_eq!(
+                    frame.platform_output.ime.is_some(),
+                    ctx.wants_keyboard_input()
+                );
+            };
+            run(&mut p, vec![], false);
+            ctx.memory_mut(|m| m.request_focus(editor));
+            run(&mut p, vec![], false);
+            run(
+                &mut p,
+                vec![
+                    Event::Ime(ImeEvent::Enabled),
+                    Event::Ime(ImeEvent::Preedit("変換中".into())),
+                ],
+                false,
+            );
+            let before = (p.zoom, p.pan);
+            let mut logical_plus = tap();
+            logical_plus.insert(1, Event::Text("+".into()));
+            // A live preedit need not emit a new IME event in every frame.
+            run(&mut p, logical_plus.clone(), false);
+            assert_eq!((p.zoom, p.pan), before);
+            let mut handoff = logical_plus;
+            if disabled_event {
+                handoff.insert(0, Event::Ime(ImeEvent::Disabled));
+            }
+            run(&mut p, handoff, true);
+            assert_eq!((p.zoom, p.pan), before);
+            // Keep keyboard-only navigation available once the handoff is done.
+            run(&mut p, tap(), false);
+            assert!((p.zoom - before.0 * 1.1).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn real_canvas_logical_plus_minus_zoom_only_with_idle_focus() {
+        let ctx = egui::Context::default();
+        let mut p = Project::new("keyboard zoom", Graph::default());
+        let mut canvas = GraphCanvas::default();
+        let tap = |k, mods| {
+            [true, false]
+                .into_iter()
+                .map(|pressed| egui::Event::Key {
+                    key: k,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: mods,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut run = |p: &mut Project, events, gate: bool, start: bool| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(700., 500.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    canvas.allow_keyboard_zoom_once(start);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let _ = canvas.show_with_coordinate_keys(ui, p, None, false, gate);
+                    });
+                },
+            );
+            canvas.last_rect.unwrap()
+        };
+        let initial = run(&mut p, vec![], true, true);
+        let pos = initial.center();
+        let original = p.zoom;
+        let anchor = to_world(pos, initial, p.pan, p.zoom);
+        let mut plus_with_text = tap(egui::Key::Plus, egui::Modifiers::SHIFT);
+        plus_with_text.insert(1, egui::Event::Text("+".into()));
+        let first = run(&mut p, plus_with_text, true, true);
+        assert!((p.zoom - original * 1.1).abs() < 1e-5);
+        assert_eq!(first.center(), pos);
+        let world = to_world(pos, first, p.pan, p.zoom);
+        assert!((world[0] - anchor[0]).abs() < 1e-4 && (world[1] - anchor[1]).abs() < 1e-4);
+        let after = p.zoom;
+        let pan = p.pan;
+        let mut ime = tap(egui::Key::Plus, egui::Modifiers::NONE);
+        ime.insert(0, egui::Event::Ime(egui::ImeEvent::Disabled));
+        for (events, allowed, start) in [
+            (tap(egui::Key::Plus, egui::Modifiers::CTRL), true, true),
+            (tap(egui::Key::Plus, egui::Modifiers::NONE), false, true),
+            (tap(egui::Key::Plus, egui::Modifiers::NONE), true, false),
+            (ime, true, true),
+            (tap(egui::Key::Minus, egui::Modifiers::SHIFT), true, true),
+        ] {
+            run(&mut p, events, allowed, start);
+            assert_eq!(p.zoom, after);
+            assert_eq!(p.pan, pan);
+        }
+        let _ = run(
+            &mut p,
+            tap(egui::Key::Minus, egui::Modifiers::NONE),
+            true,
+            true,
+        );
+        assert!((p.zoom - original).abs() < 1e-5);
+    }
+}
 
 #[cfg(test)]
 mod premium_tests {
@@ -4246,6 +4477,228 @@ mod premium_tests {
             gather(&shape.shape, &mut labels);
         }
         labels
+    }
+
+    #[test]
+    fn compact_pinned_probe_pointer_close_survives_viewport_collapse() {
+        compact_probe_close_fixture(false);
+    }
+
+    #[test]
+    fn compact_pinned_probe_keyboard_close_survives_viewport_collapse() {
+        compact_probe_close_fixture(true);
+    }
+
+    fn compact_probe_close_fixture(keyboard: bool) {
+        let physical = egui::vec2(780., 660.);
+        let dpr = 3.;
+        use nodes::gcode_job::{GcodeJob, Issue, Preset, Printer};
+        let mut job = GcodeJob::new(Printer::from_preset(Preset::BambuA1MiniCenter));
+        job.notes.push(Issue {
+            error: true,
+            text: format!("診断の始点 {}\n診断の末尾", "日本語の長い診断".repeat(70)),
+        });
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Dark);
+        ctx.style_mut(|s| s.interaction.tooltip_delay = 0.);
+        let editor = Id::new("gcode_port_diagnostic_editor");
+        let mut draft = String::new();
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::GcodeSafety, [12., 45.]).unwrap();
+        let mut project = Project::new("G-code probe", graph);
+        project.pan = [0., 0.];
+        project.zoom = 1.;
+        let mut canvas = GraphCanvas::default();
+        let eval = Evaluation {
+            outputs: [(
+                source,
+                Ok(nodes::model::Tree::single(nodes::model::Value::Gcode(
+                    std::sync::Arc::new(job),
+                ))),
+            )]
+            .into(),
+            ..Evaluation::default()
+        };
+        let bounds = Rect::from_min_size(Pos2::ZERO, physical / dpr);
+        let live_bounds = std::cell::Cell::new(bounds);
+        let saved_before = serde_json::to_vec_pretty(&project).unwrap();
+        let mut time = 0.;
+        let mut run = |events| {
+            time += 0.15;
+            let mut raw = egui::RawInput {
+                screen_rect: Some(live_bounds.get()),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            raw.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(dpr);
+            let frame = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut draft).id(editor));
+                    let edit = canvas.show(ui, &mut project, Some(&eval), false);
+                    assert!(
+                        edit.add_at.is_none()
+                            && edit.delete.is_none()
+                            && !edit.duplicate
+                            && !edit.bake
+                            && !edit.unbake
+                            && edit.coordinates.is_none()
+                    );
+                });
+            });
+            let rect = canvas.last_rect.unwrap();
+            (
+                frame,
+                output_pos(
+                    project.graph.node(source).unwrap(),
+                    rect,
+                    project.pan,
+                    project.zoom,
+                ),
+                canvas.probe_source,
+                draft.clone(),
+            )
+        };
+        fn label_pos(output: &egui::FullOutput, needle: &str) -> Option<Pos2> {
+            fn find(shape: &Shape, needle: &str) -> Option<Pos2> {
+                match shape {
+                    Shape::Text(t) if t.galley.text().contains(needle) => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    Shape::Vec(parts) => parts.iter().find_map(|s| find(s, needle)),
+                    _ => None,
+                }
+            }
+            output
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, needle).filter(|p| s.clip_rect.contains(*p)))
+        }
+        let (_, port, ..) = run(vec![]);
+        wire_click(
+            |events| run(events).0,
+            port,
+            egui::PointerButton::Secondary,
+            false,
+        );
+        let (menu, ..) = run(vec![]);
+        let pin = label_pos(&menu, "値のプローブを固定").unwrap();
+        wire_click(
+            |events| run(events).0,
+            pin,
+            egui::PointerButton::Primary,
+            false,
+        );
+        let (_, _, open, _) = run(vec![]);
+        assert_eq!(open, Some(source));
+        {
+            let tiny = Rect::from_min_size(Pos2::ZERO, egui::vec2(174., 108.));
+            live_bounds.set(tiny);
+            for _ in 0..8 {
+                run(vec![]);
+            }
+            let (frame, _, opened, _) = run(vec![]);
+            assert_eq!(opened, Some(source));
+            let window = ctx
+                .memory(|m| m.area_rect(Id::new("canvas_data_probe")))
+                .unwrap();
+            fn diagonals(shape: &Shape, title: Rect, out: &mut Vec<(Pos2, bool)>) {
+                match shape {
+                    Shape::LineSegment { points: [a, b], .. } => {
+                        let d = *b - *a;
+                        let center = a.lerp(*b, 0.5);
+                        if d.x.abs() > 4.
+                            && d.x.abs() <= 22.
+                            && (d.x.abs() - d.y.abs()).abs() < 1.
+                            && title.contains(center)
+                        {
+                            out.push((center, d.x * d.y > 0.));
+                        }
+                    }
+                    Shape::Vec(values) => {
+                        for v in values {
+                            diagonals(v, title, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut lines = Vec::new();
+            let mut title = window;
+            title.max.y = title.min.y + 28.;
+            for s in &frame.shapes {
+                diagonals(&s.shape, title, &mut lines);
+            }
+            let close = lines
+                .iter()
+                .filter_map(|(a, slope)| {
+                    lines
+                        .iter()
+                        .any(|(b, s)| a.distance(*b) < 1. && s != slope)
+                        .then_some(*a)
+                })
+                .max_by(|a, b| a.x.total_cmp(&b.x))
+                .expect("painted close X");
+            assert!(
+                tiny.contains(close),
+                "close X {close:?} not visible in {tiny:?}; window {window:?}"
+            );
+            let key = |key, pressed| egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            if keyboard {
+                ctx.memory_mut(|m| m.request_focus(editor));
+                run(vec![]);
+                for _ in 0..20 {
+                    let (frame, _, _, _) = run(vec![key(egui::Key::Tab, true)]);
+                    run(vec![key(egui::Key::Tab, false)]);
+                    if frame.platform_output.events.iter().any(|e| {
+                        matches!(e, egui::output::OutputEvent::FocusGained(info)
+                            if info.label.as_deref() == Some("プローブを閉じる"))
+                    }) {
+                        let action = label_pos(&frame, "プローブを閉じる")
+                            .expect("visible Japanese close action");
+                        assert!(tiny.contains(action));
+                        run(vec![key(egui::Key::Enter, true)]);
+                        break;
+                    }
+                }
+            } else {
+                wire_click(
+                    |events| run(events).0,
+                    close,
+                    egui::PointerButton::Primary,
+                    false,
+                );
+            }
+            let (_, _, after, _) = run(vec![]);
+            assert!(
+                after.is_none(),
+                "close action did not dismiss the probe (keyboard={keyboard})"
+            );
+            for _ in 0..20 {
+                if ctx.memory(|m| m.focused()) == Some(editor) {
+                    break;
+                }
+                run(vec![key(egui::Key::Tab, true)]);
+                run(vec![key(egui::Key::Tab, false)]);
+            }
+            assert_eq!(
+                ctx.memory(|m| m.focused()),
+                Some(editor),
+                "closed probe strands Tab focus"
+            );
+            let (_, _, _, draft) = run(vec![egui::Event::Text("入力".into())]);
+            assert_eq!(draft, "入力");
+            assert_eq!(serde_json::to_vec_pretty(&project).unwrap(), saved_before);
+        }
     }
 
     #[test]
