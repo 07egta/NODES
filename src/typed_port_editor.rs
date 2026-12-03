@@ -6,6 +6,7 @@ use nodes::model::{Node, NodeId, NodeKind};
 use nodes::multi_port::session::{PortSession, WireGesture};
 use nodes::multi_port::{
     PRIMARY_PORT, PortProject, PortRef, X_PORT, Y_PORT, Z_PORT, declared_outputs,
+    is_copyable_xyz_source,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -73,7 +74,9 @@ fn normal_copy_encode_notice(document: &PortProject, detail: &str) -> String {
             return None;
         }
         let source = nodes.get(&wire.from.node)?;
-        if source.kind == NodeKind::Point && AXES.iter().any(|(port, _)| *port == wire.from.port) {
+        if is_copyable_xyz_source(source.kind)
+            && AXES.iter().any(|(port, _)| *port == wire.from.port)
+        {
             return None;
         }
         let output = declared_outputs(source.kind)
@@ -498,7 +501,7 @@ impl eframe::App for Editor {
             .graph
             .nodes
             .iter()
-            .filter(|node| node.kind == NodeKind::Point)
+            .filter(|node| is_copyable_xyz_source(node.kind))
             .map(|node| node.id)
             .collect();
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -506,7 +509,7 @@ impl eframe::App for Editor {
                 ui.heading("複数出力の配線（試験版）");
                 self.node_filter.show(ui, filter_id)
             }).inner;
-            ui.label("点の出力 X・Y・Z を選び、足し算・直方体・円柱の入力を選んで接続します。元の作品は上書きしません。");
+            ui.label("点・ベクトルの出力 X・Y・Z を選び、足し算・直方体・円柱の入力を選んで接続します。元の作品は上書きしません。");
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(self.session.can_undo(), egui::Button::new("元に戻す")).clicked() {
                     self.history(true);
@@ -544,10 +547,15 @@ impl eframe::App for Editor {
             let sources: Vec<_> = model
                 .nodes
                 .iter()
-                .filter(|n| n.kind == NodeKind::Point && matches_filter(n))
+                .filter(|n| is_copyable_xyz_source(n.kind) && matches_filter(n))
                 .take(SHOWN_LIMIT)
                 .map(|n| {
-                    let kind = if n.baked.is_some() { "点（値として固定）" } else { "点" };
+                    let kind = match (n.kind == NodeKind::ConstructVector, n.baked.is_some()) {
+                        (true, true) => "ベクトル（値として固定）",
+                        (true, false) => "ベクトル",
+                        (false, true) => "点（値として固定）",
+                        (false, false) => "点",
+                    };
                     (n.id, node_caption(n, kind))
                 })
                 .collect();
@@ -573,12 +581,12 @@ impl eframe::App for Editor {
             }
             scroll.show(ui, |ui| {
                 if !query.is_empty() && sources.is_empty() && targets.is_empty() {
-                    ui.label("該当する点や接続先がありません。");
+                    ui.label("該当する出力元や接続先がありません。");
                     return;
                 }
                 let mut first_output = None;
                 let mut first_input = None;
-                ui.heading("点の出力");
+                ui.heading("点・ベクトルの出力");
                 for (id, title) in sources {
                     ui.add(egui::Label::new(&title).truncate()).on_hover_text(title);
                     ui.horizontal_wrapped(|ui| {
@@ -2008,9 +2016,18 @@ mod tests {
     }
     #[test]
     fn real_point_output_buttons_drive_native_box_dimensions() {
+        real_xyz_buttons_drive_native_box_dimensions(NodeKind::Point);
+    }
+
+    #[test]
+    fn real_vector_output_buttons_drive_native_box_dimensions() {
+        real_xyz_buttons_drive_native_box_dimensions(NodeKind::ConstructVector);
+    }
+
+    fn real_xyz_buttons_drive_native_box_dimensions(source_kind: NodeKind) {
         use nodes::multi_port::PortEvaluator;
         let mut g = Graph::default();
-        let point = g.add(NodeKind::Point, [0.; 2]).unwrap();
+        let point = g.add(source_kind, [0.; 2]).unwrap();
         let bx = g.add(NodeKind::ExactBox, [0.; 2]).unwrap();
         let volume = g.add(NodeKind::ExactVolume, [0.; 2]).unwrap();
         for (key, val) in [("x", 2.), ("y", 3.), ("z", 19.)] {

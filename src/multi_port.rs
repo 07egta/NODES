@@ -79,6 +79,12 @@ pub fn declared_outputs(kind: NodeKind) -> Vec<OutputPort> {
     ports
 }
 
+/// The beta can materialize XYZ of these authored tuple sources as ordinary
+/// component nodes. Vectors use the same Point tuple at the current engine boundary.
+pub fn is_copyable_xyz_source(kind: NodeKind) -> bool {
+    matches!(kind, NodeKind::Point | NodeKind::ConstructVector)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Wire {
@@ -252,11 +258,12 @@ impl PortProject {
             }
             if wire.from.port != PRIMARY_PORT {
                 let node = nodes.get(&wire.from.node).ok_or("unknown source node")?;
-                if node.kind != NodeKind::Point
+                if !is_copyable_xyz_source(node.kind)
                     || !matches!(wire.from.port, X_PORT | Y_PORT | Z_PORT)
                 {
                     return Err(
-                        "点の X・Y・Z 以外の複数出力は通常版のコピーに変換できません。".into(),
+                        "点・ベクトルの X・Y・Z 以外の複数出力は通常版のコピーに変換できません。"
+                            .into(),
                     );
                 }
             }

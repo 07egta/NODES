@@ -53,9 +53,13 @@ pub(super) fn place(
     let ids: BTreeSet<_> = generated.values().copied().collect();
     let mut cells = Occupied::new();
     let mut positions = BTreeMap::new();
+    let mut vector_sources = BTreeSet::new();
     for n in &project.graph.nodes {
         if !ids.contains(&n.id) {
             positions.insert(n.id, n.position);
+            if n.kind == NodeKind::ConstructVector {
+                vector_sources.insert(n.id);
+            }
             add(&mut cells, Rect::card(n.position, n.kind));
         }
     }
@@ -78,10 +82,14 @@ pub(super) fn place(
                     })
             })
             .ok_or("座標ノードを重ねずに配置する場所がありません。元の作品は変更していません。")?;
-        let name = match endpoint.port {
-            X_PORT => "X 座標",
-            Y_PORT => "Y 座標",
-            Z_PORT => "Z 座標",
+        let is_vector = vector_sources.contains(&endpoint.node);
+        let name = match (endpoint.port, is_vector) {
+            (X_PORT, false) => "X 座標",
+            (Y_PORT, false) => "Y 座標",
+            (Z_PORT, false) => "Z 座標",
+            (X_PORT, true) => "X 成分",
+            (Y_PORT, true) => "Y 成分",
+            (Z_PORT, true) => "Z 成分",
             _ => return Err("unknown coordinate output".into()),
         };
         placements.insert(id, (rect.0, name));
