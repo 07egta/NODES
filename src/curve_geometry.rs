@@ -1074,8 +1074,43 @@ impl CurveGeometry {
             })
             .collect()
     }
+    // The quadrature clocks are f64 values in the original knot domain.
+    // At this bounded resolution, sampling nominally distinct positions
+    // can repeatedly evaluate endpoint derivatives and *overestimate* arc
+    // length by many orders of magnitude. Chord lower bounds cannot catch it.
+    // Refuse only complete, clamped, nonperiodic quadratic spans in this
+    // conservative range until a normalized metric can serve all callers.
+    fn has_resolution_limited_full_quadratic_clock(&self) -> bool {
+        let Some(n) = self.as_nurbs() else {
+            return false;
+        };
+        let [a, b] = n.domain();
+        if n.degree != 2
+            || n.periodic
+            || n.h.len() != 3
+            || !a.is_finite()
+            || !b.is_finite()
+            || a >= b
+            || n.knots != [a, a, a, b, b, b]
+            || (self.interval != [a, b] && self.interval != [b, a])
+        {
+            return false;
+        }
+        let mut tick = a;
+        for _ in 0..32 {
+            tick = tick.next_up();
+            if tick >= b {
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn length_table(&self, cancel: &dyn Fn() -> bool) -> R<LengthTable> {
         stopped(cancel)?;
+        if self.has_resolution_limited_full_quadratic_clock() {
+            return Err("ノット区間が狭すぎて弧長の精度を確認できません。".into());
+        }
         if let Some(n) = self.as_nurbs().filter(|n| n.degree() == 1) {
             return self.linear_length_table(n, cancel);
         }
