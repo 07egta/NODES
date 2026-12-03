@@ -125,3 +125,55 @@ fn strong_weight_scalar_length_round_trips_without_accepting_arc_inverse() {
             .all(|e| e["message"].as_str().unwrap().contains("ノット区間"))
     );
 }
+
+#[test]
+fn far_from_origin_3d_scalar_length_round_trips_with_nondyadic_weights() {
+    let dir = Scratch::new();
+    let input = dir.0.join("translated-curve.morph");
+    let request = dir.0.join("no-op.json");
+    let saved = dir.0.join("translated-saved.morph");
+    let mut project: Value =
+        serde_json::from_slice(include_bytes!("fixtures/curve-scalar-length-weak.morph")).unwrap();
+    let points = [
+        [
+            65_562.666_666_666_67,
+            -65_509.333_333_333_336,
+            32_754.666_666_666_668,
+        ],
+        [
+            65_569.333_333_333_33,
+            -65_552.666_666_666_67,
+            32_801.333_333_333_336,
+        ],
+        [
+            65_522.666_666_666_664,
+            -65_549.333_333_333_33,
+            32_774.666_666_666_664,
+        ],
+    ];
+    for (node, [x, y, z]) in project["graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .take(3)
+        .zip(points)
+    {
+        assert_eq!(node["kind"], "point");
+        node["params"] = serde_json::json!({"x":x,"y":y,"z":z});
+    }
+    replace_project_value(&mut project, 5, 1.5e-10);
+    let bytes = serde_json::to_vec(&project).unwrap();
+    fs::write(&input, &bytes).unwrap();
+    fs::write(&request, br#"{"api_version":1,"edits":[]}"#).unwrap();
+    // Independent high-precision integral of the exact stored homogeneous data.
+    let oracle = 117.881_929_388_722_96;
+    let measured = lengths(&cli("evaluate", &[&input], 0));
+    assert!(measured.iter().all(|x| (x - oracle).abs() <= 5.1e-10));
+    cli("apply", &[&input, &request, &saved], 0);
+    assert_eq!(
+        lengths(&cli("evaluate", &[&saved], 0)).map(f64::to_bits),
+        measured.map(f64::to_bits)
+    );
+    assert_eq!(fs::read(&input).unwrap(), bytes);
+    eprintln!("translated non-dyadic lengths: {measured:?}");
+}

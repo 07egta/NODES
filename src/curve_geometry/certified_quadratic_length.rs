@@ -157,7 +157,10 @@ pub(super) fn certified_length(
             if i == 3 {
                 I::point(p[3])
             } else {
-                I::point(p[i]).sub(I::point(origin[i]).times_positive(p[3]))
+                // One rounding around the exact local residual, rather than
+                // widening a large origin-times-weight product before subtraction.
+                let residual = (-origin[i]).mul_add(p[3], p[i]);
+                I::outward(residual, residual)
             }
         })
     });

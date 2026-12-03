@@ -18,6 +18,7 @@ pub const MAX_DEGREE: usize = 12;
 pub const MAX_CONTROLS: usize = 8193;
 pub const MAX_PREVIEW: usize = 4096;
 const MAX_QUAD_WORK: usize = 200_000;
+const ARC_NONCONVERGENCE: &str = "弧長計算が収束しません。曲線を分割してください。";
 
 pub fn add(a: Point3, b: Point3) -> Point3 {
     std::array::from_fn(|i| a[i] + b[i])
@@ -1151,7 +1152,10 @@ impl CurveGeometry {
             Err(error) => error,
         };
         stopped(cancel)?;
-        if self.has_resolution_limited_full_quadratic_clock() {
+        // A contradicted estimate is a stronger rejection than nonconvergence.
+        // Keep that diagnostic at CurveLength so dependent inverse nodes are
+        // blocked in the same way as before.
+        if previous != ARC_NONCONVERGENCE {
             return Err(previous);
         }
         let Some(n) = self.as_nurbs() else {
@@ -1457,7 +1461,7 @@ impl CurveGeometry {
             }
             Ok(())
         } else if depth == 12 {
-            Err("弧長計算が収束しません。曲線を分割してください。".into())
+            Err(ARC_NONCONVERGENCE.into())
         } else {
             self.refine([a, m], left, depth + 1, work, table, cancel)?;
             self.refine([m, b], right, depth + 1, work, table, cancel)
