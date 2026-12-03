@@ -17,6 +17,8 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 const SHOWN_LIMIT: usize = 256;
+// One conservative UTF-8 leaf limit for copies shared between filesystems.
+const PORTABLE_COPY_FILENAME_BYTES: usize = 255;
 const AXES: [(u32, &str); 3] = [(X_PORT, "X"), (Y_PORT, "Y"), (Z_PORT, "Z")];
 
 fn source_caption(point_sources: &HashSet<NodeId>, endpoint: PortRef) -> String {
@@ -252,6 +254,13 @@ impl Editor {
             || path.extension().and_then(|x| x.to_str()) != Some("morph")
         {
             self.notice = "同じフォルダーに保存する新しい .morph の名前を入力してください。".into();
+            return;
+        }
+        if name.len() > PORTABLE_COPY_FILENAME_BYTES {
+            self.notice = format!(
+                "ファイル名が長すぎます。.morph を含めて {PORTABLE_COPY_FILENAME_BYTES}バイト以内にしてください（現在 {}バイト）。元の作品は変更していません。",
+                name.len()
+            );
             return;
         }
         if windows_reserved_copy_filename(name) {
@@ -3594,6 +3603,124 @@ mod tests {
         assert_eq!(fs::read(&original).unwrap(), bytes);
         assert_eq!(editor.session.encoded(), bytes);
         assert!(!editor.session.can_undo());
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
+    }
+    #[test]
+    fn copy_buttons_accept_255_utf8_bytes_and_refuse_256_before_publication() {
+        let dir = std::env::temp_dir().join(format!(
+            "nodes-portable-leaf-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        struct Guard(PathBuf);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Guard(dir);
+        let source = dir.0.join("原本.json");
+        let original = PortProject::from_legacy(Project::new("名前の上限", Graph::default()))
+            .unwrap()
+            .encode()
+            .unwrap();
+        fs::write(&source, &original).unwrap();
+
+        for (index, (glyph, button)) in [
+            ("あ", "試験形式のコピーを保存"),
+            ("い", "通常形式のコピーを保存"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let short = format!("{}.morph", glyph.repeat(83));
+            let long = format!("{}x.morph", glyph.repeat(83));
+            assert_eq!((short.len(), long.len()), (255, 256));
+            assert!(long.chars().count() < 180);
+            let mut editor = Editor::open(source.clone()).unwrap();
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut paint = |e: &mut Editor, events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(320., 500.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |c| eframe::App::update(e, c, &mut frame),
+                )
+            };
+            let center = |out: &egui::FullOutput, label: &str| {
+                out.shapes
+                    .iter()
+                    .find_map(|s| find(&s.shape, label).filter(|pos| s.clip_rect.contains(*pos)))
+                    .unwrap_or_else(|| panic!("missing {label}"))
+            };
+            let event = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let click =
+                |e: &mut Editor,
+                 paint: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+                 pos| {
+                    let _ = paint(e, vec![egui::Event::PointerMoved(pos), event(pos, true)]);
+                    let _ = paint(e, vec![event(pos, false)]);
+                };
+            let field = center(&paint(&mut editor, vec![]), "作品-配線.morph");
+            click(&mut editor, &mut paint, field);
+            let layout = paint(&mut editor, vec![egui::Event::Text(long.clone())]);
+            assert_eq!(
+                editor.filename, long,
+                "widget silently truncated the filename"
+            );
+            click(&mut editor, &mut paint, center(&layout, button));
+            assert!(editor.last_copy.is_none());
+            assert!(
+                editor.notice.contains("255バイト") && editor.notice.contains("256バイト"),
+                "expected a targeted length message, got {}",
+                editor.notice
+            );
+            assert_eq!(fs::read_dir(&dir.0).unwrap().count(), index + 1);
+            assert_eq!(editor.filename, long, "input was silently shortened");
+
+            click(&mut editor, &mut paint, field);
+            let layout = paint(
+                &mut editor,
+                vec![
+                    egui::Event::Key {
+                        key: egui::Key::A,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::COMMAND,
+                    },
+                    egui::Event::Text(short.clone()),
+                ],
+            );
+            assert_eq!(editor.filename, short);
+            click(&mut editor, &mut paint, center(&layout, button));
+            let saved = dir.0.join(&short);
+            assert_eq!(editor.last_copy.as_deref(), Some(saved.as_path()));
+            if index == 0 {
+                assert!(PortProject::load_tagged(&saved).is_ok());
+            } else {
+                assert!(nodes::persistence::load(&saved).is_ok());
+            }
+            assert_eq!(editor.session.encoded(), original);
+            assert!(!editor.session.can_undo());
+        }
+        assert_eq!(fs::read(&source).unwrap(), original);
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
     }
 }
