@@ -169,9 +169,14 @@ mod mapped_unit_context {
     const LEAF: &str = "#125=ADVANCED_BREP_SHAPE_REPRESENTATION('Part',(#124,#13),#9);";
     const END: &str = "ENDSEC;\nEND-ISO-10303-21;";
     fn mixed_context(corrupt: bool) -> String {
-        assert_eq!(SOURCE.matches(LEAF).count(), 1);
+        mixed_context_from(SOURCE, corrupt)
+    }
+
+    fn mixed_context_from(source: &str, corrupt: bool) -> String {
+        let source = source.replace("\r\n", "\n");
+        assert_eq!(source.matches(LEAF).count(), 1);
         let fresh = "#125=ADVANCED_BREP_SHAPE_REPRESENTATION('Part',(#124,#13),#900008);";
-        let ctx = SOURCE
+        let ctx = source
             .lines()
             .find(|l| l.starts_with("#9="))
             .unwrap()
@@ -187,8 +192,19 @@ mod mapped_unit_context {
             "SI_UNIT(.MILLI.,.METRE.)"
         };
         let ep = format!("{ctx}\n#900009=(LENGTH_UNIT()NAMED_UNIT(*){unit});\n{END}");
-        assert_eq!(SOURCE.matches(END).count(), 1);
-        SOURCE.replace(LEAF, fresh).replace(END, &ep)
+        assert_eq!(source.matches(END).count(), 1);
+        source.replace(LEAF, fresh).replace(END, &ep)
+    }
+    #[test]
+    fn mapped_context_fixture_is_independent_of_checkout_line_endings() {
+        let lf = SOURCE.replace("\r\n", "\n");
+        let crlf = lf.replace('\n', "\r\n");
+        for corrupt in [false, true] {
+            assert_eq!(
+                mixed_context_from(&lf, corrupt),
+                mixed_context_from(&crlf, corrupt)
+            );
+        }
     }
     #[test]
     fn an_independent_but_compatible_representation_context_keeps_both_placements() {
