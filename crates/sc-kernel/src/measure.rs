@@ -210,15 +210,17 @@ pub fn measure_mass(b: &Body) -> Result<MassMeasure> {
 /// made alongside them.
 fn mass(b: &Body, topology: bool) -> Result<(MassMeasure, Option<Mesh>)> {
     let size = b.size();
-    if let Some(local) = separated_mass_scale(b, size)
+    let (mut measured, mesh) = if let Some(local) = separated_mass_scale(b, size)
         && let Ok(measured) = mass_at_size(b, topology, local, true)
     {
-        return Ok(measured);
-    }
-    let (mut measured, mesh) = mass_at_size(b, topology, size, false)?;
+        measured
+    } else {
+        mass_at_size(b, topology, size, false)?
+    };
     // Keep the legacy mesh measurement and its failure modes as the baseline.
     // A strict raw prism proof can replace the volume only; centroid, area and
-    // topology still come from the same legacy measurement as before.
+    // topology still come from the same legacy measurement as before, including
+    // the local-size route for widely separated shells.
     if measured.volume.is_finite()
         && measured.volume > 0.
         && let Some(volume) = exact_volume::certified_volume(b)
