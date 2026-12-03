@@ -1,6 +1,32 @@
 //! The scalar node may certify an arc that is still unsuitable for inverse lookup.
 use serde_json::Value;
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "nodes-scalar-curve-{}-{}",
+            std::process::id(),
+            now.as_nanos()
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 fn cli(command: &str, paths: &[&Path], expected_status: i32) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_nodes-cli"))
@@ -38,12 +64,12 @@ fn replace_project_value(project: &mut Value, id: u64, value: f64) {
 
 #[test]
 fn strong_weight_scalar_length_round_trips_without_accepting_arc_inverse() {
-    let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("retained-quadratic.morph");
-    let request = dir.path().join("no-op.json");
-    let saved = dir.path().join("retained-saved.morph");
-    let inverse = dir.path().join("inverse-still-refused.morph");
-    let short = dir.path().join("unresolved-knot-clock.morph");
+    let dir = Scratch::new();
+    let input = dir.0.join("retained-quadratic.morph");
+    let request = dir.0.join("no-op.json");
+    let saved = dir.0.join("retained-saved.morph");
+    let inverse = dir.0.join("inverse-still-refused.morph");
+    let short = dir.0.join("unresolved-knot-clock.morph");
     let bytes = include_bytes!("fixtures/curve-scalar-length-weak.morph");
     fs::write(&input, bytes).unwrap();
     fs::write(&request, br#"{"api_version":1,"edits":[]}"#).unwrap();
