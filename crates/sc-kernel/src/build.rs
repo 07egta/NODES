@@ -225,9 +225,7 @@ fn far_cap_preserves_arc(base: &Plane, outline: &Loop2, origin: Vec3, world_erro
     // Short chord length alone cannot prove that a circular cap still curves at
     // the actual coordinates. Demand a well-resolved sagitta with the same sign
     // after the exact same world mapping used by the wire builder.
-    height.abs() > 32. * world_error
-        && mapped_height.signum() == height.signum()
-        && (mapped_height - height).abs() <= height.abs() / 16.
+    height.abs() > 32. * world_error && mapped_height.signum() == height.signum() && (mapped_height - height).abs() <= height.abs() / 16.
 }
 
 fn attach_extrude_profile(base: &Plane, region: &Region2, wires: &[mt::Wire], allow_far_cap: bool) -> Result<mt::Face> {

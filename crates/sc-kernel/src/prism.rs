@@ -2382,7 +2382,12 @@ fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2
         && b.face_count() <= 8
         && a.solid.vertex_iter().next().is_some_and(|v| from_p3(v.point()).len() > size * 64.);
     if trace {
-        eprintln!("far-prism entry: faces=({},{}), free_form={}, size={size}, tol={tol}", a.face_count(), b.face_count(), FREE_FORM.with(|c| c.get()));
+        eprintln!(
+            "far-prism entry: faces=({},{}), free_form={}, size={size}, tol={tol}",
+            a.face_count(),
+            b.face_count(),
+            FREE_FORM.with(|c| c.get())
+        );
     }
     // Candidate directions (each line once, pointing up).
     let dirs: Vec<Vec3> = directions(a, b)?.into_iter().map(|n| if n.dot(Vec3::new(1e-3, 1e-6, 1.0)) < 0.0 { -n } else { n }).collect();
@@ -2431,7 +2436,11 @@ fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2
             });
             let resolved = resolved_corner_overlap(stock, tool, overlap, tol);
             if trace {
-                eprintln!("far-prism overlap: area={:.18e} arc={real_tool_arc} interior={resolved} segments={:?}", overlap.area(), overlap.outer.segs);
+                eprintln!(
+                    "far-prism overlap: area={:.18e} arc={real_tool_arc} interior={resolved} segments={:?}",
+                    overlap.area(),
+                    overlap.outer.segs
+                );
                 for i in 0..overlap.outer.segs.len() {
                     let tag = section.tag(0, 0, i);
                     eprintln!("far-prism tag {i}: operand={} free={}", tag.operand, tag.free.is_some());
@@ -2451,15 +2460,21 @@ fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2
         let attempt = build(pieces).transpose();
         if trace {
             match &attempt {
-                Ok(Some(Some(body))) => eprintln!("far-prism build: {} faces, history={} checked={} closed={} coarse-volume={:?}",
-                    body.face_count(), body.history().is_some(), body.history().is_some_and(|h| h.check(body, &[a, b]).is_ok()),
-                    crate::boolean_checked::has_closed_native_shells(body), body.volume_at(body.size() * 2e-3)),
+                Ok(Some(Some(body))) => eprintln!(
+                    "far-prism build: {} faces, history={} checked={} closed={} coarse-volume={:?}",
+                    body.face_count(),
+                    body.history().is_some(),
+                    body.history().is_some_and(|h| h.check(body, &[a, b]).is_ok()),
+                    crate::boolean_checked::has_closed_native_shells(body),
+                    body.volume_at(body.size() * 2e-3)
+                ),
                 Ok(_) => eprintln!("far-prism build: no body"),
                 Err(e) => eprintln!("far-prism build error: {e}"),
             }
         }
         let Some(body) = attempt?.flatten() else { return Ok(None) };
-        Ok((body.history().is_some_and(|h| h.check(&body, &[a, b]).is_ok()) && crate::boolean_checked::has_closed_native_shells(&body)).then_some(body))
+        Ok((body.history().is_some_and(|h| h.check(&body, &[a, b]).is_ok()) && crate::boolean_checked::has_closed_native_shells(&body))
+            .then_some(body))
     };
     if op == BoolOp::Intersect
         && a.face_count() == 6
