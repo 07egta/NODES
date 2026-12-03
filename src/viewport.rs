@@ -2196,8 +2196,10 @@ mod rendering_tests {
                 selected: false,
             },
         ];
-        let mut view = Viewport::default();
-        view.printer = Printer::BambuA1;
+        let mut view = Viewport {
+            printer: Printer::BambuA1,
+            ..Default::default()
+        };
         view.ensure_scene(&inputs);
         let r = view.scene.report.as_ref().unwrap();
         assert!(r.is_closed());
