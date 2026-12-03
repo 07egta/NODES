@@ -111,8 +111,10 @@ mod tests {
 
     #[test]
     fn legacy_copy_shares_axis_preserves_authored_cards_and_reopens_in_v1() {
-        let mut g = Graph::default();
-        g.next_id = 42;
+        let mut g = Graph {
+            next_id: 42,
+            ..Graph::default()
+        };
         let point = g.add(NodeKind::Point, [800., 300.]).unwrap();
         let a = g.add(NodeKind::Add, [1042., 300.]).unwrap();
         let b = g.add(NodeKind::Add, [1640., 300.]).unwrap();
