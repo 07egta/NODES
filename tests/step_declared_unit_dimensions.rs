@@ -162,3 +162,73 @@ fn a_dimension_conflict_is_not_hidden_by_a_valid_sibling_representation() {
         report.warnings
     );
 }
+
+mod mapped_unit_context {
+    use solidcraft_kernel::step_import;
+    const SOURCE: &str = include_str!("fixtures/step/mapped-occurrences.step");
+    const LEAF: &str = "#125=ADVANCED_BREP_SHAPE_REPRESENTATION('Part',(#124,#13),#9);";
+    const END: &str = "ENDSEC;\nEND-ISO-10303-21;";
+    fn mixed_context(corrupt: bool) -> String {
+        assert_eq!(SOURCE.matches(LEAF).count(), 1);
+        let fresh = "#125=ADVANCED_BREP_SHAPE_REPRESENTATION('Part',(#124,#13),#900008);";
+        let ctx = SOURCE
+            .lines()
+            .find(|l| l.starts_with("#9="))
+            .unwrap()
+            .replacen("#9=", "#900008=", 1)
+            .replacen(
+                "GLOBAL_UNIT_ASSIGNED_CONTEXT((#5,#6,#7))",
+                "GLOBAL_UNIT_ASSIGNED_CONTEXT((#900009,#6,#7))",
+                1,
+            );
+        let unit = if corrupt {
+            "SI_UNIT($,.RADIAN.)"
+        } else {
+            "SI_UNIT(.MILLI.,.METRE.)"
+        };
+        let ep = format!("{ctx}\n#900009=(LENGTH_UNIT()NAMED_UNIT(*){unit});\n{END}");
+        assert_eq!(SOURCE.matches(END).count(), 1);
+        SOURCE.replace(LEAF, fresh).replace(END, &ep)
+    }
+    #[test]
+    fn an_independent_but_compatible_representation_context_keeps_both_placements() {
+        let original = step_import(SOURCE).unwrap();
+        let result = step_import(&mixed_context(false)).unwrap();
+        assert!(original.warnings.is_empty() && result.warnings.is_empty());
+        assert_eq!((original.bodies.len(), result.bodies.len()), (2, 2));
+        let measure = |r: &solidcraft_kernel::StepImport| {
+            r.bodies
+                .iter()
+                .map(|b| solidcraft_kernel::measure(&b.body).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let a = measure(&original);
+        let b = measure(&result);
+        for (p, q) in a.iter().zip(b) {
+            assert_eq!(p.volume, q.volume);
+            assert_eq!(p.bbox.min, q.bbox.min);
+            assert_eq!(p.bbox.max, q.bbox.max);
+        }
+    }
+    #[test]
+    fn invalid_units_of_a_mapped_leaf_are_not_hidden_by_the_valid_parent() {
+        let src = mixed_context(true);
+        let both = "#129,#131,#132,#133";
+        assert_eq!(src.matches(both).count(), 1);
+        // When no body is produced the kernel error prints the first warning.
+        // Isolate each occurrence so both warning paths are independently observed.
+        for (keep, wanted) in [("#129,#131,#132", 132), ("#129,#131,#133", 133)] {
+            let text = src.replacen(both, keep, 1);
+            let error = step_import(&text)
+                .err()
+                .expect("invalid placement unexpectedly imported")
+                .to_string();
+            assert!(
+                error.contains(&format!(
+                    "mapped item #{wanted}: conflicting STEP length and angle units"
+                )),
+                "{error}"
+            );
+        }
+    }
+}
