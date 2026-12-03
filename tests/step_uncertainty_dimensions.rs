@@ -89,11 +89,56 @@ fn valid_independent_angle_uncertainty_is_not_a_repair_distance() {
 
 #[test]
 fn legitimate_coarse_length_uncertainty_can_still_repair_a_small_gap() {
-    let result = step_import(&exchange(true, Some(LENGTH_WITH_MM), false)).unwrap();
+    let sole_coarse = exchange(true, Some(LENGTH_WITH_MM), false).replace(
+        "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#8,#900000))",
+        "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#900000))",
+    );
+    let result = step_import(&sole_coarse).unwrap();
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     assert_eq!(result.bodies.len(), 1);
     let sheet = &result.bodies[0];
     assert!(!sheet.closed);
     assert_eq!(sheet.file_faces, 3);
     assert!((measure(&sheet.body).unwrap().area - 24.0 * std::f64::consts::PI).abs() < 0.05);
+}
+
+#[test]
+fn multiple_explicit_linear_bounds_use_the_tightest_in_both_orders() {
+    for first in [false, true] {
+        let intact = step_import(&exchange(false, Some(LENGTH_WITH_MM), first)).unwrap();
+        assert!(intact.warnings.is_empty(), "{:?}", intact.warnings);
+        assert_eq!(intact.bodies.len(), 1);
+        assert_eq!(intact.bodies[0].file_faces, 3);
+
+        let shifted = step_import(&exchange(true, Some(LENGTH_WITH_MM), first)).unwrap();
+        assert_eq!(shifted.bodies.len(), 1);
+        assert_eq!(shifted.bodies[0].file_faces, 2);
+        assert!(
+            shifted
+                .warnings
+                .iter()
+                .any(|w| w.contains("off their curve")),
+            "{:?}",
+            shifted.warnings
+        );
+    }
+}
+
+#[test]
+fn equivalent_explicit_bounds_in_mm_and_m_allow_the_same_repair_in_both_orders() {
+    let metres = "#900000=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.0003),#900001,'distance_accuracy_value','coarse metres');
+#900001=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));";
+    for first in [false, true] {
+        let shifted = exchange(true, Some(metres), first)
+            .replace("LENGTH_MEASURE(1.E-06),#5", "LENGTH_MEASURE(0.3),#5");
+        let repaired = step_import(&shifted).unwrap();
+        assert!(repaired.warnings.is_empty(), "{:?}", repaired.warnings);
+        assert_eq!(repaired.bodies.len(), 1);
+        assert_eq!(repaired.bodies[0].file_faces, 3);
+        assert!(!repaired.bodies[0].closed);
+        assert!(
+            (measure(&repaired.bodies[0].body).unwrap().area - 24.0 * std::f64::consts::PI).abs()
+                < 0.05
+        );
+    }
 }
