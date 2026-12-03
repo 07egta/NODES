@@ -130,9 +130,10 @@ struct Units {
     tol: f64,
     snap: f64,
     dimension_conflict: bool,
+    uncertainty_dimension_conflict: bool,
 }
 
-const DEFAULT_UNITS: Units = Units { len: 1.0, ang: 1.0, tol: 0.01, snap: 0.01, dimension_conflict: false };
+const DEFAULT_UNITS: Units = Units { len: 1.0, ang: 1.0, tol: 0.01, snap: 0.01, dimension_conflict: false, uncertainty_dimension_conflict: false };
 
 /// Largest tolerance a file can ask for (mm), however coarse the accuracy it declares.
 const MAX_TOL: f64 = 1.0;
@@ -282,12 +283,24 @@ fn context_units(ex: &Exchange, ctx: Option<u64>, cache: &mut HashMap<u64, Units
         }
         if let Some(unc) = e.record("GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT").and_then(|r| r.first()).and_then(Param::as_list) {
             for uid in unc.iter().filter_map(Param::as_ref_id) {
-                if let Some(m) = ex.get(uid)
-                    && let Some(v) = m.params().first().and_then(Param::as_f64)
-                    && let Some(("length", factor)) = m.params().get(1).and_then(Param::as_ref_id).and_then(|x| unit_factor(ex, x, 0))
+                let Some(m) = ex.get(uid) else { continue };
+                let params = m.params();
+                let Some(unit) = params.get(1).and_then(Param::as_ref_id) else { continue };
+                if let Some(Param::Typed(tag, _)) = params.first()
+                    && let Some(dimension) = tagged_dimension(tag)
                 {
-                    // A context's uncertainty set can cover several dimensions.
-                    // The geometric tolerance is a distance, never an angle.
+                    if unit_dimension_conflict(ex, unit, dimension, 0) {
+                        u.uncertainty_dimension_conflict = true;
+                        continue;
+                    }
+                    // Valid angular uncertainty does not specify a repair distance.
+                    if dimension == StepDimension::Angle {
+                        continue;
+                    }
+                }
+                if let Some(v) = params.first().and_then(Param::as_f64)
+                    && let Some(("length", factor)) = unit_factor(ex, unit, 0)
+                {
                     tol_file = Some(v * factor);
                 }
             }
@@ -703,6 +716,9 @@ impl Reader {
         if u.dimension_conflict {
             return Err("conflicting STEP length and angle units".into());
         }
+        if u.uncertainty_dimension_conflict {
+            return Err("conflicting STEP length and angle units in geometry uncertainty".into());
+        }
         let cx = Ctx { ex: &self.ex, len: u.len, ang: u.ang, tol: u.tol, snap: u.snap };
         let e = geom::entity(&cx, item)?;
         if matches!(e.name(), "CARTESIAN_TRANSFORMATION_OPERATOR_3D" | "CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM") {
@@ -797,6 +813,10 @@ impl Reader {
         let u = self.units_of(rep);
         if u.dimension_conflict {
             self.warn(format!("representation #{rep}: conflicting STEP length and angle units"));
+            return;
+        }
+        if u.uncertainty_dimension_conflict {
+            self.warn(format!("representation #{rep}: conflicting STEP length and angle units in geometry uncertainty"));
             return;
         }
         let mut items = self.reps.get(&rep).map(|r| r.0.clone()).unwrap_or_default().into_iter().peekable();
