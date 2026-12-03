@@ -2518,7 +2518,12 @@ fn build_simple_prism(
     let base = plane.offset(lo);
     let extruded = if proved_corner {
         let [overlap] = regions.as_slice() else { return None };
-        crate::build::extrude_certified_corner(&base, overlap, hi - lo)
+        // Construct the same certified section in its local chart, then
+        // place the already-oriented native shell. Placement keeps topology
+        // and face sources; the context below attaches world operand lineage.
+        let local = Plane { origin: Vec3::ZERO, ..base };
+        crate::build::extrude_certified_corner(&local, overlap, hi - lo)
+            .and_then(|bodies| bodies.into_iter().map(|body| crate::transform(&body, base.origin, Vec3::ZERO, Vec3::Z, 0.)).collect())
     } else {
         crate::extrude(&base, regions, 0.0, hi - lo)
     };

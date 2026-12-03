@@ -1295,10 +1295,17 @@ fn faceted_boolean_preview(
             return Err("入力の表示メッシュが閉じていません。".into());
         }
     }
-    let faceted = kernel("ブーリアンの表示メッシュ", stop, || {
+    let Some(faceted) = kernel("ブーリアンの表示メッシュ", stop, || {
         sk::faceted_boolean(&a, &tool, op, chord)
     })?
-    .ok_or("ブーリアンの表示メッシュが空です。")?;
+    else {
+        if op == sk::BoolOp::Intersect
+            && let Some(preview) = tiny_far_intersection_preview(result, chord, stop)?
+        {
+            return Ok(preview);
+        }
+        return Err("ブーリアンの表示メッシュが空です。".into());
+    };
     let raw = kernel("メッシュ化", stop, || faceted.tessellate(chord))?;
     let bounds = raw.bounds();
     let mesh = weld_tessellation(&raw, result.size(), stop)?;
@@ -1319,6 +1326,64 @@ fn faceted_boolean_preview(
         return Err("表示メッシュがブーリアンの形状と一致しません。".into());
     }
     Ok(mesh)
+}
+
+/// Re-tessellate a very thin, distant, five-face native intersection in
+/// a local frame if the separate faceted intersection returned no surface.
+/// Only the display mesh is placed back; the world B-rep is never replaced.
+fn tiny_far_intersection_preview(result: &Body, chord: f64, stop: Stop) -> R<Option<Mesh>> {
+    let bounds = result.outline_bounds();
+    let span = bounds.max - bounds.min;
+    let origin = bounds.min + span * 0.5;
+    let mut dimensions = [span.x, span.y, span.z];
+    dimensions.sort_by(f64::total_cmp);
+    if result.is_mesh()
+        || result.face_count() != 5
+        || result.shell_count() != 1
+        || !origin.is_finite()
+        || !dimensions.iter().all(|v| *v > 0. && v.is_finite())
+        || dimensions[1] >= chord
+        || origin.len() <= 64. * result.size()
+    {
+        return Ok(None);
+    }
+    let centered = match kernel("ブーリアンの表示メッシュ", stop, || {
+        sk::transform(result, -origin, Vec3::ZERO, Vec3::Z, 0.)
+    }) {
+        Ok(body) => body,
+        Err(e) if e == STOPPED => return Err(e),
+        Err(_) => return Ok(None),
+    };
+    let detail = chord.min(dimensions[0] / 4.);
+    let Some(mut mesh) = planned_native_boolean_preview(&centered, detail, stop)? else {
+        return Ok(None);
+    };
+    for vertex in &mut mesh.vertices {
+        let moved = Vec3::new(vertex[0], vertex[1], vertex[2]) + origin;
+        if !moved.is_finite() {
+            return Ok(None);
+        }
+        *vertex = [moved.x, moved.y, moved.z];
+    }
+    let actual: solidcraft_geom::Aabb3 = mesh
+        .triangles
+        .iter()
+        .flatten()
+        .map(|&index| {
+            let [x, y, z] = mesh.vertices[index as usize];
+            Vec3::new(x, y, z)
+        })
+        .collect();
+    let volume = crate::mesh_fabrication::signed_volume(&mesh, stop)?;
+    let expected = kernel("体積", stop, || sk::measure_mass(result))?.volume;
+    let keep = is_watertight(&mesh)
+        && volume > 0.
+        && expected.is_finite()
+        && expected > 0.
+        && (volume - expected).abs() <= expected * tol::BOOLEAN_PREVIEW_VOLUME_ERROR
+        && actual.min.dist(bounds.min).max(actual.max.dist(bounds.max)) <= detail * 4.;
+    stopped(stop)?;
+    Ok(keep.then_some(mesh))
 }
 
 /// Recover the display of a small native result when a separate faceted Boolean

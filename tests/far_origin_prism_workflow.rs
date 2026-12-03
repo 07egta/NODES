@@ -21,7 +21,9 @@ fn tiny_world_prism_intersect_preserves_operand_lineage() {
         for [sx, sy] in SIGNS {
             let center = Vec3::new(x + sx * 9.5, y + sy * 10., z - 1.);
             let bore = cylinder(center, Vec3::Z, RADIUS, 12.).unwrap();
-            let result = boolean(&stock, &bore, BoolOp::Intersect).unwrap().unwrap();
+            let result = boolean(&stock, &bore, BoolOp::Intersect)
+                .unwrap_or_else(|error| panic!("{x},{y},{z} / {sx},{sy}: {error}"))
+                .unwrap_or_else(|| panic!("{x},{y},{z} / {sx},{sy}: no native overlap"));
             assert_eq!(result.face_count(), 5);
             assert!(solidcraft_kernel::boolean_checked::has_closed_native_shells(&result));
             let history = result
