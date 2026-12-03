@@ -1558,15 +1558,12 @@ mod extrusion_tests {
                     no,
                 )
                 .unwrap();
-            for distance in [0.5, -0.5] {
+            for distance in [0.5, -w / 4.] {
                 let result = cage.extrude_face(1, distance, no).unwrap();
                 assert_eq!(result.vertices().len(), 12);
                 assert_eq!(result.faces().len(), 10);
                 assert_eq!(result.vertices()[..8], cage.vertices()[..]);
-                for (before, after) in cage.vertices()[4..8]
-                    .iter()
-                    .zip(&result.vertices()[8..12])
-                {
+                for (before, after) in cage.vertices()[4..8].iter().zip(&result.vertices()[8..12]) {
                     assert_eq!(*after, [before[0], before[1], before[2] + distance]);
                 }
             }
@@ -1576,10 +1573,7 @@ mod extrusion_tests {
     #[test]
     fn face_extrusion_respects_cancellation_and_invalid_input() {
         let cage = Cage::box_cage(1., 1., 1., &|| false).unwrap();
-        assert_eq!(
-            cage.extrude_face(1, 1., &|| true).unwrap_err(),
-            kb::STOPPED
-        );
+        assert_eq!(cage.extrude_face(1, 1., &|| true).unwrap_err(), kb::STOPPED);
         assert!(cage.extrude_face(99, 1., &|| false).is_err());
         assert!(cage.extrude_face(1, f64::NAN, &|| false).is_err());
     }
