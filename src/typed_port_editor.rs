@@ -98,7 +98,7 @@ fn normal_copy_encode_notice(document: &PortProject, detail: &str) -> String {
     });
     let reason = route.unwrap_or_else(|| format!("通常形式のコピーを作成できません。{detail}"));
     format!(
-        "{reason} 元の作品と配線は変更していません。配線を残すには「別名でコピーを保存」を選んでください。"
+        "{reason} 元の作品と配線は変更していません。配線を残すには「試験形式のコピーを保存」を選んでください。"
     )
 }
 
@@ -164,7 +164,7 @@ impl NodeFilter {
                     .desired_width(ui.available_width().clamp(120., 190.))
                     .char_limit(96),
             )
-            .on_hover_text("番号は全角でも入力できます。↓で候補、Enterで選択・接続します。");
+            .on_hover_text("Ctrl+F / ⌘F で検索。番号は全角でも入力できます。↓で候補、Enterで選択・接続します。");
         if change == ImeChange::Cancel
             || (change != ImeChange::Commit
                 && (self.composing || change == ImeChange::Preview)
@@ -236,7 +236,7 @@ impl Editor {
         let (result, completion) = match format {
             CopyFormat::Typed => (
                 copy::publish_copy(self.session.document(), &destination, |_| Ok(())),
-                "コピーを保存しました",
+                "試験形式でコピーを保存しました",
             ),
             CopyFormat::Normal => (
                 copy::publish_normal_copy(self.session.document(), &destination, |_| Ok(())),
@@ -295,7 +295,8 @@ impl Editor {
             && !self.filename.trim().is_empty()
             && self.pending.is_none();
         if ui
-            .add_enabled(enabled, egui::Button::new("別名でコピーを保存"))
+            .add_enabled(enabled, egui::Button::new("試験形式のコピーを保存"))
+            .on_hover_text("試験版だけで開ける別ファイルを作ります。元の作品は変更されません。")
             .clicked()
             && !blocked
         {
@@ -309,6 +310,30 @@ impl Editor {
         {
             self.save_copy(CopyFormat::Normal);
         }
+    }
+
+    fn show_notice(&self, ui: &mut egui::Ui) {
+        if self.notice.is_empty() {
+            return;
+        }
+        if self.notice.chars().nth(60).is_none() && !self.notice.contains('\n') {
+            ui.add(egui::Label::new(&self.notice).wrap());
+            return;
+        }
+        // An authored name can be hundreds of bytes. Keep the result visible
+        // without letting it consume the viewport or discarding its detail.
+        ui.add(egui::Label::new(&self.notice).truncate());
+        egui::CollapsingHeader::new("操作結果の詳細")
+            .id_salt("typed-port-copy-notice")
+            .show(ui, |ui| {
+                if ui.button("詳細をコピー").clicked() {
+                    ui.ctx().copy_text(self.notice.clone());
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("typed-port-copy-notice-text")
+                    .max_height(90.)
+                    .show(ui, |ui| ui.add(egui::Label::new(&self.notice).wrap()));
+            });
     }
 
     fn history(&mut self, undo: bool) {
@@ -379,7 +404,21 @@ impl eframe::App for Editor {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let filename_id = egui::Id::new("typed-port-copy-name");
         let filter_id = egui::Id::new("typed-port-node-filter");
-        let move_to_match = !self.node_filter.composing
+        let focus_query = !self.node_filter.composing
+            && self.copy_ime.checkpoint.is_none()
+            && ctx.input_mut(|input| {
+                !input.key_pressed(egui::Key::Escape)
+                    && !input
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, egui::Event::Ime(_)))
+                    && input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
+            });
+        if focus_query {
+            ctx.memory_mut(|memory| memory.request_focus(filter_id));
+        }
+        let move_to_match = !focus_query
+            && !self.node_filter.composing
             && !self.node_filter.applied.trim().is_empty()
             && ctx.memory(|memory| memory.has_focus(filter_id))
             && ctx.input_mut(|input| {
@@ -401,7 +440,7 @@ impl eframe::App for Editor {
                 input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
                 true
             });
-        if move_to_match && ctx.input(|input| input.key_down(egui::Key::Enter)) {
+        if (focus_query || move_to_match) && ctx.input(|input| input.key_down(egui::Key::Enter)) {
             self.node_filter.ignore_held_enter = true;
         }
         if self.node_filter.ignore_held_enter {
@@ -457,9 +496,7 @@ impl eframe::App for Editor {
                     self.copy_buttons(ui);
                 });
             }
-            if !self.notice.is_empty() {
-                ui.add(egui::Label::new(&self.notice).wrap());
-            }
+            self.show_notice(ui);
             let query = self.node_filter.applied.trim().to_lowercase();
             let number = query.strip_prefix(['#', '＃']).map(exact_node_number);
             let matches_filter = |node: &Node| match number {
@@ -747,6 +784,98 @@ pub(crate) fn launch(path: &Path, icon: egui::IconData) -> eframe::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bulky_copy_refusal_does_not_hide_the_canvas_and_remains_copyable() {
+        use nodes::multi_port::DISPATCH_A_PORT;
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let source = graph.add(NodeKind::SetDispatch, [100., 0.]).unwrap();
+        let sink = graph.add(NodeKind::Reroute, [150., 0.]).unwrap();
+        graph.node_mut(source).unwrap().name = "送り元".repeat(51);
+        graph.node_mut(sink).unwrap().name = "宛て先".repeat(51);
+        let mut doc = PortProject::from_legacy(Project::new("test", graph)).unwrap();
+        doc.connect(
+            PortRef {
+                node: source,
+                port: DISPATCH_A_PORT,
+            },
+            sink,
+            "value",
+        )
+        .unwrap();
+        let before = doc.encode().unwrap();
+        let mut e = Editor {
+            source: PathBuf::from("do-not-create-a-copy.json"),
+            session: PortSession::open_tagged(&before).unwrap(),
+            pending: None,
+            filename: "未変換.morph".into(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
+            notice: String::new(),
+            last_copy: None,
+        };
+        e.save_copy(CopyFormat::Normal);
+        let notice = e.notice.clone();
+        assert!(
+            notice.contains("通常形式に変換できない配線") && notice.contains(&"宛て先".repeat(51))
+        );
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        ctx.style_mut(|s| s.animation_time = 0.);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut paint = |e: &mut Editor, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(320., 440.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |c| eframe::App::update(e, c, &mut frame),
+            )
+        };
+        let find_visible = |f: &egui::FullOutput, t: &str| {
+            f.shapes
+                .iter()
+                .find_map(|s| find(&s.shape, t).filter(|p| s.clip_rect.contains(*p)))
+        };
+        let _ = paint(&mut e, vec![]);
+        let f = paint(&mut e, vec![]);
+        assert!(
+            find_visible(&f, &format!("#{point} 出力 X")).is_some(),
+            "long status pushed the next output out of view"
+        );
+        let pointer = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let detail = find_visible(&f, "操作結果の詳細").unwrap();
+        let _ = paint(
+            &mut e,
+            vec![egui::Event::PointerMoved(detail), pointer(detail, true)],
+        );
+        let _ = paint(&mut e, vec![pointer(detail, false)]);
+        let f = paint(&mut e, vec![]);
+        let copy = find_visible(&f, "詳細をコピー").unwrap();
+        let _ = paint(
+            &mut e,
+            vec![egui::Event::PointerMoved(copy), pointer(copy, true)],
+        );
+        let f = paint(&mut e, vec![pointer(copy, false)]);
+        assert!(
+            f.platform_output
+                .commands
+                .iter()
+                .any(|c| matches!(c,egui::OutputCommand::CopyText(t) if t==&notice))
+        );
+        assert_eq!(e.session.encoded(), before);
+        assert!(e.last_copy.is_none() && !e.session.can_undo());
+    }
+
     use super::*;
     use nodes::{
         model::{Graph, Value},
@@ -800,7 +929,7 @@ mod tests {
         let contains =
             |f: &egui::FullOutput, name: &str| f.shapes.iter().find_map(|s| find(&s.shape, name));
         let at = contains(&first, "読み込みを中止").unwrap();
-        assert!(contains(&first, "別名でコピーを保存").is_none());
+        assert!(contains(&first, "試験形式のコピーを保存").is_none());
         let event = |pressed| egui::Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Primary,
@@ -828,7 +957,7 @@ mod tests {
         let last = draw(&mut opening, vec![]);
         assert!(stop.load(Ordering::Relaxed) && opening.task.is_none() && opening.editor.is_none());
         assert!(contains(&last, "作品の読み込みを停止しました。").is_some());
-        assert!(contains(&last, "別名でコピーを保存").is_none());
+        assert!(contains(&last, "試験形式のコピーを保存").is_none());
     }
 
     #[test]
@@ -987,7 +1116,7 @@ mod tests {
         click(&mut e, "やり直す");
         assert_eq!(e.session.encoded(), removed);
         e.filename = "別名.morph".into();
-        click(&mut e, "別名でコピーを保存");
+        click(&mut e, "試験形式のコピーを保存");
         assert_eq!(fs::read(&origin).unwrap(), before);
         let reopened = PortProject::load_tagged(&dest).unwrap();
         let refs = [PortRef::primary(one), PortRef::primary(two)];
@@ -1133,7 +1262,7 @@ mod tests {
     #[test]
     fn japanese_copy_name_requires_a_fresh_click_after_conversion() {
         use std::time::{SystemTime, UNIX_EPOCH};
-        for (index, button) in ["別名でコピーを保存", "通常形式のコピーを保存"]
+        for (index, button) in ["試験形式のコピーを保存", "通常形式のコピーを保存"]
             .into_iter()
             .enumerate()
         {
@@ -1215,6 +1344,19 @@ mod tests {
                 &mut editor,
                 vec![egui::Event::Ime(egui::ImeEvent::Preedit("かり".into()))],
             );
+            let find = |pressed| egui::Event::Key {
+                key: egui::Key::F,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            };
+            let _ = paint(&mut editor, vec![find(true)]);
+            let _ = paint(&mut editor, vec![find(false)]);
+            assert!(
+                ctx.memory(|m| m.has_focus(id)),
+                "Ctrl+F stole ongoing filename composition"
+            );
             assert_eq!(
                 editor.filename, "かり.morph",
                 "the live egui widget must display the preedit"
@@ -1276,7 +1418,7 @@ mod tests {
     #[test]
     fn copy_click_press_consumed_by_same_frame_ime_commit_needs_new_press() {
         use std::time::{SystemTime, UNIX_EPOCH};
-        for (index, button) in ["別名でコピーを保存", "通常形式のコピーを保存"]
+        for (index, button) in ["試験形式のコピーを保存", "通常形式のコピーを保存"]
             .into_iter()
             .enumerate()
         {
@@ -1484,7 +1626,7 @@ mod tests {
         let typed = format!("{}-試験.morph", "幅".repeat(70));
         let long = paint(&mut editor, vec![egui::Event::Text(normal.clone())]);
         assert_eq!(editor.filename, normal);
-        let typed_button = visible(&long, "別名でコピーを保存").unwrap();
+        let typed_button = visible(&long, "試験形式のコピーを保存").unwrap();
         assert!(visible(&long, "通常形式のコピーを保存").is_some());
         assert!(field.y < typed_button.y);
         for _ in 0..2 {
@@ -1532,7 +1674,7 @@ mod tests {
             vec![key(egui::Key::A, false, egui::Modifiers::COMMAND)],
         );
         assert_eq!(editor.filename, typed);
-        let p = visible(&f, "別名でコピーを保存").unwrap();
+        let p = visible(&f, "試験形式のコピーを保存").unwrap();
         let _ = paint(
             &mut editor,
             vec![egui::Event::PointerMoved(p), pointer(p, true)],
@@ -1545,6 +1687,7 @@ mod tests {
             "{}",
             editor.notice
         );
+        assert!(editor.notice.starts_with("試験形式でコピーを保存しました"));
         assert_eq!(fs::read(tagged).unwrap(), before);
         assert_eq!(fs::read(&origin).unwrap(), before);
         assert!(editor.session.lease_is_current(&original_lease) && !editor.session.can_undo());
@@ -1803,10 +1946,10 @@ mod tests {
         assert_eq!(editor.session.encoded(), after);
         click(&mut paint, &mut editor, "作品-配線.morph");
         let _ = paint(&mut editor, vec![egui::Event::Text("別名.morph".into())]);
-        click(&mut paint, &mut editor, "別名でコピーを保存");
+        click(&mut paint, &mut editor, "試験形式のコピーを保存");
         assert_eq!(editor.last_copy.as_deref(), Some(dest.as_path()));
         assert_eq!(fs::read(&dest).unwrap(), after);
-        click(&mut paint, &mut editor, "別名でコピーを保存");
+        click(&mut paint, &mut editor, "試験形式のコピーを保存");
         assert!(editor.notice.contains("すでにファイルがあります"));
         assert_eq!(fs::read(&dest).unwrap(), after);
         assert!(editor.session.can_undo());
@@ -2057,7 +2200,7 @@ mod tests {
             &mut editor,
             vec![egui::Event::Text("cylinder.morph".into())],
         );
-        click(&mut editor, &mut paint, "別名でコピーを保存");
+        click(&mut editor, &mut paint, "試験形式のコピーを保存");
         assert_eq!(fs::read(&tagged).unwrap(), routed);
         let reopened = PortProject::load_tagged(&tagged).unwrap();
         assert_eq!(amount(&reopened).to_bits(), measured.to_bits());
@@ -2377,7 +2520,7 @@ mod tests {
             e.notice
         );
         assert!(
-            e.notice.contains("別名でコピーを保存") && e.notice.contains("変更していません"),
+            e.notice.contains("試験形式のコピーを保存") && e.notice.contains("変更していません"),
             "{}",
             e.notice
         );
@@ -2385,7 +2528,7 @@ mod tests {
         assert!(!recovery.exists());
         assert!(e.last_copy.is_none() && !e.session.can_undo());
         assert_eq!(e.session.encoded(), bad);
-        click(&mut e, &mut paint, "別名でコピーを保存");
+        click(&mut e, &mut paint, "試験形式のコピーを保存");
         assert_eq!(fs::read(&recovery).unwrap(), bad);
         let retained = PortProject::load_tagged(&recovery).unwrap();
         assert!(
@@ -2709,7 +2852,7 @@ mod tests {
 
         click(&mut e, &mut paint, "作品-配線.morph");
         let _ = paint(&mut e, vec![egui::Event::Text("typed.morph".into())]);
-        click(&mut e, &mut paint, "別名でコピーを保存");
+        click(&mut e, &mut paint, "試験形式のコピーを保存");
         assert_eq!(fs::read(&tagged).unwrap(), edited);
         let beta = PortProject::load_tagged(&tagged).unwrap();
         assert!(beta.project.graph.node(point).unwrap().baked.is_some());
@@ -3186,7 +3329,17 @@ mod tests {
         assert_eq!(editor.pending.as_ref().map(|s| s.0), Some(x));
         assert_eq!(editor.session.encoded(), before);
 
-        click(&mut editor, &mut paint, "寸法");
+        let lease = editor.session.lease();
+        let find = |pressed| key(egui::Key::F, pressed, egui::Modifiers::COMMAND);
+        let _ = paint(&mut editor, vec![find(true)]);
+        let _ = paint(&mut editor, vec![find(false)]);
+        assert!(
+            ctx.memory(|m| m.has_focus(filter)),
+            "Ctrl+F must refocus the search from a candidate"
+        );
+        assert_eq!(editor.pending.as_ref().map(|s| s.0), Some(x));
+        assert!(editor.session.lease_is_current(&lease));
+        assert_eq!(editor.session.encoded(), before);
         let _ = paint(
             &mut editor,
             vec![
