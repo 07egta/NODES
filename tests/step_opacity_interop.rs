@@ -60,3 +60,49 @@ fn opaque_face_retains_plain_fill_style() {
     assert!(!step.contains("SURFACE_STYLE_RENDERING_WITH_PROPERTIES("));
     assert!(!step.contains("SURFACE_STYLE_TRANSPARENT("));
 }
+
+#[test]
+fn open_sheet_keeps_optional_single_face_appearance() {
+    let input = include_str!("fixtures/step/open-square.step");
+    let checked = |step: &str| {
+        let r = step_import(step).unwrap();
+        assert!(r.warnings.is_empty());
+        assert_eq!(r.bodies.len(), 1);
+        let b = r.bodies.into_iter().next().unwrap();
+        assert!(!b.closed);
+        assert_eq!(b.body.face_count(), 1);
+        assert!((solidcraft_kernel::measure(&b.body).unwrap().area - 100.).abs() < 1e-7);
+        b.body
+    };
+    let source = checked(input);
+    for opacity in [None, Some(0.75)] {
+        let body = source.clone().with_paint(opacity.map(|opacity| Paint {
+            opacity: 1.,
+            faces: vec![FacePaint {
+                face: 0,
+                color: [0.125, 0.5, 0.75],
+                opacity,
+            }],
+        }));
+        let step = step_export_bodies(
+            &[ExportBody {
+                name: "one open plane".into(),
+                body: &body,
+                color: None,
+            }],
+            &StepHeader::default(),
+        )
+        .unwrap();
+        let restored = checked(&step);
+        if let Some(alpha) = opacity {
+            let p = restored.paint().unwrap();
+            assert_eq!(p.faces.len(), 1);
+            assert_eq!(p.faces[0].face, 0);
+            assert_eq!(p.faces[0].color, [0.125, 0.5, 0.75]);
+            assert_eq!(p.faces[0].opacity, alpha);
+        } else {
+            assert!(restored.paint().is_none());
+            assert!(!step.contains("STYLED_ITEM("));
+        }
+    }
+}

@@ -58,6 +58,7 @@ const TOPOLOGY: &[&str] = &[
     "ORIENTED_FACE",
     "CLOSED_SHELL",
     "OPEN_SHELL",
+    "SHELL_BASED_SURFACE_MODEL",
     "ORIENTED_CLOSED_SHELL",
     "MANIFOLD_SOLID_BREP",
     "BREP_WITH_VOIDS",
@@ -1509,7 +1510,10 @@ fn trim_sheet(sheet: &truck_modeling::Surface, pts: &[V3]) -> Option<truck_model
 fn brep_exchange(b: &Body, merge: bool) -> Result<(p21::Exchange, HashMap<u64, V3>, HashMap<u64, truck_modeling::Surface>, HashMap<u64, FaceLook>)> {
     let text = crate::step::truck_step(&[b], "SolidCraft")?;
     let mut ex = p21::parse(&text).map_err(|e| KernelError::Failed(format!("STEP export: {e}")))?;
-    collapse_short_edges(&mut ex);
+    let open = crate::step::is_step_open_sheet(b);
+    if !open {
+        collapse_short_edges(&mut ex);
+    }
     // Face colours by exchange face: truck writes each shell's faces in the body's face order.
     let mut paint = HashMap::new();
     if let Some(p) = b.paint()
@@ -1526,7 +1530,7 @@ fn brep_exchange(b: &Body, merge: bool) -> Result<(p21::Exchange, HashMap<u64, V
     }
     let before = shell_face_count(&ex);
     let keep = b.split_lines().map(|l| l.as_slice()).unwrap_or(&[]);
-    let (sheets, trimmed) = if merge {
+    let (sheets, trimmed) = if merge && !open {
         let merged = merge_split_faces(&mut ex, &mut paint, keep);
         let sheets = analytic_sheets(&ex, &merged);
         let trimmed = trimmed_sheets(&ex, &sheets);
@@ -1607,10 +1611,16 @@ pub fn step_export_products(products: &[ExportProduct], root: usize, header: &St
     // cleanly as truck's pieces (a merge can leave a loop the reader cannot lay out); otherwise
     // the pieces are written as truck made them. Without a change there is nothing to check.
     let clean = |t: &str| crate::step_in::step_import(t).is_ok_and(|i| i.warnings.is_empty());
-    if MERGES.with(|m| m.get()) > 0 && !clean(&text) {
+    // When exporting an actual open sheet, never publish a container the
+    // strict reader cannot accept, even with mixed closed-solid siblings.
+    let contains_open_sheet = products.iter().flat_map(|p| &p.bodies).any(|b| crate::step::is_step_open_sheet(b.body));
+    if (contains_open_sheet || MERGES.with(|m| m.get()) > 0) && !clean(&text) {
         let plain = products_text(products, root, header, false)?;
         if clean(&plain) {
             return Ok(plain);
+        }
+        if contains_open_sheet {
+            return Err(KernelError::Failed("STEP export: open surface round-trip could not be verified".into()));
         }
     }
     Ok(text)
@@ -1724,18 +1734,27 @@ fn products_text(products: &[ExportProduct], root: usize, header: &StepHeader, m
         }
         if !p.bodies.is_empty() {
             let mut solids = Vec::new();
+            let mut surfaces = Vec::new();
             for b in &p.bodies {
                 for lump in export_lumps(b.body) {
                     let (ex, merged, trimmed, face_paint) = brep_exchange(&lump, merge)?;
                     o.merged = merged;
                     o.trimmed = trimmed;
                     o.faces_out.clear();
-                    let mut roots: Vec<u64> =
-                        ex.entities.iter().filter(|(_, e)| matches!(e.name(), "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS")).map(|(i, _)| *i).collect();
+                    let mut roots: Vec<u64> = ex
+                        .entities
+                        .iter()
+                        .filter(|(_, e)| matches!(e.name(), "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" | "SHELL_BASED_SURFACE_MODEL"))
+                        .map(|(i, _)| *i)
+                        .collect();
                     roots.sort();
                     for r in roots {
                         let id = o.copy_solid(&ex, r, &b.name).map_err(|e| KernelError::Failed(format!("STEP export: {e}")))?;
-                        solids.push(id);
+                        if ex.get(r).is_some_and(|item| item.name() == "SHELL_BASED_SURFACE_MODEL") {
+                            surfaces.push(id);
+                        } else {
+                            solids.push(id);
+                        }
                         let opacity = lump.paint().map(|p| p.opacity).unwrap_or(1.0);
                         if let Some(c) = b.color {
                             styled.push(style(&mut o, id, c, opacity));
@@ -1750,9 +1769,13 @@ fn products_text(products: &[ExportProduct], root: usize, header: &StepHeader, m
                     }
                 }
             }
-            let list = solids.iter().chain(std::iter::once(&origin)).map(|i| format!("#{i}")).collect::<Vec<_>>().join(",");
-            let absr = o.add(format!("ADVANCED_BREP_SHAPE_REPRESENTATION({},({list}),#{ctx})", string(&name)));
-            o.add(format!("SHAPE_REPRESENTATION_RELATIONSHIP('','',#{srep},#{absr})"));
+            for (parts, kind) in [(solids, "ADVANCED_BREP_SHAPE_REPRESENTATION"), (surfaces, "MANIFOLD_SURFACE_SHAPE_REPRESENTATION")] {
+                if !parts.is_empty() {
+                    let list = parts.iter().chain(std::iter::once(&origin)).map(|i| format!("#{i}")).collect::<Vec<_>>().join(",");
+                    let rep = o.add(format!("{kind}({},({list}),#{ctx})", string(&name)));
+                    o.add(format!("SHAPE_REPRESENTATION_RELATIONSHIP('','',#{srep},#{rep})"));
+                }
+            }
         }
     }
     if !product_ids.is_empty() {
