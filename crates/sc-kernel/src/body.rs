@@ -1398,6 +1398,26 @@ impl Body {
         self.plan_within(tol, None)
     }
 
+    /// A display plan that fails if any face would need flat fallback filling.
+    /// Boundary nodes remain shared between neighbouring trimmed faces.
+    pub fn display_plan_without_fills(&self, tol: f64) -> Result<solidcraft_geom::tess::TessPlan> {
+        let mut edges = std::collections::HashSet::new();
+        let mut instances = 0;
+        for (face_id, face) in self.solid.face_iter().enumerate() {
+            if face_id >= 16 {
+                return Err(KernelError::TooLarge("strict display face budget".into()));
+            }
+            for edge in face.edge_iter() {
+                instances += 1;
+                edges.insert(edge.id());
+                if instances > 192 || edges.len() > 96 {
+                    return Err(KernelError::TooLarge("strict display topology budget".into()));
+                }
+            }
+        }
+        crate::profile::timed(crate::profile::Kind::Tessellate, || self.plan_within_untimed(tol, None, false))
+    }
+
     /// Like [`Body::display_plan`], and no facet turns more than `angle` radians (see
     /// [`Body::display_mesh_angular`]).
     pub fn display_plan_angular(&self, tol: f64, angle: f64) -> Result<solidcraft_geom::tess::TessPlan> {
@@ -1405,10 +1425,10 @@ impl Body {
     }
 
     fn plan_within(&self, tol: f64, angle: Option<f64>) -> Result<solidcraft_geom::tess::TessPlan> {
-        crate::profile::timed(crate::profile::Kind::Tessellate, || self.plan_within_untimed(tol, angle))
+        crate::profile::timed(crate::profile::Kind::Tessellate, || self.plan_within_untimed(tol, angle, true))
     }
 
-    fn plan_within_untimed(&self, tol: f64, angle: Option<f64>) -> Result<solidcraft_geom::tess::TessPlan> {
+    fn plan_within_untimed(&self, tol: f64, angle: Option<f64>, allow_fills: bool) -> Result<solidcraft_geom::tess::TessPlan> {
         if self.is_mesh() {
             return Err(KernelError::Invalid("a mesh body has no surfaces to tessellate".into()));
         }
@@ -1417,7 +1437,13 @@ impl Body {
         // The same angle and floor as the reference mesher's angular display mesh.
         let turn =
             angle.filter(|a| a.is_finite()).map(|a| crate::tess::size::Turn { angle: a.max(MIN_DISPLAY_ANGLE), floor: tol * DISPLAY_ANGLE_FLOOR });
-        guard("tessellate", || crate::tess::plan(&self.solid, tol, turn, self.boundary_tol).map(|(plan, _)| plan))
+        guard("tessellate", || {
+            if allow_fills {
+                crate::tess::plan(&self.solid, tol, turn, self.boundary_tol).map(|(plan, _)| plan)
+            } else {
+                crate::tess::plan_without_fills(&self.solid, tol, self.boundary_tol)
+            }
+        })
     }
 
     /// Planar faces whose boundary crosses itself: two of its loops crossing each other, or a
