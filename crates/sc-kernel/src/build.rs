@@ -332,6 +332,44 @@ pub(crate) fn extrude_certified_corner(plane: &Plane, region: &Region2, height: 
     extrude_with(plane, std::slice::from_ref(region), 0., height, false, true)
 }
 
+/// A one-shell translation sweep is already coherently oriented by the builder.
+/// Determine which sense is exterior from its two generated planar caps. A
+/// micron-scale cap at large coordinates can give the coarse mesh the wrong
+/// signed volume, even though the halfspaces and native topology are resolved.
+fn orient_certified_corner(solid: Solid, base: &Plane, height: f64) -> Result<Body> {
+    let invalid = || KernelError::Invalid("certified corner has ambiguous cap orientation".into());
+    if solid.boundaries().len() != 1 {
+        return Err(invalid());
+    }
+    let normal = base.normal();
+    let tolerance = (height * 1e-12).max(8. * f64::EPSILON * base.origin.len()).max(1e-10);
+    let mut cap_sense = [None, None];
+    for face in solid.face_iter() {
+        let mt::Surface::Plane(cap) = face.oriented_surface() else { continue };
+        let v = cap.normal();
+        let dot = Vec3::new(v.x, v.y, v.z).normalized().ok_or_else(invalid)?.dot(normal);
+        if dot.abs() < 1. - 1e-9 {
+            continue;
+        }
+        let offset = (from_p3(cap.origin()) - base.origin).dot(normal);
+        let (i, expected) = if offset.abs() <= tolerance {
+            (0, -1.)
+        } else if (offset - height).abs() <= tolerance {
+            (1, 1.)
+        } else {
+            return Err(invalid());
+        };
+        if cap_sense[i].replace(dot * expected < 0.).is_some() {
+            return Err(invalid());
+        }
+    }
+    let [Some(lower), Some(upper)] = cap_sense else { return Err(invalid()) };
+    if lower != upper {
+        return Err(invalid());
+    }
+    Body::new_placed(solid, lower, None, false)
+}
+
 fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, whole_sides: bool, allow_far_cap: bool) -> Result<Vec<Body>> {
     if !frame_ok(plane) {
         return Err(KernelError::Invalid("extrude frame is not finite and orthonormal".into()));
@@ -365,7 +403,7 @@ fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, whole_
         let wires = wires_of(&profile);
         let f = attach_extrude_profile(&base, r, &wires, allow_far_cap)?;
         let solid: Solid = guard("extrude", || Ok(builder::tsweep(&f, v3(n * (hi - lo)))))?;
-        let body = Body::new(solid)?;
+        let body = if allow_far_cap { orient_certified_corner(solid, &base, hi - lo)? } else { Body::new(solid)? };
         // tsweep retains each actual input boundary edge on its generated side: one pass over
         // the faces matches topology identity (never face order, surface samples or
         // centroids) for both the face sources and the history. The profile face is the start
