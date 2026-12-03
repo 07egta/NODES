@@ -1055,14 +1055,22 @@ fn built_box_bounds(body: &Body) -> Option<solidcraft_geom::Aabb3> {
         }
         let (j, k) = ((axis + 1) % 3, (axis + 2) % 3);
         let mut mask = 0u8;
-        for c in corners {
+        let mut order = [0usize; 4];
+        for (i, c) in corners.into_iter().enumerate() {
             if !(c[j] == lo[j] || c[j] == hi[j]) || !(c[k] == lo[k] || c[k] == hi[k]) {
                 return None;
             }
             let index = usize::from(c[j] == hi[j]) | (usize::from(c[k] == hi[k]) << 1);
             mask |= 1 << index;
+            order[i] = index;
         }
         if mask != 0b1111 {
+            return None;
+        }
+        let lower = order.iter().position(|&c| c == 0)?;
+        // All four unique corners form the directed rectangle; the lower
+        // corner's next axis establishes winding without signed-area roundoff.
+        if (order[(lower + 1) % 4] == 1) != (area > 0.) {
             return None;
         }
     }
@@ -2644,5 +2652,33 @@ mod certified_disjoint_boxes {
         }
         let tol_marked = box_at(Vec3::X * 12.).with_boundary_tol(Some(0.001));
         assert!(built_box_bounds(&tol_marked).is_none());
+    }
+
+    #[test]
+    fn closed_incidence_without_outward_trim_winding_is_not_a_fast_box() {
+        let native = |b: &Body| crate::decode_native_body(&crate::encode_native_body(b).unwrap()).unwrap();
+        let original = crate::box_solid(Vec3::new(100000., -100000., 80000.), Vec3::new(100010., -99980., 80030.)).unwrap();
+        let placed = transform_matrix(&original, [[0., 2., 0., 0.], [1., 0., 0., 0.], [0., 0., 0.5, 0.], [300000., -300000., 100., 1.]]).unwrap();
+        let good = native(&original);
+        let reflected = native(&placed);
+        let shell: mt::Shell = good
+            .solid
+            .face_iter()
+            .map(|face| {
+                let mut f = mt::Face::new_unchecked(face.absolute_boundaries().iter().map(|w| w.inverse()).collect(), face.surface());
+                if !face.orientation() {
+                    f.invert();
+                }
+                f
+            })
+            .collect();
+        let mut mutant = good.clone();
+        mutant.solid = std::sync::Arc::new(mt::Solid::new_unchecked(vec![shell]));
+        let wrong = native(&mutant);
+        assert!(built_box_bounds(&good).is_some());
+        assert!(built_box_bounds(&reflected).is_some());
+        assert_eq!(wrong.face_sources(), good.face_sources());
+        assert_eq!(wrong.solid.boundaries()[0].shell_condition(), truck_topology::shell::ShellCondition::Closed);
+        assert!(built_box_bounds(&wrong).is_none());
     }
 }
