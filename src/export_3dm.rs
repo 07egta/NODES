@@ -1,13 +1,18 @@
-//! Rhino `.3dm` mesh export through cadmpeg.
+//! Rhino `.3dm` export through cadmpeg.
 //!
-//! Only standalone triangle meshes are written. B-rep / NURBS export is not
-//! part of this path yet, so callers must collect `Value::Mesh` items rather
-//! than converting B-rep previews.
+//! Standalone triangle meshes and one planar B-rep body are written. A B-rep with a curved
+//! face or edge, or with more than one shell, is refused with a Japanese warning; its display
+//! mesh is never written in its place. One archive holds at most one B-rep body because that is
+//! the scope this first B-rep path supports, and further B-rep values are skipped with a
+//! warning.
 //!
-//! Archives are written as `rhino:archive-70` (Rhino 7 compatible) in
-//! millimetres. Tessellation identities are deterministic and contain no
-//! timestamps, so exporting the same meshes twice produces identical bytes.
+//! Archives are written as `rhino:archive-70` (Rhino 7 compatible) in millimetres. Tessellation
+//! and B-rep identities are deterministic and contain no timestamps, so exporting the same
+//! values twice produces identical bytes.
 
+mod brep;
+
+use crate::kernel_bridge::BrepValue;
 use crate::model::{Mesh, Tree, Value};
 use crate::persistence;
 use cadmpeg_codec_rhino::RhinoCodec;
@@ -20,16 +25,35 @@ use cadmpeg_ir::tessellation::{Tessellation, TessellationId, TessellationMesh};
 use cadmpeg_ir::units::Tolerances;
 use std::io::Write;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Rhino's native mesh count bound (`1 << 24`).
 const MAX_RHINO_MESH_COUNT: usize = 1 << 24;
 const TARGET: &str = "rhino:archive-70";
-const NO_MESHES: &str = "3DM: 書き出せるメッシュがありません。B-rep の 3DM 書き出しは未対応です。";
+const NO_MESHES: &str =
+    "3DM: 書き出せるメッシュがありません。B-rep の 3DM 書き出しは平面 B-rep のみ対応です。";
+const NO_GEOMETRY: &str = "3DM: 書き出せるメッシュまたは平面 B-rep がありません。曲面・NURBS の B-rep と複数の B-rep は未対応です。";
+
+/// What one 3DM write put into the archive and what it skipped.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Export3dmSummary {
+    pub meshes_written: usize,
+    pub meshes_skipped: usize,
+    pub breps_written: usize,
+    pub breps_skipped: usize,
+    pub warnings: Vec<String>,
+}
+
+impl Export3dmSummary {
+    /// Items actually written (meshes plus B-rep bodies).
+    pub fn total_written(&self) -> usize {
+        self.meshes_written + self.breps_written
+    }
+}
 
 /// Collects only `Value::Mesh` items from every branch of `trees`.
 ///
-/// B-rep values are deliberately ignored: their previews are not the exact
-/// geometry and this writer does not export B-rep yet.
+/// B-rep values are deliberately ignored here; [`breps_from_trees`] collects those separately.
 pub fn meshes_from_trees(trees: &[Tree]) -> Vec<Mesh> {
     trees
         .iter()
@@ -42,23 +66,127 @@ pub fn meshes_from_trees(trees: &[Tree]) -> Vec<Mesh> {
         .collect()
 }
 
+/// Collects exact `Value::Brep` items from every branch of `trees`, in tree order.
+///
+/// The values keep their exact topology; their preview meshes are never used by the export.
+pub fn breps_from_trees(trees: &[Tree]) -> Vec<Arc<BrepValue>> {
+    trees
+        .iter()
+        .flat_map(|tree| tree.branches.values())
+        .flatten()
+        .filter_map(|value| match value {
+            Value::Brep(brep) => Some(brep.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Encodes `meshes` as a Rhino 7 (archive 70) `.3dm` byte stream.
 ///
-/// Empty meshes are skipped and reported as Japanese warnings. If no mesh
-/// remains, or any mesh contains non-finite coordinates or out-of-range
-/// triangle indices, this returns a Japanese error.
+/// Empty meshes are skipped and reported as Japanese warnings. If no mesh remains, or any mesh
+/// contains non-finite coordinates or out-of-range triangle indices, this returns a Japanese
+/// error.
 pub fn encode_meshes(meshes: &[Mesh]) -> Result<(Vec<u8>, Vec<String>), String> {
     if meshes.is_empty() {
         return Err(NO_MESHES.into());
     }
+    let (bytes, summary) = encode_scene(meshes, &[])?;
+    Ok((bytes, summary.warnings))
+}
+
+/// Encodes meshes and planar B-rep bodies as one Rhino 7 (archive 70) byte stream.
+///
+/// All non-empty valid meshes are written. At most one planar B-rep body is written (the first
+/// one that is a single planar shell); other B-rep values, including curved/NURBS bodies and
+/// bodies with several shells, are skipped and reported in [`Export3dmSummary::warnings`].
+/// A B-rep is never replaced with its preview mesh.
+pub fn encode_scene(
+    meshes: &[Mesh],
+    breps: &[Arc<BrepValue>],
+) -> Result<(Vec<u8>, Export3dmSummary), String> {
+    let mut ir = new_ir()?;
+    let mut summary = Export3dmSummary::default();
+    append_meshes(&mut ir, meshes, &mut summary)?;
+    for (index, brep) in breps.iter().enumerate() {
+        match brep::planar_brep(brep, index) {
+            Ok(_local) if summary.breps_written >= 1 => {
+                summary.breps_skipped += 1;
+                summary.warnings.push(format!(
+                    "3DM: B-rep {} は複数の B-rep 同時書き出しに未対応のため省略しました。",
+                    index + 1
+                ));
+            }
+            Ok(local) => {
+                merge(&mut ir, local);
+                summary.breps_written += 1;
+            }
+            Err(reason) => {
+                summary.breps_skipped += 1;
+                summary.warnings.push(format!(
+                    "3DM: B-rep {} は{reason}。メッシュには変換しません。",
+                    index + 1
+                ));
+            }
+        }
+    }
+    if summary.total_written() == 0 {
+        let mut error = if breps.is_empty() {
+            NO_MESHES.to_string()
+        } else {
+            NO_GEOMETRY.to_string()
+        };
+        if !summary.warnings.is_empty() {
+            error.push(' ');
+            error.push_str(&summary.warnings.join(" "));
+        }
+        return Err(error);
+    }
+    Ok((finish(ir)?, summary))
+}
+
+/// Writes `meshes` to `path` atomically and returns the file size in bytes.
+///
+/// Encoding happens before staging, so a rejected mesh leaves no partial file.
+/// `persistence::atomic_write` stages, flushes, syncs, and renames the result.
+pub fn write_meshes(path: &Path, meshes: &[Mesh]) -> Result<u64, String> {
+    let (bytes, _warnings) = encode_meshes(meshes)?;
+    persistence::atomic_write(path, |file| file.write_all(&bytes))?;
+    u64::try_from(bytes.len()).map_err(|_| "3DM: ファイルの大きさを表せませんでした。".to_string())
+}
+
+/// Writes meshes and planar B-rep bodies to `path` atomically.
+///
+/// Returns the file size in bytes and what was written or skipped. Encoding happens before
+/// staging, so a rejected scene leaves no partial file.
+pub fn write_scene(
+    path: &Path,
+    meshes: &[Mesh],
+    breps: &[Arc<BrepValue>],
+) -> Result<(u64, Export3dmSummary), String> {
+    let (bytes, summary) = encode_scene(meshes, breps)?;
+    persistence::atomic_write(path, |file| file.write_all(&bytes))?;
+    let size = u64::try_from(bytes.len())
+        .map_err(|_| "3DM: ファイルの大きさを表せませんでした。".to_string())?;
+    Ok((size, summary))
+}
+
+fn new_ir() -> Result<CadIr, String> {
     let mut ir = CadIr::empty();
     ir.tolerances = Tolerances::new(0.001, 1.0_f64.to_radians())
         .map_err(|error| format!("3DM: 許容差を設定できませんでした（{error}）。"))?;
-    let mut warnings = Vec::new();
+    Ok(ir)
+}
+
+fn append_meshes(
+    ir: &mut CadIr,
+    meshes: &[Mesh],
+    summary: &mut Export3dmSummary,
+) -> Result<(), String> {
     let mut export_index = 0usize;
     for (source_index, mesh) in meshes.iter().enumerate() {
         if mesh.triangles.is_empty() {
-            warnings.push(format!(
+            summary.meshes_skipped += 1;
+            summary.warnings.push(format!(
                 "3DM: メッシュ {} は三角形がないため省略しました。",
                 source_index + 1
             ));
@@ -105,10 +233,27 @@ pub fn encode_meshes(meshes: &[Mesh]) -> Result<(Vec<u8>, Vec<String>), String> 
             .map_err(|error| format!("3DM: メッシュを検証できませんでした（{error}）。"))?;
         ir.model.tessellations.push(tessellation);
         export_index += 1;
+        summary.meshes_written += 1;
     }
-    if ir.model.tessellations.is_empty() {
-        return Err(NO_MESHES.into());
-    }
+    Ok(())
+}
+
+fn merge(ir: &mut CadIr, mut local: CadIr) {
+    ir.model.bodies.append(&mut local.model.bodies);
+    ir.model.regions.append(&mut local.model.regions);
+    ir.model.shells.append(&mut local.model.shells);
+    ir.model.faces.append(&mut local.model.faces);
+    ir.model.loops.append(&mut local.model.loops);
+    ir.model.coedges.append(&mut local.model.coedges);
+    ir.model.edges.append(&mut local.model.edges);
+    ir.model.vertices.append(&mut local.model.vertices);
+    ir.model.points.append(&mut local.model.points);
+    ir.model.surfaces.append(&mut local.model.surfaces);
+    ir.model.curves.append(&mut local.model.curves);
+    ir.model.pcurves.append(&mut local.model.pcurves);
+}
+
+fn finish(ir: CadIr) -> Result<Vec<u8>, String> {
     let plan = RhinoCodec
         .plan(EncodeInput::new(&ir, None), TargetRequest::Explicit(TARGET))
         .map_err(|error| format!("3DM: 書き出しを準備できませんでした（{error}）。"))?;
@@ -123,17 +268,7 @@ pub fn encode_meshes(meshes: &[Mesh]) -> Result<(Vec<u8>, Vec<String>), String> 
     {
         return Err(format!("3DM: 書き出しを中止しました（{}）。", loss.message));
     }
-    Ok((bytes, warnings))
-}
-
-/// Writes `meshes` to `path` atomically and returns the file size in bytes.
-///
-/// Encoding happens before staging, so a rejected mesh leaves no partial file.
-/// `persistence::atomic_write` stages, flushes, syncs, and renames the result.
-pub fn write_meshes(path: &Path, meshes: &[Mesh]) -> Result<u64, String> {
-    let (bytes, _warnings) = encode_meshes(meshes)?;
-    persistence::atomic_write(path, |file| file.write_all(&bytes))?;
-    u64::try_from(bytes.len()).map_err(|_| "3DM: ファイルの大きさを表せませんでした。".to_string())
+    Ok(bytes)
 }
 
 fn invalid_indices(source_index: usize) -> String {
@@ -176,6 +311,15 @@ mod tests {
                 [3, 4, 7],
             ],
         }
+    }
+
+    fn box_brep() -> Arc<BrepValue> {
+        let body = solidcraft_kernel::box_solid(
+            solidcraft_geom::Vec3::ZERO,
+            solidcraft_geom::Vec3::new(10.0, 20.0, 30.0),
+        )
+        .expect("box");
+        Arc::new(BrepValue::new(body, &|| false).expect("B-rep"))
     }
 
     #[test]
@@ -232,5 +376,113 @@ mod tests {
         mesh.triangles[0] = [0, 1, 8];
         let error = encode_meshes(&[mesh]).expect_err("bad index is refused");
         assert!(error.contains("範囲外の頂点番号"));
+    }
+
+    #[test]
+    fn planar_box_brep_round_trips_as_a_solid() {
+        let (bytes, summary) = encode_scene(&[], &[box_brep()]).expect("box B-rep encodes");
+        assert_eq!(summary.breps_written, 1);
+        assert!(summary.warnings.is_empty());
+        let decoded = RhinoCodec
+            .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
+            .expect("archive decodes");
+        let model = &decoded.ir().model;
+        assert_eq!(model.bodies.len(), 1);
+        assert_eq!(model.bodies[0].kind, cadmpeg_ir::topology::BodyKind::Solid);
+        assert_eq!(model.faces.len(), 6);
+        assert_eq!(model.edges.len(), 12);
+        assert_eq!(model.coedges.len(), 24);
+        assert!(model.surfaces.iter().all(|surface| matches!(
+            surface.geometry,
+            cadmpeg_ir::geometry::SurfaceGeometry::Solved(
+                cadmpeg_ir::geometry::SolvedSurfaceGeometry::Plane(_)
+            )
+        )));
+        let volume = decoded_volume(model);
+        assert!((volume - 6000.0).abs() < 1e-6, "volume {volume}");
+    }
+
+    #[test]
+    fn planar_brep_encoding_is_byte_identical_across_calls() {
+        let first = encode_scene(&[], &[box_brep()]).expect("first encode");
+        let second = encode_scene(&[], &[box_brep()]).expect("second encode");
+        assert_eq!(first.0, second.0);
+    }
+
+    #[test]
+    fn mixed_mesh_and_planar_brep_report_both_counts_and_skip_a_curved_brep() {
+        let curved = solidcraft_kernel::cylinder(
+            solidcraft_geom::Vec3::ZERO,
+            solidcraft_geom::Vec3::Z,
+            5.0,
+            20.0,
+        )
+        .expect("cylinder");
+        let curved = Arc::new(BrepValue::new(curved, &|| false).expect("B-rep"));
+        let (bytes, summary) =
+            encode_scene(&[cube()], &[box_brep(), curved]).expect("scene encodes");
+        assert_eq!(summary.meshes_written, 1);
+        assert_eq!(summary.breps_written, 1);
+        assert_eq!(summary.breps_skipped, 1);
+        assert_eq!(summary.warnings.len(), 1);
+        assert!(summary.warnings[0].contains("曲面"));
+        assert!(summary.warnings[0].contains("メッシュには変換しません"));
+        let decoded = RhinoCodec
+            .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
+            .expect("archive decodes");
+        let model = &decoded.ir().model;
+        assert_eq!(model.tessellations.len(), 1);
+        assert_eq!(model.bodies.len(), 1);
+        assert_eq!(model.faces.len(), 6);
+    }
+
+    #[test]
+    fn a_curved_brep_alone_is_refused_with_a_japanese_warning() {
+        let curved = solidcraft_kernel::cylinder(
+            solidcraft_geom::Vec3::ZERO,
+            solidcraft_geom::Vec3::Z,
+            5.0,
+            20.0,
+        )
+        .expect("cylinder");
+        let curved = Arc::new(BrepValue::new(curved, &|| false).expect("B-rep"));
+        let error = encode_scene(&[], &[curved]).expect_err("curved B-rep is refused");
+        assert!(error.contains("曲面"));
+        assert!(error.contains("メッシュには変換しません"));
+    }
+
+    fn decoded_volume(model: &cadmpeg_ir::document::Model) -> f64 {
+        use cadmpeg_ir::topology::Sense;
+        let mut volume6 = 0.0;
+        for loop_ in &model.loops {
+            let ring = loop_
+                .coedges()
+                .iter()
+                .filter_map(|id| model.coedges.iter().find(|coedge| coedge.id == *id))
+                .filter_map(|coedge| {
+                    let edge = model.edges.iter().find(|edge| edge.id == coedge.edge)?;
+                    let vertex = if coedge.sense == Sense::Forward {
+                        &edge.start
+                    } else {
+                        &edge.end
+                    };
+                    model.vertices.iter().find(|item| item.id == *vertex)
+                })
+                .filter_map(|vertex| model.points.iter().find(|point| point.id == vertex.point))
+                .map(|point| point.position().get())
+                .collect::<Vec<_>>();
+            let Some(origin) = ring.first().copied() else {
+                continue;
+            };
+            let origin = cadmpeg_ir::math::Vector3::new(origin.x, origin.y, origin.z);
+            for pair in ring[1..].windows(2) {
+                volume6 += origin.dot(cadmpeg_ir::math::Vector3::new(
+                    pair[0].y * pair[1].z - pair[0].z * pair[1].y,
+                    pair[0].z * pair[1].x - pair[0].x * pair[1].z,
+                    pair[0].x * pair[1].y - pair[0].y * pair[1].x,
+                ));
+            }
+        }
+        volume6 / 6.0
     }
 }
