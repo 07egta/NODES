@@ -77,7 +77,7 @@ pub struct BoxSelection {
     pub mode: BoxSelectMode,
 }
 
-/// Screen-space geometry of one preview item, built once when a box drag starts.
+/// Screen-space geometry of one preview node, built once when a box drag starts.
 #[derive(Clone, Debug, Default)]
 struct ScreenGeometry {
     node_id: u64,
@@ -729,7 +729,7 @@ impl Viewport {
                 self.box_drag = Some(BoxDrag {
                     start,
                     current,
-                    geometry: screen_geometry(items.unwrap_or(&[]), camera),
+                    geometry: screen_geometry(&self.scene, camera),
                     geometry_hash: self.geometry_hash,
                     camera,
                     cancelled: false,
@@ -2416,138 +2416,48 @@ fn surface_color(kind: SurfaceKind, dark: bool, brightness: f64, wireframe: bool
     Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], if wireframe { 100 } else { 255 })
 }
 
-/// Build the screen-space geometry used by a box selection. This mirrors the
-/// viewport scene: points, curve polylines, mesh/surface preview triangles and
-/// G-code path segments. It reads only the current `items` handed to `show`.
-fn screen_geometry(items: &[PreviewItem], camera: Camera) -> Vec<ScreenGeometry> {
-    let mut out = Vec::with_capacity(items.len());
-    let mut triangle_budget = MAX_TRIANGLES;
-    for item in items {
-        let mut shape = ScreenGeometry {
-            node_id: item.node_id,
-            ..ScreenGeometry::default()
-        };
-        for values in item.tree.branches.values() {
-            for value in values {
-                match value {
-                    Value::Number(_) => {}
-                    Value::Point(p) => add_geometry_point(&mut shape, camera, *p),
-                    Value::Curve(curve) => add_geometry_curve(&mut shape, camera, curve),
-                    Value::Mesh(mesh) => {
-                        add_geometry_mesh(&mut shape, camera, mesh, &mut triangle_budget)
-                    }
-                    Value::Surface(surface) => add_geometry_mesh(
-                        &mut shape,
-                        camera,
-                        surface.preview(),
-                        &mut triangle_budget,
-                    ),
-                    Value::Solid(solid) => {
-                        add_geometry_mesh(&mut shape, camera, solid.preview(), &mut triangle_budget)
-                    }
-                    Value::Brep(brep) => {
-                        add_geometry_mesh(&mut shape, camera, brep.preview(), &mut triangle_budget)
-                    }
-                    Value::Cage(cage) => {
-                        add_geometry_mesh(&mut shape, camera, cage.preview(), &mut triangle_budget)
-                    }
-                    Value::Gcode(job) => {
-                        for (a, b, _) in job.preview_segments(MAX_SEGMENTS) {
-                            add_geometry_edge(&mut shape, camera, a, b);
-                        }
-                    }
-                }
-            }
-        }
-        if !shape.points.is_empty() {
-            out.push(shape);
+/// Select from the same bounded primitives as the preview. Keep off-screen
+/// vertices so panning out of view cannot make a partially enclosed node fit.
+fn screen_geometry(scene: &Scene, camera: Camera) -> Vec<ScreenGeometry> {
+    let mut shapes = std::collections::BTreeMap::<u64, ScreenGeometry>::new();
+    let finite = |p: Pos2| p.x.is_finite() && p.y.is_finite();
+    for point in &scene.points {
+        let p = camera.project(point.p);
+        if finite(p) {
+            shapes.entry(point.node_id).or_default().points.push(p);
         }
     }
-    out
-}
-
-fn screen_point(camera: Camera, p: V3) -> Option<Pos2> {
-    if !valid(p) {
-        return None;
+    for segment in &scene.segments {
+        let [a, b] = [segment.a, segment.b].map(|p| camera.project(p));
+        if finite(a) && finite(b) {
+            let shape = shapes.entry(segment.node_id).or_default();
+            shape.points.extend([a, b]);
+            shape.edges.push([a, b]);
+        }
     }
-    let p = camera.project(p);
-    (p.x.is_finite() && p.y.is_finite()).then_some(p)
-}
-
-fn add_geometry_point(shape: &mut ScreenGeometry, camera: Camera, p: V3) {
-    if let Some(p) = screen_point(camera, p) {
-        shape.points.push(p);
-    }
-}
-
-fn add_geometry_edge(shape: &mut ScreenGeometry, camera: Camera, a: V3, b: V3) {
-    let (Some(a), Some(b)) = (screen_point(camera, a), screen_point(camera, b)) else {
-        return;
-    };
-    if a == b {
-        return;
-    }
-    shape.points.push(a);
-    shape.points.push(b);
-    shape.edges.push([a, b]);
-}
-
-fn add_geometry_curve(shape: &mut ScreenGeometry, camera: Camera, curve: &Curve) {
-    let mut previous = None;
-    let mut first = None;
-    for p in &curve.points {
-        let Some(p) = screen_point(camera, *p) else {
-            previous = None;
+    let lod = scene.triangles.len() > LOD_MIN_TRIANGLES;
+    for (index, triangle) in scene.triangles.iter().enumerate() {
+        let p = triangle.p.map(|v| camera.project(v));
+        if !p.into_iter().all(finite) {
             continue;
-        };
-        shape.points.push(p);
-        if first.is_none() {
-            first = Some(p);
         }
-        if let Some(a) = previous
-            && a != p
-        {
-            shape.edges.push([a, p]);
+        let bounds = Rect::from_points(&p);
+        if skip_tiny(lod, index, bounds.width(), bounds.height()) {
+            continue;
         }
-        previous = Some(p);
-    }
-    if curve.closed
-        && let (Some(a), Some(b)) = (previous, first)
-        && a != b
-    {
-        shape.edges.push([a, b]);
-    }
-}
-
-fn add_geometry_mesh(
-    shape: &mut ScreenGeometry,
-    camera: Camera,
-    mesh: &Mesh,
-    triangle_budget: &mut usize,
-) {
-    for indices in mesh.triangles.iter().take(*triangle_budget) {
-        let (Some(&a), Some(&b), Some(&c)) = (
-            mesh.vertices.get(indices[0] as usize),
-            mesh.vertices.get(indices[1] as usize),
-            mesh.vertices.get(indices[2] as usize),
-        ) else {
-            continue;
-        };
-        let (Some(a), Some(b), Some(c)) = (
-            screen_point(camera, a),
-            screen_point(camera, b),
-            screen_point(camera, c),
-        ) else {
-            continue;
-        };
-        shape.points.extend([a, b, c]);
+        let [a, b, c] = p;
+        let shape = shapes.entry(triangle.node_id).or_default();
+        shape.points.extend(p);
         shape.edges.extend([[a, b], [b, c], [c, a]]);
-        shape.triangles.push([a, b, c]);
-        *triangle_budget = triangle_budget.saturating_sub(1);
-        if *triangle_budget == 0 {
-            break;
-        }
+        shape.triangles.push(p);
     }
+    shapes
+        .into_iter()
+        .map(|(node_id, mut shape)| {
+            shape.node_id = node_id;
+            shape
+        })
+        .collect()
 }
 
 fn box_select_sense(start: Pos2, current: Pos2) -> BoxSelectSense {
@@ -3125,6 +3035,36 @@ mod box_select_gesture_tests {
         fixture.release(end, alt);
 
         assert!(fixture.view.take_box_selection().is_none());
+    }
+
+    #[test]
+    fn box_select_ignores_points_omitted_by_the_preview_budget() {
+        let mut fixture = BoxGestureFixture::new();
+        // With MAX_POINTS + 1 points, the preview keeps the first MAX_POINTS.
+        // The only point near the selection is the omitted final point.
+        fixture.items = vec![
+            PreviewItem {
+                node_id: CURVE_NODE,
+                tree: Tree {
+                    branches: std::collections::BTreeMap::from([(
+                        vec![0],
+                        vec![Value::Point([80., 0., 0.]); MAX_POINTS],
+                    )]),
+                },
+                selected: false,
+            },
+            PreviewItem {
+                node_id: POINT_NODE,
+                tree: Tree::single(Value::Point([0., 0., 0.])),
+                selected: false,
+            },
+        ];
+        fixture.frame(egui::Modifiers::NONE, vec![]);
+        let (start, end) = fixture.contains_rect();
+        fixture.drag(start, end, BoxGestureFixture::alt());
+
+        let selection = fixture.view.take_box_selection().expect("finished drag");
+        assert!(selection.nodes.is_empty(), "{:?}", selection.nodes);
     }
 }
 
