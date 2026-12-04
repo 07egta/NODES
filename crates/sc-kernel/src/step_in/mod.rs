@@ -258,6 +258,8 @@ fn context_units(ex: &Exchange, ctx: Option<u64>, cache: &mut HashMap<u64, Units
     }
     let mut u = DEFAULT_UNITS;
     let mut tol_file = None;
+    let mut typed_linear_min: Option<f64> = None;
+    let mut multiple_typed_linear = false;
     if let Some(e) = ex.get(id) {
         if let Some(units) = e.record("GLOBAL_UNIT_ASSIGNED_CONTEXT").and_then(|r| r.first()).and_then(Param::as_list) {
             for uid in units.iter().filter_map(Param::as_ref_id) {
@@ -286,9 +288,11 @@ fn context_units(ex: &Exchange, ctx: Option<u64>, cache: &mut HashMap<u64, Units
                 let Some(m) = ex.get(uid) else { continue };
                 let params = m.params();
                 let Some(unit) = params.get(1).and_then(Param::as_ref_id) else { continue };
-                if let Some(Param::Typed(tag, _)) = params.first()
-                    && let Some(dimension) = tagged_dimension(tag)
-                {
+                let declared_dimension = match params.first() {
+                    Some(Param::Typed(tag, _)) => tagged_dimension(tag),
+                    _ => None,
+                };
+                if let Some(dimension) = declared_dimension {
                     if unit_dimension_conflict(ex, unit, dimension, 0) {
                         u.uncertainty_dimension_conflict = true;
                         continue;
@@ -301,10 +305,21 @@ fn context_units(ex: &Exchange, ctx: Option<u64>, cache: &mut HashMap<u64, Units
                 if let Some(v) = params.first().and_then(Param::as_f64)
                     && let Some(("length", factor)) = unit_factor(ex, unit, 0)
                 {
-                    tol_file = Some(v * factor);
+                    let mm = v * factor;
+                    tol_file = Some(mm);
+                    if declared_dimension == Some(StepDimension::Length) && mm.is_finite() && mm > 0.0 {
+                        multiple_typed_linear |= typed_linear_min.is_some();
+                        typed_linear_min = Some(typed_linear_min.map_or(mm, |old| old.min(mm)));
+                    }
                 }
             }
         }
+    }
+    // A context's uncertainty entries are unordered. If it declares several usable
+    // typed length bounds, derive the repair tolerance from the tightest one.
+    // Singleton/untyped handling and the existing repair clamps are unchanged.
+    if multiple_typed_linear {
+        tol_file = typed_linear_min;
     }
     u.tol = tol_file.filter(|t| t.is_finite() && *t > 0.0).map(|t| (t * 10.0).max(1e-3)).unwrap_or(u.len * 1e-2).clamp(1e-4, MAX_TOL);
     u.snap = snap_limit(u.tol, ex.vertex_extent() * u.len);

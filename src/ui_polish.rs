@@ -830,6 +830,33 @@ fn parse_ui_scale(value: &str) -> Option<f32> {
     UI_SCALE_RANGE.contains(&scale).then_some(scale)
 }
 
+/// Seconds the pointer must rest on a target before its name appears (#675).
+pub const HOVER_LABEL_DELAY: f64 = 0.35;
+
+/// Whether the name of the object under the pointer is shown. On unless the settings say off.
+static HOVER_LABELS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn hover_labels_enabled() -> bool {
+    HOVER_LABELS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_hover_labels(on: bool) {
+    HOVER_LABELS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Reads `hover_labels=on|off`. A missing or unknown value keeps the labels on.
+pub fn load_hover_labels(settings: &SettingsSnapshot) -> bool {
+    !matches!(settings.get("hover_labels").as_deref(), Some("off"))
+}
+
+pub fn save_hover_labels(on: bool) -> Result<(), String> {
+    save_setting_line(if on {
+        "hover_labels=on"
+    } else {
+        "hover_labels=off"
+    })
+}
+
 pub fn load_ui_scale(settings: &SettingsSnapshot) -> f32 {
     settings
         .get("ui_scale")
@@ -1428,6 +1455,19 @@ mod tests {
         assert_eq!(load_nav_preset(&settings), NavPreset::Mouse);
         let missing = SettingsSnapshot::from_text("theme=dark\n");
         assert_eq!(load_nav_preset(&missing), NavPreset::Standard);
+    }
+
+    #[test]
+    fn hover_labels_default_on_and_read_the_off_setting() {
+        assert!(load_hover_labels(&SettingsSnapshot::from_text(
+            "theme=dark\n"
+        )));
+        assert!(!load_hover_labels(&SettingsSnapshot::from_text(
+            "hover_labels=off\n"
+        )));
+        assert!(load_hover_labels(&SettingsSnapshot::from_text(
+            "hover_labels=on\n"
+        )));
     }
 
     #[test]

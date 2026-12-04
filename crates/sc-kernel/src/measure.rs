@@ -5,6 +5,8 @@ use crate::Result;
 use crate::body::Body;
 use crate::topo::{TopoCounts, merged_topology};
 
+mod exact_volume;
+
 /// Measured properties of a body.
 #[derive(Clone, Debug, Serialize)]
 pub struct BodyMeasure {
@@ -151,7 +153,9 @@ pub struct MassMeasure {
 
 /// Measure a body from a fine tessellation (chord tolerance 5e-5 of the body size, finer for
 /// small radii down to 5e-6). Faces whose fine tessellation disagrees with a coarse one (a
-/// meshing failure) use the coarse result.
+/// meshing failure) use the coarse result. When the carried rational boundary
+/// certifies a closed axial prism, its enclosed volume supersedes the mesh estimate.
+/// Area, centre, bounds and topology still come from the existing measurement.
 pub fn measure(b: &Body) -> Result<BodyMeasure> {
     if let Some((pos, tris)) = b.triangle_mesh() {
         // Exact for a mesh body; topology counts are facets, sides and vertices.
@@ -211,7 +215,17 @@ fn mass(b: &Body, topology: bool) -> Result<(MassMeasure, Option<Mesh>)> {
     {
         return Ok(measured);
     }
-    mass_at_size(b, topology, size, false)
+    let (mut measured, mesh) = mass_at_size(b, topology, size, false)?;
+    // Keep the legacy mesh measurement and its failure modes as the baseline.
+    // A strict raw prism proof can replace the volume only; centroid, area and
+    // topology still come from the same legacy measurement as before.
+    if measured.volume.is_finite()
+        && measured.volume > 0.
+        && let Some(volume) = exact_volume::certified_volume(b)
+    {
+        measured.volume = volume;
+    }
+    Ok((measured, mesh))
 }
 
 /// For a compact shell, the gap to another shell is not a feature size.

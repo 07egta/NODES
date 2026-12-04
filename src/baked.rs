@@ -228,8 +228,7 @@ fn encode_cage(c: &Cage) -> Result<CageJson, String> {
     })
 }
 
-fn decode_item(item: ItemJson) -> Result<Value, String> {
-    let cancel = &|| false;
+fn decode_item(item: ItemJson, cancel: &dyn Fn() -> bool) -> Result<Value, String> {
     Ok(match item {
         ItemJson::Number { value } => Value::Number(value),
         ItemJson::Point { point } => Value::Point(point),
@@ -339,7 +338,7 @@ pub(crate) fn decode_tree(
         let items = branch
             .items
             .into_iter()
-            .map(decode_item)
+            .map(|item| decode_item(item, cancel))
             .collect::<Result<Vec<_>, String>>()?;
         if branches.insert(branch.path, items).is_some() {
             return Err("固定された値の枝が重複しています。".into());
@@ -411,7 +410,7 @@ impl Graph {
 
 /// Checks fixed values on load: source nodes must exist, keys must be inputs of the node,
 /// every stored value must decode, and the total must stay within the limit.
-pub(crate) fn validate(graph: &Graph) -> Result<(), String> {
+pub(crate) fn validate(graph: &Graph, cancel: &dyn Fn() -> bool) -> Result<(), String> {
     let mut total = 0usize;
     for node in &graph.nodes {
         let Some(baked) = &node.baked else {
@@ -431,10 +430,15 @@ pub(crate) fn validate(graph: &Graph) -> Result<(), String> {
             return Err(size_error(bytes));
         }
         total = total.saturating_add(bytes);
-        decode_tree(&baked.data, &|| false)?;
+        if total > MAX_BAKED_TOTAL_BYTES {
+            return Err("固定した値の合計が上限を超えています。".into());
+        }
     }
-    if total > MAX_BAKED_TOTAL_BYTES {
-        return Err("固定した値の合計が上限を超えています。".into());
+    for baked in graph.nodes.iter().filter_map(|node| node.baked.as_ref()) {
+        if cancel() {
+            return Err("計算を停止しました。".into());
+        }
+        decode_tree(&baked.data, cancel)?;
     }
     Ok(())
 }
@@ -442,6 +446,20 @@ pub(crate) fn validate(graph: &Graph) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn baked_surface_decode_can_stop_during_fresh_tessellation() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let sphere = Arc::new(SurfaceValue::new(Surface::sphere(2.).unwrap(), &|| false).unwrap());
+        let tree = Tree::single(Value::Surface(sphere));
+        let (data, _) = encode_data(&tree).unwrap();
+        assert_eq!(decode_tree(&data, &|| false).unwrap(), tree);
+        let calls = AtomicUsize::new(0);
+        let err = decode_tree(&data, &|| calls.fetch_add(1, Ordering::Relaxed) >= 5).unwrap_err();
+        assert!(err.contains("停止"), "{err}");
+        assert_eq!(calls.load(Ordering::Relaxed), 6);
+        assert_eq!(decode_tree(&data, &|| false).unwrap(), tree);
+    }
 
     #[test]
     fn writer_never_stores_past_the_fixed_value_limit() {

@@ -35,3 +35,22 @@ fn step_unit_conflict_points_to_original_cad_and_keeps_the_representation_id() {
     assert_eq!(valid.bodies.len(), 1);
     assert!(valid.warnings.is_empty());
 }
+
+#[test]
+fn step_guidance_covers_length_in_angular_units_and_assigned_si_conflict() {
+    let swapped = defined(
+        "#900000=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.3),#6,'distance_accuracy_value','invalid length');",
+    );
+    let old_unit = "#5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));";
+    assert_eq!(SHEET.matches(old_unit).count(), 1);
+    let wrong_unit = "#5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.RADIAN.));";
+    let assigned = SHEET.replace(old_unit, wrong_unit);
+    for doc in [&swapped, &assigned] {
+        let Err(msg) = step_import_document(doc, &|| false) else {
+            panic!("conflicting STEP dimensions must not create a document");
+        };
+        assert!(msg.starts_with("STEPの単位指定が矛盾しています。"), "{msg}");
+        assert!(msg.contains("STEPを書き出し直してください"), "{msg}");
+        assert!(msg.contains("conflicting STEP length and angle units"), "{msg}");
+    }
+}

@@ -979,6 +979,117 @@ fn swept_prism(a: &Body, b: &Body, op: BoolOp) -> Option<Body> {
     plausible(volume(&body), op, va, vb, 2e-3 * (va + vb) + 1e-9).then_some(body)
 }
 
+/// On small construction-certified boxes, six planar faces with straight
+/// trims are bounded by their vertices. This is not valid for a general
+/// B-rep (even a planar disc), and a nonfinite or uncertain bound must fall
+/// through to the existing Boolean.
+fn built_box_bounds(body: &Body) -> Option<solidcraft_geom::Aabb3> {
+    if body.is_mesh() || body.boundary_tol.is_some() || body.shell_count() != 1 || body.face_count() != 6 || body.vertex_count() != 8 {
+        return None;
+    }
+    if body.solid.boundaries()[0].shell_condition() != truck_topology::shell::ShellCondition::Closed {
+        return None;
+    }
+    let sources = body.face_sources()?;
+    if sources.len() != 6 || !sources.iter().all(|s| matches!(s, Some(crate::FaceSource::Box { .. }))) {
+        return None;
+    }
+    let xyz = |p: mt::Point3| [p.x, p.y, p.z];
+    let mut bb = solidcraft_geom::Aabb3::EMPTY;
+    let mut planes = [[f64::NAN; 2]; 3];
+    let mut caps = Vec::with_capacity(6);
+    for face in body.solid.face_iter() {
+        let mt::Surface::Plane(plane) = face.oriented_surface() else { return None };
+        let (u, v) = (plane.u_axis(), plane.v_axis());
+        let (u, v) = ([u.x, u.y, u.z], [v.x, v.y, v.z]);
+        let o = xyz(plane.origin());
+        if u.into_iter().chain(v).chain(o).any(|n| !n.is_finite()) {
+            return None;
+        }
+        // Source roles can survive a native decode independently of the live
+        // support. Trust neither them nor the axis alone: the plane must have
+        // constant world coordinate and each live trim must lie exactly on it.
+        let axis = (0..3).find(|&i| u[i] == 0.0 && v[i] == 0.0)?;
+        let (j, k) = ((axis + 1) % 3, (axis + 2) % 3);
+        let area = u[j] * v[k] - u[k] * v[j];
+        if area == 0.0 || !area.is_finite() {
+            return None;
+        }
+        let slot = planes[axis].iter_mut().find(|n| n.is_nan())?;
+        *slot = o[axis];
+        let loops = face.boundaries();
+        if loops.len() != 1 || loops[0].len() != 4 {
+            return None;
+        }
+        let mut corners = [[0.0; 3]; 4];
+        for (i, edge) in loops[0].edge_iter().enumerate() {
+            let mt::Curve::Line(mt::Line(a, b)) = edge.oriented_curve() else { return None };
+            if a != edge.front().point() || b != edge.back().point() {
+                return None;
+            }
+            let (start, end) = (xyz(a), xyz(b));
+            if (start[j] != end[j]) == (start[k] != end[k]) {
+                return None;
+            }
+            corners[i] = start;
+            for p in [a, b] {
+                let c = xyz(p);
+                if c.into_iter().any(|n| !n.is_finite()) || c[axis] != o[axis] {
+                    return None;
+                }
+                bb.add(from_p3(p));
+            }
+        }
+        caps.push((axis, o[axis], area, corners));
+    }
+    let lo = [bb.min.x, bb.min.y, bb.min.z];
+    let hi = [bb.max.x, bb.max.y, bb.max.z];
+    if bb.is_empty() || (0..3).any(|i| !(hi[i] > lo[i] && planes[i].contains(&lo[i]) && planes[i].contains(&hi[i]))) {
+        return None;
+    }
+    for (axis, plane, area, corners) in caps {
+        // Closed edge incidence is not enough: each support must bound the
+        // complete rectangle, and reversed/inward solids are out of scope.
+        if (area > 0.0) != (plane == hi[axis]) {
+            return None;
+        }
+        let (j, k) = ((axis + 1) % 3, (axis + 2) % 3);
+        let mut mask = 0u8;
+        let mut order = [0usize; 4];
+        for (i, c) in corners.into_iter().enumerate() {
+            if !(c[j] == lo[j] || c[j] == hi[j]) || !(c[k] == lo[k] || c[k] == hi[k]) {
+                return None;
+            }
+            let index = usize::from(c[j] == hi[j]) | (usize::from(c[k] == hi[k]) << 1);
+            mask |= 1 << index;
+            order[i] = index;
+        }
+        if mask != 0b1111 {
+            return None;
+        }
+        let lower = order.iter().position(|&c| c == 0)?;
+        // All four unique corners form the directed rectangle; the lower
+        // corner's next axis establishes winding without signed-area roundoff.
+        if (order[(lower + 1) % 4] == 1) != (area > 0.) {
+            return None;
+        }
+    }
+    Some(bb)
+}
+
+fn built_boxes_clearly_apart(a: &Body, b: &Body) -> bool {
+    let (Some(ba), Some(bb)) = (built_box_bounds(a), built_box_bounds(b)) else { return false };
+    let max_abs = |v: Vec3| v.x.abs().max(v.y.abs()).max(v.z.abs());
+    let coord = [ba.min, ba.max, bb.min, bb.max].into_iter().map(max_abs).fold(0.0_f64, f64::max);
+    // Keep enough clearance for the old sampler's 3x chord tolerance on
+    // both sides, and for floating-point differences after translation.
+    let size = a.size().max(b.size()).max(ba.diagonal()).max(bb.diagonal());
+    let margin = (size * 5e-3).max(1e-6) + 64.0 * f64::EPSILON * coord;
+    [(ba.min.x, ba.max.x, bb.min.x, bb.max.x), (ba.min.y, ba.max.y, bb.min.y, bb.max.y), (ba.min.z, ba.max.z, bb.min.z, bb.max.z)]
+        .into_iter()
+        .any(|(amin, amax, bmin, bmax)| bmin - amax > margin || amin - bmax > margin)
+}
+
 fn boolean_whole(a: &Body, b: &Body, op: BoolOp) -> Result<Option<Body>> {
     boolean_whole_with_refinement(a, b, op, false)
 }
@@ -1000,6 +1111,9 @@ where
     b.require_brep("a boolean")?;
     let size = a.size().max(b.size());
     let counts = record::counts(&[a, b]);
+    if matches!(op, BoolOp::Cut | BoolOp::Intersect) && built_boxes_clearly_apart(a, b) {
+        return Ok(if op == BoolOp::Cut { Some(recorded::operand(a, 0, &counts)) } else { None });
+    }
     // The checks mesh both bodies; where they meet in a region much thinner than they are (a
     // thin part trimmed by a long one), a step from their size would facet the small faces
     // there coarsely enough to fail the membership test on a correct result. The meshes are
@@ -1014,6 +1128,13 @@ where
     // be worth asking first - parts that stay apart are settled far more cheaply by the shell
     // join the sampled shortcut does. A pair the route cannot answer still takes the path below,
     // unchanged.
+    if op == BoolOp::Intersect
+        && let Some(body) = crate::prism::certified_far_corner_intersection(a, b, size)
+    {
+        // This narrow route has already checked the native shell, two-operand
+        // lineage and stable signed volume against its analytic section.
+        return Ok(Some(body));
+    }
     let early_prism = matches!(op, BoolOp::Cut | BoolOp::Intersect);
     let prism = early_prism.then(|| prism_result(a, b, op, size, &counts, crate::prism::prism_boolean)).flatten();
     if let Some(Ok(Some(body))) = &prism {
@@ -2500,5 +2621,71 @@ mod shortcut_tests {
             let counts = record::counts(&[&a, b]);
             assert!(trivial(&a, b, op, &ma, &b.tessellate(0.001).unwrap(), &counts, 0.003).is_some_and(|(_, sure)| sure), "{op:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod certified_disjoint_boxes {
+    use super::*;
+    #[test]
+    fn certified_box_gap_accounts_for_large_coordinate_roundoff() {
+        let pair = |x: f64, gap: f64| {
+            let box_at = |start| {
+                let p = Vec3::new(start, 0., 0.);
+                crate::box_solid(p, p + Vec3::new(10., 10., 10.)).unwrap()
+            };
+            (box_at(x), box_at(x + 10. + gap))
+        };
+        let origin = pair(0., 3. / 32.);
+        let far = pair(2_f64.powi(40), 3. / 32.);
+        let far_clear = pair(2_f64.powi(40), 1. / 8.);
+        for ((a, b), expected) in [(origin, true), (far, false), (far_clear, true)] {
+            assert!(built_box_bounds(&a).is_some() && built_box_bounds(&b).is_some());
+            assert_eq!(built_boxes_clearly_apart(&a, &b), expected);
+            assert_eq!(built_boxes_clearly_apart(&b, &a), expected);
+        }
+    }
+
+    #[test]
+    fn only_live_closed_rectangles_with_clear_gap_are_admitted() {
+        let box_at = |o: Vec3| crate::box_solid(o, o + Vec3::new(10., 10., 10.)).unwrap();
+        let a = box_at(Vec3::ZERO);
+        assert!(built_box_bounds(&a).is_some());
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            assert!(built_boxes_clearly_apart(&a, &box_at(axis * 12.)));
+            assert!(!built_boxes_clearly_apart(&a, &box_at(axis * 10.)));
+            assert!(!built_boxes_clearly_apart(&a, &box_at(axis * 10.000001)));
+            assert!(!built_boxes_clearly_apart(&a, &box_at(axis * 9.)));
+        }
+        let tol_marked = box_at(Vec3::X * 12.).with_boundary_tol(Some(0.001));
+        assert!(built_box_bounds(&tol_marked).is_none());
+    }
+
+    #[test]
+    fn closed_incidence_without_outward_trim_winding_is_not_a_fast_box() {
+        let native = |b: &Body| crate::decode_native_body(&crate::encode_native_body(b).unwrap()).unwrap();
+        let original = crate::box_solid(Vec3::new(100000., -100000., 80000.), Vec3::new(100010., -99980., 80030.)).unwrap();
+        let placed = transform_matrix(&original, [[0., 2., 0., 0.], [1., 0., 0., 0.], [0., 0., 0.5, 0.], [300000., -300000., 100., 1.]]).unwrap();
+        let good = native(&original);
+        let reflected = native(&placed);
+        let shell: mt::Shell = good
+            .solid
+            .face_iter()
+            .map(|face| {
+                let mut f = mt::Face::new_unchecked(face.absolute_boundaries().iter().map(|w| w.inverse()).collect(), face.surface());
+                if !face.orientation() {
+                    f.invert();
+                }
+                f
+            })
+            .collect();
+        let mut mutant = good.clone();
+        mutant.solid = std::sync::Arc::new(mt::Solid::new_unchecked(vec![shell]));
+        let wrong = native(&mutant);
+        assert!(built_box_bounds(&good).is_some());
+        assert!(built_box_bounds(&reflected).is_some());
+        assert_eq!(wrong.face_sources(), good.face_sources());
+        assert_eq!(wrong.solid.boundaries()[0].shell_condition(), truck_topology::shell::ShellCondition::Closed);
+        assert!(built_box_bounds(&wrong).is_none());
     }
 }
