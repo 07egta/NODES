@@ -1321,6 +1321,7 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (NodeKind::ImportMesh, IMPORT),
+    (NodeKind::Exact3dmImport, IMPORT),
     (
         NodeKind::Catenoid,
         &[
@@ -3131,6 +3132,29 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
                 [0.36, 0.08],
             ]),
             Part::Line(&[[0.24, 0.29], [0.48, 0.44], [0.44, 0.71]]),
+        ],
+    ),
+    (
+        NodeKind::ExactTrimRegions,
+        &[
+            // A sheet split by a cut, both pieces kept, and a dot on each kept region.
+            Part::Line(&[
+                [0.12, 0.24],
+                [0.46, 0.14],
+                [0.46, 0.86],
+                [0.12, 0.76],
+                [0.12, 0.24],
+            ]),
+            Part::Line(&[
+                [0.54, 0.14],
+                [0.88, 0.24],
+                [0.88, 0.76],
+                [0.54, 0.86],
+                [0.54, 0.14],
+            ]),
+            Part::Line(&[[0.5, 0.1], [0.5, 0.9]]),
+            Part::Dot([0.3, 0.5]),
+            Part::Dot([0.7, 0.5]),
         ],
     ),
     (
