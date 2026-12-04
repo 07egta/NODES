@@ -1024,6 +1024,8 @@ pub enum NodeKind {
     SurfaceTranspose,
     // Trim by another B-rep's face (extended surface), appended.
     ExactTrimByFace,
+    // Hollow a solid while opening several faces, appended.
+    ExactShellMulti,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1874,6 +1876,7 @@ impl NodeKind {
             Self::CurveTorsion,
             Self::SurfaceTranspose,
             Self::ExactTrimByFace,
+            Self::ExactShellMulti,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {

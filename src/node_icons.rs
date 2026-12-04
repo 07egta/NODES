@@ -3092,6 +3092,26 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Dot([0.69, 0.45]),
         ],
     ),
+    (
+        NodeKind::ExactShellMulti,
+        &[
+            // A hollow box seen in section: the outer wall and the inner cavity.
+            Part::Line(&[
+                [0.14, 0.14],
+                [0.86, 0.14],
+                [0.86, 0.86],
+                [0.14, 0.86],
+                [0.14, 0.14],
+            ]),
+            Part::Line(&[
+                [0.32, 0.32],
+                [0.68, 0.32],
+                [0.68, 0.68],
+                [0.32, 0.68],
+                [0.32, 0.32],
+            ]),
+        ],
+    ),
 ];
 
 /// Draws the icon of `kind` into `rect`. `category` picks the fallback when the kind has no icon.
