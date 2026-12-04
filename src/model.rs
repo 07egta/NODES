@@ -1030,6 +1030,8 @@ pub enum NodeKind {
     ExactMutualTrim,
     // Woven ribbon surfaces (Loom), appended.
     Weave,
+    // Planar B-rep import from Rhino `.3dm`, appended.
+    Exact3dmImport,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1883,6 +1885,7 @@ impl NodeKind {
             Self::ExactShellMulti,
             Self::ExactMutualTrim,
             Self::Weave,
+            Self::Exact3dmImport,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {

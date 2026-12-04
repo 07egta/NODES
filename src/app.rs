@@ -963,12 +963,12 @@ impl NodesApp {
                             Err(e) => self.notify(e, true),
                         }
                     }
-                    FileTask::ImportMesh | FileTask::ImportStep => {
+                    FileTask::ImportMesh | FileTask::ImportStep | FileTask::Import3dmBrep => {
                         let target = self.import_target.take();
-                        let kind = if task == FileTask::ImportStep {
-                            NodeKind::ExactStepImport
-                        } else {
-                            NodeKind::ImportMesh
+                        let kind = match task {
+                            FileTask::ImportStep => NodeKind::ExactStepImport,
+                            FileTask::Import3dmBrep => NodeKind::Exact3dmImport,
+                            _ => NodeKind::ImportMesh,
                         };
                         self.set_import_file(&path, kind, target, None);
                     }
@@ -2627,16 +2627,19 @@ impl NodesApp {
             });
     }
     fn import_panel(&mut self, ui: &mut egui::Ui, node: &Node) {
-        let (task, hint) = if node.kind == NodeKind::ExactStepImport {
-            (
+        let (task, hint) = match node.kind {
+            NodeKind::ExactStepImport => (
                 FileTask::ImportStep,
                 ".step または .stp ファイルを選んでください",
-            )
-        } else {
-            (
+            ),
+            NodeKind::Exact3dmImport => (
+                FileTask::Import3dmBrep,
+                ".3dm ファイルの平面 B-rep（立体またはシート）を選びます。曲面・NURBS と複数シェルは読み込めません",
+            ),
+            _ => (
                 FileTask::ImportMesh,
                 "STL・OBJ・3MF（単純なメッシュのみ）・3DM のメッシュを選びます。ウィンドウへのドラッグでも読み込めます",
-            )
+            ),
         };
         let file = node.script.as_str();
         ui.add_space(6.);
@@ -3086,7 +3089,10 @@ impl NodesApp {
         {
             crate::math_mapper_ui::show(ui, n);
         }
-        if matches!(node.kind, NodeKind::ImportMesh | NodeKind::ExactStepImport) {
+        if matches!(
+            node.kind,
+            NodeKind::ImportMesh | NodeKind::ExactStepImport | NodeKind::Exact3dmImport
+        ) {
             self.import_panel(ui, &node);
         }
         if node.kind == NodeKind::ExactSketch {

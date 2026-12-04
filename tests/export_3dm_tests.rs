@@ -1,14 +1,22 @@
 //! Public round-trip checks for the Rhino `.3dm` mesh and planar B-rep export path.
 use cadmpeg_codec_rhino::RhinoCodec;
+use cadmpeg_ir::codec::write::target::TargetRequest;
+use cadmpeg_ir::codec::write::{EncodeInput, Encoder};
 use cadmpeg_ir::codec::{Codec, DecodeOptions};
 use cadmpeg_ir::document::Model;
+use cadmpeg_ir::features::FinitePoint3;
+use cadmpeg_ir::geometry::nurbs::{NurbsPoleGrid, NurbsSurface, NurbsSurfaceAxis};
+use cadmpeg_ir::geometry::{SolvedSurfaceGeometry, SurfaceGeometry};
+use cadmpeg_ir::math::Point3;
 use cadmpeg_ir::topology::{BodyKind, Sense};
+use nodes::engine::Evaluator;
 use nodes::export_3dm::{
     breps_from_trees, encode_meshes, encode_scene, meshes_from_trees, write_meshes, write_scene,
 };
-use nodes::import::parse_3dm;
+use nodes::import::{parse_3dm, parse_3dm_breps};
 use nodes::kernel_bridge::BrepValue;
-use nodes::model::{Mesh, Tree, Value};
+use nodes::model::{Graph, Mesh, NodeKind, Tree, Value};
+use nodes::persistence::{self, Project};
 use solidcraft_geom::{Plane, Seg2, Vec2, Vec3};
 use std::fs;
 use std::io::Cursor;
@@ -282,6 +290,239 @@ fn tree_collects_breps_without_their_preview_meshes() {
     let tree = Tree::single(Value::Brep(box_brep()));
     assert!(meshes_from_trees(std::slice::from_ref(&tree)).is_empty());
     assert_eq!(breps_from_trees(std::slice::from_ref(&tree)).len(), 1);
+}
+
+#[test]
+fn planar_box_brep_imports_as_one_closed_body_with_volume_6000() {
+    let (bytes, _) = encode_scene(&[], &[box_brep()]).expect("box B-rep encodes");
+    let imported = parse_3dm_breps(&bytes, &|| false).expect("planar B-rep imports");
+    assert_eq!(imported.len(), 1);
+    assert_eq!(imported[0].face_count(), 6);
+    assert!(imported[0].is_closed());
+    let volume = imported[0].volume().expect("closed volume");
+    assert!((volume - 6000.0).abs() < 1e-6, "volume {volume}");
+}
+
+#[test]
+fn planar_sheet_brep_imports_as_an_open_sheet() {
+    let (bytes, _) = encode_scene(&[], &[sheet_brep()]).expect("sheet B-rep encodes");
+    let imported = parse_3dm_breps(&bytes, &|| false).expect("planar sheet imports");
+    assert_eq!(imported.len(), 1);
+    assert_eq!(imported[0].face_count(), 4);
+    assert!(!imported[0].is_closed());
+    assert!(imported[0].volume().is_none());
+}
+
+#[test]
+fn a_mesh_only_3dm_is_refused_by_the_brep_reader_with_a_japanese_error() {
+    let (bytes, _) = encode_meshes(&[cube()]).expect("mesh encodes");
+    let error = parse_3dm_breps(&bytes, &|| false).expect_err("mesh-only archive is refused");
+    assert!(error.contains("メッシュのみ"), "{error}");
+    assert!(error.contains("B-rep"), "{error}");
+}
+
+#[test]
+fn a_nurbs_brep_is_refused_with_a_japanese_warning_without_meshing() {
+    let (bytes, _) = encode_scene(&[], &[box_brep()]).expect("box B-rep encodes");
+    let decoded = RhinoCodec
+        .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
+        .expect("archive decodes");
+    let (mut ir, _, _) = decoded.into_parts();
+    let index = ir
+        .model
+        .surfaces
+        .iter()
+        .position(|surface| {
+            matches!(
+                surface.geometry,
+                SurfaceGeometry::Solved(SolvedSurfaceGeometry::Plane(_))
+            )
+        })
+        .expect("a plane");
+    let SurfaceGeometry::Solved(SolvedSurfaceGeometry::Plane(plane)) =
+        &ir.model.surfaces[index].geometry
+    else {
+        panic!("a plane");
+    };
+    let origin = plane.origin().get();
+    let normal = *plane.frame().axis().as_raw();
+    let u_axis = *plane.frame().reference().as_raw();
+    let v_axis = cadmpeg_ir::math::Vector3::new(
+        normal.y * u_axis.z - normal.z * u_axis.y,
+        normal.z * u_axis.x - normal.x * u_axis.z,
+        normal.x * u_axis.y - normal.y * u_axis.x,
+    );
+    let mut limits = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+    for point in &ir.model.points {
+        let point = point.position().get();
+        let delta = [point.x - origin.x, point.y - origin.y, point.z - origin.z];
+        for (axis, direction) in [(0, u_axis), (1, v_axis)] {
+            let value = delta[0] * direction.x + delta[1] * direction.y + delta[2] * direction.z;
+            limits[axis][0] = limits[axis][0].min(value);
+            limits[axis][1] = limits[axis][1].max(value);
+        }
+    }
+    let at = |u: f64, v: f64| {
+        Point3::new(
+            origin.x + u * u_axis.x + v * v_axis.x,
+            origin.y + u * u_axis.y + v * v_axis.y,
+            origin.z + u * u_axis.z + v * v_axis.z,
+        )
+    };
+    let (u0, u1) = (limits[0][0], limits[0][1]);
+    let (v0, v1) = (limits[1][0], limits[1][1]);
+    let grid = NurbsPoleGrid::Polynomial {
+        rows: vec![
+            vec![
+                FinitePoint3::new(at(u0, v0)).expect("finite"),
+                FinitePoint3::new(at(u0, v1)).expect("finite"),
+            ],
+            vec![
+                FinitePoint3::new(at(u1, v0)).expect("finite"),
+                FinitePoint3::new(at(u1, v1)).expect("finite"),
+            ],
+        ],
+    };
+    let nurbs = NurbsSurface::new(
+        NurbsSurfaceAxis::new(1, vec![u0, u0, u1, u1], false),
+        NurbsSurfaceAxis::new(1, vec![v0, v0, v1, v1], false),
+        grid,
+        false,
+    )
+    .expect("NURBS plane patch");
+    ir.model.surfaces[index].geometry =
+        SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(nurbs));
+    // The decoded archive keeps source-object associations that the writer will not copy.
+    for curve in &mut ir.model.curves {
+        curve.source_object = None;
+    }
+    for surface in &mut ir.model.surfaces {
+        surface.source_object = None;
+    }
+    let plan = RhinoCodec
+        .plan(
+            EncodeInput::new(&ir, None),
+            TargetRequest::Explicit("rhino:archive-70"),
+        )
+        .expect("write plan");
+    let mut encoded = Vec::new();
+    plan.write_to(&mut encoded).expect("NURBS B-rep encodes");
+
+    let error = parse_3dm_breps(&encoded, &|| false).expect_err("a NURBS face is refused");
+    assert!(error.contains("平面でない面"), "{error}");
+    assert!(error.contains("メッシュには変換しません"), "{error}");
+}
+
+#[test]
+fn the_3dm_brep_import_node_is_registered_as_a_brep_file_reader() {
+    use nodes::model::DataType;
+    let spec = NodeKind::Exact3dmImport.spec();
+    assert_eq!(spec.label, "3DM B-rep 読み込み");
+    assert_eq!(spec.output, DataType::Brep);
+    assert!(spec.inputs.is_empty());
+    assert!(NodeKind::all().contains(&NodeKind::Exact3dmImport));
+    assert!(nodes::nurbs_nodes::KINDS.contains(&NodeKind::Exact3dmImport));
+    assert!(!nodes::graph_api::permitted(NodeKind::Exact3dmImport));
+}
+
+#[test]
+fn the_3dm_brep_import_node_saves_reloads_and_evaluates() {
+    let directory = TempDir::new();
+    let archive = directory.file("box.3dm");
+    write_scene(&archive, &[], &[box_brep()]).expect("box B-rep writes");
+
+    let mut graph = Graph::default();
+    let id = graph.add(NodeKind::Exact3dmImport, [0., 0.]).expect("node");
+    graph.node_mut(id).expect("node").script = archive.to_str().expect("path").to_owned();
+
+    let evaluation = Evaluator::default().evaluate(&graph, &|| false);
+    let tree = evaluation.outputs[&id].as_ref().expect("node evaluates");
+    let values = &tree.branches[&vec![0]];
+    let [Value::Brep(brep)] = values.as_slice() else {
+        panic!("expected one B-rep, got {values:?}");
+    };
+    assert_eq!(brep.face_count(), 6);
+    assert!(brep.is_closed());
+
+    let project_path = directory.file("box.morph");
+    persistence::save(&project_path, &Project::new("3DM B-rep", graph)).expect("project saves");
+    let loaded = persistence::load(&project_path).expect("project loads");
+    let node = loaded.graph.node(id).expect("import node reloads");
+    assert_eq!(node.kind, NodeKind::Exact3dmImport);
+    assert_eq!(node.script, archive.to_str().expect("path"));
+    let evaluation = Evaluator::default().evaluate(&loaded.graph, &|| false);
+    assert!(evaluation.outputs[&id].is_ok());
+}
+
+#[test]
+fn a_mesh_only_3dm_is_a_japanese_error_on_the_node() {
+    let directory = TempDir::new();
+    let archive = directory.file("mesh.3dm");
+    write_meshes(&archive, &[cube()]).expect("mesh writes");
+    let mut graph = Graph::default();
+    let id = graph.add(NodeKind::Exact3dmImport, [0., 0.]).expect("node");
+    graph.node_mut(id).expect("node").script = archive.to_str().expect("path").to_owned();
+    let evaluation = Evaluator::default().evaluate(&graph, &|| false);
+    let error = evaluation.outputs[&id]
+        .as_ref()
+        .expect_err("a mesh-only file has no B-rep");
+    assert!(error.contains("メッシュのみ"), "{error}");
+}
+
+#[test]
+fn the_planar_body_builder_rebuilds_the_exported_box() {
+    let source =
+        solidcraft_kernel::box_solid(Vec3::ZERO, Vec3::new(10.0, 20.0, 30.0)).expect("box");
+    let shells = source.export_planar_shells().expect("planar shell");
+    let [shell] = shells.as_slice() else {
+        panic!("one shell");
+    };
+    let input = solidcraft_kernel::PlanarBodyInput {
+        vertices: shell
+            .vertices
+            .iter()
+            .map(|vertex| vertex.position)
+            .collect(),
+        edges: shell
+            .edges
+            .iter()
+            .map(|edge| solidcraft_kernel::PlanarBodyEdge {
+                start: edge.start,
+                end: edge.end,
+            })
+            .collect(),
+        faces: shell
+            .faces
+            .iter()
+            .map(|face| solidcraft_kernel::PlanarBodyFace {
+                origin: face.plane.origin,
+                normal: face.plane.normal,
+                loops: face
+                    .loops
+                    .iter()
+                    .map(|loop_| {
+                        loop_
+                            .coedges
+                            .iter()
+                            .map(|coedge| solidcraft_kernel::PlanarBodyCoedge {
+                                edge: coedge.edge,
+                                forward: coedge.forward,
+                            })
+                            .collect()
+                    })
+                    .collect(),
+            })
+            .collect(),
+        closed: shell.closed,
+    };
+    let body = input.into_body().expect("planar box");
+    assert_eq!(body.face_count(), 6);
+    assert_eq!(body.edge_count(), 12);
+    assert_eq!(body.vertex_count(), 8);
+    let volume = solidcraft_kernel::measure_mass(&body)
+        .expect("volume")
+        .volume;
+    assert!((volume - 6000.0).abs() < 1e-6, "volume {volume}");
 }
 
 #[test]

@@ -639,6 +639,12 @@ pub(crate) fn evaluate_node(
     if node.kind == NodeKind::ExactStepImport {
         return checked_tree(crate::nurbs_nodes::read_step(&node.script, cancel)?, cancel);
     }
+    if node.kind == NodeKind::Exact3dmImport {
+        return checked_tree(
+            crate::nurbs_nodes::read_3dm_breps(&node.script, cancel)?,
+            cancel,
+        );
+    }
     if node.kind == NodeKind::ExactStepExport {
         let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
         let bytes = crate::nurbs_nodes::step_text(&inputs, cancel)?.len();
@@ -1531,10 +1537,10 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         }
         MeshConstruct | Loft | Merge | Flatten | Graft | Output | Reroute | Script | Cluster
         | ListItem | ListLength | ReverseList | SortList | CullPattern | ShiftList | ConcatList
-        | SubList | Bounds | Remap | Expression | GraphProfile | ImportMesh | SimplifyTree
-        | TrimTree | PruneTree | MergeTree | EntwineTree | FlipMatrix | UnflattenTree
-        | PathMapper | PartitionList | TreeBranch | TreeItem | TreeStatistics | CullNth
-        | CullIndex | DuplicateData | RepeatData | MassAddition | MassMultiplication
+        | SubList | Bounds | Remap | Expression | GraphProfile | ImportMesh | Exact3dmImport
+        | SimplifyTree | TrimTree | PruneTree | MergeTree | EntwineTree | FlipMatrix
+        | UnflattenTree | PathMapper | PartitionList | TreeBranch | TreeItem | TreeStatistics
+        | CullNth | CullIndex | DuplicateData | RepeatData | MassAddition | MassMultiplication
         | ReplaceItems | InsertItems | MemberIndex | RandomReduce | Jitter => {
             Err("このノードはリスト評価が必要です。".into())
         }
