@@ -2,6 +2,7 @@ use crate::file_picker::{FilePicker, FileTask, PickerEvent};
 use crate::stl_export_ui::{self, StlExportUi, StlSources, UiRequest};
 use crate::{
     canvas::{CoordinateIntent, GraphCanvas},
+    control_panel::ControlPanelWindow,
     data_view,
     diagnostics_ui::DiagnosticsWindow,
     gcode_ui::GcodeDialog,
@@ -296,6 +297,7 @@ pub struct NodesApp {
     preview_cache: Option<PreviewCache>,
     diagnostics: Option<DiagnosticReport>,
     diagnostics_window: DiagnosticsWindow,
+    control_panel: ControlPanelWindow,
     revision: u64,
     result_revision: u64,
     in_flight: Option<u64>,
@@ -476,6 +478,7 @@ impl NodesApp {
             preview_cache: None,
             diagnostics: None,
             diagnostics_window: DiagnosticsWindow::default(),
+            control_panel: ControlPanelWindow::default(),
             revision: 0,
             result_revision: u64::MAX,
             in_flight: None,
@@ -2097,6 +2100,10 @@ impl NodesApp {
                                     self.workspace_mode != WorkspaceMode::Presentation;
                                 ui.close();
                             }
+                            if ui.button("操作盤").clicked() {
+                                self.control_panel.open = true;
+                                ui.close();
+                            }
                             if ui.button("診断と処理時間").clicked() {
                                 self.diagnostics_window.open = true;
                                 ui.close();
@@ -2704,6 +2711,21 @@ impl NodesApp {
                     });
             }
         }
+        if node.kind == NodeKind::Number {
+            let mut marked = self.project.is_control(id);
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut marked, "操作盤に出す")
+                    .on_hover_text("よく使う数値を「表示 → 操作盤」にまとめます")
+                    .changed()
+                {
+                    self.project.toggle_control(id);
+                }
+                if marked && ui.small_button("操作盤を開く").clicked() {
+                    self.control_panel.open = true;
+                }
+            });
+        }
         if let Some(timing) = self
             .evaluation
             .as_ref()
@@ -2802,8 +2824,10 @@ impl NodesApp {
                                 disconnect = Some(input.key);
                             }
                         } else if let (Some(default), false) = (input.default, needs_link) {
+                            let control = inspector_numeric_spec(&self.project.graph, &node, input);
+                            let edit_spec = control.as_ref().unwrap_or(input);
                             if let Some(n) = self.project.graph.node_mut(id) {
-                                inspector_numeric_parameter(ui, n, input, default);
+                                inspector_numeric_parameter(ui, n, edit_spec, default);
                             }
                         } else if optional {
                             ui.label(theme::small("つながなくても動きます（任意）"));
@@ -4216,6 +4240,7 @@ impl eframe::App for NodesApp {
             self.focus_mode = false;
             self.show_workspace = true;
         }
+        self.control_panel.show(ctx, &mut self.project);
         self.confirm_dialog(ctx);
         let showing_recovery = !self.recovery.is_empty();
         self.recovery_dialog(ctx);
@@ -4680,7 +4705,10 @@ impl EditTracker {
 }
 
 fn document_changed(a: &Project, b: &Project) -> bool {
-    a.name != b.name || a.graph != b.graph || !persistence::same_parameter_bits(&a.graph, &b.graph)
+    a.name != b.name
+        || a.graph != b.graph
+        || a.controls != b.controls
+        || !persistence::same_parameter_bits(&a.graph, &b.graph)
 }
 fn same_calculation(a: &Graph, b: &Graph) -> bool {
     a.nodes.len() == b.nodes.len()
@@ -5006,6 +5034,14 @@ fn recovery_path() -> Option<PathBuf> {
             .map(|p| p.join("morphlet/recovery.morph"))
     }
 }
+/// A Number's own value row inherits the agreed numeric contract of its
+/// downstream inputs. Every other row keeps its declared metadata.
+fn inspector_numeric_spec(graph: &Graph, node: &Node, input: &InputSpec) -> Option<InputSpec> {
+    (node.kind == NodeKind::Number && input.key == "value")
+        .then(|| graph.number_control_spec(node.id))
+        .flatten()
+}
+
 // Reading a parameter must not quantize it or change a loaded document. The
 // metadata step is interaction speed, not an origin-offset grid of valid values.
 /// A bulk edit is available only for a real, unconnected numeric parameter
@@ -5015,10 +5051,11 @@ fn inspector_numeric_parameter(
     node: &mut Node,
     input: &InputSpec,
     default: f64,
-) {
+) -> egui::Response {
     let mut value = node.params.get(input.key).copied().unwrap_or(default);
     let before = value.to_bits();
-    parameter_editor(ui, &mut value, input).on_hover_text("数式入力: pi/4, 20*3, sin(30deg)");
+    let response =
+        parameter_editor(ui, &mut value, input).on_hover_text("数式入力: pi/4, 20*3, sin(30deg)");
     if ui.small_button("↺").on_hover_text("既定値に戻す").clicked() {
         // Inherit the metadata default again, including when the explicit
         // override already had the same numeric value.
@@ -5026,6 +5063,7 @@ fn inspector_numeric_parameter(
     } else if value.to_bits() != before {
         node.params.insert(input.key.into(), value);
     }
+    response
 }
 
 fn batch_parameter_state(

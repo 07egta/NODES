@@ -3077,6 +3077,62 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Dot([0.5, 0.66]),
         ],
     ),
+    (
+        NodeKind::ExactTrimByFace,
+        &[
+            // A sheet, a cut across it, and the point that picks the kept side.
+            Part::Line(&[
+                [0.12, 0.28],
+                [0.72, 0.12],
+                [0.88, 0.62],
+                [0.28, 0.78],
+                [0.12, 0.28],
+            ]),
+            Part::Line(&[[0.42, 0.14], [0.56, 0.76]]),
+            Part::Dot([0.69, 0.45]),
+        ],
+    ),
+    (
+        NodeKind::ExactShellMulti,
+        &[
+            // A hollow box seen in section: the outer wall and the inner cavity.
+            Part::Line(&[
+                [0.14, 0.14],
+                [0.86, 0.14],
+                [0.86, 0.86],
+                [0.14, 0.86],
+                [0.14, 0.14],
+            ]),
+            Part::Line(&[
+                [0.32, 0.32],
+                [0.68, 0.32],
+                [0.68, 0.68],
+                [0.32, 0.68],
+                [0.32, 0.32],
+            ]),
+        ],
+    ),
+    (
+        NodeKind::ExactMutualTrim,
+        &[
+            // Two sheets crossing at a right angle, with the cut line where they meet.
+            Part::Line(&[
+                [0.08, 0.36],
+                [0.5, 0.18],
+                [0.92, 0.36],
+                [0.5, 0.54],
+                [0.08, 0.36],
+            ]),
+            Part::Line(&[
+                [0.36, 0.08],
+                [0.52, 0.5],
+                [0.36, 0.92],
+                [0.2, 0.5],
+                [0.36, 0.08],
+            ]),
+            Part::Line(&[[0.24, 0.29], [0.48, 0.44], [0.44, 0.71]]),
+        ],
+    ),
 ];
 
 /// Draws the icon of `kind` into `rect`. `category` picks the fallback when the kind has no icon.
