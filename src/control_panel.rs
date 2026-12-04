@@ -17,14 +17,13 @@ pub struct ControlPanelWindow {
     pub open: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct ControlRow {
     pub id: NodeId,
     pub name: String,
     pub value: f64,
-    pub min: f64,
-    pub max: f64,
-    pub integer: bool,
+    /// The Number's downstream contract when one exists, otherwise its own spec.
+    pub spec: InputSpec,
 }
 
 /// The Number node's own `value` input supplies the display and editing range.
@@ -70,9 +69,7 @@ pub(crate) fn control_rows(project: &Project) -> Vec<ControlRow> {
                 .get("value")
                 .copied()
                 .unwrap_or_else(|| spec.default.unwrap_or(1.0)),
-            min: spec.min,
-            max: spec.max,
-            integer: spec.integer,
+            spec,
         });
     }
     rows
@@ -92,9 +89,9 @@ pub(crate) fn display_name(name: &str, id: NodeId) -> String {
 pub(crate) fn range_text(row: &ControlRow) -> String {
     format!(
         "範囲 {} 〜 {}（{}）",
-        row.min,
-        row.max,
-        if row.integer { "整数" } else { "小数" }
+        row.spec.min,
+        row.spec.max,
+        if row.spec.integer { "整数" } else { "小数" }
     )
 }
 
@@ -191,7 +188,7 @@ impl ControlPanelWindow {
                         ui.horizontal(|ui| {
                             let mut value = row.value;
                             let before = value.to_bits();
-                            let response = app::parameter_editor(ui, &mut value, number_spec());
+                            let response = app::parameter_editor(ui, &mut value, &row.spec);
                             if response.changed() || value.to_bits() != before {
                                 set_control_value(project, row.id, value);
                             }
@@ -271,8 +268,9 @@ mod tests {
 
         let rows = control_rows(&project);
         assert_eq!(rows.len(), 1);
-        assert_eq!((rows[0].min, rows[0].max), (0.05, 0.8));
-        assert!(!rows[0].integer);
+        assert_eq!((rows[0].spec.min, rows[0].spec.max), (0.05, 0.8));
+        assert_eq!(rows[0].spec.step, 0.01);
+        assert!(!rows[0].spec.integer);
 
         assert!(set_control_value(&mut project, number, 102.7));
         let node = project.graph.node(number).unwrap();
