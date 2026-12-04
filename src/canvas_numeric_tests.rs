@@ -528,9 +528,11 @@ fn canvas_numeric_edits_follow_the_downstream_contract() {
     let mut test = CanvasTest::new(graph, 1.);
     test.focus_number(number, 0);
     test.enter("102.7");
-    assert_eq!(
-        test.project.graph.node(number).unwrap().params["value"],
-        0.8
+    let params = &test.project.graph.node(number).unwrap().params;
+    assert_eq!(params["value"], 0.8);
+    assert!(
+        !params.contains_key("wall"),
+        "the canvas must keep writing Number's own value key"
     );
 
     // Integer contracts round direct entry as well as clamping it.

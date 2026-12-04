@@ -124,6 +124,72 @@ fn type_value(editor: Editor, spec: &InputSpec, initial: f64, text: &str) -> f64
     value
 }
 
+/// Drive the real inspector row so its storage key is exercised, not only the
+/// numeric widget.
+fn edit_inspector_parameter(
+    node: &mut nodes::model::Node,
+    spec: &InputSpec,
+    default: f64,
+    text: &str,
+) {
+    let context = egui::Context::default();
+    let mut frame = |events| {
+        let mut response = None;
+        let _ = context.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700., 450.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |context| {
+                egui::CentralPanel::default().show(context, |ui| {
+                    ui.spacing_mut().slider_width = 120.;
+                    ui.spacing_mut().item_spacing.x = 8.;
+                    response = Some(super::inspector_numeric_parameter(ui, node, spec, default));
+                });
+            },
+        );
+        response.expect("the inspector numeric row was rendered")
+    };
+    let response = frame(vec![]);
+    let position = egui::pos2(response.rect.left() + 133.0, response.rect.center().y);
+    assert!(response.rect.contains(position));
+    for pressed in [true, false] {
+        frame(vec![
+            egui::Event::PointerMoved(position),
+            egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+    }
+    frame(vec![]);
+    assert!(context.wants_keyboard_input(), "the row did not gain focus");
+    let select_all = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..Default::default()
+    };
+    frame(vec![
+        key(egui::Key::A, true, select_all),
+        key(egui::Key::A, false, select_all),
+        egui::Event::Text(text.into()),
+    ]);
+    for pressed in [true, false] {
+        frame(vec![key(egui::Key::Enter, pressed, egui::Modifiers::NONE)]);
+    }
+    frame(vec![]);
+    assert!(
+        !context.wants_keyboard_input(),
+        "Enter did not end text editing"
+    );
+}
+
 fn reset_inspector_parameter(node: &mut nodes::model::Node, input: &InputSpec) {
     let ctx = egui::Context::default();
     let mut frame = |events| {
@@ -403,6 +469,8 @@ fn inspector_number_row_follows_an_unambiguous_downstream_contract() {
     let input = &NodeKind::Number.spec().inputs[0];
     let spec = super::inspector_numeric_spec(&graph, graph.node(number).unwrap(), input)
         .expect("one numeric consumer defines the editing contract");
+    assert_eq!(spec.key, "value");
+    assert_eq!(spec.default, input.default);
     assert_eq!(
         (spec.min, spec.max, spec.step, spec.integer),
         (0.05, 0.8, 0.01, false)
@@ -416,6 +484,26 @@ fn inspector_number_row_follows_an_unambiguous_downstream_contract() {
         assert_eq!(loaded.to_bits(), 1.0_f64.to_bits());
     }
     assert_eq!(type_value(Editor::Inspector, &spec, 0.22, "102.7"), 0.8);
+}
+
+#[test]
+fn inspector_number_row_stores_edits_under_its_own_value_key() {
+    let mut graph = nodes::model::Graph::default();
+    let number = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let shell = graph.add(NodeKind::BioCoiledShell, [260., 0.]).unwrap();
+    graph.connect(number, shell, "wall").unwrap();
+    let input = &NodeKind::Number.spec().inputs[0];
+    let spec = super::inspector_numeric_spec(&graph, graph.node(number).unwrap(), input)
+        .expect("one numeric consumer defines the editing contract");
+    assert_eq!(spec.key, "value");
+    let mut node = graph.node(number).unwrap().clone();
+    node.params.insert("value".into(), 0.22);
+    edit_inspector_parameter(&mut node, &spec, input.default.unwrap(), "102.7");
+    assert_eq!(node.params.get("value"), Some(&0.8));
+    assert!(
+        !node.params.contains_key("wall"),
+        "the downstream key must not leak into the Number's params"
+    );
 }
 
 #[test]

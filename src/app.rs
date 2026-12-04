@@ -4929,10 +4929,11 @@ fn inspector_numeric_parameter(
     node: &mut Node,
     input: &InputSpec,
     default: f64,
-) {
+) -> egui::Response {
     let mut value = node.params.get(input.key).copied().unwrap_or(default);
     let before = value.to_bits();
-    parameter_editor(ui, &mut value, input).on_hover_text("数式入力: pi/4, 20*3, sin(30deg)");
+    let response =
+        parameter_editor(ui, &mut value, input).on_hover_text("数式入力: pi/4, 20*3, sin(30deg)");
     if ui.small_button("↺").on_hover_text("既定値に戻す").clicked() {
         // Inherit the metadata default again, including when the explicit
         // override already had the same numeric value.
@@ -4940,6 +4941,7 @@ fn inspector_numeric_parameter(
     } else if value.to_bits() != before {
         node.params.insert(input.key.into(), value);
     }
+    response
 }
 
 fn batch_parameter_state(

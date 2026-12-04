@@ -2897,18 +2897,22 @@ impl Graph {
     ///
     /// Every wire leaving `number_id` must end at a statically defined numeric
     /// input, and all those inputs must agree on `(min, max, step, integer)`.
-    /// The agreed spec is then used for clamping and direct entry while the
-    /// Number keeps its own metadata for ports and labels. Definitions with
-    /// instance-dependent ports, ambiguous fanout and unconnected Numbers keep
-    /// the Number's generic range. This only constrains edits; loaded values
-    /// are left untouched.
+    /// The agreed `(min, max, step, integer)` is copied onto the Number's own
+    /// `value` spec, so callers keep reading and writing `params["value"]`.
+    /// Definitions with instance-dependent ports, ambiguous fanout and
+    /// unconnected Numbers keep the Number's generic range. This only
+    /// constrains edits; loaded values are left untouched.
     pub fn number_control_spec(&self, number_id: NodeId) -> Option<InputSpec> {
-        if self
-            .node(number_id)
-            .is_none_or(|node| node.kind != NodeKind::Number)
-        {
+        let number = self.node(number_id)?;
+        if number.kind != NodeKind::Number {
             return None;
         }
+        let own = number
+            .kind
+            .spec()
+            .inputs
+            .iter()
+            .find(|spec| spec.key == "value")?;
         let mut agreed: Option<InputSpec> = None;
         for node in &self.nodes {
             for (key, source) in &node.inputs {
@@ -2939,7 +2943,13 @@ impl Graph {
                 }
             }
         }
-        agreed
+        agreed.map(|contract| InputSpec {
+            min: contract.min,
+            max: contract.max,
+            step: contract.step,
+            integer: contract.integer,
+            ..*own
+        })
     }
     pub fn validate(&self) -> Result<(), String> {
         self.validate_with_cancel(&|| false)
@@ -3280,8 +3290,17 @@ mod tests {
             .iter()
             .find(|spec| spec.key == "wall")
             .unwrap();
+        let own = NodeKind::Number
+            .spec()
+            .inputs
+            .iter()
+            .find(|spec| spec.key == "value")
+            .unwrap();
         let control = g.number_control_spec(number).unwrap();
-        assert_eq!(control.key, "wall");
+        assert_eq!(control.key, "value");
+        assert_eq!(control.label, own.label);
+        assert_eq!(control.kind, own.kind);
+        assert_eq!(control.default, own.default);
         assert_eq!(
             (control.min, control.max, control.step, control.integer),
             (wall.min, wall.max, wall.step, wall.integer)
@@ -3297,7 +3316,7 @@ mod tests {
         g.connect(number, second, "wall").unwrap();
         assert_eq!(
             g.number_control_spec(number).map(|spec| spec.key),
-            Some("wall")
+            Some("value")
         );
     }
     #[test]
