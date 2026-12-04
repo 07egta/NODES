@@ -392,25 +392,24 @@ pub fn shell_faces(b: &BrepValue, thickness: f64, faces: &[usize], stop: Stop) -
         }
         seen.push(face);
     }
-    let native = kernel("面の取得", stop, || {
-        b.body().faces(tol::chord(b.body().size()))
-    })?;
-    let open_at: Vec<Vec3> = faces
-        .iter()
-        .map(|&face| {
-            native.get(face).map(|f| f.centroid).ok_or_else(|| {
-                format!(
-                    "複数面シェル: 面番号 {face} はありません（0〜{} を指定してください）。",
-                    native.len().saturating_sub(1)
-                )
-            })
-        })
-        .collect::<R<Vec<Vec3>>>()?;
+    let count = b.face_count();
+    if let Some(face) = faces.iter().copied().find(|face| *face >= count) {
+        return Err(format!(
+            "複数面シェル: 面番号 {face} はありません（0〜{} を指定してください）。",
+            count.saturating_sub(1)
+        ));
+    }
     match kernel("複数面シェル", stop, || {
-        sk::shell(b.body(), &open_at, t)
+        sk::shell_convex_by_face_indices(b.body(), faces, t)
     }) {
         Ok(body) => kb::solid_result("複数面シェル", body, stop),
         Err(e) if e == kb::STOPPED => Err(e),
+        Err(e) if e.contains("selected opening is too narrow for the requested thickness") => {
+            Err("複数面シェル: この厚みでは指定した面に開口が残りません。厚みを減らすか、開ける面を変えてください。".into())
+        }
+        Err(e) if e.contains("indexed shell did not cut the cavity") => {
+            Err("複数面シェル: 空洞を切り抜けませんでした。厚みや指定した面を確認してください。".into())
+        }
         Err(planar) => {
             // Curved solids: take the open faces away and thicken the rest inward.
             let fallback = kernel("複数面シェル（面を外す）", stop, || {

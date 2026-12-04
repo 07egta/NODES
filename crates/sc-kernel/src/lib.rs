@@ -204,7 +204,7 @@ pub use planar_body::{
     PlanarBodyInput, planar_body,
 };
 pub use polybool::{faceted_boolean, planar_boolean};
-pub use polyhedron::{HalfSpace, convex_polyhedron, draft, offset_faces, shell};
+pub use polyhedron::{HalfSpace, convex_polyhedron, draft, offset_faces, shell, shell_convex_by_face_indices};
 pub use prism::{PLANAR_FIT_TOL, extrude_planar_regions, planar_regions_boolean};
 pub use prism_measure::certified_prism_equivalent;
 pub use sew::{EdgeSpec, FaceSpec, SurfSpec, sew, sew_touching};
