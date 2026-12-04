@@ -2,6 +2,7 @@ use crate::file_picker::{FilePicker, FileTask, PickerEvent};
 use crate::stl_export_ui::{self, StlExportUi, StlSources, UiRequest};
 use crate::{
     canvas::{CoordinateIntent, GraphCanvas},
+    command_palette::{self, AppCommandContext, CommandAction, CommandPalette},
     control_panel::ControlPanelWindow,
     data_view,
     diagnostics_ui::DiagnosticsWindow,
@@ -389,6 +390,8 @@ pub struct NodesApp {
     theme_mode: theme::Mode,
     /// Node shelf: tabs, favourites, and the drag / Space state.
     shelf: node_shelf::Shelf,
+    /// Ctrl+Shift+P operation search. Separate from the Ctrl+K node search.
+    command_palette: CommandPalette,
     /// Favourites and recent nodes as last written to the settings file.
     saved_lists: (Vec<NodeKind>, Vec<NodeKind>),
     /// First-run guide (3 steps).
@@ -553,6 +556,7 @@ impl NodesApp {
             theme_mode,
             shelf: node_shelf::Shelf::new(favorites.clone(), &settings),
             saved_lists: (favorites, saved_recent),
+            command_palette: CommandPalette::default(),
             tutorial: crate::tutorial::Tutorial::first_run_from(show_tutorial, &settings),
         };
         app.canvas.hide_grid = settings.get("grid").is_some_and(|v| v == "off");
@@ -1769,7 +1773,7 @@ impl NodesApp {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
             self.open_dialog(ctx);
         }
-        // Finds nodes already in the work; Tab / Ctrl+K still add new nodes.
+        // Finds nodes already in the work; Tab / Ctrl+K add new nodes.
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
             self.find_open = true;
             self.find_focus = true;
@@ -1893,6 +1897,18 @@ impl NodesApp {
                 || ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K))
             {
                 self.open_palette(self.palette_anchor(ctx), None);
+            }
+            if command_palette::shortcut_allowed(
+                ctx.input(|i| i.focused),
+                wants,
+                self.command_palette.open,
+            ) && ctx.input_mut(|i| {
+                i.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::P,
+                )
+            }) {
+                self.command_palette.request_open();
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::PageDown)) {
                 self.select_adjacent_node(true);
@@ -3830,6 +3846,158 @@ impl NodesApp {
             }
         }
     }
+
+    fn command_context(&self) -> AppCommandContext {
+        let single = if self.canvas.selected.len() == 1 {
+            self.canvas.selected.iter().next().copied()
+        } else {
+            None
+        };
+        let step_export_ready = single.is_some_and(|id| {
+            self.project
+                .graph
+                .node(id)
+                .is_some_and(|node| node.kind == NodeKind::ExactStepExport && !node.off)
+                && !self.stale()
+                && self
+                    .evaluation
+                    .as_ref()
+                    .and_then(|evaluation| evaluation.outputs.get(&id))
+                    .is_some_and(Result::is_ok)
+        });
+        AppCommandContext {
+            can_undo: self.history.can_undo(),
+            can_redo: self.history.can_redo(),
+            has_selection: !self.canvas.selected.is_empty(),
+            stale: self.stale(),
+            step_export_ready,
+        }
+    }
+
+    fn cycle_theme(&mut self, ctx: &egui::Context) {
+        let all = theme::Mode::ALL;
+        let next = all
+            .iter()
+            .position(|mode| *mode == self.theme_mode)
+            .and_then(|index| all.get((index + 1) % all.len()))
+            .copied()
+            .unwrap_or(theme::Mode::Melt);
+        self.set_theme(next, ctx);
+    }
+
+    fn toggle_canvas_grid(&mut self) {
+        self.canvas.hide_grid = !self.canvas.hide_grid;
+        let line = if self.canvas.hide_grid {
+            "grid=off"
+        } else {
+            "grid=on"
+        };
+        if let Err(error) = ui_polish::save_setting_line(line) {
+            self.notify(error, true);
+        }
+    }
+
+    fn open_3dm_export(&mut self) {
+        self.file_picker = Some(FilePicker::new(
+            FileTask::Export3dm,
+            self.start_directory(),
+            export_3dm_file_name(&self.project.name),
+        ));
+    }
+
+    fn open_step_export_from_selection(&mut self) {
+        let mut selected = self.canvas.selected.iter().copied();
+        let Some(id) = selected.next() else {
+            self.notify("STEP 書き出しノードを1つ選んでください。", false);
+            return;
+        };
+        if selected.next().is_some() {
+            self.notify("STEP 書き出しノードを1つだけ選んでください。", false);
+            return;
+        }
+        let ready = self.project.graph.node(id).is_some_and(|node| {
+            node.kind == NodeKind::ExactStepExport
+                && !node.off
+                && !self.stale()
+                && self
+                    .evaluation
+                    .as_ref()
+                    .and_then(|evaluation| evaluation.outputs.get(&id))
+                    .is_some_and(Result::is_ok)
+        });
+        if !ready {
+            self.notify(
+                "STEP 書き出しノードを選び、計算が終わってから実行してください。",
+                false,
+            );
+            return;
+        }
+        self.step_export = Some((id, self.revision));
+        self.file_picker = Some(FilePicker::new(
+            FileTask::ExportStep,
+            self.start_directory(),
+            format!("{}.step", safe_name(&self.project.name)),
+        ));
+    }
+
+    fn execute_command(&mut self, action: CommandAction, ctx: &egui::Context) {
+        use CommandAction::*;
+        match action {
+            NewProject => self.request(PendingAction::New, ctx),
+            OpenProject => self.open_dialog(ctx),
+            SaveProject => {
+                self.save(false);
+            }
+            SaveProjectAs => {
+                self.save(true);
+            }
+            ExportStl => self.stl_export.open_dialog(),
+            ExportStep => self.open_step_export_from_selection(),
+            Export3dm => self.open_3dm_export(),
+            Templates => self.template_open = true,
+            Undo => self.undo(ctx),
+            Redo => self.redo(ctx),
+            Duplicate => self.duplicate_selected(),
+            Delete => self.delete_selected(),
+            FitAll => {
+                self.canvas.fit_requested = true;
+                self.fit_preview();
+            }
+            FitSelection => self.canvas.fit_selection_requested = true,
+            ToggleCanvasGrid => self.toggle_canvas_grid(),
+            ToggleViewportGrid => self.viewport.show_grid = !self.viewport.show_grid,
+            ToggleWireframe => self.viewport.wireframe = !self.viewport.wireframe,
+            ToggleSnap => self.toggle_snap(),
+            ToggleMinimap => self.canvas.hide_minimap = !self.canvas.hide_minimap,
+            ToggleLibrary => {
+                if self.focus_mode {
+                    self.focus_mode = false;
+                    self.show_library = true;
+                } else {
+                    self.show_library = !self.show_library;
+                }
+            }
+            ToggleWorkspacePanel => {
+                if self.focus_mode {
+                    self.focus_mode = false;
+                    self.show_workspace = true;
+                } else {
+                    self.show_workspace = !self.show_workspace;
+                }
+            }
+            ToggleInspector => self.show_inspector = !self.show_inspector,
+            ToggleFocusMode => self.focus_mode = !self.focus_mode,
+            PresentationMode => self.switch_workspace(WorkspaceMode::Presentation),
+            CycleTheme => self.cycle_theme(ctx),
+            Diagnostics => self.diagnostics_window.open = true,
+            ControlPanel => self.control_panel.open = true,
+            ValuesWindow => self.values_open = true,
+            HelpDictionary => self.help_window.open_index(),
+            HelpGettingStarted => self.help_open = true,
+            Shortcuts => self.shortcuts_open = true,
+            Tutorial => self.tutorial.start(),
+        }
+    }
     /// ショートカット一覧 (?): every keyboard shortcut, in Japanese.
     fn shortcuts_dialog(&mut self, ctx: &egui::Context) {
         if !self.shortcuts_open {
@@ -4244,6 +4412,7 @@ impl eframe::App for NodesApp {
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
             && !self.palette_open
+            && !self.command_palette.open
             && !self.template_open
             && !self.help_open
             && !self.gcode.is_open()
@@ -4271,6 +4440,10 @@ impl eframe::App for NodesApp {
         }
         let coordinate_intent = self.center_panel(ctx);
         self.palette(ctx);
+        let command_context = self.command_context();
+        if let Some(action) = self.command_palette.show(ctx, &command_context) {
+            self.execute_command(action, ctx);
+        }
         self.find_window(ctx);
         self.persist_shelf_lists();
         if self.screenshot.is_none()
@@ -5111,6 +5284,150 @@ mod save_shortcut_ui_tests {
         assert_eq!(app.project.name, "同じフレームの変更");
         assert_eq!(persistence::load(&path).unwrap().name, app.project.name);
         assert!(!app.dirty, "the saved edit should not remain dirty");
+    }
+
+    #[test]
+    fn node_search_keeps_ctrl_k_and_command_palette_uses_ctrl_shift_p() {
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers,
+            pressed: true,
+            repeat: false,
+        };
+        let open_with = |events: Vec<egui::Event>| -> (bool, bool) {
+            let ctx = egui::Context::default();
+            let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+            let mut app = NodesApp::new(
+                &cc,
+                None,
+                Some(std::env::temp_dir().join("nodes-shortcut-test.png")),
+            );
+            let mut viewport = eframe::Frame::_new_kittest();
+            let mut run = |events| {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        focused: true,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1400., 800.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| eframe::App::update(&mut app, ctx, &mut viewport),
+                );
+            };
+            run(vec![]);
+            run(events);
+            (app.palette_open, app.command_palette.open)
+        };
+
+        let (node_search, command_palette) =
+            open_with(vec![key(egui::Key::K, egui::Modifiers::COMMAND)]);
+        assert!(node_search, "Ctrl+K must keep opening the node search");
+        assert!(!command_palette);
+
+        let (node_search, command_palette) = open_with(vec![key(
+            egui::Key::P,
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        )]);
+        assert!(
+            command_palette,
+            "Ctrl+Shift+P must open the command palette"
+        );
+        assert!(!node_search);
+    }
+
+    #[test]
+    fn text_editing_blocks_both_search_shortcuts() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-shortcut-text-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let path = root.0.join("text.morph");
+        persistence::save(&path, &Project::new("テキスト入力中", Graph::default())).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(path.clone()), Some(root.0.join("unused.png")));
+        let mut viewport = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(2200., 850.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(app, ctx, &mut viewport),
+            )
+        };
+        fn find_title(shape: &egui::Shape) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == "テキスト入力中" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(find_title),
+                _ => None,
+            }
+        }
+        let title = run(&mut app, vec![])
+            .shapes
+            .iter()
+            .find_map(|shape| find_title(&shape.shape))
+            .expect("the workspace title TextEdit must be visible");
+        run(&mut app, vec![egui::Event::PointerMoved(title)]);
+        for pressed in [true, false] {
+            run(
+                &mut app,
+                vec![egui::Event::PointerButton {
+                    pos: title,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                    pressed,
+                }],
+            );
+        }
+        assert!(ctx.wants_keyboard_input());
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers,
+            pressed: true,
+            repeat: false,
+        };
+        run(
+            &mut app,
+            vec![key(
+                egui::Key::P,
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            )],
+        );
+        assert!(
+            !app.command_palette.open,
+            "a text field must keep Ctrl+Shift+P for typing"
+        );
+        run(&mut app, vec![key(egui::Key::K, egui::Modifiers::COMMAND)]);
+        assert!(
+            !app.palette_open,
+            "a text field must keep the old Ctrl+K behavior"
+        );
     }
 }
 
