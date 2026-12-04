@@ -46,7 +46,10 @@ fn assert_indexed_box_wall_roles(brep: &BrepValue) {
     for inner in [false, true] {
         for axis in [0, 1] {
             for high in [false, true] {
-                assert!(roles.contains(&(axis, high, inner)), "missing wall role {axis}/{high}/{inner}");
+                assert!(
+                    roles.contains(&(axis, high, inner)),
+                    "missing wall role {axis}/{high}/{inner}"
+                );
             }
         }
     }
@@ -129,16 +132,31 @@ fn indexed_opening_does_not_remove_both_neighbours_of_a_tiny_bevel() {
     use solidcraft_geom::Vec3;
     use solidcraft_kernel::{HalfSpace, convex_polyhedron};
     let mut planes = vec![
-        HalfSpace { n: Vec3::X, d: 500. },
-        HalfSpace { n: -Vec3::X, d: 500. },
-        HalfSpace { n: Vec3::Y, d: 500. },
-        HalfSpace { n: -Vec3::Y, d: 500. },
+        HalfSpace {
+            n: Vec3::X,
+            d: 500.,
+        },
+        HalfSpace {
+            n: -Vec3::X,
+            d: 500.,
+        },
+        HalfSpace {
+            n: Vec3::Y,
+            d: 500.,
+        },
+        HalfSpace {
+            n: -Vec3::Y,
+            d: 500.,
+        },
         HalfSpace { n: Vec3::Z, d: 50. },
         HalfSpace { n: -Vec3::Z, d: 0. },
     ];
     let q = std::f64::consts::FRAC_1_SQRT_2;
     for [x, y] in [[1., 1.], [-1., 1.], [1., -1.], [-1., -1.]] {
-        planes.push(HalfSpace { n: Vec3::new(x * q, y * q, 0.), d: 999.9 * q });
+        planes.push(HalfSpace {
+            n: Vec3::new(x * q, y * q, 0.),
+            d: 999.9 * q,
+        });
     }
     let solid = convex_polyhedron(&planes).unwrap();
     let faces = solid.faces(1e-3).unwrap();
@@ -150,18 +168,27 @@ fn indexed_opening_does_not_remove_both_neighbours_of_a_tiny_bevel() {
     let bevel = faces
         .iter()
         .find(|f| {
-            (0. < f.centroid.z && f.centroid.z < 50.) && f.centroid.x > 499.9 && f.centroid.y > 499.9
+            (0. < f.centroid.z && f.centroid.z < 50.)
+                && f.centroid.x > 499.9
+                && f.centroid.y > 499.9
         })
         .unwrap()
         .index;
     let original = BrepValue::new(solid, &|| false).unwrap();
     let rejected = nodes::kernel_ops::shell_faces(&original, 2., &[bevel, top], &|| false)
         .expect_err("a 2 mm inset cannot reach the 0.1 mm bevel");
-    assert!(rejected.contains("指定した面に開口が残りません"), "{rejected}");
-    let result = nodes::kernel_ops::shell_faces(&original, 0.025, &[bevel, top], &|| false).unwrap();
+    assert!(
+        rejected.contains("指定した面に開口が残りません"),
+        "{rejected}"
+    );
+    let result =
+        nodes::kernel_ops::shell_faces(&original, 0.025, &[bevel, top], &|| false).unwrap();
     assert!(result.native_is_closed() && result.is_closed());
     let measured = result.volume().unwrap();
-    assert!((measured - 29_996.983_673_080_802).abs() < 0.05, "{measured}");
+    assert!(
+        (measured - 29_996.983_673_080_802).abs() < 0.05,
+        "{measured}"
+    );
     assert_eq!(original.face_count(), 10);
 
     let after = result.body().faces(1e-3).unwrap();
@@ -170,27 +197,49 @@ fn indexed_opening_does_not_remove_both_neighbours_of_a_tiny_bevel() {
             (axis.dot(face.centroid) - 500.).abs() < 1e-7
                 && face.plane_normal.is_some_and(|n| n.dot(axis) > 1. - 1e-10)
         };
-        let before_area: f64 = faces.iter().filter(|f| on_outer_wall(f)).map(|f| f.area).sum();
-        let after_area: f64 = after.iter().filter(|f| on_outer_wall(f)).map(|f| f.area).sum();
+        let before_area: f64 = faces
+            .iter()
+            .filter(|f| on_outer_wall(f))
+            .map(|f| f.area)
+            .sum();
+        let after_area: f64 = after
+            .iter()
+            .filter(|f| on_outer_wall(f))
+            .map(|f| f.area)
+            .sum();
         assert!(before_area > 49_980., "{before_area}");
-        assert!((before_area - after_area).abs() < 0.02, "{before_area} != {after_area}");
+        assert!(
+            (before_area - after_area).abs() < 0.02,
+            "{before_area} != {after_area}"
+        );
     }
 }
 
 #[test]
 fn far_neighbour_vertices_do_not_count_as_an_opened_shallow_bevel() {
     use solidcraft_geom::Vec3;
-    use solidcraft_kernel::{HalfSpace, convex_polyhedron, shell_convex_by_face_indices, transform};
+    use solidcraft_kernel::{
+        HalfSpace, convex_polyhedron, shell_convex_by_face_indices, transform,
+    };
 
     let shallow = Vec3::new(1., 1e-4, 0.).normalized().unwrap();
     let planes = [
-        HalfSpace { n: Vec3::X, d: 100. },
+        HalfSpace {
+            n: Vec3::X,
+            d: 100.,
+        },
         HalfSpace { n: -Vec3::X, d: 0. },
-        HalfSpace { n: Vec3::Y, d: 100. },
+        HalfSpace {
+            n: Vec3::Y,
+            d: 100.,
+        },
         HalfSpace { n: -Vec3::Y, d: 0. },
         HalfSpace { n: Vec3::Z, d: 20. },
         HalfSpace { n: -Vec3::Z, d: 0. },
-        HalfSpace { n: shallow, d: 100.005 * shallow.x },
+        HalfSpace {
+            n: shallow,
+            d: 100.005 * shallow.x,
+        },
     ];
     let local = convex_polyhedron(&planes).unwrap();
     let far = transform(&local, Vec3::new(800_000., 0., 0.), Vec3::ZERO, Vec3::Z, 0.).unwrap();
@@ -206,5 +255,8 @@ fn far_neighbour_vertices_do_not_count_as_an_opened_shallow_bevel() {
         .expect("top face")
         .index;
     let err = shell_convex_by_face_indices(&far, &[bevel, top], 0.06).unwrap_err();
-    assert!(err.to_string().contains("selected opening is too narrow"), "{err}");
+    assert!(
+        err.to_string().contains("selected opening is too narrow"),
+        "{err}"
+    );
 }

@@ -205,10 +205,8 @@ fn shell_impl(b: &Body, open: &[Vec3], thickness: f64) -> Result<Body> {
         Err(_) => return shell_planar(b, open, thickness),
     };
     let size = b.size();
-    let opened = hs
-        .iter()
-        .map(|(h, c, _)| open.iter().any(|p| (h.n.dot(*p) - h.d).abs() < size * 1e-4 + 1e-6 && p.dist(*c) < size * 2.0))
-        .collect::<Vec<_>>();
+    let opened =
+        hs.iter().map(|(h, c, _)| open.iter().any(|p| (h.n.dot(*p) - h.d).abs() < size * 1e-4 + 1e-6 && p.dist(*c) < size * 2.0)).collect::<Vec<_>>();
     shell_convex_opened(b, hs, &opened, thickness, false)
 }
 
@@ -247,20 +245,16 @@ pub fn shell_convex_by_face_indices(b: &Body, open: &[usize], thickness: f64) ->
     })
 }
 
-fn shell_convex_opened(
-    b: &Body,
-    hs: Vec<(HalfSpace, Vec3, Vec<usize>)>,
-    opened: &[bool],
-    thickness: f64,
-    require_openings: bool,
-) -> Result<Body> {
+fn shell_convex_opened(b: &Body, hs: Vec<(HalfSpace, Vec3, Vec<usize>)>, opened: &[bool], thickness: f64, require_openings: bool) -> Result<Body> {
     let size = b.size();
     let inner: Vec<HalfSpace> = hs
         .iter()
         .zip(opened)
-        .map(|((h, ..), &removed)| {
-            if removed { HalfSpace { n: h.n, d: h.d + thickness + size * 0.05 } } else { HalfSpace { n: h.n, d: h.d - thickness } }
-        })
+        .map(
+            |((h, ..), &removed)| {
+                if removed { HalfSpace { n: h.n, d: h.d + thickness + size * 0.05 } } else { HalfSpace { n: h.n, d: h.d - thickness } }
+            },
+        )
         .collect();
     if !hs.iter().zip(&inner).any(|((h, ..), i)| i.d > h.d) {
         return Err(KernelError::Invalid("select at least one face to remove".into()));
@@ -297,16 +291,13 @@ fn shell_convex_opened(
                 let plane = clipped[index];
                 if facet.iter().any(|&v| {
                     let p = vertices[v];
-                    (plane.n.dot(p) - plane.d).abs() > residual
-                        || clipped.iter().any(|h| h.n.dot(p) - h.d > residual)
+                    (plane.n.dot(p) - plane.d).abs() > residual || clipped.iter().any(|h| h.n.dot(p) - h.d > residual)
                 }) {
                     return Err(blocked());
                 }
                 let origin = vertices[facet[0]];
                 let normal = plane.n;
-                let area = facet.windows(2).map(|w| {
-                    (vertices[w[0]] - origin).cross(vertices[w[1]] - origin).dot(normal)
-                }).sum::<f64>().abs() * 0.5;
+                let area = facet.windows(2).map(|w| (vertices[w[0]] - origin).cross(vertices[w[1]] - origin).dot(normal)).sum::<f64>().abs() * 0.5;
                 if !(area.is_finite() && area > clearance * clearance) {
                     return Err(blocked());
                 }
