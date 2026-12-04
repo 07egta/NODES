@@ -57,3 +57,19 @@ fn step_guidance_covers_length_in_angular_units_and_assigned_si_conflict() {
         );
     }
 }
+
+#[test]
+fn a_shape_name_that_quotes_the_conflict_text_does_not_get_unit_guidance() {
+    let body = "#108=SHELL_BASED_SURFACE_MODEL('Body1',(#107));";
+    assert_eq!(SHEET.matches(body).count(), 1);
+    let doc = SHEET.replace(
+        body,
+        "#108=SHELL_BASED_SURFACE_MODEL('conflicting STEP length and angle units',(#900000));",
+    );
+    let msg = step_import_document(&doc, &|| false).unwrap_err();
+    assert!(!msg.starts_with("STEPの単位指定"), "{msg}");
+    assert!(
+        msg.contains("solid 'conflicting STEP length and angle units': not imported:"),
+        "{msg}"
+    );
+}
