@@ -110,6 +110,21 @@ pub const TEMPLATES: &[Template] = &[
         description: "折り率を動かして、辺長を保つ薄い折り紙パネルの変形を観察します。",
         tag: "折り紙",
     },
+    Template {
+        name: "編みの花器",
+        description: "縦方向と横方向の帯を編んだ花器を並べて比べます。",
+        tag: "曲面編み",
+    },
+    Template {
+        name: "編みのシェル",
+        description: "縦方向と横方向の帯を編んだシェルを並べて比べます。",
+        tag: "曲面編み",
+    },
+    Template {
+        name: "編みのリング",
+        description: "縦方向と横方向の帯を編んだリングを並べて比べます。",
+        tag: "曲面編み",
+    },
 ];
 
 fn set_script(graph: &mut Graph, id: NodeId, text: &str) {
@@ -762,6 +777,7 @@ fn build(index: usize) -> Result<Project, String> {
             let sheet = add(&mut graph, NodeKind::OrigamiMiura, [20.0, 30.0], &[])?;
             finish(&mut graph, sheet, [300.0, 30.0])?;
         }
+        20..=22 => build_weave(&mut graph, index - 19)?,
         _ => {
             let base = add(
                 &mut graph,
@@ -818,6 +834,54 @@ fn build(index: usize) -> Result<Project, String> {
     project.pan = [24.0, 80.0];
     // Two-column examples stay readable in a laptop-sized graph panel. The
     // canvas fits these bounds to its actual size on the first visible frame.
-    project.zoom = if index >= 5 { 0.86 } else { 1.1 };
+    project.zoom = if index >= 20 {
+        0.78
+    } else if index >= 5 {
+        0.86
+    } else {
+        1.1
+    };
     Ok(project)
+}
+
+fn build_weave(graph: &mut Graph, form: usize) -> Result<(), String> {
+    let controls = [
+        ("形 (1花器 2シェル 3リング)", form as f64, "form"),
+        ("帯の組数", 7.0, "pairs"),
+        ("ねじり", 61.0, "twist"),
+        ("開口", 0.43, "opening"),
+        ("シード", 17.0, "seed"),
+    ];
+    let mut control_ids = Vec::with_capacity(controls.len());
+    for (index, (name, value, _)) in controls.iter().enumerate() {
+        let id = add(
+            graph,
+            NodeKind::Number,
+            [20.0, 25.0 + index as f32 * 105.0],
+            &[("value", *value)],
+        )?;
+        rename(graph, id, name);
+        control_ids.push(id);
+    }
+    for family in 0..=1 {
+        let x = 330.0 + family as f32 * 380.0;
+        let weave = add(
+            graph,
+            NodeKind::Weave,
+            [x, 70.0],
+            &[
+                ("form", form as f64),
+                ("pairs", 7.0),
+                ("twist", 61.0),
+                ("opening", 0.43),
+                ("seed", 17.0),
+                ("family", family as f64),
+            ],
+        )?;
+        for (control_id, (_, _, input)) in control_ids.iter().zip(controls.iter()) {
+            graph.connect(*control_id, weave, input)?;
+        }
+        finish(graph, weave, [x, 430.0])?;
+    }
+    Ok(())
 }

@@ -351,11 +351,13 @@ fn every_template_is_valid_and_names_and_defaults_are_preserved() {
             .iter()
             .filter(|n| n.kind == NodeKind::Output)
             .collect();
-        assert_eq!(outputs.len(), 1);
+        // The three Loom examples show vertical and horizontal ribbons side by side.
+        let expected_outputs = if index >= 20 { 2 } else { 1 };
+        assert_eq!(outputs.len(), expected_outputs);
         // The G-code examples show the toolpath (パスプレビュー) instead of the model.
         let gcode = |n: &&nodes::model::Node| nodes::gcode_nodes::is_kind(n.kind);
         let has_gcode = project.graph.nodes.iter().any(|n| gcode(&n));
-        assert_eq!(outputs[0].preview, !has_gcode);
+        assert!(outputs.iter().all(|output| output.preview == !has_gcode));
         assert!(
             project
                 .graph

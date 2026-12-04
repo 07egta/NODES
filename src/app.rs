@@ -343,6 +343,13 @@ pub struct NodesApp {
     cage_edit: crate::cage_edit::CageEdit,
     /// STEP export node and graph revision captured when its picker opens.
     step_export: Option<(NodeId, u64)>,
+    /// Meshes and exact B-rep values waiting for the 3DM write, processed after the status
+    /// toast paints.
+    pending_3dm_export: Option<(
+        PathBuf,
+        Vec<nodes::model::Mesh>,
+        Vec<std::sync::Arc<nodes::kernel_bridge::BrepValue>>,
+    )>,
     stl_export: StlExportUi,
     toast: Option<(String, bool, Instant)>,
     confirm_action: Option<PendingAction>,
@@ -518,6 +525,7 @@ impl NodesApp {
             gcode_node: None,
             cage_edit: Default::default(),
             step_export: None,
+            pending_3dm_export: None,
             stl_export: StlExportUi::new(),
             toast: None,
             confirm_action: None,
@@ -977,6 +985,28 @@ impl NodesApp {
                             Err(e) => self.notify(e, true),
                         }
                     }
+                    FileTask::Export3dm => {
+                        let result = self.result_trees().and_then(|trees| {
+                            let meshes = nodes::export_3dm::meshes_from_trees(&trees);
+                            let breps = nodes::export_3dm::breps_from_trees(&trees);
+                            if meshes.is_empty() && breps.is_empty() {
+                                Err(
+                                    "3DM: 書き出せるメッシュまたは平面 B-rep がありません。曲面・NURBS の B-rep と複数の B-rep は未対応です。"
+                                        .to_string(),
+                                )
+                            } else {
+                                Ok((meshes, breps))
+                            }
+                        });
+                        match result {
+                            Ok((meshes, breps)) => {
+                                self.pending_3dm_export = Some((path, meshes, breps));
+                                self.notify("3DM を書き出しています…", false);
+                                ctx.request_repaint();
+                            }
+                            Err(error) => self.notify(error, true),
+                        }
+                    }
                     FileTask::ExportGcode if self.gcode_node.is_some() => {
                         let id = self.gcode_node.take();
                         let result = id
@@ -1026,6 +1056,37 @@ impl NodesApp {
                     }
                 },
             }
+        }
+    }
+    fn finish_pending_3dm_export(&mut self) {
+        let Some((path, meshes, breps)) = self.pending_3dm_export.take() else {
+            return;
+        };
+        match nodes::export_3dm::write_scene(&path, &meshes, &breps) {
+            Ok((bytes, summary)) => {
+                let mut message = format!(
+                    "3DM に書き出しました（メッシュ {} 件・B-rep {} 件・{bytes} バイト）",
+                    summary.meshes_written, summary.breps_written
+                );
+                if summary.meshes_skipped > 0 {
+                    message.push_str(&format!(
+                        "。メッシュ {} 件を省略しました",
+                        summary.meshes_skipped
+                    ));
+                }
+                if summary.breps_skipped > 0 {
+                    message.push_str(&format!(
+                        "。B-rep {} 件を省略しました",
+                        summary.breps_skipped
+                    ));
+                }
+                for warning in &summary.warnings {
+                    message.push(' ');
+                    message.push_str(warning);
+                }
+                self.notify(message, false);
+            }
+            Err(error) => self.notify(error, true),
         }
     }
     fn save_step(&self, path: &Path, id: NodeId, revision: u64) -> Result<usize, String> {
@@ -1961,6 +2022,14 @@ impl NodesApp {
                             ui.separator();
                             if ui.button("書き出し（STL・OBJ・3MF）").clicked() {
                                 self.stl_export.open_dialog();
+                                ui.close();
+                            }
+                            if ui.button("3DM に書き出す").clicked() {
+                                self.file_picker = Some(FilePicker::new(
+                                    FileTask::Export3dm,
+                                    self.start_directory(),
+                                    export_3dm_file_name(&self.project.name),
+                                ));
                                 ui.close();
                             }
                             if ui.button("G-code（花瓶モード・未検証）").clicked() {
@@ -4157,6 +4226,7 @@ impl eframe::App for NodesApp {
             .allow_keyboard_zoom_once(!ctx.wants_keyboard_input());
         let _ui_sample = crate::ui_profile::begin(ctx);
         self.compute_tick(ctx);
+        self.finish_pending_3dm_export();
         self.cage_edit
             .begin_viewport_frame(ctx.input(|i| i.pointer.primary_down()));
         self.suppress_history = false;
@@ -4831,6 +4901,9 @@ fn category_rank(category: &str) -> usize {
     .position(|s| *s == category)
     .unwrap_or(99)
 }
+fn export_3dm_file_name(name: &str) -> String {
+    format!("{}.3dm", safe_name(name))
+}
 fn safe_name(name: &str) -> String {
     let result: String = name
         .chars()
@@ -4843,6 +4916,18 @@ fn safe_name(name: &str) -> String {
         result
     }
 }
+#[cfg(test)]
+mod export_3dm_ui_tests {
+    use super::*;
+
+    #[test]
+    fn default_3dm_file_name_ends_with_the_3dm_extension() {
+        assert_eq!(export_3dm_file_name("作品"), "作品.3dm");
+        assert!(export_3dm_file_name("a/b:c").ends_with(".3dm"));
+        assert_eq!(export_3dm_file_name(""), "NODES.3dm");
+    }
+}
+
 #[cfg(test)]
 mod save_shortcut_ui_tests {
     use super::*;
