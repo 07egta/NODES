@@ -1,7 +1,7 @@
 //! Keyboard-first search for application operations.
 //!
 //! This palette deliberately does not know about node kinds: the existing node
-//! search (Tab / Space / ?) keeps that job. Here the registry, ranking and
+//! search (Tab / Ctrl+K) keeps that job. Here the registry, ranking and
 //! keyboard state are pure so they can be tested without an event loop, while
 //! `show` paints one centered egui window.
 
@@ -571,7 +571,7 @@ impl CommandPalette {
             .show(ctx, |ui| {
                 ui.set_width(width);
                 ui.label(theme::small(
-                    "操作を検索します。ノードの追加は Tab / Space の検索を使います。",
+                    "操作を検索します。ノードの追加は Tab / Ctrl+K の検索を使います。",
                 ));
                 ui.add_space(4.0);
                 let response = ui.add(
@@ -615,7 +615,7 @@ impl CommandPalette {
                         results.len()
                     )));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(theme::small("Ctrl+K"));
+                        ui.label(theme::small("Ctrl+Shift+P"));
                     });
                 });
                 ui.separator();

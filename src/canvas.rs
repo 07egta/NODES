@@ -2336,7 +2336,7 @@ impl GraphCanvas {
                         ui,
                         melt::Tool::Plus,
                         "ノードを追加",
-                        "検索してノードを置く  Tab / Space",
+                        "検索してノードを置く  Tab / Ctrl+K",
                         true,
                         true,
                     )

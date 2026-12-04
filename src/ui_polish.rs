@@ -994,7 +994,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+Shift+S", "名前を付けて保存"),
     ("Ctrl+O", "開く"),
     (
-        "Ctrl+K",
+        "Ctrl+Shift+P",
         "アプリの操作を検索（保存・書き出し・表示・診断など）",
     ),
     ("Ctrl+Z / Ctrl+Y", "元に戻す / やり直す"),
@@ -1005,7 +1005,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Shift+クリック", "選択に追加・外す"),
     ("空きをドラッグ", "範囲選択"),
     (
-        "Tab / Space",
+        "Tab / Ctrl+K",
         "ノードを検索して追加（ポインタがキャンバス上ならその位置）",
     ),
     ("Ctrl+Shift+K", "選択した1ノードにつなげて追加"),

@@ -390,7 +390,7 @@ pub struct NodesApp {
     theme_mode: theme::Mode,
     /// Node shelf: tabs, favourites, and the drag / Space state.
     shelf: node_shelf::Shelf,
-    /// Ctrl+K operation search. Separate from the node search above.
+    /// Ctrl+Shift+P operation search. Separate from the Ctrl+K node search.
     command_palette: CommandPalette,
     /// Favourites and recent nodes as last written to the settings file.
     saved_lists: (Vec<NodeKind>, Vec<NodeKind>),
@@ -1773,7 +1773,7 @@ impl NodesApp {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
             self.open_dialog(ctx);
         }
-        // Finds nodes already in the work; Tab / Space still add new nodes.
+        // Finds nodes already in the work; Tab / Ctrl+K add new nodes.
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
             self.find_open = true;
             self.find_focus = true;
@@ -1893,16 +1893,22 @@ impl NodesApp {
                 )
             }) {
                 self.open_connected_palette();
-            } else if command_palette::shortcut_allowed(
+            } else if plain_palette_tab_pressed(ctx)
+                || ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K))
+            {
+                self.open_palette(self.palette_anchor(ctx), None);
+            }
+            if command_palette::shortcut_allowed(
                 ctx.input(|i| i.focused),
                 wants,
                 self.command_palette.open,
-            ) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K))
-            {
+            ) && ctx.input_mut(|i| {
+                i.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::P,
+                )
+            }) {
                 self.command_palette.request_open();
-            }
-            if plain_palette_tab_pressed(ctx) {
-                self.open_palette(self.palette_anchor(ctx), None);
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::PageDown)) {
                 self.select_adjacent_node(true);
@@ -2235,7 +2241,7 @@ impl NodesApp {
                             ui,
                             melt::Tool::Plus,
                             "ノード",
-                            "ノードを追加  Tab / Space",
+                            "ノードを追加  Tab / Ctrl+K",
                             false,
                             labels,
                         )
@@ -3667,7 +3673,7 @@ impl NodesApp {
             self.find_open = false;
         }
     }
-    /// Node search popup (Tab / Space / ? / double-click / a wire dropped on empty canvas).
+    /// Node search popup (Tab / Ctrl+K / double-click / a wire dropped on empty canvas).
     /// Fuzzy ranking, recently used nodes first, ↑ ↓ to move and Enter to add.
     fn palette(&mut self, ctx: &egui::Context) {
         if !self.palette_open {
@@ -5278,6 +5284,150 @@ mod save_shortcut_ui_tests {
         assert_eq!(app.project.name, "同じフレームの変更");
         assert_eq!(persistence::load(&path).unwrap().name, app.project.name);
         assert!(!app.dirty, "the saved edit should not remain dirty");
+    }
+
+    #[test]
+    fn node_search_keeps_ctrl_k_and_command_palette_uses_ctrl_shift_p() {
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers,
+            pressed: true,
+            repeat: false,
+        };
+        let open_with = |events: Vec<egui::Event>| -> (bool, bool) {
+            let ctx = egui::Context::default();
+            let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+            let mut app = NodesApp::new(
+                &cc,
+                None,
+                Some(std::env::temp_dir().join("nodes-shortcut-test.png")),
+            );
+            let mut viewport = eframe::Frame::_new_kittest();
+            let mut run = |events| {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        focused: true,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1400., 800.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| eframe::App::update(&mut app, ctx, &mut viewport),
+                );
+            };
+            run(vec![]);
+            run(events);
+            (app.palette_open, app.command_palette.open)
+        };
+
+        let (node_search, command_palette) =
+            open_with(vec![key(egui::Key::K, egui::Modifiers::COMMAND)]);
+        assert!(node_search, "Ctrl+K must keep opening the node search");
+        assert!(!command_palette);
+
+        let (node_search, command_palette) = open_with(vec![key(
+            egui::Key::P,
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        )]);
+        assert!(
+            command_palette,
+            "Ctrl+Shift+P must open the command palette"
+        );
+        assert!(!node_search);
+    }
+
+    #[test]
+    fn text_editing_blocks_both_search_shortcuts() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-shortcut-text-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let path = root.0.join("text.morph");
+        persistence::save(&path, &Project::new("テキスト入力中", Graph::default())).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(path.clone()), Some(root.0.join("unused.png")));
+        let mut viewport = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(2200., 850.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(app, ctx, &mut viewport),
+            )
+        };
+        fn find_title(shape: &egui::Shape) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == "テキスト入力中" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(find_title),
+                _ => None,
+            }
+        }
+        let title = run(&mut app, vec![])
+            .shapes
+            .iter()
+            .find_map(|shape| find_title(&shape.shape))
+            .expect("the workspace title TextEdit must be visible");
+        run(&mut app, vec![egui::Event::PointerMoved(title)]);
+        for pressed in [true, false] {
+            run(
+                &mut app,
+                vec![egui::Event::PointerButton {
+                    pos: title,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                    pressed,
+                }],
+            );
+        }
+        assert!(ctx.wants_keyboard_input());
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers,
+            pressed: true,
+            repeat: false,
+        };
+        run(
+            &mut app,
+            vec![key(
+                egui::Key::P,
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            )],
+        );
+        assert!(
+            !app.command_palette.open,
+            "a text field must keep Ctrl+Shift+P for typing"
+        );
+        run(&mut app, vec![key(egui::Key::K, egui::Modifiers::COMMAND)]);
+        assert!(
+            !app.palette_open,
+            "a text field must keep the old Ctrl+K behavior"
+        );
     }
 }
 
