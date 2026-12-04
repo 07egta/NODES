@@ -1129,7 +1129,14 @@ where
     // join the sampled shortcut does. A pair the route cannot answer still takes the path below,
     // unchanged.
     if op == BoolOp::Intersect
-        && let Some(body) = crate::prism::certified_far_corner_intersection(a, b, size)
+        && let Some(body) = crate::prism::certified_far_corner_intersection(a, b, size).or_else(|| {
+            // The analytic route expects the plate first, but intersection has
+            // no preferred input order. Preserve the caller's provenance indexes.
+            let body = crate::prism::certified_far_corner_intersection(b, a, size)?;
+            let mut history = body.history()?.clone();
+            history.renumber(&[Some(1), Some(0)], 2).ok()?;
+            body.with_history(history, &[a, b]).ok()
+        })
     {
         // This narrow route has already checked the native shell, two-operand
         // lineage and stable signed volume against its analytic section.

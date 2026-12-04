@@ -200,3 +200,78 @@ fn tiny_far_intersections_keep_real_volume_and_refuse_contact_after_reopen() {
         }
     }
 }
+
+// A real intersection must not disappear when the user swaps its two wires.
+#[test]
+fn tiny_translated_corner_keeps_volume_and_lineage_when_inputs_are_reversed() {
+    use solidcraft_kernel::history::{EdgeOrigin, FaceOrigin, Side};
+
+    let shift = Vec3::new(65_536., 65_536., 0.);
+    let stock = box_solid(Vec3::new(-8., -8., 0.), Vec3::new(8., 8., 10.)).unwrap();
+    let stock = transform(&stock, shift, Vec3::ZERO, Vec3::Z, 0.).unwrap();
+    let round = cylinder(shift + Vec3::new(9.5, 10., -1.), Vec3::Z, RADIUS, 12.).unwrap();
+    let forward = boolean(&stock, &round, BoolOp::Intersect).unwrap().unwrap();
+    let reversed = boolean(&round, &stock, BoolOp::Intersect).unwrap().unwrap();
+    let f = forward.history().unwrap();
+    let r = reversed.history().unwrap();
+    f.check(&forward, &[&stock, &round]).unwrap();
+    r.check(&reversed, &[&round, &stock]).unwrap();
+    assert_eq!(forward.face_count(), 5);
+    assert_eq!(reversed.face_count(), 5);
+    assert!(solidcraft_kernel::boolean_checked::has_closed_native_shells(&reversed));
+    let got = measure_mass(&reversed).unwrap().volume;
+    assert!((got - VOLUME).abs() < 2e-8);
+    assert_eq!(
+        got.to_bits(),
+        measure_mass(&forward).unwrap().volume.to_bits()
+    );
+    fn swap_face(origin: FaceOrigin) -> FaceOrigin {
+        match origin {
+            FaceOrigin::Face { operand, face } => FaceOrigin::Face {
+                operand: 1 - operand,
+                face,
+            },
+            FaceOrigin::Edge { operand, edge } => FaceOrigin::Edge {
+                operand: 1 - operand,
+                edge,
+            },
+            FaceOrigin::Offset { operand, face } => FaceOrigin::Offset {
+                operand: 1 - operand,
+                face,
+            },
+            other => other,
+        }
+    }
+    for (a, b) in f.faces.iter().zip(&r.faces) {
+        let mut expected: Vec<_> = a.origins.iter().copied().map(swap_face).collect();
+        expected.sort_unstable();
+        assert_eq!(b.origins, expected);
+        assert_eq!(a.change, b.change);
+    }
+    assert!(
+        f.edges
+            .iter()
+            .flat_map(|e| &e.origins)
+            .any(|o| matches!(o, EdgeOrigin::Meet { .. }))
+    );
+    for (a, b) in f.edges.iter().zip(&r.edges) {
+        assert_eq!(a.faces, b.faces);
+        let mut expected: Vec<_> = a
+            .origins
+            .iter()
+            .map(|o| match o {
+                EdgeOrigin::Edge { operand, edge } => EdgeOrigin::Edge {
+                    operand: 1 - *operand,
+                    edge: *edge,
+                },
+                EdgeOrigin::Meet { a, b } => EdgeOrigin::meet(
+                    Side::new(a.origins().iter().copied().map(swap_face)).unwrap(),
+                    Side::new(b.origins().iter().copied().map(swap_face)).unwrap(),
+                ),
+            })
+            .collect();
+        expected.sort_unstable();
+        expected.dedup();
+        assert_eq!(b.origins, expected);
+    }
+}
