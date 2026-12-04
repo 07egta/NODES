@@ -3,10 +3,10 @@
 //! Writes are prepared next to the destination, flushed to disk, and renamed in one
 //! operation. A failed write or rename leaves the old destination untouched.
 
-use crate::model::{Graph, Mesh, Tree, Value};
+use crate::model::{Graph, Mesh, NodeId, Tree, Value};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -32,6 +32,13 @@ pub struct Project {
     pub pan: [f32; 2],
     #[serde(default = "default_zoom")]
     pub zoom: f32,
+    /// Number nodes shown on the operation panel, in display order.
+    ///
+    /// Stale and non-Number IDs are kept as written: the panel filters them at
+    /// display time so deleting a node never makes an already-saved file
+    /// unsavable. Files without this field load with an empty list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<NodeId>,
 }
 
 fn default_zoom() -> f32 {
@@ -46,7 +53,53 @@ impl Project {
             graph,
             pan: [32.0, 100.0],
             zoom: 1.0,
+            controls: Vec::new(),
         }
+    }
+
+    /// Whether this node is already marked for the operation panel.
+    pub fn is_control(&self, id: NodeId) -> bool {
+        self.controls.contains(&id)
+    }
+
+    /// Mark or unmark a node. Duplicate entries are collapsed first.
+    pub fn toggle_control(&mut self, id: NodeId) {
+        self.dedupe_controls();
+        if let Some(index) = self.controls.iter().position(|&control| control == id) {
+            self.controls.remove(index);
+        } else {
+            self.controls.push(id);
+        }
+    }
+
+    /// Move a marked node by `offset` positions, clamped to the visible list.
+    /// Returns whether the order changed. Duplicate entries are collapsed
+    /// before moving so the stored order stays stable and deduplicated.
+    pub fn move_control(&mut self, id: NodeId, offset: isize) -> bool {
+        self.dedupe_controls();
+        let Some(index) = self.controls.iter().position(|&control| control == id) else {
+            return false;
+        };
+        let target = (index as isize + offset).clamp(0, self.controls.len() as isize - 1) as usize;
+        if target == index {
+            return false;
+        }
+        let control = self.controls.remove(index);
+        self.controls.insert(target, control);
+        true
+    }
+
+    /// Remove every mark for this node. Returns whether anything was removed.
+    pub fn remove_control(&mut self, id: NodeId) -> bool {
+        self.dedupe_controls();
+        let before = self.controls.len();
+        self.controls.retain(|&control| control != id);
+        self.controls.len() != before
+    }
+
+    fn dedupe_controls(&mut self) {
+        let mut seen = BTreeSet::new();
+        self.controls.retain(|control| seen.insert(*control));
     }
 
     pub fn validate(&self) -> Result<(), String> {
