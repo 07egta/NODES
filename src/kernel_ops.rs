@@ -1596,6 +1596,60 @@ pub fn trim_by_face(
     brep(body, stop)
 }
 
+/// Cut two one-face sheets by each other, keeping the sides that `keep_a` and `keep_b` are on.
+/// A sheet that stops short of the other is extended to meet it when `extend` is set. Both
+/// results are open trimmed sheets.
+pub fn mutual_trim_sheets(
+    a: &BrepValue,
+    b: &BrepValue,
+    keep_a: P3,
+    keep_b: P3,
+    extend: bool,
+    stop: Stop,
+) -> R<(BrepValue, BrepValue)> {
+    for keep in [keep_a, keep_b] {
+        if keep
+            .iter()
+            .any(|v| !v.is_finite() || v.abs() > kb::limits::MAX_COORDINATE)
+        {
+            return Err(
+                "残す点が無効です。X・Y・Z を有限の範囲（±1000000 mm）で指定してください。".into(),
+            );
+        }
+    }
+    let (ta, tb) = kernel("相互トリム", stop, || {
+        sk::mutual_trim(
+            a.body(),
+            b.body(),
+            sk::TrimKeep::Side(v3(keep_a)),
+            sk::TrimKeep::Side(v3(keep_b)),
+            extend,
+        )
+    })
+    .map_err(mutual_trim_refusal)?;
+    Ok((brep(ta, stop)?, brep(tb, stop)?))
+}
+
+/// Japanese advice for a mutual-trim refusal. The kernel's own message stays appended so a
+/// developer can see exactly why it stopped.
+fn mutual_trim_refusal(e: String) -> String {
+    if e == kb::STOPPED {
+        return e;
+    }
+    let advice = if e.contains("is a solid") {
+        "相互トリムは2つの開いた1面シートに使います。閉じた立体には「面でトリム」か「平面でトリム」を使ってください。"
+    } else if e.contains("not supported yet") {
+        "複数面のシートは未対応です。1面のシート同士で使ってください。"
+    } else if e.contains("does not reach") || e.contains("extend it to meet") {
+        "2つの面が交差していません。「足りない面を延長」を1にするか、面を近づけてください。"
+    } else if e.contains("nothing is left on that side of the tool") {
+        "指定した点の側に残る面がありません。"
+    } else {
+        "相互トリム: 計算できませんでした。2つの面が交差しているか、残す点の側を確認してください。"
+    };
+    format!("{advice}（詳細: {e}）")
+}
+
 /// Japanese advice for a trim-by-face refusal. The kernel's own message stays appended so a
 /// developer can see exactly why it stopped.
 fn trim_face_refusal(e: String) -> String {
@@ -1890,6 +1944,134 @@ mod trim_by_face_tests {
         let err = trim_by_face(&sheet, &tool, face, [50., 50., 0.], &|| false).unwrap_err();
         assert!(err.contains("交差"), "{err}");
         assert!(err.contains("詳細"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod mutual_trim_tests {
+    use super::*;
+    use solidcraft_geom::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
+
+    fn sheet(plane: &Plane, u0: f64, v0: f64, u1: f64, v1: f64) -> BrepValue {
+        let region = Region2 {
+            outer: Loop2::polygon(&[
+                Vec2::new(u0, v0),
+                Vec2::new(u1, v0),
+                Vec2::new(u1, v1),
+                Vec2::new(u0, v1),
+            ]),
+            holes: Vec::new(),
+        };
+        kb::brep(sk::patch_region(plane, &region).unwrap(), &|| false).unwrap()
+    }
+
+    fn area(b: &BrepValue) -> f64 {
+        b.body().faces(1e-3).unwrap().iter().map(|f| f.area).sum()
+    }
+
+    fn crossing_sheets() -> (BrepValue, BrepValue) {
+        let a = sheet(&Plane::XY, -10., 0., 10., 10.);
+        let yz = Plane::new(Vec3::ZERO, Vec3::Y, Vec3::Z).unwrap();
+        let b = sheet(&yz, 0., -10., 10., 10.);
+        (a, b)
+    }
+
+    #[test]
+    fn two_crossing_sheets_are_each_cut_to_the_chosen_side() {
+        let (a, b) = crossing_sheets();
+        let (ta, tb) =
+            mutual_trim_sheets(&a, &b, [5., 5., 0.], [0., 5., 5.], false, &|| false).unwrap();
+        for trimmed in [&ta, &tb] {
+            assert!(!trimmed.is_closed());
+            assert!(!trimmed.native_is_closed());
+            assert_eq!(trimmed.face_count(), 1);
+            assert!(
+                (area(trimmed) - 100.).abs() < 1e-6,
+                "area {}",
+                area(trimmed)
+            );
+            assert!(trimmed.volume().is_none());
+        }
+        // The inputs are untouched by the operation.
+        assert_eq!(a.face_count(), 1);
+        assert_eq!(b.face_count(), 1);
+        assert!((area(&a) - 200.).abs() < 1e-6);
+        assert!((area(&b) - 200.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_short_sheet_is_refused_until_extended_to_meet() {
+        let a = sheet(&Plane::XY, -10., 0., 10., 10.);
+        let yz = Plane::new(Vec3::ZERO, Vec3::Y, Vec3::Z).unwrap();
+        let b = sheet(&yz, 0., 3., 10., 10.);
+        let err =
+            mutual_trim_sheets(&a, &b, [5., 5., 0.], [0., 5., 5.], false, &|| false).unwrap_err();
+        assert!(err.contains("延長"), "{err}");
+        assert!(err.contains("交差"), "{err}");
+        assert!(err.contains("詳細"), "{err}");
+        let (ta, tb) =
+            mutual_trim_sheets(&a, &b, [5., 5., 0.], [0., 5., 5.], true, &|| false).unwrap();
+        assert!((area(&ta) - 100.).abs() < 1e-6, "area {}", area(&ta));
+        assert!((area(&tb) - 100.).abs() < 1e-6, "area {}", area(&tb));
+    }
+
+    #[test]
+    fn mutual_trim_refuses_bad_inputs_without_changing_them() {
+        let (a, b) = crossing_sheets();
+        let solid = kb::brep(
+            sk::box_solid(Vec3::ZERO, Vec3::new(1., 1., 1.)).unwrap(),
+            &|| false,
+        )
+        .unwrap();
+        let chain = vec![
+            Seg2::Line {
+                a: Vec2::new(0., 0.),
+                b: Vec2::new(5., 0.),
+            },
+            Seg2::Line {
+                a: Vec2::new(5., 0.),
+                b: Vec2::new(5., 5.),
+            },
+        ];
+        let two = kb::brep(
+            sk::extrude_sheet(&Plane::XY, &[chain], 0., 5.).unwrap(),
+            &|| false,
+        )
+        .unwrap();
+        let before = (a.face_count(), area(&a), b.face_count(), area(&b));
+
+        let err = mutual_trim_sheets(&a, &b, [f64::NAN, 5., 0.], [0., 5., 5.], false, &|| false)
+            .unwrap_err();
+        assert!(err.contains("残す点"), "{err}");
+        let err = mutual_trim_sheets(
+            &a,
+            &b,
+            [5., f64::INFINITY, 0.],
+            [0., 5., 5.],
+            false,
+            &|| false,
+        )
+        .unwrap_err();
+        assert!(err.contains("残す点"), "{err}");
+        let err =
+            mutual_trim_sheets(&a, &b, [5., 5., 0.], [1e7, 5., 5.], false, &|| false).unwrap_err();
+        assert!(err.contains("残す点"), "{err}");
+
+        let err = mutual_trim_sheets(&a, &solid, [5., 5., 0.], [0., 5., 5.], true, &|| false)
+            .unwrap_err();
+        assert!(err.contains("閉じた立体"), "{err}");
+        assert!(err.contains("詳細"), "{err}");
+
+        let err =
+            mutual_trim_sheets(&a, &two, [5., 5., 0.], [0., 5., 5.], true, &|| false).unwrap_err();
+        assert!(err.contains("複数面"), "{err}");
+        assert!(err.contains("1面"), "{err}");
+
+        assert_eq!(
+            mutual_trim_sheets(&a, &b, [5., 5., 0.], [0., 5., 5.], false, &|| true).unwrap_err(),
+            kb::STOPPED
+        );
+        assert_eq!(before, (a.face_count(), area(&a), b.face_count(), area(&b)));
     }
 }
 

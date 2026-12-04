@@ -1026,6 +1026,10 @@ pub enum NodeKind {
     ExactTrimByFace,
     // Hollow a solid while opening several faces, appended.
     ExactShellMulti,
+    // Trim two one-face sheets by each other, appended.
+    ExactMutualTrim,
+    // Woven ribbon surfaces (Loom), appended.
+    Weave,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1877,6 +1881,8 @@ impl NodeKind {
             Self::SurfaceTranspose,
             Self::ExactTrimByFace,
             Self::ExactShellMulti,
+            Self::ExactMutualTrim,
+            Self::Weave,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2471,6 +2477,24 @@ impl NodeKind {
                     keywords: "graft tree branch ツリー 枝 階層",
                     inputs: &[g("geometry", "データ", DataType::Any)],
                     output: DataType::Any,
+                };
+                &SPEC
+            }
+            Self::Weave => {
+                static SPEC: NodeSpec = NodeSpec {
+                    label: "曲面編み",
+                    category: "立体",
+                    description: "帯を編み込んだ曲面を生成します。形: 1 花器、2 シェル、3 リング。",
+                    keywords: "weave woven 曲面編み 編み 編み目",
+                    inputs: &[
+                        i("form", "形 (1:花器 2:シェル 3:リング)", 1., 1., 3.),
+                        i("pairs", "帯の組数", 7., 4., 10.),
+                        i("twist", "ねじり", 61., -140., 140.),
+                        n("opening", "開口", 0.43, 0.22, 0.73, 0.01),
+                        i("seed", "シード", 17., 1., 999.),
+                        i("family", "帯の方向 (0:縦 1:横)", 0., 0., 1.),
+                    ],
+                    output: DataType::Mesh,
                 };
                 &SPEC
             }

@@ -13,6 +13,7 @@ pub mod data_tree_nodes;
 pub mod demand_eval;
 pub mod diagnostics;
 pub mod engine;
+pub mod export_3dm;
 pub mod expr;
 mod field_nodes;
 pub mod friendly;
@@ -81,6 +82,7 @@ pub mod templates;
 mod threemf_import;
 pub mod time_view_nodes;
 pub mod visual_color;
+mod weave;
 
 pub mod curve_geometry;
 pub mod curve_nodes;

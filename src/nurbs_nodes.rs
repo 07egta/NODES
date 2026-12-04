@@ -98,6 +98,7 @@ pub const KINDS: &[K] = &[
     K::ExactHeal,
     K::ExactTrimByFace,
     K::ExactShellMulti,
+    K::ExactMutualTrim,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -925,6 +926,23 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 g("faces", "開ける面番号のリスト", D::Number)
             ]
         ),
+        K::ExactMutualTrim => spec!(
+            "相互トリム",
+            "2つの B-rep シートを互いに切り、それぞれ指定した点のある側を残します。足りない面は延長して交差させられます。結果は2つの開いたトリム面です。",
+            "mutual trim intersect sheets 相互 トリム 交差 面 切り取り",
+            Brep,
+            [
+                B,
+                B2,
+                n("ax", "面Aの残す点 X", 5., -1e5, 1e5, 1.),
+                n("ay", "面Aの残す点 Y", 5., -1e5, 1e5, 1.),
+                n("az", "面Aの残す点 Z", 0., -1e5, 1e5, 1.),
+                n("bx", "面Bの残す点 X", 0., -1e5, 1e5, 1.),
+                n("by", "面Bの残す点 Y", 5., -1e5, 1e5, 1.),
+                n("bz", "面Bの残す点 Z", 5., -1e5, 1e5, 1.),
+                i("extend", "足りない面を延長 (1=はい)", 0., 0., 1.)
+            ]
+        ),
         _ => spec!("不明なノード", "不明なノードです。", "unknown", Any, []),
     }
 }
@@ -1253,6 +1271,17 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             [num(a, 3)?, num(a, 4)?, num(a, 5)?],
             stop,
         )?),
+        K::ExactMutualTrim => {
+            let (ta, tb) = ko::mutual_trim_sheets(
+                brep(a, 0)?,
+                brep(a, 1)?,
+                [num(a, 2)?, num(a, 3)?, num(a, 4)?],
+                [num(a, 5)?, num(a, 6)?, num(a, 7)?],
+                num(a, 8)? != 0.,
+                stop,
+            )?;
+            outs(vec![ta, tb])
+        }
         K::ExactSeamReport => Ok(ko::seam_report(
             brep(a, 0)?,
             num(a, 1)?,
