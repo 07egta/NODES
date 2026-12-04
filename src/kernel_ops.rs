@@ -1490,6 +1490,65 @@ pub fn trim_by_any_plane(
     }
 }
 
+/// Cut `b` by the extended surface of face `face` of `tool`, keeping the side that `keep` is on.
+/// The result may be an open trimmed sheet; it is returned as it is (not refused for being open).
+pub fn trim_by_face(
+    b: &BrepValue,
+    tool: &BrepValue,
+    face: usize,
+    keep: P3,
+    stop: Stop,
+) -> R<BrepValue> {
+    if keep
+        .iter()
+        .any(|v| !v.is_finite() || v.abs() > kb::limits::MAX_COORDINATE)
+    {
+        return Err(
+            "残す点が無効です。X・Y・Z を有限の範囲（±1000000 mm）で指定してください。".into(),
+        );
+    }
+    let faces = tool.face_count();
+    if face >= faces {
+        return Err(format!(
+            "ツールの面番号 {face} はありません（0〜{}）。",
+            faces.saturating_sub(1)
+        ));
+    }
+    let body = kernel("面でトリム", stop, || {
+        sk::trim(
+            b.body(),
+            &sk::SplitTool::Face {
+                body: tool.body(),
+                face,
+            },
+            v3(keep),
+        )
+    })
+    .map_err(trim_face_refusal)?;
+    brep(body, stop)
+}
+
+/// Japanese advice for a trim-by-face refusal. The kernel's own message stays appended so a
+/// developer can see exactly why it stopped.
+fn trim_face_refusal(e: String) -> String {
+    if e == kb::STOPPED {
+        return e;
+    }
+    let advice = if e.contains("nothing is left on that side of the tool") {
+        "面でトリム: ツールの面で分けたときに、指定した点のある側へ残る部分がありません。残す点を反対側へ動かすか、ツールの面を変えてください。"
+    } else if e.contains("does not cross") || e.contains("does not meet") {
+        "面でトリム: ツールの面が対象と交差していません。ツールの位置か面番号を変えてください。"
+    } else if e.contains("needs a solid body")
+        || e.contains("requires a B-rep")
+        || e.contains("not a B-rep")
+    {
+        "面でトリム: メッシュではなく B-rep が必要です。ツールには B-rep の面を使ってください。"
+    } else {
+        "面でトリム: 計算できませんでした。ツールの面番号と残す点を確認してください。"
+    };
+    format!("{advice}（詳細: {e}）")
+}
+
 /// Measure every two-sided seam between faces. Returns `[seams, smooth, curvature jump, sharp,
 /// gap, worst gap mm, worst normal angle deg, worst curvature difference 1/mm, skipped,
 /// unmeasured]`; `tolerances` is `[gap mm, angle deg, curvature 1/mm]`.
@@ -1659,5 +1718,109 @@ mod match_endpoint_tests {
         assert_eq!(geometry(&matched).unwrap().point(1.).unwrap(), p);
         assert!(match_curve(&source, &target, 1, &|| false).is_err());
         assert!(match_curve(&source, &target, 2, &|| false).is_err());
+    }
+}
+
+#[cfg(test)]
+mod trim_by_face_tests {
+    use super::*;
+    use solidcraft_geom::{Loop2, Region2, Vec2};
+
+    fn sheet_xy(x0: f64, y0: f64, x1: f64, y1: f64) -> BrepValue {
+        let region = Region2 {
+            outer: Loop2::polygon(&[
+                Vec2::new(x0, y0),
+                Vec2::new(x1, y0),
+                Vec2::new(x1, y1),
+                Vec2::new(x0, y1),
+            ]),
+            holes: Vec::new(),
+        };
+        let body = sk::patch_region(&Plane::XY, &region).unwrap();
+        kb::brep(body, &|| false).unwrap()
+    }
+
+    fn box_between(lo: Vec3, hi: Vec3) -> BrepValue {
+        let body = sk::box_solid(lo, hi).unwrap();
+        kb::brep(body, &|| false).unwrap()
+    }
+
+    fn face_at_x(b: &BrepValue, x: f64) -> usize {
+        let faces = b.body().faces(1e-3).unwrap();
+        faces
+            .iter()
+            .find(|f| (f.centroid.x - x).abs() < 1e-6)
+            .unwrap()
+            .index
+    }
+
+    fn area(b: &BrepValue) -> f64 {
+        b.body().faces(1e-3).unwrap().iter().map(|f| f.area).sum()
+    }
+
+    #[test]
+    fn sheet_is_cut_by_a_tool_face_keeping_the_chosen_side() {
+        let sheet = sheet_xy(0., 0., 100., 100.);
+        let tool = box_between(Vec3::new(-30., -30., -30.), Vec3::new(30., 30., 30.));
+        let face = face_at_x(&tool, 30.);
+        let out = trim_by_face(&sheet, &tool, face, [50., 50., 0.], &|| false).unwrap();
+        assert!(!out.is_closed());
+        assert!(!out.native_is_closed());
+        assert_eq!(out.face_count(), 1);
+        assert!((area(&out) - 7000.).abs() < 1e-6, "area {}", area(&out));
+        assert!(out.volume().is_none());
+        // The inputs are untouched by the operation.
+        assert_eq!(sheet.face_count(), 1);
+        assert!((area(&sheet) - 10000.).abs() < 1e-6);
+        assert_eq!(tool.face_count(), 6);
+    }
+
+    #[test]
+    fn solid_trimmed_by_a_vertical_face_is_an_open_sheet_with_exact_area() {
+        let solid = box_between(Vec3::new(-10., -10., -10.), Vec3::new(10., 10., 10.));
+        let tool = box_between(Vec3::new(0., -50., -50.), Vec3::new(50., 50., 50.));
+        let face = face_at_x(&tool, 0.);
+        let out = trim_by_face(&solid, &tool, face, [-5., 0., 0.], &|| false).unwrap();
+        assert!(!out.is_closed());
+        assert_eq!(out.face_count(), 5);
+        // Half of the 20 mm cube: 20x20 end + four 10x20 sides.
+        assert!((area(&out) - 1200.).abs() < 1e-6, "area {}", area(&out));
+        assert!(out.volume().is_none());
+    }
+
+    #[test]
+    fn trim_by_face_refuses_bad_inputs_without_changing_them() {
+        let sheet = sheet_xy(0., 0., 100., 100.);
+        let tool = box_between(Vec3::new(-30., -30., -30.), Vec3::new(30., 30., 30.));
+        let before_area = area(&sheet);
+        let before_faces = sheet.face_count();
+
+        let err =
+            trim_by_face(&sheet, &tool, tool.face_count(), [50., 50., 0.], &|| false).unwrap_err();
+        assert!(err.contains("面番号"), "{err}");
+        assert!(err.contains("0〜5"), "{err}");
+
+        let err = trim_by_face(&sheet, &tool, 0, [f64::NAN, 50., 0.], &|| false).unwrap_err();
+        assert!(err.contains("残す点"), "{err}");
+
+        let err = trim_by_face(&sheet, &tool, 0, [1e7, 50., 0.], &|| false).unwrap_err();
+        assert!(err.contains("残す点"), "{err}");
+
+        assert_eq!(
+            trim_by_face(&sheet, &tool, 0, [50., 50., 0.], &|| true).unwrap_err(),
+            kb::STOPPED
+        );
+        assert_eq!(sheet.face_count(), before_faces);
+        assert!((area(&sheet) - before_area).abs() < 1e-12);
+    }
+
+    #[test]
+    fn trim_by_face_explains_when_the_tool_misses() {
+        let sheet = sheet_xy(0., 0., 100., 100.);
+        let tool = box_between(Vec3::new(140., -30., -30.), Vec3::new(200., 30., 30.));
+        let face = face_at_x(&tool, 140.);
+        let err = trim_by_face(&sheet, &tool, face, [50., 50., 0.], &|| false).unwrap_err();
+        assert!(err.contains("交差"), "{err}");
+        assert!(err.contains("詳細"), "{err}");
     }
 }
