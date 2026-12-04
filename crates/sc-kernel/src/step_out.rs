@@ -12,8 +12,9 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use solidcraft_geom::Vec3;
+use truck_modeling as mt;
 
-use crate::body::Body;
+use crate::body::{Body, from_p3};
 use crate::step_in::p21::{self, Param};
 use crate::{KernelError, Result};
 
@@ -1860,6 +1861,279 @@ fn style(o: &mut Out, item: u64, c: [f32; 3], opacity: f32) -> u64 {
     o.add(format!("STYLED_ITEM('color',(#{psa}),#{item})"))
 }
 
+// ---------------------------------------------------------------------------------------------
+// Exact planar topology export
+// ---------------------------------------------------------------------------------------------
+
+/// A vertex of a planar shell, in the shell's stable vertex order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanarVertex {
+    /// Position in [`PlanarShellExport::vertices`].
+    pub index: usize,
+    pub position: Vec3,
+}
+
+/// A straight edge of a planar shell, from `start` to `end`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanarEdge {
+    /// Position in [`PlanarShellExport::edges`].
+    pub index: usize,
+    /// Start vertex index.
+    pub start: usize,
+    /// End vertex index.
+    pub end: usize,
+    /// Unit direction and length from `start` to `end`.
+    pub line: PlanarLine,
+}
+
+/// The line an edge lies on: `origin` is its start, `direction` a unit vector.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanarLine {
+    pub origin: Vec3,
+    pub direction: Vec3,
+    pub length: f64,
+}
+
+/// A face's plane, with its outward (as the face is oriented) unit normal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanarPlane {
+    pub origin: Vec3,
+    pub normal: Vec3,
+    pub u_axis: Vec3,
+    pub v_axis: Vec3,
+}
+
+/// One directed use of an edge by a loop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanarCoedge {
+    /// Position in [`PlanarShellExport::edges`].
+    pub edge: usize,
+    /// `true` when the loop runs the edge from its start to its end.
+    pub forward: bool,
+}
+
+/// One closed boundary of a face. The outer loop comes first and is the one with the largest
+/// planar area; the others bound holes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanarLoop {
+    pub outer: bool,
+    pub coedges: Vec<PlanarCoedge>,
+}
+
+/// A planar face: its plane and its ordered loops.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanarFace {
+    /// Position in the body's face order.
+    pub index: usize,
+    pub plane: PlanarPlane,
+    pub loops: Vec<PlanarLoop>,
+}
+
+/// The exact planar topology of one shell: vertices, straight edges and planar faces, shared by
+/// index. Coordinates are millimetres. `closed` is the truck shell condition, not a tessellation
+/// check.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanarShellExport {
+    pub vertices: Vec<PlanarVertex>,
+    pub edges: Vec<PlanarEdge>,
+    pub faces: Vec<PlanarFace>,
+    pub closed: bool,
+}
+
+impl Body {
+    /// Export this body's exact planar B-rep topology, one entry per shell.
+    ///
+    /// Every face must lie on a plane (including a flat B-spline sheet) and every edge must be
+    /// straight (including a straight B-spline segment). A face with a curved carrier, or an
+    /// edge that is not a line, rejects the whole body with an error; nothing is tessellated.
+    /// Shared vertices keep one index, so a closed shell's edges each have exactly two opposite
+    /// uses. This is read-only and does not change the body.
+    pub fn export_planar_shells(&self) -> Result<Vec<PlanarShellExport>> {
+        if self.is_mesh() {
+            return Err(KernelError::Invalid("mesh body has no B-rep shells".into()));
+        }
+        crate::guard("planar topology export", || {
+            let size = self.size();
+            self.solid.boundaries().iter().map(|shell| planar_shell(shell, size)).collect()
+        })
+    }
+}
+
+fn planar_shell(shell: &mt::Shell, size: f64) -> Result<PlanarShellExport> {
+    use truck_modeling::{BoundedCurve, ParametricCurve};
+
+    let closed = shell.shell_condition() == mt::ShellCondition::Closed;
+    let tol = (size * 1e-7).max(1e-9) * 100.0;
+    let mut vertices: Vec<PlanarVertex> = Vec::new();
+    let mut vertex_index: HashMap<mt::VertexID, usize> = HashMap::new();
+    let mut edges: Vec<PlanarEdge> = Vec::new();
+    let mut edge_index: HashMap<mt::EdgeID, usize> = HashMap::new();
+    let mut faces = Vec::new();
+
+    for (face_position, face) in shell.face_iter().enumerate() {
+        let (normal, plane_point) = match crate::surface_kind::surface_of(face, size) {
+            Some(crate::FaceSurface::Plane { normal, point }) => (normal.vec(), point),
+            _ => return Err(KernelError::Invalid(format!("face {face_position} is not planar"))),
+        };
+        let mut loops = Vec::new();
+        for boundary in face.boundary_iters() {
+            let mut coedges = Vec::new();
+            for edge in boundary {
+                let id = edge.id();
+                let (edge_number, forward) = if let Some(&number) = edge_index.get(&id) {
+                    let front = edge.front();
+                    let front =
+                        *vertex_index.get(&front.id()).ok_or_else(|| KernelError::Internal("edge endpoint is absent from its shell".into()))?;
+                    (number, front == edges[number].start)
+                } else {
+                    let start = planar_vertex(edge.front(), &mut vertices, &mut vertex_index)?;
+                    let end = planar_vertex(edge.back(), &mut vertices, &mut vertex_index)?;
+                    if start == end {
+                        return Err(KernelError::Invalid("planar shell has a zero-length edge".into()));
+                    }
+                    let from = vertices[start].position;
+                    let to = vertices[end].position;
+                    let delta = to - from;
+                    let length = delta.len();
+                    let Some(direction) = delta.normalized() else {
+                        return Err(KernelError::Invalid("planar shell has a zero-length edge".into()));
+                    };
+                    let straight = match edge.curve() {
+                        mt::Curve::Line(_) => true,
+                        mt::Curve::BSplineCurve(curve) => {
+                            let (t0, t1) = curve.range_tuple();
+                            straight_along((0..=8).map(|i| from_p3(curve.subs(t0 + (t1 - t0) * i as f64 / 8.0))), from, direction, length, tol)
+                        }
+                        mt::Curve::NurbsCurve(curve) => {
+                            let (t0, t1) = curve.range_tuple();
+                            straight_along((0..=8).map(|i| from_p3(curve.subs(t0 + (t1 - t0) * i as f64 / 8.0))), from, direction, length, tol)
+                        }
+                        _ => false,
+                    };
+                    if !straight {
+                        return Err(KernelError::Invalid(format!("edge at face {face_position} is not a line")));
+                    }
+                    let number = edges.len();
+                    edges.push(PlanarEdge { index: number, start, end, line: PlanarLine { origin: from, direction, length } });
+                    edge_index.insert(id, number);
+                    (number, true)
+                };
+                coedges.push(PlanarCoedge { edge: edge_number, forward });
+            }
+            if coedges.len() < 3 {
+                return Err(KernelError::Invalid(format!("face {face_position} has a loop with fewer than three edges")));
+            }
+            loops.push(coedges);
+        }
+        if loops.is_empty() {
+            return Err(KernelError::Invalid(format!("face {face_position} has no boundary")));
+        }
+        let mut measured: Vec<PlanarLoop> = loops
+            .into_iter()
+            .map(|coedges| {
+                let area = planar_loop_area(&coedges, &edges, &vertices, normal);
+                if !(area.abs() > tol * tol) || !area.is_finite() {
+                    return Err(KernelError::Invalid(format!("face {face_position} has a loop with no planar area")));
+                }
+                Ok(PlanarLoop { outer: false, coedges })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let outer = measured
+            .iter()
+            .enumerate()
+            .max_by(|a, b| {
+                planar_loop_area(&a.1.coedges, &edges, &vertices, normal)
+                    .abs()
+                    .total_cmp(&planar_loop_area(&b.1.coedges, &edges, &vertices, normal).abs())
+            })
+            .map(|(index, _)| index)
+            .ok_or_else(|| KernelError::Internal("planar face lost its loops".into()))?;
+        measured[outer].outer = true;
+        measured.sort_by_key(|loop_| !loop_.outer);
+        let first = measured[0].coedges.first().copied().ok_or_else(|| KernelError::Internal("planar face lost its outer loop".into()))?;
+        let edge = &edges[first.edge];
+        let vertex = if first.forward { edge.start } else { edge.end };
+        let anchor = vertices[vertex].position;
+        let origin = anchor - normal * (anchor - plane_point).dot(normal);
+        let u_axis = planar_reference(normal).ok_or_else(|| KernelError::Invalid(format!("plane of face {face_position} has no reference axis")))?;
+        let v_axis = normal.cross(u_axis);
+        faces.push(PlanarFace { index: face_position, plane: PlanarPlane { origin, normal, u_axis, v_axis }, loops: measured });
+    }
+
+    let mut uses = vec![0usize; edges.len()];
+    let mut forwards = vec![0usize; edges.len()];
+    for face in &faces {
+        for loop_ in &face.loops {
+            for coedge in &loop_.coedges {
+                uses[coedge.edge] += 1;
+                if coedge.forward {
+                    forwards[coedge.edge] += 1;
+                }
+            }
+        }
+    }
+    for (number, count) in uses.iter().copied().enumerate() {
+        if count == 0 || (closed && count != 2) || count > 2 {
+            return Err(KernelError::Invalid(format!("edge {number} has {count} uses in a {closed} shell")));
+        }
+        if count == 2 && forwards[number] != 1 {
+            return Err(KernelError::Invalid(format!("shared edge {number} has equal directed uses")));
+        }
+    }
+
+    Ok(PlanarShellExport { vertices, edges, faces, closed })
+}
+
+fn planar_vertex(vertex: &mt::Vertex, vertices: &mut Vec<PlanarVertex>, index: &mut HashMap<mt::VertexID, usize>) -> Result<usize> {
+    let id = vertex.id();
+    if let Some(&number) = index.get(&id) {
+        return Ok(number);
+    }
+    let position = from_p3(vertex.point());
+    if !position.is_finite() {
+        return Err(KernelError::Invalid("planar shell has a non-finite vertex".into()));
+    }
+    let number = vertices.len();
+    vertices.push(PlanarVertex { index: number, position });
+    index.insert(id, number);
+    Ok(number)
+}
+
+fn straight_along(points: impl Iterator<Item = Vec3>, start: Vec3, direction: Vec3, length: f64, tol: f64) -> bool {
+    points.into_iter().all(|point| {
+        let delta = point - start;
+        let along = delta.dot(direction);
+        along >= -tol && along <= length + tol && (delta - direction * along).len() <= tol
+    })
+}
+
+fn planar_loop_area(coedges: &[PlanarCoedge], edges: &[PlanarEdge], vertices: &[PlanarVertex], normal: Vec3) -> f64 {
+    let Some(first) = coedges.first() else { return 0.0 };
+    let edge = &edges[first.edge];
+    let anchor = if first.forward { vertices[edge.start].position } else { vertices[edge.end].position };
+    let mut sum = Vec3::ZERO;
+    let mut previous = anchor;
+    for coedge in coedges.iter().skip(1) {
+        let edge = &edges[coedge.edge];
+        let point = if coedge.forward { vertices[edge.start].position } else { vertices[edge.end].position };
+        sum += (previous - anchor).cross(point - anchor);
+        previous = point;
+    }
+    sum.dot(normal) * 0.5
+}
+
+/// A deterministic unit vector in a plane, the least aligned global axis projected onto it.
+fn planar_reference(normal: Vec3) -> Option<Vec3> {
+    let axis = if normal.x.abs() <= normal.y.abs() && normal.x.abs() <= normal.z.abs() {
+        Vec3::X
+    } else if normal.y.abs() <= normal.z.abs() {
+        Vec3::Y
+    } else {
+        Vec3::Z
+    };
+    (axis - normal * axis.dot(normal)).normalized()
+}
+
 /// STEP text for bodies of one part (names `Body1`…).
 pub fn step_export_bodies(bodies: &[ExportBody], header: &StepHeader) -> Result<String> {
     let name = if header.file_name.is_empty() {
@@ -2029,5 +2303,88 @@ mod tests {
             ExportProduct { name: "B".into(), bodies: vec![ExportBody { name: "B".into(), body: &bx, color: None }], children: vec![] },
         ];
         assert!(step_export_products(&bad, 0, &StepHeader::default()).is_err());
+    }
+
+    fn exported_volume(shell: &PlanarShellExport) -> f64 {
+        let mut volume6 = 0.0;
+        for face in &shell.faces {
+            for loop_ in &face.loops {
+                let ring: Vec<Vec3> = loop_
+                    .coedges
+                    .iter()
+                    .map(|coedge| {
+                        let edge = &shell.edges[coedge.edge];
+                        let vertex = if coedge.forward { edge.start } else { edge.end };
+                        shell.vertices[vertex].position
+                    })
+                    .collect();
+                let Some(origin) = ring.first().copied() else { continue };
+                for pair in ring[1..].windows(2) {
+                    volume6 += origin.dot(pair[0].cross(pair[1]));
+                }
+            }
+        }
+        volume6 / 6.0
+    }
+
+    #[test]
+    fn export_planar_box_has_one_closed_oriented_shell() {
+        let body = crate::box_solid(Vec3::ZERO, Vec3::new(10.0, 20.0, 30.0)).expect("box");
+        let shells = body.export_planar_shells().expect("planar box");
+        assert_eq!(shells.len(), 1);
+        let shell = &shells[0];
+        assert!(shell.closed, "a box is one closed shell");
+        assert_eq!(shell.faces.len(), 6);
+        assert_eq!(shell.edges.len(), 12);
+        assert_eq!(shell.vertices.len(), 8);
+        assert_eq!(shell.vertices.iter().map(|vertex| vertex.index).collect::<Vec<_>>(), (0..8).collect::<Vec<_>>());
+        assert_eq!(shell.edges.iter().map(|edge| edge.index).collect::<Vec<_>>(), (0..12).collect::<Vec<_>>());
+
+        let mut uses = vec![0usize; shell.edges.len()];
+        let mut forwards = vec![0usize; shell.edges.len()];
+        for face in &shell.faces {
+            assert_eq!(face.loops.len(), 1, "a box face has one loop");
+            assert!(face.loops[0].outer);
+            assert_eq!(face.loops[0].coedges.len(), 4);
+            for coedge in &face.loops[0].coedges {
+                uses[coedge.edge] += 1;
+                if coedge.forward {
+                    forwards[coedge.edge] += 1;
+                }
+            }
+        }
+        assert!(uses.iter().all(|count| *count == 2));
+        assert!(forwards.iter().all(|count| *count == 1));
+        let volume = exported_volume(shell);
+        assert!((volume - 6000.0).abs() < 1e-6, "volume {volume}");
+    }
+
+    #[test]
+    fn export_planar_sheet_is_open_and_shares_each_vertex() {
+        use solidcraft_geom::{Plane, Seg2, Vec2};
+        let corner = [Vec2::new(0.0, 0.0), Vec2::new(20.0, 0.0), Vec2::new(20.0, 15.0), Vec2::new(0.0, 15.0)];
+        let chain = (0..4).map(|index| Seg2::Line { a: corner[index], b: corner[(index + 1) % 4] }).collect::<Vec<_>>();
+        let body = crate::extrude_sheet(&Plane::XY, &[chain], 0.0, 10.0).expect("extruded sheet");
+        let shells = body.export_planar_shells().expect("planar sheet");
+        assert_eq!(shells.len(), 1);
+        let shell = &shells[0];
+        assert!(!shell.closed, "an extruded profile without caps is open");
+        assert_eq!(shell.faces.len(), 4);
+        assert_eq!(shell.edges.len(), 12);
+        assert_eq!(shell.vertices.len(), 8);
+        assert!(shell.faces.iter().all(|face| face.loops.len() == 1 && face.loops[0].outer));
+        for edge in &shell.edges {
+            assert!(edge.start < shell.vertices.len());
+            assert!(edge.end < shell.vertices.len());
+            assert!(edge.line.length > 0.0);
+        }
+        let mut uses = vec![0usize; shell.edges.len()];
+        for face in &shell.faces {
+            for coedge in &face.loops[0].coedges {
+                uses[coedge.edge] += 1;
+            }
+        }
+        assert!(uses.iter().all(|count| *count == 1 || *count == 2));
+        assert_eq!(uses.iter().filter(|count| **count == 2).count(), 4);
     }
 }
