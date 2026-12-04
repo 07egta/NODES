@@ -317,7 +317,14 @@ impl Editor {
                     } if *modifiers == egui::Modifiers::NONE)
                 });
             let navigation = input.events.iter().any(|event| {
-                matches!(event, egui::Event::Key { key: egui::Key::Tab, pressed: true, .. })
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Tab,
+                        pressed: true,
+                        ..
+                    }
+                )
             });
             let activation = input.events.iter().any(|event| {
                 matches!(event, egui::Event::Key {
@@ -331,9 +338,14 @@ impl Editor {
             // presses instead, leaving Tab navigation and key-up state intact.
             ctx.input_mut(|input| {
                 input.events.retain(|event| {
-                    !matches!(event, egui::Event::Key {
-                        key: egui::Key::Enter | egui::Key::Space, pressed: true, ..
-                    })
+                    !matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Enter | egui::Key::Space,
+                            pressed: true,
+                            ..
+                        }
+                    )
                 });
             });
         }
@@ -4102,10 +4114,9 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = Scratch(std::env::temp_dir().join(format!(
-            "nodes-typed-close-{}-{tick}",
-            std::process::id()
-        )));
+        let dir = Scratch(
+            std::env::temp_dir().join(format!("nodes-typed-close-{}-{tick}", std::process::id())),
+        );
         fs::create_dir(&dir.0).unwrap();
         let origin = dir.0.join("original.morph");
         let collision = dir.0.join("existing.morph");
@@ -4147,11 +4158,13 @@ mod tests {
             ctx.run(input, |c| eframe::App::update(e, c, &mut frame))
         };
         let has_cancel = |o: &egui::FullOutput| {
-            o.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| {
-                v.commands
-                    .iter()
-                    .any(|c| matches!(c, egui::ViewportCommand::CancelClose))
-            })
+            o.viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|v| {
+                    v.commands
+                        .iter()
+                        .any(|c| matches!(c, egui::ViewportCommand::CancelClose))
+                })
         };
         // The cancellation is observed as an egui viewport command.
         assert!(!has_cancel(&run(&mut e, vec![], true)));
@@ -4259,9 +4272,17 @@ mod tests {
             "Tab did not place real focus on the safe action"
         );
         let keep_id = ctx.memory(|memory| memory.focused()).unwrap();
-        let _ = run(&mut e, vec![egui::Event::Ime(egui::ImeEvent::Enabled)], false);
+        let _ = run(
+            &mut e,
+            vec![egui::Event::Ime(egui::ImeEvent::Enabled)],
+            false,
+        );
         assert_eq!(ctx.memory(|memory| memory.focused()), Some(keep_id));
-        let _ = run(&mut e, vec![egui::Event::Ime(egui::ImeEvent::Disabled)], false);
+        let _ = run(
+            &mut e,
+            vec![egui::Event::Ime(egui::ImeEvent::Disabled)],
+            false,
+        );
         assert_eq!(ctx.memory(|memory| memory.focused()), Some(keep_id));
         assert!(e.close.confirming);
         let before_chord = e.session.encoded().to_vec();
