@@ -96,6 +96,8 @@ pub const KINDS: &[K] = &[
     K::ExactArea,
     K::ExactCentroid,
     K::ExactHeal,
+    K::ExactTrimByFace,
+    K::ExactShellMulti,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -105,7 +107,11 @@ pub fn is_kind(kind: K) -> bool {
 pub fn is_list_kind(kind: K) -> bool {
     matches!(
         kind,
-        K::ExactLoft | K::ExactLoftSurface | K::ExactNetworkSurface | K::ExactFilletEach
+        K::ExactLoft
+            | K::ExactLoftSurface
+            | K::ExactNetworkSurface
+            | K::ExactFilletEach
+            | K::ExactShellMulti
     )
 }
 const B: crate::model::InputSpec = g("brep", "B-rep", D::Brep);
@@ -894,6 +900,31 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             Brep,
             [B]
         ),
+        K::ExactTrimByFace => spec!(
+            "面でトリム",
+            "別の B-rep の面（延長した曲面）で切り、指定した点のある側だけを残します。結果は開いたトリム面です。",
+            "trim split cut surface face トリム 切り取り 面で切る 分割",
+            Brep,
+            [
+                B,
+                g("tool", "ツールの B-rep", D::Brep),
+                i("face", "ツールの面番号", 0., 0., 100000.),
+                n("x", "残す点 X", 50., -1e5, 1e5, 1.),
+                n("y", "残す点 Y", 50., -1e5, 1e5, 1.),
+                n("z", "残す点 Z", 0., -1e5, 1e5, 1.)
+            ]
+        ),
+        K::ExactShellMulti => spec!(
+            "複数面シェル",
+            "立体を中空にし、指定した複数の面を開けます。開ける面番号はリストで指定します。平面で囲まれた凸形状は厳密、曲面は内向きの厚み付け（0.01 mm 近似）です。",
+            "shell hollow multi open faces シェル 中空 複数 面 開口",
+            Brep,
+            [
+                B,
+                n("thickness", "厚み", 2., 0.01, 1e4, 0.2),
+                g("faces", "開ける面番号のリスト", D::Number)
+            ]
+        ),
         _ => spec!("不明なノード", "不明なノードです。", "unknown", Any, []),
     }
 }
@@ -1215,6 +1246,13 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             num(a, 7)? != 0.,
             stop,
         )?),
+        K::ExactTrimByFace => out(ko::trim_by_face(
+            brep(a, 0)?,
+            brep(a, 1)?,
+            index(num(a, 2)?).ok_or("面番号は 0 以上の整数にしてください")?,
+            [num(a, 3)?, num(a, 4)?, num(a, 5)?],
+            stop,
+        )?),
         K::ExactSeamReport => Ok(ko::seam_report(
             brep(a, 0)?,
             num(a, 1)?,
@@ -1293,6 +1331,32 @@ pub fn run_list(
                 .map(Value::number)
                 .collect::<Result<Vec<_>, _>>()?;
             out(ko::fillet_each_edit(body, &edges, &radii, stop)?)
+        }
+        K::ExactShellMulti => {
+            let [Value::Brep(body)] = first else {
+                return Err("枝ごとに B-rep をちょうど1個指定してください。".into());
+            };
+            let thickness = lists
+                .get(1)
+                .and_then(|list| list.first())
+                .ok_or("厚みを指定してください。")?
+                .number()?;
+            let face_values = lists.get(2).copied().unwrap_or(&[]);
+            let faces = face_values
+                .iter()
+                .map(|value| {
+                    let number = value.number()?;
+                    if number.fract() != 0. {
+                        return Err(format!(
+                            "開ける面番号 {number} は 0 以上の整数にしてください。"
+                        ));
+                    }
+                    index(number).ok_or_else(|| {
+                        format!("開ける面番号 {number} は 0 以上の整数にしてください。")
+                    })
+                })
+                .collect::<Result<Vec<usize>, String>>()?;
+            out(ko::shell_faces(body, thickness, &faces, stop)?)
         }
         _ => Err("このノードはリスト評価に対応していません。".into()),
     }
