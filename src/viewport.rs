@@ -86,12 +86,14 @@ struct ScreenGeometry {
     triangles: Vec<[Pos2; 3]>,
 }
 
-/// The live Alt+drag state. The geometry is captured at the start so that the
-/// camera cannot move and the test always uses the current item list.
+/// The live Alt+drag state, tied to the geometry and camera at its start.
 struct BoxDrag {
     start: Pos2,
     current: Pos2,
     geometry: Vec<ScreenGeometry>,
+    geometry_hash: Option<u64>,
+    camera: Camera,
+    cancelled: bool,
 }
 
 /// What the pointer is over in the preview: a point, a curve/path or a surface (#675).
@@ -452,7 +454,7 @@ struct BedPlan {
     exceeding: [bool; 3],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Camera {
     right: V3,
     up: V3,
@@ -642,6 +644,7 @@ impl Viewport {
         let rect = ui.available_rect_before_wrap();
         if rect.width() < 2.0 || rect.height() < 2.0 {
             self.hover.0 = None;
+            self.box_drag = None;
             return None;
         }
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -692,7 +695,10 @@ impl Viewport {
         };
         let shift = ui.input(|i| i.modifiers.shift);
         let ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
-        let alt = ui.input(|i| i.modifiers.alt);
+        let (alt, focused, primary_down) =
+            ui.input(|i| (i.modifiers.alt, i.focused, i.pointer.primary_down()));
+        let box_available =
+            focused && self.box_select_enabled && items.is_some() && self.cage_overlay.is_none();
         // Cage editing: picks and Ctrl+drags go to the cage, not the camera.
         let mut cage_used = false;
         if let Some(overlay) = &self.cage_overlay {
@@ -709,10 +715,7 @@ impl Viewport {
         // Alt+drag from empty space starts a selection rectangle (#673). A node
         // or cage handle under the press keeps its existing drag behaviour.
         if self.box_drag.is_none()
-            && self.box_select_enabled
-            && items.is_some()
-            && self.cage_overlay.is_none()
-            && !cage_used
+            && box_available
             && alt
             && response.drag_started_by(PointerButton::Primary)
             && let Some(current) = response.interact_pointer_pos()
@@ -727,6 +730,9 @@ impl Viewport {
                     start,
                     current,
                     geometry: screen_geometry(items.unwrap_or(&[]), camera),
+                    geometry_hash: self.geometry_hash,
+                    camera,
+                    cancelled: false,
                 });
                 self.pending_box_selection = None;
             }
@@ -759,7 +765,7 @@ impl Viewport {
             _ => {}
         }
 
-        if self.auto_rotate && !response.dragged() {
+        if self.auto_rotate && !response.dragged() && !box_drag_active {
             let dt = ui.input(|i| i.stable_dt.min(0.05));
             self.yaw += f64::from(dt) * 0.24;
             ui.ctx().request_repaint();
@@ -801,7 +807,13 @@ impl Viewport {
             };
             overlay.paint(&painter, &view, dark);
         }
-        if let Some(drag) = &self.box_drag {
+        if let Some(drag) = &mut self.box_drag {
+            drag.cancelled |= !box_available
+                || !alt
+                || drag.geometry_hash != self.geometry_hash
+                || drag.camera != camera;
+        }
+        if let Some(drag) = self.box_drag.as_ref().filter(|drag| !drag.cancelled) {
             let area = Rect::from_two_pos(drag.start, drag.current);
             let sense = box_select_sense(drag.start, drag.current);
             let count = box_selects_nodes(&drag.geometry, area, sense).len();
@@ -814,14 +826,14 @@ impl Viewport {
                 count,
             );
         }
-        // Finish on release, or cancel when Alt is let go before the release.
-        let box_finished = self.box_drag.is_some()
-            && (response.drag_stopped_by(PointerButton::Primary)
-                || !ui.input(|i| i.pointer.primary_down())
-                || !alt);
-        if box_finished && let Some(drag) = self.box_drag.take() {
+        // Keep ownership of a cancelled gesture until the button is up, so a
+        // cancelled selection cannot turn into an orbit or pan mid-drag.
+        let released = response.drag_stopped_by(PointerButton::Primary);
+        if (released || !primary_down)
+            && let Some(drag) = self.box_drag.take()
+        {
             let area = Rect::from_two_pos(drag.start, drag.current);
-            if alt && self.box_select_enabled && (area.width() >= 3.0 || area.height() >= 3.0) {
+            if released && !drag.cancelled && (area.width() >= 3.0 || area.height() >= 3.0) {
                 let sense = box_select_sense(drag.start, drag.current);
                 self.pending_box_selection = Some(BoxSelection {
                     nodes: box_selects_nodes(&drag.geometry, area, sense),
@@ -2954,6 +2966,11 @@ mod box_select_gesture_tests {
 
         fn drag(&mut self, start: Pos2, end: Pos2, modifiers: egui::Modifiers) {
             let end = end + Vec2::new(1., 1.);
+            self.start_drag(start, end, modifiers);
+            self.release(end, modifiers);
+        }
+
+        fn start_drag(&mut self, start: Pos2, end: Pos2, modifiers: egui::Modifiers) {
             self.frame(modifiers, vec![egui::Event::PointerMoved(start)]);
             self.frame(
                 modifiers,
@@ -2965,6 +2982,9 @@ mod box_select_gesture_tests {
                 }],
             );
             self.frame(modifiers, vec![egui::Event::PointerMoved(end)]);
+        }
+
+        fn release(&mut self, end: Pos2, modifiers: egui::Modifiers) {
             self.frame(
                 modifiers,
                 vec![egui::Event::PointerButton {
@@ -3078,6 +3098,32 @@ mod box_select_gesture_tests {
         fixture.view.box_select_enabled = false;
         let (start, end) = fixture.contains_rect();
         fixture.drag(start, end, BoxGestureFixture::alt());
+        assert!(fixture.view.take_box_selection().is_none());
+    }
+
+    #[test]
+    fn box_select_cancels_when_preview_becomes_stale_mid_drag() {
+        let mut fixture = BoxGestureFixture::new();
+        let alt = BoxGestureFixture::alt();
+        let (start, end) = fixture.contains_rect();
+        fixture.start_drag(start, end, alt);
+        fixture.view.box_select_enabled = false;
+        fixture.frame(alt, vec![]);
+        fixture.view.box_select_enabled = true;
+        fixture.release(end, alt);
+
+        assert!(fixture.view.take_box_selection().is_none());
+    }
+
+    #[test]
+    fn box_select_cancels_when_projected_geometry_changes_mid_drag() {
+        let mut fixture = BoxGestureFixture::new();
+        let alt = BoxGestureFixture::alt();
+        let (start, end) = fixture.contains_rect();
+        fixture.start_drag(start, end, alt);
+        fixture.items[0].tree = Tree::single(Value::Point([70., 0., 0.]));
+        fixture.release(end, alt);
+
         assert!(fixture.view.take_box_selection().is_none());
     }
 }
