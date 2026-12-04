@@ -116,13 +116,18 @@ pub(super) fn descriptor_cost(source: &FaceSource) -> Option<usize> {
 impl Body {
     /// Preserve uniquely certified unchanged planar construction supports.
     pub fn with_preserved_planar_sources(self, input: &Body) -> Result<Self> {
-        self.map_planar_sources(&[input], None, None, &[], false)
+        self.map_planar_sources(&[input], None, None, &[], false, None)
     }
 
     /// Generate distinct outer/inner roles from the exact original supports of
     /// an inside shell. Generated rims and curved walls are intentionally absent.
     pub(crate) fn with_shell_planar_sources(self, input: &Body, thickness: f64, open: &[Vec3]) -> Result<Self> {
-        self.map_planar_sources(&[input], Some(thickness), None, open, false)
+        self.map_planar_sources(&[input], Some(thickness), None, open, false, None)
+    }
+
+    /// Preserve exact planar source roles for an indexed opening.
+    pub(crate) fn with_indexed_shell_planar_sources(self, input: &Body, thickness: f64, faces: &[usize]) -> Result<Self> {
+        self.map_planar_sources(&[input], Some(thickness), None, &[], false, Some(faces))
     }
 
     /// Retain exact shell roles, and construction roles for Cut, only on unchanged
@@ -132,7 +137,7 @@ impl Body {
         if !input.face_sources().is_some_and(|sources| sources.iter().flatten().any(|s| boolean_source(s, constructed))) {
             return Ok(self_);
         }
-        self_.map_planar_sources(&[input], None, Some(tool), &[], constructed)
+        self_.map_planar_sources(&[input], None, Some(tool), &[], constructed, None)
     }
 
     /// Retain exact construction and shell roles through a Union from both operands, only on
@@ -143,10 +148,18 @@ impl Body {
         if ![a, b].iter().any(|input| input.face_sources().is_some_and(|sources| sources.iter().flatten().any(|s| boolean_source(s, true)))) {
             return Ok(self_);
         }
-        self_.map_planar_sources(&[a, b], None, None, &[], true)
+        self_.map_planar_sources(&[a, b], None, None, &[], true, None)
     }
 
-    fn map_planar_sources(mut self, inputs: &[&Body], shell: Option<f64>, blocker: Option<&Body>, open: &[Vec3], constructed: bool) -> Result<Self> {
+    fn map_planar_sources(
+        mut self,
+        inputs: &[&Body],
+        shell: Option<f64>,
+        blocker: Option<&Body>,
+        open: &[Vec3],
+        constructed: bool,
+        indexed_open: Option<&[usize]>,
+    ) -> Result<Self> {
         // Every boolean (a Cut's tool, or a Union's second operand) leaves the result with
         // faces whose support no input role describes.
         let boolean = blocker.is_some() || inputs.len() > 1;
@@ -185,9 +198,9 @@ impl Body {
             let mut unknown_supports = Vec::new();
             let faces = inputs.iter().flat_map(|input| {
                 let sources = input.face_sources().unwrap_or_default();
-                input.solid.face_iter().enumerate().map(move |(index, face)| (face, sources.get(index).and_then(Option::as_ref)))
+                input.solid.face_iter().enumerate().map(move |(index, face)| (index, face, sources.get(index).and_then(Option::as_ref)))
             });
-            for (face, source) in faces {
+            for (index, face, source) in faces {
                 let Some(actual) = actual_plane(face) else { continue };
                 let Some(source) = source else {
                     unknown_supports.push(actual);
@@ -201,7 +214,10 @@ impl Body {
                     unknown_supports.push(actual);
                     continue;
                 };
-                if !same_support(&plane, &actual) || (shell.is_some() && open.iter().any(|p| actual.height(*p).abs() <= opening_tolerance)) {
+                let opened = indexed_open
+                    .map(|indices| indices.contains(&index))
+                    .unwrap_or_else(|| open.iter().any(|p| actual.height(*p).abs() <= opening_tolerance));
+                if !same_support(&plane, &actual) || (shell.is_some() && opened) {
                     unknown_supports.push(actual);
                     continue;
                 }
