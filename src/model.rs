@@ -2894,9 +2894,13 @@ impl Graph {
             .collect()
     }
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_with_cancel(&|| false)
+    }
+
+    pub(crate) fn validate_with_cancel(&self, cancel: &dyn Fn() -> bool) -> Result<(), String> {
         self.topological_order()?;
         crate::annotations::validate(self)?;
-        crate::baked::validate(self)?;
+        crate::baked::validate(self, cancel)?;
         crate::cluster::validate_graph(self)
     }
     pub fn topological_order(&self) -> Result<Vec<NodeId>, String> {

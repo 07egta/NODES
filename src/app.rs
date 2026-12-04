@@ -340,6 +340,7 @@ impl NodesApp {
         let settings = ui_polish::SettingsSnapshot::load();
         let theme_mode = ui_polish::load_theme_from(&settings);
         ui_polish::set_nav_preset(ui_polish::load_nav_preset(&settings));
+        ui_polish::set_hover_labels(ui_polish::load_hover_labels(&settings));
         theme::configure(&cc.egui_ctx, theme_mode);
         let ui_scale = if screenshot.is_some() {
             1.
@@ -1951,6 +1952,17 @@ impl NodesApp {
                             ui.separator();
                             ui.checkbox(&mut self.focus_mode, "ノード編集に集中")
                                 .on_hover_text("一時的に棚・ライブラリ・3Dを隠す。解除すると元の配置へ");
+                            let mut hover_labels = ui_polish::hover_labels_enabled();
+                            if ui
+                                .checkbox(&mut hover_labels, "カーソル下の種類を表示")
+                                .on_hover_text("3Dの点・曲線や経路・面と、ノードやポートの種類を表示")
+                                .changed()
+                            {
+                                ui_polish::set_hover_labels(hover_labels);
+                                if let Err(error) = ui_polish::save_hover_labels(hover_labels) {
+                                    self.notify(error, true);
+                                }
+                            }
                             ui.add_enabled_ui(!self.focus_mode, |ui| {
                                 ui.checkbox(&mut self.show_library, "ノードライブラリ");
                                 ui.checkbox(&mut self.show_workspace, "3D と設定");
@@ -5482,6 +5494,144 @@ mod tests {
         assert!(matches_search(NodeKind::LinearArray, "並べる"));
         assert!(!matches_search(NodeKind::Circle, "box"));
     }
+    #[test]
+    fn materialized_xyz_paste_save_and_unbake_keep_axis_and_new_source_ids() {
+        use nodes::multi_port::{PortProject, PortRef, X_PORT, Z_PORT};
+
+        let mut graph = Graph::default();
+        let vector = graph.add(NodeKind::ConstructVector, [0., 0.]).unwrap();
+        let [x_receiver, z_receiver, frozen] = [0., 200., 400.].map(|y| {
+            let node = graph.add(NodeKind::Add, [820., y]).unwrap();
+            graph
+                .node_mut(node)
+                .unwrap()
+                .params
+                .insert("b".into(), 100.);
+            node
+        });
+        for (key, value) in [("x", 2.), ("y", 7.), ("z", 19.)] {
+            graph
+                .node_mut(vector)
+                .unwrap()
+                .params
+                .insert(key.into(), value);
+        }
+        let mut tagged = PortProject::from_legacy(Project::new("XYZ コピー", graph)).unwrap();
+        for (id, port) in [(x_receiver, X_PORT), (z_receiver, Z_PORT), (frozen, Z_PORT)] {
+            tagged
+                .connect(PortRef { node: vector, port }, id, "a")
+                .unwrap();
+        }
+        let tagged_bytes = tagged.encode().unwrap();
+        let reopened = PortProject::decode(&tagged_bytes).unwrap();
+        let mut ordinary = reopened.materialize_point_ports_for_legacy_copy().unwrap();
+        let graph = &mut ordinary.graph;
+        let x = graph.node(x_receiver).unwrap().inputs["a"];
+        let z = graph.node(z_receiver).unwrap().inputs["a"];
+        assert_ne!(x, z);
+        assert_eq!(graph.node(frozen).unwrap().inputs["a"], z);
+        let value = |out: &Evaluation, id| {
+            out.outputs[&id].as_ref().unwrap().branches[&vec![0]][0]
+                .number()
+                .unwrap()
+        };
+        let before = Evaluator::default().evaluate(graph, &|| false);
+        assert_eq!(
+            [value(&before, x_receiver), value(&before, z_receiver)],
+            [102., 119.]
+        );
+        graph
+            .bake_node(frozen, before.outputs[&frozen].as_ref().unwrap())
+            .unwrap();
+
+        let selected = [vector, x_receiver, z_receiver, frozen, x, z]
+            .map(|id| graph.node(id).unwrap().clone());
+        let new: Vec<_> = insert_nodes(graph, &selected, [20., 800.], false)
+            .unwrap()
+            .into_iter()
+            .collect();
+        let [vector2, x_receiver2, z_receiver2, frozen2, x2, z2] =
+            <[NodeId; 6]>::try_from(new).unwrap();
+        let copied = graph.node_mut(vector2).unwrap();
+        copied.params.insert("x".into(), 5.);
+        copied.params.insert("z".into(), 31.);
+        assert_eq!(graph.node(x2).unwrap().params["axis"], 0.);
+        assert_eq!(graph.node(z2).unwrap().params["axis"], 2.);
+        assert_eq!(graph.node(x2).unwrap().inputs["point"], vector2);
+        assert_eq!(graph.node(z2).unwrap().inputs["point"], vector2);
+        assert_eq!(
+            graph.node(frozen2).unwrap().baked.as_ref().unwrap().inputs["a"],
+            z2
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "nodes-xyz-clipboard-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Cleanup(dir);
+        let target = dir.0.join("pasted.morph");
+        persistence::save(&target, &ordinary).unwrap();
+        let mut reopened = persistence::load(&target).unwrap();
+        let graph = &mut reopened.graph;
+        let mixed = Evaluator::default().evaluate(graph, &|| false);
+        assert_eq!(
+            [
+                value(&mixed, x_receiver2),
+                value(&mixed, z_receiver2),
+                value(&mixed, frozen2)
+            ],
+            [105., 131., 119.]
+        );
+        graph.unbake_node(frozen2).unwrap();
+        assert_eq!(graph.node(frozen2).unwrap().inputs["a"], z2);
+        let after = Evaluator::default().evaluate(graph, &|| false);
+        assert_eq!(
+            [
+                value(&after, x_receiver),
+                value(&after, z_receiver),
+                value(&after, frozen),
+                value(&after, frozen2)
+            ],
+            [102., 119., 119., 131.]
+        );
+
+        // Normal Paste drops an external edge, even when held by a frozen
+        // receiver; Duplicate keeps it. Neither may bind to a same-axis node
+        // from a different vector by accident.
+        let partial = [z_receiver, frozen].map(|id| graph.node(id).unwrap().clone());
+        let detached: Vec<_> = insert_nodes(graph, &partial, [20., 1200.], false)
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert!(!graph.node(detached[0]).unwrap().inputs.contains_key("a"));
+        graph.unbake_node(detached[1]).unwrap();
+        assert!(!graph.node(detached[1]).unwrap().inputs.contains_key("a"));
+        let duplicate: Vec<_> = insert_nodes(graph, &partial, [20., 1600.], true)
+            .unwrap()
+            .into_iter()
+            .collect();
+        graph.unbake_node(duplicate[1]).unwrap();
+        assert_eq!(graph.node(duplicate[0]).unwrap().inputs["a"], z);
+        assert_eq!(graph.node(duplicate[1]).unwrap().inputs["a"], z);
+        let checked = Evaluator::default().evaluate(graph, &|| false);
+        assert_eq!(
+            [value(&checked, duplicate[0]), value(&checked, duplicate[1])],
+            [119., 119.]
+        );
+        assert_eq!(tagged.encode().unwrap(), tagged_bytes);
+    }
+
     #[test]
     fn copy_paste_remaps_internal_edges_and_drops_external_links() {
         let mut graph = Graph::default();

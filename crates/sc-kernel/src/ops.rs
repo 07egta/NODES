@@ -1128,6 +1128,13 @@ where
     // be worth asking first - parts that stay apart are settled far more cheaply by the shell
     // join the sampled shortcut does. A pair the route cannot answer still takes the path below,
     // unchanged.
+    if op == BoolOp::Intersect
+        && let Some(body) = crate::prism::certified_far_corner_intersection(a, b, size)
+    {
+        // This narrow route has already checked the native shell, two-operand
+        // lineage and stable signed volume against its analytic section.
+        return Ok(Some(body));
+    }
     let early_prism = matches!(op, BoolOp::Cut | BoolOp::Intersect);
     let prism = early_prism.then(|| prism_result(a, b, op, size, &counts, crate::prism::prism_boolean)).flatten();
     if let Some(Ok(Some(body))) = &prism {
