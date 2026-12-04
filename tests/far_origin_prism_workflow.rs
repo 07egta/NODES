@@ -89,7 +89,7 @@ fn closed_oriented_stl(bytes: &[u8]) -> f64 {
     let mut edges = BTreeMap::<[[u32; 3]; 2], (usize, i32)>::new();
     let mut origin = None;
     let mut signed_six_volume = 0.0;
-    for triangle in bytes[84..].chunks_exact(50) {
+    for triangle in bytes[84..].as_chunks::<50>().0 {
         let positions: [[u32; 3]; 3] = std::array::from_fn(|i| {
             std::array::from_fn(|axis| {
                 let off = 12 + 12 * i + 4 * axis;
