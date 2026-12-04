@@ -3,7 +3,7 @@ use nodes::gh_nodes;
 use nodes::ghx::{convert, inspect};
 use nodes::model::{Graph, Mesh, NodeId, NodeKind, Tree, Value};
 use nodes::persistence::{
-    self, HISTORY_LIMIT, History, MAX_PROJECT_BYTES, Project, decode_project,
+    self, HISTORY_LIMIT, History, MAX_CONTROLS, MAX_PROJECT_BYTES, Project, decode_project,
 };
 use nodes::templates;
 use std::fs;
@@ -2508,4 +2508,16 @@ fn control_helpers_keep_order_stable_and_deduplicated() {
     assert!(project.remove_control(second));
     assert_eq!(project.controls, vec![first, third]);
     assert!(!project.remove_control(second));
+}
+
+#[test]
+fn control_list_length_is_bounded_without_requiring_live_nodes() {
+    let mut project = Project::new("上限", Graph::default());
+    project.controls = (0..=MAX_CONTROLS).map(|id| id as NodeId).collect();
+    assert_eq!(
+        project.validate().unwrap_err(),
+        format!("操作盤の登録は {MAX_CONTROLS} 件までです。")
+    );
+    project.controls.pop();
+    assert!(project.validate().is_ok());
 }

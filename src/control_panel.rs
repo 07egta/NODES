@@ -44,8 +44,8 @@ pub(crate) fn number_spec() -> &'static InputSpec {
 }
 
 /// Rows in saved order, with duplicate, missing and non-Number IDs skipped.
+/// Each row uses the Number's agreed downstream contract when there is one.
 pub(crate) fn control_rows(project: &Project) -> Vec<ControlRow> {
-    let spec = number_spec();
     let mut seen = BTreeSet::new();
     let mut rows = Vec::new();
     for &id in &project.controls {
@@ -58,6 +58,10 @@ pub(crate) fn control_rows(project: &Project) -> Vec<ControlRow> {
         if node.kind != NodeKind::Number {
             continue;
         }
+        let spec = project
+            .graph
+            .number_control_spec(id)
+            .unwrap_or_else(|| *number_spec());
         rows.push(ControlRow {
             id,
             name: display_name(&node.name, id),
@@ -94,10 +98,14 @@ pub(crate) fn range_text(row: &ControlRow) -> String {
     )
 }
 
-/// Clamp to the Number range and write the node's single canonical value key.
-/// Returns whether the stored bits changed.
+/// Clamp to the Number's agreed downstream range and write its single canonical
+/// value key. Returns whether the stored bits changed.
 pub(crate) fn set_control_value(project: &mut Project, id: NodeId, value: f64) -> bool {
-    let spec = number_spec();
+    // Copy the spec before borrowing the graph mutably below.
+    let spec = project
+        .graph
+        .number_control_spec(id)
+        .unwrap_or_else(|| *number_spec());
     if !value.is_finite() {
         return false;
     }
@@ -250,6 +258,26 @@ mod tests {
         assert!(set_control_value(&mut project, first, 7.5));
         assert_eq!(project.graph.node(first).unwrap().params["value"], 7.5);
         assert!(!set_control_value(&mut project, first, 7.5));
+    }
+
+    #[test]
+    fn row_and_edit_follow_the_downstream_wall_contract() {
+        let mut graph = Graph::default();
+        let number = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let shell = graph.add(NodeKind::BioCoiledShell, [260., 0.]).unwrap();
+        graph.connect(number, shell, "wall").unwrap();
+        let mut project = Project::new("肉厚", graph);
+        project.controls = vec![number];
+
+        let rows = control_rows(&project);
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].min, rows[0].max), (0.05, 0.8));
+        assert!(!rows[0].integer);
+
+        assert!(set_control_value(&mut project, number, 102.7));
+        let node = project.graph.node(number).unwrap();
+        assert_eq!(node.params["value"], 0.8);
+        assert!(!node.params.contains_key("wall"));
     }
 
     #[test]

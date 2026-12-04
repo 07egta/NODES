@@ -15,6 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_PROJECT_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_CONTROLS: usize = 1024;
 pub const HISTORY_LIMIT: usize = 64;
 const MAX_EXPORT_VERTICES: usize = 2_000_000;
 const MAX_EXPORT_TRIANGLES: usize = 2_000_000;
@@ -116,6 +117,9 @@ impl Project {
             || !(0.1..=8.0).contains(&self.zoom)
         {
             return Err("キャンバスの位置または拡大率が正しくありません。".into());
+        }
+        if self.controls.len() > MAX_CONTROLS {
+            return Err(format!("操作盤の登録は {MAX_CONTROLS} 件までです。"));
         }
         self.graph.validate_with_cancel(cancel)
     }
