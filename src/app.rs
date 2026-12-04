@@ -1057,11 +1057,21 @@ impl NodesApp {
             return;
         };
         let mesh_count = meshes.len();
+        let empty_count = meshes
+            .iter()
+            .filter(|mesh| mesh.triangles.is_empty())
+            .count();
         match nodes::export_3dm::write_meshes(&path, &meshes) {
-            Ok(bytes) => self.notify(
-                format!("3DM に書き出しました（{mesh_count} メッシュ・{bytes} バイト）"),
-                false,
-            ),
+            Ok(bytes) => {
+                let mut message =
+                    format!("3DM に書き出しました（{mesh_count} メッシュ・{bytes} バイト）");
+                if empty_count > 0 {
+                    message.push_str(&format!(
+                        "。三角形のないメッシュ {empty_count} 件は省略しました"
+                    ));
+                }
+                self.notify(message, false);
+            }
             Err(error) => self.notify(error, true),
         }
     }
