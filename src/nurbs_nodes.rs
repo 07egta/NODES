@@ -100,6 +100,7 @@ pub const KINDS: &[K] = &[
     K::ExactShellMulti,
     K::ExactMutualTrim,
     K::Exact3dmImport,
+    K::ExactTrimRegions,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -114,6 +115,7 @@ pub fn is_list_kind(kind: K) -> bool {
             | K::ExactNetworkSurface
             | K::ExactFilletEach
             | K::ExactShellMulti
+            | K::ExactTrimRegions
     )
 }
 const B: crate::model::InputSpec = g("brep", "B-rep", D::Brep);
@@ -951,6 +953,18 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 i("extend", "足りない面を延長 (1=はい)", 0., 0., 1.)
             ]
         ),
+        K::ExactTrimRegions => spec!(
+            "面でトリム（複数領域）",
+            "別の B-rep の面（延長した曲面）で切り、点のリストが指す複数の領域を残します。結果は開いたトリム面です。",
+            "trim regions multi keep points トリム 複数 領域 残す 面",
+            Brep,
+            [
+                B,
+                g("tool", "ツールの B-rep", D::Brep),
+                i("face", "ツールの面番号", 0., 0., 100000.),
+                g("keep", "残す点のリスト", D::Point)
+            ]
+        ),
         _ => spec!("不明なノード", "不明なノードです。", "unknown", Any, []),
     }
 }
@@ -1394,6 +1408,34 @@ pub fn run_list(
                 })
                 .collect::<Result<Vec<usize>, String>>()?;
             out(ko::shell_faces(body, thickness, &faces, stop)?)
+        }
+        K::ExactTrimRegions => {
+            let [Value::Brep(body)] = first else {
+                return Err("枝ごとに B-rep をちょうど1個指定してください。".into());
+            };
+            let tool = match lists.get(1).and_then(|list| list.first()) {
+                Some(Value::Brep(tool)) => tool,
+                Some(_) => return Err("ツールには B-rep の面を指定してください。".into()),
+                None => return Err("ツールの B-rep を指定してください。".into()),
+            };
+            let face = lists
+                .get(2)
+                .and_then(|list| list.first())
+                .ok_or("ツールの面番号を指定してください。")?
+                .number()?;
+            let face = index(face).ok_or("面番号は 0 以上の整数にしてください")?;
+            let keep_values = lists.get(3).copied().unwrap_or(&[]);
+            if keep_values.is_empty() {
+                return Err("残す点を 1 個以上指定してください。".into());
+            }
+            let keep = keep_values
+                .iter()
+                .map(|value| match value {
+                    Value::Point(point) => Ok(*point),
+                    _ => Err("残す点は点のリストで指定してください。".into()),
+                })
+                .collect::<Result<Vec<[f64; 3]>, String>>()?;
+            out(ko::trim_by_face_regions(body, tool, face, &keep, stop)?)
         }
         _ => Err("このノードはリスト評価に対応していません。".into()),
     }
