@@ -1032,6 +1032,8 @@ pub enum NodeKind {
     Weave,
     // Planar B-rep import from Rhino `.3dm`, appended.
     Exact3dmImport,
+    // Trim by another B-rep's face while keeping several picked regions, appended.
+    ExactTrimRegions,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1886,6 +1888,7 @@ impl NodeKind {
             Self::ExactMutualTrim,
             Self::Weave,
             Self::Exact3dmImport,
+            Self::ExactTrimRegions,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
