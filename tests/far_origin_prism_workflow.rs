@@ -221,7 +221,10 @@ fn tiny_translated_corner_keeps_volume_and_lineage_when_inputs_are_reversed() {
     assert!(solidcraft_kernel::boolean_checked::has_closed_native_shells(&reversed));
     let got = measure_mass(&reversed).unwrap().volume;
     assert!((got - VOLUME).abs() < 2e-8);
-    assert_eq!(got.to_bits(), measure_mass(&forward).unwrap().volume.to_bits());
+    assert_eq!(
+        got.to_bits(),
+        measure_mass(&forward).unwrap().volume.to_bits()
+    );
     fn swap_face(origin: FaceOrigin) -> FaceOrigin {
         match origin {
             FaceOrigin::Face { operand, face } => FaceOrigin::Face {
