@@ -97,6 +97,7 @@ pub const KINDS: &[K] = &[
     K::ExactCentroid,
     K::ExactHeal,
     K::ExactTrimByFace,
+    K::ExactShellMulti,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -106,7 +107,11 @@ pub fn is_kind(kind: K) -> bool {
 pub fn is_list_kind(kind: K) -> bool {
     matches!(
         kind,
-        K::ExactLoft | K::ExactLoftSurface | K::ExactNetworkSurface | K::ExactFilletEach
+        K::ExactLoft
+            | K::ExactLoftSurface
+            | K::ExactNetworkSurface
+            | K::ExactFilletEach
+            | K::ExactShellMulti
     )
 }
 const B: crate::model::InputSpec = g("brep", "B-rep", D::Brep);
@@ -909,6 +914,17 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 n("z", "残す点 Z", 0., -1e5, 1e5, 1.)
             ]
         ),
+        K::ExactShellMulti => spec!(
+            "複数面シェル",
+            "立体を中空にし、指定した複数の面を開けます。開ける面番号はリストで指定します。平面で囲まれた凸形状は厳密、曲面は内向きの厚み付け（0.01 mm 近似）です。",
+            "shell hollow multi open faces シェル 中空 複数 面 開口",
+            Brep,
+            [
+                B,
+                n("thickness", "厚み", 2., 0.01, 1e4, 0.2),
+                g("faces", "開ける面番号のリスト", D::Number)
+            ]
+        ),
         _ => spec!("不明なノード", "不明なノードです。", "unknown", Any, []),
     }
 }
@@ -1315,6 +1331,32 @@ pub fn run_list(
                 .map(Value::number)
                 .collect::<Result<Vec<_>, _>>()?;
             out(ko::fillet_each_edit(body, &edges, &radii, stop)?)
+        }
+        K::ExactShellMulti => {
+            let [Value::Brep(body)] = first else {
+                return Err("枝ごとに B-rep をちょうど1個指定してください。".into());
+            };
+            let thickness = lists
+                .get(1)
+                .and_then(|list| list.first())
+                .ok_or("厚みを指定してください。")?
+                .number()?;
+            let face_values = lists.get(2).copied().unwrap_or(&[]);
+            let faces = face_values
+                .iter()
+                .map(|value| {
+                    let number = value.number()?;
+                    if number.fract() != 0. {
+                        return Err(format!(
+                            "開ける面番号 {number} は 0 以上の整数にしてください。"
+                        ));
+                    }
+                    index(number).ok_or_else(|| {
+                        format!("開ける面番号 {number} は 0 以上の整数にしてください。")
+                    })
+                })
+                .collect::<Result<Vec<usize>, String>>()?;
+            out(ko::shell_faces(body, thickness, &faces, stop)?)
         }
         _ => Err("このノードはリスト評価に対応していません。".into()),
     }
