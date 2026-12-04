@@ -2,6 +2,7 @@ use crate::file_picker::{FilePicker, FileTask, PickerEvent};
 use crate::stl_export_ui::{self, StlExportUi, StlSources, UiRequest};
 use crate::{
     canvas::{CoordinateIntent, GraphCanvas},
+    command_palette::{self, AppCommandContext, CommandAction, CommandPalette},
     control_panel::ControlPanelWindow,
     data_view,
     diagnostics_ui::DiagnosticsWindow,
@@ -389,6 +390,8 @@ pub struct NodesApp {
     theme_mode: theme::Mode,
     /// Node shelf: tabs, favourites, and the drag / Space state.
     shelf: node_shelf::Shelf,
+    /// Ctrl+K operation search. Separate from the node search above.
+    command_palette: CommandPalette,
     /// Favourites and recent nodes as last written to the settings file.
     saved_lists: (Vec<NodeKind>, Vec<NodeKind>),
     /// First-run guide (3 steps).
@@ -553,6 +556,7 @@ impl NodesApp {
             theme_mode,
             shelf: node_shelf::Shelf::new(favorites.clone(), &settings),
             saved_lists: (favorites, saved_recent),
+            command_palette: CommandPalette::default(),
             tutorial: crate::tutorial::Tutorial::first_run_from(show_tutorial, &settings),
         };
         app.canvas.hide_grid = settings.get("grid").is_some_and(|v| v == "off");
@@ -1769,7 +1773,7 @@ impl NodesApp {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
             self.open_dialog(ctx);
         }
-        // Finds nodes already in the work; Tab / Ctrl+K still add new nodes.
+        // Finds nodes already in the work; Tab / Space still add new nodes.
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
             self.find_open = true;
             self.find_focus = true;
@@ -1889,9 +1893,15 @@ impl NodesApp {
                 )
             }) {
                 self.open_connected_palette();
-            } else if plain_palette_tab_pressed(ctx)
-                || ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K))
+            } else if command_palette::shortcut_allowed(
+                ctx.input(|i| i.focused),
+                wants,
+                self.command_palette.open,
+            ) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K))
             {
+                self.command_palette.request_open();
+            }
+            if plain_palette_tab_pressed(ctx) {
                 self.open_palette(self.palette_anchor(ctx), None);
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::PageDown)) {
@@ -2225,7 +2235,7 @@ impl NodesApp {
                             ui,
                             melt::Tool::Plus,
                             "ノード",
-                            "ノードを追加  Tab / Ctrl+K",
+                            "ノードを追加  Tab / Space",
                             false,
                             labels,
                         )
@@ -3657,7 +3667,7 @@ impl NodesApp {
             self.find_open = false;
         }
     }
-    /// Node search popup (Tab / Ctrl+K / double-click / a wire dropped on empty canvas).
+    /// Node search popup (Tab / Space / ? / double-click / a wire dropped on empty canvas).
     /// Fuzzy ranking, recently used nodes first, ↑ ↓ to move and Enter to add.
     fn palette(&mut self, ctx: &egui::Context) {
         if !self.palette_open {
@@ -3828,6 +3838,158 @@ impl NodesApp {
                 self.canvas.fit_requested = true;
                 self.fit_preview();
             }
+        }
+    }
+
+    fn command_context(&self) -> AppCommandContext {
+        let single = if self.canvas.selected.len() == 1 {
+            self.canvas.selected.iter().next().copied()
+        } else {
+            None
+        };
+        let step_export_ready = single.is_some_and(|id| {
+            self.project
+                .graph
+                .node(id)
+                .is_some_and(|node| node.kind == NodeKind::ExactStepExport && !node.off)
+                && !self.stale()
+                && self
+                    .evaluation
+                    .as_ref()
+                    .and_then(|evaluation| evaluation.outputs.get(&id))
+                    .is_some_and(Result::is_ok)
+        });
+        AppCommandContext {
+            can_undo: self.history.can_undo(),
+            can_redo: self.history.can_redo(),
+            has_selection: !self.canvas.selected.is_empty(),
+            stale: self.stale(),
+            step_export_ready,
+        }
+    }
+
+    fn cycle_theme(&mut self, ctx: &egui::Context) {
+        let all = theme::Mode::ALL;
+        let next = all
+            .iter()
+            .position(|mode| *mode == self.theme_mode)
+            .and_then(|index| all.get((index + 1) % all.len()))
+            .copied()
+            .unwrap_or(theme::Mode::Melt);
+        self.set_theme(next, ctx);
+    }
+
+    fn toggle_canvas_grid(&mut self) {
+        self.canvas.hide_grid = !self.canvas.hide_grid;
+        let line = if self.canvas.hide_grid {
+            "grid=off"
+        } else {
+            "grid=on"
+        };
+        if let Err(error) = ui_polish::save_setting_line(line) {
+            self.notify(error, true);
+        }
+    }
+
+    fn open_3dm_export(&mut self) {
+        self.file_picker = Some(FilePicker::new(
+            FileTask::Export3dm,
+            self.start_directory(),
+            export_3dm_file_name(&self.project.name),
+        ));
+    }
+
+    fn open_step_export_from_selection(&mut self) {
+        let mut selected = self.canvas.selected.iter().copied();
+        let Some(id) = selected.next() else {
+            self.notify("STEP 書き出しノードを1つ選んでください。", false);
+            return;
+        };
+        if selected.next().is_some() {
+            self.notify("STEP 書き出しノードを1つだけ選んでください。", false);
+            return;
+        }
+        let ready = self.project.graph.node(id).is_some_and(|node| {
+            node.kind == NodeKind::ExactStepExport
+                && !node.off
+                && !self.stale()
+                && self
+                    .evaluation
+                    .as_ref()
+                    .and_then(|evaluation| evaluation.outputs.get(&id))
+                    .is_some_and(Result::is_ok)
+        });
+        if !ready {
+            self.notify(
+                "STEP 書き出しノードを選び、計算が終わってから実行してください。",
+                false,
+            );
+            return;
+        }
+        self.step_export = Some((id, self.revision));
+        self.file_picker = Some(FilePicker::new(
+            FileTask::ExportStep,
+            self.start_directory(),
+            format!("{}.step", safe_name(&self.project.name)),
+        ));
+    }
+
+    fn execute_command(&mut self, action: CommandAction, ctx: &egui::Context) {
+        use CommandAction::*;
+        match action {
+            NewProject => self.request(PendingAction::New, ctx),
+            OpenProject => self.open_dialog(ctx),
+            SaveProject => {
+                self.save(false);
+            }
+            SaveProjectAs => {
+                self.save(true);
+            }
+            ExportStl => self.stl_export.open_dialog(),
+            ExportStep => self.open_step_export_from_selection(),
+            Export3dm => self.open_3dm_export(),
+            Templates => self.template_open = true,
+            Undo => self.undo(ctx),
+            Redo => self.redo(ctx),
+            Duplicate => self.duplicate_selected(),
+            Delete => self.delete_selected(),
+            FitAll => {
+                self.canvas.fit_requested = true;
+                self.fit_preview();
+            }
+            FitSelection => self.canvas.fit_selection_requested = true,
+            ToggleCanvasGrid => self.toggle_canvas_grid(),
+            ToggleViewportGrid => self.viewport.show_grid = !self.viewport.show_grid,
+            ToggleWireframe => self.viewport.wireframe = !self.viewport.wireframe,
+            ToggleSnap => self.toggle_snap(),
+            ToggleMinimap => self.canvas.hide_minimap = !self.canvas.hide_minimap,
+            ToggleLibrary => {
+                if self.focus_mode {
+                    self.focus_mode = false;
+                    self.show_library = true;
+                } else {
+                    self.show_library = !self.show_library;
+                }
+            }
+            ToggleWorkspacePanel => {
+                if self.focus_mode {
+                    self.focus_mode = false;
+                    self.show_workspace = true;
+                } else {
+                    self.show_workspace = !self.show_workspace;
+                }
+            }
+            ToggleInspector => self.show_inspector = !self.show_inspector,
+            ToggleFocusMode => self.focus_mode = !self.focus_mode,
+            PresentationMode => self.switch_workspace(WorkspaceMode::Presentation),
+            CycleTheme => self.cycle_theme(ctx),
+            Diagnostics => self.diagnostics_window.open = true,
+            ControlPanel => self.control_panel.open = true,
+            ValuesWindow => self.values_open = true,
+            HelpDictionary => self.help_window.open_index(),
+            HelpGettingStarted => self.help_open = true,
+            Shortcuts => self.shortcuts_open = true,
+            Tutorial => self.tutorial.start(),
         }
     }
     /// ショートカット一覧 (?): every keyboard shortcut, in Japanese.
@@ -4244,6 +4406,7 @@ impl eframe::App for NodesApp {
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
             && !self.palette_open
+            && !self.command_palette.open
             && !self.template_open
             && !self.help_open
             && !self.gcode.is_open()
@@ -4271,6 +4434,10 @@ impl eframe::App for NodesApp {
         }
         let coordinate_intent = self.center_panel(ctx);
         self.palette(ctx);
+        let command_context = self.command_context();
+        if let Some(action) = self.command_palette.show(ctx, &command_context) {
+            self.execute_command(action, ctx);
+        }
         self.find_window(ctx);
         self.persist_shelf_lists();
         if self.screenshot.is_none()
