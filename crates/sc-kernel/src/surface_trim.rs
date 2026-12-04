@@ -193,13 +193,13 @@ fn cut_by(x: &Body, tool: &SplitTool, keep: TrimKeep, extend: bool, name: &str) 
 /// on the native endpoints. Never infer them from a fitted or curved carrier.
 fn planar_boundary_touch(x: &Body, tool: &SplitTool<'_>, point: Vec3) -> Result<bool> {
     let Some(face) = x.solid.face_iter().next() else { return Ok(true) };
-    let Some(source_plane) = crate::planar_sources::actual_plane(face) else { return Ok(true) };
+    let Some(source_plane) = x.planar_face(0) else { return Ok(true) };
     if face.boundaries().iter().flat_map(|w| w.edge_iter()).any(|e| !matches!(e.curve(), mt::Curve::Line(_))) {
         return Ok(true);
     }
     let plane = match tool {
         SplitTool::Plane(plane) => Some(*plane),
-        SplitTool::Face { body, face } => body.solid.face_iter().nth(*face).and_then(crate::planar_sources::actual_plane),
+        SplitTool::Face { body, face } => body.planar_face(*face),
         _ => None,
     };
     let Some(plane) = plane else { return Ok(true) };
