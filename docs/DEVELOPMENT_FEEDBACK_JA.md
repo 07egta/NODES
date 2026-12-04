@@ -771,3 +771,8 @@
 
 - **[複数面シェル #791](https://github.com/07egta/NODES/pull/791) をmainへ統合。** [統合コミット de16860](https://github.com/07egta/NODES/commit/de1686034fefaf34c959a2759cdadfeec921c182) と[候補CI](https://github.com/07egta/NODES/actions/runs/47402178780) のソースツリーは一致。CIはWindows 2,014件、Linux 2,018件が成功、いずれも失敗0・無視23。[同じソースツリーのWindows試用版](https://github.com/07egta/NODES/actions/runs/47402178780/artifacts/15883345178) は元のコミットと1,026ファイルのハッシュを照合した。
 - **薄い面取りの追加試験。** 旧mainで隣の外壁が約49,990 mm²から約26.76 mm²に縮んだ16ケースを修正版Linux同梱CLIで試し、隣の壁が残ることを確認。下側の8ケースでは保存・再読込とSTLの閉じ方を検証した。開口が残らない厚さでは拒否し、既存の保存先を書き換えない。Windows実機のGUI・IME、プリンターでの造形、曲面一般は未検証。
+
+### 06:00 時点の検証（12/5 JST）
+
+- **[相互トリム #794](https://github.com/07egta/NODES/pull/794) をmainへ統合。** 交差が浅く切断位置を確定できないとき、切っていない面を成功として返さず、日本語で理由を示す。[候補CI](https://github.com/07egta/NODES/actions/runs/47412908260) と[統合コミット 5a3ba42](https://github.com/07egta/NODES/commit/5a3ba42716eca6ee67b29aa9a5d7769f002e5292) のソースツリーは一致。Windows 2,015件、Linux 2,019件が成功、失敗0。[同じソースツリーのWindows試用版](https://github.com/07egta/NODES/actions/runs/47412908260/artifacts/15888647801) の1,026ファイルを照合した。
+- **Linux同梱CLIで9ケースを追加確認。** 通常の分割と有効な接触の4ケースは、保存・再読込後も面積と開いた面を保持。浅すぎる交差、残らない側の指定、小さな正のすき間の5ケースは拒否し、失敗した保存操作で既存ファイルを上書きしない。曲面全般とWindows実機GUIは未検証。
