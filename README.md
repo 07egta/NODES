@@ -2,7 +2,7 @@
 
 **ノードをつないで、形を作る。** 日本語を中心にした、独立型デスクトップのパラメトリックCADです。Rhino・Grasshopperのインストールやログインは不要で、基本のモデリング、保存、書き出しはオフラインで利用できます。
 
-現在のΩ開発は [feat/nodes-omega-geometry](https://github.com/07egta/NODES/tree/feat/nodes-omega-geometry) と [Draft PR #16](https://github.com/07egta/NODES/pull/16) で進めています。以前の統合成果・関連PRの履歴も保全しています。**開発版であり、Grasshopperの完全互換版ではありません。** 最新の実行結果、既知の制限、再開手順は [TEST_RESULTS.md](TEST_RESULTS.md) と [開発チェックポイント](docs/development/STATUS.md) を参照してください。
+日々の変更は [main](https://github.com/07egta/NODES/tree/main) に統合しています。**開発版であり、Grasshopperの完全互換版ではありません。** 検証結果や既知の制限は [TEST_RESULTS.md](TEST_RESULTS.md) と [開発チェックポイント](docs/development/STATUS.md) を参照してください。旧Ω開発の履歴は [PR #16](https://github.com/07egta/NODES/pull/16) にあります。
 
 [使い方](docs/USER_GUIDE_JA.md) · [ノード対応表](NODE_COVERAGE.md) · [設計](docs/ARCHITECTURE.md) · [実装言語方針](docs/LANGUAGE_POLICY.md) · [ロードマップ](ROADMAP.md) · [CI](https://github.com/07egta/NODES/actions)
 
@@ -14,11 +14,12 @@
 
 ## 入手する
 
-- **検証済み開発版:** 数値・幾何・書き出し・直接数値入力のソース `25f981b794e3e0f037cd664915ce144347b49f40` の [Windows ZIP](https://github.com/07egta/NODES/actions/runs/45916077764/artifacts/15163120765) / [Linux ZIP](https://github.com/07egta/NODES/actions/runs/45916077764/artifacts/15162711183) を取得できます。CI成果物は安定リリースではありません。最新Windowsの実画面操作と実機造形は未検証です。
-- **旧公開版:** [NODES 0.1.0 Windows ZIP](https://github.com/07egta/NODES/releases/download/v0.1.0/NODES-0.1.0-Windows-x64.zip)。この旧版には現在の開発ブランチで追加した機能は含まれません。
-- **ソースから:** 下記のビルド手順を使います。実行ファイル名は互換性のため `NODES.exe` を維持しています。
-
-[Check 45916077764](https://github.com/07egta/NODES/actions/runs/45916077764) はLinux **523 passed**、Windows **521 passed**、各0 failed / 3 ignoredで成功しました。両OSのGUI/CLI release buildと、Linuxのfmt/check/strict Clippy・Python17件・独立数値oracle・依存監査も成功しています。件数差はUnix限定FIFO回帰2件です。`25f981b` の実GUIでは直接数値入力・保存・分割STL出力・light/darkの案内表示を確認しました。後続preview-cache修正の結果と混同せず、ソース別のCI・配布物を [検証記録](docs/development/OMEGA_CI_RESULTS.json) に記録します。
+- **Windows試用版（x64）:** [Windows ZIP](https://github.com/07egta/NODES/actions/runs/47318416739/artifacts/15836824980)。GitHubへのログインが必要です。外側のZIPを展開し、中の `NODES-windows.zip` も展開してから `NODES.exe` を起動します。
+- **検証の範囲:** このZIPは [PR #779](https://github.com/07egta/NODES/pull/779) の統合前候補を [CI](https://github.com/07egta/NODES/actions/runs/47318416739) でビルドしたものです。マージ直後の [`199679b`](https://github.com/07egta/NODES/commit/199679bb2c48e1251f2483e89102ce88ba20781e) とソースの内容は同じですが、安定リリースではありません。CIではLinux 1,911件、Windows 1,907件が成功、失敗0件。Windows実機の画面操作、Intel Arc、実機造形は未確認です。
+- **Linux試用版（x64）:** [Linux ZIP](https://github.com/07egta/NODES/actions/runs/47328124662/artifacts/15838478267) はマージ後の `199679b` から作成した別のCI成果物です。
+- **リンクの期限:** Windowsは2027年1月3日 20:43、Linuxは2026年12月18日 21:06（日本時間）まで。期限切れの場合は [mainのActions](https://github.com/07egta/NODES/actions?query=branch%3Amain) で成功した `Check` を開き、Artifacts欄のWindows配布用ZIPを探してください。
+- **旧公開版:** [NODES 0.1.0 Windows ZIP](https://github.com/07egta/NODES/releases/download/v0.1.0/NODES-0.1.0-Windows-x64.zip)。試用版にある新機能は含まれません。
+- **ソースから:** [ビルド手順](#ソースからビルドする)を使います。
 
 WindowsでランタイムDLLが見つからない場合は、[Microsoft公式の実行時ランタイム導入手順](docs/WINDOWS_RUNTIME.md)を参照してください。配布exeを使うためにRustやC++ Build Toolsを導入する必要はありません。
 
@@ -40,13 +41,23 @@ WindowsでランタイムDLLが見つからない場合は、[Microsoft公式の
 
 > **リスト・式・印刷向けノード（20種類）の確認状況：** 作品例09・10、関連テストを含め、コンパイルもテスト実行もしていません。CIが最初の確認になります。対応表は [Grasshopperとの対応](docs/GH_COVERAGE.md) を参照してください。
 
+## 試験版の複数出力を試す
+
+同梱サンプルでは、点のX・Y・Zを別々に配線できます。Windowsでは、展開した `NODES.exe` と `examples` が並ぶフォルダーでPowerShellを開きます。
+
+```powershell
+& .\NODES.exe --edit-ports '.\examples\experimental\point-ports-v2.json'
+```
+
+2つの足し算の結果は最初は `102 / 219`。2本目をZからXにつなぎ直し、試験形式のコピーとして保存すると `102 / 202` になります。確認はコピーを `--inspect-ports` で開き、**結果を計算**を押します。配線画面そのものに数値結果は出ません。通常形式にコピーすると直接配線が編集可能な成分ノードに変わります。対応端子、保存方法、Linuxでの起動は [試験版ガイド](examples/experimental/README.md) を参照してください。
+
 ## 現在の実装範囲
 
 Cluster を含む **370 種類**のノードが登録されています。このうち **精密曲面**には SolidCraft の機能を使う 33 種類があります。機能ごとの範囲は [ノード対応表](NODE_COVERAGE.md) と [精密形状の範囲](docs/NURBS_ROADMAP.md) に記載しています。
 
 | 分野 | 実装した機能 | 主な制限 |
 |---|---|---|
-| グラフ評価 | 型付き入力、循環検出、決定的な順序、増分再計算、キャッシュ、キャンセル、古い結果の破棄、ノード別時間 | 単一出力モデル。計算ワーカーは1本。同じ階層のノードは並列評価（thread::scope） |
+| グラフ評価 | 型付き入力、循環検出、決定的な順序、増分再計算、キャッシュ、キャンセル、古い結果の破棄、ノード別時間 | 通常編集は主出力1つ。専用の[試験版エディタ](examples/experimental/README.md)では点・ベクトルのX/Y/Zを別々に配線可能。全ノードの複数出力は未対応 |
 | Data Tree | Path・枝、Flatten/Graft/Simplify、リスト演算、Path Mapper制限構文、Shortest/Longest/Cross | native Null、一般の混合アクセス、GH全件の期待値比較が未完了 |
 | 数学・ベクトル | 四則、三角/指数/対数、統計、集合、補間、行列、点と座標変換 | Boolean・Vector・Domainは専用の値型へ移行予定 |
 | 曲線 | 解析曲線、Bezier/B-spline/NURBS、評価、導関数、長さ、分割、変換 | 数学的な曲線と表示点列を分離。一般交差・オフセット・フィレットの対応は限定 |
