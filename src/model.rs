@@ -1022,6 +1022,8 @@ pub enum NodeKind {
     // Curve torsion and surface U/V transpose, appended.
     CurveTorsion,
     SurfaceTranspose,
+    // Trim by another B-rep's face (extended surface), appended.
+    ExactTrimByFace,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1871,6 +1873,7 @@ impl NodeKind {
             Self::MeshSupportColumns,
             Self::CurveTorsion,
             Self::SurfaceTranspose,
+            Self::ExactTrimByFace,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {

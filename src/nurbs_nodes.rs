@@ -96,6 +96,7 @@ pub const KINDS: &[K] = &[
     K::ExactArea,
     K::ExactCentroid,
     K::ExactHeal,
+    K::ExactTrimByFace,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -894,6 +895,20 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             Brep,
             [B]
         ),
+        K::ExactTrimByFace => spec!(
+            "面でトリム",
+            "別の B-rep の面（延長した曲面）で切り、指定した点のある側だけを残します。結果は開いたトリム面です。",
+            "trim split cut surface face トリム 切り取り 面で切る 分割",
+            Brep,
+            [
+                B,
+                g("tool", "ツールの B-rep", D::Brep),
+                i("face", "ツールの面番号", 0., 0., 100000.),
+                n("x", "残す点 X", 50., -1e5, 1e5, 1.),
+                n("y", "残す点 Y", 50., -1e5, 1e5, 1.),
+                n("z", "残す点 Z", 0., -1e5, 1e5, 1.)
+            ]
+        ),
         _ => spec!("不明なノード", "不明なノードです。", "unknown", Any, []),
     }
 }
@@ -1213,6 +1228,13 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             [num(a, 1)?, num(a, 2)?, num(a, 3)?],
             [num(a, 4)?, num(a, 5)?, num(a, 6)?],
             num(a, 7)? != 0.,
+            stop,
+        )?),
+        K::ExactTrimByFace => out(ko::trim_by_face(
+            brep(a, 0)?,
+            brep(a, 1)?,
+            index(num(a, 2)?).ok_or("面番号は 0 以上の整数にしてください")?,
+            [num(a, 3)?, num(a, 4)?, num(a, 5)?],
             stop,
         )?),
         K::ExactSeamReport => Ok(ko::seam_report(
