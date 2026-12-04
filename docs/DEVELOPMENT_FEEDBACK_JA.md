@@ -780,3 +780,7 @@
 ### 07:10 時点の検証（12/5 JST）
 
 - **[STEPの読み込み案内 #765](https://github.com/07egta/NODES/pull/765) をmainへ統合。** 本当に単位指定が矛盾している場合だけ、元CADで単位を確認して再書き出しするよう日本語で案内する。別エラーの部品名に矛盾に関する文言があっても誤案内しない。[候補CI](https://github.com/07egta/NODES/actions/runs/47424698595) と[統合コミット bc63d74](https://github.com/07egta/NODES/commit/bc63d7455551628077b8a14c3470e5381c6ca786) のソースツリーは一致。Linux 2,024件、Windows 2,020件が成功、失敗0・無視23。[同じソースのWindows試用版](https://github.com/07egta/NODES/actions/runs/47424698595/artifacts/15893981003) を1,026ファイルまで照合した。CLIのSTEP入力は意図的に制限される。Windows実機GUIは未検証。
+
+### 08:10 時点の検証（12/5 JST）
+
+- **[試験版配線エディタの終了確認 #786](https://github.com/07egta/NODES/pull/786) をmainへ統合。** 未保存の配線がある状態で閉じる操作は確認を出す。保存コピーに失敗した場合は編集を残し、配線の切断を確定しようとした同じ操作フレームで閉じる要求が届いた場合も検証した。[候補CI](https://github.com/07egta/NODES/actions/runs/47435997836) のLinux 2,026件・Windows 2,022件が成功、失敗0。統合コミット `399110e` と候補のソースツリーは一致。[同じソースのWindows試用版](https://github.com/07egta/NODES/actions/runs/47435997836/artifacts/15896999787) の1,026ファイルを照合。通常のキャンバスの編集機能とは別で、実機GUIとIMEは未検証。
