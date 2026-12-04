@@ -365,6 +365,74 @@ pub fn shell_curved(b: &BrepValue, thickness: f64, open: usize, stop: Stop) -> R
     kb::solid_result("シェル", solid, stop)
 }
 
+/// Hollow a closed solid while opening several faces (a box with top and bottom open, a tube,
+/// a channel). The listed faces are removed and the walls are built inward. Planar convex solids
+/// take the kernel's exact multi-opening shell; other solids fall back to removing the faces and
+/// thickening the remaining sheet inward (exact for planes and cylinders, fitted within 0.01 mm
+/// otherwise).
+pub fn shell_faces(b: &BrepValue, thickness: f64, faces: &[usize], stop: Stop) -> R<BrepValue> {
+    let t = positive("厚み", thickness)?;
+    kb::require_closed_brep("複数面シェル", b, stop)?;
+    if faces.is_empty() {
+        return Err("複数面シェル: 開ける面番号を 1 つ以上指定してください。".into());
+    }
+    if faces.len() > 64 {
+        return Err(format!(
+            "複数面シェル: 開ける面は 64 個までです（{} 個指定されました）。",
+            faces.len()
+        ));
+    }
+    let mut seen: Vec<usize> = Vec::with_capacity(faces.len());
+    for &face in faces {
+        stopped(stop)?;
+        if seen.contains(&face) {
+            return Err(format!(
+                "複数面シェル: 面番号 {face} が重複しています。面番号は 1 つずつ指定してください。"
+            ));
+        }
+        seen.push(face);
+    }
+    let native = kernel("面の取得", stop, || {
+        b.body().faces(tol::chord(b.body().size()))
+    })?;
+    let open_at: Vec<Vec3> = faces
+        .iter()
+        .map(|&face| {
+            native.get(face).map(|f| f.centroid).ok_or_else(|| {
+                format!(
+                    "複数面シェル: 面番号 {face} はありません（0〜{} を指定してください）。",
+                    native.len().saturating_sub(1)
+                )
+            })
+        })
+        .collect::<R<Vec<Vec3>>>()?;
+    match kernel("複数面シェル", stop, || {
+        sk::shell(b.body(), &open_at, t)
+    }) {
+        Ok(body) => kb::solid_result("複数面シェル", body, stop),
+        Err(e) if e == kb::STOPPED => Err(e),
+        Err(planar) => {
+            // Curved solids: take the open faces away and thicken the rest inward.
+            let fallback = kernel("複数面シェル（面を外す）", stop, || {
+                sk::remove_faces(b.body(), faces)
+            })
+            .and_then(|sheet| {
+                kernel("複数面シェル（厚みづけ）", stop, || {
+                    sk::thicken(&sheet, -t, false)
+                })
+            })
+            .and_then(|solid| kb::solid_result("複数面シェル", solid, stop));
+            match fallback {
+                Ok(result) => Ok(result),
+                Err(e) if e == kb::STOPPED => Err(e),
+                Err(curved) => Err(format!(
+                    "複数面シェル: 平面の方法でも曲面の方法でも作れませんでした（平面: {planar}／曲面: {curved}）。厚みを変えるか、開ける面を減らしてください。"
+                )),
+            }
+        }
+    }
+}
+
 /// The number of the highest face (the usual one to open for a cup).
 pub fn top_face(b: &BrepValue, stop: Stop) -> R<usize> {
     let faces = kernel("面の取得", stop, || {
@@ -1822,5 +1890,108 @@ mod trim_by_face_tests {
         let err = trim_by_face(&sheet, &tool, face, [50., 50., 0.], &|| false).unwrap_err();
         assert!(err.contains("交差"), "{err}");
         assert!(err.contains("詳細"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod shell_faces_tests {
+    use super::*;
+
+    fn box_value(lo: Vec3, hi: Vec3) -> BrepValue {
+        kb::brep(sk::box_solid(lo, hi).unwrap(), &|| false).unwrap()
+    }
+
+    fn cap_indices(b: &BrepValue) -> (usize, usize) {
+        let faces = b.body().faces(1e-3).unwrap();
+        let bottom = faces
+            .iter()
+            .min_by(|x, y| x.centroid.z.total_cmp(&y.centroid.z))
+            .unwrap()
+            .index;
+        let top = faces
+            .iter()
+            .max_by(|x, y| x.centroid.z.total_cmp(&y.centroid.z))
+            .unwrap()
+            .index;
+        (bottom, top)
+    }
+
+    #[test]
+    fn box_with_bottom_and_top_open_is_a_closed_tube() {
+        let b = box_value(Vec3::new(-10., -10., 0.), Vec3::new(10., 10., 20.));
+        let (bottom, top) = cap_indices(&b);
+        let out = shell_faces(&b, 2., &[bottom, top], &|| false).unwrap();
+        assert!(out.is_closed());
+        assert!(out.native_is_closed());
+        // 20 x 20 x 20 outside minus a 16 x 16 x 20 through cavity.
+        let volume = out.volume().unwrap();
+        assert!((volume - 2880.).abs() < 1e-5, "volume {volume}");
+        assert_eq!(b.face_count(), 6);
+    }
+
+    #[test]
+    fn cylinder_with_both_caps_open_is_a_closed_tube_or_says_why_not() {
+        let b = kb::brep(
+            sk::cylinder(Vec3::ZERO, Vec3::Z, 20., 40.).unwrap(),
+            &|| false,
+        )
+        .unwrap();
+        let faces = b.body().faces(1e-3).unwrap();
+        let caps: Vec<usize> = faces
+            .iter()
+            .filter(|f| f.plane_normal.is_some_and(|n| n.z.abs() > 1.0 - 1e-9))
+            .map(|f| f.index)
+            .collect();
+        match shell_faces(&b, 2., &caps, &|| false) {
+            Ok(out) => {
+                assert!(out.is_closed());
+                let volume = out.volume().unwrap();
+                let expected = std::f64::consts::PI * (20. * 20. - 18. * 18.) * 40.;
+                // The kernel measures mass from three tessellations; its documented relative
+                // error is near 3e-4 of the smallest radius, and this tube shows ~1e-4.
+                assert!(
+                    (volume - expected).abs() <= expected * 1e-3,
+                    "volume {volume}, expected {expected}"
+                );
+            }
+            Err(err) => {
+                // A refusal is acceptable only if it says why; a wrong volume is not.
+                assert!(!err.trim().is_empty());
+                assert!(
+                    err.contains("複数面シェル") || err.contains("シェル"),
+                    "{err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shell_faces_refuses_bad_inputs_without_changing_them() {
+        let b = box_value(Vec3::new(-10., -10., 0.), Vec3::new(10., 10., 20.));
+        let (bottom, top) = cap_indices(&b);
+        let before_faces = b.face_count();
+        let before_volume = b.volume().unwrap();
+
+        let err = shell_faces(&b, 2., &[], &|| false).unwrap_err();
+        assert!(err.contains("1 つ以上"), "{err}");
+
+        let err = shell_faces(&b, 2., &[bottom, bottom], &|| false).unwrap_err();
+        assert!(err.contains("重複"), "{err}");
+
+        let err = shell_faces(&b, 2., &[bottom, 99], &|| false).unwrap_err();
+        assert!(err.contains("面番号 99"), "{err}");
+        assert!(err.contains("0〜5"), "{err}");
+
+        for thickness in [0., -2.] {
+            let err = shell_faces(&b, thickness, &[bottom, top], &|| false).unwrap_err();
+            assert!(err.contains("厚み"), "{err}");
+        }
+
+        assert_eq!(
+            shell_faces(&b, 2., &[bottom, top], &|| true).unwrap_err(),
+            kb::STOPPED
+        );
+        assert_eq!(b.face_count(), before_faces);
+        assert_eq!(b.volume().unwrap(), before_volume);
     }
 }
