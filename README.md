@@ -14,10 +14,10 @@
 
 ## 入手する
 
-- **Windows試用版（x64）:** [Windows ZIP](https://github.com/07egta/NODES/actions/runs/47318416739/artifacts/15836824980)。GitHubへのログインが必要です。外側のZIPを展開し、中の `NODES-windows.zip` も展開してから `NODES.exe` を起動します。
-- **検証の範囲:** このZIPは [PR #779](https://github.com/07egta/NODES/pull/779) の統合前候補を [CI](https://github.com/07egta/NODES/actions/runs/47318416739) でビルドしたものです。マージ直後の [`199679b`](https://github.com/07egta/NODES/commit/199679bb2c48e1251f2483e89102ce88ba20781e) とソースの内容は同じですが、安定リリースではありません。CIではLinux 1,911件、Windows 1,907件が成功、失敗0件。Windows実機の画面操作、Intel Arc、実機造形は未確認です。
-- **Linux試用版（x64）:** [Linux ZIP](https://github.com/07egta/NODES/actions/runs/47328124662/artifacts/15838478267) はマージ後の `199679b` から作成した別のCI成果物です。
-- **リンクの期限:** Windowsは2027年1月3日 20:43、Linuxは2026年12月18日 21:06（日本時間）まで。期限切れの場合は [mainのActions](https://github.com/07egta/NODES/actions?query=branch%3Amain) で成功した `Check` を開き、Artifacts欄のWindows配布用ZIPを探してください。
+- **Windows試用版（x64）:** [Windows ZIP](https://github.com/07egta/NODES/actions/runs/47328124662/artifacts/15841749184)。GitHubへのログインが必要です。外側のZIPを展開し、中の `NODES-windows.zip` も展開してから `NODES.exe` を起動します。
+- **検証の範囲:** Windows・Linuxとも、[main のコミット `199679b`](https://github.com/07egta/NODES/commit/199679bb2c48e1251f2483e89102ce88ba20781e) から作成した [CI成果物](https://github.com/07egta/NODES/actions/runs/47328124662) です。安定リリースではありません。CIではLinux 1,911件、Windows 1,907件が成功、失敗0件。Windows実機の画面操作、Intel Arc、実機造形は未確認です。
+- **Linux試用版（x64）:** [Linux成果物](https://github.com/07egta/NODES/actions/runs/47328124662/artifacts/15838478267)。外側のZIPから `NODES-linux-x64.tar.gz` を取り出して展開します。
+- **リンクの期限:** Windowsは2027年1月3日 21:44、Linuxは2026年12月18日 21:06（日本時間）まで。期限切れの場合は [mainのActions](https://github.com/07egta/NODES/actions?query=branch%3Amain) で成功した `Check` を開き、Artifacts欄で使うOS向けの成果物を探してください。
 - **旧公開版:** [NODES 0.1.0 Windows ZIP](https://github.com/07egta/NODES/releases/download/v0.1.0/NODES-0.1.0-Windows-x64.zip)。試用版にある新機能は含まれません。
 - **ソースから:** [ビルド手順](#ソースからビルドする)を使います。
 
