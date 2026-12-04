@@ -228,6 +228,61 @@ struct PreviewCache {
     items: Arc<Vec<PreviewItem>>,
 }
 
+/// A result may be shown when it belongs to the current revision, or when it is
+/// a newer intermediate snapshot inside the same document. While no result has
+/// been adopted yet, only the snapshot we submitted may pass: that covers the
+/// first `u64::MAX` sentinel without letting a replaced document's result in.
+fn adoptable_result(
+    current_revision: u64,
+    last_result_revision: u64,
+    result_revision: u64,
+    evaluation_present: bool,
+    result_was_in_flight: bool,
+) -> bool {
+    if result_revision > current_revision {
+        return false;
+    }
+    if result_revision == current_revision {
+        return true;
+    }
+    if evaluation_present {
+        result_revision > last_result_revision
+    } else {
+        // The submitted snapshot proves this belongs to the current document,
+        // even when the previous document left a lower result revision behind.
+        result_was_in_flight
+            && (last_result_revision == u64::MAX || result_revision > last_result_revision)
+    }
+}
+
+/// Keeping one snapshot in flight is what lets a drag coalesce into the next
+/// request instead of cancelling the running one on every frame.
+fn may_submit(pending_compute: bool, in_flight: Option<u64>, elapsed: Duration) -> bool {
+    pending_compute && in_flight.is_none() && elapsed >= Duration::from_millis(35)
+}
+
+/// Ordinary edits coalesce while a snapshot runs. A document boundary clears
+/// `in_flight` first, so its first edit publishes the new revision and cancels
+/// the previous document's work.
+fn queue_publishes_latest(evaluation_present: bool, in_flight: Option<u64>) -> bool {
+    !evaluation_present && in_flight.is_none()
+}
+
+/// The viewport always renders the last adopted result, but only a result that
+/// matches the latest revision is safe to pick or edit.
+fn interactions_are_current(stale: bool) -> bool {
+    !stale
+}
+
+fn stale_state(
+    worker_failed: bool,
+    result_revision: u64,
+    revision: u64,
+    pending_compute: bool,
+) -> bool {
+    worker_failed || result_revision != revision || pending_compute
+}
+
 pub struct NodesApp {
     project: Project,
     history: History,
@@ -243,6 +298,7 @@ pub struct NodesApp {
     diagnostics_window: DiagnosticsWindow,
     revision: u64,
     result_revision: u64,
+    in_flight: Option<u64>,
     pending_compute: bool,
     /// The evaluator thread is gone; nothing can be recomputed until restart.
     worker_failed: bool,
@@ -422,6 +478,7 @@ impl NodesApp {
             diagnostics_window: DiagnosticsWindow::default(),
             revision: 0,
             result_revision: u64::MAX,
+            in_flight: None,
             pending_compute: true,
             worker_failed: false,
             last_submit: Instant::now() - Duration::from_secs(1),
@@ -501,11 +558,22 @@ impl NodesApp {
         self.toast = Some((message.into(), error, Instant::now()));
     }
     fn stale(&self) -> bool {
-        self.worker_failed || self.result_revision != self.revision || self.pending_compute
+        stale_state(
+            self.worker_failed,
+            self.result_revision,
+            self.revision,
+            self.pending_compute,
+        )
     }
     fn queue_compute(&mut self) {
         self.revision = self.revision.wrapping_add(1);
-        self.worker.latest.store(self.revision, Ordering::Relaxed);
+        // Edits while an evaluation runs only mark the latest revision pending.
+        // Publishing here would cancel the running snapshot and starve previews.
+        // Document replacement clears `in_flight` before calling this, so its
+        // first edit still publishes enough to cancel the old document's work.
+        if queue_publishes_latest(self.evaluation.is_some(), self.in_flight) {
+            self.worker.latest.store(self.revision, Ordering::Relaxed);
+        }
         self.pending_compute = !self.worker_failed;
     }
     fn compute_tick(&mut self, ctx: &egui::Context) {
@@ -515,8 +583,19 @@ impl NodesApp {
         loop {
             match self.worker.receiver.try_recv() {
                 Ok(result) => {
-                    if result.revision == self.revision {
-                        self.result_revision = result.revision;
+                    let result_was_in_flight = self.in_flight == Some(result.revision);
+                    if result_was_in_flight {
+                        self.in_flight = None;
+                    }
+                    // Adopt intermediate snapshots monotonically so a drag keeps
+                    // advancing, but never let a slower older result win.
+                    if adoptable_result(
+                        self.revision,
+                        self.result_revision,
+                        result.revision,
+                        self.evaluation.is_some(),
+                        result_was_in_flight,
+                    ) {
                         let primary_busy = ctx.input(|i| {
                             i.pointer.primary_down()
                                 || i.pointer.button_released(egui::PointerButton::Primary)
@@ -530,6 +609,7 @@ impl NodesApp {
                         self.evaluation = Some(result.evaluation);
                         self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
                         self.diagnostics = Some(result.diagnostics);
+                        self.result_revision = result.revision;
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -541,7 +621,11 @@ impl NodesApp {
                 }
             }
         }
-        if self.pending_compute && self.last_submit.elapsed() >= Duration::from_millis(35) {
+        if may_submit(
+            self.pending_compute,
+            self.in_flight,
+            self.last_submit.elapsed(),
+        ) {
             self.worker.latest.store(self.revision, Ordering::Relaxed);
             if self
                 .worker
@@ -553,6 +637,7 @@ impl NodesApp {
                 .is_ok()
             {
                 self.pending_compute = false;
+                self.in_flight = Some(self.revision);
                 self.last_submit = Instant::now();
             } else {
                 self.mark_worker_failed();
@@ -565,6 +650,7 @@ impl NodesApp {
     }
     fn mark_worker_failed(&mut self) {
         self.worker_failed = true;
+        self.in_flight = None;
         self.pending_compute = false;
         self.notify(
             "計算スレッドが停止しました。作品を保存して再起動してください。",
@@ -593,13 +679,13 @@ impl NodesApp {
         };
         collect_export_trees(&self.project.graph, e, &self.canvas.selected)
     }
-    /// Pending has no new snapshot; a completed empty/error result is Some([]).
+    /// Render the last adopted result even while a newer revision is pending, so
+    /// a drag never blanks the scene. A completed empty/error result is Some([])
+    /// and clears it. None only before any result has been adopted (initial load
+    /// or document switch), which keeps the viewport's reset/previous behavior.
     fn previews(&mut self) -> Option<Arc<Vec<PreviewItem>>> {
-        if self.stale() {
-            return None;
-        }
         let Some(e) = &self.evaluation else {
-            return Some(Arc::new(Vec::new()));
+            return None;
         };
         let ids: Vec<_> = match self.preview_mode {
             1 => self.canvas.selected.iter().copied().collect(),
@@ -776,6 +862,9 @@ impl NodesApp {
             self.viewport = Viewport::default();
             self.preview_revision = None;
             self.evaluation = None;
+            // The next queue_compute must publish the new revision even though
+            // the old document may still have a snapshot in flight.
+            self.in_flight = None;
             self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
             self.preview_cache = None;
             self.diagnostics = None;
@@ -3060,6 +3149,10 @@ impl NodesApp {
                 // Read the mode after its controls so a completed snapshot uses
                 // the current selection/filter immediately.
                 let items = self.previews();
+                // Rendering follows the last adopted result even while a newer
+                // revision is pending; interaction and picking stay on the
+                // latest revision only.
+                let current = interactions_are_current(self.stale());
                 if items.is_none() {
                     self.discard_outdated_preview();
                 }
@@ -3068,7 +3161,7 @@ impl NodesApp {
                 let available = ui.available_width();
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(available, h), Sense::hover());
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                    self.viewport.cage_overlay = if items.is_some() {
+                    self.viewport.cage_overlay = if current {
                         self.cage_edit
                             .overlay(&self.project.graph, self.evaluation.as_ref())
                     } else {
@@ -3082,7 +3175,7 @@ impl NodesApp {
                         self.viewport.show_previous(ui)
                     };
                     let events = std::mem::take(&mut self.viewport.cage_events);
-                    if items.is_some() && !events.is_empty() {
+                    if current && !events.is_empty() {
                         self.cage_edit.handle(
                             events,
                             &mut self.project.graph,
@@ -3091,8 +3184,8 @@ impl NodesApp {
                     }
                     // Undo can reuse a previous shape's node ID for a different
                     // node. Only a completed current preview may select nodes;
-                    // camera controls remain live while showing previous geometry.
-                    if items.is_some()
+                    // camera controls remain live while showing adopted geometry.
+                    if current
                         && let Some(id) = picked.filter(|id| self.project.graph.node(*id).is_some())
                     {
                         self.canvas.select_only(id);
@@ -3937,6 +4030,9 @@ impl NodesApp {
                     self.viewport = Viewport::default();
                     self.preview_revision = None;
                     self.evaluation = None;
+                    // Do not let the previous document's in-flight revision
+                    // block (or be mistaken for) the recovery document's work.
+                    self.in_flight = None;
                     self.diagnostics = None;
                     self.recovery.clear();
                     self.recovery_slot = None;
@@ -5303,6 +5399,10 @@ mod inspector_name_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "live_preview_tests.rs"]
+mod live_preview_tests;
 
 #[cfg(test)]
 #[path = "numeric_editor_tests.rs"]

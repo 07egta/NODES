@@ -161,7 +161,12 @@ fn pending_unrelated_edit_retains_the_actual_viewport_scene_and_diagnostics() {
         "pending is not a completed empty result"
     );
     assert_eq!(pending.work, before.work);
-    assert!(pending_output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains("前回"))));
+    assert!(
+        !pending_output.shapes.iter().any(
+            |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains("前回"))
+        ),
+        "the adopted scene is rendered directly, not as a previous-scene fallback"
+    );
     test.complete(completed);
     test.frame(vec![]);
     assert_eq!(test.app.viewport.test_cache_state().work, before.work);
@@ -268,7 +273,7 @@ fn pending_camera_controls_work_and_stale_worker_results_are_not_published() {
 }
 
 #[test]
-fn pending_pick_cannot_select_a_reused_node_id_after_undo() {
+fn pending_pick_cannot_select_from_the_adopted_scene_after_undo() {
     let mut test = PreviewTest::new(16);
     let before_add = test.app.project.clone();
     let original = test
@@ -329,13 +334,13 @@ fn pending_pick_cannot_select_a_reused_node_id_after_undo() {
     );
     test.app.queue_compute();
     test.app.pending_compute = false;
-    test.frame(vec![]);
     assert!(test.app.stale());
     assert!(test.app.canvas.selected.is_empty());
-    assert_eq!(
-        test.app.viewport.test_cache_state().triangles,
-        previous_triangles
-    );
+    // The adopted scene stays visible during the pending undo. Clicking it must
+    // not select any node while the current revision is still pending.
+    test.app.preview_mode = 0;
+    test.frame(vec![]);
+    assert!(test.app.viewport.test_cache_state().triangles > 0);
     // Advance only the synthetic input clock, so this is a single click rather
     // than a double-click after the positive control. No wall-clock wait is needed.
     let later = test.context.input(|input| input.time) + 1.;
@@ -364,8 +369,86 @@ fn pending_pick_cannot_select_a_reused_node_id_after_undo() {
     }
     assert!(
         test.app.canvas.selected.is_empty(),
-        "the old Sphere must not select the new Number with its reused ID"
+        "a pending adopted scene must not become pickable"
     );
+}
+
+#[test]
+fn intermediate_result_renders_but_is_not_pickable_until_latest() {
+    let mut test = PreviewTest::new(16);
+    test.frame(vec![]);
+    test.app.queue_compute();
+    test.app.in_flight = Some(1);
+    test.app.pending_compute = false;
+    let intermediate = test.evaluate();
+    // A second edit arrives while revision 1 is still running. Its result must
+    // be shown without cancelling the snapshot or exposing stale picking.
+    test.app.queue_compute();
+    assert!(test.app.stale());
+    test.results
+        .send(ComputeResult {
+            revision: 1,
+            diagnostics: nodes::diagnostics::diagnose(&test.app.project.graph, &intermediate),
+            evaluation: intermediate,
+        })
+        .unwrap_or_else(|_| panic!("completion mailbox closed"));
+    test.app.compute_tick(&test.context);
+    assert_eq!(test.app.result_revision, 1);
+    assert!(test.app.stale(), "revision 2 is still pending");
+    assert!(
+        test.app.previews().is_some_and(|items| !items.is_empty()),
+        "the adopted intermediate geometry must remain renderable"
+    );
+
+    test.app.preview_mode = 2;
+    test.app.canvas.selected.clear();
+    test.frame(vec![]);
+    assert_eq!(test.app.preview_revision, Some(1));
+    assert!(test.app.viewport.test_cache_state().triangles > 0);
+    let point = test.app.viewport.test_pick_point().unwrap();
+    for pressed in [true, false] {
+        test.frame(vec![
+            egui::Event::PointerMoved(point),
+            egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+    }
+    assert!(
+        test.app.canvas.selected.is_empty(),
+        "an intermediate preview must not become pickable"
+    );
+}
+
+#[test]
+fn document_switch_cancels_in_flight_and_ignores_the_previous_result() {
+    let mut test = PreviewTest::new(16);
+    test.frame(vec![]);
+    let previous = test.evaluate();
+    let diagnostics = nodes::diagnostics::diagnose(&test.app.project.graph, &previous);
+    test.app.in_flight = Some(test.app.revision);
+    test.app.perform(PendingAction::New, &test.context);
+    assert_eq!(test.app.in_flight, None);
+    assert!(test.app.evaluation.is_none());
+    assert!(test.app.previews().is_none());
+
+    test.results
+        .send(ComputeResult {
+            revision: 0,
+            diagnostics,
+            evaluation: previous,
+        })
+        .unwrap_or_else(|_| panic!("completion mailbox closed"));
+    test.app.compute_tick(&test.context);
+    assert!(
+        test.app.evaluation.is_none(),
+        "a previous document's result must not leak into the new one"
+    );
+    assert!(test.app.previews().is_none());
+    assert!(test.app.stale());
 }
 
 /// cargo test --locked --bin NODES benchmark_pending_preview -- --ignored --nocapture --test-threads=1
