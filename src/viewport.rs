@@ -807,13 +807,34 @@ impl Viewport {
             };
             overlay.paint(&painter, &view, dark);
         }
+        // Later input in this frame can change the cursor and modifiers.
+        let release = if box_drag_active && response.drag_stopped_by(PointerButton::Primary) {
+            ui.input(|i| {
+                i.events.iter().find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        modifiers,
+                    } => Some((*pos, *modifiers)),
+                    _ => None,
+                })
+            })
+        } else {
+            None
+        };
         if let Some(drag) = &mut self.box_drag {
+            let alt_held = release.map_or(alt, |(_, modifiers)| modifiers.alt);
             drag.cancelled |= !box_available
-                || !alt
+                || !alt_held
                 || drag.geometry_hash != self.geometry_hash
                 || drag.camera != camera;
         }
-        if let Some(drag) = self.box_drag.as_ref().filter(|drag| !drag.cancelled) {
+        if let Some(drag) = self
+            .box_drag
+            .as_ref()
+            .filter(|drag| !drag.cancelled && release.is_none())
+        {
             let area = Rect::from_two_pos(drag.start, drag.current);
             let sense = box_select_sense(drag.start, drag.current);
             let count = box_selects_nodes(&drag.geometry, area, sense).len();
@@ -828,16 +849,16 @@ impl Viewport {
         }
         // Keep ownership of a cancelled gesture until the button is up, so a
         // cancelled selection cannot turn into an orbit or pan mid-drag.
-        let released = response.drag_stopped_by(PointerButton::Primary);
-        if (released || !primary_down)
+        if (release.is_some() || !primary_down)
             && let Some(drag) = self.box_drag.take()
+            && let Some((end, modifiers)) = release
         {
-            let area = Rect::from_two_pos(drag.start, drag.current);
-            if released && !drag.cancelled && (area.width() >= 3.0 || area.height() >= 3.0) {
-                let sense = box_select_sense(drag.start, drag.current);
+            let area = Rect::from_two_pos(drag.start, end);
+            if !drag.cancelled && (area.width() >= 3.0 || area.height() >= 3.0) {
+                let sense = box_select_sense(drag.start, end);
                 self.pending_box_selection = Some(BoxSelection {
                     nodes: box_selects_nodes(&drag.geometry, area, sense),
-                    mode: box_select_mode(shift, ctrl),
+                    mode: box_select_mode(modifiers.shift, modifiers.command || modifiers.ctrl),
                 });
             }
         }
@@ -3064,6 +3085,31 @@ mod box_select_gesture_tests {
         fixture.drag(start, end, BoxGestureFixture::alt());
 
         let selection = fixture.view.take_box_selection().expect("finished drag");
+        assert!(selection.nodes.is_empty(), "{:?}", selection.nodes);
+    }
+
+    #[test]
+    fn box_select_uses_release_position_and_modifiers_before_later_input() {
+        let mut fixture = BoxGestureFixture::new();
+        let alt = BoxGestureFixture::alt();
+        let (start, end) = fixture.contains_rect();
+        let release = Pos2::new(fixture.point.x - 10., end.y);
+        fixture.start_drag(start, end, alt);
+        fixture.frame(
+            egui::Modifiers::NONE,
+            vec![
+                egui::Event::PointerButton {
+                    pos: release,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: BoxGestureFixture::shift(),
+                },
+                egui::Event::PointerMoved(end),
+            ],
+        );
+
+        let selection = fixture.view.take_box_selection().expect("finished drag");
+        assert_eq!(selection.mode, BoxSelectMode::Add);
         assert!(selection.nodes.is_empty(), "{:?}", selection.nodes);
     }
 }
