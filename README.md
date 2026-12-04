@@ -15,7 +15,7 @@
 ## 入手する
 
 - **Windows試用版（x64）:** [Windows ZIP](https://github.com/07egta/NODES/actions/runs/47332509836/artifacts/15846630868)。GitHubへのログインが必要です。外側のZIPを展開し、中の `NODES-windows.zip` も展開してから `NODES.exe` を起動します。
-- **検証の範囲:** Linuxは [`30f970d`](https://github.com/07egta/NODES/commit/30f970dbb9b0e0e39783980ad62e17600041b2ea) の [main CI](https://github.com/07egta/NODES/actions/runs/47342556548) で作成。Windowsは同じソース内容の [#781統合前候補](https://github.com/07egta/NODES/actions/runs/47332509836) です。Linux 1,912件、Windows 1,908件が成功、失敗0件。安定リリースではなく、Windows実機の画面操作、Intel Arc、実機造形は未確認です。
+- **検証の範囲:** Linuxは [`30f970d`](https://github.com/07egta/NODES/commit/30f970dbb9b0e0e39783980ad62e17600041b2ea) の [main CI](https://github.com/07egta/NODES/actions/runs/47342556548) で作成。Windowsは同じソース内容の [#781統合前候補](https://github.com/07egta/NODES/actions/runs/47332509836) です。Linux 1,912件、Windows 1,908件が成功、失敗0件。安定リリースではなく、Windows実機の画面操作、Intel Arc、実機造形は未確認です。操作盤や複数面を指定するシェルなど、このビルドより後にmainへ入った機能は含まれません。
 - **Linux試用版（x64）:** [Linux成果物](https://github.com/07egta/NODES/actions/runs/47342556548/artifacts/15845139347)。外側のZIPから `NODES-linux-x64.tar.gz` を取り出して展開します。
 - **リンクの期限:** Windowsは2027年1月3日 22:17、Linuxは2026年12月18日 22:39（日本時間）まで。期限切れの場合は [mainのActions](https://github.com/07egta/NODES/actions?query=branch%3Amain) で成功した `Check` を開き、Artifacts欄で使うOS向けの成果物を探してください。
 - **旧公開版:** [NODES 0.1.0 Windows ZIP](https://github.com/07egta/NODES/releases/download/v0.1.0/NODES-0.1.0-Windows-x64.zip)。試用版にある新機能は含まれません。
@@ -65,6 +65,7 @@ Cluster を含む **370 種類**のノードが登録されています。この
 | Mesh / SubD | 構築、面積・体積、境界/非多様体診断、溶接、平滑化、細分化、限定修復 | 永続SubD/Crease、一般メッシュBoolean、完全な自己交差・肉厚判定は未完成 |
 | 生成デザイン | グリッド、2D Voronoi/Delaunay/Convex Hull、配置、場、ノイズ、変形 | 3D Voronoi、一般Morph/Flow/最適化は未完成 |
 | 編集・表示 | 日本語/英語検索、最近使ったノード、Undo/Redo、複数選択、整列、グループ、注釈、ツリー表示、ライト/ダーク | 大規模画面のフレーム時間、各DPI、Intel Arc、最新Windows GUIの計測は未実施 |
+| 操作盤 | よく使う数値ノードを一画面に登録し、値の変更・並び替え・作品への保存 | 数値ノードのみ。古い実行ファイルは操作盤付き作品を開けない |
 | ファイル | native JSON、STL/OBJ、STEP、試験的3MF、限定GHX解析/変換 | GH binary、IGES/3DM/glTFは未対応。STEP は精密曲面のノードから読み書き |
 | 拡張・自動化 | 制限付きRhai、数式、Cluster、安全なJSONグラフAPI | 外部プラグインABI、GH Script互換、一般MCPサーバーは未完成 |
 
