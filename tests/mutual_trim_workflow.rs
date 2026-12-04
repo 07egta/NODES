@@ -209,15 +209,8 @@ fn unresolved_crossing_never_succeeds_as_two_untrimmed_sheets() {
         assert!((area(&tb) - 63.).abs() < 1e-6);
 
         let gap = patch(&perpendicular, 2_f64.powi(-18), 9.);
-        let error = nodes::kernel_ops::mutual_trim_sheets(
-            &a,
-            &gap,
-            keep_a,
-            p,
-            false,
-            &|| false,
-        )
-        .unwrap_err();
+        let error = nodes::kernel_ops::mutual_trim_sheets(&a, &gap, keep_a, p, false, &|| false)
+            .unwrap_err();
         assert!(error.contains("2つの面が交差していません"), "{error}");
 
         for bad in [[at.x, at.y + 3., at.z - 2.], [at.x, at.y + 3., at.z]] {
