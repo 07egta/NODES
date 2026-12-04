@@ -750,3 +750,11 @@
 - **[Undoと保存 #736](https://github.com/07egta/NODES/pull/736) をmainへ統合。** Undoと保存が同じ入力フレームに入っても、戻した内容を書き込み、前の状態をバックアップに残す。再読込と同じパスの作品切替もテストした。統合したソースと同じ候補の正式CIはLinux 1,772件・Windows 1,768件成功、両方で失敗0・無視23。Windows ZIPの1,020ファイルを独立照合。統合後のmain名義の配布物は別CIで検証中。
 - **[STEPの開いた面 #737](https://github.com/07egta/NODES/pull/737)** は正式Linux 1,780件成功。シートの表裏、円筒面や穴あき面、閉じた立体との混在、壊れた読み込みの拒否を確認。Windowsは検証中。全周の円筒面を別CADが一面で書き出す場合も、別の作業版で往復に成功。後者はまだPRに含まない。
 - **[表示と印刷可否 #738](https://github.com/07egta/NODES/pull/738)** では表示メッシュの概算と、実際に印刷できるかを区別。書き出し対象外の大きな形状が同じ画面にあるときも、造形台の判定対象を明示する。GUI 17件の作業版確認後、正式CIを実行中。
+
+## 2026-12-04（日本時間）
+
+### 21:22 時点の検証
+
+- **[統合 #779](https://github.com/07egta/NODES/pull/779):** 対応するNURBSの長さ、原点から離れた位置での微小なBoolean交差、点・ベクトルの試験形式での複数出力、日本語の画面案内をmainへ統合。[main 199679b の Check](https://github.com/07egta/NODES/actions/runs/47328124662) はLinux 1,911件成功、0件失敗、23件無視。同梱CLIの起動とカタログも確認。main名義のWindowsは検証中。[#779のWindows試用版](https://github.com/07egta/NODES/actions/runs/47318416739/artifacts/15836824980) は同じソースツリーを使用し、Windows CI 1,907件成功、失敗0。実機GUI・Intel Arcは未確認。
+- **[逆順入力の交差 #781](https://github.com/07egta/NODES/pull/781):** 原点から離れた2配置の候補で丸いカッターを先につないでも閉じた5面の交差が残り、順方向と同じ体積が保存・再読込後も保たれた。接触・隙間の12ケースは引き続き拒否。旧基点の [候補 60043625](https://github.com/07egta/NODES/actions/runs/47322939897) はLinux 1,912件、Windows 1,908件成功、失敗0。Windows ZIPの1,022ファイルと同梱CLIを照合。現行mainを基点にした [候補 817f6dd](https://github.com/07egta/NODES/actions/runs/47332509836) を別途検証中。原点付近の逆順は未修正。
+- **[STEPの案内 #765](https://github.com/07egta/NODES/pull/765):** ファイル内の部品名が単位矛盾の文言を含んでも、単位変更を誤って案内しないよう判定を限定。正常な立体が一部に残るファイルも、別の立体の単位が矛盾する場合は読み込み全体を拒否するテストを追加。[現候補 c300cc8](https://github.com/07egta/NODES/actions/runs/47333488041) の検証待ち。main未反映。
