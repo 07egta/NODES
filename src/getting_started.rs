@@ -57,7 +57,7 @@ pub fn show(ctx: &egui::Context, open: &mut bool, scale: &mut f32) -> (Option<Ac
                     ui.add_space(8.0);
                     ui.separator();
                     ui.label(RichText::new("現在の対応範囲").strong());
-                    ui.label("メッシュに加え、精密曲線・NURBS曲面の作成と評価に一部対応しています。曲面をそのまま保存する STEP・IGES・3DM の入出力は未対応です。");
+                    ui.label("メッシュに加え、精密曲線・NURBS曲面の作成と評価に一部対応しています。STEP は精密曲面を入出力でき、3DM はメッシュと平面 B-rep を書き出せます。曲面の 3DM B-rep と IGES は未対応です。");
                     ui.label("Grasshopper互換は開発中です。GHX は CLI での検査・限定変換に対応しています。GH バイナリと外部Grasshopperプラグインの実行には対応していません。");
                     ui.label(theme::small("書き出し前の検査は、自己交差・最小肉厚・実機での造形成功を保証するものではありません。"));
                     ui.add_space(8.0);
