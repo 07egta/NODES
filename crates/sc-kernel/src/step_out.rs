@@ -1971,10 +1971,7 @@ fn planar_shell(shell: &mt::Shell, size: f64) -> Result<PlanarShellExport> {
     let mut faces = Vec::new();
 
     for (face_position, face) in shell.face_iter().enumerate() {
-        let (normal, plane_point) = match crate::surface_kind::surface_of(face, size) {
-            Some(crate::FaceSurface::Plane { normal, point }) => (normal.vec(), point),
-            _ => return Err(KernelError::Invalid(format!("face {face_position} is not planar"))),
-        };
+        let (normal, plane_point) = planar_face(face, size).ok_or_else(|| KernelError::Invalid(format!("face {face_position} is not planar")))?;
         let mut loops = Vec::new();
         for boundary in face.boundary_iters() {
             let mut coedges = Vec::new();
@@ -2082,6 +2079,22 @@ fn planar_shell(shell: &mt::Shell, size: f64) -> Result<PlanarShellExport> {
     }
 
     Ok(PlanarShellExport { vertices, edges, faces, closed })
+}
+
+/// A face's outward plane (unit normal and a point on it). A true plane is read from its own
+/// frame; a flat B-spline sheet (as truck makes for an extruded straight side) must be flat to
+/// the kernel's exact tolerance, without the coarser classification used for display queries.
+fn planar_face(face: &mt::Face, size: f64) -> Option<(Vec3, Vec3)> {
+    if let mt::Surface::Plane(plane) = face.oriented_surface() {
+        let normal = plane.normal();
+        let normal = Vec3::new(normal.x, normal.y, normal.z).normalized()?;
+        return Some((normal, from_p3(plane.origin())));
+    }
+    let tol = (size * 1e-7).max(1e-9);
+    match crate::offset::surf_of(face, tol)? {
+        crate::offset::Surf::Plane { n, d } => Some((n, n * d)),
+        _ => None,
+    }
 }
 
 fn planar_vertex(vertex: &mt::Vertex, vertices: &mut Vec<PlanarVertex>, index: &mut HashMap<mt::VertexID, usize>) -> Result<usize> {
