@@ -149,3 +149,86 @@ fn an_invalid_input_reports_a_japanese_error_after_reload() {
     assert_eq!(spec.inputs[0].key, "brep");
     assert_eq!(spec.inputs[1].key, "other");
 }
+
+#[test]
+fn unresolved_crossing_never_succeeds_as_two_untrimmed_sheets() {
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
+
+    let patch = |plane: &Plane, u0: f64, u1: f64| {
+        let outer = Loop2::polygon(&[
+            Vec2::new(u0, 0.),
+            Vec2::new(u1, 0.),
+            Vec2::new(u1, 7.),
+            Vec2::new(u0, 7.),
+        ]);
+        let body = solidcraft_kernel::patch_region(
+            plane,
+            &Region2 {
+                outer,
+                holes: vec![],
+            },
+        )
+        .unwrap();
+        BrepValue::new(body, &|| false).unwrap()
+    };
+
+    for origin in [Vec3::ZERO, Vec3::new(65_536., -32_768., 16_384.)] {
+        let xy = Plane::new(origin, Vec3::X, Vec3::Y).unwrap();
+        let a = patch(&xy, -4., 12.);
+        let at = origin + Vec3::new(2., 0., 0.);
+        let keep_a = [origin.x - 2., origin.y + 3., origin.z];
+        for (slope, supported) in [(2_f64.powi(-10), true), (2_f64.powi(-21), false)] {
+            let along = Vec3::new((1. - slope * slope).sqrt(), 0., slope);
+            let plane = Plane::new(at, along, Vec3::Y).unwrap();
+            let b = patch(&plane, -3., 9.);
+            let p = at + along * 2. + Vec3::Y * 3.;
+            let result = nodes::kernel_ops::mutual_trim_sheets(
+                &a,
+                &b,
+                keep_a,
+                [p.x, p.y, p.z],
+                false,
+                &|| false,
+            );
+            if supported {
+                let (ta, tb) = result.unwrap();
+                assert!((area(&ta) - 42.).abs() < 1e-5);
+                assert!((area(&tb) - 63.).abs() < 1e-5);
+            } else {
+                let error = result.unwrap_err();
+                assert!(error.contains("交差が浅すぎて"), "{error}");
+            }
+        }
+
+        let perpendicular = Plane::new(at, Vec3::Z, Vec3::Y).unwrap();
+        let b = patch(&perpendicular, 0., 9.);
+        let p = [at.x, at.y + 3., at.z + 2.];
+        let (ta, tb) =
+            nodes::kernel_ops::mutual_trim_sheets(&a, &b, keep_a, p, false, &|| false).unwrap();
+        assert!((area(&ta) - 42.).abs() < 1e-6);
+        assert!((area(&tb) - 63.).abs() < 1e-6);
+
+        let gap = patch(&perpendicular, 2_f64.powi(-18), 9.);
+        let error = nodes::kernel_ops::mutual_trim_sheets(
+            &a,
+            &gap,
+            keep_a,
+            p,
+            false,
+            &|| false,
+        )
+        .unwrap_err();
+        assert!(error.contains("2つの面が交差していません"), "{error}");
+
+        for bad in [[at.x, at.y + 3., at.z - 2.], [at.x, at.y + 3., at.z]] {
+            let error =
+                nodes::kernel_ops::mutual_trim_sheets(&a, &b, keep_a, bad, false, &|| false)
+                    .unwrap_err();
+            assert!(
+                error.contains("指定した点の側に残る面がありません")
+                    || error.contains("残す点が切る面の上にあります"),
+                "{error}"
+            );
+        }
+    }
+}

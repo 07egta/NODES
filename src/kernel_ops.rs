@@ -1642,6 +1642,10 @@ fn mutual_trim_refusal(e: String) -> String {
         "複数面のシートは未対応です。1面のシート同士で使ってください。"
     } else if e.contains("does not reach") || e.contains("extend it to meet") {
         "2つの面が交差していません。「足りない面を延長」を1にするか、面を近づけてください。"
+    } else if e.contains("the crossing is too shallow to resolve") {
+        "相互トリム: 交差が浅すぎて、どこで切るかを確定できません。面の角度や位置を変えてください。"
+    } else if e.contains("the point to keep must be off the tool surface") {
+        "相互トリム: 残す点が切る面の上にあります。残したい側に点をずらしてください。"
     } else if e.contains("nothing is left on that side of the tool") {
         "指定した点の側に残る面がありません。"
     } else {
