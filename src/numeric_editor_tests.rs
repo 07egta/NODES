@@ -393,3 +393,40 @@ fn inspector_convenience_track_stays_still_during_outlier_drag() {
 fn canvas_convenience_track_stays_still_during_outlier_drag() {
     track_does_not_change_while_stationary(Editor::CanvasTrack);
 }
+
+#[test]
+fn inspector_number_row_follows_an_unambiguous_downstream_contract() {
+    let mut graph = nodes::model::Graph::default();
+    let number = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let shell = graph.add(NodeKind::BioCoiledShell, [260., 0.]).unwrap();
+    graph.connect(number, shell, "wall").unwrap();
+    let input = &NodeKind::Number.spec().inputs[0];
+    let spec = super::inspector_numeric_spec(&graph, graph.node(number).unwrap(), input)
+        .expect("one numeric consumer defines the editing contract");
+    assert_eq!(
+        (spec.min, spec.max, spec.step, spec.integer),
+        (0.05, 0.8, 0.01, false)
+    );
+    // Drawing the row must not rewrite a stored value that predates the wire.
+    let context = egui::Context::default();
+    let mut loaded = 1.0;
+    for _ in 0..2 {
+        let response = frame(&context, Editor::Inspector, &spec, &mut loaded, vec![]);
+        assert!(!response.changed());
+        assert_eq!(loaded.to_bits(), 1.0_f64.to_bits());
+    }
+    assert_eq!(type_value(Editor::Inspector, &spec, 0.22, "102.7"), 0.8);
+}
+
+#[test]
+fn inspector_number_row_keeps_its_own_range_when_consumers_conflict() {
+    let mut graph = nodes::model::Graph::default();
+    let number = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let first = graph.add(NodeKind::BioCoiledShell, [260., 0.]).unwrap();
+    let second = graph.add(NodeKind::BioCoiledShell, [520., 0.]).unwrap();
+    graph.connect(number, first, "wall").unwrap();
+    graph.connect(number, second, "turns").unwrap();
+    let input = &NodeKind::Number.spec().inputs[0];
+    assert!(super::inspector_numeric_spec(&graph, graph.node(number).unwrap(), input).is_none());
+    assert_eq!(type_value(Editor::Inspector, input, 1.0, "102.7"), 102.7);
+}

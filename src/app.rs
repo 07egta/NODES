@@ -2713,8 +2713,10 @@ impl NodesApp {
                                 disconnect = Some(input.key);
                             }
                         } else if let (Some(default), false) = (input.default, needs_link) {
+                            let control = inspector_numeric_spec(&self.project.graph, &node, input);
+                            let edit_spec = control.as_ref().unwrap_or(input);
                             if let Some(n) = self.project.graph.node_mut(id) {
-                                inspector_numeric_parameter(ui, n, input, default);
+                                inspector_numeric_parameter(ui, n, edit_spec, default);
                             }
                         } else if optional {
                             ui.label(theme::small("つながなくても動きます（任意）"));
@@ -4910,6 +4912,14 @@ fn recovery_path() -> Option<PathBuf> {
             .map(|p| p.join("morphlet/recovery.morph"))
     }
 }
+/// A Number's own value row inherits the agreed numeric contract of its
+/// downstream inputs. Every other row keeps its declared metadata.
+fn inspector_numeric_spec(graph: &Graph, node: &Node, input: &InputSpec) -> Option<InputSpec> {
+    (node.kind == NodeKind::Number && input.key == "value")
+        .then(|| graph.number_control_spec(node.id))
+        .flatten()
+}
+
 // Reading a parameter must not quantize it or change a loaded document. The
 // metadata step is interaction speed, not an origin-offset grid of valid values.
 /// A bulk edit is available only for a real, unconnected numeric parameter
