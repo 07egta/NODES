@@ -1026,6 +1026,8 @@ pub enum NodeKind {
     ExactTrimByFace,
     // Hollow a solid while opening several faces, appended.
     ExactShellMulti,
+    // Trim two one-face sheets by each other, appended.
+    ExactMutualTrim,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1877,6 +1879,7 @@ impl NodeKind {
             Self::SurfaceTranspose,
             Self::ExactTrimByFace,
             Self::ExactShellMulti,
+            Self::ExactMutualTrim,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {

@@ -3112,6 +3112,27 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             ]),
         ],
     ),
+    (
+        NodeKind::ExactMutualTrim,
+        &[
+            // Two sheets crossing at a right angle, with the cut line where they meet.
+            Part::Line(&[
+                [0.08, 0.36],
+                [0.5, 0.18],
+                [0.92, 0.36],
+                [0.5, 0.54],
+                [0.08, 0.36],
+            ]),
+            Part::Line(&[
+                [0.36, 0.08],
+                [0.52, 0.5],
+                [0.36, 0.92],
+                [0.2, 0.5],
+                [0.36, 0.08],
+            ]),
+            Part::Line(&[[0.24, 0.29], [0.48, 0.44], [0.44, 0.71]]),
+        ],
+    ),
 ];
 
 /// Draws the icon of `kind` into `rect`. `category` picks the fallback when the kind has no icon.
