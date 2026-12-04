@@ -28,6 +28,8 @@ pub enum FileTask {
     /// Mesh file for the ファイル読み込み node: STL, OBJ or 3DM.
     ImportMesh,
     ImportStep,
+    /// Planar B-rep body for the 3DM B-rep 読み込み node.
+    Import3dmBrep,
 }
 
 impl FileTask {
@@ -47,7 +49,12 @@ impl FileTask {
     fn picks_existing(self) -> bool {
         matches!(
             self,
-            Self::Open | Self::LoadPart | Self::ImportMesh | Self::ImportStep | Self::PickSlicer
+            Self::Open
+                | Self::LoadPart
+                | Self::ImportMesh
+                | Self::ImportStep
+                | Self::Import3dmBrep
+                | Self::PickSlicer
         )
     }
     fn title(self) -> &'static str {
@@ -66,6 +73,7 @@ impl FileTask {
             Self::LoadPart => "部品を読み込む",
             Self::ImportMesh => "ファイルを読み込む",
             Self::ImportStep => "STEP を読み込む",
+            Self::Import3dmBrep => "3DM の B-rep を読み込む",
         }
     }
 
@@ -78,7 +86,7 @@ impl FileTask {
             Self::ExportGcode => "gcode",
             Self::ExportThreeMf => "3mf",
             Self::ExportStep | Self::ImportStep => "step",
-            Self::Export3dm => "3dm",
+            Self::Export3dm | Self::Import3dmBrep => "3dm",
             Self::PickSlicer => "exe",
             Self::SavePart | Self::LoadPart => "morphpart",
         }
@@ -94,7 +102,7 @@ impl FileTask {
                     || has_extension(path, "iges")
                     || has_extension(path, "igs")
             }
-            Self::Export3dm => has_extension(path, "3dm"),
+            Self::Export3dm | Self::Import3dmBrep => has_extension(path, "3dm"),
             other => has_extension(path, other.extension()),
         }
     }
@@ -111,7 +119,7 @@ impl FileTask {
             Self::ExportStep | Self::ImportStep => ".step / .stp / .iges / .igs",
             Self::ExportGcode => ".gcode",
             Self::ExportThreeMf => ".3mf",
-            Self::Export3dm => ".3dm",
+            Self::Export3dm | Self::Import3dmBrep => ".3dm",
             Self::PickSlicer => ".exe",
         }
     }
@@ -120,7 +128,9 @@ impl FileTask {
         match self {
             Self::Open => "開く",
             Self::Save => "保存",
-            Self::LoadPart | Self::ImportMesh | Self::ImportStep => "読み込む",
+            Self::LoadPart | Self::ImportMesh | Self::ImportStep | Self::Import3dmBrep => {
+                "読み込む"
+            }
             Self::PickSlicer => "選ぶ",
             Self::ExportStl
             | Self::ExportObj

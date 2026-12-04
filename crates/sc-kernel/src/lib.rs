@@ -107,6 +107,7 @@ pub use par::{for_each_on_threads, map_on_threads, map_with_local_pools};
 pub mod nodes_topology;
 #[cfg(test)]
 mod pinch_tests;
+mod planar_body;
 mod planar_faces;
 #[cfg(test)]
 mod planar_faces_tests;
@@ -197,6 +198,10 @@ pub use offset::{offset_solid_faces, with_same_surface};
 pub use ops::{
     BoolOp, boolean, can_join_all_touching_faces, can_join_touching_faces, compound_disjoint_extrusions, half_space, is_planar, join_apart,
     place_matrix, split_by_plane, transform, transform_matrix, union_apart, with_attempt_budget,
+};
+pub use planar_body::{
+    MAX_PLANAR_EDGES, MAX_PLANAR_FACES, MAX_PLANAR_LOOP, MAX_PLANAR_LOOPS, MAX_PLANAR_VERTICES, PlanarBodyCoedge, PlanarBodyEdge, PlanarBodyFace,
+    PlanarBodyInput, planar_body,
 };
 pub use polybool::{faceted_boolean, planar_boolean};
 pub use polyhedron::{HalfSpace, convex_polyhedron, draft, offset_faces, shell, shell_convex_by_face_indices};

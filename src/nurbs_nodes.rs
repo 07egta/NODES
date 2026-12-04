@@ -99,6 +99,7 @@ pub const KINDS: &[K] = &[
     K::ExactTrimByFace,
     K::ExactShellMulti,
     K::ExactMutualTrim,
+    K::Exact3dmImport,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -360,6 +361,13 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             "STEP 読み込み",
             "選んだ .step / .stp / .iges / .igs ファイルの立体を B-rep として読み込みます。",
             "step stp iges igs import 読み込み cad",
+            Brep,
+            []
+        ),
+        K::Exact3dmImport => spec!(
+            "3DM B-rep 読み込み",
+            "選んだ .3dm ファイルの平面 B-rep（立体または開いたシート）を読み込みます。曲面・NURBS と複数シェルは未対応です。",
+            "3dm rhino brep import 読み込み cad 平面 シート",
             Brep,
             []
         ),
@@ -1459,6 +1467,20 @@ pub fn write_step(path: &Path, node: &Node, evaluation: &Evaluation) -> Result<u
     };
     crate::persistence::atomic_write(path, |file| file.write_all(text.as_bytes()))?;
     Ok(text.len())
+}
+
+pub(crate) fn read_3dm_breps(path: &str, stop: &dyn Fn() -> bool) -> Result<Tree, String> {
+    cancelled(stop)?;
+    let bodies = crate::import::read_brep_file(path, stop)?;
+    Ok(Tree {
+        branches: BTreeMap::from([(
+            vec![0],
+            bodies
+                .into_iter()
+                .map(|body| Value::Brep(Arc::new(body)))
+                .collect(),
+        )]),
+    })
 }
 
 pub(crate) fn read_step(path: &str, stop: &dyn Fn() -> bool) -> Result<Tree, String> {

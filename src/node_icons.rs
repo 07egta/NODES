@@ -1321,6 +1321,7 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (NodeKind::ImportMesh, IMPORT),
+    (NodeKind::Exact3dmImport, IMPORT),
     (
         NodeKind::Catenoid,
         &[
