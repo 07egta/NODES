@@ -51,6 +51,9 @@ fn step_guidance_covers_length_in_angular_units_and_assigned_si_conflict() {
         };
         assert!(msg.starts_with("STEPの単位指定が矛盾しています。"), "{msg}");
         assert!(msg.contains("STEPを書き出し直してください"), "{msg}");
-        assert!(msg.contains("conflicting STEP length and angle units"), "{msg}");
+        assert!(
+            msg.contains("conflicting STEP length and angle units"),
+            "{msg}"
+        );
     }
 }
