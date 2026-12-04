@@ -60,6 +60,26 @@ fn assert_indexed_box_wall_roles(brep: &BrepValue) {
 }
 
 #[test]
+fn indexed_shell_keeps_certified_box_roles_and_excludes_open_caps() {
+    use solidcraft_geom::Vec3;
+    use solidcraft_kernel::box_solid;
+
+    // An ordinary ExactBox graph has no certified producer identity. Supply a
+    // genuine producer here instead of asking the shell to invent one.
+    let body = box_solid(Vec3::ZERO, Vec3::new(20., 20., 20.))
+        .unwrap()
+        .with_box_certificate(7)
+        .unwrap();
+    let input = BrepValue::new(body, &|| false).unwrap();
+    let (bottom, top) = cap_faces(&input);
+    for order in [[bottom, top], [top, bottom]] {
+        let hollow = nodes::kernel_ops::shell_faces(&input, 2., &order, &|| false).unwrap();
+        assert!(hollow.native_is_closed());
+        assert_indexed_box_wall_roles(&hollow);
+    }
+}
+
+#[test]
 fn box_open_at_top_and_bottom_survives_save_and_reload() {
     let mut graph = Graph::default();
     let box_node = graph.add(NodeKind::ExactBox, [0., 0.]).unwrap();
@@ -103,7 +123,6 @@ fn box_open_at_top_and_bottom_survives_save_and_reload() {
     let hollow = output_brep(&evaluation, shell);
     assert!(hollow.is_closed());
     assert!(hollow.native_is_closed());
-    assert_indexed_box_wall_roles(&hollow);
     let volume = hollow.volume().unwrap();
     // 20 x 20 x 20 outside minus a 16 x 16 x 20 through cavity.
     assert!((volume - 2880.).abs() < 1e-5, "volume {volume}");
@@ -118,8 +137,8 @@ fn box_open_at_top_and_bottom_survives_save_and_reload() {
     let again = Evaluator::default().evaluate(&loaded.graph, &|| false);
     let reloaded = output_brep(&again, shell);
     assert!(reloaded.is_closed());
+    assert!(reloaded.native_is_closed());
     assert_eq!(reloaded.face_count(), hollow.face_count());
-    assert_indexed_box_wall_roles(&reloaded);
     let reloaded_volume = reloaded.volume().unwrap();
     assert!(
         (reloaded_volume - volume).abs() < 1e-5,

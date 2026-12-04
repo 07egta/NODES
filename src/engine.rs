@@ -1299,6 +1299,18 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             )?,
             cancel,
         ),
+        Weave => as_mesh(
+            crate::weave::generate(
+                num(a, 0)? as usize,
+                num(a, 1)? as usize,
+                num(a, 2)?,
+                num(a, 3)?,
+                num(a, 4)? as u32,
+                num(a, 5)? as usize,
+                cancel,
+            )?,
+            cancel,
+        ),
         Sphere => as_mesh(
             sphere(num(a, 0)?, num(a, 1)? as usize, num(a, 2)? as usize, cancel)?,
             cancel,

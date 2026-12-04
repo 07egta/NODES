@@ -21,6 +21,7 @@ pub enum FileTask {
     ExportGcode,
     ExportThreeMf,
     ExportStep,
+    Export3dm,
     PickSlicer,
     SavePart,
     LoadPart,
@@ -59,6 +60,7 @@ impl FileTask {
             Self::ExportGcode => "G-code に書き出す",
             Self::ExportThreeMf => "3MF に書き出す",
             Self::ExportStep => "STEP を保存",
+            Self::Export3dm => "3DM に書き出す（メッシュ）",
             Self::PickSlicer => "スライサーを選ぶ",
             Self::SavePart => "部品を書き出す",
             Self::LoadPart => "部品を読み込む",
@@ -76,6 +78,7 @@ impl FileTask {
             Self::ExportGcode => "gcode",
             Self::ExportThreeMf => "3mf",
             Self::ExportStep | Self::ImportStep => "step",
+            Self::Export3dm => "3dm",
             Self::PickSlicer => "exe",
             Self::SavePart | Self::LoadPart => "morphpart",
         }
@@ -91,6 +94,7 @@ impl FileTask {
                     || has_extension(path, "iges")
                     || has_extension(path, "igs")
             }
+            Self::Export3dm => has_extension(path, "3dm"),
             other => has_extension(path, other.extension()),
         }
     }
@@ -107,6 +111,7 @@ impl FileTask {
             Self::ExportStep | Self::ImportStep => ".step / .stp / .iges / .igs",
             Self::ExportGcode => ".gcode",
             Self::ExportThreeMf => ".3mf",
+            Self::Export3dm => ".3dm",
             Self::PickSlicer => ".exe",
         }
     }
@@ -123,6 +128,7 @@ impl FileTask {
             | Self::ExportGcode
             | Self::ExportThreeMf
             | Self::ExportStep
+            | Self::Export3dm
             | Self::SavePart => "書き出す",
         }
     }
@@ -1010,6 +1016,20 @@ mod directory_listing_tests {
     }
 
     #[test]
+    fn export_3dm_accepts_only_3dm_and_names_a_3dm_file() {
+        for name in ["model.3dm", "模型.3DM"] {
+            assert!(FileTask::Export3dm.accepts(Path::new(name)));
+        }
+        for name in ["model.stl", "model.step", "model", "model.3dm.bak"] {
+            assert!(!FileTask::Export3dm.accepts(Path::new(name)));
+        }
+        assert_eq!(FileTask::Export3dm.extension(), "3dm");
+        assert_eq!(FileTask::Export3dm.filter_hint(), ".3dm");
+        let default_name = format!("模型.{}", FileTask::Export3dm.extension());
+        assert!(default_name.ends_with(".3dm"));
+    }
+
+    #[test]
     fn step_picker_accepts_both_extensions_and_prompts_for_overwrite() {
         let id = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1050,6 +1070,7 @@ mod directory_listing_tests {
             (FileTask::Save, "model.stl", "model", "model.morph"),
             (FileTask::ExportStl, "model.obj", "model", "model.stl"),
             (FileTask::ExportStep, "model.txt", "model", "model.step"),
+            (FileTask::Export3dm, "model.stl", "model", "model.3dm"),
         ] {
             let mut picker = FilePicker::new(task, directory.0.clone(), wrong.into());
             assert!(picker.choose().is_none());
