@@ -1945,6 +1945,12 @@ impl GraphCanvas {
                     && !linked
                 {
                     // The first numeric inputs have a track and a direct-entry field.
+                    // A Number's value field follows the contract shared by its
+                    // downstream inputs; its own spec still draws the port/label.
+                    let control = (n.kind == NodeKind::Number && spec.key == "value")
+                        .then(|| p.graph.number_control_spec(n.id))
+                        .flatten();
+                    let edit_spec = control.as_ref().unwrap_or(spec);
                     let m = &mut p.graph.nodes[*node_index];
                     let mut value = m.params.get(spec.key).copied().unwrap_or(default);
                     let before = value.to_bits();
@@ -1957,14 +1963,17 @@ impl GraphCanvas {
                         egui::UiBuilder::new().id(("canvas_parameter_track", n.id, spec.key)),
                         |ui| {
                             ui.spacing_mut().slider_width = width;
-                            ui.put(track, crate::app::parameter_track(&mut value, spec, true))
+                            ui.put(
+                                track,
+                                crate::app::parameter_track(&mut value, edit_spec, true),
+                            )
                         },
                     );
                     let number = Rect::from_min_size(
                         ip + egui::vec2(153., -10.) * p.zoom,
                         egui::vec2(48., 22.) * p.zoom,
                     );
-                    parameter_number(ui, number, n.id, spec, &mut value, p.zoom);
+                    parameter_number(ui, number, n.id, edit_spec, &mut value, p.zoom);
                     if value.to_bits() != before {
                         m.params.insert(spec.key.into(), value);
                     }
