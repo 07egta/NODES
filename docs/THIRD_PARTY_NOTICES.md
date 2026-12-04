@@ -258,3 +258,7 @@ LLVM MinGW の公式配布: [mstorsjo/llvm-mingw release 20261117](https://githu
 | [zmij 1.0.23](https://crates.io/crates/zmij/1.0.23) | `MIT` | `MIT` | [LICENSE-MIT](../licenses/crates/zmij-1.0.23/LICENSE-MIT) |
 
 Cargo.lock SHA-256: `96331253910df5b9537f9b79393a0378a58ea68373df42653f1c6138ae4bd5d5`
+
+## IronPython seed compatibility
+
+The ribbon generator adapts the MIT-licensed RandomGen seed stream by the .NET Foundation and Contributors to reproduce seeds from the Grasshopper IronPython definition. See [license](../licenses/ironpython-random.txt) and [upstream source](https://github.com/IronLanguages/ironpython2/blob/master/Src/IronPython.Modules/_random.RandomGen.cs).

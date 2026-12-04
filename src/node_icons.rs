@@ -3133,6 +3133,17 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Line(&[[0.24, 0.29], [0.48, 0.44], [0.44, 0.71]]),
         ],
     ),
+    (
+        NodeKind::Weave,
+        &[
+            // Warp threads and two weft ribbons crossing them.
+            Part::Line(&[[0.2, 0.1], [0.2, 0.9]]),
+            Part::Line(&[[0.5, 0.1], [0.5, 0.9]]),
+            Part::Line(&[[0.8, 0.1], [0.8, 0.9]]),
+            Part::Line(&[[0.1, 0.32], [0.9, 0.32]]),
+            Part::Line(&[[0.1, 0.68], [0.9, 0.68]]),
+        ],
+    ),
 ];
 
 /// Draws the icon of `kind` into `rect`. `category` picks the fallback when the kind has no icon.

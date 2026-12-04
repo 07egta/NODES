@@ -81,6 +81,7 @@ pub mod templates;
 mod threemf_import;
 pub mod time_view_nodes;
 pub mod visual_color;
+mod weave;
 
 pub mod curve_geometry;
 pub mod curve_nodes;
