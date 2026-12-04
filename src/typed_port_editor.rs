@@ -5,7 +5,7 @@ use eframe::egui;
 use nodes::model::{Node, NodeId, NodeKind};
 use nodes::multi_port::session::{PortSession, WireGesture};
 use nodes::multi_port::{
-    PRIMARY_PORT, PortProject, PortRef, X_PORT, Y_PORT, Z_PORT, declared_outputs,
+    PRIMARY_PORT, PortProject, PortRef, Wire, X_PORT, Y_PORT, Z_PORT, declared_outputs,
     is_copyable_xyz_source,
 };
 use std::collections::{HashMap, HashSet};
@@ -203,6 +203,15 @@ struct Editor {
     node_filter: NodeFilter,
     notice: String,
     last_copy: Option<PathBuf>,
+    close: CloseState,
+}
+
+#[derive(Default)]
+struct CloseState {
+    opened: Vec<Wire>,
+    tagged_copy: Option<Vec<Wire>>,
+    confirming: bool,
+    discarding: bool,
 }
 
 fn windows_reserved_copy_filename(name: &str) -> bool {
@@ -235,6 +244,10 @@ impl Editor {
 
     fn open_with_cancel(source: PathBuf, stop: &dyn Fn() -> bool) -> Result<Self, String> {
         let session = PortSession::load_tagged_with_cancel(&source, stop)?;
+        let close = CloseState {
+            opened: Self::canonical_wires(session.document()),
+            ..Default::default()
+        };
         Ok(Self {
             source,
             session,
@@ -244,7 +257,122 @@ impl Editor {
             node_filter: NodeFilter::default(),
             notice: String::new(),
             last_copy: None,
+            close,
         })
+    }
+
+    fn canonical_wires(document: &PortProject) -> Vec<Wire> {
+        let mut wires = document.wires.clone();
+        wires.sort_unstable_by(|a, b| {
+            a.to.cmp(&b.to)
+                .then_with(|| a.input.cmp(&b.input))
+                .then_with(|| a.from.cmp(&b.from))
+        });
+        wires
+    }
+
+    /// Native close takes precedence over editor events in the same input pass.
+    fn close_frame(&mut self, ctx: &egui::Context) -> bool {
+        let requested = ctx.input(|input| input.viewport().close_requested());
+        if self.close.discarding {
+            return true;
+        }
+        if requested && !self.close.confirming {
+            let current = Self::canonical_wires(self.session.document());
+            if current == self.close.opened || self.close.tagged_copy.as_ref() == Some(&current) {
+                return true;
+            }
+            self.close.confirming = true;
+            // A text edit is not shown behind a modal. Reset only uncommitted
+            // preedit, not the applied filter, filename or pending wire.
+            if self.node_filter.composing {
+                self.node_filter.draft.clone_from(&self.node_filter.applied);
+                self.node_filter.composing = false;
+            }
+            if let Some(committed) = self.copy_ime.checkpoint.take() {
+                self.filename = committed;
+            }
+            self.copy_ime.suppress_click = false;
+            ctx.memory_mut(|memory| {
+                if let Some(id) = memory.focused() {
+                    memory.surrender_focus(id);
+                }
+            });
+        }
+        if !self.close.confirming {
+            return false;
+        }
+        if requested {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        let (escape, block_actions) = ctx.input(|input| {
+            let ime = input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Ime(_)));
+            let escape = !ime
+                && input.events.iter().any(|event| {
+                    matches!(event, egui::Event::Key {
+                        key: egui::Key::Escape, pressed: true, repeat: false, modifiers, ..
+                    } if *modifiers == egui::Modifiers::NONE)
+                });
+            let navigation = input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Tab,
+                        pressed: true,
+                        ..
+                    }
+                )
+            });
+            let activation = input.events.iter().any(|event| {
+                matches!(event, egui::Event::Key {
+                    key: egui::Key::Enter | egui::Key::Space, pressed: true, repeat, ..
+                } if *repeat || navigation || escape)
+            });
+            (escape, requested || ime || activation)
+        });
+        if block_actions {
+            // Disabled widgets surrender egui focus. Filter only activation
+            // presses instead, leaving Tab navigation and key-up state intact.
+            ctx.input_mut(|input| {
+                input.events.retain(|event| {
+                    !matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Enter | egui::Key::Space,
+                            pressed: true,
+                            ..
+                        }
+                    )
+                });
+            });
+        }
+        let modal = egui::Modal::new(egui::Id::new("typed-port-unsaved-close")).show(ctx, |ui| {
+            ui.heading("未保存の配線があります");
+            ui.label("直接配線を残すには、編集に戻って試験形式のコピーを保存してください。通常形式のコピーでは直接配線を開き直せません。");
+            if self.pending.is_some() {
+                ui.label("出力を選択中です。編集に戻り、接続先を選ぶか「選択を取り消す」を押してから保存してください。");
+            }
+            ui.horizontal(|ui| {
+                let keep = ui.button("編集に戻る");
+                let discard = ui.button("保存せず閉じる");
+                (keep.clicked(), discard.clicked())
+            })
+            .inner
+        });
+        if !block_actions {
+            let (keep, discard) = modal.inner;
+            if discard {
+                self.close.confirming = false;
+                self.close.discarding = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if keep || (escape && modal.is_top_modal && !modal.any_popup_open) {
+                self.close.confirming = false;
+            }
+        }
+        true
     }
 
     fn save_copy(&mut self, format: CopyFormat) {
@@ -285,6 +413,9 @@ impl Editor {
             Ok(()) => {
                 self.notice = format!("{completion}: {name}");
                 self.last_copy = Some(destination);
+                if matches!(format, CopyFormat::Typed) {
+                    self.close.tagged_copy = Some(Self::canonical_wires(self.session.document()));
+                }
             }
             Err(copy::CopyError::Encode(detail)) if matches!(format, CopyFormat::Normal) => {
                 self.notice = normal_copy_encode_notice(self.session.document(), &detail);
@@ -440,6 +571,9 @@ fn escape_without_ime(ctx: &egui::Context) -> bool {
 
 impl eframe::App for Editor {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if self.close_frame(ctx) {
+            return;
+        }
         let filename_id = egui::Id::new("typed-port-copy-name");
         let filter_id = egui::Id::new("typed-port-node-filter");
         let focus_query = !self.node_filter.composing
@@ -858,6 +992,7 @@ mod tests {
             node_filter: NodeFilter::default(),
             notice: String::new(),
             last_copy: None,
+            close: CloseState::default(),
         };
         e.save_copy(CopyFormat::Normal);
         let notice = e.notice.clone();
@@ -994,6 +1129,7 @@ mod tests {
             node_filter: NodeFilter::default(),
             notice: String::new(),
             last_copy: None,
+            close: CloseState::default(),
         }))
         .unwrap();
         let held = draw(&mut opening, vec![]);
@@ -1236,6 +1372,7 @@ mod tests {
                 node_filter: NodeFilter::default(),
                 notice: String::new(),
                 last_copy: None,
+                close: CloseState::default(),
             };
             let ctx = egui::Context::default();
             crate::theme::configure(&ctx, crate::theme::Mode::Dark);
@@ -2052,6 +2189,7 @@ mod tests {
             node_filter: NodeFilter::default(),
             notice: String::new(),
             last_copy: None,
+            close: CloseState::default(),
         };
         let ctx = egui::Context::default();
         crate::theme::configure(&ctx, crate::theme::Mode::Dark);
@@ -2547,6 +2685,7 @@ mod tests {
             node_filter: NodeFilter::default(),
             notice: String::new(),
             last_copy: None,
+            close: CloseState::default(),
         };
         let ctx = egui::Context::default();
         crate::theme::configure(&ctx, crate::theme::Mode::Dark);
@@ -2824,6 +2963,7 @@ mod tests {
             node_filter: NodeFilter::default(),
             notice: String::new(),
             last_copy: None,
+            close: CloseState::default(),
         };
         let x = PortRef {
             node: point,
@@ -2929,6 +3069,7 @@ mod tests {
             node_filter: NodeFilter::default(),
             notice: String::new(),
             last_copy: None,
+            close: CloseState::default(),
         }))
         .unwrap();
         let _ = paint(&mut opening, vec![key(egui::Key::Escape, true)]);
@@ -2989,6 +3130,7 @@ mod tests {
             node_filter: NodeFilter::default(),
             notice: String::new(),
             last_copy: None,
+            close: CloseState::default(),
         }))
         .unwrap();
         let _ = paint(
@@ -3260,6 +3402,7 @@ mod tests {
             node_filter: NodeFilter::default(),
             notice: String::new(),
             last_copy: None,
+            close: CloseState::default(),
         };
         let ctx = egui::Context::default();
         crate::theme::configure(&ctx, crate::theme::Mode::Dark);
@@ -3364,6 +3507,7 @@ mod tests {
             node_filter: NodeFilter::default(),
             notice: String::new(),
             last_copy: None,
+            close: CloseState::default(),
         };
         let ctx = egui::Context::default();
         crate::theme::configure(&ctx, crate::theme::Mode::Dark);
@@ -3536,6 +3680,7 @@ mod tests {
             node_filter: NodeFilter::default(),
             notice: String::new(),
             last_copy: None,
+            close: CloseState::default(),
         };
         let ctx = egui::Context::default();
         crate::theme::configure(&ctx, crate::theme::Mode::Dark);
@@ -3671,6 +3816,7 @@ mod tests {
             node_filter: NodeFilter::default(),
             notice: String::new(),
             last_copy: None,
+            close: CloseState::default(),
         };
         let ctx = egui::Context::default();
         crate::theme::configure(&ctx, crate::theme::Mode::Dark);
@@ -3953,5 +4099,356 @@ mod tests {
         }
         assert_eq!(fs::read(&source).unwrap(), original);
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn close_keeps_unsaved_wires_until_a_copy_succeeds_or_edit_is_undone() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let tick = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = Scratch(
+            std::env::temp_dir().join(format!("nodes-typed-close-{}-{tick}", std::process::id())),
+        );
+        fs::create_dir(&dir.0).unwrap();
+        let origin = dir.0.join("original.morph");
+        let collision = dir.0.join("existing.morph");
+        let good = dir.0.join("new.morph");
+        let mut graph = Graph::default();
+        let sn = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let add = graph.add(NodeKind::Add, [200., 0.]).unwrap();
+        let mut doc = PortProject::from_legacy(Project::new("ワイヤー", graph)).unwrap();
+        let wire = PortRef {
+            node: sn,
+            port: Z_PORT,
+        };
+        doc.connect(wire, add, "a").unwrap();
+        let original = doc.encode().unwrap();
+        fs::write(&origin, &original).unwrap();
+        fs::write(&collision, b"not ours").unwrap();
+        let mut e = Editor::open(origin.clone()).unwrap();
+
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut run = |e: &mut Editor, events: Vec<egui::Event>, close: bool| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(760., 630.),
+                )),
+                events,
+                ..Default::default()
+            };
+            if close {
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .events
+                    .push(egui::ViewportEvent::Close);
+            }
+            ctx.run(input, |c| eframe::App::update(e, c, &mut frame))
+        };
+        let has_cancel = |o: &egui::FullOutput| {
+            o.viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|v| {
+                    v.commands
+                        .iter()
+                        .any(|c| matches!(c, egui::ViewportCommand::CancelClose))
+                })
+        };
+        // The cancellation is observed as an egui viewport command.
+        assert!(!has_cancel(&run(&mut e, vec![], true)));
+        e.disconnect(add, "a", "A", wire);
+        assert!(e.session.document().wires.is_empty());
+        assert!(has_cancel(&run(&mut e, vec![], true)));
+        assert!(e.close.confirming);
+        // Use Escape exactly as the native dialog supports; no file is touched.
+        let esc = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let release = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = run(&mut e, vec![esc.clone()], false);
+        assert!(!e.close.confirming);
+        let _ = run(&mut e, vec![release.clone()], false);
+        e.history(true);
+        assert_eq!(e.session.encoded(), original);
+        assert!(!has_cancel(&run(&mut e, vec![], true)));
+        e.history(false);
+        e.filename = "existing.morph".into();
+        e.save_copy(CopyFormat::Normal);
+        assert!(e.last_copy.is_none());
+        assert_eq!(fs::read(collision).unwrap(), b"not ours");
+        assert!(has_cancel(&run(&mut e, vec![esc.clone()], true)));
+        assert!(e.close.confirming); // Escape in the same input batch cannot dismiss it.
+        let _ = run(&mut e, vec![esc.clone()], false);
+        assert!(e.close.confirming, "held Escape must not dismiss");
+        let _ = run(&mut e, vec![release.clone()], false);
+        let _ = run(&mut e, vec![esc.clone()], false);
+        assert!(!e.close.confirming);
+        let _ = run(&mut e, vec![release], false);
+        e.filename = "normal.morph".into();
+        e.save_copy(CopyFormat::Normal);
+        assert!(dir.0.join("normal.morph").exists());
+        assert!(has_cancel(&run(&mut e, vec![], true)));
+        let _ = run(&mut e, vec![esc], false);
+        assert!(!e.close.confirming);
+        e.filename = "new.morph".into();
+        e.save_copy(CopyFormat::Typed);
+        assert_eq!(e.last_copy.as_ref(), Some(&good));
+        assert!(PortProject::load_tagged(&good).unwrap().wires.is_empty());
+        assert_eq!(fs::read(&origin).unwrap(), original);
+        assert!(!has_cancel(&run(&mut e, vec![], true)));
+        e.history(true);
+        assert_eq!(e.session.encoded(), original);
+        assert!(!has_cancel(&run(&mut e, vec![], true)));
+        e.history(false);
+        assert!(!has_cancel(&run(&mut e, vec![], true)));
+
+        let x = PortRef {
+            node: sn,
+            port: X_PORT,
+        };
+        let lease = e.session.lease();
+        assert!(
+            e.session
+                .replace_input_wire(&lease, None, Some(x), add, "a")
+                .unwrap()
+        );
+        assert_eq!(e.input_source(add, "a"), Some(x));
+        assert!(has_cancel(&run(&mut e, vec![], true)));
+        let quiet = run(&mut e, vec![], false);
+        let discard = quiet
+            .shapes
+            .iter()
+            .find_map(|s| find(&s.shape, "保存せず閉じる"))
+            .expect("discard appears only on the confirmation panel");
+        let keep = quiet
+            .shapes
+            .iter()
+            .find_map(|s| find(&s.shape, "編集に戻る"))
+            .expect("safe action appears on the confirmation panel");
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut focused_keep = false;
+        for _ in 0..8 {
+            let _ = run(&mut e, vec![key(egui::Key::Tab, true)], false);
+            let _ = run(&mut e, vec![key(egui::Key::Tab, false)], false);
+            let focus = ctx.memory(|memory| memory.focused());
+            if focus
+                .and_then(|id| ctx.read_response(id))
+                .is_some_and(|r| r.enabled() && r.rect.contains(keep) && !r.rect.contains(discard))
+            {
+                focused_keep = true;
+                break;
+            }
+        }
+        assert!(
+            focused_keep,
+            "Tab did not place real focus on the safe action"
+        );
+        let keep_id = ctx.memory(|memory| memory.focused()).unwrap();
+        let _ = run(
+            &mut e,
+            vec![egui::Event::Ime(egui::ImeEvent::Enabled)],
+            false,
+        );
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(keep_id));
+        let _ = run(
+            &mut e,
+            vec![egui::Event::Ime(egui::ImeEvent::Disabled)],
+            false,
+        );
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(keep_id));
+        assert!(e.close.confirming);
+        let before_chord = e.session.encoded().to_vec();
+        let chord = run(
+            &mut e,
+            vec![key(egui::Key::Tab, true), key(egui::Key::Enter, true)],
+            false,
+        );
+        let chord_closed = chord
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|v| {
+                v.commands
+                    .iter()
+                    .any(|cmd| matches!(cmd, egui::ViewportCommand::Close))
+            });
+        assert!(!chord_closed);
+        assert!(e.close.confirming && !e.close.discarding);
+        let _ = run(
+            &mut e,
+            vec![key(egui::Key::Tab, false), key(egui::Key::Enter, false)],
+            false,
+        );
+        assert!(e.close.confirming && !e.close.discarding);
+        assert_eq!(e.session.encoded(), before_chord);
+        assert_eq!(fs::read(&origin).unwrap(), original);
+        let click = |pressed| egui::Event::PointerButton {
+            pos: discard,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = run(
+            &mut e,
+            vec![egui::Event::PointerMoved(discard), click(true)],
+            false,
+        );
+        let output = run(&mut e, vec![click(false)], false);
+        let count = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map_or(0, |v| {
+                v.commands
+                    .iter()
+                    .filter(|cmd| matches!(cmd, egui::ViewportCommand::Close))
+                    .count()
+            });
+        assert_eq!(count, 1);
+        assert!(!has_cancel(&run(&mut e, vec![], true)));
+        assert_eq!(fs::read(origin).unwrap(), original);
+        assert!(PortProject::load_tagged(&good).unwrap().wires.is_empty());
+    }
+
+    #[test]
+    fn viewport_close_preempts_real_disconnect_release_when_clean_or_dirty() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = Scratch(std::env::temp_dir().join(format!(
+            "nodes-typed-close-release-{}-{now}",
+            std::process::id()
+        )));
+        fs::create_dir(&dir.0).unwrap();
+        let path = dir.0.join("original.morph");
+
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let other = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let target = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let mut doc = PortProject::from_legacy(Project::new("close release", graph)).unwrap();
+        let x = PortRef {
+            node: source,
+            port: X_PORT,
+        };
+        let z = PortRef {
+            node: source,
+            port: Z_PORT,
+        };
+        doc.connect(x, other, "a").unwrap();
+        doc.connect(z, target, "a").unwrap();
+        let original = doc.encode().unwrap();
+        fs::write(&path, &original).unwrap();
+
+        // Ordinary click, clean close + click, dirty close + click.
+        for (close, was_dirty) in [(false, false), (true, false), (true, true)] {
+            let mut e = Editor::open(path.clone()).unwrap();
+            if was_dirty {
+                e.disconnect(other, "a", "A", x);
+            }
+            assert_eq!(e.input_source(target, "a"), Some(z));
+            assert_eq!(e.session.can_undo(), was_dirty);
+            let before = e.session.encoded().to_vec();
+
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut draw = |e: &mut Editor, events: Vec<egui::Event>, close: bool| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(760., 630.),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                if close {
+                    input
+                        .viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .events
+                        .push(egui::ViewportEvent::Close);
+                }
+                ctx.run(input, |c| eframe::App::update(e, c, &mut frame))
+            };
+            let click_label = format!("#{target} 入力 A の配線を外す");
+            let at = draw(&mut e, vec![], false)
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, &click_label))
+                .expect("disconnect button is actually painted");
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = draw(
+                &mut e,
+                vec![egui::Event::PointerMoved(at), button(true)],
+                false,
+            );
+            assert_eq!(e.session.encoded(), before);
+
+            let out = draw(&mut e, vec![button(false)], close);
+            let cancels = out
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .map_or(0, |v| {
+                    v.commands
+                        .iter()
+                        .filter(|c| matches!(c, egui::ViewportCommand::CancelClose))
+                        .count()
+                });
+            assert_eq!(cancels, if close && was_dirty { 1 } else { 0 });
+
+            if close {
+                assert_eq!(e.session.encoded(), before);
+                assert_eq!(e.session.can_undo(), was_dirty);
+                assert_eq!(e.input_source(target, "a"), Some(z));
+                assert_eq!(e.input_source(other, "a"), (!was_dirty).then_some(x));
+            } else {
+                assert_ne!(e.session.encoded(), before);
+                assert!(e.session.can_undo());
+                assert_eq!(e.input_source(target, "a"), None);
+                assert_eq!(e.input_source(other, "a"), Some(x));
+            }
+            assert_eq!(fs::read(&path).unwrap(), original);
+        }
     }
 }
