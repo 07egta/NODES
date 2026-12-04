@@ -343,8 +343,13 @@ pub struct NodesApp {
     cage_edit: crate::cage_edit::CageEdit,
     /// STEP export node and graph revision captured when its picker opens.
     step_export: Option<(NodeId, u64)>,
-    /// Meshes waiting for the 3DM write, processed after the status toast paints.
-    pending_3dm_export: Option<(PathBuf, Vec<nodes::model::Mesh>)>,
+    /// Meshes and exact B-rep values waiting for the 3DM write, processed after the status
+    /// toast paints.
+    pending_3dm_export: Option<(
+        PathBuf,
+        Vec<nodes::model::Mesh>,
+        Vec<std::sync::Arc<nodes::kernel_bridge::BrepValue>>,
+    )>,
     stl_export: StlExportUi,
     toast: Option<(String, bool, Instant)>,
     confirm_action: Option<PendingAction>,
@@ -983,18 +988,19 @@ impl NodesApp {
                     FileTask::Export3dm => {
                         let result = self.result_trees().and_then(|trees| {
                             let meshes = nodes::export_3dm::meshes_from_trees(&trees);
-                            if meshes.is_empty() {
+                            let breps = nodes::export_3dm::breps_from_trees(&trees);
+                            if meshes.is_empty() && breps.is_empty() {
                                 Err(
-                                    "3DM: 書き出せるメッシュがありません。B-rep の 3DM 書き出しは未対応です。"
+                                    "3DM: 書き出せるメッシュまたは平面 B-rep がありません。曲面・NURBS の B-rep と複数の B-rep は未対応です。"
                                         .to_string(),
                                 )
                             } else {
-                                Ok(meshes)
+                                Ok((meshes, breps))
                             }
                         });
                         match result {
-                            Ok(meshes) => {
-                                self.pending_3dm_export = Some((path, meshes));
+                            Ok((meshes, breps)) => {
+                                self.pending_3dm_export = Some((path, meshes, breps));
                                 self.notify("3DM を書き出しています…", false);
                                 ctx.request_repaint();
                             }
@@ -1053,22 +1059,30 @@ impl NodesApp {
         }
     }
     fn finish_pending_3dm_export(&mut self) {
-        let Some((path, meshes)) = self.pending_3dm_export.take() else {
+        let Some((path, meshes, breps)) = self.pending_3dm_export.take() else {
             return;
         };
-        let mesh_count = meshes.len();
-        let empty_count = meshes
-            .iter()
-            .filter(|mesh| mesh.triangles.is_empty())
-            .count();
-        match nodes::export_3dm::write_meshes(&path, &meshes) {
-            Ok(bytes) => {
-                let mut message =
-                    format!("3DM に書き出しました（{mesh_count} メッシュ・{bytes} バイト）");
-                if empty_count > 0 {
+        match nodes::export_3dm::write_scene(&path, &meshes, &breps) {
+            Ok((bytes, summary)) => {
+                let mut message = format!(
+                    "3DM に書き出しました（メッシュ {} 件・B-rep {} 件・{bytes} バイト）",
+                    summary.meshes_written, summary.breps_written
+                );
+                if summary.meshes_skipped > 0 {
                     message.push_str(&format!(
-                        "。三角形のないメッシュ {empty_count} 件は省略しました"
+                        "。メッシュ {} 件を省略しました",
+                        summary.meshes_skipped
                     ));
+                }
+                if summary.breps_skipped > 0 {
+                    message.push_str(&format!(
+                        "。B-rep {} 件を省略しました",
+                        summary.breps_skipped
+                    ));
+                }
+                for warning in &summary.warnings {
+                    message.push(' ');
+                    message.push_str(warning);
                 }
                 self.notify(message, false);
             }
@@ -2010,7 +2024,7 @@ impl NodesApp {
                                 self.stl_export.open_dialog();
                                 ui.close();
                             }
-                            if ui.button("3DM に書き出す（メッシュ）").clicked() {
+                            if ui.button("3DM に書き出す").clicked() {
                                 self.file_picker = Some(FilePicker::new(
                                     FileTask::Export3dm,
                                     self.start_directory(),
