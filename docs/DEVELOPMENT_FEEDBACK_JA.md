@@ -776,3 +776,7 @@
 
 - **[相互トリム #794](https://github.com/07egta/NODES/pull/794) をmainへ統合。** 交差が浅く切断位置を確定できないとき、切っていない面を成功として返さず、日本語で理由を示す。[候補CI](https://github.com/07egta/NODES/actions/runs/47412908260) と[統合コミット 5a3ba42](https://github.com/07egta/NODES/commit/5a3ba42716eca6ee67b29aa9a5d7769f002e5292) のソースツリーは一致。Windows 2,015件、Linux 2,019件が成功、失敗0。[同じソースツリーのWindows試用版](https://github.com/07egta/NODES/actions/runs/47412908260/artifacts/15888647801) の1,026ファイルを照合した。
 - **Linux同梱CLIで9ケースを追加確認。** 通常の分割と有効な接触の4ケースは、保存・再読込後も面積と開いた面を保持。浅すぎる交差、残らない側の指定、小さな正のすき間の5ケースは拒否し、失敗した保存操作で既存ファイルを上書きしない。曲面全般とWindows実機GUIは未検証。
+
+### 07:10 時点の検証（12/5 JST）
+
+- **[STEPの読み込み案内 #765](https://github.com/07egta/NODES/pull/765) をmainへ統合。** 本当に単位指定が矛盾している場合だけ、元CADで単位を確認して再書き出しするよう日本語で案内する。別エラーの部品名に矛盾に関する文言があっても誤案内しない。[候補CI](https://github.com/07egta/NODES/actions/runs/47424698595) と[統合コミット bc63d74](https://github.com/07egta/NODES/commit/bc63d7455551628077b8a14c3470e5381c6ca786) のソースツリーは一致。Linux 2,024件、Windows 2,020件が成功、失敗0・無視23。[同じソースのWindows試用版](https://github.com/07egta/NODES/actions/runs/47424698595/artifacts/15893981003) を1,026ファイルまで照合した。CLIのSTEP入力は意図的に制限される。Windows実機GUIは未検証。
