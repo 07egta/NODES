@@ -766,3 +766,8 @@
 - **[逆順入力の交差 #781](https://github.com/07egta/NODES/pull/781):** mainの統合コミット `30f970d` と[候補CI](https://github.com/07egta/NODES/actions/runs/47332509836) のソースツリーを照合。同じソース内容の候補でLinux 1,912件・Windows 1,908件が成功、失敗0。公式Linuxバイナリの追加検証では遠い座標で逆順交差が残り、接触・すき間は引き続き拒否。原点付近で逆順が空になる別条件は未修正。
 - **[複数面シェル #791](https://github.com/07egta/NODES/pull/791):** `f3132ec` 名義のLinux配布CLIで、上面と右上の面取りだけを指定して保存・再読込・STL書き出しすると、指定面に隣接する +X/+Y の外壁が約49,990 mm²から各26.76 mm²に減るのを確認。0.025 mm厚で体積は約27,498.76 mm³、意図した開口なら約29,996.98 mm³。面番号を直接使う修正候補 `e52facfc` は[CI](https://github.com/07egta/NODES/actions/runs/47364898258)で検証中。未統合。
 - **[配線を保存せずに閉じる操作 #786](https://github.com/07egta/NODES/pull/786):** `f3132ec` 基準の[候補CI](https://github.com/07egta/NODES/actions/runs/47361977556)でLinux 1,960件成功・失敗0、確認の回帰2件も成功。Windowsと最新main基準の検証は別。実機GUI・日本語IMEは未検証。
+
+### 04:50 時点の検証（12/5 JST）
+
+- **[複数面シェル #791](https://github.com/07egta/NODES/pull/791) をmainへ統合。** [統合コミット de16860](https://github.com/07egta/NODES/commit/de1686034fefaf34c959a2759cdadfeec921c182) と[候補CI](https://github.com/07egta/NODES/actions/runs/47402178780) のソースツリーは一致。CIはWindows 2,014件、Linux 2,018件が成功、いずれも失敗0・無視23。[同じソースツリーのWindows試用版](https://github.com/07egta/NODES/actions/runs/47402178780/artifacts/15883345178) は元のコミットと1,026ファイルのハッシュを照合した。
+- **薄い面取りの追加試験。** 旧mainで隣の外壁が約49,990 mm²から約26.76 mm²に縮んだ16ケースを修正版Linux同梱CLIで試し、隣の壁が残ることを確認。下側の8ケースでは保存・再読込とSTLの閉じ方を検証した。開口が残らない厚さでは拒否し、既存の保存先を書き換えない。Windows実機のGUI・IME、プリンターでの造形、曲面一般は未検証。
