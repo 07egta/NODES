@@ -2893,6 +2893,54 @@ impl Graph {
             .map(|n| n.id)
             .collect()
     }
+    /// The numeric contract a Number node should use while the user edits it.
+    ///
+    /// Every wire leaving `number_id` must end at a statically defined numeric
+    /// input, and all those inputs must agree on `(min, max, step, integer)`.
+    /// The agreed spec is then used for clamping and direct entry while the
+    /// Number keeps its own metadata for ports and labels. Definitions with
+    /// instance-dependent ports, ambiguous fanout and unconnected Numbers keep
+    /// the Number's generic range. This only constrains edits; loaded values
+    /// are left untouched.
+    pub fn number_control_spec(&self, number_id: NodeId) -> Option<InputSpec> {
+        if self
+            .node(number_id)
+            .is_none_or(|node| node.kind != NodeKind::Number)
+        {
+            return None;
+        }
+        let mut agreed: Option<InputSpec> = None;
+        for node in &self.nodes {
+            for (key, source) in &node.inputs {
+                if *source != number_id {
+                    continue;
+                }
+                // Cluster ports and Script inputs depend on the instance
+                // definition, not on `NodeKind::spec()`.
+                if matches!(node.kind, NodeKind::Cluster | NodeKind::Script) {
+                    return None;
+                }
+                let key = node.kind.canonical_input_key(key);
+                let spec = node.kind.spec().inputs.iter().find(|s| s.key == key)?;
+                if spec.kind != DataType::Number {
+                    return None;
+                }
+                match agreed {
+                    Some(previous)
+                        if previous.min != spec.min
+                            || previous.max != spec.max
+                            || previous.step != spec.step
+                            || previous.integer != spec.integer =>
+                    {
+                        return None;
+                    }
+                    Some(_) => {}
+                    None => agreed = Some(*spec),
+                }
+            }
+        }
+        agreed
+    }
     pub fn validate(&self) -> Result<(), String> {
         self.validate_with_cancel(&|| false)
     }
@@ -3219,6 +3267,81 @@ mod tests {
             }
         }
         assert!(g.validate().is_ok());
+    }
+    #[test]
+    fn number_control_spec_uses_one_unambiguous_numeric_consumer() {
+        let mut g = Graph::default();
+        let number = g.add(NodeKind::Number, [0., 0.]).unwrap();
+        let shell = g.add(NodeKind::BioCoiledShell, [260., 0.]).unwrap();
+        g.connect(number, shell, "wall").unwrap();
+        let wall = NodeKind::BioCoiledShell
+            .spec()
+            .inputs
+            .iter()
+            .find(|spec| spec.key == "wall")
+            .unwrap();
+        let control = g.number_control_spec(number).unwrap();
+        assert_eq!(control.key, "wall");
+        assert_eq!(
+            (control.min, control.max, control.step, control.integer),
+            (wall.min, wall.max, wall.step, wall.integer)
+        );
+    }
+    #[test]
+    fn number_control_spec_accepts_identical_contracts_from_two_consumers() {
+        let mut g = Graph::default();
+        let number = g.add(NodeKind::Number, [0., 0.]).unwrap();
+        let first = g.add(NodeKind::BioCoiledShell, [260., 0.]).unwrap();
+        let second = g.add(NodeKind::BioCoiledShell, [520., 0.]).unwrap();
+        g.connect(number, first, "wall").unwrap();
+        g.connect(number, second, "wall").unwrap();
+        assert_eq!(
+            g.number_control_spec(number).map(|spec| spec.key),
+            Some("wall")
+        );
+    }
+    #[test]
+    fn number_control_spec_rejects_conflicting_numeric_contracts() {
+        let mut g = Graph::default();
+        let number = g.add(NodeKind::Number, [0., 0.]).unwrap();
+        let shell = g.add(NodeKind::BioCoiledShell, [260., 0.]).unwrap();
+        g.connect(number, shell, "wall").unwrap();
+        g.connect(number, shell, "turns").unwrap();
+        assert!(g.number_control_spec(number).is_none());
+        // Integer and non-integer ports are a conflict even when ranges overlap.
+        let other = g.add(NodeKind::BioCoiledShell, [520., 0.]).unwrap();
+        g.connect(number, other, "ribs").unwrap();
+        assert!(g.number_control_spec(number).is_none());
+    }
+    #[test]
+    fn number_control_spec_requires_a_consumer() {
+        let mut g = Graph::default();
+        let number = g.add(NodeKind::Number, [0., 0.]).unwrap();
+        let unrelated = g.add(NodeKind::Sphere, [260., 0.]).unwrap();
+        assert!(g.number_control_spec(number).is_none());
+        assert!(g.number_control_spec(unrelated).is_none());
+    }
+    #[test]
+    fn number_control_spec_rejects_dynamic_or_unknown_input_ports() {
+        let mut g = Graph::default();
+        let number = g.add(NodeKind::Number, [0., 0.]).unwrap();
+        let cluster = g.add(NodeKind::Cluster, [260., 0.]).unwrap();
+        g.connect(number, cluster, "in0").unwrap();
+        assert!(g.number_control_spec(number).is_none());
+
+        let script = g.add(NodeKind::Script, [520., 0.]).unwrap();
+        g.connect(number, script, "a").unwrap();
+        assert!(g.number_control_spec(number).is_none());
+
+        let mut unknown = Graph::default();
+        let number = unknown.add(NodeKind::Number, [0., 0.]).unwrap();
+        let sphere = unknown.add(NodeKind::Sphere, [260., 0.]).unwrap();
+        unknown
+            .node_mut(sphere)
+            .unwrap()
+            .inputs
+            .insert("missing".into(), number);
+        assert!(unknown.number_control_spec(number).is_none());
     }
 }
 
