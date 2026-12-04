@@ -2507,7 +2507,7 @@ mod rendering_tests {
             items,
             ..
         } = BedGridFixture::new();
-        let frame = |viewport: &mut Viewport, time, events, live| {
+        let frame = |viewport: &mut Viewport, time, events, live: bool| {
             ctx.run(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(730., 560.))),
