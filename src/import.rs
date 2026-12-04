@@ -9,7 +9,9 @@
 //! invalid or degenerate OBJ polygons are rejected instead of partly imported.
 //! 3MF preserves indexed geometry and converts its declared units to millimetres.
 mod rhino;
+mod rhino_brep;
 pub use rhino::parse_3dm;
+pub use rhino_brep::{BrepScene, parse_3dm_brep_scene, parse_3dm_breps, read_brep_file};
 
 use crate::engine::{cancelled, cross, length, sub};
 use crate::model::{MAX_TRIANGLES, MAX_VERTICES, Mesh};

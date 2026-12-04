@@ -112,6 +112,8 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         ExactFilletEach => List,
         ExactShellMulti if index == 0 => SingleItem,
         ExactShellMulti => List,
+        ExactTrimRegions if index == 0 => SingleItem,
+        ExactTrimRegions => List,
         k if crate::physics_nodes::is_list_kind(k) => {
             if crate::physics_nodes::input_is_list(k, index) {
                 List
