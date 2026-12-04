@@ -758,3 +758,11 @@
 - **[統合 #779](https://github.com/07egta/NODES/pull/779):** 対応するNURBSの長さ、原点から離れた位置での微小なBoolean交差、点・ベクトルの試験形式での複数出力、日本語の画面案内をmainへ統合。[main 199679b の Check](https://github.com/07egta/NODES/actions/runs/47328124662) はLinux 1,911件成功、0件失敗、23件無視。同梱CLIの起動とカタログも確認。main名義のWindowsは検証中。[#779のWindows試用版](https://github.com/07egta/NODES/actions/runs/47318416739/artifacts/15836824980) は同じソースツリーを使用し、Windows CI 1,907件成功、失敗0。実機GUI・Intel Arcは未確認。
 - **[逆順入力の交差 #781](https://github.com/07egta/NODES/pull/781):** 原点から離れた2配置の候補で丸いカッターを先につないでも閉じた5面の交差が残り、順方向と同じ体積が保存・再読込後も保たれた。接触・隙間の12ケースは引き続き拒否。旧基点の [候補 60043625](https://github.com/07egta/NODES/actions/runs/47322939897) はLinux 1,912件、Windows 1,908件成功、失敗0。Windows ZIPの1,022ファイルと同梱CLIを照合。現行mainを基点にした [候補 817f6dd](https://github.com/07egta/NODES/actions/runs/47332509836) を別途検証中。原点付近の逆順は未修正。
 - **[STEPの案内 #765](https://github.com/07egta/NODES/pull/765):** ファイル内の部品名が単位矛盾の文言を含んでも、単位変更を誤って案内しないよう判定を限定。正常な立体が一部に残るファイルも、別の立体の単位が矛盾する場合は読み込み全体を拒否するテストを追加。[現候補 c300cc8](https://github.com/07egta/NODES/actions/runs/47333488041) の検証待ち。main未反映。
+
+## 2026-12-05（日本時間）
+
+### 00:30 時点の検証
+
+- **[逆順入力の交差 #781](https://github.com/07egta/NODES/pull/781):** mainの統合コミット `30f970d` と[候補CI](https://github.com/07egta/NODES/actions/runs/47332509836) のソースツリーを照合。同じソース内容の候補でLinux 1,912件・Windows 1,908件が成功、失敗0。公式Linuxバイナリの追加検証では遠い座標で逆順交差が残り、接触・すき間は引き続き拒否。原点付近で逆順が空になる別条件は未修正。
+- **[複数面シェル #791](https://github.com/07egta/NODES/pull/791):** `f3132ec` 名義のLinux配布CLIで、上面と右上の面取りだけを指定して保存・再読込・STL書き出しすると、指定面に隣接する +X/+Y の外壁が約49,990 mm²から各26.76 mm²に減るのを確認。0.025 mm厚で体積は約27,498.76 mm³、意図した開口なら約29,996.98 mm³。面番号を直接使う修正候補 `e52facfc` は[CI](https://github.com/07egta/NODES/actions/runs/47364898258)で検証中。未統合。
+- **[配線を保存せずに閉じる操作 #786](https://github.com/07egta/NODES/pull/786):** `f3132ec` 基準の[候補CI](https://github.com/07egta/NODES/actions/runs/47361977556)でLinux 1,960件成功・失敗0、確認の回帰2件も成功。Windowsと最新main基準の検証は別。実機GUI・日本語IMEは未検証。
