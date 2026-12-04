@@ -54,6 +54,7 @@ Cluster を含む **370 種類**のノードが登録されています。この
 | Mesh / SubD | 構築、面積・体積、境界/非多様体診断、溶接、平滑化、細分化、限定修復 | 永続SubD/Crease、一般メッシュBoolean、完全な自己交差・肉厚判定は未完成 |
 | 生成デザイン | グリッド、2D Voronoi/Delaunay/Convex Hull、配置、場、ノイズ、変形 | 3D Voronoi、一般Morph/Flow/最適化は未完成 |
 | 編集・表示 | 日本語/英語検索、最近使ったノード、Undo/Redo、複数選択、整列、グループ、注釈、ツリー表示、ライト/ダーク | 大規模画面のフレーム時間、各DPI、Intel Arc、最新Windows GUIの計測は未実施 |
+| 操作盤 | よく使う数値ノードを一画面に登録し、値の変更・並び替え・作品への保存 | 数値ノードのみ。古い実行ファイルは操作盤付き作品を開けない |
 | ファイル | native JSON、STL/OBJ、STEP、試験的3MF、限定GHX解析/変換 | GH binary、IGES/3DM/glTFは未対応。STEP は精密曲面のノードから読み書き |
 | 拡張・自動化 | 制限付きRhai、数式、Cluster、安全なJSONグラフAPI | 外部プラグインABI、GH Script互換、一般MCPサーバーは未完成 |
 

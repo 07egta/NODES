@@ -2,6 +2,7 @@ use crate::file_picker::{FilePicker, FileTask, PickerEvent};
 use crate::stl_export_ui::{self, StlExportUi, StlSources, UiRequest};
 use crate::{
     canvas::{CoordinateIntent, GraphCanvas},
+    control_panel::ControlPanelWindow,
     data_view,
     diagnostics_ui::DiagnosticsWindow,
     gcode_ui::GcodeDialog,
@@ -241,6 +242,7 @@ pub struct NodesApp {
     preview_cache: Option<PreviewCache>,
     diagnostics: Option<DiagnosticReport>,
     diagnostics_window: DiagnosticsWindow,
+    control_panel: ControlPanelWindow,
     revision: u64,
     result_revision: u64,
     pending_compute: bool,
@@ -420,6 +422,7 @@ impl NodesApp {
             preview_cache: None,
             diagnostics: None,
             diagnostics_window: DiagnosticsWindow::default(),
+            control_panel: ControlPanelWindow::default(),
             revision: 0,
             result_revision: u64::MAX,
             pending_compute: true,
@@ -2008,6 +2011,10 @@ impl NodesApp {
                                     self.workspace_mode != WorkspaceMode::Presentation;
                                 ui.close();
                             }
+                            if ui.button("操作盤").clicked() {
+                                self.control_panel.open = true;
+                                ui.close();
+                            }
                             if ui.button("診断と処理時間").clicked() {
                                 self.diagnostics_window.open = true;
                                 ui.close();
@@ -2614,6 +2621,21 @@ impl NodesApp {
                         ui.label(theme::small(tip));
                     });
             }
+        }
+        if node.kind == NodeKind::Number {
+            let mut marked = self.project.is_control(id);
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut marked, "操作盤に出す")
+                    .on_hover_text("よく使う数値を「表示 → 操作盤」にまとめます")
+                    .changed()
+                {
+                    self.project.toggle_control(id);
+                }
+                if marked && ui.small_button("操作盤を開く").clicked() {
+                    self.control_panel.open = true;
+                }
+            });
         }
         if let Some(timing) = self
             .evaluation
@@ -4122,6 +4144,7 @@ impl eframe::App for NodesApp {
             self.focus_mode = false;
             self.show_workspace = true;
         }
+        self.control_panel.show(ctx, &mut self.project);
         self.confirm_dialog(ctx);
         let showing_recovery = !self.recovery.is_empty();
         self.recovery_dialog(ctx);
@@ -4586,7 +4609,10 @@ impl EditTracker {
 }
 
 fn document_changed(a: &Project, b: &Project) -> bool {
-    a.name != b.name || a.graph != b.graph || !persistence::same_parameter_bits(&a.graph, &b.graph)
+    a.name != b.name
+        || a.graph != b.graph
+        || a.controls != b.controls
+        || !persistence::same_parameter_bits(&a.graph, &b.graph)
 }
 fn same_calculation(a: &Graph, b: &Graph) -> bool {
     a.nodes.len() == b.nodes.len()
