@@ -3,7 +3,7 @@
 //! Trim: two surfaces cut by each other, each keeping its picked side, extended to meet first
 //! when one stops short of the other.
 
-use solidcraft_geom::Vec3;
+use solidcraft_geom::{Plane, Vec3};
 use truck_modeling as mt;
 
 use crate::body::Body;
@@ -61,13 +61,13 @@ pub fn trim(body: &Body, tool: &SplitTool, keep: Vec3) -> Result<Body> {
 pub fn trim_keep(body: &Body, tool: &SplitTool, keep: TrimKeep) -> Result<Body> {
     body.require_brep("trim")?;
     keep.check()?;
+    let one_side = match keep {
+        TrimKeep::Side(p) if crate::splitface::field_count(tool)? == 1 => Some(checked_side(crate::splitface::side_of_point(tool, p)?)?),
+        _ => None,
+    };
     let total = body.solid.face_iter().count();
     let all: Vec<usize> = (0..total).collect();
     let (split, _) = crate::splitface::split_any(body, &all, tool)?;
-    let one_side = match keep {
-        TrimKeep::Side(p) if crate::splitface::field_count(tool)? == 1 => Some(crate::splitface::side_of_point(tool, p)?),
-        _ => None,
-    };
     let picked = match one_side {
         Some(_) => Vec::new(),
         None => nearest_faces(&split, keep.points())?,
@@ -78,6 +78,9 @@ pub fn trim_keep(body: &Body, tool: &SplitTool, keep: TrimKeep) -> Result<Body> 
             Some(side) => {
                 for f in split.solid.face_iter() {
                     let x = crate::splitface::face_side(f, tool, split.size())?;
+                    if !x.is_finite() {
+                        return Err(KernelError::Failed("the side of a split face cannot be determined".into()));
+                    }
                     if (x >= 0.0) == (side >= 0.0) {
                         kept.push(f.clone());
                     }
@@ -105,6 +108,14 @@ pub fn trim_keep(body: &Body, tool: &SplitTool, keep: TrimKeep) -> Result<Body> 
         let trimmed = rebuilt_body(surface_body(kept), &[&split.solid], &Rebuild::default());
         Ok(crate::record::after(trimmed, &split, &crate::record::counts(&[body])))
     })
+}
+
+/// A single-sided trim needs a genuine signed value, not a point on the tool or a failed projection.
+fn checked_side(value: f64) -> Result<f64> {
+    if !value.is_finite() || value == 0.0 {
+        return Err(KernelError::Invalid("the point to keep must be off the tool surface with a determinate side".into()));
+    }
+    Ok(value)
 }
 
 /// For each point, the face of `body` nearest it (over one tessellation).
@@ -157,28 +168,43 @@ pub fn mutual_trim(a: &Body, b: &Body, keep_a: TrimKeep, keep_b: TrimKeep, exten
 fn cut_by(x: &Body, tool: &SplitTool, keep: TrimKeep, extend: bool, name: &str) -> Result<Body> {
     let side = ToolSide::of(tool)?;
     let size = x.size();
-    let touch = size * 1e-6 + 1e-9;
-    let m = x.tessellate(size * 2e-3)?;
-    let (mut lo, mut hi, mut near) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY);
-    for p in &m.positions {
-        let v = side.at(*p);
-        if !v.is_finite() {
-            return Err(KernelError::Failed("the other surface cannot be evaluated over this one".into()));
-        }
-        lo = lo.min(v);
-        hi = hi.max(v);
-        near = near.min(v.abs());
+    if let TrimKeep::Side(point) = keep {
+        checked_side(side.at(point))?;
     }
-    if lo < -touch && hi > touch {
-        return trim_keep(x, tool, keep);
-    }
-    if near <= touch {
-        let touches = match keep {
-            TrimKeep::Side(point) => planar_boundary_touch(x, tool, point)?,
-            TrimKeep::Regions(_) => true,
-        };
-        if touches {
-            return Ok(crate::boolean_record::operand(x, 0, &crate::record::counts(&[x])));
+    // A plane with straight native boundary edges has exact extrema at its vertices. In
+    // particular a near miss and a shallow crossing must never be reported as a whole face
+    // merely because the tessellation samples are close to the tool.
+    match planar_line_contact(x, tool, keep, size)? {
+        Some(PlanarContact::Crossing) => return trim_keep(x, tool, keep),
+        Some(PlanarContact::Touching) => return Ok(crate::boolean_record::operand(x, 0, &crate::record::counts(&[x]))),
+        Some(PlanarContact::Disjoint) => {}
+        None => {
+            // Existing non-planar/curved-boundary path: its samples are not a general
+            // certificate of an exact intersection or contact.
+            let touch = size * 1e-6 + 1e-9;
+            let m = x.tessellate(size * 2e-3)?;
+            let (mut lo, mut hi, mut near) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY);
+            for p in &m.positions {
+                let v = side.at(*p);
+                if !v.is_finite() {
+                    return Err(KernelError::Failed("the other surface cannot be evaluated over this one".into()));
+                }
+                lo = lo.min(v);
+                hi = hi.max(v);
+                near = near.min(v.abs());
+            }
+            if lo < -touch && hi > touch {
+                return trim_keep(x, tool, keep);
+            }
+            if near <= touch {
+                let touches = match keep {
+                    TrimKeep::Side(point) => planar_boundary_touch(x, tool, point)?,
+                    TrimKeep::Regions(_) => true,
+                };
+                if touches {
+                    return Ok(crate::boolean_record::operand(x, 0, &crate::record::counts(&[x])));
+                }
+            }
         }
     }
     if !extend {
@@ -187,6 +213,108 @@ fn cut_by(x: &Body, tool: &SplitTool, keep: TrimKeep, extend: bool, name: &str) 
     let edge = nearest_boundary_edge(x, &side)?;
     let opts = ExtendOptions { mode: ExtendMode::Natural, limit: ExtendLimit::UpTo(tool), neighbours: true };
     crate::extend_surface(x, &[edge], &opts)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlanarContact {
+    Crossing,
+    Touching,
+    Disjoint,
+}
+
+/// Determine a plane's signed height from local coordinates. Reject a sign hidden by
+/// cancellation instead of comparing it to a tolerance proportional to the world origin.
+/// Zero is accepted only when all terms are structurally zero, or their represented
+/// differences and products are exact and the three terms cancel exactly.
+fn resolved_plane_height(plane: &Plane, p: Vec3) -> Result<f64> {
+    let delta = p - plane.origin;
+    let n = plane.normal();
+    if !delta.is_finite() || !n.is_finite() || (n.x == 0.0 && n.y == 0.0 && n.z == 0.0) {
+        return Err(KernelError::Invalid("a plane or boundary point has invalid coordinates".into()));
+    }
+    let terms = [(p.x, plane.origin.x, delta.x, n.x), (p.y, plane.origin.y, delta.y, n.y), (p.z, plane.origin.z, delta.z, n.z)];
+    let [a, b, c] = terms.map(|(_, _, d, axis)| d * axis);
+    let h = plane.height(p);
+    let factor = 32.0 * f64::EPSILON;
+    let error = a.abs() * factor + b.abs() * factor + c.abs() * factor + 8.0 * f64::from_bits(1);
+    if !h.is_finite() || !error.is_finite() {
+        return Err(KernelError::Invalid("the plane height is not representable".into()));
+    }
+    if h.abs() > error {
+        return Ok(h);
+    }
+
+    // Error-free transformations are used only to certify zero. Do not certify
+    // cancellation when a product's residual could underflow.
+    let exact_terms = terms.iter().all(|&(point, origin, d, axis)| {
+        if axis == 0.0 || point == origin {
+            return true;
+        }
+        let product = d * axis;
+        let virtual_origin = point - d;
+        let difference_error = (point - (d + virtual_origin)) + (virtual_origin - origin);
+        let safe_product = f64::MIN_POSITIVE / (f64::EPSILON * f64::EPSILON);
+        difference_error == 0.0 && product.abs() >= safe_product && d.mul_add(axis, -product) == 0.0
+    });
+    let ab = a + b;
+    let virtual_b = ab - a;
+    let sum_error = (a - (ab - virtual_b)) + (b - virtual_b);
+    if exact_terms && ab.is_finite() && sum_error == 0.0 && ab == -c {
+        return Ok(0.0);
+    }
+    Err(KernelError::Invalid("the side of a boundary point is unresolved at floating-point precision".into()))
+}
+
+/// Classify the contact without a mesh when the native planar face has only line edges.
+/// A linear functional reaches its extrema at boundary vertices, also for concave faces
+/// and faces with holes. Return None for geometry outside this narrowly certified case.
+fn planar_line_contact(x: &Body, tool: &SplitTool<'_>, keep: TrimKeep<'_>, size: f64) -> Result<Option<PlanarContact>> {
+    let Some(face) = x.solid.face_iter().next() else { return Ok(None) };
+    let Some(source_plane) = x.planar_face(0) else { return Ok(None) };
+    if x.face_count() != 1 || !face.boundaries().iter().flat_map(|w| w.edge_iter()).all(|edge| matches!(edge.curve(), mt::Curve::Line(_))) {
+        return Ok(None);
+    }
+    let plane = match tool {
+        SplitTool::Plane(plane) => Some(*plane),
+        SplitTool::Face { body, face } => body.planar_face(*face),
+        _ => None,
+    };
+    let Some(plane) = plane else { return Ok(None) };
+    let (mut lo, mut hi) = (0.0_f64, 0.0_f64);
+    let mut contact = false;
+    let mut count = 0usize;
+    for vertex in face.vertex_iter() {
+        let p = crate::body::from_p3(vertex.point());
+        let source_error = (1.0 + p.len() + source_plane.origin.len()) * 256.0 * f64::EPSILON;
+        let source_height = source_plane.height(p);
+        if !p.is_finite() || !source_error.is_finite() || !source_height.is_finite() || source_height.abs() > source_error {
+            return Err(KernelError::Invalid("could not certify the planar sheet boundary".into()));
+        }
+        let h = resolved_plane_height(&plane, p)?;
+        lo = lo.min(h);
+        hi = hi.max(h);
+        contact |= h == 0.0;
+        count += 1;
+    }
+    if count < 3 || (lo == 0.0 && hi == 0.0) {
+        return Err(KernelError::Invalid("the planar sheet has no determinate side of the tool".into()));
+    }
+    if lo < 0.0 && hi > 0.0 {
+        // The existing splitter has a geometric tolerance; do not ask it to turn a
+        // known but sub-tolerance crossing into a topologically successful no-op.
+        let touch = size * 1e-6 + 1e-9;
+        if lo >= -touch || hi <= touch {
+            return Err(KernelError::Invalid("the crossing is too shallow to resolve at the trim tolerance".into()));
+        }
+        return Ok(Some(PlanarContact::Crossing));
+    }
+    if let TrimKeep::Side(point) = keep {
+        let picked = checked_side(resolved_plane_height(&plane, point)?)?;
+        if (picked > 0.0) != (hi > 0.0) {
+            return Err(KernelError::Invalid("nothing is left on that side of the tool".into()));
+        }
+    }
+    Ok(Some(if contact { PlanarContact::Touching } else { PlanarContact::Disjoint }))
 }
 
 /// Native endpoints can prove a crossing on an exactly planar sheet, even with
@@ -440,6 +568,68 @@ mod tests {
         assert!(rel(area(&ta), 100.0) < 1e-9 && rel(area(&tb), 100.0) < 1e-6, "{} {}", area(&ta), area(&tb));
         let l = stitch(&[&ta, &tb], 0.0).unwrap();
         assert_eq!((l.face_count(), l.edge_count()), (2, 7));
+    }
+
+    #[test]
+    fn planar_mutual_trim_distinguishes_a_gap_touch_and_shallow_crossing() {
+        let a = rect(&Plane::XY, 0.0, 0.0, 10.0, 10.0);
+        let keep_points = [Vec3::new(5.0, 5.0, 0.0)];
+        let keep = TrimKeep::Regions(&keep_points);
+        let tool = |x| SplitTool::Plane(Plane::new(Vec3::new(x, 0.0, 0.0), Vec3::Y, Vec3::Z).unwrap());
+        let gap = tool(-2e-7);
+        let e = cut_by(&a, &gap, keep, false, "first").unwrap_err().to_string();
+        assert!(e.contains("does not reach"), "{e}");
+        let shallow = tool(2e-7);
+        let e = cut_by(&a, &shallow, keep, false, "first").unwrap_err().to_string();
+        assert!(e.contains("too shallow"), "{e}");
+        let touch = tool(0.0);
+        let kept = cut_by(&a, &touch, keep, false, "first").unwrap();
+        assert_eq!((kept.face_count(), kept.edge_count()), (1, 4));
+        assert!(rel(area(&kept), 100.0) < 1e-9);
+        assert!(cut_by(&a, &touch, TrimKeep::Side(Vec3::new(-1.0, 5.0, 0.0)), false, "first").is_err());
+        assert!(trim(&a, &tool(5.0), Vec3::new(5.0, 5.0, 0.0)).is_err());
+        assert!(checked_side(f64::NAN).is_err());
+        assert!(checked_side(f64::INFINITY).is_err());
+        assert!(checked_side(-0.0).is_err());
+    }
+
+    #[test]
+    fn planar_contact_keeps_hole_topology_and_reversed_orientation() {
+        let region = Region2 {
+            outer: Loop2::polygon(&[Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)]),
+            holes: vec![Loop2::polygon(&[Vec2::new(4.0, 4.0), Vec2::new(4.0, 6.0), Vec2::new(6.0, 6.0), Vec2::new(6.0, 4.0)])],
+        };
+        let a = patch_region(&Plane::XY, &region).unwrap();
+        let reversed = a.solid.face_iter().next().unwrap().inverse();
+        let orientation = reversed.orientation();
+        let a = surface_body(vec![reversed]);
+        let tool = SplitTool::Plane(Plane::new(Vec3::ZERO, Vec3::Y, Vec3::Z).unwrap());
+        let kept = cut_by(&a, &tool, TrimKeep::Side(Vec3::new(2.0, 2.0, 0.0)), false, "first").unwrap();
+        let face = kept.solid.face_iter().next().unwrap();
+        assert_eq!(face.boundaries().len(), 2);
+        assert_eq!(face.orientation(), orientation);
+        assert_eq!(kept.edge_count(), 8);
+        assert!(rel(area(&kept), 96.0) < 1e-9);
+    }
+
+    #[test]
+    fn plane_height_uses_local_coordinates_and_does_not_erase_a_small_gap() {
+        for offset in [0.0, 1e8, -1e8] {
+            for scale in [1e-3, 1.0, 1e3] {
+                let origin = Vec3::new(offset, offset, offset);
+                let plane = Plane::new(origin, Vec3::Y, Vec3::Z).unwrap();
+                let gap = scale * 1e-4;
+                let p = origin + Vec3::new(gap, scale, -scale);
+                let actual_gap = p.x - origin.x;
+                assert!(actual_gap > 0.0);
+                assert_eq!(resolved_plane_height(&plane, p).unwrap(), actual_gap);
+                assert_eq!(resolved_plane_height(&plane, origin + Vec3::new(0.0, scale, -scale)).unwrap(), 0.0);
+                let p = origin + Vec3::new(-gap, scale, -scale);
+                assert_eq!(resolved_plane_height(&plane, p).unwrap(), p.x - origin.x);
+            }
+        }
+        let tilted = Plane::new(Vec3::ZERO, Vec3::new(1.0, -1.0, 0.0), Vec3::Z).unwrap();
+        assert_eq!(resolved_plane_height(&tilted, Vec3::new(1.0, -1.0, 0.0)).unwrap(), 0.0);
     }
 
     #[test]
