@@ -225,3 +225,116 @@ fn unresolved_crossing_never_succeeds_as_two_untrimmed_sheets() {
         }
     }
 }
+
+#[test]
+fn curved_planar_boundary_cannot_hide_a_native_shallow_crossing() {
+    use nodes::curve_geometry::CurveGeometry;
+    use nodes::model::Curve;
+    use solidcraft_geom::Vec3;
+
+    // Use the same rational circle wires as the actual circle node. The Arc
+    // sketch constructor is a separate path and can fail to attach a plane.
+    let disk = |center, normal| {
+        let geometry = CurveGeometry::circle(center, normal, 5.).unwrap();
+        let curve = Curve {
+            points: geometry.preview(96, &|| false).unwrap(),
+            closed: geometry.closed().unwrap(),
+            geometry: Some(geometry),
+        };
+        nodes::kernel_ops::planar_patch(&curve, &|| false).unwrap()
+    };
+    let slope = 2_f64.powi(-21);
+    let along = Vec3::new((1. - slope * slope).sqrt(), 0., slope);
+    for origin in [Vec3::ZERO, Vec3::new(65_536., -32_768., 16_384.)] {
+        let center = [origin.x, origin.y, origin.z];
+        let a = disk(center, [0., 0., 1.]);
+        let b = disk(center, [-slope, 0., along.x]);
+        let p = origin + Vec3::X * 2.;
+        let q = origin + along * 2.;
+        let error = nodes::kernel_ops::mutual_trim_sheets(
+            &a,
+            &b,
+            [p.x, p.y, p.z],
+            [q.x, q.y, q.z],
+            false,
+            &|| false,
+        )
+        .unwrap_err();
+        assert!(error.contains("交差が浅すぎて"), "{error}");
+    }
+}
+
+#[test]
+fn circular_patch_workflow_never_reports_a_shallow_crossing_as_unchanged() {
+    for (origin, exponent, accepts) in [
+        ([0., 0., 0.], -10, true),
+        ([0., 0., 0.], -21, false),
+        ([65_536., -32_768., 16_384.], -21, false),
+    ] {
+        let [x, y, z] = origin;
+        let s = 2_f64.powi(exponent);
+        let c = (1. - s * s).sqrt();
+        let mut graph = Graph::default();
+        let center = point(&mut graph, x, y, z);
+        let normals = [point(&mut graph, 0., 0., 1.), point(&mut graph, -s, 0., c)];
+        let mut patches = Vec::new();
+        for normal in normals {
+            let circle = graph.add(NodeKind::CurveCircleCnr, [0., 0.]).unwrap();
+            graph.connect(center, circle, "center").unwrap();
+            graph.connect(normal, circle, "normal").unwrap();
+            graph
+                .node_mut(circle)
+                .unwrap()
+                .params
+                .insert("radius".into(), 5.);
+            let patch = graph.add(NodeKind::ExactPatch, [0., 0.]).unwrap();
+            graph.connect(circle, patch, "curve").unwrap();
+            patches.push(patch);
+        }
+        let trim = graph.add(NodeKind::ExactMutualTrim, [0., 0.]).unwrap();
+        graph.connect(patches[0], trim, "brep").unwrap();
+        graph.connect(patches[1], trim, "other").unwrap();
+        for (name, value) in [
+            ("ax", x + 2.),
+            ("ay", y),
+            ("az", z),
+            ("bx", x + 2. * c),
+            ("by", y),
+            ("bz", z + 2. * s),
+            ("extend", 0.),
+        ] {
+            graph
+                .node_mut(trim)
+                .unwrap()
+                .params
+                .insert(name.into(), value);
+        }
+        let project = Project::new("円盤のごく浅い相互トリム", graph);
+        let path = std::env::temp_dir().join(format!(
+            "nodes-mutual-trim-circular-{}-{x}-{exponent}.morph",
+            std::process::id()
+        ));
+        persistence::save(&path, &project).unwrap();
+        let loaded = persistence::load(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        for graph in [&project.graph, &loaded.graph] {
+            let evaluation = Evaluator::default().evaluate(graph, &|| false);
+            for id in &patches {
+                assert!(
+                    evaluation.outputs[id].is_ok(),
+                    "disk input: {:?}",
+                    evaluation.outputs[id]
+                );
+            }
+            if accepts {
+                for sheet in output_breps(&evaluation, trim) {
+                    assert!(!sheet.is_closed());
+                    assert!((area(&sheet) - 12.5 * std::f64::consts::PI).abs() < 0.02);
+                }
+            } else {
+                let error = evaluation.outputs[&trim].as_ref().unwrap_err();
+                assert!(error.contains("交差が浅すぎて"), "{error}");
+            }
+        }
+    }
+}

@@ -371,6 +371,18 @@ fn orient_certified_corner(solid: Solid, base: &Plane, height: f64) -> Result<Bo
 }
 
 fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, whole_sides: bool, allow_far_cap: bool) -> Result<Vec<Body>> {
+    extrude_with_profile(plane, regions, start, end, whole_sides, allow_far_cap, region_wires)
+}
+
+fn extrude_with_profile(
+    plane: &Plane,
+    regions: &[Region2],
+    start: f64,
+    end: f64,
+    whole_sides: bool,
+    allow_far_cap: bool,
+    profile_wires: fn(&Plane, &NumberedRegion) -> Result<Vec<ProfileWire>>,
+) -> Result<Vec<Body>> {
     if !frame_ok(plane) {
         return Err(KernelError::Invalid("extrude frame is not finite and orthonormal".into()));
     }
@@ -399,7 +411,7 @@ fn extrude_with(plane: &Plane, regions: &[Region2], start: f64, end: f64, whole_
                 .find(|piece| side.numbers.len() > 1 && piece.start() == side.segment.start())
                 .unwrap_or(side.segment)
         };
-        let profile = region_wires(&base, &numbered)?;
+        let profile = profile_wires(&base, &numbered)?;
         let wires = wires_of(&profile);
         let f = attach_extrude_profile(&base, r, &wires, allow_far_cap)?;
         let solid: Solid = guard("extrude", || Ok(builder::tsweep(&f, v3(n * (hi - lo)))))?;
@@ -728,6 +740,60 @@ pub fn box_solid(a: Vec3, b: Vec3) -> Result<Body> {
 /// Where primitives start their circles (radians from the frame's x axis).
 pub(crate) const SEAM_ANGLE: f64 = 0.6131;
 
+/// Build the primitive cylinder's positive half-circle carriers from the
+/// same two live vertices, keeping the profile's original seam and IDs.
+/// This is not a fitter for existing/imported edges.
+fn cylinder_profile_wires(plane: &Plane, r: &NumberedRegion) -> Result<Vec<ProfileWire>> {
+    let mut loops = r.loops();
+    let (Some(lp), None) = (loops.next(), loops.next()) else {
+        return region_wires(plane, r);
+    };
+    let &[s0, s1] = lp.lp.segs.as_slice() else {
+        return region_wires(plane, r);
+    };
+    let half = |s: Seg2| {
+        matches!(s, Seg2::Arc { center, sweep, .. }
+        if center == Vec2::ZERO && sweep == std::f64::consts::PI)
+    };
+    if !half(s0) || !half(s1) || plane.normal() != Vec3::Z {
+        return region_wires(plane, r);
+    }
+    let u = s0.start();
+    let delta = plane.dir_to_world(u);
+    let tangent = plane.dir_to_world(Vec2::new(-u.y, u.x));
+    let o = plane.origin;
+    let vertices = [builder::vertex(p3(o + delta)), builder::vertex(p3(o - delta))];
+    let knots = vec![0., 0., 0., 0.5, 0.5, 1., 1., 1.];
+    let control = |v: Vec3| {
+        let p = o * 0.5 + v * 0.5;
+        mt::Vector4::new(p.x, p.y, o.z * 0.5, 0.5)
+    };
+    let edges = guard("cylinder profile", || {
+        [s0, s1]
+            .into_iter()
+            .enumerate()
+            .map(|(i, segment)| {
+                let k = if i == 0 { 1. } else { -1. };
+                let (a, b) = (delta * k, tangent * k);
+                let start = vertices[i].point();
+                let end = vertices[1 - i].point();
+                let poles = vec![
+                    mt::Vector4::new(start.x, start.y, start.z, 1.),
+                    control(a + b),
+                    control(b),
+                    control(b - a),
+                    mt::Vector4::new(end.x, end.y, end.z, 1.),
+                ];
+                let c = mt::BSplineCurve::try_new(knots.clone().into(), poles).map_err(|e| KernelError::Invalid(format!("cylinder profile: {e}")))?;
+                let edge = mt::Edge::new(&vertices[i], &vertices[1 - i], mt::Curve::NurbsCurve(mt::NurbsCurve::new(c)));
+                Ok(ProfileEdge { edge, segment, numbers: lp.numbers(i).to_vec() })
+            })
+            .collect::<Result<Vec<_>>>()
+    })?;
+    let wire = edges.iter().map(|e| e.edge.clone()).collect::<Vec<_>>().into();
+    Ok(vec![ProfileWire { wire, edges }])
+}
+
 /// Cylinder with base centre `base`, axis direction `axis`, radius and height.
 pub fn cylinder(base: Vec3, axis: Vec3, radius: f64, height: f64) -> Result<Body> {
     let plane = Plane::from_normal(base, axis).ok_or_else(|| KernelError::Invalid("cylinder axis".into()))?;
@@ -738,7 +804,17 @@ pub fn cylinder(base: Vec3, axis: Vec3, radius: f64, height: f64) -> Result<Body
     // The seams at an odd angle: on the frame's axes they would lie exactly where faces placed
     // on a grid cut the cylinder (along a seam edge, which booleans don't survive).
     let r = Region2 { outer: Loop2::circle_from(Vec2::ZERO, radius, SEAM_ANGLE), holes: vec![] };
-    let mut v = extrude(&plane, &[r], 0.0, finite(height, "height")?)?;
+    let height = finite(height, "height")?;
+    let region = std::slice::from_ref(&r);
+    let mut v =
+        if plane.normal() == Vec3::Z && (1e-6..=1e6).contains(&height) && radius <= 1e6 && base.x.abs().max(base.y.abs()).max(base.z.abs()) <= 1e6 {
+            // Other axes, signed extrudes, and extreme placements keep the
+            // existing carrier; a guarded construction error can also fall back.
+            extrude_with_profile(&plane, region, 0.0, height, false, false, cylinder_profile_wires)
+                .or_else(|_| extrude(&plane, region, 0.0, height))?
+        } else {
+            extrude(&plane, region, 0.0, height)?
+        };
     v.pop().ok_or_else(|| KernelError::Failed("cylinder".into()))
 }
 

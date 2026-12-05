@@ -1,9 +1,10 @@
 //! The scalar node may certify an arc that is still unsuitable for inverse lookup.
 use serde_json::Value;
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -11,14 +12,30 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let path = std::env::temp_dir().join(format!(
-            "nodes-scalar-curve-{}-{}",
-            std::process::id(),
-            now.as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        Self::create_under(&std::env::temp_dir(), time.as_nanos(), &NEXT).unwrap()
+    }
+
+    fn create_under(parent: &Path, tick: u128, sequence: &AtomicU64) -> io::Result<Self> {
+        // Parallel tests in the same process can share a clock tick on Windows.
+        // A counter separates them; exclusive create also protects stale dirs.
+        for _ in 0..64 {
+            let nonce = sequence.fetch_add(1, Ordering::Relaxed);
+            let path = parent.join(format!(
+                "nodes-scalar-curve-{}-{tick}-{nonce}",
+                std::process::id()
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not reserve a unique scalar curve test directory",
+        ))
     }
 }
 
@@ -26,6 +43,30 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn identical_scratch_ticks_do_not_reuse_existing_directories() {
+    let parent = Scratch::new();
+    let tick = 0;
+    let occupied = Scratch::create_under(&parent.0, tick, &AtomicU64::new(0)).unwrap();
+    let sentinel = occupied.0.join("owner.txt");
+    fs::write(&sentinel, b"existing scratch").unwrap();
+
+    let sequence = AtomicU64::new(0);
+    let (a, b) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| Scratch::create_under(&parent.0, tick, &sequence).unwrap());
+        let second = scope.spawn(|| Scratch::create_under(&parent.0, tick, &sequence).unwrap());
+        (first.join().unwrap(), second.join().unwrap())
+    });
+
+    assert_ne!(a.0, b.0);
+    assert_ne!(a.0, occupied.0);
+    assert_ne!(b.0, occupied.0);
+    assert!(a.0.is_dir());
+    assert!(b.0.is_dir());
+    drop((a, b));
+    assert_eq!(fs::read(sentinel).unwrap(), b"existing scratch");
 }
 
 fn cli(command: &str, paths: &[&Path], expected_status: i32) -> Value {

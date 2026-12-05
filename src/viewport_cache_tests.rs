@@ -84,12 +84,21 @@ impl PreviewTest {
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+        self.frame_mod(egui::Modifiers::NONE, events)
+    }
+
+    fn frame_mod(
+        &mut self,
+        modifiers: egui::Modifiers,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
         self.context.run(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
                     egui::vec2(1000., 800.),
                 )),
+                modifiers,
                 events,
                 ..Default::default()
             },
@@ -453,6 +462,105 @@ fn document_switch_cancels_in_flight_and_ignores_the_previous_result() {
     );
     assert!(test.app.previews().is_none());
     assert!(test.app.stale());
+}
+
+#[test]
+fn box_selection_applies_contains_add_subtract_and_stale_gate() {
+    fn drag(
+        test: &mut PreviewTest,
+        modifiers: egui::Modifiers,
+        start: egui::Pos2,
+        end: egui::Pos2,
+    ) {
+        test.frame_mod(modifiers, vec![egui::Event::PointerMoved(start)]);
+        test.frame_mod(
+            modifiers,
+            vec![egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers,
+            }],
+        );
+        test.frame_mod(modifiers, vec![egui::Event::PointerMoved(end)]);
+        test.frame_mod(
+            modifiers,
+            vec![egui::Event::PointerButton {
+                pos: end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers,
+            }],
+        );
+    }
+
+    let mut test = PreviewTest::new(16);
+    test.frame(vec![]);
+    let output = test.output;
+    let subdivide = test.subdivide;
+    let bounds = test
+        .app
+        .viewport
+        .test_node_screen_rect(output)
+        .unwrap_or_else(|| panic!("output geometry is not projected"));
+    let viewport = test
+        .app
+        .viewport
+        .test_viewport_rect()
+        .unwrap_or_else(|| panic!("viewport rect is missing"));
+    let pad = 14.0;
+    let start = egui::pos2(
+        (bounds.min.x - pad).max(viewport.min.x + 2.0),
+        (bounds.min.y - pad).max(viewport.min.y + 2.0),
+    );
+    let end = egui::pos2(
+        (bounds.max.x + pad).min(viewport.max.x - 2.0),
+        (bounds.max.y + pad).min(viewport.max.y - 2.0),
+    );
+    assert!(start.x < end.x && start.y < end.y);
+    let alt = egui::Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    let shift = egui::Modifiers {
+        alt: true,
+        shift: true,
+        ..Default::default()
+    };
+    let ctrl = egui::Modifiers {
+        alt: true,
+        ctrl: true,
+        command: true,
+        ..Default::default()
+    };
+
+    test.app.canvas.selected.clear();
+    drag(&mut test, alt, start, end);
+    assert_eq!(test.app.canvas.selected, BTreeSet::from([output]));
+
+    test.app.canvas.select_only(subdivide);
+    drag(&mut test, shift, start, end);
+    assert_eq!(
+        test.app.canvas.selected,
+        BTreeSet::from([subdivide, output])
+    );
+
+    drag(&mut test, ctrl, start, end);
+    assert_eq!(test.app.canvas.selected, BTreeSet::from([subdivide]));
+
+    drag(&mut test, alt, start, end);
+    assert_eq!(test.app.canvas.selected, BTreeSet::from([output]));
+
+    // The adopted scene stays visible while a newer revision is pending, but
+    // it must not become a box-selection source.
+    test.begin_unrelated_edit();
+    test.frame(vec![]);
+    let adopted = test.app.canvas.selected.clone();
+    drag(&mut test, alt, start, end);
+    assert_eq!(
+        test.app.canvas.selected, adopted,
+        "a stale scene must not box-select"
+    );
 }
 
 /// cargo test --locked --bin NODES benchmark_pending_preview -- --ignored --nocapture --test-threads=1

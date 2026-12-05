@@ -737,7 +737,20 @@ impl CurveGeometry {
         ])
     }
     pub fn tangent(&self, t: f64) -> R<Point3> {
-        unit(self.derivatives(t)?[1])
+        let previous = self.derivatives(t)?[1];
+        if let Basis::Nurbs(curve) = self.basis.as_ref() {
+            // Evaluate the tangent in local homogeneous coordinates. The native
+            // right side deliberately matches the existing trimmed-knot convention.
+            let native = self.native(t)?;
+            let span = self.interval[1] - self.interval[0];
+            if let Ok(jet) = curve.derivative_jet(native, 1, KnotSide::Right)
+                && let Some(d) = jet.get(1)
+                && let Ok(scaled) = checked(scale(*d, span))
+            {
+                return unit(scaled);
+            }
+        }
+        unit(previous)
     }
     pub fn curvature(&self, t: f64) -> R<f64> {
         let (d, dd) = match self.basis.as_ref() {
