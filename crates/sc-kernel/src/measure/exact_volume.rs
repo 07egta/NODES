@@ -129,7 +129,11 @@ impl I {
     }
 }
 
-fn exact_mid(a: f64, b: f64) -> Option<f64> {
+// Use a representable chart point near the middle of the cap. Its exact
+// position as a floating-point number is the reference point; it does not
+// stand for the unrounded geometric midpoint. Outward-rounded coordinates,
+// the ray count, and the sign of the angular derivative still certify it.
+fn chart_mid(a: f64, b: f64) -> Option<f64> {
     if !a.is_finite() || !b.is_finite() || a.abs().max(b.abs()) > 1e6 {
         return None;
     }
@@ -137,10 +141,7 @@ fn exact_mid(a: f64, b: f64) -> Option<f64> {
     if u * 2. != a || v * 2. != b {
         return None;
     }
-    let s = u + v;
-    let bp = s - u;
-    let err = (u - (s - bp)) + (v - bp);
-    (err == 0.).then_some(s)
+    Some(u + v)
 }
 fn product(a: &[I], b: &[I]) -> Option<[I; 5]> {
     const CHOOSE: [[u64; 5]; 5] = [[1, 0, 0, 0, 0], [1, 1, 0, 0, 0], [1, 2, 1, 0, 0], [1, 3, 3, 1, 0], [1, 4, 6, 4, 1]];
@@ -765,7 +766,7 @@ fn volume(b: &Brep) -> Option<I> {
     let a = paired_caps::admit(b)?;
     paired_caps::same_projected_cycle(b, &a)?;
     let [l, r] = topological_endpoints(sh, a.lower)?;
-    let center = [exact_mid(l[0], r[0])?, exact_mid(l[1], r[1])?];
+    let center = [chart_mid(l[0], r[0])?, chart_mid(l[1], r[1])?];
     let edges = live_edges(sh, a.upper)?;
     let mut visits = 0;
     if ray_sum(&edges, center, &mut visits)?.one() != Some(-1) {
