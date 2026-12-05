@@ -835,7 +835,7 @@ impl Viewport {
             .as_ref()
             .filter(|drag| !drag.cancelled && release.is_none())
         {
-            let area = Rect::from_two_pos(drag.start, drag.current);
+            let area = Rect::from_two_pos(drag.start, drag.current).intersect(rect);
             let sense = box_select_sense(drag.start, drag.current);
             let count = box_selects_nodes(&drag.geometry, area, sense).len();
             paint_box_selection(
@@ -853,7 +853,7 @@ impl Viewport {
             && let Some(drag) = self.box_drag.take()
             && let Some((end, modifiers)) = release
         {
-            let area = Rect::from_two_pos(drag.start, end);
+            let area = Rect::from_two_pos(drag.start, end).intersect(rect);
             if !drag.cancelled && (area.width() >= 3.0 || area.height() >= 3.0) {
                 let sense = box_select_sense(drag.start, end);
                 self.pending_box_selection = Some(BoxSelection {
@@ -3110,6 +3110,36 @@ mod box_select_gesture_tests {
 
         let selection = fixture.view.take_box_selection().expect("finished drag");
         assert_eq!(selection.mode, BoxSelectMode::Add);
+        assert!(selection.nodes.is_empty(), "{:?}", selection.nodes);
+    }
+
+    #[test]
+    fn box_select_does_not_extend_into_the_adjacent_panel() {
+        let mut fixture = BoxGestureFixture::new();
+        let rect = fixture
+            .view
+            .test_viewport_rect()
+            .expect("viewport rectangle");
+        let camera = fixture.view.camera(rect);
+        let start = Pos2::new(rect.right() - 50., rect.center().y - 30.);
+        let end = Pos2::new(rect.right() + 100., rect.center().y + 30.);
+        let offscreen_x = rect.right() + 40.;
+        let world = add(
+            camera.target,
+            mul(
+                camera.right,
+                f64::from(offscreen_x - camera.center.x) / camera.scale,
+            ),
+        );
+        fixture.items = vec![PreviewItem {
+            node_id: POINT_NODE,
+            tree: Tree::single(Value::Point(world)),
+            selected: false,
+        }];
+        fixture.frame(egui::Modifiers::NONE, vec![]);
+        fixture.drag(start, end, BoxGestureFixture::alt());
+
+        let selection = fixture.view.take_box_selection().expect("finished drag");
         assert!(selection.nodes.is_empty(), "{:?}", selection.nodes);
     }
 }

@@ -1432,9 +1432,8 @@ impl NodesApp {
             .cloned()
             .collect()
     }
-    /// Apply a finished 3D viewport box selection (#673). Only node IDs that
-    /// still exist in the graph are used, so an undo cannot select a different
-    /// node that reused an old ID.
+    /// Apply a finished box selection from the current 3D preview, ignoring
+    /// any node IDs no longer present in the graph.
     fn apply_box_selection(&mut self, selection: crate::viewport::BoxSelection) {
         let live: BTreeSet<_> = self.project.graph.nodes.iter().map(|n| n.id).collect();
         let nodes: BTreeSet<_> = selection
