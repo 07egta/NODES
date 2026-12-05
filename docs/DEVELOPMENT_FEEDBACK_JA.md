@@ -907,3 +907,8 @@
 - [複数面シェル #818](https://github.com/07egta/NODES/pull/818) の旧ベース候補 `bba3f01` はLinux 2,043件・Windows 2,039件成功、失敗0・無視23。[Windows試用版](https://github.com/07egta/NODES/actions/runs/47507171381/artifacts/15929313585) はSHA-256、ビルドコミット、1,026ファイルのCRC、x64実行形式を照合。体積高速化が入ったmainと組み合わせ直し、[新候補 `5bd9c64` のCI](https://github.com/07egta/NODES/actions/runs/47512387084) を開始。統合とWindows実機は未確認。
 - [main `ef1aafe` のLinux配布版](https://github.com/07egta/NODES/actions/runs/47510674034/artifacts/15929445656) は2,044件成功、失敗0・無視23。SHA-256とビルドコミットを照合し、CLIは統合前に測定した同一内容の候補とバイト単位で一致。mainのWindows CIは実行中。
 - [配線検索 #626](https://github.com/07egta/NODES/issues/626) では数値をリルート点に通すと、静的な「任意型」により「曲線長」へつなげる構造になっていた。現行CLIでこの組み合わせが曲線型エラーになることを再現。検索と追加で同じ上流の型判定を使う修正案を保存し、コンパイル・GUI確認はこれから。
+
+### 20:15 の GHX 候補検証（12/5 JST）
+
+- [GHX #821](https://github.com/07egta/NODES/pull/821) の[署名済みLinux候補 `ec55791`](https://github.com/07egta/NODES/actions/runs/47510852278/artifacts/15928759713) を照合。CIは2,045件成功、失敗0・無視23。配布版で、出力数0の部品を指す切れた配線が未解決になることを確認。出力のない部品に入る**有効な配線**は残る。実在するポートと単独スライダーの接続、保存・再読込結果は変わらず、対象外の変換で既存の保存先も上書きしなかった。
+- 出力数の記載自体がない形式の扱いは変更していない。複数出力を通常のNODESプロジェクトへ変換する機能は追加していない。Windows検証中、未統合。
