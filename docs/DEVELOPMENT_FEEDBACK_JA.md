@@ -816,3 +816,8 @@
 ### 14:30 時点の検証（12/5 JST）
 
 - **[有理NURBSの接線修正 #812](https://github.com/07egta/NODES/pull/812) をmainへ統合。** [統合コミット `f357269`](https://github.com/07egta/NODES/commit/f357269f473b5889cf7508155cb88b95216a256d) と[候補CI](https://github.com/07egta/NODES/actions/runs/47478153295) は同じソースツリー。Linux 2,035件、Windows 2,031件成功、失敗0・無視23。原点から離れた極小曲線の接線、途中のノットを端点にして切り出した曲線の右側微分を回帰テストで確認。[Windows試用版](https://github.com/07egta/NODES/actions/runs/47478153295/artifacts/15916494345) のSHA-256、ビルドのコミット、1,026ファイルのCRC、x64実行形式を照合。Windows実機でのGUI操作は未検証。
+
+### 15:10 時点の検証（12/5 JST）
+
+- **[移動した円柱の体積修正 #814](https://github.com/07egta/NODES/pull/814) を配布版で比較。** 半径5 mm・高さ10 mmの離れた円柱ペアを±512 mm、±16,384 mm、−65,536/+512 mm、−128/+512 mmへ移動。合計体積の理論値 (500π) mm³との差は、統合済みmainの約0.177 mm³から、[Linux候補](https://github.com/07egta/NODES/actions/runs/47485052139/artifacts/15918588515) では全4例で4×10⁻¹⁰ mm³未満になった。元から精度の高い±65,536 mmの値は不変。計8条件で元ファイル・保存再読込・閉じた形状と面数を確認。近接・接触・重なりの3例は合計体積が従来どおりで、Booleanの精度改善ではない。
+- [候補CI](https://github.com/07egta/NODES/actions/runs/47485052139) はLinux 2,036件成功、失敗0・無視23。既存の円柱反転・貫通カットの回帰テストも合格。Windows検証中で未統合。
