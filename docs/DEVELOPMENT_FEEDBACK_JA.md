@@ -953,3 +953,8 @@
 
 - [厚み入力 #824](https://github.com/07egta/NODES/pull/824) の[署名済みLinux候補](https://github.com/07egta/NODES/actions/runs/47528113253/artifacts/15937022885)で2,048件成功、失敗0・無視23。同じ枝に2 mmと7 mmを渡すと、順番によらず先頭値の黙認をやめ、「枝を分ける」と案内する。別々の枝なら2つの閉じた形が出て、枝を番号で選び、保存して開き直しても各体積が一致した。不正な入力が既存の保存先を上書きしないことも確認。Windows検証中、未統合。
 - シェル統合後mainのLinux配布版で、原点から離れた薄い面取りの3条件をSTLとして検証。遠い座標のままでは丸めで面が潰れるため、既存の警告で書き出しを止め、保存先は変わらない。シェル化後に原点付近へ戻してから出力すると、3条件とも境界辺や向きの不一致のないファイルになった。これはSTLの検査で、極薄の壁を実機で印刷できることを示すものではない。
+
+### 23:51 の直接配線統合（12/5 JST）
+
+- [直接配線 #823](https://github.com/07egta/NODES/pull/823) を [main `e42e296`](https://github.com/07egta/NODES/commit/e42e2963f2fe9d5b41f4c5bdd6391bf9ac640b52) に統合。検証済み候補とソース一致。Linux 2,048件・Windows 2,044件成功、失敗0・無視23。ドラッグとクリック両方で、型の合わないリルートによる上書きを拒否し、元の曲線長5 mmが保存・再読込後も残ることを自動テストで確認。正しいリルートへの付け替えは可能。
+- [同じソースのWindows試用版](https://github.com/07egta/NODES/actions/runs/47527312389/artifacts/15937099199)はSHA-256、ビルドコミット、1,026ファイルのCRCとx64実行形式を確認。[新mainのCheck](https://github.com/07egta/NODES/actions/runs/47532817927)を開始。手動GUIやWindows実機での確認は未実施。[厚み修正 #824](https://github.com/07egta/NODES/pull/824)は統合していない。
