@@ -979,3 +979,8 @@
 - [3DM 読み込み #800](https://github.com/07egta/NODES/pull/800) が [main `b1704ce`](https://github.com/07egta/NODES/commit/b1704ce00d75d3e31793069548b9f33fcbccc579) に統合された。平面 B-rep の読み込み量に上限を設け、途中キャンセルに対応。[同じソースの統合前 Check](https://github.com/07egta/NODES/actions/runs/47553357681) は Linux 2,070 件、Windows 2,066 件成功、失敗 0・無視 23。Linux・Windows の配布ファイルの SHA-256 とビルドコミットを照合。[統合後 Check](https://github.com/07egta/NODES/actions/runs/47559302164) は検証中。Rhino 実機での互換確認ではない。
 - [矩形選択の後続修正 #849](https://github.com/07egta/NODES/pull/849) は前の main で Linux 2,068 件、Windows 2,064 件成功。変更が `src/viewport.rs` だけであることを確認し、新しい main と組み合わせた [Check](https://github.com/07egta/NODES/actions/runs/47560164357) を開始。未統合。
 - [平面 B-rep 面積 #846](https://github.com/07egta/NODES/pull/846) の最新候補で、円弧トリムの 32 ケースと楕円の 18 ケースを再検証。円弧トリムは 8 ケースが従来の近似に戻るため、前の候補の精度を引き継いだとはみなさない。変更は未統合。
+
+### 05:41 の Windows 検証とプレビュー計測（12/6 JST）
+
+- [計測用テスト #801](https://github.com/07egta/NODES/pull/801) が [main `5f56ddb`](https://github.com/07egta/NODES/commit/5f56ddbd0d8b0b312d64d358d88edf48d1c6217f) に入った。付属作品の編集から CPU プレビュー完了までを計測する手動ベンチマークで、アプリ本体の高速化ではない。[main の Check](https://github.com/07egta/NODES/actions/runs/47564469653) は Linux 2,070 件成功、失敗 0・無視 24。Windows は検証中。
+- 前の main `b1704ce` と組み合わせた [矩形選択の修正 #849](https://github.com/07egta/NODES/pull/849) は Linux 2,073 件・Windows 2,069 件、[テスト用フォルダーの重複修正 #850](https://github.com/07egta/NODES/pull/850) は Linux 2,071 件・Windows 2,067 件成功。いずれも失敗 0・無視 23。両候補の Windows ZIP のハッシュとビルドコミットを照合した。いずれも未統合で、[矩形選択](https://github.com/07egta/NODES/actions/runs/47566823161) と [テスト用フォルダー](https://github.com/07egta/NODES/actions/runs/47566819377) は最新 main で再検証中。実機操作は未確認。
