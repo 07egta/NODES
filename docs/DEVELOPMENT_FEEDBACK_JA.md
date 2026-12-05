@@ -821,3 +821,7 @@
 
 - **[移動した円柱の体積修正 #814](https://github.com/07egta/NODES/pull/814) を配布版で比較。** 半径5 mm・高さ10 mmの離れた円柱ペアを±512 mm、±16,384 mm、−65,536/+512 mm、−128/+512 mmへ移動。合計体積の理論値 (500π) mm³との差は、統合済みmainの約0.177 mm³から、[Linux候補](https://github.com/07egta/NODES/actions/runs/47485052139/artifacts/15918588515) では全4例で4×10⁻¹⁰ mm³未満になった。元から精度の高い±65,536 mmの値は不変。計8条件で元ファイル・保存再読込・閉じた形状と面数を確認。近接・接触・重なりの3例は合計体積が従来どおりで、Booleanの精度改善ではない。
 - [候補CI](https://github.com/07egta/NODES/actions/runs/47485052139) はLinux 2,036件成功、失敗0・無視23。既存の円柱反転・貫通カットの回帰テストも合格。Windows検証中で未統合。
+
+### 15:30 時点の検証（12/5 JST）
+
+- **[3Dプレビューの警告修正 #813](https://github.com/07egta/NODES/pull/813) をmainへ統合。** 表示上限で点や面を間引くときにも、不正な面や座標を除外したことが画面に表示される。6,001点と範囲外1点を使い、実際のビューポートの描画データに両方の説明を含む警告が出ることを確認。[統合コミット `13feb8d`](https://github.com/07egta/NODES/commit/13feb8dea22bb7672fd6128d9fd39fc5dc874f61) と[候補CI](https://github.com/07egta/NODES/actions/runs/47484353106) は同一ソースツリー。Linux 2,036件・Windows 2,032件成功、失敗0・無視23。[Windows試用版](https://github.com/07egta/NODES/actions/runs/47484353106/artifacts/15918983633) はSHA-256、ビルドのコミット、1,026ファイルのCRC、x64実行形式を照合。Windows実機での文字表示やIMEは未検証。
