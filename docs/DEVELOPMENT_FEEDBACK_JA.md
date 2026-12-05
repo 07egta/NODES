@@ -812,3 +812,7 @@
 
 - **[有理NURBSの接線修正 #812](https://github.com/07egta/NODES/pull/812) をLinux配布版で比較。** 原点から65,536 mmの位置にある約0.93 nmの差分を含む極端なケースで、mainの接線は理論の45°から約0.112°ずれた。修正候補は比較した4ケースすべてで45°と一致し、逆向き、保存・再読込、元ファイルの不変性を確認した。許容座標範囲外の3ケースは両版で従来どおり拒否。[候補CI](https://github.com/07egta/NODES/actions/runs/47478153295) はLinux 2,035件成功、失敗0・無視23。Windowsは検証中で未統合。変更は接線の方向計算に限定し、弧長や分割は対象外。
 - **[プレビュー警告 #813](https://github.com/07egta/NODES/pull/813)** は、簡略表示中に不正な面や座標の除外が隠れる問題の修正案。回帰テストを追加し、CI待ち。
+
+### 14:30 時点の検証（12/5 JST）
+
+- **[有理NURBSの接線修正 #812](https://github.com/07egta/NODES/pull/812) をmainへ統合。** [統合コミット `f357269`](https://github.com/07egta/NODES/commit/f357269f473b5889cf7508155cb88b95216a256d) と[候補CI](https://github.com/07egta/NODES/actions/runs/47478153295) は同じソースツリー。Linux 2,035件、Windows 2,031件成功、失敗0・無視23。原点から離れた極小曲線の接線、途中のノットを端点にして切り出した曲線の右側微分を回帰テストで確認。[Windows試用版](https://github.com/07egta/NODES/actions/runs/47478153295/artifacts/15916494345) のSHA-256、ビルドのコミット、1,026ファイルのCRC、x64実行形式を照合。Windows実機でのGUI操作は未検証。
