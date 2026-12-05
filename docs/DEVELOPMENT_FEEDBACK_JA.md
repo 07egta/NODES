@@ -922,3 +922,9 @@
 
 - [複数面シェル #818](https://github.com/07egta/NODES/pull/818) を、体積高速化が入ったmainと合わせた[署名済みLinux配布候補 `5bd9c64`](https://github.com/07egta/NODES/actions/runs/47512387084/artifacts/15929733981) で検証。SHA-256、CRC、ビルドコミット、実行形式を照合した。Linux 2,045件成功・失敗0・無視23。遠方の薄い面取り、厚みを変えたときの面の残り方、保存・再読込を再確認。
 - 同一平面上に分割された面を開く・残す追加検証では、輪郭の向き・面の指定順・原点からの距離を変えた32条件が成功。分割面の片側だけを開く8条件は、この形状では不正な形を返さず拒否した。最大体積差は約0.000000007 mm³未満、代表8条件は保存・再読込で同じ結果。Windows検証中で未統合。別々の部品を結合してからシェル化する操作の修正や印刷の証明は含まない。
+
+### 20:36 の GHX 統合（12/5 JST）
+
+- [GHX #821](https://github.com/07egta/NODES/pull/821) を [main `a0e4445`](https://github.com/07egta/NODES/commit/a0e44453ccabd2c1cf2a828fa01e7f0af2ab8164) に統合。mainの署名・内容が検証済み候補 `ec55791` と一致。[候補CI](https://github.com/07egta/NODES/actions/runs/47510852278) はLinux 2,045件・Windows 2,041件、失敗0・無視23。[同じ内容のWindows x64試用版](https://github.com/07egta/NODES/actions/runs/47510852278/artifacts/15930578830) はSHA-256・ビルドコミット・1,026ファイルのCRC・x64実行形式を照合。
+- 出力がない部品に向かう正常な配線は残り、その部品を配線元とする切れたリンクだけ未解決と表示する。既存の正しいファイルは検証した保存・再読込結果が一致。一般的なGHX複数出力やRhino実機の互換性はこの修正の対象外。
+- 新mainの [Check](https://github.com/07egta/NODES/actions/runs/47515347839) を開始。シェルと配線検索は、現在走っている候補の証拠を保存し、新mainとの組み合わせを再検証するまで統合しない。
