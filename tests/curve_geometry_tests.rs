@@ -68,6 +68,39 @@ fn rational_quarter_circle_has_exact_locus_and_analytic_curvature() {
     close(g.length_table(&|| false).unwrap().total(), PI / 2., 1e-9);
 }
 #[test]
+fn rational_tangent_is_stable_for_a_tiny_translated_span() {
+    let delta = 2.0_f64.powi(-30);
+    let diagonal = std::f64::consts::FRAC_1_SQRT_2;
+    for x in [0., 65_536.] {
+        let curve = CurveGeometry::nurbs(
+            NurbsCurve::new(
+                1,
+                vec![[x, 0., 0.], [x + delta, delta, 0.]],
+                vec![1., 0.5],
+                vec![0., 0., 1., 1.],
+            )
+            .unwrap(),
+        );
+        near(curve.tangent(0.5).unwrap(), [diagonal, diagonal, 0.], 1e-12);
+        near(
+            curve.reversed().tangent(0.5).unwrap(),
+            [-diagonal, -diagonal, 0.],
+            1e-12,
+        );
+        assert!(curve.tangent(f64::NAN).is_err());
+    }
+}
+
+#[test]
+fn tangent_keeps_the_native_right_side_at_a_trimmed_knot() {
+    let curve =
+        NurbsCurve::polyline(vec![[0., 0., 0.], [1., 0., 0.], [1., 2., 0.]], false).unwrap();
+    let trimmed = CurveGeometry::nurbs(curve).subcurve(0., 0.5).unwrap();
+    assert_eq!(trimmed.tangent(1.).unwrap(), [0., 1., 0.]);
+    assert_eq!(trimmed.reversed().tangent(0.).unwrap(), [0., -1., 0.]);
+}
+
+#[test]
 fn de_boor_knot_insertion_preserves_points_and_derivatives() {
     let g = CurveGeometry::arc([1., 2., 3.], [4., 0., 0.], [0., 4., 0.], 0., PI / 2.).unwrap();
     let old = g.as_nurbs().unwrap();

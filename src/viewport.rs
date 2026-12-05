@@ -386,6 +386,15 @@ struct Scene {
 }
 
 impl Scene {
+    fn preview_warning(&self) -> Option<&'static str> {
+        match (self.reduced, self.invalid > 0) {
+            (true, true) => Some("簡略表示中・表示できない面や座標あり"),
+            (true, false) => Some("表示の上限により簡略化しています"),
+            (false, true) => Some("表示できない面・座標を除外しました"),
+            (false, false) => None,
+        }
+    }
+
     fn include(&mut self, p: V3) {
         if !valid(p) {
             return;
@@ -984,12 +993,7 @@ impl Viewport {
             HoverStep::Hidden => {}
         }
 
-        if self.scene.reduced || self.scene.invalid > 0 {
-            let message = if self.scene.reduced {
-                "形が大きいためプレビューを簡略表示しています"
-            } else {
-                "表示できない面・座標を除外しました"
-            };
+        if let Some(message) = self.scene.preview_warning() {
             painter.text(
                 Pos2::new(rect.min.x + 17.0, rect.max.y - 36.0),
                 Align2::LEFT_BOTTOM,
@@ -3805,6 +3809,59 @@ mod display_sampling_tests {
         assert!(kept.windows(2).all(|pair| pair[0] < pair[1]));
         // The last kept sample sits in the final stride, not in the first 6000 values.
         assert!(*kept.last().unwrap_or(&0) >= 19_990);
+    }
+
+    #[test]
+    fn reduced_preview_still_warns_when_one_coordinate_is_excluded() {
+        let mut points: Vec<Value> = (0..=MAX_POINTS)
+            .map(|i| Value::Point([i as f64, 0.0, 0.0]))
+            .collect();
+        points.push(Value::Point([MAX_COORDINATE + 1.0, 0.0, 0.0]));
+        let mut viewport = Viewport::default();
+        let items = Arc::new(vec![PreviewItem {
+            node_id: 1,
+            tree: Tree {
+                branches: BTreeMap::from([(vec![0], points)]),
+            },
+            selected: false,
+        }]);
+        let ctx = egui::Context::default();
+        let mut frame = || {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let _ = viewport.show_shared(ui, &items);
+                    });
+                },
+            )
+        };
+        let _ = frame();
+        let output = frame();
+
+        assert!(viewport.scene.reduced);
+        assert_eq!(viewport.scene.invalid, 1);
+        assert_eq!(viewport.scene.points.len(), MAX_POINTS);
+        fn visible_warning(shape: &Shape, clip: Rect) -> bool {
+            match shape {
+                Shape::Text(text) => {
+                    text.galley.text() == "簡略表示中・表示できない面や座標あり"
+                        && clip.contains(text.visual_bounding_rect().center())
+                }
+                Shape::Vec(shapes) => shapes.iter().any(|shape| visible_warning(shape, clip)),
+                _ => false,
+            }
+        }
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|shape| visible_warning(&shape.shape, shape.clip_rect)),
+            "the combined warning did not reach the viewport painter"
+        );
     }
 
     #[test]

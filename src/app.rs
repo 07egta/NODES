@@ -1172,11 +1172,7 @@ impl NodesApp {
         match self.project.graph.add(kind, at) {
             Ok(id) => {
                 if let Some(source) = wire {
-                    let output = self
-                        .project
-                        .graph
-                        .node(source)
-                        .map(|n| n.kind.spec().output);
+                    let output = ui_polish::wire_output_type(&self.project.graph, source);
                     match output.and_then(|t| ui_polish::first_compatible_input(kind, t)) {
                         Some(key) => {
                             if let Err(e) = self.project.graph.connect(source, id, key) {
@@ -3712,7 +3708,9 @@ impl NodesApp {
         let mut star: Option<NodeKind> = None;
         let ordered = ordered_kinds();
         let wire_source = self.wire_source.and_then(|id| self.project.graph.node(id));
-        let wire_type: Option<DataType> = wire_source.map(|n| n.kind.spec().output);
+        let wire_type: Option<DataType> = self
+            .wire_source
+            .and_then(|id| ui_polish::wire_output_type(&self.project.graph, id));
         let wire_name: Option<String> = wire_source.map(|n| n.name.clone());
         let mut ime_event = false;
         ctx.input(|i| {
@@ -4464,9 +4462,20 @@ impl eframe::App for NodesApp {
         }
         let coordinate_intent = self.center_panel(ctx);
         self.palette(ctx);
-        let command_context = self.command_context();
-        if let Some(action) = self.command_palette.show(ctx, &command_context) {
-            self.execute_command(action, ctx);
+        // A dialog or native close can arrive after the palette was opened.
+        // Do not let its explicit Enter/Escape routing run behind the dialog.
+        if self.confirm_action.is_some()
+            || !self.recovery.is_empty()
+            || self.external_open_failure.is_some()
+            || self.file_picker.is_some()
+            || ctx.input(|input| input.viewport().close_requested())
+        {
+            self.command_palette.close();
+        } else {
+            let command_context = self.command_context();
+            if let Some(action) = self.command_palette.show(ctx, &command_context) {
+                self.execute_command(action, ctx);
+            }
         }
         self.find_window(ctx);
         self.persist_shelf_lists();
@@ -5361,6 +5370,123 @@ mod save_shortcut_ui_tests {
             "Ctrl+Shift+P must open the command palette"
         );
         assert!(!node_search);
+    }
+
+    #[test]
+    fn native_close_confirmation_takes_keys_away_from_open_command_palette() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = (0..64)
+            .find_map(|attempt| {
+                let path = std::env::temp_dir().join(format!(
+                    "nodes-command-palette-close-{}-{nonce}-{attempt}",
+                    std::process::id()
+                ));
+                match std::fs::create_dir(&path) {
+                    Ok(()) => Some(Scratch(path)),
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => None,
+                    Err(err) => panic!("create test directory: {err}"),
+                }
+            })
+            .expect("reserve an exclusive test directory");
+        assert!(root.0.is_dir());
+        let path = root.0.join("close.morph");
+        persistence::save(&path, &Project::new("閉じる確認", Graph::default())).unwrap();
+        let original = std::fs::read(&path).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(path.clone()), Some(root.0.join("unused.png")));
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut NodesApp, events, close| {
+            let mut input = egui::RawInput {
+                focused: true,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400., 800.),
+                )),
+                events,
+                ..Default::default()
+            };
+            if close {
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .events
+                    .push(egui::ViewportEvent::Close);
+            }
+            ctx.run(input, |ctx| eframe::App::update(app, ctx, &mut frame))
+        };
+        let key = |key, pressed, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        let command = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        let plain = egui::Modifiers::NONE;
+        let has_cancel_close = |output: &egui::FullOutput| {
+            output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|viewport| {
+                    viewport
+                        .commands
+                        .iter()
+                        .any(|command| matches!(command, egui::ViewportCommand::CancelClose))
+                })
+        };
+
+        run(&mut app, vec![], false);
+        run(&mut app, vec![key(egui::Key::P, true, command)], false);
+        run(&mut app, vec![key(egui::Key::P, false, command)], false);
+        assert!(app.command_palette.open);
+        app.project.graph.add(NodeKind::Add, [100., 100.]).unwrap();
+        app.dirty = true;
+        app.last_autosave = Instant::now();
+        let edited = app.project.graph.clone();
+
+        let close = run(&mut app, vec![], true);
+        assert!(has_cancel_close(&close));
+        assert!(matches!(
+            app.confirm_action.as_ref(),
+            Some(PendingAction::Exit)
+        ));
+        run(&mut app, vec![], false); // Let egui register the confirmation as the top modal.
+        run(&mut app, vec![key(egui::Key::Enter, true, plain)], false);
+        assert!(
+            matches!(app.confirm_action.as_ref(), Some(PendingAction::Exit)),
+            "Enter must not execute the palette's default New command behind Exit"
+        );
+        assert!(!app.command_palette.open);
+        run(&mut app, vec![key(egui::Key::Enter, false, plain)], false);
+        run(&mut app, vec![key(egui::Key::Escape, true, plain)], false);
+        assert!(
+            app.confirm_action.is_none(),
+            "Escape belongs to the confirmation"
+        );
+        run(&mut app, vec![key(egui::Key::Escape, false, plain)], false);
+
+        let simultaneous = run(&mut app, vec![key(egui::Key::P, true, command)], true);
+        assert!(has_cancel_close(&simultaneous));
+        assert!(matches!(
+            app.confirm_action.as_ref(),
+            Some(PendingAction::Exit)
+        ));
+        assert!(!app.command_palette.open);
+        assert_eq!(app.project.graph, edited);
+        assert!(app.dirty);
+        assert_eq!(std::fs::read(path).unwrap(), original);
     }
 
     #[test]

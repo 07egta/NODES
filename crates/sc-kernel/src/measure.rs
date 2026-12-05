@@ -209,16 +209,9 @@ pub fn measure_mass(b: &Body) -> Result<MassMeasure> {
 /// in the browser). With `topology`, also the coarse unrefined mesh the topology counts take,
 /// made alongside them.
 fn mass(b: &Body, topology: bool) -> Result<(MassMeasure, Option<Mesh>)> {
-    let size = b.size();
-    if let Some(local) = separated_mass_scale(b, size)
-        && let Ok(measured) = mass_at_size(b, topology, local, true)
-    {
-        return Ok(measured);
-    }
-    let (mut measured, mesh) = mass_at_size(b, topology, size, false)?;
-    // Keep the legacy mesh measurement and its failure modes as the baseline.
-    // A strict raw prism proof can replace the volume only; centroid, area and
-    // topology still come from the same legacy measurement as before.
+    let (mut measured, mesh) = uncertified_mass(b, topology)?;
+    // Replace the signed volume only after the existing mass path succeeds.
+    // Area, centroid and topology continue to use the same tessellation.
     if measured.volume.is_finite()
         && measured.volume > 0.
         && let Some(volume) = exact_volume::certified_volume(b)
@@ -226,6 +219,29 @@ fn mass(b: &Body, topology: bool) -> Result<(MassMeasure, Option<Mesh>)> {
         measured.volume = volume;
     }
     Ok((measured, mesh))
+}
+
+/// Signed enclosed volume without estimating area or centroid when a native
+/// proof already encloses the integral. Shapes outside the proof use the
+/// legacy measurement; triangle meshes keep the same signed result.
+pub fn measure_volume(b: &Body) -> Result<f64> {
+    if b.triangle_mesh().is_some() {
+        return Ok(measure_mass(b)?.volume);
+    }
+    if let Some(volume) = exact_volume::certified_volume(b) {
+        return Ok(volume);
+    }
+    Ok(uncertified_mass(b, false)?.0.volume)
+}
+
+fn uncertified_mass(b: &Body, topology: bool) -> Result<(MassMeasure, Option<Mesh>)> {
+    let size = b.size();
+    if let Some(local) = separated_mass_scale(b, size)
+        && let Ok(measured) = mass_at_size(b, topology, local, true)
+    {
+        return Ok(measured);
+    }
+    mass_at_size(b, topology, size, false)
 }
 
 /// For a compact shell, the gap to another shell is not a feature size.

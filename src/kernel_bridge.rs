@@ -196,8 +196,8 @@ impl BrepValue {
         if !self.closed {
             return None;
         }
-        match sk::guard("体積", || sk::measure_mass(&self.body)) {
-            Ok(m) if m.volume.is_finite() => Some(m.volume.abs()),
+        match sk::guard("体積", || sk::measure_volume(&self.body)) {
+            Ok(volume) if volume.is_finite() => Some(volume.abs()),
             _ => {
                 let volume = mesh_volume(&self.preview).abs();
                 volume.is_finite().then_some(volume)
