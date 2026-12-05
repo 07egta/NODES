@@ -843,3 +843,7 @@
 
 - **[円盤の相互トリム修正 #817](https://github.com/07egta/NODES/pull/817)** を提出。現行Linux配布版 `d5666e7` で半径5 mmの円盤同士を勾配2⁻²¹で交差させると、成功扱いなのに両方とも面積約78.532 mm²のまま。原点から移動した4条件でも確認し、原点と最大移動では保存・再読込後も再現。原点の勾配2⁻¹⁰では正しく半分になることを対照で確認した。
 - 修正案は、境界頂点の位置だけで交差を証明できる平面同士に限り、浅すぎて切れないときに日本語で知らせる。候補 `466c8d4` の[CI](https://github.com/07egta/NODES/actions/runs/47498684884) は実行中、main未統合。離れた原点でそれより大きい角度でも切断に失敗する別のケースは、この修正の対象外。
+
+### 17:25 時点の検証（12/5 JST）
+
+- **[3MF読み込み修正 #815](https://github.com/07egta/NODES/pull/815) をmainに統合。** [統合コミット `3bb7e29`](https://github.com/07egta/NODES/commit/3bb7e293647e298724041726ae5e49d35111dfc4) と[候補CI](https://github.com/07egta/NODES/actions/runs/47494670029) は同じソースツリー。任意のCoreメタデータを許可しつつ取り込まず、頂点・面・変換・向きは従来のまま。Linux 2,040件、Windows 2,036件成功・失敗0・無視23。両OSで3MF回帰を確認。[Windows試用版](https://github.com/07egta/NODES/actions/runs/47494670029/artifacts/15924315006) のSHA-256、ビルドのコミット、1,026ファイルのCRC、x64実行形式を確認した。Windows実機GUIは未検証。
