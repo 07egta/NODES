@@ -114,3 +114,31 @@ fn a_result_with_an_edge_that_does_not_evaluate_is_refused() {
     assert!(!crate::boolean_record::edges_evaluate(&solid(1.0)));
     assert!(crate::boolean_record::edges_evaluate(&solid(0.0)));
 }
+
+#[test]
+fn oblique_plane_intersection_survives_large_world_offsets() {
+    use truck_modeling::{MetricSpace, Vector3};
+    let direction = Vector3::new(1.0, 1.0, 0.0);
+    let mut seed = 259_u64;
+    for shift in [0.0, 1e6, 1e9] {
+        let o = Point3::new(shift, -shift, shift);
+        for _ in 0..64 {
+            let a = Plane::new(o, o + direction, o + Vector3::new(0.0, 0.0, 1.0));
+            let b = Plane::new(o, o + direction, o + Vector3::new(1.0, -1.0, 0.0));
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let t = ((seed >> 32) % 128) as f64 / 16.0;
+            let expected = o + direction * t;
+            let offset = Vector3::new(0.125, -0.125, 0.25);
+            let guide = PolylineCurve(vec![expected + offset, expected + direction + offset]);
+            let curve = IntersectionCurveWithParameters::try_new(a, b, guide, 0.01)
+                .expect("transverse plane intersection");
+            for (parameter, want) in [(0.0, expected), (1.0, expected + direction)] {
+                let (point, uv0, uv1) = curve.search_triple(parameter).expect("projected endpoint");
+                assert!(point.distance(want) <= 2e-6, "shift {shift}: {point:?} != {want:?}");
+                use truck_modeling::ParametricSurface;
+                assert!(point.distance(curve.surface0().subs(uv0.x, uv0.y)) <= 2e-6);
+                assert!(point.distance(curve.surface1().subs(uv1.x, uv1.y)) <= 2e-6);
+            }
+        }
+    }
+}
