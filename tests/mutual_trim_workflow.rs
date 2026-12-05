@@ -228,24 +228,27 @@ fn unresolved_crossing_never_succeeds_as_two_untrimmed_sheets() {
 
 #[test]
 fn curved_planar_boundary_cannot_hide_a_native_shallow_crossing() {
-    use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
+    use nodes::curve_geometry::CurveGeometry;
+    use nodes::model::Curve;
+    use solidcraft_geom::Vec3;
 
-    let disk = |plane: &Plane| {
-        let body = solidcraft_kernel::patch_region(
-            plane,
-            &Region2 {
-                outer: Loop2::circle(Vec2::ZERO, 5.),
-                holes: vec![],
-            },
-        )
-        .unwrap();
-        BrepValue::new(body, &|| false).unwrap()
+    // Use the same rational circle wires as the actual circle node. The Arc
+    // sketch constructor is a separate path and can fail to attach a plane.
+    let disk = |center, normal| {
+        let geometry = CurveGeometry::circle(center, normal, 5.).unwrap();
+        let curve = Curve {
+            points: geometry.preview(96, &|| false).unwrap(),
+            closed: geometry.closed().unwrap(),
+            geometry: Some(geometry),
+        };
+        nodes::kernel_ops::planar_patch(&curve, &|| false).unwrap()
     };
     let slope = 2_f64.powi(-21);
     let along = Vec3::new((1. - slope * slope).sqrt(), 0., slope);
     for origin in [Vec3::ZERO, Vec3::new(65_536., -32_768., 16_384.)] {
-        let a = disk(&Plane::new(origin, Vec3::X, Vec3::Y).unwrap());
-        let b = disk(&Plane::new(origin, along, Vec3::Y).unwrap());
+        let center = [origin.x, origin.y, origin.z];
+        let a = disk(center, [0., 0., 1.]);
+        let b = disk(center, [-slope, 0., along.x]);
         let p = origin + Vec3::X * 2.;
         let q = origin + along * 2.;
         let error = nodes::kernel_ops::mutual_trim_sheets(
