@@ -147,8 +147,11 @@ pub(crate) fn audit_topology(
         .checked_mul(3)
         .ok_or("面の頂点数が大きすぎます。")?;
     let mut r = Audit::default();
-    let mut edges: HashMap<Edge, AuditEdge> = HashMap::new();
-    let mut faces = HashSet::new();
+    // A closed indexed mesh has about 3/2 edges per face. Pre-sizing avoids
+    // repeated rehashing for the common case; open or non-manifold input may
+    // still grow once. Capacity does not affect any audit result.
+    let mut edges: HashMap<Edge, AuditEdge> = HashMap::with_capacity(corner_count / 2);
+    let mut faces = HashSet::with_capacity(triangles.len());
     let mut used = vec![false; vertex_count];
     for (f, t) in triangles.iter().enumerate() {
         tick(f, stop)?;
