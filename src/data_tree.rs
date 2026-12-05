@@ -512,7 +512,10 @@ fn branch_matches_with_topology<'a>(
     if let Some(tree) = master {
         let extra = count - tree.branches.len();
         if extra > 0 {
-            let (last, _) = tree.branches.last_key_value().ok_or("出力パスがありません。")?;
+            let (last, _) = tree
+                .branches
+                .last_key_value()
+                .ok_or("出力パスがありません。")?;
             let last_index = u64::from(*last.last().ok_or("出力パスがありません。")?);
             if last_index + extra as u64 > i32::MAX as u64 {
                 return Err("出力パスの番号が範囲外です。".into());
@@ -969,15 +972,19 @@ mod tree_compatibility_tests {
         };
         let inputs = [a, b];
         let legacy = match_reference(&inputs, MatchMode::Longest, &|| false).unwrap();
-        assert_eq!(legacy[0].branches.keys().cloned().collect::<Vec<_>>(),
-            vec![vec![0, 0], vec![0, 1], vec![0, 2]]);
-        let aligned =
-            match_reference_gh1_items(&inputs, MatchMode::Longest, &|| false).unwrap();
-        assert_eq!(aligned[0].branches, BTreeMap::from([
-            (vec![0, 1, 0], values(&[1.])),
-            (vec![0, 1, 1], values(&[2.])),
-            (vec![0, 1, 2], values(&[3.])),
-        ]));
+        assert_eq!(
+            legacy[0].branches.keys().cloned().collect::<Vec<_>>(),
+            vec![vec![0, 0], vec![0, 1], vec![0, 2]]
+        );
+        let aligned = match_reference_gh1_items(&inputs, MatchMode::Longest, &|| false).unwrap();
+        assert_eq!(
+            aligned[0].branches,
+            BTreeMap::from([
+                (vec![0, 1, 0], values(&[1.])),
+                (vec![0, 1, 1], values(&[2.])),
+                (vec![0, 1, 2], values(&[3.])),
+            ])
+        );
         assert!(aligned[1].branches.values().all(|v| v == &values(&[10.])));
     }
 
@@ -1002,13 +1009,17 @@ mod tree_compatibility_tests {
             ]
             .into(),
         };
-        assert_eq!(flatten_to(&tree, &[4, 9]).unwrap().branches,
-            BTreeMap::from([(vec![4, 9], values(&[1., 2., 3.]))]));
+        assert_eq!(
+            flatten_to(&tree, &[4, 9]).unwrap().branches,
+            BTreeMap::from([(vec![4, 9], values(&[1., 2., 3.]))])
+        );
         assert_eq!(flatten(&tree).unwrap(), flatten_to(&tree, &[0]).unwrap());
         assert!(flatten_to(&tree, &[]).is_err());
         assert!(flatten_to(&tree, &[u32::MAX]).is_err());
-        assert_eq!(flatten_to(&Tree::default(), &[5]).unwrap().branches,
-            BTreeMap::from([(vec![5], vec![])]));
+        assert_eq!(
+            flatten_to(&Tree::default(), &[5]).unwrap().branches,
+            BTreeMap::from([(vec![5], vec![])])
+        );
     }
 
     // Exhaustive small-list oracle, independent of ItemMatches' index arithmetic.
@@ -1018,9 +1029,19 @@ mod tree_compatibility_tests {
             for b in 0..=4usize {
                 for c in 0..=4usize {
                     let lengths = [a, b, c];
-                    let inputs: Vec<Tree> = lengths.iter().enumerate().map(|(port, &n)| Tree {
-                        branches: [(vec![7], (0..n).map(|i| Value::Number((100 * port + i) as f64)).collect())].into(),
-                    }).collect();
+                    let inputs: Vec<Tree> = lengths
+                        .iter()
+                        .enumerate()
+                        .map(|(port, &n)| Tree {
+                            branches: [(
+                                vec![7],
+                                (0..n)
+                                    .map(|i| Value::Number((100 * port + i) as f64))
+                                    .collect(),
+                            )]
+                            .into(),
+                        })
+                        .collect();
                     for mode in [MatchMode::Shortest, MatchMode::Longest, MatchMode::Cross] {
                         let mut expected = [Vec::new(), Vec::new(), Vec::new()];
                         let mut emit = |indices: [usize; 3]| {
@@ -1080,13 +1101,19 @@ mod tree_compatibility_tests {
     #[ignore = "manual timing; run in release mode"]
     fn reference_stream_benchmark() {
         let a = Tree {
-            branches: [(vec![0], (0..128).map(|i| Value::Number(f64::from(i))).collect())].into(),
+            branches: [(
+                vec![0],
+                (0..128).map(|i| Value::Number(f64::from(i))).collect(),
+            )]
+            .into(),
         };
         let b = a.clone();
         let inputs = [a, b];
         let start = std::time::Instant::now();
         for _ in 0..25 {
-            let output = match_reference(std::hint::black_box(&inputs), MatchMode::Cross, &|| false).unwrap();
+            let output =
+                match_reference(std::hint::black_box(&inputs), MatchMode::Cross, &|| false)
+                    .unwrap();
             assert_eq!(output[0].item_count(), 128 * 128);
             std::hint::black_box(output);
         }
