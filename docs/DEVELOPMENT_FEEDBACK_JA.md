@@ -784,3 +784,7 @@
 ### 08:10 時点の検証（12/5 JST）
 
 - **[試験版配線エディタの終了確認 #786](https://github.com/07egta/NODES/pull/786) をmainへ統合。** 未保存の配線がある状態で閉じる操作は確認を出す。保存コピーに失敗した場合は編集を残し、配線の切断を確定しようとした同じ操作フレームで閉じる要求が届いた場合も検証した。[候補CI](https://github.com/07egta/NODES/actions/runs/47435997836) のLinux 2,026件・Windows 2,022件が成功、失敗0。統合コミット `399110e` と候補のソースツリーは一致。[同じソースのWindows試用版](https://github.com/07egta/NODES/actions/runs/47435997836/artifacts/15896999787) の1,026ファイルを照合。通常のキャンバスの編集機能とは別で、実機GUIとIMEは未検証。
+
+### 09:20 時点の検証（12/5 JST）
+
+- **[曲線長テストの一時フォルダー競合修正 #799](https://github.com/07egta/NODES/pull/799) をmainへ統合。** Windows CI が計算前に同名のフォルダーで失敗することがあった。並行して同じ時刻で作成しても試験先を分け、既存ファイルを保つ回帰テストを追加した。曲線計算や許容誤差は未変更。[候補CI](https://github.com/07egta/NODES/actions/runs/47444859056) と[統合コミット `53e5c9a`](https://github.com/07egta/NODES/commit/53e5c9a47afafa3349f781a8a8bd2937b0d7b7af) のソースツリーは同一。Linux 2,027件、Windows 2,023件成功、失敗0・無視23。[同一ソースのWindows ZIP](https://github.com/07egta/NODES/actions/runs/47444859056/artifacts/15903296126) はSHA-256、コミット、1,026ファイルのCRC、x64実行形式を確認。実機GUI、IMEは未検証。次はmainの統合後CIと、通常キャンバスで閉じる確認がコマンドパレットより優先されることを検証する。
