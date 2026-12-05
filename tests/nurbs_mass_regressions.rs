@@ -528,6 +528,24 @@ mod planar_area_validity {
     }
 
     #[test]
+    fn many_separated_circular_holes_stay_certified() {
+        let holes = (0..10)
+            .map(|i| {
+                let x = 20.0 + (i % 5) as f64 * 40.0;
+                let y = if i < 5 { 50.0 } else { 150.0 };
+                Loop2::circle(Vec2::new(x, y), 5.0).reversed()
+            })
+            .collect();
+        let region = Region2 {
+            outer: square(0., 0., 200., 200.),
+            holes,
+        };
+        let area = certified(&region).expect("ten separated holes");
+        let expected = 40_000.0 - 10.0 * std::f64::consts::PI * 25.0;
+        assert!((area - expected).abs() < 1e-9, "{area} != {expected}");
+    }
+
+    #[test]
     fn a_simple_triangle_is_certified() {
         let region = Region2 {
             outer: Loop2::polygon(&[Vec2::new(0., 0.), Vec2::new(100., 0.), Vec2::new(0., 100.)]),

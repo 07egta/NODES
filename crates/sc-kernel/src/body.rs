@@ -89,6 +89,8 @@ const PLANAR_AREA_WORK: usize = 4_000_000;
 const PLANAR_AREA_MAX_EDGES: usize = 200_000;
 const PLANAR_AREA_MAX_LOOPS: usize = 16_384;
 const PLANAR_AREA_MAX_SEGMENTS: usize = 400_000;
+/// Most polyline points one certified face may allocate for validity checks.
+const PLANAR_AREA_MAX_POINTS: usize = 400_000;
 
 /// The display mesh of a body that several placed copies show (see `Body::display_of`): the
 /// body, and its mesh for the first requested tolerance and angle once made.
@@ -683,10 +685,72 @@ fn point_in_polygon(poly: &[Vec2], p: Vec2, stop: &dyn Fn() -> bool) -> Option<b
     Some(inside)
 }
 
+/// Samples an arc finely enough that its chords stay within `tol` of it, within a fixed cap.
+fn arc_samples(radius: f64, sweep: f64, tol: f64) -> Option<usize> {
+    if !(radius.is_finite() && radius > 0.0 && sweep.is_finite() && sweep != 0.0) {
+        return None;
+    }
+    // `Loop2::polyline` never resolves an arc finer than a millionth of its radius. Decline
+    // when that floor would be coarser than the projection tolerance.
+    if radius * 1e-6 > tol {
+        return None;
+    }
+    let step = if tol < radius { 2.0 * (1.0 - tol / radius).clamp(-1.0, 1.0).acos() } else { std::f64::consts::TAU / 8.0 };
+    let raw = (sweep.abs() / step.max(1e-9)).ceil();
+    if !(raw.is_finite() && raw <= 4096.0) {
+        return None;
+    }
+    Some((raw as usize).max(2))
+}
+
+/// A bounded validity outline: one point at each segment start, with arcs sampled within `tol`.
+/// The point budget is checked before allocation; cancellation is checked during sampling.
+fn validity_polyline(loop_: &solidcraft_geom::Loop2, tol: f64, points: &mut usize, stop: &dyn Fn() -> bool) -> Option<Vec<Vec2>> {
+    let mut needed = 0usize;
+    for (k, seg) in loop_.segs.iter().enumerate() {
+        if k % 256 == 0 && stop() {
+            return None;
+        }
+        let count = match *seg {
+            solidcraft_geom::Seg2::Line { .. } => 1,
+            solidcraft_geom::Seg2::Arc { radius, sweep, .. } => arc_samples(radius, sweep, tol)?,
+            _ => return None,
+        };
+        needed = needed.checked_add(count)?;
+        if needed > PLANAR_AREA_MAX_POINTS {
+            return None;
+        }
+    }
+    *points = (*points).checked_add(needed)?;
+    if *points > PLANAR_AREA_MAX_POINTS {
+        return None;
+    }
+    let mut out = Vec::with_capacity(needed);
+    for (k, seg) in loop_.segs.iter().enumerate() {
+        if k % 256 == 0 && stop() {
+            return None;
+        }
+        match *seg {
+            solidcraft_geom::Seg2::Line { a, .. } => out.push(a),
+            solidcraft_geom::Seg2::Arc { radius, sweep, .. } => {
+                let n = arc_samples(radius, sweep, tol)?;
+                for i in 0..n {
+                    if i % 256 == 0 && stop() {
+                        return None;
+                    }
+                    out.push(seg.point_at(i as f64 / n as f64));
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
 /// The area of one face's projected loops, or `None` unless they are one simple outer loop
 /// with disjoint, correctly wound holes. Distances at or below `2 * tol` count as touching,
-/// so an uncertain or self-intersecting outline keeps the caller's measured area. `work` bounds
-/// every segment and containment comparison; `stop` is checked inside the validation loops.
+/// so an uncertain or self-intersecting outline keeps the caller's measured area. `work` and
+/// `PLANAR_AREA_MAX_POINTS` bound the validity walk; `stop` cancels it at each stage.
 fn certified_loop_area(loops: &[solidcraft_geom::Loop2], areas: &[f64], tol: f64, work: &mut usize, stop: &dyn Fn() -> bool) -> Option<f64> {
     if loops.is_empty() || loops.len() != areas.len() || stop() {
         return None;
@@ -702,19 +766,37 @@ fn certified_loop_area(loops: &[solidcraft_geom::Loop2], areas: &[f64], tol: f64
         return None;
     }
     let guard = (tol * 2.0).max(1e-9);
-    let polys: Vec<Vec<Vec2>> = loops.iter().map(|l| l.polyline(tol).into_vec()).collect();
-    if polys.iter().any(|p| p.len() < 3 || p.iter().any(|q| !q.is_finite())) {
-        return None;
-    }
-
-    // Each wire must be simple: no zero-length, folded-back or crossing segment.
-    for poly in &polys {
+    let mut points = 0usize;
+    let mut polys = Vec::with_capacity(loops.len());
+    for loop_ in loops {
         if stop() {
             return None;
         }
+        let poly = validity_polyline(loop_, tol, &mut points, stop)?;
+        if poly.len() < 3 || poly.iter().any(|q| !q.is_finite()) {
+            return None;
+        }
+        polys.push(poly);
+    }
+
+    struct SweepSeg {
+        loop_index: usize,
+        seg_index: usize,
+        a: Vec2,
+        b: Vec2,
+        min_x: f64,
+        max_x: f64,
+        min_y: f64,
+        max_y: f64,
+    }
+    let mut segments = Vec::with_capacity(points);
+    for (loop_index, poly) in polys.iter().enumerate() {
         let n = poly.len();
         for i in 0..n {
-            if stop() || !spend_work(work, 1) {
+            if i % 256 == 0 && stop() {
+                return None;
+            }
+            if !spend_work(work, 1) {
                 return None;
             }
             let a = poly[i];
@@ -732,20 +814,67 @@ fn certified_loop_area(loops: &[solidcraft_geom::Loop2], areas: &[f64], tol: f64
             if point_segment_distance(previous, a, b) <= guard || point_segment_distance(b, previous, a) <= guard {
                 return None;
             }
-            for j in (i + 2)..n {
-                if i == 0 && j == n - 1 {
+            segments.push(SweepSeg {
+                loop_index,
+                seg_index: i,
+                a,
+                b,
+                min_x: a.x.min(b.x),
+                max_x: a.x.max(b.x),
+                min_y: a.y.min(b.y),
+                max_y: a.y.max(b.y),
+            });
+        }
+    }
+    let bounds: Vec<(Vec2, Vec2)> = polys
+        .iter()
+        .map(|poly| {
+            let mut min = poly[0];
+            let mut max = poly[0];
+            for q in &poly[1..] {
+                min.x = min.x.min(q.x);
+                min.y = min.y.min(q.y);
+                max.x = max.x.max(q.x);
+                max.y = max.y.max(q.y);
+            }
+            (min, max)
+        })
+        .collect();
+
+    // Sweep by x: only segments whose expanded boxes can meet are compared. This keeps dense
+    // arcs and many separated holes linear in practice instead of comparing every pair.
+    segments.sort_by(|a, b| a.min_x.total_cmp(&b.min_x));
+    let mut active: Vec<usize> = Vec::new();
+    for (i, s) in segments.iter().enumerate() {
+        if stop() {
+            return None;
+        }
+        if !spend_work(work, active.len()) {
+            return None;
+        }
+        active.retain(|&j| segments[j].max_x + guard >= s.min_x);
+        for &j in &active {
+            let t = &segments[j];
+            if s.loop_index == t.loop_index {
+                let n = polys[s.loop_index].len();
+                if (s.seg_index + 1) % n == t.seg_index || (t.seg_index + 1) % n == s.seg_index {
                     continue;
                 }
-                if stop() || !spend_work(work, 1) {
-                    return None;
-                }
-                let c = poly[j];
-                let d = poly[(j + 1) % n];
-                if segment_distance(a, b, c, d) <= guard {
-                    return None;
-                }
+            }
+            if s.min_y > t.max_y + guard || t.min_y > s.max_y + guard {
+                continue;
+            }
+            if s.min_x > t.max_x + guard || t.min_x > s.max_x + guard {
+                continue;
+            }
+            if stop() || !spend_work(work, 1) {
+                return None;
+            }
+            if segment_distance(s.a, s.b, t.a, t.b) <= guard {
+                return None;
             }
         }
+        active.push(i);
     }
 
     // Exactly one loop must be outermost, and every other loop must lie directly inside it
@@ -760,35 +889,26 @@ fn certified_loop_area(loops: &[solidcraft_geom::Loop2], areas: &[f64], tol: f64
             if stop() {
                 return None;
             }
-            let (pi, pj) = (&polys[i], &polys[j]);
-            for k in 0..pi.len() {
-                if stop() {
+            let (bi_min, bi_max) = bounds[i];
+            let (bj_min, bj_max) = bounds[j];
+            let near = |p: Vec2, min: Vec2, max: Vec2| p.x >= min.x - guard && p.x <= max.x + guard && p.y >= min.y - guard && p.y <= max.y + guard;
+            let sample_i = polys[i][0];
+            let sample_j = polys[j][0];
+            if near(sample_i, bj_min, bj_max) {
+                if stop() || !spend_work(work, polys[j].len()) {
                     return None;
                 }
-                let a = pi[k];
-                let b = pi[(k + 1) % pi.len()];
-                for l in 0..pj.len() {
-                    if stop() || !spend_work(work, 1) {
-                        return None;
-                    }
-                    let c = pj[l];
-                    let d = pj[(l + 1) % pj.len()];
-                    if segment_distance(a, b, c, d) <= guard {
-                        return None;
-                    }
+                if point_in_polygon(&polys[j], sample_i, stop)? {
+                    containers[i] = containers[i].saturating_add(1);
                 }
             }
-            if stop() || !spend_work(work, pj.len()) {
-                return None;
-            }
-            if point_in_polygon(pj, pi[0], stop)? {
-                containers[i] = containers[i].saturating_add(1);
-            }
-            if stop() || !spend_work(work, pi.len()) {
-                return None;
-            }
-            if point_in_polygon(pi, pj[0], stop)? {
-                containers[j] = containers[j].saturating_add(1);
+            if near(sample_j, bi_min, bi_max) {
+                if stop() || !spend_work(work, polys[i].len()) {
+                    return None;
+                }
+                if point_in_polygon(&polys[i], sample_j, stop)? {
+                    containers[j] = containers[j].saturating_add(1);
+                }
             }
         }
     }
@@ -1914,6 +2034,21 @@ impl Body {
             return None;
         }
         guard("certified planar area", || {
+            // Reject a curved face before projecting or validating any other face: a body that
+            // cannot be certified should not pay for the planar work first.
+            let mut face_count = 0usize;
+            for face in self.solid.face_iter() {
+                if stop() {
+                    return Ok(None);
+                }
+                if !matches!(face.surface(), mt::Surface::Plane(_)) {
+                    return Ok(None);
+                }
+                face_count += 1;
+            }
+            if face_count == 0 {
+                return Ok(None);
+            }
             let mut work = PLANAR_AREA_WORK;
             let (mut edges, mut loop_count, mut segments) = (0usize, 0usize, 0usize);
             let size = self.size();

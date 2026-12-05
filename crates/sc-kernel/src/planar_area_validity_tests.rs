@@ -1,8 +1,10 @@
 //! The analytic planar area path must decline malformed or imported face topology instead of
 //! borrowing the first wire as the outer loop and subtracting every other loop as a hole.
+#![allow(clippy::expect_used)]
 
-use super::Body;
-use solidcraft_geom::Vec3;
+use super::{Body, certified_loop_area};
+use solidcraft_geom::{Loop2, Vec2, Vec3};
+use std::cell::Cell;
 use truck_modeling as mt;
 
 fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[f64; 2]> {
@@ -80,4 +82,19 @@ fn a_closed_box_is_certified() {
     let b = crate::build::box_solid(Vec3::ZERO, Vec3::new(10., 20., 30.)).expect("box");
     let area = b.certified_planar_area(&|| false).expect("closed box");
     assert!((area - 2_200.0).abs() < 1e-9, "{area}");
+}
+
+#[test]
+fn cancellation_during_bounded_sampling_declines() {
+    let outer = Loop2::circle(Vec2::ZERO, 10.0);
+    let loops = [outer];
+    let areas = [loops[0].signed_area()];
+    let mut work = super::PLANAR_AREA_WORK;
+    let calls = Cell::new(0usize);
+    let stop = || {
+        calls.set(calls.get() + 1);
+        calls.get() > 2
+    };
+    assert_eq!(certified_loop_area(&loops, &areas, 1e-4, &mut work, &stop), None);
+    assert!(calls.get() > 2, "validity should have checked cancellation");
 }
