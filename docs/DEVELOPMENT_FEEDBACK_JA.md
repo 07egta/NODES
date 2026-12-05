@@ -829,3 +829,8 @@
 ### 16:33 時点の検証（12/5 JST）
 
 - **[離れた円柱の体積修正 #814](https://github.com/07egta/NODES/pull/814) をmainに統合。** [統合コミット `d5666e7`](https://github.com/07egta/NODES/commit/d5666e7c09ac0727244a83fe386387f0d8858343) と[候補CI](https://github.com/07egta/NODES/actions/runs/47489366822) は同一ソースツリー。Linux 2,037件・Windows 2,033件成功、失敗0・無視23。最新mainとのLinux配布版でも、離れた円柱ペアの4条件で誤差を約0.177 mm³から4×10⁻¹⁰ mm³未満に改善。全8条件で保存・再読込、閉鎖、面数を確認。近接・接触・重なりの合計体積は従来どおりで、Booleanの精度改善ではない。[Windows試用版](https://github.com/07egta/NODES/actions/runs/47489366822/artifacts/15921940919) はSHA-256、ビルドのコミット、1,026ファイルのCRC、x64実行形式を照合した。
+
+### 17:03 時点の検証（12/5 JST）
+
+- **[閉じたB-repの体積計算 #816](https://github.com/07egta/NODES/pull/816)** は、閉じた形状の体積を厳密な上下限で保証できる場合に限り、三角形分割を省く。[main `d5666e7`](https://github.com/07egta/NODES/actions/runs/47494606085/artifacts/15922446946) と[候補 `22b307c`](https://github.com/07egta/NODES/actions/runs/47494746195/artifacts/15922239530) のLinux配布版を、各24組・順序交互・単一CPU/Rayon 1で比較。離れた円柱2本の体積ノードは中央値130.9 ms → 5.0 ms、体積中心のグラフ全体は326.8 ms → 60.8 ms。重心・診断も含むグラフ全体は326.7 ms → 194.8 ms。後者では最初の重心計算が三角形分割を引き受けるため、重心ノード単体の時間は増えた。重なる形状の体積は従来経路のまま80.3 ms → 79.3 msで、Boolean演算自体の高速化ではない。
+- 両版の3条件で体積・形状プレビュー・重心・診断値が一致し、保存・再読込後も元ファイルと出力は不変。[候補CI](https://github.com/07egta/NODES/actions/runs/47494746195) はLinux 2,039件成功・失敗0・無視23。Windows検証中、main未統合。[3MFメタデータ修正 #815](https://github.com/07egta/NODES/pull/815) も最新候補のLinux 2,040件成功、Windows検証中。両PRはWindowsと現在のmainに対する検証がそろってから統合する。
