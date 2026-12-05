@@ -11,13 +11,15 @@ use std::{
 const PROJECT: &[u8] = include_bytes!("fixtures/wide-closed-cylinder-compound.morph");
 
 fn cli(subcommand: &str, paths: &[&Path]) -> Value {
-    let result = Command::new(env!("CARGO_BIN_EXE_nodes-cli"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_nodes-cli"));
+    command
         .env("RAYON_NUM_THREADS", "1")
         .arg(subcommand)
-        .args(paths)
-        .args(["--timeout-ms", "45000"])
-        .output()
-        .unwrap();
+        .args(paths);
+    if matches!(subcommand, "evaluate" | "apply") {
+        command.args(["--timeout-ms", "45000"]);
+    }
+    let result = command.output().unwrap();
     assert!(
         result.status.success(),
         "{subcommand}: {}",
