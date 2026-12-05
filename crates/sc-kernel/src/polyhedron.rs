@@ -304,7 +304,25 @@ fn shell_convex_opened(b: &Body, hs: Vec<(HalfSpace, Vec3, Vec<usize>)>, opened:
             }
         }
     }
-    let (cavity, on) = polyhedron(&inner)?;
+    let (cavity, on) = if require_openings {
+        // Keep the scale used by convex vertex classification local to the
+        // cavity, as for the opening witness above. The world-coordinate
+        // support magnitude otherwise grows when a tiny bevel is translated.
+        let anchor = hs[0].1;
+        let local_inner: Vec<_> = hs
+            .iter()
+            .zip(opened)
+            .map(|((h, center, _), &is_open)| {
+                let delta = if is_open { thickness + size * 0.05 } else { -thickness };
+                HalfSpace { n: h.n, d: h.n.dot(*center - anchor) + delta }
+            })
+            .collect();
+        let (local, on) = polyhedron(&local_inner)?;
+        let cavity = crate::ops::transform(&local, anchor, Vec3::ZERO, Vec3::Z, 0.)?;
+        (cavity, on)
+    } else {
+        polyhedron(&inner)?
+    };
     let groups: Vec<Vec<usize>> = hs.into_iter().map(|(.., under)| under).collect();
     let walls = cavity_history(&cavity, &on, &groups);
     let r = crate::ops::boolean(b, &cavity, crate::BoolOp::Cut)?.ok_or_else(|| KernelError::Failed("the shell removed everything".into()))?;
