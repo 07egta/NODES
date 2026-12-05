@@ -793,3 +793,7 @@
 
 - [統合後のmainのCI](https://github.com/07egta/NODES/actions/runs/47453808851) もLinux 2,027件、Windows 2,023件に合格、失敗0。[mainのWindows ZIP](https://github.com/07egta/NODES/actions/runs/47453808851/artifacts/15906810087) のSHA-256、コミット、1,026ファイルのCRC、x64実行形式を照合した。Linux同梱CLIでは、高い重み差を持つ曲線の長さが逆向きと再読込で同一となり、未対応の弧長の中点計算は保存済みファイルを上書きせず拒否された。
 - **原点に置いた円柱の体積を同じLinux配布版で再測定。** 半径5 mm・高さ10 mmでは解析値785.3981633974483 mm³に対し、785.3095405426548 mm³を表示。半径1 mm・高さ2 mm、半径2 mm・高さ4 mmも同方向のずれがあり、3件とも再読込前後の値は一致した。現行mainのベースラインのみ。[#752](https://github.com/07egta/NODES/pull/752) の原点近くの精度改善は、現行mainとの組み合わせで未検証。遠い位置の微小Booleanと接触・隙間の拒否が退行しないことを、同じ候補で検証する。
+
+### 10:40 時点の検証（12/5 JST）
+
+- **[閉じる確認のキー操作 #802](https://github.com/07egta/NODES/pull/802) をmainへ統合。** 通常の編集画面で作品に未保存の変更があるとき、コマンドパレットが前に出たままでも閉じる確認が優先される。表示済みのパレット、同じ操作フレームの Ctrl+Shift+P、元の作品ファイルが変わらないことをeguiテストで確認した。[候補CI](https://github.com/07egta/NODES/actions/runs/47456050882) と[統合コミット `3c6fd6c`](https://github.com/07egta/NODES/commit/3c6fd6cb7da294e9d334f7e76f23924d1ad5be79) は同じソースツリー。Linux 2,028件、Windows 2,024件成功、失敗0・無視23。[Windows試用版](https://github.com/07egta/NODES/actions/runs/47456050882/artifacts/15908500479) はSHA-256、コミット、1,026ファイルのCRC、x64実行形式を照合した。Windows実機とIMEは未検証。次は円柱体積改善の候補で現行mainとの組み合わせを検証する。
