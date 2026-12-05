@@ -890,3 +890,8 @@
 - [体積 #816](https://github.com/07egta/NODES/pull/816) を [main `ef1aafe`](https://github.com/07egta/NODES/commit/ef1aafed80bafff761bd5b985ef970dd330ba23c) に統合。署名済みmainの内容は検証した候補 `ea8fa74` と一致。[候補CI](https://github.com/07egta/NODES/actions/runs/47505502516) はLinux 2,044件・Windows 2,040件成功、失敗0、無視は両OSとも23件。[Windows x64試用版](https://github.com/07egta/NODES/actions/runs/47505502516/artifacts/15928730920) はSHA-256、ビルドコミット、1,026ファイルのCRCとx64実行形式を照合。Windows実機のGUI・IMEは未検証。
 - 離れた2本の円柱では体積ノードの中央値126.6 → 4.9 ms、全体305.1 → 58.9 ms。合体そのものの高速化ではない。接触を含む複合グラフでは合体ノードだけ中央値約8.2 ms長い例もあったが、合体までに絞った比較では明確な遅れを再現しなかった。閉じた形状のみで、厳密に証明できない形の従来の体積測定は残した。
 - [同一内容のmain CI](https://github.com/07egta/NODES/actions/runs/47510674034) が開始。複数面シェルは新mainと合わせた候補で改めて検証する。
+
+### 19:45 の追加検証（12/5 JST）
+
+- [GHX #821](https://github.com/07egta/NODES/pull/821) をドラフトに保存。出力数0と明記した部品のIDを配線元として誤認する不具合を現mainの実行版で再現した。既存の単独パラメータと明示された複数ポートの判定は変えず、切れた配線だけを未解決として扱う修正と回帰テストを追加。[候補CI](https://github.com/07egta/NODES/actions/runs/47510852278) 実行中、未統合。
+- [複数面シェル #818](https://github.com/07egta/NODES/pull/818) の[旧ベースLinux候補](https://github.com/07egta/NODES/actions/runs/47507171381/artifacts/15927423458) で、100 × 100 × 50 mmの形状も追加確認。遠い座標で厚み0.049 / 0.0495 mmの2条件は、以前は消えていた内側の小さな面取りが残り、体積が解析値とそれぞれ約0.000000045 mm³以内で一致した。極薄の開口で拒否する条件も維持。旧ベースの証拠なので、新mainとの組み合わせ、Windows実機、印刷は未検証。
