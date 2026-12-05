@@ -11,7 +11,12 @@ fn reflected_axial_carriers_keep_outward_winding_and_history() {
     let base = Vec3::new(3., -2., 1.);
     let old = prior(base, Vec3::Z, 2.5, 7.);
     let new = cylinder(base, Vec3::Z, 2.5, 7.).unwrap();
-    let matrix = [[0., 0., 1., 0.], [0., 1., 0., 0.], [1., 0., 0., 0.], [11., 13., 17., 1.]];
+    let matrix = [
+        [0., 0., 1., 0.],
+        [0., 1., 0., 0.],
+        [1., 0., 0., 0.],
+        [11., 13., 17., 1.],
+    ];
     let center = Vec3::new(15.5, 11., 20.);
     let expected = 43.75 * std::f64::consts::PI;
     let mut face_sources = Vec::new();
@@ -27,9 +32,17 @@ fn reflected_axial_carriers_keep_outward_winding_and_history() {
             })
             .collect::<Vec<_>>();
         if is_new {
-            assert_eq!(cap_arcs, vec![5; 4], "the tested cylinder must use the new carrier");
+            assert_eq!(
+                cap_arcs,
+                vec![5; 4],
+                "the tested cylinder must use the new carrier"
+            );
         } else {
-            assert_ne!(cap_arcs, vec![5; 4], "the old constructor must be a different carrier");
+            assert_ne!(
+                cap_arcs,
+                vec![5; 4],
+                "the old constructor must be a different carrier"
+            );
         }
 
         let placed = transform_matrix(input, matrix).unwrap();
@@ -41,7 +54,10 @@ fn reflected_axial_carriers_keep_outward_winding_and_history() {
         let opened = reopen(&placed);
         assert_eq!(opened.face_sources(), placed.face_sources());
         assert_eq!(opened.history(), placed.history());
-        assert_eq!(opened.inspection_topology().unwrap(), placed.inspection_topology().unwrap());
+        assert_eq!(
+            opened.inspection_topology().unwrap(),
+            placed.inspection_topology().unwrap()
+        );
         for body in [&placed, &opened] {
             let mesh = body.tessellate(0.005).unwrap();
             assert!(!mesh.triangles.is_empty());
@@ -54,7 +70,10 @@ fn reflected_axial_carriers_keep_outward_winding_and_history() {
                 })
                 .sum();
             assert!(signed > 0., "outward winding: {signed}");
-            assert!((signed - expected).abs() < expected * 0.01, "{signed} vs {expected}");
+            assert!(
+                (signed - expected).abs() < expected * 0.01,
+                "{signed} vs {expected}"
+            );
         }
     }
     assert_eq!(face_sources[0], face_sources[1]);
