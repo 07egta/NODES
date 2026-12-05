@@ -76,8 +76,14 @@ fn shifted_round_prisms_remain_precise_at_rounding_sensitive_offsets() {
             (a + b - total).abs() < 3e-8,
             "{left}, {right}: {a}, {b}, {total}"
         );
-        assert!((a - analytic / 2.).abs() < 3e-8, "{left}, {right}: left {a}");
-        assert!((b - analytic / 2.).abs() < 3e-8, "{left}, {right}: right {b}");
+        assert!(
+            (a - analytic / 2.).abs() < 3e-8,
+            "{left}, {right}: left {a}"
+        );
+        assert!(
+            (b - analytic / 2.).abs() < 3e-8,
+            "{left}, {right}: right {b}"
+        );
         assert!((total - analytic).abs() < 3e-8, "{left}, {right}: {total}");
         cli("apply", &[&src, &edits, &saved]);
         assert_eq!(
