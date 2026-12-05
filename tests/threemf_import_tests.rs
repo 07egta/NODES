@@ -430,7 +430,8 @@ mod threemf_triangle_sets {
 
     #[test]
     fn optional_metadata_and_triangle_sets_keep_both_placed_meshes() {
-        const GROUP: &str = r#"<metadatagroup><metadata name="Title">Shape</metadata></metadatagroup>"#;
+        const GROUP: &str =
+            r#"<metadatagroup><metadata name="Title">Shape</metadata></metadatagroup>"#;
         let one = model("t", TRI, "", SELECTION);
         let mirror = r#"<item objectid="1" transform="-1 0 0 0 1 0 0 0 1 12 2 1"/>"#;
         assert!(one.contains(mirror));
@@ -566,10 +567,7 @@ mod threemf_core_metadata_regressions {
             ("", repeated.as_str()),
             ("<metadatagroup/>", ""),
             ("", "<metadatagroup><metadata/></metadatagroup>"),
-            (
-                "",
-                "<metadatagroup><metadata name=\" \"/></metadatagroup>",
-            ),
+            ("", "<metadatagroup><metadata name=\" \"/></metadatagroup>"),
             ("", "<metadatagroup><vendor:metadata/></metadatagroup>"),
             ("", "<metadatagroup><mesh/></metadatagroup>"),
             (
