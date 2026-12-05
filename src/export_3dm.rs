@@ -826,6 +826,20 @@ mod tests {
         .expect_err("entity cap refuses");
         assert!(error.contains("形状が多すぎます"));
         assert!(!path.exists(), "a budget rejection must not create a file");
+
+        let path = directory.file("too-large.3dm");
+        let error = write_scene_with_budget(
+            &path,
+            &[],
+            &[box_brep()],
+            SceneBudget {
+                max_bytes: 1,
+                ..SceneBudget::default()
+            },
+        )
+        .expect_err("finished byte cap refuses");
+        assert!(error.contains("書き出したファイルが大きすぎます"));
+        assert!(!path.exists(), "an oversized archive must not be published");
     }
 
     #[test]
