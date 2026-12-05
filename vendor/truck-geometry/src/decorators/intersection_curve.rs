@@ -13,6 +13,17 @@ pub fn double_projection<S>(
 where
     S: ParametricSurface3D + SearchNearestParameter<D2, Point = Point3>,
 {
+    // The section-plane normal is a direction, not a distance. Scaling its
+    // row by a positive number leaves the constraint unchanged and avoids
+    // rejecting microscopic leader derivatives as singular.
+    let scale = normal.x.abs().max(normal.y.abs()).max(normal.z.abs());
+    if !normal.x.is_finite() || !normal.y.is_finite() || !normal.z.is_finite() || scale == 0.0 {
+        return None;
+    }
+    let normal = Vector3::new(normal.x / scale, normal.y / scale, normal.z / scale);
+    if !point.x.is_finite() || !point.y.is_finite() || !point.z.is_finite() {
+        return None;
+    }
     #[cfg(all(test, debug_assertions))]
     let mut log = Vec::new();
     let mut uv0 = surface0.search_nearest_parameter(point, hint0, 10)?;
@@ -31,8 +42,15 @@ where
             let n1 = surface1.normal(uv1.0, uv1.1);
             let mat = Matrix3::from_cols(n0, n1, normal).transpose();
             let inv = mat.invert()?;
-            let pt = inv * Vector3::new(pt0.dot(n0), pt1.dot(n1), point.dot(normal));
-            point = Point3::from_vec(pt);
+            // Solve for a displacement in the local frame, not for an
+            // absolute world-space point. The old right-hand side subtracted
+            // large, nearly equal plane offsets during matrix multiplication.
+            let rhs = Vector3::new((pt0 - point).dot(n0), (pt1 - point).dot(n1), 0.0);
+            let next = point + inv * rhs;
+            if !next.x.is_finite() || !next.y.is_finite() || !next.z.is_finite() || next == point {
+                return None;
+            }
+            point = next;
         }
     }
     #[cfg(all(test, debug_assertions))]
@@ -303,9 +321,8 @@ where
     ) -> Option<f64> {
         let t = self
             .leader()
-            .search_nearest_parameter(point, hint, trials)
-            .unwrap();
-        let pt = self.subs(t);
+            .search_nearest_parameter(point, hint, trials)?;
+        let pt = self.search_triple(t)?.0;
         match pt.near(&point) {
             true => Some(t),
             false => None,
@@ -349,5 +366,26 @@ impl<C: BoundedCurve> IntersectionCurve<C, Plane> {
     pub fn optimize(&self) -> Line<C::Point> {
         let (s, t) = self.leader.range_tuple();
         Line(self.leader.subs(s), self.leader.subs(t))
+    }
+}
+
+#[cfg(test)]
+mod local_projection_tests {
+    use super::*;
+
+    #[test]
+    fn section_direction_scale_does_not_change_plane_intersection() {
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let a = Plane::new(o, Point3::new(1.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0));
+        let b = Plane::new(o, Point3::new(1.0, 0.0, 0.0), Point3::new(0.0, 0.0, 1.0));
+        for scale in [1e-300, 1.0, 1e300] {
+            let start = Point3::new(0.25, 0.5, -0.5);
+            let result = double_projection(&a, None, &b, None, start, Vector3::new(scale, 0.0, 0.0), 10)
+                .expect("direction magnitude must not determine convergence");
+            assert!(result.0.distance(Point3::new(0.25, 0.0, 0.0)) < 1e-9);
+        }
+        for bad in [Vector3::new(0.0, 0.0, 0.0), Vector3::new(f64::NAN, 0.0, 0.0)] {
+            assert!(double_projection(&a, None, &b, None, o, bad, 10).is_none());
+        }
     }
 }
