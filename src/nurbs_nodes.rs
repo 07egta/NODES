@@ -927,7 +927,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactShellMulti => spec!(
             "複数面シェル",
-            "立体を中空にし、指定した複数の面を開けます。開ける面番号はリストで指定します。平面で囲まれた凸形状は厳密、曲面は内向きの厚み付け（0.01 mm 近似）です。",
+            "立体を中空にし、指定した複数の面を開けます。厚みは枝ごとに1個、開ける面番号はリストで指定します。平面で囲まれた凸形状は厳密、曲面は内向きの厚み付け（0.01 mm 近似）です。",
             "shell hollow multi open faces シェル 中空 複数 面 開口",
             Brep,
             [
@@ -1387,11 +1387,16 @@ pub fn run_list(
             let [Value::Brep(body)] = first else {
                 return Err("枝ごとに B-rep をちょうど1個指定してください。".into());
             };
-            let thickness = lists
-                .get(1)
-                .and_then(|list| list.first())
-                .ok_or("厚みを指定してください。")?
-                .number()?;
+            let thickness = match lists.get(1).copied().unwrap_or(&[]) {
+                [value] => value.number()?,
+                [] => return Err("厚みを指定してください。".into()),
+                _ => {
+                    return Err(
+                        "厚みは枝ごとに1個だけ指定してください。複数の厚みを試す場合は「枝を分ける」を使ってください。"
+                            .into(),
+                    );
+                }
+            };
             let face_values = lists.get(2).copied().unwrap_or(&[]);
             let faces = face_values
                 .iter()
@@ -1584,4 +1589,40 @@ pub fn run_cage_edit(
         out.branches.insert(path.clone(), list);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod shell_thickness_tests {
+    use super::*;
+    use solidcraft_geom::Vec3;
+
+    #[test]
+    fn multi_face_shell_never_silently_uses_first_thickness() {
+        let stop = &|| false;
+        let body = solidcraft_kernel::box_solid(Vec3::ZERO, Vec3::new(20., 20., 20.)).unwrap();
+        let bodies = [Value::Brep(Arc::new(BrepValue::new(body, stop).unwrap()))];
+        let faces = [Value::Number(0.)];
+
+        for (a, b) in [(2., 7.), (7., 2.)] {
+            let thicknesses = [Value::Number(a), Value::Number(b)];
+            let err = run_list(K::ExactShellMulti, &[&bodies, &thicknesses, &faces], stop)
+                .expect_err("branch with two thicknesses must be rejected");
+            assert!(err.contains("厚みは枝ごとに1個"), "{err}");
+        }
+        let absent = run_list(K::ExactShellMulti, &[&bodies, &[], &faces], stop)
+            .expect_err("branch with no thickness must be rejected");
+        assert!(absent.contains("厚みを指定してください"), "{absent}");
+
+        for thickness in [2., 7.] {
+            let one = [Value::Number(thickness)];
+            let output = run_list(K::ExactShellMulti, &[&bodies, &one, &faces], stop).unwrap();
+            let [Value::Brep(shell)] = output.as_slice() else {
+                panic!("one closed B-rep expected for a single thickness");
+            };
+            assert!(shell.is_closed());
+            let expected = 8000. - (20. - 2. * thickness).powi(2) * (20. - thickness);
+            let volume = shell.volume().unwrap();
+            assert!((volume - expected).abs() < 1e-6, "{volume} != {expected}");
+        }
+    }
 }
