@@ -955,7 +955,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactTrimRegions => spec!(
             "面でトリム（複数領域）",
-            "別の B-rep の面（延長した曲面）で切り、点のリストが指す複数の領域を残します。結果は開いたトリム面です。",
+            "別の B-rep の面で切り、点のリストが指す領域を残します。枝ごとにツールと面番号は1つずつ指定します。結果は開いたトリム面です。",
             "trim regions multi keep points トリム 複数 領域 残す 面",
             Brep,
             [
@@ -1416,16 +1416,27 @@ pub fn run_list(
             let [Value::Brep(body)] = first else {
                 return Err("枝ごとに B-rep をちょうど1個指定してください。".into());
             };
-            let tool = match lists.get(1).and_then(|list| list.first()) {
-                Some(Value::Brep(tool)) => tool,
-                Some(_) => return Err("ツールには B-rep の面を指定してください。".into()),
-                None => return Err("ツールの B-rep を指定してください。".into()),
+            let tool = match lists.get(1).copied().unwrap_or(&[]) {
+                [Value::Brep(tool)] => tool,
+                [_] => return Err("ツールには B-rep の面を指定してください。".into()),
+                [] => return Err("ツールの B-rep を指定してください。".into()),
+                _ => {
+                    return Err(
+                        "ツールは枝ごとに1個だけ指定してください。複数のツールを試す場合は「枝を分ける」を使ってください。"
+                            .into(),
+                    );
+                }
             };
-            let face = lists
-                .get(2)
-                .and_then(|list| list.first())
-                .ok_or("ツールの面番号を指定してください。")?
-                .number()?;
+            let face = match lists.get(2).copied().unwrap_or(&[]) {
+                [value] => value.number()?,
+                [] => return Err("ツールの面番号を指定してください。".into()),
+                _ => {
+                    return Err(
+                        "ツールの面番号は枝ごとに1個だけ指定してください。複数の面番号を試す場合は「枝を分ける」を使ってください。"
+                            .into(),
+                    );
+                }
+            };
             let face = index(face).ok_or("面番号は 0 以上の整数にしてください")?;
             let keep_values = lists.get(3).copied().unwrap_or(&[]);
             if keep_values.is_empty() {
@@ -1622,5 +1633,57 @@ mod shell_thickness_tests {
             let volume = shell.volume().unwrap();
             assert!((volume - expected).abs() < 1e-6, "{volume} != {expected}");
         }
+    }
+}
+
+#[cfg(test)]
+mod trim_regions_input_tests {
+    use super::*;
+    use crate::node_access::{InputAccess, for_input};
+    use solidcraft_geom::Vec3;
+
+    #[test]
+    fn trim_regions_rejects_multiple_selectors_without_rejecting_keep_point_lists() {
+        let stop = &|| false;
+        let body = solidcraft_kernel::box_solid(Vec3::ZERO, Vec3::new(10., 10., 10.)).unwrap();
+        let body = Value::Brep(Arc::new(BrepValue::new(body, stop).unwrap()));
+        let bodies = [body.clone()];
+        let tools = [body.clone(), body.clone()];
+        let points = [Value::Point([3., 1., 1.]), Value::Point([4., 1., 1.])];
+        let face = [Value::Number(0.)];
+
+        let error = run_list(
+            K::ExactTrimRegions,
+            &[&bodies, &tools, &face, &points],
+            stop,
+        )
+        .expect_err("two tools must not silently cut with the first tool");
+        assert!(error.contains("ツールは枝ごとに1個"), "{error}");
+        for faces in [
+            [Value::Number(0.), Value::Number(7.)],
+            [Value::Number(7.), Value::Number(0.)],
+        ] {
+            let error = run_list(
+                K::ExactTrimRegions,
+                &[&bodies, &bodies, &faces, &points],
+                stop,
+            )
+            .expect_err("two face numbers must not silently select the first face");
+            assert!(error.contains("ツールの面番号は枝ごとに1個"), "{error}");
+        }
+        let error = run_list(K::ExactTrimRegions, &[&bodies, &[], &face, &points], stop)
+            .expect_err("the missing tool needs a diagnostic");
+        assert!(error.contains("ツールの B-rep を指定"), "{error}");
+        let error = run_list(K::ExactTrimRegions, &[&bodies, &bodies, &[], &points], stop)
+            .expect_err("the missing face number needs a diagnostic");
+        assert!(error.contains("ツールの面番号を指定"), "{error}");
+
+        for index in 0..3 {
+            assert_eq!(
+                for_input(K::ExactTrimRegions, index),
+                Some(InputAccess::SingleItem)
+            );
+        }
+        assert_eq!(for_input(K::ExactTrimRegions, 3), Some(InputAccess::List));
     }
 }

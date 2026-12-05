@@ -13,7 +13,7 @@ use nodes::engine::Evaluator;
 use nodes::export_3dm::{
     breps_from_trees, encode_meshes, encode_scene, meshes_from_trees, write_meshes, write_scene,
 };
-use nodes::import::{parse_3dm, parse_3dm_breps};
+use nodes::import::{parse_3dm, parse_3dm_breps, read_brep_file};
 use nodes::kernel_bridge::BrepValue;
 use nodes::model::{Graph, Mesh, NodeKind, Tree, Value};
 use nodes::persistence::{self, Project};
@@ -311,6 +311,46 @@ fn planar_sheet_brep_imports_as_an_open_sheet() {
     assert_eq!(imported[0].face_count(), 4);
     assert!(!imported[0].is_closed());
     assert!(imported[0].volume().is_none());
+}
+
+#[test]
+fn planar_box_brep_reads_from_a_file_with_volume_6000() {
+    let directory = TempDir::new();
+    let archive = directory.file("box.3dm");
+    write_scene(&archive, &[], &[box_brep()]).expect("box B-rep writes");
+    let imported = read_brep_file(archive.to_str().expect("path"), &|| false)
+        .expect("planar B-rep reads from the file");
+    assert_eq!(imported.len(), 1);
+    assert_eq!(imported[0].face_count(), 6);
+    assert!(imported[0].is_closed());
+    let volume = imported[0].volume().expect("closed volume");
+    assert!((volume - 6000.0).abs() < 1e-6, "volume {volume}");
+}
+
+#[test]
+fn a_pre_cancelled_3dm_path_stops_before_touching_the_file_system() {
+    let directory = TempDir::new();
+    let missing = directory.file("missing.3dm");
+    let error = read_brep_file(missing.to_str().expect("path"), &|| true)
+        .expect_err("a pre-cancelled 3DM read stops");
+    assert_eq!(error, "計算を停止しました。");
+}
+
+#[test]
+fn cancelling_between_3dm_read_chunks_stops_before_decoding() {
+    let directory = TempDir::new();
+    let archive = directory.file("mid-read.3dm");
+    // Four chunks of non-archive bytes: only the reader can produce the cancellation.
+    fs::write(&archive, vec![0u8; 4 * 64 * 1024]).expect("write test file");
+    let calls = std::cell::Cell::new(0);
+    let stop = || {
+        calls.set(calls.get() + 1);
+        calls.get() >= 4
+    };
+    let error = read_brep_file(archive.to_str().expect("path"), &stop)
+        .expect_err("cancellation stops the read before the decoder");
+    assert_eq!(error, "計算を停止しました。");
+    assert_eq!(calls.get(), 4, "the reader checked cancellation per chunk");
 }
 
 #[test]

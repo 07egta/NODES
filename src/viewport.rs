@@ -9,6 +9,7 @@
 //! The 3D print helpers (build plate, fit check, volume, weight, overhang
 //! colouring) are in `print_info.rs`.
 
+use std::collections::BTreeSet;
 use std::collections::hash_map::DefaultHasher;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::hash::{Hash, Hasher};
@@ -50,6 +51,49 @@ pub struct PreviewItem {
     pub node_id: u64,
     pub tree: Tree,
     pub selected: bool,
+}
+
+/// What a box selection rectangle tests. The drag direction picks the sense:
+/// left-to-right wants complete containment, right-to-left accepts a crossing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoxSelectSense {
+    Contains,
+    Intersects,
+}
+
+/// How a finished box selection combines with the existing node selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoxSelectMode {
+    Replace,
+    Add,
+    Subtract,
+}
+
+/// A finished box selection. The viewport hands it to the app, which applies it
+/// to `canvas.selected` only for nodes that still exist in the graph (#673).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoxSelection {
+    pub nodes: BTreeSet<u64>,
+    pub mode: BoxSelectMode,
+}
+
+/// Screen-space geometry of one preview node, built once when a box drag starts.
+#[derive(Clone, Debug, Default)]
+struct ScreenGeometry {
+    node_id: u64,
+    points: Vec<Pos2>,
+    edges: Vec<[Pos2; 2]>,
+    triangles: Vec<[Pos2; 3]>,
+}
+
+/// The live Alt+drag state, tied to the geometry and camera at its start.
+struct BoxDrag {
+    start: Pos2,
+    current: Pos2,
+    geometry: Vec<ScreenGeometry>,
+    geometry_hash: Option<u64>,
+    camera: Camera,
+    cancelled: bool,
 }
 
 /// What the pointer is over in the preview: a point, a curve/path or a surface (#675).
@@ -198,6 +242,13 @@ pub struct Viewport {
     texture: Option<egui::TextureHandle>,
     /// Name of the point, curve/path or surface under a still pointer (#675).
     hover: DelayedViewportLabel,
+    /// Live Alt+drag rectangle (#673).
+    box_drag: Option<BoxDrag>,
+    /// Finished box selection waiting for the app to take it.
+    pending_box_selection: Option<BoxSelection>,
+    /// The app clears this while a newer evaluation is pending. A stale scene
+    /// must never start or apply a box selection.
+    pub box_select_enabled: bool,
     #[cfg(test)]
     cache_work: CacheWork,
 }
@@ -231,6 +282,9 @@ impl Default for Viewport {
             fit_requested: false,
             texture: None,
             hover: DelayedViewportLabel::default(),
+            box_drag: None,
+            pending_box_selection: None,
+            box_select_enabled: true,
             #[cfg(test)]
             cache_work: CacheWork::default(),
         }
@@ -409,7 +463,7 @@ struct BedPlan {
     exceeding: [bool; 3],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Camera {
     right: V3,
     up: V3,
@@ -503,6 +557,55 @@ impl Viewport {
         ))
     }
 
+    /// Screen position of a world point under the last rendered camera.
+    #[cfg(test)]
+    pub(crate) fn test_project(&self, p: V3) -> Option<Pos2> {
+        let rect = self.projected.as_ref()?.rect;
+        Some(self.camera(rect).project(p))
+    }
+
+    /// The rectangle the viewport occupied on the last frame.
+    #[cfg(test)]
+    pub(crate) fn test_viewport_rect(&self) -> Option<Rect> {
+        self.projected.as_ref().map(|projection| projection.rect)
+    }
+
+    /// Screen bounds of one node's current drawable geometry.
+    #[cfg(test)]
+    pub(crate) fn test_node_screen_rect(&self, node_id: u64) -> Option<Rect> {
+        let rect = self.projected.as_ref()?.rect;
+        let camera = self.camera(rect);
+        let mut bounds: Option<Rect> = None;
+        let mut include = |p: Pos2| {
+            let point = Rect::from_min_max(p, p);
+            bounds = Some(bounds.map_or(point, |b| b.union(point)));
+        };
+        for triangle in &self.scene.triangles {
+            if triangle.node_id == node_id {
+                for p in triangle.p {
+                    include(camera.project(p));
+                }
+            }
+        }
+        for segment in &self.scene.segments {
+            if segment.node_id == node_id {
+                include(camera.project(segment.a));
+                include(camera.project(segment.b));
+            }
+        }
+        for point in &self.scene.points {
+            if point.node_id == node_id {
+                include(camera.project(point.p));
+            }
+        }
+        bounds
+    }
+
+    /// Take the last finished box selection, if any (#673).
+    pub fn take_box_selection(&mut self) -> Option<BoxSelection> {
+        self.pending_box_selection.take()
+    }
+
     /// Fill the remaining UI area and return the picked geometry's source node.
     /// Plain-slice entry point; the app uses `show_shared`.
     #[cfg(test)]
@@ -550,6 +653,7 @@ impl Viewport {
         let rect = ui.available_rect_before_wrap();
         if rect.width() < 2.0 || rect.height() < 2.0 {
             self.hover.0 = None;
+            self.box_drag = None;
             return None;
         }
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -600,6 +704,10 @@ impl Viewport {
         };
         let shift = ui.input(|i| i.modifiers.shift);
         let ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
+        let (alt, focused, primary_down) =
+            ui.input(|i| (i.modifiers.alt, i.focused, i.pointer.primary_down()));
+        let box_available =
+            focused && self.box_select_enabled && items.is_some() && self.cage_overlay.is_none();
         // Cage editing: picks and Ctrl+drags go to the cage, not the camera.
         let mut cage_used = false;
         if let Some(overlay) = &self.cage_overlay {
@@ -613,6 +721,37 @@ impl Viewport {
             };
             cage_used = overlay.interact(&response, ctrl, shift, &view, &mut self.cage_events);
         }
+        // Alt+drag from empty space starts a selection rectangle (#673). A node
+        // or cage handle under the press keeps its existing drag behaviour.
+        if self.box_drag.is_none()
+            && box_available
+            && alt
+            && response.drag_started_by(PointerButton::Primary)
+            && let Some(current) = response.interact_pointer_pos()
+        {
+            let start = current
+                - response
+                    .total_drag_delta()
+                    .unwrap_or_else(|| response.drag_delta());
+            if self.pick(start).is_none() {
+                let camera = self.camera(rect);
+                self.box_drag = Some(BoxDrag {
+                    start,
+                    current,
+                    geometry: screen_geometry(&self.scene, camera),
+                    geometry_hash: self.geometry_hash,
+                    camera,
+                    cancelled: false,
+                });
+                self.pending_box_selection = None;
+            }
+        }
+        if let Some(drag) = &mut self.box_drag
+            && let Some(current) = response.interact_pointer_pos()
+        {
+            drag.current = current;
+        }
+        let box_drag_active = self.box_drag.is_some();
         let cage_drag = self.cage_overlay.is_some() && ctrl;
         // The drag's meaning comes from the navigation preset (see `ui_polish::drag_action`).
         let drag = ui_polish::drag_action(
@@ -625,15 +764,17 @@ impl Viewport {
             },
         );
         match drag {
-            Some(ui_polish::NavAction::Pan) if !cage_used => self.pan_by_screen(rect, delta),
-            Some(ui_polish::NavAction::Orbit) if !cage_used && !cage_drag => {
+            Some(ui_polish::NavAction::Pan) if !cage_used && !box_drag_active => {
+                self.pan_by_screen(rect, delta)
+            }
+            Some(ui_polish::NavAction::Orbit) if !cage_used && !cage_drag && !box_drag_active => {
                 self.yaw -= f64::from(delta.x) * 0.008;
                 self.pitch = (self.pitch + f64::from(delta.y) * 0.008).clamp(-1.54, 1.54);
             }
             _ => {}
         }
 
-        if self.auto_rotate && !response.dragged() {
+        if self.auto_rotate && !response.dragged() && !box_drag_active {
             let dt = ui.input(|i| i.stable_dt.min(0.05));
             self.yaw += f64::from(dt) * 0.24;
             ui.ctx().request_repaint();
@@ -674,6 +815,61 @@ impl Viewport {
                 scale: camera.scale,
             };
             overlay.paint(&painter, &view, dark);
+        }
+        // Later input in this frame can change the cursor and modifiers.
+        let release = if box_drag_active && response.drag_stopped_by(PointerButton::Primary) {
+            ui.input(|i| {
+                i.events.iter().find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        modifiers,
+                    } => Some((*pos, *modifiers)),
+                    _ => None,
+                })
+            })
+        } else {
+            None
+        };
+        if let Some(drag) = &mut self.box_drag {
+            let alt_held = release.map_or(alt, |(_, modifiers)| modifiers.alt);
+            drag.cancelled |= !box_available
+                || !alt_held
+                || drag.geometry_hash != self.geometry_hash
+                || drag.camera != camera;
+        }
+        if let Some(drag) = self
+            .box_drag
+            .as_ref()
+            .filter(|drag| !drag.cancelled && release.is_none())
+        {
+            let area = Rect::from_two_pos(drag.start, drag.current).intersect(rect);
+            let sense = box_select_sense(drag.start, drag.current);
+            let count = box_selects_nodes(&drag.geometry, area, sense).len();
+            paint_box_selection(
+                &painter,
+                rect,
+                area,
+                sense,
+                box_select_mode(shift, ctrl),
+                count,
+            );
+        }
+        // Keep ownership of a cancelled gesture until the button is up, so a
+        // cancelled selection cannot turn into an orbit or pan mid-drag.
+        if (release.is_some() || !primary_down)
+            && let Some(drag) = self.box_drag.take()
+            && let Some((end, modifiers)) = release
+        {
+            let area = Rect::from_two_pos(drag.start, end).intersect(rect);
+            if !drag.cancelled && (area.width() >= 3.0 || area.height() >= 3.0) {
+                let sense = box_select_sense(drag.start, end);
+                self.pending_box_selection = Some(BoxSelection {
+                    nodes: box_selects_nodes(&drag.geometry, area, sense),
+                    mode: box_select_mode(modifiers.shift, modifiers.command || modifiers.ctrl),
+                });
+            }
         }
 
         // Quiet context only. Controls live in the parent panel (`controls`).
@@ -737,10 +933,12 @@ impl Viewport {
             );
         }
 
-        let help = if rect.width() > 520.0 {
-            "ドラッグで回転   ·   Shift＋ドラッグで移動   ·   ホイールで拡大   ·   Ctrl/Cmd＋ホイールで中央を基準"
+        let help = if rect.width() > 900.0 {
+            "ドラッグで回転   ·   Shift＋ドラッグで移動   ·   ホイールで拡大   ·   Alt＋ドラッグ：矩形選択（左→右=完全包含 / 右→左=交差）"
+        } else if rect.width() > 620.0 {
+            "ドラッグで回転   ·   Shift＋ドラッグで移動   ·   Alt＋ドラッグ：矩形選択（左→右=包含 / 右→左=交差）"
         } else {
-            "回転：ドラッグ   移動：Shift＋ドラッグ"
+            "回転：ドラッグ   移動：Shift＋ドラッグ   Alt＋ドラッグ：矩形選択"
         };
         painter.text(
             Pos2::new(rect.min.x + 17.0, rect.max.y - 16.0),
@@ -2243,6 +2441,216 @@ fn surface_color(kind: SurfaceKind, dark: bool, brightness: f64, wireframe: bool
     Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], if wireframe { 100 } else { 255 })
 }
 
+/// Select from the same bounded primitives as the preview. Keep off-screen
+/// vertices so panning out of view cannot make a partially enclosed node fit.
+fn screen_geometry(scene: &Scene, camera: Camera) -> Vec<ScreenGeometry> {
+    let mut shapes = std::collections::BTreeMap::<u64, ScreenGeometry>::new();
+    let finite = |p: Pos2| p.x.is_finite() && p.y.is_finite();
+    for point in &scene.points {
+        let p = camera.project(point.p);
+        if finite(p) {
+            shapes.entry(point.node_id).or_default().points.push(p);
+        }
+    }
+    for segment in &scene.segments {
+        let [a, b] = [segment.a, segment.b].map(|p| camera.project(p));
+        if finite(a) && finite(b) {
+            let shape = shapes.entry(segment.node_id).or_default();
+            shape.points.extend([a, b]);
+            shape.edges.push([a, b]);
+        }
+    }
+    let lod = scene.triangles.len() > LOD_MIN_TRIANGLES;
+    for (index, triangle) in scene.triangles.iter().enumerate() {
+        let p = triangle.p.map(|v| camera.project(v));
+        if !p.into_iter().all(finite) {
+            continue;
+        }
+        let bounds = Rect::from_points(&p);
+        if skip_tiny(lod, index, bounds.width(), bounds.height()) {
+            continue;
+        }
+        let [a, b, c] = p;
+        let shape = shapes.entry(triangle.node_id).or_default();
+        shape.points.extend(p);
+        shape.edges.extend([[a, b], [b, c], [c, a]]);
+        shape.triangles.push(p);
+    }
+    shapes
+        .into_iter()
+        .map(|(node_id, mut shape)| {
+            shape.node_id = node_id;
+            shape
+        })
+        .collect()
+}
+
+fn box_select_sense(start: Pos2, current: Pos2) -> BoxSelectSense {
+    if current.x >= start.x {
+        BoxSelectSense::Contains
+    } else {
+        BoxSelectSense::Intersects
+    }
+}
+
+fn box_select_mode(shift: bool, ctrl: bool) -> BoxSelectMode {
+    if shift {
+        BoxSelectMode::Add
+    } else if ctrl {
+        BoxSelectMode::Subtract
+    } else {
+        BoxSelectMode::Replace
+    }
+}
+
+/// Node IDs whose screen geometry qualifies for `rect`.
+fn box_selects_nodes(
+    geometry: &[ScreenGeometry],
+    rect: Rect,
+    sense: BoxSelectSense,
+) -> BTreeSet<u64> {
+    geometry
+        .iter()
+        .filter(|shape| screen_geometry_selected(shape, rect, sense))
+        .map(|shape| shape.node_id)
+        .collect()
+}
+
+fn screen_geometry_selected(shape: &ScreenGeometry, rect: Rect, sense: BoxSelectSense) -> bool {
+    let Some(first) = shape.points.first().copied() else {
+        return false;
+    };
+    let mut min = first;
+    let mut max = first;
+    for p in &shape.points[1..] {
+        min.x = min.x.min(p.x);
+        min.y = min.y.min(p.y);
+        max.x = max.x.max(p.x);
+        max.y = max.y.max(p.y);
+    }
+    match sense {
+        // A convex rectangle contains every edge and triangle when it contains
+        // every vertex, so the bounding box is an exact early-out too.
+        BoxSelectSense::Contains => {
+            rect.min.x <= min.x && rect.min.y <= min.y && max.x <= rect.max.x && max.y <= rect.max.y
+        }
+        BoxSelectSense::Intersects => {
+            if max.x < rect.min.x || rect.max.x < min.x || max.y < rect.min.y || rect.max.y < min.y
+            {
+                return false;
+            }
+            if shape.points.iter().any(|p| rect.contains(*p)) {
+                return true;
+            }
+            if shape
+                .edges
+                .iter()
+                .any(|edge| segment_intersects_rect(edge[0], edge[1], rect))
+            {
+                return true;
+            }
+            // A large triangle can cover the rectangle without any vertex
+            // inside it or any edge crossing a rectangle edge.
+            let [a, b, c, d] = [
+                rect.left_top(),
+                rect.right_top(),
+                rect.right_bottom(),
+                rect.left_bottom(),
+            ];
+            shape
+                .triangles
+                .iter()
+                .any(|triangle| [a, b, c, d].iter().any(|p| in_triangle(*p, *triangle)))
+        }
+    }
+}
+
+fn segment_intersects_rect(a: Pos2, b: Pos2, rect: Rect) -> bool {
+    if rect.contains(a) || rect.contains(b) {
+        return true;
+    }
+    let [p0, p1, p2, p3] = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+    ];
+    [[p0, p1], [p1, p2], [p2, p3], [p3, p0]]
+        .iter()
+        .any(|edge| segments_intersect(a, b, edge[0], edge[1]))
+}
+
+fn segments_intersect(a: Pos2, b: Pos2, c: Pos2, d: Pos2) -> bool {
+    let orient = |p: Pos2, q: Pos2, r: Pos2| (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+    let on_segment = |p: Pos2, q: Pos2, r: Pos2| {
+        r.x >= p.x.min(q.x) && r.x <= p.x.max(q.x) && r.y >= p.y.min(q.y) && r.y <= p.y.max(q.y)
+    };
+    let o1 = orient(a, b, c);
+    let o2 = orient(a, b, d);
+    let o3 = orient(c, d, a);
+    let o4 = orient(c, d, b);
+    const EPS: f32 = 1.0e-5;
+    if ((o1 > EPS && o2 < -EPS) || (o1 < -EPS && o2 > EPS))
+        && ((o3 > EPS && o4 < -EPS) || (o3 < -EPS && o4 > EPS))
+    {
+        return true;
+    }
+    (o1.abs() <= EPS && on_segment(a, b, c))
+        || (o2.abs() <= EPS && on_segment(a, b, d))
+        || (o3.abs() <= EPS && on_segment(c, d, a))
+        || (o4.abs() <= EPS && on_segment(c, d, b))
+}
+
+fn paint_box_selection(
+    painter: &egui::Painter,
+    clip: Rect,
+    area: Rect,
+    sense: BoxSelectSense,
+    mode: BoxSelectMode,
+    count: usize,
+) {
+    let color = match sense {
+        BoxSelectSense::Contains => theme::box_select_contains(),
+        BoxSelectSense::Intersects => theme::box_select_intersects(),
+    };
+    painter.rect_filled(area, 0.0, color.gamma_multiply(0.10));
+    let stroke = Stroke::new(1.4_f32, color);
+    match sense {
+        BoxSelectSense::Contains => {
+            painter.rect_stroke(area, 0.0, stroke, egui::StrokeKind::Inside);
+        }
+        BoxSelectSense::Intersects => {
+            let path = [
+                area.left_top(),
+                area.right_top(),
+                area.right_bottom(),
+                area.left_bottom(),
+                area.left_top(),
+            ];
+            painter.extend(Shape::dashed_line(&path, stroke, 6.0, 4.0));
+        }
+    }
+    let direction = match sense {
+        BoxSelectSense::Contains => "完全包含",
+        BoxSelectSense::Intersects => "交差",
+    };
+    let combine = match mode {
+        BoxSelectMode::Replace => "",
+        BoxSelectMode::Add => " · Shift: 追加",
+        BoxSelectMode::Subtract => " · Ctrl: 除外",
+    };
+    let label = format!("{count} 個のノード · {direction}{combine}");
+    let (pos, align) = if area.min.y - clip.min.y > 22.0 {
+        (
+            Pos2::new(area.min.x + 4.0, area.min.y - 5.0),
+            Align2::LEFT_BOTTOM,
+        )
+    } else {
+        (area.min + Vec2::new(4.0, 4.0), Align2::LEFT_TOP)
+    };
+    painter.text(pos, align, label, FontId::proportional(11.0), color);
+}
+
 fn in_triangle(p: Pos2, v: [Pos2; 3]) -> bool {
     let cross2 = |a: Vec2, b: Vec2| a.x * b.y - a.y * b.x;
     let area = cross2(v[1] - v[0], v[2] - v[0]);
@@ -2293,6 +2701,450 @@ fn normalize(a: V3) -> V3 {
         mul(a, 1.0 / l)
     } else {
         [0.0, 0.0, 1.0]
+    }
+}
+
+#[cfg(test)]
+mod box_select_tests {
+    use super::*;
+
+    fn selection_rect() -> Rect {
+        Rect::from_min_max(Pos2::new(10., 10.), Pos2::new(100., 100.))
+    }
+
+    fn shape(
+        node_id: u64,
+        points: &[[f32; 2]],
+        edges: &[[[f32; 2]; 2]],
+        triangles: &[[[f32; 2]; 3]],
+    ) -> ScreenGeometry {
+        let point = |p: [f32; 2]| Pos2::new(p[0], p[1]);
+        ScreenGeometry {
+            node_id,
+            points: points.iter().map(|p| point(*p)).collect(),
+            edges: edges.iter().map(|e| [point(e[0]), point(e[1])]).collect(),
+            triangles: triangles
+                .iter()
+                .map(|t| [point(t[0]), point(t[1]), point(t[2])])
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn contains_requires_every_vertex_inside() {
+        let inside = shape(
+            1,
+            &[[20., 20.], [40., 40.]],
+            &[[[20., 20.], [40., 40.]]],
+            &[],
+        );
+        let partial = shape(
+            2,
+            &[[20., 20.], [120., 40.]],
+            &[[[20., 20.], [120., 40.]]],
+            &[],
+        );
+        let outside = shape(3, &[[200., 200.]], &[], &[]);
+        let geometry = [inside, partial, outside];
+        assert_eq!(
+            box_selects_nodes(&geometry, selection_rect(), BoxSelectSense::Contains),
+            BTreeSet::from([1])
+        );
+        assert_eq!(
+            box_selects_nodes(&geometry, selection_rect(), BoxSelectSense::Intersects),
+            BTreeSet::from([1, 2])
+        );
+    }
+
+    #[test]
+    fn crossing_edge_without_a_vertex_inside_is_an_intersection() {
+        let crossing = shape(
+            4,
+            &[[0., 50.], [200., 50.]],
+            &[[[0., 50.], [200., 50.]]],
+            &[],
+        );
+        assert!(!screen_geometry_selected(
+            &crossing,
+            selection_rect(),
+            BoxSelectSense::Contains
+        ));
+        assert!(screen_geometry_selected(
+            &crossing,
+            selection_rect(),
+            BoxSelectSense::Intersects
+        ));
+    }
+
+    #[test]
+    fn triangle_covering_the_rectangle_is_an_intersection() {
+        let triangle = shape(
+            5,
+            &[[-50., -50.], [250., -50.], [-50., 250.]],
+            &[
+                [[-50., -50.], [250., -50.]],
+                [[250., -50.], [-50., 250.]],
+                [[-50., 250.], [-50., -50.]],
+            ],
+            &[[[-50., -50.], [250., -50.], [-50., 250.]]],
+        );
+        assert!(!screen_geometry_selected(
+            &triangle,
+            selection_rect(),
+            BoxSelectSense::Contains
+        ));
+        assert!(screen_geometry_selected(
+            &triangle,
+            selection_rect(),
+            BoxSelectSense::Intersects
+        ));
+    }
+
+    #[test]
+    fn empty_items_are_ignored_and_duplicate_nodes_select_once() {
+        let duplicate_a = shape(7, &[[20., 20.]], &[], &[]);
+        let duplicate_b = shape(7, &[[30., 30.]], &[], &[]);
+        let empty = ScreenGeometry {
+            node_id: 8,
+            ..ScreenGeometry::default()
+        };
+        let nodes = box_selects_nodes(
+            &[duplicate_a, duplicate_b, empty],
+            selection_rect(),
+            BoxSelectSense::Contains,
+        );
+        assert_eq!(nodes, BTreeSet::from([7]));
+    }
+
+    #[test]
+    fn selection_mode_follows_the_modifier_keys() {
+        assert_eq!(box_select_mode(false, false), BoxSelectMode::Replace);
+        assert_eq!(box_select_mode(true, false), BoxSelectMode::Add);
+        assert_eq!(box_select_mode(false, true), BoxSelectMode::Subtract);
+        assert_eq!(
+            box_select_sense(Pos2::new(10., 20.), Pos2::new(80., 40.)),
+            BoxSelectSense::Contains
+        );
+        assert_eq!(
+            box_select_sense(Pos2::new(80., 20.), Pos2::new(10., 40.)),
+            BoxSelectSense::Intersects
+        );
+    }
+}
+
+#[cfg(test)]
+mod box_select_gesture_tests {
+    use super::*;
+    use nodes::model::Curve;
+
+    const POINT_NODE: u64 = 1;
+    const CURVE_NODE: u64 = 2;
+
+    struct BoxGestureFixture {
+        ctx: egui::Context,
+        view: Viewport,
+        items: Vec<PreviewItem>,
+        point: Pos2,
+    }
+
+    impl BoxGestureFixture {
+        fn new() -> Self {
+            let items = vec![
+                PreviewItem {
+                    node_id: POINT_NODE,
+                    tree: Tree::single(Value::Point([0., 0., 0.])),
+                    selected: false,
+                },
+                PreviewItem {
+                    node_id: CURVE_NODE,
+                    tree: Tree::single(Value::Curve(Arc::new(Curve {
+                        points: vec![[-60., 0., 0.], [60., 0., 0.]],
+                        closed: false,
+                        geometry: None,
+                    }))),
+                    selected: false,
+                },
+            ];
+            let mut fixture = Self {
+                ctx: egui::Context::default(),
+                view: Viewport {
+                    first_fit: false,
+                    span: 220.,
+                    ..Viewport::default()
+                },
+                items,
+                point: Pos2::ZERO,
+            };
+            fixture.frame(egui::Modifiers::NONE, vec![]);
+            fixture.point = fixture
+                .view
+                .test_project([0., 0., 0.])
+                .unwrap_or_else(|| panic!("point is not projected"));
+            fixture
+        }
+
+        fn frame(&mut self, modifiers: egui::Modifiers, events: Vec<egui::Event>) {
+            let _ = self.ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
+                    modifiers,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        self.view.show(ui, &self.items);
+                    });
+                },
+            );
+        }
+
+        fn drag(&mut self, start: Pos2, end: Pos2, modifiers: egui::Modifiers) {
+            let end = end + Vec2::new(1., 1.);
+            self.start_drag(start, end, modifiers);
+            self.release(end, modifiers);
+        }
+
+        fn start_drag(&mut self, start: Pos2, end: Pos2, modifiers: egui::Modifiers) {
+            self.frame(modifiers, vec![egui::Event::PointerMoved(start)]);
+            self.frame(
+                modifiers,
+                vec![egui::Event::PointerButton {
+                    pos: start,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                }],
+            );
+            self.frame(modifiers, vec![egui::Event::PointerMoved(end)]);
+        }
+
+        fn release(&mut self, end: Pos2, modifiers: egui::Modifiers) {
+            self.frame(
+                modifiers,
+                vec![egui::Event::PointerButton {
+                    pos: end,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers,
+                }],
+            );
+        }
+
+        fn alt() -> egui::Modifiers {
+            egui::Modifiers {
+                alt: true,
+                ..Default::default()
+            }
+        }
+
+        fn shift() -> egui::Modifiers {
+            egui::Modifiers {
+                alt: true,
+                shift: true,
+                ..Default::default()
+            }
+        }
+
+        fn ctrl() -> egui::Modifiers {
+            egui::Modifiers {
+                alt: true,
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            }
+        }
+
+        /// A rectangle around the point, whose start corner is clear of the
+        /// curve and which does not reach either curve endpoint.
+        fn contains_rect(&self) -> (Pos2, Pos2) {
+            (
+                self.point + Vec2::new(-60., -40.),
+                self.point + Vec2::new(20., 20.),
+            )
+        }
+
+        fn intersects_rect(&self) -> (Pos2, Pos2) {
+            (
+                self.point + Vec2::new(20., -40.),
+                self.point + Vec2::new(-60., 20.),
+            )
+        }
+    }
+
+    #[test]
+    fn left_to_right_contains_and_right_to_left_intersects() {
+        let mut fixture = BoxGestureFixture::new();
+        let (start, end) = fixture.contains_rect();
+        fixture.drag(start, end, BoxGestureFixture::alt());
+        let selection = fixture
+            .view
+            .take_box_selection()
+            .unwrap_or_else(|| panic!("left-to-right box selection missing"));
+        assert_eq!(selection.nodes, BTreeSet::from([POINT_NODE]));
+        assert_eq!(selection.mode, BoxSelectMode::Replace);
+
+        let (start, end) = fixture.intersects_rect();
+        fixture.drag(start, end, BoxGestureFixture::alt());
+        let selection = fixture
+            .view
+            .take_box_selection()
+            .unwrap_or_else(|| panic!("right-to-left box selection missing"));
+        assert_eq!(selection.nodes, BTreeSet::from([POINT_NODE, CURVE_NODE]));
+        assert_eq!(selection.mode, BoxSelectMode::Replace);
+    }
+
+    #[test]
+    fn shift_adds_and_ctrl_subtracts() {
+        let mut fixture = BoxGestureFixture::new();
+        let (start, end) = fixture.contains_rect();
+        fixture.drag(start, end, BoxGestureFixture::shift());
+        assert_eq!(
+            fixture
+                .view
+                .take_box_selection()
+                .map(|selection| selection.mode),
+            Some(BoxSelectMode::Add)
+        );
+        let (start, end) = fixture.intersects_rect();
+        fixture.drag(start, end, BoxGestureFixture::ctrl());
+        assert_eq!(
+            fixture
+                .view
+                .take_box_selection()
+                .map(|selection| selection.mode),
+            Some(BoxSelectMode::Subtract)
+        );
+    }
+
+    #[test]
+    fn plain_drag_still_orbits_and_does_not_box_select() {
+        let mut fixture = BoxGestureFixture::new();
+        let yaw = fixture.view.yaw;
+        let (start, end) = fixture.contains_rect();
+        fixture.drag(start, end, egui::Modifiers::NONE);
+        assert!(fixture.view.take_box_selection().is_none());
+        assert_ne!(fixture.view.yaw, yaw, "plain drag must still orbit");
+    }
+
+    #[test]
+    fn alt_drag_while_stale_does_not_box_select() {
+        let mut fixture = BoxGestureFixture::new();
+        fixture.view.box_select_enabled = false;
+        let (start, end) = fixture.contains_rect();
+        fixture.drag(start, end, BoxGestureFixture::alt());
+        assert!(fixture.view.take_box_selection().is_none());
+    }
+
+    #[test]
+    fn box_select_cancels_when_preview_becomes_stale_mid_drag() {
+        let mut fixture = BoxGestureFixture::new();
+        let alt = BoxGestureFixture::alt();
+        let (start, end) = fixture.contains_rect();
+        fixture.start_drag(start, end, alt);
+        fixture.view.box_select_enabled = false;
+        fixture.frame(alt, vec![]);
+        fixture.view.box_select_enabled = true;
+        fixture.release(end, alt);
+
+        assert!(fixture.view.take_box_selection().is_none());
+    }
+
+    #[test]
+    fn box_select_cancels_when_projected_geometry_changes_mid_drag() {
+        let mut fixture = BoxGestureFixture::new();
+        let alt = BoxGestureFixture::alt();
+        let (start, end) = fixture.contains_rect();
+        fixture.start_drag(start, end, alt);
+        fixture.items[0].tree = Tree::single(Value::Point([70., 0., 0.]));
+        fixture.release(end, alt);
+
+        assert!(fixture.view.take_box_selection().is_none());
+    }
+
+    #[test]
+    fn box_select_ignores_points_omitted_by_the_preview_budget() {
+        let mut fixture = BoxGestureFixture::new();
+        // With MAX_POINTS + 1 points, the preview keeps the first MAX_POINTS.
+        // The only point near the selection is the omitted final point.
+        fixture.items = vec![
+            PreviewItem {
+                node_id: CURVE_NODE,
+                tree: Tree {
+                    branches: std::collections::BTreeMap::from([(
+                        vec![0],
+                        vec![Value::Point([80., 0., 0.]); MAX_POINTS],
+                    )]),
+                },
+                selected: false,
+            },
+            PreviewItem {
+                node_id: POINT_NODE,
+                tree: Tree::single(Value::Point([0., 0., 0.])),
+                selected: false,
+            },
+        ];
+        fixture.frame(egui::Modifiers::NONE, vec![]);
+        let (start, end) = fixture.contains_rect();
+        fixture.drag(start, end, BoxGestureFixture::alt());
+
+        let selection = fixture.view.take_box_selection().expect("finished drag");
+        assert!(selection.nodes.is_empty(), "{:?}", selection.nodes);
+    }
+
+    #[test]
+    fn box_select_uses_release_position_and_modifiers_before_later_input() {
+        let mut fixture = BoxGestureFixture::new();
+        let alt = BoxGestureFixture::alt();
+        let (start, end) = fixture.contains_rect();
+        let release = Pos2::new(fixture.point.x - 10., end.y);
+        fixture.start_drag(start, end, alt);
+        fixture.frame(
+            egui::Modifiers::NONE,
+            vec![
+                egui::Event::PointerButton {
+                    pos: release,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: BoxGestureFixture::shift(),
+                },
+                egui::Event::PointerMoved(end),
+            ],
+        );
+
+        let selection = fixture.view.take_box_selection().expect("finished drag");
+        assert_eq!(selection.mode, BoxSelectMode::Add);
+        assert!(selection.nodes.is_empty(), "{:?}", selection.nodes);
+    }
+
+    #[test]
+    fn box_select_does_not_extend_into_the_adjacent_panel() {
+        let mut fixture = BoxGestureFixture::new();
+        let rect = fixture
+            .view
+            .test_viewport_rect()
+            .expect("viewport rectangle");
+        let camera = fixture.view.camera(rect);
+        let start = Pos2::new(rect.right() - 50., rect.center().y - 30.);
+        let end = Pos2::new(rect.right() + 100., rect.center().y + 30.);
+        let offscreen_x = rect.right() + 40.;
+        let world = add(
+            camera.target,
+            mul(
+                camera.right,
+                f64::from(offscreen_x - camera.center.x) / camera.scale,
+            ),
+        );
+        fixture.items = vec![PreviewItem {
+            node_id: POINT_NODE,
+            tree: Tree::single(Value::Point(world)),
+            selected: false,
+        }];
+        fixture.frame(egui::Modifiers::NONE, vec![]);
+        fixture.drag(start, end, BoxGestureFixture::alt());
+
+        let selection = fixture.view.take_box_selection().expect("finished drag");
+        assert!(selection.nodes.is_empty(), "{:?}", selection.nodes);
     }
 }
 
