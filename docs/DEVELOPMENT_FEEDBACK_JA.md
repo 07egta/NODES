@@ -973,3 +973,9 @@
 
 - [矩形選択 #798](https://github.com/07egta/NODES/pull/798) が [main `36a3800`](https://github.com/07egta/NODES/commit/36a38007b4dd56dc5da1b13c6b7afb1f74940b84) に統合。検証済み候補とソースが一致。[Check](https://github.com/07egta/NODES/actions/runs/47546909998) は Linux 2,065件、Windows 2,061件成功、失敗0・無視23。空白からAlt＋左ドラッグ。左→右は完全に含む形、右→左は枠に触れる形。Shiftで追加、Ctrlで除外する。
 - [mainと同じソースのWindows試用版](https://github.com/07egta/NODES/actions/runs/47546909998/artifacts/15946846366)のSHA-256、ビルドコミット、1,026ファイルのCRCとx64実行形式を確認。[新mainのCheck](https://github.com/07egta/NODES/actions/runs/47553305255)を開始。手動GUIやWindows実機は未確認。プレスからドラッグ開始までのプレビュー更新を扱う[後続修正 #849](https://github.com/07egta/NODES/pull/849)は検証中。
+
+### 04:32 の 3DM 読み込みと統合検証（12/6 JST）
+
+- [3DM 読み込み #800](https://github.com/07egta/NODES/pull/800) が [main `b1704ce`](https://github.com/07egta/NODES/commit/b1704ce00d75d3e31793069548b9f33fcbccc579) に統合された。平面 B-rep の読み込み量に上限を設け、途中キャンセルに対応。[同じソースの統合前 Check](https://github.com/07egta/NODES/actions/runs/47553357681) は Linux 2,070 件、Windows 2,066 件成功、失敗 0・無視 23。Linux・Windows の配布ファイルの SHA-256 とビルドコミットを照合。[統合後 Check](https://github.com/07egta/NODES/actions/runs/47559302164) は検証中。Rhino 実機での互換確認ではない。
+- [矩形選択の後続修正 #849](https://github.com/07egta/NODES/pull/849) は前の main で Linux 2,068 件、Windows 2,064 件成功。変更が `src/viewport.rs` だけであることを確認し、新しい main と組み合わせた [Check](https://github.com/07egta/NODES/actions/runs/47560164357) を開始。未統合。
+- [平面 B-rep 面積 #846](https://github.com/07egta/NODES/pull/846) の最新候補で、円弧トリムの 32 ケースと楕円の 18 ケースを再検証。円弧トリムは 8 ケースが従来の近似に戻るため、前の候補の精度を引き継いだとはみなさない。変更は未統合。
