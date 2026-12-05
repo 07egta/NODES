@@ -1172,11 +1172,7 @@ impl NodesApp {
         match self.project.graph.add(kind, at) {
             Ok(id) => {
                 if let Some(source) = wire {
-                    let output = self
-                        .project
-                        .graph
-                        .node(source)
-                        .map(|n| n.kind.spec().output);
+                    let output = ui_polish::wire_output_type(&self.project.graph, source);
                     match output.and_then(|t| ui_polish::first_compatible_input(kind, t)) {
                         Some(key) => {
                             if let Err(e) = self.project.graph.connect(source, id, key) {
@@ -3688,7 +3684,9 @@ impl NodesApp {
         let mut star: Option<NodeKind> = None;
         let ordered = ordered_kinds();
         let wire_source = self.wire_source.and_then(|id| self.project.graph.node(id));
-        let wire_type: Option<DataType> = wire_source.map(|n| n.kind.spec().output);
+        let wire_type: Option<DataType> = self
+            .wire_source
+            .and_then(|id| ui_polish::wire_output_type(&self.project.graph, id));
         let wire_name: Option<String> = wire_source.map(|n| n.name.clone());
         let mut ime_event = false;
         ctx.input(|i| {
