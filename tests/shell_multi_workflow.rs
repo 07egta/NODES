@@ -307,7 +307,12 @@ fn translated_indexed_shell_keeps_a_small_unopened_cavity_bevel() {
         HalfSpace { n: Vec3::Z, d: 50. },
         HalfSpace { n: -Vec3::Z, d: 0. },
     ];
-    for [x, y, leg] in [[1., 1., 0.1], [-1., 1., 0.02], [1., -1., 0.1], [-1., -1., 0.1]] {
+    for [x, y, leg] in [
+        [1., 1., 0.1],
+        [-1., 1., 0.02],
+        [1., -1., 0.1],
+        [-1., -1., 0.1],
+    ] {
         planes.push(HalfSpace {
             n: Vec3::new(x * q, y * q, 0.),
             d: (1000. - leg) * q,
@@ -334,7 +339,10 @@ fn translated_indexed_shell_keeps_a_small_unopened_cavity_bevel() {
         let northwest = Vec3::new(-q, q, 0.);
         let source_nw = faces
             .iter()
-            .find(|f| f.plane_normal.is_some_and(|n| n.dot(northwest) > 1. - 1e-10))
+            .find(|f| {
+                f.plane_normal
+                    .is_some_and(|n| n.dot(northwest) > 1. - 1e-10)
+            })
             .unwrap()
             .index;
         let original = BrepValue::new(body, &|| false).unwrap();
@@ -350,16 +358,16 @@ fn translated_indexed_shell_keeps_a_small_unopened_cavity_bevel() {
         for selected in [[north_east, top], [top, north_east]] {
             // Check the indexed planar path directly; no curved fallback can
             // accidentally satisfy this test.
-            let native = solidcraft_kernel::shell_convex_by_face_indices(
-                original.body(),
-                &selected,
-                0.025,
-            )
-            .unwrap_or_else(|e| panic!("shift {offset:?}, faces {selected:?}: {e}"));
+            let native =
+                solidcraft_kernel::shell_convex_by_face_indices(original.body(), &selected, 0.025)
+                    .unwrap_or_else(|e| panic!("shift {offset:?}, faces {selected:?}: {e}"));
             let result = BrepValue::new(native, &|| false).unwrap();
             assert!(result.native_is_closed() && result.is_closed());
             let volume = result.volume().unwrap();
-            assert!((volume - expected).abs() < 0.05, "shift {offset:?}: {volume}");
+            assert!(
+                (volume - expected).abs() < 0.05,
+                "shift {offset:?}: {volume}"
+            );
             let after = result.body().faces(1e-3).unwrap();
             for axis in [Vec3::X, Vec3::Y, -Vec3::X] {
                 let wall = |face: &&FaceInfo| {
