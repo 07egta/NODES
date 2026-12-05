@@ -933,3 +933,8 @@
 
 - [シェル #818](https://github.com/07egta/NODES/pull/818) の[更新前の組み合わせのWindows x64版](https://github.com/07egta/NODES/actions/runs/47512387084/artifacts/15931418759)を照合。テストは2,041件成功、失敗0・無視23。薄い面取りを残す回帰テストが通り、配布版は1,026ファイルのCRCとビルドコミット、実行形式を検証した。最新mainと組み合わせた[新CI](https://github.com/07egta/NODES/actions/runs/47518268357)を開始。未統合。
 - [配線検索 #822](https://github.com/07egta/NODES/pull/822) の最新mainと組み合わせた[Linux x64版](https://github.com/07egta/NODES/actions/runs/47515812468/artifacts/15931407479)を照合。2,046件成功、失敗0・無視23。リルート点の型で候補を絞る回帰テストが通り、Windowsは検証中。通常の画面操作やWindows実機での確認はしていない。
+
+### 21:31 の配線検索統合（12/5 JST）
+
+- [配線検索 #822](https://github.com/07egta/NODES/pull/822) を [main `5b4f34f`](https://github.com/07egta/NODES/commit/5b4f34f67ae60971c54d215398c9d956b361605f) に統合。署名と検証済み候補の内容が一致。Linux 2,046件・Windows 2,042件成功、失敗0・無視23。[同じ内容のWindows試用版](https://github.com/07egta/NODES/actions/runs/47515812468/artifacts/15932835598)はSHA-256、ビルドコミット、1,026ファイルのCRCとx64実行形式を確認。新mainの[Check](https://github.com/07egta/NODES/actions/runs/47520122824)を開始。
+- 修正は空白に配線を落としたときの検索・追加が対象。既存入力ポートへの直接操作は別のため含めない。手動GUI・Windows実機の確認は未実施。[シェル #818](https://github.com/07egta/NODES/pull/818)は統合していない。
