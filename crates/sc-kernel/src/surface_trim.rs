@@ -194,11 +194,7 @@ fn cut_by(x: &Body, tool: &SplitTool, keep: TrimKeep, extend: bool, name: &str) 
 fn planar_boundary_touch(x: &Body, tool: &SplitTool<'_>, point: Vec3) -> Result<bool> {
     let Some(face) = x.solid.face_iter().next() else { return Ok(true) };
     let Some(source_plane) = x.planar_face(0) else { return Ok(true) };
-    let straight = face
-        .boundaries()
-        .iter()
-        .flat_map(|w| w.edge_iter())
-        .all(|edge| matches!(edge.curve(), mt::Curve::Line(_)));
+    let straight = face.boundaries().iter().flat_map(|w| w.edge_iter()).all(|edge| matches!(edge.curve(), mt::Curve::Line(_)));
     let plane = match tool {
         SplitTool::Plane(plane) => Some(*plane),
         SplitTool::Face { body, face } => body.planar_face(*face),
