@@ -72,16 +72,27 @@ impl Frame {
         if self.width == 0 || self.height == 0 {
             return;
         }
+        let [a, b, c] = v;
+        let left = a.x.min(b.x).min(c.x);
+        let right = a.x.max(b.x).max(c.x);
+        let top = a.y.min(b.y).min(c.y);
+        let bottom = a.y.max(b.y).max(c.y);
+        // Clamping a completely offscreen bounding box otherwise collapses it
+        // onto the border, still visiting pixels and evaluating depth/weights.
+        // Reject only wholly separated screen-space boxes; crossing triangles
+        // keep exactly the previous sample, depth and tie-breaking rules.
+        if right < 0.0 || bottom < 0.0 || left > self.width as f32 || top > self.height as f32 {
+            return;
+        }
         let Some(inverse) = triangle_inverse(v) else {
             return;
         };
-        let [a, b, c] = v;
         let max_x = (self.width as f32 - 1.0).max(0.0);
         let max_y = (self.height as f32 - 1.0).max(0.0);
-        let min_px = a.x.min(b.x).min(c.x).floor().clamp(0.0, max_x) as usize;
-        let max_px = a.x.max(b.x).max(c.x).ceil().clamp(0.0, max_x) as usize;
-        let min_py = a.y.min(b.y).min(c.y).floor().clamp(0.0, max_y) as usize;
-        let max_py = a.y.max(b.y).max(c.y).ceil().clamp(0.0, max_y) as usize;
+        let min_px = left.floor().clamp(0.0, max_x) as usize;
+        let max_px = right.ceil().clamp(0.0, max_x) as usize;
+        let min_py = top.floor().clamp(0.0, max_y) as usize;
+        let max_py = bottom.ceil().clamp(0.0, max_y) as usize;
         for py in min_py..=max_py {
             let y = py as f32 + 0.5;
             for px in min_px..=max_px {
@@ -265,6 +276,106 @@ mod tests {
         // Pixel (7, 7) is far outside the triangle.
         let i = (7 * 8 + 7) * 4;
         assert_eq!(&rgba[i..i + 4], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn offscreen_rejection_preserves_color_depth_and_pick_owners() {
+        let mut state = 259_u32;
+        let mut next = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state
+        };
+        for scene in 0..24 {
+            let mut frame = Frame::with_picking(16, 16);
+            let mut expected = Frame::with_picking(16, 16);
+            for owner in 1..=80_u32 {
+                let x = (next() % 128) as f32 / 8. - 2.;
+                let y = (next() % 128) as f32 / 8. - 2.;
+                let w = (next() % 32 + 1) as f32 / 8.;
+                let h = (next() % 32 + 1) as f32 / 8.;
+                let shift = if next() % 10 < scene % 10 {
+                    match next() >> 30 {
+                        0 => [-32., 0.],
+                        1 => [32., 0.],
+                        2 => [0., -32.],
+                        _ => [0., 32.],
+                    }
+                } else {
+                    [0., 0.]
+                };
+                let [x, y] = [x + shift[0], y + shift[1]];
+                let mut face = tri([x, x + w, x], [y, y, y + h], 1., [255., 3., 23.]);
+                face[1].key = (next() % 32) as f32;
+                face[2].rgb = [0., 123., 255.];
+                if owner % 2 == 0 {
+                    face.swap(1, 2);
+                }
+                frame.triangle_with_owner(face, owner);
+
+                // Independent exhaustive pixel traversal, with no bounding-box
+                // rejection: compare every color, exact depth and owner.
+                let [a, b, c] = face;
+                let inverse = triangle_inverse(face).unwrap();
+                for py in 0..16 {
+                    for px in 0..16 {
+                        let Some([wa, wb, wc]) =
+                            weights(face, inverse, px as f32 + 0.5, py as f32 + 0.5)
+                        else {
+                            continue;
+                        };
+                        let index = py * 16 + px;
+                        let key = depth_key(face, [wa, wb, wc]);
+                        if !key.is_finite() || key <= expected.key[index] {
+                            continue;
+                        }
+                        expected.key[index] = key;
+                        expected.owners.as_mut().unwrap()[index] = owner;
+                        let offset = index * 4;
+                        for ch in 0..3 {
+                            expected.rgba[offset + ch] =
+                                (wa * a.rgb[ch] + wb * b.rgb[ch] + wc * c.rgb[ch])
+                                    .clamp(0., 255.) as u8;
+                        }
+                        expected.rgba[offset + 3] = 255;
+                    }
+                }
+            }
+            assert_eq!(frame.rgba, expected.rgba, "scene {scene}");
+            assert_eq!(frame.key, expected.key, "scene {scene}");
+            assert_eq!(frame.owners, expected.owners, "scene {scene}");
+        }
+    }
+
+    #[test]
+    #[ignore = "synthetic CPU raster throughput; run with --release --ignored --nocapture"]
+    fn offscreen_raster_throughput() {
+        use std::{hint::black_box, time::Instant};
+
+        for outside in [0, 9] {
+            let faces: Vec<_> = (0..10_000)
+                .map(|i| {
+                    let x = (i % 60) as f32 + if i % 10 < outside { 100. } else { 0. };
+                    let y = (i / 60 % 60) as f32;
+                    tri([x, x + 3., x], [y, y, y + 3.], (i % 97) as f32, [8., 9., 10.])
+                })
+                .collect();
+            for count in [100_000, 1_000_000, 10_000_000] {
+                let mut frame = Frame::with_picking(64, 64);
+                let start = Instant::now();
+                for i in 0..count {
+                    frame.triangle_with_owner(
+                        black_box(faces[i % faces.len()]),
+                        (i + 1) as u32,
+                    );
+                }
+                let elapsed = start.elapsed();
+                black_box(frame.into_rgba_and_owners());
+                eprintln!(
+                    "CPU raster: {}% outside, {count} triangles, {elapsed:?}",
+                    outside * 10
+                );
+            }
+        }
     }
 
     #[test]
