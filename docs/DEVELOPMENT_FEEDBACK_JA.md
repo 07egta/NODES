@@ -968,3 +968,8 @@
 
 - [複数領域トリム #844](https://github.com/07egta/NODES/pull/844) を [main `5e47c3e`](https://github.com/07egta/NODES/commit/5e47c3e2385a0333c37c879ac1d605a3c55f1d34) に統合。検証済み候補とソース一致。[Check](https://github.com/07egta/NODES/actions/runs/47540535844) は Linux 2,050件、Windows 2,046件成功、失敗0・無視23。同じ枝の複数ツールや面番号を先頭だけ使う代わりに拒否し、「枝を分ける」と案内。残す点は引き続き複数指定できる。
 - 公式Linux候補で50ケースを検証。22件の結果と保存・再読込は従来どおり、曖昧な22件は明示的に拒否して保存先を保護、既存の6件の拒否も維持。枝ごとの35／65 mm²と、別機能のシェル90条件も確認。[mainと同じソースのWindows試用版](https://github.com/07egta/NODES/actions/runs/47540535844/artifacts/15942924165)はSHA-256、ビルドコミット、1,026ファイルのCRCとx64実行形式を検証済み。[新mainのCheck](https://github.com/07egta/NODES/actions/runs/47546326233)を開始。Windows実機・手動GUIは未確認。
+
+### 03:32 のビューポート矩形選択（12/6 JST）
+
+- [矩形選択 #798](https://github.com/07egta/NODES/pull/798) が [main `36a3800`](https://github.com/07egta/NODES/commit/36a38007b4dd56dc5da1b13c6b7afb1f74940b84) に統合。検証済み候補とソースが一致。[Check](https://github.com/07egta/NODES/actions/runs/47546909998) は Linux 2,065件、Windows 2,061件成功、失敗0・無視23。空白からAlt＋左ドラッグ。左→右は完全に含む形、右→左は枠に触れる形。Shiftで追加、Ctrlで除外する。
+- [mainと同じソースのWindows試用版](https://github.com/07egta/NODES/actions/runs/47546909998/artifacts/15946846366)のSHA-256、ビルドコミット、1,026ファイルのCRCとx64実行形式を確認。[新mainのCheck](https://github.com/07egta/NODES/actions/runs/47553305255)を開始。手動GUIやWindows実機は未確認。プレスからドラッグ開始までのプレビュー更新を扱う[後続修正 #849](https://github.com/07egta/NODES/pull/849)は検証中。
