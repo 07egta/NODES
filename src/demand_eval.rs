@@ -3,7 +3,7 @@
 //! Keep the original graph, stable IDs, node implementations and Data Tree semantics.
 
 use crate::engine::{Evaluation, Evaluator};
-use crate::model::{Graph, NodeId};
+use crate::model::{Graph, NodeId, NodeKind};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A validated, immutable view of the top-level nodes required by explicit outputs.
@@ -24,6 +24,15 @@ impl<'a> OutputPlan<'a> {
         }
         graph.validate()?;
         let by_id: BTreeMap<_, _> = graph.nodes.iter().map(|node| (node.id, node)).collect();
+        // Wireless dependencies are not represented by ordinary wires. Retain
+        // all same-channel senders (including duplicate/disabled ones), because
+        // their presence changes the evaluator's result and diagnostics.
+        let mut senders: BTreeMap<&str, Vec<NodeId>> = BTreeMap::new();
+        for node in &graph.nodes {
+            if node.kind == NodeKind::RemoteSend {
+                senders.entry(node.script.as_str()).or_default().push(node.id);
+            }
+        }
         let targets: BTreeSet<_> = targets.iter().copied().collect();
         let mut required = BTreeSet::new();
         let mut pending: Vec<_> = targets.iter().copied().collect();
@@ -35,6 +44,11 @@ impl<'a> OutputPlan<'a> {
                 .get(&id)
                 .ok_or_else(|| format!("評価対象のノード {id} が見つかりません。"))?;
             pending.extend(node.inputs.values().copied());
+            if matches!(node.kind, NodeKind::RemoteSend | NodeKind::RemoteReceive)
+                && let Some(channel_senders) = senders.get(node.script.as_str())
+            {
+                pending.extend(channel_senders.iter().copied());
+            }
         }
         Ok(Self {
             graph,
@@ -99,7 +113,7 @@ impl DemandEvaluator {
 mod tests {
     use super::*;
     use crate::cluster::ClusterDef;
-    use crate::model::{NodeKind, Tree, Value};
+    use crate::model::{Tree, Value};
 
     fn add(graph: &mut Graph, kind: NodeKind) -> NodeId {
         graph.add(kind, [0., 0.]).unwrap()
@@ -144,6 +158,57 @@ mod tests {
         assert_eq!(warm.cached, 4);
         assert_eq!(warm.computed, 0);
         assert_eq!(serde_json::to_vec(&graph).unwrap(), before);
+    }
+
+    #[test]
+    fn wireless_dependencies_match_full_evaluation_and_track_edits() {
+        let mut graph = Graph::default();
+        let source = number(&mut graph, 2.);
+        let sender = add(&mut graph, NodeKind::RemoteSend);
+        let receiver = add(&mut graph, NodeKind::RemoteReceive);
+        let skipped = number(&mut graph, 8.);
+        for id in [sender, receiver] {
+            crate::remote_nodes::set_channel(&mut graph, id, "shared").unwrap();
+        }
+        graph.connect(source, sender, crate::remote_nodes::VALUE_KEY).unwrap();
+
+        let mut demand = DemandEvaluator::default();
+        for value in [2., 7.] {
+            let key = NodeKind::Number.spec().inputs[0].key;
+            graph.node_mut(source).unwrap().params.insert(key.into(), value);
+            let plan = OutputPlan::compile(&graph, &[receiver]).unwrap();
+            assert_eq!(plan.required_nodes(), &BTreeSet::from([source, sender, receiver]));
+            let partial = demand.evaluate(&plan, &|| false);
+            let full = Evaluator::default().evaluate(&graph, &|| false);
+            assert_eq!(partial.outputs[&receiver], Ok(Tree::single(Value::Number(value))));
+            assert_eq!(partial.outputs[&receiver], full.outputs[&receiver]);
+            assert!(!partial.outputs.contains_key(&skipped));
+            let warm = demand.evaluate(&plan, &|| false);
+            assert_eq!(warm.computed, 0);
+            assert_eq!(warm.cached, 3);
+        }
+    }
+
+    #[test]
+    fn wireless_duplicate_sender_diagnostics_are_not_pruned() {
+        let mut graph = Graph::default();
+        let source = number(&mut graph, 2.);
+        let sender = add(&mut graph, NodeKind::RemoteSend);
+        let duplicate = add(&mut graph, NodeKind::RemoteSend);
+        let receiver = add(&mut graph, NodeKind::RemoteReceive);
+        for id in [sender, duplicate, receiver] {
+            crate::remote_nodes::set_channel(&mut graph, id, "shared").unwrap();
+        }
+        for id in [sender, duplicate] {
+            graph.connect(source, id, crate::remote_nodes::VALUE_KEY).unwrap();
+        }
+        let plan = OutputPlan::compile(&graph, &[receiver]).unwrap();
+        assert!(plan.required_nodes().contains(&duplicate));
+        let partial = DemandEvaluator::default().evaluate(&plan, &|| false);
+        let full = Evaluator::default().evaluate(&graph, &|| false);
+        assert!(partial.outputs[&receiver].is_err());
+        assert_eq!(partial.outputs[&receiver], full.outputs[&receiver]);
+        assert_eq!(partial.outputs[&sender], full.outputs[&sender]);
     }
 
     #[test]
