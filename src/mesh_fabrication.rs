@@ -131,6 +131,16 @@ struct AuditEdge {
     direction: i32,
 }
 
+/// Bound the eager first-pass reservation so a duplicate-heavy export (many
+/// faces, few unique pairs) does not reserve memory proportional to its face
+/// count. Ordinary input still grows to its unique edge/face count.
+const MAX_EAGER_FACE_ESTIMATE: usize = 16_384;
+
+fn audit_capacity_estimates(triangles: usize) -> (usize, usize) {
+    let faces = triangles.min(MAX_EAGER_FACE_ESTIMATE);
+    (faces, faces.saturating_mul(3) / 2)
+}
+
 /// Shared indexed topology analysis for engine meshes and welded export data.
 /// Callers enforce their own vertex/face budgets and validate coordinates. This
 /// function checks all indices, but deliberately imposes no engine-specific cap:
@@ -147,8 +157,12 @@ pub(crate) fn audit_topology(
         .checked_mul(3)
         .ok_or("面の頂点数が大きすぎます。")?;
     let mut r = Audit::default();
-    let mut edges: HashMap<Edge, AuditEdge> = HashMap::new();
-    let mut faces = HashSet::new();
+    // A closed indexed mesh has about 3/2 edges per face. Pre-size only from
+    // the bounded face estimate; unique input still grows both maps normally.
+    // Capacity does not affect any audit result.
+    let (face_estimate, edge_estimate) = audit_capacity_estimates(triangles.len());
+    let mut edges: HashMap<Edge, AuditEdge> = HashMap::with_capacity(edge_estimate);
+    let mut faces = HashSet::with_capacity(face_estimate);
     let mut used = vec![false; vertex_count];
     for (f, t) in triangles.iter().enumerate() {
         tick(f, stop)?;
@@ -1047,6 +1061,23 @@ pub fn run_item(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audit_capacity_estimates_stay_exact_for_stock_and_cap_large_inputs() {
+        assert_eq!(audit_capacity_estimates(96), (96, 144));
+        assert_eq!(audit_capacity_estimates(11_808), (11_808, 17_712));
+        assert_eq!(audit_capacity_estimates(12_160), (12_160, 18_240));
+        assert_eq!(audit_capacity_estimates(16_384), (16_384, 24_576));
+        assert_eq!(audit_capacity_estimates(2_000_000), (16_384, 24_576));
+    }
+
+    #[test]
+    fn audit_topology_handles_duplicate_faces_past_the_eager_cap() {
+        let triangles = vec![[0_u32, 1, 2]; 20_000];
+        let r = audit_topology(3, &triangles, &no).unwrap();
+        assert_eq!(r.duplicate_faces, 19_999);
+        assert_eq!(r.non_manifold_edges, 3);
+    }
 
     #[test]
     fn area_and_center_ignore_an_unreferenced_vertex() {
