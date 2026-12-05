@@ -552,6 +552,228 @@ impl BezierPatch {
     }
 }
 
+/// Maximum total derivative order of the rational curve/surface jet.
+pub const MAX_RATIONAL_DERIVATIVE_ORDER: usize = 3;
+const JET_WIDTH: usize = MAX_RATIONAL_DERIVATIVE_ORDER + 1;
+
+// Represent nonzero finite terms with a normalized binary significand and an
+// unrestricted (within i32) exponent. A product of two basis values and a
+// homogeneous coordinate can be smaller than the least subnormal f64 while
+// its quotient by the weighted denominator is still perfectly representable.
+#[derive(Clone, Copy)]
+struct Scaled {
+    mantissa: f64,
+    exponent: i32,
+}
+
+impl Scaled {
+    fn new(x: f64) -> Option<Self> {
+        if x == 0.0 || !x.is_finite() {
+            return None;
+        }
+        let (x, adjustment) = if x.is_subnormal() { (x * 18014398509481984.0, -54) } else { (x, 0) };
+        let bits = x.to_bits();
+        let exponent = ((bits >> 52) & 0x7ff) as i32 - 1023 + adjustment;
+        let mantissa = f64::from_bits((bits & 0x800f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
+        Some(Self { mantissa, exponent })
+    }
+
+    fn times(self, other: Self) -> Self {
+        let mantissa = self.mantissa * other.mantissa;
+        let exponent = self.exponent + other.exponent;
+        if mantissa.abs() >= 2.0 { Self { mantissa: mantissa * 0.5, exponent: exponent + 1 } } else { Self { mantissa, exponent } }
+    }
+}
+
+fn scale_pow2(mut x: f64, mut exponent: i32) -> f64 {
+    // Construct only normal powers of two, including when the final result is
+    // subnormal. The significand stays normalized until the final rounding.
+    while exponent > 1023 {
+        x *= f64::from_bits(0x7fe0_0000_0000_0000);
+        exponent -= 1023;
+    }
+    while exponent < -1022 {
+        x *= f64::MIN_POSITIVE;
+        exponent += 1022;
+    }
+    x * f64::from_bits(((exponent + 1023) as u64) << 52)
+}
+
+fn sum_scaled(mut terms: Vec<Scaled>) -> Option<Scaled> {
+    // Large terms first, so exact cancellation can release the scale before
+    // adding much smaller terms. Neumaier compensation limits ordinary loss
+    // in the aligned significands; this is not arbitrary-precision arithmetic.
+    terms.sort_unstable_by_key(|term| std::cmp::Reverse(term.exponent));
+    let mut scale = terms.first()?.exponent;
+    let (mut sum, mut correction) = (0.0_f64, 0.0_f64);
+    for term in terms {
+        if sum == -correction {
+            scale = term.exponent;
+            sum = 0.0;
+            correction = 0.0;
+        }
+        let x = scale_pow2(term.mantissa, term.exponent - scale);
+        let next = sum + x;
+        correction += if sum.abs() >= x.abs() { (sum - next) + x } else { (x - next) + sum };
+        sum = next;
+    }
+    let value = Scaled::new(sum + correction)?;
+    Some(Scaled { exponent: value.exponent + scale, ..value })
+}
+
+fn scaled_ratio(numerator: Option<Scaled>, denominator: Scaled) -> f64 {
+    numerator.map_or(0.0, |n| {
+        let Some(q) = Scaled::new(n.mantissa / denominator.mantissa) else { return 0.0 };
+        scale_pow2(q.mantissa, q.exponent + n.exponent - denominator.exponent)
+    })
+}
+
+fn scaled_homogeneous(terms: impl Iterator<Item = (HPoint, f64, f64)>) -> [Option<Scaled>; 4] {
+    let mut components: [Vec<Scaled>; 4] = std::array::from_fn(|_| Vec::new());
+    for (h, a, b) in terms {
+        let (Some(a), Some(b)) = (Scaled::new(a), Scaled::new(b)) else { continue };
+        let factor = a.times(b);
+        for (component, value) in components.iter_mut().zip([h.x, h.y, h.z, h.w]) {
+            if let Some(x) = Scaled::new(value) {
+                component.push(x.times(factor));
+            }
+        }
+    }
+    components.map(sum_scaled)
+}
+
+fn project_scaled(sum: [Option<Scaled>; 4], weight: Scaled) -> SplineResult<Vec3> {
+    let p = Vec3::new(scaled_ratio(sum[0], weight), scaled_ratio(sum[1], weight), scaled_ratio(sum[2], weight));
+    if !p.is_finite() {
+        return invalid("rational spline result is outside the finite coordinate range");
+    }
+    Ok(p)
+}
+
+#[derive(Clone, Copy)]
+struct RationalSample {
+    point: HPoint,
+    u: [f64; JET_WIDTH],
+    v: [f64; JET_WIDTH],
+}
+
+fn jet_basis(knots: &[f64], p: usize, count: usize, t: f64, order: usize) -> SplineResult<(usize, Vec<[f64; JET_WIDTH]>)> {
+    let span = find_span(knots, p, count, t).ok_or_else(|| SplineError::Invalid(format!("{t} is outside the spline domain")))?;
+    let side = if t == knots[count] { Side::Left } else { Side::Right };
+    let first = span - p;
+    let mut values = Vec::with_capacity(p + 1);
+    for i in first..=span {
+        let ders = local_basis_array(&knots[i..i + p + 2], t, side, order);
+        let jet: [f64; JET_WIDTH] = std::array::from_fn(|k| ders[k]);
+        if jet.iter().any(|x| !x.is_finite()) {
+            return invalid("basis derivative exceeds the finite parameter scale");
+        }
+        values.push(jet);
+    }
+    Ok((first, values))
+}
+
+fn rational_jet(samples: &[RationalSample], order: usize) -> SplineResult<[[Vec3; JET_WIDTH]; JET_WIDTH]> {
+    let mut out = [[Vec3::ZERO; JET_WIDTH]; JET_WIDTH];
+    if order == 0 {
+        // Keep the existing inexpensive homogeneous sum for ordinary CAD
+        // coordinates. Only switch to exponent-aligned accumulation when a
+        // product rounds into the subnormal range or overflows.
+        let mut acc = HPoint::ZERO;
+        let mut normal = true;
+        for sample in samples {
+            let (a, b) = (sample.u[0], sample.v[0]);
+            if a == 0.0 || b == 0.0 {
+                continue;
+            }
+            let h = sample.point;
+            let factor = a * b;
+            let term = h * factor;
+            normal &= factor.is_normal()
+                && [h.x, h.y, h.z, h.w].into_iter().zip([term.x, term.y, term.z, term.w]).all(|(x, y)| x == 0.0 || y.is_normal());
+            acc += term;
+        }
+        if normal && acc.w.is_normal()
+            && let Some(p) = acc.project()
+        {
+            out[0][0] = p;
+            return Ok(out);
+        }
+    }
+    let sum = scaled_homogeneous(samples.iter().map(|s| (s.point, s.u[0], s.v[0])));
+    let weight = sum[3].filter(|w| w.mantissa > 0.0).ok_or_else(|| SplineError::Invalid("the spline's weights vanish there".into()))?;
+    let point = project_scaled(sum, weight)?;
+    out[0][0] = point;
+    if order == 0 {
+        return Ok(out);
+    }
+
+    // Work in a local Cartesian frame when the shifted homogeneous controls
+    // remain representable. This avoids subtracting two large translated
+    // coordinates in the quotient rule. Very small weights use the unshifted
+    // exponent-aligned path instead of rounding the shifted control to zero.
+    let mut shifted = samples.to_vec();
+    let mut local = true;
+    for sample in &mut shifted {
+        let h = sample.point;
+        let q = HPoint {
+            x: (-point.x).mul_add(h.w, h.x),
+            y: (-point.y).mul_add(h.w, h.y),
+            z: (-point.z).mul_add(h.w, h.z),
+            w: h.w,
+        };
+        local &= h.w.is_normal() && q.is_finite() && ![h.x, h.y, h.z, q.x, q.y, q.z].into_iter().any(f64::is_subnormal);
+        sample.point = q;
+    }
+    let samples = if local { shifted.as_slice() } else { samples };
+    let mut quotient = [[Vec3::ZERO; JET_WIDTH]; JET_WIDTH];
+    let mut weights = [[0.0; JET_WIDTH]; JET_WIDTH];
+    // Differentiate W*C=A in increasing total order. Both mixed and pure
+    // partials use the same Leibniz recurrence, including rational derivatives
+    // above the polynomial degree (which need not vanish).
+    for total in 0..=order {
+        for du in 0..=total {
+            let dv = total - du;
+            let sum = scaled_homogeneous(samples.iter().map(|s| (s.point, s.u[du], s.v[dv])));
+            let w = scaled_ratio(sum[3], weight);
+            let mut p = project_scaled(sum, weight)?;
+            for a in 0..=du {
+                for b in 0..=dv {
+                    if a + b != 0 {
+                        p -= quotient[du - a][dv - b] * (binomial(du, a) * binomial(dv, b) * weights[a][b]);
+                    }
+                }
+            }
+            if !w.is_finite() || !p.is_finite() {
+                return invalid("rational spline derivative is outside the finite range");
+            }
+            weights[du][dv] = w;
+            quotient[du][dv] = p;
+            if total != 0 {
+                out[du][dv] = p;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Evaluate a positive-weight rational B-spline curve and its derivatives through order three.
+/// The returned element k is the k-th derivative in the original knot parameter; entries above
+/// the requested order are zero. At an interior knot use the right limit, at the end the left.
+pub fn rational_curve_derivatives(p: usize, knots: &[f64], ctrl: &[HPoint], u: f64, order: usize) -> SplineResult<[Vec3; JET_WIDTH]> {
+    if p > MAX_SPLINE_DEGREE || order > MAX_RATIONAL_DERIVATIVE_ORDER {
+        return Err(SplineError::Unsupported("rational curve degree or derivative order".into()));
+    }
+    check_knots(knots)?;
+    if ctrl.iter().any(|h| !h.is_finite() || !(h.w > 0.0)) {
+        return invalid("control points must be finite with positive weights");
+    }
+    let (first, basis) = jet_basis(knots, p, ctrl.len(), u, order)?;
+    let samples: Vec<_> = basis.into_iter().zip(&ctrl[first..=first + p]).map(|(u, h)| RationalSample { point: *h, u, v: [1.0, 0.0, 0.0, 0.0] }).collect();
+    let jet = rational_jet(&samples, order)?;
+    Ok(std::array::from_fn(|i| jet[i][0]))
+}
+
 /// A rational tensor-product B-spline (NURBS) surface. Control point `(i, j)` (i along u, j
 /// along v) is `ctrl[j·count_u + i]`; the domain is `[knots_u[p], knots_u[n]] × …`.
 #[derive(Clone, Debug, PartialEq)]
@@ -636,23 +858,25 @@ impl NurbsSurface {
 
     /// The point at `(u, v)`, which must lie in the domain.
     pub fn eval(&self, u: f64, v: f64) -> SplineResult<Vec3> {
-        let dom = self.domain();
-        let mut spans = [0; 2];
-        let mut basis: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
-        for (d, x) in [u, v].into_iter().enumerate() {
-            let (p, n, kn) = (self.degree[d], self.count[d], &self.knots[d]);
-            let span = find_span(kn, p, n, x).ok_or_else(|| SplineError::Invalid(format!("({u}, {v}) is outside the domain")))?;
-            let side = if x >= dom[d][1] { Side::Left } else { Side::Right };
-            spans[d] = span;
-            basis[d] = (span - p..=span).map(|i| kn.get(i..i + p + 2).map_or(0.0, |k| local_basis(k, x, side, 0)[0])).collect();
+        self.eval_partials(u, v, 0).map(|jet| jet[0][0])
+    }
+
+    /// The partial derivatives `jet[du][dv]` for `du + dv <= order` (0 to 3).
+    /// Uses the original knot parameters and one-sided limits at repeated knots.
+    /// Derivatives outside the requested triangular jet are zero.
+    pub fn eval_partials(&self, u: f64, v: f64, order: usize) -> SplineResult<[[Vec3; JET_WIDTH]; JET_WIDTH]> {
+        if order > MAX_RATIONAL_DERIVATIVE_ORDER {
+            return Err(SplineError::Unsupported("rational surface derivative order".into()));
         }
-        let mut acc = HPoint::ZERO;
-        for (b, nj) in basis[1].iter().enumerate() {
-            for (a, ni) in basis[0].iter().enumerate() {
-                acc += self.point(spans[0] - self.degree[0] + a, spans[1] - self.degree[1] + b) * (ni * nj);
+        let (first_u, bu) = jet_basis(&self.knots[0], self.degree[0], self.count[0], u, order)?;
+        let (first_v, bv) = jet_basis(&self.knots[1], self.degree[1], self.count[1], v, order)?;
+        let mut samples = Vec::with_capacity(bu.len() * bv.len());
+        for (j, v) in bv.into_iter().enumerate() {
+            for (i, &u) in bu.iter().enumerate() {
+                samples.push(RationalSample { point: self.point(first_u + i, first_v + j), u, v });
             }
         }
-        acc.project().ok_or_else(|| SplineError::Invalid("the surface's weights vanish there".into()))
+        rational_jet(&samples, order)
     }
 
     /// The same surface with the knot `x` inserted once in direction `dir` ([`Dir::S`] = u).
@@ -766,6 +990,74 @@ pub(crate) mod tests {
         let (_, refined) = insert_knot(1, &[0.0, 0.0, 1.0, 1.0], &[h, h], 0.5).unwrap();
         assert_eq!(refined, vec![h; 3]);
         assert_eq!(bezier_point(&[h, h], 0.5), h);
+    }
+
+    // Separable rational bilinear surface:
+    // x=2u/(1+u), y=3v/(1+2v), z=x*y. Differentiating these scalar
+    // functions analytically supplies an oracle independent of spline evaluation.
+    #[test]
+    fn rational_curve_and_surface_jets_match_analytic_oracles() {
+        let knots = vec![0.0, 0.0, 1.0, 1.0];
+        let scales = [
+            (1.0, 1.0),
+            (2.0_f64.powi(400), 2.0_f64.powi(-400)),
+            (2.0_f64.powi(-400), 2.0_f64.powi(400)),
+            (1.0, f64::MIN_POSITIVE * 0.5),
+            (1.0, 2.0_f64.powi(1021)),
+        ];
+        let mut cases = 0;
+        for (length, weight) in scales {
+            let pts = [
+                Vec3::ZERO,
+                Vec3::new(length, 0.0, 0.0),
+                Vec3::new(0.0, length, 0.0),
+                Vec3::new(length, length, length),
+            ];
+            let surface = NurbsSurface::new([1, 1], [knots.clone(), knots.clone()], &pts, &[weight, 2.0 * weight, 3.0 * weight, 6.0 * weight]).unwrap();
+            let curve = weighted_points(&pts[..2], &[weight, 2.0 * weight]).unwrap();
+            for k in 0..2048 {
+                let u = k as f64 / 2047.0;
+                let v = ((k * 137) % 2048) as f64 / 2047.0;
+                let a = 1.0 + u;
+                let b = 1.0 + 2.0 * v;
+                let x = [2.0 * u / a, 2.0 / a.powi(2), -4.0 / a.powi(3), 12.0 / a.powi(4)];
+                let y = [3.0 * v / b, 3.0 / b.powi(2), -12.0 / b.powi(3), 72.0 / b.powi(4)];
+                let got = surface.eval_partials(u, v, 3).unwrap();
+                let cv = rational_curve_derivatives(1, &knots, &curve, u, 3).unwrap();
+                let value = surface.eval(u, v).unwrap();
+                let check = |actual: Vec3, expected: Vec3| {
+                    assert!(actual.is_finite());
+                    for (a, b) in [actual.x / length, actual.y / length, actual.z / length].into_iter().zip([expected.x, expected.y, expected.z]) {
+                        assert!((a - b).abs() <= 3e-12 * b.abs().max(1.0), "scale={length:e}, weight={weight:e}, u={u}, v={v}: {a} != {b}");
+                    }
+                };
+                for (du, &dx) in x.iter().enumerate() {
+                    check(cv[du], Vec3::new(dx, 0.0, 0.0));
+                    for (dv, &dy) in y.iter().enumerate().take(4 - du) {
+                        check(got[du][dv], Vec3::new(if dv == 0 { dx } else { 0.0 }, if du == 0 { dy } else { 0.0 }, dx * dy));
+                    }
+                }
+                check(value, Vec3::new(x[0], y[0], x[0] * y[0]));
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 10_240);
+    }
+
+    #[test]
+    fn subnormal_tensor_products_keep_representable_rational_values() {
+        let w = f64::from_bits(1);
+        let p = Vec3::new(1.0, 1.0, 1.0);
+        let s = NurbsSurface::new([1, 1], [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]], &[p; 4], &[w; 4]).unwrap();
+        assert_eq!(s.eval(0.5, 0.5).unwrap(), p);
+        let jet = s.eval_partials(0.5, 0.5, 3).unwrap();
+        for (du, row) in jet.iter().enumerate() {
+            for (dv, point) in row.iter().enumerate().take(4 - du) {
+                assert_eq!(*point, if du + dv == 0 { p } else { Vec3::ZERO });
+            }
+        }
+        assert!(s.eval_partials(0.5, 0.5, 4).is_err());
+        assert!(s.eval_partials(f64::NAN, 0.5, 3).is_err());
     }
 
     #[test]
