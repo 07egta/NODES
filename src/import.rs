@@ -8,6 +8,8 @@
 //! source becomes a closed indexed mesh. STL degenerate triangles are dropped;
 //! invalid or degenerate OBJ polygons are rejected instead of partly imported.
 //! 3MF preserves indexed geometry and converts its declared units to millimetres.
+mod ply;
+pub use ply::parse_ply;
 mod rhino;
 mod rhino_brep;
 pub use rhino::parse_3dm;
@@ -36,7 +38,7 @@ const BAD_FACET: &str = "STL の面ごとの頂点が3個ではありません�
 const TOO_MANY_BYTES: &str = "ファイルが大きすぎます（上限 64 MiB）。";
 
 const NO_FILE: &str =
-    "ファイルが選ばれていません。「ファイルを選ぶ」で STL・OBJ・3MF・3DM を選んでください。";
+    "ファイルが選ばれていません。「ファイルを選ぶ」で STL・OBJ・3MF・3DM・PLY を選んでください。";
 const BAD_FORMAT: &str = "STL または OBJ として読めませんでした。ファイルが途中で切れていないか、形式を確認してください。";
 const BAD_NUMBER: &str =
     "座標の数値が正しくありません（NaN・無限大・極端に大きな値は使えません）。";
@@ -50,6 +52,7 @@ pub enum Format {
     Obj,
     ThreeMf,
     Rhino3dm,
+    Ply,
 }
 
 /// File format from the extension (case-insensitive). None for other files.
@@ -60,6 +63,7 @@ pub fn format_of(path: &Path) -> Option<Format> {
         "obj" => Some(Format::Obj),
         "3mf" => Some(Format::ThreeMf),
         "3dm" => Some(Format::Rhino3dm),
+        "ply" => Some(Format::Ply),
         _ => None,
     }
 }
@@ -79,7 +83,7 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
         return Err(NO_FILE.into());
     }
     let format = format_of(Path::new(path))
-        .ok_or("STL・OBJ・3MF・3DM 以外のファイルは読み込めません。拡張子を確認してください。")?;
+        .ok_or("STL・OBJ・3MF・3DM・PLY 以外のファイルは読み込めません。拡張子を確認してください。")?;
     cancelled(cancel)?;
     let meta = std::fs::metadata(path).map_err(|_| {
         "ファイルを開けませんでした。移動・削除されていないか確認してください。".to_string()
@@ -124,6 +128,7 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
         Format::Obj => parse_obj(&bytes, cancel),
         Format::ThreeMf => parse_3mf(&bytes, cancel),
         Format::Rhino3dm => parse_3dm(&bytes, cancel),
+        Format::Ply => parse_ply(&bytes, cancel),
     }
 }
 
