@@ -884,3 +884,9 @@
 
 - [曲線に沿う変形 #820](https://github.com/07egta/NODES/pull/820) は[署名済みLinux候補 `570ed29`](https://github.com/07egta/NODES/actions/runs/47508297640/artifacts/15928765837)を使い、24条件を保存・再読込まで比較。現mainの7件のずれは解消したが、従来は正しかった0.3倍の曲線の中点で新たに0.383 mmずれた（23/24件）。CIの既存テストは成功しているが、この条件を直して再検証するまで統合しない。
 - [体積 #816](https://github.com/07egta/NODES/pull/816) は形状の異なる円柱を原点から離して配置し、閉じた立体1、2、8、9個で現mainと候補を比較。4条件すべて形状と体積が一致し、保存・再読込でも同じ結果。1、2、8個は解析値との差が 6 × 10⁻¹⁰ mm³未満。9個は厳密計算の対象外で旧方式のまま、この例の誤差は両方とも約1.44 mm³。Windowsの配布版はビルド中。
+
+### 19:41 の統合（12/5 JST）
+
+- [体積 #816](https://github.com/07egta/NODES/pull/816) を [main `ef1aafe`](https://github.com/07egta/NODES/commit/ef1aafed80bafff761bd5b985ef970dd330ba23c) に統合。署名済みmainの内容は検証した候補 `ea8fa74` と一致。[候補CI](https://github.com/07egta/NODES/actions/runs/47505502516) はLinux 2,044件・Windows 2,040件成功、失敗0、無視は両OSとも23件。[Windows x64試用版](https://github.com/07egta/NODES/actions/runs/47505502516/artifacts/15928730920) はSHA-256、ビルドコミット、1,026ファイルのCRCとx64実行形式を照合。Windows実機のGUI・IMEは未検証。
+- 離れた2本の円柱では体積ノードの中央値126.6 → 4.9 ms、全体305.1 → 58.9 ms。合体そのものの高速化ではない。接触を含む複合グラフでは合体ノードだけ中央値約8.2 ms長い例もあったが、合体までに絞った比較では明確な遅れを再現しなかった。閉じた形状のみで、厳密に証明できない形の従来の体積測定は残した。
+- [同一内容のmain CI](https://github.com/07egta/NODES/actions/runs/47510674034) が開始。複数面シェルは新mainと合わせた候補で改めて検証する。
