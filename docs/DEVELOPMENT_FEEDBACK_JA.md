@@ -788,3 +788,8 @@
 ### 09:20 時点の検証（12/5 JST）
 
 - **[曲線長テストの一時フォルダー競合修正 #799](https://github.com/07egta/NODES/pull/799) をmainへ統合。** Windows CI が計算前に同名のフォルダーで失敗することがあった。並行して同じ時刻で作成しても試験先を分け、既存ファイルを保つ回帰テストを追加した。曲線計算や許容誤差は未変更。[候補CI](https://github.com/07egta/NODES/actions/runs/47444859056) と[統合コミット `53e5c9a`](https://github.com/07egta/NODES/commit/53e5c9a47afafa3349f781a8a8bd2937b0d7b7af) のソースツリーは同一。Linux 2,027件、Windows 2,023件成功、失敗0・無視23。[同一ソースのWindows ZIP](https://github.com/07egta/NODES/actions/runs/47444859056/artifacts/15903296126) はSHA-256、コミット、1,026ファイルのCRC、x64実行形式を確認。実機GUI、IMEは未検証。次はmainの統合後CIと、通常キャンバスで閉じる確認がコマンドパレットより優先されることを検証する。
+
+### 10:20 時点の検証（12/5 JST）
+
+- [統合後のmainのCI](https://github.com/07egta/NODES/actions/runs/47453808851) もLinux 2,027件、Windows 2,023件に合格、失敗0。[mainのWindows ZIP](https://github.com/07egta/NODES/actions/runs/47453808851/artifacts/15906810087) のSHA-256、コミット、1,026ファイルのCRC、x64実行形式を照合した。Linux同梱CLIでは、高い重み差を持つ曲線の長さが逆向きと再読込で同一となり、未対応の弧長の中点計算は保存済みファイルを上書きせず拒否された。
+- **原点に置いた円柱の体積を同じLinux配布版で再測定。** 半径5 mm・高さ10 mmでは解析値785.3981633974483 mm³に対し、785.3095405426548 mm³を表示。半径1 mm・高さ2 mm、半径2 mm・高さ4 mmも同方向のずれがあり、3件とも再読込前後の値は一致した。現行mainのベースラインのみ。[#752](https://github.com/07egta/NODES/pull/752) の原点近くの精度改善は、現行mainとの組み合わせで未検証。遠い位置の微小Booleanと接触・隙間の拒否が退行しないことを、同じ候補で検証する。
