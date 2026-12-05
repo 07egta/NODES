@@ -698,17 +698,13 @@ fn validity_segment_points(seg: &solidcraft_geom::Seg2, tol: f64) -> Option<usiz
                 return Some(seg.polyline_len(tol).saturating_sub(1));
             }
             let tau = std::f64::consts::TAU;
-            if !start.is_finite() || start.abs() > 2.0 * tau
-                || !sweep.is_finite() || sweep == 0.0 || sweep.abs() > tau
-            {
+            if !start.is_finite() || start.abs() > 2.0 * tau || !sweep.is_finite() || sweep == 0.0 || sweep.abs() > tau {
                 return None;
             }
             // Leave separate room for evaluation roundoff and non-identical
             // endpoints. The input to trigonometry is within three revolutions.
             let scale = center.x.abs().max(center.y.abs()).max(radius);
-            if !center.x.is_finite() || !center.y.is_finite()
-                || scale * (256.0 * f64::EPSILON) > tol * 0.125
-            {
+            if !center.x.is_finite() || !center.y.is_finite() || scale * (256.0 * f64::EPSILON) > tol * 0.125 {
                 return None;
             }
             // A circular chord's sagitta is <= R * (|sweep| / n)^2 / 8.

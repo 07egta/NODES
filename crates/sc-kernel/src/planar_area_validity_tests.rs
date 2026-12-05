@@ -155,16 +155,8 @@ fn circular_cap_with_eight_mm_chord_stays_analytic_below_one_radius_extent() {
     let half: f64 = 4.0;
     let angle = (half / radius).asin();
     let x = (radius * radius - half * half).sqrt();
-    let arc = Seg2::Arc {
-        center: Vec2::ZERO,
-        radius,
-        start: -angle,
-        sweep: 2.0 * angle,
-    };
-    let chord = Seg2::Line {
-        a: arc.point_at(1.0),
-        b: arc.point_at(0.0),
-    };
+    let arc = Seg2::Arc { center: Vec2::ZERO, radius, start: -angle, sweep: 2.0 * angle };
+    let chord = Seg2::Line { a: arc.point_at(1.0), b: arc.point_at(0.0) };
     let loop_ = Loop2 { segs: vec![arc, chord] };
     let expected = radius * radius * (angle - angle.sin() * angle.cos());
     let size = (radius - x).hypot(2.0 * half);
@@ -181,20 +173,10 @@ fn circular_cap_with_eight_mm_chord_stays_analytic_below_one_radius_extent() {
 fn finer_circular_outline_refuses_oversized_work_and_open_seam() {
     use solidcraft_geom::Seg2;
 
-    let expensive = Seg2::Arc {
-        center: Vec2::ZERO,
-        radius: 1.0e5,
-        start: 0.0,
-        sweep: std::f64::consts::TAU,
-    };
+    let expensive = Seg2::Arc { center: Vec2::ZERO, radius: 1.0e5, start: 0.0, sweep: std::f64::consts::TAU };
     assert_eq!(super::validity_segment_points(&expensive, 1.0e-5), None);
 
-    let arc = Seg2::Arc {
-        center: Vec2::ZERO,
-        radius: 16.0,
-        start: -0.25,
-        sweep: 0.5,
-    };
+    let arc = Seg2::Arc { center: Vec2::ZERO, radius: 16.0, start: -0.25, sweep: 0.5 };
     let a = arc.point_at(1.0);
     let b = arc.point_at(0.0);
     let chord = Seg2::Line { a, b: Vec2::new(b.x + 1.0e-4, b.y) };
