@@ -748,6 +748,12 @@ fn rational_jet(samples: &[RationalSample], order: usize) -> SplineResult<[[Vec3
             let dv = total - du;
             let sum = scaled_homogeneous(samples.iter().map(|s| (s.point, s.u[du], s.v[dv])));
             let w = scaled_ratio(sum[3], weight);
+            if !w.is_finite() {
+                return invalid("rational spline weight derivative is outside the finite range");
+            }
+            // The term with (a,b)=(du,dv) uses the current weight derivative
+            // times the zeroth Cartesian derivative. Set it before the sum.
+            weights[du][dv] = w;
             let mut p = project_scaled(sum, weight)?;
             for a in 0..=du {
                 for b in 0..=dv {
@@ -756,10 +762,9 @@ fn rational_jet(samples: &[RationalSample], order: usize) -> SplineResult<[[Vec3
                     }
                 }
             }
-            if !w.is_finite() || !p.is_finite() {
+            if !p.is_finite() {
                 return invalid("rational spline derivative is outside the finite range");
             }
-            weights[du][dv] = w;
             quotient[du][dv] = p;
             if total != 0 {
                 out[du][dv] = p;
