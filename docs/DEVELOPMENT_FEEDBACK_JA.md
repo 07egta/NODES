@@ -861,3 +861,7 @@
 ### 18:31 時点の検証（12/5 JST）
 
 - **[複数面シェル #818](https://github.com/07egta/NODES/pull/818)** の[Linux配布候補 `2f5b108`](https://github.com/07egta/NODES/actions/runs/47502191778/artifacts/15925348563) で、原点付近・正方向・負方向の座標と面番号順2通り、計6条件を確認。現行mainで失敗した遠方4条件すべてで閉じた18面ができ、約0.37849 mm²の内側の面取りも残る。体積は理論値29,997.04234244 mm³との差が最大約0.0000034 mm³。保存・再読込後も値と形状のプレビューが一致し、元ファイルは不変。Linux 2,041件成功、失敗0・無視23。Windows検証待ちでmain未統合。実機での出力は未検証。
+
+### 18:32 時点の検証（12/5 JST）
+
+- **[相互トリム #817](https://github.com/07egta/NODES/pull/817) をmainに統合。** [統合コミット `34765ef`](https://github.com/07egta/NODES/commit/34765ef333a753422239fc451b984698d3bb859e) と[候補CI](https://github.com/07egta/NODES/actions/runs/47499865104) のソースツリーは同じ。Linux 2,042件・Windows 2,038件成功、失敗0・無視23。直線境界の既存テスト、曲線境界の円盤、保存・再読込後の相互トリムが両OSで成功。浅すぎる交差を誤って成功扱いせず、理由を日本語で知らせる。[Windows試用版](https://github.com/07egta/NODES/actions/runs/47499865104/artifacts/15925819341) はSHA-256、ビルドのコミット、1,026ファイルのCRC、x64実行形式を確認。Windows実機のGUIは未検証。次は新mainで体積計算と複数面シェルを再検証する。
