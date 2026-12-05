@@ -379,6 +379,8 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
     let mut mesh_seen = false;
     let mut vertices_seen = false;
     let mut triangles_seen = false;
+    let mut metadata_group_seen = false;
+    let mut metadata_entry_seen = false;
     let mut raw_vertices = 0usize;
     let mut raw_triangles = 0usize;
     for (i, event) in EventReader::new(bytes).into_iter().enumerate() {
@@ -451,9 +453,24 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
                             mesh_seen = false;
                             vertices_seen = false;
                             triangles_seen = false;
+                            metadata_group_seen = false;
                         }
                     }
                     ("basematerials", "base") | ("model" | "object", "metadata") => {}
+                    // Optional Core metadata may annotate objects and build items;
+                    // it carries no geometry. Do not skip arbitrary subtrees.
+                    ("object" | "item", "metadatagroup")
+                        if !metadata_group_seen && (parent == "item" || !mesh_seen) =>
+                    {
+                        metadata_group_seen = true;
+                        metadata_entry_seen = false;
+                    }
+                    ("metadatagroup", "metadata") => {
+                        if trim_xml_whitespace(required(&attributes, "name")?).is_empty() {
+                            return Err(BAD_XML.into());
+                        }
+                        metadata_entry_seen = true;
+                    }
                     ("object", "mesh") if !mesh_seen => mesh_seen = true,
                     ("mesh", "vertices") if !vertices_seen && !triangles_seen => {
                         vertices_seen = true
@@ -495,6 +512,7 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
                         mesh.triangles.push(face);
                     }
                     ("build", "item") => {
+                        metadata_group_seen = false;
                         let object = id(&attributes, "objectid")?;
                         let mesh = objects.get(&object).ok_or(BAD_XML)?;
                         append_instance(&mut out, mesh, &attributes, unit, stop)?;
@@ -503,15 +521,17 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
                 }
                 stack.push(name.local_name);
             }
-            XmlEvent::EndElement { .. } => {
-                if stack.pop().ok_or(BAD_XML)? == "object" {
+            XmlEvent::EndElement { .. } => match stack.pop().ok_or(BAD_XML)?.as_str() {
+                "object" => {
                     let (id, mesh) = current.take().ok_or(BAD_XML)?;
                     if !mesh_seen || mesh.vertices.is_empty() || mesh.triangles.is_empty() {
                         return Err(BAD_XML.into());
                     }
                     objects.insert(id, mesh);
                 }
-            }
+                "metadatagroup" if !metadata_entry_seen => return Err(BAD_XML.into()),
+                _ => {}
+            },
             XmlEvent::Characters(s) | XmlEvent::Whitespace(s) | XmlEvent::CData(s) => {
                 if !s.trim().is_empty() && stack.last().map(String::as_str) != Some("metadata") {
                     return Err(BAD_XML.into());

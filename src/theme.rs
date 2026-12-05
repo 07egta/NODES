@@ -167,6 +167,23 @@ pub fn teal() -> Color32 {
         _ => pick3(TEAL, c(96, 200, 174), MELT_ACCENT),
     }
 }
+/// Rectangle selection that will take fully-contained nodes (left-to-right).
+pub fn box_select_contains() -> Color32 {
+    match mode() {
+        Mode::Oled => c(91, 210, 157),
+        Mode::HighContrast => c(0, 255, 198),
+        _ => pick3(TEAL, c(96, 200, 174), MELT_ACCENT),
+    }
+}
+/// Rectangle selection that will take crossing nodes (right-to-left).
+pub fn box_select_intersects() -> Color32 {
+    match mode() {
+        Mode::Oled => c(245, 196, 92),
+        Mode::HighContrast => c(255, 214, 92),
+        Mode::Light => c(158, 98, 12),
+        _ => c(226, 168, 74),
+    }
+}
 pub fn line() -> Color32 {
     match mode() {
         Mode::Oled => c(75, 75, 80),
