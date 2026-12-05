@@ -1286,6 +1286,22 @@ pub struct MassProperties {
     pub centroid: P3,
 }
 
+/// Surface area for the ExactArea node: every planar face bounded only by straight lines
+/// and circular arcs is summed analytically; any other body keeps the existing tessellated
+/// measurement. Centroid and volume continue to use [`mass_properties`] unchanged.
+pub fn exact_area(b: &BrepValue, stop: Stop) -> R<f64> {
+    stopped(stop)?;
+    if !b.body().is_mesh()
+        && let Some(area) = b.body().certified_planar_area(stop)
+    {
+        stopped(stop)?;
+        if area.is_finite() && area >= 0.0 {
+            return Ok(area);
+        }
+    }
+    Ok(mass_properties(b, stop)?.area)
+}
+
 /// Mass properties of an exact body (`sk::measure_mass`, divergence theorem over a fine
 /// tessellation). The volume and centroid are meaningful for closed bodies only.
 pub fn mass_properties(b: &BrepValue, stop: Stop) -> R<MassProperties> {

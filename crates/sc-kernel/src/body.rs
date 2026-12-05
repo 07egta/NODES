@@ -82,6 +82,14 @@ pub(crate) struct MeshMemo {
 /// Meshes a [`MeshMemo`] keeps at most (the oldest goes first).
 const MEMO_MESHES: usize = 4;
 
+/// Work budget for reading every boundary of a candidate exact planar face. Exhausting it
+/// makes [`Body::certified_planar_area`] decline, so the caller keeps its measured area.
+const PLANAR_AREA_WORK: usize = 4_000_000;
+/// Most native boundary edges, loops and projected segments one certified area may read.
+const PLANAR_AREA_MAX_EDGES: usize = 200_000;
+const PLANAR_AREA_MAX_LOOPS: usize = 16_384;
+const PLANAR_AREA_MAX_SEGMENTS: usize = 400_000;
+
 /// The display mesh of a body that several placed copies show (see `Body::display_of`): the
 /// body, and its mesh for the first requested tolerance and angle once made.
 #[derive(Debug)]
@@ -1688,6 +1696,109 @@ impl Body {
                 .collect())
         })
         .unwrap_or_else(|_| none())
+    }
+
+    /// Exact surface area of a body whose every face is a plane bounded only by straight
+    /// lines and circular arcs. Each face's native boundary wires are projected into the
+    /// face's own plane and integrated in closed form; no tessellation is used. `None` when
+    /// any face is curved, has a free-form trim, has an open or inconsistent boundary, when
+    /// the work limit is reached or when `stop` asks to cancel: callers keep their existing
+    /// tessellated area in that case.
+    pub fn certified_planar_area(&self, stop: &dyn Fn() -> bool) -> Option<f64> {
+        if self.is_mesh() {
+            return None;
+        }
+        guard("certified planar area", || {
+            let mut work = PLANAR_AREA_WORK;
+            let (mut edges, mut loops, mut segments) = (0usize, 0usize, 0usize);
+            // The same bound `planar_edges` uses to read a face's trims exactly. A boundary
+            // must close much more tightly than it may sit off its plane: an open wire has no
+            // certified area.
+            let tol = (self.size() * 1e-7).max(1e-9) * 10.0;
+            let close_tol = tol.min(1e-6);
+            let mut total = 0.0;
+            for face in self.solid.face_iter() {
+                if stop() {
+                    return Ok(None);
+                }
+                let mt::Surface::Plane(surface) = face.surface() else { return Ok(None) };
+                let (u, v) = (surface.u_axis(), surface.v_axis());
+                let Some(plane) = solidcraft_geom::Plane::new(from_p3(surface.origin()), Vec3::new(u.x, u.y, u.z), Vec3::new(v.x, v.y, v.z)) else {
+                    return Ok(None);
+                };
+                let boundaries = face.absolute_boundaries();
+                if boundaries.is_empty() {
+                    return Ok(None);
+                }
+                loops = loops.saturating_add(boundaries.len());
+                if loops > PLANAR_AREA_MAX_LOOPS {
+                    return Ok(None);
+                }
+                let mut areas = Vec::with_capacity(boundaries.len());
+                for wire in boundaries {
+                    if stop() {
+                        return Ok(None);
+                    }
+                    let mut segs = Vec::new();
+                    for edge in wire.edge_iter() {
+                        edges += 1;
+                        if edges > PLANAR_AREA_MAX_EDGES || stop() {
+                            return Ok(None);
+                        }
+                        let Some(read) = crate::prism_curve::projected(edge, &plane, tol, &mut work) else {
+                            return Ok(None);
+                        };
+                        for seg in read {
+                            match seg {
+                                solidcraft_geom::Seg2::Line { a, b } if a.is_finite() && b.is_finite() => {}
+                                solidcraft_geom::Seg2::Arc { center, radius, start, sweep }
+                                    if center.is_finite()
+                                        && radius.is_finite()
+                                        && radius > 0.0
+                                        && start.is_finite()
+                                        && sweep.is_finite()
+                                        && sweep != 0.0 => {}
+                                _ => return Ok(None),
+                            }
+                            segs.push(seg);
+                        }
+                    }
+                    segments = segments.saturating_add(segs.len());
+                    if segments > PLANAR_AREA_MAX_SEGMENTS || segs.is_empty() {
+                        return Ok(None);
+                    }
+                    let loop_ = solidcraft_geom::Loop2 { segs };
+                    if !loop_.is_closed(close_tol) {
+                        return Ok(None);
+                    }
+                    let area = loop_.signed_area();
+                    if !area.is_finite() {
+                        return Ok(None);
+                    }
+                    areas.push(area.abs());
+                }
+                let Some((outer, holes)) = areas.split_first() else { return Ok(None) };
+                // The kernel's planar face builders store the outer wire first and each hole
+                // after it. This path certifies only that face form: a different ordering (or
+                // any hole whose magnitude is at least the outer's) declines instead of
+                // guessing the outer loop from the areas. Winding may follow either face
+                // orientation, so the magnitudes are what is subtracted.
+                if holes.iter().any(|hole| !(*hole < *outer)) {
+                    return Ok(None);
+                }
+                let area = *outer - holes.iter().sum::<f64>();
+                if !area.is_finite() || area <= 0.0 {
+                    return Ok(None);
+                }
+                total += area;
+                if !total.is_finite() {
+                    return Ok(None);
+                }
+            }
+            Ok((total.is_finite() && total >= 0.0).then_some(total))
+        })
+        .ok()
+        .flatten()
     }
 
     /// Faces with area and centroid.

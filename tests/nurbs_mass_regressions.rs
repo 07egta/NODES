@@ -61,6 +61,139 @@ fn open_sheet_has_area_but_no_centroid() {
 }
 
 #[test]
+fn planar_sheet_with_circular_hole_has_exact_area() {
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+
+    let square = Loop2::polygon(&[
+        Vec2::new(0.0, 0.0),
+        Vec2::new(100.0, 0.0),
+        Vec2::new(100.0, 100.0),
+        Vec2::new(0.0, 100.0),
+    ]);
+    let region = Region2 {
+        outer: square,
+        holes: vec![Loop2::circle(Vec2::new(50.0, 50.0), 10.0).reversed()],
+    };
+    let body = solidcraft_kernel::patch_region(&Plane::XY, &region).unwrap();
+    let brep = kb::BrepValue::new(body, &go).unwrap();
+    let approximated = ko::mass_properties(&brep, &go).unwrap().area;
+    let input = Value::Brep(Arc::new(brep));
+
+    let out = nurbs_nodes::run(K::ExactArea, &[&input], &go).unwrap();
+    let [Value::Number(area)] = out.as_slice() else {
+        panic!("expected a number")
+    };
+    let expected = 10_000.0 - 100.0 * PI;
+    assert!(
+        (area - expected).abs() < 1e-9,
+        "area {area} != {expected} (difference {}, tessellated fallback {approximated})",
+        (area - expected).abs()
+    );
+}
+
+#[test]
+fn translated_planar_sheet_with_two_holes_stays_exact() {
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
+
+    let square = Loop2::polygon(&[
+        Vec2::new(0.0, 0.0),
+        Vec2::new(100.0, 0.0),
+        Vec2::new(100.0, 100.0),
+        Vec2::new(0.0, 100.0),
+    ]);
+    let region = Region2 {
+        outer: square,
+        holes: vec![
+            Loop2::circle(Vec2::new(25.0, 25.0), 5.0).reversed(),
+            Loop2::circle(Vec2::new(75.0, 25.0), 3.0).reversed(),
+        ],
+    };
+    let sheet = solidcraft_kernel::patch_region(&Plane::XY.offset(7.0), &region).unwrap();
+    let moved = solidcraft_kernel::transform(
+        &sheet,
+        Vec3::new(1_000.0, -2_000.0, 300.0),
+        Vec3::ZERO,
+        Vec3::new(1.0, 2.0, 3.0),
+        0.7,
+    )
+    .unwrap();
+    let brep = kb::BrepValue::new(moved, &go).unwrap();
+    let input = Value::Brep(Arc::new(brep));
+
+    let out = nurbs_nodes::run(K::ExactArea, &[&input], &go).unwrap();
+    let [Value::Number(area)] = out.as_slice() else {
+        panic!("expected a number")
+    };
+    let expected = 10_000.0 - 25.0 * PI - 9.0 * PI;
+    assert!(
+        (area - expected).abs() < 1e-9,
+        "area {area} != {expected} (difference {})",
+        (area - expected).abs()
+    );
+}
+
+#[test]
+fn free_form_planar_trim_keeps_the_existing_measured_area() {
+    use solidcraft_geom::{Loop2, Plane, Region2, Seg2, Vec2};
+
+    let region = Region2 {
+        outer: Loop2 {
+            segs: vec![
+                Seg2::Line {
+                    a: Vec2::new(0.0, 0.0),
+                    b: Vec2::new(100.0, 0.0),
+                },
+                Seg2::Cubic {
+                    p0: Vec2::new(100.0, 0.0),
+                    p1: Vec2::new(140.0, 30.0),
+                    p2: Vec2::new(140.0, 70.0),
+                    p3: Vec2::new(100.0, 100.0),
+                },
+                Seg2::Line {
+                    a: Vec2::new(100.0, 100.0),
+                    b: Vec2::new(0.0, 0.0),
+                },
+            ],
+        },
+        holes: vec![],
+    };
+    let body = solidcraft_kernel::patch_region(&Plane::XY, &region).unwrap();
+    let brep = kb::BrepValue::new(body, &go).unwrap();
+    let approximated = ko::mass_properties(&brep, &go).unwrap().area;
+    let input = Value::Brep(Arc::new(brep));
+
+    let out = nurbs_nodes::run(K::ExactArea, &[&input], &go).unwrap();
+    let [Value::Number(area)] = out.as_slice() else {
+        panic!("expected a number")
+    };
+    assert_eq!(
+        *area, approximated,
+        "a free-form trim must keep the measured area"
+    );
+}
+
+#[test]
+fn exact_area_honours_cancellation() {
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+
+    let region = Region2 {
+        outer: Loop2::polygon(&[
+            Vec2::new(0.0, 0.0),
+            Vec2::new(10.0, 0.0),
+            Vec2::new(10.0, 10.0),
+            Vec2::new(0.0, 10.0),
+        ]),
+        holes: vec![],
+    };
+    let body = solidcraft_kernel::patch_region(&Plane::XY, &region).unwrap();
+    let input = Value::Brep(Arc::new(kb::BrepValue::new(body, &go).unwrap()));
+    match nurbs_nodes::run(K::ExactArea, &[&input], &|| true) {
+        Err(error) => assert!(error.contains("停止"), "{error}"),
+        Ok(value) => panic!("cancelled ExactArea returned {value:?}"),
+    }
+}
+
+#[test]
 fn nodes_are_registered_and_serialise_by_snake_case_name() {
     for (kind, name) in [
         (K::ExactArea, "exact_area"),
