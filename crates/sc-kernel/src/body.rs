@@ -685,26 +685,10 @@ fn point_in_polygon(poly: &[Vec2], p: Vec2, stop: &dyn Fn() -> bool) -> Option<b
     Some(inside)
 }
 
-/// Samples an arc finely enough that its chords stay within `tol` of it, within a fixed cap.
-fn arc_samples(radius: f64, sweep: f64, tol: f64) -> Option<usize> {
-    if !(radius.is_finite() && radius > 0.0 && sweep.is_finite() && sweep != 0.0) {
-        return None;
-    }
-    // `Loop2::polyline` never resolves an arc finer than a millionth of its radius. Decline
-    // when that floor would be coarser than the projection tolerance.
-    if radius * 1e-6 > tol {
-        return None;
-    }
-    let step = if tol < radius { 2.0 * (1.0 - tol / radius).clamp(-1.0, 1.0).acos() } else { std::f64::consts::TAU / 8.0 };
-    let raw = (sweep.abs() / step.max(1e-9)).ceil();
-    if !(raw.is_finite() && raw <= 4096.0) {
-        return None;
-    }
-    Some((raw as usize).max(2))
-}
-
 /// A bounded validity outline: one point at each segment start, with arcs sampled within `tol`.
-/// The point budget is checked before allocation; cancellation is checked during sampling.
+/// `Seg2::polyline_len` is the same sample count `Seg2::polyline` uses, so this path does not
+/// duplicate the sampling formula. The point budget is checked before allocation; cancellation
+/// is checked during construction.
 fn validity_polyline(loop_: &solidcraft_geom::Loop2, tol: f64, points: &mut usize, stop: &dyn Fn() -> bool) -> Option<Vec<Vec2>> {
     let mut needed = 0usize;
     for (k, seg) in loop_.segs.iter().enumerate() {
@@ -712,8 +696,7 @@ fn validity_polyline(loop_: &solidcraft_geom::Loop2, tol: f64, points: &mut usiz
             return None;
         }
         let count = match *seg {
-            solidcraft_geom::Seg2::Line { .. } => 1,
-            solidcraft_geom::Seg2::Arc { radius, sweep, .. } => arc_samples(radius, sweep, tol)?,
+            solidcraft_geom::Seg2::Line { .. } | solidcraft_geom::Seg2::Arc { .. } => seg.polyline_len(tol).saturating_sub(1),
             _ => return None,
         };
         needed = needed.checked_add(count)?;
@@ -730,18 +713,15 @@ fn validity_polyline(loop_: &solidcraft_geom::Loop2, tol: f64, points: &mut usiz
         if k % 256 == 0 && stop() {
             return None;
         }
-        match *seg {
-            solidcraft_geom::Seg2::Line { a, .. } => out.push(a),
-            solidcraft_geom::Seg2::Arc { radius, sweep, .. } => {
-                let n = arc_samples(radius, sweep, tol)?;
-                for i in 0..n {
-                    if i % 256 == 0 && stop() {
-                        return None;
-                    }
-                    out.push(seg.point_at(i as f64 / n as f64));
-                }
-            }
+        let n = match *seg {
+            solidcraft_geom::Seg2::Line { .. } | solidcraft_geom::Seg2::Arc { .. } => seg.polyline_len(tol).saturating_sub(1),
             _ => return None,
+        };
+        for i in 0..n {
+            if i % 256 == 0 && stop() {
+                return None;
+            }
+            out.push(seg.point_at(i as f64 / n as f64));
         }
     }
     Some(out)
@@ -2017,14 +1997,16 @@ impl Body {
 
     /// Certified surface area of a body whose every face is a plane whose native boundaries
     /// `prism_curve::projected` reads as straight lines and circular arcs under a machine-scale
-    /// bound on the face's actual coordinates (not the body-scale modelling tolerance). Each
-    /// face's wires are projected into its own plane; when the first wire is the single simple
-    /// outer loop and every other wire is a disjoint, oppositely wound hole, their signed areas
-    /// are summed without tessellation. The result is the area of that certified line/arc
-    /// projection, not a claim that a merely near-line or near-circle curve was geometrically
-    /// exact. `None` when any face is curved, has a free-form trim, has an open,
-    /// self-intersecting or otherwise invalid boundary, when the work limit is reached or when
-    /// `stop` asks to cancel: callers keep their existing tessellated area in that case.
+    /// bound derived from the body size plus the face plane's origin (not the body-scale
+    /// modelling tolerance). Each face's wires are projected into its own plane; when the first
+    /// wire is the single simple outer loop and every other wire is a disjoint, oppositely wound
+    /// hole, their signed areas are summed without tessellation. The result is the area of that
+    /// certified line/arc projection, not a claim that a merely near-line or near-circle curve
+    /// was geometrically exact. A face whose boundary extends far beyond both the body size and
+    /// its plane origin may decline conservatively. `None` when any face is curved, has a
+    /// free-form trim, has an open, self-intersecting or otherwise invalid boundary, when the
+    /// work limit is reached or when `stop` asks to cancel: callers keep their existing
+    /// tessellated area in that case.
     ///
     /// `stop` is checked before each face, wire and edge and throughout the outline validation.
     /// One `prism_curve::projected` edge read is bounded by the shared work budget rather than
@@ -2054,8 +2036,9 @@ impl Body {
             let size = self.size();
             // The outline checks may use the body-scale bound `planar_edges` uses; they only
             // decide whether the topology is simple and disjoint. Recognition of a line or arc
-            // must be much stricter: it is a machine-scale bound on the actual coordinate
-            // magnitude, so a visibly bowed free-form edge is not certified as straight.
+            // must be much stricter: it is a machine-scale bound derived from the body size and
+            // the face plane origin, so a visibly bowed free-form edge is not certified as
+            // straight.
             let validation_tol = (size * 1e-7).max(1e-9) * 10.0;
             let mut total = 0.0;
             for face in self.solid.face_iter() {

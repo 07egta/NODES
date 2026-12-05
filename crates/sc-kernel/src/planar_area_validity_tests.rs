@@ -85,6 +85,21 @@ fn a_closed_box_is_certified() {
 }
 
 #[test]
+fn arc_heavy_validation_declines_before_allocating() {
+    use std::f64::consts::TAU;
+
+    let radius = 100.0;
+    let mut segs = Vec::new();
+    for _ in 0..200 {
+        segs.push(solidcraft_geom::Seg2::Arc { center: Vec2::ZERO, radius, start: 0.0, sweep: TAU });
+    }
+    let loop_ = Loop2 { segs };
+    let areas = [loop_.signed_area()];
+    let mut work = super::PLANAR_AREA_WORK;
+    assert_eq!(certified_loop_area(&[loop_], &areas, 1e-4, &mut work, &|| false), None);
+}
+
+#[test]
 fn cancellation_during_bounded_sampling_declines() {
     let outer = Loop2::circle(Vec2::ZERO, 10.0);
     let loops = [outer];
