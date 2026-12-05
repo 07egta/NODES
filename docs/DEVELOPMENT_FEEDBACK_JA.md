@@ -994,3 +994,10 @@
 
 - [平面 B-rep の面積 #846](https://github.com/07egta/NODES/pull/846) が [main `af2d85f`](https://github.com/07egta/NODES/commit/af2d85fc6caf7b76498c4990163743be5843915c) に統合。直線と円弧からなる平面で、境界条件を満たす場合に解析式を使う。[統合と同じソースの Check](https://github.com/07egta/NODES/actions/runs/47570271039) は Linux 2,089 件、Windows 2,085 件成功、失敗 0・無視 24。[Windows 試用版](https://github.com/07egta/NODES/actions/runs/47570271039/artifacts/15956415303) のハッシュ、ビルドコミット、ファイルを照合。[統合後 Check](https://github.com/07egta/NODES/actions/runs/47576493450) は検証中。
 - 円弧で切った 32 条件のうち 24 条件で旧 main より面積誤差が減り、最大誤差は約 0.00464 → 0.000528 mm²。8 条件は従来の近似を維持し、楕円 18 条件の値も従来どおり。極薄トリムで逆側を残す別問題は未修正。NURBS 面全般や物理 Windows 操作の検証ではない。
+
+### 2026-12-06 08:51 JST: Windows 座標テストの一時フォルダー分離
+
+- [#850](https://github.com/07egta/NODES/pull/850) を `7f3cf2e` に統合。一時名の重複で Windows の座標操作テストが開始前に落ちる問題を修正。製品コードは変更なし。
+- 同一ソースの事前CIは Linux 2,090件、Windows 2,086件合格・失敗0件。名前が衝突しても、既存フォルダーは再利用・削除しない回帰テストを確認。
+- [同一ソースの事前Windows版](https://github.com/07egta/NODES/actions/runs/47579197137/artifacts/15960150708) を検証済み。mainの配布物やWindows実機での評価とは区別する。
+- [#847](https://github.com/07egta/NODES/pull/847) と [#849](https://github.com/07egta/NODES/pull/849) は新しいmainで再検証中。まだ未統合。
