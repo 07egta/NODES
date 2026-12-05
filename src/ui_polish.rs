@@ -421,6 +421,35 @@ pub fn find_in_graph(graph: &Graph, query: &str) -> Vec<NodeId> {
         .collect()
 }
 
+/// Effective type for wire-drop search and insertion. Only an enabled, unbaked
+/// reroute is known to pass its source unchanged. Keep unknown branches as Any.
+pub fn wire_output_type(graph: &Graph, source: NodeId) -> Option<DataType> {
+    let mut node = graph.node(source)?;
+    let declared = node.kind.spec().output;
+    if node.kind != NodeKind::Reroute {
+        return Some(declared);
+    }
+
+    // Bound per-frame work and tolerate cycles while the graph is being edited.
+    const MAX_RELAY_HOPS: usize = 8;
+    for depth in 0..=MAX_RELAY_HOPS {
+        if node.off || node.baked.is_some() {
+            return Some(declared);
+        }
+        if node.kind != NodeKind::Reroute {
+            return Some(node.kind.spec().output);
+        }
+        if depth == MAX_RELAY_HOPS {
+            break;
+        }
+        let Some(upstream) = node.inputs.get("value").and_then(|&id| graph.node(id)) else {
+            return Some(declared);
+        };
+        node = upstream;
+    }
+    Some(declared)
+}
+
 /// True when some input of `kind` accepts a value of type `source`.
 pub fn accepts_from(kind: NodeKind, source: DataType) -> bool {
     kind.spec().inputs.iter().any(|s| s.kind.accepts(source))
@@ -1052,6 +1081,65 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wire_drop_uses_a_reroutes_effective_type_for_search_and_connection() {
+        let mut graph = Graph::default();
+        let number = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let first = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let second = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        graph.connect(number, first, "value").unwrap();
+        graph.connect(first, second, "value").unwrap();
+
+        let number_type = wire_output_type(&graph, second);
+        assert_eq!(number_type, Some(DataType::Number));
+        let available = [NodeKind::CurveLength, NodeKind::Add];
+        let recent = Recent::default();
+        assert!(rank(&available, "曲線長", &recent, number_type).is_empty());
+        assert_eq!(
+            first_compatible_input(NodeKind::Add, DataType::Number),
+            Some("a")
+        );
+        assert_eq!(
+            first_compatible_input(NodeKind::CurveLength, DataType::Number),
+            None
+        );
+
+        let line = graph.add(NodeKind::CurveLine, [0.; 2]).unwrap();
+        let curve_relay = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        graph.connect(line, curve_relay, "value").unwrap();
+        assert_eq!(wire_output_type(&graph, curve_relay), Some(DataType::Curve));
+        assert_eq!(
+            rank(
+                &available,
+                "曲線長",
+                &recent,
+                wire_output_type(&graph, curve_relay)
+            ),
+            vec![NodeKind::CurveLength]
+        );
+
+        let add_relay = |graph: &mut Graph, upstream| {
+            let relay = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+            graph.connect(upstream, relay, "value").unwrap();
+            relay
+        };
+        let eight = (0..8).fold(number, |upstream, _| add_relay(&mut graph, upstream));
+        assert_eq!(wire_output_type(&graph, eight), Some(DataType::Number));
+        let nine = add_relay(&mut graph, eight);
+        assert_eq!(wire_output_type(&graph, nine), Some(DataType::Any));
+
+        graph.node_mut(first).unwrap().off = true;
+        assert_eq!(wire_output_type(&graph, second), Some(DataType::Any));
+        let disconnected = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        assert_eq!(wire_output_type(&graph, disconnected), Some(DataType::Any));
+        graph
+            .node_mut(disconnected)
+            .unwrap()
+            .inputs
+            .insert("value".into(), disconnected);
+        assert_eq!(wire_output_type(&graph, disconnected), Some(DataType::Any));
+    }
 
     #[test]
     fn find_in_graph_matches_name_kind_and_numbers_in_node_order() {
