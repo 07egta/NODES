@@ -685,20 +685,71 @@ fn point_in_polygon(poly: &[Vec2], p: Vec2, stop: &dyn Fn() -> bool) -> Option<b
     Some(inside)
 }
 
+/// Choose finer outline subdivisions only where the display sampler's radius floor
+/// exceeds the face tolerance. Never clamp to a count that cannot prove this bound.
+fn validity_segment_points(seg: &solidcraft_geom::Seg2, tol: f64) -> Option<usize> {
+    match *seg {
+        solidcraft_geom::Seg2::Line { .. } => Some(1),
+        solidcraft_geom::Seg2::Arc { center, radius, start, sweep } => {
+            if !radius.is_finite() || radius <= 0.0 {
+                return None;
+            }
+            if radius * 1e-6 <= tol {
+                return Some(seg.polyline_len(tol).saturating_sub(1));
+            }
+            let tau = std::f64::consts::TAU;
+            if !start.is_finite() || start.abs() > 2.0 * tau
+                || !sweep.is_finite() || sweep == 0.0 || sweep.abs() > tau
+            {
+                return None;
+            }
+            // Leave separate room for evaluation roundoff and non-identical
+            // endpoints. The input to trigonometry is within three revolutions.
+            let scale = center.x.abs().max(center.y.abs()).max(radius);
+            if !center.x.is_finite() || !center.y.is_finite()
+                || scale * (256.0 * f64::EPSILON) > tol * 0.125
+            {
+                return None;
+            }
+            // A circular chord's sagitta is <= R * (|sweep| / n)^2 / 8.
+            // Target tol/8, leaving another tol/8 as numerical headroom.
+            let count = (sweep.abs() * (radius.sqrt() / tol.sqrt())).ceil().max(2.0);
+            if !count.is_finite() || count > 4096.0 {
+                return None;
+            }
+            Some(count as usize)
+        }
+        _ => None,
+    }
+}
+
 /// A bounded validity outline: one point at each segment start, with arcs sampled within `tol`.
-/// `Seg2::polyline_len` is the same sample count `Seg2::polyline` uses, so this path does not
-/// duplicate the sampling formula. The point budget is checked before allocation; cancellation
-/// is checked during construction.
+/// Check the point budget before allocating. Protect the finer path from joined
+/// seams whose gap would otherwise dominate the sagitta bound.
 fn validity_polyline(loop_: &solidcraft_geom::Loop2, tol: f64, points: &mut usize, stop: &dyn Fn() -> bool) -> Option<Vec<Vec2>> {
+    let mut needs_join_guard = false;
+    for (k, seg) in loop_.segs.iter().enumerate() {
+        if k % 256 == 0 && stop() {
+            return None;
+        }
+        if let solidcraft_geom::Seg2::Arc { radius, .. } = *seg {
+            needs_join_guard |= radius * 1e-6 > tol;
+        }
+    }
     let mut needed = 0usize;
     for (k, seg) in loop_.segs.iter().enumerate() {
         if k % 256 == 0 && stop() {
             return None;
         }
-        let count = match *seg {
-            solidcraft_geom::Seg2::Line { .. } | solidcraft_geom::Seg2::Arc { .. } => seg.polyline_len(tol).saturating_sub(1),
-            _ => return None,
-        };
+        let count = validity_segment_points(seg, tol)?;
+        if needs_join_guard {
+            let end = seg.point_at(1.0);
+            let next = loop_.segs[(k + 1) % loop_.segs.len()].point_at(0.0);
+            let gap = (end.x - next.x).hypot(end.y - next.y);
+            if !gap.is_finite() || gap > tol * 0.25 {
+                return None;
+            }
+        }
         needed = needed.checked_add(count)?;
         if needed > PLANAR_AREA_MAX_POINTS {
             return None;
@@ -713,10 +764,7 @@ fn validity_polyline(loop_: &solidcraft_geom::Loop2, tol: f64, points: &mut usiz
         if k % 256 == 0 && stop() {
             return None;
         }
-        let n = match *seg {
-            solidcraft_geom::Seg2::Line { .. } | solidcraft_geom::Seg2::Arc { .. } => seg.polyline_len(tol).saturating_sub(1),
-            _ => return None,
-        };
+        let n = validity_segment_points(seg, tol)?;
         for i in 0..n {
             if i % 256 == 0 && stop() {
                 return None;
@@ -732,17 +780,7 @@ fn validity_polyline(loop_: &solidcraft_geom::Loop2, tol: f64, points: &mut usiz
 /// so an uncertain or self-intersecting outline keeps the caller's measured area. `work` and
 /// `PLANAR_AREA_MAX_POINTS` bound the validity walk; `stop` cancels it at each stage.
 fn certified_loop_area(loops: &[solidcraft_geom::Loop2], areas: &[f64], tol: f64, work: &mut usize, stop: &dyn Fn() -> bool) -> Option<f64> {
-    if loops.is_empty() || loops.len() != areas.len() || stop() {
-        return None;
-    }
-    // `Loop2::polyline` samples an arc at no finer than one millionth of its radius. A larger
-    // radius would make that validity outline coarser than the projection tolerance, so decline
-    // instead of certifying intersections from an approximation that can miss a crossing.
-    let arcs_are_resolvable = loops.iter().flat_map(|l| &l.segs).all(|s| match *s {
-        solidcraft_geom::Seg2::Arc { radius, .. } => radius.is_finite() && radius > 0.0 && radius * 1e-6 <= tol,
-        _ => true,
-    });
-    if !arcs_are_resolvable {
+    if loops.is_empty() || loops.len() != areas.len() || !tol.is_finite() || tol <= 0.0 || stop() {
         return None;
     }
     let guard = (tol * 2.0).max(1e-9);
