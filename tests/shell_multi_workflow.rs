@@ -279,3 +279,131 @@ fn far_neighbour_vertices_do_not_count_as_an_opened_shallow_bevel() {
         "{err}"
     );
 }
+
+#[test]
+fn translated_indexed_shell_keeps_a_small_unopened_cavity_bevel() {
+    use solidcraft_geom::Vec3;
+    use solidcraft_kernel::history::FaceOrigin;
+    use solidcraft_kernel::{FaceInfo, HalfSpace, convex_polyhedron, transform};
+
+    let q = std::f64::consts::FRAC_1_SQRT_2;
+    let mut planes = vec![
+        HalfSpace {
+            n: Vec3::X,
+            d: 500.,
+        },
+        HalfSpace {
+            n: -Vec3::X,
+            d: 500.,
+        },
+        HalfSpace {
+            n: Vec3::Y,
+            d: 500.,
+        },
+        HalfSpace {
+            n: -Vec3::Y,
+            d: 500.,
+        },
+        HalfSpace { n: Vec3::Z, d: 50. },
+        HalfSpace { n: -Vec3::Z, d: 0. },
+    ];
+    for [x, y, leg] in [[1., 1., 0.1], [-1., 1., 0.02], [1., -1., 0.1], [-1., -1., 0.1]] {
+        planes.push(HalfSpace {
+            n: Vec3::new(x * q, y * q, 0.),
+            d: (1000. - leg) * q,
+        });
+    }
+    let local = convex_polyhedron(&planes).unwrap();
+    let shift = Vec3::new(65_536., 65_536., 16_384.);
+    let far = transform(&local, shift, Vec3::ZERO, Vec3::Z, 0.).unwrap();
+    let expected = 29_997.042_342_439_3;
+    let mut volumes = Vec::new();
+
+    for (body, offset) in [(local, Vec3::ZERO), (far, shift)] {
+        let faces = body.faces(1e-3).unwrap();
+        let top = faces
+            .iter()
+            .find(|f| f.plane_normal.is_some_and(|n| n.z > 0.99))
+            .unwrap()
+            .index;
+        let north_east = faces
+            .iter()
+            .find(|f| f.plane_normal.is_some_and(|n| n.x > 0.70 && n.y > 0.70))
+            .unwrap()
+            .index;
+        let northwest = Vec3::new(-q, q, 0.);
+        let source_nw = faces
+            .iter()
+            .find(|f| f.plane_normal.is_some_and(|n| n.dot(northwest) > 1. - 1e-10))
+            .unwrap()
+            .index;
+        let original = BrepValue::new(body, &|| false).unwrap();
+        assert!(original.native_is_closed());
+        assert_eq!(original.face_count(), 10);
+        let blocked = nodes::kernel_ops::shell_faces(&original, 2., &[north_east, top], &|| false)
+            .unwrap_err();
+        assert!(
+            blocked.contains("指定した面に開口が残りません"),
+            "{blocked}"
+        );
+
+        for selected in [[north_east, top], [top, north_east]] {
+            // Check the indexed planar path directly; no curved fallback can
+            // accidentally satisfy this test.
+            let native = solidcraft_kernel::shell_convex_by_face_indices(
+                original.body(),
+                &selected,
+                0.025,
+            )
+            .unwrap_or_else(|e| panic!("shift {offset:?}, faces {selected:?}: {e}"));
+            let result = BrepValue::new(native, &|| false).unwrap();
+            assert!(result.native_is_closed() && result.is_closed());
+            let volume = result.volume().unwrap();
+            assert!((volume - expected).abs() < 0.05, "shift {offset:?}: {volume}");
+            let after = result.body().faces(1e-3).unwrap();
+            for axis in [Vec3::X, Vec3::Y, -Vec3::X] {
+                let wall = |face: &&FaceInfo| {
+                    (axis.dot(face.centroid - offset) - 500.).abs() < 1e-7
+                        && face.plane_normal.is_some_and(|n| n.dot(axis) > 1. - 1e-10)
+                };
+                let before: f64 = faces.iter().filter(wall).map(|f| f.area).sum();
+                let after: f64 = after.iter().filter(wall).map(|f| f.area).sum();
+                assert!(before > 49_980. && (before - after).abs() < 0.02);
+            }
+            // Volume alone misses the tiny retained NW inner face (~0.00072 mm³).
+            let support = (1000. - 0.02) * q - 0.025;
+            let history = result.body().history().expect("indexed shell history");
+            assert_eq!(history.operands, 1);
+            let cavity_bevel_area: f64 = after
+                .iter()
+                .filter(|face| {
+                    result.body().planar_face(face.index).is_some_and(|plane| {
+                        (northwest.dot(plane.origin - offset) - support).abs() < 2e-7
+                            && plane.normal().dot(-northwest) > 1. - 1e-10
+                    })
+                })
+                .map(|face| {
+                    assert!(
+                        history.faces[face.index]
+                            .origins
+                            .contains(&FaceOrigin::Offset {
+                                operand: 0,
+                                face: source_nw,
+                            }),
+                        "incorrect source for the retained NW inner facet"
+                    );
+                    face.area
+                })
+                .sum();
+            assert!(
+                (cavity_bevel_area - 0.378_490_316_612_137).abs() < 1e-4,
+                "shift {offset:?}, faces {selected:?}: cavity NW area {cavity_bevel_area}"
+            );
+            volumes.push(volume);
+        }
+    }
+    assert!(
+        volumes.iter().all(|v| (v - volumes[0]).abs() < 0.05),
+        "{volumes:?}"
+    );
+}
