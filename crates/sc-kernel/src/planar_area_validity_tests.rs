@@ -99,6 +99,39 @@ fn arc_heavy_validation_declines_before_allocating() {
     assert_eq!(certified_loop_area(&[loop_], &areas, 1e-4, &mut work, &|| false), None);
 }
 
+fn square_loop(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop2 {
+    Loop2::polygon(&[Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)])
+}
+
+fn separated_hole_loops(count: usize) -> Vec<Loop2> {
+    let mut loops = vec![square_loop(0., 0., 100_000., 1_000.)];
+    for col in 0..count {
+        let x = 20.0 + col as f64 * 100.0;
+        loops.push(square_loop(x, 20.0, x + 10.0, 30.0).reversed());
+    }
+    loops
+}
+
+#[test]
+fn separated_hole_pair_checks_are_charged_before_bounds_checks() {
+    let loops = separated_hole_loops(300);
+    let areas: Vec<f64> = loops.iter().map(Loop2::signed_area).collect();
+    // The x-sweep is cheap here (the holes are separated in x), but the outer pair pass still
+    // has 45,150 pairs. The old pair pass compared all of them without charging; this budget
+    // must be exhausted before the pass completes.
+    let mut work = 30_000;
+    assert_eq!(certified_loop_area(&loops, &areas, 1e-3, &mut work, &|| false), None);
+}
+
+#[test]
+fn separated_hole_pairs_stay_certified_with_the_full_budget() {
+    let loops = separated_hole_loops(300);
+    let areas: Vec<f64> = loops.iter().map(Loop2::signed_area).collect();
+    let mut work = super::PLANAR_AREA_WORK;
+    let area = certified_loop_area(&loops, &areas, 1e-3, &mut work, &|| false).expect("valid separated holes");
+    assert!((area - 99_970_000.0).abs() < 1e-9, "{area}");
+}
+
 #[test]
 fn cancellation_during_bounded_sampling_declines() {
     let outer = Loop2::circle(Vec2::ZERO, 10.0);

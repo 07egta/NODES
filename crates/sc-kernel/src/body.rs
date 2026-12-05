@@ -769,6 +769,11 @@ fn certified_loop_area(loops: &[solidcraft_geom::Loop2], areas: &[f64], tol: f64
         min_y: f64,
         max_y: f64,
     }
+    // Charge the segment vector before reserving it. The 400,000-point outline budget fences
+    // the polyline construction itself; the work budget covers the later validation walk.
+    if stop() || !spend_work(work, points) {
+        return None;
+    }
     let mut segments = Vec::with_capacity(points);
     for (loop_index, poly) in polys.iter().enumerate() {
         let n = poly.len();
@@ -806,6 +811,10 @@ fn certified_loop_area(loops: &[solidcraft_geom::Loop2], areas: &[f64], tol: f64
             });
         }
     }
+    // The bounds walk touches every outline point and every loop.
+    if stop() || !spend_work(work, points.saturating_add(polys.len())) {
+        return None;
+    }
     let bounds: Vec<(Vec2, Vec2)> = polys
         .iter()
         .map(|poly| {
@@ -823,7 +832,18 @@ fn certified_loop_area(loops: &[solidcraft_geom::Loop2], areas: &[f64], tol: f64
 
     // Sweep by x: only segments whose expanded boxes can meet are compared. This keeps dense
     // arcs and many separated holes linear in practice instead of comparing every pair.
+    // Charge a conservative O(n log n) sort bound before sorting.
+    if stop() {
+        return None;
+    }
+    let sort_units = segments.len().saturating_mul(usize::BITS as usize - segments.len().leading_zeros() as usize);
+    if !spend_work(work, sort_units) {
+        return None;
+    }
     segments.sort_by(|a, b| a.min_x.total_cmp(&b.min_x));
+    if stop() {
+        return None;
+    }
     let mut active: Vec<usize> = Vec::new();
     for (i, s) in segments.iter().enumerate() {
         if stop() {
@@ -860,13 +880,19 @@ fn certified_loop_area(loops: &[solidcraft_geom::Loop2], areas: &[f64], tol: f64
     // Exactly one loop must be outermost, and every other loop must lie directly inside it
     // without touching another loop. This rejects disconnected outlines, islands and nested
     // holes instead of subtracting their areas as if they were all holes of the first wire.
+    if stop() || !spend_work(work, polys.len()) {
+        return None;
+    }
     let mut containers = vec![0usize; polys.len()];
     for i in 0..polys.len() {
         if stop() {
             return None;
         }
         for j in (i + 1)..polys.len() {
-            if stop() {
+            // Every pair is charged before its bounds checks. Without this, a face with many
+            // separated loops could perform O(L^2) comparisons while the work budget stayed
+            // untouched; the x-sweep only helps the segment comparisons, not this pair pass.
+            if stop() || !spend_work(work, 1) {
                 return None;
             }
             let (bi_min, bi_max) = bounds[i];
