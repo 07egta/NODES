@@ -2,6 +2,10 @@
 use super::*;
 use nodes::model::{Mesh, Value};
 
+#[cfg(test)]
+#[path = "stock_preview_bench_tests.rs"]
+mod stock_preview_bench_tests;
+
 struct PreviewTest {
     context: egui::Context,
     app: NodesApp,
