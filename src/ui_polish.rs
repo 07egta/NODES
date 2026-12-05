@@ -3,7 +3,7 @@
 //! so the ranking and persistence rules can be unit tested on their own.
 
 use crate::theme;
-use nodes::model::{DataType, Graph, NodeId, NodeKind};
+use nodes::model::{DataType, Graph, Node, NodeId, NodeKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -424,7 +424,15 @@ pub fn find_in_graph(graph: &Graph, query: &str) -> Vec<NodeId> {
 /// Effective type for wire-drop search and insertion. Only an enabled, unbaked
 /// reroute is known to pass its source unchanged. Keep unknown branches as Any.
 pub fn wire_output_type(graph: &Graph, source: NodeId) -> Option<DataType> {
-    let mut node = graph.node(source)?;
+    wire_output_type_with(source, |id| graph.node(id))
+}
+
+/// The canvas already indexes node IDs; reuse that index on pointer frames.
+pub(crate) fn wire_output_type_with<'a>(
+    source: NodeId,
+    lookup: impl Fn(NodeId) -> Option<&'a Node>,
+) -> Option<DataType> {
+    let mut node = lookup(source)?;
     let declared = node.kind.spec().output;
     if node.kind != NodeKind::Reroute {
         return Some(declared);
@@ -442,7 +450,7 @@ pub fn wire_output_type(graph: &Graph, source: NodeId) -> Option<DataType> {
         if depth == MAX_RELAY_HOPS {
             break;
         }
-        let Some(upstream) = node.inputs.get("value").and_then(|&id| graph.node(id)) else {
+        let Some(upstream) = node.inputs.get("value").and_then(|&id| lookup(id)) else {
             return Some(declared);
         };
         node = upstream;

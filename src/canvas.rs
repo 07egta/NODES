@@ -1411,11 +1411,14 @@ impl GraphCanvas {
         }
         // The source snapshot belongs to the gesture already in progress, not
         // an output that might be clicked later during this frame's card loop.
-        let active_source = self
-            .connecting
-            .and_then(|id| self.node_indices.get(id))
-            .map(|index| &p.graph.nodes[index])
-            .map(|node| (node.id, node.kind.spec().output));
+        let active_source = self.connecting.and_then(|id| {
+            ui_polish::wire_output_type_with(id, |node| {
+                self.node_indices
+                    .get(node)
+                    .map(|index| &p.graph.nodes[index])
+            })
+            .map(|kind| (id, kind))
+        });
         let blocked = active_source.map_or_else(BTreeSet::new, |(id, _)| {
             wire_ancestors(&p.graph, &self.node_indices, id)
         });
@@ -1887,8 +1890,17 @@ impl GraphCanvas {
                     Id::new(("in", n.id, spec.key)),
                     Sense::click_and_drag(),
                 );
-                if !over_map && !self.wire_drag && pr.clicked() && active_source.is_some() {
-                    to_connect = self.connecting.take().map(|from| (from, n.id, spec.key));
+                if !over_map
+                    && !self.wire_drag
+                    && pr.clicked()
+                    && let Some(status) = status
+                {
+                    if status == WireStatus::Compatible {
+                        to_connect = self.connecting.take().map(|from| (from, n.id, spec.key));
+                    } else {
+                        self.connecting = None;
+                        out.error = Some(status.message().into());
+                    }
                 }
                 if !over_map {
                     // Right-click menu, like Grasshopper's parameter menu.
@@ -4843,6 +4855,12 @@ mod premium_tests {
             let from = graph.add(NodeKind::Number, [30., 40.]).unwrap();
             let first = graph.add(NodeKind::Add, [560., 40.]).unwrap();
             let second = graph.add(NodeKind::Add, [560., 280.]).unwrap();
+            let mut test = Self::with_graph(graph, from, [first, second]);
+            test.begin_drag();
+            test
+        }
+
+        fn with_graph(graph: Graph, from: NodeId, inputs: [NodeId; 2]) -> Self {
             let mut project = Project::new("wire drop", graph);
             project.pan = [0., 0.];
             project.zoom = 1.;
@@ -4851,22 +4869,35 @@ mod premium_tests {
                 canvas: GraphCanvas::default(),
                 project,
                 from,
-                inputs: [first, second],
+                inputs,
             };
             test.frame(vec![]);
-            let output = output_pos(
-                test.project.graph.node(from).unwrap(),
-                test.canvas.last_rect.unwrap(),
-                test.project.pan,
-                test.project.zoom,
-            );
-            test.frame(vec![egui::Event::PointerMoved(output)]);
-            test.frame(vec![Self::button(output, true)]);
-            test.frame(vec![egui::Event::PointerMoved(
+            test
+        }
+
+        fn output(&self) -> Pos2 {
+            output_pos(
+                self.project.graph.node(self.from).unwrap(),
+                self.canvas.last_rect.unwrap(),
+                self.project.pan,
+                self.project.zoom,
+            )
+        }
+
+        fn begin_drag(&mut self) {
+            let output = self.output();
+            self.frame(vec![egui::Event::PointerMoved(output)]);
+            self.frame(vec![Self::button(output, true)]);
+            self.frame(vec![egui::Event::PointerMoved(
                 output + egui::vec2(80., 0.),
             )]);
-            assert!(test.canvas.wire_drag);
-            test
+            assert!(self.canvas.wire_drag);
+        }
+
+        fn click(&mut self, at: Pos2) -> CanvasOutcome {
+            self.frame(vec![egui::Event::PointerMoved(at)]);
+            self.frame(vec![Self::button(at, true)]);
+            self.frame(vec![Self::button(at, false)])
         }
 
         fn button(pos: Pos2, pressed: bool) -> egui::Event {
@@ -4962,6 +4993,69 @@ mod premium_tests {
         let out = test.release(test.input(0), egui::Event::PointerGone);
         assert_eq!(test.source_of(0), Some(test.from));
         assert!(out.drop_wire.is_none() && out.error.is_none());
+    }
+
+    #[test]
+    fn direct_socket_drag_and_click_keep_a_valid_curve_when_a_reroute_carries_numbers() {
+        use nodes::model::Value;
+
+        for by_drag in [false, true] {
+            for compatible in [false, true] {
+                let mut graph = Graph::default();
+                let a = graph.add(NodeKind::Point, [30., 40.]).unwrap();
+                let b = graph.add(NodeKind::Point, [30., 240.]).unwrap();
+                let b_params = &mut graph.node_mut(b).unwrap().params;
+                b_params.insert("x".into(), 3.);
+                b_params.insert("y".into(), 4.);
+                let line = graph.add(NodeKind::CurveLine, [300., 240.]).unwrap();
+                graph.connect(a, line, "a").unwrap();
+                graph.connect(b, line, "b").unwrap();
+                let number = graph.add(NodeKind::Number, [280., 40.]).unwrap();
+                let relay = graph.add(NodeKind::Reroute, [520., 40.]).unwrap();
+                graph
+                    .connect(if compatible { line } else { number }, relay, "value")
+                    .unwrap();
+                let target = graph.add(NodeKind::CurveLength, [650., 40.]).unwrap();
+                graph.connect(line, target, "curve").unwrap();
+                let mut test = WireDragTest::with_graph(graph, relay, [target, target]);
+
+                let expected_source = if compatible { relay } else { line };
+                let baseline = nodes::persistence::encode_normal_copy(&test.project).unwrap();
+                let at = test.input(0);
+                let out = if by_drag {
+                    test.begin_drag();
+                    test.release(at, egui::Event::PointerMoved(at))
+                } else {
+                    let out = test.click(test.output());
+                    assert!(out.error.is_none());
+                    assert_eq!(test.canvas.connecting, Some(relay));
+                    assert!(!test.canvas.wire_drag);
+                    test.click(at)
+                };
+                assert_eq!(
+                    out.error.as_deref(),
+                    (!compatible).then_some(WireStatus::TypeMismatch.message())
+                );
+                assert!(out.drop_wire.is_none());
+                let saved = nodes::persistence::encode_normal_copy(&test.project).unwrap();
+                if !compatible {
+                    assert_eq!(
+                        saved, baseline,
+                        "rejected gesture must not change the project"
+                    );
+                }
+                let reopened = nodes::persistence::decode_project(&saved).unwrap();
+                for graph in [&test.project.graph, &reopened.graph] {
+                    assert_eq!(graph.node(target).unwrap().inputs["curve"], expected_source);
+                    let evaluation = nodes::engine::Evaluator::default().evaluate(graph, &|| false);
+                    let result = evaluation.outputs[&target].as_ref().expect("5 mm curve");
+                    assert!(matches!(
+                        result.branches.values().flatten().next(),
+                        Some(Value::Number(length)) if (*length - 5.).abs() < 1e-9
+                    ));
+                }
+            }
+        }
     }
 
     #[test]
