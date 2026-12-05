@@ -963,3 +963,8 @@
 
 - [厚み入力 #824](https://github.com/07egta/NODES/pull/824) を [main `304a4b2`](https://github.com/07egta/NODES/commit/304a4b279c3088bd1da4df18077abccfe439c4fb) に統合。検証済み候補とソース一致。[Check](https://github.com/07egta/NODES/actions/runs/47533719789) は Linux 2,049件、Windows 2,045件成功、失敗0・無視23。同じ枝の厚み2値を両順序で拒否し、既存ファイルを上書きしないことを確認。枝を分けた2値は、保存・再読込後も 2,816 mm³ と 6,986 mm³ の閉じた形状に対応した。直方体90条件でも既存の結果が変わらないことを確認。
 - [mainと同じソースのWindows試用版](https://github.com/07egta/NODES/actions/runs/47533719789/artifacts/15940605804)はSHA-256、ビルドコミット、1,026ファイルのCRCとx64実行形式を照合。[新mainのCheck](https://github.com/07egta/NODES/actions/runs/47538547451)を開始。Windows実機・手動GUI・印刷は未確認。
+
+### 02:11 の複数領域トリム修正統合（12/6 JST）
+
+- [複数領域トリム #844](https://github.com/07egta/NODES/pull/844) を [main `5e47c3e`](https://github.com/07egta/NODES/commit/5e47c3e2385a0333c37c879ac1d605a3c55f1d34) に統合。検証済み候補とソース一致。[Check](https://github.com/07egta/NODES/actions/runs/47540535844) は Linux 2,050件、Windows 2,046件成功、失敗0・無視23。同じ枝の複数ツールや面番号を先頭だけ使う代わりに拒否し、「枝を分ける」と案内。残す点は引き続き複数指定できる。
+- 公式Linux候補で50ケースを検証。22件の結果と保存・再読込は従来どおり、曖昧な22件は明示的に拒否して保存先を保護、既存の6件の拒否も維持。枝ごとの35／65 mm²と、別機能のシェル90条件も確認。[mainと同じソースのWindows試用版](https://github.com/07egta/NODES/actions/runs/47540535844/artifacts/15942924165)はSHA-256、ビルドコミット、1,026ファイルのCRCとx64実行形式を検証済み。[新mainのCheck](https://github.com/07egta/NODES/actions/runs/47546326233)を開始。Windows実機・手動GUIは未確認。
