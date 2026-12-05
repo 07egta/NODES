@@ -879,3 +879,8 @@
 
 - [main `34765ef`](https://github.com/07egta/NODES/commit/34765ef333a753422239fc451b984698d3bb859e) の [Check](https://github.com/07egta/NODES/actions/runs/47504702218) が完了。Linux 2,042件・Windows 2,038件成功、失敗0、無視は両OSとも23件。[Windows x64 試用版](https://github.com/07egta/NODES/actions/runs/47504702218/artifacts/15926824493) はSHA-256、ビルドコミット、1,026ファイルのCRCと両実行ファイルのx64形式を照合した。Windows実機のGUI・IMEは未検証。
 - [複数面シェル #818](https://github.com/07egta/NODES/pull/818) は現mainと合わせた [Linux候補 `bba3f01`](https://github.com/07egta/NODES/actions/runs/47507171381/artifacts/15927423458) のCIで2,043件成功・失敗0・無視23。配布版で原点付近と遠い正負の座標、開ける面IDの2順序を比較。以前失敗した4条件を含む6条件で閉じた18面の立体を得て、保存・再読込後も形状と体積が一致。厚みを振った24条件でも、面取りが残る場合・内側だけ消える場合・開口がなくなるため拒否する場合を区別できた。Windowsと統合はまだ。
+
+### 19:35 時点の検証（12/5 JST）
+
+- [曲線に沿う変形 #820](https://github.com/07egta/NODES/pull/820) は[署名済みLinux候補 `570ed29`](https://github.com/07egta/NODES/actions/runs/47508297640/artifacts/15928765837)を使い、24条件を保存・再読込まで比較。現mainの7件のずれは解消したが、従来は正しかった0.3倍の曲線の中点で新たに0.383 mmずれた（23/24件）。CIの既存テストは成功しているが、この条件を直して再検証するまで統合しない。
+- [体積 #816](https://github.com/07egta/NODES/pull/816) は形状の異なる円柱を原点から離して配置し、閉じた立体1、2、8、9個で現mainと候補を比較。4条件すべて形状と体積が一致し、保存・再読込でも同じ結果。1、2、8個は解析値との差が 6 × 10⁻¹⁰ mm³未満。9個は厳密計算の対象外で旧方式のまま、この例の誤差は両方とも約1.44 mm³。Windowsの配布版はビルド中。
