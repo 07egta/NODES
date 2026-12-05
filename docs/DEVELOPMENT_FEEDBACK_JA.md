@@ -928,3 +928,8 @@
 - [GHX #821](https://github.com/07egta/NODES/pull/821) を [main `a0e4445`](https://github.com/07egta/NODES/commit/a0e44453ccabd2c1cf2a828fa01e7f0af2ab8164) に統合。mainの署名・内容が検証済み候補 `ec55791` と一致。[候補CI](https://github.com/07egta/NODES/actions/runs/47510852278) はLinux 2,045件・Windows 2,041件、失敗0・無視23。[同じ内容のWindows x64試用版](https://github.com/07egta/NODES/actions/runs/47510852278/artifacts/15930578830) はSHA-256・ビルドコミット・1,026ファイルのCRC・x64実行形式を照合。
 - 出力がない部品に向かう正常な配線は残り、その部品を配線元とする切れたリンクだけ未解決と表示する。既存の正しいファイルは検証した保存・再読込結果が一致。一般的なGHX複数出力やRhino実機の互換性はこの修正の対象外。
 - 新mainの [Check](https://github.com/07egta/NODES/actions/runs/47515347839) を開始。シェルと配線検索は、現在走っている候補の証拠を保存し、新mainとの組み合わせを再検証するまで統合しない。
+
+### 21:11 のシェルと配線検索（12/5 JST）
+
+- [シェル #818](https://github.com/07egta/NODES/pull/818) の[更新前の組み合わせのWindows x64版](https://github.com/07egta/NODES/actions/runs/47512387084/artifacts/15931418759)を照合。テストは2,041件成功、失敗0・無視23。薄い面取りを残す回帰テストが通り、配布版は1,026ファイルのCRCとビルドコミット、実行形式を検証した。最新mainと組み合わせた[新CI](https://github.com/07egta/NODES/actions/runs/47518268357)を開始。未統合。
+- [配線検索 #822](https://github.com/07egta/NODES/pull/822) の最新mainと組み合わせた[Linux x64版](https://github.com/07egta/NODES/actions/runs/47515812468/artifacts/15931407479)を照合。2,046件成功、失敗0・無視23。リルート点の型で候補を絞る回帰テストが通り、Windowsは検証中。通常の画面操作やWindows実機での確認はしていない。
