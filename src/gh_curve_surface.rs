@@ -977,13 +977,21 @@ fn segment_contact(a: P, b: P, c: P, d: P, tolerance: f64) -> Option<P> {
     if magnitude == 0. {
         return Some(a);
     }
-    let normalize = |p: P| p.map(|v| v / magnitude);
+    // A binary power of two scales normal f64 inputs without additional
+    // rounding. Subnormal magnitudes need their own nonzero divisor.
+    let exponent = (magnitude.to_bits() >> 52) & 0x7ff;
+    let divisor = if exponent == 0 {
+        magnitude
+    } else {
+        f64::from_bits(exponent << 52)
+    };
+    let normalize = |p: P| p.map(|v| v / divisor);
     let (x, y) = closest_segments([0.; 3], normalize(b), normalize(c), normalize(d));
     let residual = intersection_norm(sub(x, y));
-    if residual > tolerance / magnitude || !residual.is_finite() {
+    if residual > tolerance / divisor || !residual.is_finite() {
         return None;
     }
-    Some(add(a, scale(lerp(x, y, 0.5), magnitude)))
+    Some(add(a, scale(lerp(x, y, 0.5), divisor)))
 }
 
 fn self_intersection_points(
