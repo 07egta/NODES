@@ -5455,11 +5455,7 @@ mod save_shortcut_ui_tests {
         );
         run(&mut app, vec![key(egui::Key::Escape, false, plain)], false);
 
-        let simultaneous = run(
-            &mut app,
-            vec![key(egui::Key::P, true, command)],
-            true,
-        );
+        let simultaneous = run(&mut app, vec![key(egui::Key::P, true, command)], true);
         assert!(has_cancel_close(&simultaneous));
         assert!(matches!(
             app.confirm_action.as_ref(),
