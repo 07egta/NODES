@@ -943,3 +943,8 @@
 
 - [シェル #818](https://github.com/07egta/NODES/pull/818) は最新mainと組み合わせた[Linux版](https://github.com/07egta/NODES/actions/runs/47521021422/artifacts/15933819350)を照合。CIは2,047件成功、失敗0・無視23。20×30×40 mmの直方体で、開く2面の全15組、厚み3通り、原点付近と遠方の2通りを確認。現行main・候補とも90条件で閉じた形状と理論体積を満たし、候補の最大体積差は約0.000000006 mm³未満。代表4条件は保存・再読込でも一致。別途、薄い面取りと分割面の検証も通過。Windows検証中、未統合。印刷や実機の証明ではない。
 - [直接配線 #823](https://github.com/07egta/NODES/pull/823) をドラフトに追加。誤った型で接続済みの入力を上書きしない修正。[CI](https://github.com/07egta/NODES/actions/runs/47521886572)でドラッグ、クリック、再読込を検証中。
+
+### 22:51 のシェル修正統合（12/5 JST）
+
+- [シェル #818](https://github.com/07egta/NODES/pull/818) を [main `a4270f6`](https://github.com/07egta/NODES/commit/a4270f67dcdf5025c395b1d05bdf29fc5e085e53) に統合。検証済み候補とソースが一致。Linux 2,047件・Windows 2,043件成功、失敗0・無視23。[同じ内容のWindows試用版](https://github.com/07egta/NODES/actions/runs/47521021422/artifacts/15935089529)はSHA-256、ビルドコミット、1,026ファイルのCRCとx64実行形式を照合。薄い面取りを残す回帰テスト、直方体90条件、分割面と保存・再読込を確認。新mainの[Check](https://github.com/07egta/NODES/actions/runs/47527286147)を開始。
+- [直接配線 #823](https://github.com/07egta/NODES/pull/823) は更新前の構成でLinux 2,047件・Windows 2,043件成功。ドラッグ・クリックの自動テストも通過したが、シェルが入った新mainと再検証するため未統合。手動GUI・Windows実機・印刷は未確認。
