@@ -56,7 +56,7 @@ New numeric options use reserved keys in the existing params map:
   parsed by a separate restricted parser, never passed to Rhai. Separate up to
   32 rules with `|` (e.g. `{0;A}->{1;A} | {1;A}->{2;A}`). The first matching
   rule applies once to the original path; rules do not cascade. Each rule
-  binds its own variables. This is a NODES rule-list syntax, not GH file import.
+  binds its own variables. Destination indices can also use a single variable with a checked integer offset (A+1 or A-1). Negative or out-of-range results fail rather than clamp. This is a NODES rule-list syntax, not GH file import.
 - Old v1 projects without these options load unchanged in the new version.
   Old executables may reject projects saved with new nodes/settings; no
   forward compatibility promise. Undo/Redo and cache keys already track
