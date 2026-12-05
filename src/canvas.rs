@@ -1413,7 +1413,9 @@ impl GraphCanvas {
         // an output that might be clicked later during this frame's card loop.
         let active_source = self.connecting.and_then(|id| {
             ui_polish::wire_output_type_with(id, |node| {
-                self.node_indices.get(node).map(|index| &p.graph.nodes[index])
+                self.node_indices
+                    .get(node)
+                    .map(|index| &p.graph.nodes[index])
             })
             .map(|kind| (id, kind))
         });
@@ -5037,13 +5039,15 @@ mod premium_tests {
                 assert!(out.drop_wire.is_none());
                 let saved = nodes::persistence::encode_normal_copy(&test.project).unwrap();
                 if !compatible {
-                    assert_eq!(saved, baseline, "rejected gesture must not change the project");
+                    assert_eq!(
+                        saved, baseline,
+                        "rejected gesture must not change the project"
+                    );
                 }
                 let reopened = nodes::persistence::decode_project(&saved).unwrap();
                 for graph in [&test.project.graph, &reopened.graph] {
                     assert_eq!(graph.node(target).unwrap().inputs["curve"], expected_source);
-                    let evaluation =
-                        nodes::engine::Evaluator::default().evaluate(graph, &|| false);
+                    let evaluation = nodes::engine::Evaluator::default().evaluate(graph, &|| false);
                     let result = evaluation.outputs[&target].as_ref().expect("5 mm curve");
                     assert!(matches!(
                         result.branches.values().flatten().next(),
