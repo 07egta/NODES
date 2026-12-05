@@ -917,6 +917,125 @@ pub(crate) fn closest_segments(p1: P, q1: P, p2: P, q2: P) -> (P, P) {
     (add(p1, scale(d1, s)), add(p2, scale(d2, t)))
 }
 
+/// Retain all distinct polyline vertices for self intersections. The general
+/// sampling helper intentionally merges vertices at a fixed world-space scale,
+/// which can erase a small but valid crossing before the intersection test.
+fn self_intersection_path(curve: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
+    if curve
+        .geometry
+        .as_ref()
+        .is_some_and(|gm| !gm.as_nurbs().is_some_and(|nb| nb.degree() == 1))
+    {
+        // Non-polyline curves still use the existing bounded approximation.
+        return dense_path(curve, stop);
+    }
+    if curve.points.len() > MAX_POINTS * 2 {
+        return Err("曲線の点が多すぎます。点を間引いてから使ってください。".into());
+    }
+    let mut path = curve.points.clone();
+    path.dedup();
+    if curve.closed
+        && let Some(&first) = path.first()
+        && path.last() != Some(&first)
+    {
+        path.push(first);
+    }
+    check_path(path)
+}
+
+/// Overflow/underflow-safe norm for world-space residuals and hit merging.
+fn intersection_norm(v: P) -> f64 {
+    v[0].hypot(v[1]).hypot(v[2])
+}
+
+/// Axis-aligned bounds are a conservative rejection test, including touching
+/// bounds and pairs within the requested tolerance.
+fn segment_bounds_near(a: P, b: P, c: P, d: P, tolerance: f64) -> bool {
+    (0..3).all(|axis| {
+        let gap = a[axis]
+            .min(b[axis])
+            .max(c[axis].min(d[axis]))
+            - a[axis].max(b[axis]).min(c[axis].max(d[axis]));
+        gap <= tolerance
+    })
+}
+
+/// Evaluate the existing clamped segment solver in a translated, normalized
+/// frame. Measure the residual there before rounding the hit back to world
+/// coordinates, particularly for curves far from the origin.
+fn segment_contact(a: P, b: P, c: P, d: P, tolerance: f64) -> Option<P> {
+    if !segment_bounds_near(a, b, c, d, tolerance) {
+        return None;
+    }
+    let (b, c, d) = (sub(b, a), sub(c, a), sub(d, a));
+    let magnitude = b
+        .into_iter()
+        .chain(c)
+        .chain(d)
+        .map(f64::abs)
+        .fold(0., f64::max);
+    if magnitude == 0. {
+        return Some(a);
+    }
+    // A binary power of two scales normal f64 inputs without additional
+    // rounding. Subnormal magnitudes need their own nonzero divisor.
+    let exponent = (magnitude.to_bits() >> 52) & 0x7ff;
+    let divisor = if exponent == 0 {
+        magnitude
+    } else {
+        f64::from_bits(exponent << 52)
+    };
+    let normalize = |p: P| p.map(|v| v / divisor);
+    let (x, y) = closest_segments([0.; 3], normalize(b), normalize(c), normalize(d));
+    let residual = intersection_norm(sub(x, y));
+    if residual > tolerance / divisor || !residual.is_finite() {
+        return None;
+    }
+    Some(add(a, scale(lerp(x, y, 0.5), divisor)))
+}
+
+fn self_intersection_points(
+    path: &[P],
+    closed: bool,
+    tolerance: f64,
+    stop: &dyn Fn() -> bool,
+) -> R<Vec<P>> {
+    if !tolerance.is_finite() || tolerance < 0. {
+        return Err("許容差は有限の非負の数値にしてください。".into());
+    }
+    let segments = path.len().saturating_sub(1);
+    if segments > MAX_POINTS {
+        return Err("曲線の点が多すぎます。点を間引いてから使ってください。".into());
+    }
+    // Keep the existing twice-tolerance merge policy but remove the arbitrary
+    // 1e-6 world-space floor, which collapsed separate micro-scale hits.
+    let merge = 2. * tolerance;
+    let mut found = Vec::new();
+    for s in 0..segments {
+        cancelled(stop)?;
+        for t in s + 2..segments {
+            if t % 64 == 0 {
+                cancelled(stop)?;
+            }
+            if closed && s == 0 && t == segments - 1 {
+                continue;
+            }
+            if let Some(mid) =
+                segment_contact(path[s], path[s + 1], path[t], path[t + 1], tolerance)
+                && found
+                    .iter()
+                    .all(|f| intersection_norm(sub(*f, mid)) > merge)
+            {
+                found.push(mid);
+                if found.len() >= 1024 {
+                    return Err("交点が多すぎます。許容差を小さくしてください。".into());
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// Closest pair of points between two paths, with its distance.
 fn closest_paths(pa: &[P], pb: &[P], stop: &dyn Fn() -> bool) -> R<(P, P, f64)> {
     if pa.len().saturating_mul(pb.len()) > 16_000_000 {
@@ -1359,33 +1478,12 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         }
         K::CurveSelfIntersection => {
             let tolerance = num(a, 1)?;
-            let path = dense_path(curve_at(a, 0)?, stop)?;
-            let closed = curve_at(a, 0)?.closed;
-            let segments = path.len() - 1;
-            if segments > MAX_POINTS {
-                return Err("曲線の点が多すぎます。点を間引いてから使ってください。".into());
-            }
-            let merge = (2. * tolerance).max(1e-6);
-            let mut found: Vec<P> = Vec::new();
-            for s in 0..segments {
-                cancelled(stop)?;
-                for t in s + 2..segments {
-                    if closed && s == 0 && t == segments - 1 {
-                        continue;
-                    }
-                    let (x, y) = closest_segments(path[s], path[s + 1], path[t], path[t + 1]);
-                    if dist(x, y) <= tolerance {
-                        let mid = lerp(x, y, 0.5);
-                        if found.iter().all(|f| dist(*f, mid) > merge) {
-                            found.push(mid);
-                            if found.len() >= 1024 {
-                                return Err("交点が多すぎます。許容差を小さくしてください。".into());
-                            }
-                        }
-                    }
-                }
-            }
-            found.into_iter().map(point_value).collect()
+            let curve = curve_at(a, 0)?;
+            let path = self_intersection_path(curve, stop)?;
+            self_intersection_points(&path, curve.closed, tolerance, stop)?
+                .into_iter()
+                .map(point_value)
+                .collect()
         }
         K::CurveCircleCenter | K::CurveCircleRadius => {
             let points = fit_points(curve_at(a, 0)?, stop)?;
@@ -1941,5 +2039,117 @@ mod shallow_segment_tests {
         assert!((dist(x, y) - 0.5_f64.sqrt()).abs() < 1e-12);
         let (x, y) = closest_segments(a, a, [1., -1., 0.], [1., 1., 0.]);
         assert_eq!((x, y), (a, [1., 0., 0.]));
+    }
+}
+
+
+#[cfg(test)]
+mod self_intersection_scale_tests {
+    use super::*;
+
+    fn polyline(points: Vec<P>) -> Value {
+        Value::Curve(Arc::new(Curve {
+            points,
+            closed: false,
+            geometry: None,
+        }))
+    }
+
+    #[test]
+    fn distinct_micro_crossings_survive_vertex_and_hit_merging() {
+        for magnitude in [1e-8, 1e-14, 1e-100] {
+            let points = [
+                [-2., 0., 0.],
+                [2., 0., 0.],
+                [1., -1., 0.],
+                [1., 1., 0.],
+                [-1., 1., 0.],
+                [-1., -1., 0.],
+            ]
+            .map(|p| scale(p, magnitude));
+            let curve = polyline(points.to_vec());
+            let tolerance = magnitude * 1e-4;
+            let hits = run_item(
+                K::CurveSelfIntersection,
+                &[&curve, &Value::Number(tolerance)],
+                &|| false,
+            )
+            .unwrap();
+            assert_eq!(hits.len(), 2, "scale={magnitude}");
+            for (hit, sign) in hits.iter().zip([1., -1.]) {
+                assert!(
+                    matches!(hit, Value::Point(p)
+                        if intersection_norm(sub(*p, [sign * magnitude, 0., 0.])) <= tolerance)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn analytic_crossings_and_skew_controls_across_binary_scales() {
+        // Deterministic pseudo-random dyadic scales, translations and segment
+        // lengths. The analytic intersection is the common midpoint.
+        let mut state = 0x1234_5678_u64;
+        for _ in 0..1024 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let exponent = ((state >> 32) % 141) as i32 - 100;
+            let magnitude = 2_f64.powi(exponent.min(20));
+            let half_width = magnitude * (1. + ((state >> 16) % 8) as f64);
+            let origin = if exponent >= -10 {
+                [2_f64.powi(24), -2_f64.powi(24), 0.]
+            } else {
+                [0.; 3]
+            };
+            let a = add(origin, [-half_width, 0., 0.]);
+            let b = add(origin, [half_width, 0., 0.]);
+            let c = add(origin, [0., -magnitude, 0.]);
+            let d = add(origin, [0., magnitude, 0.]);
+            let tolerance = magnitude * 1e-8;
+            let hit = segment_contact(a, b, c, d, tolerance).unwrap();
+            assert!(intersection_norm(sub(hit, origin)) <= tolerance);
+            let z = magnitude / 16.;
+            let shifted_c = add(c, [0., 0., z]);
+            let shifted_d = add(d, [0., 0., z]);
+            assert!(segment_contact(a, b, shifted_c, shifted_d, tolerance).is_none());
+        }
+    }
+
+    #[test]
+    fn endpoint_contact_and_degenerate_segments_obey_tolerance() {
+        let a = [0., 0., 0.];
+        let b = [1., 0., 0.];
+        assert_eq!(segment_contact(a, b, b, [1., 1., 0.], 0.), Some(b));
+        assert_eq!(segment_contact(a, a, a, a, 0.), Some(a));
+        assert!(segment_contact(a, a, [0., 0., 1e-14], b, 0.).is_none());
+    }
+
+    #[test]
+    fn inner_loop_observes_cancellation() {
+        use std::cell::Cell;
+        let calls = Cell::new(0);
+        let stop = || {
+            let next = calls.get() + 1;
+            calls.set(next);
+            next > 1
+        };
+        let path: Vec<_> = (0..256).map(|i| [i as f64, 0., 0.]).collect();
+        assert!(self_intersection_points(&path, false, 0., &stop).is_err());
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    #[ignore = "intersection capacity benchmark; run explicitly in release mode"]
+    fn self_intersection_scale_benchmark() {
+        for count in [100usize, 1_000, 4_000] {
+            let path: Vec<_> = (0..count).map(|i| [i as f64, 0., 0.]).collect();
+            let start = std::time::Instant::now();
+            let hits = self_intersection_points(&path, false, 0., &|| false).unwrap();
+            assert!(hits.is_empty());
+            println!(
+                "vertices={count} hits={} elapsed_ms={:.3}",
+                hits.len(),
+                start.elapsed().as_secs_f64() * 1000.
+            );
+        }
     }
 }
