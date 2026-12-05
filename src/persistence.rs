@@ -81,7 +81,7 @@ impl Project {
         let Some(index) = self.controls.iter().position(|&control| control == id) else {
             return false;
         };
-        let target = (index as isize + offset).clamp(0, self.controls.len() as isize - 1) as usize;
+        let target = index.saturating_add_signed(offset).min(self.controls.len() - 1);
         if target == index {
             return false;
         }
@@ -1041,5 +1041,61 @@ mod atomic_save_regression {
         // The abandoned temporary file remains unpublished.
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
         fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod control_offset_regressions {
+    use super::*;
+
+    #[test]
+    fn control_moves_match_wide_integer_oracle_at_boundaries() {
+        let offsets = [
+            isize::MIN,
+            isize::MIN + 1,
+            -100,
+            -2,
+            -1,
+            0,
+            1,
+            2,
+            100,
+            isize::MAX - 1,
+            isize::MAX,
+        ];
+        for len in 1..=12_u64 {
+            let controls: Vec<NodeId> = (1..=len).collect();
+            for (index, &id) in controls.iter().enumerate() {
+                for offset in offsets {
+                    let target = (index as i128 + offset as i128)
+                        .clamp(0, controls.len() as i128 - 1)
+                        as usize;
+                    let mut expected = controls.clone();
+                    let moved = expected.remove(index);
+                    expected.insert(target, moved);
+
+                    let mut project = Project::new("control move", Graph::default());
+                    project.controls = controls.clone();
+                    assert_eq!(project.move_control(id, offset), target != index);
+                    assert_eq!(project.controls, expected, "index={index}, offset={offset}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn extreme_control_move_is_reversible_in_history() {
+        let mut project = Project::new("control history", Graph::default());
+        project.controls = vec![1, 2, 3];
+        let mut history = History::default();
+        history.checkpoint(&project);
+        assert!(project.move_control(2, isize::MAX));
+        assert_eq!(project.controls, vec![1, 3, 2]);
+        assert!(history.undo(&mut project));
+        assert_eq!(project.controls, vec![1, 2, 3]);
+        assert!(history.redo(&mut project));
+        assert_eq!(project.controls, vec![1, 3, 2]);
+        assert!(!project.move_control(999, isize::MIN));
+        assert_eq!(project.controls, vec![1, 3, 2]);
     }
 }
