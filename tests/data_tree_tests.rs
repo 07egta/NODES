@@ -138,7 +138,7 @@ fn hierarchical_simplify_trim_mapper_and_merge() {
     );
     for invalid in [
         "{A;B}->{C}",
-        "{A;B}->{A+1}",
+        "{A;B}->{A*1}",
         "print(1)",
         "{A}->{-1}",
         "{A}->{2147483648}",
@@ -180,7 +180,7 @@ fn path_mapper_validates_unused_rules_and_does_not_share_variable_bindings() {
     let input = numbers(&[(&[0, 5], &[9.])]);
     for rule in [
         "{A;B}->{B;A} | {0;A}->{B}",
-        "{A;B}->{B;A} | {0;A}->{A+1}",
+        "{A;B}->{B;A} | {0;A}->{A*1}",
         "|{A;B}->{B;A}",
         "{A;B}->{B;A}|",
         "{A;B}->{B;A}||{0;A}->{A}",
@@ -1140,4 +1140,19 @@ mod dispatch_boolean_graph {
         }
         assert_eq!(run(&[], &[], &side_a), Ok(vec![]));
     }
+}
+
+#[test]
+fn path_mapper_checked_offsets_preserve_items_and_empty_branches() {
+    let input = numbers(&[(&[1, 2], &[9.]), (&[2, 3], &[]), (&[4], &[8.])]);
+    assert_eq!(
+        dt::path_mapper(&input, "{A;B}->{B-1;A + 2}").unwrap(),
+        numbers(&[(&[1, 3], &[9.]), (&[2, 4], &[]), (&[4], &[8.])])
+    );
+    let zero = numbers(&[(&[0], &[1.])]);
+    assert!(dt::path_mapper(&zero, "{A}->{A-1}").is_err());
+    let max = numbers(&[(&[2147483647], &[1.])]);
+    assert!(dt::path_mapper(&max, "{A}->{A+1}").is_err());
+    assert!(dt::path_mapper(&zero, "{A}->{B+1}").is_err());
+    assert!(dt::path_mapper(&zero, "{A}->{A+2147483648}").is_err());
 }
