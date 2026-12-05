@@ -869,3 +869,8 @@
 ### 18:52 時点の追加検証（12/5 JST）
 
 - [複数面シェル #818](https://github.com/07egta/NODES/pull/818) のWindowsテスト段階は成功し、配布版ビルド中。Linux配布版で厚み12通り×位置・面番号順6通りの72条件を比較。成功は基準の30件から候補の42件に増え、以前成功していた条件はすべて成功した。0.03 / 0.049 mmの薄い形状で立体の検証に失敗する既存例は残り、不正な結果は返していない。以前のmainを基にした候補なので、統合前に最新mainで再検証する。
+
+### 19:05 時点の検証（12/5 JST）
+
+- [体積計算 #816](https://github.com/07egta/NODES/pull/816) の[最新main `34765ef`](https://github.com/07egta/NODES/actions/runs/47504702218/artifacts/15926492218) と[候補 `ea8fa74`](https://github.com/07egta/NODES/actions/runs/47505502516/artifacts/15927087125) を再測定。離れた円柱の体積ノードの中央値126.6 ms → 4.9 ms、グラフ全体305.1 ms → 58.9 ms。重心・診断を含む例は330.3 ms → 194.8 ms。4条件で保存して開き直した後も形状と数値が一致した。接触の合体ノード単体は測定ごとに差があり、48組の追加比較では候補が中央値約8.2 ms遅かった。合体自体の高速化ではない。Linux 2,044件成功、失敗0・無視23。Windows検証中。
+- [複数面シェル #818](https://github.com/07egta/NODES/pull/818) の前候補はLinux 2,041件・Windows 2,037件成功。[Windows試用版](https://github.com/07egta/NODES/actions/runs/47502191778/artifacts/15927193082) のSHA-256、ビルドコミット、1,026ファイルのCRC、x64実行形式を照合。旧Linux配布版の追加比較では、0.033 mmで内側の小さな面取りが残り、0.035 / 0.045 mmでは内側だけが消え、0.055 mmでは開口が残らないと表示された。新mainに組み直した[候補CI](https://github.com/07egta/NODES/actions/runs/47507171381) は実行中。まだ未統合・実機未検証。
