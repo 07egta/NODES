@@ -2966,19 +2966,49 @@ mod display_sampling_tests {
             .collect();
         points.push(Value::Point([MAX_COORDINATE + 1.0, 0.0, 0.0]));
         let mut viewport = Viewport::default();
-        viewport.ensure_scene(&[PreviewItem {
+        let items = Arc::new(vec![PreviewItem {
             node_id: 1,
             tree: Tree {
                 branches: BTreeMap::from([(vec![0], points)]),
             },
             selected: false,
         }]);
+        let ctx = egui::Context::default();
+        let mut frame = || {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let _ = viewport.show_shared(ui, &items);
+                    });
+                },
+            )
+        };
+        let _ = frame();
+        let output = frame();
+
         assert!(viewport.scene.reduced);
         assert_eq!(viewport.scene.invalid, 1);
         assert_eq!(viewport.scene.points.len(), MAX_POINTS);
-        assert_eq!(
-            viewport.scene.preview_warning(),
-            Some("簡略表示中・表示できない面や座標あり")
+        fn visible_warning(shape: &Shape, clip: Rect) -> bool {
+            match shape {
+                Shape::Text(text) => {
+                    text.galley.text() == "簡略表示中・表示できない面や座標あり"
+                        && clip.contains(text.visual_bounding_rect().center())
+                }
+                Shape::Vec(shapes) => shapes.iter().any(|shape| visible_warning(shape, clip)),
+                _ => false,
+            }
+        }
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|shape| visible_warning(&shape.shape, shape.clip_rect)),
+            "the combined warning did not reach the viewport painter"
         );
     }
 
