@@ -650,7 +650,7 @@ fn check_reference_cancel(cancel: &dyn Fn() -> bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Path mapper subset: literals and single uppercase variables only.
+/// Path mapper subset: literals, uppercase variables, and destination offsets.
 /// Separate rules with `|`. For each original path, the first matching rule
 /// wins and is applied just once. Unmatched paths stay unchanged; destination
 /// collisions append in source order, including explicitly empty branches.
@@ -692,9 +692,58 @@ pub fn path_mapper(tree: &Tree, rule: &str) -> Result<Tree, String> {
         }
         Ok(tokens)
     }
+    // Destination expressions are deliberately limited to a single variable
+    // plus or minus a nonnegative integer. No arbitrary code or float math.
+    #[derive(Clone, Copy)]
+    enum Destination {
+        Literal(u32),
+        Variable(usize, i64),
+    }
+    fn parse_destination(s: &str) -> Result<Vec<Destination>, String> {
+        let inner = s.trim().strip_prefix('{')
+            .and_then(|s| s.strip_suffix('}'))
+            .ok_or("パスは {A;B} 形式です。")?;
+        let mut result = Vec::new();
+        for part in inner.split(';') {
+            let part = part.trim();
+            let bytes = part.as_bytes();
+            let value = if bytes.first().is_some_and(u8::is_ascii_uppercase) {
+                let var = usize::from(bytes[0] - b'A');
+                let tail = part[1..].trim();
+                let offset = if tail.is_empty() {
+                    0
+                } else {
+                    let sign = match tail.as_bytes()[0] {
+                        b'+' => 1_i64,
+                        b'-' => -1_i64,
+                        _ => return Err("パスの計算は A+1 または A-1 形式です。".into()),
+                    };
+                    let digits = tail[1..].trim();
+                    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err("パスの計算には非負整数を指定してください。".into());
+                    }
+                    let n = digits.parse::<u32>().map_err(|_| "パス番号が範囲外です。")?;
+                    validate_path(&[n])?;
+                    sign * i64::from(n)
+                };
+                Destination::Variable(var, offset)
+            } else {
+                let tokens = parse(&format!("{{{part}}}"))?;
+                match tokens.as_slice() {
+                    [Token::Literal(v)] => Destination::Literal(*v),
+                    _ => return Err("出力パスが無効です。".into()),
+                }
+            };
+            result.push(value);
+            if result.len() > MAX_DEPTH {
+                return Err("パスが深すぎます。".into());
+            }
+        }
+        Ok(result)
+    }
     struct Rule {
         src: Vec<Token>,
-        dst: Vec<Token>,
+        dst: Vec<Destination>,
     }
     impl Rule {
         fn parse(text: &str) -> Result<Self, String> {
@@ -702,45 +751,49 @@ pub fn path_mapper(tree: &Tree, rule: &str) -> Result<Tree, String> {
                 .split_once("->")
                 .ok_or("パスマップは {A;B}->{B;A} 形式です。複数の場合は | で区切ります。")?;
             let src = parse(left)?;
-            let dst = parse(right)?;
+            let dst = parse_destination(right)?;
             let mut declared = [false; 26];
             for token in &src {
                 if let Token::Variable(v) = *token {
                     declared[v] = true;
                 }
             }
-            if dst
-                .iter()
-                .any(|t| matches!(*t, Token::Variable(v) if !declared[v]))
-            {
+            if dst.iter().any(|t| matches!(*t, Destination::Variable(v, _) if !declared[v])) {
                 return Err("出力パスに未定義の変数があります。".into());
             }
             Ok(Self { src, dst })
         }
 
-        fn match_path(&self, path: &[u32]) -> Option<Path> {
+        fn match_path(&self, path: &[u32]) -> Result<Option<Path>, String> {
             if path.len() != self.src.len() {
-                return None;
+                return Ok(None);
             }
             let mut vars = [None; 26];
             for (&index, token) in path.iter().zip(&self.src) {
                 match *token {
-                    Token::Literal(v) if v != index => return None,
+                    Token::Literal(v) if v != index => return Ok(None),
                     Token::Variable(v)
                         if vars[v].replace(index).is_some_and(|prev| prev != index) =>
                     {
-                        return None;
+                        return Ok(None);
                     }
                     _ => {}
                 }
             }
-            self.dst
-                .iter()
-                .map(|t| match *t {
-                    Token::Literal(v) => Some(v),
-                    Token::Variable(v) => vars[v],
-                })
-                .collect()
+            let mut result = Vec::with_capacity(self.dst.len());
+            for token in &self.dst {
+                let index = match *token {
+                    Destination::Literal(v) => v,
+                    Destination::Variable(v, offset) => {
+                        let base = vars[v].ok_or("出力パスに未定義の変数があります。")?;
+                        let index = i64::from(base) + offset;
+                        u32::try_from(index).map_err(|_| "パス番号が範囲外です。")?
+                    }
+                };
+                validate_path(&[index])?;
+                result.push(index);
+            }
+            Ok(Some(result))
         }
     }
 
@@ -754,10 +807,12 @@ pub fn path_mapper(tree: &Tree, rule: &str) -> Result<Tree, String> {
         rules.push(Rule::parse(part)?);
     }
     remap_paths(tree, |path| {
-        Ok(rules
-            .iter()
-            .find_map(|r| r.match_path(path))
-            .unwrap_or_else(|| path.to_vec()))
+        for rule in &rules {
+            if let Some(mapped) = rule.match_path(path)? {
+                return Ok(mapped);
+            }
+        }
+        Ok(path.to_vec())
     })
 }
 
