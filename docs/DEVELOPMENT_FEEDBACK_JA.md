@@ -938,3 +938,8 @@
 
 - [配線検索 #822](https://github.com/07egta/NODES/pull/822) を [main `5b4f34f`](https://github.com/07egta/NODES/commit/5b4f34f67ae60971c54d215398c9d956b361605f) に統合。署名と検証済み候補の内容が一致。Linux 2,046件・Windows 2,042件成功、失敗0・無視23。[同じ内容のWindows試用版](https://github.com/07egta/NODES/actions/runs/47515812468/artifacts/15932835598)はSHA-256、ビルドコミット、1,026ファイルのCRCとx64実行形式を確認。新mainの[Check](https://github.com/07egta/NODES/actions/runs/47520122824)を開始。
 - 修正は空白に配線を落としたときの検索・追加が対象。既存入力ポートへの直接操作は別のため含めない。手動GUI・Windows実機の確認は未実施。[シェル #818](https://github.com/07egta/NODES/pull/818)は統合していない。
+
+### 22:11 のシェルと直接配線（12/5 JST）
+
+- [シェル #818](https://github.com/07egta/NODES/pull/818) は最新mainと組み合わせた[Linux版](https://github.com/07egta/NODES/actions/runs/47521021422/artifacts/15933819350)を照合。CIは2,047件成功、失敗0・無視23。20×30×40 mmの直方体で、開く2面の全15組、厚み3通り、原点付近と遠方の2通りを確認。現行main・候補とも90条件で閉じた形状と理論体積を満たし、候補の最大体積差は約0.000000006 mm³未満。代表4条件は保存・再読込でも一致。別途、薄い面取りと分割面の検証も通過。Windows検証中、未統合。印刷や実機の証明ではない。
+- [直接配線 #823](https://github.com/07egta/NODES/pull/823) をドラフトに追加。誤った型で接続済みの入力を上書きしない修正。[CI](https://github.com/07egta/NODES/actions/runs/47521886572)でドラッグ、クリック、再読込を検証中。
