@@ -58,7 +58,7 @@ impl HPoint {
     /// The Cartesian point, if the weight is usable.
     pub fn project(self) -> Option<Vec3> {
         // Infinite weights can otherwise turn finite numerators into a plausible zero point.
-        if !self.is_finite() || self.w.abs() <= f64::MIN_POSITIVE {
+        if !self.is_finite() || self.w == 0.0 {
             return None;
         }
         let p = Vec3::new(self.x / self.w, self.y / self.w, self.z / self.w);
@@ -131,7 +131,7 @@ pub fn weighted_points(points: &[Vec3], weights: &[f64]) -> SplineResult<Vec<HPo
         .zip(points)
         .any(|(h, p)| !h.is_finite() || (p.x != 0.0 && h.x == 0.0) || (p.y != 0.0 && h.y == 0.0) || (p.z != 0.0 && h.z == 0.0))
     {
-        return invalid("weighted control coordinates overflow");
+        return invalid("weighted control coordinates overflow or underflow");
     }
     Ok(weighted)
 }
@@ -184,11 +184,14 @@ pub(crate) fn local_basis_array(knots: &[f64], u: f64, side: Side, n: usize) -> 
     const W: usize = MAX_SPLINE_DEGREE + 1;
     let mut out = [0.0; W];
     let Some(p) = knots.len().checked_sub(2) else { return out };
-    if p > MAX_SPLINE_DEGREE || !u.is_finite() {
+    if p > MAX_SPLINE_DEGREE || !u.is_finite() || knots.iter().any(|k| !k.is_finite()) || knots.windows(2).any(|w| w[1] < w[0]) {
         return out;
     }
     let kn = |i: usize| knots.get(i).copied().unwrap_or(0.0);
     let ratio = |num: f64, den: f64| if den > 0.0 { num / den } else { 0.0 };
+    // Inactive lower-degree bases contribute exactly zero. Do not form an
+    // overflowing ratio and then multiply it by zero on a very short span.
+    let contribution = |basis: f64, num: f64, den: f64| if basis == 0.0 { 0.0 } else { ratio(num, den) * basis };
     // table[k][j]: k-th derivative of N_{j,q} for the current degree q (j = 0..=p−q), updated
     // in place: k descending (level k reads level k−1 of the previous degree), j ascending
     // (N_{j,q} reads N_{j+1,q−1}, not yet overwritten). Derivatives above p are zero.
@@ -203,12 +206,12 @@ pub(crate) fn local_basis_array(knots: &[f64], u: f64, side: Side, n: usize) -> 
         *slot = if inside { 1.0 } else { 0.0 };
     }
     for q in 1..=p {
-        for k in (0..=levels).rev() {
+        for k in (0..=levels.min(q)).rev() {
             for j in 0..=p - q {
                 let (d1, d2) = (kn(j + q) - kn(j), kn(j + q + 1) - kn(j + 1));
                 let at = |k: usize, j: usize| table.get(k).and_then(|r| r.get(j)).copied().unwrap_or(0.0);
                 let v = if k == 0 {
-                    ratio(u - kn(j), d1) * at(0, j) + ratio(kn(j + q + 1) - u, d2) * at(0, j + 1)
+                    contribution(at(0, j), u - kn(j), d1) + contribution(at(0, j + 1), kn(j + q + 1) - u, d2)
                 } else {
                     q as f64 * (ratio(at(k - 1, j), d1) - ratio(at(k - 1, j + 1), d2))
                 };
@@ -353,9 +356,19 @@ pub fn insert_knot(p: usize, knots: &[f64], ctrl: &[HPoint], u: f64) -> SplineRe
         } else if i > k {
             pt(i - 1)
         } else {
-            let den = kn(i + p) - kn(i);
-            let alpha = if den > 0.0 { (u - kn(i)) / den } else { 1.0 };
-            pt(i) * alpha + pt(i - 1) * (1.0 - alpha)
+            let (lo, hi) = (kn(i), kn(i + p));
+            let den = hi - lo;
+            let alpha = if den > 0.0 { (u - lo) / den } else { 1.0 };
+            // Compute the smaller coefficient from its own knot distance.
+            // 1 - alpha can round to zero even when (hi - u) / den is significant
+            // after multiplication by a large homogeneous control coordinate.
+            let (beta, alpha) = if alpha <= 0.5 {
+                (1.0 - alpha, alpha)
+            } else {
+                let beta = if den > 0.0 { (hi - u) / den } else { 0.0 };
+                (beta, 1.0 - beta)
+            };
+            convex_hpoint(pt(i - 1), pt(i), beta, alpha)
         });
     }
     if q.iter().any(|h| !h.is_finite()) {
@@ -364,6 +377,27 @@ pub fn insert_knot(p: usize, knots: &[f64], ctrl: &[HPoint], u: f64) -> SplineRe
     let mut nk = knots.to_vec();
     nk.insert(k + 1, u);
     Ok((nk, q))
+}
+
+// Convex combinations of tiny homogeneous values must not round each
+// product to zero before their sum. Scaling both operands by a power of two
+// avoids that extra rounding and preserves a constant control coordinate.
+fn convex_hpoint(a: HPoint, b: HPoint, wa: f64, wb: f64) -> HPoint {
+    const SCALE: f64 = 18014398509481984.0; // 2^54
+    let blend = |x: f64, y: f64| {
+        if wa == 0.0 {
+            return y;
+        }
+        if wb == 0.0 || x == y {
+            return x;
+        }
+        if x.abs().max(y.abs()) < f64::MIN_POSITIVE * SCALE {
+            ((x * SCALE) * wa + (y * SCALE) * wb) / SCALE
+        } else {
+            x * wa + y * wb
+        }
+    };
+    HPoint { x: blend(a.x, b.x), y: blend(a.y, b.y), z: blend(a.z, b.z), w: blend(a.w, b.w) }
 }
 
 /// The binomial coefficient `(n k)` (zero for `k > n`).
@@ -448,7 +482,16 @@ fn subdivide(ctrl: &[HPoint], x: f64) -> (Vec<HPoint>, Vec<HPoint>) {
     while let (Some(&f), Some(&l)) = (pts.first(), pts.last()) {
         left.push(f);
         right.push(l);
-        pts = pts.windows(2).map(|w| if let [a, b] = w { *a * (1.0 - x) + *b * x } else { HPoint::ZERO }).collect();
+        pts = pts
+            .windows(2)
+            .map(|w| {
+                if let [a, b] = w {
+                    if (0.0..=1.0).contains(&x) { convex_hpoint(*a, *b, 1.0 - x, x) } else { *a * (1.0 - x) + *b * x }
+                } else {
+                    HPoint::ZERO
+                }
+            })
+            .collect();
     }
     right.reverse();
     (left, right)
@@ -696,6 +739,33 @@ pub(crate) mod tests {
 
     fn samples() -> Vec<f64> {
         (0..=200).map(|k| k as f64 / 200.0).collect()
+    }
+
+    #[test]
+    fn inactive_subnormal_knot_span_does_not_poison_basis() {
+        let knots = [0.0, 1e-310, 1.0, 1.0];
+        for i in 1..100 {
+            let u = i as f64 / 100.0;
+            let d = local_basis(&knots, u, Side::Right, 3);
+            let expected = [2.0 * u * (1.0 - u), 2.0 - 4.0 * u, -4.0, 0.0];
+            for (got, want) in d.iter().zip(expected) {
+                assert!((got - want).abs() < 1e-13, "u={u}: {got} != {want}");
+            }
+        }
+    }
+
+    #[test]
+    fn knot_insertion_keeps_small_complement_and_tiny_constant() {
+        let ctrl = [HPoint::weighted(Vec3::new(1e300, 0.0, 0.0), 1.0), HPoint::weighted(Vec3::ZERO, 1.0)];
+        let (_, inserted) = insert_knot(1, &[-1e300, -1e300, 1.0, 1.0], &ctrl, 0.0).unwrap();
+        assert!((inserted[1].project().unwrap().x - 1.0).abs() < 1e-14);
+
+        let tiny = f64::from_bits(1);
+        let h = HPoint { x: tiny, y: 0.0, z: 0.0, w: tiny };
+        assert_eq!(h.project(), Some(Vec3::new(1.0, 0.0, 0.0)));
+        let (_, refined) = insert_knot(1, &[0.0, 0.0, 1.0, 1.0], &[h, h], 0.5).unwrap();
+        assert_eq!(refined, vec![h; 3]);
+        assert_eq!(bezier_point(&[h, h], 0.5), h);
     }
 
     #[test]
