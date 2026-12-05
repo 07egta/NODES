@@ -984,3 +984,8 @@
 
 - [計測用テスト #801](https://github.com/07egta/NODES/pull/801) が [main `5f56ddb`](https://github.com/07egta/NODES/commit/5f56ddbd0d8b0b312d64d358d88edf48d1c6217f) に入った。付属作品の編集から CPU プレビュー完了までを計測する手動ベンチマークで、アプリ本体の高速化ではない。[main の Check](https://github.com/07egta/NODES/actions/runs/47564469653) は Linux 2,070 件成功、失敗 0・無視 24。Windows は検証中。
 - 前の main `b1704ce` と組み合わせた [矩形選択の修正 #849](https://github.com/07egta/NODES/pull/849) は Linux 2,073 件・Windows 2,069 件、[テスト用フォルダーの重複修正 #850](https://github.com/07egta/NODES/pull/850) は Linux 2,071 件・Windows 2,067 件成功。いずれも失敗 0・無視 23。両候補の Windows ZIP のハッシュとビルドコミットを照合した。いずれも未統合で、[矩形選択](https://github.com/07egta/NODES/actions/runs/47566823161) と [テスト用フォルダー](https://github.com/07egta/NODES/actions/runs/47566819377) は最新 main で再検証中。実機操作は未確認。
+
+### 06:22 のメッシュ診断高速化（12/6 JST）
+
+- [メッシュ診断の高速化 #845](https://github.com/07egta/NODES/pull/845) が [main `38b8668`](https://github.com/07egta/NODES/commit/38b866832f455cb993afeadf94d3789de03cc1c0) に統合。[統合と同じソースの Check](https://github.com/07egta/NODES/actions/runs/47564506106) は Linux 2,072 件、Windows 2,068 件成功、失敗 0・無視 24。統合直前の Linux と [Windows の配布 ZIP](https://github.com/07egta/NODES/actions/runs/47564506106/artifacts/15953443984) を照合済み。[統合後 Check](https://github.com/07egta/NODES/actions/runs/47570212431) は実行中。
+- 同じ Linux 配布バイナリー間で、9,557・9,558・16,384・16,385 面の全辺分離メッシュを各 24 ペア測定。診断ノード単体のペア中央値は約 14〜19% 短縮。独立した 39 条件で、診断結果・保存再読込、拒否時のファイル保護を確認。Windows やアプリ全体の計測ではなく、総メモリー上限の証明でもない。
