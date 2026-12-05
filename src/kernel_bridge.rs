@@ -2109,7 +2109,7 @@ fn segment_closest(a0: P3, a1: P3, b0: P3, b1: P3) -> (f64, f64, f64) {
 fn intersection_jet(piece: &Piece, t: f64, origin: P3) -> Option<(P3, P3)> {
     const CAP: usize = solidcraft_geom::bspline::MAX_SPLINE_DEGREE + 1;
     let n = piece.h.len();
-    if !(2..=CAP).contains(&n) || !(0. ..=1.).contains(&t) {
+    if !(2..=CAP).contains(&n) || !(0.0..=1.0).contains(&t) {
         return None;
     }
     let mut work = [[0.; 4]; CAP];
@@ -2117,8 +2117,8 @@ fn intersection_jet(piece: &Piece, t: f64, origin: P3) -> Option<(P3, P3)> {
         if !h.iter().all(|x| x.is_finite()) || h[3] <= 0. {
             return None;
         }
-        for k in 0..3 {
-            dst[k] = (-origin[k]).mul_add(h[3], h[k]);
+        for (k, value) in dst[..3].iter_mut().enumerate() {
+            *value = (-origin[k]).mul_add(h[3], h[k]);
         }
         dst[3] = h[3];
     }
@@ -2206,7 +2206,9 @@ fn refine_curve_pair(
         if next.is_none() && lb > 0. {
             next = trial(0., dot(ub, r) / lb)?;
         }
-        let Some((nu, nv)) = next else { break };
+        let Some((nu, nv)) = next else {
+            break;
+        };
         (u, v) = (nu, nv);
     }
     let p = jet(a, u)?.0;
@@ -2451,7 +2453,15 @@ pub fn curve_plane_contacts(
             report.overlap_pieces.push(i);
             continue;
         }
-        let coefficients: Vec<f64> = c.iter().map(|x| x / scale).collect();
+        // Power-of-two scaling avoids perturbing the relative coefficient
+        // bits merely to normalize their range (particularly at double roots).
+        let exponent = scale.to_bits() & 0x7ff0_0000_0000_0000;
+        let divisor = if exponent == 0 {
+            f64::MIN_POSITIVE
+        } else {
+            f64::from_bits(exponent)
+        };
+        let coefficients: Vec<f64> = c.iter().map(|x| x / divisor).collect();
         for root in bernstein_roots(&coefficients, &mut report.evaluations, stop)? {
             let (local, _) = intersection_jet(piece, root.t, origin)
                 .ok_or("交点を評価できません。")?;
@@ -3029,6 +3039,46 @@ mod intersection_local_refinement_tests {
         assert_eq!(hits.overlap_pieces, vec![0]);
         assert!(curve_plane_contacts(&coincident, [0.; 3], [0.; 3], 0., &|| false).is_err());
         assert!(curve_plane_contacts(&coincident, [0.; 3], [0., 1., 0.], 0., &|| true).is_err());
+    }
+
+    #[test]
+    fn rational_quarter_circle_plane_contact_and_reversal() {
+        let curve = NurbsCurve::new(
+            2,
+            vec![[1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
+            vec![1., std::f64::consts::FRAC_1_SQRT_2, 1.],
+            vec![0., 0., 0., 1., 1., 1.],
+        )
+        .unwrap();
+        let geometry = CurveGeometry::nurbs(curve);
+        let mut params = Vec::new();
+        for g in [geometry.clone(), geometry.reversed()] {
+            let c = curve_value(g, &|| false).unwrap();
+            let report = curve_plane_contacts(
+                &c,
+                [0.5, 0., 0.],
+                [1., 0., 0.],
+                1e-10,
+                &|| false,
+            )
+            .unwrap();
+            assert_eq!(report.contacts.len(), 1, "{report:?}");
+            let hit = &report.contacts[0];
+            assert!((hit.point[0] - 0.5).abs() < 1e-10);
+            assert!((hit.point[1] - 0.75_f64.sqrt()).abs() < 1e-10);
+            params.push(hit.parameter);
+            let tangent = curve_plane_contacts(
+                &c,
+                [1., 0., 0.],
+                [1., 0., 0.],
+                1e-10,
+                &|| false,
+            )
+            .unwrap();
+            assert_eq!(tangent.contacts.len(), 1, "{tangent:?}");
+            assert!(tangent.overlap_pieces.is_empty());
+        }
+        assert!((params[0] + params[1] - 1.).abs() < 1e-10);
     }
 
     fn analytic_campaign(count: usize) -> (usize, f64, usize) {
