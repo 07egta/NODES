@@ -989,3 +989,8 @@
 
 - [メッシュ診断の高速化 #845](https://github.com/07egta/NODES/pull/845) が [main `38b8668`](https://github.com/07egta/NODES/commit/38b866832f455cb993afeadf94d3789de03cc1c0) に統合。[統合と同じソースの Check](https://github.com/07egta/NODES/actions/runs/47564506106) は Linux 2,072 件、Windows 2,068 件成功、失敗 0・無視 24。統合直前の Linux と [Windows の配布 ZIP](https://github.com/07egta/NODES/actions/runs/47564506106/artifacts/15953443984) を照合済み。[統合後 Check](https://github.com/07egta/NODES/actions/runs/47570212431) は実行中。
 - 同じ Linux 配布バイナリー間で、9,557・9,558・16,384・16,385 面の全辺分離メッシュを各 24 ペア測定。診断ノード単体のペア中央値は約 14〜19% 短縮。独立した 39 条件で、診断結果・保存再読込、拒否時のファイル保護を確認。Windows やアプリ全体の計測ではなく、総メモリー上限の証明でもない。
+
+### 07:31 の平面 B-rep 面積計算（12/6 JST）
+
+- [平面 B-rep の面積 #846](https://github.com/07egta/NODES/pull/846) が [main `af2d85f`](https://github.com/07egta/NODES/commit/af2d85fc6caf7b76498c4990163743be5843915c) に統合。直線と円弧からなる平面で、境界条件を満たす場合に解析式を使う。[統合と同じソースの Check](https://github.com/07egta/NODES/actions/runs/47570271039) は Linux 2,089 件、Windows 2,085 件成功、失敗 0・無視 24。[Windows 試用版](https://github.com/07egta/NODES/actions/runs/47570271039/artifacts/15956415303) のハッシュ、ビルドコミット、ファイルを照合。[統合後 Check](https://github.com/07egta/NODES/actions/runs/47576493450) は検証中。
+- 円弧で切った 32 条件のうち 24 条件で旧 main より面積誤差が減り、最大誤差は約 0.00464 → 0.000528 mm²。8 条件は従来の近似を維持し、楕円 18 条件の値も従来どおり。極薄トリムで逆側を残す別問題は未修正。NURBS 面全般や物理 Windows 操作の検証ではない。
