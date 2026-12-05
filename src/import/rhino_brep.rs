@@ -7,7 +7,7 @@
 //! never replaced by its display mesh.
 
 use super::rhino::{decode_3dm_archive, reject_blocks};
-use super::{MAX_IMPORT_BYTES, TOO_MANY_BYTES, check_import_size};
+use super::{FileReadError, check_import_size, file_read_message, read_bounded_file};
 use crate::engine::cancelled;
 use crate::kernel_bridge::BrepValue;
 use cadmpeg_ir::document::Model;
@@ -105,18 +105,15 @@ pub fn read_brep_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Vec<BrepV
     {
         return Err("拡張子が .3dm のファイルを指定してください。".into());
     }
-    let meta = std::fs::metadata(path).map_err(|_| {
-        "3DM ファイルを開けませんでした。移動・削除されていないか確認してください。".to_string()
+    let bytes = read_bounded_file(path, cancel).map_err(|error| {
+        // The old path used one `std::fs::read`; keep its "読み込めませんでした" wording when
+        // opening fails before any bytes are read.
+        if error == FileReadError::Open {
+            "3DM ファイルを読み込めませんでした。".to_string()
+        } else {
+            file_read_message(error, "3DM ファイル")
+        }
     })?;
-    if !meta.is_file() {
-        return Err("フォルダーではなくファイルを選んでください。".into());
-    }
-    if meta.len() > MAX_IMPORT_BYTES {
-        return Err(TOO_MANY_BYTES.into());
-    }
-    let bytes =
-        std::fs::read(path).map_err(|_| "3DM ファイルを読み込めませんでした。".to_string())?;
-    check_import_size(bytes.len())?;
     parse_3dm_breps(&bytes, cancel)
 }
 

@@ -885,7 +885,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactArea => spec!(
             "B-rep の表面積",
-            "B-rep の表面積（mm²）。開いた曲面にも使えます。カーネルの細かい分割（弦誤差は大きさの 5e-5 以下）で求めます。",
+            "B-rep の表面積（mm²）。開いた曲面にも使えます。面が直線と円弧だけで囲まれた平面で、境界を座標の機械精度の許容差で直線・円弧と認定できた場合は解析式で求めます。曲面や自由曲線トリムを含む場合、または認定できない境界は、カーネルの細かい分割（弦誤差は大きさの 5e-5 以下）で求めます。",
             "area surface brep 表面積 面積 mass",
             Number,
             [B]
@@ -1077,9 +1077,7 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             [num(a, 1)?, num(a, 2)?, num(a, 3)?],
             stop,
         )?),
-        K::ExactArea => Ok(vec![Value::Number(
-            ko::mass_properties(brep(a, 0)?, stop)?.area,
-        )]),
+        K::ExactArea => Ok(vec![Value::Number(ko::exact_area(brep(a, 0)?, stop)?)]),
         K::ExactCentroid => {
             if !brep(a, 0)?.is_closed() {
                 return Err(

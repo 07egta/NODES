@@ -48,6 +48,58 @@ fn label_center(s: &egui::Shape) -> Option<egui::Pos2> {
         _ => None,
     }
 }
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn create(parent: &std::path::Path, stem: &str) -> std::io::Result<Self> {
+        for suffix in 0..64 {
+            let path = parent.join(format!("{stem}-{suffix}"));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "all XYZ test scratch directory names are occupied",
+        ))
+    }
+
+    fn fresh() -> std::io::Result<Self> {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        Self::create(
+            &std::env::temp_dir(),
+            &format!("nodes-xyz-{}-{nonce}", std::process::id()),
+        )
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn xyz_test_scratch_does_not_reuse_an_occupied_directory() {
+    let parent = Scratch::fresh().unwrap();
+    let existing = Scratch::create(&parent.0, "same-tick").unwrap();
+    let marker = existing.0.join("keep");
+    std::fs::write(&marker, b"first test").unwrap();
+
+    let next = Scratch::create(&parent.0, "same-tick").unwrap();
+    assert_ne!(existing.0, next.0);
+    let next_path = next.0.clone();
+    drop(next);
+
+    assert!(!next_path.exists());
+    assert_eq!(std::fs::read(&marker).unwrap(), b"first test".to_vec());
+}
+
 fn check(action: Action) {
     let mut graph = Graph::default();
     graph.add(NodeKind::Number, [0., 0.]).unwrap();
@@ -62,19 +114,7 @@ fn check(action: Action) {
         }
         assert!(control.add(NodeKind::PointComponent, [0., 0.]).is_err());
     }
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let work = std::env::temp_dir().join(format!("nodes-xyz-{}-{nonce}", std::process::id()));
-    std::fs::create_dir(&work).unwrap();
-    struct Scratch(PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let work = Scratch(work);
+    let work = Scratch::fresh().unwrap();
     let project = work.0.join("xyz.morph");
     persistence::save(&project, &Project::new("座標の作品", graph.clone())).unwrap();
     let ctx = egui::Context::default();
