@@ -107,6 +107,7 @@ pub use par::{for_each_on_threads, map_on_threads, map_with_local_pools};
 pub mod nodes_topology;
 #[cfg(test)]
 mod pinch_tests;
+mod planar_body;
 mod planar_faces;
 #[cfg(test)]
 mod planar_faces_tests;
@@ -198,8 +199,12 @@ pub use ops::{
     BoolOp, boolean, can_join_all_touching_faces, can_join_touching_faces, compound_disjoint_extrusions, half_space, is_planar, join_apart,
     place_matrix, split_by_plane, transform, transform_matrix, union_apart, with_attempt_budget,
 };
+pub use planar_body::{
+    MAX_PLANAR_EDGES, MAX_PLANAR_FACES, MAX_PLANAR_LOOP, MAX_PLANAR_LOOPS, MAX_PLANAR_VERTICES, PlanarBodyCoedge, PlanarBodyEdge, PlanarBodyFace,
+    PlanarBodyInput, planar_body,
+};
 pub use polybool::{faceted_boolean, planar_boolean};
-pub use polyhedron::{HalfSpace, convex_polyhedron, draft, offset_faces, shell};
+pub use polyhedron::{HalfSpace, convex_polyhedron, draft, offset_faces, shell, shell_convex_by_face_indices};
 pub use prism::{PLANAR_FIT_TOL, extrude_planar_regions, planar_regions_boolean};
 pub use prism_measure::certified_prism_equivalent;
 pub use sew::{EdgeSpec, FaceSpec, SurfSpec, sew, sew_touching};
@@ -208,7 +213,10 @@ pub use step::step_export;
 pub use step_in::{
     ImportedBody, StepImport, StepNode, StepReading, step_cache_alive, step_import, step_import_shared, step_orientation_errors, step_validate,
 };
-pub use step_out::{ExportBody, ExportProduct, StepHeader, step_export_bodies, step_export_products};
+pub use step_out::{
+    ExportBody, ExportProduct, PlanarCoedge, PlanarEdge, PlanarFace, PlanarLine, PlanarLoop, PlanarPlane, PlanarShellExport, PlanarVertex,
+    StepHeader, step_export_bodies, step_export_products,
+};
 pub use surface_extend::{ExtendLimit, ExtendMode, ExtendOptions, extend_surface};
 pub use surface_kind::{EdgeCircle, FaceSurface, edge_circle, face_surface};
 pub use surface_offset::offset_surface;

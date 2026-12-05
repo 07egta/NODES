@@ -2,7 +2,7 @@
 //! `RemoteReceive` outputs the value of the sender with the same name.
 //!
 //! The name lives in `Node::script`. A receiver has no wire to its sender, so
-//! `Graph::topological_nodes` gives it a hidden dependency on the sender's input source
+//! `Graph::topological_nodes` gives it a hidden dependency on the published value's source
 //! (see `sources`). Ordering, levels, cache revisions and cycle checks then work unchanged.
 use crate::model::*;
 use std::collections::BTreeMap;
@@ -43,6 +43,26 @@ pub fn spec(kind: NodeKind) -> &'static NodeSpec {
     }
 }
 
+/// Change a channel without activating a circular hidden dependency.
+/// Duplicate names remain a diagnostic, not a rejected edit.
+pub fn set_channel(graph: &mut Graph, id: NodeId, channel: &str) -> Result<(), String> {
+    let node = graph.node_mut(id).ok_or("無線ノードが見つかりません。")?;
+    if !is_kind(node.kind) {
+        return Err("無線送信または無線受信ノードを選んでください。".into());
+    }
+    if node.script == channel {
+        return Ok(());
+    }
+    let previous = std::mem::replace(&mut node.script, channel.to_owned());
+    if let Err(err) = graph.topological_order() {
+        if let Some(node) = graph.node_mut(id) {
+            node.script = previous;
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
 const SENDER_EMPTY: &str = "送信名を入力してください。";
 
 /// Senders named `name` (exact match), in node order.
@@ -71,16 +91,70 @@ pub fn sender_of<'a>(graph: &'a Graph, receiver: &Node) -> Result<&'a Node, Stri
     }
 }
 
-/// Hidden dependencies: each receiver that resolves to a connected sender, mapped to the
-/// sender's input source. The engine and `topological_nodes` treat that source as a parent.
+/// A live sender publishes its input; a fixed sender publishes its own stored output.
+fn published_source(sender: &Node) -> Option<NodeId> {
+    if sender.baked.is_some() {
+        Some(sender.id)
+    } else {
+        sender.inputs.get(VALUE_KEY).copied()
+    }
+}
+
+/// Hidden dependency of each live receiver on the value's source.
+/// A fixed receiver has no live dependency; fixed senders are themselves sources.
 pub fn sources(graph: &Graph) -> BTreeMap<NodeId, NodeId> {
     graph
         .nodes
         .iter()
-        .filter(|n| n.kind == NodeKind::RemoteReceive)
+        .filter(|n| n.kind == NodeKind::RemoteReceive && n.baked.is_none())
         .filter_map(|receiver| {
             let sender = sender_of(graph, receiver).ok()?;
-            Some((receiver.id, *sender.inputs.get(VALUE_KEY)?))
+            Some((receiver.id, published_source(sender)?))
+        })
+        .collect()
+}
+
+/// Failed dependencies that the canvas should attribute to a live remote link.
+/// Index relevant sender names once; duplicate senders count even if disabled
+/// or fixed, exactly as in `sender_of`.
+pub fn failed_live_inputs(
+    graph: &Graph,
+    is_failed: &dyn Fn(NodeId) -> bool,
+) -> BTreeMap<NodeId, NodeId> {
+    let receivers: Vec<_> = graph
+        .nodes
+        .iter()
+        .filter(|node| {
+            node.kind == NodeKind::RemoteReceive
+                && !node.off
+                && node.baked.is_none()
+                && !node.script.trim().is_empty()
+                && is_failed(node.id)
+        })
+        .collect();
+    if receivers.is_empty() {
+        return BTreeMap::new();
+    }
+    let names: std::collections::BTreeSet<_> =
+        receivers.iter().map(|node| node.script.as_str()).collect();
+    let mut unique: BTreeMap<&str, Option<&Node>> = BTreeMap::new();
+    for node in &graph.nodes {
+        if node.kind == NodeKind::RemoteSend && names.contains(node.script.as_str()) {
+            unique
+                .entry(node.script.as_str())
+                .and_modify(|sender| *sender = None)
+                .or_insert(Some(node));
+        }
+    }
+    receivers
+        .into_iter()
+        .filter_map(|node| {
+            let sender = unique.get(node.script.as_str()).copied().flatten()?;
+            if sender.off || sender.baked.is_some() {
+                return None;
+            }
+            let source = published_source(sender)?;
+            (source != node.id && is_failed(source)).then_some((node.id, source))
         })
         .collect()
 }
@@ -140,13 +214,86 @@ pub fn evaluate(
             if sender.off {
                 return Ok(Tree::default());
             }
-            let source = sender.inputs.get(VALUE_KEY).ok_or_else(|| {
+            let source = published_source(sender).ok_or_else(|| {
                 format!(
                     "送信名「{}」の送信ノードの「値」を接続してください。",
                     node.script
                 )
             })?;
-            value_of(outputs, *source)
+            value_of(outputs, source)
         }
+    }
+}
+
+#[cfg(test)]
+mod channel_edit_tests {
+    use super::*;
+    use crate::persistence::{self, Project};
+
+    #[test]
+    fn cyclic_channel_change_keeps_the_graph_and_wires_saveable() -> Result<(), String> {
+        let mut graph = Graph::default();
+        let sender = graph.add(NodeKind::RemoteSend, [0., 0.])?;
+        let receiver = graph.add(NodeKind::RemoteReceive, [0., 100.])?;
+        let add = graph.add(NodeKind::Add, [200., 100.])?;
+        set_channel(&mut graph, sender, "測定")?;
+        set_channel(&mut graph, receiver, "元の名前")?;
+        graph.connect(receiver, add, "a")?;
+        graph.connect(add, sender, VALUE_KEY)?;
+        let before = graph.clone();
+
+        let result = set_channel(&mut graph, receiver, "測定");
+        assert!(result.is_err_and(|error| error.contains("循環")));
+        assert_eq!(graph, before, "a rejected name must not change the graph");
+        assert_eq!(
+            graph
+                .node(sender)
+                .and_then(|node| node.inputs.get(VALUE_KEY)),
+            Some(&add)
+        );
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "nodes-remote-channel-{}-{stamp}.morph",
+            std::process::id()
+        ));
+        persistence::save(&path, &Project::new("無線入力", graph.clone()))?;
+        let reload = persistence::load(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(reload?.graph, before);
+        set_channel(&mut graph, receiver, "別の名前")?;
+        let original = before
+            .node(receiver)
+            .ok_or("受信ノードが見つかりません。")?;
+        let renamed = graph.node(receiver).ok_or("受信ノードが見つかりません。")?;
+        assert_eq!(renamed.script, "別の名前");
+        assert_eq!(renamed.inputs, original.inputs);
+        graph.topological_order()?;
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_channel_names_remain_a_receiver_diagnostic() -> Result<(), String> {
+        let mut graph = Graph::default();
+        let sender = graph.add(NodeKind::RemoteSend, [0., 0.])?;
+        let duplicate = graph.add(NodeKind::RemoteSend, [200., 0.])?;
+        let receiver = graph.add(NodeKind::RemoteReceive, [0., 100.])?;
+        for id in [sender, duplicate, receiver] {
+            set_channel(&mut graph, id, "測定")?;
+        }
+        let node = graph.node(receiver).ok_or("受信ノードが見つかりません。")?;
+        let err = sender_of(&graph, node)
+            .err()
+            .ok_or("名前の重複が検出されませんでした。")?;
+        assert_eq!(
+            err,
+            "送信名「測定」の無線送信ノードが2個あります。送信名は1つだけにしてください。"
+        );
+        set_channel(&mut graph, duplicate, "別の名前")?;
+        let node = graph.node(receiver).ok_or("受信ノードが見つかりません。")?;
+        assert_eq!(sender_of(&graph, node)?.id, sender);
+        Ok(())
     }
 }

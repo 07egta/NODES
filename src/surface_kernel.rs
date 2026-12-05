@@ -272,6 +272,32 @@ fn require_second_order_continuity(k: &[f64], n: usize, p: usize, t: f64) -> R<(
 }
 
 impl NurbsSurface {
+    /// Control grid, knots and degrees with U and V swapped. A surface closed in U
+    /// is refused because the result would need closure in V.
+    pub fn transposed(&self) -> R<Self> {
+        if self.closed_u {
+            return fail("閉じた曲面は転置できません。");
+        }
+        let mut points = Vec::with_capacity(self.points.len());
+        let mut weights = Vec::with_capacity(self.weights.len());
+        for j in 0..self.nv {
+            for i in 0..self.nu {
+                let k = i * self.nv + j;
+                points.push(self.points[k]);
+                weights.push(self.weights[k]);
+            }
+        }
+        Self::new(
+            self.nv,
+            self.nu,
+            self.pv,
+            self.pu,
+            self.kv.clone(),
+            self.ku.clone(),
+            points,
+            weights,
+        )
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         nu: usize,
@@ -943,6 +969,9 @@ impl PlaneSurface {
     /// Constrained least-squares solution for a planar parallelogram. An
     /// orthogonal frame avoids squaring the conditioning of skew plane axes.
     pub fn closest(&self, p: Point3) -> R<Point3> {
+        self.closest_with_uv(p).map(|(point, _)| point)
+    }
+    fn closest_with_uv(&self, p: Point3) -> R<(Point3, [f64; 2])> {
         if !finite(p) {
             return fail("点の座標が無効です。");
         }
@@ -960,25 +989,29 @@ impl PlaneSurface {
         if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) {
             // Project in world coordinates instead of reconstructing from
             // ill-conditioned UV. An interior point on the plane stays put.
-            return Ok(projected);
+            return Ok((projected, [x, y]));
         }
 
-        let on_segment = |origin: Point3, axis: Point3| {
+        let on_segment = |origin: Point3, axis: Point3, uv: fn(f64) -> [f64; 2]| {
             let t = (dot(sub(projected, origin), axis) / dot(axis, axis)).clamp(0., 1.);
-            std::array::from_fn(|i| t.mul_add(axis[i], origin[i]))
+            (
+                std::array::from_fn(|i| t.mul_add(axis[i], origin[i])),
+                uv(t),
+            )
         };
         let candidates = [
-            on_segment(self.origin, self.u),
-            on_segment(self.origin, self.v),
-            on_segment(add(self.origin, self.u), self.v),
-            on_segment(add(self.origin, self.v), self.u),
+            on_segment(self.origin, self.u, |t| [t, 0.]),
+            on_segment(self.origin, self.v, |t| [0., t]),
+            on_segment(add(self.origin, self.u), self.v, |t| [1., t]),
+            on_segment(add(self.origin, self.v), self.u, |t| [t, 1.]),
         ];
         let mut best = candidates[0];
         // The squared normal distance is common to all candidates. Excluding
         // it preserves small in-plane differences for distant query points.
-        let mut distance = dot(sub(best, projected), sub(best, projected));
+        let residual = sub(best.0, projected);
+        let mut distance = dot(residual, residual);
         for candidate in candidates.into_iter().skip(1) {
-            let delta = sub(candidate, projected);
+            let delta = sub(candidate.0, projected);
             let candidate_distance = dot(delta, delta);
             if candidate_distance < distance {
                 best = candidate;
@@ -997,9 +1030,102 @@ enum Geometry {
     Sphere { r: f64 },
     Torus { major: f64, minor: f64 },
 }
+/// Exact parameters of a surface, used by 「値として固定」 (`baked.rs`). Only the
+/// constructors below can create a surface from it, so every value goes through the checks.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExactSurface {
+    Plane {
+        origin: Point3,
+        u: Point3,
+        v: Point3,
+    },
+    Nurbs {
+        nu: usize,
+        nv: usize,
+        pu: usize,
+        pv: usize,
+        ku: Vec<f64>,
+        kv: Vec<f64>,
+        points: Vec<Point3>,
+        weights: Vec<f64>,
+    },
+    Frustum {
+        r0: f64,
+        r1: f64,
+        h: f64,
+    },
+    Sphere {
+        r: f64,
+    },
+    Torus {
+        major: f64,
+        minor: f64,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Surface(Geometry);
 impl Surface {
+    /// The exact parameters of this surface. Periodic (closed-U) NURBS are refused.
+    pub fn exact_form(&self) -> R<ExactSurface> {
+        Ok(match &self.0 {
+            Geometry::Plane(p) => ExactSurface::Plane {
+                origin: p.origin,
+                u: p.u,
+                v: p.v,
+            },
+            Geometry::Nurbs(n) => {
+                if n.closed_u {
+                    return fail("周期的な NURBS 曲面は値として固定できません。");
+                }
+                ExactSurface::Nurbs {
+                    nu: n.nu,
+                    nv: n.nv,
+                    pu: n.pu,
+                    pv: n.pv,
+                    ku: n.ku.clone(),
+                    kv: n.kv.clone(),
+                    points: n.points.clone(),
+                    weights: n.weights.clone(),
+                }
+            }
+            Geometry::Frustum { r0, r1, h } => ExactSurface::Frustum {
+                r0: *r0,
+                r1: *r1,
+                h: *h,
+            },
+            Geometry::Sphere { r } => ExactSurface::Sphere { r: *r },
+            Geometry::Torus { major, minor } => ExactSurface::Torus {
+                major: *major,
+                minor: *minor,
+            },
+        })
+    }
+    /// Rebuilds a surface from its exact parameters, with the usual validation.
+    pub fn from_exact_form(form: ExactSurface) -> R<Self> {
+        match form {
+            ExactSurface::Plane { origin, u, v } => {
+                Ok(Self::from_plane(PlaneSurface::new(origin, u, v)?))
+            }
+            ExactSurface::Nurbs {
+                nu,
+                nv,
+                pu,
+                pv,
+                ku,
+                kv,
+                points,
+                weights,
+            } => Ok(Self::nurbs(NurbsSurface::new(
+                nu, nv, pu, pv, ku, kv, points, weights,
+            )?)),
+            ExactSurface::Frustum { r0, r1, h } => Self::frustum(r0, r1, h),
+            ExactSurface::Sphere { r } => Self::sphere(r),
+            ExactSurface::Torus { major, minor } => Self::torus(major, minor),
+        }
+    }
+
     pub fn plane(w: f64, d: f64) -> R<Self> {
         Ok(Self(Geometry::Plane(PlaneSurface::xy(w, d)?)))
     }
@@ -1063,7 +1189,13 @@ impl Surface {
                 }
             }
             Geometry::Sphere { r } => {
-                let (sl, cl) = (PI * (v - 0.5)).sin_cos();
+                // cos(±π/2) is not exactly zero in binary64. At the exact
+                // endpoints all longitudes are the same point with no U tangent.
+                let (sl, cl) = match v {
+                    0. => (-1., 0.),
+                    1. => (1., 0.),
+                    _ => (PI * (v - 0.5)).sin_cos(),
+                };
                 Sample {
                     point: [r * cl * c, r * cl * s, r * sl],
                     du: [-TAU * r * cl * s, TAU * r * cl * c, 0.],
@@ -1089,7 +1221,11 @@ impl Surface {
     pub fn normal(&self, u: f64, v: f64) -> R<Point3> {
         let s = self.evaluate(u, v)?;
         if let Geometry::Sphere { r } = &self.0 {
-            return Ok(mul(s.point, 1. / r));
+            return Ok(if v == 0. || v == 1. {
+                [0., 0., s.point[2] / r]
+            } else {
+                mul(s.point, 1. / r)
+            });
         }
         s.normal()
     }
@@ -1163,6 +1299,20 @@ impl Surface {
             _ => fail("最近点は現在、平面曲面だけに対応しています。"),
         }
     }
+    /// Exact bounded closest-point UV for analytic planes only.
+    pub(crate) fn closest_plane_uv(&self, p: Point3) -> R<Option<[f64; 2]>> {
+        match &self.0 {
+            Geometry::Plane(plane) => plane.closest_with_uv(p).map(|(_, uv)| Some(uv)),
+            _ => Ok(None),
+        }
+    }
+    /// Local stretch ratio in normalized UV coordinates.
+    pub fn uv_condition(&self, u: f64, v: f64) -> R<f64> {
+        if matches!(&self.0, Geometry::Sphere { .. }) && (v == 0. || v == 1.) {
+            return fail("球の極はUV特異点です。極から離れたUVで評価してください。");
+        }
+        crate::surface_curvature::uv_condition(self.evaluate(u, v)?)
+    }
     /// Exact projection on supported analytic surfaces, including boundary
     /// circles of a finite frustum. Ties use a deterministic representative.
     /// General NURBS projection is deliberately unsupported rather than
@@ -1212,6 +1362,15 @@ impl Surface {
         }
     }
 
+    /// Swaps the U and V directions of a NURBS or planar surface: S(u, v) of the
+    /// result equals the original S(v, u). Surfaces of revolution are refused.
+    pub fn transposed(&self) -> R<Self> {
+        match &self.0 {
+            Geometry::Nurbs(n) => Ok(Self::nurbs(n.transposed()?)),
+            Geometry::Plane(p) => Ok(Self::from_plane(PlaneSurface::new(p.origin, p.v, p.u)?)),
+            _ => fail("転置できるのは NURBS と平面だけです。"),
+        }
+    }
     /// Refine an exact NURBS surface (or convert an exact plane first).
     /// Other analytic representations are not silently approximated.
     pub fn insert_nurbs_knot(&self, along_u: bool, t: f64, stop: &dyn Fn() -> bool) -> R<Self> {
@@ -1784,6 +1943,49 @@ impl ClosedSolid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sphere_collapses_every_longitude_at_an_exact_pole() {
+        for r in [0.0013, 1000., MAX_SIZE] {
+            let sphere = Surface::sphere(r).unwrap();
+            for (v, z) in [(0., -1.), (1., 1.)] {
+                for u in [0., 0.13, 0.25, 0.5, 0.75, 1.] {
+                    let sample = sphere.evaluate(u, v).unwrap();
+                    assert_eq!(sample.point, [0., 0., z * r]);
+                    assert_eq!(sample.du, [0.; 3]);
+                    assert_eq!(sample.dv[2], 0.);
+                    assert!((norm(sample.dv) - PI * r).abs() <= r * 1e-14);
+                    assert_eq!(sphere.normal(u, v).unwrap(), [0., 0., z]);
+                    assert!(sample.normal().is_err(), "the raw UV basis is singular");
+                    assert!(sphere.uv_condition(u, v).is_err());
+                    assert!(sphere.derivatives2(u, v, &|| false).is_err());
+                }
+                let meridian = sphere.evaluate(0., v).unwrap().dv;
+                assert_eq!(meridian, [-z * PI * r, 0., 0.]);
+            }
+            for v in [1e-8, 1. - 1e-8] {
+                let sample = sphere.evaluate(0., v).unwrap();
+                assert!(sample.point[0] > 0. && sample.du[1] > 0.);
+            }
+            assert!(sphere.evaluate(0.5, -1e-8).is_err());
+        }
+    }
+
+    #[test]
+    fn sample_grid_has_two_poles_and_three_equatorial_points() {
+        let s = Surface::sphere(1000.).unwrap();
+        let mut points = vec![];
+        for u in [0., 1. / 3., 2. / 3., 1.] {
+            for v in [0., 0.5, 1.] {
+                let p = s.evaluate(u, v).unwrap().point;
+                if !points.contains(&p) {
+                    points.push(p);
+                }
+            }
+        }
+        assert_eq!(points.len(), 5);
+        assert!(points.contains(&[0., 0., -1000.]) && points.contains(&[0., 0., 1000.]));
+    }
     fn near(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-8 * (1. + b.abs()), "{a} vs {b}");
     }

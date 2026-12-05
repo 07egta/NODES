@@ -192,9 +192,20 @@ def pack(root, output, data, expected_lock=None):
         verify(candidate, data["source_sha"], expected_lock)
         sidecar = checksum_path(candidate)
         sidecar.write_bytes(checksum_line(candidate))
-        # Publish only after internal validation. No upload or release mutation.
-        candidate.replace(output)
-        sidecar.replace(checksum_path(output))
+        # Publish the checksum first so a failed publication never exposes an
+        # archive without it. Roll back our checksum if publishing the ZIP fails.
+        published_checksum = checksum_path(output)
+        sidecar.replace(published_checksum)
+        try:
+            candidate.replace(output)
+        except OSError as error:
+            try:
+                published_checksum.unlink(missing_ok=True)
+            except OSError as cleanup:
+                raise OSError(
+                    f"{error}; could not remove incomplete checksum {published_checksum}: {cleanup}"
+                ) from error
+            raise
     return output
 
 

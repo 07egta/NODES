@@ -46,7 +46,7 @@
 | Data Tree / Lists | Path/枝、Flatten/Graft/Simplify、結合、Path Mapper制限構文、転置、リスト操作、Shortest/Longest/Cross | native Null、複数出力、一般混合アクセス、GH全件oracle |
 | 数学・ベクトル | 演算、三角/指数/対数、統計、集合、行列、Domainの数値表現、整数累積による総和/平均/補間、座標系 | 専用Boolean/Vector/Domain型、全成分の極値/誤差証拠 |
 | 曲線 | 数学的NURBS/Bezier/B-splineと表示点列を分離、解析curve、評価・導関数・長さ等 | 一般の曲線交差、fillet/offset等の全入力での頑健性 |
-| 曲面・ソリッド | NURBS/解析曲面、extrude/ruled/revolve/iso、法線・曲率、箱限定のB-rep演算 | 一般トリム/Boolean/fillet/shell/STEP |
+| 曲面・ソリッド | NURBS/解析曲面、extrude/ruled/revolve/iso、法線・曲率、箱限定のB-rep演算、別のB-repの面（延長曲面）で切る厳密トリム、点のリストで複数領域を残す面トリム、2つの1面シートを互いに切る相互トリム、複数の面を開ける中空化（複数面シェル） | 複数面ツールのトリム、複数面のシート同士の相互トリム、曲線ツールのトリム、自由曲面の厳密トリム・厳密シェル、トリム面の厳密求積(#407)、一般Boolean/fillet/shell/STEP |
 | Mesh / SubD | 生成、辺/頂点fan/重複面の診断、面積/条件付き体積、法線、溶接、平滑化、細分化、限定修復 | 永続SubD/crease、一般mesh Boolean、完全な交差/肉厚/包含判定 |
 | 生成デザイン | グリッド、2D Voronoi/Delaunay/hull、配置、attractor、noise/field、変形 | 3D Voronoi、一般morph/flow/最適化の標準全件 |
 | ファイル / API | native JSON、STL/OBJ/3MF、限定GHX archive/変換、安全なJSON編集API | GH binary、広いGHX、STEP/IGES/3DM/glTF、未知nativeノードの編集保持 |

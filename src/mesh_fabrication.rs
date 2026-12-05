@@ -237,23 +237,29 @@ pub(crate) fn audit_topology(
 }
 pub fn area_center(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<(f64, P), String> {
     raw_check(m, stop)?;
-    let origin = m.vertices.first().copied().unwrap_or([0.; 3]);
+    let mut origin = None;
     let (mut area, mut moment) = (0., [0.; 3]);
     for (i, t) in m.triangles.iter().enumerate() {
         tick(i, stop)?;
-        let [a, b, c] = t.map(|v| sub(m.vertices[v as usize], origin));
+        let [a, b, c] = t.map(|v| m.vertices[v as usize]);
+        // Form the edges from the face itself. Subtracting a distant mesh-wide
+        // centroid anchor first can erase a short edge before taking the cross.
         let w = 0.5 * length(cross(sub(b, a), sub(c, a)));
-        area += w;
-        moment = add(moment, mul(add(add(a, b), c), w / 3.));
+        if w > 0. {
+            let base = *origin.get_or_insert(a);
+            area += w;
+            moment = add(
+                moment,
+                mul(add(add(sub(a, base), sub(b, base)), sub(c, base)), w / 3.),
+            );
+        }
     }
-    Ok((
-        area,
-        if area > 0. {
-            add(origin, mul(moment, 1. / area))
-        } else {
-            origin
-        },
-    ))
+    // The first measured face supplies the anchor, not a stray unused vertex.
+    let center = origin.map_or_else(
+        || m.vertices.first().copied().unwrap_or([0.; 3]),
+        |base| add(base, mul(moment, 1. / area)),
+    );
+    Ok((area, center))
 }
 /// Oriented surface integral. Rejects open/non-manifold/inconsistent topology;
 /// intersecting or incorrectly nested shells can still give misleading results.
@@ -627,6 +633,24 @@ fn bounds(m: &Mesh) -> Result<(P, P), String> {
     }
     Ok((lo, hi))
 }
+/// Bounds of actual fabrication geometry. The caller has run raw_check,
+/// so every index is valid. Orphan vertices remain available for audit/editing.
+fn face_bounds(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<(P, P), String> {
+    let first = m.triangles.first().ok_or("メッシュに面がありません。")?[0];
+    let mut lo = m.vertices[first as usize];
+    let mut hi = lo;
+    for (i, face) in m.triangles.iter().enumerate() {
+        tick(i, stop)?;
+        for &id in face {
+            let p = m.vertices[id as usize];
+            for axis in 0..3 {
+                lo[axis] = lo[axis].min(p[axis]);
+                hi[axis] = hi[axis].max(p[axis]);
+            }
+        }
+    }
+    Ok((lo, hi))
+}
 fn mesh_arg<'a>(a: &[&'a Value]) -> Result<&'a Mesh, String> {
     match shape(a)? {
         Value::Mesh(m) => Ok(m),
@@ -675,11 +699,11 @@ specs! {
     MeshSmooth => ("メッシュ平滑化","境界を固定したLaplacian平滑化。体積維持・自己交差防止は保証しません。","mesh smooth laplacian 平滑化",Mesh,[M,i("iterations","反復",1.,0.,20.),n("amount","強さ",0.25,0.,1.,0.05)]);
     MeshSubdivide => ("メッシュ中点細分化","面を4分割し共有辺を保ちます。曲面への平滑化は行いません。","mesh midpoint subdivide 細分化",Mesh,[M,i("levels","段数",1.,0.,5.)]);
     MeshCatmullClark => ("SubD Catmull–Clark近似","三角形制御メッシュから有限回の四角形細分化。境界ルールあり。極限曲面・内部クリースは未実装。","subd catmull clark subdivision 細分化",Mesh,[M,i("levels","段数",1.,0.,5.)]);
-    MeshOnBed => ("メッシュ床置き","XY外接箱の中心を原点、最低Zを0に移動。配置同士の衝突は未検査。","mesh bed center placement 造形台",Mesh,[M]);
+    MeshOnBed => ("メッシュ床置き","面から参照される頂点のXY外接箱の中心を原点、最低Zを0に移動。配置同士の衝突は未検査。","mesh bed center placement 造形台",Mesh,[M]);
     MeshDeleteFace => ("メッシュ面削除","0始まりの面番号を1枚削除します。穴が開く可能性があります。","mesh delete face cull 面削除",Mesh,[M,i("index","面番号",0.,0.,499999.)]);
     MeshSelfContact => ("メッシュ自己接触候補","共有頂点のない面同士の接触ペア数。近似判定。隣接面の重なりは未検査。上限超過はエラー。","mesh self intersection contact 自己交差",Number,[M]);
     MeshThicknessSample => ("肉厚サンプル推定","面中心から内向き法線に沿った出口距離の最小サンプル値と実サンプル数。真の最小肉厚ではありません。","mesh thickness thin wall sample 肉厚",Number,[M,i("samples","サンプル数",64.,1.,512.)]);
-    MeshBedFit => ("ベッド収まり確認","メッシュの外接箱の大きさ（いまの向きのまま）を機種のベッドと比べ、[はみ出し X, Y, Z (mm。収まる軸は 0), 収まるなら 1・収まらないなら 0] を出力。機種 0=Bambu A1 mini（角）1=同（中心）2=FlashForge Creator 5 3=粘土 4=Marlin 汎用。機種名のある設定はメーカー公表の造形寸法です。Marlin 汎用の寸法は例です。ベッドの XYZ を 0 より大きくすると機種の値の代わりに使います。","mesh bed fit build volume overflow print ベッド はみ出し 範囲 収まり 印刷",Number,[M,i("preset","機種（0〜4）",0.,0.,4.),n("bed_x","ベッドX（0=機種の値）",0.,0.,1000.,1.),n("bed_y","ベッドY（0=機種の値）",0.,0.,1000.,1.),n("bed_z","ベッド高さ（0=機種の値）",0.,0.,1000.,1.)]);
+    MeshBedFit => ("ベッド収まり確認","面から参照される頂点の外接箱の大きさ（いまの向きのまま）を機種のベッドと比べ、[はみ出し X, Y, Z (mm。収まる軸は 0), 収まるなら 1・収まらないなら 0] を出力。機種 0=Bambu A1 mini（角）1=同（中心）2=FlashForge Creator 5 3=粘土 4=Marlin 汎用。機種名のある設定はメーカー公表の造形寸法です。Marlin 汎用の寸法は例です。ベッドの XYZ を 0 より大きくすると機種の値の代わりに使います。","mesh bed fit build volume overflow print ベッド はみ出し 範囲 収まり 印刷",Number,[M,i("preset","機種（0〜4）",0.,0.,4.),n("bed_x","ベッドX（0=機種の値）",0.,0.,1000.,1.),n("bed_y","ベッドY（0=機種の値）",0.,0.,1000.,1.),n("bed_z","ベッド高さ（0=機種の値）",0.,0.,1000.,1.)]);
     MeshCompact => ("未使用頂点削除","面が参照しない頂点を削除して面番号を更新します。","mesh compact cull unused vertices 整理",Mesh,[M]);
     MeshNonManifold => ("メッシュ非多様体辺","3枚以上の面が共有する辺を線分で出力（8192本まで）。","mesh non manifold edges 非多様体 辺",Curve,[M]);
     MeshContactPairs => ("メッシュ間接触ペア","2メッシュの接触三角形ペア数。点・辺・共面接触を含む近似診断。包含判定やBooleanではありません。","mesh contacts intersection triangle pairs 接触 交差",Number,[M,g("other","比較メッシュ",DataType::Mesh)]);
@@ -933,7 +957,7 @@ pub fn run_item(
                     *slot = v;
                 }
             }
-            let (lo, hi) = bounds(m)?;
+            let (lo, hi) = face_bounds(m, stop)?;
             let size = sub(hi, lo);
             let over: Vec<f64> = (0..3).map(|k| (size[k] - bed[k]).max(0.)).collect();
             let fits = if over.iter().all(|v| *v <= 1e-9) {
@@ -998,7 +1022,7 @@ pub fn run_item(
         MeshSubdivide => as_mesh(subdivide(m, num(a, 1)? as usize, stop)?, stop),
         MeshCatmullClark => as_mesh(catmull_clark(m, num(a, 1)? as usize, stop)?, stop),
         MeshOnBed => {
-            let (lo, hi) = bounds(m)?;
+            let (lo, hi) = face_bounds(m, stop)?;
             let origin = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, lo[2]];
             let mut out = m.clone();
             for (i, p) in out.vertices.iter_mut().enumerate() {
@@ -1023,6 +1047,89 @@ pub fn run_item(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn area_and_center_ignore_an_unreferenced_vertex() {
+        let h = 2_f64.powi(-11) + 2_f64.powi(-25);
+        let a = [0., 0., 0.];
+        let b = [25., 0., 0.];
+        let c = [0., h, 0.];
+        let near = Mesh {
+            vertices: vec![a, b, c],
+            triangles: vec![[0, 1, 2]],
+        };
+        let with_stray = Mesh {
+            vertices: vec![[1e9, 1e9, 1e9], a, b, c],
+            triangles: vec![[1, 2, 3]],
+        };
+        let (area, center) = area_center(&near, &no).unwrap();
+        assert_eq!(area, 25. * h / 2.);
+        assert!((center[0] - 25. / 3.).abs() < 1e-14);
+        assert!((center[1] - h / 3.).abs() < 1e-18);
+        assert_eq!(center[2], 0.);
+        assert_eq!(area_center(&with_stray, &no).unwrap(), (area, center));
+    }
+
+    #[test]
+    fn a_distant_measured_face_does_not_round_a_short_local_edge() {
+        let h = 2_f64.powi(-11) + 2_f64.powi(-25);
+        let far = 1e9;
+        let mut mesh = Mesh {
+            vertices: vec![
+                [far, far, 0.],
+                [far - 1., far, 0.],
+                [far, far - 1., 0.],
+                [0., 0., 0.],
+                [25., 0., 0.],
+                [0., h, 0.],
+            ],
+            triangles: vec![[0, 1, 2], [3, 4, 5]],
+        };
+        let w = 25. * h / 2.;
+        let (area, center) = area_center(&mesh, &no).unwrap();
+        assert_eq!(area, 0.5 + w);
+        let far_center = far - 1. / 3.;
+        let expected = [
+            (far_center * 0.5 + (25. / 3.) * w) / area,
+            (far_center * 0.5 + (h / 3.) * w) / area,
+            0.,
+        ];
+        mesh.triangles.reverse();
+        let (reversed_area, reversed_center) = area_center(&mesh, &no).unwrap();
+        assert_eq!(reversed_area, area);
+        for ([a, b], want) in center
+            .into_iter()
+            .zip(reversed_center)
+            .map(|(a, b)| [a, b])
+            .zip(expected)
+        {
+            assert!((a - want).abs() < 1e-6 && (b - want).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn area_keeps_empty_degenerate_and_validation_controls() {
+        let p = [5., 7., 9.];
+        let m = Mesh {
+            vertices: vec![p, [3., 0., 0.], [2., 0., 0.], [1., 0., 0.]],
+            triangles: vec![[1, 3, 2]],
+        };
+        assert_eq!(area_center(&m, &no).unwrap(), (0., p));
+        assert_eq!(area_center(&Mesh::default(), &no).unwrap(), (0., [0.; 3]));
+        assert!(area_center(&m, &|| true).is_err());
+
+        let broken = Mesh {
+            triangles: vec![[1, 3, 4]],
+            ..m
+        };
+        assert!(area_center(&broken, &no).is_err());
+        let invalid = Mesh {
+            vertices: vec![[f64::NAN, 0., 0.]],
+            triangles: vec![],
+        };
+        assert!(area_center(&invalid, &no).is_err());
+    }
+
     fn tetra() -> Mesh {
         Mesh {
             vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],

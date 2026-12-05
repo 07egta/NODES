@@ -144,8 +144,12 @@ pub fn closest_on_segments(p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3) -> (Vec3, Vec
             ((-c / a).clamp(0.0, 1.0), 0.0)
         } else {
             let b = d1.dot(d2);
-            let den = a * e - b * b;
-            let mut s = if den > TINY * (a * e).max(1.0) { ((b * f - c * e) / den).clamp(0.0, 1.0) } else { 0.0 };
+            // The Gram determinant a*e-b*b can round to zero for crossing
+            // segments at a shallow angle. The equivalent cross products
+            // form the small angular term before squaring it.
+            let normal = d1.cross(d2);
+            let den = normal.len2();
+            let mut s = if den > TINY * (a * e).max(1.0) { (d2.cross(r).dot(normal) / den).clamp(0.0, 1.0) } else { 0.0 };
             let mut t = (b * s + f) / e;
             if t < 0.0 {
                 t = 0.0;
@@ -232,6 +236,47 @@ mod tests {
         // Parallel segments overlapping along their length.
         let (p, q) = closest_on_segments(Vec3::ZERO, Vec3::X * 4.0, Vec3::new(2.0, 1.0, 0.0), Vec3::new(6.0, 1.0, 0.0));
         assert!((p.dist(q) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn shallow_crossing_segments_are_not_parallel() {
+        for size in [0.125, 1.0, 4096.0] {
+            let h = size * 2f64.powi(-32);
+            for origin in [Vec3::ZERO, Vec3::new(2f64.powi(25), 0.0, -7.0)] {
+                let p0 = origin;
+                let p1 = origin + Vec3::X * size;
+                let q0 = origin + Vec3::new(0.0, -h, 0.0);
+                let q1 = origin + Vec3::new(size, h, 0.0);
+                let exact = origin + Vec3::X * (size * 0.5);
+                for (a, b, c, d) in [(p0, p1, q0, q1), (p0, p1, q1, q0), (q0, q1, p1, p0)] {
+                    let (s, t) = closest_on_segments(a, b, c, d);
+                    assert_eq!((s, t), (exact, exact));
+                }
+
+                // Elevate the second segment without altering its xy crossing.
+                let delta = Vec3::Z * 0.25;
+                let (s, t) = closest_on_segments(p0, p1, q0 + delta, q1 + delta);
+                assert_eq!((s, t), (exact, exact + delta));
+
+                // The unbounded intersection is beyond q1: keep its endpoint.
+                let q0 = origin + Vec3::new(0.0, h, 0.0);
+                let q1 = p1 + Vec3::new(0.0, h * 0.5, 0.0);
+                let (s, t) = closest_on_segments(p0, p1, q0, q1);
+                assert_eq!((s, t), (p1, q1));
+            }
+        }
+    }
+
+    #[test]
+    fn coplanar_thin_triangles_with_crossing_edges_have_zero_gap() {
+        let h = 2f64.powi(-32);
+        let a = tri([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [-1.0, -h, 0.0]);
+        let b = tri([-1.0, h, 0.0], [1.0, -h, 0.0], [1.0, -2.0 * h, 0.0]);
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            let (distance, p, q) = triangle_distance(a, b);
+            assert_eq!(distance, 0.0, "old false gap {distance:e}");
+            assert_eq!(p, q);
+        }
     }
 
     fn cube(at: Vec3, size: f64) -> Mesh {

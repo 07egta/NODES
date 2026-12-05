@@ -96,6 +96,11 @@ pub const KINDS: &[K] = &[
     K::ExactArea,
     K::ExactCentroid,
     K::ExactHeal,
+    K::ExactTrimByFace,
+    K::ExactShellMulti,
+    K::ExactMutualTrim,
+    K::Exact3dmImport,
+    K::ExactTrimRegions,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -105,7 +110,12 @@ pub fn is_kind(kind: K) -> bool {
 pub fn is_list_kind(kind: K) -> bool {
     matches!(
         kind,
-        K::ExactLoft | K::ExactLoftSurface | K::ExactNetworkSurface | K::ExactFilletEach
+        K::ExactLoft
+            | K::ExactLoftSurface
+            | K::ExactNetworkSurface
+            | K::ExactFilletEach
+            | K::ExactShellMulti
+            | K::ExactTrimRegions
     )
 }
 const B: crate::model::InputSpec = g("brep", "B-rep", D::Brep);
@@ -353,6 +363,13 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             "STEP 読み込み",
             "選んだ .step / .stp / .iges / .igs ファイルの立体を B-rep として読み込みます。",
             "step stp iges igs import 読み込み cad",
+            Brep,
+            []
+        ),
+        K::Exact3dmImport => spec!(
+            "3DM B-rep 読み込み",
+            "選んだ .3dm ファイルの平面 B-rep（立体または開いたシート）を読み込みます。曲面・NURBS と複数シェルは未対応です。",
+            "3dm rhino brep import 読み込み cad 平面 シート",
             Brep,
             []
         ),
@@ -894,6 +911,60 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             Brep,
             [B]
         ),
+        K::ExactTrimByFace => spec!(
+            "面でトリム",
+            "別の B-rep の面（延長した曲面）で切り、指定した点のある側だけを残します。結果は開いたトリム面です。",
+            "trim split cut surface face トリム 切り取り 面で切る 分割",
+            Brep,
+            [
+                B,
+                g("tool", "ツールの B-rep", D::Brep),
+                i("face", "ツールの面番号", 0., 0., 100000.),
+                n("x", "残す点 X", 50., -1e5, 1e5, 1.),
+                n("y", "残す点 Y", 50., -1e5, 1e5, 1.),
+                n("z", "残す点 Z", 0., -1e5, 1e5, 1.)
+            ]
+        ),
+        K::ExactShellMulti => spec!(
+            "複数面シェル",
+            "立体を中空にし、指定した複数の面を開けます。開ける面番号はリストで指定します。平面で囲まれた凸形状は厳密、曲面は内向きの厚み付け（0.01 mm 近似）です。",
+            "shell hollow multi open faces シェル 中空 複数 面 開口",
+            Brep,
+            [
+                B,
+                n("thickness", "厚み", 2., 0.01, 1e4, 0.2),
+                g("faces", "開ける面番号のリスト", D::Number)
+            ]
+        ),
+        K::ExactMutualTrim => spec!(
+            "相互トリム",
+            "2つの B-rep シートを互いに切り、それぞれ指定した点のある側を残します。足りない面は延長して交差させられます。結果は2つの開いたトリム面です。",
+            "mutual trim intersect sheets 相互 トリム 交差 面 切り取り",
+            Brep,
+            [
+                B,
+                B2,
+                n("ax", "面Aの残す点 X", 5., -1e5, 1e5, 1.),
+                n("ay", "面Aの残す点 Y", 5., -1e5, 1e5, 1.),
+                n("az", "面Aの残す点 Z", 0., -1e5, 1e5, 1.),
+                n("bx", "面Bの残す点 X", 0., -1e5, 1e5, 1.),
+                n("by", "面Bの残す点 Y", 5., -1e5, 1e5, 1.),
+                n("bz", "面Bの残す点 Z", 5., -1e5, 1e5, 1.),
+                i("extend", "足りない面を延長 (1=はい)", 0., 0., 1.)
+            ]
+        ),
+        K::ExactTrimRegions => spec!(
+            "面でトリム（複数領域）",
+            "別の B-rep の面（延長した曲面）で切り、点のリストが指す複数の領域を残します。結果は開いたトリム面です。",
+            "trim regions multi keep points トリム 複数 領域 残す 面",
+            Brep,
+            [
+                B,
+                g("tool", "ツールの B-rep", D::Brep),
+                i("face", "ツールの面番号", 0., 0., 100000.),
+                g("keep", "残す点のリスト", D::Point)
+            ]
+        ),
         _ => spec!("不明なノード", "不明なノードです。", "unknown", Any, []),
     }
 }
@@ -1215,6 +1286,24 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             num(a, 7)? != 0.,
             stop,
         )?),
+        K::ExactTrimByFace => out(ko::trim_by_face(
+            brep(a, 0)?,
+            brep(a, 1)?,
+            index(num(a, 2)?).ok_or("面番号は 0 以上の整数にしてください")?,
+            [num(a, 3)?, num(a, 4)?, num(a, 5)?],
+            stop,
+        )?),
+        K::ExactMutualTrim => {
+            let (ta, tb) = ko::mutual_trim_sheets(
+                brep(a, 0)?,
+                brep(a, 1)?,
+                [num(a, 2)?, num(a, 3)?, num(a, 4)?],
+                [num(a, 5)?, num(a, 6)?, num(a, 7)?],
+                num(a, 8)? != 0.,
+                stop,
+            )?;
+            outs(vec![ta, tb])
+        }
         K::ExactSeamReport => Ok(ko::seam_report(
             brep(a, 0)?,
             num(a, 1)?,
@@ -1294,6 +1383,60 @@ pub fn run_list(
                 .collect::<Result<Vec<_>, _>>()?;
             out(ko::fillet_each_edit(body, &edges, &radii, stop)?)
         }
+        K::ExactShellMulti => {
+            let [Value::Brep(body)] = first else {
+                return Err("枝ごとに B-rep をちょうど1個指定してください。".into());
+            };
+            let thickness = lists
+                .get(1)
+                .and_then(|list| list.first())
+                .ok_or("厚みを指定してください。")?
+                .number()?;
+            let face_values = lists.get(2).copied().unwrap_or(&[]);
+            let faces = face_values
+                .iter()
+                .map(|value| {
+                    let number = value.number()?;
+                    if number.fract() != 0. {
+                        return Err(format!(
+                            "開ける面番号 {number} は 0 以上の整数にしてください。"
+                        ));
+                    }
+                    index(number).ok_or_else(|| {
+                        format!("開ける面番号 {number} は 0 以上の整数にしてください。")
+                    })
+                })
+                .collect::<Result<Vec<usize>, String>>()?;
+            out(ko::shell_faces(body, thickness, &faces, stop)?)
+        }
+        K::ExactTrimRegions => {
+            let [Value::Brep(body)] = first else {
+                return Err("枝ごとに B-rep をちょうど1個指定してください。".into());
+            };
+            let tool = match lists.get(1).and_then(|list| list.first()) {
+                Some(Value::Brep(tool)) => tool,
+                Some(_) => return Err("ツールには B-rep の面を指定してください。".into()),
+                None => return Err("ツールの B-rep を指定してください。".into()),
+            };
+            let face = lists
+                .get(2)
+                .and_then(|list| list.first())
+                .ok_or("ツールの面番号を指定してください。")?
+                .number()?;
+            let face = index(face).ok_or("面番号は 0 以上の整数にしてください")?;
+            let keep_values = lists.get(3).copied().unwrap_or(&[]);
+            if keep_values.is_empty() {
+                return Err("残す点を 1 個以上指定してください。".into());
+            }
+            let keep = keep_values
+                .iter()
+                .map(|value| match value {
+                    Value::Point(point) => Ok(*point),
+                    _ => Err("残す点は点のリストで指定してください。".into()),
+                })
+                .collect::<Result<Vec<[f64; 3]>, String>>()?;
+            out(ko::trim_by_face_regions(body, tool, face, &keep, stop)?)
+        }
         _ => Err("このノードはリスト評価に対応していません。".into()),
     }
 }
@@ -1366,6 +1509,20 @@ pub fn write_step(path: &Path, node: &Node, evaluation: &Evaluation) -> Result<u
     };
     crate::persistence::atomic_write(path, |file| file.write_all(text.as_bytes()))?;
     Ok(text.len())
+}
+
+pub(crate) fn read_3dm_breps(path: &str, stop: &dyn Fn() -> bool) -> Result<Tree, String> {
+    cancelled(stop)?;
+    let bodies = crate::import::read_brep_file(path, stop)?;
+    Ok(Tree {
+        branches: BTreeMap::from([(
+            vec![0],
+            bodies
+                .into_iter()
+                .map(|body| Value::Brep(Arc::new(body)))
+                .collect(),
+        )]),
+    })
 }
 
 pub(crate) fn read_step(path: &str, stop: &dyn Fn() -> bool) -> Result<Tree, String> {

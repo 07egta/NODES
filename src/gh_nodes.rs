@@ -6,8 +6,8 @@
 //! List nodes (`is_list_kind`) receive the whole list of each branch; the other nodes
 //! here are evaluated item by item like the older ones.
 use crate::engine::{
-    as_mesh, cancelled, checked_size, cross, dot, finite_point, length, map_shape, num,
-    orient_outward, shape, sub, validate_mesh,
+    as_mesh, cancelled, checked_size, cross, dot, finite_point, length, map_shape, num, shape, sub,
+    validate_mesh,
 };
 use crate::model::*;
 use std::f64::consts::TAU;
@@ -25,7 +25,8 @@ static LIST_ITEM: NodeSpec = NodeSpec {
     keywords: "list item index pick get element リスト 項目 番号 取り出す 要素",
     inputs: &[
         LIST,
-        i("index", "番号", 0., -8192., 8192.),
+        // All supported item positions, including one full negative/positive wrap.
+        i("index", "番号", 0., -(MAX_ITEMS as f64), MAX_ITEMS as f64),
         i("wrap", "折り返す", 1., 0., 1.),
     ],
     output: DataType::Any,
@@ -207,7 +208,7 @@ static GRAPH_PROFILE: NodeSpec = NodeSpec {
 static SHELL: NodeSpec = NodeSpec {
     label: "厚みをつける",
     category: "変形",
-    description: "メッシュの面を内側へ厚みの分だけずらした内面を作り、縁をつないで印刷できる壁にします。近似の計算なので、厚みが形の細い部分より大きいと壁が交差します。",
+    description: "メッシュを内側へずらし、縁をつないで閉じた壁を作ります。面がつぶれる可能性や自己接触の候補が見つかるとエラーを返します。",
     keywords: "shell thicken offset wall solid print 厚み 肉厚 壁 オフセット 印刷",
     inputs: &[
         g("geometry", "メッシュ", DataType::Mesh),
@@ -452,7 +453,15 @@ pub fn run_list(
                     let mut t = if span == 0. {
                         0.5
                     } else {
-                        (v - source[0]) / span
+                        let delta = v - source[0];
+                        if span.is_finite() && delta.is_finite() {
+                            delta / span
+                        } else {
+                            // A difference of finite endpoints may overflow,
+                            // even when its ratio is representable. Halve
+                            // before subtraction and cancel the common scale.
+                            (v * 0.5 - source[0] * 0.5) / (source[1] * 0.5 - source[0] * 0.5)
+                        }
                     };
                     if clamp {
                         t = t.clamp(0., 1.);
@@ -843,8 +852,8 @@ fn graph_profile(
 // ------------------------------------------------------------------ shell
 
 /// Offsets the surface inwards (against the face normals) by `thickness`, keeps the
-/// original as the outside and stitches every open edge with a rim. An approximation:
-/// it does not detect where the offset surface crosses itself.
+/// original as the outside and stitches every open edge with a rim. The offset
+/// is approximate and checked for face collapse and nonadjacent contacts.
 pub fn shell(m: &Mesh, thickness: f64, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
     if !(thickness.is_finite() && thickness > 0.) {
         return Err("厚みは 0 より大きくしてください。".into());
@@ -853,23 +862,7 @@ pub fn shell(m: &Mesh, thickness: f64, cancel: &dyn Fn() -> bool) -> Result<Mesh
     if nv < 3 || m.triangles.is_empty() {
         return Err("厚みをつけるメッシュに面がありません。".into());
     }
-    // A wall thicker than the part itself folds through; refuse the obvious cases.
-    for axis in 0..3 {
-        let lo = m
-            .vertices
-            .iter()
-            .map(|p| p[axis])
-            .fold(f64::INFINITY, f64::min);
-        let hi = m
-            .vertices
-            .iter()
-            .map(|p| p[axis])
-            .fold(f64::NEG_INFINITY, f64::max);
-        let extent = hi - lo;
-        if extent > 1e-9 && extent <= thickness * 2. {
-            return Err("厚みが形の大きさに対して大きすぎます。厚みを小さくしてください。".into());
-        }
-    }
+    crate::mesh_tools::check_offset_source(m, cancel)?;
     // Directed edges: each must appear once; an undirected edge may have at most 2 faces.
     let mut directed = std::collections::BTreeSet::new();
     for (k, t) in m.triangles.iter().enumerate() {
@@ -928,14 +921,19 @@ pub fn shell(m: &Mesh, thickness: f64, cancel: &dyn Fn() -> bool) -> Result<Mesh
         }
         out.vertices.push(q);
     }
+    crate::mesh_tools::check_offset_sweep(m, &out.vertices[nv..], cancel)?;
     let o = nv as u32;
     out.triangles
         .extend(m.triangles.iter().map(|t| [t[0] + o, t[2] + o, t[1] + o]));
     for (a, b) in boundary {
         out.triangles.extend([[b, a, a + o], [b, a + o, b + o]]);
     }
-    orient_outward(&mut out);
-    validate_mesh(&out, cancel)?;
+    if crate::mesh_tools::check_closed_offset(&out, cancel)? < 0. {
+        for (i, t) in out.triangles.iter_mut().enumerate() {
+            crate::mesh_tools::tick(i, cancel)?;
+            t.swap(1, 2);
+        }
+    }
     Ok(out)
 }
 

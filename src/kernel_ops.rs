@@ -365,6 +365,73 @@ pub fn shell_curved(b: &BrepValue, thickness: f64, open: usize, stop: Stop) -> R
     kb::solid_result("シェル", solid, stop)
 }
 
+/// Hollow a closed solid while opening several faces (a box with top and bottom open, a tube,
+/// a channel). The listed faces are removed and the walls are built inward. Planar convex solids
+/// take the kernel's exact multi-opening shell; other solids fall back to removing the faces and
+/// thickening the remaining sheet inward (exact for planes and cylinders, fitted within 0.01 mm
+/// otherwise).
+pub fn shell_faces(b: &BrepValue, thickness: f64, faces: &[usize], stop: Stop) -> R<BrepValue> {
+    let t = positive("厚み", thickness)?;
+    kb::require_closed_brep("複数面シェル", b, stop)?;
+    if faces.is_empty() {
+        return Err("複数面シェル: 開ける面番号を 1 つ以上指定してください。".into());
+    }
+    if faces.len() > 64 {
+        return Err(format!(
+            "複数面シェル: 開ける面は 64 個までです（{} 個指定されました）。",
+            faces.len()
+        ));
+    }
+    let mut seen: Vec<usize> = Vec::with_capacity(faces.len());
+    for &face in faces {
+        stopped(stop)?;
+        if seen.contains(&face) {
+            return Err(format!(
+                "複数面シェル: 面番号 {face} が重複しています。面番号は 1 つずつ指定してください。"
+            ));
+        }
+        seen.push(face);
+    }
+    let count = b.face_count();
+    if let Some(face) = faces.iter().copied().find(|face| *face >= count) {
+        return Err(format!(
+            "複数面シェル: 面番号 {face} はありません（0〜{} を指定してください）。",
+            count.saturating_sub(1)
+        ));
+    }
+    match kernel("複数面シェル", stop, || {
+        sk::shell_convex_by_face_indices(b.body(), faces, t)
+    }) {
+        Ok(body) => kb::solid_result("複数面シェル", body, stop),
+        Err(e) if e == kb::STOPPED => Err(e),
+        Err(e) if e.contains("selected opening is too narrow for the requested thickness") => {
+            Err("複数面シェル: この厚みでは指定した面に開口が残りません。厚みを減らすか、開ける面を変えてください。".into())
+        }
+        Err(e) if e.contains("indexed shell did not cut the cavity") => {
+            Err("複数面シェル: 空洞を切り抜けませんでした。厚みや指定した面を確認してください。".into())
+        }
+        Err(planar) => {
+            // Curved solids: take the open faces away and thicken the rest inward.
+            let fallback = kernel("複数面シェル（面を外す）", stop, || {
+                sk::remove_faces(b.body(), faces)
+            })
+            .and_then(|sheet| {
+                kernel("複数面シェル（厚みづけ）", stop, || {
+                    sk::thicken(&sheet, -t, false)
+                })
+            })
+            .and_then(|solid| kb::solid_result("複数面シェル", solid, stop));
+            match fallback {
+                Ok(result) => Ok(result),
+                Err(e) if e == kb::STOPPED => Err(e),
+                Err(curved) => Err(format!(
+                    "複数面シェル: 平面の方法でも曲面の方法でも作れませんでした（平面: {planar}／曲面: {curved}）。厚みを変えるか、開ける面を減らしてください。"
+                )),
+            }
+        }
+    }
+}
+
 /// The number of the highest face (the usual one to open for a cup).
 pub fn top_face(b: &BrepValue, stop: Stop) -> R<usize> {
     let faces = kernel("面の取得", stop, || {
@@ -751,7 +818,7 @@ pub fn blend_curve(a: &Curve, b: &Curve, g2: bool, bulge: f64, stop: Stop) -> R<
 }
 
 /// Change the end of `a` so that it meets the start of `b` with G0, G1 or G2 continuity, by
-/// moving the last one, two or three control points of `a` (a non-rational, clamped NURBS).
+/// moving the last one, two or three control points of `a` (a non-rational NURBS with a clamped end).
 pub fn match_curve(a: &Curve, b: &Curve, level: usize, stop: Stop) -> R<Curve> {
     let ga = geometry(a)?;
     let n = ga
@@ -774,18 +841,28 @@ pub fn match_curve(a: &Curve, b: &Curve, level: usize, stop: Stop) -> R<Curve> {
         return Err("制御点が足りません。G2 には制御点 4 個以上・次数 2 以上が必要です。".into());
     }
     let last = count - 1;
-    let (pb, tb, kb_) = frame(&geometry(b)?, 0.)?;
-    let k = |i: usize| knots.get(i).copied().unwrap_or(0.);
-    // Native end derivative of `a` now; its length is kept.
-    let [_, d1, _] = n.derivatives(n.domain()[1])?;
-    let speed = norm(d1).max(tol::ABS);
+    let end = n.domain()[1];
+    // With an unclamped end, the last control is not the actual endpoint;
+    // applying these formulas would silently miss the requested continuity.
+    if knots.iter().rev().take(p + 1).any(|&k| k != end) {
+        return Err("曲線 A の終端をクランプしてください。".into());
+    }
+    let target = geometry(b)?;
     let set = |pts: &mut Vec<P3>, i: usize, v: P3| {
         if let Some(slot) = pts.get_mut(i) {
             *slot = v;
         }
     };
-    set(&mut pts, last, pb);
-    if level >= 1 {
+    if level == 0 {
+        // A position match does not require the target's tangent or curvature.
+        set(&mut pts, last, target.point(0.)?);
+    } else {
+        let (pb, tb, kb_) = frame(&target, 0.)?;
+        let k = |i: usize| knots.get(i).copied().unwrap_or(0.);
+        // Native end derivative of `a` now; its length is kept.
+        let [_, d1, _] = n.derivatives(end)?;
+        let speed = norm(d1).max(tol::ABS);
+        set(&mut pts, last, pb);
         let q1 = scale(tb, speed);
         let span = k(last + p) - k(last);
         if span <= 0. {
@@ -1480,6 +1557,192 @@ pub fn trim_by_any_plane(
     }
 }
 
+/// Cut `b` by the extended surface of face `face` of `tool`, keeping the side that `keep` is on.
+/// The result may be an open trimmed sheet; it is returned as it is (not refused for being open).
+pub fn trim_by_face(
+    b: &BrepValue,
+    tool: &BrepValue,
+    face: usize,
+    keep: P3,
+    stop: Stop,
+) -> R<BrepValue> {
+    if keep
+        .iter()
+        .any(|v| !v.is_finite() || v.abs() > kb::limits::MAX_COORDINATE)
+    {
+        return Err(
+            "残す点が無効です。X・Y・Z を有限の範囲（±1000000 mm）で指定してください。".into(),
+        );
+    }
+    let faces = tool.face_count();
+    if face >= faces {
+        return Err(format!(
+            "ツールの面番号 {face} はありません（0〜{}）。",
+            faces.saturating_sub(1)
+        ));
+    }
+    let body = kernel("面でトリム", stop, || {
+        sk::trim(
+            b.body(),
+            &sk::SplitTool::Face {
+                body: tool.body(),
+                face,
+            },
+            v3(keep),
+        )
+    })
+    .map_err(trim_face_refusal)?;
+    brep(body, stop)
+}
+
+/// Cut `b` by the extended surface of face `face` of `tool`, keeping every region the points in
+/// `keep` pick (each point keeps the piece it lands on). The result may be an open trimmed sheet;
+/// it is returned as it is (not refused for being open).
+pub fn trim_by_face_regions(
+    b: &BrepValue,
+    tool: &BrepValue,
+    face: usize,
+    keep: &[P3],
+    stop: Stop,
+) -> R<BrepValue> {
+    if keep.is_empty() || keep.len() > 64 {
+        return Err(format!(
+            "残す点は 1〜64 個にしてください（{} 個指定されました）。",
+            keep.len()
+        ));
+    }
+    if keep.iter().any(|p| {
+        p.iter()
+            .any(|v| !v.is_finite() || v.abs() > kb::limits::MAX_COORDINATE)
+    }) {
+        return Err(
+            "残す点が無効です。X・Y・Z を有限の範囲（±1000000 mm）で指定してください。".into(),
+        );
+    }
+    let faces = tool.face_count();
+    if face >= faces {
+        return Err(format!(
+            "ツールの面番号 {face} はありません（0〜{}）。",
+            faces.saturating_sub(1)
+        ));
+    }
+    let points: Vec<Vec3> = keep.iter().map(|p| v3(*p)).collect();
+    let body = kernel("面でトリム（複数領域）", stop, || {
+        sk::trim_keep(
+            b.body(),
+            &sk::SplitTool::Face {
+                body: tool.body(),
+                face,
+            },
+            sk::TrimKeep::Regions(&points),
+        )
+    })
+    .map_err(trim_regions_refusal)?;
+    brep(body, stop)
+}
+
+/// Cut two one-face sheets by each other, keeping the sides that `keep_a` and `keep_b` are on.
+/// A sheet that stops short of the other is extended to meet it when `extend` is set. Both
+/// results are open trimmed sheets.
+pub fn mutual_trim_sheets(
+    a: &BrepValue,
+    b: &BrepValue,
+    keep_a: P3,
+    keep_b: P3,
+    extend: bool,
+    stop: Stop,
+) -> R<(BrepValue, BrepValue)> {
+    for keep in [keep_a, keep_b] {
+        if keep
+            .iter()
+            .any(|v| !v.is_finite() || v.abs() > kb::limits::MAX_COORDINATE)
+        {
+            return Err(
+                "残す点が無効です。X・Y・Z を有限の範囲（±1000000 mm）で指定してください。".into(),
+            );
+        }
+    }
+    let (ta, tb) = kernel("相互トリム", stop, || {
+        sk::mutual_trim(
+            a.body(),
+            b.body(),
+            sk::TrimKeep::Side(v3(keep_a)),
+            sk::TrimKeep::Side(v3(keep_b)),
+            extend,
+        )
+    })
+    .map_err(mutual_trim_refusal)?;
+    Ok((brep(ta, stop)?, brep(tb, stop)?))
+}
+
+/// Japanese advice for a mutual-trim refusal. The kernel's own message stays appended so a
+/// developer can see exactly why it stopped.
+fn mutual_trim_refusal(e: String) -> String {
+    if e == kb::STOPPED {
+        return e;
+    }
+    let advice = if e.contains("is a solid") {
+        "相互トリムは2つの開いた1面シートに使います。閉じた立体には「面でトリム」か「平面でトリム」を使ってください。"
+    } else if e.contains("not supported yet") {
+        "複数面のシートは未対応です。1面のシート同士で使ってください。"
+    } else if e.contains("does not reach") || e.contains("extend it to meet") {
+        "2つの面が交差していません。「足りない面を延長」を1にするか、面を近づけてください。"
+    } else if e.contains("the crossing is too shallow to resolve") {
+        "相互トリム: 交差が浅すぎて、どこで切るかを確定できません。面の角度や位置を変えてください。"
+    } else if e.contains("the point to keep must be off the tool surface") {
+        "相互トリム: 残す点が切る面の上にあります。残したい側に点をずらしてください。"
+    } else if e.contains("nothing is left on that side of the tool") {
+        "指定した点の側に残る面がありません。"
+    } else {
+        "相互トリム: 計算できませんでした。2つの面が交差しているか、残す点の側を確認してください。"
+    };
+    format!("{advice}（詳細: {e}）")
+}
+
+/// Japanese advice for a trim-by-face refusal. The kernel's own message stays appended so a
+/// developer can see exactly why it stopped.
+fn trim_face_refusal(e: String) -> String {
+    if e == kb::STOPPED {
+        return e;
+    }
+    let advice = if e.contains("nothing is left on that side of the tool") {
+        "面でトリム: ツールの面で分けたときに、指定した点のある側へ残る部分がありません。残す点を反対側へ動かすか、ツールの面を変えてください。"
+    } else if e.contains("does not cross") || e.contains("does not meet") {
+        "面でトリム: ツールの面が対象と交差していません。ツールの位置か面番号を変えてください。"
+    } else if e.contains("needs a solid body")
+        || e.contains("requires a B-rep")
+        || e.contains("not a B-rep")
+    {
+        "面でトリム: メッシュではなく B-rep が必要です。ツールには B-rep の面を使ってください。"
+    } else {
+        "面でトリム: 計算できませんでした。ツールの面番号と残す点を確認してください。"
+    };
+    format!("{advice}（詳細: {e}）")
+}
+
+/// Japanese advice for a multi-region trim-by-face refusal. The kernel's own message stays
+/// appended so a developer can see exactly why it stopped.
+fn trim_regions_refusal(e: String) -> String {
+    if e == kb::STOPPED {
+        return e;
+    }
+    let advice = if e.contains("nothing is left on that side of the tool")
+        || e.contains("no face there")
+    {
+        "面でトリム（複数領域）: 指定した点のどれも残る領域に当たりませんでした。ツールで分けた各領域の内側へ、残す点を1つ以上置いてください。"
+    } else if e.contains("does not cross") || e.contains("does not meet") {
+        "面でトリム（複数領域）: ツールの面が対象と交差していません。ツールの位置か面番号を変えてください。"
+    } else if e.contains("needs a solid body")
+        || e.contains("requires a B-rep")
+        || e.contains("not a B-rep")
+    {
+        "面でトリム（複数領域）: メッシュではなく B-rep が必要です。ツールには B-rep の面を使ってください。"
+    } else {
+        "面でトリム（複数領域）: 計算できませんでした。ツールの面番号と残す点を確認してください。"
+    };
+    format!("{advice}（詳細: {e}）")
+}
+
 /// Measure every two-sided seam between faces. Returns `[seams, smooth, curvature jump, sharp,
 /// gap, worst gap mm, worst normal angle deg, worst curvature difference 1/mm, skipped,
 /// unmeasured]`; `tolerances` is `[gap mm, angle deg, curvature 1/mm]`.
@@ -1593,4 +1856,481 @@ pub fn curvature_map(b: &BrepValue, gain: f64, stop: Stop) -> R<crate::model::Me
         .map(|v| (v * size * size * gain).clamp(-50., 50.))
         .collect();
     bands(m, &f, stop)
+}
+
+#[cfg(test)]
+mod match_endpoint_tests {
+    use super::*;
+
+    fn quadratic(knots: Vec<f64>) -> Curve {
+        let n = NurbsCurve::new(
+            2,
+            vec![[0., 0., 0.], [1., 0., 0.], [2., 0., 0.], [3., 0., 0.]],
+            vec![1.; 4],
+            knots,
+        )
+        .unwrap();
+        kb::curve_value(CurveGeometry::nurbs(n), &|| false).unwrap()
+    }
+
+    #[test]
+    fn match_cannot_return_unclamped_a_as_a_successful_g0() {
+        let src = quadratic(vec![-2., -1., 0., 0.5, 1., 2., 3.]);
+        let target = Curve {
+            points: vec![[20., 5., 0.], [30., 5., 0.]],
+            closed: false,
+            geometry: None,
+        };
+        for level in 0..=2 {
+            let err = match_curve(&src, &target, level, &|| false).unwrap_err();
+            assert!(err.contains("クランプ"), "{err}");
+        }
+
+        // Only the edited end needs to be clamped; the other end is retained.
+        let valid = quadratic(vec![-2., -1., 0., 0.5, 1., 1., 1.]);
+        let matched = match_curve(&valid, &target, 0, &|| false).unwrap();
+        assert_eq!(
+            geometry(&matched).unwrap().point(1.).unwrap(),
+            target.points[0]
+        );
+        assert_eq!(
+            geometry(&matched).unwrap().point(0.).unwrap(),
+            geometry(&valid).unwrap().point(0.).unwrap()
+        );
+    }
+
+    #[test]
+    fn g0_matches_the_position_even_when_the_target_has_no_start_tangent() {
+        let source = quadratic(vec![0., 0., 0., 0.5, 1., 1., 1.]);
+        let p = [20., 5., 0.];
+        let target = kb::curve_value(
+            CurveGeometry::nurbs(NurbsCurve::bezier(vec![p, p, [22., 5., 0.]]).unwrap()),
+            &|| false,
+        )
+        .unwrap();
+        let matched = match_curve(&source, &target, 0, &|| false).unwrap();
+        assert_eq!(geometry(&matched).unwrap().point(1.).unwrap(), p);
+        assert!(match_curve(&source, &target, 1, &|| false).is_err());
+        assert!(match_curve(&source, &target, 2, &|| false).is_err());
+    }
+}
+
+#[cfg(test)]
+mod trim_by_face_tests {
+    use super::*;
+    use solidcraft_geom::{Loop2, Region2, Vec2};
+
+    fn sheet_xy(x0: f64, y0: f64, x1: f64, y1: f64) -> BrepValue {
+        let region = Region2 {
+            outer: Loop2::polygon(&[
+                Vec2::new(x0, y0),
+                Vec2::new(x1, y0),
+                Vec2::new(x1, y1),
+                Vec2::new(x0, y1),
+            ]),
+            holes: Vec::new(),
+        };
+        let body = sk::patch_region(&Plane::XY, &region).unwrap();
+        kb::brep(body, &|| false).unwrap()
+    }
+
+    fn box_between(lo: Vec3, hi: Vec3) -> BrepValue {
+        let body = sk::box_solid(lo, hi).unwrap();
+        kb::brep(body, &|| false).unwrap()
+    }
+
+    fn face_at_x(b: &BrepValue, x: f64) -> usize {
+        let faces = b.body().faces(1e-3).unwrap();
+        faces
+            .iter()
+            .find(|f| (f.centroid.x - x).abs() < 1e-6)
+            .unwrap()
+            .index
+    }
+
+    fn area(b: &BrepValue) -> f64 {
+        b.body().faces(1e-3).unwrap().iter().map(|f| f.area).sum()
+    }
+
+    #[test]
+    fn sheet_is_cut_by_a_tool_face_keeping_the_chosen_side() {
+        let sheet = sheet_xy(0., 0., 100., 100.);
+        let tool = box_between(Vec3::new(-30., -30., -30.), Vec3::new(30., 30., 30.));
+        let face = face_at_x(&tool, 30.);
+        let out = trim_by_face(&sheet, &tool, face, [50., 50., 0.], &|| false).unwrap();
+        assert!(!out.is_closed());
+        assert!(!out.native_is_closed());
+        assert_eq!(out.face_count(), 1);
+        assert!((area(&out) - 7000.).abs() < 1e-6, "area {}", area(&out));
+        assert!(out.volume().is_none());
+        // The inputs are untouched by the operation.
+        assert_eq!(sheet.face_count(), 1);
+        assert!((area(&sheet) - 10000.).abs() < 1e-6);
+        assert_eq!(tool.face_count(), 6);
+    }
+
+    #[test]
+    fn solid_trimmed_by_a_vertical_face_is_an_open_sheet_with_exact_area() {
+        let solid = box_between(Vec3::new(-10., -10., -10.), Vec3::new(10., 10., 10.));
+        let tool = box_between(Vec3::new(0., -50., -50.), Vec3::new(50., 50., 50.));
+        let face = face_at_x(&tool, 0.);
+        let out = trim_by_face(&solid, &tool, face, [-5., 0., 0.], &|| false).unwrap();
+        assert!(!out.is_closed());
+        assert_eq!(out.face_count(), 5);
+        // Half of the 20 mm cube: 20x20 end + four 10x20 sides.
+        assert!((area(&out) - 1200.).abs() < 1e-6, "area {}", area(&out));
+        assert!(out.volume().is_none());
+    }
+
+    #[test]
+    fn trim_by_face_refuses_bad_inputs_without_changing_them() {
+        let sheet = sheet_xy(0., 0., 100., 100.);
+        let tool = box_between(Vec3::new(-30., -30., -30.), Vec3::new(30., 30., 30.));
+        let before_area = area(&sheet);
+        let before_faces = sheet.face_count();
+
+        let err =
+            trim_by_face(&sheet, &tool, tool.face_count(), [50., 50., 0.], &|| false).unwrap_err();
+        assert!(err.contains("面番号"), "{err}");
+        assert!(err.contains("0〜5"), "{err}");
+
+        let err = trim_by_face(&sheet, &tool, 0, [f64::NAN, 50., 0.], &|| false).unwrap_err();
+        assert!(err.contains("残す点"), "{err}");
+
+        let err = trim_by_face(&sheet, &tool, 0, [1e7, 50., 0.], &|| false).unwrap_err();
+        assert!(err.contains("残す点"), "{err}");
+
+        assert_eq!(
+            trim_by_face(&sheet, &tool, 0, [50., 50., 0.], &|| true).unwrap_err(),
+            kb::STOPPED
+        );
+        assert_eq!(sheet.face_count(), before_faces);
+        assert!((area(&sheet) - before_area).abs() < 1e-12);
+    }
+
+    #[test]
+    fn trim_by_face_explains_when_the_tool_misses() {
+        let sheet = sheet_xy(0., 0., 100., 100.);
+        let tool = box_between(Vec3::new(140., -30., -30.), Vec3::new(200., 30., 30.));
+        let face = face_at_x(&tool, 140.);
+        let err = trim_by_face(&sheet, &tool, face, [50., 50., 0.], &|| false).unwrap_err();
+        assert!(err.contains("交差"), "{err}");
+        assert!(err.contains("詳細"), "{err}");
+    }
+
+    #[test]
+    fn trim_by_face_regions_keeps_both_sides_as_two_faces() {
+        let sheet = sheet_xy(0., 0., 100., 100.);
+        let tool = box_between(Vec3::new(-30., -30., -30.), Vec3::new(30., 30., 30.));
+        let face = face_at_x(&tool, 30.);
+        let out = trim_by_face_regions(
+            &sheet,
+            &tool,
+            face,
+            &[[10., 50., 0.], [50., 50., 0.]],
+            &|| false,
+        )
+        .unwrap();
+        assert!(!out.is_closed());
+        assert!(!out.native_is_closed());
+        assert_eq!(out.face_count(), 2);
+        assert!((area(&out) - 10000.).abs() < 1e-6, "area {}", area(&out));
+        assert!(out.volume().is_none());
+        // The inputs are untouched by the operation.
+        assert_eq!(sheet.face_count(), 1);
+        assert!((area(&sheet) - 10000.).abs() < 1e-6);
+        assert_eq!(tool.face_count(), 6);
+    }
+
+    #[test]
+    fn trim_by_face_regions_with_one_point_keeps_only_that_side() {
+        let sheet = sheet_xy(0., 0., 100., 100.);
+        let tool = box_between(Vec3::new(-30., -30., -30.), Vec3::new(30., 30., 30.));
+        let face = face_at_x(&tool, 30.);
+        let low = trim_by_face_regions(&sheet, &tool, face, &[[10., 50., 0.]], &|| false).unwrap();
+        assert_eq!(low.face_count(), 1);
+        assert!((area(&low) - 3000.).abs() < 1e-6, "area {}", area(&low));
+        let high = trim_by_face_regions(&sheet, &tool, face, &[[50., 50., 0.]], &|| false).unwrap();
+        assert_eq!(high.face_count(), 1);
+        assert!((area(&high) - 7000.).abs() < 1e-6, "area {}", area(&high));
+    }
+
+    #[test]
+    fn trim_by_face_regions_refuses_bad_inputs_without_changing_them() {
+        let sheet = sheet_xy(0., 0., 100., 100.);
+        let tool = box_between(Vec3::new(-30., -30., -30.), Vec3::new(30., 30., 30.));
+        let before_area = area(&sheet);
+        let before_faces = sheet.face_count();
+
+        let err =
+            trim_by_face_regions(&sheet, &tool, tool.face_count(), &[[50., 50., 0.]], &|| {
+                false
+            })
+            .unwrap_err();
+        assert!(err.contains("面番号"), "{err}");
+        assert!(err.contains("0〜5"), "{err}");
+
+        let err = trim_by_face_regions(&sheet, &tool, 0, &[], &|| false).unwrap_err();
+        assert!(err.contains("残す点"), "{err}");
+
+        let err =
+            trim_by_face_regions(&sheet, &tool, 0, &[[f64::NAN, 50., 0.]], &|| false).unwrap_err();
+        assert!(err.contains("残す点"), "{err}");
+
+        let err = trim_by_face_regions(&sheet, &tool, 0, &[[1e7, 50., 0.]], &|| false).unwrap_err();
+        assert!(err.contains("残す点"), "{err}");
+
+        let too_many: Vec<P3> = (0..65).map(|_| [50., 50., 0.]).collect();
+        let err = trim_by_face_regions(&sheet, &tool, 0, &too_many, &|| false).unwrap_err();
+        assert!(err.contains("64"), "{err}");
+
+        assert_eq!(
+            trim_by_face_regions(&sheet, &tool, 0, &[[50., 50., 0.]], &|| true).unwrap_err(),
+            kb::STOPPED
+        );
+        assert_eq!(sheet.face_count(), before_faces);
+        assert!((area(&sheet) - before_area).abs() < 1e-12);
+    }
+
+    #[test]
+    fn trim_by_face_regions_explains_when_the_tool_misses() {
+        let sheet = sheet_xy(0., 0., 100., 100.);
+        let tool = box_between(Vec3::new(140., -30., -30.), Vec3::new(200., 30., 30.));
+        let face = face_at_x(&tool, 140.);
+        let err =
+            trim_by_face_regions(&sheet, &tool, face, &[[50., 50., 0.]], &|| false).unwrap_err();
+        assert!(err.contains("交差"), "{err}");
+        assert!(err.contains("詳細"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod mutual_trim_tests {
+    use super::*;
+    use solidcraft_geom::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
+
+    fn sheet(plane: &Plane, u0: f64, v0: f64, u1: f64, v1: f64) -> BrepValue {
+        let region = Region2 {
+            outer: Loop2::polygon(&[
+                Vec2::new(u0, v0),
+                Vec2::new(u1, v0),
+                Vec2::new(u1, v1),
+                Vec2::new(u0, v1),
+            ]),
+            holes: Vec::new(),
+        };
+        kb::brep(sk::patch_region(plane, &region).unwrap(), &|| false).unwrap()
+    }
+
+    fn area(b: &BrepValue) -> f64 {
+        b.body().faces(1e-3).unwrap().iter().map(|f| f.area).sum()
+    }
+
+    fn crossing_sheets() -> (BrepValue, BrepValue) {
+        let a = sheet(&Plane::XY, -10., 0., 10., 10.);
+        let yz = Plane::new(Vec3::ZERO, Vec3::Y, Vec3::Z).unwrap();
+        let b = sheet(&yz, 0., -10., 10., 10.);
+        (a, b)
+    }
+
+    #[test]
+    fn two_crossing_sheets_are_each_cut_to_the_chosen_side() {
+        let (a, b) = crossing_sheets();
+        let (ta, tb) =
+            mutual_trim_sheets(&a, &b, [5., 5., 0.], [0., 5., 5.], false, &|| false).unwrap();
+        for trimmed in [&ta, &tb] {
+            assert!(!trimmed.is_closed());
+            assert!(!trimmed.native_is_closed());
+            assert_eq!(trimmed.face_count(), 1);
+            assert!(
+                (area(trimmed) - 100.).abs() < 1e-6,
+                "area {}",
+                area(trimmed)
+            );
+            assert!(trimmed.volume().is_none());
+        }
+        // The inputs are untouched by the operation.
+        assert_eq!(a.face_count(), 1);
+        assert_eq!(b.face_count(), 1);
+        assert!((area(&a) - 200.).abs() < 1e-6);
+        assert!((area(&b) - 200.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_short_sheet_is_refused_until_extended_to_meet() {
+        let a = sheet(&Plane::XY, -10., 0., 10., 10.);
+        let yz = Plane::new(Vec3::ZERO, Vec3::Y, Vec3::Z).unwrap();
+        let b = sheet(&yz, 0., 3., 10., 10.);
+        let err =
+            mutual_trim_sheets(&a, &b, [5., 5., 0.], [0., 5., 5.], false, &|| false).unwrap_err();
+        assert!(err.contains("延長"), "{err}");
+        assert!(err.contains("交差"), "{err}");
+        assert!(err.contains("詳細"), "{err}");
+        let (ta, tb) =
+            mutual_trim_sheets(&a, &b, [5., 5., 0.], [0., 5., 5.], true, &|| false).unwrap();
+        assert!((area(&ta) - 100.).abs() < 1e-6, "area {}", area(&ta));
+        assert!((area(&tb) - 100.).abs() < 1e-6, "area {}", area(&tb));
+    }
+
+    #[test]
+    fn mutual_trim_refuses_bad_inputs_without_changing_them() {
+        let (a, b) = crossing_sheets();
+        let solid = kb::brep(
+            sk::box_solid(Vec3::ZERO, Vec3::new(1., 1., 1.)).unwrap(),
+            &|| false,
+        )
+        .unwrap();
+        let chain = vec![
+            Seg2::Line {
+                a: Vec2::new(0., 0.),
+                b: Vec2::new(5., 0.),
+            },
+            Seg2::Line {
+                a: Vec2::new(5., 0.),
+                b: Vec2::new(5., 5.),
+            },
+        ];
+        let two = kb::brep(
+            sk::extrude_sheet(&Plane::XY, &[chain], 0., 5.).unwrap(),
+            &|| false,
+        )
+        .unwrap();
+        let before = (a.face_count(), area(&a), b.face_count(), area(&b));
+
+        let err = mutual_trim_sheets(&a, &b, [f64::NAN, 5., 0.], [0., 5., 5.], false, &|| false)
+            .unwrap_err();
+        assert!(err.contains("残す点"), "{err}");
+        let err = mutual_trim_sheets(
+            &a,
+            &b,
+            [5., f64::INFINITY, 0.],
+            [0., 5., 5.],
+            false,
+            &|| false,
+        )
+        .unwrap_err();
+        assert!(err.contains("残す点"), "{err}");
+        let err =
+            mutual_trim_sheets(&a, &b, [5., 5., 0.], [1e7, 5., 5.], false, &|| false).unwrap_err();
+        assert!(err.contains("残す点"), "{err}");
+
+        let err = mutual_trim_sheets(&a, &solid, [5., 5., 0.], [0., 5., 5.], true, &|| false)
+            .unwrap_err();
+        assert!(err.contains("閉じた立体"), "{err}");
+        assert!(err.contains("詳細"), "{err}");
+
+        let err =
+            mutual_trim_sheets(&a, &two, [5., 5., 0.], [0., 5., 5.], true, &|| false).unwrap_err();
+        assert!(err.contains("複数面"), "{err}");
+        assert!(err.contains("1面"), "{err}");
+
+        assert_eq!(
+            mutual_trim_sheets(&a, &b, [5., 5., 0.], [0., 5., 5.], false, &|| true).unwrap_err(),
+            kb::STOPPED
+        );
+        assert_eq!(before, (a.face_count(), area(&a), b.face_count(), area(&b)));
+    }
+}
+
+#[cfg(test)]
+mod shell_faces_tests {
+    use super::*;
+
+    fn box_value(lo: Vec3, hi: Vec3) -> BrepValue {
+        kb::brep(sk::box_solid(lo, hi).unwrap(), &|| false).unwrap()
+    }
+
+    fn cap_indices(b: &BrepValue) -> (usize, usize) {
+        let faces = b.body().faces(1e-3).unwrap();
+        let bottom = faces
+            .iter()
+            .min_by(|x, y| x.centroid.z.total_cmp(&y.centroid.z))
+            .unwrap()
+            .index;
+        let top = faces
+            .iter()
+            .max_by(|x, y| x.centroid.z.total_cmp(&y.centroid.z))
+            .unwrap()
+            .index;
+        (bottom, top)
+    }
+
+    #[test]
+    fn box_with_bottom_and_top_open_is_a_closed_tube() {
+        let b = box_value(Vec3::new(-10., -10., 0.), Vec3::new(10., 10., 20.));
+        let (bottom, top) = cap_indices(&b);
+        let out = shell_faces(&b, 2., &[bottom, top], &|| false).unwrap();
+        assert!(out.is_closed());
+        assert!(out.native_is_closed());
+        // 20 x 20 x 20 outside minus a 16 x 16 x 20 through cavity.
+        let volume = out.volume().unwrap();
+        assert!((volume - 2880.).abs() < 1e-5, "volume {volume}");
+        assert_eq!(b.face_count(), 6);
+    }
+
+    #[test]
+    fn cylinder_with_both_caps_open_is_a_closed_tube_or_says_why_not() {
+        let b = kb::brep(
+            sk::cylinder(Vec3::ZERO, Vec3::Z, 20., 40.).unwrap(),
+            &|| false,
+        )
+        .unwrap();
+        let faces = b.body().faces(1e-3).unwrap();
+        let caps: Vec<usize> = faces
+            .iter()
+            .filter(|f| f.plane_normal.is_some_and(|n| n.z.abs() > 1.0 - 1e-9))
+            .map(|f| f.index)
+            .collect();
+        match shell_faces(&b, 2., &caps, &|| false) {
+            Ok(out) => {
+                assert!(out.is_closed());
+                let volume = out.volume().unwrap();
+                let expected = std::f64::consts::PI * (20. * 20. - 18. * 18.) * 40.;
+                // The kernel measures mass from three tessellations; its documented relative
+                // error is near 3e-4 of the smallest radius, and this tube shows ~1e-4.
+                assert!(
+                    (volume - expected).abs() <= expected * 1e-3,
+                    "volume {volume}, expected {expected}"
+                );
+            }
+            Err(err) => {
+                // A refusal is acceptable only if it says why; a wrong volume is not.
+                assert!(!err.trim().is_empty());
+                assert!(
+                    err.contains("複数面シェル") || err.contains("シェル"),
+                    "{err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shell_faces_refuses_bad_inputs_without_changing_them() {
+        let b = box_value(Vec3::new(-10., -10., 0.), Vec3::new(10., 10., 20.));
+        let (bottom, top) = cap_indices(&b);
+        let before_faces = b.face_count();
+        let before_volume = b.volume().unwrap();
+
+        let err = shell_faces(&b, 2., &[], &|| false).unwrap_err();
+        assert!(err.contains("1 つ以上"), "{err}");
+
+        let err = shell_faces(&b, 2., &[bottom, bottom], &|| false).unwrap_err();
+        assert!(err.contains("重複"), "{err}");
+
+        let err = shell_faces(&b, 2., &[bottom, 99], &|| false).unwrap_err();
+        assert!(err.contains("面番号 99"), "{err}");
+        assert!(err.contains("0〜5"), "{err}");
+
+        for thickness in [0., -2.] {
+            let err = shell_faces(&b, thickness, &[bottom, top], &|| false).unwrap_err();
+            assert!(err.contains("厚み"), "{err}");
+        }
+
+        assert_eq!(
+            shell_faces(&b, 2., &[bottom, top], &|| true).unwrap_err(),
+            kb::STOPPED
+        );
+        assert_eq!(b.face_count(), before_faces);
+        assert_eq!(b.volume().unwrap(), before_volume);
+    }
 }

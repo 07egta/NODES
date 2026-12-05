@@ -93,6 +93,46 @@ impl SurfaceJet2 {
         })
     }
 
+    /// Unit directions ordered by ascending signed principal curvature.
+    /// At an umbilic the eigenvectors are undetermined.
+    pub fn principal_directions(self) -> R<[Point3; 2]> {
+        let shape = self.tangent_shape()?;
+        let [q11, q12, q22] = shape.q;
+        let scale = q11.abs().max(q12.abs()).max(q22.abs());
+        if scale == 0. {
+            return Err("主曲率が等しい点では方向が定まりません。別のUVを選んでください。".into());
+        }
+        let half_gap = (q11 / scale - q22 / scale) / 2.;
+        let off_diagonal = q12 / scale;
+        if half_gap.hypot(off_diagonal) <= 1e-10 {
+            return Err("主曲率が等しい点では方向が定まりません。別のUVを選んでください。".into());
+        }
+        let (s, c) = (0.5 * off_diagonal.atan2(half_gap)).sin_cos();
+        Ok([
+            std::array::from_fn(|i| -s * shape.u[i] + c * shape.v[i]),
+            std::array::from_fn(|i| c * shape.u[i] + s * shape.v[i]),
+        ])
+    }
+
+    /// Signed normal curvature in a tangent direction measured from increasing U.
+    pub fn normal_curvature(self, angle_deg: f64) -> R<f64> {
+        if !angle_deg.is_finite() {
+            return Err("角度が有限値ではありません。".into());
+        }
+        let [q11, q12, q22] = self.tangent_shape()?.q;
+        let (s, c) = angle_deg.rem_euclid(360.).to_radians().sin_cos();
+        let scale = q11.abs().max(q12.abs()).max(q22.abs());
+        if scale == 0. {
+            return Ok(0.);
+        }
+        let k = scale
+            * ((q11 / scale * c).mul_add(c, (q12 / scale) * (2. * c * s)) + (q22 / scale) * s * s);
+        if !k.is_finite() {
+            return Err("法曲率が有限値になりません。".into());
+        }
+        Ok(k)
+    }
+
     fn tangent_shape(self) -> R<TangentShape> {
         self.checked()?;
         let a = norm(self.first.du);
@@ -156,6 +196,32 @@ impl TangentShape {
             })
         })
     }
+}
+
+/// Ratio of the largest and smallest singular values of the normalized UV Jacobian.
+pub fn uv_condition(sample: Sample) -> R<f64> {
+    let a = norm(sample.du);
+    let b = norm(sample.dv);
+    if a == 0. || b == 0. || !a.is_finite() || !b.is_finite() {
+        return Err("UVの接線が特異です。".into());
+    }
+    let u = sample.du.map(|x| x / a);
+    let v = sample.dv.map(|x| x / b);
+    let sine = norm(cross(u, v));
+    if !sine.is_finite() || sine <= 1e-10 {
+        return Err("UVの接線が平行または悪条件です。".into());
+    }
+    let scale = a.max(b);
+    let (a, b) = (a / scale, b / scale);
+    let aa = a * a;
+    let bb = b * b;
+    let ab = a * b * dot(u, v).clamp(-1., 1.);
+    let largest = (aa + bb) / 2. + ((aa - bb) / 2.).hypot(ab);
+    let ratio = largest / (a * b * sine);
+    if !ratio.is_finite() {
+        return Err("UVの歪みが有限値になりません。".into());
+    }
+    Ok(ratio.max(1.))
 }
 
 /// One side of an untrimmed surface's normalized UV rectangle.

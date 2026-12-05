@@ -117,6 +117,26 @@ impl Cage {
         Ok(cage)
     }
 
+    /// Rebuilds a plain polygon cage (no grid, no T-spline) from its stored parts, for
+    /// 「値として固定」 (`baked.rs`). Crease and sharpness indices must name real points.
+    pub fn from_stored(
+        vertices: Vec<P3>,
+        faces: Vec<Vec<u32>>,
+        creases: BTreeSet<(u32, u32)>,
+        semi_sharp: BTreeMap<(u32, u32), f64>,
+        stop: Stop,
+    ) -> R<Self> {
+        let n = vertices.len() as u32;
+        let edge_ok = |&(a, b): &(u32, u32)| a < n && b < n;
+        if !creases.iter().all(edge_ok) || !semi_sharp.keys().all(edge_ok) {
+            return Err("ケージの折り目が点を参照していません。".into());
+        }
+        if semi_sharp.values().any(|w| !w.is_finite()) {
+            return Err("ケージの折り目の重みが無効です。".into());
+        }
+        Self::build(vertices, faces, creases, semi_sharp, None, stop)
+    }
+
     /// A box cage centred on the XY origin standing on Z = 0 (8 points, 6 quads).
     pub fn box_cage(w: f64, d: f64, h: f64, stop: Stop) -> R<Self> {
         for (v, name) in [(w, "幅"), (d, "奥行"), (h, "高さ")] {
@@ -1054,19 +1074,35 @@ impl Cage {
         kb::stitch_bodies(&sheets, stop)
     }
 
-    /// The vertex mirroring `v` across the plane `axis = 0` (itself when it lies on the plane).
+    /// Nearest vertex mirroring `v` across `axis = 0`, within cage-scale tolerance.
+    /// A vertex on the plane maps to itself.
     pub fn mirror_of(&self, v: usize, axis: usize) -> Option<usize> {
         let p = *self.vertices.get(v)?;
+        let coordinate = *p.get(axis)?;
+        if coordinate == 0. {
+            return Some(v);
+        }
         let mut q = p;
-        *q.get_mut(axis)? = -*p.get(axis)?;
-        let size = self.vertices.iter().fold(1f64, |m, x| m.max(norm(*x)));
-        let eps = size * 1e-6;
-        self.vertices
-            .iter()
-            .enumerate()
-            .filter(|(_, x)| norm([x[0] - q[0], x[1] - q[1], x[2] - q[2]]) <= eps)
-            .map(|(i, _)| i)
-            .next()
+        q[axis] = -coordinate;
+        let (mut lo, mut hi) = (p, p);
+        let mut best = None::<(usize, f64)>;
+        for (i, x) in self.vertices.iter().enumerate() {
+            if *x == q {
+                return Some(i);
+            }
+            for k in 0..3 {
+                lo[k] = lo[k].min(x[k]);
+                hi[k] = hi[k].max(x[k]);
+            }
+            let d = norm([x[0] - q[0], x[1] - q[1], x[2] - q[2]]);
+            if best.is_none_or(|(_, prev)| d < prev) {
+                best = Some((i, d));
+            }
+        }
+        // Moving parallel to the mirror plane cannot turn a distant unrelated
+        // control into a match. Measure tolerance from the cage's own extent.
+        let eps = (0..3).map(|k| hi[k] - lo[k]).fold(1_f64, f64::max) * 1e-6;
+        best.filter(|(_, d)| *d <= eps).map(|(i, _)| i)
     }
 
     /// Apply one edit.
@@ -1425,5 +1461,66 @@ impl Cage {
             .refine(&cuts)
             .map_err(|e| format!("局所細分に失敗しました（{e}）。"))?;
         Self::from_tspline(refined, stop)
+    }
+}
+
+#[cfg(test)]
+mod symmetry_tests {
+    use super::*;
+
+    fn translated_box(offset: f64) -> Cage {
+        let no = &|| false;
+        let c = Cage::box_cage(0.5, 0.5, 0.5, no).unwrap();
+        c.edit(
+            &EditOp::Move {
+                verts: (0..c.vertices().len()).collect(),
+                d: [0., offset, 0.],
+                sym: None,
+            },
+            no,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn symmetry_replay_moves_the_exact_partner_far_along_the_plane() {
+        for offset in [0., 524288., -524288.] {
+            let c = translated_box(offset);
+            assert_eq!(c.mirror_of(0, 0), Some(1));
+            assert_eq!(c.mirror_of(1, 0), Some(0));
+            let edit = EditOp::Move {
+                verts: vec![0],
+                d: [-0.0625, 0., 0.],
+                sym: Some(0),
+            };
+            let moved = c.apply_edits(&edits_text(&[edit]), &|| false).unwrap();
+            assert_eq!(moved.vertices()[0], [-0.3125, offset - 0.25, 0.]);
+            assert_eq!(moved.vertices()[1], [0.3125, offset - 0.25, 0.]);
+            assert_eq!(moved.vertices()[2..], c.vertices()[2..]);
+        }
+    }
+
+    #[test]
+    fn symmetry_tolerance_is_local_and_preserves_near_pairs_and_plane_vertices() {
+        let c = translated_box(524288.);
+        let move_vertex = |c: &Cage, i, d| {
+            c.edit(
+                &EditOp::Move {
+                    verts: vec![i],
+                    d,
+                    sym: None,
+                },
+                &|| false,
+            )
+            .unwrap()
+        };
+        let unmatched = move_vertex(&c, 1, [0., 0.0625, 0.]);
+        assert_eq!(unmatched.mirror_of(0, 0), None);
+        let close = move_vertex(&c, 1, [0., 0.0000005, 0.]);
+        assert_eq!(close.mirror_of(0, 0), Some(1));
+        let on_plane = move_vertex(&c, 0, [0.25, 0., 0.]);
+        assert_eq!(on_plane.mirror_of(0, 0), Some(0));
+        assert_eq!(on_plane.mirror_of(0, 3), None);
+        assert_eq!(on_plane.mirror_of(99, 0), None);
     }
 }

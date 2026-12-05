@@ -9,7 +9,9 @@
 //! invalid or degenerate OBJ polygons are rejected instead of partly imported.
 //! 3MF preserves indexed geometry and converts its declared units to millimetres.
 mod rhino;
+mod rhino_brep;
 pub use rhino::parse_3dm;
+pub use rhino_brep::{BrepScene, parse_3dm_brep_scene, parse_3dm_breps, read_brep_file};
 
 use crate::engine::{cancelled, cross, length, sub};
 use crate::model::{MAX_TRIANGLES, MAX_VERTICES, Mesh};
@@ -305,7 +307,11 @@ fn parse_obj_with_budget(
             line_no,
             cancel,
         };
-        match statement.next_word()? {
+        // Older Wavefront files used fo; the reference reader treats it the same as f.
+        let command = statement
+            .next_word()?
+            .map(|word| if word == "fo" { "f" } else { word });
+        match command {
             Some("v") => {
                 if raw.len() >= MAX_VERTICES {
                     return Err(TOO_MANY_VERTICES.into());
@@ -530,6 +536,7 @@ pub fn place(mesh: &mut Mesh, scale: f64, center: bool, bed: bool) -> Result<(),
     }
     // Compute and validate every transformed coordinate before modifying the mesh.
     // In particular, an overflow must not leave an otherwise usable mesh corrupted.
+    let surface_bounds = (center || bed) && !mesh.triangles.is_empty();
     let mut low = [f64::INFINITY; 3];
     let mut high = [f64::NEG_INFINITY; 3];
     for point in &mesh.vertices {
@@ -538,8 +545,25 @@ pub fn place(mesh: &mut Mesh, scale: f64, center: bool, bed: bool) -> Result<(),
             if !scaled.is_finite() {
                 return Err(BAD_NUMBER.into());
             }
-            low[axis] = low[axis].min(scaled);
-            high[axis] = high[axis].max(scaled);
+            if !surface_bounds {
+                low[axis] = low[axis].min(scaled);
+                high[axis] = high[axis].max(scaled);
+            }
+        }
+    }
+    if surface_bounds {
+        // A vertex unused by any face is not part of the surface placed on
+        // the bed. Preserve it, but don't let it change the shared offset.
+        for &index in mesh.triangles.iter().flatten() {
+            let point = mesh
+                .vertices
+                .get(index as usize)
+                .ok_or("面が存在しない頂点を参照しています。")?;
+            for axis in 0..3 {
+                let scaled = point[axis] * scale;
+                low[axis] = low[axis].min(scaled);
+                high[axis] = high[axis].max(scaled);
+            }
         }
     }
     let mut offset = [0.0f64; 3];

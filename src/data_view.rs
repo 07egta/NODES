@@ -152,6 +152,22 @@ pub fn value_text(value: &Value) -> String {
     }
 }
 
+fn probe_value_text(value: &Value) -> String {
+    let Value::Gcode(job) = value else {
+        return value_text(value);
+    };
+    // Hover only needs counts. Keep multiline messages and the point/path
+    // traversal in the full Values viewer.
+    let mut summary = format!("Gコード · 経路 {} 本", job.paths.len());
+    if job.paths.is_empty() && !job.slices.is_empty() {
+        summary.push_str(&format!(" · 輪切り {} 層", job.slices.len()));
+    }
+    if !job.notes.is_empty() {
+        summary.push_str(&format!(" · 診断 {} 件", job.notes.len()));
+    }
+    summary
+}
+
 /// Compact, bounded probe shared by wire and output-port tooltips.
 fn probe_lines(tree: &Tree) -> Vec<String> {
     const BRANCH_LIMIT: usize = 4;
@@ -165,7 +181,7 @@ fn probe_lines(tree: &Tree) -> Vec<String> {
         lines.push(format!("{} · {} 個", path_text(path), items.len()));
         for value in items.iter().take(ITEM_LIMIT) {
             // Keep the tooltip narrow even for a long textual geometry summary.
-            let preview: String = value_text(value).chars().take(96).collect();
+            let preview: String = probe_value_text(value).chars().take(96).collect();
             lines.push(format!("  {preview}"));
         }
         if items.len() > ITEM_LIMIT {
@@ -321,13 +337,18 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
         inspection = None;
         ui.data_mut(|data| data.remove::<brep_inspector_ui::Inspection>(inspection_id));
     }
-    let (start, end) = page_control(
-        ui,
-        ui.make_persistent_id((salt, "branches")),
-        tree.branches.len(),
-        BRANCH_PAGE,
-    );
-    egui::ScrollArea::vertical()
+    let branch_page_id = ui.make_persistent_id((salt, "branches"));
+    let previous_page = ui.data_mut(|d| d.get_temp::<usize>(branch_page_id).unwrap_or_default());
+    let (start, end) = page_control(ui, branch_page_id, tree.branches.len(), BRANCH_PAGE);
+    let scroll = egui::ScrollArea::vertical();
+    // The branch controls sit outside the scroll area. Opening another page
+    // must show that page's first branch without moving the scroll on idle frames.
+    let scroll = if start / BRANCH_PAGE != previous_page {
+        scroll.vertical_scroll_offset(0.)
+    } else {
+        scroll
+    };
+    scroll
         .id_salt(("data_view_scroll", salt))
         .max_height(max_height)
         .auto_shrink([false, true])
@@ -407,6 +428,133 @@ mod tests {
         }
     }
 
+    // Exercise the actual Japanese Values UI, including scrolling and pointer hit-testing.
+    fn viewer_frame(
+        ctx: &egui::Context,
+        tree: &Tree,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(460., 360.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_tree(ui, tree, "test", 140.);
+                });
+            },
+        )
+    }
+
+    fn visible_label(frame: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        frame.shapes.iter().find_map(|clipped| {
+            let egui::Shape::Text(shape) = &clipped.shape else {
+                return None;
+            };
+            let pos = shape.visual_bounding_rect().center();
+            (shape.galley.job.text == label && clipped.clip_rect.contains(pos)).then_some(pos)
+        })
+    }
+
+    fn click_label(
+        ctx: &egui::Context,
+        tree: &Tree,
+        frame: &egui::FullOutput,
+        label: &str,
+    ) -> egui::FullOutput {
+        let pos = visible_label(frame, label).expect("pagination button must be visible");
+        viewer_frame(ctx, tree, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            viewer_frame(
+                ctx,
+                tree,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        viewer_frame(ctx, tree, vec![])
+    }
+
+    fn many_branches() -> Tree {
+        Tree {
+            branches: (0..64)
+                .map(|i| (vec![i], vec![Value::Number(i as f64)]))
+                .collect(),
+        }
+    }
+
+    fn scroll_page_down(ctx: &egui::Context, tree: &Tree, first: &str) -> egui::FullOutput {
+        let frame = viewer_frame(ctx, tree, vec![]);
+        let row =
+            visible_label(&frame, first).expect("a new page should start at its first branch");
+        viewer_frame(ctx, tree, vec![egui::Event::PointerMoved(row)]);
+        viewer_frame(
+            ctx,
+            tree,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., -600.),
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let frame = (0..30).fold(frame, |_, _| viewer_frame(ctx, tree, vec![]));
+        assert!(
+            visible_label(&frame, first).is_none(),
+            "wheel did not scroll the branch list"
+        );
+        frame
+    }
+
+    #[test]
+    fn next_branch_page_starts_at_its_first_row_after_wheel_scrolling() {
+        let ctx = egui::Context::default();
+        let tree = many_branches();
+        let scrolled = scroll_page_down(&ctx, &tree, "{0} · 1 件");
+        let next = click_label(&ctx, &tree, &scrolled, "次へ");
+        assert!(
+            visible_label(&next, "2 / 2").is_some(),
+            "Next must change the selected page"
+        );
+        assert!(
+            visible_label(&next, "{32} · 1 件").is_some(),
+            "Next hid the first branch on the new page"
+        );
+    }
+
+    #[test]
+    fn previous_branch_page_resets_scroll_but_an_ordinary_repaint_does_not() {
+        let ctx = egui::Context::default();
+        let tree = many_branches();
+        let first = viewer_frame(&ctx, &tree, vec![]);
+        click_label(&ctx, &tree, &first, "次へ");
+        let scrolled = scroll_page_down(&ctx, &tree, "{32} · 1 件");
+        let idle = viewer_frame(&ctx, &tree, vec![]);
+        assert!(visible_label(&scrolled, "{63} · 1 件").is_some());
+        assert_eq!(
+            visible_label(&scrolled, "{63} · 1 件"),
+            visible_label(&idle, "{63} · 1 件"),
+        );
+        assert!(visible_label(&idle, "{32} · 1 件").is_none());
+        let previous = click_label(&ctx, &tree, &idle, "前へ");
+        assert!(
+            visible_label(&previous, "1 / 2").is_some(),
+            "Previous must change the selected page"
+        );
+        assert!(
+            visible_label(&previous, "{0} · 1 件").is_some(),
+            "Previous hid the first branch on the new page"
+        );
+    }
+
     #[test]
     fn pages_cover_every_entry_and_clamp_after_tree_shrinks() {
         for (count, size) in [(0usize, 32usize), (1, 32), (32, 32), (33, 32), (1001, 100)] {
@@ -419,6 +567,115 @@ mod tests {
         }
         assert_eq!(page_bounds(3, usize::MAX, 32), (0, 0, 3));
         assert_eq!(page_bounds(101, 99, 100), (1, 100, 101));
+    }
+
+    #[test]
+    fn gcode_hover_keeps_a_single_bounded_row_during_unrelated_ime() {
+        use nodes::gcode_job::{GcodeJob, Issue, PathKind, PathSeg, Preset, Printer};
+        let mut job = GcodeJob::new(Printer::from_preset(Preset::BambuA1MiniCenter));
+        job.paths.push(PathSeg {
+            pts: vec![[0., 0., 0.2], [10., 10., 0.2]],
+            kind: PathKind::Outer,
+            layer: 0,
+            rank: 0,
+            closed: false,
+        });
+        job.notes = (0..10)
+            .map(|i| Issue {
+                error: i < 3,
+                text: format!("詳細診断 {i}\n後続行{}", "あ".repeat(16_384)),
+            })
+            .collect();
+        let value = Value::Gcode(std::sync::Arc::new(job));
+        let tree = Tree::single(value.clone());
+        assert!(value_text(&value).contains("詳細診断 0\n後続行"));
+        assert_eq!(probe_lines(&tree)[2], "  Gコード · 経路 1 本 · 診断 10 件");
+
+        fn labels(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    out.push((t.galley.text().into(), t.visual_bounding_rect()))
+                }
+                egui::Shape::Vec(list) => {
+                    for shape in list {
+                        labels(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for native in [2., 3.] {
+            let bounds =
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(780., 660.) / native);
+            let ptr = bounds.right_bottom() - egui::vec2(18., 16.);
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            ctx.style_mut(|s| s.interaction.tooltip_delay = 0.);
+            let editor = egui::Id::new("gcode_hover_separate_ime_editor");
+            let mut draft = String::new();
+            let mut text = Vec::new();
+            for n in 0..8 {
+                if n == 1 {
+                    ctx.memory_mut(|m| m.request_focus(editor));
+                }
+                let mut events = vec![egui::Event::PointerMoved(ptr)];
+                if n == 2 {
+                    events.push(egui::Event::Ime(egui::ImeEvent::Enabled));
+                    events.push(egui::Event::Ime(egui::ImeEvent::Preedit("仮".into())));
+                }
+                if n == 7 {
+                    events.push(egui::Event::Ime(egui::ImeEvent::Commit("確定".into())));
+                }
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(bounds),
+                    time: Some(f64::from(n) * 0.15),
+                    events,
+                    ..Default::default()
+                };
+                raw.viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(native);
+                let out = ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut draft).id(editor));
+                        ui.interact(
+                            egui::Rect::from_center_size(ptr, egui::vec2(8., 8.)),
+                            egui::Id::new("gcode_during_ime_hover"),
+                            egui::Sense::hover(),
+                        )
+                        .on_hover_ui(|ui| {
+                            ui.label("配線の値");
+                            show_probe(ui, &tree);
+                        });
+                    });
+                });
+                assert!(
+                    !out.platform_output
+                        .commands
+                        .iter()
+                        .any(|c| matches!(c, egui::OutputCommand::CopyText(_)))
+                );
+                text.clear();
+                for sc in out.shapes {
+                    labels(&sc.shape, &mut text);
+                }
+                if n >= 3 {
+                    assert_eq!(ctx.memory(|m| m.focused()), Some(editor));
+                }
+            }
+            assert_eq!(draft, "確定");
+            assert!(
+                text.iter()
+                    .any(|(s, _)| s.contains("経路 1 本 · 診断 10 件"))
+            );
+            assert!(!text.iter().any(|(s, _)| s.contains("詳細診断")));
+            assert!(
+                text.iter()
+                    .all(|(_, ink)| bounds.expand(1.).contains_rect(*ink)),
+                "{native}× viewport overflow: {text:?}"
+            );
+        }
     }
 
     #[test]

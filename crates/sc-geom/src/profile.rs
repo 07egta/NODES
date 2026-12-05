@@ -445,7 +445,9 @@ impl Seg2 {
     /// The segment split at parameter `t` in (0, 1) (same kind, exact; conic halves are
     /// re-normalised so their end weights stay 1).
     pub fn split_at(&self, t: f64) -> (Seg2, Seg2) {
-        let t = t.clamp(1e-9, 1.0 - 1e-9);
+        // A valid interior parameter can be near an end of a long edge and
+        // still cut off a distinguishable piece. Only guard invalid inputs.
+        let t = if 0.0 < t && t < 1.0 { t } else { t.clamp(1e-9, 1.0 - 1e-9) };
         match *self {
             Seg2::Line { a, b } => {
                 let m = a.lerp(b, t);
@@ -634,7 +636,17 @@ impl Loop2 {
     }
     /// Signed area: positive when counter-clockwise.
     pub fn signed_area(&self) -> f64 {
-        self.segs.iter().map(Seg2::area_term).sum()
+        let Some(origin) = self.segs.first().map(Seg2::start) else { return 0.0 };
+        // Green's integral is translation invariant on a closed loop. Moving
+        // the controls first prevents large world-coordinate area terms from
+        // rounding away the small enclosed area when summed.
+        if origin != Vec2::ZERO
+            && let Some(local) = Similarity2::new(1.0, 0.0, -origin)
+        {
+            self.segs.iter().map(|seg| seg.similar(&local).area_term()).sum()
+        } else {
+            self.segs.iter().map(Seg2::area_term).sum()
+        }
     }
     pub fn reversed(&self) -> Loop2 {
         Loop2 { segs: self.segs.iter().rev().map(Seg2::reversed).collect() }
@@ -670,16 +682,25 @@ impl Loop2 {
     }
     /// Area-weighted centroid (of the polyline approximation).
     pub fn centroid(&self) -> Vec2 {
+        let (origin, local) = self.centroid_local();
+        origin + local
+    }
+
+    /// Anchor and offset of the centroid: take moments in local coordinates so a small
+    /// loop far from the sketch origin does not lose its area in large cross products.
+    fn centroid_local(&self) -> (Vec2, Vec2) {
         let poly = self.polyline(1e-3);
+        let origin = poly.first().copied().unwrap_or_default();
         let n = poly.len();
         let (mut a2, mut c) = (0.0, Vec2::ZERO);
         for i in 0..n {
             let (Some(p), Some(q)) = (poly.get(i), poly.get((i + 1) % n)) else { continue };
-            let k = p.cross(*q);
+            let (p, q) = (*p - origin, *q - origin);
+            let k = p.cross(q);
             a2 += k;
-            c += (*p + *q) * k;
+            c += (p + q) * k;
         }
-        if a2.abs() < 1e-15 { poly.first().copied().unwrap_or_default() } else { c / (3.0 * a2) }
+        (origin, if a2.abs() < 1e-15 { Vec2::ZERO } else { c / (3.0 * a2) })
     }
     /// Closed within `tol`?
     pub fn is_closed(&self, tol: f64) -> bool {
@@ -868,14 +889,16 @@ impl Region2 {
     }
     pub fn centroid(&self) -> Vec2 {
         let ao = self.outer.signed_area().abs();
-        let mut c = self.outer.centroid() * ao;
+        let (origin, outer) = self.outer.centroid_local();
+        let mut c = outer * ao;
         let mut a = ao;
         for h in &self.holes {
             let ah = h.signed_area().abs();
-            c -= h.centroid() * ah;
+            let (anchor, local) = h.centroid_local();
+            c -= ((anchor - origin) + local) * ah;
             a -= ah;
         }
-        if a.abs() < 1e-15 { self.outer.centroid() } else { c / a }
+        origin + if a.abs() < 1e-15 { outer } else { c / a }
     }
 }
 
@@ -1159,6 +1182,34 @@ mod tests {
     }
 
     #[test]
+    fn signed_loop_area_and_winding_survive_large_exact_translations() {
+        use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI};
+        assert_eq!(Loop2::default().signed_area(), 0.0);
+        for o in [Vec2::ZERO, Vec2::new(2f64.powi(27), -2f64.powi(27)), Vec2::new(-2f64.powi(28), 2f64.powi(27))] {
+            let square = Loop2::polygon(&[o, o + Vec2::X, o + Vec2::new(1.0, 2.0), o + Vec2::Y * 2.0]);
+            assert_eq!(square.signed_area(), 2.0);
+            assert_eq!(square.reversed().signed_area(), -2.0);
+            assert!(!square.reversed().is_ccw());
+
+            // Both boundary representations describe the same quarter disk.
+            for curve in [
+                Seg2::Arc { center: o, radius: 1.0, start: 0.0, sweep: FRAC_PI_2 },
+                Seg2::Conic { a: o + Vec2::X, apex: o + Vec2::X + Vec2::Y, b: o + Vec2::Y, w: FRAC_1_SQRT_2 },
+            ] {
+                let sector = Loop2 { segs: vec![Seg2::Line { a: o, b: o + Vec2::X }, curve, Seg2::Line { a: o + Vec2::Y, b: o }] };
+                assert!((sector.signed_area() - FRAC_PI_4).abs() < 1e-12, "offset {o:?}");
+                assert!((sector.reversed().signed_area() + FRAC_PI_4).abs() < 1e-12, "offset {o:?}");
+            }
+
+            let outer = Loop2::polygon(&[o, o + Vec2::X * 4.0, o + Vec2::new(4.0, 4.0), o + Vec2::Y * 4.0]);
+            let hole = Loop2::circle(o + Vec2::new(2.0, 2.0), 1.0).reversed();
+            assert!(!hole.is_ccw());
+            let region = Region2 { outer, holes: vec![hole] };
+            assert!((region.area() - (16.0 - PI)).abs() < 1e-12, "offset {o:?}");
+        }
+    }
+
+    #[test]
     fn areas() {
         let sq = Loop2::polygon(&[Vec2::new(0.0, 0.0), Vec2::new(4.0, 0.0), Vec2::new(4.0, 3.0), Vec2::new(0.0, 3.0)]);
         assert!((sq.signed_area() - 12.0).abs() < 1e-12);
@@ -1172,5 +1223,42 @@ mod tests {
         assert!(r.contains(ip), "{ip:?}");
         assert!(sq.contains(Vec2::new(1.0, 1.0)) && !sq.contains(Vec2::new(5.0, 1.0)));
         assert!(sq.centroid().dist(Vec2::new(2.0, 1.5)) < 1e-9);
+    }
+
+    #[test]
+    fn splits_preserve_small_valid_interior_parameters_on_large_curves() {
+        let r = 2_f64.powi(19);
+        let e = 2_f64.powi(-35);
+        let p = |x: f64, y: f64| Vec2::new(r * x, r * y);
+        let line = Seg2::Line { a: p(0., 0.), b: p(1., 0.) };
+        let arc = Seg2::Arc { center: Vec2::ZERO, radius: r, start: 0., sweep: -1. };
+        let cubic = Seg2::Cubic { p0: p(0., 0.), p1: p(0.25, 0.5), p2: p(0.75, 0.25), p3: p(1., 0.) };
+        let quartic = crate::bezier(&[p(0., 0.), p(0.25, 0.25), p(0.5, 0.75), p(0.75, 0.5), p(1., 0.)]).unwrap();
+        let conic = Seg2::Conic { a: p(1., 0.), apex: p(1., 1.), b: p(0., 1.), w: std::f64::consts::FRAC_1_SQRT_2 };
+        for seg in [line, arc, cubic, quartic, conic] {
+            for t in [e, 0.5, 1. - e] {
+                let (left, right) = seg.split_at(t);
+                let want = seg.point_at(t);
+                assert!(left.end().dist(want) < 5e-10, "left endpoint {:?} instead of {want:?} at t={t}, {seg:?}", left.end());
+                assert!(right.start().dist(want) < 5e-10, "right endpoint {:?} instead of {want:?} at t={t}, {seg:?}", right.start());
+                assert!(left.start().dist(seg.start()) < 5e-10);
+                assert!(right.end().dist(seg.end()) < 5e-10);
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_boundary_inputs_keep_the_legacy_nonzero_piece() {
+        let s = Seg2::Line { a: Vec2::ZERO, b: Vec2::new(10., 0.) };
+        for t in [-1., 0.] {
+            let (a, b) = s.split_at(t);
+            assert_eq!(a.end(), s.point_at(1e-9));
+            assert_eq!(a.end(), b.start());
+        }
+        for t in [1., 2.] {
+            let (a, b) = s.split_at(t);
+            assert_eq!(a.end(), s.point_at(1. - 1e-9));
+            assert_eq!(a.end(), b.start());
+        }
     }
 }
