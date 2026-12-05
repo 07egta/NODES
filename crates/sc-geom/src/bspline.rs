@@ -168,9 +168,14 @@ pub fn check_knots(knots: &[f64]) -> SplineResult<()> {
 /// `[ξ₀ … ξₚ₊₁]`, and its derivatives up to order `n`: element `k` is the `k`-th derivative at
 /// `u`. Cox–de Boor recursion (NURBS Book eq. 2.5) with the 0/0 = 0 convention, derivatives by
 /// eq. 2.9 applied repeatedly (`dᵏNᵢ,ₚ = p·(dᵏ⁻¹Nᵢ,ₚ₋₁/(uᵢ₊ₚ−uᵢ) − dᵏ⁻¹Nᵢ₊₁,ₚ₋₁/(uᵢ₊ₚ₊₁−uᵢ₊₁))`).
-/// A knot vector shorter than two knots gives zeros.
+/// A knot vector shorter than two knots gives zeros. Requests exceeding MAX_KNOTS output
+/// entries return an empty vector; checked spline APIs avoid this legacy allocation entirely.
 pub fn local_basis(knots: &[f64], u: f64, side: Side, n: usize) -> Vec<f64> {
-    let mut out = vec![0.0; n + 1];
+    // Keep the legacy Vec result for ordinary derivative orders, but refuse
+    // pathological output lengths rather than overflowing n + 1 or allocating
+    // unbounded memory. Above the degree, existing entries remain zero.
+    let Some(len) = n.checked_add(1).filter(|&len| len <= MAX_KNOTS) else { return Vec::new() };
+    let mut out = vec![0.0; len];
     let ders = local_basis_array(knots, u, side, n);
     for (o, d) in out.iter_mut().zip(ders) {
         *o = d;
@@ -382,7 +387,7 @@ pub fn insert_knot(p: usize, knots: &[f64], ctrl: &[HPoint], u: f64) -> SplineRe
 // Convex combinations of tiny homogeneous values must not round each
 // product to zero before their sum. Scaling both operands by a power of two
 // avoids that extra rounding and preserves a constant control coordinate.
-fn convex_hpoint(a: HPoint, b: HPoint, wa: f64, wb: f64) -> HPoint {
+pub(crate) fn convex_hpoint(a: HPoint, b: HPoint, wa: f64, wb: f64) -> HPoint {
     const SCALE: f64 = 18014398509481984.0; // 2^54
     let blend = |x: f64, y: f64| {
         if wa == 0.0 {
@@ -470,8 +475,15 @@ pub fn bezier_segment(ctrl: &[HPoint], a: f64, b: f64) -> SplineResult<Vec<HPoin
         return invalid("a Bézier segment must satisfy 0 ≤ a < b ≤ 1");
     }
     // Left part [0, b], then its right part from a/b.
+    if ctrl.iter().any(|h| !h.is_finite()) {
+        return invalid("Bezier controls must be finite");
+    }
     let left = subdivide(ctrl, b).0;
-    Ok(subdivide(&left, a / b).1)
+    let piece = subdivide(&left, a / b).1;
+    if piece.iter().any(|h| !h.is_finite()) {
+        return invalid("Bezier subdivision produced non-finite controls");
+    }
+    Ok(piece)
 }
 
 /// Split a Bézier curve at `x` (de Casteljau): control points of `[0, x]` and `[x, 1]`.
@@ -1061,6 +1073,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn public_curve_fields_and_oversized_derivatives_are_checked() {
+        let curve = CurveN::<1> { degree: 3, knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], ctrl: vec![[0.0], [0.0], [0.0], [1.0]] };
+        for k in 0..=256 {
+            let t = k as f64 / 256.0;
+            let result = curve.eval_derivatives(t, 3).unwrap();
+            for (actual, expected) in result.into_iter().zip([t.powi(3), 3.0 * t * t, 6.0 * t, 6.0]) {
+                assert!((actual[0] - expected).abs() < 1e-12);
+            }
+        }
+        let mut malformed = curve.clone();
+        malformed.knots[3] = f64::NAN;
+        assert!(malformed.eval(0.5).is_none());
+        malformed = curve.clone();
+        malformed.knots[4] = -1.0;
+        assert!(malformed.eval(0.5).is_none());
+        assert!(curve.eval_derivatives(0.5, usize::MAX).is_none());
+        assert!(local_basis(&[0.0, 1.0], 0.5, Side::Right, usize::MAX).is_empty());
+        assert!(bezier_segment(&[HPoint { x: f64::NAN, y: 0.0, z: 0.0, w: 1.0 }], 0.0, 1.0).is_err());
+    }
+
+    #[test]
     fn basis_partition_of_unity_non_negative_compact_support() {
         let p = 3;
         let n = KNOTS.len() - p - 1;
@@ -1338,22 +1371,38 @@ impl<const N: usize> CurveN<N> {
 
     /// The point and first derivative at `t` (clamped to the curve's range).
     pub fn eval(&self, t: f64) -> Option<([f64; N], [f64; N])> {
+        let derivatives = self.eval_derivatives(t, 1)?;
+        Some((derivatives[0], derivatives[1]))
+    }
+
+    /// Point and derivatives through order three in the original parameter.
+    /// Like eval, finite out-of-range parameters are clamped to the domain.
+    /// Malformed public curve fields and non-finite results are refused.
+    pub fn eval_derivatives(&self, t: f64, order: usize) -> Option<[[f64; N]; JET_WIDTH]> {
         let (p, n) = (self.degree, self.ctrl.len());
-        if n <= p || self.knots.len() != n + p + 1 || !t.is_finite() {
+        if p > MAX_SPLINE_DEGREE || order > MAX_RATIONAL_DERIVATIVE_ORDER || n <= p || !t.is_finite() || self.knots.len() != n.checked_add(p)?.checked_add(1)? {
             return None;
         }
-        let t = t.clamp(*self.knots.get(p)?, *self.knots.get(n)?);
-        let span = crate::tess::span_of(&self.knots, p, n, t);
-        let b = crate::tess::basis_ders(&self.knots, span, p, t)?;
-        let (mut x, mut dx) = ([0.0; N], [0.0; N]);
-        let ctrl = self.ctrl.get(span - p..=span)?;
-        for ((c, n), dn) in ctrl.iter().zip(&b[0]).zip(&b[1]) {
-            for ((xk, dk), ck) in x.iter_mut().zip(dx.iter_mut()).zip(c) {
-                *xk += n * ck;
-                *dk += dn * ck;
+        check_knots(&self.knots).ok()?;
+        let (a, b) = (*self.knots.get(p)?, *self.knots.get(n)?);
+        if !(a < b) {
+            return None;
+        }
+        let t = t.clamp(a, b);
+        let (first, basis) = jet_basis(&self.knots, p, n, t, order).ok()?;
+        let mut result = [[0.0; N]; JET_WIDTH];
+        let controls = self.ctrl.get(first..=first + p)?;
+        for (c, basis) in controls.iter().zip(basis) {
+            if c.iter().any(|x| !x.is_finite()) {
+                return None;
+            }
+            for (row, coefficient) in result.iter_mut().zip(basis).take(order + 1) {
+                for (x, value) in row.iter_mut().zip(c) {
+                    *x = coefficient.mul_add(*value, *x);
+                }
             }
         }
-        Some((x, dx))
+        result.iter().flatten().all(|x| x.is_finite()).then_some(result)
     }
 }
 
