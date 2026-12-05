@@ -222,7 +222,9 @@ fn suggestions(
         if kind.is_library_alias() {
             continue;
         }
-        if !picks.contains(&kind) && output.is_none_or(|source| ui_polish::accepts_from(kind, source)) {
+        if !picks.contains(&kind)
+            && output.is_none_or(|source| ui_polish::accepts_from(kind, source))
+        {
             picks.push(kind);
         }
     }
@@ -1478,6 +1480,48 @@ mod tests {
             assert_eq!(kinds_in(name), kinds);
         }
         assert!(kinds_in("存在しないカテゴリ").is_empty());
+    }
+
+    #[test]
+    fn shelf_icon_accepts_keyboard_activation_after_focus() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        let frame = |events: Vec<egui::Event>, request_focus: bool| {
+            let mut state = (false, false);
+            let mut toggled = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(500., 300.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let response = icon_button(ui, NodeKind::Move, false, None, &mut toggled);
+                        if request_focus {
+                            response.request_focus();
+                        }
+                        state = (response.has_focus(), response.clicked());
+                    });
+                },
+            );
+            state
+        };
+        frame(vec![], true);
+        assert_eq!(frame(vec![], false), (true, false));
+        assert_eq!(
+            frame(
+                vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                false,
+            ),
+            (true, true)
+        );
     }
 
     #[test]
