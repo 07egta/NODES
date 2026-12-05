@@ -810,7 +810,8 @@ pub fn cylinder(base: Vec3, axis: Vec3, radius: f64, height: f64) -> Result<Body
         if plane.normal() == Vec3::Z && (1e-6..=1e6).contains(&height) && radius <= 1e6 && base.x.abs().max(base.y.abs()).max(base.z.abs()) <= 1e6 {
             // Other axes, signed extrudes, and extreme placements keep the
             // existing carrier; a guarded construction error can also fall back.
-            extrude_with_profile(&plane, region, 0.0, height, false, false, cylinder_profile_wires).or_else(|_| extrude(&plane, region, 0.0, height))?
+            extrude_with_profile(&plane, region, 0.0, height, false, false, cylinder_profile_wires)
+                .or_else(|_| extrude(&plane, region, 0.0, height))?
         } else {
             extrude(&plane, region, 0.0, height)?
         };
