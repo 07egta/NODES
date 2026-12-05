@@ -1078,6 +1078,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn mixed_extreme_weights_keep_nonzero_tensor_contributions() {
+        let s = NurbsSurface::new(
+            [1, 1],
+            [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
+            &[Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, Vec3::new(1.0, 2.0, 3.0)],
+            &[1e-300, 1e-300, 1e-300, 1e100],
+        ).unwrap();
+        // The (1,1) basis product underflows on its own but contributes
+        // half of the total weighted sum, so it must not be discarded.
+        let p = s.eval(1e-200, 1e-200).unwrap();
+        assert!(p.dist(Vec3::new(0.5, 1.0, 1.5)) < 1e-14);
+        let jet = s.eval_partials(1e-200, 1e-200, 1).unwrap();
+        assert!((jet[1][0].x / 1e200 - 0.25).abs() < 1e-14);
+        assert!((jet[0][1].x / 1e200 - 0.25).abs() < 1e-14);
+        // Higher derivatives here exceed f64: report an error, not infinity.
+        assert!(s.eval_partials(1e-200, 1e-200, 3).is_err());
+    }
+
+    #[test]
+    fn rational_quarter_circle_satisfies_differentiated_radius() {
+        let ctrl = weighted_points(
+            &[Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(0.0, 1.0, 0.0)],
+            &[1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0],
+        ).unwrap();
+        let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let dot = |a: Vec3, b: Vec3| a.x * b.x + a.y * b.y + a.z * b.z;
+        for k in 0..=1024 {
+            let [p, d1, d2, d3] = rational_curve_derivatives(2, &knots, &ctrl, k as f64 / 1024.0, 3).unwrap();
+            assert!((dot(p, p) - 1.0).abs() < 2e-12);
+            assert!(dot(p, d1).abs() < 2e-12);
+            assert!((dot(p, d2) + dot(d1, d1)).abs() < 2e-12);
+            assert!((dot(p, d3) + 3.0 * dot(d1, d2)).abs() < 2e-12);
+        }
+    }
+
+    #[test]
     fn public_curve_fields_and_oversized_derivatives_are_checked() {
         let curve = CurveN::<1> { degree: 3, knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], ctrl: vec![[0.0], [0.0], [0.0], [1.0]] };
         for k in 0..=256 {
