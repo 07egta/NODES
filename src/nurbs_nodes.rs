@@ -1654,8 +1654,12 @@ mod trim_regions_input_tests {
         let points = [Value::Point([3., 1., 1.]), Value::Point([4., 1., 1.])];
         let face = [Value::Number(0.)];
 
-        let error = run_list(K::ExactTrimRegions, &[&bodies, &tools, &face, &points], stop)
-            .expect_err("two tools must not silently cut with the first tool");
+        let error = run_list(
+            K::ExactTrimRegions,
+            &[&bodies, &tools, &face, &points],
+            stop,
+        )
+        .expect_err("two tools must not silently cut with the first tool");
         assert!(error.contains("ツールは枝ごとに1個"), "{error}");
         for faces in [
             [Value::Number(0.), Value::Number(7.)],
