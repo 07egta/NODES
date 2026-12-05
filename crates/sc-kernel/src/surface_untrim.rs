@@ -494,6 +494,24 @@ mod tests {
     }
 
     #[test]
+    fn a_narrow_cylinder_patch_crossing_the_periodic_seam_keeps_four_edges() {
+        let profile = vec![Seg2::Line { a: Vec2::new(10.0, 0.0), b: Vec2::new(10.0, 10.0) }];
+        let sheet = crate::revolve_sheet(&Plane::XZ, &[profile], Vec2::ZERO, Vec2::Y, 0.0, 1.0).unwrap();
+        let surface = sheet.solid.face_iter().next().unwrap().surface();
+        let mt::Surface::RevolutedCurve(proc) = &surface else {
+            panic!("expected a native revolved cylinder");
+        };
+        let profile_span = proc.entity().entity_curve().range_tuple();
+        let turn = 2.0 * PI;
+        let angular_span = (turn - 1e-5, turn + 1e-5);
+        let span = if proc.orientation() { [profile_span, angular_span] } else { [angular_span, profile_span] };
+        assert!(!collapsed_iso_side(&surface, !proc.orientation(), profile_span.0, angular_span.0, angular_span.1).unwrap());
+        let wire = bounds_wire(&surface, span, true, 1e3).unwrap();
+        assert_eq!(wire.len(), 4);
+        assert_eq!(wire.edge_iter().filter(|e| e.front().point().distance(e.back().point()) < 1e-3).count(), 2);
+    }
+
+    #[test]
     fn native_constant_spline_side_still_builds_a_three_edge_wire() {
         let k = mt::KnotVec::bezier_knot(1);
         let pole = mt::Point3::new(0.0, 0.0, 0.0);
