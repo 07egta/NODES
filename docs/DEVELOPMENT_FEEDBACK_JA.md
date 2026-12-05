@@ -807,3 +807,8 @@
 
 - **[円柱の体積修正 #811](https://github.com/07egta/NODES/pull/811) をmainへ統合。** [最終候補CI](https://github.com/07egta/NODES/actions/runs/47471767399) と[統合コミット `b2c30f4`](https://github.com/07egta/NODES/commit/b2c30f4158cfa26886f510cc048c4b7b2d4c7b08) のソースツリーは同一。Linux 2,033件、Windows 2,029件成功、失敗0・無視23。反転後の面の向き・履歴・保存再読込、同じ貫通カットでの旧新比較、STEP再読込後の閉じた形状を両OSで確認した。STEP再読込後の体積精度までは確認していない。
 - [Windows試用版](https://github.com/07egta/NODES/actions/runs/47471767399/artifacts/15913883716) はSHA-256、ビルドのコミット、1,026ファイルのCRC、x64実行形式を照合。偏心カット後の約0.020 mm³の誤差、Windows実機の操作・IMEは未解決・未検証。次は原点から65,536 mm離れた極小有理曲線で再現した接線方向のずれを修正する。
+
+### 13:50 時点の検証（12/5 JST）
+
+- **[有理NURBSの接線修正 #812](https://github.com/07egta/NODES/pull/812) をLinux配布版で比較。** 原点から65,536 mmの位置にある約0.93 nmの差分を含む極端なケースで、mainの接線は理論の45°から約0.112°ずれた。修正候補は比較した4ケースすべてで45°と一致し、逆向き、保存・再読込、元ファイルの不変性を確認した。許容座標範囲外の3ケースは両版で従来どおり拒否。[候補CI](https://github.com/07egta/NODES/actions/runs/47478153295) はLinux 2,035件成功、失敗0・無視23。Windowsは検証中で未統合。変更は接線の方向計算に限定し、弧長や分割は対象外。
+- **[プレビュー警告 #813](https://github.com/07egta/NODES/pull/813)** は、簡略表示中に不正な面や座標の除外が隠れる問題の修正案。回帰テストを追加し、CI待ち。
