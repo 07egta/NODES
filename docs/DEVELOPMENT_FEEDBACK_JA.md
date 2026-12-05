@@ -958,3 +958,8 @@
 
 - [直接配線 #823](https://github.com/07egta/NODES/pull/823) を [main `e42e296`](https://github.com/07egta/NODES/commit/e42e2963f2fe9d5b41f4c5bdd6391bf9ac640b52) に統合。検証済み候補とソース一致。Linux 2,048件・Windows 2,044件成功、失敗0・無視23。ドラッグとクリック両方で、型の合わないリルートによる上書きを拒否し、元の曲線長5 mmが保存・再読込後も残ることを自動テストで確認。正しいリルートへの付け替えは可能。
 - [同じソースのWindows試用版](https://github.com/07egta/NODES/actions/runs/47527312389/artifacts/15937099199)はSHA-256、ビルドコミット、1,026ファイルのCRCとx64実行形式を確認。[新mainのCheck](https://github.com/07egta/NODES/actions/runs/47532817927)を開始。手動GUIやWindows実機での確認は未実施。[厚み修正 #824](https://github.com/07egta/NODES/pull/824)は統合していない。
+
+### 00:51 の厚み入力修正統合（12/6 JST）
+
+- [厚み入力 #824](https://github.com/07egta/NODES/pull/824) を [main `304a4b2`](https://github.com/07egta/NODES/commit/304a4b279c3088bd1da4df18077abccfe439c4fb) に統合。検証済み候補とソース一致。[Check](https://github.com/07egta/NODES/actions/runs/47533719789) は Linux 2,049件、Windows 2,045件成功、失敗0・無視23。同じ枝の厚み2値を両順序で拒否し、既存ファイルを上書きしないことを確認。枝を分けた2値は、保存・再読込後も 2,816 mm³ と 6,986 mm³ の閉じた形状に対応した。直方体90条件でも既存の結果が変わらないことを確認。
+- [mainと同じソースのWindows試用版](https://github.com/07egta/NODES/actions/runs/47533719789/artifacts/15940605804)はSHA-256、ビルドコミット、1,026ファイルのCRCとx64実行形式を照合。[新mainのCheck](https://github.com/07egta/NODES/actions/runs/47538547451)を開始。Windows実機・手動GUI・印刷は未確認。
