@@ -1,10 +1,12 @@
 //! Rhino `.3dm` export through cadmpeg.
 //!
-//! Standalone triangle meshes and one planar B-rep body are written. A B-rep with a curved
-//! face or edge, or with more than one shell, is refused with a Japanese warning; its display
-//! mesh is never written in its place. One archive holds at most one B-rep body because that is
-//! the scope this first B-rep path supports, and further B-rep values are skipped with a
-//! warning.
+//! Standalone triangle meshes and independently supported planar B-rep bodies are written to
+//! one archive. A B-rep with a curved face or edge, or with more than one shell, is refused
+//! with a Japanese warning; its display mesh is never written in its place. Every supported
+//! single-shell planar body is kept, so several bodies can share the archive while each keeps
+//! its own exact topology. Bodies are written in source order; the Rhino codec finalizes decoded
+//! arenas in identity order, so reimporting lists them in archive-identity order rather than the
+//! source sequence, while every supported body remains distinct and round-trips with its topology.
 //!
 //! Archives are written as `rhino:archive-70` (Rhino 7 compatible) in millimetres. Tessellation
 //! and B-rep identities are deterministic and contain no timestamps, so exporting the same
@@ -32,7 +34,7 @@ const MAX_RHINO_MESH_COUNT: usize = 1 << 24;
 const TARGET: &str = "rhino:archive-70";
 const NO_MESHES: &str =
     "3DM: 書き出せるメッシュがありません。B-rep の 3DM 書き出しは平面 B-rep のみ対応です。";
-const NO_GEOMETRY: &str = "3DM: 書き出せるメッシュまたは平面 B-rep がありません。曲面・NURBS の B-rep と複数の B-rep は未対応です。";
+const NO_GEOMETRY: &str = "3DM: 書き出せるメッシュまたは平面 B-rep がありません。曲面・NURBS の B-rep と複数シェルの B-rep は未対応です。";
 
 /// What one 3DM write put into the archive and what it skipped.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -96,8 +98,8 @@ pub fn encode_meshes(meshes: &[Mesh]) -> Result<(Vec<u8>, Vec<String>), String> 
 
 /// Encodes meshes and planar B-rep bodies as one Rhino 7 (archive 70) byte stream.
 ///
-/// All non-empty valid meshes are written. At most one planar B-rep body is written (the first
-/// one that is a single planar shell); other B-rep values, including curved/NURBS bodies and
+/// All non-empty valid meshes are written. Every supported planar B-rep body (a single planar
+/// shell) is written in source order; other B-rep values, including curved/NURBS bodies and
 /// bodies with several shells, are skipped and reported in [`Export3dmSummary::warnings`].
 /// A B-rep is never replaced with its preview mesh.
 pub fn encode_scene(
@@ -109,13 +111,6 @@ pub fn encode_scene(
     append_meshes(&mut ir, meshes, &mut summary)?;
     for (index, brep) in breps.iter().enumerate() {
         match brep::planar_brep(brep, index) {
-            Ok(_local) if summary.breps_written >= 1 => {
-                summary.breps_skipped += 1;
-                summary.warnings.push(format!(
-                    "3DM: B-rep {} は複数の B-rep 同時書き出しに未対応のため省略しました。",
-                    index + 1
-                ));
-            }
             Ok(local) => {
                 merge(&mut ir, local);
                 summary.breps_written += 1;
@@ -281,8 +276,38 @@ fn invalid_indices(source_index: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::import::parse_3dm_breps;
     use cadmpeg_ir::codec::{Codec, DecodeOptions};
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
     use std::io::Cursor;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let number = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "nodes-export-3dm-inline-{}-{number}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).expect("create temporary directory");
+            Self(path)
+        }
+
+        fn file(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     fn cube() -> Mesh {
         Mesh {
@@ -320,6 +345,46 @@ mod tests {
         )
         .expect("box");
         Arc::new(BrepValue::new(body, &|| false).expect("B-rep"))
+    }
+
+    fn sheet_brep() -> Arc<BrepValue> {
+        let region = Region2 {
+            outer: Loop2::polygon(&[
+                Vec2::new(0.0, 0.0),
+                Vec2::new(20.0, 0.0),
+                Vec2::new(20.0, 15.0),
+                Vec2::new(0.0, 15.0),
+            ]),
+            holes: Vec::new(),
+        };
+        let body = solidcraft_kernel::patch_region(&Plane::XY, &region).expect("planar sheet");
+        Arc::new(BrepValue::new(body, &|| false).expect("B-rep"))
+    }
+
+    fn multi_shell_brep() -> Arc<BrepValue> {
+        let first = solidcraft_kernel::box_solid(
+            solidcraft_geom::Vec3::ZERO,
+            solidcraft_geom::Vec3::new(10.0, 20.0, 30.0),
+        )
+        .expect("first box");
+        let second = solidcraft_kernel::box_solid(
+            solidcraft_geom::Vec3::new(100.0, 0.0, 0.0),
+            solidcraft_geom::Vec3::new(110.0, 20.0, 30.0),
+        )
+        .expect("second box");
+        let body = solidcraft_kernel::union_apart(&[first, second])
+            .expect("join apart bodies")
+            .expect("two apart boxes join");
+        Arc::new(BrepValue::new(body, &|| false).expect("B-rep"))
+    }
+
+    fn sheet_area(brep: &BrepValue) -> f64 {
+        brep.body()
+            .faces(1.0e-3)
+            .expect("list faces")
+            .iter()
+            .map(|face| face.area)
+            .sum()
     }
 
     #[test]
@@ -400,6 +465,118 @@ mod tests {
         )));
         let volume = decoded_volume(model);
         assert!((volume - 6000.0).abs() < 1e-6, "volume {volume}");
+    }
+
+    #[test]
+    fn planar_box_and_open_sheet_export_to_one_3dm_and_reimport_together() {
+        let directory = TempDir::new();
+        let path = directory.file("box-and-sheet.3dm");
+        let (size, summary) = write_scene(&path, &[], &[box_brep(), sheet_brep()])
+            .expect("two planar B-reps write to one file");
+        assert_eq!(summary.meshes_written, 0);
+        assert_eq!(summary.breps_written, 2);
+        assert_eq!(summary.breps_skipped, 0);
+        assert!(summary.warnings.is_empty());
+        assert_eq!(size, std::fs::metadata(&path).expect("written file").len());
+
+        let bytes = std::fs::read(&path).expect("read written archive");
+        let decoded = RhinoCodec
+            .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
+            .expect("archive decodes");
+        let model = &decoded.ir().model;
+        assert_eq!(model.bodies.len(), 2, "both bodies are in one archive");
+        assert_eq!(
+            model
+                .bodies
+                .iter()
+                .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid)
+                .count(),
+            1
+        );
+        assert_eq!(
+            model
+                .bodies
+                .iter()
+                .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::Sheet)
+                .count(),
+            1
+        );
+
+        let imported = parse_3dm_breps(&bytes, &|| false).expect("both planar B-reps import");
+        assert_eq!(imported.len(), 2);
+        assert_eq!(imported.iter().filter(|brep| brep.is_closed()).count(), 1);
+        assert_eq!(imported.iter().filter(|brep| !brep.is_closed()).count(), 1);
+        let box_brep = imported
+            .iter()
+            .find(|brep| brep.is_closed())
+            .expect("the box stays a closed solid");
+        assert_eq!(box_brep.face_count(), 6);
+        assert_eq!(box_brep.edge_count(), 12);
+        let volume = box_brep.volume().expect("closed box volume");
+        assert!((volume - 6000.0).abs() < 1.0e-6, "volume {volume}");
+        let sheet = imported
+            .iter()
+            .find(|brep| !brep.is_closed())
+            .expect("the sheet stays open");
+        assert_eq!(sheet.face_count(), 1);
+        assert!(sheet.volume().is_none());
+        let area = sheet_area(sheet);
+        assert!((area - 300.0).abs() < 1.0e-6, "area {area}");
+    }
+
+    #[test]
+    fn multiple_planar_brep_encoding_is_byte_identical_across_calls() {
+        let first = encode_scene(&[], &[box_brep(), sheet_brep()]).expect("first encode");
+        let second = encode_scene(&[], &[box_brep(), sheet_brep()]).expect("second encode");
+        assert_eq!(first.0, second.0);
+    }
+
+    #[test]
+    fn several_planar_breps_keep_written_counts_and_skip_a_curved_body_in_place() {
+        let curved = solidcraft_kernel::cylinder(
+            solidcraft_geom::Vec3::ZERO,
+            solidcraft_geom::Vec3::Z,
+            5.0,
+            20.0,
+        )
+        .expect("cylinder");
+        let curved = Arc::new(BrepValue::new(curved, &|| false).expect("B-rep"));
+        let (bytes, summary) = encode_scene(&[cube()], &[box_brep(), sheet_brep(), curved])
+            .expect("the supported bodies still encode");
+        assert_eq!(summary.meshes_written, 1);
+        assert_eq!(summary.meshes_skipped, 0);
+        assert_eq!(summary.breps_written, 2);
+        assert_eq!(summary.breps_skipped, 1);
+        assert_eq!(summary.warnings.len(), 1);
+        assert!(summary.warnings[0].contains("B-rep 3"));
+        assert!(summary.warnings[0].contains("曲面"));
+        assert!(summary.warnings[0].contains("メッシュには変換しません"));
+
+        let decoded = RhinoCodec
+            .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
+            .expect("archive decodes");
+        let model = &decoded.ir().model;
+        assert_eq!(model.tessellations.len(), 1);
+        assert_eq!(model.bodies.len(), 2);
+        let imported = parse_3dm_breps(&bytes, &|| false).expect("supported B-reps import");
+        assert_eq!(imported.iter().filter(|brep| brep.is_closed()).count(), 1);
+        assert_eq!(imported.iter().filter(|brep| !brep.is_closed()).count(), 1);
+    }
+
+    #[test]
+    fn a_multi_shell_brep_is_skipped_without_dropping_supported_bodies() {
+        let (_, summary) = encode_scene(&[], &[box_brep(), multi_shell_brep(), sheet_brep()])
+            .expect("supported bodies still encode");
+        assert_eq!(summary.breps_written, 2);
+        assert_eq!(summary.breps_skipped, 1);
+        assert_eq!(summary.warnings.len(), 1);
+        assert!(summary.warnings[0].contains("B-rep 2"));
+        assert!(summary.warnings[0].contains("シェルが 2 個"));
+        assert!(summary.warnings[0].contains("メッシュには変換しません"));
+
+        let error = encode_scene(&[], &[multi_shell_brep()])
+            .expect_err("a multi-shell body alone is refused");
+        assert!(error.contains("複数シェル"));
     }
 
     #[test]
