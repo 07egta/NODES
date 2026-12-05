@@ -1428,6 +1428,25 @@ impl NodesApp {
             .cloned()
             .collect()
     }
+    /// Apply a finished box selection from the current 3D preview, ignoring
+    /// any node IDs no longer present in the graph.
+    fn apply_box_selection(&mut self, selection: crate::viewport::BoxSelection) {
+        let live: BTreeSet<_> = self.project.graph.nodes.iter().map(|n| n.id).collect();
+        let nodes: BTreeSet<_> = selection
+            .nodes
+            .into_iter()
+            .filter(|id| live.contains(id))
+            .collect();
+        match selection.mode {
+            crate::viewport::BoxSelectMode::Replace => self.canvas.selected = nodes,
+            crate::viewport::BoxSelectMode::Add => self.canvas.selected.extend(nodes),
+            crate::viewport::BoxSelectMode::Subtract => {
+                for id in nodes {
+                    self.canvas.selected.remove(&id);
+                }
+            }
+        }
+    }
     fn copy_selected(&mut self, ctx: &egui::Context) {
         let nodes = self.selected_nodes();
         if !nodes.is_empty() {
@@ -3278,6 +3297,7 @@ impl NodesApp {
                     } else {
                         None
                     };
+                    self.viewport.box_select_enabled = current;
                     let picked = if let Some(items) = &items {
                         let picked = self.viewport.show_shared(ui, items);
                         self.preview_revision = Some(self.result_revision);
@@ -3285,6 +3305,10 @@ impl NodesApp {
                     } else {
                         self.viewport.show_previous(ui)
                     };
+                    let box_selection = self.viewport.take_box_selection();
+                    if current && let Some(selection) = box_selection {
+                        self.apply_box_selection(selection);
+                    }
                     let events = std::mem::take(&mut self.viewport.cage_events);
                     if current && !events.is_empty() {
                         self.cage_edit.handle(
