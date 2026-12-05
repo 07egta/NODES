@@ -847,3 +847,8 @@
 ### 17:25 時点の検証（12/5 JST）
 
 - **[3MF読み込み修正 #815](https://github.com/07egta/NODES/pull/815) をmainに統合。** [統合コミット `3bb7e29`](https://github.com/07egta/NODES/commit/3bb7e293647e298724041726ae5e49d35111dfc4) と[候補CI](https://github.com/07egta/NODES/actions/runs/47494670029) は同じソースツリー。任意のCoreメタデータを許可しつつ取り込まず、頂点・面・変換・向きは従来のまま。Linux 2,040件、Windows 2,036件成功・失敗0・無視23。両OSで3MF回帰を確認。[Windows試用版](https://github.com/07egta/NODES/actions/runs/47494670029/artifacts/15924315006) のSHA-256、ビルドのコミット、1,026ファイルのCRC、x64実行形式を確認した。Windows実機GUIは未検証。
+
+### 18:01 時点の検証（12/5 JST）
+
+- [相互トリム #817](https://github.com/07egta/NODES/pull/817) の[最新候補 `3cd48d7` のLinux配布版](https://github.com/07egta/NODES/actions/runs/47499865104/artifacts/15924917994) を検証。円盤の座標と角度を変えた25条件のうち、切断されないのに成功していた5条件では日本語の理由を表示するようになった。正常な18条件の出力と従来の別エラー2件は不変。原点・移動先で保存したファイルを再読込して同じ診断を確認し、原点の正常な切断も維持した。Linux 2,042件成功・失敗0・無視23。Windows検証中、main未統合。
+- [複数面シェル #818](https://github.com/07egta/NODES/pull/818) を準備。実際のmainの配布版で、面取りした形状を遠くに置くと空洞の組み立てだけが失敗することを再現。対照で局所座標で作った空洞を移動して差し引くと、原点・正方向・負方向の3条件すべてで閉じた18面、体積は理論値との差約0.0000011 mm³以内だった。これは対照グラフの結果で、候補 `e121bd6` の[CI](https://github.com/07egta/NODES/actions/runs/47501966884) は実行中。
