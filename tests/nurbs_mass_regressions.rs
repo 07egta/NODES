@@ -61,6 +61,261 @@ fn open_sheet_has_area_but_no_centroid() {
 }
 
 #[test]
+fn planar_sheet_with_circular_hole_has_exact_area() {
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+
+    let square = Loop2::polygon(&[
+        Vec2::new(0.0, 0.0),
+        Vec2::new(100.0, 0.0),
+        Vec2::new(100.0, 100.0),
+        Vec2::new(0.0, 100.0),
+    ]);
+    let region = Region2 {
+        outer: square,
+        holes: vec![Loop2::circle(Vec2::new(50.0, 50.0), 10.0).reversed()],
+    };
+    let body = solidcraft_kernel::patch_region(&Plane::XY, &region).unwrap();
+    let brep = kb::BrepValue::new(body, &go).unwrap();
+    let approximated = ko::mass_properties(&brep, &go).unwrap().area;
+    let input = Value::Brep(Arc::new(brep));
+
+    let out = nurbs_nodes::run(K::ExactArea, &[&input], &go).unwrap();
+    let [Value::Number(area)] = out.as_slice() else {
+        panic!("expected a number")
+    };
+    let expected = 10_000.0 - 100.0 * PI;
+    assert!(
+        (area - expected).abs() < 1e-9,
+        "area {area} != {expected} (difference {}, tessellated fallback {approximated})",
+        (area - expected).abs()
+    );
+}
+
+#[test]
+fn translated_planar_sheet_with_two_holes_stays_exact() {
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
+
+    let square = Loop2::polygon(&[
+        Vec2::new(0.0, 0.0),
+        Vec2::new(100.0, 0.0),
+        Vec2::new(100.0, 100.0),
+        Vec2::new(0.0, 100.0),
+    ]);
+    let region = Region2 {
+        outer: square,
+        holes: vec![
+            Loop2::circle(Vec2::new(25.0, 25.0), 5.0).reversed(),
+            Loop2::circle(Vec2::new(75.0, 25.0), 3.0).reversed(),
+        ],
+    };
+    let sheet = solidcraft_kernel::patch_region(&Plane::XY.offset(7.0), &region).unwrap();
+    let moved = solidcraft_kernel::transform(
+        &sheet,
+        Vec3::new(1_000.0, -2_000.0, 300.0),
+        Vec3::ZERO,
+        Vec3::new(1.0, 2.0, 3.0),
+        0.7,
+    )
+    .unwrap();
+    let brep = kb::BrepValue::new(moved, &go).unwrap();
+    let input = Value::Brep(Arc::new(brep));
+
+    let out = nurbs_nodes::run(K::ExactArea, &[&input], &go).unwrap();
+    let [Value::Number(area)] = out.as_slice() else {
+        panic!("expected a number")
+    };
+    let expected = 10_000.0 - 25.0 * PI - 9.0 * PI;
+    assert!(
+        (area - expected).abs() < 1e-9,
+        "area {area} != {expected} (difference {})",
+        (area - expected).abs()
+    );
+}
+
+#[test]
+fn far_translated_planar_sheet_with_circle_stays_exact() {
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
+
+    let region = Region2 {
+        outer: Loop2::polygon(&[
+            Vec2::new(0.0, 0.0),
+            Vec2::new(100.0, 0.0),
+            Vec2::new(100.0, 100.0),
+            Vec2::new(0.0, 100.0),
+        ]),
+        holes: vec![Loop2::circle(Vec2::new(50.0, 50.0), 10.0).reversed()],
+    };
+    let sheet = solidcraft_kernel::patch_region(&Plane::XY, &region).unwrap();
+    let moved = solidcraft_kernel::transform(
+        &sheet,
+        Vec3::new(1_000_000.0, -2_000_000.0, 300_000.0),
+        Vec3::ZERO,
+        Vec3::Z,
+        0.0,
+    )
+    .unwrap();
+    // The production node first builds its display mesh, which this existing open sheet cannot
+    // do at this distance (see the limitation in the PR). The certificate itself is local-plane
+    // based, so test it directly without expanding this change into display-mesh I/O.
+    let area = moved
+        .certified_planar_area(&go)
+        .expect("far-translated native sheet");
+    let expected = 10_000.0 - 100.0 * PI;
+    assert!(
+        (area - expected).abs() < 1e-9,
+        "far-translated area {area} != {expected} (difference {})",
+        (area - expected).abs()
+    );
+}
+
+#[test]
+fn free_form_planar_trim_keeps_the_existing_measured_area() {
+    use solidcraft_geom::{Loop2, Plane, Region2, Seg2, Vec2};
+
+    let region = Region2 {
+        outer: Loop2 {
+            segs: vec![
+                Seg2::Line {
+                    a: Vec2::new(0.0, 0.0),
+                    b: Vec2::new(100.0, 0.0),
+                },
+                Seg2::Cubic {
+                    p0: Vec2::new(100.0, 0.0),
+                    p1: Vec2::new(140.0, 30.0),
+                    p2: Vec2::new(140.0, 70.0),
+                    p3: Vec2::new(100.0, 100.0),
+                },
+                Seg2::Line {
+                    a: Vec2::new(100.0, 100.0),
+                    b: Vec2::new(0.0, 0.0),
+                },
+            ],
+        },
+        holes: vec![],
+    };
+    let body = solidcraft_kernel::patch_region(&Plane::XY, &region).unwrap();
+    let brep = kb::BrepValue::new(body, &go).unwrap();
+    let approximated = ko::mass_properties(&brep, &go).unwrap().area;
+    let input = Value::Brep(Arc::new(brep));
+
+    let out = nurbs_nodes::run(K::ExactArea, &[&input], &go).unwrap();
+    let [Value::Number(area)] = out.as_slice() else {
+        panic!("expected a number")
+    };
+    assert_eq!(
+        *area, approximated,
+        "a free-form trim must keep the measured area"
+    );
+}
+
+#[test]
+fn disconnected_planar_hole_keeps_the_measured_area() {
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+
+    let region = Region2 {
+        outer: Loop2::polygon(&[
+            Vec2::new(0.0, 0.0),
+            Vec2::new(100.0, 0.0),
+            Vec2::new(100.0, 100.0),
+            Vec2::new(0.0, 100.0),
+        ]),
+        holes: vec![Loop2::polygon(&[
+            Vec2::new(120.0, 0.0),
+            Vec2::new(130.0, 0.0),
+            Vec2::new(130.0, 10.0),
+            Vec2::new(120.0, 10.0),
+        ])],
+    };
+    let body = solidcraft_kernel::patch_region(&Plane::XY, &region).unwrap();
+    let brep = kb::BrepValue::new(body, &go).unwrap();
+    let approximated = ko::mass_properties(&brep, &go).unwrap().area;
+    let input = Value::Brep(Arc::new(brep));
+
+    let out = nurbs_nodes::run(K::ExactArea, &[&input], &go).unwrap();
+    let [Value::Number(area)] = out.as_slice() else {
+        panic!("expected a number")
+    };
+    assert_eq!(
+        *area, approximated,
+        "a disconnected second loop must keep the measured area"
+    );
+}
+
+#[test]
+fn large_scale_near_line_free_form_is_not_certified_as_straight() {
+    use solidcraft_geom::{Loop2, Plane, Region2, Seg2, Vec2};
+
+    let extent = 1_000_000.0;
+    let bow = 0.01;
+    let region = Region2 {
+        outer: Loop2 {
+            segs: vec![
+                Seg2::Line {
+                    a: Vec2::new(0.0, 0.0),
+                    b: Vec2::new(extent, 0.0),
+                },
+                Seg2::Cubic {
+                    p0: Vec2::new(extent, 0.0),
+                    p1: Vec2::new(extent + bow, extent / 3.0),
+                    p2: Vec2::new(extent + bow, 2.0 * extent / 3.0),
+                    p3: Vec2::new(extent, extent),
+                },
+                Seg2::Line {
+                    a: Vec2::new(extent, extent),
+                    b: Vec2::new(0.0, 0.0),
+                },
+            ],
+        },
+        holes: vec![],
+    };
+    let body = solidcraft_kernel::patch_region(&Plane::XY, &region).unwrap();
+    let indices = solidcraft_kernel::nodes_topology::face_edges(&body, 0).unwrap();
+    let body_scale = body.planar_edges(&Plane::XY, &indices);
+    assert!(
+        matches!(body_scale.get(1), Some(Some(segs)) if matches!(segs.as_slice(), [Seg2::Line { .. }])),
+        "the body-scale projection should show the old false line: {body_scale:?}"
+    );
+    assert_eq!(
+        body.certified_planar_area(&go),
+        None,
+        "a bowed free-form edge at body scale must not be certified as straight"
+    );
+    let brep = kb::BrepValue::new(body, &go).unwrap();
+    let approximated = ko::mass_properties(&brep, &go).unwrap().area;
+    let input = Value::Brep(Arc::new(brep));
+
+    let out = nurbs_nodes::run(K::ExactArea, &[&input], &go).unwrap();
+    let [Value::Number(area)] = out.as_slice() else {
+        panic!("expected a number")
+    };
+    assert_eq!(
+        *area, approximated,
+        "the near-line trim must keep the measured area"
+    );
+}
+
+#[test]
+fn exact_area_honours_cancellation() {
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+
+    let region = Region2 {
+        outer: Loop2::polygon(&[
+            Vec2::new(0.0, 0.0),
+            Vec2::new(10.0, 0.0),
+            Vec2::new(10.0, 10.0),
+            Vec2::new(0.0, 10.0),
+        ]),
+        holes: vec![],
+    };
+    let body = solidcraft_kernel::patch_region(&Plane::XY, &region).unwrap();
+    let input = Value::Brep(Arc::new(kb::BrepValue::new(body, &go).unwrap()));
+    match nurbs_nodes::run(K::ExactArea, &[&input], &|| true) {
+        Err(error) => assert!(error.contains("停止"), "{error}"),
+        Ok(value) => panic!("cancelled ExactArea returned {value:?}"),
+    }
+}
+
+#[test]
 fn nodes_are_registered_and_serialise_by_snake_case_name() {
     for (kind, name) in [
         (K::ExactArea, "exact_area"),
@@ -239,5 +494,148 @@ mod separated_closed_shells {
                 m.centroid
             );
         }
+    }
+}
+
+/// Imported or malformed planar face topology must not borrow the first wire as the outer loop
+/// and subtract every other loop as a hole.
+mod planar_area_validity {
+    use super::*;
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+
+    fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop2 {
+        Loop2::polygon(&[
+            Vec2::new(x0, y0),
+            Vec2::new(x1, y0),
+            Vec2::new(x1, y1),
+            Vec2::new(x0, y1),
+        ])
+    }
+
+    fn certified(region: &Region2) -> Option<f64> {
+        let body = solidcraft_kernel::patch_region(&Plane::XY, region).unwrap();
+        body.certified_planar_area(&go)
+    }
+
+    #[test]
+    fn a_valid_square_with_a_hole_is_certified() {
+        let region = Region2 {
+            outer: square(0., 0., 100., 100.),
+            holes: vec![square(30., 30., 70., 70.).reversed()],
+        };
+        let area = certified(&region).expect("valid region");
+        assert!((area - 8_400.0).abs() < 1e-9, "{area}");
+    }
+
+    #[test]
+    fn many_separated_circular_holes_stay_certified() {
+        let holes = (0..10)
+            .map(|i| {
+                let x = 20.0 + (i % 5) as f64 * 40.0;
+                let y = if i < 5 { 50.0 } else { 150.0 };
+                Loop2::circle(Vec2::new(x, y), 5.0).reversed()
+            })
+            .collect();
+        let region = Region2 {
+            outer: square(0., 0., 200., 200.),
+            holes,
+        };
+        let area = certified(&region).expect("ten separated holes");
+        let expected = 40_000.0 - 10.0 * std::f64::consts::PI * 25.0;
+        assert!((area - expected).abs() < 1e-9, "{area} != {expected}");
+    }
+
+    #[test]
+    fn a_simple_triangle_is_certified() {
+        let region = Region2 {
+            outer: Loop2::polygon(&[Vec2::new(0., 0.), Vec2::new(100., 0.), Vec2::new(0., 100.)]),
+            holes: vec![],
+        };
+        let area = certified(&region).expect("valid triangle");
+        assert!((area - 5_000.0).abs() < 1e-9, "{area}");
+    }
+
+    #[test]
+    fn a_disconnected_second_outline_is_not_certified() {
+        let region = Region2 {
+            outer: square(0., 0., 20., 20.),
+            holes: vec![square(30., 0., 40., 10.).reversed()],
+        };
+        assert_eq!(certified(&region), None);
+    }
+
+    #[test]
+    fn a_self_intersecting_outer_outline_is_not_certified() {
+        let region = Region2 {
+            outer: Loop2::polygon(&[
+                Vec2::new(0.0, 10.0),
+                Vec2::new(-5.878, -8.090),
+                Vec2::new(9.510, 3.090),
+                Vec2::new(-9.510, 3.090),
+                Vec2::new(5.878, -8.090),
+            ]),
+            holes: vec![],
+        };
+        assert_eq!(certified(&region), None);
+    }
+
+    #[test]
+    fn a_hole_crossing_the_outer_outline_is_not_certified() {
+        let region = Region2 {
+            outer: square(0., 0., 100., 100.),
+            holes: vec![square(90., 40., 110., 60.).reversed()],
+        };
+        assert_eq!(certified(&region), None);
+    }
+
+    #[test]
+    fn nested_holes_are_not_certified() {
+        let region = Region2 {
+            outer: square(0., 0., 100., 100.),
+            holes: vec![
+                square(10., 10., 90., 90.).reversed(),
+                square(20., 20., 40., 40.).reversed(),
+            ],
+        };
+        assert_eq!(certified(&region), None);
+    }
+
+    #[test]
+    fn a_hole_enclosing_the_outer_outline_is_not_certified() {
+        let region = Region2 {
+            outer: square(40., 40., 60., 60.),
+            holes: vec![square(0., 0., 100., 100.).reversed()],
+        };
+        assert_eq!(certified(&region), None);
+    }
+
+    #[test]
+    fn cancellation_is_observed_during_validation() {
+        use std::cell::Cell;
+
+        let region = Region2 {
+            outer: square(0., 0., 100., 100.),
+            holes: vec![],
+        };
+        let body = solidcraft_kernel::patch_region(&Plane::XY, &region).unwrap();
+        let calls = Cell::new(0usize);
+        let stop = || {
+            let next = calls.get() + 1;
+            calls.set(next);
+            next > 7
+        };
+        assert_eq!(body.certified_planar_area(&stop), None);
+        assert!(
+            calls.get() >= 8,
+            "validation loops must observe cancellation (calls {})",
+            calls.get()
+        );
+    }
+
+    #[test]
+    fn a_closed_box_is_certified() {
+        let body = kb::box_solid(10., 20., 30., &go).unwrap();
+        let area = body.body().certified_planar_area(&go).expect("closed box");
+        assert!((area - 2_200.0).abs() < 1e-9, "{area}");
     }
 }
