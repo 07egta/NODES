@@ -1286,9 +1286,10 @@ pub struct MassProperties {
     pub centroid: P3,
 }
 
-/// Surface area for the ExactArea node: every planar face bounded only by straight lines
-/// and circular arcs is summed analytically; any other body keeps the existing tessellated
-/// measurement. Centroid and volume continue to use [`mass_properties`] unchanged.
+/// Surface area for the ExactArea node: planar faces whose borders are read as straight lines
+/// and circular arcs under a machine-scale coordinate bound are summed analytically; any other
+/// body keeps the existing tessellated measurement. Centroid and volume continue to use
+/// [`mass_properties`] unchanged.
 pub fn exact_area(b: &BrepValue, stop: Stop) -> R<f64> {
     stopped(stop)?;
     if !b.body().is_mesh()

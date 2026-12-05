@@ -1,5 +1,5 @@
 use serde::Serialize;
-use solidcraft_geom::{Aabb3, Mesh, Vec3};
+use solidcraft_geom::{Aabb3, Mesh, Vec2, Vec3};
 use truck_meshalgo::prelude::*;
 use truck_modeling as mt;
 
@@ -628,6 +628,203 @@ fn same_shared<T: PartialEq>(a: &Option<std::sync::Arc<T>>, b: &Option<std::sync
         (None, None) => true,
         _ => false,
     }
+}
+
+/// Spend `n` units from `work`; false when the budget cannot cover them.
+fn spend_work(work: &mut usize, n: usize) -> bool {
+    match work.checked_sub(n) {
+        Some(rest) => {
+            *work = rest;
+            true
+        }
+        None => {
+            *work = 0;
+            false
+        }
+    }
+}
+
+/// Distance from `p` to the segment `a`-`b`.
+fn point_segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f64 {
+    let ab = b - a;
+    let l2 = ab.dot(ab);
+    let t = if l2 > 0.0 { ((p - a).dot(ab) / l2).clamp(0.0, 1.0) } else { 0.0 };
+    p.dist(a + ab * t)
+}
+
+/// Distance between segments `ab` and `cd`, zero where they cross.
+fn segment_distance(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> f64 {
+    let side = |p: Vec2, q: Vec2, r: Vec2| (q - p).cross(r - p);
+    let (d1, d2, d3, d4) = (side(c, d, a), side(c, d, b), side(a, b, c), side(a, b, d));
+    if ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0)) && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0)) {
+        return 0.0;
+    }
+    point_segment_distance(a, c, d).min(point_segment_distance(b, c, d)).min(point_segment_distance(c, a, b)).min(point_segment_distance(d, a, b))
+}
+
+/// Even-odd point containment for a simple polygon. Callers reject points on the boundary
+/// first, so the ray crossing is well conditioned.
+fn point_in_polygon(poly: &[Vec2], p: Vec2, stop: &dyn Fn() -> bool) -> Option<bool> {
+    let n = poly.len();
+    let mut inside = false;
+    for i in 0..n {
+        if stop() {
+            return None;
+        }
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        if (a.y > p.y) != (b.y > p.y) {
+            let x = a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x);
+            if p.x < x {
+                inside = !inside;
+            }
+        }
+    }
+    Some(inside)
+}
+
+/// The area of one face's projected loops, or `None` unless they are one simple outer loop
+/// with disjoint, correctly wound holes. Distances at or below `2 * tol` count as touching,
+/// so an uncertain or self-intersecting outline keeps the caller's measured area. `work` bounds
+/// every segment and containment comparison; `stop` is checked inside the validation loops.
+fn certified_loop_area(loops: &[solidcraft_geom::Loop2], areas: &[f64], tol: f64, work: &mut usize, stop: &dyn Fn() -> bool) -> Option<f64> {
+    if loops.is_empty() || loops.len() != areas.len() || stop() {
+        return None;
+    }
+    // `Loop2::polyline` samples an arc at no finer than one millionth of its radius. A larger
+    // radius would make that validity outline coarser than the projection tolerance, so decline
+    // instead of certifying intersections from an approximation that can miss a crossing.
+    let arcs_are_resolvable = loops.iter().flat_map(|l| &l.segs).all(|s| match *s {
+        solidcraft_geom::Seg2::Arc { radius, .. } => radius.is_finite() && radius > 0.0 && radius * 1e-6 <= tol,
+        _ => true,
+    });
+    if !arcs_are_resolvable {
+        return None;
+    }
+    let guard = (tol * 2.0).max(1e-9);
+    let polys: Vec<Vec<Vec2>> = loops.iter().map(|l| l.polyline(tol).into_vec()).collect();
+    if polys.iter().any(|p| p.len() < 3 || p.iter().any(|q| !q.is_finite())) {
+        return None;
+    }
+
+    // Each wire must be simple: no zero-length, folded-back or crossing segment.
+    for poly in &polys {
+        if stop() {
+            return None;
+        }
+        let n = poly.len();
+        for i in 0..n {
+            if stop() || !spend_work(work, 1) {
+                return None;
+            }
+            let a = poly[i];
+            let b = poly[(i + 1) % n];
+            if !(a.dist(b) > guard) {
+                return None;
+            }
+            let previous = poly[(i + n - 1) % n];
+            if !spend_work(work, 2) {
+                return None;
+            }
+            // Fold-back at this vertex: either the previous vertex lies on this segment or the
+            // next vertex lies on the previous segment. (Checking the point after `b` instead
+            // rejected every valid triangle, where that point is the previous vertex itself.)
+            if point_segment_distance(previous, a, b) <= guard || point_segment_distance(b, previous, a) <= guard {
+                return None;
+            }
+            for j in (i + 2)..n {
+                if i == 0 && j == n - 1 {
+                    continue;
+                }
+                if stop() || !spend_work(work, 1) {
+                    return None;
+                }
+                let c = poly[j];
+                let d = poly[(j + 1) % n];
+                if segment_distance(a, b, c, d) <= guard {
+                    return None;
+                }
+            }
+        }
+    }
+
+    // Exactly one loop must be outermost, and every other loop must lie directly inside it
+    // without touching another loop. This rejects disconnected outlines, islands and nested
+    // holes instead of subtracting their areas as if they were all holes of the first wire.
+    let mut containers = vec![0usize; polys.len()];
+    for i in 0..polys.len() {
+        if stop() {
+            return None;
+        }
+        for j in (i + 1)..polys.len() {
+            if stop() {
+                return None;
+            }
+            let (pi, pj) = (&polys[i], &polys[j]);
+            for k in 0..pi.len() {
+                if stop() {
+                    return None;
+                }
+                let a = pi[k];
+                let b = pi[(k + 1) % pi.len()];
+                for l in 0..pj.len() {
+                    if stop() || !spend_work(work, 1) {
+                        return None;
+                    }
+                    let c = pj[l];
+                    let d = pj[(l + 1) % pj.len()];
+                    if segment_distance(a, b, c, d) <= guard {
+                        return None;
+                    }
+                }
+            }
+            if stop() || !spend_work(work, pj.len()) {
+                return None;
+            }
+            if point_in_polygon(pj, pi[0], stop)? {
+                containers[i] = containers[i].saturating_add(1);
+            }
+            if stop() || !spend_work(work, pi.len()) {
+                return None;
+            }
+            if point_in_polygon(pi, pj[0], stop)? {
+                containers[j] = containers[j].saturating_add(1);
+            }
+        }
+    }
+    let mut outer = None;
+    for (i, count) in containers.iter().enumerate() {
+        if *count == 0 {
+            if outer.replace(i).is_some() {
+                return None;
+            }
+        } else if *count != 1 {
+            return None;
+        }
+    }
+    let outer = outer?;
+    // Kernel builders store the outer wire first. Require that first wire to be the unique
+    // outermost loop; an imported order with a hole first falls back rather than guessing.
+    if outer != 0 {
+        return None;
+    }
+    let outer_area = *areas.get(outer)?;
+    if !outer_area.is_finite() || outer_area == 0.0 {
+        return None;
+    }
+    let sign = outer_area.signum();
+    let mut holes = 0.0;
+    for (i, area) in areas.iter().copied().enumerate() {
+        if i == outer {
+            continue;
+        }
+        if !area.is_finite() || area == 0.0 || area.signum() == sign {
+            return None;
+        }
+        holes += area.abs();
+    }
+    let area = outer_area.abs() - holes;
+    (area.is_finite() && area > 0.0).then_some(area)
 }
 
 impl Body {
@@ -1698,24 +1895,33 @@ impl Body {
         .unwrap_or_else(|_| none())
     }
 
-    /// Exact surface area of a body whose every face is a plane bounded only by straight
-    /// lines and circular arcs. Each face's native boundary wires are projected into the
-    /// face's own plane and integrated in closed form; no tessellation is used. `None` when
-    /// any face is curved, has a free-form trim, has an open or inconsistent boundary, when
-    /// the work limit is reached or when `stop` asks to cancel: callers keep their existing
-    /// tessellated area in that case.
+    /// Certified surface area of a body whose every face is a plane whose native boundaries
+    /// `prism_curve::projected` reads as straight lines and circular arcs under a machine-scale
+    /// bound on the face's actual coordinates (not the body-scale modelling tolerance). Each
+    /// face's wires are projected into its own plane; when the first wire is the single simple
+    /// outer loop and every other wire is a disjoint, oppositely wound hole, their signed areas
+    /// are summed without tessellation. The result is the area of that certified line/arc
+    /// projection, not a claim that a merely near-line or near-circle curve was geometrically
+    /// exact. `None` when any face is curved, has a free-form trim, has an open,
+    /// self-intersecting or otherwise invalid boundary, when the work limit is reached or when
+    /// `stop` asks to cancel: callers keep their existing tessellated area in that case.
+    ///
+    /// `stop` is checked before each face, wire and edge and throughout the outline validation.
+    /// One `prism_curve::projected` edge read is bounded by the shared work budget rather than
+    /// interrupted immediately.
     pub fn certified_planar_area(&self, stop: &dyn Fn() -> bool) -> Option<f64> {
         if self.is_mesh() {
             return None;
         }
         guard("certified planar area", || {
             let mut work = PLANAR_AREA_WORK;
-            let (mut edges, mut loops, mut segments) = (0usize, 0usize, 0usize);
-            // The same bound `planar_edges` uses to read a face's trims exactly. A boundary
-            // must close much more tightly than it may sit off its plane: an open wire has no
-            // certified area.
-            let tol = (self.size() * 1e-7).max(1e-9) * 10.0;
-            let close_tol = tol.min(1e-6);
+            let (mut edges, mut loop_count, mut segments) = (0usize, 0usize, 0usize);
+            let size = self.size();
+            // The outline checks may use the body-scale bound `planar_edges` uses; they only
+            // decide whether the topology is simple and disjoint. Recognition of a line or arc
+            // must be much stricter: it is a machine-scale bound on the actual coordinate
+            // magnitude, so a visibly bowed free-form edge is not certified as straight.
+            let validation_tol = (size * 1e-7).max(1e-9) * 10.0;
             let mut total = 0.0;
             for face in self.solid.face_iter() {
                 if stop() {
@@ -1726,14 +1932,21 @@ impl Body {
                 let Some(plane) = solidcraft_geom::Plane::new(from_p3(surface.origin()), Vec3::new(u.x, u.y, u.z), Vec3::new(v.x, v.y, v.z)) else {
                     return Ok(None);
                 };
+                // A few thousand ulps of the coordinates this face actually uses, including a
+                // translated origin. This is not a shape-size modelling tolerance: a near-line
+                // free-form trim at body scale stays outside it and falls back.
+                let coordinate_scale = size + plane.origin.len();
+                let projection_tol = (coordinate_scale * f64::EPSILON * 8192.0).max(1e-12);
+                let close_tol = (projection_tol * 16.0).max(1e-12);
                 let boundaries = face.absolute_boundaries();
                 if boundaries.is_empty() {
                     return Ok(None);
                 }
-                loops = loops.saturating_add(boundaries.len());
-                if loops > PLANAR_AREA_MAX_LOOPS {
+                loop_count = loop_count.saturating_add(boundaries.len());
+                if loop_count > PLANAR_AREA_MAX_LOOPS {
                     return Ok(None);
                 }
+                let mut face_loops = Vec::with_capacity(boundaries.len());
                 let mut areas = Vec::with_capacity(boundaries.len());
                 for wire in boundaries {
                     if stop() {
@@ -1745,7 +1958,9 @@ impl Body {
                         if edges > PLANAR_AREA_MAX_EDGES || stop() {
                             return Ok(None);
                         }
-                        let Some(read) = crate::prism_curve::projected(edge, &plane, tol, &mut work) else {
+                        // A single edge read is bounded by the shared work budget; cancellation
+                        // is observed before the next edge rather than interrupting this call.
+                        let Some(read) = crate::prism_curve::projected(edge, &plane, projection_tol, &mut work) else {
                             return Ok(None);
                         };
                         for seg in read {
@@ -1763,6 +1978,10 @@ impl Body {
                             segs.push(seg);
                         }
                     }
+                    // After the edge budget above, this walk is bounded by the same total.
+                    if !wire.is_simple() {
+                        return Ok(None);
+                    }
                     segments = segments.saturating_add(segs.len());
                     if segments > PLANAR_AREA_MAX_SEGMENTS || segs.is_empty() {
                         return Ok(None);
@@ -1775,21 +1994,12 @@ impl Body {
                     if !area.is_finite() {
                         return Ok(None);
                     }
-                    areas.push(area.abs());
+                    face_loops.push(loop_);
+                    areas.push(area);
                 }
-                let Some((outer, holes)) = areas.split_first() else { return Ok(None) };
-                // The kernel's planar face builders store the outer wire first and each hole
-                // after it. This path certifies only that face form: a different ordering (or
-                // any hole whose magnitude is at least the outer's) declines instead of
-                // guessing the outer loop from the areas. Winding may follow either face
-                // orientation, so the magnitudes are what is subtracted.
-                if holes.iter().any(|hole| !(*hole < *outer)) {
+                let Some(area) = certified_loop_area(&face_loops, &areas, validation_tol, &mut work, stop) else {
                     return Ok(None);
-                }
-                let area = *outer - holes.iter().sum::<f64>();
-                if !area.is_finite() || area <= 0.0 {
-                    return Ok(None);
-                }
+                };
                 total += area;
                 if !total.is_finite() {
                     return Ok(None);
@@ -2103,3 +2313,7 @@ mod display_mesh_tests;
 #[cfg(test)]
 #[path = "regularization_protection_tests.rs"]
 mod regularization_protection_tests;
+
+#[cfg(test)]
+#[path = "planar_area_validity_tests.rs"]
+mod planar_area_validity_tests;

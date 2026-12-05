@@ -1,0 +1,83 @@
+//! The analytic planar area path must decline malformed or imported face topology instead of
+//! borrowing the first wire as the outer loop and subtracting every other loop as a hole.
+
+use super::Body;
+use solidcraft_geom::Vec3;
+use truck_modeling as mt;
+
+fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[f64; 2]> {
+    vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+}
+
+fn reversed(points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    points.into_iter().rev().collect()
+}
+
+fn wire(points: &[[f64; 2]]) -> mt::Wire {
+    let vertices: Vec<mt::Vertex> = points.iter().map(|p| mt::builder::vertex(mt::Point3::new(p[0], p[1], 0.0))).collect();
+    let edges: Vec<mt::Edge> = (0..vertices.len()).map(|i| mt::builder::line(&vertices[i], &vertices[(i + 1) % vertices.len()])).collect();
+    mt::Wire::from(edges)
+}
+
+fn body(loops: &[Vec<[f64; 2]>]) -> Body {
+    let wires: Vec<mt::Wire> = loops.iter().map(|l| wire(l)).collect();
+    let face = mt::builder::try_attach_plane(&wires).expect("planar face");
+    crate::surfaces::surface_body(vec![face])
+}
+
+#[test]
+fn a_square_with_a_hole_is_certified() {
+    let b = body(&[square(0., 0., 100., 100.), reversed(square(30., 30., 70., 70.))]);
+    let area = b.certified_planar_area(&|| false).expect("valid region");
+    assert!((area - 8_400.0).abs() < 1e-9, "{area}");
+}
+
+#[test]
+fn disconnected_outlines_are_not_certified() {
+    let b = body(&[square(0., 0., 20., 20.), square(30., 0., 40., 10.)]);
+    assert_eq!(b.certified_planar_area(&|| false), None);
+}
+
+#[test]
+fn an_island_inside_a_hole_is_not_certified() {
+    let b = body(&[square(0., 0., 100., 100.), reversed(square(20., 20., 80., 80.)), square(40., 40., 60., 60.)]);
+    assert_eq!(b.certified_planar_area(&|| false), None);
+}
+
+#[test]
+fn a_same_winding_hole_is_not_certified() {
+    let b = body(&[square(0., 0., 100., 100.), square(20., 20., 80., 80.)]);
+    assert_eq!(b.certified_planar_area(&|| false), None);
+}
+
+#[test]
+fn a_self_intersecting_outline_is_not_certified() {
+    let star = vec![[0.0, 10.0], [-5.878, -8.090], [9.510, 3.090], [-9.510, 3.090], [5.878, -8.090]];
+    let b = body(&[star]);
+    assert_eq!(b.certified_planar_area(&|| false), None);
+}
+
+#[test]
+fn a_hole_crossing_the_outer_boundary_is_not_certified() {
+    let b = body(&[square(0., 0., 100., 100.), reversed(square(90., 40., 110., 60.))]);
+    assert_eq!(b.certified_planar_area(&|| false), None);
+}
+
+#[test]
+fn a_hole_outside_the_outer_boundary_is_not_certified() {
+    let b = body(&[square(0., 0., 100., 100.), reversed(square(120., 0., 130., 10.))]);
+    assert_eq!(b.certified_planar_area(&|| false), None);
+}
+
+#[test]
+fn nested_holes_are_not_certified() {
+    let b = body(&[square(0., 0., 100., 100.), reversed(square(10., 10., 90., 90.)), reversed(square(20., 20., 40., 40.))]);
+    assert_eq!(b.certified_planar_area(&|| false), None);
+}
+
+#[test]
+fn a_closed_box_is_certified() {
+    let b = crate::build::box_solid(Vec3::ZERO, Vec3::new(10., 20., 30.)).expect("box");
+    let area = b.certified_planar_area(&|| false).expect("closed box");
+    assert!((area - 2_200.0).abs() < 1e-9, "{area}");
+}
