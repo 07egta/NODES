@@ -14,6 +14,7 @@
 
 mod brep;
 
+use crate::import::MAX_IMPORT_BYTES;
 use crate::kernel_bridge::BrepValue;
 use crate::model::{Mesh, Tree, Value};
 use crate::persistence;
@@ -31,6 +32,36 @@ use std::sync::Arc;
 
 /// Rhino's native mesh count bound (`1 << 24`).
 const MAX_RHINO_MESH_COUNT: usize = 1 << 24;
+
+/// The Rhino importer's entity ceiling (`src/import/rhino.rs`). The import-side
+/// refactor is owned by #800, so this export-side copy is deliberate.
+const MAX_IMPORT_ENTITIES: u64 = 1_000_000;
+
+/// One export accepts at most this many supported B-rep bodies.
+///
+/// The Rhino codec walks the whole model arena set once per body when it scopes
+/// each Brep. This body ceiling, together with [`MAX_SCENE_SCAN_WORK`], keeps
+/// that repeated scan bounded without rejecting ordinary mixed scenes.
+const MAX_SCENE_BREPS: usize = 1_024;
+
+/// Upper bound on `breps_written * model.entity_count()` for one export.
+///
+/// The codec's per-body scans are linear in the whole model, so this is the
+/// dominant repeated-scan cost. Eight million entity visits is a small fraction
+/// of a second of bounded work and still permits a 1,000,000-entity scene with
+/// up to eight bodies.
+const MAX_SCENE_SCAN_WORK: u64 = 8_000_000;
+
+/// One export accepts at most this many standalone mesh objects.
+const MAX_SCENE_MESHES: usize = 4_096;
+
+/// Upper bound on the sum of mesh vertices and triangles, in one archive.
+///
+/// Each component costs at most 24 archive bytes (an f64 vertex; an index is
+/// smaller), so this also keeps a mesh-only archive well below the 64 MiB
+/// reimport ceiling before the exact encoded-size check runs.
+const MAX_SCENE_MESH_COMPONENTS: u64 = 2_000_000;
+
 const TARGET: &str = "rhino:archive-70";
 const NO_MESHES: &str =
     "3DM: 書き出せるメッシュがありません。B-rep の 3DM 書き出しは平面 B-rep のみ対応です。";
@@ -51,6 +82,134 @@ impl Export3dmSummary {
     pub fn total_written(&self) -> usize {
         self.meshes_written + self.breps_written
     }
+}
+
+/// Aggregate limits for one scene export, kept separate so boundary tests can
+/// inject small values without constructing enormous fixtures.
+#[derive(Clone, Copy, Debug)]
+struct SceneBudget {
+    max_breps: usize,
+    max_entities: u64,
+    max_scan_work: u64,
+    max_meshes: usize,
+    max_mesh_components: u64,
+    max_bytes: u64,
+}
+
+impl Default for SceneBudget {
+    fn default() -> Self {
+        Self {
+            max_breps: MAX_SCENE_BREPS,
+            max_entities: MAX_IMPORT_ENTITIES,
+            max_scan_work: MAX_SCENE_SCAN_WORK,
+            max_meshes: MAX_SCENE_MESHES,
+            max_mesh_components: MAX_SCENE_MESH_COMPONENTS,
+            max_bytes: MAX_IMPORT_BYTES,
+        }
+    }
+}
+
+fn budget_error(error: String, warnings: &[String]) -> String {
+    let mut error = error;
+    if !warnings.is_empty() {
+        error.push(' ');
+        error.push_str(&warnings.join(" "));
+    }
+    error
+}
+
+/// Refuses an aggregate scene before the Rhino codec walks every arena once per
+/// B-rep. Unsupported B-reps already contributed their warnings; they are kept
+/// on the error so the caller still sees why a valid-looking body was skipped.
+fn check_scene_budget(
+    ir: &CadIr,
+    summary: &Export3dmSummary,
+    budget: SceneBudget,
+) -> Result<(), String> {
+    if summary.breps_written > budget.max_breps {
+        return Err(budget_error(
+            format!(
+                "3DM: 書き出す B-rep が多すぎます（{} 体、上限 {} 体）。B-rep を減らしてください。",
+                summary.breps_written, budget.max_breps
+            ),
+            &summary.warnings,
+        ));
+    }
+    let mesh_count = ir.model.tessellations.len();
+    if mesh_count > budget.max_meshes {
+        return Err(budget_error(
+            format!(
+                "3DM: 書き出すメッシュが多すぎます（{mesh_count} 件、上限 {} 件）。メッシュを減らしてください。",
+                budget.max_meshes
+            ),
+            &summary.warnings,
+        ));
+    }
+    let components = ir.model.tessellations.iter().fold(0_u64, |total, mesh| {
+        total
+            .saturating_add(u64::try_from(mesh.vertex_count()).unwrap_or(u64::MAX))
+            .saturating_add(u64::try_from(mesh.triangle_count()).unwrap_or(u64::MAX))
+    });
+    if components > budget.max_mesh_components {
+        return Err(budget_error(
+            format!(
+                "3DM: メッシュの頂点と三角形が多すぎます（{components} 個、上限 {} 個）。メッシュを軽くしてください。",
+                budget.max_mesh_components
+            ),
+            &summary.warnings,
+        ));
+    }
+    let mesh_bytes = components.saturating_mul(24);
+    if mesh_bytes > budget.max_bytes {
+        return Err(budget_error(
+            format!(
+                "3DM: メッシュのデータが大きすぎます（推定 {mesh_bytes} バイト、上限 {} バイト）。保存しません。",
+                budget.max_bytes
+            ),
+            &summary.warnings,
+        ));
+    }
+    let entities = u64::try_from(ir.model.entity_count()).unwrap_or(u64::MAX);
+    if entities > budget.max_entities {
+        return Err(budget_error(
+            format!(
+                "3DM: 書き出す形状が多すぎます（{entities} 要素、上限 {} 要素）。形状を減らしてください。",
+                budget.max_entities
+            ),
+            &summary.warnings,
+        ));
+    }
+    let work = u64::try_from(summary.breps_written)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(entities);
+    if work > budget.max_scan_work {
+        return Err(budget_error(
+            format!(
+                "3DM: B-rep の数と形状が多すぎます（B-rep {} 体 × {entities} 要素 = {work}、上限 {}）。B-rep か形状を減らしてください。",
+                summary.breps_written, budget.max_scan_work
+            ),
+            &summary.warnings,
+        ));
+    }
+    Ok(())
+}
+
+fn check_encoded_size(
+    bytes: usize,
+    warnings: &[String],
+    budget: SceneBudget,
+) -> Result<(), String> {
+    let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+    if bytes > budget.max_bytes {
+        return Err(budget_error(
+            format!(
+                "3DM: 書き出したファイルが大きすぎます（{bytes} バイト、上限 {} バイト）。保存しません。",
+                budget.max_bytes
+            ),
+            warnings,
+        ));
+    }
+    Ok(())
 }
 
 /// Collects only `Value::Mesh` items from every branch of `trees`.
@@ -102,9 +261,22 @@ pub fn encode_meshes(meshes: &[Mesh]) -> Result<(Vec<u8>, Vec<String>), String> 
 /// shell) is written in source order; other B-rep values, including curved/NURBS bodies and
 /// bodies with several shells, are skipped and reported in [`Export3dmSummary::warnings`].
 /// A B-rep is never replaced with its preview mesh.
+///
+/// Before encoding, the aggregate scene is checked against the Rhino importer's entity ceiling
+/// and a bounded per-body scan budget. The finished byte stream is also checked against the
+/// importer's 64 MiB file ceiling. A scene that exceeds any limit is refused with a Japanese
+/// error and no partial file is produced; supported bodies are never silently omitted.
 pub fn encode_scene(
     meshes: &[Mesh],
     breps: &[Arc<BrepValue>],
+) -> Result<(Vec<u8>, Export3dmSummary), String> {
+    encode_scene_with_budget(meshes, breps, SceneBudget::default())
+}
+
+fn encode_scene_with_budget(
+    meshes: &[Mesh],
+    breps: &[Arc<BrepValue>],
+    budget: SceneBudget,
 ) -> Result<(Vec<u8>, Export3dmSummary), String> {
     let mut ir = new_ir()?;
     let mut summary = Export3dmSummary::default();
@@ -136,7 +308,10 @@ pub fn encode_scene(
         }
         return Err(error);
     }
-    Ok((finish(ir)?, summary))
+    check_scene_budget(&ir, &summary, budget)?;
+    let bytes = finish(ir)?;
+    check_encoded_size(bytes.len(), &summary.warnings, budget)?;
+    Ok((bytes, summary))
 }
 
 /// Writes `meshes` to `path` atomically and returns the file size in bytes.
@@ -151,14 +326,23 @@ pub fn write_meshes(path: &Path, meshes: &[Mesh]) -> Result<u64, String> {
 
 /// Writes meshes and planar B-rep bodies to `path` atomically.
 ///
-/// Returns the file size in bytes and what was written or skipped. Encoding happens before
-/// staging, so a rejected scene leaves no partial file.
+/// Returns the file size in bytes and what was written or skipped. Encoding and all aggregate
+/// budget checks happen before staging, so a rejected scene leaves no partial file.
 pub fn write_scene(
     path: &Path,
     meshes: &[Mesh],
     breps: &[Arc<BrepValue>],
 ) -> Result<(u64, Export3dmSummary), String> {
-    let (bytes, summary) = encode_scene(meshes, breps)?;
+    write_scene_with_budget(path, meshes, breps, SceneBudget::default())
+}
+
+fn write_scene_with_budget(
+    path: &Path,
+    meshes: &[Mesh],
+    breps: &[Arc<BrepValue>],
+    budget: SceneBudget,
+) -> Result<(u64, Export3dmSummary), String> {
+    let (bytes, summary) = encode_scene_with_budget(meshes, breps, budget)?;
     persistence::atomic_write(path, |file| file.write_all(&bytes))?;
     let size = u64::try_from(bytes.len())
         .map_err(|_| "3DM: ファイルの大きさを表せませんでした。".to_string())?;
@@ -529,6 +713,138 @@ mod tests {
         let first = encode_scene(&[], &[box_brep(), sheet_brep()]).expect("first encode");
         let second = encode_scene(&[], &[box_brep(), sheet_brep()]).expect("second encode");
         assert_eq!(first.0, second.0);
+    }
+
+    #[test]
+    fn aggregate_scene_budget_refuses_small_injected_caps_before_encoding() {
+        let body = box_brep();
+        let error = encode_scene_with_budget(
+            &[],
+            std::slice::from_ref(&body),
+            SceneBudget {
+                max_breps: 0,
+                ..SceneBudget::default()
+            },
+        )
+        .expect_err("body cap refuses");
+        assert!(error.contains("B-rep が多すぎます"));
+        assert!(error.contains("上限 0 体"));
+
+        let error = encode_scene_with_budget(
+            &[cube()],
+            &[],
+            SceneBudget {
+                max_meshes: 0,
+                ..SceneBudget::default()
+            },
+        )
+        .expect_err("mesh cap refuses");
+        assert!(error.contains("メッシュが多すぎます"));
+
+        let error = encode_scene_with_budget(
+            &[cube()],
+            &[],
+            SceneBudget {
+                max_mesh_components: 19,
+                ..SceneBudget::default()
+            },
+        )
+        .expect_err("mesh component cap refuses");
+        assert!(error.contains("頂点と三角形が多すぎます"));
+
+        let error = encode_scene_with_budget(
+            &[],
+            std::slice::from_ref(&body),
+            SceneBudget {
+                max_entities: 1,
+                ..SceneBudget::default()
+            },
+        )
+        .expect_err("entity cap refuses");
+        assert!(error.contains("形状が多すぎます"));
+
+        let error = encode_scene_with_budget(
+            &[],
+            std::slice::from_ref(&body),
+            SceneBudget {
+                max_scan_work: 1,
+                ..SceneBudget::default()
+            },
+        )
+        .expect_err("scan work cap refuses");
+        assert!(error.contains("B-rep の数と形状が多すぎます"));
+
+        let error = encode_scene_with_budget(
+            &[],
+            std::slice::from_ref(&body),
+            SceneBudget {
+                max_bytes: 1,
+                ..SceneBudget::default()
+            },
+        )
+        .expect_err("finished byte cap refuses");
+        assert!(error.contains("書き出したファイルが大きすぎます"));
+    }
+
+    #[test]
+    fn aggregate_budget_error_keeps_unsupported_body_warnings() {
+        let curved = solidcraft_kernel::cylinder(
+            solidcraft_geom::Vec3::ZERO,
+            solidcraft_geom::Vec3::Z,
+            5.0,
+            20.0,
+        )
+        .expect("cylinder");
+        let curved = Arc::new(BrepValue::new(curved, &|| false).expect("B-rep"));
+        let error = encode_scene_with_budget(
+            &[],
+            &[box_brep(), curved],
+            SceneBudget {
+                max_breps: 0,
+                ..SceneBudget::default()
+            },
+        )
+        .expect_err("body cap refuses");
+        assert!(error.contains("B-rep が多すぎます"));
+        assert!(error.contains("B-rep 2"));
+        assert!(error.contains("曲面"));
+    }
+
+    #[test]
+    fn a_rejected_aggregate_budget_leaves_no_partial_file() {
+        let directory = TempDir::new();
+        let path = directory.file("budget.3dm");
+        let error = write_scene_with_budget(
+            &path,
+            &[],
+            &[box_brep()],
+            SceneBudget {
+                max_entities: 1,
+                ..SceneBudget::default()
+            },
+        )
+        .expect_err("entity cap refuses");
+        assert!(error.contains("形状が多すぎます"));
+        assert!(!path.exists(), "a budget rejection must not create a file");
+    }
+
+    #[test]
+    fn repeated_identical_planar_breps_export_as_separate_bodies() {
+        let breps = (0..32).map(|_| box_brep()).collect::<Vec<_>>();
+        let (bytes, summary) = encode_scene(&[], &breps).expect("repeated boxes encode");
+        assert_eq!(summary.breps_written, 32);
+        assert_eq!(summary.breps_skipped, 0);
+        assert!(summary.warnings.is_empty());
+
+        let imported = parse_3dm_breps(&bytes, &|| false).expect("repeated boxes import");
+        assert_eq!(imported.len(), 32);
+        for brep in &imported {
+            assert!(brep.is_closed());
+            assert_eq!(brep.face_count(), 6);
+            assert_eq!(brep.edge_count(), 12);
+            let volume = brep.volume().expect("closed box volume");
+            assert!((volume - 6000.0).abs() < 1.0e-6, "volume {volume}");
+        }
     }
 
     #[test]
