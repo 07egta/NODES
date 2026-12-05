@@ -874,3 +874,8 @@
 
 - [体積計算 #816](https://github.com/07egta/NODES/pull/816) の[最新main `34765ef`](https://github.com/07egta/NODES/actions/runs/47504702218/artifacts/15926492218) と[候補 `ea8fa74`](https://github.com/07egta/NODES/actions/runs/47505502516/artifacts/15927087125) を再測定。離れた円柱の体積ノードの中央値126.6 ms → 4.9 ms、グラフ全体305.1 ms → 58.9 ms。重心・診断を含む例は330.3 ms → 194.8 ms。4条件で保存して開き直した後も形状と数値が一致した。体積や重心のノードも含む接触グラフでは、48組の追加比較で合体ノードの時間が候補で中央値約8.2 ms長かった。一方、同じ形を合体までの4ノードだけにした追加比較（各48組・順序反転と同一版対照あり）では、差は中央値−0.4 msと+0.7 msで、明確な遅れは再現しなかった。合体自体の高速化ではなく、グラフごとの測定差の原因は未特定。Linux 2,044件成功、失敗0・無視23。Windows検証中。
 - [複数面シェル #818](https://github.com/07egta/NODES/pull/818) の前候補はLinux 2,041件・Windows 2,037件成功。[Windows試用版](https://github.com/07egta/NODES/actions/runs/47502191778/artifacts/15927193082) のSHA-256、ビルドコミット、1,026ファイルのCRC、x64実行形式を照合。旧Linux配布版の追加比較では、0.033 mmで内側の小さな面取りが残り、0.035 / 0.045 mmでは内側だけが消え、0.055 mmでは開口が残らないと表示された。新mainに組み直した[候補CI](https://github.com/07egta/NODES/actions/runs/47507171381) は実行中。まだ未統合・実機未検証。
+
+### 19:24 時点の検証（12/5 JST）
+
+- [main `34765ef`](https://github.com/07egta/NODES/commit/34765ef333a753422239fc451b984698d3bb859e) の [Check](https://github.com/07egta/NODES/actions/runs/47504702218) が完了。Linux 2,042件・Windows 2,038件成功、失敗0、無視は両OSとも23件。[Windows x64 試用版](https://github.com/07egta/NODES/actions/runs/47504702218/artifacts/15926824493) はSHA-256、ビルドコミット、1,026ファイルのCRCと両実行ファイルのx64形式を照合した。Windows実機のGUI・IMEは未検証。
+- [複数面シェル #818](https://github.com/07egta/NODES/pull/818) は現mainと合わせた [Linux候補 `bba3f01`](https://github.com/07egta/NODES/actions/runs/47507171381/artifacts/15927423458) のCIで2,043件成功・失敗0・無視23。配布版で原点付近と遠い正負の座標、開ける面IDの2順序を比較。以前失敗した4条件を含む6条件で閉じた18面の立体を得て、保存・再読込後も形状と体積が一致。厚みを振った24条件でも、面取りが残る場合・内側だけ消える場合・開口がなくなるため拒否する場合を区別できた。Windowsと統合はまだ。
