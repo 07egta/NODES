@@ -19,8 +19,10 @@ crates.io への再公開、バージョン更新は行わない。
 - 同梱先: `vendor/cadmpeg-codec-rhino`
 - 接続: workspace `Cargo.toml` の `[patch.crates-io]`
 
-`cadmpeg-core` / `cadmpeg-ir` / `cadmpeg-container` は引き続き crates.io の
-`=0.6.12` を使う。名前、バージョン、依存バージョンは変えない。
+`cadmpeg-core` / `cadmpeg-ir` は manifest で `=0.6.12` に固定し、
+`cadmpeg-container` は `cadmpeg-codec-rhino` の caret 要件 `0.6.12` を
+Cargo.lock が 0.6.12 に固定している。名前、バージョン、依存バージョンは
+変えない。
 
 ## 上流に LICENSE が無い場合の扱い
 
@@ -44,27 +46,42 @@ src/writer/model.rs
 src/writer/tests/planar.rs
 ```
 
-内容（canonical LF）の SHA-256:
+内容（canonical LF）の SHA-256（Apache-2.0 §4(b) の変更告知を含む）:
 
 ```text
-src/container.rs             250cf111fcd140470fc51e4d20602f2f0fd5632c776c595994f6b7448259c178
-src/writer.rs                b29ef64cbcc919c0d27d15c38c487512669b8e6361ff6ffc70dc9f9d0de4ddaf
-src/writer/model.rs          4d63b1ef7a5a95c93d7122056b948918bdd159072b81178f9535c58c6c215253
-src/writer/tests/planar.rs   b2841c0ed54a37080f8f95b08609f7f51c4f8acd6753e504bc9b0599c2824dda
+src/container.rs             97e4cf99236b1c9a70614d1c0e5747ac404abe8ca59eb346400c6c28d3b379c0
+src/writer.rs                d781b7e5fc77d622b49dd70e300d48ced4de2d8b7de27ce83666c00de2848083
+src/writer/model.rs          6dfce7bb50458013bab612923d44a6c3e783ca45321b37a84c05fa1cc30aa6d8
+src/writer/tests/planar.rs   a67c90513ffd4f0bdda43b07c09043f499aa7dba77c52d11527d164709875f8f
 ```
+
+`vendor/cadmpeg-codec-rhino` は公開 0.6.12 パッケージの nested `Cargo.lock`
+(SHA-256 `d26fb8b637d8b9c23b39deaf4e4f0c1ba3891bcbdd02a316b4e70b02e304c935`)
+と `.cargo-ok` も保持し、上記4ファイル以外は公開パッケージと同一です。
 
 - `src/container.rs`: archive 90 の V9 専用テーブル `0x10000027`
   (`SECTION_STYLE`), `0x10000028` (`MARKUP`), `0x10000029`
-  (`PAGEVIEW_GROUP`) を table rank に登録する。archive 80 以下では拒否し、
-  archive 90 でも中身が空で end-of-table marker で終わる場合だけ受け入れる。
+  (`PAGEVIEW_GROUP`) を table rank に登録する。受け入れるのは
+  `ArchiveVersion::V9` (archive 90) だけで、archive 80 以下および
+  archive 100 などの後続 archive では拒否する。archive 90 でも中身が空で
+  end-of-table marker で終わる場合だけ受け入れる。
 - `src/writer.rs`, `src/writer/model.rs`: 平面 NURBS 面の軸平行 trim
   pcurve に `ON_Surface::ISO` の値（West/East/South/North/X/Y）を書く。
-- `src/writer/tests/planar.rs`: 上記 ISO 値の単体テスト。
+  境界判定は U/V それぞれの軸 span に対する許容差で行い、短い軸の判定を
+  長い軸の span で広げない（openNURBS `IsIsoparametric` と同じ考え方）。
+- `src/writer/tests/planar.rs`: 等span・不等span（U=[0,1], V=[0,1e9]）の
+  ISO 値の単体テスト。
 
 これらは既に分離 scratch でビルド・デコード・負例・strict を確認した
 combined patch の内容と一致する。scratch の元ファイルは
 `%LOCALAPPDATA%\Temp\opencode\rhino9-combined-trial-20261206` にあり、
 本リポジトリには含めない。
+
+## 適用範囲（今回のパッチで変えないもの）
+
+- tag table `0x1000002A` は引き続き未知テーブルとして拒否する。
+- 生成された平面 pcurve（明示 pcurve を持たない coedge）の ISO は 0 のまま。
+  この修正は #854 が使う明示 pcurve の trim に適用される。
 
 ## 依存監査上の制約（ポリシー変更はしない）
 

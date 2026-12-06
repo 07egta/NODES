@@ -175,6 +175,21 @@ fn archive80_rejects_a_v9_table() {
 }
 
 #[test]
+fn archive100_rejects_a_v9_table() {
+    let bytes = archive(
+        100,
+        &[
+            empty_table(PROPERTIES),
+            empty_table(SETTINGS),
+            empty_table(SECTION_STYLE),
+            empty_table(OBJECTS),
+        ],
+    );
+    let error = decode_error(&bytes);
+    assert!(error.contains("not valid in archive 100"), "{error}");
+}
+
+#[test]
 fn unknown_table_and_wrong_order_are_rejected() {
     let unknown = archive(
         90,
@@ -231,18 +246,33 @@ fn ordinary_archive70_and_archive80_are_unchanged() {
 
 #[test]
 fn written_trim_array_carries_native_iso_values() {
-    let ir = planar_nurbs_hole_fixture();
+    let isos = encode_trim_isos(&planar_nurbs_hole_fixture());
+    assert_eq!(isos, vec![4, 5, 6, 3, 1, 2, 1, 2]);
+}
+
+#[test]
+fn unequal_span_surface_exact_east_boundary_is_east() {
+    let isos = encode_trim_isos(&unequal_span_planar_nurbs_hole_fixture());
+    assert_eq!(isos[1], 5, "U=1 outer edge must be East; got {isos:?}");
+}
+
+#[test]
+fn unequal_span_surface_interior_u_line_is_x() {
+    let isos = encode_trim_isos(&unequal_span_planar_nurbs_hole_fixture());
+    assert_eq!(isos[4], 1, "U=0.25 hole edge must be X; got {isos:?}");
+    assert_eq!(isos[6], 1, "U=0.75 hole edge must be X; got {isos:?}");
+}
+
+fn encode_trim_isos(ir: &cadmpeg_ir::document::CadIr) -> Vec<i32> {
     let mut bytes = Vec::new();
     RhinoCodec
         .plan(
-            EncodeInput::new(&ir, None),
+            EncodeInput::new(ir, None),
             TargetRequest::Explicit(RhinoArchiveVersion::V7.descriptor().id.as_str()),
         )
         .and_then(|plan| plan.write_to(&mut bytes))
         .expect("the planar NURBS sheet encodes");
-
-    let isos = written_trim_isos(&bytes).expect("the Brep trim array is present");
-    assert_eq!(isos, vec![4, 5, 6, 3, 1, 2, 1, 2]);
+    written_trim_isos(&bytes).expect("the Brep trim array is present")
 }
 
 /// Reads the ISO field of every trim from the first complete Brep payload in a
@@ -306,8 +336,6 @@ fn written_trim_isos(bytes: &[u8]) -> Option<Vec<i32>> {
 }
 
 fn planar_nurbs_hole_fixture() -> cadmpeg_ir::document::CadIr {
-    use cadmpeg_ir::geometry::nurbs::{NurbsSurface, NurbsSurfaceAxis, NurbsSurfaceLanes};
-    use cadmpeg_ir::geometry::{SolvedSurfaceGeometry, SurfaceGeometry};
     use cadmpeg_ir::math::Point3;
 
     let mut ir = polygon_sheet(&[
@@ -326,23 +354,65 @@ fn planar_nurbs_hole_fixture() -> cadmpeg_ir::document::CadIr {
         ],
     );
     make_planar_nurbs_trimmed_face(&mut ir);
+    set_planar_nurbs_surface(&mut ir, [0.0, 20.0], [0.0, 20.0]);
+    ir.finalize();
+    ir
+}
+
+fn unequal_span_planar_nurbs_hole_fixture() -> cadmpeg_ir::document::CadIr {
+    use cadmpeg_ir::math::Point3;
+
+    let mut ir = polygon_sheet(&[
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1.0, 0.0, 0.0),
+        Point3::new(1.0, 1.0e9, 0.0),
+        Point3::new(0.0, 1.0e9, 0.0),
+    ]);
+    add_polygon_hole(
+        &mut ir,
+        &[
+            Point3::new(0.25, 2.0e8, 0.0),
+            Point3::new(0.25, 8.0e8, 0.0),
+            Point3::new(0.75, 8.0e8, 0.0),
+            Point3::new(0.75, 2.0e8, 0.0),
+        ],
+    );
+    make_planar_nurbs_trimmed_face(&mut ir);
+    set_planar_nurbs_surface(&mut ir, [0.0, 1.0], [0.0, 1.0e9]);
+    ir.finalize();
+    ir
+}
+
+fn set_planar_nurbs_surface(
+    ir: &mut cadmpeg_ir::document::CadIr,
+    [u_min, u_max]: [f64; 2],
+    [v_min, v_max]: [f64; 2],
+) {
+    use cadmpeg_ir::geometry::nurbs::{NurbsSurface, NurbsSurfaceAxis, NurbsSurfaceLanes};
+    use cadmpeg_ir::geometry::{SolvedSurfaceGeometry, SurfaceGeometry};
+    use cadmpeg_ir::math::Point3;
+
     ir.model.surfaces[0].geometry = SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(
         NurbsSurface::from_lanes(
-            NurbsSurfaceAxis::new(1, vec![0.0, 0.0, 20.0, 20.0], false),
-            NurbsSurfaceAxis::new(1, vec![0.0, 0.0, 20.0, 20.0], false),
+            NurbsSurfaceAxis::new(1, vec![u_min, u_min, u_max, u_max], false),
+            NurbsSurfaceAxis::new(1, vec![v_min, v_min, v_max, v_max], false),
             NurbsSurfaceLanes::new(
                 vec![
-                    vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 20.0, 0.0)],
-                    vec![Point3::new(20.0, 0.0, 0.0), Point3::new(20.0, 20.0, 0.0)],
+                    vec![
+                        Point3::new(u_min, v_min, 0.0),
+                        Point3::new(u_min, v_max, 0.0),
+                    ],
+                    vec![
+                        Point3::new(u_max, v_min, 0.0),
+                        Point3::new(u_max, v_max, 0.0),
+                    ],
                 ],
                 None,
             ),
             false,
         )
-        .expect("planar 20 x 20 patch"),
+        .expect("planar patch"),
     ));
-    ir.finalize();
-    ir
 }
 
 fn polygon_sheet(points: &[cadmpeg_ir::math::Point3]) -> cadmpeg_ir::document::CadIr {
