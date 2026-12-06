@@ -1164,14 +1164,14 @@ mod reparameterize_tests {
 
     #[test]
     fn reparameterize_accepts_exact_non_power_of_two_rational_windows() {
-        let points = (0..8)
-            .map(|i| [i as f64, (i % 3) as f64, 0.])
-            .collect();
+        let points = (0..8).map(|i| [i as f64, (i % 3) as f64, 0.]).collect();
         let basis = NurbsCurve::new(
             2,
             points,
             vec![1., 0.75, 0.5, 0.875, 1., 1., 0.5, 1.],
-            vec![100., 100., 100., 103., 104.5, 106., 107.5, 109., 112., 112., 112.],
+            vec![
+                100., 100., 100., 103., 104.5, 106., 107.5, 109., 112., 112., 112.,
+            ],
         )
         .unwrap();
         for (source, exposed) in [([103., 109.], [0., 1.]), ([109., 103.], [1., 0.])] {

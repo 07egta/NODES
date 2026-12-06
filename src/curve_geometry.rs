@@ -2191,7 +2191,6 @@ fn accepted_short_clock_uses_scalar_certificate_but_honors_optional_cancellation
     );
 }
 
-
 #[cfg(test)]
 mod exact_reparam_divisor_tests {
     use super::ExactReparamDivisor;
