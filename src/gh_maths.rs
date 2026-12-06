@@ -551,10 +551,11 @@ fn right_triangle(v: [f64; 5]) -> Result<Vec<f64>, String> {
 fn angle_from_sides(opposite: f64, s1: f64, s2: f64) -> f64 {
     let scale = opposite.max(s1).max(s2);
     let (a, b, c) = (opposite / scale, s1 / scale, s2 / scale);
-    let difference = (b - c).abs();
-    let remaining = (b.max(c) - a) + b.min(c);
-    let numerator = (a - difference).max(0.).sqrt() * (a + difference).sqrt();
-    let denominator = (a + b + c).sqrt() * remaining.max(0.).sqrt();
+    // Form each triangle-inequality gap with the larger addend first.
+    // Otherwise, a small side can disappear when two large sides coincide.
+    let gap = |x: f64, y: f64, z: f64| ((x.max(y) - z) + x.min(y)).max(0.);
+    let numerator = gap(a, b, c).sqrt() * gap(a, c, b).sqrt();
+    let denominator = (a + b + c).sqrt() * gap(b, c, a).sqrt();
     2. * numerator.atan2(denominator)
 }
 
@@ -1209,6 +1210,9 @@ mod tests {
         let normalized = got[3] / hypotenuse;
         let expected = ((hypotenuse - leg) / hypotenuse * (1. + leg / hypotenuse)).sqrt();
         assert!((normalized / expected - 1.).abs() < 1e-12);
+        let skinny = item(K::MathTriangle, &[0., 0., 0., 1e-20, 1., 1.]).unwrap();
+        assert!((skinny[0].to_radians() / 1e-20 - 1.).abs() < 1e-12);
+        close(&skinny[1..3], &[90., 90.]);
         assert!(item(K::MathTriangle, &[0., 0., 0., 1e200, 1e200, 2e200]).is_err());
     }
 
