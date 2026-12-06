@@ -1,5 +1,5 @@
 // Modified by NODES on 2026-12-06 for temporary Rhino 9 compatibility:
-// classify trim ISO values with openNURBS axis neighborhoods and adjacent-span tolerance.
+// classify trim ISO values with openNURBS axis neighborhoods and active-domain adjacent-span tolerance.
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -254,8 +254,8 @@ impl<'a> WritableFaceSurface<'a> {
     }
 
     /// The spans `ON_NurbsSurface::GetParameterTolerance` uses at each axis
-    /// boundary. A NURBS carrier uses its first and last non-degenerate knot
-    /// spans; other carriers keep the full domain.
+    /// boundary. A NURBS carrier uses the knot span adjacent to each active
+    /// domain boundary; other carriers keep the full domain.
     pub(super) fn boundary_tolerance_domains(
         self,
     ) -> Option<((f64, f64), (f64, f64), (f64, f64), (f64, f64))> {
@@ -268,10 +268,10 @@ impl<'a> WritableFaceSurface<'a> {
                 (v_min, v_max),
             )),
             Self::Nurbs { surface, .. } => Some((
-                first_non_degenerate_span(surface.u_knots())?,
-                last_non_degenerate_span(surface.u_knots())?,
-                first_non_degenerate_span(surface.v_knots())?,
-                last_non_degenerate_span(surface.v_knots())?,
+                first_active_span(surface.u_knots(), u_min, u_max)?,
+                last_active_span(surface.u_knots(), u_min, u_max)?,
+                first_active_span(surface.v_knots(), v_min, v_max)?,
+                last_active_span(surface.v_knots(), v_min, v_max)?,
             )),
         }
     }
@@ -966,17 +966,29 @@ impl<'a> WritableModel<'a> {
     }
 }
 
-fn first_non_degenerate_span(knots: &[f64]) -> Option<(f64, f64)> {
+fn first_active_span(
+    knots: &[f64],
+    domain_min: f64,
+    domain_max: f64,
+) -> Option<(f64, f64)> {
     knots
-        .windows(2)
-        .find_map(|pair| (pair[1] > pair[0]).then_some((pair[0], pair[1])))
+        .iter()
+        .copied()
+        .find(|&knot| knot > domain_min && knot <= domain_max)
+        .map(|next| (domain_min, next))
 }
 
-fn last_non_degenerate_span(knots: &[f64]) -> Option<(f64, f64)> {
+fn last_active_span(
+    knots: &[f64],
+    domain_min: f64,
+    domain_max: f64,
+) -> Option<(f64, f64)> {
     knots
-        .windows(2)
+        .iter()
         .rev()
-        .find_map(|pair| (pair[1] > pair[0]).then_some((pair[0], pair[1])))
+        .copied()
+        .find(|&knot| knot < domain_max && knot >= domain_min)
+        .map(|previous| (previous, domain_max))
 }
 
 /// openNURBS `ON_GetParameterTolerance` for one axis domain and parameter.
@@ -1047,8 +1059,9 @@ fn trim_iso(surface: WritableFaceSurface<'_>, pcurve: Option<&WritablePcurve<'_>
     };
     // openNURBS requires increasing domains and derives disjoint boundary
     // neighborhoods from each full axis span (span/32). The tolerance at a
-    // boundary is ON_GetParameterTolerance over the adjacent non-degenerate
-    // knot span for a NURBS carrier; other carriers keep the full domain.
+    // boundary is ON_GetParameterTolerance over the knot span adjacent to the
+    // active domain boundary for a NURBS carrier; other carriers keep the full
+    // domain.
     if !(u_min < u_max && v_min < v_max) {
         return 0;
     }
