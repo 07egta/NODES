@@ -57,16 +57,18 @@ fn rhino9_header_start(bytes: &[u8]) -> Option<usize> {
 
 /// Returns Rhino 9 guidance only for the proven V9-only-table rejection.
 ///
-/// The codec reports `expected table or EOF at offset N` and exits its scan at
-/// the first unregistered table. `N` is absolute in the bytes handed to the
-/// codec: the scanner starts at `header.start_offset + 32`, so an application
-/// block is already included. Check the error kind and message before doing the
-/// header search, then verify the chunk at `N` is one of the three V9 tables.
+/// The vendored codec either reports `expected table or EOF at offset N` and
+/// exits its scan at the first unregistered table, or names the failure
+/// directly as `V9-only table 0x... must be empty` / `must end with an
+/// end-of-table marker`. `N` is absolute in the bytes handed to the codec: the
+/// scanner starts at `header.start_offset + 32`, so an application block is
+/// already included. Check the error kind and message before doing the header
+/// search, then verify the chunk at `N` is one of the three V9 tables.
 fn rhino9_unsupported_table_guidance(bytes: &[u8], error: &DecodeFailure) -> Option<String> {
     let DecodeFailure::Codec(CodecError::Malformed(message)) = error else {
         return None;
     };
-    if message.starts_with("V9-only table ") && has_nonempty_v9_table_error(message) {
+    if has_named_v9_table_error(message) {
         rhino9_header_start(bytes)?;
         return Some(format!(
             "{RHINO9_NONEMPTY_V9_DATA_GUIDANCE} 詳細: {}",
@@ -91,8 +93,11 @@ fn rhino9_unsupported_table_guidance(bytes: &[u8], error: &DecodeFailure) -> Opt
     ))
 }
 
-/// Recognizes only the two malformed V9-only table failures added by newer codecs.
-fn has_nonempty_v9_table_error(message: &str) -> bool {
+/// Recognizes only the two named V9-only table failures from the vendored codec.
+///
+/// The typecode text is matched exactly so unrelated table errors (wrong order,
+/// unknown tables, or an archive version mismatch) keep the ordinary message.
+fn has_named_v9_table_error(message: &str) -> bool {
     RHINO9_UNSUPPORTED_TABLE_TYPES.iter().any(|typecode| {
         let prefix = format!("V9-only table 0x{typecode:08x} ");
         let Some(detail) = message.strip_prefix(&prefix) else {
@@ -234,15 +239,62 @@ mod tests {
     use super::*;
     use cadmpeg_core::decode::{ResourceDimension, ResourceLimit};
 
-    /// A genuine Rhino start section followed by the unsupported table
-    /// `typecode`. The codec rejects this before any geometry is read.
-    fn archive_with_table(version: u64, typecode: u32) -> Vec<u8> {
+    fn header(version: u64) -> Vec<u8> {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(RHINO_3DM_MAGIC);
         bytes.extend_from_slice(format!("{version:>8}").as_bytes());
+        bytes
+    }
+
+    fn push_chunk(bytes: &mut Vec<u8>, version: u64, typecode: u32, body: &[u8]) {
         bytes.extend_from_slice(&typecode.to_le_bytes());
-        bytes.extend_from_slice(&12i64.to_le_bytes());
-        bytes.extend_from_slice(&[0u8; 12]);
+        if version >= 50 {
+            bytes.extend_from_slice(&(body.len() as i64).to_le_bytes());
+        } else {
+            bytes.extend_from_slice(&(body.len() as i32).to_le_bytes());
+        }
+        bytes.extend_from_slice(body);
+    }
+
+    fn end_of_table(version: u64) -> Vec<u8> {
+        let mut body = 0xffff_ffffu32.to_le_bytes().to_vec();
+        if version >= 50 {
+            body.extend_from_slice(&0i64.to_le_bytes());
+        } else {
+            body.extend_from_slice(&0i32.to_le_bytes());
+        }
+        body
+    }
+
+    /// A genuine Rhino start section followed by one table that contains a
+    /// record. V9-only tables are accepted only when empty in archive 90, so
+    /// the codec rejects this table before any geometry is read.
+    fn archive_with_table(version: u64, typecode: u32) -> Vec<u8> {
+        let mut bytes = header(version);
+        let mut body = Vec::new();
+        push_chunk(&mut body, version, 0x2000_807c, &[0u8; 4]);
+        body.extend_from_slice(&end_of_table(version));
+        push_chunk(&mut bytes, version, typecode, &body);
+        bytes
+    }
+
+    /// A genuine archive with one table whose body is empty, i.e. not even the
+    /// required V9 end-of-table marker.
+    fn archive_with_empty_table_body(version: u64, typecode: u32) -> Vec<u8> {
+        let mut bytes = header(version);
+        push_chunk(&mut bytes, version, typecode, &[]);
+        bytes
+    }
+
+    /// A complete archive-90 document whose V9-only table is properly empty.
+    fn archive90_with_empty_v9_table() -> Vec<u8> {
+        let mut bytes = header(90);
+        push_chunk(&mut bytes, 90, 0x0000_0001, b"comment");
+        push_chunk(&mut bytes, 90, 0x1000_0015, &end_of_table(90));
+        push_chunk(&mut bytes, 90, 0x1000_0027, &end_of_table(90));
+        push_chunk(&mut bytes, 90, 0x1000_0013, &end_of_table(90));
+        let eof_size = (bytes.len() + 20) as u64;
+        push_chunk(&mut bytes, 90, 0x0000_7fff, &eof_size.to_le_bytes());
         bytes
     }
 
@@ -259,15 +311,36 @@ mod tests {
     #[test]
     fn archive90_rejection_gets_rhino9_guidance_and_raw_detail() {
         let error = decode_3dm_archive(&rejected_archive(90))
-            .expect_err("the pinned codec rejects the V9-only table");
+            .expect_err("the codec rejects a nonempty V9-only table");
         assert!(error.contains("Rhino 9"));
-        assert!(error.contains("archive 90"));
-        assert!(error.contains("Rhino 8 互換"));
-        assert!(error.contains("形式の回避策"));
-        assert!(error.contains("そのコピーを読み込んで"));
-        assert!(error.contains("保証するものではありません"));
+        assert!(error.contains("読み取れない V9 データ"));
+        assert!(error.contains("Rhino 8 互換形式"));
+        assert!(error.contains("元ファイルには手を加えず"));
+        assert!(error.contains("別名のコピー"));
         assert!(
-            error.contains("expected table or EOF at offset 32"),
+            error.contains("V9-only table 0x10000027 must be empty; found record 0x2000807c"),
+            "raw codec detail must survive: {error}"
+        );
+    }
+
+    #[test]
+    fn archive90_empty_v9_table_is_accepted() {
+        let decoded = decode_3dm_archive(&archive90_with_empty_v9_table())
+            .expect("an empty V9-only table is valid in archive 90");
+        assert!(decoded.model.tessellations.is_empty());
+    }
+
+    #[test]
+    fn archive90_v9_table_without_end_marker_gets_rhino9_guidance() {
+        let error = decode_3dm_archive(&archive_with_empty_table_body(90, 0x1000_0027))
+            .expect_err("a V9-only table must carry an end-of-table marker");
+        assert!(error.contains("Rhino 9"));
+        assert!(error.contains("読み取れない V9 データ"));
+        assert!(error.contains("Rhino 8 互換形式"));
+        assert!(error.contains("元ファイルには手を加えず"));
+        assert!(error.contains("別名のコピー"));
+        assert!(
+            error.contains("V9-only table 0x10000027 must end with an end-of-table marker"),
             "raw codec detail must survive: {error}"
         );
     }
@@ -279,7 +352,11 @@ mod tests {
                 .expect_err("the synthetic archive is still malformed");
             assert!(error.starts_with("3DM を読み込めませんでした。"));
             assert!(!error.contains("Rhino 9"));
-            assert!(error.contains("expected table or EOF at offset 32"));
+            let detail = format!("V9-only table 0x10000027 is not valid in archive {version}");
+            assert!(
+                error.contains(&detail),
+                "raw codec detail must survive: {error}"
+            );
         }
     }
 
@@ -302,9 +379,21 @@ mod tests {
     #[test]
     fn prefixed_application_block_offset_is_absolute() {
         let error = decode_3dm_archive(&prefixed_archive_with_table(90, 0x1000_0027))
-            .expect_err("the pinned codec rejects the V9-only table");
+            .expect_err("the codec rejects a nonempty V9-only table");
         assert!(error.contains("Rhino 9"));
-        assert!(error.contains("expected table or EOF at offset 48"));
+        assert!(
+            error.contains("found record 0x2000807c at offset 60"),
+            "the record follows the 16-byte prefix, 32-byte header and 12-byte table header: {error}"
+        );
+
+        let unknown = decode_3dm_archive(&prefixed_archive_with_table(90, 0x1000_002b))
+            .expect_err("the codec rejects an unknown table");
+        assert!(unknown.starts_with("3DM を読み込めませんでした。"));
+        assert!(!unknown.contains("Rhino 9"));
+        assert!(
+            unknown.contains("expected table or EOF at offset 48"),
+            "the unknown table starts after the 16-byte prefix and 32-byte header: {unknown}"
+        );
     }
 
     #[test]
@@ -396,18 +485,19 @@ mod tests {
     /// See issue #261 for the archive-90 container diagnosis.
     #[test]
     #[ignore = "requires a local Rhino 9 archive-90 fixture; set NODES_RHINO9_FIXTURE"]
-    fn native_archive90_fixture_gets_rhino9_guidance() {
+    fn native_archive90_fixture_decodes_or_gets_rhino9_guidance() {
         let path = std::env::var("NODES_RHINO9_FIXTURE")
             .expect("set NODES_RHINO9_FIXTURE to a genuine Rhino 9 archive-90 file");
         let bytes = std::fs::read(path).expect("read the local archive-90 fixture");
-        let error = decode_3dm_archive(&bytes)
-            .expect_err("the pinned codec rejects the Rhino 9 native archive");
-        assert!(error.contains("Rhino 9"));
-        assert!(error.contains("archive 90"));
-        assert!(error.contains("Rhino 8 互換"));
-        assert!(
-            error.contains("expected table or EOF at offset"),
-            "raw codec detail must survive: {error}"
-        );
+        assert!(rhino9_header_start(&bytes).is_some(), "expected archive 90");
+        if let Err(error) = decode_3dm_archive(&bytes) {
+            assert!(error.contains("Rhino 9"));
+            assert!(error.contains("Rhino 8 互換"));
+            assert!(
+                error.contains("V9-only table")
+                    || error.contains("expected table or EOF at offset"),
+                "raw codec detail must survive: {error}"
+            );
+        }
     }
 }
