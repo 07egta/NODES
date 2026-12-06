@@ -1796,7 +1796,11 @@ mod arc_inverse_tests {
                 let leaf = &table.leaves[index];
                 let target = length - (leaf.end - leaf.len);
                 let expected_angle = f * std::f64::consts::FRAC_PI_2;
-                let expected = [radius * expected_angle.cos(), radius * expected_angle.sin(), 0.];
+                let expected = [
+                    radius * expected_angle.cos(),
+                    radius * expected_angle.sin(),
+                    0.,
+                ];
                 if let Some(t) = try_arc_inverse(leaf, &curve, target, &|| false).unwrap() {
                     assert!(norm(sub(curve.point(t).unwrap(), expected)) < 1e-7);
                     fast += 1;
@@ -1804,8 +1808,15 @@ mod arc_inverse_tests {
                 let t = table.parameter(&curve, length, &|| false).unwrap();
                 assert!(norm(sub(curve.point(t).unwrap(), expected)) < 1e-7);
             }
-            assert!(fast >= 256, "fast path only accepted {fast} targets for weight clock {k}");
-            assert!(table.parameter(&curve, table.total() * 0.31, &|| true).is_err());
+            assert!(
+                fast >= 256,
+                "fast path only accepted {fast} targets for weight clock {k}"
+            );
+            assert!(
+                table
+                    .parameter(&curve, table.total() * 0.31, &|| true)
+                    .is_err()
+            );
         }
     }
 }
