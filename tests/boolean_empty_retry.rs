@@ -19,13 +19,27 @@ fn empty_cut_witness_rejects_a_surviving_corner_but_not_complete_coverage() {
     let ma = target.tessellate(chord).unwrap();
     let mut mb = round.tessellate(chord).unwrap();
     let (aa, bb) = (ma.bounds(), mb.bounds());
-    for (a, b) in [(aa.min.x, bb.min.x), (aa.min.y, bb.min.y), (aa.min.z, bb.min.z)] {
+    for (a, b) in [
+        (aa.min.x, bb.min.x),
+        (aa.min.y, bb.min.y),
+        (aa.min.z, bb.min.z),
+    ] {
         assert!(a >= b - tol);
     }
-    for (a, b) in [(aa.max.x, bb.max.x), (aa.max.y, bb.max.y), (aa.max.z, bb.max.z)] {
+    for (a, b) in [
+        (aa.max.x, bb.max.x),
+        (aa.max.y, bb.max.y),
+        (aa.max.z, bb.max.z),
+    ] {
         assert!(a <= b + tol);
     }
-    assert!(empty_cut::uncovered_target(&ma, &mb, round.face_count(), tol, 20_000));
+    assert!(empty_cut::uncovered_target(
+        &ma,
+        &mb,
+        round.face_count(),
+        tol,
+        20_000
+    ));
     assert!(!empty_cut::uncovered_target(
         &ma,
         &ma,
@@ -44,5 +58,11 @@ fn empty_cut_witness_rejects_a_surviving_corner_but_not_complete_coverage() {
     // Simulate incomplete face metadata: bounds still contain the target, but the
     // sampled rejection must not trust a tool triangulation with omitted faces.
     mb.tri_face.fill(0);
-    assert!(!empty_cut::uncovered_target(&ma, &mb, round.face_count(), tol, 20_000));
+    assert!(!empty_cut::uncovered_target(
+        &ma,
+        &mb,
+        round.face_count(),
+        tol,
+        20_000
+    ));
 }
