@@ -5,7 +5,7 @@ use crate::graph_api::{self, Edit, Request};
 use crate::model::{InputSpec, NodeId, NodeKind};
 use crate::persistence::{MAX_PROJECT_BYTES, Project};
 use crate::project_diff::{self, Report};
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -23,13 +23,27 @@ pub const PLAN_CONTRACT: &str = "Return only one JSON object with api_version:1 
     reset(node,input), move(node,position), disconnect(to,input), remove(node). \
     Connections use the primary output. Set only declared numeric inputs, not wired inputs. \
     Do not replace a wire, disconnect or remove unless policy.allow_destructive is true. \
-    Do not modify fixed nodes. Preserve unrelated nodes. If unable to satisfy the request, \
+    Do not modify fixed nodes or existing nodes outside policy.editable_existing_ids (null means unrestricted). \
+    Preserve unrelated nodes. If unable to satisfy the request, \
     return an empty edits array. The caller must review the preview before applying.";
 
-#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct PlanPolicy {
     /// Opt-in by the host, not by the model. Also permits replacing an existing wire.
     pub allow_destructive: bool,
+    /// Optional selection restriction; new aliases and read-only sources remain usable.
+    #[serde(serialize_with = "serialize_ids")]
+    pub editable_existing_ids: Option<BTreeSet<NodeId>>,
+}
+
+fn serialize_ids<S: Serializer>(
+    ids: &Option<BTreeSet<NodeId>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    // Decimal strings preserve u64 IDs through JavaScript-based adapters.
+    ids.as_ref()
+        .map(|ids| ids.iter().map(ToString::to_string).collect::<Vec<_>>())
+        .serialize(serializer)
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -94,7 +108,7 @@ struct NodeContext<'a> {
 struct Context<'a> {
     contract: &'static str,
     instruction: &'a str,
-    policy: PlanPolicy,
+    policy: &'a PlanPolicy,
     max_edits: usize,
     catalog: graph_api::Catalog,
     nodes: Vec<NodeContext<'a>>,
@@ -117,7 +131,7 @@ fn validate_base(project: &Project) -> Result<(), PlanError> {
         .map_err(|e| PlanError::new("unsafe_project", e))
 }
 
-fn context(project: &Project, instruction: &str, policy: PlanPolicy) -> Result<String, PlanError> {
+fn context(project: &Project, instruction: &str, policy: &PlanPolicy) -> Result<String, PlanError> {
     if instruction.trim().is_empty() || instruction.len() > MAX_PROMPT_BYTES {
         return Err(PlanError::new("prompt", "empty or oversized instruction"));
     }
@@ -205,7 +219,7 @@ pub fn propose(
 ) -> Result<PreparedPlan, PlanError> {
     validate_base(project)?;
     let baseline = snapshot(project)?;
-    let json = context(project, instruction, policy)?;
+    let json = context(project, instruction, &policy)?;
     // Do not expose arbitrary provider error bodies (potentially credentials).
     let response = provider
         .generate(&json)
@@ -238,7 +252,7 @@ fn prepare_inner(
     if request.edits.len() > MAX_PLAN_EDITS {
         return Err(PlanError::new("limit", "too many AI edits"));
     }
-    preflight(project, &request, policy)?;
+    preflight(project, &request, &policy)?;
     let mut candidate = project.clone();
     // The authoritative native transaction validates aliases, ranges, wiring,
     // cycles, capability restrictions and graph invariants once more.
@@ -354,6 +368,7 @@ fn kind_suggestions(query: &str) -> Vec<String> {
 
 struct Tracked {
     kind: NodeKind,
+    existing_id: Option<NodeId>,
     fixed: bool,
     inputs: BTreeMap<String, String>,
 }
@@ -361,14 +376,26 @@ struct Tracked {
 fn editable<'a>(
     nodes: &'a mut BTreeMap<String, Tracked>,
     name: &str,
+    policy: &PlanPolicy,
 ) -> Result<&'a mut Tracked, PlanError> {
     let node = nodes
         .get_mut(name)
         .ok_or_else(|| PlanError::new("unknown_node", "unknown node reference"))?;
+    check_scope(node, policy)?;
     if node.fixed {
         return Err(PlanError::new("fixed_node", "fixed nodes cannot be edited"));
     }
     Ok(node)
+}
+
+fn check_scope(node: &Tracked, policy: &PlanPolicy) -> Result<(), PlanError> {
+    if let Some(id) = node.existing_id
+        && let Some(allowed) = &policy.editable_existing_ids
+        && !allowed.contains(&id)
+    {
+        return Err(PlanError::new("scope", "existing node is outside the edit selection"));
+    }
+    Ok(())
 }
 
 fn port(kind: NodeKind, key: &str) -> Result<&'static InputSpec, PlanError> {
@@ -411,7 +438,7 @@ fn numeric(node: &Tracked, key: &str, value: Option<f64>) -> Result<(), PlanErro
     Ok(())
 }
 
-fn require_destructive(policy: PlanPolicy) -> Result<(), PlanError> {
+fn require_destructive(policy: &PlanPolicy) -> Result<(), PlanError> {
     if !policy.allow_destructive {
         return Err(PlanError::new(
             "policy",
@@ -423,7 +450,7 @@ fn require_destructive(policy: PlanPolicy) -> Result<(), PlanError> {
 
 /// Lightweight sequential shadow for actionable diagnostics and stricter
 /// AI policy. Does not replace native Graph API validation or evaluation.
-fn preflight(project: &Project, request: &Request, policy: PlanPolicy) -> Result<(), PlanError> {
+fn preflight(project: &Project, request: &Request, policy: &PlanPolicy) -> Result<(), PlanError> {
     let mut nodes: BTreeMap<_, _> = project
         .graph
         .nodes
@@ -433,6 +460,7 @@ fn preflight(project: &Project, request: &Request, policy: PlanPolicy) -> Result
                 n.id.to_string(),
                 Tracked {
                     kind: n.kind,
+                    existing_id: Some(n.id),
                     fixed: n.baked.is_some(),
                     inputs: n
                         .inputs
@@ -463,7 +491,7 @@ fn check_edit(
     allocated: &mut BTreeSet<String>,
     protected: &BTreeSet<String>,
     edit: &Edit,
-    policy: PlanPolicy,
+    policy: &PlanPolicy,
 ) -> Result<(), PlanError> {
     match edit {
         Edit::Add { alias, kind, .. } => {
@@ -480,6 +508,7 @@ fn check_edit(
                 alias.clone(),
                 Tracked {
                     kind: *kind,
+                    existing_id: None,
                     fixed: false,
                     inputs: BTreeMap::new(),
                 },
@@ -492,7 +521,7 @@ fn check_edit(
                 .kind
                 .spec()
                 .output;
-            let target = editable(nodes, to)?;
+            let target = editable(nodes, to, policy)?;
             let p = port(target.kind, input)?;
             if !p.kind.accepts(source) {
                 return Err(
@@ -516,17 +545,17 @@ fn check_edit(
             target.inputs.insert(p.key.into(), from.clone());
         }
         Edit::Set { node, input, value } => {
-            numeric(editable(nodes, node)?, input, Some(*value))?;
+            numeric(editable(nodes, node, policy)?, input, Some(*value))?;
         }
         Edit::Reset { node, input } => {
-            numeric(editable(nodes, node)?, input, None)?;
+            numeric(editable(nodes, node, policy)?, input, None)?;
         }
         Edit::Move { node, .. } => {
-            editable(nodes, node)?;
+            editable(nodes, node, policy)?;
         }
         Edit::Disconnect { to, input } => {
             require_destructive(policy)?;
-            let target = editable(nodes, to)?;
+            let target = editable(nodes, to, policy)?;
             let p = port(target.kind, input)?;
             if target.inputs.remove(p.key).is_none() {
                 return Err(PlanError::new("connection", "input is not connected"));
@@ -534,12 +563,19 @@ fn check_edit(
         }
         Edit::Remove { node } => {
             require_destructive(policy)?;
-            editable(nodes, node)?;
+            editable(nodes, node, policy)?;
             if protected.contains(node) {
                 return Err(PlanError::new(
                     "fixed_node",
                     "removal would change fixed-node history",
                 ));
+            }
+            // Native remove also disconnects downstream consumers; it must not
+            // indirectly mutate an existing node outside the host selection.
+            for target in nodes.values() {
+                if target.inputs.values().any(|source| source == node) {
+                    check_scope(target, policy)?;
+                }
             }
             nodes.remove(node);
             for target in nodes.values_mut() {
