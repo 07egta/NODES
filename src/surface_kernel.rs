@@ -887,9 +887,17 @@ mod linear_uv_chart_tests {
                 [12., 0., 0.],
                 [12., 8., 8.],
             ];
-            let u_patch =
-                NurbsSurface::new(3, 2, 2, 1, k.clone(), linear.clone(), rows.to_vec(), vec![1.; 6])
-                    .unwrap();
+            let u_patch = NurbsSurface::new(
+                3,
+                2,
+                2,
+                1,
+                k.clone(),
+                linear.clone(),
+                rows.to_vec(),
+                vec![1.; 6],
+            )
+            .unwrap();
             let v_patch = NurbsSurface::new(
                 2,
                 3,
