@@ -1084,3 +1084,8 @@
 - [#899](https://github.com/07egta/NODES/pull/899) を `61685b6` に統合。[#878](https://github.com/07egta/NODES/pull/878) の履歴を保持し、重複してマージはしていない。境界を確認できる直線・円弧の平面で面積重心を返す。閉じた形状の重心は体積基準のままで、閉殻なのに表示用メッシュが閉じない場合は面積重心を代用せず拒否する。
 - [同一ソースの事前CI](https://github.com/07egta/NODES/actions/runs/47646428799)で Linux 2,118件・Windows 2,114件合格、失敗0件・無視24件。[事前Windows配布物](https://github.com/07egta/NODES/actions/runs/47646428799/artifacts/15989185004)は SHA-256、1,026ファイルの整合性、ビルドコミットと両実行ファイルのx64形式を独立に照合。
 - 外部ファイルのない編集用サンプルで、12×8 mm の開いた面の面積96 mm²・重心 (20, 0, 0) mm と箱の体積240 mm³・重心 (0, 0, 5) mm が保存・再読込で同じことを、候補の公式Linux版で確認。[統合後Check](https://github.com/07egta/NODES/actions/runs/47652557869)は開始済み。曲面一般とWindows実機GUIは未検証。
+
+### 2026-12-06 22:53 JST: 面積重心修正の統合後検証
+
+- [統合後Check](https://github.com/07egta/NODES/actions/runs/47652557869)で `61685b6` は Linux 2,118件・Windows 2,114件合格、失敗0件・無視24件。開いた面を保存・再読込しても重心が解析値に一致し、閉殻の表示メッシュに問題があるときに面積重心を誤って返さないことを両OSで確認。
+- [mainのWindows配布物](https://github.com/07egta/NODES/actions/runs/47652557869/artifacts/15990534354)は SHA-256、1,026ファイルの整合性、ビルドコミットと両実行ファイルのx64形式を照合。[mainのLinux配布物](https://github.com/07egta/NODES/actions/runs/47652557869/artifacts/15989438109)でも、面積と重心を21条件で測定し、保存・再読込後の一致を確認。Windows実機のGUIは未検証。
