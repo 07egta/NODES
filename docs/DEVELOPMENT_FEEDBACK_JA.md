@@ -1013,3 +1013,8 @@
 - [#849](https://github.com/07egta/NODES/pull/849) を `dbef99b` に統合。Alt＋ドラッグの開始は実際に押した時点の投影で判定し、プレビュー更新後に古い押下から矩形選択が始まらないようにした。点を押した場合はカメラ操作のまま。
 - 同一ソースの事前CIは Linux 2,095件・Windows 2,091件合格、失敗0件。投影更新と古いプレビューに関する3回帰テストを両OSで確認。[同一ソースの事前Windows版](https://github.com/07egta/NODES/actions/runs/47590877059/artifacts/15965185028)。
 - 新しいmainの配布版は再ビルド中。Windows実機での入力機器・IMEの検証は含まない。
+
+### 2026-12-06 12:41 JST: ウィンドウ切り替え中の矩形選択を取り消す
+
+- [#861](https://github.com/07egta/NODES/pull/861) を `1b4d8ec` に統合。3Dビューの選択中にフォーカスを失ってすぐ戻る場合も、ボタンを離したときに古い矩形選択を確定しない。通常のドラッグは押した位置から始まる。
+- [同一ソースの事前CI](https://github.com/07egta/NODES/actions/runs/47598590195) は Linux 2,097件、Windows 2,093件合格、失敗0件・無視24件。両OSでフォーカス復帰と通常ドラッグの回帰テストを確認。[事前Windows試用版](https://github.com/07egta/NODES/actions/runs/47598590195/artifacts/15968457155) も検証。[統合後のCI](https://github.com/07egta/NODES/actions/runs/47604484741) は実行中。実機操作は未検証。
