@@ -3773,7 +3773,10 @@ impl NodesApp {
                     .desired_width(f32::INFINITY));
                 let first = self.palette_focus;
                 if first { r.request_focus(); self.palette_focus = false; }
-                if r.changed() { self.palette_cursor = 0; self.palette_wire_port = 0; }
+                if r.changed() {
+                    self.palette_cursor = 0;
+                    self.palette_wire_port = 0;
+                }
                 if let Some(name) = &wire_name {
                     ui.label(theme::small(format!("{} · {} と接続できる候補のみ", name, wire_type.map(DataType::label).unwrap_or("データ"))));
                 }
@@ -3813,18 +3816,36 @@ impl NodesApp {
                 }
                 let matches = ui_polish::rank(&ordered, &self.palette_query, &self.recent, wire_type);
                 let last = matches.len().saturating_sub(1);
-                if down && !r.changed() { self.palette_cursor = (self.palette_cursor + 1).min(last); self.palette_wire_port = 0; }
-                if up && !r.changed() { self.palette_cursor = self.palette_cursor.saturating_sub(1); self.palette_wire_port = 0; }
+                if down && !r.changed() {
+                    self.palette_cursor = (self.palette_cursor + 1).min(last);
+                    self.palette_wire_port = 0;
+                }
+                if up && !r.changed() {
+                    self.palette_cursor = self.palette_cursor.saturating_sub(1);
+                    self.palette_wire_port = 0;
+                }
                 self.palette_cursor = self.palette_cursor.min(last);
                 if let Some(source) = wire_type
                     && let Some(kind) = matches.get(self.palette_cursor)
                 {
                     let ports = ui_polish::compatible_inputs(*kind, source);
-                    if port_next { self.palette_wire_port = (self.palette_wire_port + 1).min(ports.len().saturating_sub(1)); }
-                    if port_previous { self.palette_wire_port = self.palette_wire_port.saturating_sub(1); }
-                    self.palette_wire_port = self.palette_wire_port.min(ports.len().saturating_sub(1));
+                    if port_next {
+                        self.palette_wire_port =
+                            (self.palette_wire_port + 1).min(ports.len().saturating_sub(1));
+                    }
+                    if port_previous {
+                        self.palette_wire_port = self.palette_wire_port.saturating_sub(1);
+                    }
+                    self.palette_wire_port =
+                        self.palette_wire_port.min(ports.len().saturating_sub(1));
                     if let Some(port) = ports.get(self.palette_wire_port) {
-                        ui.label(theme::small(format!("接続先: {}（{}） · ← → で端子切替 {}/{}", port.label, port.kind.label(), self.palette_wire_port + 1, ports.len())));
+                        ui.label(theme::small(format!(
+                            "接続先: {}（{}） · ← → で端子切替 {}/{}",
+                            port.label,
+                            port.kind.label(),
+                            self.palette_wire_port + 1,
+                            ports.len()
+                        )));
                     }
                 }
                 if enter && !r.changed() { add = matches.get(self.palette_cursor).copied(); }
@@ -3853,7 +3874,9 @@ impl NodesApp {
                         });
                         if index == cursor && (first || up || down || r.changed()) { response.scroll_to_me(None); }
                         if response.clicked() {
-                            if self.palette_cursor != index { self.palette_wire_port = 0; }
+                            if self.palette_cursor != index {
+                                self.palette_wire_port = 0;
+                            }
                             self.palette_cursor = index;
                             add = Some(*kind);
                         }
