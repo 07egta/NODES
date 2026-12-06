@@ -2931,8 +2931,8 @@ impl Graph {
     }
     /// The numeric contract a Number node should use while the user edits it.
     ///
-    /// Every wire leaving `number_id` must end at a statically defined numeric
-    /// input, and all those inputs must agree on `(min, max, step, integer)`.
+    /// Every wire leaving `number_id` must end at a static Number input with
+    /// a scalar default. All those inputs must agree on `(min, max, step, integer)`.
     /// The agreed `(min, max, step, integer)` is copied onto the Number's own
     /// `value` spec, so callers keep reading and writing `params["value"]`.
     /// Definitions with instance-dependent ports, ambiguous fanout and
@@ -2962,7 +2962,9 @@ impl Graph {
                 }
                 let key = node.kind.canonical_input_key(key);
                 let spec = node.kind.spec().inputs.iter().find(|s| s.key == key)?;
-                if spec.kind != DataType::Number {
+                // Required connected lists have no scalar default: their
+                // placeholder zero bounds are not an editable Number range.
+                if spec.kind != DataType::Number || spec.default.is_none() {
                     return None;
                 }
                 match agreed {
@@ -3368,6 +3370,28 @@ mod tests {
         g.connect(number, other, "ribs").unwrap();
         assert!(g.number_control_spec(number).is_none());
     }
+    #[test]
+    fn number_control_ignores_placeholder_bounds_of_required_number_lists() {
+        let mut g = Graph::default();
+        let number = g.add(NodeKind::Number, [0., 0.]).unwrap();
+        let shell = g.add(NodeKind::ExactShellMulti, [240., 0.]).unwrap();
+        let trim = g.add(NodeKind::ExactTrimRegions, [480., 0.]).unwrap();
+
+        g.connect(number, trim, "face").unwrap();
+        let trim_control = g.number_control_spec(number).unwrap();
+        assert_eq!(trim_control.min, 0.);
+        assert_eq!(trim_control.max, 100_000.);
+        assert!(trim_control.integer);
+
+        g.connect(number, shell, "faces").unwrap();
+        assert!(g.number_control_spec(number).is_none());
+
+        let list_number = g.add(NodeKind::Number, [0., 120.]).unwrap();
+        g.connect(list_number, shell, "faces").unwrap();
+        assert!(g.number_control_spec(list_number).is_none());
+        assert_eq!(g.number_control_spec(number).unwrap().max, 100_000.);
+    }
+
     #[test]
     fn number_control_spec_requires_a_consumer() {
         let mut g = Graph::default();
