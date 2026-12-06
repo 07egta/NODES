@@ -1532,6 +1532,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | MeshBoundaryLoops
         | MeshIslands
         | MeshTopologyStats => crate::mesh_fabrication::run_item(kind, a, cancel),
+        PrintPreflight | PrintRiskFaces => crate::print_preflight::run(kind, a, cancel),
         MeshVertexNeighbours | MeshVertexFacets | MeshEdgeFacets | MeshFacetNeighbours => {
             crate::mesh_topology_queries::run(kind, a, cancel)
         }
