@@ -1165,8 +1165,9 @@ impl NodesApp {
     fn add_node(&mut self, kind: NodeKind, position: Option<[f32; 2]>) {
         // A wire dropped on the canvas takes precedence over the selection.
         let wire = self.wire_source.take();
-        // A failed wire-drop insertion must restore the node ID allocator too.
-        let wire_snapshot = wire.map(|_| self.project.graph.clone());
+        // Avoid cloning a graph of thousands of nodes just to insert one wire.
+        // Graph::connect validates before mutation; a failed new node can be removed.
+        let wire_next_id = self.project.graph.next_id;
         let selected = self.canvas.selected.iter().next_back().copied();
         let at = position.unwrap_or_else(|| {
             selected
@@ -1187,18 +1188,16 @@ impl NodesApp {
                         Some(key) => {
                             if let Err(e) = self.project.graph.connect(source, id, key) {
                                 // Keep a wire-drop operation transactional: never leave a half-added node.
-                                if let Some(before) = wire_snapshot {
-                                    self.project.graph = before;
-                                }
+                                self.project.graph.remove(id);
+                                self.project.graph.next_id = wire_next_id;
                                 self.notify(e, true);
                                 self.palette_open = false;
                                 return;
                             }
                         }
                         None => {
-                            if let Some(before) = wire_snapshot {
-                                self.project.graph = before;
-                            }
+                            self.project.graph.remove(id);
+                            self.project.graph.next_id = wire_next_id;
                             self.notify(
                                 "接続できる入力がありません。別のノードを選んでください。",
                                 true,
