@@ -3142,6 +3142,14 @@ mod box_select_gesture_tests {
                 egui::Event::PointerMoved(end),
             ],
         );
+        // egui deliberately cannot resolve a click-and-drag widget as dragging
+        // in the press frame, even if that batch already crossed the threshold.
+        assert!(fixture.view.box_drag.is_none());
+        assert_eq!(
+            fixture.view.empty_box_press.map(|press| press.position),
+            Some(start)
+        );
+        fixture.frame(alt, vec![egui::Event::PointerMoved(end + Vec2::splat(1.))]);
         assert_eq!(
             fixture.view.box_drag.as_ref().map(|drag| drag.start),
             Some(start)
