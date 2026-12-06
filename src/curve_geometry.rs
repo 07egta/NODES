@@ -1678,6 +1678,11 @@ impl LengthTable {
                 .mul_add(t, leaf.lo)
                 .clamp(leaf.lo, leaf.hi));
         }
+        if curve.as_nurbs().is_some_and(|spline| spline.degree() == 2)
+            && let Some(t) = try_arc_inverse(leaf, curve, target, cancel)?
+        {
+            return Ok(t);
+        }
         let mut lo = leaf.lo;
         let mut hi = leaf.hi;
         let mut work = 0;
@@ -1691,6 +1696,128 @@ impl LengthTable {
             }
         }
         Ok((lo + hi) / 2.)
+    }
+}
+
+/// Predict with local speed, but accept only after quadrature brackets the same inverse to
+/// the parameter width of the legacy 42-step bisection. Any uncertain case uses that bisection.
+fn try_arc_inverse(
+    leaf: &LengthLeaf,
+    curve: &CurveGeometry,
+    target: f64,
+    cancel: &dyn Fn() -> bool,
+) -> R<Option<f64>> {
+    if !(0. < target && target < leaf.len) {
+        return Ok(None);
+    }
+    let span = leaf.hi - leaf.lo;
+    let width = span / (1_u64 << 42) as f64;
+    let radius = width * 0.25;
+    let (mut lo, mut hi) = (leaf.lo, leaf.hi);
+    let (mut f_lo, mut f_hi) = (0., leaf.len);
+    let mut t = (target / leaf.len).mul_add(span, lo);
+    let mut work = 0;
+    for _ in 0..8 {
+        stopped(cancel)?;
+        if !(lo < t && t < hi) {
+            return Ok(None);
+        }
+        let Ok(f) = curve.gauss(leaf.lo, t, &mut work) else {
+            return Ok(None);
+        };
+        if !(f_lo <= f && f <= f_hi) {
+            return Ok(None);
+        }
+        let Ok(d) = curve.derivatives(t) else {
+            return Ok(None);
+        };
+        let speed = norm(d[1]);
+        let correction = (f - target) / speed;
+        if !correction.is_finite() || !speed.is_finite() || speed <= 0. {
+            return Ok(None);
+        }
+        if f < target {
+            (lo, f_lo) = (t, f);
+        } else {
+            (hi, f_hi) = (t, f);
+        }
+        let next = t - correction;
+        if correction.abs() <= radius && next.is_finite() {
+            let a = (next - radius).max(lo);
+            let b = (next + radius).min(hi);
+            if !(a < b && b - a <= width) {
+                return Ok(None);
+            }
+            stopped(cancel)?;
+            let Ok(fa) = curve.gauss(leaf.lo, a, &mut work) else {
+                return Ok(None);
+            };
+            stopped(cancel)?;
+            let Ok(fb) = curve.gauss(leaf.lo, b, &mut work) else {
+                return Ok(None);
+            };
+            if f_lo <= fa && fa < target && target <= fb && fb <= f_hi {
+                return Ok(Some((a + b) / 2.));
+            }
+            return Ok(None);
+        }
+        t = if lo < next && next < hi {
+            next
+        } else {
+            (lo + hi) / 2.
+        };
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod arc_inverse_tests {
+    use super::*;
+
+    #[test]
+    fn bracketed_inverse_finds_equal_quarter_circle_arcs() {
+        let radius = 24.;
+        for k in [1., 32.] {
+            let curve = CurveGeometry::nurbs(
+                NurbsCurve::new(
+                    2,
+                    vec![[radius, 0., 0.], [radius, radius, 0.], [0., radius, 0.]],
+                    vec![1. / (k * k), 0.5_f64.sqrt() / k, 1.],
+                    vec![0., 0., 0., 1., 1., 1.],
+                )
+                .unwrap(),
+            );
+            let table = curve.length_table(&|| false).unwrap();
+            let mut fast = 0;
+            for i in 1..512 {
+                let f = i as f64 / 512.;
+                let length = f * table.total();
+                let index = table.leaves.partition_point(|leaf| leaf.end < length);
+                let leaf = &table.leaves[index];
+                let target = length - (leaf.end - leaf.len);
+                let expected_angle = f * std::f64::consts::FRAC_PI_2;
+                let expected = [
+                    radius * expected_angle.cos(),
+                    radius * expected_angle.sin(),
+                    0.,
+                ];
+                if let Some(t) = try_arc_inverse(leaf, &curve, target, &|| false).unwrap() {
+                    assert!(norm(sub(curve.point(t).unwrap(), expected)) < 1e-7);
+                    fast += 1;
+                }
+                let t = table.parameter(&curve, length, &|| false).unwrap();
+                assert!(norm(sub(curve.point(t).unwrap(), expected)) < 1e-7);
+            }
+            assert!(
+                fast >= 256,
+                "fast path only accepted {fast} targets for weight clock {k}"
+            );
+            assert!(
+                table
+                    .parameter(&curve, table.total() * 0.31, &|| true)
+                    .is_err()
+            );
+        }
     }
 }
 
