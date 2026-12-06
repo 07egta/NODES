@@ -1089,3 +1089,9 @@
 
 - [統合後Check](https://github.com/07egta/NODES/actions/runs/47652557869)で `61685b6` は Linux 2,118件・Windows 2,114件合格、失敗0件・無視24件。開いた面を保存・再読込しても重心が解析値に一致し、閉殻の表示メッシュに問題があるときに面積重心を誤って返さないことを両OSで確認。
 - [mainのWindows配布物](https://github.com/07egta/NODES/actions/runs/47652557869/artifacts/15990534354)は SHA-256、1,026ファイルの整合性、ビルドコミットと両実行ファイルのx64形式を照合。[mainのLinux配布物](https://github.com/07egta/NODES/actions/runs/47652557869/artifacts/15989438109)でも、面積と重心を21条件で測定し、保存・再読込後の一致を確認。Windows実機のGUIは未検証。
+
+### 2026-12-06 23:04 JST: Rhino 9の読み込みエラーを案内
+
+- [#901](https://github.com/07egta/NODES/pull/901) を `e2f17e3` に統合。[#852](https://github.com/07egta/NODES/pull/852) の履歴は保持し、重複マージはしていない。既知のV9専用テーブルで読み込みが止まるときは、元ファイルを変えずにRhino 8互換で別名保存する手順を示す。受理条件・依存ライブラリは変えていない。
+- [同一ソースの事前CI](https://github.com/07egta/NODES/actions/runs/47652712647)で Linux 2,128件・Windows 2,124件合格、失敗0件・無視25件。[事前Windows配布物](https://github.com/07egta/NODES/actions/runs/47652712647/artifacts/15991039677)のSHA-256、1,026ファイルの整合性、ビルドコミット、両実行ファイルのx64形式を別途照合。
+- 公式候補のLinuxアプリでは、メッシュと精密B-repの両方で14条件を確認。該当する6条件だけ互換コピーを案内し、既知のタグが別チャンク内にある場合など8条件では従来のエラーを維持。Rhino実機の互換性や、互換形式での全形状読み込みを保証するものではない。
