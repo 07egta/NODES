@@ -1048,3 +1048,4 @@
 - [#876](https://github.com/07egta/NODES/pull/876)を `adc79d4` に統合。試験版の出力ポート検査では、7件目以降の接続先も6件ずつページ送りで選べる。別の出力の追跡先は保持し、既存ファイルは変更しない。
 - 複数出力で片側の受け側だけを無効にしても、接続とデータを区別できることを、保存・再読込の回帰テストで確認。通常キャンバスの複数端子を追加する変更ではない。
 - [同一ソースの事前CI](https://github.com/07egta/NODES/actions/runs/47627474796)はLinux 2,102件、Windows 2,098件合格、失敗0件・無視24件。[事前Windows版](https://github.com/07egta/NODES/actions/runs/47627474796/artifacts/15980920433)のアーカイブを確認。実機GUIでは未確認。
+- 19:30 JST追記：[統合後のCI](https://github.com/07egta/NODES/actions/runs/47633517994)で `adc79d4` は Linux 2,102件、Windows 2,098件合格（失敗0件・無視24件）。両OSでページ送りと保存・再読込の回帰を確認。[mainのWindows版](https://github.com/07egta/NODES/actions/runs/47633517994/artifacts/15983001403)はハッシュ、ビルドコミット、1,026ファイルの整合性とx64形式を検証。物理WindowsでのGUI操作は未検証。
