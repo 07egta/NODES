@@ -82,8 +82,8 @@ pub(crate) struct MeshMemo {
 /// Meshes a [`MeshMemo`] keeps at most (the oldest goes first).
 const MEMO_MESHES: usize = 4;
 
-/// Work budget for reading every boundary of a candidate exact planar face. Exhausting it
-/// makes [`Body::certified_planar_area`] decline, so the caller keeps its measured area.
+/// Shared work budget for projecting and validating the face boundaries of a planar body.
+/// Exhausting it declines both the area and the area centroid certificates.
 const PLANAR_AREA_WORK: usize = 4_000_000;
 /// Most native boundary edges, loops and projected segments one certified area may read.
 const PLANAR_AREA_MAX_EDGES: usize = 200_000;
@@ -2086,7 +2086,7 @@ impl Body {
         .unwrap_or_else(|_| none())
     }
 
-    /// Certified surface area of a body whose every face is a plane whose native boundaries
+    /// Certified surface area of an open or closed body whose every face is a plane whose native boundaries
     /// `prism_curve::projected` reads as straight lines and circular arcs under a machine-scale
     /// bound derived from the body size plus the face plane's origin (not the body-scale
     /// modelling tolerance). Each face's wires are projected into its own plane; when the first
@@ -2096,8 +2096,8 @@ impl Body {
     /// was geometrically exact. A face whose boundary extends far beyond both the body size and
     /// its plane origin may decline conservatively. `None` when any face is curved, has a
     /// free-form trim, has an open, self-intersecting or otherwise invalid boundary, when the
-    /// work limit is reached or when `stop` asks to cancel: callers keep their existing
-    /// tessellated area in that case.
+    /// work limit is reached or when `stop` asks to cancel. This method does not supply a
+    /// tessellated fallback.
     ///
     /// `stop` is checked before each face, wire and edge and throughout the outline validation.
     /// One `prism_curve::projected` edge read is bounded by the shared work budget rather than
@@ -2112,8 +2112,9 @@ impl Body {
     }
 
     /// Area-weighted 3D centroid of the surface, for open or closed bodies meeting the
-    /// boundary and work limits of [`Self::certified_planar_area`]. `None` also covers
-    /// cancellation or non-finite moments.
+    /// boundary and work limits of [`Self::certified_planar_area`]. A closed body's result
+    /// is still its surface centroid; this method does not measure volume. Returns `None`
+    /// on failed certification, cancellation or non-finite moments.
     pub fn certified_planar_area_centroid(&self, stop: &dyn Fn() -> bool) -> Option<Vec3> {
         let mut reference = None;
         let mut total = 0.0;

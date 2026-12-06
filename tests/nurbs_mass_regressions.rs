@@ -217,17 +217,188 @@ fn semicircle_centroid_includes_the_arc_moment_about_its_center() {
     assert_centroid(&input, [0.0, 40.0 / (3.0 * PI), 0.0]);
 }
 
+// Build line-bounded faces with explicit chart origins and normals.
+fn planar_faces(
+    origin: solidcraft_geom::Vec3,
+    outlines: &[(&[[f64; 2]], solidcraft_geom::Vec3)],
+) -> solidcraft_kernel::Body {
+    use solidcraft_geom::Vec3;
+    use solidcraft_kernel::{PlanarBodyCoedge, PlanarBodyEdge, PlanarBodyFace, PlanarBodyInput};
+
+    let mut input = PlanarBodyInput {
+        vertices: vec![],
+        edges: vec![],
+        faces: vec![],
+        closed: false,
+    };
+    for &(points, normal) in outlines {
+        let offset = input.vertices.len();
+        input
+            .vertices
+            .extend(points.iter().map(|&[x, y]| Vec3::new(x, y, 0.0)));
+        let mut boundary = Vec::new();
+        for i in 0..points.len() {
+            boundary.push(PlanarBodyCoedge {
+                edge: input.edges.len(),
+                forward: true,
+            });
+            input.edges.push(PlanarBodyEdge {
+                start: offset + i,
+                end: offset + (i + 1) % points.len(),
+            });
+        }
+        input.faces.push(PlanarBodyFace {
+            origin,
+            normal,
+            loops: vec![boundary],
+        });
+    }
+    input.into_body().unwrap()
+}
+
+#[test]
+fn distant_triangle_keeps_its_centroid_with_a_faraway_carrier_origin() {
+    use solidcraft_geom::Vec3;
+
+    let (x, y) = (1_000_000.0, -800_000.0);
+    let (width, height) = (13.13, 7.37);
+    let origin = Vec3::new(-x, -y, 0.0);
+    let body = planar_faces(
+        origin,
+        &[(&[[x, y], [x + width, y], [x, y + height]], Vec3::Z)],
+    );
+    assert_eq!(body.planar_face(0).unwrap().origin, origin);
+    let centroid = body.certified_planar_area_centroid(&go).unwrap();
+    let expected = Vec3::new(x + width / 3.0, y + height / 3.0, 0.0);
+    assert!(
+        centroid.dist(expected) < 1e-9,
+        "{centroid:?} vs {expected:?}"
+    );
+}
+
+#[test]
+fn coplanar_faces_with_opposite_orientation_have_positive_area_weights() {
+    use solidcraft_geom::Vec3;
+
+    let body = planar_faces(
+        Vec3::ZERO,
+        &[
+            (&[[0., 0.], [20., 0.], [20., 10.], [0., 10.]], Vec3::Z),
+            (&[[20., 0.], [30., 0.], [30., 10.], [20., 10.]], -Vec3::Z),
+        ],
+    );
+    let centroid = body.certified_planar_area_centroid(&go).unwrap();
+    // Areas 200 and 100 mm²; centroid positions x=10 and x=25.
+    let expected = Vec3::new(15.0, 5.0, 0.0);
+    assert!(
+        centroid.dist(expected) < 1e-9,
+        "{centroid:?} vs {expected:?}"
+    );
+}
+
+#[test]
+fn clockwise_major_sector_has_its_centroid_along_the_bisector() {
+    use solidcraft_geom::brep::Surface;
+    use solidcraft_geom::{Plane, Seg2, Vec3};
+    use solidcraft_kernel::{nodes_topology, step_import};
+
+    // The curve's -Z axis runs clockwise from +X to +Y on the +Z carrier.
+    // A generic FACE_BOUND preserves that winding on import.
+    let imported = step_import(
+        "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('clockwise-sector','',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=CARTESIAN_POINT('',(10.,0.,0.));
+#3=CARTESIAN_POINT('',(0.,10.,0.));
+#4=VERTEX_POINT('',#1);
+#5=VERTEX_POINT('',#2);
+#6=VERTEX_POINT('',#3);
+#7=DIRECTION('',(1.,0.,0.));
+#8=DIRECTION('',(0.,0.,1.));
+#9=DIRECTION('',(0.,0.,-1.));
+#10=DIRECTION('',(0.,-1.,0.));
+#11=AXIS2_PLACEMENT_3D('',#1,#9,#7);
+#12=CIRCLE('',#11,10.);
+#13=VECTOR('',#10,1.);
+#14=VECTOR('',#7,1.);
+#15=LINE('',#3,#13);
+#16=LINE('',#1,#14);
+#17=EDGE_CURVE('',#5,#6,#12,.T.);
+#18=EDGE_CURVE('',#6,#4,#15,.T.);
+#19=EDGE_CURVE('',#4,#5,#16,.T.);
+#20=ORIENTED_EDGE('',*,*,#17,.T.);
+#21=ORIENTED_EDGE('',*,*,#18,.T.);
+#22=ORIENTED_EDGE('',*,*,#19,.T.);
+#23=EDGE_LOOP('',(#20,#21,#22));
+#24=FACE_BOUND('',#23,.T.);
+#25=AXIS2_PLACEMENT_3D('',#1,#8,#7);
+#26=PLANE('',#25);
+#27=ADVANCED_FACE('',(#24),#26,.T.);
+#28=OPEN_SHELL('',(#27));
+#29=SHELL_BASED_SURFACE_MODEL('clockwise sector',(#28));
+#30=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#29),$);
+ENDSEC;
+END-ISO-10303-21;",
+    )
+    .unwrap();
+    let body = &imported.bodies[0].body;
+    let edges = nodes_topology::face_edges(body, 0).unwrap();
+    assert!(
+        body.planar_edges(&Plane::XY, &edges)
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|seg| matches!(seg, Seg2::Arc { sweep, .. } if *sweep < -PI))
+    );
+    // Verify the carrier used to certify the raw wire still points up.
+    let (topology, _) = body.inspection_topology().unwrap();
+    let Surface::PlaneThrough {
+        origin,
+        u_point,
+        v_point,
+    } = topology.shells[0].faces[0].surface
+    else {
+        panic!("expected the authored plane");
+    };
+    let u = Vec3::from(u_point) - Vec3::from(origin);
+    let v = Vec3::from(v_point) - Vec3::from(origin);
+    assert!(u.cross(v).dot(Vec3::Z) > 0.0);
+
+    let alpha = 3.0 * PI / 4.0;
+    let distance = 2.0 * 10.0 * alpha.sin() / (3.0 * alpha);
+    let component = -distance / 2.0_f64.sqrt();
+    let expected = Vec3::new(component, component, 0.0);
+    let centroid = body.certified_planar_area_centroid(&go).unwrap();
+    assert!(
+        centroid.dist(expected) < 1e-9,
+        "{centroid:?} vs {expected:?}"
+    );
+}
+
 #[test]
 fn exact_centroid_observes_cancellation_during_planar_validation() {
     use std::cell::Cell;
 
-    let input = Value::Brep(Arc::new(
-        kb::BrepValue::new(sheet_with_offset_hole(), &go).unwrap(),
-    ));
+    let body = sheet_with_offset_hole();
     let calls = Cell::new(0);
+    // The probe is true once inside certification and false on any later check.
+    let stop_once = || {
+        calls.set(calls.get() + 1);
+        calls.get() == 16
+    };
+    assert_eq!(body.certified_planar_area_centroid(&stop_once), None);
+    assert_eq!(calls.get(), 16);
+
+    let input = Value::Brep(Arc::new(kb::BrepValue::new(body, &go).unwrap()));
+    calls.set(0);
     let stop = || {
         calls.set(calls.get() + 1);
-        calls.get() > 7
+        calls.get() >= 16
     };
     let error = nurbs_nodes::run(K::ExactCentroid, &[&input], &stop).unwrap_err();
     assert!(error.contains("停止"), "{error}");
