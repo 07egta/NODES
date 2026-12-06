@@ -139,8 +139,17 @@ impl Region {
         op: Boolean,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Self, String> {
+        check_cancel(cancel)?;
         if self.grid != other.grid {
             return Err("平面領域の格子間隔が一致しません。".into());
+        }
+        if self.is_empty() || other.is_empty() {
+            return Ok(match op {
+                Boolean::Union if self.is_empty() => other.clone(),
+                Boolean::Union | Boolean::Difference => self.clone(),
+                Boolean::Intersection if self.is_empty() => self.clone(),
+                Boolean::Intersection => other.clone(),
+            });
         }
         let op = match op {
             Boolean::Union => ClipType::Union,
@@ -167,6 +176,13 @@ impl Region {
     ) -> Result<Self, String> {
         check_cancel(cancel)?;
         limit(subject.iter().chain(clip).map(Vec::len))?;
+        if subject.is_empty() && clip.is_empty() {
+            return Ok(Self {
+                grid,
+                rings: Vec::new(),
+                boundary: BoundaryReport { point_contact: false },
+            });
+        }
         let paths = |rings: &[Ring]| -> Paths64 {
             rings
                 .iter()
@@ -210,7 +226,7 @@ impl Region {
             });
             if let Some((i, j)) = repeated {
                 let part = ring[i..j].to_vec();
-                ring.drain(i..j);
+                drop(ring.drain(i..j));
                 pending.push(part);
                 pending.push(ring);
                 continue;
@@ -390,6 +406,9 @@ fn snap_contours(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<Ring>, String> {
     check_cancel(cancel)?;
+    if contours.len() > MAX_REGION_VERTICES {
+        return Err("輪郭数が上限を超えています。".into());
+    }
     limit(contours.iter().map(Vec::len))?;
     // Reject collapsed distinct authored vertices within an operand; exact
     // duplicate coordinates are allowed (including signed zero).
@@ -465,7 +484,7 @@ fn contact(a: IPoint, b: IPoint, c: IPoint, d: IPoint) -> Contact {
         orient(c, d, b),
     ];
     if o == [0; 4] {
-        let axis = usize::from(a[0] == b[0]);
+        let axis = if a[0] == b[0] { 1 } else { 0 };
         let lo = a[axis].min(b[axis]).max(c[axis].min(d[axis]));
         let hi = a[axis].max(b[axis]).min(c[axis].max(d[axis]));
         if lo < hi {
@@ -490,11 +509,14 @@ fn audit(rings: &[Ring], cancel: &dyn Fn() -> bool) -> Result<BoundaryReport, St
     let mut edges = Vec::new();
     for (r, ring) in rings.iter().enumerate() {
         check_cancel(cancel)?;
+        if ring.iter().flatten().any(|v| v.unsigned_abs() > MAX_GRID as u64) {
+            return Err("輪郭の座標が格子範囲を超えています。".into());
+        }
         if ring.len() < 3 || ring_area2(ring) == 0 {
             return Err("輪郭の面積がゼロ、または自己交差しています。".into());
         }
         for (i, (a, b)) in ring_edges(ring).enumerate() {
-            if a == b || a.iter().any(|v| v.unsigned_abs() > MAX_GRID as u64) {
+            if a == b {
                 return Err("輪郭に退化した辺または範囲外の座標があります。".into());
             }
             edges.push((r, i, a, b));
