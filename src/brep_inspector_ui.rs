@@ -599,10 +599,16 @@ mod tests {
         };
         frame();
         let output = frame();
-        let expected = ["B-repの位相: 閉殻", "表示メッシュの水密性: 水密ではありません"];
+        let expected = [
+            "B-repの位相: 閉殻",
+            "表示メッシュの水密性: 水密ではありません",
+        ];
         for label in expected {
             assert!(
-                output.shapes.iter().any(|shape| visible(&shape.shape, label)),
+                output
+                    .shapes
+                    .iter()
+                    .any(|shape| visible(&shape.shape, label)),
                 "{label}"
             );
         }
