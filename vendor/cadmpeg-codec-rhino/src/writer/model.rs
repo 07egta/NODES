@@ -1,5 +1,5 @@
 // Modified by NODES on 2026-12-06 for temporary Rhino 9 compatibility:
-// classify trim ISO values with a tolerance on the matching surface axis.
+// classify trim ISO values with openNURBS-style axis neighborhoods and tolerance.
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -943,6 +943,36 @@ impl<'a> WritableModel<'a> {
     }
 }
 
+/// openNURBS `ON_GetParameterTolerance` for one axis domain and parameter.
+fn parameter_tolerance(t0: f64, t1: f64, t: f64) -> Option<(f64, f64)> {
+    if !(t0 < t1) {
+        return None;
+    }
+    let t = t.clamp(t0, t1);
+    let span = t1 - t0;
+    let mut tolerance =
+        span * 8.0 * f64::EPSILON.sqrt() + (t0.abs() + t1.abs()) * f64::EPSILON;
+    if tolerance >= span {
+        tolerance = 0.5 * span;
+    }
+    Some((t - tolerance, t + tolerance))
+}
+
+/// True when `t` is in the openNURBS boundary neighborhood of one axis end and
+/// inside that end's parameter tolerance.
+fn is_axis_boundary(t0: f64, t1: f64, t: f64, at_min: bool) -> bool {
+    let neighborhood = (t1 - t0) / 32.0;
+    let near = if at_min {
+        t <= t0 + neighborhood
+    } else {
+        t >= t1 - neighborhood
+    };
+    let end = if at_min { t0 } else { t1 };
+    near
+        && parameter_tolerance(t0, t1, end)
+            .is_some_and(|(low, high)| low <= t && t <= high)
+}
+
 /// Native `ON_Surface::ISO` value for a trim whose explicit pcurve is an exact axis-aligned line.
 ///
 /// Rhino requires the ISO field on trims that lie on a constant U or V line. A line at the
@@ -967,26 +997,32 @@ fn trim_iso(surface: WritableFaceSurface<'_>, pcurve: Option<&WritablePcurve<'_>
     let Some(([u_min, u_max], [v_min, v_max])) = surface.parameter_domain() else {
         return 0;
     };
-    // openNURBS IsIsoparametric compares each parameter against its own axis
-    // span. A shared tolerance taken from the larger span would turn a short
-    // axis's far boundary (or an interior line) into the near boundary.
-    let u_tolerance = 1.0e-9 * (u_max - u_min).abs().max(1.0);
-    let v_tolerance = 1.0e-9 * (v_max - v_min).abs().max(1.0);
+    // openNURBS requires increasing domains and derives disjoint boundary
+    // neighborhoods from each axis span (span/32), intersected with that axis's
+    // ON_GetParameterTolerance. A tiny span therefore cannot make its far
+    // boundary or an interior line look like the near boundary.
+    if !(u_min < u_max && v_min < v_max) {
+        return 0;
+    }
     if same_u && !same_v {
-        if (first.u - u_min).abs() <= u_tolerance {
+        if is_axis_boundary(u_min, u_max, first.u, true) {
             3 // West
-        } else if (first.u - u_max).abs() <= u_tolerance {
+        } else if is_axis_boundary(u_min, u_max, first.u, false) {
             5 // East
-        } else {
+        } else if u_min <= first.u && first.u <= u_max {
             1 // X
+        } else {
+            0
         }
     } else if same_v && !same_u {
-        if (first.v - v_min).abs() <= v_tolerance {
+        if is_axis_boundary(v_min, v_max, first.v, true) {
             4 // South
-        } else if (first.v - v_max).abs() <= v_tolerance {
+        } else if is_axis_boundary(v_min, v_max, first.v, false) {
             6 // North
-        } else {
+        } else if v_min <= first.v && first.v <= v_max {
             2 // Y
+        } else {
+            0
         }
     } else {
         0
