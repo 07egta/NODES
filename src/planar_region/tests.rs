@@ -58,6 +58,14 @@ fn hole_and_island_winding_and_triangulation() {
     assert_eq!(r.locate([10., 20.]).unwrap(), Location::Boundary);
     assert_eq!(r.locate([-1., 50.]).unwrap(), Location::Outside);
     assert!(r.boundary_report().disjoint_loops());
+    let info = r.contour_info(STOP).unwrap();
+    assert_eq!(info.len(), 3);
+    assert_eq!(info[0].parent, None);
+    assert_eq!(info[1].parent, Some(0));
+    assert_eq!(info[2].parent, Some(1));
+    assert_eq!(info[2].depth, 2);
+    assert!(info[1].is_hole());
+    assert!(!info[2].is_hole());
     let mesh = r.triangulate(STOP).unwrap();
     assert_eq!(mesh_area(&mesh), 4000.);
     let reversed: Vec<_> = [island, hole, outer]
@@ -190,4 +198,48 @@ fn deterministic_integer_rectangle_campaign() {
             assert_eq!(mesh_area(&union.triangulate(STOP).unwrap()), union.area());
         }
     }
+}
+
+#[test]
+fn tangent_at_edge_interior_and_tangent_hole() {
+    let a = region(&[square(0., 0., 10.)]);
+    let b = region(&[vec![[10., 5.], [15., 3.], [15., 7.]]]);
+    let joined = a.boolean(&b, Boolean::Union, STOP).unwrap();
+    assert_eq!(joined.area(), 110.);
+    assert!(joined.boundary_report().point_contact);
+    assert_eq!(mesh_area(&joined.triangulate(STOP).unwrap()), 110.);
+    let cutter = region(&[vec![[0., 5.], [3., 3.], [3., 7.]]]);
+    let cut = a.boolean(&cutter, Boolean::Difference, STOP).unwrap();
+    assert_eq!(cut.area(), 94.);
+    assert!(cut.boundary_report().point_contact);
+    assert_eq!(mesh_area(&cut.triangulate(STOP).unwrap()), 94.);
+    assert_eq!(cut.contour_info(STOP).unwrap().iter().filter(|c| c.is_hole()).count(), 1);
+}
+
+#[test]
+fn diagonal_intersection_and_large_grid_translation() {
+    for offset in [0., 999_999_999_900.] {
+        let a = region(&[vec![
+            [offset, offset],
+            [offset + 8., offset],
+            [offset, offset + 8.],
+        ]]);
+        let b = region(&[square(offset + 2., offset + 2., 4.)]);
+        let intersection = a.boolean(&b, Boolean::Intersection, STOP).unwrap();
+        let union = a.boolean(&b, Boolean::Union, STOP).unwrap();
+        let difference = a.boolean(&b, Boolean::Difference, STOP).unwrap();
+        assert_eq!(intersection.area(), 8.);
+        assert_eq!(union.area(), 40.);
+        assert_eq!(difference.area(), 24.);
+        for r in [intersection, union, difference] {
+            assert_eq!(mesh_area(&r.triangulate(STOP).unwrap()), r.area());
+        }
+    }
+}
+
+#[test]
+fn crossing_through_shared_vertices_is_not_tangency() {
+    let a = vec![[0., 0.], [5., 0.], [5., 5.], [0., 5.]];
+    let b = vec![[0., 0.], [2., 1.], [5., 5.], [7., 2.]];
+    assert!(Grid::new(1.).unwrap().validate_contours(&[a, b], STOP).is_err());
 }
