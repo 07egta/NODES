@@ -54,7 +54,7 @@ impl SnapKind {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SnapSettings {
     pub enabled: bool,
     pub modes: [bool; 11],
@@ -193,10 +193,12 @@ impl SnapHit {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GridSnap {
     pub origin: Point3,
     pub step: f64,
+    /// Optional XY world bounds of the visible grid, inclusive.
+    pub extent: Option<[Point2; 2]>,
 }
 
 #[derive(Clone, Copy)]
@@ -422,6 +424,11 @@ impl SnapIndex {
         segments.truncate(64);
         for (i, &(_, owner, a, b)) in segments.iter().enumerate() {
             for &(_, other, c, d) in &segments[i + 1..] {
+                // Adjacent sampled segments of the same output are not a
+                // crossing; an actual endpoint has its own feature candidate.
+                if owner == other && (a == c || a == d || b == c || b == d) {
+                    continue;
+                }
                 if let Some(p) = intersection(a, b, c, d, settings.tolerance) {
                     candidates.push(SnapKind::Intersection, Some(owner.min(other)), p, false);
                 }
@@ -437,11 +444,16 @@ impl SnapIndex {
                     let y = ((p[1] - grid.origin[1]) / grid.step).round();
                     for i in -1..=1 {
                         for j in -1..=1 {
-                            candidates.push(SnapKind::Grid, None, [
+                            let p = [
                                 grid.origin[0] + (x + f64::from(i)) * grid.step,
                                 grid.origin[1] + (y + f64::from(j)) * grid.step,
                                 grid.origin[2],
-                            ], true);
+                            ];
+                            if grid.extent.is_none_or(|[lo, hi]| {
+                                (0..2).all(|i| p[i] >= lo[i] && p[i] <= hi[i])
+                            }) {
+                                candidates.push(SnapKind::Grid, None, p, true);
+                            }
                         }
                     }
                 }
@@ -611,3 +623,6 @@ fn circle_tangents(center: Point3, normal: Point3, radius: f64, reference: Point
     let off = mul(cross(n, u), radius * (1.0 - ratio * ratio).max(0.0).sqrt());
     [Some(add(base, off)), Some(sub(base, off))]
 }
+
+#[cfg(test)]
+mod tests;
