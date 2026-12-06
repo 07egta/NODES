@@ -1370,6 +1370,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         }
         Scale => {
             let factor = num(a, 1)?;
+            crate::gh_affine::validate_legacy_scale([factor; 3])?;
             Ok(vec![crate::gh_affine::map_oriented(
                 shape(a)?,
                 |p| [p[0] * factor, p[1] * factor, p[2] * factor],
@@ -1379,6 +1380,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         }
         ScaleXyz => {
             let f = [num(a, 1)?, num(a, 2)?, num(a, 3)?];
+            crate::gh_affine::validate_legacy_scale(f)?;
             Ok(vec![crate::gh_affine::map_oriented(
                 shape(a)?,
                 |p| [p[0] * f[0], p[1] * f[1], p[2] * f[2]],

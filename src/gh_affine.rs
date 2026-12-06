@@ -175,7 +175,17 @@ fn combine(axes: [P; 3], c: P) -> P {
 /// Test sign parity rather than multiplying scales: multiplication can underflow
 /// or overflow even when each scale is representable. A singular map has no sign.
 pub(crate) fn reverses(f: P) -> bool {
-    f.iter().all(|x| *x != 0.) && f.iter().filter(|x| **x < 0.).count() % 2 == 1
+    !f.contains(&0.) && ((f[0] < 0.) ^ (f[1] < 0.) ^ (f[2] < 0.))
+}
+
+/// Keep the historical minimum magnitude for old Scale nodes, but permit
+/// its negative counterpart. The slider range alone cannot express a gap.
+pub(crate) fn validate_legacy_scale(f: P) -> Result<(), String> {
+    if f.iter().any(|x| x.abs() < 0.01) {
+        Err("倍率の絶対値は 0.01 以上にしてください。".into())
+    } else {
+        Ok(())
+    }
 }
 
 pub(crate) fn map_oriented(

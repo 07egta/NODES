@@ -179,3 +179,109 @@ fn saved_graph_multiple_shapes_uses_existing_matching() {
         assert_eq!(q[0], 11. + i as f64);
     }
 }
+
+#[test]
+fn exact_curve_basis_survives_local_nonuniform_scaling() {
+    let geometry =
+        nodes::curve_geometry::CurveGeometry::circle([0.; 3], [0., 0., 1.], 2.).unwrap();
+    let source = Value::Curve(Arc::new(nodes::model::Curve {
+        points: vec![[2., 0., 0.], [0., 2., 0.], [-2., 0., 0.], [0., -2., 0.]],
+        closed: true,
+        geometry: Some(geometry.clone()),
+    }));
+    let mapped = run(
+        ScaleInFrame,
+        &[
+            source,
+            p(1., 2., 0.),
+            p(0., 1., 0.),
+            p(-1., 0., 0.),
+            Value::Number(3.),
+            Value::Number(2.),
+            Value::Number(1.),
+        ],
+    )
+    .unwrap();
+    let Value::Curve(curve) = mapped else {
+        panic!("expected curve");
+    };
+    let exact = curve.geometry.as_ref().expect("lost exact curve geometry");
+    assert_eq!(exact.domain(), geometry.domain());
+    for i in 0..=32 {
+        let t = f64::from(i) / 32.;
+        let q = geometry.point(t).unwrap();
+        near(
+            Value::Point(exact.point(t).unwrap()),
+            [2. * q[0] - 1., 3. * q[1] - 4., q[2]],
+        );
+    }
+}
+
+#[test]
+fn legacy_scale_negative_factors_reach_evaluator_and_fix_winding() {
+    let mut graph = Graph::default();
+    let box_id = graph.add(Box, [0., 0.]).unwrap();
+    let scale = graph.add(Scale, [0., 0.]).unwrap();
+    let scale_xyz = graph.add(ScaleXyz, [0., 0.]).unwrap();
+    graph.connect(box_id, scale, "geometry").unwrap();
+    graph.connect(box_id, scale_xyz, "geometry").unwrap();
+    graph
+        .node_mut(scale)
+        .unwrap()
+        .params
+        .insert("factor".into(), -2.);
+    graph
+        .node_mut(scale_xyz)
+        .unwrap()
+        .params
+        .insert("sx".into(), -2.);
+    let mut evaluator = Evaluator::default();
+    let eval = evaluator.evaluate(&graph, &|| false);
+    let read_mesh = |id| {
+        let output = eval.outputs[&id].as_ref().unwrap();
+        match output.branches.values().flatten().next().unwrap() {
+            Value::Mesh(mesh) => Arc::clone(mesh),
+            _ => panic!("expected mesh"),
+        }
+    };
+    let original = read_mesh(box_id);
+    let flipped: Vec<_> = original
+        .triangles
+        .iter()
+        .map(|t| [t[0], t[2], t[1]])
+        .collect();
+    assert_eq!(read_mesh(scale).triangles, flipped);
+    assert_eq!(read_mesh(scale_xyz).triangles, flipped);
+    graph
+        .node_mut(scale_xyz)
+        .unwrap()
+        .params
+        .insert("sy".into(), -1.);
+    let eval = evaluator.evaluate(&graph, &|| false);
+    let output = eval.outputs[&scale_xyz].as_ref().unwrap();
+    let Some(Value::Mesh(mesh)) = output.branches.values().flatten().next() else {
+        panic!("expected mesh");
+    };
+    assert_eq!(mesh.triangles, original.triangles);
+    graph
+        .node_mut(scale)
+        .unwrap()
+        .params
+        .insert("factor".into(), 0.);
+    assert!(evaluator.evaluate(&graph, &|| false).outputs[&scale].is_err());
+}
+
+#[test]
+fn practical_panel_project_loads_and_evaluates() {
+    let project: Project =
+        serde_json::from_str(include_str!("../examples/transform-local-affine.morph")).unwrap();
+    project.validate().unwrap();
+    let result = Evaluator::default().evaluate(&project.graph, &|| false);
+    for node in &project.graph.nodes {
+        assert!(
+            result.outputs[&node.id].is_ok(),
+            "{:?}",
+            result.outputs[&node.id]
+        );
+    }
+}
