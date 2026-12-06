@@ -1024,3 +1024,9 @@
 - [#851](https://github.com/07egta/NODES/pull/851) を `e80abc7` に統合。境界の誤差を抑えられる細い円弧領域では解析計算を使い、証明できない場合は既存の近似を使う。トリム操作そのものは変更なし。
 - 半径16 mmの軸に沿った8条件で、面積の最大誤差は約0.00067346→1.69e-10 mm²。保存・再読込も確認。傾けた同半径16条件では12改善、遠方の4は従来どおり。楕円18条件、半径64 mmの既存トリム拒否8条件は不変。
 - [同一ソースの事前CI](https://github.com/07egta/NODES/actions/runs/47605306457) Linux 2,098件・Windows 2,094件合格、失敗0件・無視24件。[事前Windows版](https://github.com/07egta/NODES/actions/runs/47605306457/artifacts/15971045343) を検証済み。Windows実機や一般の曲面精度を保証する結果ではない。
+
+### 2026-12-06 15:20 JST: 2次NURBSの等間隔分割を高速化
+
+- [#863](https://github.com/07egta/NODES/pull/863) を `4769462` に統合。推定した点を従来と同じ数値積分で両側から確認し、従来相当の区間まで絞れない場合は元の二分法を使う。弧長表や他の次数は変更しない。
+- Linuxで四分円を512分割した代表条件は中央値12.37→1.91 ms（24組の交互測定、1 CPUコア）。四分円と放物線の解析比較、および保存・再読込を確認。四分円の検査点の最大位置誤差は約3.11e-11 mm。
+- [同一ソースの事前CI](https://github.com/07egta/NODES/actions/runs/47611821712) はLinux 2,099件、Windows 2,095件合格、失敗0件・無視24件。[事前Windows版](https://github.com/07egta/NODES/actions/runs/47611821712/artifacts/15973662586) のアーカイブを検証。[統合後のCI](https://github.com/07egta/NODES/actions/runs/47617416051) は実行中。Windows実機の性能測定は未実施。
