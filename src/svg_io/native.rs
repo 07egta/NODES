@@ -82,19 +82,14 @@ fn arc(matrix: Affine, start: Point, data: ArcData, out: &mut Vec<NurbsCurve>) -
         (start[1] + end[1]) / 2. + sin * rx * cx + cos * ry * cy,
     ];
     let (ax, ay) = (ux - cx, uy - cy);
-    let (bx, by) = (-ux - cx, -uy - cy);
     let angle = ay.atan2(ax);
-    let mut delta = (ax * by - ay * bx).atan2(ax * bx + ay * by);
-    let tau = std::f64::consts::TAU;
-    if sweep && delta < 0. {
-        delta += tau;
-    } else if !sweep && delta > 0. {
-        delta -= tau;
-    }
+    let short = 2. * length.asin();
+    let magnitude = if large { std::f64::consts::TAU - short } else { short };
+    let delta = if sweep { magnitude } else { -magnitude };
     if delta == 0. || !delta.is_finite() {
         return Err("SVG: unresolved arc angle".into());
     }
-    let count = ((delta.abs() / std::f64::consts::FRAC_PI_2).ceil() as usize).clamp(1, 4);
+    let count = ((delta.abs() / (std::f64::consts::FRAC_PI_2 + 1e-14)).ceil() as usize).clamp(1, 4);
     let step = delta / count as f64;
     let ellipse = |t: f64, w: f64| -> Point {
         let (s, c) = t.sin_cos();
