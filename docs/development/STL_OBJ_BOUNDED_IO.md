@@ -22,9 +22,15 @@ Shared files require renewed diff checks before merge.
   validation, numeric precision and application limits are unchanged.
 - ASCII STL uses its existing buffered writer; no changes to mesh repair,
   simplification, renderer, PLY, 3MF, graph or saved schema.
-- File input still reads the bounded source into memory; a real reader-based
-  streaming parser is **not** implemented. The pending parser PRs should be
-  resolved before replacing their input machinery.
+- Binary STL file import now streams 50-byte records through a 64 KiB
+  buffered reader, after checking the opened handle's size and header. The
+  in-memory and file paths share the same facet loop and builder. Truncation,
+  trailing bytes, excessive count and cancellation are rejected.
+- ASCII STL and OBJ file input still reads the bounded source into memory.
+  Their reader-based streaming migration is intentionally deferred to avoid
+  overlapping #471/#541/#595. The small facet-validation insertion from #588
+  must be placed in the shared binary facet loop during integration; this PR
+  does not duplicate that independent fix.
 
 ## Format audit
 
@@ -75,7 +81,9 @@ The export limit is 2m vertices / 2m triangles. Large import remains unsupported
 - Independent JavaScript reference-model comparison of first-use index
   compaction: 10,000 deterministic arrays, 3,355 fast-path and 6,645 fallback
   cases, zero mismatches. This is an algorithm model, not Rust execution.
-- Structural accounting (not RSS): a second triangle buffer of
+- Structural accounting (not RSS): streaming a 400k-facet binary STL avoids
+  retaining its 20,000,084-byte input array during parsing (64 KiB reader
+  buffer plus one facet instead). A second triangle buffer of
   12 bytes per face is eliminated during import finalization. For 400k faces
   that is 4.8 MB (decimal); in the ordered case the second vertex buffer and
   4-byte-per-vertex remap are also eliminated. On prepared binary STL/OBJ

@@ -18,7 +18,7 @@ use crate::model::{MAX_TRIANGLES, MAX_VERTICES, Mesh};
 pub use crate::threemf_import::parse_3mf;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// Largest file that is read at all (64 MiB).
@@ -92,6 +92,9 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
     }
     let format = format_of(Path::new(path))
         .ok_or("STL・OBJ・3MF・3DM 以外のファイルは読み込めません。拡張子を確認してください。")?;
+    if format == Format::Stl {
+        return read_stl_file(Path::new(path), cancel);
+    }
     let bytes = read_bounded_file(Path::new(path), cancel)
         .map_err(|error| file_read_message(error, "ファイル"))?;
     check_import_size(bytes.len())?;
@@ -108,6 +111,12 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
 /// handle against [`MAX_IMPORT_BYTES`]. `take(MAX_IMPORT_BYTES + 1)` lets an oversized file
 /// fail the size check instead of growing the buffer without bound.
 fn read_bounded_file(path: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<u8>, FileReadError> {
+    let (file, _) = open_bounded_file(path, cancel)?;
+    read_bounded_bytes(file, cancel)
+}
+
+/// Validate the same handle from which we will read, not only the path.
+fn open_bounded_file(path: &Path, cancel: &dyn Fn() -> bool) -> Result<(File, u64), FileReadError> {
     if cancel() {
         return Err(FileReadError::Cancelled);
     }
@@ -127,7 +136,7 @@ fn read_bounded_file(path: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<u8>, 
     if opened.len() > MAX_IMPORT_BYTES {
         return Err(FileReadError::TooLarge);
     }
-    read_bounded_bytes(file, cancel)
+    Ok((file, opened.len()))
 }
 
 /// The chunked read itself, separated so a test can observe how much was consumed before a
@@ -180,6 +189,48 @@ fn check_import_size(len: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// Binary STL can be read directly from the opened handle. Retain the same
+/// length-based format detection as the in-memory parser, including binary
+/// headers beginning with "solid". Text falls back to the bounded text reader.
+fn read_stl_file(path: &Path, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
+    let (mut file, len) =
+        open_bounded_file(path, cancel).map_err(|error| file_read_message(error, "ファイル"))?;
+    if len >= STL_HEADER_BYTES as u64 {
+        let mut header = [0u8; STL_HEADER_BYTES];
+        file.read_exact(&mut header).map_err(|_| BAD_FORMAT)?;
+        if let Some(count) = binary_stl_count_for_len(&header, len) {
+            let mut reader = BufReader::with_capacity(64 * 1024, file);
+            let mesh = parse_binary_stl_records(
+                count,
+                |_| {
+                    let mut record = [0u8; STL_RECORD_BYTES];
+                    reader.read_exact(&mut record).map_err(|_| BAD_FORMAT)?;
+                    Ok(record)
+                },
+                cancel,
+            )?;
+            cancelled(cancel)?;
+            // Detect a file which grew after metadata was obtained. A partial
+            // record is rejected by read_exact; trailing bytes are not ignored.
+            let mut extra = [0u8; 1];
+            loop {
+                match reader.read(&mut extra) {
+                    Ok(0) => return Ok(mesh),
+                    Ok(_) => return Err(BAD_FORMAT.into()),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                        cancelled(cancel)?;
+                    }
+                    Err(_) => return Err(BAD_FORMAT.into()),
+                }
+            }
+        }
+        file.seek(SeekFrom::Start(0)).map_err(|_| BAD_FORMAT)?;
+    }
+    let bytes =
+        read_bounded_bytes(file, cancel).map_err(|error| file_read_message(error, "ファイル"))?;
+    parse_stl(&bytes, cancel)
+}
+
 /// Parses binary or ASCII STL. A file is binary when its size equals 84 + 50 × count
 /// (whatever its header says); otherwise try the ASCII STL grammar (including a UTF-8 BOM).
 pub fn parse_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
@@ -194,13 +245,36 @@ pub fn parse_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, String
 
 /// Triangle count from the binary header, if the file size agrees with it.
 fn binary_stl_count(bytes: &[u8]) -> Option<u32> {
-    let raw: [u8; 4] = <[u8; 4]>::try_from(bytes.get(80..84)?).ok()?;
+    binary_stl_count_for_len(bytes, bytes.len() as u64)
+}
+
+fn binary_stl_count_for_len(header: &[u8], len: u64) -> Option<u32> {
+    let raw: [u8; 4] = <[u8; 4]>::try_from(header.get(80..84)?).ok()?;
     let count = u32::from_le_bytes(raw);
     let expected = STL_HEADER_BYTES as u64 + STL_RECORD_BYTES as u64 * u64::from(count);
-    (expected == bytes.len() as u64).then_some(count)
+    (expected == len).then_some(count)
 }
 
 fn parse_binary_stl(bytes: &[u8], count: u32, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
+    parse_binary_stl_records(
+        count,
+        |index| {
+            let start = STL_HEADER_BYTES + index * STL_RECORD_BYTES;
+            bytes
+                .get(start..start + STL_RECORD_BYTES)
+                .ok_or_else(|| BAD_FORMAT.to_owned())
+        },
+        cancel,
+    )
+}
+
+/// Both file and slice readers use identical welding, limits and validation.
+/// A record may be borrowed from memory or an owned fixed-size stack array.
+fn parse_binary_stl_records<R: AsRef<[u8]>>(
+    count: u32,
+    mut read_record: impl FnMut(usize) -> Result<R, String>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Mesh, String> {
     let count = usize::try_from(count).unwrap_or(usize::MAX);
     if count == 0 {
         return Err("STL に三角形がありません。".into());
@@ -221,11 +295,15 @@ fn parse_binary_stl(bytes: &[u8], count: u32, cancel: &dyn Fn() -> bool) -> Resu
             cancelled(cancel)?;
         }
         // Each record is 12 bytes of normal (not used; normals are recomputed), then 3 corners.
-        let base = STL_HEADER_BYTES + index * STL_RECORD_BYTES;
+        let record = read_record(index)?;
+        let bytes = record.as_ref();
+        if bytes.len() != STL_RECORD_BYTES {
+            return Err(BAD_FORMAT.into());
+        }
         let corners = [
-            read_point(bytes, base + 12)?,
-            read_point(bytes, base + 24)?,
-            read_point(bytes, base + 36)?,
+            read_point(bytes, 12)?,
+            read_point(bytes, 24)?,
+            read_point(bytes, 36)?,
         ];
         builder.triangle(corners)?;
     }

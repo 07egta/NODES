@@ -14,7 +14,8 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Self {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("nodes-stl-obj-io-{}-{id}", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("nodes-stl-obj-io-{}-{id}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -152,7 +153,59 @@ fn malformed_inputs_and_exports_never_return_partial_geometry() {
     ] {
         let path = dir.join(name);
         fs::write(&path, b"previous file").unwrap();
-        assert!(stl_export::write_bodies(format, &path, std::slice::from_ref(&invalid), false).is_err());
+        assert!(
+            stl_export::write_bodies(format, &path, std::slice::from_ref(&invalid), false).is_err()
+        );
         assert_eq!(fs::read(path).unwrap(), b"previous file");
     }
+}
+
+#[test]
+fn streamed_binary_and_slice_parsers_agree_on_valid_and_corrupt_files() {
+    let dir = TempDir::new();
+    let path = dir.join("stream.stl");
+    let mut bytes = binary(&[
+        [[4., 0., 0.], [2., 0., 0.], [3., 0., 0.]],
+        [[2., 0., 0.], [0., 0., 0.], [0., 1., 0.]],
+    ]);
+    bytes[..5].copy_from_slice(b"solid");
+    fs::write(&path, &bytes).unwrap();
+    assert_eq!(read(&path), parse_stl(&bytes, &|| false).unwrap());
+
+    bytes.push(0);
+    fs::write(&path, &bytes).unwrap();
+    assert!(read_file(path.to_str().unwrap(), &|| false).is_err());
+    assert!(parse_stl(&bytes, &|| false).is_err());
+    bytes.truncate(bytes.len() - 2);
+    fs::write(&path, &bytes).unwrap();
+    assert!(read_file(path.to_str().unwrap(), &|| false).is_err());
+    assert!(parse_stl(&bytes, &|| false).is_err());
+}
+
+#[test]
+fn streamed_binary_cancellation_and_declared_limit_are_checked() {
+    let dir = TempDir::new();
+    let path = dir.join("cancel.stl");
+    let faces = 10_000;
+    let triangle = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+    fs::write(&path, binary(&vec![triangle; faces])).unwrap();
+    let checks = std::cell::Cell::new(0usize);
+    let stop = || {
+        checks.set(checks.get() + 1);
+        checks.get() >= 3
+    };
+    assert!(read_file(path.to_str().unwrap(), &stop).is_err());
+
+    // Sparse, exact-length binary file whose declared count exceeds the
+    // application limit. Reject it before reading/allocating facet data.
+    let count = (nodes::model::MAX_TRIANGLES + 1) as u32;
+    let file = fs::File::create(&path).unwrap();
+    file.set_len(84 + 50 * u64::from(count)).unwrap();
+    drop(file);
+    let mut header = [0u8; 84];
+    header[80..].copy_from_slice(&count.to_le_bytes());
+    let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    std::io::Write::write_all(&mut file, &header).unwrap();
+    drop(file);
+    assert!(read_file(path.to_str().unwrap(), &|| false).is_err());
 }
