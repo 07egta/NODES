@@ -214,55 +214,117 @@ impl SvgDocument {
         Ok(out)
     }
 
-    /// Export native planar, single-span polynomial NURBS of degree 1-3.
-    /// Unsupported rational or multispan curves are rejected rather than sampled.
-    /// Each supplied curve is a separate open path. Coordinates are millimetres.
-    pub fn from_beziers_mm(width: f64, height: f64, curves: &[NurbsCurve]) -> Res<Self> {
-        if finite(width)? <= 0. || finite(height)? <= 0. || curves.len() > MAX_COMMANDS / 2 {
+    /// Export native planar polynomial NURBS, preserving exact degree 1-3
+    /// Bézier spans. Clamped multispan curves are split by existing homogeneous
+    /// knot insertion, never by polyline sampling.
+    ///
+    /// Rational, periodic, unclamped, higher-degree and non-planar curves are
+    /// rejected. Each curve is emitted as one open SVG path, even if endpoints
+    /// coincide; closure semantics must not be inferred from position alone.
+    pub fn from_polynomial_nurbs_mm(
+        width: f64,
+        height: f64,
+        curves: &[NurbsCurve],
+        stop: &dyn Fn() -> bool,
+    ) -> Res<Self> {
+        if finite(width)? <= 0. || finite(height)? <= 0. || curves.len() >= super::MAX_ELEMENTS {
             return Err("SVG: invalid page dimensions or too many curves".into());
         }
-        if curves.len() >= super::MAX_ELEMENTS {
-            return Err("SVG: element limit".into());
-        }
         let mut children = Vec::with_capacity(curves.len());
+        let mut remaining_commands = MAX_COMMANDS;
+        // Repeated insertion copies the control net. Bound total control work
+        // across all curves instead of silently exhausting memory or CPU.
+        let mut insertion_work = 8_000_000usize;
         for curve in curves {
+            if stop() {
+                return Err("SVG: cancelled".into());
+            }
             let degree = curve.degree();
             let k = curve.knots();
             let w = curve.weights();
-            if curve.periodic() || !(1..=3).contains(&degree) || k.len() != 2 * (degree + 1)
-                || w.len() != degree + 1 || w.iter().any(|x| *x != w[0])
-                || k[..=degree].iter().any(|x| *x != k[0])
-                || k[degree + 1..].iter().any(|x| *x != k[degree + 1])
+            let [a, b] = curve.domain();
+            if curve.periodic()
+                || !(1..=3).contains(&degree)
+                || w.iter().any(|x| *x != w[0])
+                || k[..=degree].iter().any(|x| *x != a)
+                || k[k.len() - degree - 1..].iter().any(|x| *x != b)
             {
-                return Err("SVG: native curve is not a single polynomial Bézier span of degree 1-3".into());
+                return Err("SVG: native curve is not a clamped polynomial NURBS of degree 1-3".into());
             }
-            let points = curve.control_points().into_iter().map(|[x, y, z]| {
+            let mut refined = curve.clone();
+            let mut i = degree + 1;
+            let end = k.len() - degree - 1;
+            while i < end {
+                let mut j = i + 1;
+                while j < end && k[j] == k[i] {
+                    j += 1;
+                }
+                for _ in (j - i)..degree {
+                    if stop() {
+                        return Err("SVG: cancelled".into());
+                    }
+                    insertion_work = insertion_work.checked_sub(refined.knots().len())
+                        .ok_or("SVG: native Bézier decomposition work limit")?;
+                    refined = refined.insert_knot(k[i])?;
+                }
+                i = j;
+            }
+            let points = refined.control_points().into_iter().map(|[x, y, z]| {
                 if z != 0. {
                     return Err("SVG: non-planar curve".into());
                 }
                 Ok([finite(x)?, finite(height - y)?])
             }).collect::<Res<Vec<_>>>()?;
-            let command = match points.as_slice() {
-                [_, b] => Command::Line(*b),
-                [_, b, c] => Command::Quadratic(*b, *c),
-                [_, b, c, d] => Command::Cubic(*b, *c, *d),
-                _ => return Err("SVG: invalid control count".into()),
-            };
+            if (points.len() - 1) % degree != 0 {
+                return Err("SVG: inconsistent Bézier decomposition".into());
+            }
+            let count = (points.len() - 1) / degree;
+            remaining_commands = remaining_commands.checked_sub(count + 1)
+                .ok_or("SVG: path command limit")?;
+            let mut commands = Vec::with_capacity(count + 1);
+            commands.push(Command::Move(points[0]));
+            for controls in points[1..].chunks_exact(degree) {
+                if stop() {
+                    return Err("SVG: cancelled".into());
+                }
+                commands.push(match controls {
+                    [b] => Command::Line(*b),
+                    [b, c] => Command::Quadratic(*b, *c),
+                    [b, c, d] => Command::Cubic(*b, *c, *d),
+                    _ => return Err("SVG: invalid control count".into()),
+                });
+            }
             let mut style = Style::default();
             style.set("fill", "none")?;
             style.set("stroke", "black")?;
-            children.push(Node { id: None, transform: Affine::IDENTITY, style,
-                geometry: Geometry::Path(vec![Command::Move(points[0]), command]) });
+            children.push(Node {
+                id: None,
+                transform: Affine::IDENTITY,
+                style,
+                geometry: Geometry::Path(commands),
+            });
         }
+        let width_attr = format!("{width:e}mm");
+        let height_attr = format!("{height:e}mm");
         Ok(Self {
-            width_px: length_px(&format!("{width:e}mm"))?,
-            height_px: length_px(&format!("{height:e}mm"))?,
-            width_attr: format!("{width:e}mm"),
-            height_attr: format!("{height:e}mm"),
+            width_px: length_px(&width_attr)?,
+            height_px: length_px(&height_attr)?,
+            width_attr,
+            height_attr,
             view_box: Some([0., 0., width, height]),
             aspect: Aspect::None,
-            root: Node { id: None, transform: Affine::IDENTITY, style: Style::default(), geometry: Geometry::Group(children) },
+            root: Node {
+                id: None,
+                transform: Affine::IDENTITY,
+                style: Style::default(),
+                geometry: Geometry::Group(children),
+            },
         })
+    }
+
+    /// Convenience entry point for existing Bézier curves.
+    pub fn from_beziers_mm(width: f64, height: f64, curves: &[NurbsCurve]) -> Res<Self> {
+        Self::from_polynomial_nurbs_mm(width, height, curves, &|| false)
     }
 }
 
@@ -311,6 +373,28 @@ mod tests {
         for (a, b) in actual.iter().zip(curve.control_points()) {
             for (x, y) in a.iter().zip(b) {
                 assert!((x - y).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn multispan_polynomial_export_preserves_exact_locus() {
+        let original = NurbsCurve::bezier(vec![
+            [0., 0., 0.], [2., 4., 0.], [4., 0., 0.],
+        ]).unwrap();
+        let split = original.insert_knot(0.5).unwrap();
+        let doc = SvgDocument::from_polynomial_nurbs_mm(10., 10., &[split], &|| false).unwrap();
+        let restored = doc.curves_mm(&|| false).unwrap();
+        let spans = &restored[0].subpaths[0].spans;
+        assert_eq!(spans.len(), 2);
+        for (i, span) in spans.iter().enumerate() {
+            assert_eq!(span.degree(), 2);
+            for t in [0., 0.25, 0.5, 0.75, 1.] {
+                let expected = original.point((i as f64 + t) / 2.).unwrap();
+                let actual = span.point(t).unwrap();
+                for (a, b) in actual.iter().zip(expected) {
+                    assert!((a - b).abs() < 1e-12);
+                }
             }
         }
     }
