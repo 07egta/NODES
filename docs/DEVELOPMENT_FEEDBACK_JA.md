@@ -1055,3 +1055,4 @@
 - [#881](https://github.com/07egta/NODES/pull/881) を `19d5c47` に統合。ツリーのパスマスクは `GH1:` を付けた場合だけ `*` が0段以上、`?` が1段に対応する。従来のマスクは不変で、保存・再読込後も枝番号と明示的な空の枝が維持される。
 - 配線の中継点にカーソルを合わせると上流エラーの原因ノードを表示。更新中や無効時に古いエラーを出さないことを回帰テストで確認。
 - [同一ソースの事前CI](https://github.com/07egta/NODES/actions/runs/47633566732)はLinux 2,105件・Windows 2,101件合格、失敗0件・無視24件。[事前Windows版](https://github.com/07egta/NODES/actions/runs/47633566732/artifacts/15983087644)はハッシュと内容を照合。[統合後Check](https://github.com/07egta/NODES/actions/runs/47639719101)は実行中。Windows実機のGUI操作は未確認。
+- 20:40 JST追記：[統合後Check](https://github.com/07egta/NODES/actions/runs/47639719101)で `19d5c47` はLinux 2,105件、Windows 2,101件合格（失敗0件・無視24件）。[mainのWindows版](https://github.com/07egta/NODES/actions/runs/47639719101/artifacts/15985383074)は1,026ファイルの整合性・ハッシュ・ビルドコミット・x64形式を確認。Linux版CLIの追加監査も35件合格、破損入力8件は想定どおり拒否。Windows実機のGUI操作は別途。
