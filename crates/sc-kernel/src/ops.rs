@@ -610,9 +610,9 @@ pub fn boolean(a: &Body, b: &Body, op: BoolOp) -> Result<Option<Body>> {
 }
 
 const RADIAL_CUT_REJECTION: &str = "差演算の候補に、元の立体の外側にある稜線端点が見つかりました。";
-// This is a local acceptance allowance for an already certified native
-// enclosure, not a tolerance for intersection, meshing or stitching.
-const RADIAL_CUT_CLEARANCE_MM: f64 = 1.0e-8;
+// The native stock enclosure is already rounded outward. Adding numeric
+// slop after that proof can accept a genuinely exterior cut endpoint.
+const RADIAL_CUT_CLEARANCE_MM: f64 = 0.;
 
 /// Only filter a narrow class of native through-cuts, outside explicitly
 /// declared import tolerance. No positive witness is not a proof of success.

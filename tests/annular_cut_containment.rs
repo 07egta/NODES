@@ -50,7 +50,11 @@ fn annular_project(x: f64, angle: f64, delta: f64) -> Project {
     decode_project(&bytes).unwrap()
 }
 
-fn observation(project: &Project, x: f64) -> Result<(usize, Vec<[f64; 3]>, f64), String> {
+fn observation(
+    project: &Project,
+    x: f64,
+    phase: f64,
+) -> Result<(usize, Vec<[f64; 3]>, f64), String> {
     let result = Evaluator::default().evaluate(&project.graph, &|| false);
     let cut = result.outputs[&3].as_ref().map_err(Clone::clone)?;
     let Some(Value::Brep(body)) = cut.branches.values().flatten().next() else {
@@ -72,7 +76,10 @@ fn observation(project: &Project, x: f64) -> Result<(usize, Vec<[f64; 3]>, f64),
             panic!("expected a native B-rep vertex");
         };
         let q = (p[0] - x).powi(2) + p[1].powi(2);
-        assert!(q <= max_radius_sq, "outside stock: {p:?}, r²={q}");
+        assert!(
+            q <= max_radius_sq,
+            "outside stock at x={x} phase={phase}: {p:?}, r²={q}"
+        );
         points.push(*p);
     }
     assert!(
@@ -110,8 +117,8 @@ fn annular_near_contact_cut_keeps_native_endpoints_inside_or_refuses_with_cause(
             let model = annular_project(x, phase, 2_f64.powi(-18));
             let bytes = serde_json::to_vec(&model).unwrap();
             let reopened = decode_project(&bytes).unwrap();
-            let before = observation(&model, x);
-            let after = observation(&reopened, x);
+            let before = observation(&model, x, phase);
+            let after = observation(&reopened, x, phase);
             match (before, after) {
                 (Ok((nf, a, av)), Ok((mf, b, bv))) => {
                     assert_eq!(nf, mf);
