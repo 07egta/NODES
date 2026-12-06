@@ -208,3 +208,80 @@ fn recursive_definition_cannot_be_reused() -> Result<(), String> {
     assert_eq!(graph, before);
     Ok(())
 }
+
+#[test]
+fn shared_numeric_default_and_existing_wire_are_independent() -> Result<(), String> {
+    let mut graph = Graph::default();
+    let source = number(&mut graph, 4.)?;
+    let add = graph.add(K::Add, [100., 0.])?;
+    graph
+        .node_mut(add)
+        .unwrap()
+        .params
+        .extend([("a".into(), 2.), ("b".into(), 3.)]);
+    graph.connect(source, add, "a")?;
+    graph.connect(source, add, "b")?;
+    let grouped = cluster::group_nodes(&mut graph, &[add], "Shared")?;
+    let def = definition_id(&graph, grouped);
+    let ports = public_inputs(&graph, def)?;
+    assert_eq!(ports.len(), 1);
+    assert_eq!(ports[0].default, None);
+
+    set_numeric_default(&mut graph, def, "in0", 7.)?;
+    let standalone = instantiate_bound(&mut graph, def, [200., 0.], &BTreeMap::new())?;
+    assert_eq!(output(&graph, standalone)?, Tree::single(Value::Number(14.)));
+    assert_eq!(output(&graph, grouped)?, Tree::single(Value::Number(8.)));
+    Ok(())
+}
+
+#[test]
+fn internal_errors_identify_definition_and_do_not_poison_other_instances() -> Result<(), String> {
+    let mut graph = Graph::default();
+    let div = graph.add(K::Divide, [0., 0.])?;
+    let original = cluster::group_nodes(&mut graph, &[div], "Division")?;
+    let copy = duplicate_instance(&mut graph, original, [200., 0.])?;
+    let def = definition_id(&graph, original);
+    let slot = graph
+        .clusters
+        .iter()
+        .find(|d| d.id == def)
+        .unwrap()
+        .inputs
+        .iter()
+        .position(|p| p.key == "b")
+        .unwrap();
+    graph
+        .node_mut(copy)
+        .unwrap()
+        .params
+        .insert(format!("in{slot}"), 0.);
+    let mut evaluator = Evaluator::default();
+    let mut evaluation = evaluator.evaluate(&graph, &|| false);
+    let success = evaluation.outputs.remove(&original).unwrap()?;
+    assert_eq!(success, Tree::single(Value::Number(0.5)));
+    let error = evaluation.outputs.remove(&copy).unwrap().unwrap_err();
+    assert!(error.contains("部品「Division」"), "{error}");
+    assert!(error.contains("ID"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn nested_nonexistent_public_slot_cannot_be_reused() -> Result<(), String> {
+    let mut graph = Graph::default();
+    let add = graph.add(K::Add, [0., 0.])?;
+    let inner = cluster::group_nodes(&mut graph, &[add], "Inner")?;
+    let outer = cluster::group_nodes(&mut graph, &[inner], "Outer")?;
+    let root = definition_id(&graph, outer);
+    graph
+        .clusters
+        .iter_mut()
+        .find(|def| def.id == root)
+        .unwrap()
+        .inputs[0]
+        .key = "in7".into();
+    let before = graph.clone();
+    assert!(public_inputs(&graph, root).is_err());
+    assert!(instantiate_bound(&mut graph, root, [200., 0.], &BTreeMap::new()).is_err());
+    assert_eq!(graph, before);
+    Ok(())
+}

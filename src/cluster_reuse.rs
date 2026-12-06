@@ -40,12 +40,15 @@ fn slot_index(key: &str) -> Result<usize, String> {
     Ok(index)
 }
 
+type DefaultMemo = BTreeMap<(u64, usize), Option<f64>>;
+
 fn target_default(
     graph: &Graph,
     def: &ClusterDef,
     id: NodeId,
     key: &str,
     depth: usize,
+    memo: &mut DefaultMemo,
 ) -> Result<Option<f64>, String> {
     let node = def.graph.node(id).ok_or("部品の内部ノードがありません。")?;
     let default = if node.kind == NodeKind::Cluster {
@@ -53,7 +56,7 @@ fn target_default(
             graph,
             node.cluster.ok_or("内部の部品の定義がありません。")?,
         )?;
-        effective_default(graph, child, slot_index(key)?, depth + 1)?
+        effective_default(graph, child, slot_index(key)?, depth + 1, memo)?
     } else {
         let spec = node
             .kind
@@ -72,19 +75,27 @@ fn effective_default(
     def: &ClusterDef,
     index: usize,
     depth: usize,
+    memo: &mut DefaultMemo,
 ) -> Result<Option<f64>, String> {
     if depth > MAX_CLUSTER_DEPTH {
         return Err("部品の入れ子の上限を超えています。".into());
     }
+    // Definition cycles and maximum depth are validated before this traversal.
+    // Shared descendants need only be resolved once per public contract query.
+    if let Some(cached) = memo.get(&(def.id, index)) {
+        return Ok(*cached);
+    }
     let port = def.inputs.get(index).ok_or("公開入力が見つかりません。")?;
-    let first = target_default(graph, def, port.node, &port.key, depth)?;
+    let first = target_default(graph, def, port.node, &port.key, depth, memo)?;
     // Check every target, even when an earlier target needs a connection.
     let mut same = first.is_some();
     for target in &port.additional_targets {
-        let other = target_default(graph, def, target.node, &target.key, depth)?;
+        let other = target_default(graph, def, target.node, &target.key, depth, memo)?;
         same &= first.map(f64::to_bits) == other.map(f64::to_bits);
     }
-    Ok(if same { first } else { None })
+    let result = if same { first } else { None };
+    memo.insert((def.id, index), result);
+    Ok(result)
 }
 
 /// Describe public inputs in their saved slot order. Unlike the static Cluster
@@ -93,6 +104,7 @@ fn effective_default(
 pub fn public_inputs(graph: &Graph, def_id: u64) -> Result<Vec<PublicInput>, String> {
     graph.validate()?;
     let def = definition(graph, def_id)?;
+    let mut memo = DefaultMemo::new();
     def.inputs
         .iter()
         .enumerate()
@@ -100,7 +112,7 @@ pub fn public_inputs(graph: &Graph, def_id: u64) -> Result<Vec<PublicInput>, Str
             Ok(PublicInput {
                 key: format!("in{index}"),
                 label: port.label.clone(),
-                default: effective_default(graph, def, index, 1)?,
+                default: effective_default(graph, def, index, 1, &mut memo)?,
             })
         })
         .collect()
@@ -157,8 +169,9 @@ pub fn set_numeric_default(
         .targets()
         .map(|(id, key)| (id, key.to_owned()))
         .collect();
+    let mut memo = DefaultMemo::new();
     for (id, key) in &targets {
-        if target_default(graph, def, *id, key, 1)?.is_none() {
+        if target_default(graph, def, *id, key, 1, &mut memo)?.is_none() {
             return Err("接続が必要な入力に数値の既定値を設定できません。".into());
         }
     }
