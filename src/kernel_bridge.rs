@@ -674,7 +674,7 @@ fn to2(plane: &Plane, p: P3) -> Vec2 {
 }
 
 /// Sketch segments of pieces on a plane, each starting exactly where the one before it ends.
-fn pieces_to_segs(plane: &Plane, pieces: &[Piece], close: bool) -> R<Vec<Seg2>> {
+pub fn pieces_to_segs(plane: &Plane, pieces: &[Piece], close: bool) -> R<Vec<Seg2>> {
     let mut raw: Vec<(Vec<Vec2>, Vec<f64>)> = Vec::with_capacity(pieces.len());
     for piece in pieces {
         let pts = piece.points();
