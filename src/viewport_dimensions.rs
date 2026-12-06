@@ -140,8 +140,8 @@ pub(super) fn paint(
     } else {
         Color32::from_rgb(35, 65, 82)
     };
-    let stroke = Stroke::new(1.0, ink);
-    let extension = Stroke::new(0.8, ink.gamma_multiply(0.65));
+    let stroke = Stroke::new(1.0_f32, ink);
+    let extension = Stroke::new(0.8_f32, ink.gamma_multiply(0.65));
     let mut occupied = Vec::with_capacity(3);
     for (axis, text) in labels.into_iter().enumerate() {
         if !enabled[axis] {
