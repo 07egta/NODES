@@ -151,7 +151,8 @@ impl WgpuVectorAccelerator {
             ComputeMode::CpuOnly
         };
         let result = add_vectors(lhs, rhs, mode, Some(self), cancel)?;
-        if mode == ComputeMode::PreferAccelerator && result.backend != Backend::AcceleratorVerified {
+        if mode == ComputeMode::PreferAccelerator && result.backend != Backend::AcceleratorVerified
+        {
             self.profiles.retain(|p| p.workload != workload);
         }
         Ok(ScheduledVectorResult { route, result })
@@ -188,7 +189,9 @@ impl WgpuVectorAccelerator {
             let start = Instant::now();
             let result = add_vectors(lhs, rhs, ComputeMode::PreferAccelerator, Some(self), cancel)?;
             gpu[i] = start.elapsed();
-            if result.backend != Backend::AcceleratorVerified || self.workload(lhs.len()) != workload {
+            if result.backend != Backend::AcceleratorVerified
+                || self.workload(lhs.len()) != workload
+            {
                 return Ok(None);
             }
             if i % 2 != 0 {
@@ -478,6 +481,7 @@ impl Session {
         pack_into(rhs, &mut packed, cancel, deadline)?;
         self.queue
             .write_buffer(&buffers.rhs, 0, bytemuck::cast_slice(&packed));
+        drop(packed);
         check_wait(cancel, deadline, Failure::Dispatch)?;
         let mut encoder = self
             .device
@@ -523,6 +527,7 @@ impl Session {
         drop(mapped);
         buffers.readback.unmap();
         self.check_device()?;
+        check_wait(cancel, deadline, Failure::Readback)?;
         Ok(values)
     }
 
@@ -654,8 +659,17 @@ mod tests {
     fn wgpu_matches_cpu_across_workgroup_boundaries_and_reuses_session() {
         let mut gpu = WgpuVectorAccelerator::default();
         let cancel = AtomicBool::new(false);
-        for (size, allocation_sets) in [(65, 1), (1, 1), (127, 1), (4097, 2), (64, 2)] {
-            let lhs: Vec<_> = (0..size).map(|i| [i as f32, 0.25, -3.0]).collect();
+        for (batch, (size, allocation_sets)) in
+            [(65, 1), (1, 1), (127, 1), (4097, 2), (64, 2), (64, 2)]
+                .into_iter()
+                .enumerate()
+        {
+            // Change even the overlapping prefix on every request: stale
+            // buffer contents must never pass the verified GPU path.
+            let offset = batch as f32 * 17.0;
+            let lhs: Vec<_> = (0..size)
+                .map(|i| [i as f32 + offset, 0.25, -3.0])
+                .collect();
             let rhs = vec![[2.0, 0.75, 5.0]; size];
             let result = add_vectors(
                 &lhs,
@@ -667,7 +681,10 @@ mod tests {
             .unwrap();
             assert_eq!(result.backend, Backend::AcceleratorVerified);
             assert_eq!(result.values.len(), size);
-            assert_eq!(result.values[size - 1], [(size - 1) as f32 + 2.0, 1.0, 2.0]);
+            assert_eq!(
+                result.values[size - 1],
+                [(size - 1) as f32 + offset + 2.0, 1.0, 2.0]
+            );
             let stats = gpu.buffer_stats().unwrap();
             assert_eq!(stats.allocation_sets, allocation_sets);
             assert!(stats.resident_bytes <= MAX_BUFFER_BYTES * 4);
