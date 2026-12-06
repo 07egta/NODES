@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "name": "条件付き反復と点列生成",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "iteration_history",
+        "name": "間隔が切り替わる数列",
+        "position": [
+          30,
+          30
+        ],
+        "params": {
+          "start": 0,
+          "steps": 6,
+          "time_ms": 2000
+        },
+        "inputs": {},
+        "preview": false,
+        "script": "if(lt(y,3),x+10,x+5)"
+      },
+      {
+        "id": 1,
+        "kind": "point",
+        "name": "反復から点列",
+        "position": [
+          320,
+          30
+        ],
+        "params": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "inputs": {
+          "x": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 2,
+        "kind": "iteration_until",
+        "name": "条件による収束",
+        "position": [
+          30,
+          340
+        ],
+        "params": {
+          "start": 0,
+          "tolerance": 1e-7,
+          "steps": 10,
+          "time_ms": 2000
+        },
+        "inputs": {},
+        "preview": true,
+        "script": "if(lt(x,3),x+1,x)"
+      },
+      {
+        "id": 3,
+        "kind": "expression",
+        "name": "ゼロ除算を回避",
+        "position": [
+          320,
+          340
+        ],
+        "params": {
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "w": 0
+        },
+        "inputs": {},
+        "preview": true,
+        "script": "if(eq(x,0),0,1/x)"
+      }
+    ],
+    "next_id": 4
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}
