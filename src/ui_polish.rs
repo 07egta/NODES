@@ -615,13 +615,13 @@ pub fn rank(
         return rank_uncached(base, query, recent, wire);
     }
     RANK_CACHE.with_borrow_mut(|cache| {
-        if let Some(position) = cache.iter().position(|entry| {
+        let position = cache.iter().position(|entry| {
             entry.query == query
                 && entry.wire == wire
                 && &entry.recent == recent
                 && entry.base.as_slice() == base
-        }) && let Some(hit) = cache.remove(position)
-        {
+        });
+        if let Some(hit) = position.and_then(|position| cache.remove(position)) {
             let ranked = hit.ranked.clone();
             cache.push_front(hit);
             return ranked;
@@ -1317,11 +1317,7 @@ mod tests {
         let index = search_index();
         assert_eq!(index.len(), NodeKind::all().len());
         for kind in NodeKind::all() {
-            assert!(
-                index
-                    .get(kind)
-                    .is_some_and(|entry| !entry.english.is_empty())
-            );
+            assert!(index.get(kind).is_some_and(|entry| !entry.english.is_empty()));
         }
     }
 
@@ -1444,14 +1440,14 @@ mod tests {
     }
 
     #[test]
-    fn query_cache_is_bounded_and_never_caches_dynamic_ranking() {
+    fn search_caches_are_bounded_and_keyed_by_ranking_context() {
         SEARCH_CACHE.with_borrow_mut(|cache| cache.clear());
         RANK_CACHE.with_borrow_mut(|cache| cache.clear());
         let first = cached_search_query("mesh");
         let second = cached_search_query("mesh");
         assert!(Rc::ptr_eq(&first, &second));
         for i in 0..SEARCH_CACHE_LIMIT {
-            cached_search_query(&format!("cache-miss-{i}"));
+            let _ = cached_search_query(&format!("cache-miss-{i}"));
         }
         SEARCH_CACHE.with_borrow(|cache| assert_eq!(cache.len(), SEARCH_CACHE_LIMIT));
         assert!(!Rc::ptr_eq(&first, &cached_search_query("mesh")));
@@ -1558,7 +1554,15 @@ mod tests {
 
         let base = all();
         let recent = Recent::default();
-        let queries = ["", "mesh", "mesh weld", "twst", "ボロノイ", "円", "不存在💫"];
+        let queries = [
+            "",
+            "mesh",
+            "mesh weld",
+            "twst",
+            "ボロノイ",
+            "円",
+            "不存在💫",
+        ];
         // Exclude the one-time index build from per-keystroke latency.
         black_box(search_index());
         for query in queries {
