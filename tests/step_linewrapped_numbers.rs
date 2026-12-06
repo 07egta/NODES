@@ -61,7 +61,10 @@ fn wrapped_step_coordinate_preserves_closed_box_volume() {
         .expect("box STEP has a point with coordinate 2 mm");
     let line_with_wrap = format!("{}2.\r\n00E+0{}", &line[..begin], &line[end..]);
     let wrapped = canonical.replacen(line, &line_with_wrap, 1);
-    assert_eq!(step_validate(&wrapped).unwrap(), step_validate(&canonical).unwrap());
+    assert_eq!(
+        step_validate(&wrapped).unwrap(),
+        step_validate(&canonical).unwrap()
+    );
 
     for document in [&canonical, &wrapped] {
         let imported = step_import(document).unwrap();

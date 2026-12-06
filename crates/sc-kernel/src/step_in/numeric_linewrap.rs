@@ -117,10 +117,7 @@ pub(super) fn unwrap_numeric_controls(text: &str, cancelled: &dyn Fn() -> bool) 
     String::from_utf8(output).ok()
 }
 
-pub(super) fn parse(
-    text: &str,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<super::p21::Exchange, String> {
+pub(super) fn parse(text: &str, cancelled: &dyn Fn() -> bool) -> Result<super::p21::Exchange, String> {
     match super::p21::parse(text) {
         Ok(exchange) => Ok(exchange),
         Err(original) => {
