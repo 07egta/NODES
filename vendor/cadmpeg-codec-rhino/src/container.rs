@@ -51,6 +51,11 @@ const TCODE_OBJECTS: u32 = 0x1000_0013;
 const TCODE_HISTORY: u32 = 0x1000_0026;
 const TCODE_USER: u32 = 0x1000_0017;
 
+// Rhino 9 archive-90 tables documented in openNURBS 9.x opennurbs_3dm.h.
+const TCODE_SECTION_STYLE: u32 = 0x1000_0027;
+const TCODE_MARKUP: u32 = 0x1000_0028;
+const TCODE_PAGEVIEW_GROUP: u32 = 0x1000_0029;
+
 const TCODE_OBJECT_RECORD: u32 = 0x2000_8070;
 const TCODE_USER_TABLE_UUID: u32 = 0x2000_8080;
 const TCODE_USER_TABLE_RECORD_HEADER: u32 = 0x2000_8082;
@@ -843,16 +848,26 @@ fn table_rank(typecode: u32) -> Option<u8> {
         TCODE_DIMSTYLE => 11,
         TCODE_LIGHT => 12,
         TCODE_HATCH_PATTERN => 13,
-        TCODE_INSTANCE_DEFINITION => 14,
-        TCODE_OBJECTS => 15,
-        TCODE_HISTORY => 16,
-        TCODE_USER => 17,
+        TCODE_SECTION_STYLE => 14,
+        TCODE_MARKUP => 15,
+        TCODE_PAGEVIEW_GROUP => 16,
+        TCODE_INSTANCE_DEFINITION => 17,
+        TCODE_OBJECTS => 18,
+        TCODE_HISTORY => 19,
+        TCODE_USER => 20,
         _ => return None,
     })
 }
 
 fn table_base(typecode: u32) -> u32 {
     typecode & !TCODE_CRC
+}
+
+fn is_v9_only_table(typecode: u32) -> bool {
+    matches!(
+        table_base(typecode),
+        TCODE_SECTION_STYLE | TCODE_MARKUP | TCODE_PAGEVIEW_GROUP
+    )
 }
 
 fn retain_record_descriptors(typecode: u32) -> bool {
@@ -1074,6 +1089,13 @@ fn scan_with_record_limit<'a>(
         let rank = table_rank(chunk.typecode).ok_or_else(|| {
             CodecError::malformed(format_args!("expected table or EOF at offset {offset}"))
         })?;
+        if is_v9_only_table(chunk.typecode) && archive.value() < 90 {
+            return Err(CodecError::malformed(format_args!(
+                "V9-only table {:#x} is not valid in archive {}",
+                chunk.typecode,
+                archive.value()
+            )));
+        }
         let duplicate_metadata_table = match table_base(chunk.typecode) {
             TCODE_PROPERTIES => saw_properties,
             TCODE_SETTINGS => saw_settings,
@@ -1135,6 +1157,12 @@ fn scan_with_record_limit<'a>(
                 }
                 terminated = true;
                 break;
+            }
+            if is_v9_only_table(chunk.typecode) {
+                return Err(CodecError::malformed(format_args!(
+                    "V9-only table {:#x} must be empty; found record {:#x} at offset {child_offset}",
+                    chunk.typecode, child.typecode
+                )));
             }
             record_count = record_count
                 .checked_add(1)
@@ -1219,6 +1247,12 @@ fn scan_with_record_limit<'a>(
             child_offset = child.next_offset();
         }
         if !terminated {
+            if is_v9_only_table(chunk.typecode) {
+                return Err(CodecError::malformed(format_args!(
+                    "V9-only table {:#x} must end with an end-of-table marker",
+                    chunk.typecode
+                )));
+            }
             warnings.push(format_args!(
                 "table {:#x} has no end-of-table marker",
                 chunk.typecode

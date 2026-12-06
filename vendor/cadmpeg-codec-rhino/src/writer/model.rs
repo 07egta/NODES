@@ -79,6 +79,7 @@ pub(super) struct WritableCoedge<'a> {
     pub(super) owner_loop: usize,
     radial_next: usize,
     pub(super) c2: ([u8; 16], Vec<u8>),
+    pub(super) iso: i32,
     pub(super) fit_tolerance: f64,
 }
 
@@ -225,6 +226,27 @@ impl<'a> WritableFaceSurface<'a> {
                 super::nurbs_surface_payload(surface, pole_count)?,
             ),
         })
+    }
+
+    /// The parameter domain written for this surface carrier.
+    pub(super) fn parameter_domain(self) -> Option<([f64; 2], [f64; 2])> {
+        match self {
+            Self::Plane { .. } => Some(([-1.0, 1.0], [-1.0, 1.0])),
+            Self::Nurbs { surface, .. } => {
+                let u_degree = usize::try_from(surface.u_degree()).ok()?;
+                let v_degree = usize::try_from(surface.v_degree()).ok()?;
+                Some((
+                    [
+                        surface.u_knots()[u_degree],
+                        surface.u_knots()[surface.u_count()],
+                    ],
+                    [
+                        surface.v_knots()[v_degree],
+                        surface.v_knots()[surface.v_count()],
+                    ],
+                ))
+            }
+        }
     }
 }
 
@@ -693,6 +715,7 @@ impl<'a> WritableModel<'a> {
                     .and_then(|pcurve| pcurve.source.fit_tolerance())
                     .map_or(0.0, cadmpeg_ir::geometry::FitTolerance::get);
                 let face = &faces[loops[owner_loop].face];
+                let iso = trim_iso(surfaces[face.surface], pcurve.as_ref());
                 let c2 = match surfaces[face.surface] {
                     WritableFaceSurface::Plane { origin, normal, u_axis } => {
                         let generated = generated_projected_brep_c2_curve(
@@ -734,6 +757,7 @@ impl<'a> WritableModel<'a> {
                     owner_loop,
                     radial_next: resolve(&coedge_positions, coedge.radial_next.as_str())?,
                     c2,
+                    iso,
                     fit_tolerance,
                 })
             })
@@ -912,5 +936,51 @@ impl<'a> WritableModel<'a> {
         } else {
             (edge.end, edge.start)
         }
+    }
+}
+
+/// Native `ON_Surface::ISO` value for a trim whose explicit pcurve is an exact axis-aligned line.
+///
+/// Rhino requires the ISO field on trims that lie on a constant U or V line. A line at the
+/// surface's parameter boundary is `West`/`East` or `South`/`North`; an interior iso line is `X`
+/// or `Y`. The pcurve's stored points must all share one parameter exactly, so a general or
+/// nearly-iso trim stays `None`.
+fn trim_iso(surface: WritableFaceSurface<'_>, pcurve: Option<&WritablePcurve<'_>>) -> i32 {
+    let Some(pcurve) = pcurve else {
+        return 0;
+    };
+    let Some(first) = pcurve.domain_extent_points.first() else {
+        return 0;
+    };
+    let same_u = pcurve
+        .domain_extent_points
+        .iter()
+        .all(|point| point.u == first.u);
+    let same_v = pcurve
+        .domain_extent_points
+        .iter()
+        .all(|point| point.v == first.v);
+    let Some(([u_min, u_max], [v_min, v_max])) = surface.parameter_domain() else {
+        return 0;
+    };
+    let boundary_tolerance = 1.0e-9 * (u_max - u_min).abs().max((v_max - v_min).abs()).max(1.0);
+    if same_u && !same_v {
+        if (first.u - u_min).abs() <= boundary_tolerance {
+            3 // West
+        } else if (first.u - u_max).abs() <= boundary_tolerance {
+            5 // East
+        } else {
+            1 // X
+        }
+    } else if same_v && !same_u {
+        if (first.v - v_min).abs() <= boundary_tolerance {
+            4 // South
+        } else if (first.v - v_max).abs() <= boundary_tolerance {
+            6 // North
+        } else {
+            2 // Y
+        }
+    } else {
+        0
     }
 }

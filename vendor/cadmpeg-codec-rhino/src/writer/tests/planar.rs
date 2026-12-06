@@ -3,6 +3,7 @@
 use super::add_polygon_hole;
 use super::adjacent_quad_sheet;
 use super::assert_planar_sheet_round_trip;
+use super::make_planar_nurbs_trimmed_face;
 use super::planar_tetrahedron;
 use super::polygon_sheet;
 use cadmpeg_ir::codec::write::target::TargetRequest;
@@ -94,6 +95,124 @@ fn planar_sheet_with_hole_round_trips_connected_topology() {
         ],
     );
     assert_planar_sheet_round_trip(&ir, 2, 8);
+}
+
+#[test]
+fn planar_nurbs_hole_trims_get_native_iso_status() {
+    use cadmpeg_ir::geometry::nurbs::{NurbsSurface, NurbsSurfaceAxis, NurbsSurfaceLanes};
+    use cadmpeg_ir::geometry::{SolvedSurfaceGeometry, SurfaceGeometry};
+
+    let mut ir = polygon_sheet(&[
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(20.0, 0.0, 0.0),
+        Point3::new(20.0, 20.0, 0.0),
+        Point3::new(0.0, 20.0, 0.0),
+    ]);
+    add_polygon_hole(
+        &mut ir,
+        &[
+            Point3::new(5.0, 5.0, 0.0),
+            Point3::new(5.0, 15.0, 0.0),
+            Point3::new(15.0, 15.0, 0.0),
+            Point3::new(15.0, 5.0, 0.0),
+        ],
+    );
+    make_planar_nurbs_trimmed_face(&mut ir);
+    ir.model.surfaces[0].geometry = SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(
+        NurbsSurface::from_lanes(
+            NurbsSurfaceAxis::new(1, vec![0.0, 0.0, 20.0, 20.0], false),
+            NurbsSurfaceAxis::new(1, vec![0.0, 0.0, 20.0, 20.0], false),
+            NurbsSurfaceLanes::new(
+                vec![
+                    vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 20.0, 0.0)],
+                    vec![Point3::new(20.0, 0.0, 0.0), Point3::new(20.0, 20.0, 0.0)],
+                ],
+                None,
+            ),
+            false,
+        )
+        .expect("planar 20 x 20 patch"),
+    ));
+    ir.finalize();
+
+    let model = crate::writer::model::WritableModel::try_new(&ir).expect("writable sheet");
+    let isos = model
+        .coedges
+        .iter()
+        .map(|coedge| coedge.iso)
+        .collect::<Vec<_>>();
+    assert_eq!(isos, vec![4, 5, 6, 3, 1, 2, 1, 2]);
+
+    let payload = super::super::brep_payload(
+        &cadmpeg_test_support::service_decode_context(),
+        &model,
+        RhinoArchiveVersion::V7,
+    )
+    .expect("brep payload");
+    assert_eq!(serialized_trim_isos(&payload.body), isos);
+
+    // A near-iso pcurve must stay unclassified. Nudge one constant-U direction just off axis;
+    // the trim still maps within tolerance, but it is no longer an exact iso line.
+    let cadmpeg_ir::geometry::pcurve::PcurveGeometry::Line(line) =
+        &mut ir.model.pcurves[4].geometry
+    else {
+        panic!("the fixture uses line pcurves");
+    };
+    let origin = *line.origin().as_raw();
+    let direction = *line.direction().as_raw();
+    *line = cadmpeg_ir::geometry::pcurve::LinePcurve::try_new(
+        origin,
+        cadmpeg_ir::math::Point2::new(direction.u + 1.0e-12, direction.v),
+    )
+    .expect("near-iso line pcurve");
+    let nearly_iso = crate::writer::model::WritableModel::try_new(&ir)
+        .expect("near-iso trim still maps within tolerance");
+    assert_eq!(nearly_iso.coedges[4].iso, 0);
+}
+
+/// Reads the ISO field of each trim from the writer's own Brep payload.
+fn serialized_trim_isos(payload: &[u8]) -> Vec<i32> {
+    let mut offset = 1;
+    for _ in 0..5 {
+        next_brep_chunk(payload, &mut offset);
+    }
+    let trims = next_brep_chunk(payload, &mut offset);
+    assert_eq!(trims[0], 0x10, "trim array version");
+    let count = usize::try_from(i32::from_le_bytes(
+        trims[1..5].try_into().expect("trim count"),
+    ))
+    .expect("non-negative trim count");
+    (0..count)
+        .map(|index| {
+            let base = 5 + index * 132;
+            i32::from_le_bytes(
+                trims[base + 44..base + 48]
+                    .try_into()
+                    .expect("trim iso field"),
+            )
+        })
+        .collect()
+}
+
+fn next_brep_chunk<'a>(payload: &'a [u8], offset: &mut usize) -> &'a [u8] {
+    let typecode = u32::from_le_bytes(
+        payload[*offset..*offset + 4]
+            .try_into()
+            .expect("chunk type"),
+    );
+    assert_eq!(typecode, 0x4000_8000, "anonymous chunk");
+    *offset += 4;
+    let length = usize::try_from(i64::from_le_bytes(
+        payload[*offset..*offset + 8]
+            .try_into()
+            .expect("chunk length"),
+    ))
+    .expect("non-negative chunk length");
+    *offset += 8;
+    let body_length = length - 4;
+    let body = &payload[*offset..*offset + body_length];
+    *offset += length;
+    body
 }
 
 #[test]
