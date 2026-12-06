@@ -171,6 +171,33 @@ fn support_window(k: &[f64], n: usize, p: usize, t: f64) -> std::ops::Range<usiz
 // Keep full indices and arithmetic order, but avoid repeated heap allocation.
 type BasisBuffer = [f64; MAX_CONTROL + MAX_DEGREE + 1];
 
+#[derive(Clone, Copy)]
+struct AxisChart<'a> {
+    knots: &'a [f64],
+    t: f64,
+    scale: f64,
+}
+
+fn normalized_axis_chart(k: &[f64], n: usize, p: usize, t: f64) -> AxisChart<'_> {
+    // check_knots guarantees clamped knots. A complete linear span has
+    // basis [1-t, t] regardless of its native origin and width. Evaluate
+    // in its exact unit chart rather than rounding an absolute knot value.
+    if n == 2 && p == 1 {
+        AxisChart {
+            knots: &[0., 0., 1., 1.],
+            t,
+            scale: 1.,
+        }
+    } else {
+        let (a, b) = (k[p], k[n]);
+        AxisChart {
+            knots: k,
+            t: if t == 1. { b } else { a + (b - a) * t },
+            scale: b - a,
+        }
+    }
+}
+
 fn basis(k: &[f64], n: usize, p: usize, t: f64) -> (BasisBuffer, BasisBuffer) {
     let mut b = [0.; MAX_CONTROL + MAX_DEGREE + 1];
     let span = knot_span(k, n, p, t);
@@ -621,10 +648,8 @@ impl NurbsSurface {
         } else {
             (self.nv, self.pv, &self.kv, self.nu, self.pu, &self.ku)
         };
-        let a = fixed_knots[fixed_degree];
-        let b = fixed_knots[fixed_count];
-        let native = if t == 1. { b } else { a + (b - a) * t };
-        let (coefficients, _) = basis(fixed_knots, fixed_count, fixed_degree, native);
+        let chart = normalized_axis_chart(fixed_knots, fixed_count, fixed_degree, t);
+        let (coefficients, _) = basis(chart.knots, fixed_count, fixed_degree, chart.t);
         let mut points = Vec::with_capacity(count);
         let mut weights = Vec::with_capacity(count);
         for varying in 0..count {
@@ -683,18 +708,17 @@ impl NurbsSurface {
     pub fn derivatives2(&self, u: f64, v: f64, stop: &dyn Fn() -> bool) -> R<SurfaceJet2> {
         check_cancel(stop)?;
         let (u, v) = (uv(u)?, uv(v)?);
-        let [[a, b], [c, d]] = self.native_domain();
-        let tu = if u == 1. { b } else { a + (b - a) * u };
-        let tv = if v == 1. { d } else { c + (d - c) * v };
-        require_second_order_continuity(&self.ku, self.nu, self.pu, tu)?;
-        require_second_order_continuity(&self.kv, self.nv, self.pv, tv)?;
-        let [bu, du, duu] = basis_second(&self.ku, self.nu, self.pu, tu);
-        let [bv, dv, dvv] = basis_second(&self.kv, self.nv, self.pv, tv);
-        let us = support_window(&self.ku, self.nu, self.pu, tu);
-        let vs = support_window(&self.kv, self.nv, self.pv, tv);
+        let u = normalized_axis_chart(&self.ku, self.nu, self.pu, u);
+        let v = normalized_axis_chart(&self.kv, self.nv, self.pv, v);
+        require_second_order_continuity(u.knots, self.nu, self.pu, u.t)?;
+        require_second_order_continuity(v.knots, self.nv, self.pv, v.t)?;
+        let [bu, du, duu] = basis_second(u.knots, self.nu, self.pu, u.t);
+        let [bv, dv, dvv] = basis_second(v.knots, self.nv, self.pv, v.t);
+        let us = support_window(u.knots, self.nu, self.pu, u.t);
+        let vs = support_window(v.knots, self.nv, self.pv, v.t);
         let origin = self.evaluation_origin(&bu, &bv, us.clone(), vs.clone());
-        let su = b - a;
-        let sv = d - c;
+        let su = u.scale;
+        let sv = v.scale;
         let max_weight = self.weights.iter().copied().fold(0., f64::max);
         let mut h = [[0.; 4]; 6];
         for i in 0..self.nu {
@@ -759,24 +783,33 @@ impl NurbsSurface {
     }
     pub fn evaluate(&self, u: f64, v: f64) -> R<Sample> {
         let (u, v) = (uv(u)?, uv(v)?);
-        let [[a, b], [c, d]] = self.native_domain();
-        let tu = if u == 1. { b } else { a + (b - a) * u };
-        let tv = if v == 1. { d } else { c + (d - c) * v };
-        let native = self.evaluate_native(tu, tv)?;
-        Sample {
-            point: native.point,
-            du: mul(native.du, b - a),
-            dv: mul(native.dv, d - c),
-        }
-        .checked()
+        self.evaluate_in_charts(
+            normalized_axis_chart(&self.ku, self.nu, self.pu, u),
+            normalized_axis_chart(&self.kv, self.nv, self.pv, v),
+        )
     }
     /// Native knot coordinates and native derivatives. Area integration uses
     /// these directly so short knot spans survive normalized-domain rounding.
     fn evaluate_native(&self, tu: f64, tv: f64) -> R<Sample> {
-        let (bu, du) = basis(&self.ku, self.nu, self.pu, tu);
-        let (bv, dv) = basis(&self.kv, self.nv, self.pv, tv);
-        let us = support_window(&self.ku, self.nu, self.pu, tu);
-        let vs = support_window(&self.kv, self.nv, self.pv, tv);
+        self.evaluate_in_charts(
+            AxisChart {
+                knots: &self.ku,
+                t: tu,
+                scale: 1.,
+            },
+            AxisChart {
+                knots: &self.kv,
+                t: tv,
+                scale: 1.,
+            },
+        )
+    }
+
+    fn evaluate_in_charts(&self, u: AxisChart<'_>, v: AxisChart<'_>) -> R<Sample> {
+        let (bu, du) = basis(u.knots, self.nu, self.pu, u.t);
+        let (bv, dv) = basis(v.knots, self.nv, self.pv, v.t);
+        let us = support_window(u.knots, self.nu, self.pu, u.t);
+        let vs = support_window(v.knots, self.nv, self.pv, v.t);
         let origin = self.evaluation_origin(&bu, &bv, us.clone(), vs.clone());
         let (mut h, mut hu, mut hv) = ([0.; 4], [0.; 4], [0.; 4]);
         for i in us {
@@ -803,10 +836,91 @@ impl NurbsSurface {
         let dv = std::array::from_fn(|i| (hv[i] - point[i] * hv[3]) / h[3]);
         Sample {
             point: add(origin, point),
-            du,
-            dv,
+            du: mul(du, u.scale),
+            dv: mul(dv, v.scale),
         }
         .checked()
+    }
+}
+
+#[cfg(test)]
+mod linear_uv_chart_tests {
+    use super::*;
+
+    fn patch(u: [f64; 2], v: [f64; 2]) -> NurbsSurface {
+        NurbsSurface::new(
+            2,
+            2,
+            1,
+            1,
+            vec![u[0], u[0], u[1], u[1]],
+            vec![v[0], v[0], v[1], v[1]],
+            vec![[0., 0., 0.], [0., 8., 0.], [12., 0., 0.], [12., 8., 6.]],
+            vec![1., 1., 3., 3.],
+        )
+        .unwrap()
+    }
+
+    fn close(actual: Point3, expected: Point3) {
+        for (a, b) in actual.into_iter().zip(expected) {
+            assert!(
+                (a - b).abs() <= 2e-13 * b.abs().max(1.),
+                "{a} differs from {b}"
+            );
+        }
+    }
+
+    #[test]
+    fn shifted_bilinear_axes_keep_normalized_rational_samples_and_jets() {
+        let local = [0., 1.];
+        let a = (1_u64 << 29) as f64;
+        let narrow = [a, a.next_up()];
+        let wider = [a, a + 64. * (a.next_up() - a)];
+        let u: f64 = 17. / 128.;
+        let v = 13. / 32.;
+        let w = 1. + 2. * u;
+        let r = 3. * u / w;
+        let dr = 3. / w.powi(2);
+        let ddr = -12. / w.powi(3);
+        let point = [12. * r, 8. * v, 6. * r * v];
+        let du = [12. * dr, 0., 6. * dr * v];
+        let dv = [0., 8., 6. * r];
+        for [uk, vk] in [[local, local], [wider, local], [local, narrow], [narrow, wider]] {
+            let surface = patch(uk, vk);
+            assert_eq!(surface.native_domain(), [uk, vk]);
+            let sample = surface.evaluate(u, v).unwrap();
+            close(sample.point, point);
+            close(sample.du, du);
+            close(sample.dv, dv);
+            let normal = [-v * 0.5, -r * 0.75, 1.];
+            close(sample.normal().unwrap(), mul(normal, 1. / norm(normal)));
+            let jet = surface.derivatives2(u, v, &|| false).unwrap();
+            close(jet.first.point, point);
+            close(jet.first.du, du);
+            close(jet.first.dv, dv);
+            close(jet.duu, [12. * ddr, 0., 6. * ddr * v]);
+            close(jet.duv, [0., 0., 6. * dr]);
+            close(jet.dvv, [0.; 3]);
+        }
+    }
+
+    #[test]
+    fn isocurve_uses_normalized_fixed_axis_without_changing_the_other_clock() {
+        let a = (1_u64 << 29) as f64;
+        let narrow = [a, a.next_up()];
+        let local = [0., 1.];
+        let u = 17. / 128.;
+        let v = 13. / 32.;
+        let exact = patch(local, local).evaluate(u, v).unwrap().point;
+        let iso_u = patch(narrow, local).iso_curve(true, u).unwrap();
+        let iso_v = patch(local, narrow).iso_curve(false, v).unwrap();
+        assert_eq!(iso_u.domain(), local);
+        assert_eq!(iso_v.domain(), local);
+        close(iso_u.point(v).unwrap(), exact);
+        close(iso_v.point(u).unwrap(), exact);
+        let both = patch(narrow, narrow);
+        assert_eq!(both.iso_curve(true, u).unwrap().domain(), narrow);
+        assert_eq!(both.iso_curve(false, v).unwrap().domain(), narrow);
     }
 }
 
