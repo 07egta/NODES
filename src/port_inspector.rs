@@ -238,7 +238,11 @@ impl Inspector {
             .collect();
         // A trace on another output remains selected; never show an invisible trace on this one.
         if self.trace.as_ref().is_some_and(|trace| {
-            trace.from == endpoint && !row.receivers.iter().any(|receiver| &receiver.trace == trace)
+            trace.from == endpoint
+                && !row
+                    .receivers
+                    .iter()
+                    .any(|receiver| &receiver.trace == trace)
         }) {
             self.trace = None;
         }
@@ -659,7 +663,10 @@ impl eframe::App for Inspector {
                             if pages > 1 {
                                 ui.horizontal_wrapped(|ui| {
                                     if ui
-                                        .add_enabled(row.receiver_page > 0, egui::Button::new("前へ"))
+                                        .add_enabled(
+                                            row.receiver_page > 0,
+                                            egui::Button::new("前へ"),
+                                        )
                                         .clicked()
                                     {
                                         receiver_page = Some((row.endpoint, row.receiver_page - 1));
@@ -671,7 +678,10 @@ impl eframe::App for Inspector {
                                         row.total_receivers
                                     ));
                                     if ui
-                                        .add_enabled(row.receiver_page + 1 < pages, egui::Button::new("次へ"))
+                                        .add_enabled(
+                                            row.receiver_page + 1 < pages,
+                                            egui::Button::new("次へ"),
+                                        )
                                         .clicked()
                                     {
                                         receiver_page = Some((row.endpoint, row.receiver_page + 1));
@@ -885,7 +895,11 @@ mod inspector_tests {
         let mut inspector = Inspector::new(Ok(doc));
         inspector.trace = Some(independent.clone());
         let page_receivers = |view: &Inspector| {
-            let row = view.rows.iter().find(|row| row.endpoint == endpoint).unwrap();
+            let row = view
+                .rows
+                .iter()
+                .find(|row| row.endpoint == endpoint)
+                .unwrap();
             assert_eq!(row.total_receivers, 13);
             row.receivers.iter().map(|r| r.trace.to).collect::<Vec<_>>()
         };
@@ -937,7 +951,11 @@ mod inspector_tests {
             input: "a".into(),
         };
         let label = {
-            let row = inspector.rows.iter().find(|r| r.endpoint == endpoint).unwrap();
+            let row = inspector
+                .rows
+                .iter()
+                .find(|r| r.endpoint == endpoint)
+                .unwrap();
             format!("接続先 #{} / a: {}", wanted.to, row.receivers[0].title)
         };
         click(&mut inspector, &mut fw, &label);
