@@ -1,7 +1,9 @@
 //! Independent, offline read-back of the restricted NODES automatic G-code dialect.
 //! Not a general firmware interpreter or a certificate of machine safety.
 
-use crate::gcode_job::{GcodeJob, MAX_OUTPUT_BYTES, Op, PathKind, ScriptMode, Stats, dist3, extrusion_e};
+use crate::gcode_job::{
+    GcodeJob, MAX_OUTPUT_BYTES, Op, PathKind, ScriptMode, Stats, dist3, extrusion_e,
+};
 use std::io::Write;
 use std::path::Path;
 
@@ -21,7 +23,9 @@ fn fail(message: &str) -> String {
 
 fn automatic(job: &GcodeJob) -> Result<(), String> {
     if job.start.mode != ScriptMode::Auto || job.end.mode != ScriptMode::Auto {
-        return Err(fail("ユーザー開始・終了コードは検証対象外です。自動モードを選択してください。"));
+        return Err(fail(
+            "ユーザー開始・終了コードは検証対象外です。自動モードを選択してください。",
+        ));
     }
     Ok(())
 }
@@ -33,10 +37,7 @@ fn code_lines(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-fn expect<'a>(
-    lines: &mut impl Iterator<Item = &'a str>,
-    wanted: &str,
-) -> Result<(), String> {
+fn expect<'a>(lines: &mut impl Iterator<Item = &'a str>, wanted: &str) -> Result<(), String> {
     let actual = lines.next().ok_or_else(|| fail("命令が不足しています。"))?;
     if actual != wanted {
         return Err(fail(&format!("想定した命令 {wanted} と一致しません。")));
@@ -55,7 +56,7 @@ fn bounded(pos: [f64; 3], bed: [f64; 3]) -> Result<(), String> {
     if pos
         .iter()
         .zip(bed)
-        .any(|(&v, limit)| !v.is_finite() || v < 0.0 || v > limit)
+        .any(|(&v, limit)| !(0.0..=limit).contains(&v))
     {
         return Err(fail("書式化後の座標が造形範囲外です。"));
     }
@@ -97,11 +98,18 @@ fn verify_header(job: &GcodeJob, header: &str) -> Result<(), String> {
         let e = extrusion_e(x1 - x0, pf.width, pf.layer_h, pr.filament_d);
         expect(
             &mut lines,
-            &format!("G0 X{x0:.3} Y4.000 Z{:.3} F{:.0}", pf.layer_h, pf.speed_travel * 60.0),
+            &format!(
+                "G0 X{x0:.3} Y4.000 Z{:.3} F{:.0}",
+                pf.layer_h,
+                pf.speed_travel * 60.0
+            ),
         )?;
         expect(
             &mut lines,
-            &format!("G1 X{x1:.3} Y4.000 E{e:.5} F{:.0}", pf.speed_first * 60.0),
+            &format!(
+                "G1 X{x1:.3} Y4.000 E{e:.5} F{:.0}",
+                pf.speed_first * 60.0
+            ),
         )?;
         expect(&mut lines, "G92 E0")?;
     }
@@ -128,9 +136,7 @@ fn motion(line: &str, command: &str) -> Result<[Option<f64>; 5], String> {
             Some(b'F') => 4,
             _ => return Err(fail("移動命令に未知の引数があります。")),
         };
-        let number = word
-            .get(1..)
-            .ok_or_else(|| fail("数値がありません。"))?;
+        let number = word.get(1..).ok_or_else(|| fail("数値がありません。"))?;
         if number.is_empty()
             || !number.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b'-')
         {
@@ -148,7 +154,13 @@ fn required(value: Option<f64>) -> Result<f64, String> {
     value.ok_or_else(|| fail("移動命令に必要な引数がありません。"))
 }
 
-fn verify_footer(job: &GcodeJob, footer: &str, e: f64, top: f64, last_z: f64) -> Result<(), String> {
+fn verify_footer(
+    job: &GcodeJob,
+    footer: &str,
+    e: f64,
+    top: f64,
+    last_z: f64,
+) -> Result<(), String> {
     let pr = &job.printer;
     let pf = &job.profile;
     let mut lines = code_lines(footer);
@@ -158,12 +170,21 @@ fn verify_footer(job: &GcodeJob, footer: &str, e: f64, top: f64, last_z: f64) ->
         } else {
             e - pf.retract_mm
         };
-        expect(&mut lines, &format!("G1 E{end_e:.5} F{:.0}", pf.retract_speed * 60.0))?;
+        expect(
+            &mut lines,
+            &format!("G1 E{end_e:.5} F{:.0}", pf.retract_speed * 60.0),
+        )?;
     }
     let lift = (top + 10.0).min(pr.bed[2]).max(last_z);
     bounded([0.0, rounded(pr.bed[1], 3)?, rounded(lift, 3)?], pr.bed)?;
-    expect(&mut lines, &format!("G0 Z{lift:.3} F{:.0}", pf.speed_travel * 60.0))?;
-    expect(&mut lines, &format!("G0 X0.000 Y{:.3} F{:.0}", pr.bed[1], pf.speed_travel * 60.0))?;
+    expect(
+        &mut lines,
+        &format!("G0 Z{lift:.3} F{:.0}", pf.speed_travel * 60.0),
+    )?;
+    expect(
+        &mut lines,
+        &format!("G0 X0.000 Y{:.3} F{:.0}", pr.bed[1], pf.speed_travel * 60.0),
+    )?;
     if pr.heated {
         expect(&mut lines, "M104 S0")?;
         expect(&mut lines, "M140 S0")?;
@@ -185,7 +206,7 @@ pub fn verify_generated(
     cancel: &dyn Fn() -> bool,
 ) -> Result<OutputAudit, String> {
     automatic(job)?;
-    if text.len() > MAX_OUTPUT_BYTES || text.chars().any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t') {
+    if text.len() > MAX_OUTPUT_BYTES || text.chars().any(|c| c.is_control() && c != '\n') {
         return Err(fail("ファイルサイズまたは制御文字が不正です。"));
     }
     let issues = job.check(cancel)?;
@@ -233,11 +254,20 @@ fn verify_checked(
     let mut feed = None;
     let mut fan = false;
     let mut next_change = 0;
+    let mut last_layer = None;
     job.walk(cancel, &mut |m| {
         match m.op {
             Op::Layer => {
+                if last_layer.is_some_and(|previous| previous > m.layer) {
+                    return Err(fail("経路の層番号が逆戻りしています。"));
+                }
+                last_layer = Some(m.layer);
                 let mut change = false;
-                while job.color_changes.get(next_change).is_some_and(|&l| l <= m.layer) {
+                while job
+                    .color_changes
+                    .get(next_change)
+                    .is_some_and(|&l| l <= m.layer)
+                {
                     next_change += 1;
                     change = true;
                 }
@@ -252,7 +282,10 @@ fn verify_checked(
                     && !fan
                     && (m.layer >= pf.fan_from_layer || m.kind == PathKind::Spiral)
                 {
-                    expect(&mut lines, &format!("M106 S{:.0}", (pf.fan_pct * 2.55).round()))?;
+                    expect(
+                        &mut lines,
+                        &format!("M106 S{:.0}", (pf.fan_pct * 2.55).round()),
+                    )?;
                     fan = true;
                 }
                 return Ok(());
@@ -260,7 +293,9 @@ fn verify_checked(
             Op::Dwell(ms) => return expect(&mut lines, &format!("G4 P{ms}")),
             _ => {}
         }
-        let line = lines.next().ok_or_else(|| fail("移動命令が不足しています。"))?;
+        let line = lines
+            .next()
+            .ok_or_else(|| fail("移動命令が不足しています。"))?;
         let travel = m.op == Op::Travel;
         let [x, y, z, e, f] = motion(line, if travel { "G0" } else { "G1" })?;
         if let Some(f) = f {
@@ -293,19 +328,29 @@ fn verify_checked(
         } else {
             e_abs += m.e;
             let actual = required(e)?;
-            within(actual, if pf.relative_e { m.e } else { e_abs }, 0.000005)?;
+            within(
+                actual,
+                if pf.relative_e { m.e } else { e_abs },
+                0.000005,
+            )?;
             let delta = if pf.relative_e {
                 actual
             } else {
                 actual - actual_e
             };
-            actual_e = if pf.relative_e { actual_e + actual } else { actual };
+            actual_e = if pf.relative_e {
+                actual_e + actual
+            } else {
+                actual
+            };
             if m.op == Op::Print {
                 let from = last_position.ok_or_else(|| fail("押出の開始座標がありません。"))?;
                 let to = next.ok_or_else(|| fail("押出の終了座標がありません。"))?;
                 let length = dist3(from, to);
                 if delta <= 0.0 || length <= 0.0 {
-                    return Err(fail("丸め後に押出量または経路長がゼロになりました。"));
+                    return Err(fail(
+                        "丸め後に押出量または経路長がゼロになりました。",
+                    ));
                 }
                 report.print_moves += 1;
                 report.filament_mm += delta;
@@ -376,7 +421,12 @@ mod tests {
         for (layer, x) in [(0, 10.0), (1, 30.0)] {
             let z = (f64::from(layer) + 1.0) * job.profile.layer_h;
             job.paths.push(PathSeg {
-                pts: vec![[x, 10.0, z], [x + 10.0, 10.0, z], [x + 10.0, 20.0, z], [x, 20.0, z]],
+                pts: vec![
+                    [x, 10.0, z],
+                    [x + 10.0, 10.0, z],
+                    [x + 10.0, 20.0, z],
+                    [x, 20.0, z],
+                ],
                 kind: PathKind::Outer,
                 layer,
                 rank: 0,
@@ -388,7 +438,11 @@ mod tests {
 
     #[test]
     fn automatic_round_trip_checks_both_e_modes_and_origins() {
-        for preset in [Preset::BambuA1MiniCorner, Preset::BambuA1MiniCenter, Preset::GenericMarlin] {
+        for preset in [
+            Preset::BambuA1MiniCorner,
+            Preset::BambuA1MiniCenter,
+            Preset::GenericMarlin,
+        ] {
             for relative in [false, true] {
                 let job = job(preset, relative);
                 let (text, stats, audit) = render_verified(&job, &|| false).unwrap();
@@ -408,11 +462,15 @@ mod tests {
         let (_, body) = text.split_once(";BODY-START\n").unwrap();
         let print = body.lines().find(|l| l.starts_with("G1 X")).unwrap();
         let travel = body.lines().find(|l| l.starts_with("G0 X")).unwrap();
+        let e = print.split_ascii_whitespace().find(|w| w.starts_with('E')).unwrap();
+        let f = travel.split_ascii_whitespace().find(|w| w.starts_with('F')).unwrap();
         for corrupt in [
             text.replacen("G21", "G20", 1),
             text.replacen("G90", "G91", 1),
             text.replacen("M82", "M83", 1),
             text.replacen(print, &format!("{print} E0"), 1),
+            text.replacen(print, &print.replacen(e, "E999", 1), 1),
+            text.replacen(travel, &travel.replacen(f, "F1", 1), 1),
             text.replacen(print, "", 1),
             text.replacen(travel, "G0 X999 Y0 Z0 F9000", 1),
             text.replacen(";LAYER:0", ";LAYER:999", 1),
@@ -433,5 +491,64 @@ mod tests {
         job.start.mode = ScriptMode::Auto;
         job.paths[0].pts[0][0] = 999.0;
         assert!(render_verified(&job, &|| false).is_err());
+    }
+
+    #[test]
+    fn actual_box_graph_slice_area_and_verified_contours() {
+        use crate::gcode_nodes::first_job;
+        use crate::model::{Graph, NodeKind as K};
+
+        let mut graph = Graph::default();
+        let shape = graph.add(K::Box, [0.0, 0.0]).unwrap();
+        graph.node_mut(shape).unwrap().params.extend([
+            ("width".to_string(), 20.0),
+            ("depth".to_string(), 10.0),
+            ("height".to_string(), 2.0),
+        ]);
+        let printer = graph.add(K::GcodePrinter, [0.0, 0.0]).unwrap();
+        let slice = graph.add(K::GcodeSlice, [0.0, 0.0]).unwrap();
+        graph.connect(shape, slice, "mesh").unwrap();
+        graph.connect(printer, slice, "job").unwrap();
+        let contour = graph.add(K::GcodeContour, [0.0, 0.0]).unwrap();
+        graph.connect(slice, contour, "job").unwrap();
+        graph.node_mut(contour).unwrap().params.extend([
+            ("walls".to_string(), 1.0),
+            ("bottom_layers".to_string(), 0.0),
+            ("inset".to_string(), 0.0),
+        ]);
+        let evaluated = crate::engine::Evaluator::default().evaluate(&graph, &|| false);
+        let job = first_job(evaluated.outputs.get(&contour).unwrap().as_ref().unwrap()).unwrap();
+        assert_eq!(job.slices.len(), 10);
+        for slice in &job.slices {
+            assert_eq!(slice.loops.len(), 1);
+            let area = crate::gcode::signed_area(&slice.loops[0]).abs();
+            assert!((area - 200.0).abs() < 1e-7, "{area}");
+        }
+        let (_, stats, audit) = render_verified(&job, &|| false).unwrap();
+        assert_eq!(audit.layer_markers, 10);
+        // The existing equal-spacing contour samples may round corners;
+        // assert the independently measured length matches the planned path,
+        // not that the generator is an exact perimeter-offset solver.
+        assert!((audit.print_mm - stats.print_mm).abs() < stats.print_mm * 0.02);
+        assert!((audit.filament_mm - stats.filament_mm).abs() < stats.filament_mm * 0.02);
+    }
+
+    #[test]
+    fn rejected_job_does_not_replace_existing_file() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("nodes-gcode-audit-{}-{stamp}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("existing.gcode");
+        fs::write(&path, b"original").unwrap();
+        let mut job = job(Preset::GenericMarlin, false);
+        job.paths.swap(0, 1);
+        let failed = write_verified(&path, &job, &|| false);
+        let contents = fs::read(&path);
+        fs::remove_dir_all(dir).unwrap();
+        assert!(failed.is_err());
+        assert_eq!(contents.unwrap(), b"original");
     }
 }
