@@ -55,6 +55,41 @@ fn axial_slice_with_planar_cut_face() {
 }
 
 #[test]
+fn offset_parallel_slice_is_exact() {
+    let (r, h, d) = (10.0, 32.0, 5.0);
+    let body = sk::cylinder(Vec3::ZERO, Vec3::Z, r, h).unwrap();
+    let plane = Plane {
+        origin: Vec3::new(d, 0.0, 0.0),
+        ..Plane::YZ
+    };
+    let parts = sk::split_by_plane(&body, &plane).unwrap();
+    assert_eq!(parts.len(), 2);
+    let chord = 2.0 * (r * r - d * d).sqrt();
+    let small_angle = 2.0 * (d / r).acos();
+    let segment = 0.5 * r * r * (small_angle - small_angle.sin());
+    let small = r * small_angle * h + chord * h + 2.0 * segment;
+    let large = r * (PI * 2.0 - small_angle) * h + chord * h + 2.0 * (PI * r * r - segment);
+    let mut expected = [small, large];
+    expected.sort_by(f64::total_cmp);
+
+    let mut areas: Vec<f64> = parts
+        .into_iter()
+        .map(|part| {
+            let value = Value::Brep(Arc::new(BrepValue::new(part, &|| false).unwrap()));
+            let out = nurbs_nodes::run(NodeKind::ExactArea, &[&value], &|| false).unwrap();
+            let [Value::Number(area)] = out.as_slice() else {
+                panic!("expected an area")
+            };
+            *area
+        })
+        .collect();
+    areas.sort_by(f64::total_cmp);
+    for (area, want) in areas.iter().zip(expected) {
+        assert!((area - want).abs() < 1e-8, "area={area}, expected={want}");
+    }
+}
+
+#[test]
 fn bowed_quarter_circle_keeps_measured_area() {
     let section = Seg2::Conic {
         a: Vec2::new(10., 0.),

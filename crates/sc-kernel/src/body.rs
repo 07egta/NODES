@@ -775,7 +775,13 @@ fn validity_polyline(loop_: &solidcraft_geom::Loop2, tol: f64, points: &mut usiz
 /// with disjoint, correctly wound holes. Distances at or below `2 * tol` count as touching,
 /// so an uncertain or self-intersecting outline keeps the caller's measured area. `work` and
 /// `PLANAR_AREA_MAX_POINTS` bound the validity walk; `stop` cancels it at each stage.
-fn certified_loop_area(loops: &[solidcraft_geom::Loop2], areas: &[f64], tol: f64, work: &mut usize, stop: &dyn Fn() -> bool) -> Option<f64> {
+pub(crate) fn certified_loop_area(
+    loops: &[solidcraft_geom::Loop2],
+    areas: &[f64],
+    tol: f64,
+    work: &mut usize,
+    stop: &dyn Fn() -> bool,
+) -> Option<f64> {
     if loops.is_empty() || loops.len() != areas.len() || !tol.is_finite() || tol <= 0.0 || stop() {
         return None;
     }
