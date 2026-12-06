@@ -26,7 +26,7 @@ pub struct Settings {
     pub layer_mm: f64,
     /// Zero selects two nozzle diameters as an editable heuristic, not extrusion width.
     pub wall_mm: f64,
-    pub bed_mm: P,
+    pub bed_mm: [f64; 3],
     pub tilt_deg: f64,
     pub azimuth_deg: f64,
     pub overhang_deg: f64,
@@ -80,6 +80,25 @@ impl Settings {
 pub struct Report {
     pub values: [f64; REPORT_FIELDS.len()],
     pub notes: Vec<String>,
+}
+
+impl Report {
+    /// Named JSON for consumers of the Rust API (no filesystem side effects).
+    /// Unknown numeric fields are null, never a plausible zero or NaN.
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut fields = serde_json::Map::new();
+        for (name, value) in REPORT_FIELDS.into_iter().zip(self.values) {
+            fields.insert(
+                name.into(),
+                if value == UNKNOWN {
+                    serde_json::Value::Null
+                } else {
+                    serde_json::Value::from(value)
+                },
+            );
+        }
+        serde_json::json!({"schema_version": 1, "fields": fields, "notes": &self.notes})
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -268,7 +287,7 @@ pub fn analyze(
         &mut notes, "張り出し", stop,
     )? {
         v[18] = count as f64;
-        v[19] = area;
+        v[19] = area.clamp(0., 100.);
     }
 
     // Connected indexed shells, not proven distinct physical parts. Nested

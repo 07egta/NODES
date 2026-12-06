@@ -154,3 +154,22 @@ fn example_catalog_serialization_and_evaluation() {
         assert_eq!(output.item_count(), REPORT_FIELDS.len());
     }
 }
+
+#[test]
+fn exact_brep_preview_and_json_unknowns() {
+    let body = nodes::kernel_bridge::box_solid(10., 10., 10., &no).unwrap();
+    let r = analyze(&Value::Brep(Arc::new(body)), Settings::default(), &no).unwrap();
+    assert_eq!(r.values[1], 2.);
+    assert_eq!(r.values[25], 1.);
+    assert!((r.values[24] - 1000.).abs() < 1e-7);
+    let mut open = cube([0.; 3], [10.; 3]);
+    open.triangles.pop();
+    let r = analyze(&value(open), Settings::default(), &no).unwrap();
+    let encoded = serde_json::to_string(&r.to_json()).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(json["schema_version"], 1);
+    assert_eq!(json["fields"].as_object().unwrap().len(), REPORT_FIELDS.len());
+    assert!(json["fields"]["estimated_volume_mm3"].is_null());
+    assert_eq!(json["fields"]["status"], 2.);
+    assert!(!json["notes"].as_array().unwrap().is_empty());
+}
