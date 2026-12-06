@@ -3077,8 +3077,26 @@ fn dashed_wire_shapes(
     shapes
 }
 
-/// Right-click menu of an input port: how the data is handled (Flatten, Graft,
-/// Simplify, Reverse) and how the wire is drawn. Returns `true` to disconnect.
+/// Input transform options shared by the input-port menu and node inspector.
+/// The numeric values are the existing saved `PortTransform` codes.
+pub(crate) const INPUT_TRANSFORM_OPTIONS: [(f64, &str); 6] = [
+    (0., "そのまま"),
+    (1., "Flatten（1本のリストにする）"),
+    (2., "Graft（1個ずつ枝にする）"),
+    (3., "Simplify（共通の枝番号を省く）"),
+    (4., "Reverse（各リストを逆順）"),
+    (5., "Reparameterize（曲線のパラメータを0〜1に）"),
+];
+
+pub(crate) fn input_transform_label(value: f64) -> &'static str {
+    INPUT_TRANSFORM_OPTIONS
+        .iter()
+        .find_map(|&(mode, label)| (mode == value).then_some(label))
+        .unwrap_or("入力変換の設定値が無効です")
+}
+
+/// Right-click menu of an input port: set the input transform and wire display.
+/// Returns `true` to disconnect.
 fn port_menu(ui: &mut egui::Ui, node: &mut Node, key: &str, linked: bool) -> bool {
     use nodes::data_tree::{PORT_PREFIX, WIRE_PREFIX};
     let mut cut = false;
@@ -3086,14 +3104,7 @@ fn port_menu(ui: &mut egui::Ui, node: &mut Node, key: &str, linked: bool) -> boo
         ui.label(theme::small("データの扱い"));
         let tkey = format!("{PORT_PREFIX}{key}");
         let current = node.params.get(&tkey).copied().unwrap_or(0.);
-        for (value, label) in [
-            (0., "そのまま"),
-            (1., "Flatten（1本のリストにする）"),
-            (2., "Graft（1個ずつ枝にする）"),
-            (3., "Simplify（共通の枝番号を省く）"),
-            (4., "Reverse（各リストを逆順）"),
-            (5., "Reparameterize（曲線のパラメータを0〜1に）"),
-        ] {
+        for (value, label) in INPUT_TRANSFORM_OPTIONS {
             if ui.selectable_label(current == value, label).clicked() {
                 if value == 0. {
                     node.params.remove(&tkey);
@@ -4073,6 +4084,31 @@ mod premium_tests {
         let new = to_world(point, r, p.pan, p.zoom);
         assert!((old[0] - new[0]).abs() < 0.001);
         assert!((old[1] - new[1]).abs() < 0.001);
+    }
+
+    #[test]
+    fn input_transform_choices_match_the_saved_decoder() {
+        use nodes::data_tree::PortTransform;
+
+        let decoded =
+            INPUT_TRANSFORM_OPTIONS.map(|(value, _)| PortTransform::from_number(value).unwrap());
+        assert_eq!(
+            decoded,
+            [
+                PortTransform::None,
+                PortTransform::Flatten,
+                PortTransform::Graft,
+                PortTransform::Simplify,
+                PortTransform::Reverse,
+                PortTransform::Reparameterize,
+            ]
+        );
+        assert!(input_transform_label(4.).starts_with("Reverse"));
+        assert!(input_transform_label(5.).starts_with("Reparameterize"));
+        for invalid in [-1., 4.5, 6., f64::INFINITY, f64::NAN] {
+            assert!(PortTransform::from_number(invalid).is_err());
+            assert_eq!(input_transform_label(invalid), "入力変換の設定値が無効です");
+        }
     }
 
     #[test]
