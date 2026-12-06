@@ -1,4 +1,4 @@
-﻿//! Exact area for bodies whose faces are planes or proven axial-extrusion cylinders.
+//! Exact area for bodies whose faces are planes or proven axial-extrusion cylinders.
 //!
 //! A general NURBS face is not certified. The only curved face admitted here is a rational
 //! B-spline patch whose control net proves, without sampling, that it is a straight axial
@@ -467,7 +467,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_turn_sheet_has_its_band_area() {
+    fn a_seam_edge_full_turn_sheet_has_its_area() {
         let control: Vec<mt::Vector4> = rhino_turn().control_points().iter().map(|r| r[0]).collect();
         let knots = mt::KnotVec::from(vec![0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0]);
         let curve = mt::Curve::NurbsCurve(mt::NurbsCurve::new(mt::BSplineCurve::new(knots, control)));
@@ -478,6 +478,26 @@ mod tests {
         let shell = mt::builder::tsweep(&wire, mt::Vector3::new(0.0, 0.0, 10.0));
         let body = crate::surfaces::surface_body(shell.face_iter().cloned().collect());
         let area = body.certified_area(&|| false).expect("a full turn sheet");
+        assert!((area - TAU * 100.0).abs() < 1e-7, "{area}");
+    }
+
+    /// A full-turn patch bounded by two closed circles alone (no seam edges), as Rhino's
+    /// RevSurface codec synthesizes it. This is the periodic band case.
+    #[test]
+    fn a_seamless_full_turn_sheet_has_its_band_area() {
+        let surface = rhino_turn();
+        // Each circle boundary is two half arcs meeting at the same two vertices; there is no
+        // seam edge along the axis.
+        let wire = |z: f64| {
+            let a = mt::builder::vertex(mt::Point3::new(10.0, 0.0, z));
+            let b = mt::builder::vertex(mt::Point3::new(-10.0, 0.0, z));
+            let lower = mt::builder::circle_arc(&a, &b, mt::Point3::new(0.0, 10.0, z));
+            let upper = mt::builder::circle_arc(&b, &a, mt::Point3::new(0.0, -10.0, z));
+            mt::Wire::from(vec![lower, upper])
+        };
+        let face = mt::Face::new(vec![wire(0.0), wire(10.0)], mt::Surface::NurbsSurface(surface));
+        let body = crate::surfaces::surface_body(vec![face]);
+        let area = body.certified_area(&|| false).expect("a seamless full turn");
         assert!((area - TAU * 100.0).abs() < 1e-7, "{area}");
     }
 }
