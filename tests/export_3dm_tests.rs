@@ -362,7 +362,7 @@ fn a_mesh_only_3dm_is_refused_by_the_brep_reader_with_a_japanese_error() {
 }
 
 #[test]
-fn a_nurbs_brep_is_refused_with_a_japanese_warning_without_meshing() {
+fn a_bowed_nurbs_brep_imports_as_a_closed_body_without_meshing() {
     let (bytes, _) = encode_scene(&[], &[box_brep()]).expect("box B-rep encodes");
     let decoded = RhinoCodec
         .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
@@ -460,9 +460,21 @@ fn a_nurbs_brep_is_refused_with_a_japanese_warning_without_meshing() {
     let mut encoded = Vec::new();
     plan.write_to(&mut encoded).expect("NURBS B-rep encodes");
 
-    let error = parse_3dm_breps(&encoded, &|| false).expect_err("a NURBS face is refused");
-    assert!(error.contains("平面でない面"), "{error}");
-    assert!(error.contains("メッシュには変換しません"), "{error}");
+    let breps = parse_3dm_breps(&encoded, &|| false)
+        .expect("a bowed NURBS face is now read as an exact curved B-rep");
+    assert_eq!(breps.len(), 1);
+    let brep = &breps[0];
+    assert_eq!(brep.face_count(), 6);
+    assert!(brep.is_closed(), "the bowed box stays a closed solid");
+    assert!(brep.native_is_closed(), "the native shell is closed");
+    assert!(
+        !brep.body().is_mesh(),
+        "the curved body is never replaced by a mesh"
+    );
+    assert!(
+        !brep.preview().triangles.is_empty(),
+        "the curved face is tessellated for display"
+    );
 }
 
 #[test]
