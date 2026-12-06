@@ -2,7 +2,8 @@
 
 Copies of third-party crates that SolidCraft builds with local fixes, wired in with
 `[patch.crates-io]` in the workspace `Cargo.toml`. They keep their own licence; changed lines
-are marked `SolidCraft:` in the source.
+are marked `SolidCraft:` in the source. Sections marked as NODES-only temporary copies are
+not SolidCraft changes and are removed when the upstream release carries the fix.
 
 ## truck-shapeops 0.4.0 (Apache-2.0, © RICOS Co. Ltd., https://github.com/ricosjp/truck)
 
@@ -342,3 +343,29 @@ SolidCraft changes:
   error scopes, awaiting every result before returning it. A refused UI pipeline (D3D12
   `egui_pipeline` shader compilation, #6648) returns `WgpuError::CreateRendererError` through
   eframe so startup can retry another backend instead of invoking wgpu's panic handler.
+
+## cadmpeg-codec-rhino 0.6.12 (Apache-2.0, cadmpeg contributors, https://github.com/cadmpeg/cadmpeg)
+
+NODES-only temporary compatibility copy, not a SolidCraft crate. The published
+0.6.12 package is unchanged except for the verified four-file Rhino 9 patch
+described in [docs/development/RHINO9_CODEC_VENDOR.md](../docs/development/RHINO9_CODEC_VENDOR.md).
+The published `.crate` contains 110 files. The vendor tree contains the same
+110 files: 106 are byte-identical, these four differ (each carrying the
+Apache-2.0 section 4(b) notice), and there are no extra files. The nested
+`Cargo.lock` is retained
+(SHA-256 `d26fb8b637d8b9c23b39deaf4e4f0c1ba3891bcbdd02a316b4e70b02e304c935`);
+`.cargo-ok` is a registry cache marker, not part of the `.crate`.
+
+```text
+src/container.rs             97e4cf99236b1c9a70614d1c0e5747ac404abe8ca59eb346400c6c28d3b379c0
+src/writer.rs                d781b7e5fc77d622b49dd70e300d48ced4de2d8b7de27ce83666c00de2848083
+src/writer/model.rs          4a47936c40d7cb49739790a827fd2e913c551a5fba2d04d9f03f1d72b5486135
+src/writer/tests/planar.rs   a67c90513ffd4f0bdda43b07c09043f499aa7dba77c52d11527d164709875f8f
+```
+
+The published crate omits its license text; the official upstream LICENSE at the
+published package's VCS commit is retained in
+`licenses/crates/cadmpeg-codec-rhino-0.6.12/` with its source and checksum
+provenance. Because this is a path patch, Cargo.lock no longer carries the
+package's registry checksum, and `scripts/audit_dependencies.py` cannot
+attribute that license text by checksum. The audit policy is not changed.

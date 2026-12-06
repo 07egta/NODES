@@ -409,6 +409,18 @@ fn a_nurbs_brep_is_refused_with_a_japanese_warning_without_meshing() {
             origin.z + u * u_axis.z + v * v_axis.z,
         )
     };
+    // Lift one pole slightly off the plane so this stays a genuinely non-planar NURBS face.
+    // A truly flat degree-1 NURBS face is now read as its exact plane. The bow is small enough
+    // that the writer's pcurve agreement check still accepts the fixture.
+    let bow = 0.0002;
+    let bowed = |u: f64, v: f64| {
+        let base = at(u, v);
+        Point3::new(
+            base.x + bow * normal.x,
+            base.y + bow * normal.y,
+            base.z + bow * normal.z,
+        )
+    };
     let (u0, u1) = (limits[0][0], limits[0][1]);
     let (v0, v1) = (limits[1][0], limits[1][1]);
     let grid = NurbsPoleGrid::Polynomial {
@@ -419,7 +431,7 @@ fn a_nurbs_brep_is_refused_with_a_japanese_warning_without_meshing() {
             ],
             vec![
                 FinitePoint3::new(at(u1, v0)).expect("finite"),
-                FinitePoint3::new(at(u1, v1)).expect("finite"),
+                FinitePoint3::new(bowed(u1, v1)).expect("finite"),
             ],
         ],
     };
