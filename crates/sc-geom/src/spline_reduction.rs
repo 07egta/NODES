@@ -1,8 +1,9 @@
-//! Tolerance-checked single interior knot removal for positive-weight NURBS.
+//! Tolerance-checked knot removal and single-span degree reduction for positive-weight NURBS.
 //!
 //! Invert the ordinary Boehm insertion equations from both ends, choosing the
-//! larger coefficient for each inverse step. Reinsert in the original spline
-//! space with outward-rounded intervals before accepting the candidate. No
+//! larger coefficient for each inverse step. For degree reduction, invert the
+//! Bézier degree-elevation equations instead. Express the candidate in the
+//! original spline space with outward-rounded intervals before accepting it. No
 //! sampling assumption or external geometry implementation is needed.
 //!
 //! The bound is for the mathematical positions of the represented splines,
@@ -16,7 +17,7 @@ use crate::bspline::{
 
 /// A reduced spline and an upper bound in model units on its position change.
 #[derive(Clone, Debug, PartialEq)]
-pub struct KnotRemoval<T> {
+pub struct SplineReduction<T> {
     pub value: T,
     pub position_error_bound: f64,
 }
@@ -30,7 +31,7 @@ pub fn remove_curve_knot(
     ctrl: &[HPoint],
     knot: f64,
     tolerance: f64,
-) -> SplineResult<Option<KnotRemoval<(Vec<f64>, Vec<HPoint>)>>> {
+) -> SplineResult<Option<SplineReduction<(Vec<f64>, Vec<HPoint>)>>> {
     check_tolerance(tolerance)?;
     validate_space(degree, knots, ctrl.len())?;
     validate_points(ctrl)?;
@@ -44,7 +45,35 @@ pub fn remove_curve_knot(
     let Some(error) = bounds.finish() else {
         return Ok(None);
     };
-    Ok((error <= tolerance).then_some(KnotRemoval {
+    Ok((error <= tolerance).then_some(SplineReduction {
+        value: (plan.knots, reduced),
+        position_error_bound: error,
+    }))
+}
+
+/// Reduce a single clamped Bézier span by one degree, provided its
+/// position change is bounded by tolerance. Multi-span degree reduction
+/// requires continuity constraints across spans and is not supported here.
+pub fn reduce_bezier_degree(
+    degree: usize,
+    knots: &[f64],
+    ctrl: &[HPoint],
+    tolerance: f64,
+) -> SplineResult<Option<SplineReduction<(Vec<f64>, Vec<HPoint>)>>> {
+    check_tolerance(tolerance)?;
+    validate_space(degree, knots, ctrl.len())?;
+    validate_points(ctrl)?;
+    let Some(plan) = Plan::degree_reduction(degree, knots, ctrl.len())? else {
+        return Ok(None);
+    };
+    let mut bounds = Bounds::new();
+    let Some(reduced) = plan.apply(ctrl, &mut bounds) else {
+        return Ok(None);
+    };
+    let Some(error) = bounds.finish() else {
+        return Ok(None);
+    };
+    Ok((error <= tolerance).then_some(SplineReduction {
         value: (plan.knots, reduced),
         position_error_bound: error,
     }))
@@ -59,7 +88,7 @@ impl NurbsSurface {
         dir: Dir,
         knot: f64,
         tolerance: f64,
-    ) -> SplineResult<Option<KnotRemoval<Self>>> {
+    ) -> SplineResult<Option<SplineReduction<Self>>> {
         check_tolerance(tolerance)?;
         let degree = self.degree();
         let [nu, nv] = self.count();
@@ -67,10 +96,46 @@ impl NurbsSurface {
         validate_space(degree[1], &self.knots()[1], nv)?;
         validate_points(self.homogeneous())?;
         let d = dir.pick(0, 1);
-        let (lines, len) = dir.pick((nv, nu), (nu, nv));
+        let len = dir.pick(nu, nv);
         let Some(plan) = Plan::new(degree[d], &self.knots()[d], len, knot)? else {
             return Ok(None);
         };
+        self.apply_reduction(dir, plan, degree, tolerance)
+    }
+
+    /// Reduce one degree in a single-span tensor direction. The transverse
+    /// direction may have multiple spans. All rows must pass one global
+    /// geometric error bound; no partial reduction is returned.
+    pub fn reduce_bezier_degree_checked(
+        &self,
+        dir: Dir,
+        tolerance: f64,
+    ) -> SplineResult<Option<SplineReduction<Self>>> {
+        check_tolerance(tolerance)?;
+        let mut degree = self.degree();
+        let [nu, nv] = self.count();
+        validate_space(degree[0], &self.knots()[0], nu)?;
+        validate_space(degree[1], &self.knots()[1], nv)?;
+        validate_points(self.homogeneous())?;
+        let d = dir.pick(0, 1);
+        let len = dir.pick(nu, nv);
+        let Some(plan) = Plan::degree_reduction(degree[d], &self.knots()[d], len)? else {
+            return Ok(None);
+        };
+        degree[d] -= 1;
+        self.apply_reduction(dir, plan, degree, tolerance)
+    }
+
+    fn apply_reduction(
+        &self,
+        dir: Dir,
+        plan: Plan,
+        degree: [usize; 2],
+        tolerance: f64,
+    ) -> SplineResult<Option<SplineReduction<Self>>> {
+        let d = dir.pick(0, 1);
+        let [nu, nv] = self.count();
+        let (lines, len) = dir.pick((nv, nu), (nu, nv));
         let mut bounds = Bounds::new();
         let mut net = vec![HPoint::ZERO; lines * (len - 1)];
         let mut row = Vec::with_capacity(len);
@@ -92,10 +157,10 @@ impl NurbsSurface {
         if error > tolerance {
             return Ok(None);
         }
-        let mut knots = self.knots().clone();
+        let mut knots = (*self.knots()).clone();
         knots[d] = plan.knots;
         let value = Self::from_homogeneous(degree, knots, net)?;
-        Ok(Some(KnotRemoval {
+        Ok(Some(SplineReduction {
             value,
             position_error_bound: error,
         }))
@@ -104,14 +169,14 @@ impl NurbsSurface {
 
 fn check_tolerance(tolerance: f64) -> SplineResult<()> {
     if !tolerance.is_finite() || tolerance < 0.0 {
-        return invalid("knot-removal tolerance must be finite and nonnegative");
+        return invalid("spline-reduction tolerance must be finite and nonnegative");
     }
     Ok(())
 }
 
 fn validate_space(p: usize, knots: &[f64], n: usize) -> SplineResult<()> {
     if !(1..=MAX_SPLINE_DEGREE).contains(&p) {
-        return Err(SplineError::Unsupported("knot-removal degree".into()));
+        return Err(SplineError::Unsupported("spline-reduction degree".into()));
     }
     check_knots(knots)?;
     if n <= p || n.checked_add(p + 1) != Some(knots.len()) {
@@ -334,6 +399,35 @@ impl Plan {
         Ok(Some(Self { knots: reduced, left, right, coeffs }))
     }
 
+    // Q_i = (i/p) P_{i-1} + (1-i/p) P_i, i=1..p-1.
+    // This is exactly the same two-sided inverse problem as a knot
+    // insertion, but the original comparison space is the elevated degree.
+    fn degree_reduction(p: usize, knots: &[f64], n: usize) -> SplineResult<Option<Self>> {
+        if n != p + 1 {
+            return Err(SplineError::Unsupported(
+                "degree reduction currently requires one Bezier span in the reduced direction".into(),
+            ));
+        }
+        if p <= 1 {
+            return Ok(None);
+        }
+        let mut reduced = vec![knots[0]; p];
+        reduced.extend(std::iter::repeat_n(knots[n], p));
+        let mut coeffs = Vec::with_capacity(p - 1);
+        for i in 1..p {
+            let Some(c) = Coeff::new(0.0, p as f64, (p - i) as f64) else {
+                return Ok(None);
+            };
+            coeffs.push(c);
+        }
+        Ok(Some(Self {
+            knots: reduced,
+            left: 0,
+            right: p - 1,
+            coeffs,
+        }))
+    }
+
     fn coeff(&self, i: usize) -> Coeff {
         self.coeffs[i - self.left - 1]
     }
@@ -436,8 +530,8 @@ impl Bounds {
             return Some(self.shift);
         }
         let mut diameter = 0.0;
-        for i in 0..3 {
-            let width = Interval::point(self.hi[i]).sub(Interval::point(self.lo[i]))?.hi;
+        for (hi, lo) in self.hi.into_iter().zip(self.lo) {
+            let width = Interval::point(hi).sub(Interval::point(lo))?.hi;
             diameter = upper_add(diameter, width)?;
         }
         let term = Interval::point(diameter).mul(Interval::point(self.weight))?.hi;
@@ -646,6 +740,102 @@ mod tests {
         let mut bad = c;
         bad[1].w = -1.0;
         assert!(remove_curve_knot(1, &k, &bad, 0.5, 1e-6).is_err());
+        Ok(())
+    }
+
+    // Independent forward degree elevation for constructing test fixtures.
+    fn elevate(ctrl: &[HPoint]) -> Vec<HPoint> {
+        let p = ctrl.len();
+        let mut out = vec![ctrl[0]];
+        for i in 1..p {
+            let t = i as f64 / p as f64;
+            out.push(ctrl[i - 1] * t + ctrl[i] * (1.0 - t));
+        }
+        out.push(ctrl[p - 1]);
+        out
+    }
+
+    #[test]
+    fn fixed_seed_single_span_degree_reduction() -> SplineResult<()> {
+        let mut seed = 0x825_259_u64;
+        let mut rand = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 11) as f64 / ((1_u64 << 53) as f64)
+        };
+        for p in 2..=MAX_SPLINE_DEGREE {
+            let knots = [vec![-3.0; p + 1], vec![8.0; p + 1]].concat();
+            for case in 0..128 {
+                let scale = [1e-9, 1.0, 1e9][case % 3];
+                let ctrl: Vec<_> = (0..p)
+                    .map(|_| HPoint::weighted(
+                        Vec3::new(rand(), rand(), rand()) * scale,
+                        0.2 + 4.0 * rand(),
+                    ))
+                    .collect();
+                let high = elevate(&ctrl);
+                let result = reduce_bezier_degree(p, &knots, &high, scale * 1e-8)?
+                    .ok_or_else(missing)?;
+                assert_eq!(result.value.0.len(), 2 * p);
+                assert_eq!(result.value.1.len(), p);
+                assert_eq!(result.value.1[0], ctrl[0]);
+                assert_eq!(result.value.1[p - 1], ctrl[p - 1]);
+                for i in 0..=16 {
+                    let u = -3.0 + 11.0 * i as f64 / 16.0;
+                    let a = de_boor(p, &knots, &high, u)?;
+                    let b = de_boor(p - 1, &result.value.0, &result.value.1, u)?;
+                    assert!(a.dist(b) <= result.position_error_bound + scale * 1e-13);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn non_reducible_circle_and_multispan_are_not_silently_reduced() -> SplineResult<()> {
+        let k = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let c = [
+            HPoint::weighted(Vec3::X, 1.0),
+            HPoint::weighted(Vec3::new(1.0, 1.0, 0.0), std::f64::consts::FRAC_1_SQRT_2),
+            HPoint::weighted(Vec3::Y, 1.0),
+        ];
+        assert!(reduce_bezier_degree(2, &k, &c, 1e-6)?.is_none());
+        let (kk, cc) = insert_knot(2, &k, &c, 0.5)?;
+        assert!(reduce_bezier_degree(2, &kk, &cc, 1e-6).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn tensor_degree_reduction_preserves_transverse_knots() -> SplineResult<()> {
+        let kv = vec![2.0, 2.0, 3.0, 5.0, 5.0];
+        let mut high = Vec::new();
+        let mut low = Vec::new();
+        for j in 0..3 {
+            let row = [
+                HPoint::weighted(Vec3::new(0.0, j as f64, 1.0), 0.5 + j as f64),
+                HPoint::weighted(Vec3::new(2.0, j as f64, 2.0), 1.0),
+            ];
+            high.extend(elevate(&row));
+            low.extend(row);
+        }
+        let original = NurbsSurface::from_homogeneous(
+            [2, 1], [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], kv.clone()], high,
+        )?;
+        let expected = NurbsSurface::from_homogeneous(
+            [1, 1], [vec![0.0, 0.0, 1.0, 1.0], kv.clone()], low,
+        )?;
+        let r = original.reduce_bezier_degree_checked(Dir::S, 1e-10)?
+            .ok_or_else(missing)?;
+        assert_eq!(r.value.degree(), [1, 1]);
+        assert_eq!(r.value.knots()[1], kv);
+        for i in 0..=16 {
+            for j in 0..=16 {
+                let u = i as f64 / 16.0;
+                let v = 2.0 + 3.0 * j as f64 / 16.0;
+                assert!(r.value.eval(u, v)?.dist(expected.eval(u, v)?) < 1e-12);
+                assert!(r.value.eval(u, v)?.dist(original.eval(u, v)?)
+                    <= r.position_error_bound + 1e-12);
+            }
+        }
         Ok(())
     }
 
