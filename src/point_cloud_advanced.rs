@@ -288,6 +288,99 @@ pub fn register_icp(
     Ok(IcpResult{transform:current,rmse,correspondences:count,iterations,termination})
 }
 
+/// Reproducible dominant-plane detection using bounded deterministic RANSAC.
+/// Outputs a PCA-refined plane and indices of its final inliers.
+/// Input indices retain the original cloud's order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlaneDetectionOptions {
+    pub distance_tolerance: f64,
+    pub hypotheses: usize,
+    pub sample_stride: usize,
+    pub min_inliers: usize,
+}
+impl Default for PlaneDetectionOptions {
+    fn default() -> Self {
+        Self { distance_tolerance: 0.01, hypotheses: 128, sample_stride: 1, min_inliers: 30 }
+    }
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetectedPlane {
+    pub plane: crate::point_cloud::PlaneFit,
+    pub inliers: Vec<usize>,
+}
+fn point_plane_distance(p: Point, origin:Point, normal:Point) -> f64 {
+    (0..3).map(|j|(p[j]-origin[j])*normal[j]).sum::<f64>().abs()
+}
+fn sample_next(state: &mut u64, modulus: usize) -> usize {
+    *state^=*state>>12;
+    *state^=*state<<25;
+    *state^=*state>>27;
+    ((*state).wrapping_mul(2685821657736338717)%modulus as u64) as usize
+}
+pub fn detect_dominant_plane(
+    points:&[Point],options:PlaneDetectionOptions,stop:&dyn Fn()->bool,
+)->Result<DetectedPlane,String> {
+    valid(points)?;
+    if points.len()<3 || !(1e-9..=1e9).contains(&options.distance_tolerance)
+        || !(1..=512).contains(&options.hypotheses)
+        || options.sample_stride==0 || options.sample_stride>points.len()
+        || points.len().div_ceil(options.sample_stride)>100_000
+        || options.min_inliers<3 || options.min_inliers>points.len()
+    {return Err("平面検出の設定または点数が不正です。".into());}
+    check_stop(stop)?;
+    let samples:Vec<usize>=(0..points.len()).step_by(options.sample_stride).collect();
+    if samples.len()<3 {return Err("平面検出のサンプル点が不足しています。".into());}
+    let mut state=0x9e3779b97f4a7c15_u64;
+    let mut winner=None;
+    let mut best_count=0usize;
+    let mut best_error=f64::INFINITY;
+    for _hypothesis in 0..options.hypotheses {
+        check_stop(stop)?;
+        let ia=samples[sample_next(&mut state,samples.len())];
+        let ib=samples[sample_next(&mut state,samples.len())];
+        let ic=samples[sample_next(&mut state,samples.len())];
+        if ia==ib || ia==ic || ib==ic {continue;}
+        let origin=points[ia];
+        let u=subtract(points[ib],origin);
+        let v=subtract(points[ic],origin);
+        let mut normal=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+        let magnitude=squared(normal,[0.;3]).sqrt();
+        let length=squared(u,[0.;3])*squared(v,[0.;3]);
+        if !magnitude.is_finite() || magnitude<=1e-10*length.sqrt() {continue;}
+        for value in &mut normal {*value/=magnitude;}
+        let mut count=0usize;
+        let mut error=0.;
+        for (i,&idx) in samples.iter().enumerate() {
+            if i%1024==0 {check_stop(stop)?;}
+            let d=point_plane_distance(points[idx],origin,normal);
+            if d<=options.distance_tolerance {count+=1;error+=d*d;}
+        }
+        if count>best_count || (count==best_count && error<best_error) {
+            winner=Some((origin,normal));
+            best_count=count;
+            best_error=error;
+        }
+    }
+    let (origin,normal)=winner.ok_or("平面候補を検出できません。")?;
+    let mut inliers=Vec::new();
+    for (i,&p) in points.iter().enumerate() {
+        if i%1024==0 {check_stop(stop)?;}
+        if point_plane_distance(p,origin,normal)<=options.distance_tolerance {inliers.push(i);}
+    }
+    if inliers.len()<options.min_inliers {return Err("平面の支持点数が不足しています。".into());}
+    let selected:Vec<_>=inliers.iter().map(|&i|points[i]).collect();
+    let plane=crate::point_cloud::fit_plane(&selected,stop)?;
+    let mut final_inliers=Vec::new();
+    for (i,&p) in points.iter().enumerate() {
+        if i%1024==0 {check_stop(stop)?;}
+        if point_plane_distance(p,plane.origin,plane.normal)<=options.distance_tolerance {
+            final_inliers.push(i);
+        }
+    }
+    if final_inliers.len()<options.min_inliers {return Err("平面の再推定後に支持点が不足しました。".into());}
+    Ok(DetectedPlane{plane,inliers:final_inliers})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,6 +391,16 @@ mod tests {
         assert!(euclidean_clusters(&pts,0.3,2,&||true).is_err());
         assert!(euclidean_clusters(&[[f64::NAN,0.,0.]],1.,1,&||false).is_err());
         assert_eq!(euclidean_clusters(&[],1.,1,&||false).unwrap(),vec![]);
+    }
+    #[test]
+    fn plane_detection_rejects_outliers_and_is_repeatable() {
+        let mut pts:Vec<Point>=(0..200).map(|i|[(i%20) as f64,(i/20) as f64,0.003*((i%5) as f64-2.)]).collect();
+        pts.extend((0..20).map(|i|[(i%5) as f64,(i/5) as f64,10.+i as f64]));
+        let options=PlaneDetectionOptions{distance_tolerance:0.02,hypotheses:128,sample_stride:1,min_inliers:150};
+        let result=detect_dominant_plane(&pts,options,&||false).unwrap();
+        assert_eq!(result.inliers.len(),200);
+        assert_eq!(result,detect_dominant_plane(&pts,options,&||false).unwrap());
+        assert!(detect_dominant_plane(&pts,options,&||true).is_err());
     }
     #[test]
     fn icp_recovers_small_translation() {
