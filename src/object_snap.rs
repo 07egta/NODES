@@ -393,6 +393,7 @@ impl SnapIndex {
             view, settings, cursor, aperture, hits: BTreeSet::new(),
         };
         let mut segments = Vec::new();
+        let mut circles = Vec::new();
         let reference = reference.filter(|p| finite(*p));
         for primitive in &local {
             let owner = Some(primitive.owner);
@@ -445,7 +446,20 @@ impl SnapIndex {
                 }
                 circle => {
                     if let Some(c) = Circle::from_geometry(circle) {
-                        candidates.circle(c, owner, reference);
+                        let near = if settings.mode(SnapKind::Near) || settings.mode(SnapKind::Intersection) {
+                            c.near(view, cursor)
+                        } else {
+                            None
+                        };
+                        if settings.mode(SnapKind::Intersection)
+                            && let Some(screen) = near.and_then(|p| view.project(p))
+                        {
+                            let distance = distance2(cursor, screen);
+                            if distance <= aperture {
+                                circles.push((distance, primitive.owner, c));
+                            }
+                        }
+                        candidates.circle(c, owner, reference, near);
                     }
                 }
             }
@@ -467,6 +481,30 @@ impl SnapIndex {
                     continue;
                 }
                 if let Some(p) = intersection(a, b, c, d, settings.tolerance) {
+                    candidates.push(SnapKind::Intersection, Some(owner.min(other)), p, false);
+                }
+            }
+        }
+        // Exact circular features join the same bounded local intersection
+        // search. Never promote intersections of nonlinear display chords.
+        circles.sort_unstable_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| compare_points(a.2.center, b.2.center))
+                .then_with(|| a.2.radius.total_cmp(&b.2.radius))
+                .then_with(|| compare_points(a.2.normal, b.2.normal))
+                .then_with(|| compare_points(a.2.start, b.2.start))
+                .then_with(|| a.2.sweep.total_cmp(&b.2.sweep))
+        });
+        circles.truncate(32);
+        for (i, &(_, owner, circle)) in circles.iter().enumerate() {
+            for &(_, other, a, b) in &segments {
+                for p in segment_circle(a, b, circle, settings.tolerance).into_iter().flatten() {
+                    candidates.push(SnapKind::Intersection, Some(owner.min(other)), p, false);
+                }
+            }
+            for &(_, other, rhs) in &circles[i + 1..] {
+                for p in circle_circle(circle, rhs, settings.tolerance).into_iter().flatten() {
                     candidates.push(SnapKind::Intersection, Some(owner.min(other)), p, false);
                 }
             }
@@ -562,23 +600,21 @@ impl Candidates<'_> {
                 {
                     self.hits.insert(hit);
                     if self.hits.len() > MAX_HITS {
-                        self.hits.pop_last();
+                        let _ = self.hits.pop_last();
                     }
                 }
             }
         }
     }
 
-    fn circle(&mut self, c: Circle, owner: Option<u64>, reference: Option<Point3>) {
+    fn circle(&mut self, c: Circle, owner: Option<u64>, reference: Option<Point3>, near: Option<Point3>) {
         self.push(SnapKind::Center, owner, c.center, false);
         if c.sweep.abs() < std::f64::consts::TAU - 1e-10 {
             self.push(SnapKind::Endpoint, owner, c.point(0.0), false);
             self.push(SnapKind::Endpoint, owner, c.point(1.0), false);
             self.push(SnapKind::Midpoint, owner, c.point(0.5), false);
         }
-        if self.settings.mode(SnapKind::Near)
-            && let Some(p) = c.near(self.view, self.cursor)
-        {
+        if let Some(p) = near {
             self.push(SnapKind::Near, owner, p, false);
         }
         if let Some(reference) = reference {
@@ -650,6 +686,16 @@ impl Circle {
         let angle = dot(self.normal, cross(self.start, r)).atan2(dot(self.start, r));
         let angle = (angle * self.sweep.signum()).rem_euclid(TAU);
         angle <= self.sweep.abs() + 1e-10 || TAU - angle <= 1e-10
+    }
+
+    fn accepts(self, p: Point3, tolerance: f64) -> bool {
+        if !finite(p) {
+            return false;
+        }
+        let q = sub(p, self.center);
+        dot(q, self.normal).abs() <= tolerance
+            && (norm(q) - self.radius).abs() <= tolerance
+            && self.contains(p)
     }
 
     fn near(self, view: SnapView, cursor: Point2) -> Option<Point3> {
@@ -795,6 +841,81 @@ fn triangle_hit(view: SnapView, cursor: Point2, tri: [Point3; 3]) -> Option<Poin
     let sum = weights.iter().sum::<f64>();
     let p = add(tri[0], add(mul(sub(tri[1], tri[0]), weights[1] / sum), mul(sub(tri[2], tri[0]), weights[2] / sum)));
     finite(p).then_some(p)
+}
+
+fn half_chord(radius: f64, distance: f64, tolerance: f64) -> Option<f64> {
+    if !distance.is_finite() || distance > radius + tolerance {
+        return None;
+    }
+    let ratio = (distance / radius).clamp(-1.0, 1.0);
+    Some(radius * ((1.0 - ratio) * (1.0 + ratio)).max(0.0).sqrt())
+}
+
+fn segment_circle(a: Point3, b: Point3, circle: Circle, tolerance: f64) -> [Option<Point3>; 2] {
+    let ab = sub(b, a);
+    let len = norm(ab);
+    let Some(u) = unit(ab) else { return [None; 2]; };
+    let q = sub(a, circle.center);
+    let h = dot(q, circle.normal);
+    let slope = dot(u, circle.normal);
+    let hit = |t: f64| {
+        if !(0.0..=len).contains(&t) {
+            return None;
+        }
+        let p = add(a, mul(u, t));
+        circle.accepts(p, tolerance).then_some(p)
+    };
+    if slope.abs() > 1e-12 {
+        return [hit(-h / slope), None];
+    }
+    if h.abs() > tolerance || dot(sub(b, circle.center), circle.normal).abs() > tolerance {
+        return [None; 2];
+    }
+    let planar_u = sub(u, mul(circle.normal, slope));
+    let speed = norm(planar_u);
+    let Some(dir) = unit(planar_u) else { return [None; 2]; };
+    let planar_q = sub(q, mul(circle.normal, h));
+    let along = dot(planar_q, dir);
+    let dist = norm(sub(planar_q, mul(dir, along)));
+    let Some(offset) = half_chord(circle.radius, dist, tolerance) else { return [None; 2]; };
+    [hit((-along - offset) / speed), hit((-along + offset) / speed)]
+}
+
+fn circle_circle(a: Circle, b: Circle, tolerance: f64) -> [Option<Point3>; 2] {
+    let delta = sub(b.center, a.center);
+    let accept = |p: Point3| {
+        (a.accepts(p, tolerance) && b.accepts(p, tolerance)).then_some(p)
+    };
+    let line = cross(a.normal, b.normal);
+    let line_length = norm(line);
+    if line_length <= 1e-10 {
+        if dot(delta, a.normal).abs() > tolerance {
+            return [None; 2];
+        }
+        let planar = sub(delta, mul(a.normal, dot(delta, a.normal)));
+        let d = norm(planar);
+        let Some(dir) = unit(planar) else { return [None; 2]; };
+        let scale = d.max(a.radius).max(b.radius);
+        let (r, s, dd) = (a.radius / scale, b.radius / scale, d / scale);
+        if dd == 0.0 {
+            return [None; 2];
+        }
+        let x = scale * ((r - s) * (r + s) + dd * dd) / (2.0 * dd);
+        let Some(h) = half_chord(a.radius, x.abs(), tolerance) else { return [None; 2]; };
+        let base = add(a.center, mul(dir, x));
+        let off = mul(cross(a.normal, dir), h);
+        return [accept(add(base, off)), accept(sub(base, off))];
+    }
+    // Non-parallel circle planes meet along a line. Work relative to a.center
+    // to avoid cancellation from large absolute plane constants.
+    let Some(dir) = unit(line) else { return [None; 2]; };
+    let transverse = cross(dir, a.normal);
+    let denom = dot(transverse, b.normal);
+    let offset = dot(delta, b.normal) / denom;
+    let Some(h) = half_chord(a.radius, offset.abs(), tolerance) else { return [None; 2]; };
+    let base = add(a.center, mul(transverse, offset));
+    let off = mul(dir, h);
+    [accept(add(base, off)), accept(sub(base, off))]
 }
 
 fn circle_tangents(center: Point3, normal: Point3, radius: f64, reference: Point3, tolerance: f64) -> [Option<Point3>; 2] {
