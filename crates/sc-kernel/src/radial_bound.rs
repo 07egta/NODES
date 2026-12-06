@@ -25,39 +25,24 @@ impl Range {
     }
 
     fn mul(self, rhs: Self) -> Option<Self> {
-        let products = [
-            self.lo * rhs.lo,
-            self.lo * rhs.hi,
-            self.hi * rhs.lo,
-            self.hi * rhs.hi,
-        ];
+        let products = [self.lo * rhs.lo, self.lo * rhs.hi, self.hi * rhs.lo, self.hi * rhs.hi];
         if products.iter().any(|p| !p.is_finite()) {
             return None;
         }
-        Self::new(
-            products.into_iter().fold(f64::INFINITY, f64::min).next_down(),
-            products.into_iter().fold(f64::NEG_INFINITY, f64::max).next_up(),
-        )
+        Self::new(products.into_iter().fold(f64::INFINITY, f64::min).next_down(), products.into_iter().fold(f64::NEG_INFINITY, f64::max).next_up())
     }
 
     fn div_positive(self, denominator: Self) -> Option<Self> {
         if denominator.lo <= 0. {
             return None;
         }
-        self.mul(Self::new(
-            (1. / denominator.hi).next_down(),
-            (1. / denominator.lo).next_up(),
-        )?)
+        self.mul(Self::new((1. / denominator.hi).next_down(), (1. / denominator.lo).next_up())?)
     }
 
     fn square(self) -> Option<Self> {
         let a = self.lo * self.lo;
         let b = self.hi * self.hi;
-        let lo = if self.lo <= 0. && self.hi >= 0. {
-            0.
-        } else {
-            a.min(b).next_down().max(0.)
-        };
+        let lo = if self.lo <= 0. && self.hi >= 0. { 0. } else { a.min(b).next_down().max(0.) };
         Self::new(lo, a.max(b).next_up())
     }
 }
@@ -111,8 +96,7 @@ impl RadialReference {
                 let Some(j) = k.checked_sub(i).filter(|j| *j <= 2) else {
                     continue;
                 };
-                let scale = Range::point(quadratic[i] * quadratic[j])?
-                    .div_positive(Range::point(d)?)?;
+                let scale = Range::point(quadratic[i] * quadratic[j])?.div_positive(Range::point(d)?)?;
                 let radial = xy[0][i].mul(xy[0][j])?.add(xy[1][i].mul(xy[1][j])?)?;
                 let reference = self.reference_sq.mul(w[i])?.mul(w[j])?;
                 coefficient = coefficient.add(radial.sub(reference)?.mul(scale)?)?;
@@ -120,9 +104,7 @@ impl RadialReference {
             residual_upper = residual_upper.max(coefficient.hi);
             residual_lower = residual_lower.min(coefficient.lo);
         }
-        self.reference_sq
-            .add(Range::new(residual_lower, residual_upper)?.div_positive(denominator)?)
-            .map(|r| r.hi)
+        self.reference_sq.add(Range::new(residual_lower, residual_upper)?.div_positive(denominator)?).map(|r| r.hi)
     }
 
     /// Sound only after all live stock boundary surfaces are covered by
@@ -130,8 +112,7 @@ impl RadialReference {
     pub(crate) fn vertex_proves_outside(self, point: [f64; 2], stock_radius_sq_upper: f64) -> bool {
         stock_radius_sq_upper.is_finite()
             && stock_radius_sq_upper > 0.
-            && Self::distance_squared(self.center, point)
-                .is_some_and(|r| r.lo > stock_radius_sq_upper)
+            && Self::distance_squared(self.center, point).is_some_and(|r| r.lo > stock_radius_sq_upper)
     }
 }
 
@@ -145,11 +126,7 @@ mod tests {
         let a = [c[0] + 10., c[1]];
         let b = [c[0] - 10., c[1]];
         let reference = RadialReference::from_opposite_vertices(a, b).unwrap();
-        let quarter = [
-            [a[0], a[1], 1.],
-            [(c[0] + 10.) * 0.5, (c[1] + 10.) * 0.5, 0.5],
-            [c[0] * 0.5, (c[1] + 10.) * 0.5, 0.5],
-        ];
+        let quarter = [[a[0], a[1], 1.], [(c[0] + 10.) * 0.5, (c[1] + 10.) * 0.5, 0.5], [c[0] * 0.5, (c[1] + 10.) * 0.5, 0.5]];
         let bound = reference.span_radius_sq_upper(quarter).unwrap();
         assert!((100.0..100.000_001).contains(&bound), "{bound}");
         assert!(!reference.vertex_proves_outside(a, bound));
@@ -172,8 +149,7 @@ use crate::Body;
 use truck_modeling as mt;
 
 fn xyw(p: mt::Vector4) -> Option<Pole> {
-    (p.x.is_finite() && p.y.is_finite() && p.z.is_finite() && p.w.is_finite() && p.w > 0.)
-        .then_some([p.x, p.y, p.w])
+    (p.x.is_finite() && p.y.is_finite() && p.z.is_finite() && p.w.is_finite() && p.w > 0.).then_some([p.x, p.y, p.w])
 }
 
 fn cap_poles(curve: &mt::Curve) -> Option<[Pole; 5]> {
@@ -218,10 +194,7 @@ fn wall_layers(ku: &[f64], kv: &[f64], points: &[Vec<mt::Vector4>]) -> Option<[[
     // The two XY layers need not be identical: for each circumferential
     // parameter the wall's projected point is a convex combination of them,
     // because the axial linear basis is nonnegative and both layer W > 0.
-    (layers
-        .iter()
-        .all(|p| p.map(|v| v[2]) == [1., 0.5, 0.5, 0.5, 1.]))
-    .then_some(layers)
+    (layers.iter().all(|p| p.map(|v| v[2]) == [1., 0.5, 0.5, 0.5, 1.])).then_some(layers)
 }
 
 fn curve_endpoints(curve: &mt::Curve) -> Option<[[Range; 3]; 2]> {
@@ -238,7 +211,11 @@ fn curve_endpoints(curve: &mt::Curve) -> Option<[[Range; 3]; 2]> {
             let order = knots.len().checked_sub(poles.len())?;
             let start = *knots.first()?;
             let end = *knots.last()?;
-            if order < 2 || order > poles.len() || !start.is_finite() || !end.is_finite() || start >= end
+            if order < 2
+                || order > poles.len()
+                || !start.is_finite()
+                || !end.is_finite()
+                || start >= end
                 || !knots[..order].iter().all(|&u| u == start)
                 || !knots[knots.len() - order..].iter().all(|&u| u == end)
                 || knots.get(order).is_none_or(|&u| u <= start)
@@ -249,9 +226,7 @@ fn curve_endpoints(curve: &mt::Curve) -> Option<[[Range; 3]; 2]> {
             }
             let project = |p: mt::Vector4| -> Option<[Range; 3]> {
                 let w = Range::point(p.w)?;
-                Some([Range::point(p.x)?.div_positive(w)?,
-                      Range::point(p.y)?.div_positive(w)?,
-                      Range::point(p.z)?.div_positive(w)?])
+                Some([Range::point(p.x)?.div_positive(w)?, Range::point(p.y)?.div_positive(w)?, Range::point(p.z)?.div_positive(w)?])
             };
             Some([project(*poles.first()?)?, project(*poles.last()?)?])
         }
@@ -262,10 +237,10 @@ fn curve_endpoints(curve: &mt::Curve) -> Option<[[Range; 3]; 2]> {
 fn vertex_agrees(endpoint: [Range; 3], vertex: mt::Point3) -> bool {
     // A topology identity, or the much wider arrangement snap corridor,
     // cannot by itself prove the trim reaches an exterior vertex.
-    endpoint.into_iter().zip([vertex.x, vertex.y, vertex.z]).all(|(position, scalar)| {
-        Range::point(scalar).and_then(|p| position.sub(p))
-            .is_some_and(|r| r.lo >= -1.0e-8 && r.hi <= 1.0e-8)
-    })
+    endpoint
+        .into_iter()
+        .zip([vertex.x, vertex.y, vertex.z])
+        .all(|(position, scalar)| Range::point(scalar).and_then(|p| position.sub(p)).is_some_and(|r| r.lo >= -1.0e-8 && r.hi <= 1.0e-8))
 }
 
 #[derive(Debug)]
@@ -333,12 +308,7 @@ impl StockEnvelope {
                     // boundary's convex hull, regardless of loop orientation.
                     let origin = support.origin();
                     let (u, v) = (support.u_axis(), support.v_axis());
-                    if u.z != 0.
-                        || v.z != 0.
-                        || ![origin.x, origin.y, origin.z, u.x, u.y, v.x, v.y]
-                            .into_iter()
-                            .all(f64::is_finite)
-                    {
+                    if u.z != 0. || v.z != 0. || ![origin.x, origin.y, origin.z, u.x, u.y, v.x, v.y].into_iter().all(f64::is_finite) {
                         return None;
                     }
                     *out.cap_levels.get_mut(caps)? = origin.z;
@@ -379,12 +349,7 @@ impl StockEnvelope {
             }
         }
         out.cap_levels.sort_by(f64::total_cmp);
-        (caps == 2
-            && walls == 2
-            && out.cap_levels[0] < out.cap_levels[1]
-            && out.upper_sq.is_finite()
-            && out.upper_sq > 0.)
-            .then_some(out)
+        (caps == 2 && walls == 2 && out.cap_levels[0] < out.cap_levels[1] && out.upper_sq.is_finite() && out.upper_sq > 0.).then_some(out)
     }
 
     /// Cheap applicability filter, not part of the containment proof.
@@ -411,10 +376,7 @@ impl StockEnvelope {
         if clearance_mm == 0. {
             return Some(self.upper_sq);
         }
-        Range::point(self.upper_sq.sqrt().next_up())?
-            .add(Range::point(clearance_mm)?)?
-            .square()
-            .map(|r| r.hi)
+        Range::point(self.upper_sq.sqrt().next_up())?.add(Range::point(clearance_mm)?)?.square().map(|r| r.hi)
     }
 
     /// Require the actual clamped trim carrier to agree with an exterior
@@ -443,17 +405,8 @@ impl StockEnvelope {
                 };
                 let vertices = [edge.absolute_front().point(), edge.absolute_back().point()];
                 for end in ends {
-                    let outside = RadialReference::distance_squared_enclosure(
-                        self.reference.center,
-                        [end[0], end[1]],
-                    )
-                    .is_some_and(|r| r.lo > limit);
-                    if outside
-                        && vertices.iter().any(|&p| {
-                            vertex_agrees(end, p)
-                                && self.reference.vertex_proves_outside([p.x, p.y], limit)
-                        })
-                    {
+                    let outside = RadialReference::distance_squared_enclosure(self.reference.center, [end[0], end[1]]).is_some_and(|r| r.lo > limit);
+                    if outside && vertices.iter().any(|&p| vertex_agrees(end, p) && self.reference.vertex_proves_outside([p.x, p.y], limit)) {
                         return true;
                     }
                 }
@@ -485,20 +438,8 @@ mod stock_tests {
         let envelope = StockEnvelope::from_small_native_stock(&stock).unwrap();
         // A same-size displaced cylinder is a small deterministically bad
         // subset witness, with real native edges rather than an injected point.
-        let shifted = crate::build::cylinder(
-            origin + Vec3::new(2_f64.powi(-18), 0., 0.),
-            Vec3::Z,
-            10.,
-            12.,
-        )
-        .unwrap();
-        let smaller = crate::build::cylinder(
-            origin + Vec3::new(2_f64.powi(-18), 0., 0.),
-            Vec3::Z,
-            9.75,
-            12.,
-        )
-        .unwrap();
+        let shifted = crate::build::cylinder(origin + Vec3::new(2_f64.powi(-18), 0., 0.), Vec3::Z, 10., 12.).unwrap();
+        let smaller = crate::build::cylinder(origin + Vec3::new(2_f64.powi(-18), 0., 0.), Vec3::Z, 9.75, 12.).unwrap();
         assert!(envelope.rejects_cut_candidate(&shifted, 1.0e-7));
         assert!(!envelope.rejects_cut_candidate(&smaller, 1.0e-7));
         assert!(!envelope.rejects_cut_candidate(&shifted, 1.0e-5));

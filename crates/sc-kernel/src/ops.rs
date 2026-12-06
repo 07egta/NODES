@@ -630,9 +630,7 @@ fn near_tangent_stock(a: &Body, b: &Body, op: BoolOp) -> Option<crate::radial_bo
 }
 
 fn radial_cut_rejects(stock: Option<&crate::radial_bound::StockEnvelope>, candidate: &Body) -> bool {
-    if stock.is_some_and(|stock| {
-        guard("near tangent candidate endpoint", || Ok(stock.rejects_cut_candidate(candidate, 1.0e-7))).unwrap_or(false)
-    }) {
+    if stock.is_some_and(|stock| guard("near tangent candidate endpoint", || Ok(stock.rejects_cut_candidate(candidate, 1.0e-7))).unwrap_or(false)) {
         reject(RADIAL_CUT_REJECTION.to_owned());
         true
     } else {
