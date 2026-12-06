@@ -81,7 +81,9 @@ fn split_glb(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>)> {
         match kind {
             JSON_CHUNK if cursor == 12 => json_bytes = Some(chunk),
             BIN_CHUNK if json_bytes.is_some() && bin.is_none() => bin = Some(chunk),
-            _ => return Err(fail("未対応または重複する GLB チャンクです")),
+            JSON_CHUNK | BIN_CHUNK => return Err(fail("重複または順序が不正な GLB チャンクです")),
+            _ if json_bytes.is_some() => {}, // glTF 2.0 requires unknown chunks to be ignored.
+            _ => return Err(fail("最初のチャンクが JSON ではありません")),
         }
         cursor = end;
     }
@@ -93,8 +95,8 @@ fn base64_decode(text: &str, maximum: usize) -> Result<Vec<u8>> {
     if bytes.len() % 4 != 0 {
         return Err(fail("base64 の長さが不正です"));
     }
-    let padding = usize::from(bytes.last() == Some(&b'='))
-        + usize::from(bytes.iter().rev().nth(1) == Some(&b'='));
+    let padding = (bytes.last() == Some(&b'=')) as usize
+        + (bytes.iter().rev().nth(1) == Some(&b'=')) as usize;
     let size = bytes.len() / 4 * 3 - padding;
     if size > maximum {
         return Err(fail("バッファの上限を超えています"));
@@ -172,7 +174,7 @@ impl Document {
 
     /// Decode using an explicit external-buffer resolver. The caller is responsible
     /// for URI authorization and bounded reads; the supplied maximum is remaining
-    /// aggregate capacity. Network/filesystem access is never implicit.
+    /// declared buffer length. Network/filesystem access is never implicit.
     pub fn decode_with(
         bytes: &[u8],
         cancel: &dyn Fn() -> bool,
@@ -327,8 +329,26 @@ impl Document {
         Ok(Accessor { bytes, component, count, width, stride, normalized })
     }
 
-    /// Write JSON glTF with embedded data URIs, retaining all JSON scene metadata.
+    // Do not silently make relative image links invalid when exporting elsewhere.
+    fn ensure_embedded_images(&self) -> Result<()> {
+        for image in array(&self.json, "images")? {
+            if let Some(uri) = image.get("uri") {
+                if !uri.as_str().is_some_and(|uri| uri.starts_with("data:")) {
+                    return Err(fail("外部画像を埋め込んでから書き出してください"));
+                }
+                if image.get("bufferView").is_some() {
+                    return Err(fail("画像の URI と bufferView が重複しています"));
+                }
+            } else {
+                at(array(&self.json, "bufferViews")?, &image["bufferView"])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Write JSON glTF with embedded data URIs, retaining scene metadata.
     pub fn encode_gltf(&self) -> Result<Vec<u8>> {
+        self.ensure_embedded_images()?;
         let mut doc = self.json.clone();
         if !self.buffers.is_empty() {
             let descriptors = doc["buffers"].as_array_mut()
@@ -350,6 +370,7 @@ impl Document {
     /// Write GLB. A multi-buffer core document is repacked with four-byte alignment.
     /// Extension-defined buffer references cannot safely be rewritten.
     pub fn encode_glb(&self) -> Result<Vec<u8>> {
+        self.ensure_embedded_images()?;
         let mut doc = self.json.clone();
         let mut bin = Vec::new();
         if self.buffers.len() > 1 {
@@ -452,7 +473,7 @@ impl Document {
             return Err(fail("morph target は未対応です"));
         }
         let mode = primitive.get("mode").map(integer).transpose()?.unwrap_or(4);
-        if mode != 4 { return Err(fail("TRIANGLES 以外のプリミティブは未対応です")); }
+        if !matches!(mode, 4..=6) { return Err(fail("点・線プリミティブは未対応です")); }
         let accessors = array(&self.json, "accessors")?;
         let attributes = primitive["attributes"].as_object()
             .ok_or_else(|| fail("attributes がありません"))?;
@@ -460,12 +481,6 @@ impl Document {
             attributes.get("POSITION").ok_or_else(|| fail("POSITION がありません"))?)?)?;
         if positions.component != 5126 || positions.width != 3 || positions.normalized {
             return Err(fail("POSITION は FLOAT VEC3 が必要です"));
-        }
-        for reference in attributes.values() {
-            let attribute = self.accessor(at(accessors, reference)?)?;
-            if attribute.count != positions.count {
-                return Err(fail("頂点属性の要素数が一致しません"));
-            }
         }
         if let Some(material) = primitive.get("material") {
             at(array(&self.json, "materials")?, material)?;
@@ -480,9 +495,55 @@ impl Document {
             }
             accessor.count
         } else { positions.count };
-        if count % 3 != 0 || positions.count > MAX_VERTICES - result.vertices.len()
-            || count / 3 > MAX_TRIANGLES - result.triangles.len() {
+        let faces = match mode {
+            4 if count % 3 == 0 => count / 3,
+            5 | 6 if count >= 3 => count - 2,
+            _ => return Err(fail("プリミティブの要素数が不正です")),
+        };
+        if positions.count > MAX_VERTICES - result.vertices.len()
+            || faces > MAX_TRIANGLES - result.triangles.len() {
             return Err(fail("三角形または頂点数の上限・整合性エラーです"));
+        }
+        if attributes.len() > 32 {
+            return Err(fail("頂点属性数の上限を超えています"));
+        }
+        for (semantic, reference) in attributes {
+            let attribute = self.accessor(at(accessors, reference)?)?;
+            if attribute.count != positions.count {
+                return Err(fail("頂点属性の要素数が一致しません"));
+            }
+            let float = attribute.component == 5126 && !attribute.normalized;
+            let normalized_unsigned = matches!(attribute.component, 5121 | 5123)
+                && attribute.normalized;
+            let valid = if semantic == "POSITION" || semantic == "NORMAL" {
+                float && attribute.width == 3
+            } else if semantic == "TANGENT" {
+                float && attribute.width == 4
+            } else if semantic.starts_with("TEXCOORD_") {
+                (float || normalized_unsigned) && attribute.width == 2
+            } else if semantic.starts_with("COLOR_") {
+                (float || normalized_unsigned) && matches!(attribute.width, 3 | 4)
+            } else {
+                true
+            };
+            if !valid {
+                return Err(fail("頂点属性の型が不正です"));
+            }
+            // POSITION is checked when applying the node transform below.
+            if float && semantic != "POSITION" {
+                for i in 0..attribute.count {
+                    if i % 4096 == 0 { checkpoint(cancel)?; }
+                    for axis in 0..attribute.width {
+                        let value = f32::from_bits(read_u32(
+                            attribute.bytes, i * attribute.stride + axis * 4,
+                        )?);
+                        if !value.is_finite()
+                            || (semantic.starts_with("COLOR_") && !(0.0..=1.0).contains(&value)) {
+                            return Err(fail("頂点属性の数値が不正です"));
+                        }
+                    }
+                }
+            }
         }
         let base = result.vertices.len() as u32;
         for i in 0..positions.count {
@@ -496,17 +557,29 @@ impl Document {
             result.vertices.push(p);
         }
         let mirrored = determinant(transform) < 0.0;
-        for i in (0..count).step_by(3) {
-            if i % (4096 * 3) == 0 { checkpoint(cancel)?; }
+        for face in 0..faces {
+            if face % 4096 == 0 { checkpoint(cancel)?; }
+            let source = match mode {
+                4 => [face * 3, face * 3 + 1, face * 3 + 2],
+                5 if face % 2 == 0 => [face, face + 1, face + 2],
+                5 => [face + 1, face, face + 2],
+                6 => [0, face + 1, face + 2],
+                _ => unreachable!("primitive mode was checked"),
+            };
             let mut triangle = [0; 3];
             for (j, output) in triangle.iter_mut().enumerate() {
                 let index = if let Some(accessor) = &indices {
-                    accessor.index(i + j)?
-                } else { (i + j) as u32 };
+                    accessor.index(source[j])?
+                } else { source[j] as u32 };
                 if index as usize >= positions.count {
                     return Err(fail("三角形インデックスが頂点範囲外です"));
                 }
                 *output = base + index;
+            }
+            // Triangle strips may use repeated vertices to bridge sections.
+            if mode == 5 && (triangle[0] == triangle[1] || triangle[1] == triangle[2]
+                || triangle[0] == triangle[2]) {
+                continue;
             }
             if mirrored { triangle.swap(1, 2); }
             result.triangles.push(triangle);
