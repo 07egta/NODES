@@ -51,13 +51,16 @@ src/writer/tests/planar.rs
 ```text
 src/container.rs             97e4cf99236b1c9a70614d1c0e5747ac404abe8ca59eb346400c6c28d3b379c0
 src/writer.rs                d781b7e5fc77d622b49dd70e300d48ced4de2d8b7de27ce83666c00de2848083
-src/writer/model.rs          6dfce7bb50458013bab612923d44a6c3e783ca45321b37a84c05fa1cc30aa6d8
+src/writer/model.rs          f567e82e4c4e371a25b169889d443b6eb6ff941016b05d8a3876341cd2e97dbb
 src/writer/tests/planar.rs   a67c90513ffd4f0bdda43b07c09043f499aa7dba77c52d11527d164709875f8f
 ```
 
-`vendor/cadmpeg-codec-rhino` は公開 0.6.12 パッケージの nested `Cargo.lock`
-(SHA-256 `d26fb8b637d8b9c23b39deaf4e4f0c1ba3891bcbdd02a316b4e70b02e304c935`)
-と `.cargo-ok` も保持し、上記4ファイル以外は公開パッケージと同一です。
+公開 `.crate` は110ファイルを含み、vendor tree も同じ110ファイルです。
+106ファイルは byte-identical、上記4ファイルは変更、extra は0です。nested
+`Cargo.lock` (SHA-256
+`d26fb8b637d8b9c23b39deaf4e4f0c1ba3891bcbdd02a316b4e70b02e304c935`)
+は保持します。`.cargo-ok` は registry cache marker であり `.crate` に
+含まれないため、vendor tree には含めません。
 
 - `src/container.rs`: archive 90 の V9 専用テーブル `0x10000027`
   (`SECTION_STYLE`), `0x10000028` (`MARKUP`), `0x10000029`

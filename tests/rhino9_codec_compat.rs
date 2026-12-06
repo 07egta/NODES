@@ -263,6 +263,16 @@ fn unequal_span_surface_interior_u_line_is_x() {
     assert_eq!(isos[6], 1, "U=0.75 hole edge must be X; got {isos:?}");
 }
 
+#[test]
+fn tiny_span_surface_classifies_east_west_and_interior() {
+    let isos = encode_trim_isos(&tiny_span_planar_nurbs_hole_fixture());
+    assert_eq!(isos[1], 5, "U=1e-9 outer edge must be East; got {isos:?}");
+    assert_eq!(isos[3], 3, "U=0 outer edge must be West; got {isos:?}");
+    assert_eq!(isos[4], 1, "U=5e-10 hole edge must be X; got {isos:?}");
+    assert_eq!(isos[6], 1, "U=7.5e-10 hole edge must be X; got {isos:?}");
+    assert_eq!(isos, vec![4, 5, 6, 3, 1, 2, 1, 2]);
+}
+
 fn encode_trim_isos(ir: &cadmpeg_ir::document::CadIr) -> Vec<i32> {
     let mut bytes = Vec::new();
     RhinoCodec
@@ -379,6 +389,30 @@ fn unequal_span_planar_nurbs_hole_fixture() -> cadmpeg_ir::document::CadIr {
     );
     make_planar_nurbs_trimmed_face(&mut ir);
     set_planar_nurbs_surface(&mut ir, [0.0, 1.0], [0.0, 1.0e9]);
+    ir.finalize();
+    ir
+}
+
+fn tiny_span_planar_nurbs_hole_fixture() -> cadmpeg_ir::document::CadIr {
+    use cadmpeg_ir::math::Point3;
+
+    let mut ir = polygon_sheet(&[
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1.0e-9, 0.0, 0.0),
+        Point3::new(1.0e-9, 1.0, 0.0),
+        Point3::new(0.0, 1.0, 0.0),
+    ]);
+    add_polygon_hole(
+        &mut ir,
+        &[
+            Point3::new(5.0e-10, 0.25, 0.0),
+            Point3::new(5.0e-10, 0.75, 0.0),
+            Point3::new(7.5e-10, 0.75, 0.0),
+            Point3::new(7.5e-10, 0.25, 0.0),
+        ],
+    );
+    make_planar_nurbs_trimmed_face(&mut ir);
+    set_planar_nurbs_surface(&mut ir, [0.0, 1.0e-9], [0.0, 1.0]);
     ir.finalize();
     ir
 }

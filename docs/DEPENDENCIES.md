@@ -304,8 +304,8 @@ Rhino 9 (archive 90) の既知の空 V9 テーブルと、平面 NURBS B-rep の
 - 変更前の registry checksum: `dc9f134b98b6cb4aa9b32237596d4db9ad657c1b81c05265841447b4d164ba83`
 - 接続: workspace `[patch.crates-io]` の `cadmpeg-codec-rhino = { path = "vendor/cadmpeg-codec-rhino" }`
 - 変更ファイル: `src/container.rs`, `src/writer.rs`, `src/writer/model.rs`, `src/writer/tests/planar.rs` の4件のみ（各ファイル先頭に Apache-2.0 §4(b) の変更告知あり）
-- 変更後 content SHA-256 (LF): `97e4cf99236b1c9a70614d1c0e5747ac404abe8ca59eb346400c6c28d3b379c0` / `d781b7e5fc77d622b49dd70e300d48ced4de2d8b7de27ce83666c00de2848083` / `6dfce7bb50458013bab612923d44a6c3e783ca45321b37a84c05fa1cc30aa6d8` / `a67c90513ffd4f0bdda43b07c09043f499aa7dba77c52d11527d164709875f8f`
-- 公開パッケージの nested `Cargo.lock` を保持（SHA-256 `d26fb8b637d8b9c23b39deaf4e4f0c1ba3891bcbdd02a316b4e70b02e304c935`）。`.cargo-ok` も保持し、4ファイル以外は公開パッケージと同一
+- 変更後 content SHA-256 (LF): `97e4cf99236b1c9a70614d1c0e5747ac404abe8ca59eb346400c6c28d3b379c0` / `d781b7e5fc77d622b49dd70e300d48ced4de2d8b7de27ce83666c00de2848083` / `f567e82e4c4e371a25b169889d443b6eb6ff941016b05d8a3876341cd2e97dbb` / `a67c90513ffd4f0bdda43b07c09043f499aa7dba77c52d11527d164709875f8f`
+- 公開 `.crate` は110ファイル。vendor tree も110ファイルで、106 identical / 4 modified / 0 extra。nested `Cargo.lock`（SHA-256 `d26fb8b637d8b9c23b39deaf4e4f0c1ba3891bcbdd02a316b4e70b02e304c935`）は保持する。`.cargo-ok` は `.crate` に含まれない registry cache marker のため含めない
 - 出典・解除条件: [RHINO9_CODEC_VENDOR.md](development/RHINO9_CODEC_VENDOR.md)、[vendor/README.md](../vendor/README.md)
 
 公開 crate には LICENSE 本文が含まれないため、公開パッケージの VCS commit にある公式 Apache-2.0 本文を `licenses/crates/cadmpeg-codec-rhino-0.6.12/LICENSE` に保存した。URL、Git blob、SHA-256、registry checksum は同ディレクトリの `SOURCE.txt` に記録する。
