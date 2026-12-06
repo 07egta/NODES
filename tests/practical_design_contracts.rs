@@ -291,7 +291,7 @@ fn verify(id: &str) {
         .spec()
         .inputs
         .iter()
-        .find(|p| p.key == c.parameter && p.default.is_some())
+        .find(|p| p.key == c.parameter.as_str() && p.default.is_some())
         .expect("declared editable numeric input");
     for value in [c.variant_value, c.original_value] {
         assert!(value.is_finite() && value >= input.min && value <= input.max);
@@ -377,10 +377,22 @@ fn manifest_covers_all_committed_practical_fixtures() {
         .collect();
     assert_eq!(declared.len(), m.cases.len());
     assert_eq!(declared, found);
-    assert_eq!(ids, [
-        "curved_panel", "facade", "furniture", "gear", "lattice", "loft",
-        "mechanical", "print_ring", "sculpture", "tpms", "voronoi",
-    ].into_iter().collect());
+    let expected: BTreeSet<_> = [
+        "curved_panel",
+        "facade",
+        "furniture",
+        "gear",
+        "lattice",
+        "loft",
+        "mechanical",
+        "print_ring",
+        "sculpture",
+        "tpms",
+        "voronoi",
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(ids, expected);
 }
 
 macro_rules! cases {
