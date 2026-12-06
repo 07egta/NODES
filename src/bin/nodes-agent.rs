@@ -11,12 +11,14 @@ use std::collections::BTreeMap;
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const VERSION: &str = "2026-07-28";
-const PROJECT: &str = "local";
+const RUNNING: u8 = 0;
+const CANCELLED: u8 = 1;
+const COMPLETED: u8 = 2;
 const MAX_LINE: usize = 1024 * 1024;
 const MAX_RESPONSE: usize = 1024 * 1024;
 const MAX_NODES: usize = 512;
@@ -35,23 +37,29 @@ struct Permissions {
 
 struct Budget {
     start: Instant,
-    cancelled: Arc<AtomicBool>,
+    cancelled: Arc<AtomicU8>,
 }
 
 impl Budget {
     fn new() -> Self {
         Self {
             start: Instant::now(),
-            cancelled: Arc::new(AtomicBool::new(false)),
+            cancelled: Arc::new(AtomicU8::new(RUNNING)),
         }
     }
 
     fn stopped(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire) || self.start.elapsed() >= TIMEOUT
+        self.cancelled.load(Ordering::Acquire) == CANCELLED || self.start.elapsed() >= TIMEOUT
+    }
+
+    fn commit(&self) -> Result<(), String> {
+        self.check()?;
+        self.cancelled.compare_exchange(RUNNING, COMPLETED, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| ()).map_err(|_| "cancelled before commit".into())
     }
 
     fn check(&self) -> Result<(), String> {
-        if self.cancelled.load(Ordering::Acquire) {
+        if self.cancelled.load(Ordering::Acquire) == CANCELLED {
             Err("cancelled".into())
         } else if self.start.elapsed() >= TIMEOUT {
             Err("cooperative timeout".into())
@@ -70,9 +78,7 @@ struct CatalogPage {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ProjectArg {
-    project: String,
-}
+struct EmptyArgs {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -110,14 +116,6 @@ fn decode<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, String> {
     serde_json::from_value(args).map_err(|error| error.to_string())
 }
 
-fn project_id(project: &str) -> Result<(), String> {
-    if project == PROJECT {
-        Ok(())
-    } else {
-        Err("unknown workspace".into())
-    }
-}
-
 fn node_id(text: &str) -> Result<NodeId, String> {
     let id: NodeId = text.parse().map_err(|_| "invalid node ID")?;
     if text != id.to_string() {
@@ -142,6 +140,7 @@ fn validate_workspace(graph: &Graph) -> Result<(), String> {
 }
 
 struct Workspace {
+    project: String,
     graph: Graph,
     revision: u64,
     permissions: Permissions,
@@ -151,7 +150,10 @@ struct Workspace {
 impl Workspace {
     fn new(graph: Graph, permissions: Permissions) -> Result<Self, String> {
         validate_workspace(&graph)?;
+        let epoch = SystemTime::now().duration_since(UNIX_EPOCH)
+            .map_err(|_| "system clock before epoch")?.as_nanos();
         Ok(Self {
+            project: format!("local-{}-{epoch}", std::process::id()),
             graph,
             revision: 0,
             permissions,
@@ -160,7 +162,9 @@ impl Workspace {
     }
 
     fn verify(&self, project: &str, revision: u64) -> Result<(), String> {
-        project_id(project)?;
+        if project != self.project {
+            return Err("unknown workspace; obtain the current handle from agent_status".into());
+        }
         if self.revision != revision {
             return Err("revision conflict; inspect the workspace again".into());
         }
@@ -187,10 +191,9 @@ impl Workspace {
                 }))
             }
             "agent_status" => {
-                let arg: ProjectArg = decode(args)?;
-                project_id(&arg.project)?;
+                let _: EmptyArgs = decode(args)?;
                 Ok(json!({
-                    "project": PROJECT, "revision": self.revision,
+                    "project": self.project, "revision": self.revision,
                     "node_count": self.graph.nodes.len(),
                     "edit_allowed": self.permissions.edit, "export_allowed": self.permissions.export,
                     "evaluated": self.evaluated.is_some(), "persistent": false
@@ -239,7 +242,7 @@ impl Workspace {
                 let aliases: BTreeMap<_, _> = aliases.into_iter()
                     .map(|(alias, id)| (alias, id.to_string())).collect();
                 let result = json!({"revision": revision, "aliases": aliases, "committed": true});
-                budget.check()?;
+                budget.commit()?;
                 self.graph = candidate;
                 self.revision = revision;
                 self.evaluated = None;
@@ -268,7 +271,7 @@ impl Workspace {
                     "revision": self.revision, "summary": report.summary,
                     "manufacturability_verified": false
                 });
-                budget.check()?;
+                budget.commit()?;
                 self.evaluated = Some(evaluation);
                 Ok(result)
             }
@@ -401,7 +404,7 @@ fn edit_schema() -> Value {
         object(json!({"op":{"const":"remove"}, "node":alias}), &["op", "node"]),
     ];
     object(json!({
-        "project": {"const": PROJECT}, "revision": {"type":"integer", "minimum":0},
+        "project": {"type":"string", "minLength":1,"maxLength":128}, "revision": {"type":"integer", "minimum":0},
         "request": object(json!({"api_version":{"const":graph_api::API_VERSION},
             "edits":{"type":"array", "minItems":1, "maxItems":MAX_EDITS,
                 "items":{"oneOf":variants}}}), &["api_version", "edits"])
@@ -414,7 +417,7 @@ fn tool(name: &str, description: &str, schema: Value, read_only: bool) -> Value 
 }
 
 fn tools(permissions: Permissions) -> Vec<Value> {
-    let project = json!({"const": PROJECT});
+    let project = json!({"type":"string","minLength":1,"maxLength":128});
     let revision = json!({"type": "integer", "minimum": 0});
     let offset = json!({"type": "integer", "minimum": 0});
     let node = json!({"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"});
@@ -427,8 +430,8 @@ fn tools(permissions: Permissions) -> Vec<Value> {
     let mut result = vec![
         tool("agent_catalog", "Page of permitted native node types and inputs.",
             object(json!({"offset":offset}), &[]), true),
-        tool("agent_status", "Get the revision of the explicit local workspace.",
-            object(json!({"project":project}), &["project"]), true),
+        tool("agent_status", "Get the explicit local workspace handle and its revision.",
+            object(json!({}), &[]), true),
         tool("agent_graph", "Page of nodes, parameters and connections at a revision.",
             page_schema.clone(), true),
         tool("agent_node", "Read a native node and its parameters.",
@@ -451,6 +454,16 @@ fn tools(permissions: Permissions) -> Vec<Value> {
             node_schema, true));
     }
     result
+}
+
+fn available(name: &str, permissions: Permissions) -> bool {
+    match name {
+        "agent_catalog" | "agent_status" | "agent_graph" | "agent_node" |
+        "agent_evaluate" | "agent_errors" | "agent_geometry" => true,
+        "agent_edit" => permissions.edit,
+        "agent_export_3mf" => permissions.export,
+        _ => false,
+    }
 }
 
 fn rpc_error(id: Value, code: i32, message: &str) -> Value {
@@ -492,7 +505,7 @@ fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Valu
     match method {
         "server/discover" => rpc_result(id, json!({
             "supportedVersions":[VERSION],"capabilities":{"tools":{}},
-            "instructions":"Explicit workspace local. Edits are process-local and never save the source."
+            "instructions":"Call agent_status for an explicit workspace handle. Edits are process-local and never save the source."
         })),
         "ping" => rpc_result(id, json!({})),
         "tools/list" => {
@@ -505,12 +518,18 @@ fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Valu
             let Some(name) = params["name"].as_str() else {
                 return rpc_error(id, -32602, "tool name required");
             };
-            if !tools(workspace.permissions).iter().any(|tool| tool["name"] == name) {
+            if !available(name, workspace.permissions) {
+                eprintln!("{}", json!({"event":"agent_tool_denied","revision":workspace.revision}));
                 return rpc_error(id, -32602, "unknown or unavailable tool");
             }
             let before = workspace.revision;
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let outcome = workspace.call(name, args, budget);
+            let outcome = workspace.call(name, args, budget).and_then(|value| {
+                if budget.cancelled.load(Ordering::Acquire) != COMPLETED {
+                    budget.check()?;
+                }
+                Ok(value)
+            });
             // Do not log project paths, node values, request IDs or arguments.
             eprintln!("{}", json!({"event":"agent_tool","tool":name,
                 "revision_before":before,"revision_after":workspace.revision,
@@ -534,7 +553,7 @@ fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Valu
 
 struct Active {
     id: Value,
-    cancelled: Arc<AtomicBool>,
+    cancelled: Arc<AtomicU8>,
 }
 
 struct Job {
@@ -581,7 +600,8 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
                 && let Some(current) = slot.as_ref()
                 && message["params"]["requestId"] == current.id
             {
-                current.cancelled.store(true, Ordering::Release);
+                // A transaction that already crossed its commit point is complete.
+                let _ = current.cancelled.compare_exchange(RUNNING, CANCELLED, Ordering::AcqRel, Ordering::Acquire);
             }
             // Notifications never receive a response.
             continue;
@@ -617,7 +637,9 @@ fn serve(mut workspace: Workspace) -> io::Result<()> {
         // Finish the reply and release the active slot under the same lock so
         // sequential clients do not observe a false busy result.
         let mut slot = active.lock().map_err(|_| io::Error::other("active request poisoned"))?;
-        write_response(&response)?;
+        if job.budget.cancelled.load(Ordering::Acquire) != CANCELLED {
+            write_response(&response)?;
+        }
         *slot = None;
     }
     reader.join().map_err(|_| io::Error::other("reader panicked"))?
@@ -661,7 +683,13 @@ mod tests {
     use super::*;
 
     fn workspace(edit: bool, export: bool) -> Workspace {
-        Workspace::new(Graph::default(), Permissions { edit, export }).unwrap()
+        let mut ws = Workspace::new(Graph::default(), Permissions { edit, export }).unwrap();
+        ws.project = "local".into();
+        ws
+    }
+
+    fn call(ws: &mut Workspace, name: &str, args: Value) -> Result<Value, String> {
+        ws.call(name, args, &Budget::new())
     }
 
     fn edit(revision: u64, edits: Value) -> Value {
@@ -685,30 +713,28 @@ mod tests {
     #[test]
     fn default_permissions_and_strict_arguments() {
         let mut ws = workspace(false, false);
-        let budget = Budget::new();
-        assert!(ws.call("agent_edit", edit(0, box_edit()), &budget).is_err());
-        assert!(ws.call("agent_export_3mf", json!({}), &budget).is_err());
-        assert!(ws.call("agent_status", json!({"project":"local","path":"secret"}), &budget).is_err());
-        assert!(ws.call("agent_status", json!({"project":"unknown"}), &budget).is_err());
+        assert!(call(&mut ws, "agent_edit", edit(0, box_edit())).is_err());
+        assert!(call(&mut ws, "agent_export_3mf", json!({})).is_err());
+        assert!(call(&mut ws, "agent_status", json!({"project":"local","path":"secret"})).is_err());
+        assert!(call(&mut ws, "agent_status", json!({"project":"unknown"})).is_err());
         assert_eq!(ws.revision, 0);
     }
 
     #[test]
     fn atomic_commit_stale_revision_and_rollback() {
         let mut ws = workspace(true, false);
-        let budget = Budget::new();
         let bad = json!([
             {"op":"add","alias":"box","kind":"box","position":[0,0]},
             {"op":"set","node":"missing","input":"x","value":5}
         ]);
-        assert!(ws.call("agent_edit", edit(0, bad), &budget).is_err());
+        assert!(call(&mut ws, "agent_edit", edit(0, bad)).is_err());
         assert!(ws.graph.nodes.is_empty());
         assert_eq!(ws.revision, 0);
-        let commit = ws.call("agent_edit", edit(0, box_edit()), &budget).unwrap();
+        let commit = call(&mut ws, "agent_edit", edit(0, box_edit())).unwrap();
         assert_eq!(commit["revision"], 1);
         assert!(commit["aliases"]["box"].is_string());
         let before = ws.graph.clone();
-        assert!(ws.call("agent_edit", edit(0, box_edit()), &budget).is_err());
+        assert!(call(&mut ws, "agent_edit", edit(0, box_edit())).is_err());
         assert_eq!(ws.graph, before);
         assert_eq!(ws.revision, 1);
     }
@@ -718,8 +744,8 @@ mod tests {
         let mut ws = workspace(true, false);
         let budget = Budget::new();
         let script = json!([{"op":"add","alias":"script","kind":"script","position":[0,0]}]);
-        assert!(ws.call("agent_edit", edit(0, script), &budget).is_err());
-        budget.cancelled.store(true, Ordering::Release);
+        assert!(call(&mut ws, "agent_edit", edit(0, script)).is_err());
+        budget.cancelled.store(CANCELLED, Ordering::Release);
         assert!(ws.call("agent_edit", edit(0, box_edit()), &budget).is_err());
         assert_eq!(ws.revision, 0);
         assert!(ws.graph.nodes.is_empty());
@@ -746,34 +772,32 @@ mod tests {
     #[test]
     fn evaluation_export_and_revision_invalidation() {
         let mut ws = workspace(true, true);
-        let budget = Budget::new();
-        let result = ws.call("agent_edit", edit(0, box_edit()), &budget).unwrap();
+        let result = call(&mut ws, "agent_edit", edit(0, box_edit())).unwrap();
         let id = result["aliases"]["box"].as_str().unwrap();
         let node = json!({"project":"local","revision":1,"node":id});
-        assert!(ws.call("agent_geometry", node.clone(), &budget).is_err());
-        ws.call("agent_evaluate", json!({"project":"local","revision":1}), &budget).unwrap();
-        let geometry = ws.call("agent_geometry", node.clone(), &budget).unwrap();
+        assert!(call(&mut ws, "agent_geometry", node.clone()).is_err());
+        call(&mut ws, "agent_evaluate", json!({"project":"local","revision":1})).unwrap();
+        let geometry = call(&mut ws, "agent_geometry", node.clone()).unwrap();
         assert_eq!(geometry["mesh_triangles"], 12);
-        let export = ws.call("agent_export_3mf", node.clone(), &budget).unwrap();
+        let export = call(&mut ws, "agent_export_3mf", node.clone()).unwrap();
         assert_eq!(export["file_written"], false);
         assert!(export["data"].as_str().unwrap().starts_with("504b0304"));
-        ws.call("agent_edit", edit(1, json!([
+        call(&mut ws, "agent_edit", edit(1, json!([
             {"op":"move","node":id,"position":[10,20]}
-        ])), &budget).unwrap();
+        ]))).unwrap();
         assert!(ws.evaluated.is_none());
-        assert!(ws.call("agent_geometry", node, &budget).is_err());
+        assert!(call(&mut ws, "agent_geometry", node).is_err());
     }
 
     #[test]
     fn schema_rejects_unknown_fields_and_paging_overflow() {
         let mut ws = workspace(true, false);
-        let budget = Budget::new();
-        let response = ws.call("agent_catalog", json!({"offset":usize::MAX}), &budget).unwrap();
+        let response = call(&mut ws, "agent_catalog", json!({"offset":usize::MAX})).unwrap();
         assert_eq!(response["next_offset"], Value::Null);
         let malformed = edit(0, json!([
             {"op":"add","alias":"box","kind":"box","position":[0,0],"path":"secret"}
         ]));
-        assert!(ws.call("agent_edit", malformed, &budget).is_err());
+        assert!(call(&mut ws, "agent_edit", malformed).is_err());
         assert_eq!(ws.revision, 0);
         assert!(node_id("01").is_err());
         assert!(node_id("18446744073709551616").is_err());
