@@ -101,10 +101,10 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::ParamInteger => node_spec!(
             "整数",
             "数値",
-            "整数だけを渡す入力部品。小数を入れると四捨五入した整数になります。個数や段数など、整数で指定したい値に使います。",
+            "数値を整数に変換して渡します。小数も入力でき、0.5 の境界はゼロから遠い方へ丸めます。個数や段数などの指定に使います。",
             "integer param slider whole number 整数 パラメータ 入力",
             DataType::Number,
-            [i("value", "値", 0., -BIG, BIG)]
+            [n("value", "値", 0., -BIG, BIG, 1.)]
         ),
         K::ParamToggle => node_spec!(
             "オン・オフ切替",
@@ -1376,8 +1376,10 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
                 lo
             } else if t == 1. {
                 hi
-            } else {
+            } else if t <= 0.5 {
                 (lo + (hi - lo) * t).clamp(lower, upper)
+            } else {
+                (hi + (lo - hi) * (1. - t)).clamp(lower, upper)
             };
             if num(a, 3)? != 0. {
                 let (first, last) = (lower.ceil(), upper.floor());
@@ -2230,6 +2232,71 @@ mod tests {
             assert_eq!(serde_json::from_str::<K>(&encoded).unwrap(), k);
             assert!(K::all().contains(&k));
         }
+    }
+
+    #[test]
+    fn connected_integer_cast_accepts_fraction_and_restores_local_default() {
+        let mut graph = crate::model::Graph::default();
+        let source = graph.add(K::Number, [0.; 2]).unwrap();
+        let holder = graph.add(K::ParamInteger, [0.; 2]).unwrap();
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), -2.5);
+        graph
+            .node_mut(holder)
+            .unwrap()
+            .params
+            .insert("value".into(), 7.);
+        graph.connect(source, holder, "value").unwrap();
+        let mut evaluator = crate::engine::Evaluator::default();
+        let wired = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(
+            wired.outputs[&holder].as_ref().unwrap(),
+            &crate::model::Tree::single(Value::Number(-3.))
+        );
+        graph.disconnect(holder, "value");
+        let local = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(
+            local.outputs[&holder].as_ref().unwrap(),
+            &crate::model::Tree::single(Value::Number(7.))
+        );
+    }
+
+    #[test]
+    fn point_parameter_retains_baked_value_and_restores_wire() {
+        let mut graph = crate::model::Graph::default();
+        let source = graph.add(K::Point, [0.; 2]).unwrap();
+        let holder = graph.add(K::ParamPoint, [0.; 2]).unwrap();
+        let mut evaluator = crate::engine::Evaluator::default();
+        assert!(evaluator.evaluate(&graph, &|| false).outputs[&holder].is_err());
+        graph.connect(source, holder, "point").unwrap();
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("x".into(), 2.);
+        let live = evaluator.evaluate(&graph, &|| false);
+        let original = live.outputs[&holder].as_ref().unwrap().clone();
+        graph.bake_node(holder, &original).unwrap();
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("x".into(), 9.);
+        let json = serde_json::to_string(&graph).unwrap();
+        let mut restored: crate::model::Graph = serde_json::from_str(&json).unwrap();
+        restored.validate().unwrap();
+        let frozen = evaluator.evaluate(&restored, &|| false);
+        assert_eq!(frozen.outputs[&holder].as_ref().unwrap(), &original);
+        restored.unbake_node(holder).unwrap();
+        assert_eq!(restored.node(holder).unwrap().inputs["point"], source);
+        let live = evaluator.evaluate(&restored, &|| false);
+        assert_eq!(
+            live.outputs[&holder].as_ref().unwrap(),
+            &crate::model::Tree::single(pnt([9., 0., 0.]))
+        );
     }
 
     #[test]
