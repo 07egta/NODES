@@ -613,7 +613,10 @@ fn lock_sharp_vertices(
         let [u0, u1] = uses.as_slice() else {
             continue; // Boundary and non-manifold edges are already locked.
         };
-        let (n0, n1) = (unit(tri_normal(v, f[u0.face])), unit(tri_normal(v, f[u1.face])));
+        let (n0, n1) = (
+            unit(tri_normal(v, f[u0.face])),
+            unit(tri_normal(v, f[u1.face])),
+        );
         let sharp = match (n0, n1) {
             (Some(n0), Some(n1)) => dot(n0, n1) <= REMESH_CREASE_COS,
             _ => true,
@@ -1615,9 +1618,11 @@ mod tests {
         };
         let r = remesh(&plate, 4., 2, GO).unwrap();
         assert!(r.triangles.len() > plate.triangles.len());
-        assert!(crate::mesh_fabrication::audit(&r, GO)
-            .unwrap()
-            .closed_oriented());
+        assert!(
+            crate::mesh_fabrication::audit(&r, GO)
+                .unwrap()
+                .closed_oriented()
+        );
         let volume = crate::mesh_fabrication::signed_volume(&r, GO).unwrap();
         assert!((volume - 800.).abs() < 1e-5, "volume={volume}");
         assert!(plate.vertices.iter().all(|p| r.vertices.contains(p)));
