@@ -29,7 +29,11 @@ fn press(key: egui::Key) -> egui::Event {
 fn dropped_number_wire_can_choose_second_port_then_undo_in_one_step() {
     let ctx = egui::Context::default();
     let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-    let mut app = NodesApp::new(&cc, None, Some(std::path::PathBuf::from("unused-wire-palette.png")));
+    let mut app = NodesApp::new(
+        &cc,
+        None,
+        Some(std::path::PathBuf::from("unused-wire-palette.png")),
+    );
     let mut graph = Graph::default();
     let source = graph.add(NodeKind::Number, [20.0, 40.0]).unwrap();
     app.project = Project::new("wire palette", graph);
@@ -41,7 +45,10 @@ fn dropped_number_wire_can_choose_second_port_then_undo_in_one_step() {
     app.palette_query = "addition".into();
     palette_frame(&ctx, &mut app, vec![]);
     palette_frame(&ctx, &mut app, vec![press(egui::Key::ArrowRight)]);
-    assert_eq!(app.palette_wire_port, 1, "right arrow should choose the next input");
+    assert_eq!(
+        app.palette_wire_port, 1,
+        "right arrow should choose the next input"
+    );
     palette_frame(&ctx, &mut app, vec![press(egui::Key::Enter)]);
     assert!(!app.palette_open);
     assert_eq!(app.project.graph.nodes.len(), 2);
@@ -57,8 +64,9 @@ fn dropped_number_wire_can_choose_second_port_then_undo_in_one_step() {
     assert_eq!(added.inputs.get("b"), Some(&source));
     assert_eq!(added.inputs.get("a"), None);
 
-    let (edited, recalculate) =
-        app.edits.finish(&app.project, false, false, &mut app.history);
+    let (edited, recalculate) = app
+        .edits
+        .finish(&app.project, false, false, &mut app.history);
     assert!(edited && recalculate);
     assert!(app.history.undo(&mut app.project));
     assert_eq!(app.project.graph, original.graph);
@@ -69,7 +77,11 @@ fn dropped_number_wire_can_choose_second_port_then_undo_in_one_step() {
 fn wire_palette_escape_cancels_without_touching_graph() {
     let ctx = egui::Context::default();
     let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-    let mut app = NodesApp::new(&cc, None, Some(std::path::PathBuf::from("unused-wire-escape.png")));
+    let mut app = NodesApp::new(
+        &cc,
+        None,
+        Some(std::path::PathBuf::from("unused-wire-escape.png")),
+    );
     let mut graph = Graph::default();
     let source = graph.add(NodeKind::Number, [0.0, 0.0]).unwrap();
     app.project = Project::new("wire escape", graph);
@@ -81,7 +93,9 @@ fn wire_palette_escape_cancels_without_touching_graph() {
     palette_frame(&ctx, &mut app, vec![press(egui::Key::Escape)]);
     assert!(!app.palette_open);
     assert_eq!(app.project.graph, before);
-    let (edited, _) = app.edits.finish(&app.project, false, false, &mut app.history);
+    let (edited, _) = app
+        .edits
+        .finish(&app.project, false, false, &mut app.history);
     assert!(!edited);
     assert!(!app.history.can_undo());
 }
