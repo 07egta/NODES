@@ -5204,7 +5204,10 @@ mod save_shortcut_ui_tests {
         assert!(!app.dirty);
         let backup = root.0.join(".nodes-backups/test.morph/previous.morph");
         assert_eq!(std::fs::read(backup).unwrap(), after);
-        assert!(app.history.can_redo(), "an isolated undo must preserve redo");
+        assert!(
+            app.history.can_redo(),
+            "an isolated undo must preserve redo"
+        );
 
         // From the same previously saved graph, undo and then drop a mesh
         // in one frame. The new import must invalidate the old redo branch.
@@ -5221,9 +5224,15 @@ mod save_shortcut_ui_tests {
         );
         assert_eq!(app.project.graph.nodes.len(), 1);
         assert_eq!(app.project.graph.nodes[0].kind, NodeKind::ImportMesh);
-        assert!(!app.history.can_redo(), "stale redo would discard the import");
+        assert!(
+            !app.history.can_redo(),
+            "stale redo would discard the import"
+        );
         frame(&mut app, vec![key(egui::Key::Z)], vec![]);
-        assert_eq!(app.project.graph, before.graph, "undo removes only the import");
+        assert_eq!(
+            app.project.graph, before.graph,
+            "undo removes only the import"
+        );
         assert!(app.history.can_redo());
 
         frame(
