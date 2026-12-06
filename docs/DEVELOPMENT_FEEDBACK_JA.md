@@ -1018,3 +1018,9 @@
 
 - [#861](https://github.com/07egta/NODES/pull/861) を `1b4d8ec` に統合。3Dビューの選択中にフォーカスを失ってすぐ戻る場合も、ボタンを離したときに古い矩形選択を確定しない。通常のドラッグは押した位置から始まる。
 - [同一ソースの事前CI](https://github.com/07egta/NODES/actions/runs/47598590195) は Linux 2,097件、Windows 2,093件合格、失敗0件・無視24件。両OSでフォーカス復帰と通常ドラッグの回帰テストを確認。[事前Windows試用版](https://github.com/07egta/NODES/actions/runs/47598590195/artifacts/15968457155) も検証。[統合後のCI](https://github.com/07egta/NODES/actions/runs/47604484741) は実行中。実機操作は未検証。
+
+### 2026-12-06 13:50 JST: 細い円弧領域の面積精度
+
+- [#851](https://github.com/07egta/NODES/pull/851) を `e80abc7` に統合。境界の誤差を抑えられる細い円弧領域では解析計算を使い、証明できない場合は既存の近似を使う。トリム操作そのものは変更なし。
+- 半径16 mmの軸に沿った8条件で、面積の最大誤差は約0.00067346→1.69e-10 mm²。保存・再読込も確認。傾けた同半径16条件では12改善、遠方の4は従来どおり。楕円18条件、半径64 mmの既存トリム拒否8条件は不変。
+- [同一ソースの事前CI](https://github.com/07egta/NODES/actions/runs/47605306457) Linux 2,098件・Windows 2,094件合格、失敗0件・無視24件。[事前Windows版](https://github.com/07egta/NODES/actions/runs/47605306457/artifacts/15971045343) を検証済み。Windows実機や一般の曲面精度を保証する結果ではない。
