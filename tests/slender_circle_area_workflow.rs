@@ -12,10 +12,16 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let root = std::env::temp_dir();
         for index in 0..64 {
-            let path = root.join(format!("nodes-slender-cap-{}-{nonce}-{index}", std::process::id()));
+            let path = root.join(format!(
+                "nodes-slender-cap-{}-{nonce}-{index}",
+                std::process::id()
+            ));
             match fs::create_dir(&path) {
                 Ok(()) => return Self(path),
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
@@ -82,6 +88,9 @@ fn slender_circular_cap_has_analytic_area_after_save_and_reopen() {
 
     cli("apply", &[&input, &edits, &saved]);
     assert_eq!(measure(&saved).map(f64::to_bits), areas.map(f64::to_bits));
-    assert_eq!(cli("diff-content", &[&input, &saved])["result"]["changed"], false);
+    assert_eq!(
+        cli("diff-content", &[&input, &saved])["result"]["changed"],
+        false
+    );
     assert_eq!(fs::read(&input).unwrap().as_slice(), bytes);
 }
