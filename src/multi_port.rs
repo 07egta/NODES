@@ -388,15 +388,18 @@ impl PortProject {
         {
             return Err("ambiguous top-level wires in embedded project".into());
         }
-        let kinds: BTreeMap<_, _> = self
+        let authored_nodes: BTreeMap<_, _> = self
             .project
             .graph
             .nodes
             .iter()
-            .map(|node| (node.id, node.kind))
+            .map(|node| (node.id, node))
             .collect();
         let output_type = |source: PortRef| -> Result<DataType, String> {
-            let kind = *kinds.get(&source.node).ok_or("unknown source node")?;
+            let kind = authored_nodes
+                .get(&source.node)
+                .ok_or("unknown source node")?
+                .kind;
             declared_outputs(kind)
                 .into_iter()
                 .find(|port| port.id == source.port)
@@ -408,8 +411,9 @@ impl PortProject {
         let mut targets = BTreeSet::new();
         for wire in &self.wires {
             let output = output_type(wire.from)?;
-            let kind = kinds.get(&wire.to).ok_or("unknown target node")?;
-            let spec = kind
+            let target = authored_nodes.get(&wire.to).ok_or("unknown target node")?;
+            let spec = target
+                .kind
                 .spec()
                 .inputs
                 .iter()
@@ -447,13 +451,23 @@ impl PortProject {
             && needed
                 .iter()
                 .all(|&endpoint| stable_adapter_id(endpoint).is_some());
+        // The embedded graph was validated above: next_id is greater than
+        // every authored ID. Allocate the transient suffix once instead of
+        // scanning all existing nodes in Graph::add for every endpoint.
+        if needed.len() > crate::model::MAX_NODES.saturating_sub(project.graph.nodes.len()) {
+            return Err(format!("ノードは {} 個までです。", crate::model::MAX_NODES));
+        }
+        let first_id = project.graph.next_id;
+        let sequential_end = first_id
+            .checked_add(needed.len() as NodeId)
+            .ok_or("ノード ID をこれ以上追加できません。")?;
+        let mut templates = crate::model::Graph::default();
+        let point_template = templates.add(NodeKind::PointComponent, [0., 0.])?;
+        let dispatch_template = templates.add(NodeKind::SetDispatch, [0., 0.])?;
+        project.graph.nodes.reserve(needed.len());
         let mut highest = None::<NodeId>;
-        for source in needed {
-            let authored = self
-                .project
-                .graph
-                .node(source.node)
-                .ok_or("missing source")?;
+        for (offset, source) in needed.into_iter().enumerate() {
+            let authored = *authored_nodes.get(&source.node).ok_or("missing source")?;
             let (adapter_kind, setting, value) = if authored.kind == NodeKind::SetDispatch {
                 if authored.baked.is_some() {
                     return Err("named Dispatch outputs cannot be recovered from one baked output; unbake the node first".into());
@@ -473,12 +487,16 @@ impl PortProject {
                 };
                 (NodeKind::PointComponent, "axis", axis)
             };
-            let allocated = project.graph.add(adapter_kind, [0., 0.])?;
-            let adapter = project.graph.nodes.last_mut().ok_or("missing adapter")?;
+            let template = if adapter_kind == NodeKind::SetDispatch {
+                dispatch_template
+            } else {
+                point_template
+            };
+            let mut adapter = templates.node(template).ok_or("missing adapter")?.clone();
             let id = if stable_adapter_ids {
                 stable_adapter_id(source).ok_or("missing adapter ID")?
             } else {
-                allocated
+                first_id + offset as NodeId
             };
             adapter.id = id;
             highest = Some(highest.map_or(id, |other| other.max(id)));
@@ -486,13 +504,25 @@ impl PortProject {
             adapter.params.insert(setting.into(), value);
             if adapter_kind == NodeKind::SetDispatch {
                 adapter.off = authored.off;
+                // Named A/B are two views of the same authored inputs. Copy
+                // only their evaluation settings, not the primary side
+                // selector or its transform (nor display-only wire metadata).
+                for input in ["list", "pattern"] {
+                    let key = format!("{}{input}", crate::data_tree::PORT_PREFIX);
+                    if let Some(&mode) = authored.params.get(&key) {
+                        adapter.params.insert(key, mode);
+                    }
+                }
             } else {
                 adapter.inputs.insert("point".into(), source.node);
             }
             adapters.insert(source, id);
+            project.graph.nodes.push(adapter);
         }
         if stable_adapter_ids && let Some(id) = highest {
             project.graph.next_id = id + 1;
+        } else {
+            project.graph.next_id = sequential_end;
         }
         // Type checks above and full validation below allow a single graph
         // validation pass instead of Graph::connect's per-wire graph scan.
