@@ -562,6 +562,11 @@ impl Builder {
         } = self;
         // Welding is complete; do not retain the hash table while compacting.
         drop(index);
+        // A validated binary header can reserve space for many degenerate
+        // facets. Avoid retaining disproportionate spare space in the result.
+        if triangles.capacity() > triangles.len().saturating_mul(2) {
+            triangles.shrink_to_fit();
+        }
 
         // On ordinary nondegenerate inputs the insertion order is already the
         // first-use order. Validate every index and return both buffers as-is.
