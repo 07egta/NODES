@@ -60,11 +60,14 @@ impl GuiArgs {
 
 /// Unique names avoid replacing an earlier recovery or a concurrent backup.
 fn unique_suffix() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    format!("{}-{time}", std::process::id())
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{time}-{sequence}", std::process::id())
 }
 
 /// Explicit reset only. Close all NODES instances before running this command.

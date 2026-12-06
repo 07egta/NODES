@@ -84,6 +84,7 @@ Invoke-Setup $FirstSetup
 Verify-Payload $first $FirstSetup
 Verify-Association $first
 Verify-Registration $first $FirstId
+& scripts/test-windows-startup.ps1 -Exe (Join-Path $first 'NODES.exe') -Evidence (Join-Path $Evidence 'installed-startup') -SkipGui
 # Duplicate install must refuse to overwrite the first slot.
 Invoke-Setup $FirstSetup 2
 Verify-Payload $first $FirstSetup
@@ -127,5 +128,5 @@ Assert-True ((Get-FileHash -LiteralPath $actualProject).Hash -eq $actualHash) 'S
     scope = 'Two identical-source test builds; not a real version upgrade'
     gui_verified = $false
     clean_windows_verified = $false
-    settings_scope = 'Sentinel bytes preserved; GUI settings restoration untested'
+    settings_scope = 'Sentinel bytes preserved; isolated executable reset tests in installed-startup/startup-smoke.json; GUI untested'
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Evidence 'installer-smoke.json') -Encoding UTF8
