@@ -19,6 +19,8 @@ use crate::{BoolOp, KernelError, Result};
 
 /// Most triangles sampled from each surface (evenly spaced through the mesh).
 const MAX_SAMPLES: usize = 20_000;
+/// Do not build a large spatial index just to vet an empty retry.
+const MAX_EMPTY_CUT_TOOL_TRIANGLES: usize = 60_000;
 
 /// Distance from `p` to the triangle `abc`.
 pub(crate) fn point_triangle_dist(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f64 {
@@ -171,14 +173,31 @@ fn check_candidate(a: &Body, b: &Body, op: BoolOp, result: Option<&Body>, strict
         }
         // A curved tool can have the same bounds as a box and still leave its corners.
         // The sampled check can reject a clear uncovered point; it does not certify containment.
+        // An omitted tool face can make ray parity report a false exterior. Keep the older
+        // bounds-only decision for incomplete or unusually expensive tool tessellations.
+        let face_count = b.face_count();
+        if face_count == 0
+            || face_count > mb.triangles.len()
+            || mb.triangles.len() > MAX_EMPTY_CUT_TOOL_TRIANGLES
+            || mb.tri_face.len() != mb.triangles.len()
+        {
+            return Ok(());
+        }
+        let mut covered = vec![false; face_count];
+        for &face in &mb.tri_face {
+            let Some(found) = covered.get_mut(face as usize) else { return Ok(()); };
+            *found = true;
+        }
+        if covered.contains(&false) {
+            return Ok(());
+        }
         let Some(near) = Near::new(&mb, tol) else {
             return Err(bad(op, "the empty result could not be checked".into()));
         };
         let inside = mb.inside_index();
         let step = ma.triangles.len().div_ceil(MAX_SAMPLES / 3).max(1);
-        let uncovered = ma.triangles.iter().step_by(step).filter_map(|t| ma.tri(t)).flatten().any(|p| {
-            p.is_finite() && !inside.contains(p) && !near.close(p)
-        });
+        let uncovered =
+            ma.triangles.iter().step_by(step).filter_map(|t| ma.tri(t)).flatten().any(|p| p.is_finite() && !inside.contains(p) && !near.close(p));
         if uncovered {
             return Err(bad(op, "the empty cut would remove an uncovered target vertex".into()));
         }
