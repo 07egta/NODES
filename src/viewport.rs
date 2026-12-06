@@ -678,7 +678,11 @@ impl Viewport {
             .then(|| orientation::region(rect))
             .flatten();
         let cube_response = cube_rect.map(|area| {
-            ui.interact(area, response.id.with("orientation-cube"), Sense::click_and_drag())
+            ui.interact(
+                area,
+                response.id.with("orientation-cube"),
+                Sense::click_and_drag(),
+            )
         });
         let cube_input = cube_response.as_ref().is_some_and(|cube| {
             cube.is_pointer_button_down_on() || cube.dragged() || cube.clicked() || cube.hovered()
@@ -752,12 +756,11 @@ impl Viewport {
                 i.pointer.primary_down(),
             )
         });
-        let box_available =
-            focused
-                && !cube_input
-                && self.box_select_enabled
-                && items.is_some()
-                && self.cage_overlay.is_none();
+        let box_available = focused
+            && !cube_input
+            && self.box_select_enabled
+            && items.is_some()
+            && self.cage_overlay.is_none();
         // Click-and-drag waits for movement. Confirm the press against the
         // projection that was already drawn, not a rebuilt or missing cache
         // on the later frame when the drag threshold is crossed.

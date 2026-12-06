@@ -36,8 +36,7 @@ impl Cube {
     fn new(rect: Rect, right: V3, up: V3, eye: V3) -> Self {
         let screen = std::array::from_fn(|i| {
             let p = corner(i);
-            rect.center()
-                + Vec2::new(dot(p, right) as f32, -dot(p, up) as f32) * HALF_CUBE
+            rect.center() + Vec2::new(dot(p, right) as f32, -dot(p, up) as f32) * HALF_CUBE
         });
         let mut sides = Vec::with_capacity(3);
         let labels = [["左", "右"], ["前", "後"], ["下", "上"]];
@@ -53,7 +52,12 @@ impl Cube {
                 let base = side << axis;
                 sides.push(Side {
                     look,
-                    corners: [base, base | free[0], base | free[0] | free[1], base | free[1]],
+                    corners: [
+                        base,
+                        base | free[0],
+                        base | free[0] | free[1],
+                        base | free[1],
+                    ],
                     visible,
                     label,
                 });
