@@ -2129,9 +2129,9 @@ fn add_mesh(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bool) {
     // normals while hard creases stay. It is stored as a flat CSR table so no
     // per-vertex allocation or hashing is needed; the summation order matches the
     // original `HashMap<u32, Vec<usize>>` exactly, so the normals are bit-identical.
-    let wanted = mesh.triangles.len().div_ceil(stride).min(remaining);
-    let mut normals: Vec<(V3, [u32; 3], [V3; 3])> = Vec::with_capacity(wanted);
-    let mut offsets = vec![0u32; mesh.vertices.len() + 1];
+    // Face storage grows with the faces that survive validation; nothing is
+    // reserved for the sampled budget, which may be mostly rejected.
+    let mut normals: Vec<(V3, [u32; 3], [V3; 3])> = Vec::new();
     for indices in mesh.triangles.iter().step_by(stride).take(remaining) {
         let Some(&a) = mesh.vertices.get(indices[0] as usize) else {
             scene.invalid += 1;
@@ -2159,6 +2159,30 @@ fn add_mesh(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bool) {
             continue;
         }
         normals.push((mul(normal, 1.0 / length), *indices, [a, b, c]));
+    }
+    if normals.is_empty() {
+        return;
+    }
+    // The adjacency table is indexed by vertex id when the vertex buffer is
+    // comparable to the surviving faces. A sparse buffer (e.g. a large welded
+    // preview of which few vertices are sampled) is first compacted to the
+    // referenced ids so the scratch stays proportional to the faces. Ids are only
+    // used as table keys, so this cannot change any normal.
+    let slots = if mesh.vertices.len() <= normals.len().saturating_mul(12).max(4096) {
+        mesh.vertices.len()
+    } else {
+        let mut ids: Vec<u32> = normals.iter().flat_map(|n| n.1).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        for entry in &mut normals {
+            for id in &mut entry.1 {
+                *id = ids.binary_search(id).unwrap_or(0) as u32;
+            }
+        }
+        ids.len()
+    };
+    let mut offsets = vec![0u32; slots + 1];
+    for (_, indices, _) in &normals {
         for vertex in indices {
             // Counts live one slot ahead so the prefix sum yields start offsets.
             let count = &mut offsets[*vertex as usize + 1];
@@ -4303,6 +4327,45 @@ mod scene_normals_tests {
             triangles,
         };
         assert_same(&mesh, "synthetic");
+    }
+
+    #[test]
+    fn no_surviving_face_matches_reference_and_builds_nothing() {
+        let mesh = Mesh {
+            vertices: vec![[0.0; 3], [1.0, 0.0, 0.0], [f64::NAN, 0.0, 0.0]],
+            // out of range, non-finite vertex, and a zero-area face
+            triangles: vec![[0, 1, 9], [0, 1, 2], [0, 0, 1]],
+        };
+        assert_same(&mesh, "all rejected");
+        let mut scene = Scene::default();
+        add_mesh(&mut scene, &mesh, 1, false);
+        assert!(scene.triangles.is_empty());
+        assert_eq!(scene.invalid, 3);
+        assert_same(&Mesh::default(), "empty");
+    }
+
+    #[test]
+    fn sparse_vertex_buffer_uses_compact_table_with_identical_normals() {
+        // Few faces over a large, mostly unreferenced vertex buffer take the
+        // compacted path; a shared vertex and a crease keep adjacency non-trivial.
+        let mut vertices = vec![[0.0; 3]; 200_000];
+        let ids = [10u32, 77_777, 199_999, 150_000, 42];
+        vertices[10] = [0.0, 0.0, 0.0];
+        vertices[77_777] = [1.0, 0.0, 0.0];
+        vertices[199_999] = [0.0, 1.0, 0.0];
+        vertices[150_000] = [1.0, 1.0, 0.3];
+        vertices[42] = [0.5, 0.5, 2.0];
+        let triangles = vec![
+            [ids[0], ids[1], ids[2]],
+            [ids[1], ids[3], ids[2]],
+            [ids[1], ids[4], ids[3]],
+        ];
+        let mesh = Mesh {
+            vertices,
+            triangles,
+        };
+        assert!(mesh.vertices.len() > 3usize.saturating_mul(12).max(4096));
+        assert_same(&mesh, "sparse");
     }
 
     /// Timing of the scene-rebuild normals on stock meshes, old vs new.
