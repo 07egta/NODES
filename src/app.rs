@@ -5959,7 +5959,11 @@ mod inspector_name_tests {
         let input = NodeKind::CurveLength.spec().inputs[0].key;
         graph.connect(curve, target, input).unwrap();
         let key = format!("{PORT_PREFIX}{input}");
-        graph.node_mut(target).unwrap().params.insert(key.clone(), 4.);
+        graph
+            .node_mut(target)
+            .unwrap()
+            .params
+            .insert(key.clone(), 4.);
         let mut project = Project::new("曲線のパラメータ", graph);
         let ctx = egui::Context::default();
         let frame = |project: &mut Project, events| {
