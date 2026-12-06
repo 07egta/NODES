@@ -3863,7 +3863,9 @@ mod premium_tests {
     fn reroute_hover_names_upstream_failure_without_stale_diagnostics() {
         fn labels_at_shapes(shape: &Shape, center: Pos2, out: &mut Vec<String>) -> Option<Color32> {
             match shape {
-                Shape::Circle(dot) if dot.center.distance(center) < 0.1 && (dot.radius - 4.4).abs() < 0.1 => {
+                Shape::Circle(dot)
+                    if dot.center.distance(center) < 0.1 && (dot.radius - 4.4).abs() < 0.1 =>
+                {
                     Some(dot.fill)
                 }
                 Shape::Text(text) => {
@@ -3915,8 +3917,12 @@ mod premium_tests {
                     },
                 );
                 let node = project.graph.node(dot).unwrap();
-                let center = to_screen(node.position, canvas.last_rect.unwrap(), project.pan, project.zoom)
-                    + node_size(node) * (project.zoom * 0.5);
+                let center = to_screen(
+                    node.position,
+                    canvas.last_rect.unwrap(),
+                    project.pan,
+                    project.zoom,
+                ) + node_size(node) * (project.zoom * 0.5);
                 (result, center)
             };
             let (_, center) = render(vec![]);
@@ -3936,12 +3942,16 @@ mod premium_tests {
             };
             assert_eq!(signal, Some(expected), "{stale}/{off}: {labels:?}");
             assert_eq!(
-                labels.iter().any(|text| text.contains("上流のエラーで停止しています")),
+                labels
+                    .iter()
+                    .any(|text| text.contains("上流のエラーで停止しています")),
                 live_failure,
                 "{stale}/{off}: {labels:?}"
             );
             assert_eq!(
-                labels.iter().any(|text| text.starts_with("原因: 「分母ゼロの原因」")),
+                labels
+                    .iter()
+                    .any(|text| text.starts_with("原因: 「分母ゼロの原因」")),
                 live_failure,
                 "{stale}/{off}: {labels:?}"
             );
