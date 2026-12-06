@@ -1034,6 +1034,15 @@ pub enum NodeKind {
     Exact3dmImport,
     // Trim by another B-rep's face while keeping several picked regions, appended.
     ExactTrimRegions,
+    // Display-only ARGB numbers and curve annotations, appended.
+    DisplayColorSwatch,
+    DisplayColorRgb,
+    DisplayColorHsv,
+    DisplayColorGradient,
+    DisplayColorMix,
+    DisplayColorChannel,
+    DisplayNumericTag,
+    DisplayPointIndices,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1889,6 +1898,14 @@ impl NodeKind {
             Self::Weave,
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
+            Self::DisplayColorSwatch,
+            Self::DisplayColorRgb,
+            Self::DisplayColorHsv,
+            Self::DisplayColorGradient,
+            Self::DisplayColorMix,
+            Self::DisplayColorChannel,
+            Self::DisplayNumericTag,
+            Self::DisplayPointIndices,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2598,6 +2615,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_gaps2::spec(other))
                 .or_else(|| crate::gh_sets::spec(other))
                 .or_else(|| crate::gh_params_mesh::spec(other))
+                .or_else(|| crate::gh_display::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))
                 .or_else(|| crate::gh_flow::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))

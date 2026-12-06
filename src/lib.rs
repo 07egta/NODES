@@ -23,6 +23,7 @@ pub mod gcode_nodes;
 pub mod generative;
 pub mod genesis;
 pub mod gh_curve_surface;
+pub mod gh_display;
 pub mod gh_extra;
 pub mod gh_flow;
 pub mod gh_gaps;
