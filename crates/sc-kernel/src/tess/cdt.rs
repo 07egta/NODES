@@ -211,8 +211,7 @@ pub(crate) fn band(points: &[[f64; 2]], n: usize, loops: &[std::ops::Range<usize
     Some(tris)
 }
 
-/// Insert the parameters of the surface point under every triangle centre that lies more than
-/// the tolerance from the triangle or whose corner normals turn more than the facet angle, and
+/// Insert interior samples where a triangle exceeds its chord or normal-turn criterion, and
 /// under the middle of every non-constraint side that sags more than the tolerance or is
 /// longer than [`LONG`] times `h`, until none does or `budget` points were added. Returns the points added.
 fn refine_sag(cdt: &mut Cdt, sag: &Sag, budget: usize, from: &dyn Fn(Point2<f64>) -> [f64; 2]) -> usize {
@@ -253,6 +252,35 @@ fn refine_sag(cdt: &mut Cdt, sag: &Sag, budget: usize, from: &dyn Fn(Point2<f64>
                 todo.push(c);
                 continue;
             }
+            // The centroid and side midpoints can all miss an asymmetric bulge or
+            // inflection. Probe towards each vertex, strictly inside the triangle, so
+            // a trim constraint never needs splitting. Reuse the corner evaluations.
+            let points = [a, b, d];
+            let normals = [na, nb, nd];
+            let mut interior = None;
+            for i in 0..3 {
+                let j = (i + 1) % 3;
+                let k = (i + 2) % 3;
+                let q = Point2::new(
+                    ps[i].x + 0.2 * (ps[j].x - ps[i].x) + 0.2 * (ps[k].x - ps[i].x),
+                    ps[i].y + 0.2 * (ps[j].y - ps[i].y) + 0.2 * (ps[k].y - ps[i].y),
+                );
+                let uv = from(q);
+                let Some((p, n)) = (sag.eval)(uv[0], uv[1]) else { continue };
+                let chord = points[i] + (points[j] - points[i]) * 0.2 + (points[k] - points[i]) * 0.2;
+                let gap = p.dist(chord);
+                let turns = sag.turn.is_some_and(|t| {
+                    n.is_some_and(|n| normals.iter().flatten().any(|m| t.exceeds(n.dot(*m).clamp(-1.0, 1.0).acos(), gap)))
+                });
+                if gap > sag.tol || turns {
+                    interior = Some(q);
+                    break;
+                }
+            }
+            if let Some(q) = interior {
+                todo.push(q);
+                continue;
+            }
             for (e, (pa, pb)) in face.adjacent_edges().into_iter().zip([(a, b), (b, d), (d, a)]) {
                 if e.is_constraint_edge() {
                     continue;
@@ -269,6 +297,7 @@ fn refine_sag(cdt: &mut Cdt, sag: &Sag, budget: usize, from: &dyn Fn(Point2<f64>
         }
         todo.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
         todo.dedup();
+        let before = added;
         for p in todo {
             if added >= budget {
                 return added;
@@ -276,6 +305,9 @@ fn refine_sag(cdt: &mut Cdt, sag: &Sag, budget: usize, from: &dyn Fn(Point2<f64>
             if insert_off_boundary(cdt, p) {
                 added += 1;
             }
+        }
+        if added == before {
+            break;
         }
     }
     added
@@ -294,7 +326,8 @@ fn insert_off_boundary(cdt: &mut Cdt, p: Point2<f64>) -> bool {
     {
         return false;
     }
-    cdt.insert(p).is_ok()
+    let before = cdt.num_vertices();
+    cdt.insert(p).is_ok() && cdt.num_vertices() > before
 }
 
 /// Per face (by index): inside the region the constraint loops bound. A flood fill from the
@@ -485,6 +518,38 @@ mod tests {
         assert_eq!((cdt.num_constraints(), cdt.num_vertices()), (4, 4));
         assert!(insert_off_boundary(&mut cdt, Point2::new(2.0, 0.5)));
         assert_eq!((cdt.num_constraints(), cdt.num_vertices()), (4, 5));
+        assert!(!insert_off_boundary(&mut cdt, Point2::new(2.0, 0.5)));
+        assert_eq!((cdt.num_constraints(), cdt.num_vertices()), (4, 5));
+    }
+
+    #[test]
+    fn asymmetric_interior_bulge_is_not_hidden_by_zero_centroid_error() {
+        // Polynomial degree four: exactly flat on the three trim edges and
+        // at the centroid, but not inside either side of the diagonal u=v.
+        // The old centroid-only interior criterion inserted no points.
+        let eval = |u: f64, v: f64| {
+            let z = 100.0 * u * v * (1.0 - u - v) * (u - v);
+            Some((Vec3::new(u, v, z), None))
+        };
+        let boundary = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        let loops = [0..3];
+        let tol = 0.01;
+        let sag = Sag { eval: &eval, tol, h: 100.0, turn: None, scale: [1.0, 1.0] };
+        assert!(eval(1.0 / 3.0, 1.0 / 3.0).unwrap().0.z.abs() < tol);
+        assert!(eval(0.6, 0.2).unwrap().0.z.abs() > tol);
+        let Some((extra, tris)) = triangulate(&boundary, &loops, Fill { seeds: &[], refine: Some((sag, 1)), shape: false, lenient: false }) else {
+            panic!("meshes")
+        };
+        assert_eq!(extra.len(), 1, "one actual interior insertion");
+        assert_eq!(tris.len(), 3);
+        assert!(extra[0][0] > 0.0 && extra[0][1] > 0.0 && extra[0][0] + extra[0][1] < 1.0);
+        let mut uv = boundary.to_vec();
+        uv.extend(extra);
+        assert!((area(&uv, &tris) - 0.5).abs() < 1e-12);
+        for (p, q) in [(0, 1), (1, 2), (2, 0)] {
+            let uses = tris.iter().filter(|t| t.contains(&p) && t.contains(&q)).count();
+            assert_eq!(uses, 1, "shared boundary segment {p}-{q}");
+        }
     }
 
     #[test]
