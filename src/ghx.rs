@@ -375,8 +375,7 @@ fn component_ports(c: &Element) -> Res<(Vec<Port>, Vec<Port>, bool)> {
     };
     let inputs = collect_ports(input)?;
     let outputs = collect_ports(output)?;
-    let has_component_layout =
-        input == "InputParam" || !inputs.is_empty() || !outputs.is_empty();
+    let has_component_layout = input == "InputParam" || !inputs.is_empty() || !outputs.is_empty();
     if input == "InputParam" {
         for (key, len) in [("InputCount", inputs.len()), ("OutputCount", outputs.len())] {
             if let Some(value) = parent.field(key)? {
