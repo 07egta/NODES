@@ -33,7 +33,7 @@ pub struct TrimmedSurfaceMass {
     /// Sum of local Gauss-rule differences, in normalized coordinates, ordered
     /// as area, area moment xyz, volume, volume moment xyz, oriented area xyz.
     /// These are numerical indicators, NOT certified geometric error bounds.
-    pub normalized_error: [f64; COMPONENTS],
+    pub normalized_error: [f64; 11],
     pub length_scale: f64,
     pub evaluations: usize,
 }
@@ -137,10 +137,13 @@ fn chart_lines(s: &NurbsSurface, d: usize, range: [f64; 2], periodic: bool) -> S
     Ok(lines)
 }
 
-fn chart_cells(s: &NurbsSurface, loops: &[Vec<Uv>], periodic: [bool; 2]) -> SplineResult<Vec<Cell>> {
+fn chart_cells(s: &NurbsSurface, loops: &[Vec<Uv>], periodic: [bool; 2], stop: &dyn Fn() -> bool) -> SplineResult<Vec<Cell>> {
     let mut count = 0usize;
     let mut bounds = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
     for lp in loops {
+        if stop() {
+            return Err(invalid("trimmed quadrature cancelled"));
+        }
         count = count.checked_add(lp.len()).filter(|&n| n <= MAX_EDGES).ok_or_else(budget_exceeded)?;
         if lp.len() < 3 {
             return Err(invalid("a trim loop requires at least three distinct vertices"));
@@ -229,6 +232,9 @@ fn chart_cells(s: &NurbsSurface, loops: &[Vec<Uv>], periodic: [bool; 2]) -> Spli
     let mut cells = Vec::new();
     let mut work = 0usize;
     for band in vs.windows(2) {
+        if stop() {
+            return Err(invalid("trimmed quadrature cancelled"));
+        }
         let v = [band[0], band[1]];
         let m = v[0] + (v[1] - v[0]) * 0.5;
         if !(v[0] < m && m < v[1]) {
@@ -309,7 +315,6 @@ fn normalize_surface(s: &NurbsSurface, origin: Vec3) -> SplineResult<(NurbsSurfa
     let mut scale = 0.0_f64;
     let mut max_weight = 0.0_f64;
     let mut min_weight = f64::INFINITY;
-    let mut local = Vec::with_capacity(s.homogeneous().len());
     for h in s.homogeneous() {
         let p = Vec3::new((-origin.x).mul_add(h.w, h.x) / h.w, (-origin.y).mul_add(h.w, h.y) / h.w, (-origin.z).mul_add(h.w, h.z) / h.w);
         if !p.is_finite() {
@@ -318,20 +323,21 @@ fn normalize_surface(s: &NurbsSurface, origin: Vec3) -> SplineResult<(NurbsSurfa
         scale = scale.max(p.x.abs()).max(p.y.abs()).max(p.z.abs());
         max_weight = max_weight.max(h.w);
         min_weight = min_weight.min(h.w);
-        local.push(p);
     }
     // Very narrow rational boundary layers can fool two finite quadrature
     // rules. Decline extreme weights rather than implying a reliable answer.
     if !(scale > 0.0 && min_weight / max_weight >= 1e-4) {
         return Err(invalid("degenerate support or unresolved extreme rational weights"));
     }
-    let ctrl = local
-        .into_iter()
-        .zip(s.homogeneous())
-        .map(|(p, h)| {
+    let ctrl = s
+        .homogeneous()
+        .iter()
+        .map(|h| {
             let w = h.w / max_weight;
-            let p = p / scale * w;
-            HPoint { x: p.x, y: p.y, z: p.z, w }
+            let x = (-origin.x).mul_add(h.w, h.x) / max_weight / scale;
+            let y = (-origin.y).mul_add(h.w, h.y) / max_weight / scale;
+            let z = (-origin.z).mul_add(h.w, h.z) / max_weight / scale;
+            HPoint { x, y, z, w }
         })
         .collect();
     Ok((NurbsSurface::from_homogeneous(s.degree(), s.knots().clone(), ctrl)?, scale))
@@ -414,7 +420,10 @@ impl Integrator<'_> {
                 let low = self.rule(cell, rect, &X3, &W3)?;
                 let high = self.rule(cell, rect, &X5, &W5)?;
                 let error: Values = std::array::from_fn(|i| (high[i] - low[i]).abs());
-                if error.iter().zip(high).all(|(&e, h)| e <= tol + rel * h.abs()) {
+                // Only area is nonnegative over every cell. Signed components
+                // can cancel across cells; reserve their absolute error budget
+                // locally instead of accepting a misleading relative error.
+                if error[0] <= tol + rel * high[0].abs() && error[1..].iter().all(|&e| e <= tol) {
                     total.add(high);
                     errors.add(error);
                 } else {
@@ -452,11 +461,12 @@ impl Integrator<'_> {
 /// the support is translated by `origin` and scaled by the largest local
 /// Cartesian control coordinate. Relative tolerance is dimensionless. Choose
 /// the same nearby origin for all faces when summing solid contributions.
+/// Signed moments use the absolute target locally to remain safe under cancellation.
 /// This is adaptive numerical estimation, not a proof of error or validity.
 /// Unsupported trim curves, topology, extreme weights and nonconvergence
 /// must not be treated as exact success or silently replaced by a mesh.
 pub fn trimmed_surface_mass(
-    s: &NurbsSurface, loops: &[Vec<Uv>], periodic: [bool; 2], forward: bool, origin: Vec3, absolute_tol: f64, relative_tol: f64,
+    s: &NurbsSurface, loops: &[Vec<[f64; 2]>], periodic: [bool; 2], forward: bool, origin: Vec3, absolute_tol: f64, relative_tol: f64,
     stop: &dyn Fn() -> bool,
 ) -> SplineResult<TrimmedSurfaceMass> {
     if !absolute_tol.is_finite() || absolute_tol <= 0.0 || !relative_tol.is_finite() || !(0.0..=1.0).contains(&relative_tol) {
@@ -465,7 +475,7 @@ pub fn trimmed_surface_mass(
     if stop() {
         return Err(invalid("trimmed quadrature cancelled"));
     }
-    let cells = chart_cells(s, loops, periodic)?;
+    let cells = chart_cells(s, loops, periodic, stop)?;
     let (surface, scale) = normalize_surface(s, origin)?;
     let mut integrator = Integrator { surface: &surface, periodic, forward, stop, evaluations: 0 };
     let (v, normalized_error) = integrator.integrate(&cells, absolute_tol, relative_tol)?;
