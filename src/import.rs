@@ -210,6 +210,12 @@ fn parse_binary_stl(bytes: &[u8], count: u32, cancel: &dyn Fn() -> bool) -> Resu
         return Err(TOO_MANY_TRIANGLES.into());
     }
     let mut builder = Builder::default();
+    // The length and face count have already been checked. Reserve only the
+    // triangle array: the number of distinct welded vertices is not known.
+    builder
+        .triangles
+        .try_reserve_exact(count)
+        .map_err(|_| "STL の面データ用メモリを確保できませんでした。")?;
     for index in 0..count {
         if index % CHECK_INTERVAL == 0 {
             cancelled(cancel)?;
@@ -549,23 +555,55 @@ impl Builder {
                 "読み込める三角形がありませんでした。面積がゼロの面だけの可能性があります。".into(),
             );
         }
-        let mut remap = vec![u32::MAX; self.vertices.len()];
-        let mut vertices: Vec<[f64; 3]> = Vec::new();
-        let mut triangles = Vec::with_capacity(self.triangles.len());
-        for tri in &self.triangles {
-            let mut out = [0u32; 3];
-            for (slot, &old) in out.iter_mut().zip(tri.iter()) {
-                let mapped = remap.get_mut(old as usize).ok_or(INTERNAL)?;
+        let Self {
+            index,
+            vertices,
+            mut triangles,
+        } = self;
+        // Welding is complete; do not retain the hash table while compacting.
+        drop(index);
+
+        // On ordinary nondegenerate inputs the insertion order is already the
+        // first-use order. Validate every index and return both buffers as-is.
+        let mut next = 0usize;
+        let mut ordered = true;
+        for &old in triangles.iter().flatten() {
+            let old = old as usize;
+            if old >= vertices.len() {
+                return Err(INTERNAL.into());
+            }
+            if old == next {
+                next += 1;
+            } else if old > next {
+                ordered = false;
+                break;
+            }
+        }
+        if ordered && next == vertices.len() {
+            return Ok(Mesh {
+                vertices,
+                triangles,
+            });
+        }
+
+        // Degenerate STL facets may have inserted unused vertices, or changed
+        // first-use order. Preserve the existing canonical ordering, but rewrite
+        // indices in place rather than allocating a second triangle buffer.
+        let mut remap = vec![u32::MAX; vertices.len()];
+        let mut compact = Vec::new();
+        for triangle in &mut triangles {
+            for slot in triangle {
+                let old = *slot as usize;
+                let mapped = remap.get_mut(old).ok_or(INTERNAL)?;
                 if *mapped == u32::MAX {
-                    *mapped = u32::try_from(vertices.len()).map_err(|_| INTERNAL)?;
-                    vertices.push(self.vertices.get(old as usize).copied().ok_or(INTERNAL)?);
+                    *mapped = u32::try_from(compact.len()).map_err(|_| INTERNAL)?;
+                    compact.push(vertices.get(old).copied().ok_or(INTERNAL)?);
                 }
                 *slot = *mapped;
             }
-            triangles.push(out);
         }
         Ok(Mesh {
-            vertices,
+            vertices: compact,
             triangles,
         })
     }
