@@ -575,13 +575,19 @@ pub(crate) fn run(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Re
             steps(inputs, 5)?,
         )?,
         K::IterationRepeat => repeat(&f, &budget, scalar(inputs, 0)?, steps(inputs, 1)?, None)?,
-        K::IterationUntil => repeat(
-            &f,
-            &budget,
-            scalar(inputs, 0)?,
-            steps(inputs, 2)?,
-            Some(scalar(inputs, 1)?),
-        )?,
+        K::IterationUntil => {
+            let tolerance = scalar(inputs, 1)?;
+            if tolerance < 0. {
+                return Err("収束許容差は 0 以上にしてください。".into());
+            }
+            repeat(
+                &f,
+                &budget,
+                scalar(inputs, 0)?,
+                steps(inputs, 2)?,
+                Some(tolerance),
+            )?
+        }
         _ => return Err("最適化ノードではありません。".into()),
     };
     budget.check()?;
@@ -620,6 +626,54 @@ mod tests {
             history(&f, &open_budget(), 0., 3).unwrap(),
             vec![0., 1., 2., 3.]
         );
+    }
+
+    #[test]
+    fn conditional_iteration_is_bounded_and_deterministic() {
+        let f = expr::parse("if(lt(y,3),x+10,x+5)").unwrap();
+        let expected = vec![0., 10., 20., 30., 35., 40., 45.];
+        assert_eq!(history(&f, &open_budget(), 0., 6).unwrap(), expected);
+        assert_eq!(history(&f, &open_budget(), 0., 6).unwrap(), expected);
+        assert_eq!(repeat(&f, &open_budget(), 0., 6, None).unwrap(), 45.);
+
+        let stop = expr::parse("if(lt(x,3),x+1,x)").unwrap();
+        assert_eq!(repeat(&stop, &open_budget(), 0., 4, Some(0.)).unwrap(), 3.);
+        assert!(repeat(&stop, &open_budget(), 0., 3, Some(0.)).is_err());
+        for invalid in [0., -1., 1.5, 4097., f64::NAN, f64::INFINITY] {
+            assert!(steps(&[Tree::single(Value::Number(invalid))], 0).is_err());
+        }
+        assert_eq!(
+            steps(&[Tree::single(Value::Number(4096.))], 0).unwrap(),
+            MAX_STEPS
+        );
+    }
+
+    #[test]
+    fn conditional_iteration_checks_cancel_timeout_and_selected_errors() {
+        use std::cell::Cell;
+
+        let f = expr::parse("if(eq(y,2),1/0,x+1)").unwrap();
+        assert_eq!(history(&f, &open_budget(), 0., 2).unwrap(), vec![0., 1., 2.]);
+        let error = history(&f, &open_budget(), 0., 3).unwrap_err();
+        assert!(error.contains("ゼロで割っています"));
+
+        let checks = Cell::new(0);
+        let cancel = || {
+            checks.set(checks.get() + 1);
+            checks.get() >= 3
+        };
+        let budget = Budget {
+            deadline: Instant::now() + Duration::from_secs(30),
+            cancel: &cancel,
+        };
+        assert!(history(&f, &budget, 0., 6).is_err());
+        assert_eq!(checks.get(), 3);
+
+        let expired = Budget {
+            deadline: Instant::now(),
+            cancel: &|| false,
+        };
+        assert_eq!(history(&f, &expired, 0., 6).unwrap_err(), TIMEOUT_ERROR);
     }
 
     #[test]
