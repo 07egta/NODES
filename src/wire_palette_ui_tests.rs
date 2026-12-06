@@ -57,7 +57,10 @@ fn dropped_number_wire_can_choose_second_port_then_undo_in_one_step() {
     app.palette_query = "足し算".into();
     palette_frame(&ctx, &mut app, vec![]);
     palette_frame(&ctx, &mut app, vec![press(egui::Key::ArrowRight)]);
-    assert_eq!(app.palette_wire_port, 0, "search arrows must not switch ports");
+    assert_eq!(
+        app.palette_wire_port, 0,
+        "search arrows must not switch ports"
+    );
     palette_frame(
         &ctx,
         &mut app,
