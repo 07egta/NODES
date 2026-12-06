@@ -987,6 +987,37 @@ fn certified_loop_area(loops: &[solidcraft_geom::Loop2], areas: &[f64], tol: f64
     (area.is_finite() && area > 0.0).then_some(area)
 }
 
+/// Signed first moment of the certified face, in a chart anchored on its outer loop.
+fn planar_first_moment(loops: &[solidcraft_geom::Loop2], origin: Vec2, stop: &dyn Fn() -> bool) -> Option<Vec2> {
+    use solidcraft_geom::Seg2;
+
+    let mut moment = Vec2::ZERO;
+    for seg in loops.iter().flat_map(|loop_| &loop_.segs) {
+        if stop() {
+            return None;
+        }
+        // Green's integral ⅓∮p (x dy − y dx) along the chord gives the moment of
+        // the signed triangle from the chart origin to the two endpoints.
+        let a = seg.start() - origin;
+        let b = seg.end() - origin;
+        moment += (a + b) * (a.cross(b) / 6.0);
+        match *seg {
+            Seg2::Line { .. } => {}
+            Seg2::Arc { center, radius, start, sweep } => {
+                // Between chord and arc, subtract the center triangle from the sector.
+                // The area is signed by the sweep, as is the radial first moment.
+                let area = 0.5 * radius * radius * (sweep - sweep.sin());
+                let half = sweep * 0.5;
+                let (sin, cos) = (start + half).sin_cos();
+                let radial_moment = (2.0 / 3.0) * (radius * half.sin()).powi(3);
+                moment += (center - origin) * area + Vec2::new(cos, sin) * radial_moment;
+            }
+            _ => return None,
+        }
+    }
+    moment.is_finite().then_some(moment)
+}
+
 impl Body {
     /// The very same body (shared data), not just an equal-looking one. Its history (how an
     /// operation made it) is not part of it: an operation that leaves a body as it is (a cut by
@@ -2072,10 +2103,47 @@ impl Body {
     /// One `prism_curve::projected` edge read is bounded by the shared work budget rather than
     /// interrupted immediately.
     pub fn certified_planar_area(&self, stop: &dyn Fn() -> bool) -> Option<f64> {
+        let mut total = 0.0;
+        self.certified_planar_faces(stop, |_, _, signed_area| {
+            total += signed_area.abs();
+            total.is_finite().then_some(())
+        })?;
+        Some(total)
+    }
+
+    /// Area-weighted 3D centroid of the surface, for open or closed bodies meeting the
+    /// boundary and work limits of [`Self::certified_planar_area`]. `None` also covers
+    /// cancellation or non-finite moments.
+    pub fn certified_planar_area_centroid(&self, stop: &dyn Fn() -> bool) -> Option<Vec3> {
+        let mut reference = None;
+        let mut total = 0.0;
+        let mut moment = Vec3::ZERO;
+        self.certified_planar_faces(stop, |plane, loops, signed_area| {
+            let origin = loops[0].segs[0].start();
+            let anchor = plane.to_world(origin);
+            let reference = *reference.get_or_insert(anchor);
+            let area = signed_area.abs();
+            let local_moment = planar_first_moment(loops, origin, stop)?;
+            // Accumulate about the first face's anchor so position in world space does
+            // not dominate the moments. Orient every face by its outer wire's sign.
+            moment += (anchor - reference) * area + plane.dir_to_world(local_moment) * signed_area.signum();
+            total += area;
+            (moment.is_finite() && total.is_finite()).then_some(())
+        })?;
+        let centroid = reference? + moment / total;
+        centroid.is_finite().then_some(centroid)
+    }
+
+    /// Visit only certified faces, passing the net area with the orientation of the outer loop.
+    fn certified_planar_faces(
+        &self,
+        stop: &dyn Fn() -> bool,
+        mut visit: impl FnMut(&solidcraft_geom::Plane, &[solidcraft_geom::Loop2], f64) -> Option<()>,
+    ) -> Option<()> {
         if self.is_mesh() {
             return None;
         }
-        guard("certified planar area", || {
+        guard("certified planar faces", || {
             // Reject a curved face before projecting or validating any other face: a body that
             // cannot be certified should not pay for the planar work first.
             let mut face_count = 0usize;
@@ -2100,7 +2168,6 @@ impl Body {
             // the face plane origin, so a visibly bowed free-form edge is not certified as
             // straight.
             let validation_tol = (size * 1e-7).max(1e-9) * 10.0;
-            let mut total = 0.0;
             for face in self.solid.face_iter() {
                 if stop() {
                     return Ok(None);
@@ -2178,12 +2245,11 @@ impl Body {
                 let Some(area) = certified_loop_area(&face_loops, &areas, validation_tol, &mut work, stop) else {
                     return Ok(None);
                 };
-                total += area;
-                if !total.is_finite() {
+                if visit(&plane, &face_loops, areas[0].signum() * area).is_none() {
                     return Ok(None);
                 }
             }
-            Ok((total.is_finite() && total >= 0.0).then_some(total))
+            Ok(Some(()))
         })
         .ok()
         .flatten()

@@ -53,14 +53,32 @@ fn box_area_and_nodes() {
 
 #[test]
 fn curved_breps_keep_existing_centroid_behavior() {
+    use solidcraft_kernel::FaceSource;
+
     let cylinder = kb::cylinder([1., 2., 3.], [0., 0., 1.], 10., 20., &go).unwrap();
     let measured = ko::mass_properties(&cylinder, &go).unwrap().centroid;
+    let cap = cylinder
+        .body()
+        .face_sources()
+        .unwrap()
+        .iter()
+        .position(|source| {
+            matches!(
+                source,
+                Some(FaceSource::ExtrudeCap { .. } | FaceSource::CylinderCap { .. })
+            )
+        })
+        .unwrap();
     let closed = Value::Brep(Arc::new(cylinder));
     assert_centroid(&closed, measured);
 
-    let open = nurbs_nodes::run(K::ExactRemoveFace, &[&closed, &Value::Number(0.)], &go)
-        .unwrap()
-        .remove(0);
+    let open = nurbs_nodes::run(
+        K::ExactRemoveFace,
+        &[&closed, &Value::Number(cap as f64)],
+        &go,
+    )
+    .unwrap()
+    .remove(0);
     assert!(nurbs_nodes::run(K::ExactArea, &[&open], &go).is_ok());
     assert!(nurbs_nodes::run(K::ExactCentroid, &[&open], &go).is_err());
 }
@@ -97,6 +115,21 @@ fn open_planar_shell_centroid_weights_each_face_by_area() {
     .remove(0);
     // The 200 mm² top is at z=30; the 1800 mm² of side faces are centered at z=15.
     assert_centroid(&open, [0.0, 0.0, 16.5]);
+}
+
+#[test]
+fn closed_planar_prism_keeps_its_volume_centroid() {
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+
+    let region = Region2 {
+        outer: Loop2::polygon(&[Vec2::ZERO, Vec2::new(30.0, 0.0), Vec2::new(0.0, 40.0)]),
+        holes: vec![],
+    };
+    let body = solidcraft_kernel::extrude(&Plane::XY, &[region], 0.0, 20.0)
+        .unwrap()
+        .remove(0);
+    let input = Value::Brep(Arc::new(kb::BrepValue::new(body, &go).unwrap()));
+    assert_centroid(&input, [10.0, 40.0 / 3.0, 10.0]);
 }
 
 fn assert_centroid(input: &Value, expected: [f64; 3]) {
@@ -380,6 +413,7 @@ fn disconnected_planar_hole_keeps_the_measured_area() {
         *area, approximated,
         "a disconnected second loop must keep the measured area"
     );
+    assert!(nurbs_nodes::run(K::ExactCentroid, &[&input], &go).is_err());
 }
 
 #[test]

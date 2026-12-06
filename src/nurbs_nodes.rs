@@ -891,9 +891,9 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             [B]
         ),
         K::ExactCentroid => spec!(
-            "B-rep の重心",
-            "閉じた B-rep 立体の重心（体積重心）の点。密度は一様とします。開いた B-rep には「穴をふさぐ」で閉じてから使います。",
-            "centroid center of mass brep 重心 質量 体積重心",
+            "B-rep の重心（体積／面積）",
+            "閉じた B-rep は密度が一様な立体の体積重心を返します。開いた B-rep は、全ての面が平面で境界を直線・円弧として認定できる場合に、面積重心を解析計算して返します。",
+            "centroid center of mass brep 重心 質量 体積重心 面積重心",
             Point,
             [B]
         ),
@@ -1079,13 +1079,16 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         )?),
         K::ExactArea => Ok(vec![Value::Number(ko::exact_area(brep(a, 0)?, stop)?)]),
         K::ExactCentroid => {
-            if !brep(a, 0)?.is_closed() {
-                return Err(
-                    "開いた B-rep には重心がありません。「穴をふさぐ」で閉じてください。".into(),
-                );
+            let b = brep(a, 0)?;
+            if b.is_closed() {
+                return Ok(vec![Value::Point(ko::mass_properties(b, stop)?.centroid)]);
             }
-            let m = ko::mass_properties(brep(a, 0)?, stop)?;
-            Ok(vec![Value::Point(m.centroid)])
+            let centroid = b.body().certified_planar_area_centroid(stop);
+            cancelled(stop)?;
+            let centroid = centroid.ok_or(
+                "この開いた B-rep の面積重心は求められません。直線・円弧で囲まれた平面を使うか、「穴をふさぐ」で閉じてください。",
+            )?;
+            Ok(vec![Value::Point(kb::p3(centroid))])
         }
         K::ExactVolume => {
             let v = brep(a, 0)?
