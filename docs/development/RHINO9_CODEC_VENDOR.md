@@ -51,7 +51,7 @@ src/writer/tests/planar.rs
 ```text
 src/container.rs             97e4cf99236b1c9a70614d1c0e5747ac404abe8ca59eb346400c6c28d3b379c0
 src/writer.rs                d781b7e5fc77d622b49dd70e300d48ced4de2d8b7de27ce83666c00de2848083
-src/writer/model.rs          f567e82e4c4e371a25b169889d443b6eb6ff941016b05d8a3876341cd2e97dbb
+src/writer/model.rs          1fa8816fd7636f84655a8b5dda1ce4a52d67f82f780ac206db613e521942222b
 src/writer/tests/planar.rs   a67c90513ffd4f0bdda43b07c09043f499aa7dba77c52d11527d164709875f8f
 ```
 
@@ -70,8 +70,10 @@ src/writer/tests/planar.rs   a67c90513ffd4f0bdda43b07c09043f499aa7dba77c52d11527
   end-of-table marker で終わる場合だけ受け入れる。
 - `src/writer.rs`, `src/writer/model.rs`: 平面 NURBS 面の軸平行 trim
   pcurve に `ON_Surface::ISO` の値（West/East/South/North/X/Y）を書く。
-  境界判定は U/V それぞれの軸 span に対する許容差で行い、短い軸の判定を
-  長い軸の span で広げない（openNURBS `IsIsoparametric` と同じ考え方）。
+  境界近傍は U/V それぞれの全軸 span/32。境界許容差は NURBS carrier では
+  min が最初の非退化 knot span、max が最後の非退化 knot span を使い、
+  Plane などその他の carrier は全 domain を使う（openNURBS
+  `IsIsoparametric` / `ON_NurbsSurface::GetParameterTolerance` と同じ考え方）。
 - `src/writer/tests/planar.rs`: 等span・不等span（U=[0,1], V=[0,1e9]）の
   ISO 値の単体テスト。
 

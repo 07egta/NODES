@@ -273,6 +273,26 @@ fn tiny_span_surface_classifies_east_west_and_interior() {
     assert_eq!(isos, vec![4, 5, 6, 3, 1, 2, 1, 2]);
 }
 
+#[test]
+fn multi_span_min_boundary_uses_first_knot_span() {
+    let isos = encode_trim_isos(&multi_span_min_boundary_fixture());
+    assert_eq!(
+        isos,
+        vec![4, 1, 6, 3],
+        "U=1e-8 must be X on the first span, not West; got {isos:?}"
+    );
+}
+
+#[test]
+fn multi_span_max_boundary_uses_last_knot_span() {
+    let isos = encode_trim_isos(&multi_span_max_boundary_fixture());
+    assert_eq!(
+        isos,
+        vec![4, 1, 6, 3],
+        "U=1-1e-8 must be X on the last span, not East; got {isos:?}"
+    );
+}
+
 fn encode_trim_isos(ir: &cadmpeg_ir::document::CadIr) -> Vec<i32> {
     let mut bytes = Vec::new();
     RhinoCodec
@@ -415,6 +435,71 @@ fn tiny_span_planar_nurbs_hole_fixture() -> cadmpeg_ir::document::CadIr {
     set_planar_nurbs_surface(&mut ir, [0.0, 1.0e-9], [0.0, 1.0]);
     ir.finalize();
     ir
+}
+
+fn multi_span_min_boundary_fixture() -> cadmpeg_ir::document::CadIr {
+    use cadmpeg_ir::math::Point3;
+
+    let mut ir = polygon_sheet(&[
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1.0e-8, 0.0, 0.0),
+        Point3::new(1.0e-8, 1.0, 0.0),
+        Point3::new(0.0, 1.0, 0.0),
+    ]);
+    make_planar_nurbs_trimmed_face(&mut ir);
+    set_planar_nurbs_surface_with_u_knots(
+        &mut ir,
+        vec![0.0, 0.0, 0.001, 1.0, 1.0],
+        vec![0.0, 0.001, 1.0],
+        [0.0, 1.0],
+    );
+    ir.finalize();
+    ir
+}
+
+fn multi_span_max_boundary_fixture() -> cadmpeg_ir::document::CadIr {
+    use cadmpeg_ir::math::Point3;
+
+    let mut ir = polygon_sheet(&[
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1.0 - 1.0e-8, 0.0, 0.0),
+        Point3::new(1.0 - 1.0e-8, 1.0, 0.0),
+        Point3::new(0.0, 1.0, 0.0),
+    ]);
+    make_planar_nurbs_trimmed_face(&mut ir);
+    set_planar_nurbs_surface_with_u_knots(
+        &mut ir,
+        vec![0.0, 0.0, 0.999, 1.0, 1.0],
+        vec![0.0, 0.999, 1.0],
+        [0.0, 1.0],
+    );
+    ir.finalize();
+    ir
+}
+
+fn set_planar_nurbs_surface_with_u_knots(
+    ir: &mut cadmpeg_ir::document::CadIr,
+    u_knots: Vec<f64>,
+    u_positions: Vec<f64>,
+    [v_min, v_max]: [f64; 2],
+) {
+    use cadmpeg_ir::geometry::nurbs::{NurbsSurface, NurbsSurfaceAxis, NurbsSurfaceLanes};
+    use cadmpeg_ir::geometry::{SolvedSurfaceGeometry, SurfaceGeometry};
+    use cadmpeg_ir::math::Point3;
+
+    let lanes = u_positions
+        .into_iter()
+        .map(|u| vec![Point3::new(u, v_min, 0.0), Point3::new(u, v_max, 0.0)])
+        .collect();
+    ir.model.surfaces[0].geometry = SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(
+        NurbsSurface::from_lanes(
+            NurbsSurfaceAxis::new(1, u_knots, false),
+            NurbsSurfaceAxis::new(1, vec![v_min, v_min, v_max, v_max], false),
+            NurbsSurfaceLanes::new(lanes, None),
+            false,
+        )
+        .expect("multi-span planar patch"),
+    ));
 }
 
 fn set_planar_nurbs_surface(
