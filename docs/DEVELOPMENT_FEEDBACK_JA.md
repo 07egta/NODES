@@ -1100,3 +1100,9 @@
 
 - [mainのCheck](https://github.com/07egta/NODES/actions/runs/47658653195)で、`e2f17e3` は Linux 2,128件・Windows 2,124件合格、失敗0件・無視25件。Rhinoの読み込み案内を扱う対象テストは10件合格。Rhino 9実ファイルを使うテストは未実施。
 - [mainのWindows配布物](https://github.com/07egta/NODES/actions/runs/47658653195/artifacts/15994660594)はSHA-256、1,026ファイルの整合性、ビルドコミット、両実行ファイルのx64形式を別に確認。[mainのLinux配布物](https://github.com/07egta/NODES/actions/runs/47658653195/artifacts/15991924068)で14条件を再確認し、6条件だけ互換コピーを案内、残り8条件は従来のエラーを維持。元ファイルは変えていない。Windows実機GUIやRhino実機での対応範囲は未検証。
+
+### 2026-12-07 01:12 JST: NURBSの再パラメータ化と保存・再読込を検証
+
+- [#902](https://github.com/07egta/NODES/pull/902) を `402a250` に統合。切り詰めた曲線の有効範囲を0〜1に移しても、元の端点と曲線形状を保つ。入力設定の表示修正 [#900](https://github.com/07egta/NODES/pull/900) も履歴ごと含み、別途マージしていない。
+- [mainのCheck](https://github.com/07egta/NODES/actions/runs/47665077297)で、Linux 2,139件・Windows 2,135件合格（失敗0件・無視25件）。[mainのWindows配布物](https://github.com/07egta/NODES/actions/runs/47665077297/artifacts/15997155661)はSHA-256、1,026ファイルの整合性、ビルドコミット、両実行ファイルのx64形式を照合。
+- [mainのLinux配布物](https://github.com/07egta/NODES/actions/runs/47665077297/artifacts/15994683771)で8種類の手順を再実行。曲線の逆向き・再パラメータ化の繰り返し、遠いパラメータ範囲でのプレビュー、保存・再読込を確認した。変換を正確に表現できない入力は拒否する。Windows実機でのGUI操作は未検証。
