@@ -359,7 +359,7 @@ Apache-2.0 section 4(b) notice), and there are no extra files. The nested
 ```text
 src/container.rs             97e4cf99236b1c9a70614d1c0e5747ac404abe8ca59eb346400c6c28d3b379c0
 src/writer.rs                d781b7e5fc77d622b49dd70e300d48ced4de2d8b7de27ce83666c00de2848083
-src/writer/model.rs          1fa8816fd7636f84655a8b5dda1ce4a52d67f82f780ac206db613e521942222b
+src/writer/model.rs          4a47936c40d7cb49739790a827fd2e913c551a5fba2d04d9f03f1d72b5486135
 src/writer/tests/planar.rs   a67c90513ffd4f0bdda43b07c09043f499aa7dba77c52d11527d164709875f8f
 ```
 

@@ -293,6 +293,26 @@ fn multi_span_max_boundary_uses_last_knot_span() {
     );
 }
 
+#[test]
+fn unclamped_multi_span_boundary_uses_active_domain() {
+    let isos = encode_trim_isos(&unclamped_multi_span_boundary_fixture());
+    assert_eq!(
+        isos,
+        vec![4, 1, 6, 3],
+        "U=1e-8 must be X in the active domain, not West from an exterior span; got {isos:?}"
+    );
+}
+
+#[test]
+fn clamped_multi_span_boundary_keeps_active_span() {
+    let isos = encode_trim_isos(&clamped_multi_span_boundary_fixture());
+    assert_eq!(
+        isos,
+        vec![4, 1, 6, 3],
+        "clamped U=1e-8 must stay X; got {isos:?}"
+    );
+}
+
 fn encode_trim_isos(ir: &cadmpeg_ir::document::CadIr) -> Vec<i32> {
     let mut bytes = Vec::new();
     RhinoCodec
@@ -449,6 +469,7 @@ fn multi_span_min_boundary_fixture() -> cadmpeg_ir::document::CadIr {
     make_planar_nurbs_trimmed_face(&mut ir);
     set_planar_nurbs_surface_with_u_knots(
         &mut ir,
+        1,
         vec![0.0, 0.0, 0.001, 1.0, 1.0],
         vec![0.0, 0.001, 1.0],
         [0.0, 1.0],
@@ -469,6 +490,7 @@ fn multi_span_max_boundary_fixture() -> cadmpeg_ir::document::CadIr {
     make_planar_nurbs_trimmed_face(&mut ir);
     set_planar_nurbs_surface_with_u_knots(
         &mut ir,
+        1,
         vec![0.0, 0.0, 0.999, 1.0, 1.0],
         vec![0.0, 0.999, 1.0],
         [0.0, 1.0],
@@ -477,8 +499,51 @@ fn multi_span_max_boundary_fixture() -> cadmpeg_ir::document::CadIr {
     ir
 }
 
+fn unclamped_multi_span_boundary_fixture() -> cadmpeg_ir::document::CadIr {
+    use cadmpeg_ir::math::Point3;
+
+    let mut ir = polygon_sheet(&[
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1.0e-8, 0.0, 0.0),
+        Point3::new(1.0e-8, 1.0, 0.0),
+        Point3::new(0.0, 1.0, 0.0),
+    ]);
+    make_planar_nurbs_trimmed_face(&mut ir);
+    set_planar_nurbs_surface_with_u_knots(
+        &mut ir,
+        2,
+        vec![-1.0, -1.0, 0.0, 0.001, 1.0, 1.0, 1.0],
+        vec![-0.5, 0.0005, 0.5005, 1.0],
+        [0.0, 1.0],
+    );
+    ir.finalize();
+    ir
+}
+
+fn clamped_multi_span_boundary_fixture() -> cadmpeg_ir::document::CadIr {
+    use cadmpeg_ir::math::Point3;
+
+    let mut ir = polygon_sheet(&[
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1.0e-8, 0.0, 0.0),
+        Point3::new(1.0e-8, 1.0, 0.0),
+        Point3::new(0.0, 1.0, 0.0),
+    ]);
+    make_planar_nurbs_trimmed_face(&mut ir);
+    set_planar_nurbs_surface_with_u_knots(
+        &mut ir,
+        2,
+        vec![0.0, 0.0, 0.0, 0.001, 1.0, 1.0, 1.0],
+        vec![0.0, 0.0005, 0.5005, 1.0],
+        [0.0, 1.0],
+    );
+    ir.finalize();
+    ir
+}
+
 fn set_planar_nurbs_surface_with_u_knots(
     ir: &mut cadmpeg_ir::document::CadIr,
+    u_degree: u32,
     u_knots: Vec<f64>,
     u_positions: Vec<f64>,
     [v_min, v_max]: [f64; 2],
@@ -493,7 +558,7 @@ fn set_planar_nurbs_surface_with_u_knots(
         .collect();
     ir.model.surfaces[0].geometry = SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(
         NurbsSurface::from_lanes(
-            NurbsSurfaceAxis::new(1, u_knots, false),
+            NurbsSurfaceAxis::new(u_degree, u_knots, false),
             NurbsSurfaceAxis::new(1, vec![v_min, v_min, v_max, v_max], false),
             NurbsSurfaceLanes::new(lanes, None),
             false,
