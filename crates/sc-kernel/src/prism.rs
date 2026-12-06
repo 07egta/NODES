@@ -2464,6 +2464,63 @@ fn simple_prism_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2
     build_simple_prism(a, b, op, [ia, ib], tol, legacy, false)
 }
 
+// Retry construction, not geometric classification. The planar operation already
+// determined each retained region; move the completed native sweep back as-is.
+fn place_tiny_corner_cut(base: &Plane, regions: &[Region2], height: f64) -> Option<Vec<Body>> {
+    let offset = base.origin;
+    let cardinal = |axis: Vec3| axis == Vec3::X || axis == -Vec3::X || axis == Vec3::Y || axis == -Vec3::Y;
+    if !(2..=8).contains(&regions.len())
+        || !height.is_finite()
+        || !(1.0..=100.0).contains(&height)
+        || !offset.is_finite()
+        || offset.x != 0.0
+        || offset.y != 0.0
+        || !(1.0..=4096.0).contains(&offset.z.abs())
+        || !cardinal(base.x)
+        || !cardinal(base.y)
+    {
+        return None;
+    }
+    for region in regions {
+        let edges = &region.outer.segs;
+        if !region.holes.is_empty()
+            || edges.len() != 3
+            || edges.iter().filter(|edge| matches!(edge, Seg2::Line { .. })).count() != 2
+            || edges.iter().filter(|edge| matches!(edge, Seg2::Arc { sweep, .. } if sweep.abs() <= 0.01)).count() != 1
+            || !(1e-9..=5e-6).contains(&region.area())
+            || !region.outer.is_closed(1e-10)
+            || !edges.iter().all(|edge| {
+                edge.start().dist(edge.end()) >= 1e-5 && [edge.start(), edge.mid(), edge.end()].into_iter().all(|p| p.dist(edges[0].start()) <= 0.01)
+            })
+        {
+            return None;
+        }
+    }
+    let local = Plane { origin: Vec3::ZERO, ..*base };
+    let matrix = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.], [offset.x, offset.y, offset.z, 1.]];
+    let local_bodies = crate::extrude(&local, regions, 0.0, height).ok()?;
+    if local_bodies.len() != regions.len() {
+        return None;
+    }
+    local_bodies
+        .into_iter()
+        .zip(regions)
+        .map(|(body, region)| {
+            let built = body.history()?.clone();
+            let placed = crate::place_matrix(&body, matrix).ok()?.with_history_counts(built, &[]).ok()?;
+            // Preserve the cap/wall counts and refuse any uncertain or partial result.
+            let expected = region.area() * height;
+            if placed.face_count() != 5
+                || !crate::boolean_checked::has_closed_native_shells(&placed)
+                || !crate::measure_mass(&placed).is_ok_and(|m| (m.volume - expected).abs() <= expected * 0.02)
+            {
+                return None;
+            }
+            Some(placed)
+        })
+        .collect()
+}
+
 fn build_simple_prism(
     a: &Body,
     b: &Body,
@@ -2547,7 +2604,12 @@ fn build_simple_prism(
             })
         }
     } else {
-        crate::extrude(&base, regions, 0.0, hi - lo)
+        crate::extrude(&base, regions, 0.0, hi - lo).or_else(|error| {
+            if op != BoolOp::Cut {
+                return Err(error);
+            }
+            place_tiny_corner_cut(&base, regions, hi - lo).ok_or(error)
+        })
     };
     let bodies = match extruded {
         Ok(b) => b,
