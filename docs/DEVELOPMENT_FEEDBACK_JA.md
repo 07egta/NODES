@@ -1049,3 +1049,9 @@
 - 複数出力で片側の受け側だけを無効にしても、接続とデータを区別できることを、保存・再読込の回帰テストで確認。通常キャンバスの複数端子を追加する変更ではない。
 - [同一ソースの事前CI](https://github.com/07egta/NODES/actions/runs/47627474796)はLinux 2,102件、Windows 2,098件合格、失敗0件・無視24件。[事前Windows版](https://github.com/07egta/NODES/actions/runs/47627474796/artifacts/15980920433)のアーカイブを確認。実機GUIでは未確認。
 - 19:30 JST追記：[統合後のCI](https://github.com/07egta/NODES/actions/runs/47633517994)で `adc79d4` は Linux 2,102件、Windows 2,098件合格（失敗0件・無視24件）。両OSでページ送りと保存・再読込の回帰を確認。[mainのWindows版](https://github.com/07egta/NODES/actions/runs/47633517994/artifacts/15983001403)はハッシュ、ビルドコミット、1,026ファイルの整合性とx64形式を検証。物理WindowsでのGUI操作は未検証。
+
+### 2026-12-06 19:40 JST: ツリー分割の可変深さと配線の中継点診断
+
+- [#881](https://github.com/07egta/NODES/pull/881) を `19d5c47` に統合。ツリーのパスマスクは `GH1:` を付けた場合だけ `*` が0段以上、`?` が1段に対応する。従来のマスクは不変で、保存・再読込後も枝番号と明示的な空の枝が維持される。
+- 配線の中継点にカーソルを合わせると上流エラーの原因ノードを表示。更新中や無効時に古いエラーを出さないことを回帰テストで確認。
+- [同一ソースの事前CI](https://github.com/07egta/NODES/actions/runs/47633566732)はLinux 2,105件・Windows 2,101件合格、失敗0件・無視24件。[事前Windows版](https://github.com/07egta/NODES/actions/runs/47633566732/artifacts/15983087644)はハッシュと内容を照合。[統合後Check](https://github.com/07egta/NODES/actions/runs/47639719101)は実行中。Windows実機のGUI操作は未確認。
