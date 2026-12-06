@@ -715,8 +715,19 @@ impl Viewport {
         };
         let shift = ui.input(|i| i.modifiers.shift);
         let ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
-        let (alt, focused, primary_down) =
-            ui.input(|i| (i.modifiers.alt, i.focused, i.pointer.primary_down()));
+        let (alt, focused, primary_down) = ui.input(|i| {
+            // Native focus can be lost and regained in one input batch.
+            // Discard pre-loss selection gestures even when final focus is true.
+            let focus_lost = i
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::WindowFocused(false)));
+            (
+                i.modifiers.alt,
+                i.focused && !focus_lost,
+                i.pointer.primary_down(),
+            )
+        });
         let box_available =
             focused && self.box_select_enabled && items.is_some() && self.cage_overlay.is_none();
         // Click-and-drag waits for movement. Confirm the press against the
@@ -3111,6 +3122,82 @@ mod box_select_gesture_tests {
         fixture.release(end, alt);
 
         assert!(fixture.view.take_box_selection().is_none());
+    }
+
+    #[test]
+    fn fresh_coalesced_press_keeps_its_true_drag_origin() {
+        let mut fixture = BoxGestureFixture::new();
+        let (start, end) = fixture.contains_rect();
+        let alt = BoxGestureFixture::alt();
+        fixture.frame(alt, vec![egui::Event::PointerMoved(start)]);
+        fixture.frame(
+            alt,
+            vec![
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: alt,
+                },
+                egui::Event::PointerMoved(end),
+            ],
+        );
+        // egui deliberately cannot resolve a click-and-drag widget as dragging
+        // in the press frame, even if that batch already crossed the threshold.
+        assert!(fixture.view.box_drag.is_none());
+        assert_eq!(
+            fixture.view.empty_box_press.map(|press| press.position),
+            Some(start)
+        );
+        fixture.frame(alt, vec![egui::Event::PointerMoved(end + Vec2::splat(1.))]);
+        assert_eq!(
+            fixture.view.box_drag.as_ref().map(|drag| drag.start),
+            Some(start)
+        );
+        fixture.release(end, alt);
+        assert_eq!(
+            fixture.view.take_box_selection().unwrap().nodes,
+            BTreeSet::from([POINT_NODE])
+        );
+    }
+
+    #[test]
+    fn coalesced_focus_loss_clears_press_and_cancels_box_drag() {
+        for already_dragging in [false, true] {
+            let mut fixture = BoxGestureFixture::new();
+            let (start, end) = fixture.contains_rect();
+            let alt = BoxGestureFixture::alt();
+            if already_dragging {
+                fixture.start_drag(start, end, alt);
+                assert!(fixture.view.box_drag.is_some());
+            } else {
+                fixture.press(start, alt);
+                assert!(fixture.view.empty_box_press.is_some());
+            }
+
+            fixture.frame(
+                alt,
+                vec![
+                    egui::Event::WindowFocused(false),
+                    egui::Event::WindowFocused(true),
+                    egui::Event::PointerMoved(end + Vec2::new(1., 1.)),
+                ],
+            );
+            assert!(fixture.view.empty_box_press.is_none());
+            if already_dragging {
+                assert!(
+                    fixture
+                        .view
+                        .box_drag
+                        .as_ref()
+                        .is_some_and(|drag| drag.cancelled)
+                );
+            } else {
+                assert!(fixture.view.box_drag.is_none());
+            }
+            fixture.release(end, alt);
+            assert!(fixture.view.take_box_selection().is_none());
+        }
     }
 
     #[test]
