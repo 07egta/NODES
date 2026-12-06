@@ -5,7 +5,7 @@ pub(crate) const MAX_COMMANDS: usize = 100_000;
 pub(crate) const LIMIT: f64 = 1.0e12;
 pub(crate) type Res<T> = Result<T, String>;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
     Move(Point),
     Line(Point),
@@ -93,7 +93,13 @@ impl<'a> Scanner<'a> {
         }
         let token = std::str::from_utf8(&self.input[start..self.at])
             .map_err(|_| "SVG: invalid numeric token")?;
-        finite(token.parse().map_err(|_| "SVG: invalid number")?)
+        let value = finite(token.parse().map_err(|_| "SVG: invalid number")?)?;
+        if value == 0. && token.split(['e', 'E']).next().is_some_and(|m| {
+            m.bytes().any(|c| matches!(c, b'1'..=b'9'))
+        }) {
+            return Err("SVG: number underflows to zero".into());
+        }
+        Ok(value)
     }
 
     fn flag(&mut self) -> Res<bool> {
@@ -248,11 +254,11 @@ pub(crate) fn path_text(commands: &[Command]) -> String {
     let mut out = String::new();
     for command in commands {
         match *command {
-            Command::Move([x, y]) => write!(out, "M{x} {y} "),
-            Command::Line([x, y]) => write!(out, "L{x} {y} "),
-            Command::Quadratic([a, b], [x, y]) => write!(out, "Q{a} {b} {x} {y} "),
+            Command::Move([x, y]) => write!(out, "M{x:e} {y:e} "),
+            Command::Line([x, y]) => write!(out, "L{x:e} {y:e} "),
+            Command::Quadratic([a, b], [x, y]) => write!(out, "Q{a:e} {b:e} {x:e} {y:e} "),
             Command::Cubic([a, b], [c, d], [x, y]) => {
-                write!(out, "C{a} {b} {c} {d} {x} {y} ")
+                write!(out, "C{a:e} {b:e} {c:e} {d:e} {x:e} {y:e} ")
             }
             Command::Arc {
                 radii: [a, b],
@@ -262,7 +268,7 @@ pub(crate) fn path_text(commands: &[Command]) -> String {
                 end: [x, y],
             } => write!(
                 out,
-                "A{a} {b} {rotation} {} {} {x} {y} ",
+                "A{a:e} {b:e} {rotation:e} {} {} {x:e} {y:e} ",
                 u8::from(large),
                 u8::from(sweep)
             ),
