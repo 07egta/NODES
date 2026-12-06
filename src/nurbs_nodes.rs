@@ -1640,7 +1640,11 @@ mod brep_mesh_boundary_tests {
             assert_eq!(report.is_closed(), closed);
             assert_eq!(report.open_edges, if closed { 0 } else { 4 });
         }
-        assert!(spec(K::ExactBrepMesh).description.contains("開いた面は閉じません"));
+        assert!(
+            spec(K::ExactBrepMesh)
+                .description
+                .contains("開いた面は閉じません")
+        );
     }
 }
 
