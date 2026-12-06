@@ -575,6 +575,122 @@ mod tests {
         }
     }
 
+    /// Run on the same hardware, tolerance and release build on main and the candidate.
+    /// Fixture construction and quality sampling are deliberately outside the timed region.
+    #[test]
+    #[ignore = "manual release tessellation quality and timing comparison"]
+    fn benchmark_native_tessellation_quality() {
+        use solidcraft_geom::{Loop2, Plane, Vec2};
+        use std::time::Instant;
+
+        let box_body = crate::box_solid(Vec3::ZERO, Vec3::new(10.0, 10.0, 4.0)).unwrap();
+        let pin = crate::cylinder(Vec3::new(5.0, 5.0, -1.0), Vec3::Z, 2.0, 6.0).unwrap();
+        let cross = crate::cylinder(Vec3::new(5.0, -1.0, 2.0), Vec3::Y, 1.0, 12.0).unwrap();
+        let cut_box = crate::boolean(&box_body, &pin, crate::BoolOp::Cut).unwrap().unwrap();
+        let cut_cyl = crate::boolean(&pin, &cross, crate::BoolOp::Cut).unwrap().unwrap();
+        let section = |z: f64, x: f64, w: f64, h: f64| {
+            let plane = Plane::new(Vec3::new(x, 0.0, z), Vec3::X, Vec3::Y).unwrap();
+            let ring = Loop2::polygon(&[Vec2::new(-w, -h), Vec2::new(w, -h), Vec2::new(w, h), Vec2::new(-w, h)]);
+            (plane, ring)
+        };
+        let loft = crate::loft(&[section(0.0, 0.0, 2.0, 3.0), section(4.0, 1.0, 3.0, 2.0), section(9.0, -1.0, 1.5, 3.0)]).unwrap();
+        let cases = [
+            ("sphere", crate::sphere(Vec3::ZERO, 5.0).unwrap()),
+            ("cylinder", pin),
+            ("torus", crate::torus(Vec3::ZERO, 6.0, 1.5).unwrap()),
+            ("loft", loft),
+            ("box_hole", cut_box),
+            ("cross_hole", cut_cyl),
+            ("closed_box", box_body),
+        ];
+        for (name, body) in cases {
+            for tol in [0.05, 0.01] {
+                let build = || {
+                    let turn = Turn { angle: crate::DISPLAY_ANGLE, floor: tol * 1e-3 };
+                    let (p, stats) = super::super::plan(&body.solid, tol, Some(turn), body.boundary_tol).unwrap();
+                    let mesh = p.evaluate();
+                    (p, mesh, stats)
+                };
+                let _ = build(); // warm up
+                let mut elapsed = Vec::new();
+                let mut last = None;
+                for _ in 0..3 {
+                    let start = Instant::now();
+                    let result = build();
+                    elapsed.push(start.elapsed().as_secs_f64() * 1000.0);
+                    last = Some(result);
+                }
+                elapsed.sort_by(f64::total_cmp);
+                let (plan, mesh, stats) = last.unwrap();
+                let mut worst_gap = 0.0f64;
+                let mut worst_angle = 0.0f64;
+                let mut min_angle = 180.0f64;
+                let mut samples = 0usize;
+                let mut missing = 0usize;
+                let mut degenerate = 0usize;
+                let mut base = 0usize;
+                for face in &plan.faces {
+                    let surface = face.surface.and_then(|i| plan.surfaces.get(i as usize));
+                    for t in &face.triangles {
+                        let uv = t.map(|i| face.uv[i as usize]);
+                        let [a, b, c] = t.map(|i| mesh.positions[base + i as usize]);
+                        let normal = (b - a).cross(c - a).normalized();
+                        if normal.is_none() {
+                            degenerate += 1;
+                        }
+                        for (p, q, r) in [(a, b, c), (b, c, a), (c, a, b)] {
+                            if let (Some(u), Some(v)) = ((q - p).normalized(), (r - p).normalized()) {
+                                min_angle = min_angle.min(u.dot(v).clamp(-1.0, 1.0).acos().to_degrees());
+                            }
+                        }
+                        // Different interior barycentric weights from the mesher, to
+                        // avoid measuring only the points it already tried to satisfy.
+                        for (j, k) in [(0.25, 0.25), (0.5, 0.25), (0.25, 0.5), (0.125, 0.375), (0.375, 0.125)] {
+                            let q: [f64; 2] = std::array::from_fn(|d| uv[0][d] + j * (uv[1][d] - uv[0][d]) + k * (uv[2][d] - uv[0][d]));
+                            let Some(s) = surface else {
+                                missing += 1;
+                                continue;
+                            };
+                            if s.derivs(q[0], q[1]).is_none() {
+                                missing += 1;
+                                continue;
+                            }
+                            let (p, n) = s.eval(q[0], q[1]);
+                            let chord = a + (b - a) * j + (c - a) * k;
+                            worst_gap = worst_gap.max(p.dist(chord));
+                            if let Some(normal) = normal {
+                                let n = if face.flip { -n } else { n };
+                                worst_angle = worst_angle.max(normal.dot(n).clamp(-1.0, 1.0).acos().to_degrees());
+                            }
+                            samples += 1;
+                        }
+                    }
+                    base += face.uv.len();
+                }
+                // Match exact coordinates as the shared-edge contract requires.
+                let mut balance = HashMap::new();
+                let key = |i: u32| {
+                    let p = mesh.positions[i as usize];
+                    [(p.x + 0.0).to_bits(), (p.y + 0.0).to_bits(), (p.z + 0.0).to_bits()]
+                };
+                for t in &mesh.triangles {
+                    for i in 0..3 {
+                        let (a, b) = (key(t[i]), key(t[(i + 1) % 3]));
+                        if a != b {
+                            let (edge, sign) = if a < b { ((a, b), 1i64) } else { ((b, a), -1i64) };
+                            *balance.entry(edge).or_insert(0i64) += sign;
+                        }
+                    }
+                }
+                let unmatched = balance.values().filter(|&&n| n != 0).count();
+                println!(
+                    "{name} tol={tol} p50_ms={:.3} triangles={} sampled_gap={worst_gap:.6} sampled_angle={worst_angle:.3} min_angle={min_angle:.3} samples={samples} missing={missing} degenerate={degenerate} unmatched_edges={unmatched} {stats:?}",
+                    elapsed[1], mesh.triangles.len()
+                );
+            }
+        }
+    }
+
     #[test]
     fn crossing_loops_are_refused() {
         let b = [[0.0, 0.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0]];
