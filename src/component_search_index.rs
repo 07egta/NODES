@@ -4,7 +4,7 @@
 //! Postings are necessary conditions, not relevance scores.
 
 use super::{MIN_FUZZY_CHARS, SearchEntry};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct SearchCatalog<K> {
     entries: Vec<(K, SearchEntry)>,
@@ -55,8 +55,13 @@ impl<K: Copy + Ord> SearchCatalog<K> {
         }
     }
 
+    pub(super) fn position(&self, key: &K) -> Option<usize> {
+        self.positions.get(key).copied()
+    }
+
+    #[cfg(test)]
     pub(super) fn get(&self, key: &K) -> Option<&SearchEntry> {
-        self.positions.get(key).map(|&id| &self.entries[id].1)
+        self.position(key).map(|id| &self.entries[id].1)
     }
 
     #[cfg(test)]
@@ -64,12 +69,16 @@ impl<K: Copy + Ord> SearchCatalog<K> {
         self.entries.len()
     }
 
-    /// Return all matching IDs and their exact legacy text scores.
+    /// Return exact legacy text scores by internal row index (not a saved ID).
+    /// Dense optional scores avoid one tree allocation per broad-query match.
     /// A fuzzy token must contain every query character somewhere in its
     /// matching field; intersecting field-union postings is conservative.
     /// Adjacent bigrams are required only when fuzzy matching is disabled.
-    pub(super) fn matches(&self, tokens: &[String]) -> BTreeMap<K, i32> {
+    pub(super) fn matches(&self, tokens: &[String]) -> Vec<Option<i32>> {
         let mut required: Vec<&[usize]> = Vec::new();
+        let mut seen_chars = BTreeSet::new();
+        let mut seen_bigrams = BTreeSet::new();
+        let mut matches = vec![None; self.entries.len()];
         for token in tokens {
             let count = token.chars().count();
             if count == 2 && count < MIN_FUZZY_CHARS {
@@ -77,16 +86,20 @@ impl<K: Copy + Ord> SearchCatalog<K> {
                 let (Some(a), Some(b)) = (chars.next(), chars.next()) else {
                     continue;
                 };
-                let Some(ids) = self.bigrams.get(&(a, b)) else {
-                    return BTreeMap::new();
-                };
-                required.push(ids);
-            } else {
-                for c in token.chars() {
-                    let Some(ids) = self.characters.get(&c) else {
-                        return BTreeMap::new();
+                if seen_bigrams.insert((a, b)) {
+                    let Some(ids) = self.bigrams.get(&(a, b)) else {
+                        return matches;
                     };
                     required.push(ids);
+                }
+            } else {
+                for c in token.chars() {
+                    if seen_chars.insert(c) {
+                        let Some(ids) = self.characters.get(&c) else {
+                            return matches;
+                        };
+                        required.push(ids);
+                    }
                 }
             }
         }
@@ -94,22 +107,16 @@ impl<K: Copy + Ord> SearchCatalog<K> {
         // without allocating intermediate candidate sets. No fuzzy false
         // negatives: order, repetition and field boundaries are checked below.
         required.sort_unstable_by_key(|ids| ids.len());
-        let mut matches = BTreeMap::new();
         if let Some((first, rest)) = required.split_first() {
             for &id in *first {
                 if rest.iter().all(|ids| ids.binary_search(&id).is_ok()) {
-                    let (key, entry) = &self.entries[id];
-                    if let Some(score) = entry.score_tokens(tokens) {
-                        matches.insert(*key, score);
-                    }
+                    matches[id] = self.entries[id].1.score_tokens(tokens);
                 }
             }
         } else {
             // Empty query (or empty token) imposes no character constraint.
-            for (key, entry) in &self.entries {
-                if let Some(score) = entry.score_tokens(tokens) {
-                    matches.insert(*key, score);
-                }
+            for ((_, entry), score) in self.entries.iter().zip(&mut matches) {
+                *score = entry.score_tokens(tokens);
             }
         }
         matches
@@ -138,12 +145,22 @@ mod tests {
             .collect()
     }
 
-    fn scan(catalog: &SearchCatalog<usize>, tokens: &[String]) -> BTreeMap<usize, i32> {
+    fn scan(catalog: &SearchCatalog<usize>, tokens: &[String]) -> Vec<Option<i32>> {
         catalog
             .entries
             .iter()
-            .filter_map(|(id, entry)| entry.score_tokens(tokens).map(|score| (*id, score)))
+            .map(|(_, entry)| entry.score_tokens(tokens))
             .collect()
+    }
+
+    fn ranked(scores: &[Option<i32>]) -> Vec<usize> {
+        let mut hits: Vec<_> = scores
+            .iter()
+            .enumerate()
+            .filter_map(|(id, score)| score.map(|score| (score, id)))
+            .collect();
+        hits.sort_unstable_by_key(|(score, id)| (std::cmp::Reverse(*score), *id));
+        hits.into_iter().map(|(_, id)| id).collect()
     }
 
     const QUERIES: &[&str] = &[
@@ -172,11 +189,10 @@ mod tests {
         assert_eq!(catalog.len(), 12_000);
         for query in QUERIES {
             let tokens = tokens(query);
-            assert_eq!(
-                catalog.matches(&tokens),
-                scan(&catalog, &tokens),
-                "query: {query}"
-            );
+            let indexed = catalog.matches(&tokens);
+            let scanned = scan(&catalog, &tokens);
+            assert_eq!(indexed, scanned, "query: {query}");
+            assert_eq!(ranked(&indexed), ranked(&scanned), "ranking: {query}");
         }
     }
 
@@ -205,7 +221,7 @@ mod tests {
             ("ab def", true),
         ] {
             assert_eq!(
-                !catalog.matches(&tokens(query)).is_empty(),
+                catalog.matches(&tokens(query)).iter().any(Option::is_some),
                 expected,
                 "{query}"
             );
@@ -221,6 +237,13 @@ mod tests {
         let start = Instant::now();
         let catalog = synthetic_catalog(12_000);
         eprintln!("catalog=12000 build_us={}", start.elapsed().as_micros());
+        let character_ids: usize = catalog.characters.values().map(Vec::len).sum();
+        let bigram_ids: usize = catalog.bigrams.values().map(Vec::len).sum();
+        eprintln!(
+            "posting_ids={} posting_id_bytes={}",
+            character_ids + bigram_ids,
+            (character_ids + bigram_ids) * std::mem::size_of::<usize>()
+        );
         let queries: Vec<_> = QUERIES.iter().map(|q| tokens(q)).collect();
         let mut full = Vec::new();
         let mut indexed = Vec::new();
@@ -238,7 +261,9 @@ mod tests {
                     } else {
                         scan(&catalog, black_box(query))
                     };
-                    black_box(result);
+                    // Include default-order ranking in the measured synthetic
+                    // pipeline; both paths have identical output contracts.
+                    black_box(ranked(&result));
                     start.elapsed().as_micros()
                 };
                 let (old, new) = if repeat % 2 == 0 {
