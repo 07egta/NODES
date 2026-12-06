@@ -171,6 +171,7 @@ fn chart_cells(s: &NurbsSurface, loops: &[Vec<Uv>], periodic: [bool; 2], stop: &
     let mut signed_loops = Vec::with_capacity(loops.len());
     for (li, lp) in loops.iter().enumerate() {
         let mut twice_area = 0.0;
+        let anchor = normalize(lp[0]);
         for i in 0..lp.len() {
             let a = lp[i];
             let b = lp[(i + 1) % lp.len()];
@@ -185,7 +186,7 @@ fn chart_cells(s: &NurbsSurface, loops: &[Vec<Uv>], periodic: [bool; 2], stop: &
             {
                 return Err(invalid("overlapping adjacent trim edges"));
             }
-            twice_area += na[0] * nb[1] - na[1] * nb[0];
+            twice_area += cross(anchor, na, nb);
             checks.push((li, i, lp.len(), Segment { a: na, b: nb }));
             edges.push(Segment { a, b });
             vs.push(a[1]);
@@ -484,7 +485,7 @@ pub fn trimmed_surface_mass(
     }
     let area = v[0] * scale.powi(2);
     let area_moment = Vec3::new(v[1], v[2], v[3]) * scale.powi(3);
-    let area_centroid = origin + Vec3::new(v[1], v[2], v[3]) * (scale / v[0]);
+    let area_centroid = origin + Vec3::new(v[1] / v[0], v[2] / v[0], v[3] / v[0]) * scale;
     let signed_volume_contribution = v[4] * scale.powi(3);
     let volume_moment = Vec3::new(v[5], v[6], v[7]) * scale.powi(4);
     let oriented_area = Vec3::new(v[8], v[9], v[10]) * scale.powi(2);
@@ -623,6 +624,29 @@ mod tests {
             let cy = (0.5 - hole * (c + d) * 0.5) / (1.0 - hole);
             assert!(m.area_centroid.dist(origin + Vec3::new(cx, cy, 0.0) * side) < side * 1e-8 + 1e-14);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn sharply_curved_parabolic_patch_and_knot_refinement() -> SplineResult<()> {
+        let k = 50.0;
+        let s = NurbsSurface::new(
+            [2, 1], [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], knots()],
+            &[Vec3::ZERO, Vec3::X * 0.5, Vec3::new(1.0, 0.0, k), Vec3::Y, Vec3::new(0.5, 1.0, 0.0), Vec3::new(1.0, 1.0, k)],
+            &[1.0; 6],
+        )?;
+        let primitive = |u: f64| {
+            let t = 2.0 * k * u;
+            0.5 * (u * 1.0_f64.hypot(t) + t.asinh() / (2.0 * k))
+        };
+        let expected = 0.6 * (primitive(0.4) - primitive(0.0));
+        let loops = [rect(0.0, 0.4, 0.2, 0.8)];
+        let a = measure(&s, &loops, Vec3::ZERO)?;
+        let split = s.insert_knot(crate::bspline::Dir::S, 0.07)?;
+        let b = measure(&split, &loops, Vec3::ZERO)?;
+        assert!((a.area - expected).abs() < 1e-7, "{a:?}");
+        assert!((b.area - expected).abs() < 1e-7, "{b:?}");
+        assert!(a.area_centroid.dist(b.area_centroid) < 1e-6);
         Ok(())
     }
 
