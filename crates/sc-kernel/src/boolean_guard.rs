@@ -165,15 +165,24 @@ fn check_candidate(a: &Body, b: &Body, op: BoolOp, result: Option<&Body>, strict
         let (Ok(ma), Ok(mb)) = (a.tessellate(chord), b.tessellate(chord)) else {
             return Err(bad(op, "the empty result could not be checked".into()));
         };
-        let (ba, bb) = (ma.bounds(), mb.bounds());
         let tol = 2.0 * chord;
-        let within = ba.min.x >= bb.min.x - tol
-            && ba.min.y >= bb.min.y - tol
-            && ba.min.z >= bb.min.z - tol
-            && ba.max.x <= bb.max.x + tol
-            && ba.max.y <= bb.max.y + tol
-            && ba.max.z <= bb.max.z + tol;
-        return if op == BoolOp::Cut && within { Ok(()) } else { Err(bad(op, "it came out empty".into())) };
+        if op != BoolOp::Cut || !box_within(&ma.bounds(), &mb.bounds(), tol) {
+            return Err(bad(op, "it came out empty".into()));
+        }
+        // A curved tool can have the same bounds as a box and still leave its corners.
+        // The sampled check can reject a clear uncovered point; it does not certify containment.
+        let Some(near) = Near::new(&mb, tol) else {
+            return Err(bad(op, "the empty result could not be checked".into()));
+        };
+        let inside = mb.inside_index();
+        let step = ma.triangles.len().div_ceil(MAX_SAMPLES / 3).max(1);
+        let uncovered = ma.triangles.iter().step_by(step).filter_map(|t| ma.tri(t)).flatten().any(|p| {
+            p.is_finite() && !inside.contains(p) && !near.close(p)
+        });
+        if uncovered {
+            return Err(bad(op, "the empty cut would remove an uncovered target vertex".into()));
+        }
+        return Ok(());
     };
     if r.is_mesh()
         || r.solid.boundaries().is_empty()
@@ -334,6 +343,21 @@ mod omega92_tests {
 
     fn bx(x: f64, y: f64, z: f64, side: f64) -> Body {
         box_solid(Vec3::new(x, y, z), Vec3::new(x + side, y + side, z + side)).unwrap()
+    }
+
+    #[test]
+    fn empty_cut_rejects_uncovered_corners_inside_tool_bounds() {
+        let target = bx(0., 0., 0., 10.);
+        let round = crate::cylinder(Vec3::new(5., 5., -5.), Vec3::Z, 4.99, 20.).unwrap();
+        let chord = target.size().max(round.size()) * 1e-3;
+        let ma = target.tessellate(chord).unwrap();
+        let mb = round.tessellate(chord).unwrap();
+        assert!(box_within(&ma.bounds(), &mb.bounds(), 2.0 * chord));
+        assert!(check_retry(&target, &round, BoolOp::Cut, None).is_err());
+
+        let full = bx(-1., -1., -1., 12.);
+        assert!(check_retry(&target, &full, BoolOp::Cut, None).is_ok());
+        assert!(check_retry(&target, &target, BoolOp::Cut, None).is_ok());
     }
 
     #[test]
