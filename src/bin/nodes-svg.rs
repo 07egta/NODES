@@ -6,6 +6,10 @@ use std::path::Path;
 use std::process::ExitCode;
 
 fn read_svg(path: &Path) -> Result<Vec<u8>, String> {
+    let initial = std::fs::metadata(path).map_err(|e| format!("SVG: {e}"))?;
+    if !initial.is_file() || initial.len() > MAX_SVG_BYTES as u64 {
+        return Err("SVG: not a regular file or exceeds the 8 MiB limit".into());
+    }
     let file = File::open(path).map_err(|e| format!("SVG: {e}"))?;
     let metadata = file.metadata().map_err(|e| format!("SVG: {e}"))?;
     if !metadata.is_file() || metadata.len() > MAX_SVG_BYTES as u64 {
