@@ -56,6 +56,7 @@ pub mod multiscale;
 pub mod ngk;
 pub mod node_access;
 pub mod node_package;
+pub mod object_snap;
 pub mod nodes_shape;
 mod number_aggregates;
 mod number_interpolation;
