@@ -5209,32 +5209,6 @@ mod save_shortcut_ui_tests {
             "an isolated undo must preserve redo"
         );
 
-        // From the same previously saved graph, undo and then drop a mesh
-        // in one frame. The new import must invalidate the old redo branch.
-        frame(&mut app, vec![key(egui::Key::Y)], vec![]);
-        assert_eq!(app.project.graph.nodes.len(), 1);
-        assert_eq!(app.project.graph.nodes[0].kind, NodeKind::Add);
-        frame(
-            &mut app,
-            vec![key(egui::Key::Z)],
-            vec![egui::DroppedFile {
-                path: Some(root.0.join("same-frame.stl")),
-                ..Default::default()
-            }],
-        );
-        assert_eq!(app.project.graph.nodes.len(), 1);
-        assert_eq!(app.project.graph.nodes[0].kind, NodeKind::ImportMesh);
-        assert!(
-            !app.history.can_redo(),
-            "stale redo would discard the import"
-        );
-        frame(&mut app, vec![key(egui::Key::Z)], vec![]);
-        assert_eq!(
-            app.project.graph, before.graph,
-            "undo removes only the import"
-        );
-        assert!(app.history.can_redo());
-
         frame(
             &mut app,
             vec![],
@@ -5264,6 +5238,37 @@ mod save_shortcut_ui_tests {
         assert_eq!(app.project.graph, external.graph);
         assert_eq!(std::fs::read(&path).unwrap(), unchanged);
         assert_eq!(std::fs::read(backup).unwrap(), after);
+
+        // Check history branching after the original save/reopen assertions.
+        // Undo restores the last saved document, then the drop adds a new edit.
+        app.history.checkpoint(&external);
+        app.project.graph.add(NodeKind::Add, [90., 120.]).unwrap();
+        app.dirty = true;
+        let dropped_path = root.0.join("same-frame.stl");
+        std::fs::write(
+            &dropped_path,
+            b"solid triangle\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid triangle\n",
+        )
+        .unwrap();
+        frame(
+            &mut app,
+            vec![key(egui::Key::Z)],
+            vec![egui::DroppedFile {
+                path: Some(dropped_path),
+                ..Default::default()
+            }],
+        );
+        assert_eq!(app.project.graph.nodes.len(), 2);
+        assert_eq!(app.project.graph.nodes[0].kind, NodeKind::Number);
+        assert_eq!(app.project.graph.nodes[1].kind, NodeKind::ImportMesh);
+        assert!(!app.history.can_redo());
+        let with_import = app.project.graph.clone();
+        frame(&mut app, vec![key(egui::Key::Z)], vec![]);
+        assert_eq!(app.project.graph, external.graph);
+        assert!(app.history.can_redo());
+        frame(&mut app, vec![key(egui::Key::Y)], vec![]);
+        assert_eq!(app.project.graph, with_import);
+        assert_eq!(std::fs::read(&path).unwrap(), unchanged);
     }
     #[test]
     fn save_shortcut_writes_text_entered_in_the_same_frame() {
