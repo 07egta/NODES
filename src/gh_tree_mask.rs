@@ -84,7 +84,9 @@ fn parse_gh1(text: &str) -> Result<Vec<ExtendedPart>, String> {
             "*" => ExtendedPart::Depth,
             "?" => ExtendedPart::Index(MaskPart::Any),
             raw => {
-                let index = raw.parse::<u32>().map_err(|_| "GH1 マスクには番号、*、? が使えます。")?;
+                let index = raw
+                    .parse::<u32>()
+                    .map_err(|_| "GH1 マスクには番号、*、? が使えます。")?;
                 validate_path(&[index]).map_err(|err| format!("マスクの番号: {err}"))?;
                 ExtendedPart::Index(MaskPart::Index(index))
             }
@@ -139,7 +141,11 @@ pub(crate) fn split_tree_cancellable(
     }
     let extended = mask_text.trim().strip_prefix("GH1:");
     let gh1 = extended.map(parse_gh1).transpose()?;
-    let legacy = if gh1.is_none() { parse_mask(mask_text)? } else { Vec::new() };
+    let legacy = if gh1.is_none() {
+        parse_mask(mask_text)?
+    } else {
+        Vec::new()
+    };
     let mut out = Tree::default();
     for (i, (path, values)) in tree.branches.iter().enumerate() {
         if i % 64 == 0 {
@@ -183,7 +189,10 @@ mod tests {
         let one = split_tree(&branches, "GH1:{0;?;9}", 0).unwrap();
         assert_eq!(one, split_tree(&branches, "{0;*;9}", 0).unwrap());
         let other = split_tree(&branches, "GH1:{0;*;9}", 1).unwrap();
-        assert_eq!(gh1.branches.len() + other.branches.len(), branches.branches.len());
+        assert_eq!(
+            gh1.branches.len() + other.branches.len(),
+            branches.branches.len()
+        );
         assert!(split_tree(&branches, "{0;?;9}", 0).is_err());
         for invalid in ["GH1:{}", "GH1:{0;(1)}", "GH1:{0;1..3}", "GH1:{4294967295}"] {
             assert!(split_tree(&branches, invalid, 0).is_err(), "{invalid}");
@@ -245,7 +254,13 @@ mod tests {
             ]
             .into()
         );
-        assert!(before.outputs[&legacy].as_ref().unwrap().branches.is_empty());
+        assert!(
+            before.outputs[&legacy]
+                .as_ref()
+                .unwrap()
+                .branches
+                .is_empty()
+        );
         assert_eq!(
             before.outputs[&opposite].as_ref().unwrap().branches,
             [(vec![1, 9], vec![Value::Number(2.0)])].into()
