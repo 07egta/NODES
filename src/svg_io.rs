@@ -161,9 +161,24 @@ fn solid_paint(value: &str) -> bool {
     if let Some(hex) = value.strip_prefix('#') {
         return matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|x| x.is_ascii_hexdigit());
     }
-    // Safe CSS color identifiers are retained verbatim (the renderer decides
-    // whether a particular color name exists). No functions except numeric rgb/rgba.
-    if !value.is_empty() && value.len() <= 32 && value.bytes().all(|x| x.is_ascii_alphabetic()) {
+    // CSS named colors and static paint keywords, not arbitrary CSS identifiers.
+    const NAMES: &str = concat!(
+        "aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood ",
+        "cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod ",
+        "darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon ",
+        "darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey ",
+        "dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey ",
+        "honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral ",
+        "lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue ",
+        "lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine ",
+        "mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred ",
+        "midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid ",
+        "palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple ",
+        "red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray ",
+        "slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen ",
+        "none transparent currentcolor inherit"
+    );
+    if value.len() <= 32 && NAMES.split_ascii_whitespace().any(|name| name.eq_ignore_ascii_case(value)) {
         return true;
     }
     for (prefix, count) in [("rgb(", 3), ("rgba(", 4)] {
@@ -273,6 +288,8 @@ impl Aspect {
 pub struct SvgDocument {
     width_px: f64,
     height_px: f64,
+    width_attr: String,
+    height_attr: String,
     view_box: Option<[f64; 4]>,
     aspect: Aspect,
     root: Node,
@@ -465,12 +482,14 @@ pub fn parse_svg(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<SvgDocument> {
                     continue;
                 }
                 let geometry = if stack.is_empty() {
-                    if tag != "svg" || root_info.is_some() {
+                    if tag != "svg" || root_info.is_some() || document.is_some() {
                         return Err("SVG: expected one svg root".into());
                     }
                     attrs.remove("version");
-                    let w = take_length(&mut attrs, "width", 300.)?;
-                    let h = take_length(&mut attrs, "height", 150.)?;
+                    let width_attr = attrs.remove("width").unwrap_or_else(|| "300px".into()).trim().to_owned();
+                    let height_attr = attrs.remove("height").unwrap_or_else(|| "150px".into()).trim().to_owned();
+                    let w = length_px(&width_attr)?;
+                    let h = length_px(&height_attr)?;
                     if w <= 0. || h <= 0. {
                         return Err("SVG: non-positive viewport".into());
                     }
@@ -485,7 +504,7 @@ pub fn parse_svg(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<SvgDocument> {
                         None
                     };
                     let aspect = Aspect::parse(&attrs.remove("preserveAspectRatio").unwrap_or_else(|| "xMidYMid meet".into()))?;
-                    root_info = Some((w, h, vb, aspect));
+                    root_info = Some((w, h, width_attr, height_attr, vb, aspect));
                     Geometry::Group(Vec::new())
                 } else if tag == "g" {
                     Geometry::Group(Vec::new())
@@ -514,8 +533,8 @@ pub fn parse_svg(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<SvgDocument> {
                     };
                     children.push(node);
                 } else {
-                    let (width_px, height_px, view_box, aspect) = root_info.ok_or("SVG: missing root")?;
-                    document = Some(SvgDocument { width_px, height_px, view_box, aspect, root: node });
+                    let (width_px, height_px, width_attr, height_attr, view_box, aspect) = root_info.take().ok_or("SVG: missing root")?;
+                    document = Some(SvgDocument { width_px, height_px, width_attr, height_attr, view_box, aspect, root: node });
                 }
             }
             XmlEvent::Characters(s) if in_metadata || s.trim().is_empty() => {}
@@ -571,7 +590,7 @@ fn write_node(out: &mut String, node: &Node, stop: &dyn Fn() -> bool) -> Res<()>
 
 /// Deterministic static SVG output; groups and compound paths are not flattened.
 pub fn encode_svg(doc: &SvgDocument, stop: &dyn Fn() -> bool) -> Res<String> {
-    let mut out = format!("<svg xmlns=\"{NS}\" width=\"{:e}px\" height=\"{:e}px\"", doc.width_px, doc.height_px);
+    let mut out = format!("<svg xmlns=\"{NS}\" width=\"{}\" height=\"{}\"", escape(&doc.width_attr), escape(&doc.height_attr));
     if let Some([x, y, w, h]) = doc.view_box {
         write!(out, " viewBox=\"{x:e} {y:e} {w:e} {h:e}\"").expect("String");
     }
