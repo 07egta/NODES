@@ -249,7 +249,11 @@ impl DiagnosticsWindow {
                         ui.selectable_value(
                             &mut self.severity,
                             SeverityFilter::Warnings,
-                            format!("警告 {warnings}"),
+                            if stale {
+                                "警告 —".to_owned()
+                            } else {
+                                format!("警告 {warnings}")
+                            },
                         );
                     });
                     if self.severity != previous {
@@ -328,7 +332,9 @@ impl DiagnosticsWindow {
                                 &mut self.safety_page,
                             )
                             .or(selected);
-                            if self.severity == SeverityFilter::Warnings && safety_notes.is_empty() {
+                            if self.severity == SeverityFilter::Warnings
+                                && !safety_notes.iter().any(|note| !note.error)
+                            {
                                 ui.label(theme::small(if stale {
                                     "更新後に警告を確認できます。"
                                 } else {
@@ -703,7 +709,10 @@ fn show_safety_notes(
     severity: SeverityFilter,
     page: &mut usize,
 ) -> Option<NodeId> {
-    let total = notes.iter().filter(|note| severity.includes(note.error)).count();
+    let total = notes
+        .iter()
+        .filter(|note| severity.includes(note.error))
+        .count();
     if total == 0 {
         return None;
     }
@@ -899,8 +908,63 @@ fn show_inspection(
                 show_input_check(ui, input.check);
             });
         }
+        if let Some(destination) = show_downstream_links(ui, nodes, id) {
+            selected = Some(destination);
+        }
         ui.separator();
     });
+    selected
+}
+
+/// Inspect only stored direct connections. Do not infer that a disabled node
+/// consumed a value or that the connection necessarily caused its failure.
+fn show_downstream_links(
+    ui: &mut egui::Ui,
+    nodes: &IndexedNodes<'_>,
+    source: NodeId,
+) -> Option<NodeId> {
+    let mut selected = None;
+    egui::CollapsingHeader::new("接続先を確認")
+        .id_salt("diagnostic_downstream_links")
+        .show(ui, |ui| {
+            ui.label(theme::small(
+                "保存された直接配線です。エラーの原因と確定した接続ではありません。",
+            ));
+            let mut count = 0;
+            for node in &nodes.graph.nodes {
+                for (key, id) in &node.inputs {
+                    if *id != source {
+                        continue;
+                    }
+                    count += 1;
+                    if count > MAX_VISIBLE_ROWS {
+                        continue;
+                    }
+                    let label = node
+                        .kind
+                        .spec()
+                        .inputs
+                        .iter()
+                        .find(|input| input.key == key.as_str())
+                        .map_or(key.as_str(), |input| input.label);
+                    ui.push_id((node.id, key), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if node_link(ui, nodes, &NodeRef::from(node), false) {
+                                selected = Some(node.id);
+                            }
+                            ui.label(theme::small(format!("入力: {label}")));
+                        });
+                    });
+                }
+            }
+            if count == 0 {
+                ui.label(theme::small("直接の接続先はありません。"));
+            } else if count > MAX_VISIBLE_ROWS {
+                ui.label(theme::small(format!(
+                    "接続 {count} 件のうち先頭 {MAX_VISIBLE_ROWS} 件を表示しています。"
+                )));
+            }
+        });
     selected
 }
 
@@ -938,6 +1002,15 @@ fn show_input_check(ui: &mut egui::Ui, check: InputCheck<'_>) {
 }
 
 fn node_link(ui: &mut egui::Ui, nodes: &IndexedNodes<'_>, node: &NodeRef, stale: bool) -> bool {
+    node_link_response(ui, nodes, node, stale).clicked()
+}
+
+fn node_link_response(
+    ui: &mut egui::Ui,
+    nodes: &IndexedNodes<'_>,
+    node: &NodeRef,
+    stale: bool,
+) -> egui::Response {
     // Name-only edits deliberately do not rerun geometry, so read the live label.
     let current = nodes.node(node.id);
     let name = current.map_or(node.name.as_str(), |node| node.name.as_str());
@@ -950,7 +1023,6 @@ fn node_link(ui: &mut egui::Ui, nodes: &IndexedNodes<'_>, node: &NodeRef, stale:
         "{name} · {}\nキャンバスで選択して表示",
         node.kind.spec().label
     ))
-    .clicked()
 }
 
 #[cfg(test)]
@@ -975,9 +1047,18 @@ mod tests {
         let downstream = graph.add(NodeKind::Number, [0.; 2]).unwrap();
         let mut job = GcodeJob::new(Printer::from_preset(Preset::default()));
         job.notes = vec![
-            Issue { error: false, text: "速度を確認".into() },
-            Issue { error: false, text: "速度を確認".into() },
-            Issue { error: true, text: "速度を確認".into() },
+            Issue {
+                error: false,
+                text: "速度を確認".into(),
+            },
+            Issue {
+                error: false,
+                text: "速度を確認".into(),
+            },
+            Issue {
+                error: true,
+                text: "速度を確認".into(),
+            },
         ];
         let job = Arc::new(job);
         let mut evaluation = Evaluation::default();
@@ -1012,16 +1093,155 @@ mod tests {
         let mut report = diagnose(&graph, &evaluation);
         report.root_failures[0].message = "入力値の分母を確認".into();
         let indices = BTreeMap::from([(id, 0)]);
-        let nodes = IndexedNodes { graph: &graph, indices: &indices };
+        let nodes = IndexedNodes {
+            graph: &graph,
+            indices: &indices,
+        };
         assert_eq!(
             matching_failures(&report.root_failures, &nodes, &NodeFilter::new("分母")),
             vec![0],
         );
-        assert!(matching_failures(
-            &report.root_failures,
-            &nodes,
-            &NodeFilter::new("#分母"),
-        ).is_empty());
+        assert!(
+            matching_failures(&report.root_failures, &nodes, &NodeFilter::new("#分母")).is_empty()
+        );
+    }
+
+    #[test]
+    fn thousand_failures_are_searchable_and_last_page_is_reachable() {
+        let mut graph = Graph::default();
+        for _ in 0..1_000 {
+            let id = graph.add(NodeKind::Divide, [0.; 2]).unwrap();
+            graph.node_mut(id).unwrap().params.insert("b".into(), 0.);
+        }
+        let evaluation = Evaluator::default().evaluate(&graph, &|| false);
+        let report = diagnose(&graph, &evaluation);
+        let indices = graph
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| (node.id, index))
+            .collect();
+        let nodes = IndexedNodes {
+            graph: &graph,
+            indices: &indices,
+        };
+        let matching = matching_failures(&report.root_failures, &nodes, &NodeFilter::All);
+        assert_eq!(matching.len(), 1_000);
+        let mut page = 9;
+        assert_eq!(page_range(matching.len(), &mut page), 900..1_000);
+        let last = report.root_failures[matching[999]].node.id;
+        let query = NodeFilter::new(&format!("#{last}"));
+        assert_eq!(
+            matching_failures(&report.root_failures, &nodes, &query),
+            vec![999],
+        );
+
+        let ctx = egui::Context::default();
+        let mut window = DiagnosticsWindow {
+            open: true,
+            pages: [9, 0, 0, 0, 0],
+            index_revision: Some(1),
+            node_index: indices,
+            ..Default::default()
+        };
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            assert!(
+                window
+                    .show(ctx, Some(&report), Some(&evaluation), &graph, false, 1)
+                    .is_none()
+            );
+        });
+        assert_eq!(window.pages[0], 9);
+    }
+
+    #[test]
+    fn stale_safety_result_is_not_indexed_and_fixed_result_clears_notes() {
+        use std::sync::Arc;
+
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::GcodeSafety, [0.; 2]).unwrap();
+        let mut job = GcodeJob::new(Printer::from_preset(Preset::default()));
+        job.notes.push(Issue {
+            error: false,
+            text: "速度を確認".into(),
+        });
+        let mut evaluation = Evaluation::default();
+        evaluation
+            .outputs
+            .insert(id, Ok(Tree::single(Value::Gcode(Arc::new(job)))));
+        let report = diagnose(&graph, &evaluation);
+        let ctx = egui::Context::default();
+        let mut window = DiagnosticsWindow {
+            open: true,
+            ..Default::default()
+        };
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            window.show(ctx, Some(&report), Some(&evaluation), &graph, true, 1);
+        });
+        assert!(window.safety_notes.is_empty());
+        assert_eq!(window.safety_revision, None);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            window.show(ctx, Some(&report), Some(&evaluation), &graph, false, 1);
+        });
+        assert_eq!(window.safety_notes.len(), 1);
+        assert_eq!(window.safety_revision, Some(1));
+        let fixed = Evaluation {
+            outputs: BTreeMap::from([(id, Ok(Tree::default()))]),
+            ..Default::default()
+        };
+        let fixed_report = diagnose(&graph, &fixed);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            window.show(ctx, Some(&fixed_report), Some(&fixed), &graph, false, 2);
+        });
+        assert!(window.safety_notes.is_empty());
+        assert_eq!(window.safety_revision, Some(2));
+    }
+
+    #[test]
+    fn node_link_accepts_keyboard_only_for_current_results() {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Divide, [0.; 2]).unwrap();
+        let indices = BTreeMap::from([(id, 0)]);
+        let nodes = IndexedNodes {
+            graph: &graph,
+            indices: &indices,
+        };
+        let node = NodeRef::from(&graph.nodes[0]);
+        let ctx = egui::Context::default();
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        };
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                node_link_response(ui, &nodes, &node, false).request_focus();
+            });
+        });
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![key(true)],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(node_link(ui, &nodes, &node, false));
+                });
+            },
+        );
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![key(false), key(true)],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(!node_link(ui, &nodes, &node, true));
+                });
+            },
+        );
     }
 
     #[test]
