@@ -1,3 +1,5 @@
+// Modified by NODES on 2026-12-06 for temporary Rhino 9 compatibility:
+// test native trim ISO classification on equal and unequal surface spans.
 // SPDX-License-Identifier: Apache-2.0
 
 use super::add_polygon_hole;

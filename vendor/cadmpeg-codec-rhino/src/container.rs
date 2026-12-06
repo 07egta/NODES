@@ -1,3 +1,5 @@
+// Modified by NODES on 2026-12-06 for temporary Rhino 9 compatibility:
+// accept the known empty V9 tables only in archive 90, not later archives.
 // SPDX-License-Identifier: Apache-2.0
 //! Bounded Rhino 3DM container scanning and summary construction.
 
@@ -1089,7 +1091,7 @@ fn scan_with_record_limit<'a>(
         let rank = table_rank(chunk.typecode).ok_or_else(|| {
             CodecError::malformed(format_args!("expected table or EOF at offset {offset}"))
         })?;
-        if is_v9_only_table(chunk.typecode) && archive.value() < 90 {
+        if is_v9_only_table(chunk.typecode) && archive != ArchiveVersion::V9 {
             return Err(CodecError::malformed(format_args!(
                 "V9-only table {:#x} is not valid in archive {}",
                 chunk.typecode,

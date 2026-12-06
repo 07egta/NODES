@@ -1,3 +1,5 @@
+// Modified by NODES on 2026-12-06 for temporary Rhino 9 compatibility:
+// write the native trim ISO field for exact axis-aligned pcurves.
 // SPDX-License-Identifier: Apache-2.0
 //! Native Rhino 3DM archive writing.
 

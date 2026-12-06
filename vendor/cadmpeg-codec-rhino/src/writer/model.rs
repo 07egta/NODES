@@ -1,3 +1,7 @@
+// Modified by NODES on 2026-12-06 for temporary Rhino 9 compatibility:
+// classify trim ISO values with a tolerance on the matching surface axis.
+// SPDX-License-Identifier: Apache-2.0
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_core::CodecError;
@@ -963,19 +967,23 @@ fn trim_iso(surface: WritableFaceSurface<'_>, pcurve: Option<&WritablePcurve<'_>
     let Some(([u_min, u_max], [v_min, v_max])) = surface.parameter_domain() else {
         return 0;
     };
-    let boundary_tolerance = 1.0e-9 * (u_max - u_min).abs().max((v_max - v_min).abs()).max(1.0);
+    // openNURBS IsIsoparametric compares each parameter against its own axis
+    // span. A shared tolerance taken from the larger span would turn a short
+    // axis's far boundary (or an interior line) into the near boundary.
+    let u_tolerance = 1.0e-9 * (u_max - u_min).abs().max(1.0);
+    let v_tolerance = 1.0e-9 * (v_max - v_min).abs().max(1.0);
     if same_u && !same_v {
-        if (first.u - u_min).abs() <= boundary_tolerance {
+        if (first.u - u_min).abs() <= u_tolerance {
             3 // West
-        } else if (first.u - u_max).abs() <= boundary_tolerance {
+        } else if (first.u - u_max).abs() <= u_tolerance {
             5 // East
         } else {
             1 // X
         }
     } else if same_v && !same_u {
-        if (first.v - v_min).abs() <= boundary_tolerance {
+        if (first.v - v_min).abs() <= v_tolerance {
             4 // South
-        } else if (first.v - v_max).abs() <= boundary_tolerance {
+        } else if (first.v - v_max).abs() <= v_tolerance {
             6 // North
         } else {
             2 // Y
