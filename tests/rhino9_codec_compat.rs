@@ -259,7 +259,7 @@ fn unequal_span_surface_exact_east_boundary_is_east() {
 #[test]
 fn unequal_span_surface_interior_u_line_is_x() {
     let isos = encode_trim_isos(&unequal_span_planar_nurbs_hole_fixture());
-    assert_eq!(isos[4], 1, "U=0.25 hole edge must be X; got {isos:?}");
+    assert_eq!(isos[4], 1, "U=0.5 hole edge must be X; got {isos:?}");
     assert_eq!(isos[6], 1, "U=0.75 hole edge must be X; got {isos:?}");
 }
 
@@ -371,8 +371,8 @@ fn unequal_span_planar_nurbs_hole_fixture() -> cadmpeg_ir::document::CadIr {
     add_polygon_hole(
         &mut ir,
         &[
-            Point3::new(0.25, 2.0e8, 0.0),
-            Point3::new(0.25, 8.0e8, 0.0),
+            Point3::new(0.5, 2.0e8, 0.0),
+            Point3::new(0.5, 8.0e8, 0.0),
             Point3::new(0.75, 8.0e8, 0.0),
             Point3::new(0.75, 2.0e8, 0.0),
         ],
