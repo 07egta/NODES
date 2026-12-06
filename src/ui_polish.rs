@@ -355,7 +355,7 @@ fn search_index() -> &'static SearchCatalog<NodeKind> {
 /// Parse each query once, not once per node.
 enum SearchQuery {
     Intent(&'static [NodeKind]),
-    Tokens(Vec<String>, String, BTreeMap<NodeKind, i32>),
+    Tokens(Vec<String>, String, Vec<Option<i32>>),
     /// Nothing can match (for example a lone "を作る").
     Nothing,
 }
@@ -379,7 +379,7 @@ impl SearchQuery {
             .map(|t| alias(t).to_owned())
             .collect();
         let matches = if tokens.is_empty() {
-            BTreeMap::new()
+            Vec::new()
         } else {
             search_index().matches(&tokens)
         };
@@ -408,15 +408,12 @@ impl SearchQuery {
                 ) {
                     return Some(200);
                 }
-                if let Some(&score) = matches.get(&kind) {
-                    return Some(score);
+                if let Some(position) = search_index().position(&kind) {
+                    return matches.get(position).copied().flatten();
                 }
                 // Retain the previous fallback for kinds not present in all().
                 // A registered miss never repeats normalization or text scoring.
-                if search_index().get(&kind).is_none() {
-                    return SearchEntry::new(kind).score_tokens(tokens);
-                }
-                None
+                SearchEntry::new(kind).score_tokens(tokens)
             }
         }
     }
@@ -1350,7 +1347,11 @@ mod tests {
                 ) {
                     return Some(200);
                 }
-                SearchEntry::new(kind).score_tokens(tokens)
+                if let Some(entry) = search_index().get(&kind) {
+                    entry.score_tokens(tokens)
+                } else {
+                    SearchEntry::new(kind).score_tokens(tokens)
+                }
             }
         }
     }
@@ -1547,6 +1548,43 @@ mod tests {
             samples[samples.len() * 95 / 100],
             samples.last().unwrap()
         );
+    }
+
+    #[test]
+    #[ignore = "manual release-mode cold and repeated ranking comparison"]
+    fn component_ranking_cache_benchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let base = all();
+        let recent = Recent::default();
+        let queries = ["", "mesh", "mesh weld", "twst", "ボロノイ", "円", "不存在💫"];
+        // Exclude the one-time index build from per-keystroke latency.
+        black_box(search_index());
+        for query in queries {
+            let mut cold = Vec::new();
+            let mut warm = Vec::new();
+            for _ in 0..100 {
+                SEARCH_CACHE.with_borrow_mut(|cache| cache.clear());
+                RANK_CACHE.with_borrow_mut(|cache| cache.clear());
+                let start = Instant::now();
+                let first = black_box(rank(&base, query, &recent, None));
+                cold.push(start.elapsed().as_micros());
+                let start = Instant::now();
+                let second = black_box(rank(&base, query, &recent, None));
+                warm.push(start.elapsed().as_micros());
+                assert_eq!(first, second);
+            }
+            cold.sort_unstable();
+            warm.sort_unstable();
+            eprintln!(
+                "catalog={} query={query:?} cold_p95_us={} warm_p95_us={} cold_max_us={}",
+                base.len(),
+                cold[95],
+                warm[95],
+                cold[99]
+            );
+        }
     }
 
     #[test]
