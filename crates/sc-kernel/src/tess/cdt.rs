@@ -553,6 +553,29 @@ mod tests {
     }
 
     #[test]
+    fn interior_normal_turn_respects_the_existing_sag_floor() {
+        let eval = |u: f64, v: f64| {
+            let (a, b) = (1.0 - u - v, u - v);
+            let z = 100.0 * u * v * a * b;
+            let du = 100.0 * v * (a * b + u * (a - b));
+            let dv = 100.0 * u * (a * b - v * (a + b));
+            Some((Vec3::new(u, v, z), Vec3::new(-du, -dv, 1.0).normalized()))
+        };
+        let boundary = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        let loops = [0..3];
+        // Chord tolerance alone cannot request refinement. The corners have
+        // identical normals; only the new interior probes detect the turn.
+        for (floor, expected) in [(0.01, 1), (2.0, 0)] {
+            let turn = Turn { angle: 0.2, floor };
+            let sag = Sag { eval: &eval, tol: 10.0, h: 100.0, turn: Some(turn), scale: [1.0, 1.0] };
+            let Some((extra, _)) = triangulate(&boundary, &loops, Fill { seeds: &[], refine: Some((sag, 1)), shape: false, lenient: false }) else {
+                panic!("meshes")
+            };
+            assert_eq!(extra.len(), expected, "floor {floor}");
+        }
+    }
+
+    #[test]
     fn crossing_loops_are_refused() {
         let b = [[0.0, 0.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0]];
         let whole = std::slice::from_ref(&(0..4));
