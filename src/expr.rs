@@ -3,7 +3,8 @@
 //! Variables are `x`, `y`, `z` and `w`; constants are `pi` and `e`. Operators are
 //! `+ - * / % ^` (with `^` right-associative and binding tighter than unary minus).
 //! Functions include trigonometry (radians), roots, logarithms, hyperbolic
-//! functions, bounded interpolation and smoothstep. See the user guide.
+//! functions, bounded interpolation and smoothstep. Conditional `if` evaluates only
+//! the selected branch; comparison functions return 0 or 1.
 //! There are no loops, no user functions and no recursion beyond the parser's fixed
 //! depth, so any input terminates quickly. Full-width characters typed through a
 //! Japanese IME are accepted and normalised first.
@@ -56,6 +57,13 @@ pub enum Func {
     Clamp,
     Lerp,
     Smoothstep,
+    If,
+    Lt,
+    Le,
+    Eq,
+    Ne,
+    Gt,
+    Ge,
 }
 impl Func {
     fn from_name(name: &str) -> Option<Self> {
@@ -88,13 +96,21 @@ impl Func {
             "clamp" => Self::Clamp,
             "lerp" => Self::Lerp,
             "smoothstep" => Self::Smoothstep,
+            "if" => Self::If,
+            "lt" => Self::Lt,
+            "le" => Self::Le,
+            "eq" => Self::Eq,
+            "ne" => Self::Ne,
+            "gt" => Self::Gt,
+            "ge" => Self::Ge,
             _ => return None,
         })
     }
     fn arity(self) -> usize {
         match self {
             Self::Min | Self::Max | Self::Atan2 | Self::Hypot => 2,
-            Self::Clamp | Self::Lerp | Self::Smoothstep => 3,
+            Self::Lt | Self::Le | Self::Eq | Self::Ne | Self::Gt | Self::Ge => 2,
+            Self::Clamp | Self::Lerp | Self::Smoothstep | Self::If => 3,
             _ => 1,
         }
     }
@@ -463,6 +479,14 @@ fn eval_binary(op: Op, x: f64, y: f64) -> Result<f64, String> {
 
 fn eval_call(func: Func, [x, y, z]: [f64; 3]) -> Result<f64, String> {
     let v = match func {
+        // If is handled before evaluating its arguments, never as an eager call.
+        Func::If => return Err(SYNTAX.into()),
+        Func::Lt => f64::from(u8::from(x < y)),
+        Func::Le => f64::from(u8::from(x <= y)),
+        Func::Eq => f64::from(u8::from(x == y)),
+        Func::Ne => f64::from(u8::from(x != y)),
+        Func::Gt => f64::from(u8::from(x > y)),
+        Func::Ge => f64::from(u8::from(x >= y)),
         Func::Sin => x.sin(),
         Func::Cos => x.cos(),
         Func::Tan => x.tan(),
@@ -560,6 +584,10 @@ impl Expr {
                 if args.len() != func.arity() {
                     return Err(SYNTAX.into());
                 }
+                if *func == Func::If {
+                    let selected = if args[0].eval(vars)? != 0. { 1 } else { 2 };
+                    return args[selected].eval(vars);
+                }
                 let mut values = [0.; 3];
                 for (value, arg) in values.iter_mut().zip(args) {
                     *value = arg.eval(vars)?;
@@ -579,6 +607,8 @@ impl Expr {
                 Box::new(l.fold_constants()),
                 Box::new(r.fold_constants()),
             ),
+            // Do not speculatively evaluate either arm while folding.
+            Self::Call(Func::If, args) => return Self::Call(Func::If, args),
             Self::Call(func, args) => {
                 Self::Call(func, args.into_iter().map(Self::fold_constants).collect())
             }
@@ -614,6 +644,7 @@ enum Instruction {
 pub struct CompiledExpr {
     instructions: Vec<Instruction>,
     result: usize,
+    has_conditional: bool,
 }
 
 impl CompiledExpr {
@@ -624,9 +655,13 @@ impl CompiledExpr {
         let mut instructions = Vec::new();
         let mut interned = std::collections::HashMap::new();
         let result = Self::lower(&expr, &mut instructions, &mut interned);
+        let has_conditional = instructions
+            .iter()
+            .any(|instruction| matches!(instruction, Instruction::Call(Func::If, _)));
         Ok(Self {
             instructions,
             result,
+            has_conditional,
         })
     }
 
@@ -669,6 +704,11 @@ impl CompiledExpr {
     /// Execute in first-use order, checking each intermediate exactly as the
     /// AST evaluator does. No heap allocation is needed on the success path.
     pub fn eval(&self, vars: [f64; 4]) -> Result<f64, String> {
+        // Keep the existing straight-line fast path for arithmetic-only programs.
+        if self.has_conditional {
+            let mut registers = [None; MAX_EXPR_NODES];
+            return self.eval_register(self.result, vars, &mut registers);
+        }
         let mut registers = [0.; MAX_EXPR_NODES];
         for (index, instruction) in self.instructions.iter().enumerate() {
             let value = match *instruction {
@@ -681,5 +721,47 @@ impl CompiledExpr {
             registers[index] = value;
         }
         Ok(registers[self.result])
+    }
+
+    /// Evaluate only demanded registers, in AST order. Memoization is scoped to
+    /// this invocation: a different iteration or function input gets fresh state.
+    /// Every dependency points to an earlier instruction, and parser limits bound
+    /// both the recursion and the number of evaluated registers.
+    fn eval_register(
+        &self,
+        index: usize,
+        vars: [f64; 4],
+        registers: &mut [Option<f64>; MAX_EXPR_NODES],
+    ) -> Result<f64, String> {
+        if let Some(value) = registers[index] {
+            return Ok(value);
+        }
+        let value = match self.instructions[index] {
+            Instruction::Constant(bits) => finite(f64::from_bits(bits))?,
+            Instruction::Input(input) => finite(vars[input])?,
+            Instruction::Neg(arg) => -self.eval_register(arg, vars, registers)?,
+            Instruction::Binary(op, l, r) => {
+                let left = self.eval_register(l, vars, registers)?;
+                let right = self.eval_register(r, vars, registers)?;
+                eval_binary(op, left, right)?
+            }
+            Instruction::Call(Func::If, [condition, yes, no]) => {
+                let selected = if self.eval_register(condition, vars, registers)? != 0. {
+                    yes
+                } else {
+                    no
+                };
+                self.eval_register(selected, vars, registers)?
+            }
+            Instruction::Call(func, args) => {
+                let mut values = [0.; 3];
+                for (value, arg) in values.iter_mut().zip(args).take(func.arity()) {
+                    *value = self.eval_register(arg, vars, registers)?;
+                }
+                eval_call(func, values)?
+            }
+        };
+        registers[index] = Some(value);
+        Ok(value)
     }
 }
