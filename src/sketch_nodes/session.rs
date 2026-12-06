@@ -266,8 +266,8 @@ mod tests {
     #[test]
     fn mechanical_plate_with_dimensioned_hole() -> Result<(), String> {
         let mut session = SketchSession::from_text(
-            "rect r 0 0 40 20\nfix r.p0\nlength r.b 40\nlength r.r 20\n\
-             circle hole 20 10 4\ndx r.p0 hole.center 20\ndy r.p0 hole.center 10\nradius hole 4",
+            "rect r 0 0 39.9 19.8\nfix r.p0\nlength r.b 40\nlength r.r 20\n\
+             circle hole 19.7 10.2 3.8\ndx r.p0 hole.center 20\ndy r.p0 hole.center 10\nradius hole 4",
         )?;
         let attempt = session.solve();
         assert!(attempt.committed, "{:?}", attempt.report);
@@ -280,6 +280,32 @@ mod tests {
         let hole = sk.curve_index("hole").ok_or("missing hole")?;
         assert!((corner - Vec2::new(40.0, 20.0)).len() < 1e-6);
         assert!((sk.radius(hole).ok_or("missing radius")? - 4.0).abs() < 1e-6);
+        Ok(())
+    }
+
+    #[test]
+    fn short_perpendicular_edge_and_tangent_circle_at_translated_datum() -> Result<(), String> {
+        let mut session = SketchSession::from_text(
+            "line base 900000 900000 900001 900000\nblock base\n\
+             point p 900001.03 900000.11\nline edge base.end p\n\
+             perpendicular base edge\nlength edge 0.125\n\
+             circle hole 900000.4 900000.06 0.04\nradius hole 0.05\n\
+             tangent base hole\ndx base.start hole.center 0.4",
+        )?;
+        let attempt = session.solve();
+        assert!(attempt.committed, "{:?}", attempt.report);
+        assert_eq!(attempt.dof(), Some(0));
+        let sk = session.sketch();
+        let p = sk
+            .resolve_point("p")
+            .and_then(|p| sk.point(p))
+            .ok_or("missing point")?;
+        let c = sk
+            .resolve_point("hole.center")
+            .and_then(|p| sk.point(p))
+            .ok_or("missing center")?;
+        assert!((p - Vec2::new(900001.0, 900000.125)).len() < 1e-6);
+        assert!((c - Vec2::new(900000.4, 900000.05)).len() < 1e-6);
         Ok(())
     }
 
