@@ -303,19 +303,46 @@ impl Workspace {
                 let mut kinds = BTreeMap::<String, usize>::new();
                 let mut mesh_vertices = 0usize;
                 let mut mesh_triangles = 0usize;
+                let mut bounds: Option<[[f64; 3]; 2]> = None;
+                let mut omitted_geometry = 0usize;
                 for item in tree.branches.values().flatten() {
                     budget.check()?;
                     *kinds.entry(format!("{:?}", item.kind())).or_default() += 1;
-                    if let CadValue::Mesh(mesh) = item {
-                        mesh_vertices = mesh_vertices.saturating_add(mesh.vertices.len());
-                        mesh_triangles = mesh_triangles.saturating_add(mesh.triangles.len());
+                    let points: &[[f64; 3]] = match item {
+                        CadValue::Mesh(mesh) => {
+                            mesh_vertices = mesh_vertices.saturating_add(mesh.vertices.len());
+                            mesh_triangles = mesh_triangles.saturating_add(mesh.triangles.len());
+                            &mesh.vertices
+                        }
+                        CadValue::Point(point) => std::slice::from_ref(point),
+                        CadValue::Curve(curve) => &curve.points,
+                        CadValue::Number(_) => &[],
+                        _ => {
+                            omitted_geometry += 1;
+                            &[]
+                        }
+                    };
+                    for chunk in points.chunks(1024) {
+                        budget.check()?;
+                        for &point in chunk {
+                            if !point.iter().all(|coordinate| coordinate.is_finite()) {
+                                return Err("non-finite geometry coordinate".into());
+                            }
+                            let limits = bounds.get_or_insert([point, point]);
+                            for (axis, coordinate) in point.into_iter().enumerate() {
+                                limits[0][axis] = limits[0][axis].min(coordinate);
+                                limits[1][axis] = limits[1][axis].max(coordinate);
+                            }
+                        }
                     }
                 }
                 Ok(json!({
                     "revision": self.revision, "node": arg.node,
                     "branch_count": tree.branches.len(), "item_count": tree.item_count(),
                     "types": kinds, "mesh_vertices": mesh_vertices,
-                    "mesh_triangles": mesh_triangles, "manufacturability_verified": false
+                    "mesh_triangles": mesh_triangles, "sampled_bounds": bounds,
+                    "geometry_items_omitted_from_bounds": omitted_geometry,
+                    "manufacturability_verified": false
                 }))
             }
             "agent_export_3mf" => {
@@ -413,7 +440,59 @@ fn edit_schema() -> Value {
 
 fn tool(name: &str, description: &str, schema: Value, read_only: bool) -> Value {
     json!({"name": name, "description": description, "inputSchema": schema,
+        "outputSchema": output_schema(name),
         "annotations": {"readOnlyHint": read_only, "openWorldHint": false}})
+}
+
+fn output_schema(name: &str) -> Value {
+    let integer = json!({"type":"integer","minimum":0});
+    let string = json!({"type":"string"});
+    let boolean = json!({"type":"boolean"});
+    let pagination = json!({"type":["integer","null"],"minimum":0});
+    match name {
+        "agent_catalog" => object(json!({
+            "api_version":integer,"total":integer,"next_offset":pagination,
+            "nodes":{"type":"array","items":{"type":"object"}}
+        }), &["api_version","total","next_offset","nodes"]),
+        "agent_status" => object(json!({
+            "project":string,"revision":integer,"node_count":integer,
+            "edit_allowed":boolean,"export_allowed":boolean,"evaluated":boolean,
+            "persistent":{"const":false}
+        }), &["project","revision","node_count","edit_allowed","export_allowed","evaluated","persistent"]),
+        "agent_graph" => object(json!({
+            "revision":integer,"total":integer,"next_offset":pagination,
+            "nodes":{"type":"array","items":{"type":"object"}}
+        }), &["revision","total","next_offset","nodes"]),
+        "agent_node" => object(json!({
+            "revision":integer,"node":{"type":"object"}
+        }), &["revision","node"]),
+        "agent_edit" => object(json!({
+            "revision":integer,"aliases":{"type":"object","additionalProperties":{"type":"string"}},
+            "committed":{"const":true}
+        }), &["revision","aliases","committed"]),
+        "agent_evaluate" => object(json!({
+            "revision":integer,"summary":{"type":"object"},
+            "manufacturability_verified":{"const":false}
+        }), &["revision","summary","manufacturability_verified"]),
+        "agent_errors" => object(json!({
+            "revision":integer,"total":integer,"next_offset":pagination,
+            "errors":{"type":"array","items":{"type":"object"}}
+        }), &["revision","total","next_offset","errors"]),
+        "agent_geometry" => object(json!({
+            "revision":integer,"node":string,"branch_count":integer,"item_count":integer,
+            "types":{"type":"object","additionalProperties":integer},
+            "mesh_vertices":integer,"mesh_triangles":integer,
+            "sampled_bounds":{"type":["array","null"],"items":{"type":"array",
+                "items":{"type":"number"},"minItems":3,"maxItems":3},"minItems":2,"maxItems":2},
+            "geometry_items_omitted_from_bounds":integer,"manufacturability_verified":{"const":false}
+        }), &["revision","node","branch_count","item_count","types","mesh_vertices","mesh_triangles",
+            "sampled_bounds","geometry_items_omitted_from_bounds","manufacturability_verified"]),
+        "agent_export_3mf" => object(json!({
+            "revision":integer,"format":{"const":"3mf"},"encoding":{"const":"hex"},
+            "byte_count":integer,"data":string,"file_written":{"const":false}
+        }), &["revision","format","encoding","byte_count","data","file_written"]),
+        _ => json!({"type":"object"}),
+    }
 }
 
 fn tools(permissions: Permissions) -> Vec<Value> {
@@ -440,7 +519,7 @@ fn tools(permissions: Permissions) -> Vec<Value> {
             revision_schema, true),
         tool("agent_errors", "Page of errors from the current evaluated revision.",
             page_schema, true),
-        tool("agent_geometry", "Get output type and mesh counts; not geometry certification.",
+        tool("agent_geometry", "Get output types, mesh counts and sampled point/curve/mesh bounds; not geometry certification.",
             node_schema.clone(), true),
     ];
     if permissions.edit {
@@ -544,8 +623,14 @@ fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Valu
                     {"type":"text","text":"tool response exceeds size limit"}
                 ]}));
             }
-            rpc_result(id, json!({"isError":failed,"structuredContent":value,
-                "content":[{"type":"text","text":text}]}))
+            // Error payloads do not claim to match the successful output schema.
+            let result = if failed {
+                json!({"isError":true,"content":[{"type":"text","text":text}]})
+            } else {
+                json!({"isError":false,"structuredContent":value,
+                    "content":[{"type":"text","text":text}]})
+            };
+            rpc_result(id, result)
         }
         _ => rpc_error(id, -32601, "Method not found"),
     }
@@ -752,6 +837,23 @@ mod tests {
     }
 
     #[test]
+    fn deadline_and_commit_cancellation_order() {
+        let mut ws = workspace(true, false);
+        let expired = Budget {
+            start: Instant::now() - TIMEOUT,
+            cancelled: Arc::new(AtomicU8::new(RUNNING)),
+        };
+        assert!(ws.call("agent_edit", edit(0, box_edit()), &expired).is_err());
+        assert_eq!(ws.revision, 0);
+        let budget = Budget::new();
+        assert!(budget.commit().is_ok());
+        assert!(budget.cancelled.compare_exchange(
+            RUNNING, CANCELLED, Ordering::AcqRel, Ordering::Acquire
+        ).is_err());
+        assert_eq!(budget.cancelled.load(Ordering::Acquire), COMPLETED);
+    }
+
+    #[test]
     fn modern_metadata_and_tool_discovery() {
         let mut ws = workspace(false, false);
         let budget = Budget::new();
@@ -779,6 +881,7 @@ mod tests {
         call(&mut ws, "agent_evaluate", json!({"project":"local","revision":1})).unwrap();
         let geometry = call(&mut ws, "agent_geometry", node.clone()).unwrap();
         assert_eq!(geometry["mesh_triangles"], 12);
+        assert!(geometry["sampled_bounds"].is_array());
         let export = call(&mut ws, "agent_export_3mf", node.clone()).unwrap();
         assert_eq!(export["file_written"], false);
         assert!(export["data"].as_str().unwrap().starts_with("504b0304"));
