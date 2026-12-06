@@ -367,6 +367,7 @@ pub struct NodesApp {
     started: Instant,
     screenshot_requested: bool,
     suppress_history: bool,
+    history_restored_this_frame: bool,
     replaced_document_this_frame: bool,
     /// Cluster definition waiting for a `.morphpart` file name.
     part_target: Option<u64>,
@@ -543,6 +544,7 @@ impl NodesApp {
             started: Instant::now(),
             screenshot_requested: false,
             suppress_history: false,
+            history_restored_this_frame: false,
             replaced_document_this_frame: false,
             part_target: None,
             help_window: HelpWindow::default(),
@@ -1749,10 +1751,17 @@ impl NodesApp {
             self.notify(e, true);
         }
     }
+    fn start_history_restore(&mut self) {
+        // The restored graph itself is not a new edit. Later actions in this
+        // frame (for example, dropping a mesh) are edits to the restored graph.
+        self.edits = EditTracker::new(&self.project);
+        self.history_restored_this_frame = true;
+        self.suppress_history = true;
+    }
     fn undo(&mut self, ctx: &egui::Context) {
         if let Some(replaced) = self.history.undo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
-            self.suppress_history = true;
+            self.start_history_restore();
             self.dirty = true;
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
@@ -1763,7 +1772,7 @@ impl NodesApp {
     fn redo(&mut self, ctx: &egui::Context) {
         if let Some(replaced) = self.history.redo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
-            self.suppress_history = true;
+            self.start_history_restore();
             self.dirty = true;
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
@@ -4409,6 +4418,7 @@ impl eframe::App for NodesApp {
         self.cage_edit
             .begin_viewport_frame(ctx.input(|i| i.pointer.primary_down()));
         self.suppress_history = false;
+        self.history_restored_this_frame = false;
         self.replaced_document_this_frame = false;
         let mut save_shortcut = None;
         self.edits
@@ -4561,10 +4571,12 @@ impl eframe::App for NodesApp {
                 Err(error) => self.notify(error, true),
             }
         }
+        let suppress_checkpoint = self.suppress_history
+            && (!self.history_restored_this_frame || self.replaced_document_this_frame);
         let (edited, recalculate) = self.edits.finish(
             &self.project,
             ctx.input(|i| i.pointer.any_down()),
-            self.suppress_history,
+            suppress_checkpoint,
             &mut self.history,
         );
         self.dirty |= edited;
@@ -5192,6 +5204,37 @@ mod save_shortcut_ui_tests {
         assert!(!app.dirty);
         let backup = root.0.join(".nodes-backups/test.morph/previous.morph");
         assert_eq!(std::fs::read(backup).unwrap(), after);
+        assert!(
+            app.history.can_redo(),
+            "an isolated undo must preserve redo"
+        );
+
+        // From the same previously saved graph, undo and then drop a mesh
+        // in one frame. The new import must invalidate the old redo branch.
+        frame(&mut app, vec![key(egui::Key::Y)], vec![]);
+        assert_eq!(app.project.graph.nodes.len(), 1);
+        assert_eq!(app.project.graph.nodes[0].kind, NodeKind::Add);
+        frame(
+            &mut app,
+            vec![key(egui::Key::Z)],
+            vec![egui::DroppedFile {
+                path: Some(root.0.join("same-frame.stl")),
+                ..Default::default()
+            }],
+        );
+        assert_eq!(app.project.graph.nodes.len(), 1);
+        assert_eq!(app.project.graph.nodes[0].kind, NodeKind::ImportMesh);
+        assert!(
+            !app.history.can_redo(),
+            "stale redo would discard the import"
+        );
+        frame(&mut app, vec![key(egui::Key::Z)], vec![]);
+        assert_eq!(
+            app.project.graph, before.graph,
+            "undo removes only the import"
+        );
+        assert!(app.history.can_redo());
+
         frame(
             &mut app,
             vec![],
