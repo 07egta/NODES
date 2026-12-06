@@ -61,7 +61,7 @@ impl Grid {
         contours: &[Vec<Point2>],
         cancel: &dyn Fn() -> bool,
     ) -> Result<BoundaryReport, String> {
-        audit(&snap_contours(self, contours, cancel)?, cancel)
+        audit(&snap_contours(self, contours, cancel)?, false, cancel)
     }
 }
 
@@ -208,6 +208,7 @@ impl Region {
             .into_iter()
             .map(|r| r.into_iter().map(|p| [p.x, p.y]).collect())
             .collect();
+        insert_contact_vertices(&mut pending, cancel)?;
         let mut rings = Vec::new();
         // Clipper can produce a contour that visits a point contact twice.
         // Separate those cycles without perturbing coordinates or winding.
@@ -241,7 +242,7 @@ impl Region {
             rings.push(ring);
         }
         rings.sort_unstable();
-        let boundary = audit(&rings, cancel)?;
+        let boundary = audit(&rings, true, cancel)?;
         if !rings.is_empty() && area2(&rings) <= 0 {
             return Err("Boolean 出力の面積または向きが不正です。".into());
         }
@@ -504,7 +505,52 @@ fn contact(a: IPoint, b: IPoint, c: IPoint, d: IPoint) -> Contact {
     Contact::None
 }
 
-fn audit(rings: &[Ring], cancel: &dyn Fn() -> bool) -> Result<BoundaryReport, String> {
+// Split only at vertices already represented on the grid. This handles a
+// point on the middle of another contour's edge without a geometric nudge.
+// Overlapping edges and genuine crossings remain errors in audit().
+fn insert_contact_vertices(
+    rings: &mut [Ring],
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let points: BTreeSet<_> = rings.iter().flatten().copied().collect();
+    if points
+        .iter()
+        .flatten()
+        .any(|v| v.unsigned_abs() > MAX_GRID as u64)
+    {
+        return Err("Boolean の出力座標が格子範囲を超えています。".into());
+    }
+    let mut count = 0usize;
+    for ring in rings {
+        let mut split = Vec::new();
+        for (a, b) in ring_edges(ring) {
+            check_cancel(cancel)?;
+            split.push(a);
+            count += 1;
+            let mut interior: Vec<_> = points
+                .range(a.min(b)..=a.max(b))
+                .copied()
+                .filter(|&p| p != a && p != b && on_segment(a, b, p))
+                .collect();
+            if a > b {
+                interior.reverse();
+            }
+            count += interior.len();
+            if count > MAX_REGION_VERTICES {
+                return Err("接触点の分割で頂点数上限を超えました。".into());
+            }
+            split.extend(interior);
+        }
+        *ring = split;
+    }
+    Ok(())
+}
+
+fn audit(
+    rings: &[Ring],
+    canonical: bool,
+    cancel: &dyn Fn() -> bool,
+) -> Result<BoundaryReport, String> {
     limit(rings.iter().map(Vec::len))?;
     let mut edges = Vec::new();
     for (r, ring) in rings.iter().enumerate() {
@@ -535,31 +581,77 @@ fn audit(rings: &[Ring], cancel: &dyn Fn() -> bool) -> Result<BoundaryReport, St
             }
         }
     }
+    // At a shared endpoint, segment checks alone cannot distinguish a
+    // tangency from two rings crossing through that endpoint. Classify each
+    // edge midpoint against every other ring exactly. With crossings and
+    // coincident edges already excluded, each ring must be wholly nested or
+    // wholly outside the other.
+    for (i, ring) in rings.iter().enumerate() {
+        let mut depth = 0usize;
+        for (j, other) in rings.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            check_cancel(cancel)?;
+            let mut inside = false;
+            let mut outside = false;
+            for (a, b) in ring_edges(ring) {
+                let midpoint = [
+                    i128::from(a[0]) + i128::from(b[0]),
+                    i128::from(a[1]) + i128::from(b[1]),
+                ];
+                match winding_scaled(other, midpoint, 2) {
+                    Some(0) => outside = true,
+                    Some(_) => inside = true,
+                    None => return Err("輪郭の境界が重複しています。".into()),
+                }
+                if inside && outside {
+                    return Err("輪郭が共有頂点を通じて交差しています。".into());
+                }
+            }
+            if inside {
+                depth += 1;
+            }
+        }
+        if canonical && (ring_area2(ring) > 0) != depth.is_multiple_of(2) {
+            return Err("外周・穴の向きと包含階層が一致しません。".into());
+        }
+    }
     Ok(BoundaryReport { point_contact })
 }
 
 // Exact rational point p / den, for integer queries and triangle centroids.
+// None means on the boundary.
+fn winding_scaled(ring: &[IPoint], p: [i128; 2], den: i128) -> Option<i32> {
+    let mut winding = 0i32;
+    for (a, b) in ring_edges(ring) {
+        let [ax, ay] = a.map(i128::from);
+        let [bx, by] = b.map(i128::from);
+        let cross = (bx - ax) * (p[1] - ay * den) - (by - ay) * (p[0] - ax * den);
+        if cross == 0
+            && ax.min(bx) * den <= p[0]
+            && p[0] <= ax.max(bx) * den
+            && ay.min(by) * den <= p[1]
+            && p[1] <= ay.max(by) * den
+        {
+            return None;
+        }
+        if ay * den <= p[1] && p[1] < by * den && cross > 0 {
+            winding += 1;
+        } else if by * den <= p[1] && p[1] < ay * den && cross < 0 {
+            winding -= 1;
+        }
+    }
+    Some(winding)
+}
+
 fn locate_scaled(rings: &[Ring], p: [i128; 2], den: i128) -> Location {
     let mut winding = 0i32;
     for ring in rings {
-        for (a, b) in ring_edges(ring) {
-            let [ax, ay] = a.map(i128::from);
-            let [bx, by] = b.map(i128::from);
-            let cross = (bx - ax) * (p[1] - ay * den) - (by - ay) * (p[0] - ax * den);
-            if cross == 0
-                && ax.min(bx) * den <= p[0]
-                && p[0] <= ax.max(bx) * den
-                && ay.min(by) * den <= p[1]
-                && p[1] <= ay.max(by) * den
-            {
-                return Location::Boundary;
-            }
-            if ay * den <= p[1] && p[1] < by * den && cross > 0 {
-                winding += 1;
-            } else if by * den <= p[1] && p[1] < ay * den && cross < 0 {
-                winding -= 1;
-            }
-        }
+        let Some(w) = winding_scaled(ring, p, den) else {
+            return Location::Boundary;
+        };
+        winding += w;
     }
     if winding == 0 {
         Location::Outside
