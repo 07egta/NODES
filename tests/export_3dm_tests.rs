@@ -386,9 +386,9 @@ fn tree_collects_breps_without_their_preview_meshes() {
 }
 
 #[test]
-fn planar_box_brep_imports_as_one_closed_body_with_volume_6000() {
-    let bytes = legacy_plane_archive(&box_brep());
-    let imported = parse_3dm_breps(&bytes, &|| false).expect("planar B-rep imports");
+fn native_nurbs_box_round_trips_through_the_planar_reader() {
+    let (bytes, _) = encode_scene(&[], &[box_brep()]).expect("box B-rep encodes");
+    let imported = parse_3dm_breps(&bytes, &|| false).expect("native NURBS box imports");
     assert_eq!(imported.len(), 1);
     assert_eq!(imported[0].face_count(), 6);
     assert!(imported[0].is_closed());
@@ -398,7 +398,7 @@ fn planar_box_brep_imports_as_one_closed_body_with_volume_6000() {
 
 #[test]
 fn planar_sheet_brep_imports_as_an_open_sheet() {
-    let bytes = legacy_plane_archive(&sheet_brep());
+    let (bytes, _) = encode_scene(&[], &[sheet_brep()]).expect("sheet B-rep encodes");
     let imported = parse_3dm_breps(&bytes, &|| false).expect("planar sheet imports");
     assert_eq!(imported.len(), 1);
     assert_eq!(imported[0].face_count(), 4);
@@ -410,7 +410,7 @@ fn planar_sheet_brep_imports_as_an_open_sheet() {
 fn planar_box_brep_reads_from_a_file_with_volume_6000() {
     let directory = TempDir::new();
     let archive = directory.file("box.3dm");
-    fs::write(&archive, legacy_plane_archive(&box_brep())).expect("legacy box B-rep writes");
+    write_scene(&archive, &[], &[box_brep()]).expect("box B-rep writes");
     let imported = read_brep_file(archive.to_str().expect("path"), &|| false)
         .expect("planar B-rep reads from the file");
     assert_eq!(imported.len(), 1);
@@ -421,10 +421,99 @@ fn planar_box_brep_reads_from_a_file_with_volume_6000() {
 }
 
 #[test]
-fn native_nurbs_plane_import_requires_the_separate_import_dependency() {
+fn native_nurbs_plane_export_round_trips_as_one_closed_body() {
     let (bytes, _) = encode_scene(&[], &[box_brep()]).expect("box B-rep encodes");
-    let error = parse_3dm_breps(&bytes, &|| false)
-        .expect_err("the planar-only reader still refuses native NURBS planes");
+    let imported = parse_3dm_breps(&bytes, &|| false).expect("native planar B-rep imports");
+    assert_eq!(imported.len(), 1);
+    assert_eq!(imported[0].face_count(), 6);
+    assert_eq!(imported[0].edge_count(), 12);
+    assert!(imported[0].is_closed());
+    let volume = imported[0].volume().expect("closed volume");
+    assert!((volume - 6000.0).abs() < 1e-6, "volume {volume}");
+    let area = nodes::kernel_ops::exact_area(&imported[0], &|| false).expect("area");
+    assert!((area - 2200.0).abs() < 1e-6, "area {area}");
+}
+
+#[test]
+fn a_legacy_plane_surface_archive_still_imports() {
+    let bytes = legacy_plane_archive(&box_brep());
+    let imported = parse_3dm_breps(&bytes, &|| false).expect("legacy planar B-rep imports");
+    assert_eq!(imported.len(), 1);
+    assert_eq!(imported[0].face_count(), 6);
+    assert!(imported[0].is_closed());
+    let volume = imported[0].volume().expect("closed volume");
+    assert!((volume - 6000.0).abs() < 1e-6, "volume {volume}");
+}
+
+#[test]
+fn a_nurbs_brep_is_refused_with_a_japanese_warning_without_meshing() {
+    let (bytes, _) = encode_scene(&[], &[box_brep()]).expect("box B-rep encodes");
+    let decoded = RhinoCodec
+        .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
+        .expect("archive decodes");
+    let (mut ir, _, _) = decoded.into_parts();
+    let index = ir
+        .model
+        .surfaces
+        .iter()
+        .position(|surface| {
+            matches!(
+                surface.geometry,
+                SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(_))
+            )
+        })
+        .expect("the exporter writes NURBS faces");
+    let SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(nurbs)) =
+        &mut ir.model.surfaces[index].geometry
+    else {
+        unreachable!("just selected a NURBS surface");
+    };
+    let p00 = nurbs.pole(0, 0).expect("lower-left pole").get();
+    let p10 = nurbs
+        .pole(nurbs.u_count() - 1, 0)
+        .expect("lower-right pole")
+        .get();
+    let p01 = nurbs
+        .pole(0, nurbs.v_count() - 1)
+        .expect("upper-left pole")
+        .get();
+    let u_axis = Vec3::new(p10.x - p00.x, p10.y - p00.y, p10.z - p00.z);
+    let v_axis = Vec3::new(p01.x - p00.x, p01.y - p00.y, p01.z - p00.z);
+    let u_axis = u_axis / u_axis.len();
+    let v_axis = v_axis / v_axis.len();
+    let offset = u_axis.cross(v_axis) * 0.0002;
+    nurbs
+        .try_map_control_points(|index, point| {
+            if index != 3 {
+                return Ok(point);
+            }
+            let raw = point.get();
+            Ok::<_, std::convert::Infallible>(
+                cadmpeg_ir::features::FinitePoint3::new(Point3::new(
+                    raw.x + offset.x,
+                    raw.y + offset.y,
+                    raw.z + offset.z,
+                ))
+                .expect("finite bowed pole"),
+            )
+        })
+        .expect("perturb one pole");
+    for curve in &mut ir.model.curves {
+        curve.source_object = None;
+    }
+    for surface in &mut ir.model.surfaces {
+        surface.source_object = None;
+    }
+    let plan = RhinoCodec
+        .plan(
+            EncodeInput::new(&ir, None),
+            TargetRequest::Explicit("rhino:archive-70"),
+        )
+        .expect("write plan");
+    let mut encoded = Vec::new();
+    plan.write_to(&mut encoded).expect("bowed B-rep encodes");
+
+    let error = parse_3dm_breps(&encoded, &|| false).expect_err("a bowed face is refused");
     assert!(error.contains("平面でない面"), "{error}");
     assert!(error.contains("メッシュには変換しません"), "{error}");
 }
@@ -479,7 +568,7 @@ fn the_3dm_brep_import_node_is_registered_as_a_brep_file_reader() {
 fn the_3dm_brep_import_node_saves_reloads_and_evaluates() {
     let directory = TempDir::new();
     let archive = directory.file("box.3dm");
-    fs::write(&archive, legacy_plane_archive(&box_brep())).expect("legacy box B-rep writes");
+    write_scene(&archive, &[], &[box_brep()]).expect("box B-rep writes");
 
     let mut graph = Graph::default();
     let id = graph.add(NodeKind::Exact3dmImport, [0., 0.]).expect("node");

@@ -146,3 +146,42 @@ fn cancellation_during_bounded_sampling_declines() {
     assert_eq!(certified_loop_area(&loops, &areas, 1e-4, &mut work, &stop), None);
     assert!(calls.get() > 2, "validity should have checked cancellation");
 }
+
+#[test]
+fn circular_cap_with_eight_mm_chord_stays_analytic_below_one_radius_extent() {
+    use solidcraft_geom::Seg2;
+
+    let radius: f64 = 16.0;
+    let half: f64 = 4.0;
+    let angle = (half / radius).asin();
+    let x = (radius * radius - half * half).sqrt();
+    let arc = Seg2::Arc { center: Vec2::ZERO, radius, start: -angle, sweep: 2.0 * angle };
+    let chord = Seg2::Line { a: arc.point_at(1.0), b: arc.point_at(0.0) };
+    let loop_ = Loop2 { segs: vec![arc, chord] };
+    let expected = radius * radius * (angle - angle.sin() * angle.cos());
+    let size = (radius - x).hypot(2.0 * half);
+    assert!(size < radius);
+    let tolerance = (size * 1e-7).max(1e-9) * 10.0;
+    let signed = loop_.signed_area();
+    let mut work = super::PLANAR_AREA_WORK;
+    let area = certified_loop_area(&[loop_], &[signed], tolerance, &mut work, &|| false)
+        .expect("a simple native circular cap should be measured analytically");
+    assert!((area - expected).abs() < 1e-10, "area = {area}, expected {expected}");
+}
+
+#[test]
+fn finer_circular_outline_refuses_oversized_work_and_open_seam() {
+    use solidcraft_geom::Seg2;
+
+    let expensive = Seg2::Arc { center: Vec2::ZERO, radius: 1.0e5, start: 0.0, sweep: std::f64::consts::TAU };
+    assert_eq!(super::validity_segment_points(&expensive, 1.0e-5), None);
+
+    let arc = Seg2::Arc { center: Vec2::ZERO, radius: 16.0, start: -0.25, sweep: 0.5 };
+    let a = arc.point_at(1.0);
+    let b = arc.point_at(0.0);
+    let chord = Seg2::Line { a, b: Vec2::new(b.x + 1.0e-4, b.y) };
+    let invalid = Loop2 { segs: vec![arc, chord] };
+    let mut points = 0;
+    assert!(super::validity_polyline(&invalid, 8.0e-6, &mut points, &|| false).is_none());
+    assert_eq!(points, 0, "open-seam refusal must precede outline allocation");
+}
