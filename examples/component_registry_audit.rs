@@ -98,7 +98,10 @@ fn check_input(input: &InputSpec, id: &str, findings: &mut Findings) {
         findings.error(format!("{id}: empty input key or label"));
     }
     if input.key.trim() != input.key {
-        findings.error(format!("{id}: whitespace around input key {:?}", input.key));
+        findings.error(format!(
+            "{id}: whitespace around input key {:?}",
+            input.key
+        ));
     }
     if let Some(default) = input.default {
         if !input.kind.accepts(DataType::Number)
@@ -135,6 +138,13 @@ fn registry_rows(
         }
         if spec.keywords.trim().is_empty() {
             findings.warn(format!("{id}: missing search keywords"));
+        }
+        let description = spec.description.trim();
+        if description == spec.label.trim()
+            || description.chars().count() < 6
+            || matches!(description, "TODO" | "TBD" | "未記入")
+        {
+            findings.warn(format!("{id}: description needs review"));
         }
         let mut keys = BTreeSet::new();
         let inputs: Vec<_> = spec
@@ -194,7 +204,9 @@ fn registry_rows(
         if let Some(target) = replacement
             && !registry.get(target).is_some_and(|k| library.contains(k))
         {
-            findings.error(format!("{id}: replacement is not a visible registered kind: {target}"));
+            findings.error(format!(
+                "{id}: replacement is not a visible registered kind: {target}"
+            ));
         }
         if let Some(aliases) = lock.input_aliases.get(id) {
             for (alias, canonical) in aliases {
@@ -327,7 +339,9 @@ fn curated_rows<'a>(
             || row["version_family"] != family
             || !names.insert((category, name))
         {
-            findings.error(format!("{family}: invalid or duplicate catalog row {category}/{name}"));
+            findings.error(format!(
+                "{family}: invalid or duplicate catalog row {category}/{name}"
+            ));
         }
         let id = mapped_id(row, "nodes_id", registry, findings);
         let status = row["status"].as_str().unwrap_or_default();
@@ -388,7 +402,7 @@ fn gh2_review(
             .entry((category, name))
             .or_default()
             .push(id.to_ascii_lowercase());
-        mapped_id(entry, "nodes_node_id", registry, findings);
+        let _ = mapped_id(entry, "nodes_node_id", registry, findings);
     }
     let build = &official["source"]["rhino_gh2_version"];
     let mut review = Vec::new();
@@ -435,6 +449,7 @@ fn gh2_review(
             "catalog_nodes_id": row["nodes_id"],
             "catalog_status": row["status"],
             "match_basis": basis,
+            "official_nodes_ids": ids.iter().map(|id| &by_id[id]["nodes_node_id"]).collect::<Vec<_>>(),
             "public_id_candidates": ids,
         }));
     }
@@ -454,6 +469,7 @@ fn gh2_review(
     Ok(json!({
         "source": official["source"],
         "official_index_count": entries.len(),
+        "official_entries_with_direct_nodes_id": entries.iter().filter(|entry| entry["nodes_node_id"].is_string()).count(),
         "curated_count": curated.len(),
         "unique_curated_review_matches": referenced.len(),
         "without_unique_curated_review_count": without_review.len(),
@@ -485,7 +501,9 @@ fn build_report(revision: Option<&str>) -> Result<Value, String> {
     for kind in NodeKind::all().iter().copied().chain([NodeKind::Cluster]) {
         let id = node_id(kind);
         if decode_id(&id) != Some(kind) || registry.insert(id.clone(), kind).is_some() {
-            findings.error(format!("duplicate or non-round-tripping persisted ID: {id}"));
+            findings.error(format!(
+                "duplicate or non-round-tripping persisted ID: {id}"
+            ));
         }
     }
     let registered: BTreeSet<_> = registry.keys().cloned().collect();
@@ -542,6 +560,11 @@ fn build_report(revision: Option<&str>) -> Result<Value, String> {
         .chain(&gh2)
         .filter_map(|row| row["nodes_id"].as_str())
         .chain(ghx.values().map(String::as_str))
+        .chain(
+            array(&official, "entries")?
+                .iter()
+                .filter_map(|row| row["nodes_node_id"].as_str()),
+        )
         .collect();
     let no_reference: Vec<_> = registered
         .iter()
@@ -629,10 +652,16 @@ mod tests {
     #[test]
     fn all_compiled_registry_contracts_and_reference_links() {
         let report = build_report(None).unwrap();
-        assert_eq!(report["errors"], json!([]), "{report}");
-        assert_eq!(report["counts"]["registered"], report["counts"]["enum_declared"]);
+        assert_eq!(report["errors"], json!([]));
+        assert_eq!(
+            report["counts"]["registered"],
+            report["counts"]["enum_declared"]
+        );
         assert_eq!(report["missing_locked_ids"], json!([]));
-        assert_eq!(report["verification"], "NOT_INFERRED; registry and catalog evidence are not GH runtime equivalence");
+        assert_eq!(
+            report["verification"],
+            "NOT_INFERRED; registry and catalog evidence are not GH runtime equivalence"
+        );
         assert_eq!(report, build_report(None).unwrap());
     }
 
@@ -662,6 +691,26 @@ mod tests {
     }
 
     #[test]
+    fn catalog_rejects_duplicate_and_unregistered_mappings() {
+        let registry = BTreeMap::from([("add".to_owned(), NodeKind::Add)]);
+        let first = json!({
+            "name": "Addition",
+            "category": "Maths",
+            "version_family": "GH1",
+            "nodes_id": "add",
+            "status": "IMPLEMENTED",
+            "component_guid": "a0d62394-a118-422d-abb3-6af115c75b25",
+        });
+        let mut invalid = first.clone();
+        invalid["nodes_id"] = json!("not_registered");
+        invalid["component_guid"] = json!("A0D62394-A118-422D-ABB3-6AF115C75B25");
+        let rows = [first, invalid];
+        let mut findings = Findings::default();
+        curated_rows(&rows, "GH1", &registry, &mut findings);
+        assert_eq!(findings.errors.len(), 3);
+    }
+
+    #[test]
     fn gh2_guid_and_public_id_are_distinct_formats() {
         assert!(guid("00000000-8471-4f10-bc34-1ae10041e8b4"));
         assert!(!guid("0000000084714f10bc341ae10041e8b4"));
@@ -682,7 +731,13 @@ mod tests {
         assert_eq!(alias["library_replacement"], "tpms_lattice");
         let point = rows.iter().find(|row| row["nodes_id"] == "point").unwrap();
         assert_eq!(point["outputs"].as_array().unwrap().len(), 4);
-        assert_eq!(report["ghx_candidates"]["a0d62394-a118-422d-abb3-6af115c75b25"], "add");
-        assert_eq!(report["ghx_candidates"]["d18db32b-7099-4eea-85c4-8ba675ee8ec3"], "add");
+        assert_eq!(
+            report["ghx_candidates"]["a0d62394-a118-422d-abb3-6af115c75b25"],
+            "add"
+        );
+        assert_eq!(
+            report["ghx_candidates"]["d18db32b-7099-4eea-85c4-8ba675ee8ec3"],
+            "add"
+        );
     }
 }
