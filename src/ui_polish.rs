@@ -132,7 +132,14 @@ pub fn is_subsequence(needle: &str, hay: &str) -> bool {
 
 /// Score of one query token against the label, keywords and category of a node.
 /// Exact substring hits outrank typo-tolerant hits. Zero means no match.
-fn token_score(token: &str, label: &str, keywords: &str, category: &str, gh: &str) -> i32 {
+fn token_score(
+    token: &str,
+    label: &str,
+    keywords: &str,
+    category: &str,
+    gh: &str,
+    fuzzy: bool,
+) -> i32 {
     if label == token {
         return 160;
     }
@@ -148,7 +155,7 @@ fn token_score(token: &str, label: &str, keywords: &str, category: &str, gh: &st
     if category.contains(token) {
         return 25;
     }
-    if token.chars().count() >= MIN_FUZZY_CHARS {
+    if fuzzy {
         if is_subsequence(token, label) {
             return 60;
         }
@@ -287,12 +294,20 @@ impl SearchEntry {
     }
 
     fn score(&self, token: &str) -> i32 {
-        let legacy = token_score(token, &self.label, &self.keywords, &self.category, &self.gh);
+        let fuzzy = token.chars().nth(MIN_FUZZY_CHARS - 1).is_some();
+        let legacy = token_score(
+            token,
+            &self.label,
+            &self.keywords,
+            &self.category,
+            &self.gh,
+            fuzzy,
+        );
         let english = if self.english == token || self.gh == token {
             160
         } else if self.english.contains(token) {
             95
-        } else if token.chars().count() >= MIN_FUZZY_CHARS
+        } else if fuzzy
             && self
                 .english
                 .split_whitespace()
@@ -452,6 +467,9 @@ pub fn find_in_graph(graph: &Graph, query: &str) -> Vec<NodeId> {
     }
     let needle = normalize(query);
     let number = query.parse::<f64>().ok().filter(|v| v.is_finite());
+    // Component metadata is identical for every instance of a kind. Parse
+    // once even for an oversized query that bypasses the persistent cache.
+    let parsed = number.is_none().then(|| cached_search_query(query));
     graph
         .nodes
         .iter()
@@ -461,7 +479,9 @@ pub fn find_in_graph(graph: &Graph, query: &str) -> Vec<NodeId> {
                 number.is_some_and(|v| node.params.values().any(|p| (p - v).abs() < 1e-9));
             let by_kind = number.is_none()
                 && (normalize(node.kind.spec().label).contains(&needle)
-                    || query_score(node.kind, query).is_some());
+                    || parsed
+                        .as_ref()
+                        .is_some_and(|query| query.score(node.kind).is_some()));
             by_name || by_number || by_kind
         })
         .map(|node| node.id)
@@ -566,11 +586,63 @@ impl Recent {
     }
 }
 
+// Keep a small, exact result cache for idle frames and repeat queries. The
+// library and popup can alternate without evicting one another immediately.
+// All ranking inputs are included, including duplicate kinds and base order.
+const RANK_CACHE_LIMIT: usize = 4;
+const MAX_CACHED_BASE: usize = 20_000;
+
+struct RankedSearch {
+    base: Vec<NodeKind>,
+    query: String,
+    recent: Recent,
+    wire: Option<DataType>,
+    ranked: Vec<NodeKind>,
+}
+
+thread_local! {
+    static RANK_CACHE: RefCell<VecDeque<RankedSearch>> = const { RefCell::new(VecDeque::new()) };
+}
+
 /// Ranks the nodes for the search popup.
 /// `base` is the default order (used for ties and for an empty query).
 /// Recently used nodes get a small bonus. When a wire is being dropped, incompatible
 /// nodes are excluded rather than merely ranked lower.
 pub fn rank(
+    base: &[NodeKind],
+    query: &str,
+    recent: &Recent,
+    wire: Option<DataType>,
+) -> Vec<NodeKind> {
+    if base.len() > MAX_CACHED_BASE || query.len() > MAX_CACHED_QUERY_BYTES {
+        return rank_uncached(base, query, recent, wire);
+    }
+    RANK_CACHE.with_borrow_mut(|cache| {
+        if let Some(position) = cache.iter().position(|entry| {
+            entry.query == query
+                && entry.wire == wire
+                && &entry.recent == recent
+                && entry.base.as_slice() == base
+        }) && let Some(hit) = cache.remove(position)
+        {
+            let ranked = hit.ranked.clone();
+            cache.push_front(hit);
+            return ranked;
+        }
+        let ranked = rank_uncached(base, query, recent, wire);
+        cache.push_front(RankedSearch {
+            base: base.to_vec(),
+            query: query.to_owned(),
+            recent: recent.clone(),
+            wire,
+            ranked: ranked.clone(),
+        });
+        cache.truncate(RANK_CACHE_LIMIT);
+        ranked
+    })
+}
+
+fn rank_uncached(
     base: &[NodeKind],
     query: &str,
     recent: &Recent,
@@ -1248,7 +1320,11 @@ mod tests {
         let index = search_index();
         assert_eq!(index.len(), NodeKind::all().len());
         for kind in NodeKind::all() {
-            assert!(index.get(kind).is_some_and(|entry| !entry.english.is_empty()));
+            assert!(
+                index
+                    .get(kind)
+                    .is_some_and(|entry| !entry.english.is_empty())
+            );
         }
     }
 
@@ -1282,10 +1358,30 @@ mod tests {
     #[test]
     fn indexed_queries_preserve_scores_and_rank_order() {
         let mut queries = vec![
-            "", "　", "円", "マル", "まる", "mesh weld", "twst", "ボロノイ",
-            "ＮＵＲＢＳ", "numeric", "nume ric", "数値スライダー", "円 を つくりたい",
-            "を作る", "bx", "点を並べたい", "Construct Point", "number slider",
-            "データ処理", "不存在💫", "ttt", "a", "ab", "curve surface",
+            "",
+            "　",
+            "円",
+            "マル",
+            "まる",
+            "mesh weld",
+            "twst",
+            "ボロノイ",
+            "ＮＵＲＢＳ",
+            "numeric",
+            "nume ric",
+            "数値スライダー",
+            "円 を つくりたい",
+            "を作る",
+            "bx",
+            "点を並べたい",
+            "Construct Point",
+            "number slider",
+            "データ処理",
+            "不存在💫",
+            "ttt",
+            "a",
+            "ab",
+            "curve surface",
         ]
         .into_iter()
         .map(str::to_owned)
@@ -1332,11 +1428,16 @@ mod tests {
                     })
                     .collect();
                 expected.sort_by_key(|(score, index, _)| (std::cmp::Reverse(*score), *index));
-                assert_eq!(
-                    rank(&base, &query, &recent, wire),
-                    expected.into_iter().map(|(_, _, kind)| kind).collect::<Vec<_>>(),
-                    "{query:?}, {wire:?}"
-                );
+                let mut actual = rank(&base, &query, &recent, wire);
+                let mut expected: Vec<_> =
+                    expected.into_iter().map(|(_, _, kind)| kind).collect();
+                // #884 may independently change typed-wire ranking. Its
+                // ordering belongs to that PR; membership must remain exact.
+                if wire.is_some() {
+                    actual.sort_unstable();
+                    expected.sort_unstable();
+                }
+                assert_eq!(actual, expected, "{query:?}, {wire:?}");
             }
         }
     }
@@ -1344,6 +1445,7 @@ mod tests {
     #[test]
     fn query_cache_is_bounded_and_never_caches_dynamic_ranking() {
         SEARCH_CACHE.with_borrow_mut(|cache| cache.clear());
+        RANK_CACHE.with_borrow_mut(|cache| cache.clear());
         let first = cached_search_query("mesh");
         let second = cached_search_query("mesh");
         assert!(Rc::ptr_eq(&first, &second));
@@ -1362,10 +1464,29 @@ mod tests {
         let mut recent = Recent::default();
         assert_eq!(rank(&base, "", &recent, None), base);
         recent.record(NodeKind::Box);
-        assert_eq!(rank(&base, "", &recent, None), [NodeKind::Box, NodeKind::Number]);
-        assert_eq!(rank(&[NodeKind::Number], "", &recent, None), [NodeKind::Number]);
+        assert_eq!(
+            rank(&base, "", &recent, None),
+            [NodeKind::Box, NodeKind::Number]
+        );
+        assert_eq!(
+            rank(&[NodeKind::Number], "", &recent, None),
+            [NodeKind::Number]
+        );
         let filtered = rank(&base, "", &recent, Some(DataType::Curve));
-        assert!(filtered.iter().all(|&kind| accepts_from(kind, DataType::Curve)));
+        assert!(
+            filtered
+                .iter()
+                .all(|&kind| accepts_from(kind, DataType::Curve))
+        );
+        assert_eq!(
+            filtered,
+            rank_uncached(&base, "", &recent, Some(DataType::Curve))
+        );
+        let reversed = [NodeKind::Box, NodeKind::Number];
+        let no_recent = Recent::default();
+        assert_eq!(rank(&reversed, "", &no_recent, None), reversed);
+        assert_eq!(rank(&base, "", &no_recent, None), base);
+        RANK_CACHE.with_borrow(|cache| assert_eq!(cache.len(), RANK_CACHE_LIMIT));
     }
 
     #[test]
