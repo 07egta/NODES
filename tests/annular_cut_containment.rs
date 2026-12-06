@@ -15,15 +15,30 @@ fn annular_project(x: f64, angle: f64, delta: f64) -> Project {
     let d = 0.25 + delta;
     let stock = if x == 0. { 0 } else { 4 };
     let nodes = [
-        node(0, "exact_cylinder", json!({"radius":10.,"height":12.}), json!({})),
-        node(1, "exact_cylinder", json!({"radius":9.75,"height":16.}), json!({})),
+        node(
+            0,
+            "exact_cylinder",
+            json!({"radius":10.,"height":12.}),
+            json!({}),
+        ),
+        node(
+            1,
+            "exact_cylinder",
+            json!({"radius":9.75,"height":16.}),
+            json!({}),
+        ),
         node(
             2,
             "exact_move",
             json!({"x":x+d*angle.cos(),"y":d*angle.sin(),"z":-2.}),
             json!({"brep":1}),
         ),
-        node(3, "exact_difference", json!({}), json!({"brep":stock,"other":2})),
+        node(
+            3,
+            "exact_difference",
+            json!({}),
+            json!({"brep":stock,"other":2}),
+        ),
         node(4, "exact_move", json!({"x":x}), json!({"brep":0})),
         node(5, "exact_brep_vertices", json!({}), json!({"brep":3})),
         node(6, "exact_volume", json!({}), json!({"brep":3})),
@@ -41,8 +56,14 @@ fn observation(project: &Project, x: f64) -> Result<(usize, Vec<[f64; 3]>, f64),
     let Some(Value::Brep(body)) = cut.branches.values().flatten().next() else {
         return Err("expected one native B-rep".to_owned());
     };
-    assert!(body.is_closed(), "successful result must have a closed display mesh");
-    assert!(body.native_is_closed(), "successful result must have closed native shells");
+    assert!(
+        body.is_closed(),
+        "successful result must have a closed display mesh"
+    );
+    assert!(
+        body.native_is_closed(),
+        "successful result must have closed native shells"
+    );
     let verts = result.outputs[&5].as_ref().map_err(Clone::clone)?;
     let mut points = Vec::new();
     let max_radius_sq = (10. + 2_f64.powi(-30)).powi(2);
@@ -54,18 +75,31 @@ fn observation(project: &Project, x: f64) -> Result<(usize, Vec<[f64; 3]>, f64),
         assert!(q <= max_radius_sq, "outside stock: {p:?}, r²={q}");
         points.push(*p);
     }
-    assert!(!points.is_empty(), "an unspecified empty Cut is not success here");
+    assert!(
+        !points.is_empty(),
+        "an unspecified empty Cut is not success here"
+    );
     points.sort_by(|a, b| {
         a[0].total_cmp(&b[0])
             .then_with(|| a[1].total_cmp(&b[1]))
             .then_with(|| a[2].total_cmp(&b[2]))
     });
     let measure = result.outputs[&6].as_ref().map_err(Clone::clone)?;
-    let volume = measure.branches.values().flatten().next().unwrap().number().unwrap();
+    let volume = measure
+        .branches
+        .values()
+        .flatten()
+        .next()
+        .unwrap()
+        .number()
+        .unwrap();
     // In this weak-penetration geometry the deviation from full containment
     // is tiny. This is a coarse material guard, not tolerance certification.
     let near_contained = std::f64::consts::PI * (100. - 9.75_f64.powi(2)) * 12.;
-    assert!((volume - near_contained).abs() < 2., "material guard: {volume} mm³");
+    assert!(
+        (volume - near_contained).abs() < 2.,
+        "material guard: {volume} mm³"
+    );
     Ok((body.face_count(), points, volume))
 }
 
