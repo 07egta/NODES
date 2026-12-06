@@ -263,7 +263,7 @@ impl DocumentSettings {
     }
 
     /// Convert canonical geometry to the document's current display unit.
-    pub fn from_model_length(self, value_mm: f64) -> Result<f64> {
+    pub fn model_length_in_document(self, value_mm: f64) -> Result<f64> {
         stable_conversion(value_mm, Unit::Mm, self.length_unit.unit())
     }
 
@@ -282,16 +282,47 @@ impl DocumentSettings {
         ])
     }
 
-    pub fn from_model_point(self, point_mm: [f64; 3]) -> Result<[f64; 3]> {
+    pub fn model_point_in_document(self, point_mm: [f64; 3]) -> Result<[f64; 3]> {
         Ok([
-            self.from_model_length(point_mm[0])?,
-            self.from_model_length(point_mm[1])?,
-            self.from_model_length(point_mm[2])?,
+            self.model_length_in_document(point_mm[0])?,
+            self.model_length_in_document(point_mm[1])?,
+            self.model_length_in_document(point_mm[2])?,
         ])
     }
 
+    /// Convert an axis-aligned input box transactionally. Even when each
+    /// endpoint individually round-trips, rounding can collapse or distort
+    /// their separation. Reject that case using the local length policy.
+    pub fn to_model_bounds(
+        self,
+        min: [f64; 3],
+        max: [f64; 3],
+    ) -> Result<([f64; 3], [f64; 3])> {
+        if (0..3).any(|axis| {
+            !min[axis].is_finite() || !max[axis].is_finite() || min[axis] > max[axis]
+        }) {
+            return Err(PrecisionError::InvalidBounds);
+        }
+        let lo = self.to_model_point(min)?;
+        let hi = self.to_model_point(max)?;
+        for axis in 0..3 {
+            let span = max[axis] - min[axis];
+            let observed = hi[axis] - lo[axis];
+            if !span.is_finite() || !observed.is_finite() {
+                return Err(PrecisionError::Overflow);
+            }
+            let expected = self.to_model_length(span)?;
+            if (expected > 0.0 && observed <= 0.0)
+                || (observed - expected).abs() > self.effective_tolerance_mm(expected)?
+            {
+                return Err(PrecisionError::PrecisionLoss);
+            }
+        }
+        Ok((lo, hi))
+    }
+
     pub fn absolute_in_document_unit(self) -> Result<f64> {
-        self.from_model_length(self.absolute_mm)
+        self.model_length_in_document(self.absolute_mm)
     }
 
     pub fn angle_in(self, unit: Unit) -> Result<f64> {
@@ -310,7 +341,7 @@ impl DocumentSettings {
 
     /// Pure presentation: do not store or feed the rounded text to the kernel.
     pub fn format_length(self, value_mm: f64) -> Result<String> {
-        let value = self.from_model_length(value_mm)?;
+        let value = self.model_length_in_document(value_mm)?;
         let digits = usize::from(self.display_decimals);
         Ok(format!("{value:.digits$} {}", self.length_unit.symbol()))
     }
@@ -377,8 +408,8 @@ impl DocumentSettings {
             max_coordinate_mm,
             effective_tolerance_mm,
             coordinate_spacing_mm,
-            coordinate_spacing_exceeds_tolerance: coordinate_spacing_mm
-                > effective_tolerance_mm,
+            coordinate_spacing_exceeds_tolerance: coordinate_spacing_mm > effective_tolerance_mm,
+            extent_at_or_below_tolerance: extent_mm > 0.0 && extent_mm <= effective_tolerance_mm,
             feature_at_or_below_tolerance: smallest_feature_mm
                 .is_some_and(|v| v <= effective_tolerance_mm),
             feature_at_or_below_coordinate_spacing: smallest_feature_mm
@@ -404,6 +435,8 @@ pub struct ModelAudit {
     /// Worst adjacent binary64 coordinate spacing over the box magnitude.
     pub coordinate_spacing_mm: f64,
     pub coordinate_spacing_exceeds_tolerance: bool,
+    /// A positive entire extent below the tolerance, even without feature metadata.
+    pub extent_at_or_below_tolerance: bool,
     pub feature_at_or_below_tolerance: bool,
     pub feature_at_or_below_coordinate_spacing: bool,
     /// Current bridge limit, not a universal limit of every geometry backend.
@@ -484,7 +517,7 @@ mod tests {
         assert!(audit_conversion(tiny, Unit::Mm, Unit::M).unwrap().loses_precision());
         let settings = DocumentSettings::default().with_length_unit(LengthUnit::M);
         assert_eq!(
-            settings.from_model_length(tiny),
+            settings.model_length_in_document(tiny),
             Err(PrecisionError::PrecisionLoss)
         );
     }
@@ -498,12 +531,21 @@ mod tests {
         assert_eq!(inch.angle_rad(), settings.angle_rad());
         assert_eq!(inch.display_decimals(), 4);
         assert_eq!(inch.length_unit(), LengthUnit::Inch);
-        assert_eq!(inch.to_model_point([1.0, -2.0, 0.0]).unwrap(), [25.4, -50.8, 0.0]);
-        assert_eq!(inch.from_model_point([25.4, -50.8, 0.0]).unwrap(), [1.0, -2.0, 0.0]);
+        assert_eq!(
+            inch.to_model_point([1.0, -2.0, 0.0]).unwrap(),
+            [25.4, -50.8, 0.0]
+        );
+        assert_eq!(
+            inch.model_point_in_document([25.4, -50.8, 0.0]).unwrap(),
+            [1.0, -2.0, 0.0]
+        );
         assert_eq!(inch.format_length(25.4).unwrap(), "1.0000 in");
         assert!((inch.absolute_in_document_unit().unwrap() * 25.4 - 0.01).abs() < 1e-15);
         let json = serde_json::to_string(&inch).unwrap();
-        assert_eq!(serde_json::from_str::<DocumentSettings>(&json).unwrap(), inch);
+        assert_eq!(
+            serde_json::from_str::<DocumentSettings>(&json).unwrap(),
+            inch
+        );
         let mut bad = serde_json::to_value(inch).unwrap();
         bad["absolute_mm"] = serde_json::json!(0.0);
         assert!(serde_json::from_value::<DocumentSettings>(bad).is_err());
@@ -550,7 +592,9 @@ mod tests {
             settings.effective_tolerance_mm(-1.0),
             Err(PrecisionError::InvalidBounds)
         );
-        let near = settings.audit_model([0.0; 3], [1.0, 0.0, 0.0], Some(1e-8)).unwrap();
+        let near = settings
+            .audit_model([0.0; 3], [1.0, 0.0, 0.0], Some(1e-8))
+            .unwrap();
         let far = settings
             .audit_model([1e12, 0.0, 0.0], [1e12 + 1.0, 0.0, 0.0], Some(1e-8))
             .unwrap();
@@ -567,13 +611,19 @@ mod tests {
         assert!(coordinate_spacing(f64::MAX).is_finite());
         let point = settings.audit_model([0.0; 3], [0.0; 3], None).unwrap();
         assert!(!point.feature_at_or_below_tolerance);
+        assert!(!point.extent_at_or_below_tolerance);
         assert_eq!(point.extent_mm, 0.0);
     }
 
     #[test]
     fn bounds_and_display_diagnostics() {
         let settings = DocumentSettings::default().with_length_unit(LengthUnit::M);
-        assert!(settings.audit_model([0.0; 3], [1.0; 3], None).unwrap().display_step_exceeds_tolerance);
+        assert!(
+            settings
+                .audit_model([0.0; 3], [1.0; 3], None)
+                .unwrap()
+                .display_step_exceeds_tolerance
+        );
         assert_eq!(
             settings.audit_model([1.0; 3], [0.0; 3], None),
             Err(PrecisionError::InvalidBounds)
@@ -590,9 +640,57 @@ mod tests {
             settings.audit_model([0.0; 3], [1.0; 3], Some(0.0)),
             Err(PrecisionError::InvalidFeatureSize)
         );
-        let tiny = settings.audit_model([0.0; 3], [1e-9, 0.0, 0.0], Some(1e-9)).unwrap();
+        let tiny = settings
+            .audit_model([0.0; 3], [1e-9, 0.0, 0.0], Some(1e-9))
+            .unwrap();
         assert!(tiny.feature_at_or_below_tolerance);
+        assert!(tiny.extent_at_or_below_tolerance);
         assert!(!tiny.outside_kernel_coordinate_limit);
+    }
+
+    #[test]
+    fn bounds_conversion_rejects_collapsed_or_distorted_separations() {
+        let inch = DocumentSettings::default().with_length_unit(LengthUnit::Inch);
+        assert_eq!(
+            inch.to_model_bounds([-1.0, 0.0, 0.0], [1.0, 2.0, 0.0])
+                .unwrap(),
+            ([-25.4, 0.0, 0.0], [25.4, 50.8, 0.0])
+        );
+        let a = 1e12_f64;
+        let b = a.next_up();
+        assert_eq!(
+            inch.to_model_bounds([a, 0.0, 0.0], [b, 0.0, 0.0]),
+            Err(PrecisionError::PrecisionLoss)
+        );
+        let cm = DocumentSettings::default().with_length_unit(LengthUnit::Cm);
+        assert_eq!(
+            cm.to_model_bounds([a, 0.0, 0.0], [b, 0.0, 0.0]),
+            Err(PrecisionError::PrecisionLoss)
+        );
+        assert_eq!(
+            cm.to_model_bounds([1.0; 3], [0.0; 3]),
+            Err(PrecisionError::InvalidBounds)
+        );
+    }
+
+    #[test]
+    fn legacy_v1_project_stays_in_canonical_units() {
+        use crate::persistence::decode_project;
+
+        let project = decode_project(include_bytes!(
+            "../../examples/reality/12-precision-block.morph"
+        ))
+        .unwrap();
+        let original = serde_json::to_vec(&project).unwrap();
+        let inch = DocumentSettings::default().with_length_unit(LengthUnit::Inch);
+        let label = inch.format_length(25.4).unwrap();
+        assert_eq!(label, "1.000000 in");
+        assert_eq!(serde_json::to_vec(&project).unwrap(), original);
+        let reopened = decode_project(&original).unwrap();
+        assert_eq!(project, reopened);
+        let value = serde_json::to_value(&reopened).unwrap();
+        assert!(value.get("length_unit").is_none());
+        assert_eq!(DocumentSettings::default().length_unit(), LengthUnit::Mm);
     }
 
     #[test]
@@ -608,8 +706,16 @@ mod tests {
         assert_eq!(audit.different_from_document, 2);
         assert!(audit.mixed_known_units);
         assert!(!settings.audit_input_units(&[Some(LengthUnit::M); 2]).mixed_known_units);
-        assert_eq!(settings.input_length_mm(2.0, Some(LengthUnit::Inch)).unwrap(), 50.8);
-        assert_eq!(settings.input_length_mm(2.0, None), Err(PrecisionError::MissingSourceUnit));
+        assert_eq!(
+            settings
+                .input_length_mm(2.0, Some(LengthUnit::Inch))
+                .unwrap(),
+            50.8
+        );
+        assert_eq!(
+            settings.input_length_mm(2.0, None),
+            Err(PrecisionError::MissingSourceUnit)
+        );
         assert_eq!(settings.to_model_length(2.0).unwrap(), 20.0);
         assert_eq!(
             super::super::parse_numeric_input("2cm", Unit::Mm).unwrap(),
