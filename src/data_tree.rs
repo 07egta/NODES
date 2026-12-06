@@ -427,9 +427,12 @@ fn reparameterize_curves(tree: &Tree) -> Result<Tree, String> {
                                     at_item("再パラメータ化後の表示を安全に更新できる上限を超えました。".into())
                                 })?;
                                 next.closed = normalized.closed().map_err(at_item)?;
-                                next.points = normalized.preview(segments, &|| false).map_err(at_item)?;
+                                next.points =
+                                    normalized.preview(segments, &|| false).map_err(at_item)?;
                                 if next.points.len() < 2 {
-                                    return Err(at_item("再パラメータ化後の表示点が不足しています。".into()));
+                                    return Err(at_item(
+                                        "再パラメータ化後の表示点が不足しています。".into(),
+                                    ));
                                 }
                             }
                             next.geometry = Some(normalized);
