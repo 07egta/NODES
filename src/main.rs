@@ -129,6 +129,17 @@ fn main() -> eframe::Result<()> {
         }
         return port_inspector::launch(Path::new(&args[1]), icon());
     }
+    if command == Some("--reset-settings") {
+        if args.len() != 1 {
+            startup::fail("Usage: NODES --reset-settings");
+        }
+        match startup::reset_settings() {
+            Ok(Some(backup)) => eprintln!("Settings backup: {}", backup.display()),
+            Ok(None) => eprintln!("No settings file to reset."),
+            Err(error) => startup::fail(&format!("Settings reset failed: {error}")),
+        }
+        return Ok(());
+    }
     if command == Some("--startup-check") {
         if args.len() != 2 {
             startup::fail("Usage: --startup-check NEW_REPORT_DIRECTORY");
