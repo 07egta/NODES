@@ -9,6 +9,7 @@
 
 mod brep;
 pub(crate) mod geom;
+mod numeric_linewrap;
 pub(crate) mod p21;
 mod parallel;
 pub(crate) mod split;
@@ -1275,7 +1276,9 @@ pub fn step_orientation_errors(text: &str) -> std::result::Result<Vec<String>, S
 }
 
 pub fn step_validate(text: &str) -> std::result::Result<usize, String> {
-    let ex = p21::parse(text)?;
+    let watch = crate::watch::current();
+    let cancelled = || watch.as_ref().is_some_and(|w| w.cancelled());
+    let ex = numeric_linewrap::parse(text, &cancelled)?;
     if let Some(d) = ex.duplicates.first() {
         return Err(format!("{} duplicate entity ids (first #{d})", ex.duplicates.len()));
     }
@@ -1425,7 +1428,7 @@ impl StepReading {
         let key = text_key(text);
         let watch = crate::watch::current();
         let cancelled = || watch.as_ref().is_some_and(|w| w.cancelled());
-        let ex = match p21::parse(text) {
+        let ex = match numeric_linewrap::parse(text, &cancelled) {
             Ok(ex) => Arc::new(ex),
             Err(_) if cancelled() => return Err(crate::watch::cancelled_error("STEP import")),
             Err(e) => return Err(KernelError::Invalid(e)),
