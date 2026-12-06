@@ -1001,3 +1001,9 @@
 - 同一ソースの事前CIは Linux 2,090件、Windows 2,086件合格・失敗0件。名前が衝突しても、既存フォルダーは再利用・削除しない回帰テストを確認。
 - [同一ソースの事前Windows版](https://github.com/07egta/NODES/actions/runs/47579197137/artifacts/15960150708) を検証済み。mainの配布物やWindows実機での評価とは区別する。
 - [#847](https://github.com/07egta/NODES/pull/847) と [#849](https://github.com/07egta/NODES/pull/849) は新しいmainで再検証中。まだ未統合。
+
+### 2026-12-06 10:01 JST: 複数面シェルの面番号入力
+
+- [#847](https://github.com/07egta/NODES/pull/847) を `5dd9395` に統合。「複数面シェル」の面番号リストに接続する数値欄を、仮の0〜0範囲で縛らない。厚みは単一入力のまま扱い、面番号に小数を入れた場合は従来どおり拒否。
+- 同一ソースの事前CIは Linux 2,092件・Windows 2,088件合格、失敗0件。面番号0〜5を保存・再読込で確認し、別の721ノードのカタログは不変。[同一ソースの事前Windows版](https://github.com/07egta/NODES/actions/runs/47584639566/artifacts/15962660592)。
+- 新しいmainの配布版は再ビルド中。Windows実機での入力機器・IMEの検証は含まない。
