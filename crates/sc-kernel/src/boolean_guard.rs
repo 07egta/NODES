@@ -185,7 +185,9 @@ fn check_candidate(a: &Body, b: &Body, op: BoolOp, result: Option<&Body>, strict
         }
         let mut covered = vec![false; face_count];
         for &face in &mb.tri_face {
-            let Some(found) = covered.get_mut(face as usize) else { return Ok(()); };
+            let Some(found) = covered.get_mut(face as usize) else {
+                return Ok(());
+            };
             *found = true;
         }
         if covered.contains(&false) {
