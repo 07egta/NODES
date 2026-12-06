@@ -423,8 +423,9 @@ fn rational_surface_isotrim_preserves_degree_weights_and_geometry() {
             let Value::Surface(part) = &cropped[0] else {
                 panic!("expected surface");
             };
-            let ExactSurface::Nurbs { pu, pv, weights, .. } =
-                part.geometry().exact_form().unwrap()
+            let ExactSurface::Nurbs {
+                pu, pv, weights, ..
+            } = part.geometry().exact_form().unwrap()
             else {
                 panic!("expected rational NURBS");
             };
