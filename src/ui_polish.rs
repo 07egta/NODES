@@ -463,13 +463,35 @@ pub fn accepts_from(kind: NodeKind, source: DataType) -> bool {
     kind.spec().inputs.iter().any(|s| s.kind.accepts(source))
 }
 
-/// The first input of `kind` that can take `source`, used when a dropped wire auto-connects.
-pub fn first_compatible_input(kind: NodeKind, source: DataType) -> Option<&'static str> {
-    kind.spec()
+/// Compatible input ports in preferred order. Exact types beat explicit safe
+/// conversions, which beat unconstrained Any. The underlying Graph::connect
+/// remains the authority for validating a connection.
+pub fn compatible_inputs(kind: NodeKind, source: DataType) -> Vec<&'static nodes::model::InputSpec> {
+    let mut ports: Vec<_> = kind
+        .spec()
         .inputs
         .iter()
-        .find(|s| s.kind.accepts(source))
-        .map(|s| s.key)
+        .filter(|input| input.kind.accepts(source))
+        .collect();
+    ports.sort_by_key(|input| std::cmp::Reverse(port_quality(input.kind, source)));
+    ports
+}
+
+fn port_quality(input: DataType, source: DataType) -> i32 {
+    if input == source && input != DataType::Any {
+        3
+    } else if input == DataType::Any || source == DataType::Any {
+        1
+    } else if input.accepts(source) {
+        2
+    } else {
+        0
+    }
+}
+
+/// The most specific compatible input, independent of its declared position.
+pub fn first_compatible_input(kind: NodeKind, source: DataType) -> Option<&'static str> {
+    compatible_inputs(kind, source).first().map(|port| port.key)
 }
 
 /// Nodes added recently, newest first, without duplicates.
@@ -538,6 +560,14 @@ pub fn rank(
                 return None;
             }
             let mut score = query.score(*kind)?.saturating_mul(64);
+            // A type-specific socket outranks generic sockets for the same query.
+            // Do not change search ranking when no wire is being dragged.
+            if let Some(source) = wire {
+                let quality = compatible_inputs(*kind, source)
+                    .first()
+                    .map_or(0, |port| port_quality(port.kind, source));
+                score = score.saturating_add(quality * 128);
+            }
             if let Some(position) = recent.position(*kind) {
                 let freshness = RECENT_LIMIT.saturating_sub(position) as i32;
                 score = score.saturating_add(freshness * RECENT_STEP);
@@ -1456,6 +1486,31 @@ mod tests {
             Some(DataType::Mesh),
         );
         assert_eq!(twists, vec![NodeKind::Twist]);
+    }
+
+    #[test]
+    fn wire_ports_rank_exact_before_generic_and_preserve_declared_ties() {
+        for source in [
+            DataType::Number, DataType::Point, DataType::Curve,
+            DataType::Mesh, DataType::Geometry, DataType::Any,
+        ] {
+            for kind in NodeKind::library() {
+                let ports = compatible_inputs(kind, source);
+                assert!(ports.iter().all(|port| port.kind.accepts(source)));
+                assert!(ports.windows(2).all(|pair|
+                    port_quality(pair[0].kind, source) >= port_quality(pair[1].kind, source)
+                ));
+                assert_eq!(first_compatible_input(kind, source),
+                    ports.first().map(|port| port.key));
+            }
+        }
+    }
+
+    #[test]
+    fn wire_ranking_prioritizes_typed_ports_over_generic_for_equal_search() {
+        let base = [NodeKind::Add, NodeKind::Reroute];
+        let ranked = rank(&base, "", &Recent::default(), Some(DataType::Number));
+        assert_eq!(ranked.first(), Some(&NodeKind::Add));
     }
 
     #[test]
