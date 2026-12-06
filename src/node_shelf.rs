@@ -1440,14 +1440,7 @@ mod tests {
         let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
         // A normal category click still does not implicitly connect Number to Move.
         assert!(!first_input_accepts(NodeKind::Move, DataType::Number));
-        let picks = suggestions(
-            Some(DataType::Number),
-            &[NodeKind::Move],
-            &[],
-            &[],
-            None,
-            1,
-        );
+        let picks = suggestions(Some(DataType::Number), &[NodeKind::Move], &[], &[], None, 1);
         assert_eq!(picks, [NodeKind::Move]);
         let target = add_suggested(&mut graph, source, picks[0]).unwrap();
         let inputs = &graph.node(target).unwrap().inputs;
