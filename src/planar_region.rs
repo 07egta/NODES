@@ -109,6 +109,20 @@ pub struct Region {
     boundary: BoundaryReport,
 }
 
+/// Hierarchy entry indexed in the same order as Region::contours().
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContourInfo {
+    pub parent: Option<usize>,
+    pub depth: usize,
+    pub twice_signed_grid_area: i128,
+}
+
+impl ContourInfo {
+    pub fn is_hole(self) -> bool {
+        !self.depth.is_multiple_of(2)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanarMesh {
     pub vertices: Vec<Point2>,
@@ -271,6 +285,38 @@ impl Region {
             .iter()
             .map(|r| r.iter().map(|&p| self.grid.unsnap(p)).collect())
             .collect()
+    }
+
+    /// Exact containment hierarchy for the audited contours. A parent is the
+    /// smallest containing ring; even depth is material, odd depth is a hole.
+    /// Point tangencies do not change nesting.
+    pub fn contour_info(&self, cancel: &dyn Fn() -> bool) -> Result<Vec<ContourInfo>, String> {
+        check_cancel(cancel)?;
+        let areas: Vec<_> = self.rings.iter().map(|r| ring_area2(r)).collect();
+        let mut info = Vec::with_capacity(self.rings.len());
+        for (i, ring) in self.rings.iter().enumerate() {
+            check_cancel(cancel)?;
+            let a = ring[0].map(i128::from);
+            let b = ring[1].map(i128::from);
+            let midpoint = [a[0] + b[0], a[1] + b[1]];
+            let mut containers = Vec::new();
+            for (j, other) in self.rings.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                match winding_scaled(other, midpoint, 2) {
+                    Some(0) => {}
+                    Some(_) => containers.push(j),
+                    None => return Err("輪郭の包含階層が不正です。".into()),
+                }
+            }
+            info.push(ContourInfo {
+                parent: containers.iter().copied().min_by_key(|&j| areas[j].abs()),
+                depth: containers.len(),
+                twice_signed_grid_area: areas[i],
+            });
+        }
+        Ok(info)
     }
 
     /// Exact twice-signed material area in integer grid units squared.
@@ -462,7 +508,7 @@ fn area2(rings: &[Ring]) -> i128 {
 }
 
 fn between(a: i64, b: i64, p: i64) -> bool {
-    a.min(b) <= p && p <= a.max(b)
+    (a.min(b)..=a.max(b)).contains(&p)
 }
 
 fn on_segment(a: IPoint, b: IPoint, p: IPoint) -> bool {
