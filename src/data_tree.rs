@@ -908,13 +908,21 @@ mod reparameterize_tests {
     #[test]
     fn reparameterize_preserves_precise_trimmed_profile_in_both_directions() {
         let points = vec![
-            [-5., -5., 0.], [0., 0., 0.], [2., 0., 0.], [2., 2., 0.],
-            [0., 2., 0.], [0., 0., 0.], [-5., 0., 0.],
+            [-5., -5., 0.],
+            [0., 0., 0.],
+            [2., 0., 0.],
+            [2., 2., 0.],
+            [0., 2., 0.],
+            [0., 0., 0.],
+            [-5., 0., 0.],
         ];
         let native = NurbsCurve::new(
-            1, points.clone(), vec![1.; 7],
+            1,
+            points.clone(),
+            vec![1.; 7],
             vec![0., 0., 0.25, 0.375, 0.5, 0.625, 0.75, 1., 1.],
-        ).unwrap();
+        )
+        .unwrap();
         for (old, expected) in [([0.25, 0.75], [0., 1.]), ([0.75, 0.25], [1., 0.])] {
             let input = Tree::single(Value::Curve(Arc::new(Curve {
                 points: points[1..6].to_vec(),
@@ -939,8 +947,12 @@ mod reparameterize_tests {
         let a = 2_f64.powi(52);
         let b = a + 1.;
         let basis = NurbsCurve::new(
-            1, vec![[10., 0., 0.], [11., 0., 0.]], vec![1.; 2], vec![a, a, b, b],
-        ).unwrap();
+            1,
+            vec![[10., 0., 0.], [11., 0., 0.]],
+            vec![1.; 2],
+            vec![a, a, b, b],
+        )
+        .unwrap();
         let input = Tree::single(curve_value(Some(CurveGeometry::nurbs(basis))));
         let out = apply_transform(&input, PortTransform::Reparameterize).unwrap();
         let mut graph = Graph::default();
@@ -962,10 +974,17 @@ mod reparameterize_tests {
     fn reparameterize_rejects_loss_of_a_distinct_native_knot() {
         let basis = NurbsCurve::new(
             2,
-            vec![[0.,0.,0.], [1.,0.,0.], [2.,1.,0.], [3.,1.,0.], [4.,0.,0.]],
+            vec![
+                [0., 0., 0.],
+                [1., 0., 0.],
+                [2., 1., 0.],
+                [3., 1., 0.],
+                [4., 0., 0.],
+            ],
             vec![1.; 5],
             vec![-1., -1., -1., 0., 2_f64.powi(-55), 1., 1., 1.],
-        ).unwrap();
+        )
+        .unwrap();
         let input = Tree::single(curve_value(Some(CurveGeometry::nurbs(basis))));
         let before = input.clone();
         let error = apply_transform(&input, PortTransform::Reparameterize).unwrap_err();

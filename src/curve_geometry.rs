@@ -1037,7 +1037,10 @@ impl CurveGeometry {
         let old = n.knots();
         // de Boor can subtract outer knots, not just the active basis limits.
         let span_is_finite = |knots: &[f64]| {
-            knots.first().zip(knots.last()).is_some_and(|(&a, &b)| (b - a).is_finite())
+            knots
+                .first()
+                .zip(knots.last())
+                .is_some_and(|(&a, &b)| (b - a).is_finite())
         };
         if !span_is_finite(old) {
             return Err(REFUSED.into());
@@ -1078,11 +1081,19 @@ impl CurveGeometry {
         }
         // Exact knot coordinates are not enough if the existing derivative
         // evaluator would overflow while building its control polygons.
-        let bad_first = (0..rebuilt.h.len() - 1)
-            .any(|i| rebuilt.first_control(i).iter().any(|value| !value.is_finite()));
+        let bad_first = (0..rebuilt.h.len() - 1).any(|i| {
+            rebuilt
+                .first_control(i)
+                .iter()
+                .any(|value| !value.is_finite())
+        });
         let bad_second = rebuilt.degree() >= 2
-            && (0..rebuilt.h.len() - 2)
-                .any(|i| rebuilt.second_control(i).iter().any(|value| !value.is_finite()));
+            && (0..rebuilt.h.len() - 2).any(|i| {
+                rebuilt
+                    .second_control(i)
+                    .iter()
+                    .any(|value| !value.is_finite())
+            });
         if bad_first || bad_second {
             return Err(REFUSED.into());
         }
