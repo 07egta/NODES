@@ -293,6 +293,25 @@ cargo test --all-targets --locked
 | typenum | 1.20.1 | MIT OR Apache-2.0 |
 | vec_map | 0.8.2 | MIT/Apache-2.0 |
 | wide | 0.7.33 | Zlib OR Apache-2.0 OR MIT |
+
+## 一時同梱 cadmpeg-codec-rhino 0.6.12（Rhino 9 互換、確認日 2026-12-06 UTC）
+
+Rhino 9 (archive 90) の既知の空 V9 テーブルと、平面 NURBS B-rep の trim ISO 値を扱うため、公開 `cadmpeg-codec-rhino 0.6.12` に検証済みの4ファイルパッチだけを当てて `vendor/cadmpeg-codec-rhino` に一時同梱する。上流リポジトリへの変更、公開投稿、crates.io への再公開、バージョン更新は行わない。`cadmpeg-core` / `cadmpeg-ir` / `cadmpeg-container` は引き続き `=0.6.12` の公開版を使う。
+
+- 名前 / バージョン / ライセンス: `cadmpeg-codec-rhino` / `0.6.12` / `Apache-2.0`
+- 公開パッケージの VCS commit: `9d7592c64b11bd8dcdac7794087f050506619b75`（path: `crates/cadmpeg-codec-rhino`）
+- 公開 Cargo.toml SHA-256: `5773a14b348620078dffc904534ad2144051c89d7f9803266958665323cb31e2`
+- 変更前の registry checksum: `dc9f134b98b6cb4aa9b32237596d4db9ad657c1b81c05265841447b4d164ba83`
+- 接続: workspace `[patch.crates-io]` の `cadmpeg-codec-rhino = { path = "vendor/cadmpeg-codec-rhino" }`
+- 変更ファイル: `src/container.rs`, `src/writer.rs`, `src/writer/model.rs`, `src/writer/tests/planar.rs` の4件のみ
+- 出典・内容ハッシュ・解除条件: [RHINO9_CODEC_VENDOR.md](development/RHINO9_CODEC_VENDOR.md)、[vendor/README.md](../vendor/README.md)
+
+公開 crate には LICENSE 本文が含まれないため、公開パッケージの VCS commit にある公式 Apache-2.0 本文を `licenses/crates/cadmpeg-codec-rhino-0.6.12/LICENSE` に保存した。URL、Git blob、SHA-256、registry checksum は同ディレクトリの `SOURCE.txt` に記録する。
+
+**依存監査上の制約**: path 同梱により Cargo.lock の `cadmpeg-codec-rhino` から registry source / checksum が消える。`scripts/audit_dependencies.py` は checked-in license text を name + version + registry checksum で照合するため、この path パッケージには LICENSE 本文を checksum で紐付けられず、`no_checksum_attributed_checked_in_license_text` を review reason として記録する。監査は失敗しない。過去の Rhai 回収 ledger (`licenses/additional-dependency-audit.json`) の scope は書き換えず、元 checksum と上流 commit を `SOURCE.txt` / この文書に保持する。監査スクリプトの仕様はこの変更で変えない。
+
+解除条件: 上流公開版が archive 90 の空 V9 テーブルと trim ISO の両方を取り込んだら、`[patch.crates-io]` と `vendor/cadmpeg-codec-rhino` を外し、Cargo.lock を上流 registry 版に戻して checksum を再記録する。
+
 ## 精密カーネル進化で参照した OSS（Cargo 依存の追加なし、確認日 2026-11-30 UTC）
 
 優先順位は ①solidcore / SMLib 系の精密 B-rep・NURBS、②Monstertruck 由来の Boolean・フィレット・修復、③curvo の曲面・可変半径フィレット、④Rhino 3DM（別担当 #350）。いずれも Cargo.toml / Cargo.lock の依存は増やしていない。許可するライセンスは MIT / Apache-2.0 / BSD / 0BSD のみ。

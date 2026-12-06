@@ -1,0 +1,40 @@
+cadmpeg-codec-rhino 0.6.12
+License: Apache-2.0
+
+Upstream repository: https://github.com/cadmpeg/cadmpeg
+Published package source: crates.io registry package cadmpeg-codec-rhino 0.6.12
+Registry package checksum (Cargo.lock before the temporary path patch):
+  dc9f134b98b6cb4aa9b32237596d4db9ad657c1b81c05265841447b4d164ba83
+Published package VCS commit (from .cargo_vcs_info.json):
+  9d7592c64b11bd8dcdac7794087f050506619b75
+Path in VCS: crates/cadmpeg-codec-rhino
+Published Cargo.toml SHA-256:
+  5773a14b348620078dffc904534ad2144051c89d7f9803266958665323cb31e2
+
+The published crate does not contain an upstream LICENSE file. The license text
+in this directory is the official upstream LICENSE at the published package's
+VCS commit, not a reconstruction:
+  URL: https://raw.githubusercontent.com/cadmpeg/cadmpeg/9d7592c64b11bd8dcdac7794087f050506619b75/LICENSE
+  Git blob: 581cf5ee9346df3f54aad81657f6f723cbaaac41
+  Local file: LICENSE
+  Local SHA-256: db7332814a00615b025608278dc1cc53148209baaa4d71073e5f67cac82f979e
+
+NODES temporarily vendors this package through [patch.crates-io]. The patch
+changes exactly these files from the published 0.6.12 source (canonical LF
+content hashes):
+
+  src/container.rs             250cf111fcd140470fc51e4d20602f2f0fd5632c776c595994f6b7448259c178
+  src/writer.rs                b29ef64cbcc919c0d27d15c38c487512669b8e6361ff6ffc70dc9f9d0de4ddaf
+  src/writer/model.rs          4d63b1ef7a5a95c93d7122056b948918bdd159072b81178f9535c58c6c215253
+  src/writer/tests/planar.rs   b2841c0ed54a37080f8f95b08609f7f51c4f8acd6753e504bc9b0599c2824dda
+
+The combined change is the already verified union of:
+  archive-90 empty V9 table registration (src/container.rs), and
+  native trim ISO serialization (src/writer.rs, src/writer/model.rs,
+  src/writer/tests/planar.rs).
+
+Because the package is path-vendored, Cargo.lock no longer carries a registry
+source or checksum for cadmpeg-codec-rhino. scripts/audit_dependencies.py
+attributes checked-in license text by registry checksum, so it cannot attribute
+this file to the path package. That limitation is recorded in
+docs/development/RHINO9_CODEC_VENDOR.md; the audit script is not changed.

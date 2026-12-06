@@ -2,7 +2,8 @@
 
 Copies of third-party crates that SolidCraft builds with local fixes, wired in with
 `[patch.crates-io]` in the workspace `Cargo.toml`. They keep their own licence; changed lines
-are marked `SolidCraft:` in the source.
+are marked `SolidCraft:` in the source. Sections marked as NODES-only temporary copies are
+not SolidCraft changes and are removed when the upstream release carries the fix.
 
 ## truck-shapeops 0.4.0 (Apache-2.0, © RICOS Co. Ltd., https://github.com/ricosjp/truck)
 
@@ -342,3 +343,15 @@ SolidCraft changes:
   error scopes, awaiting every result before returning it. A refused UI pipeline (D3D12
   `egui_pipeline` shader compilation, #6648) returns `WgpuError::CreateRendererError` through
   eframe so startup can retry another backend instead of invoking wgpu's panic handler.
+
+## cadmpeg-codec-rhino 0.6.12 (Apache-2.0, cadmpeg contributors, https://github.com/cadmpeg/cadmpeg)
+
+NODES-only temporary compatibility copy, not a SolidCraft crate. The published
+0.6.12 package is unchanged except for the verified four-file Rhino 9 patch
+described in [docs/development/RHINO9_CODEC_VENDOR.md](../docs/development/RHINO9_CODEC_VENDOR.md).
+The published crate omits its license text; the official upstream LICENSE at the
+published package's VCS commit is retained in
+`licenses/crates/cadmpeg-codec-rhino-0.6.12/` with its source and checksum
+provenance. Because this is a path patch, Cargo.lock no longer carries the
+package's registry checksum, and `scripts/audit_dependencies.py` cannot
+attribute that license text by checksum. The audit policy is not changed.
