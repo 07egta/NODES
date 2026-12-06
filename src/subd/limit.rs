@@ -304,4 +304,82 @@ mod tests {
         let cube = Cage::box_cage(8., 8., 8., no).unwrap();
         assert!(cube.limit_vertices(&|| true).is_err());
     }
+
+    #[test]
+    fn non_quad_and_two_edge_crease_preserve_limit() {
+        let no = &|| false;
+        let triangle = Cage::from_stored(
+            vec![[0., 0., 0.], [6., 0., 0.], [0., 6., 0.]],
+            vec![vec![0, 1, 2]],
+            BTreeSet::new(),
+            BTreeMap::new(),
+            no,
+        )
+        .unwrap();
+        close(triangle.limit_vertices(no).unwrap()[0], [1., 1., 0.]);
+
+        let cube = Cage::box_cage(12., 12., 12., no).unwrap();
+        let rim: Vec<_> = cube
+            .edges()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &(a, b))| (a < 4 && b < 4).then_some(i))
+            .collect();
+        let creased = cube.crease(&rim, no).unwrap();
+        close(creased.limit_vertices(no).unwrap()[0], [-4., -4., 0.]);
+        let refined = creased.catmull_clark(no, MAX_CAGE_VERTICES).unwrap();
+        close(refined.limit_vertices(no).unwrap()[0], [-4., -4., 0.]);
+    }
+
+    #[test]
+    fn winged_sculpture_limit_is_translation_invariant() {
+        let no = &|| false;
+        let cage = Cage::box_cage(42., 30., 14., no)
+            .unwrap()
+            .extrude_face(1, 40., no)
+            .unwrap()
+            .extrude_face(2, 22., no)
+            .unwrap();
+        let limit = cage.limit_vertices(no).unwrap();
+        assert_eq!(limit.len(), cage.vertices.len());
+        assert!(limit.iter().flatten().all(|x| x.is_finite()));
+        let mut moved = cage.clone();
+        for p in &mut moved.vertices {
+            p[0] += 524288.;
+        }
+        let translated = moved.limit_vertices(no).unwrap();
+        for (p, q) in limit.iter().zip(translated) {
+            close(*p, [q[0] - 524288., q[1], q[2]]);
+        }
+        let refined = cage.catmull_clark(no, MAX_CAGE_VERTICES).unwrap();
+        let refined_limit = refined.limit_vertices(no).unwrap();
+        for (p, q) in limit.iter().zip(refined_limit) {
+            close(*p, q);
+        }
+    }
+
+    /// Opt-in native benchmark. Timings are observations, never CI thresholds;
+    /// the payload count excludes allocator, adjacency and preview overhead.
+    #[test]
+    #[ignore = "manual SubD timing and payload measurement"]
+    fn limit_refinement_profile() {
+        let no = &|| false;
+        let mut cage = Cage::box_cage(40., 40., 40., no).unwrap();
+        for level in 0..=5 {
+            let start = std::time::Instant::now();
+            let limit = cage.limit_vertices(no).unwrap();
+            let elapsed = start.elapsed();
+            let bytes = cage.vertices.len() * std::mem::size_of::<P3>()
+                + cage.refined_face_count() * std::mem::size_of::<u32>();
+            eprintln!(
+                "level={level} vertices={} faces={} payload_bytes={bytes} limit_time={elapsed:?}",
+                cage.vertices.len(),
+                cage.faces.len()
+            );
+            close(limit[0], [-10., -10., 10.]);
+            if level < 5 {
+                cage = cage.catmull_clark(no, MAX_CAGE_VERTICES).unwrap();
+            }
+        }
+    }
 }
