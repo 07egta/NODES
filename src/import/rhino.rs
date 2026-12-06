@@ -21,6 +21,7 @@ const RHINO_3DM_MAGIC: &[u8] = b"3D Geometry File Format ";
 const RHINO9_ARCHIVE_VERSION: u64 = 90;
 const RHINO_HEADER_SEARCH_BYTES: usize = 33_554_432;
 const RHINO9_ARCHIVE_GUIDANCE: &str = "Rhino 9 のネイティブ 3DM（archive 90）を検出しました。現在の NODES は、この形式に含まれる新しいテーブル（セクション スタイルなど）をまだ読み取れません。形式の回避策として、Rhino の「名前を付けて保存」で「Rhino 8 互換ファイル（archive 80）」を選んで保存し直してから読み込んでください。これは形式を変える回避策であり、archive 80 に保存し直しても、NODES が読み込めるジオメトリの範囲を保証するものではありません。";
+const RHINO9_NONEMPTY_V9_DATA_GUIDANCE: &str = "この Rhino 9 ファイルには、セクション スタイルやマークアップなど、NODES がまだ読み取れない V9 データが含まれています。Rhino 8 互換形式で保存するか、該当する V9 データを削除してください。";
 const RHINO9_UNSUPPORTED_TABLE_TYPES: [u32; 3] = [0x1000_0027, 0x1000_0028, 0x1000_0029];
 
 /// Returns the absolute start of a genuine Rhino archive-90 header.
@@ -65,11 +66,17 @@ fn rhino9_unsupported_table_guidance(bytes: &[u8], error: &DecodeFailure) -> Opt
     let DecodeFailure::Codec(CodecError::Malformed(message)) = error else {
         return None;
     };
+    let header_start = rhino9_header_start(bytes)?;
+    if has_nonempty_v9_table_error(message) {
+        return Some(format!(
+            "{RHINO9_NONEMPTY_V9_DATA_GUIDANCE} 詳細: {}",
+            decode_failure_detail(error)
+        ));
+    }
     let offset = message
         .strip_prefix("expected table or EOF at offset ")?
         .parse::<usize>()
         .ok()?;
-    let header_start = rhino9_header_start(bytes)?;
     if offset < header_start.checked_add(32)? {
         return None;
     }
@@ -81,6 +88,20 @@ fn rhino9_unsupported_table_guidance(bytes: &[u8], error: &DecodeFailure) -> Opt
         "{RHINO9_ARCHIVE_GUIDANCE} 詳細: {}",
         decode_failure_detail(error)
     ))
+}
+
+/// Recognizes only the two malformed V9-only table failures added by newer codecs.
+fn has_nonempty_v9_table_error(message: &str) -> bool {
+    RHINO9_UNSUPPORTED_TABLE_TYPES.iter().any(|typecode| {
+        let prefix = format!("V9-only table 0x{typecode:08x} ");
+        let Some(detail) = message.strip_prefix(&prefix) else {
+            return false;
+        };
+        detail
+            .strip_prefix("must be empty; found record ")
+            .is_some_and(|record| !record.is_empty())
+            || detail == "must end with an end-of-table marker"
+    })
 }
 
 /// Preserves the existing 200-character diagnostic detail limit.
@@ -291,6 +312,58 @@ mod tests {
         ));
         assert!(rhino9_unsupported_table_guidance(&rejected_archive(90), &error).is_none());
         assert!(ordinary_3dm_decode_error(&error).starts_with("3DM を読み込めませんでした。"));
+    }
+
+    #[test]
+    fn v9_nonempty_table_codec_errors_get_rhino9_guidance() {
+        let failures = [
+            "V9-only table 0x10000027 must be empty; found record 0x00000001",
+            "V9-only table 0x10000028 must end with an end-of-table marker",
+            "V9-only table 0x10000029 must be empty; found record 0x00000002",
+        ];
+        for message in failures {
+            let failure = DecodeFailure::Codec(CodecError::Malformed(message.to_owned()));
+            let guidance = rhino9_unsupported_table_guidance(&rejected_archive(90), &failure)
+                .unwrap_or_else(|| panic!("expected guidance for codec error: {message}"));
+            assert!(guidance.contains("Rhino 9"));
+            assert!(guidance.contains("V9 データ"));
+            assert!(guidance.contains("Rhino 8 互換"));
+            assert!(guidance.contains("削除"));
+            assert!(guidance.contains(message));
+        }
+    }
+
+    #[test]
+    fn unrelated_v9_table_errors_keep_the_existing_error() {
+        let cases = [
+            (
+                rejected_archive(90),
+                "V9-only table 0x10000027 is out of order",
+            ),
+            (
+                rejected_archive(100),
+                "V9-only table 0x10000027 must be empty; found record 0x00000001",
+            ),
+            (
+                rejected_archive(90),
+                "V9-only table 0x1000002a must be empty; found record 0x00000001",
+            ),
+            (
+                rejected_archive(90),
+                "V9-only table 0x10000027 is not valid in archive 100",
+            ),
+        ];
+        for (bytes, message) in cases {
+            let failure = DecodeFailure::Codec(CodecError::Malformed(message.to_owned()));
+            assert!(
+                rhino9_unsupported_table_guidance(&bytes, &failure).is_none(),
+                "unexpected guidance for codec error: {message}"
+            );
+            assert!(
+                ordinary_3dm_decode_error(&failure).contains(message),
+                "ordinary codec detail must remain unchanged: {message}"
+            );
+        }
     }
 
     #[test]
