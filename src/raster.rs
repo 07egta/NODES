@@ -119,7 +119,11 @@ impl Frame {
         let max_y_triangle = a.y.max(b.y).max(c.y);
         // Reject completely offscreen faces before clamping. Otherwise an
         // offscreen triangle can still visit boundary rows/columns needlessly.
-        if max_x_triangle < 0.0 || min_x > max_x || max_y_triangle < 0.0 || min_y > max_y {
+        if max_x_triangle < 0.5
+            || min_x > max_x + 0.5
+            || max_y_triangle < 0.5
+            || min_y > max_y + 0.5
+        {
             return;
         }
         let min_px = min_x.floor().clamp(0.0, max_x) as usize;
@@ -335,6 +339,17 @@ mod tests {
         let (rgba, owners) = frame.into_rgba_and_owners();
         assert!(rgba.iter().all(|v| *v == 0));
         assert!(owners.unwrap().iter().all(|v| *v == 0));
+    }
+
+    #[test]
+    fn edge_pixel_centres_remain_visible_after_offscreen_culling() {
+        let mut frame = Frame::with_picking(8, 8);
+        // The last raster pixel is sampled at 7.5, not at width - 1.
+        let right = tri([7.25, 8.0, 7.25], [0.0, 0.0, 8.0], 1.0, [255.0; 3]);
+        frame.triangle_with_owner(right, 77);
+        let (rgba, owners) = frame.into_rgba_and_owners();
+        assert_eq!(owners.unwrap()[3 * 8 + 7], 77);
+        assert_eq!(rgba[(3 * 8 + 7) * 4 + 3], 255);
     }
 
     #[test]
