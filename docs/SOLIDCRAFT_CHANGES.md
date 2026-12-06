@@ -37,6 +37,8 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 
 | 2026-11-29 | `Cargo.toml`, `crates/sc-geom/src/bspline.rs`, `crates/sc-kernel/src/fuzz.rs` | 通常の依存と geom/sketch の debug assertions を復帰し、Truck 系と kernel のみに暫定例外を限定。同次座標・添字・体積オラクルの検証を強化 | 無限大の重み、整数オーバーフロー、体積和のオーバーフローを正常値として扱わない。CI 検証が必要 |
 
+| 2026-12-06 | `crates/sc-kernel/src/surface_offset.rs`, `crates/sc-kernel/src/surface_offset/edge_fit.rs` | 曲面オフセット・厚み付けの近似境界曲線に有界な誤差サンプリングと再分割を追加 | 固定33点補間の検査漏れを減らし、許容差超過・非有限値を失敗として返す。連続誤差の証明ではない |
+
 ## 2026-11-28 の取り込み: `crates/sc-sketch`
 
 | ファイル | 変更 | 理由 |

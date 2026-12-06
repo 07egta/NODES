@@ -22,8 +22,7 @@ use crate::{KernelError, Result, guard};
 /// Grid samples a side of a fitted offset starts with, and the most it is refined to.
 const START_GRID: usize = 12;
 const MAX_GRID: usize = 96;
-/// Samples along an edge of a fitted offset.
-const EDGE_SAMPLES: usize = 33;
+mod edge_fit;
 
 /// How one face moves along its normals: exactly (a plane, a circular cylinder) or onto
 /// surfaces fitted for the distances it was made for. Shared by Offset Surface and Thicken.
@@ -39,6 +38,7 @@ enum How {
     Fitted {
         surfaces: Vec<(u64, mt::BSplineSurface<mt::Point3>)>,
         sign: f64,
+        tolerance: f64,
     },
 }
 
@@ -62,7 +62,7 @@ impl FaceMover {
                         surfaces.push((d.to_bits(), fit(face, *d, tolerance)?));
                     }
                 }
-                How::Fitted { surfaces, sign: if face.orientation() { 1.0 } else { -1.0 } }
+                How::Fitted { surfaces, sign: if face.orientation() { 1.0 } else { -1.0 }, tolerance }
             }
         };
         Ok(FaceMover { face: face.clone(), how })
@@ -77,17 +77,19 @@ impl FaceMover {
         }
     }
 
-    /// An edge curve of the face moved by `d` (exact, or a cubic through moved samples).
+    /// An edge curve moved by `d` (exact, or a cubic checked at independent offset samples).
     pub(crate) fn curve(&self, c: &mt::Curve, d: f64) -> Result<mt::Curve> {
         match &self.how {
             How::Exact(off) => map_curve(off, c, d),
             How::Fitted { .. } if d == 0.0 => Ok(c.clone()),
-            How::Fitted { .. } => {
+            How::Fitted { tolerance, .. } => {
                 let (t0, t1) = c.range_tuple();
-                let pts: Vec<Vec3> = (0..EDGE_SAMPLES)
-                    .map(|k| self.point(from_p3(c.subs(t0 + (t1 - t0) * k as f64 / (EDGE_SAMPLES - 1) as f64)), d))
-                    .collect::<Result<_>>()?;
-                Ok(mt::Curve::BSplineCurve(crate::build::interpolate_cubic(&pts).ok_or_else(|| KernelError::Failed("offset edge".into()))?))
+                let span = t1 - t0;
+                if !(t0.is_finite() && span.is_finite() && span > 0.0) {
+                    return Err(KernelError::Invalid("offset edge: invalid source parameter range".into()));
+                }
+                let curve = edge_fit::fit(|t| self.point(from_p3(c.subs(t0 + span * t)), d), *tolerance)?;
+                Ok(mt::Curve::BSplineCurve(curve))
             }
         }
     }
