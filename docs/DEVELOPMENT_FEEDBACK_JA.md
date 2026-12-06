@@ -1056,3 +1056,9 @@
 - 配線の中継点にカーソルを合わせると上流エラーの原因ノードを表示。更新中や無効時に古いエラーを出さないことを回帰テストで確認。
 - [同一ソースの事前CI](https://github.com/07egta/NODES/actions/runs/47633566732)はLinux 2,105件・Windows 2,101件合格、失敗0件・無視24件。[事前Windows版](https://github.com/07egta/NODES/actions/runs/47633566732/artifacts/15983087644)はハッシュと内容を照合。[統合後Check](https://github.com/07egta/NODES/actions/runs/47639719101)は実行中。Windows実機のGUI操作は未確認。
 - 20:40 JST追記：[統合後Check](https://github.com/07egta/NODES/actions/runs/47639719101)で `19d5c47` はLinux 2,105件、Windows 2,101件合格（失敗0件・無視24件）。[mainのWindows版](https://github.com/07egta/NODES/actions/runs/47639719101/artifacts/15985383074)は1,026ファイルの整合性・ハッシュ・ビルドコミット・x64形式を確認。Linux版CLIの追加監査も35件合格、破損入力8件は想定どおり拒否。Windows実機のGUI操作は別途。
+
+### 2026-12-06 20:55 JST: 数値の途中で改行されたSTEPの読み込み
+
+- [#882](https://github.com/07egta/NODES/pull/882) を `cafaff0` に統合。通常の構文解析で失敗したときだけ、対象サイズ内で数値中の改行・タブ等を取り除いて再試行する。引用文字やコメント、通常の半角スペースは変えない。再解析でも失敗する場合は元のエラーを返す。
+- 回帰テストでは開いた円筒の側面を閉じず、閉じた2×3×5 mmの箱は6面・30 mm³のまま読み込む。半角スペース入りの対照は拒否。CLIの外部ファイル制限は変更なし。
+- [同一ソースの事前CI](https://github.com/07egta/NODES/actions/runs/47641557237)はLinux 2,107件、Windows 2,103件合格（失敗0件・無視24件）。[事前Windows版](https://github.com/07egta/NODES/actions/runs/47641557237/artifacts/15986231376)のハッシュと内容を照合。[統合後CI](https://github.com/07egta/NODES/actions/runs/47646315978)は実行中。Windows実機の操作は未確認。
