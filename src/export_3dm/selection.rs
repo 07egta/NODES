@@ -14,7 +14,11 @@ pub struct SceneSelection {
 impl SceneSelection {
     pub fn from_trees(trees: &[Tree]) -> Result<Self, String> {
         let mut scene = Self::default();
-        for item in trees.iter().flat_map(|tree| tree.branches.values()).flatten() {
+        for item in trees
+            .iter()
+            .flat_map(|tree| tree.branches.values())
+            .flatten()
+        {
             match item {
                 Value::Mesh(mesh) => scene.meshes.push(mesh.as_ref().clone()),
                 Value::Brep(brep) => scene.breps.push(Arc::clone(brep)),
