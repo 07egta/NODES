@@ -722,7 +722,11 @@ impl Viewport {
                 .events
                 .iter()
                 .any(|event| matches!(event, egui::Event::WindowFocused(false)));
-            (i.modifiers.alt, i.focused && !focus_lost, i.pointer.primary_down())
+            (
+                i.modifiers.alt,
+                i.focused && !focus_lost,
+                i.pointer.primary_down(),
+            )
         });
         let box_available =
             focused && self.box_select_enabled && items.is_some() && self.cage_overlay.is_none();
@@ -3173,7 +3177,13 @@ mod box_select_gesture_tests {
             );
             assert!(fixture.view.empty_box_press.is_none());
             if already_dragging {
-                assert!(fixture.view.box_drag.as_ref().is_some_and(|drag| drag.cancelled));
+                assert!(
+                    fixture
+                        .view
+                        .box_drag
+                        .as_ref()
+                        .is_some_and(|drag| drag.cancelled)
+                );
             } else {
                 assert!(fixture.view.box_drag.is_none());
             }
