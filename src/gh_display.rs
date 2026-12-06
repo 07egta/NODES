@@ -23,6 +23,16 @@ pub fn is_color_output(kind: K) -> bool {
     )
 }
 
+/// Only these explicit numeric ports are eligible for a color picker.
+pub fn is_argb_input(kind: K, key: &str) -> bool {
+    match kind {
+        K::DisplayColorSwatch | K::DisplayColorChannel => key == "argb",
+        K::DisplayColorGradient => matches!(key, "start" | "middle" | "end"),
+        K::DisplayColorMix => matches!(key, "a" | "b"),
+        _ => false,
+    }
+}
+
 pub fn is_item_kind(kind: K) -> bool {
     is_color_output(kind) || matches!(kind, K::DisplayColorChannel | K::DisplayNumericTag)
 }
@@ -49,14 +59,14 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
     match kind {
         K::DisplayColorSwatch => spec!(
             "色見本（ARGB）",
-            "32 ビット ARGB 色を数値で指定します。値を見るパネルに色見本を表示します。色の専用型ではありません。",
+            "色ピッカーと不透明度で32ビットARGB色を指定します。値を見るパネルに色見本を表示します。出力は数値です。",
             "colour color swatch palette argb 色 色見本",
             DataType::Number,
             [i("argb", "ARGB 色番号", DEFAULT_BLUE, 0., COLOR_MAX)]
         ),
         K::DisplayColorRgb => spec!(
             "RGB 色（整数）",
-            "0〜255 の透明度・赤・緑・青から ARGB 色番号を作ります。A=255 は不透明。範囲外は端へ丸めます。",
+            "0〜255 の透明度・赤・緑・青から ARGB 色番号を作ります。A=255 は不透明。範囲外や小数はエラーになります。",
             "colour RGB ARGB alpha 赤 緑 青 透明度 色",
             DataType::Number,
             [
@@ -68,7 +78,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::DisplayColorHsv => spec!(
             "HSV 色",
-            "0〜1 の不透明度・色相・彩度・明度から ARGB 色番号を作ります。色相は1周で折り返します。",
+            "0〜1 の不透明度・色相・彩度・明度から ARGB 色番号を作ります。色相0と1は同じ色です。範囲外はエラーになります。",
             "colour HSV hue saturation value alpha 色相 彩度 明度 色",
             DataType::Number,
             [
@@ -95,7 +105,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::DisplayColorMix => spec!(
             "色の補間",
-            "2色を混ぜます。割合は0〜1へ制限。色空間 0=sRGB、1=線形RGB、2=OKLab。不透明度は線形補間します。",
+            "2色を混ぜます。割合は0〜1。範囲外はエラー。色空間 0=sRGB、1=線形RGB、2=OKLab。不透明度は線形補間します。",
             "colour color mix interpolate linear rgb oklab 補間 混色",
             DataType::Number,
             [
@@ -149,7 +159,7 @@ pub fn decode_argb(value: f64) -> Result<[u8; 4], String> {
     Ok((value as u32).to_be_bytes())
 }
 
-fn encode_argb(channels: [u8; 4]) -> f64 {
+pub fn encode_argb(channels: [u8; 4]) -> f64 {
     f64::from(u32::from_be_bytes(channels))
 }
 
@@ -168,9 +178,19 @@ fn checked_index(value: f64, max: usize) -> Result<usize, String> {
     Ok(value as usize)
 }
 
+fn checked_unit(value: f64) -> Result<f64, String> {
+    if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+        return Err("色の成分・補間割合は 0〜1 にしてください。".into());
+    }
+    Ok(value)
+}
+
 /// Normalize without overflowing on opposite-sign finite extrema.
 /// The early comparisons also handle a reversed interval.
 fn gradient_parameter(value: f64, lower: f64, upper: f64) -> Result<f64, String> {
+    if !value.is_finite() || !lower.is_finite() || !upper.is_finite() {
+        return Err("グラデーションには有限の数値を入力してください。".into());
+    }
     if lower == upper {
         return Err("グラデーションの上限と下限を異なる値にしてください。".into());
     }
@@ -241,8 +261,8 @@ const SEGMENTS: [[[f64; 2]; 2]; 7] = [
     [[0., 0.5], [0.5, 0.5]],
 ];
 const DIGITS: [u8; 10] = [
-    0b0111111, 0b0000110, 0b1011011, 0b1001111, 0b1100110, 0b1101101, 0b1111101,
-    0b0000111, 0b1111111, 0b1101111,
+    0b0111111, 0b0000110, 0b1011011, 0b1001111, 0b1100110, 0b1101101, 0b1111101, 0b0000111,
+    0b1111111, 0b1101111,
 ];
 
 fn label(
@@ -296,14 +316,18 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
     let color = match kind {
         K::DisplayColorSwatch => argb(0)?,
         K::DisplayColorRgb => [
-            channel(num(a, 0)?),
-            channel(num(a, 1)?),
-            channel(num(a, 2)?),
-            channel(num(a, 3)?),
+            checked_index(num(a, 0)?, 255)? as u8,
+            checked_index(num(a, 1)?, 255)? as u8,
+            checked_index(num(a, 2)?, 255)? as u8,
+            checked_index(num(a, 3)?, 255)? as u8,
         ],
         K::DisplayColorHsv => {
-            let alpha = num(a, 0)?.clamp(0., 1.);
-            let [r, g, b] = visual_color::hsv(num(a, 1)?, num(a, 2)?, num(a, 3)?);
+            let alpha = checked_unit(num(a, 0)?)?;
+            let [r, g, b] = visual_color::hsv(
+                checked_unit(num(a, 1)?)?,
+                checked_unit(num(a, 2)?)?,
+                checked_unit(num(a, 3)?)?,
+            );
             [unit_channel(alpha), unit_channel(r), unit_channel(g), unit_channel(b)]
         }
         K::DisplayColorGradient => {
@@ -316,7 +340,12 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
                 mix(middle, end, (t - 0.5) * 2., space)
             }
         }
-        K::DisplayColorMix => mix(argb(0)?, argb(1)?, num(a, 2)?, checked_index(num(a, 3)?, 2)?),
+        K::DisplayColorMix => mix(
+            argb(0)?,
+            argb(1)?,
+            checked_unit(num(a, 2)?)?,
+            checked_index(num(a, 3)?, 2)?,
+        ),
         K::DisplayColorChannel => {
             let c = argb(0)?[checked_index(num(a, 1)?, 3)?];
             return Ok(vec![Value::Number(f64::from(c))]);

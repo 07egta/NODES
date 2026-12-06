@@ -2929,7 +2929,9 @@ impl NodesApp {
                         } else if let (Some(default), false) = (input.default, needs_link) {
                             let control = inspector_numeric_spec(&self.project.graph, &node, input);
                             let edit_spec = control.as_ref().unwrap_or(input);
-                            if let Some(n) = self.project.graph.node_mut(id) {
+                            if let Some(n) = self.project.graph.node_mut(id)
+                                && !display_color_parameter(ui, n, edit_spec, default)
+                            {
                                 inspector_numeric_parameter(ui, n, edit_spec, default);
                             }
                         } else if optional {
@@ -4777,6 +4779,39 @@ fn collect_export_trees(
         .collect()
 }
 
+/// Keep color-picker editing scoped to the explicit ARGB inputs. Separate RGB
+/// and alpha controls preserve hidden RGB even when alpha is zero.
+fn display_color_parameter(
+    ui: &mut egui::Ui,
+    node: &mut Node,
+    input: &InputSpec,
+    default: f64,
+) -> bool {
+    if !nodes::gh_display::is_argb_input(node.kind, input.key) {
+        return false;
+    }
+    let before = node.params.get(input.key).copied().unwrap_or(default);
+    let Ok([mut a, r, g, b]) = nodes::gh_display::decode_argb(before) else {
+        // Retain the normal numeric editor for an invalid legacy/draft value.
+        return false;
+    };
+    let mut rgb = [r, g, b];
+    let color = ui
+        .color_edit_button_srgb(&mut rgb)
+        .on_hover_text("RGB 色を選択");
+    let alpha = ui.add(egui::DragValue::new(&mut a).range(0..=255).prefix("A "));
+    if ui.small_button("↺").on_hover_text("既定値に戻す").clicked() {
+        node.params.remove(input.key);
+    } else if color.changed() || alpha.changed() {
+        let [r, g, b] = rgb;
+        node.params.insert(
+            input.key.into(),
+            nodes::gh_display::encode_argb([a, r, g, b]),
+        );
+    }
+    true
+}
+
 /// Display a bounded sample of explicit ARGB node output. Ordinary numbers are
 /// never interpreted as colors. A neutral checkerboard reveals transparency.
 fn show_display_colors(ui: &mut egui::Ui, tree: &Tree) {
@@ -4806,7 +4841,7 @@ fn show_display_colors(ui: &mut egui::Ui, tree: &Tree) {
                 0.,
                 egui::Color32::from_rgba_unmultiplied(r, g, b, a),
             );
-            response.on_hover_text(format!("#{a:02X}{r:02X}{g:02X}{b:02X}  A={a}"));
+            let _ = response.on_hover_text(format!("#{a:02X}{r:02X}{g:02X}{b:02X}  A={a}"));
         }
     });
     if tree.item_count() > LIMIT {
