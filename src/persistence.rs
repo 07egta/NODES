@@ -183,10 +183,21 @@ pub fn decode_project(bytes: &[u8]) -> Result<Project, String> {
     struct Header {
         schema_version: u32,
     }
-    // Read only the envelope first so future schemas get an explicit version error.
-    let header: Header = serde_json::from_slice(bytes).map_err(parse_error)?;
-    check_schema_version(header.schema_version)?;
-    let mut project: Project = serde_json::from_slice(bytes).map_err(parse_error)?;
+    // Parse the project once on the common path. A future schema that no longer
+    // fits `Project` is still recognized from its lightweight envelope below, so
+    // it keeps the explicit version error instead of a confusing structural one.
+    let mut project: Project = match serde_json::from_slice::<Project>(bytes) {
+        Ok(project) => project,
+        Err(error) => {
+            let header: Header = match serde_json::from_slice::<Header>(bytes) {
+                Ok(header) => header,
+                Err(_) => return Err(parse_error(error)),
+            };
+            check_schema_version(header.schema_version)?;
+            return Err(parse_error(error));
+        }
+    };
+    check_schema_version(project.schema_version)?;
     crate::compatibility::normalize_legacy_inputs(&mut project.graph)?;
     project.validate()?;
     Ok(project)
