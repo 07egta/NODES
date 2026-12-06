@@ -1,5 +1,5 @@
 // Modified by NODES on 2026-12-06 for temporary Rhino 9 compatibility:
-// classify trim ISO values with openNURBS-style axis neighborhoods and tolerance.
+// classify trim ISO values with openNURBS axis neighborhoods and adjacent-span tolerance.
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -250,6 +250,29 @@ impl<'a> WritableFaceSurface<'a> {
                     ],
                 ))
             }
+        }
+    }
+
+    /// The spans `ON_NurbsSurface::GetParameterTolerance` uses at each axis
+    /// boundary. A NURBS carrier uses its first and last non-degenerate knot
+    /// spans; other carriers keep the full domain.
+    pub(super) fn boundary_tolerance_domains(
+        self,
+    ) -> Option<((f64, f64), (f64, f64), (f64, f64), (f64, f64))> {
+        let ([u_min, u_max], [v_min, v_max]) = self.parameter_domain()?;
+        match self {
+            Self::Plane { .. } => Some((
+                (u_min, u_max),
+                (u_min, u_max),
+                (v_min, v_max),
+                (v_min, v_max),
+            )),
+            Self::Nurbs { surface, .. } => Some((
+                first_non_degenerate_span(surface.u_knots())?,
+                last_non_degenerate_span(surface.u_knots())?,
+                first_non_degenerate_span(surface.v_knots())?,
+                last_non_degenerate_span(surface.v_knots())?,
+            )),
         }
     }
 }
@@ -943,6 +966,19 @@ impl<'a> WritableModel<'a> {
     }
 }
 
+fn first_non_degenerate_span(knots: &[f64]) -> Option<(f64, f64)> {
+    knots
+        .windows(2)
+        .find_map(|pair| (pair[1] > pair[0]).then_some((pair[0], pair[1])))
+}
+
+fn last_non_degenerate_span(knots: &[f64]) -> Option<(f64, f64)> {
+    knots
+        .windows(2)
+        .rev()
+        .find_map(|pair| (pair[1] > pair[0]).then_some((pair[0], pair[1])))
+}
+
 /// openNURBS `ON_GetParameterTolerance` for one axis domain and parameter.
 fn parameter_tolerance(t0: f64, t1: f64, t: f64) -> Option<(f64, f64)> {
     if !(t0 < t1) {
@@ -959,17 +995,24 @@ fn parameter_tolerance(t0: f64, t1: f64, t: f64) -> Option<(f64, f64)> {
 }
 
 /// True when `t` is in the openNURBS boundary neighborhood of one axis end and
-/// inside that end's parameter tolerance.
-fn is_axis_boundary(t0: f64, t1: f64, t: f64, at_min: bool) -> bool {
-    let neighborhood = (t1 - t0) / 32.0;
+/// inside that end's parameter tolerance. The neighborhood uses the full axis
+/// domain; the tolerance uses the carrier's adjacent span at that end.
+fn is_axis_boundary(
+    domain_min: f64,
+    domain_max: f64,
+    tolerance_span: (f64, f64),
+    t: f64,
+    at_min: bool,
+) -> bool {
+    let neighborhood = (domain_max - domain_min) / 32.0;
     let near = if at_min {
-        t <= t0 + neighborhood
+        t <= domain_min + neighborhood
     } else {
-        t >= t1 - neighborhood
+        t >= domain_max - neighborhood
     };
-    let end = if at_min { t0 } else { t1 };
+    let end = if at_min { domain_min } else { domain_max };
     near
-        && parameter_tolerance(t0, t1, end)
+        && parameter_tolerance(tolerance_span.0, tolerance_span.1, end)
             .is_some_and(|(low, high)| low <= t && t <= high)
 }
 
@@ -997,17 +1040,22 @@ fn trim_iso(surface: WritableFaceSurface<'_>, pcurve: Option<&WritablePcurve<'_>
     let Some(([u_min, u_max], [v_min, v_max])) = surface.parameter_domain() else {
         return 0;
     };
+    let Some((u_min_span, u_max_span, v_min_span, v_max_span)) =
+        surface.boundary_tolerance_domains()
+    else {
+        return 0;
+    };
     // openNURBS requires increasing domains and derives disjoint boundary
-    // neighborhoods from each axis span (span/32), intersected with that axis's
-    // ON_GetParameterTolerance. A tiny span therefore cannot make its far
-    // boundary or an interior line look like the near boundary.
+    // neighborhoods from each full axis span (span/32). The tolerance at a
+    // boundary is ON_GetParameterTolerance over the adjacent non-degenerate
+    // knot span for a NURBS carrier; other carriers keep the full domain.
     if !(u_min < u_max && v_min < v_max) {
         return 0;
     }
     if same_u && !same_v {
-        if is_axis_boundary(u_min, u_max, first.u, true) {
+        if is_axis_boundary(u_min, u_max, u_min_span, first.u, true) {
             3 // West
-        } else if is_axis_boundary(u_min, u_max, first.u, false) {
+        } else if is_axis_boundary(u_min, u_max, u_max_span, first.u, false) {
             5 // East
         } else if u_min <= first.u && first.u <= u_max {
             1 // X
@@ -1015,9 +1063,9 @@ fn trim_iso(surface: WritableFaceSurface<'_>, pcurve: Option<&WritablePcurve<'_>
             0
         }
     } else if same_v && !same_u {
-        if is_axis_boundary(v_min, v_max, first.v, true) {
+        if is_axis_boundary(v_min, v_max, v_min_span, first.v, true) {
             4 // South
-        } else if is_axis_boundary(v_min, v_max, first.v, false) {
+        } else if is_axis_boundary(v_min, v_max, v_max_span, first.v, false) {
             6 // North
         } else if v_min <= first.v && first.v <= v_max {
             2 // Y
