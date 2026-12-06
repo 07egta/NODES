@@ -207,7 +207,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveDashPattern => node_spec!(
             "破線に分割",
             "曲線",
-            "曲線を「線の長さ」と「すき間の長さ」の繰り返しで切り分け、線の部分だけを曲線のリストで返します。",
+            "指定の線長とすき間を繰り返し、線の部分を順に返します。精密曲線は弧長から元の曲線を切り出し、折れ線化しません。すき間の別出力は未対応。",
             "dash pattern dashed split 破線 点線 分割",
             Curve,
             [
@@ -249,7 +249,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveTrimEnds => node_spec!(
             "曲線の両端を切り詰め",
             "曲線",
-            "曲線の始点側と終点側から、指定した長さずつを切り落とします。閉じた曲線は開いた曲線になります。",
+            "両端から指定の弧長ずつを切り落とします。精密曲線は元の基底を保持し、閉じた曲線は切り詰めると開きます。",
             "trim curve ends shorten 切り詰め 端 トリム",
             Curve,
             [
@@ -301,7 +301,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveToPolyline => node_spec!(
             "曲線を折れ線に変換",
             "曲線",
-            "曲線を、同じ長さの辺で区切った折れ線に変えます。曲がりの強い曲線は分割数を増やします。",
+            "弧長が等間隔になる点をつないだ折れ線に変えます。精密曲線は表示点に依存せず評価します。弦長は一般に等しくなりません。",
             "curve to polyline convert segments 折れ線 変換 分割",
             Curve,
             [CURVE, i("segments", "分割数", 24., 2., 1024.)]
@@ -428,7 +428,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::SurfaceIsotrim => node_spec!(
             "曲面の一部を切り出す",
             "精密曲面",
-            "曲面の U・V の範囲（0〜1）を指定して、その部分だけの曲面を作ります。平面は厳密、それ以外は格子点で近似した折れ面になります。",
+            "正規化 U・V の範囲で部分曲面を作ります。全範囲は元の精密曲面を保持し、平面の部分範囲は厳密。それ以外の部分範囲は格子点による近似です。",
             "isotrim sub surface extract domain 切り出し 部分 範囲",
             Surface,
             [
@@ -443,7 +443,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::SurfaceTiles => node_spec!(
             "曲面を格子状に分割",
             "精密曲面",
-            "曲面を U 方向・V 方向に等分して、小さな曲面のリストにします。平面は厳密、それ以外は格子点で近似した折れ面です。",
+            "曲面をU・V方向に等分し、U優先順のリストにします。1×1は元の曲面を保持。平面の部分範囲は厳密、それ以外は格子点による近似です。",
             "divide surface tiles split patches 分割 タイル 面",
             Surface,
             [
@@ -1144,7 +1144,10 @@ fn isotrim(
     samples: usize,
     stop: &dyn Fn() -> bool,
 ) -> R<Value> {
-    if u[1] - u[0] < 1e-6 || v[1] - v[0] < 1e-6 {
+    if u.into_iter().chain(v).any(|t| !(0. ..=1.).contains(&t))
+        || u[1] - u[0] < 1e-6
+        || v[1] - v[0] < 1e-6
+    {
         return Err("終了は開始より大きくしてください（0〜1 の範囲）。".into());
     }
     if s.name() == "Plane" {
@@ -1294,6 +1297,71 @@ fn closest_uv(s: &Surface, target: P, stop: &dyn Fn() -> bool) -> R<(f64, f64)> 
 
 // ---------------------------------------------------------------- item nodes
 
+fn bounded_count(value: f64, min: usize, max: usize) -> R<usize> {
+    if !(min as f64..=max as f64).contains(&value) || value.fract() != 0. {
+        return Err(format!("分割数は{min}〜{max}の整数にしてください。"));
+    }
+    Ok(value as usize)
+}
+
+fn nonnegative_length(value: f64) -> R<f64> {
+    if value.is_finite() && value >= 0. {
+        Ok(value)
+    } else {
+        Err("長さは有限の0以上の値にしてください。".into())
+    }
+}
+
+// Use the existing arc-length inverse and oriented interval, not the preview
+// polyline, when a curve has exact geometry.
+fn arc_piece(
+    gm: &CurveGeometry,
+    table: &crate::curve_geometry::LengthTable,
+    start: f64,
+    end: f64,
+    stop: &dyn Fn() -> bool,
+) -> R<Value> {
+    let lo = table.parameter(gm, start, stop)?;
+    let hi = table.parameter(gm, end, stop)?;
+    if lo >= hi {
+        return Err("切り出し区間の精度を確認できません。".into());
+    }
+    geometry_curve(gm.subcurve(lo, hi)?, 32, stop)
+}
+
+fn dash_ranges(
+    total: f64,
+    dash: f64,
+    gap: f64,
+    offset: f64,
+    stop: &dyn Fn() -> bool,
+) -> R<Vec<[f64; 2]>> {
+    let period = dash + gap;
+    if !total.is_finite() || total <= 0. || !period.is_finite() || period <= 0. {
+        return Err("曲線長または破線の周期が無効です。".into());
+    }
+    if total / period > MAX_PIECES as f64 {
+        return Err("破線の数が多すぎます。線の長さを大きくしてください。".into());
+    }
+    let shift = offset % period;
+    let mut ranges = Vec::new();
+    for k in 0..=MAX_PIECES + 1 {
+        cancelled(stop)?;
+        let begin = (k as f64).mul_add(period, -shift);
+        if begin >= total {
+            return Ok(ranges);
+        }
+        let (lo, hi) = (begin.max(0.), (begin + dash).min(total));
+        if hi > lo {
+            if ranges.len() == MAX_PIECES {
+                return Err("破線の数が多すぎます。".into());
+            }
+            ranges.push([lo, hi]);
+        }
+    }
+    Err("破線の分割が上限に達しました。".into())
+}
+
 pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
     cancelled(stop)?;
     match kind {
@@ -1428,29 +1496,29 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             out.into_iter().map(point_value).collect()
         }
         K::CurveDashPattern => {
-            let (dash, gap, offset) = (num(a, 1)?, num(a, 2)?, num(a, 3)?);
-            let path = dense_path(curve_at(a, 0)?, stop)?;
+            let dash = nonnegative_length(num(a, 1)?)?;
+            let gap = nonnegative_length(num(a, 2)?)?;
+            let offset = nonnegative_length(num(a, 3)?)?;
+            if dash == 0. {
+                return Err("線の長さは0より大きくしてください。".into());
+            }
+            let c = curve_at(a, 0)?;
+            if let Some(gm) = &c.geometry {
+                let table = gm.length_table(stop)?;
+                let ranges = dash_ranges(table.total(), dash, gap, offset, stop)?;
+                return ranges
+                    .into_iter()
+                    .map(|[lo, hi]| arc_piece(gm, &table, lo, hi, stop))
+                    .collect();
+            }
+            let path = dense_path(c, stop)?;
             let cum = cumulative(&path);
             let total = cum.last().copied().unwrap_or(0.);
-            let period = dash + gap;
-            if total / period > MAX_PIECES as f64 {
-                return Err("破線の数が多すぎます。線の長さを大きくしてください。".into());
-            }
-            let shift = offset % period;
-            let mut out = Vec::new();
-            let mut k = 0.;
-            loop {
-                let begin = -shift + k * period;
-                if begin >= total - 1e-9 {
-                    break;
-                }
-                let (s0, s1) = (begin.max(0.), (begin + dash).min(total));
-                if s1 - s0 > 1e-9 {
-                    out.push(poly_value(sub_path(&path, &cum, s0, s1), false)?);
-                }
-                k += 1.;
-            }
-            Ok(out)
+            dash_ranges(total, dash, gap, offset, stop)?
+                .into_iter()
+                .filter(|[lo, hi]| hi - lo > 1e-9)
+                .map(|[lo, hi]| poly_value(sub_path(&path, &cum, lo, hi), false))
+                .collect()
         }
         K::CurveContour => {
             let axis = axis_of(a, 1)?;
@@ -1523,8 +1591,21 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             Ok(out)
         }
         K::CurveTrimEnds => {
-            let (cut_start, cut_end) = (num(a, 1)?, num(a, 2)?);
-            let path = dense_path(curve_at(a, 0)?, stop)?;
+            let cut_start = nonnegative_length(num(a, 1)?)?;
+            let cut_end = nonnegative_length(num(a, 2)?)?;
+            let c = curve_at(a, 0)?;
+            if let Some(gm) = &c.geometry {
+                let table = gm.length_table(stop)?;
+                let total = table.total();
+                if total <= 0. || cut_start + cut_end >= total {
+                    return Err("切り詰める長さが曲線の長さ以上です。".into());
+                }
+                if cut_start == 0. && cut_end == 0. {
+                    return Ok(vec![Value::clone(a[0])]);
+                }
+                return Ok(vec![arc_piece(gm, &table, cut_start, total - cut_end, stop)?]);
+            }
+            let path = dense_path(c, stop)?;
             let cum = cumulative(&path);
             let total = cum.last().copied().unwrap_or(0.);
             if cut_start + cut_end >= total - 1e-9 {
@@ -1603,7 +1684,23 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         }
         K::CurveToPolyline => {
             let c = curve_at(a, 0)?;
-            let segments = num(a, 1)? as usize;
+            let segments = bounded_count(num(a, 1)?, if c.closed { 3 } else { 2 }, 1024)?;
+            if let Some(gm) = &c.geometry {
+                let table = gm.length_table(stop)?;
+                let total = table.total();
+                if total <= 0. {
+                    return Err("長さゼロの曲線を分割できません。".into());
+                }
+                let count = if c.closed { segments } else { segments + 1 };
+                let points = (0..count)
+                    .map(|k| {
+                        cancelled(stop)?;
+                        let distance = total * (k as f64 / segments as f64);
+                        gm.point(table.parameter(gm, distance, stop)?)
+                    })
+                    .collect::<R<Vec<P>>>()?;
+                return Ok(vec![poly_value(points, c.closed)?]);
+            }
             let path = dense_path(c, stop)?;
             let mut out = sample_even(&path, segments + 1);
             if c.closed {
@@ -1767,12 +1864,20 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         K::SurfaceIsotrim => {
             let s = surface_at(a, 0)?;
             let (u, v) = ([num(a, 1)?, num(a, 2)?], [num(a, 3)?, num(a, 4)?]);
-            Ok(vec![isotrim(s, u, v, num(a, 5)? as usize, stop)?])
+            let samples = bounded_count(num(a, 5)?, 2, MAX_GRID - 1)?;
+            if u == [0., 1.] && v == [0., 1.] {
+                return Ok(vec![Value::clone(a[0])]);
+            }
+            Ok(vec![isotrim(s, u, v, samples, stop)?])
         }
         K::SurfaceTiles => {
             let s = surface_at(a, 0)?;
-            let (tu, tv) = (num(a, 1)? as usize, num(a, 2)? as usize);
-            let samples = num(a, 3)? as usize;
+            let tu = bounded_count(num(a, 1)?, 1, 8)?;
+            let tv = bounded_count(num(a, 2)?, 1, 8)?;
+            let samples = bounded_count(num(a, 3)?, 2, MAX_GRID - 1)?;
+            if tu == 1 && tv == 1 {
+                return Ok(vec![Value::clone(a[0])]);
+            }
             let mut out = Vec::with_capacity(tu * tv);
             for x in 0..tu {
                 for y in 0..tv {
