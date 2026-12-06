@@ -564,7 +564,10 @@ pub fn rank(
             // Do not change search ranking when no wire is being dragged.
             if let Some(source) = wire {
                 // Score directly from static descriptors; ranking allocates no port list.
-                let quality = kind.spec().inputs.iter()
+                let quality = kind
+                    .spec()
+                    .inputs
+                    .iter()
                     .map(|port| port_quality(port.kind, source))
                     .max()
                     .unwrap_or(0);
@@ -1493,17 +1496,23 @@ mod tests {
     #[test]
     fn wire_ports_rank_exact_before_generic_and_preserve_declared_ties() {
         for source in [
-            DataType::Number, DataType::Point, DataType::Curve,
-            DataType::Mesh, DataType::Geometry, DataType::Any,
+            DataType::Number,
+            DataType::Point,
+            DataType::Curve,
+            DataType::Mesh,
+            DataType::Geometry,
+            DataType::Any,
         ] {
             for kind in NodeKind::library() {
                 let ports = compatible_inputs(kind, source);
                 assert!(ports.iter().all(|port| port.kind.accepts(source)));
-                assert!(ports.windows(2).all(|pair|
+                assert!(ports.windows(2).all(|pair| {
                     port_quality(pair[0].kind, source) >= port_quality(pair[1].kind, source)
-                ));
-                assert_eq!(first_compatible_input(kind, source),
-                    ports.first().map(|port| port.key));
+                }));
+                assert_eq!(
+                    first_compatible_input(kind, source),
+                    ports.first().map(|port| port.key)
+                );
             }
         }
     }
