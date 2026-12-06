@@ -1036,3 +1036,9 @@
 - [#862](https://github.com/07egta/NODES/pull/862) を `b62f5c3` に統合。差演算の再試行が空を返したとき、工具から明らかにはみ出す対象の頂点を見つけた場合は、その結果を採用しない。任意形状の包含を証明するものではない。
 - [同一ソースの事前CI](https://github.com/07egta/NODES/actions/runs/47617447116) はLinux 2,100件・Windows 2,096件合格、失敗0件・無視24件。[事前Windows版](https://github.com/07egta/NODES/actions/runs/47617447116/artifacts/15976056010) を検証。別の20条件では、通常の差演算と保存・再読込の結果が変更前と一致した。
 - 微小な角が平行移動で消える別件は[#874](https://github.com/07egta/NODES/pull/874)で検証中。[統合後のCI](https://github.com/07egta/NODES/actions/runs/47621546448)は実行中。Windows実機では未確認。
+
+### 2026-12-06 17:10 JST: 差演算で微小な四隅を保持
+
+- [#874](https://github.com/07egta/NODES/pull/874) を `3a7cb03` に統合。ワールド座標で微小な断面を押し出せない限定条件で、ローカル座標で作り直してから配置する。閉じた形状と体積を検証し、部分的な結果は返さない。
+- 10 mm角の箱と半径7.07 mmの円筒で、Z方向に±2 mmおよび+2048 mm移しても四隅が残り、保存・再読込とSTL出力を確認。完全に覆う対照は従来どおり空。一般の自由曲面・任意方向・実機印刷の検証ではない。
+- [同一ソースの事前CI](https://github.com/07egta/NODES/actions/runs/47621567875) はLinux 2,101件、Windows 2,097件合格、失敗0件・無視24件。[事前Windows版](https://github.com/07egta/NODES/actions/runs/47621567875/artifacts/15977911053) のアーカイブを確認。
