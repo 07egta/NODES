@@ -1,7 +1,7 @@
 //! Convert static SVG outlines to native NURBS without tessellation.
 //! Rational quadratic spans represent elliptical arcs (up to rounding in f64).
 
-use super::{Affine, Aspect, Geometry, MM_PER_PX, Node, Style, SvgDocument};
+use super::{Affine, Aspect, Geometry, Node, Style, SvgDocument, length_px};
 use super::path::{Command, MAX_COMMANDS, Point, Res, finite};
 use crate::curve_geometry::NurbsCurve;
 
@@ -255,8 +255,10 @@ impl SvgDocument {
                 geometry: Geometry::Path(vec![Command::Move(points[0]), command]) });
         }
         Ok(Self {
-            width_px: finite(width / MM_PER_PX)?,
-            height_px: finite(height / MM_PER_PX)?,
+            width_px: length_px(&format!("{width:e}mm"))?,
+            height_px: length_px(&format!("{height:e}mm"))?,
+            width_attr: format!("{width:e}mm"),
+            height_attr: format!("{height:e}mm"),
             view_box: Some([0., 0., width, height]),
             aspect: Aspect::None,
             root: Node { id: None, transform: Affine::IDENTITY, style: Style::default(), geometry: Geometry::Group(children) },
