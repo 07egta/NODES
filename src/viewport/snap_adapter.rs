@@ -1,7 +1,11 @@
 //! Snap-only adapter; no change to picking, camera gestures or the renderer.
-use super::{BED_GRID_MM, Camera, MAX_VALUES, PreviewItem, Scene, V3, Viewport, valid};
+use super::{BED_GRID_MM, Camera, MAX_SEGMENTS, MAX_VALUES, PreviewItem, Scene, V3, Viewport, valid};
 use eframe::egui::{self, Pos2};
-use nodes::model::Value;
+use nodes::model::{Curve, Value};
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod conic;
 use nodes::object_snap::{
     GridSnap, SnapGeometry, SnapHit, SnapIndex, SnapKind, SnapPrimitive, SnapSettings, SnapView,
 };
@@ -63,14 +67,10 @@ impl ViewportSnap {
                 });
                 ui.horizontal_wrapped(|ui| {
                     for kind in SnapKind::ALL {
-                        let available = !matches!(kind, SnapKind::Center | SnapKind::Tangent);
-                        ui.add_enabled(
-                            available,
-                            egui::Checkbox::new(&mut self.settings.modes[kind as usize], kind.label()),
-                        );
+                        ui.checkbox(&mut self.settings.modes[kind as usize], kind.label());
                     }
                 });
-                ui.checkbox(&mut self.reference_enabled, "垂足の参照点を指定");
+                ui.checkbox(&mut self.reference_enabled, "垂足・接線の参照点を指定");
                 if self.reference_enabled {
                     ui.horizontal_wrapped(|ui| {
                         for (axis, value) in ["X", "Y", "Z"].into_iter().zip(&mut self.reference) {
@@ -83,7 +83,7 @@ impl ViewportSnap {
                         }
                     });
                 }
-                ui.small("表示中のポリライン・三角形が対象。中心・接線には明示的な円データの接続が必要です。候補の表示のみで、ノード選択や形状は変更しません。");
+                ui.small("厳密な円・円弧の中心や接線、曲線の端点・中点に対応します。近似プレビューには「近似」と表示します。候補の表示のみで、ノード選択や形状は変更しません。");
             });
         if !self.settings.enabled {
             self.index = None;
@@ -141,41 +141,137 @@ fn build_index(scene: &Scene, items: &[PreviewItem]) -> SnapIndex {
             kind: SnapKind::Vertex,
         },
     }));
-    // G-code preview lines are not editable model curves.
-    primitives.extend(scene.segments.iter().filter(|s| s.color.is_none()).map(|s| {
-        SnapPrimitive {
-            owner: s.node_id,
-            geometry: SnapGeometry::Segment {
-                a: s.a,
-                b: s.b,
-                endpoints: false,
-                midpoint: false,
-            },
+    let values = || {
+        items.iter().flat_map(|item| {
+            item.tree.branches.values().flatten().map(move |v| (item.node_id, v))
+        }).take(MAX_VALUES)
+    };
+    let mut drawn = BTreeMap::<u64, usize>::new();
+    for s in scene.segments.iter().filter(|s| s.color.is_none()) {
+        *drawn.entry(s.node_id).or_default() += 1;
+    }
+    let mut expected = BTreeMap::<u64, usize>::new();
+    let mut preview_surfaces = BTreeSet::new();
+    for (owner, value) in values() {
+        match value {
+            Value::Curve(curve) => {
+                let count = if curve.points.len() > MAX_SEGMENTS + 1 {
+                    MAX_SEGMENTS + 1
+                } else {
+                    curve_spans(&curve.points, curve.closed).count()
+                };
+                let n = expected.entry(owner).or_default();
+                *n = n.saturating_add(count);
+            }
+            Value::Surface(_) | Value::Solid(_) | Value::Brep(_) | Value::Cage(_) => {
+                preview_surfaces.insert(owner);
+            }
+            _ => {}
         }
-    }));
+    }
+    // Match per-owner visible chord counts rather than a global reduced flag:
+    // a giant unrelated mesh must not disable a small exact circle.
+    let complete = |owner| {
+        expected.get(&owner).is_some_and(|n| *n > 0 && drawn.get(&owner) == Some(n))
+    };
+    primitives.extend(
+        scene.segments.iter().filter(|s| s.color.is_none() && !complete(s.node_id)).map(|s| {
+            SnapPrimitive {
+                owner: s.node_id,
+                geometry: SnapGeometry::PreviewSegment { a: s.a, b: s.b },
+            }
+        })
+    );
     primitives.extend(scene.triangles.iter().map(|t| SnapPrimitive {
         owner: t.node_id,
-        geometry: SnapGeometry::Triangle(t.p),
+        // A tessellation diagonal is not a CAD topological edge.
+        geometry: if preview_surfaces.contains(&t.node_id) {
+            SnapGeometry::PreviewTriangle(t.p)
+        } else {
+            SnapGeometry::Triangle(t.p)
+        },
     }));
-    // Do not call tessellation segment endpoints the endpoints of an entire
-    // curve. Recover endpoints and length midpoint from original polylines.
-    // When the scene is reduced, those source features may not be drawn.
-    if !scene.reduced {
-        for (owner, value) in items
-            .iter()
-            .flat_map(|item| {
-                item.tree.branches.values().flatten().map(move |v| (item.node_id, v))
-            })
-            .take(MAX_VALUES)
+    // Bounded, deterministic work budget for exact arc-length inversions.
+    // If a curve cannot complete, omit its midpoint rather than advertise
+    // the midpoint of a display approximation as an exact location.
+    let remaining = Cell::new(20_000_usize);
+    let cancelled = || {
+        let left = remaining.get();
+        remaining.set(left.saturating_sub(1));
+        left == 0
+    };
+    for (owner, value) in values() {
+        if let Value::Curve(curve) = value
+            && complete(owner)
         {
-            if let Value::Curve(curve) = value
-                && !curve.closed
-            {
-                add_polyline_features(&mut primitives, owner, &curve.points);
-            }
+            add_source_curve(&mut primitives, owner, curve, &cancelled);
         }
     }
     SnapIndex::new(primitives)
+}
+
+fn curve_spans(points: &[V3], closed: bool) -> impl Iterator<Item = (V3, V3)> + '_ {
+    let closing = if closed && points.len() > 1 {
+        Some((points[points.len() - 1], points[0]))
+    } else {
+        None
+    };
+    points.windows(2).map(|p| (p[0], p[1])).chain(closing)
+        .filter(|(a, b)| valid(*a) && valid(*b) && a != b)
+}
+
+fn add_source_curve(
+    out: &mut Vec<SnapPrimitive>,
+    owner: u64,
+    curve: &Curve,
+    cancelled: &dyn Fn() -> bool,
+) {
+    if curve.points.len() < 2 || curve.points.len() > MAX_SEGMENTS + 1 {
+        return;
+    }
+    if let Some(g) = &curve.geometry
+        && let Some(arc) = conic::circular_arc(g)
+    {
+        out.push(SnapPrimitive { owner, geometry: arc });
+        return;
+    }
+    // Degree one has an exact straight locus; the existing preview includes
+    // its mandatory knot corners. Higher degrees use display-only chords.
+    let linear = curve.geometry.as_ref().is_none_or(|g| {
+        g.as_nurbs().is_some_and(|n| n.degree() == 1)
+    });
+    out.extend(curve_spans(&curve.points, curve.closed).map(|(a, b)| SnapPrimitive {
+        owner,
+        geometry: if linear {
+            SnapGeometry::Segment { a, b, endpoints: false, midpoint: false }
+        } else {
+            SnapGeometry::PreviewSegment { a, b }
+        },
+    }));
+    if curve.closed {
+        return;
+    }
+    let Some(g) = &curve.geometry else {
+        add_polyline_features(out, owner, &curve.points);
+        return;
+    };
+    let mut feature = |kind, position| {
+        if valid(position) {
+            out.push(SnapPrimitive { owner, geometry: SnapGeometry::Point { kind, position } });
+        }
+    };
+    for t in [0.0, 1.0] {
+        if let Ok(p) = g.point(t) {
+            feature(SnapKind::Endpoint, p);
+        }
+    }
+    if !cancelled()
+        && let Ok(table) = g.length_table(cancelled)
+        && let Ok(t) = table.parameter(g, table.total() * 0.5, cancelled)
+        && let Ok(p) = g.point(t)
+    {
+        feature(SnapKind::Midpoint, p);
+    }
 }
 
 fn length(a: V3, b: V3) -> f64 {
