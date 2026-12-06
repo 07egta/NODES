@@ -2490,8 +2490,7 @@ fn place_tiny_corner_cut(base: &Plane, regions: &[Region2], height: f64) -> Opti
             || !(1e-9..=5e-6).contains(&region.area())
             || !region.outer.is_closed(1e-10)
             || !edges.iter().all(|edge| {
-                edge.start().dist(edge.end()) >= 1e-5
-                    && [edge.start(), edge.mid(), edge.end()].into_iter().all(|p| p.dist(edges[0].start()) <= 0.01)
+                edge.start().dist(edge.end()) >= 1e-5 && [edge.start(), edge.mid(), edge.end()].into_iter().all(|p| p.dist(edges[0].start()) <= 0.01)
             })
         {
             return None;
@@ -2503,19 +2502,23 @@ fn place_tiny_corner_cut(base: &Plane, regions: &[Region2], height: f64) -> Opti
     if local_bodies.len() != regions.len() {
         return None;
     }
-    local_bodies.into_iter().zip(regions).map(|(body, region)| {
-        let built = body.history()?.clone();
-        let placed = crate::place_matrix(&body, matrix).ok()?.with_history_counts(built, &[]).ok()?;
-        // Preserve the cap/wall counts and refuse any uncertain or partial result.
-        let expected = region.area() * height;
-        if placed.face_count() != 5
-            || !crate::boolean_checked::has_closed_native_shells(&placed)
-            || !crate::measure_mass(&placed).is_ok_and(|m| (m.volume - expected).abs() <= expected * 0.02)
-        {
-            return None;
-        }
-        Some(placed)
-    }).collect()
+    local_bodies
+        .into_iter()
+        .zip(regions)
+        .map(|(body, region)| {
+            let built = body.history()?.clone();
+            let placed = crate::place_matrix(&body, matrix).ok()?.with_history_counts(built, &[]).ok()?;
+            // Preserve the cap/wall counts and refuse any uncertain or partial result.
+            let expected = region.area() * height;
+            if placed.face_count() != 5
+                || !crate::boolean_checked::has_closed_native_shells(&placed)
+                || !crate::measure_mass(&placed).is_ok_and(|m| (m.volume - expected).abs() <= expected * 0.02)
+            {
+                return None;
+            }
+            Some(placed)
+        })
+        .collect()
 }
 
 fn build_simple_prism(

@@ -11,8 +11,14 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let path = std::env::temp_dir().join(format!("nodes-translated-cut-{}-{nonce}", std::process::id()));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "nodes-translated-cut-{}-{nonce}",
+            std::process::id()
+        ));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -32,11 +38,36 @@ fn model(radius: f64, z: f64) -> Value {
         })
     };
     let nodes = [
-        node(0, "exact_box", json!({"width":10.0,"depth":10.0,"height":10.0}), json!({})),
-        node(1, "exact_move", json!({"x":0.0,"y":0.0,"z":z}), json!({"brep":0})),
-        node(2, "exact_cylinder", json!({"radius":radius,"height":20.0}), json!({})),
-        node(3, "exact_move", json!({"x":0.0,"y":0.0,"z":z-5.0}), json!({"brep":2})),
-        node(4, "exact_difference", json!({}), json!({"brep":1,"other":3})),
+        node(
+            0,
+            "exact_box",
+            json!({"width":10.0,"depth":10.0,"height":10.0}),
+            json!({}),
+        ),
+        node(
+            1,
+            "exact_move",
+            json!({"x":0.0,"y":0.0,"z":z}),
+            json!({"brep":0}),
+        ),
+        node(
+            2,
+            "exact_cylinder",
+            json!({"radius":radius,"height":20.0}),
+            json!({}),
+        ),
+        node(
+            3,
+            "exact_move",
+            json!({"x":0.0,"y":0.0,"z":z-5.0}),
+            json!({"brep":2}),
+        ),
+        node(
+            4,
+            "exact_difference",
+            json!({}),
+            json!({"brep":1,"other":3}),
+        ),
         node(5, "exact_volume", json!({}), json!({"brep":4})),
     ];
     json!({"schema_version":1,"name":"Thin corner cut","graph":{"next_id":6,"nodes":nodes}})
@@ -87,9 +118,16 @@ fn cut_keeps_four_tiny_corner_remnants_after_z_translation() {
     fs::write(&actual, serde_json::to_vec(&model(7.08, 2.0)).unwrap()).unwrap();
     let covered = cli("evaluate", &[&actual]);
     assert_eq!(covered["ok"], false);
-    let failures = covered["error"]["diagnostics"]["root_failures"].as_array().unwrap();
-    assert!(failures.iter().any(|failure| {
-        failure["node"]["id"] == 4
-            && failure["message"].as_str().is_some_and(|msg| msg.contains("結果が空です"))
-    }), "{covered}");
+    let failures = covered["error"]["diagnostics"]["root_failures"]
+        .as_array()
+        .unwrap();
+    assert!(
+        failures.iter().any(|failure| {
+            failure["node"]["id"] == 4
+                && failure["message"]
+                    .as_str()
+                    .is_some_and(|msg| msg.contains("結果が空です"))
+        }),
+        "{covered}"
+    );
 }
