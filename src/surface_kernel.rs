@@ -885,7 +885,12 @@ mod linear_uv_chart_tests {
         let point = [12. * r, 8. * v, 6. * r * v];
         let du = [12. * dr, 0., 6. * dr * v];
         let dv = [0., 8., 6. * r];
-        for [uk, vk] in [[local, local], [wider, local], [local, narrow], [narrow, wider]] {
+        for [uk, vk] in [
+            [local, local],
+            [wider, local],
+            [local, narrow],
+            [narrow, wider],
+        ] {
             let surface = patch(uk, vk);
             assert_eq!(surface.native_domain(), [uk, vk]);
             let sample = surface.evaluate(u, v).unwrap();
