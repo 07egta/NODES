@@ -283,7 +283,10 @@ mod tests {
             assert!(error.starts_with("3DM を読み込めませんでした。"));
             assert!(!error.contains("Rhino 9"));
             let detail = format!("V9-only table 0x10000027 is not valid in archive {version}");
-            assert!(error.contains(&detail), "raw codec detail must survive: {error}");
+            assert!(
+                error.contains(&detail),
+                "raw codec detail must survive: {error}"
+            );
         }
     }
 
