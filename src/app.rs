@@ -995,7 +995,7 @@ impl NodesApp {
                             let breps = nodes::export_3dm::breps_from_trees(&trees);
                             if meshes.is_empty() && breps.is_empty() {
                                 Err(
-                                    "3DM: 書き出せるメッシュまたは平面 B-rep がありません。曲面・NURBS の B-rep と複数の B-rep は未対応です。"
+                                    "3DM: 書き出せるメッシュまたは平面 B-rep がありません。曲面・NURBS の B-rep と複数シェルの B-rep は未対応です。"
                                         .to_string(),
                                 )
                             } else {
