@@ -16,7 +16,8 @@
       "variant_value": 8,
       "original_value": 6,
       "oracle": null,
-      "limits": "分離パネル。固定・耐候性・構造計算は対象外"
+      "limits": "分離パネル。固定・耐候性・構造計算は対象外",
+      "expected_items": 54
     },
     {
       "id": "voronoi",
@@ -31,7 +32,8 @@
       "variant_value": 0.7,
       "original_value": 0.55,
       "oracle": null,
-      "limits": "セル境界の重複・交差あり得る。Boolean接合と自己交差は未評価"
+      "limits": "セル境界の重複・交差あり得る。Boolean接合と自己交差は未評価",
+      "expected_items": null
     },
     {
       "id": "curved_panel",
@@ -45,8 +47,14 @@
       "parameter": "rise",
       "variant_value": 32,
       "original_value": 25,
-      "oracle": null,
-      "limits": "精密曲面の型を保持。トリム面・連続性・製造は未評価"
+      "oracle": {
+        "normal_length": [
+          1,
+          18
+        ]
+      },
+      "limits": "精密曲面の型を保持。トリム面・連続性・製造は未評価",
+      "expected_items": 1
     },
     {
       "id": "loft",
@@ -66,7 +74,8 @@
           120
         ]
       },
-      "limits": "64分割の円輪郭を使う近似ロフト。NURBSロフトとの一致は未評価"
+      "limits": "64分割の円輪郭を使う近似ロフト。NURBSロフトとの一致は未評価",
+      "expected_items": 1
     },
     {
       "id": "lattice",
@@ -81,7 +90,8 @@
       "variant_value": 0.8,
       "original_value": 0.65,
       "oracle": null,
-      "limits": "各セルは分離。共有節点の接合・強度は未評価"
+      "limits": "各セルは分離。共有節点の接合・強度は未評価",
+      "expected_items": 16
     },
     {
       "id": "sculpture",
@@ -101,7 +111,8 @@
           120
         ]
       },
-      "limits": "近似メッシュ。自己交差・造形品質は未評価"
+      "limits": "近似メッシュ。自己交差・造形品質は未評価",
+      "expected_items": 1
     },
     {
       "id": "furniture",
@@ -116,7 +127,8 @@
       "variant_value": 23,
       "original_value": 25,
       "oracle": null,
-      "limits": "接触する組立部品。接合・強度・加工寸法は未評価"
+      "limits": "接触する組立部品。接合・強度・加工寸法は未評価",
+      "expected_items": 5
     },
     {
       "id": "mechanical",
@@ -142,7 +154,8 @@
         ],
         "mesh_volume": 5760
       },
-      "limits": "軸平行箱の共通部分。曲面のBooleanや穴加工の一般化は未評価"
+      "limits": "軸平行箱の共通部分。曲面のBooleanや穴加工の一般化は未評価",
+      "expected_items": 1
     },
     {
       "id": "print_ring",
@@ -163,7 +176,8 @@
           5
         ]
       },
-      "limits": "近似トーラス。材料、収縮、肌接触、実機造形は未評価"
+      "limits": "近似トーラス。材料、収縮、肌接触、実機造形は未評価",
+      "expected_items": 1
     },
     {
       "id": "tpms",
@@ -178,7 +192,8 @@
       "variant_value": 28,
       "original_value": 24,
       "oracle": null,
-      "limits": "等値場の近似。肉厚のmm保証・実機造形は未評価"
+      "limits": "等値場の近似。肉厚のmm保証・実機造形は未評価",
+      "expected_items": 1
     },
     {
       "id": "gear",
@@ -198,7 +213,8 @@
           6
         ]
       },
-      "limits": "近似歯形。歯数形状・かみ合い・歯元・公差は別検証"
+      "limits": "近似歯形。歯数形状・かみ合い・歯元・公差は別検証",
+      "expected_items": 1
     }
   ]
 }
