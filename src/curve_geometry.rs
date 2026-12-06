@@ -503,6 +503,25 @@ pub struct CurveGeometry {
     basis: Arc<Basis>,
     interval: [f64; 2],
 }
+// Exact addition via an error-free transform with finite binary64 operations.
+fn exact_reparam_sum(a: f64, b: f64) -> Option<f64> {
+    let s = a + b;
+    if !s.is_finite() {
+        return None;
+    }
+    let a_virtual = s - b;
+    let b_virtual = s - a_virtual;
+    let residual = (a - a_virtual) + (b - b_virtual);
+    (residual == 0.).then_some(s)
+}
+
+// Used only with a positive normal power of two. Inverse scaling detects
+// rounding at the subnormal boundary without artificially closing knot gaps.
+fn exact_reparam_scale(x: f64, scale: f64) -> Option<f64> {
+    let y = x * scale;
+    (y.is_finite() && y / scale == x).then_some(y)
+}
+
 impl CurveGeometry {
     pub fn nurbs(nurbs: NurbsCurve) -> Self {
         let interval = nurbs.domain();
@@ -998,18 +1017,77 @@ impl CurveGeometry {
             interval: [self.interval[1], self.interval[0]],
         }
     }
-    /// The same shape with its parameter running over [0, 1] (keeping direction).
-    /// Only the interval changes; the basis is shared.
-    pub fn unit_domain(&self) -> Self {
-        let interval = if self.interval[0] <= self.interval[1] {
-            [0., 1.]
-        } else {
-            [1., 0.]
-        };
-        Self {
-            basis: self.basis.clone(),
-            interval,
+    /// Normalize the actual NURBS clock so exact consumers and legacy saves use
+    /// the same basis. Refuse a remap that cannot preserve all distinct knots.
+    pub fn unit_domain(&self) -> R<Self> {
+        const REFUSED: &str = "この曲線の形状を保ったままパラメータを 0〜1 にできません。";
+        if self.interval == [0., 1.] || self.interval == [1., 0.] {
+            return Ok(self.clone());
         }
+        let n = self.as_nurbs().ok_or(REFUSED)?;
+        if n.periodic() {
+            return Err(REFUSED.into());
+        }
+        let [start, end] = self.interval;
+        let (lo, hi) = (start.min(end), start.max(end));
+        let [basis_lo, basis_hi] = n.domain();
+        if !(lo < hi && basis_lo <= lo && hi <= basis_hi) {
+            return Err(REFUSED.into());
+        }
+        let old = n.knots();
+        // de Boor can subtract outer knots, not just the active basis limits.
+        let span_is_finite = |knots: &[f64]| {
+            knots.first().zip(knots.last()).is_some_and(|(&a, &b)| (b - a).is_finite())
+        };
+        if !span_is_finite(old) {
+            return Err(REFUSED.into());
+        }
+        let mapped: Vec<f64> = if old.iter().all(|&k| k == lo || k == hi) {
+            // A two-endpoint basis needs only the two exact images, even when
+            // the slope itself would overflow binary64.
+            old.iter().map(|&k| if k == lo { 0. } else { 1. }).collect()
+        } else {
+            let span = exact_reparam_sum(hi, -lo).ok_or(REFUSED)?;
+            let scale = 1. / span;
+            if !scale.is_normal()
+                || scale <= 0.
+                || scale.to_bits() & ((1_u64 << 52) - 1) != 0
+                || exact_reparam_scale(span, scale) != Some(1.)
+            {
+                return Err(REFUSED.into());
+            }
+            old.iter()
+                .map(|&k| {
+                    let shifted = exact_reparam_sum(k, -lo).ok_or(REFUSED)?;
+                    exact_reparam_scale(shifted, scale).ok_or(REFUSED)
+                })
+                .collect::<Result<_, _>>()?
+        };
+        if !span_is_finite(&mapped)
+            || old
+                .windows(2)
+                .zip(mapped.windows(2))
+                .any(|(a, b)| b[0] > b[1] || (a[0] < a[1]) != (b[0] < b[1]))
+        {
+            return Err(REFUSED.into());
+        }
+        let rebuilt = NurbsCurve::new(n.degree(), n.control_points(), n.weights(), mapped)
+            .map_err(|_| REFUSED)?;
+        if rebuilt.h != n.h {
+            return Err(REFUSED.into());
+        }
+        // Exact knot coordinates are not enough if the existing derivative
+        // evaluator would overflow while building its control polygons.
+        let bad_first = (0..rebuilt.h.len() - 1)
+            .any(|i| rebuilt.first_control(i).iter().any(|value| !value.is_finite()));
+        let bad_second = rebuilt.degree() >= 2
+            && (0..rebuilt.h.len() - 2)
+                .any(|i| rebuilt.second_control(i).iter().any(|value| !value.is_finite()));
+        if bad_first || bad_second {
+            return Err(REFUSED.into());
+        }
+        let interval = if start < end { [0., 1.] } else { [1., 0.] };
+        Self::nurbs_on_interval(rebuilt, interval).map_err(|_| REFUSED.into())
     }
     pub fn affine(&self, f: impl Fn(Point3) -> Point3) -> R<Self> {
         let basis = match self.basis.as_ref() {
