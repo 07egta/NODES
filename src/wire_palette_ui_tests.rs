@@ -109,11 +109,20 @@ fn wire_palette_escape_cancels_without_touching_graph() {
     app.history = History::default();
     app.edits = EditTracker::new(&app.project);
     let before = app.project.graph.clone();
-    app.open_palette([200.0, 100.0], Some(source));
-    palette_frame(&ctx, &mut app, vec![]);
-    palette_frame(&ctx, &mut app, vec![press(egui::Key::Escape)]);
-    assert!(!app.palette_open);
-    assert_eq!(app.project.graph, before);
+    for events in [
+        vec![press(egui::Key::Escape)],
+        vec![press(egui::Key::Enter), press(egui::Key::Escape)],
+    ] {
+        app.open_palette([200.0, 100.0], Some(source));
+        app.palette_query = "足し算".into();
+        palette_frame(&ctx, &mut app, vec![]);
+        app.palette_wire_port = 1;
+        palette_frame(&ctx, &mut app, events);
+        assert!(!app.palette_open);
+        assert!(app.wire_source.is_none());
+        assert_eq!(app.palette_wire_port, 0);
+        assert_eq!(app.project.graph, before);
+    }
     let (edited, _) = app
         .edits
         .finish(&app.project, false, false, &mut app.history);

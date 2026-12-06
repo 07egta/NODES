@@ -3873,6 +3873,14 @@ impl NodesApp {
                     }
                 });
             });
+        // Cancel before applying same-frame keyboard or mouse actions, and
+        // do not leave a disconnected palette's wire for another Add action.
+        if !open || escape {
+            self.palette_open = false;
+            self.wire_source = None;
+            self.palette_wire_port = 0;
+            return;
+        }
         if let Some(kind) = star {
             self.toggle_favorite(kind);
         }
@@ -3882,8 +3890,6 @@ impl NodesApp {
             self.execute_palette_command(command, ctx);
         } else if let Some(kind) = add {
             self.add_node(kind, Some(self.palette_position));
-        } else {
-            self.palette_open = open && !escape;
         }
     }
 
