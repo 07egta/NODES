@@ -296,6 +296,8 @@ impl Commit {
                 for (key, value) in step.params() {
                     node.params.insert(key.into(), value);
                 }
+                // Intermediate nodes should not flood the "visible nodes" preview.
+                node.preview = false;
                 graph.connect(previous, id, "geometry")?;
                 previous = id;
             }
@@ -303,6 +305,7 @@ impl Commit {
                 graph.connect(previous, self.key.id, "geometry")?;
                 Ok(Some(self.key.id))
             } else {
+                graph.node_mut(previous).ok_or("変換ノードがありません。")?.preview = true;
                 Ok(Some(previous))
             }
         })();
@@ -495,12 +498,15 @@ impl Gumball {
         let candidate = candidate.filter(|_| self.enabled);
         let key = candidate.map(|(key, _, _)| key);
         if self.key != key {
+            let same_node = self.key.zip(key).is_some_and(|(a, b)| a.id == b.id);
             self.cancel();
             self.error = None;
             self.key = key;
             self.target = candidate.and_then(|(key, graph, tree)| Target::from_tree(key, graph, tree));
-            self.custom_pivot = false;
-            if let Some(target) = &self.target {
+            if !same_node || self.target.is_none() {
+                self.custom_pivot = false;
+            }
+            if !self.custom_pivot && let Some(target) = &self.target {
                 self.pivot = target.center();
             }
         }
@@ -542,6 +548,7 @@ impl Gumball {
             ui.small("表示中の点・曲線・メッシュのノードを1つ選択してください。");
             return;
         }
+        ui.small("黄色のハンドル・リングをドラッグ。視線と重なる軸は数値入力で操作。");
         ui.add_enabled_ui(!self.capture, |ui| {
             let previous = (self.mode, self.constraint, self.local);
             ui.horizontal_wrapped(|ui| {
@@ -615,6 +622,9 @@ impl Gumball {
     /// Returns true from handle press through release, even after cancellation.
     /// It never edits the graph, and uses the release event rather than hover.
     pub(super) fn interact(&mut self, ui: &egui::Ui, response: &Response, camera: Camera, allowed: bool) -> bool {
+        if self.target.is_none() && !self.capture {
+            return false;
+        }
         let (down, focused, escape, press, release) = ui.input(|i| {
             let mut press = None;
             let mut release = None;
@@ -633,8 +643,9 @@ impl Gumball {
         let local = |p| transform.map_or(p, |t| t * p);
         let captured = self.capture;
         if !allowed || !focused || escape || self.drag.as_ref().is_some_and(|d| d.camera != camera) {
-            if self.capture {
+            if self.capture || escape {
                 self.cancel();
+                self.error = None;
             }
         } else if !self.capture && down && release.is_none()
             && let Some(start) = press.map(local)
@@ -821,6 +832,168 @@ mod tests {
             steps: vec![Step::Move([1., 0., 0.]), Step::Move([0., 1., 0.])] };
         assert!(commit.apply(&mut graph).is_err());
         assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn local_rotation_chain_matches_engine_and_leaves_original_branch() {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let node = graph.node_mut(id).unwrap();
+        node.params.insert("x".into(), 11.);
+        node.params.insert("y".into(), 20.);
+        node.params.insert("z".into(), 30.);
+        let original = node.clone();
+        let op = Operation {
+            mode: Mode::Rotate,
+            constraint: Constraint::X,
+            pivot: [10., 20., 30.],
+            angles: [0., 0., 90.],
+            amount: [90., 0., 0.],
+        };
+        let commit = Commit {
+            key: Key { id, revision: 1 },
+            steps: op.plan().unwrap(),
+        };
+        let transformed = commit.apply(&mut graph).unwrap().unwrap();
+        assert_eq!(graph.node(id), Some(&original));
+        assert!(graph.node(transformed).unwrap().preview);
+        assert!(graph.nodes.iter().filter(|n| n.id != id && n.id != transformed).all(|n| !n.preview));
+        let eval = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
+        let Value::Point(p) = &eval.outputs[&transformed].as_ref().unwrap().branches.values().next().unwrap()[0] else {
+            panic!("expected point");
+        };
+        near(*p, [10., 20., 31.]);
+    }
+
+    #[test]
+    fn mixed_or_non_geometric_targets_are_rejected() {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let key = Key { id, revision: 1 };
+        let tree = Tree {
+            branches: std::collections::BTreeMap::from([(vec![0], vec![Value::Point([0.; 3]), Value::Number(3.)])]),
+        };
+        assert!(Target::from_tree(key, &graph, &tree).is_none());
+    }
+
+    struct GestureFixture {
+        ctx: egui::Context,
+        view: super::super::Viewport,
+        graph: Graph,
+        items: Vec<super::super::PreviewItem>,
+        screen: Option<Screen>,
+    }
+
+    impl GestureFixture {
+        fn new() -> Self {
+            let mut graph = Graph::default();
+            let id = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+            let tree = Tree::single(Value::Point([0.; 3]));
+            let mut view = super::super::Viewport {
+                first_fit: false,
+                span: 220.,
+                ..Default::default()
+            };
+            view.gumball.enabled = true;
+            view.gumball.sync(Some((Key { id, revision: 1 }, &graph, &tree)));
+            let mut fixture = Self {
+                ctx: egui::Context::default(),
+                view,
+                graph,
+                items: vec![super::super::PreviewItem { node_id: id, tree, selected: true }],
+                screen: None,
+            };
+            fixture.frame(vec![]);
+            fixture
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            let _ = self.ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let rect = ui.available_rect_before_wrap();
+                        self.view.show(ui, &self.items);
+                        self.screen = self.view.gumball.screen(self.view.camera(rect));
+                    });
+                },
+            );
+        }
+
+        fn button(&mut self, pos: Pos2, pressed: bool) {
+            self.frame(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+
+        fn press_handle(&mut self) -> (Screen, Pos2) {
+            let screen = self.screen.unwrap();
+            let start = screen.origin + screen.handle(Constraint::X);
+            self.frame(vec![egui::Event::PointerMoved(start)]);
+            self.button(start, true);
+            assert!(self.view.gumball.capture, "handle press must capture input");
+            (screen, start)
+        }
+    }
+
+    #[test]
+    fn handle_drag_previews_without_editing_then_commits_release_position() {
+        let mut f = GestureFixture::new();
+        let before = f.graph.clone();
+        let yaw = f.view.yaw;
+        let (screen, start) = f.press_handle();
+        f.frame(vec![egui::Event::PointerMoved(start + screen.axes[0] * 0.4)]);
+        assert_eq!(f.graph, before);
+        assert!(f.view.gumball.take_commit().is_none());
+        assert!(f.view.gumball.amount[0] > 0.);
+        let end = start + screen.axes[0] * 0.75;
+        f.button(end, false);
+        assert_eq!(f.view.yaw, yaw);
+        let commit = f.view.gumball.take_commit().expect("release should commit");
+        let expected = screen.delta(end - start, Constraint::X, Mode::Move).unwrap();
+        let [Step::Move(actual)] = commit.steps.as_slice() else {
+            panic!("expected one Move");
+        };
+        near(*actual, expected);
+        assert!(commit.apply(&mut f.graph).unwrap().is_some());
+        assert_eq!(f.graph.nodes.len(), before.nodes.len() + 1);
+        assert!(f.view.gumball.take_commit().is_none());
+    }
+
+    #[test]
+    fn focus_loss_or_stale_revision_cancels_captured_drag() {
+        for stale in [false, true] {
+            let mut f = GestureFixture::new();
+            let (screen, start) = f.press_handle();
+            let end = start + screen.axes[0] * 0.5;
+            f.frame(vec![egui::Event::PointerMoved(end)]);
+            if stale {
+                f.view.gumball.sync(None);
+                f.view.box_select_enabled = false;
+            } else {
+                f.frame(vec![egui::Event::WindowFocused(false), egui::Event::WindowFocused(true)]);
+            }
+            f.button(end, false);
+            assert!(f.view.gumball.take_commit().is_none());
+            assert!(!f.view.gumball.capture);
+            assert_eq!(f.graph.nodes.len(), 1);
+        }
+    }
+
+    #[test]
+    fn handle_click_does_not_commit_or_pick() {
+        let mut f = GestureFixture::new();
+        let (_, start) = f.press_handle();
+        f.button(start, false);
+        assert!(f.view.gumball.take_commit().is_none());
+        assert!(!f.view.gumball.capture);
     }
 
     #[test]
