@@ -1030,3 +1030,9 @@
 - [#863](https://github.com/07egta/NODES/pull/863) を `4769462` に統合。推定した点を従来と同じ数値積分で両側から確認し、従来相当の区間まで絞れない場合は元の二分法を使う。弧長表や他の次数は変更しない。
 - Linuxで四分円を512分割した代表条件は中央値12.37→1.91 ms（24組の交互測定、1 CPUコア）。四分円と放物線の解析比較、および保存・再読込を確認。四分円の検査点の最大位置誤差は約3.11e-11 mm。
 - [同一ソースの事前CI](https://github.com/07egta/NODES/actions/runs/47611821712) はLinux 2,099件、Windows 2,095件合格、失敗0件・無視24件。[事前Windows版](https://github.com/07egta/NODES/actions/runs/47611821712/artifacts/15973662586) のアーカイブを検証。[統合後のCI](https://github.com/07egta/NODES/actions/runs/47617416051) は実行中。Windows実機の性能測定は未実施。
+
+### 2026-12-06 16:10 JST: 差演算の空結果を追加検証
+
+- [#862](https://github.com/07egta/NODES/pull/862) を `b62f5c3` に統合。差演算の再試行が空を返したとき、工具から明らかにはみ出す対象の頂点を見つけた場合は、その結果を採用しない。任意形状の包含を証明するものではない。
+- [同一ソースの事前CI](https://github.com/07egta/NODES/actions/runs/47617447116) はLinux 2,100件・Windows 2,096件合格、失敗0件・無視24件。[事前Windows版](https://github.com/07egta/NODES/actions/runs/47617447116/artifacts/15976056010) を検証。別の20条件では、通常の差演算と保存・再読込の結果が変更前と一致した。
+- 微小な角が平行移動で消える別件は[#874](https://github.com/07egta/NODES/pull/874)で検証中。[統合後のCI](https://github.com/07egta/NODES/actions/runs/47621546448)は実行中。Windows実機では未確認。
