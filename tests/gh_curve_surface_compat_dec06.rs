@@ -72,14 +72,30 @@ fn native_parameter_modes_preserve_reversed_orientation_and_bounds() {
         }
         let val = cv(g);
         let args = [val.clone(), n(4.), n(1.)];
-        near(p(&curve(K::CurveEvaluate, &args).unwrap()[0]), circle_point(PI / 4.));
+        near(
+            p(&curve(K::CurveEvaluate, &args).unwrap()[0]),
+            circle_point(PI / 4.),
+        );
         let direction = if reverse { -1. } else { 1. };
         near(
             p(&curve(K::CurveTangent, &args).unwrap()[0]),
             [-direction * FRAC_1_SQRT_2, direction * FRAC_1_SQRT_2, 0.],
         );
-        assert!((curve(K::CurveCurvature, &args).unwrap()[0].number().unwrap() - 0.1).abs() < 1e-10);
-        assert!(curve(K::CurveTorsion, &args).unwrap()[0].number().unwrap().abs() < 1e-10);
+        assert!(
+            (curve(K::CurveCurvature, &args).unwrap()[0]
+                .number()
+                .unwrap()
+                - 0.1)
+                .abs()
+                < 1e-10
+        );
+        assert!(
+            curve(K::CurveTorsion, &args).unwrap()[0]
+                .number()
+                .unwrap()
+                .abs()
+                < 1e-10
+        );
         let legacy = curve(K::CurveEvaluate, &[val.clone(), n(0.5)]).unwrap();
         near(p(&legacy[0]), circle_point(PI / 4.));
         for bad in [1., 7., f64::NAN] {
@@ -94,7 +110,8 @@ fn normalized_length_and_legacy_absolute_length() {
     let c = cv(quarter());
     for fraction in [0., 0.25, 0.5, 0.75, 1.] {
         let normalized = curve(K::CurveEvaluateLength, &[c.clone(), n(fraction), n(1.)]).unwrap();
-        let absolute = curve(K::CurveEvaluateLength, &[c.clone(), n(5. * PI * fraction)]).unwrap();
+        let length = exact(&c).length_value(&|| false).unwrap();
+        let absolute = curve(K::CurveEvaluateLength, &[c.clone(), n(length * fraction)]).unwrap();
         near(p(&normalized[0]), circle_point(fraction * PI / 2.));
         near(p(&absolute[0]), p(&normalized[0]));
     }
@@ -131,9 +148,9 @@ fn frenet_normal_and_binormal_follow_the_curve_not_world_axes() {
     assert!(curve(K::CurveFrameX, &[line.clone(), n(0.5), n(1.)]).is_err());
     assert!(curve(K::CurveFrameY, &[line, n(0.5), n(1.)]).is_err());
 
-    let helix = cv(CurveGeometry::helix(
-        [0.; 3], [3., 0., 0.], [0., 3., 0.], [0., 0., 4.], 1., 0.,
-    ).unwrap());
+    let helix = cv(
+        CurveGeometry::helix([0.; 3], [3., 0., 0.], [0., 3., 0.], [0., 0., 4.], 1., 0.).unwrap(),
+    );
     let args = [helix.clone(), n(0.25), n(1.)];
     near(p(&curve(K::CurveFrameX, &args).unwrap()[0]), [0., -1., 0.]);
     let pitch = 4. / TAU;
@@ -149,7 +166,11 @@ fn exact_trim_preserves_circle_and_reversed_traversal() {
             g = g.reversed();
         }
         let c = cv(g);
-        let result = gh(K::CurveTrimEnds, &[c.clone(), n(10. * PI / 12.), n(10. * PI / 6.)]).unwrap();
+        let result = gh(
+            K::CurveTrimEnds,
+            &[c.clone(), n(10. * PI / 12.), n(10. * PI / 6.)],
+        )
+        .unwrap();
         let trimmed = exact(&result[0]);
         assert_eq!(trimmed.as_nurbs().unwrap().degree(), 2);
         let angle = |x| if reverse { PI / 2. - x } else { x };
@@ -209,9 +230,8 @@ fn polyline_samples_true_arclength_independently_of_preview() {
 
 #[test]
 fn uv_grid_segment_counts_and_order_and_surface_frame_axes() {
-    let plane = Surface::from_plane(PlaneSurface::new(
-        [2., 3., 4.], [6., 0., 0.], [3., 8., 0.],
-    ).unwrap());
+    let plane =
+        Surface::from_plane(PlaneSurface::new([2., 3., 4.], [6., 0., 0.], [3., 8., 0.]).unwrap());
     let s = sv(plane);
     let legacy = surface(K::DivideSurface, &[s.clone(), n(2.), n(3.)]).unwrap();
     assert_eq!(legacy.len(), 6);
@@ -226,7 +246,8 @@ fn uv_grid_segment_counts_and_order_and_surface_frame_axes() {
         near(p(&legacy[i]), p(&points[i]));
     }
     for (mode, expected) in [(1., [0., 0., 1.]), (3., [1., 0., 0.]), (4., [0., 1., 0.])] {
-        let vectors = surface(K::DivideSurface, &[s.clone(), n(1.), n(2.), n(1.), n(mode)]).unwrap();
+        let vectors =
+            surface(K::DivideSurface, &[s.clone(), n(1.), n(2.), n(1.), n(mode)]).unwrap();
         assert_eq!(vectors.len(), 6);
         for v in vectors {
             near(p(&v), expected);
@@ -242,7 +263,11 @@ fn uv_grid_segment_counts_and_order_and_surface_frame_axes() {
 #[test]
 fn isotrim_full_domain_and_one_tile_preserve_analytic_surface() {
     let s = sv(Surface::sphere(10.).unwrap());
-    let full = gh(K::SurfaceIsotrim, &[s.clone(), n(0.), n(1.), n(0.), n(1.), n(2.)]).unwrap();
+    let full = gh(
+        K::SurfaceIsotrim,
+        &[s.clone(), n(0.), n(1.), n(0.), n(1.), n(2.)],
+    )
+    .unwrap();
     let single = gh(K::SurfaceTiles, &[s.clone(), n(1.), n(1.), n(2.)]).unwrap();
     let Value::Surface(original) = &s else {
         panic!("expected surface");
@@ -254,21 +279,37 @@ fn isotrim_full_domain_and_one_tile_preserve_analytic_surface() {
         assert!(Arc::ptr_eq(original, result));
         assert_eq!(result.geometry().name(), "Sphere");
     }
-    assert!(gh(K::SurfaceIsotrim, &[s.clone(), n(-0.1), n(1.), n(0.), n(1.), n(2.)]).is_err());
-    assert!(gh(K::SurfaceIsotrim, &[s.clone(), n(0.8), n(0.2), n(0.), n(1.), n(2.)]).is_err());
+    assert!(
+        gh(
+            K::SurfaceIsotrim,
+            &[s.clone(), n(-0.1), n(1.), n(0.), n(1.), n(2.)]
+        )
+        .is_err()
+    );
+    assert!(
+        gh(
+            K::SurfaceIsotrim,
+            &[s.clone(), n(0.8), n(0.2), n(0.), n(1.), n(2.)]
+        )
+        .is_err()
+    );
     assert!(gh(K::SurfaceTiles, &[s.clone(), n(0.), n(1.), n(2.)]).is_err());
     assert!(gh(K::SurfaceTiles, &[s, n(1.), n(1.), n(100.)]).is_err());
 }
 
 #[test]
 fn planar_partial_trim_and_transpose_preserve_uv_mapping() {
-    let base = Surface::from_plane(PlaneSurface::new(
-        [2., 3., 4.], [6., 0., 0.], [3., 8., 0.],
-    ).unwrap());
+    let base =
+        Surface::from_plane(PlaneSurface::new([2., 3., 4.], [6., 0., 0.], [3., 8., 0.]).unwrap());
     let s = sv(base.clone());
-    let trimmed = gh(K::SurfaceIsotrim, &[s.clone(), n(0.2), n(0.8), n(0.1), n(0.6), n(2.)]).unwrap();
+    let trimmed = gh(
+        K::SurfaceIsotrim,
+        &[s.clone(), n(0.2), n(0.8), n(0.1), n(0.6), n(2.)],
+    )
+    .unwrap();
     let transposed = surface(K::SurfaceTranspose, &[s]).unwrap();
-    let (Value::Surface(trimmed), Value::Surface(transposed)) = (&trimmed[0], &transposed[0]) else {
+    let (Value::Surface(trimmed), Value::Surface(transposed)) = (&trimmed[0], &transposed[0])
+    else {
         panic!("expected surfaces");
     };
     for u in [0., 0.25, 0.5, 1.] {
@@ -294,7 +335,10 @@ fn empty_inputs_and_cancelled_grid_or_arclength_fail_cleanly() {
     let c = cv(quarter());
     let zero = n(0.);
     let one = n(1.);
-    assert!(gh_curve_surface::run_item(K::CurveDashPattern, &[&c, &one, &one, &zero], &|| true).is_err());
+    assert!(
+        gh_curve_surface::run_item(K::CurveDashPattern, &[&c, &one, &one, &zero], &|| true)
+            .is_err()
+    );
     let s = sv(Surface::plane(2., 3.).unwrap());
     assert!(surface_nodes::run(K::DivideSurface, &[&s, &one, &one, &one], &|| true).is_err());
 }
@@ -321,9 +365,21 @@ fn saved_graph_without_new_flag_uses_old_absolute_length() {
     let mut restored = decode_project(&bytes).unwrap();
     let output = |graph: &Graph| {
         let result = Evaluator::default().evaluate(graph, &|| false);
-        p(result.outputs[&eval].as_ref().unwrap().branches.values().flatten().next().unwrap())
+        p(result.outputs[&eval]
+            .as_ref()
+            .unwrap()
+            .branches
+            .values()
+            .flatten()
+            .next()
+            .unwrap())
     };
     near(output(&restored.graph), circle_point(0.05));
-    restored.graph.node_mut(eval).unwrap().params.insert("normalized".into(), 1.);
+    restored
+        .graph
+        .node_mut(eval)
+        .unwrap()
+        .params
+        .insert("normalized".into(), 1.);
     near(output(&restored.graph), circle_point(PI / 4.));
 }

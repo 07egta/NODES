@@ -1152,7 +1152,13 @@ fn trim_nurbs_axis(
         return Ok(Some(source.clone()));
     }
     let ExactSurface::Nurbs {
-        nu, nv, pu, pv, ku, kv, ..
+        nu,
+        nv,
+        pu,
+        pv,
+        ku,
+        kv,
+        ..
     } = source.exact_form()?
     else {
         return Ok(None);
@@ -1193,7 +1199,14 @@ fn trim_nurbs_axis(
     }
 
     let ExactSurface::Nurbs {
-        nu, nv, pu, pv, ku, kv, points, weights,
+        nu,
+        nv,
+        pu,
+        pv,
+        ku,
+        kv,
+        points,
+        weights,
     } = refined.exact_form()?
     else {
         return Err("切り出しに必要なNURBS格子がありません。".into());
@@ -1725,7 +1738,13 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
                 if cut_start == 0. && cut_end == 0. {
                     return Ok(vec![Value::clone(a[0])]);
                 }
-                return Ok(vec![arc_piece(gm, &table, cut_start, total - cut_end, stop)?]);
+                return Ok(vec![arc_piece(
+                    gm,
+                    &table,
+                    cut_start,
+                    total - cut_end,
+                    stop,
+                )?]);
             }
             let path = dense_path(c, stop)?;
             let cum = cumulative(&path);

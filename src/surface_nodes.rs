@@ -538,10 +538,7 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             for u in 0..nu {
                 for v in 0..nv {
                     cancelled(stop)?;
-                    let (uu, vv) = (
-                        u as f64 / (nu - 1) as f64,
-                        v as f64 / (nv - 1) as f64,
-                    );
+                    let (uu, vv) = (u as f64 / (nu - 1) as f64, v as f64 / (nv - 1) as f64);
                     let point = match mode {
                         0. => s.evaluate(uu, vv)?.point,
                         1. => s.normal(uu, vv)?,
