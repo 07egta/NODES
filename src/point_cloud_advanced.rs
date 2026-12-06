@@ -248,9 +248,7 @@ pub fn register_icp(
     let max2=options.correspondence_distance*options.correspondence_distance;
     let mut previous=f64::INFINITY;
     let mut termination=IcpTermination::MaxIterations;
-    let mut count=0;
     let mut iterations=0;
-    let mut rmse=f64::INFINITY;
     let mut pairs=Vec::with_capacity(source.len().div_ceil(options.sample_stride));
     for iteration in 0..options.max_iterations {
         check_stop(stop)?;
@@ -267,7 +265,6 @@ pub fn register_icp(
         }
         if pairs.len()<3 {return Err("ICPの有効対応点が3点未満です。初期姿勢または閾値を確認してください。".into());}
         let error=(err/pairs.len() as f64).sqrt();
-        count=pairs.len();
         if (previous-error).abs()<=options.convergence_tolerance && iteration>0 {
             termination=IcpTermination::Converged;
             iterations=iteration+1;
@@ -279,7 +276,7 @@ pub fn register_icp(
         iterations=iteration+1;
     }
     // Report metrics *after* the last transform rather than before the update.
-    count=0;
+    let mut count=0;
     let mut sum=0.;
     for (sample,&p) in source.iter().step_by(options.sample_stride).enumerate() {
         if sample%256==0 {check_stop(stop)?;}
@@ -287,7 +284,7 @@ pub fn register_icp(
         if d*d<=max2 {count+=1;sum+=d*d;}
     }
     if count<3 {return Err("ICPの最終対応点が不足しています。".into());}
-    rmse=(sum/count as f64).sqrt();
+    let rmse=(sum/count as f64).sqrt();
     Ok(IcpResult{transform:current,rmse,correspondences:count,iterations,termination})
 }
 
@@ -316,6 +313,18 @@ mod tests {
         for &p in &source {let q=result.transform.apply(p);assert!(target.iter().any(|&t|squared(t,q)<1e-10));}
     }
     #[test]
+    fn rigid_fit_recovers_rotation_and_translation() {
+        let a: Vec<Point>=(0..12).map(|i|[(i%4) as f64*4.,(i/4) as f64*3.,((i*7)%5) as f64]).collect();
+        let angle=0.35_f64;
+        let (sin,cos)=angle.sin_cos();
+        let b:Vec<Point>=a.iter().map(|&p|[cos*p[0]-sin*p[1]+1.,sin*p[0]+cos*p[1]-2.,p[2]+0.5]).collect();
+        let pairs:Vec<_>=a.iter().zip(&b).map(|(&x,&y)|(x,y)).collect();
+        let transform=rigid_fit(&pairs).unwrap();
+        for (&a,&b) in a.iter().zip(&b) {
+            assert!(squared(transform.apply(a),b)<1e-18,"{:?}",transform);
+        }
+    }
+    #[test]
     fn icp_handles_noisy_and_invalid_inputs() {
         let target:Vec<Point>=(0..30).map(|i|[(i%5) as f64*5.,(i/5) as f64*5.,(i%3) as f64]).collect();
         let source:Vec<Point>=target.iter().enumerate().map(|(i,&p)|add(p,[0.1+(i%3) as f64*0.001,0.03,-0.06])).collect();
@@ -324,5 +333,6 @@ mod tests {
         assert!(fitted.rmse<0.01);
         assert!(register_icp(&source,&target,RigidTransform::identity(),IcpOptions::default(),&||true).is_err());
         assert!(register_icp(&source,&target,RigidTransform::identity(),IcpOptions{sample_stride:0,..IcpOptions::default()},&||false).is_err());
+        assert!(register_icp(&[[0.;3],[1.,0.,0.],[2.,0.,0.]],&[[0.;3],[1.,0.,0.],[2.,0.,0.]],RigidTransform::identity(),IcpOptions::default(),&||false).is_err());
     }
 }
