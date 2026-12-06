@@ -1036,6 +1036,13 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // Typed input holders and bounded numeric selection (Params), appended.
+    ParamVector,
+    ParamSurface,
+    ParamBrep,
+    ParamSolid,
+    ParamGeometry,
+    ParamValueList,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1892,6 +1899,12 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::ExactTrimByCurve,
+            Self::ParamVector,
+            Self::ParamSurface,
+            Self::ParamBrep,
+            Self::ParamSolid,
+            Self::ParamGeometry,
+            Self::ParamValueList,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
