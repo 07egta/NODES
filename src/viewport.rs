@@ -86,6 +86,13 @@ struct ScreenGeometry {
     triangles: Vec<[Pos2; 3]>,
 }
 
+/// An empty primary press on the projection that the user actually saw.
+#[derive(Clone, Copy)]
+struct EmptyBoxPress {
+    position: Pos2,
+    projection_hash: u64,
+}
+
 /// The live Alt+drag state, tied to the geometry and camera at its start.
 struct BoxDrag {
     start: Pos2,
@@ -242,6 +249,8 @@ pub struct Viewport {
     texture: Option<egui::TextureHandle>,
     /// Name of the point, curve/path or surface under a still pointer (#675).
     hover: DelayedViewportLabel,
+    /// A press eligible to become an Alt+drag only on the same projection.
+    empty_box_press: Option<EmptyBoxPress>,
     /// Live Alt+drag rectangle (#673).
     box_drag: Option<BoxDrag>,
     /// Finished box selection waiting for the app to take it.
@@ -282,6 +291,7 @@ impl Default for Viewport {
             fit_requested: false,
             texture: None,
             hover: DelayedViewportLabel::default(),
+            empty_box_press: None,
             box_drag: None,
             pending_box_selection: None,
             box_select_enabled: true,
@@ -653,6 +663,7 @@ impl Viewport {
         let rect = ui.available_rect_before_wrap();
         if rect.width() < 2.0 || rect.height() < 2.0 {
             self.hover.0 = None;
+            self.empty_box_press = None;
             self.box_drag = None;
             return None;
         }
@@ -704,10 +715,61 @@ impl Viewport {
         };
         let shift = ui.input(|i| i.modifiers.shift);
         let ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
-        let (alt, focused, primary_down) =
-            ui.input(|i| (i.modifiers.alt, i.focused, i.pointer.primary_down()));
+        let (alt, focused, primary_down) = ui.input(|i| {
+            // Native focus can be lost and regained in one input batch.
+            // Discard pre-loss selection gestures even when final focus is true.
+            let focus_lost = i
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::WindowFocused(false)));
+            (
+                i.modifiers.alt,
+                i.focused && !focus_lost,
+                i.pointer.primary_down(),
+            )
+        });
         let box_available =
             focused && self.box_select_enabled && items.is_some() && self.cage_overlay.is_none();
+        // Click-and-drag waits for movement. Confirm the press against the
+        // projection that was already drawn, not a rebuilt or missing cache
+        // on the later frame when the drag threshold is crossed.
+        if !primary_down || !box_available {
+            self.empty_box_press = None;
+        } else {
+            let primary_press = ui.input(|i| {
+                i.events.iter().rev().find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        ..
+                    } => Some(*pos),
+                    _ => None,
+                })
+            });
+            if primary_press.is_some() || self.empty_box_press.is_some() {
+                let scale = raster_scale(rect, ui.ctx().pixels_per_point());
+                let hash = self.projection_hash(rect, ui.visuals().dark_mode, scale);
+                if let Some(position) = primary_press {
+                    let position = ui
+                        .ctx()
+                        .layer_transform_from_global(response.layer_id)
+                        .map_or(position, |transform| transform * position);
+                    let known_empty = response.is_pointer_button_down_on()
+                        && rect.contains(position)
+                        && self.projected.as_ref().is_some_and(|p| p.hash == hash)
+                        && self.pick(position).is_none();
+                    self.empty_box_press = known_empty.then_some(EmptyBoxPress {
+                        position,
+                        projection_hash: hash,
+                    });
+                } else {
+                    self.empty_box_press = self
+                        .empty_box_press
+                        .filter(|press| press.projection_hash == hash);
+                }
+            }
+        }
         // Cage editing: picks and Ctrl+drags go to the cage, not the camera.
         let mut cage_used = false;
         if let Some(overlay) = &self.cage_overlay {
@@ -727,24 +789,19 @@ impl Viewport {
             && box_available
             && alt
             && response.drag_started_by(PointerButton::Primary)
+            && let Some(press) = self.empty_box_press.take()
             && let Some(current) = response.interact_pointer_pos()
         {
-            let start = current
-                - response
-                    .total_drag_delta()
-                    .unwrap_or_else(|| response.drag_delta());
-            if self.pick(start).is_none() {
-                let camera = self.camera(rect);
-                self.box_drag = Some(BoxDrag {
-                    start,
-                    current,
-                    geometry: screen_geometry(&self.scene, camera),
-                    geometry_hash: self.geometry_hash,
-                    camera,
-                    cancelled: false,
-                });
-                self.pending_box_selection = None;
-            }
+            let camera = self.camera(rect);
+            self.box_drag = Some(BoxDrag {
+                start: press.position,
+                current,
+                geometry: screen_geometry(&self.scene, camera),
+                geometry_hash: self.geometry_hash,
+                camera,
+                cancelled: false,
+            });
+            self.pending_box_selection = None;
         }
         if let Some(drag) = &mut self.box_drag
             && let Some(current) = response.interact_pointer_pos()
@@ -1031,6 +1088,7 @@ impl Viewport {
 
     /// Invalidate a result superseded while the viewport was not being shown.
     pub fn clear(&mut self) {
+        self.empty_box_press = None;
         self.ensure_scene(&[]);
     }
 
@@ -2906,6 +2964,11 @@ mod box_select_gesture_tests {
         }
 
         fn start_drag(&mut self, start: Pos2, end: Pos2, modifiers: egui::Modifiers) {
+            self.press(start, modifiers);
+            self.frame(modifiers, vec![egui::Event::PointerMoved(end)]);
+        }
+
+        fn press(&mut self, start: Pos2, modifiers: egui::Modifiers) {
             self.frame(modifiers, vec![egui::Event::PointerMoved(start)]);
             self.frame(
                 modifiers,
@@ -2916,7 +2979,6 @@ mod box_select_gesture_tests {
                     modifiers,
                 }],
             );
-            self.frame(modifiers, vec![egui::Event::PointerMoved(end)]);
         }
 
         fn release(&mut self, end: Pos2, modifiers: egui::Modifiers) {
@@ -3059,6 +3121,135 @@ mod box_select_gesture_tests {
         fixture.items[0].tree = Tree::single(Value::Point([70., 0., 0.]));
         fixture.release(end, alt);
 
+        assert!(fixture.view.take_box_selection().is_none());
+    }
+
+    #[test]
+    fn fresh_coalesced_press_keeps_its_true_drag_origin() {
+        let mut fixture = BoxGestureFixture::new();
+        let (start, end) = fixture.contains_rect();
+        let alt = BoxGestureFixture::alt();
+        fixture.frame(alt, vec![egui::Event::PointerMoved(start)]);
+        fixture.frame(
+            alt,
+            vec![
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: alt,
+                },
+                egui::Event::PointerMoved(end),
+            ],
+        );
+        // egui deliberately cannot resolve a click-and-drag widget as dragging
+        // in the press frame, even if that batch already crossed the threshold.
+        assert!(fixture.view.box_drag.is_none());
+        assert_eq!(
+            fixture.view.empty_box_press.map(|press| press.position),
+            Some(start)
+        );
+        fixture.frame(alt, vec![egui::Event::PointerMoved(end + Vec2::splat(1.))]);
+        assert_eq!(
+            fixture.view.box_drag.as_ref().map(|drag| drag.start),
+            Some(start)
+        );
+        fixture.release(end, alt);
+        assert_eq!(
+            fixture.view.take_box_selection().unwrap().nodes,
+            BTreeSet::from([POINT_NODE])
+        );
+    }
+
+    #[test]
+    fn coalesced_focus_loss_clears_press_and_cancels_box_drag() {
+        for already_dragging in [false, true] {
+            let mut fixture = BoxGestureFixture::new();
+            let (start, end) = fixture.contains_rect();
+            let alt = BoxGestureFixture::alt();
+            if already_dragging {
+                fixture.start_drag(start, end, alt);
+                assert!(fixture.view.box_drag.is_some());
+            } else {
+                fixture.press(start, alt);
+                assert!(fixture.view.empty_box_press.is_some());
+            }
+
+            fixture.frame(
+                alt,
+                vec![
+                    egui::Event::WindowFocused(false),
+                    egui::Event::WindowFocused(true),
+                    egui::Event::PointerMoved(end + Vec2::new(1., 1.)),
+                ],
+            );
+            assert!(fixture.view.empty_box_press.is_none());
+            if already_dragging {
+                assert!(
+                    fixture
+                        .view
+                        .box_drag
+                        .as_ref()
+                        .is_some_and(|drag| drag.cancelled)
+                );
+            } else {
+                assert!(fixture.view.box_drag.is_none());
+            }
+            fixture.release(end, alt);
+            assert!(fixture.view.take_box_selection().is_none());
+        }
+    }
+
+    #[test]
+    fn alt_press_on_a_point_keeps_camera_drag_after_scene_rebuild() {
+        let mut fixture = BoxGestureFixture::new();
+        let alt = BoxGestureFixture::alt();
+        let start = fixture.point;
+        let end = start + Vec2::new(35., 35.);
+        assert_eq!(fixture.view.pick(start), Some(POINT_NODE));
+        fixture.press(start, alt);
+        assert!(fixture.view.box_drag.is_none());
+
+        // Only the unrelated curve changes when movement crosses the threshold.
+        fixture.items.remove(1);
+        let yaw = fixture.view.yaw;
+        fixture.frame(alt, vec![egui::Event::PointerMoved(end)]);
+        assert!(fixture.view.box_drag.is_none());
+        fixture.release(end, alt);
+        assert!(fixture.view.take_box_selection().is_none());
+        assert_ne!(fixture.view.yaw, yaw, "the press must remain a camera drag");
+    }
+
+    #[test]
+    fn empty_press_is_not_reused_after_the_scene_rebuilds_before_drag() {
+        let mut fixture = BoxGestureFixture::new();
+        let alt = BoxGestureFixture::alt();
+        let (start, end) = fixture.contains_rect();
+        assert_eq!(fixture.view.pick(start), None);
+        fixture.press(start, alt);
+        assert!(fixture.view.empty_box_press.is_some());
+
+        fixture.items.remove(1);
+        fixture.frame(alt, vec![egui::Event::PointerMoved(end)]);
+        assert!(fixture.view.box_drag.is_none());
+        fixture.release(end, alt);
+        assert!(fixture.view.take_box_selection().is_none());
+    }
+
+    #[test]
+    fn stale_preview_between_press_and_threshold_invalidates_the_press() {
+        let mut fixture = BoxGestureFixture::new();
+        let alt = BoxGestureFixture::alt();
+        let (start, end) = fixture.contains_rect();
+        fixture.press(start, alt);
+        assert!(fixture.view.empty_box_press.is_some());
+
+        fixture.view.box_select_enabled = false;
+        fixture.frame(alt, vec![]);
+        fixture.view.box_select_enabled = true;
+        fixture.frame(alt, vec![egui::Event::PointerMoved(end)]);
+        assert!(fixture.view.box_drag.is_none());
+        fixture.release(end, alt);
         assert!(fixture.view.take_box_selection().is_none());
     }
 
