@@ -25,6 +25,7 @@ pub mod fill;
 pub mod fill_general;
 mod grid;
 pub mod hlr;
+pub mod knot_removal;
 pub mod mass_quadrature;
 mod mesh;
 pub mod mesh_distance;
