@@ -33,7 +33,12 @@ fn near_tangent_cut_preview_stays_closed_after_exact_recentering() {
             json!({"x":65536.2044701682,"y":0.14385359806325915,"z":-2.}),
             json!({"brep":2}),
         ),
-        node(4, "exact_difference", json!({}), json!({"brep":1,"other":3})),
+        node(
+            4,
+            "exact_difference",
+            json!({}),
+            json!({"brep":1,"other":3}),
+        ),
         node(5, "exact_move", json!({"x":-65536.}), json!({"brep":4})),
     ];
     let mut encoded = serde_json::to_vec(
