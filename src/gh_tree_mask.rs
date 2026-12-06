@@ -2,7 +2,8 @@
 //! SPDX-License-Identifier: MIT OR Apache-2.0
 //!
 //! Each `;`-separated part is either a branch index or `*` (any index). A mask matches only
-//! paths with the same number of indices. This is NODES' own reading of the idea of a path
+//! paths with the same number of indices. The opt-in `GH1:` prefixes enable a path-only
+//! subset with variable-depth `*` and single-index `?`. This is NODES' own reading of a path
 //! mask (public descriptions only); it is not checked against Grasshopper output yet.
 use crate::data_tree::{MAX_DEPTH, validate_path};
 use crate::model::Tree;
@@ -60,18 +61,105 @@ pub fn matches(mask: &[MaskPart], path: &[u32]) -> bool {
         })
 }
 
-/// Keep the branches whose path matches (`side` 0) or does not match (`side` 1).
-/// Paths and the order of the branches are kept as they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExtendedPart {
+    Depth,
+    Index(MaskPart),
+}
+
+// The explicit prefix opts in to zero-or-more `*` and exactly-one `?`.
+// This is the path-only subset, not Grasshopper item selectors or ranges.
+fn parse_gh1(text: &str) -> Result<Vec<ExtendedPart>, String> {
+    let inner = text
+        .trim()
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .ok_or("マスクは GH1:{0;*;?} の形で書いてください。")?;
+    let mut parts = Vec::new();
+    for raw in inner.split(';') {
+        if parts.len() >= MAX_DEPTH {
+            return Err("マスクの段数が多すぎます。".into());
+        }
+        parts.push(match raw.trim() {
+            "*" => ExtendedPart::Depth,
+            "?" => ExtendedPart::Index(MaskPart::Any),
+            raw => {
+                let index = raw
+                    .parse::<u32>()
+                    .map_err(|_| "GH1 マスクには番号、*、? が使えます。")?;
+                validate_path(&[index]).map_err(|err| format!("マスクの番号: {err}"))?;
+                ExtendedPart::Index(MaskPart::Index(index))
+            }
+        });
+    }
+    Ok(parts)
+}
+
+// `reachable[i]` tracks whether the previous pattern parts consumed exactly i indices.
+fn matches_gh1(mask: &[ExtendedPart], path: &[u32]) -> bool {
+    if path.len() > MAX_DEPTH {
+        return false;
+    }
+    let mut reachable = [false; MAX_DEPTH + 1];
+    reachable[0] = true;
+    for part in mask {
+        match part {
+            ExtendedPart::Depth => {
+                for i in 1..=path.len() {
+                    let previous = reachable[i - 1];
+                    reachable[i] |= previous;
+                }
+            }
+            ExtendedPart::Index(index) => {
+                for i in (1..=path.len()).rev() {
+                    reachable[i] = reachable[i - 1]
+                        && match index {
+                            MaskPart::Any => true,
+                            MaskPart::Index(expected) => path[i - 1] == *expected,
+                        };
+                }
+                reachable[0] = false;
+            }
+        }
+    }
+    reachable[path.len()]
+}
+
+/// Keep matching paths (`side` 0) or the complementary paths (`side` 1).
 pub fn split_tree(tree: &Tree, mask_text: &str, side: usize) -> Result<Tree, String> {
-    let mask = parse_mask(mask_text)?;
-    let want_match = side == 0;
-    let branches = tree
-        .branches
-        .iter()
-        .filter(|(path, _)| matches(&mask, path) == want_match)
-        .map(|(path, values)| (path.clone(), values.clone()))
-        .collect();
-    Ok(Tree { branches })
+    split_tree_cancellable(tree, mask_text, side, &|| false)
+}
+
+pub(crate) fn split_tree_cancellable(
+    tree: &Tree,
+    mask_text: &str,
+    side: usize,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Tree, String> {
+    if mask_text.len() > MAX_MASK_TEXT {
+        return Err("パスのマスクが長すぎます。".into());
+    }
+    let extended = mask_text.trim().strip_prefix("GH1:");
+    let gh1 = extended.map(parse_gh1).transpose()?;
+    let legacy = if gh1.is_none() {
+        parse_mask(mask_text)?
+    } else {
+        Vec::new()
+    };
+    let mut out = Tree::default();
+    for (i, (path, values)) in tree.branches.iter().enumerate() {
+        if i % 64 == 0 {
+            crate::engine::cancelled(cancel)?;
+        }
+        let hit = match &gh1 {
+            Some(mask) => matches_gh1(mask, path),
+            None => matches(&legacy, path),
+        };
+        if hit == (side == 0) {
+            out.branches.insert(path.clone(), values.clone());
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -86,6 +174,102 @@ mod tests {
                 .map(|p| (p.to_vec(), vec![Value::Number(p.len() as f64)]))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn gh1_depth_wildcard_is_opt_in_and_cancellable() {
+        let mut branches = tree(&[&[0], &[0, 4], &[0, 4, 9], &[0, 4, 1, 9], &[1, 9]]);
+        branches.branches.insert(vec![0, 9], vec![]);
+        let gh1 = split_tree(&branches, "GH1:{0;*;9}", 0).unwrap();
+        assert_eq!(
+            gh1.branches.keys().cloned().collect::<Vec<_>>(),
+            vec![vec![0, 4, 1, 9], vec![0, 4, 9], vec![0, 9]]
+        );
+        assert!(gh1.branches[&vec![0, 9]].is_empty());
+        let one = split_tree(&branches, "GH1:{0;?;9}", 0).unwrap();
+        assert_eq!(one, split_tree(&branches, "{0;*;9}", 0).unwrap());
+        let other = split_tree(&branches, "GH1:{0;*;9}", 1).unwrap();
+        assert_eq!(
+            gh1.branches.len() + other.branches.len(),
+            branches.branches.len()
+        );
+        assert!(split_tree(&branches, "{0;?;9}", 0).is_err());
+        for invalid in ["GH1:{}", "GH1:{0;(1)}", "GH1:{0;1..3}", "GH1:{4294967295}"] {
+            assert!(split_tree(&branches, invalid, 0).is_err(), "{invalid}");
+        }
+
+        let many = Tree {
+            branches: (0..129)
+                .map(|i| (vec![0, i, 9], vec![Value::Number(1.0)]))
+                .collect(),
+        };
+        let polls = std::cell::Cell::new(0);
+        let result = split_tree_cancellable(&many, "GH1:{*;9}", 0, &|| {
+            polls.set(polls.get() + 1);
+            polls.get() == 2
+        });
+        assert!(result.is_err());
+        assert_eq!(polls.get(), 2);
+    }
+
+    #[test]
+    fn gh1_split_preserves_paths_and_explicit_empty_branch_after_reopen() {
+        use crate::{
+            engine::Evaluator,
+            model::{Graph, NodeKind},
+            persistence::{Project, decode_project, encode_normal_copy},
+        };
+
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0.0, 0.0]).unwrap();
+        let input = Tree {
+            branches: [
+                (vec![0, 5, 2, 9], vec![Value::Number(1.0)]),
+                (vec![0, 9], vec![]),
+                (vec![1, 9], vec![Value::Number(2.0)]),
+            ]
+            .into(),
+        };
+        graph.bake_node(source, &input).unwrap();
+
+        let extended = graph.add(NodeKind::SplitTree, [150.0, 0.0]).unwrap();
+        let legacy = graph.add(NodeKind::SplitTree, [150.0, 120.0]).unwrap();
+        let opposite = graph.add(NodeKind::SplitTree, [150.0, 240.0]).unwrap();
+        for id in [extended, legacy, opposite] {
+            graph.connect(source, id, "tree").unwrap();
+        }
+        graph.node_mut(extended).unwrap().script = "GH1:{0;*;9}".into();
+        graph.node_mut(legacy).unwrap().script = "{0;*;9}".into();
+        let out = graph.node_mut(opposite).unwrap();
+        out.script = "GH1:{0;*;9}".into();
+        out.params.insert("side".into(), 1.0);
+
+        let project = Project::new("Path-only mask", graph);
+        let before = Evaluator::default().evaluate(&project.graph, &|| false);
+        assert_eq!(
+            before.outputs[&extended].as_ref().unwrap().branches,
+            [
+                (vec![0, 5, 2, 9], vec![Value::Number(1.0)]),
+                (vec![0, 9], vec![]),
+            ]
+            .into()
+        );
+        assert!(
+            before.outputs[&legacy]
+                .as_ref()
+                .unwrap()
+                .branches
+                .is_empty()
+        );
+        assert_eq!(
+            before.outputs[&opposite].as_ref().unwrap().branches,
+            [(vec![1, 9], vec![Value::Number(2.0)])].into()
+        );
+
+        let saved = encode_normal_copy(&project).unwrap();
+        let reopened = decode_project(&saved).unwrap();
+        let after = Evaluator::default().evaluate(&reopened.graph, &|| false);
+        assert_eq!(before.outputs, after.outputs);
     }
 
     #[test]

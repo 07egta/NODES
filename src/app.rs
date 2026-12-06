@@ -2958,7 +2958,7 @@ impl NodesApp {
             egui::CollapsingHeader::new("データツリー設定")
                 .id_salt(("tree_settings", id))
                 .show(ui, |ui| {
-                    use nodes::data_tree::{MATCH_PARAM, PORT_PREFIX};
+                    use nodes::data_tree::MATCH_PARAM;
                     if let Some(n) = self.project.graph.node_mut(id) {
                         if nodes::data_tree_nodes::supports_matching(node.kind) {
                             let mut choice =
@@ -2987,30 +2987,13 @@ impl NodesApp {
                             }
                         }
                         for (index, input) in spec.inputs.iter().enumerate().take(shown) {
-                            let key = format!("{PORT_PREFIX}{}", input.key);
-                            let mut choice = n.params.get(&key).copied().unwrap_or(0.) as usize;
-                            let previous = choice;
-                            let names = ["そのまま", "Flatten", "Graft", "Simplify", "Reverse"];
                             ui.label(format!(
                                 "{} · {} · {}",
                                 input.label,
                                 input.kind.label(),
                                 nodes::data_tree_nodes::access_label(node.kind, index)
                             ));
-                            egui::ComboBox::from_id_salt(("tree_port", id, input.key))
-                                .selected_text(names[choice.min(4)])
-                                .show_ui(ui, |ui| {
-                                    for (i, name) in names.iter().enumerate() {
-                                        ui.selectable_value(&mut choice, i, *name);
-                                    }
-                                });
-                            if choice != previous {
-                                if choice == 0 {
-                                    n.params.remove(&key);
-                                } else {
-                                    n.params.insert(key, choice as f64);
-                                }
-                            }
+                            inspector_input_transform(ui, n, input.key);
                         }
                     }
                 });
@@ -3023,7 +3006,7 @@ impl NodesApp {
         }
         if node.kind == NodeKind::SplitTree {
             ui.label(theme::small(
-                "例: {0;*}（番号か * を、パスの段数だけ ; で並べる）",
+                "例: {0;*} は同じ段数。GH1:{0;*;9} は * が0段以上、? が1段。",
             ));
             if let Some(n) = self.project.graph.node_mut(id) {
                 ui.add(egui::TextEdit::singleline(&mut n.script).char_limit(1024));
@@ -5689,6 +5672,32 @@ fn apply_batch_parameter(
     changed
 }
 
+/// Only a deliberate choice changes the saved transform; rendering does not repair invalid codes.
+fn inspector_input_transform(ui: &mut egui::Ui, node: &mut Node, input: &str) {
+    use crate::canvas::{INPUT_TRANSFORM_OPTIONS, input_transform_label};
+    use nodes::data_tree::PORT_PREFIX;
+
+    let key = format!("{PORT_PREFIX}{input}");
+    let current = node.params.get(&key).copied().unwrap_or(0.);
+    let mut choice = None;
+    egui::ComboBox::from_id_salt(("tree_port", node.id, input))
+        .selected_text(input_transform_label(current))
+        .show_ui(ui, |ui| {
+            for (value, label) in INPUT_TRANSFORM_OPTIONS {
+                if ui.selectable_label(value == current, label).clicked() {
+                    choice = Some(value);
+                }
+            }
+        });
+    if let Some(value) = choice {
+        if value == 0. {
+            node.params.remove(&key);
+        } else {
+            node.params.insert(key, value);
+        }
+    }
+}
+
 /// A display name must fit the UTF-8 byte limit enforced by Graph::validate.
 fn inspector_node_name(ui: &mut egui::Ui, id: NodeId, name: &mut String) {
     const MAX_NODE_NAME_BYTES: usize = 512;
@@ -5937,6 +5946,94 @@ mod inspector_name_tests {
             .shapes
             .iter()
             .find_map(|shape| find(&shape.shape, label))
+    }
+
+    #[test]
+    fn inspector_selects_and_reopens_reparameterize_without_relabeling_reverse() {
+        use crate::canvas::input_transform_label;
+        use nodes::data_tree::{PORT_PREFIX, PortTransform};
+
+        let mut graph = Graph::default();
+        let curve = graph.add(NodeKind::Circle, [0., 0.]).unwrap();
+        let target = graph.add(NodeKind::CurveLength, [300., 0.]).unwrap();
+        let input = NodeKind::CurveLength.spec().inputs[0].key;
+        graph.connect(curve, target, input).unwrap();
+        let key = format!("{PORT_PREFIX}{input}");
+        graph
+            .node_mut(target)
+            .unwrap()
+            .params
+            .insert(key.clone(), 4.);
+        let mut project = Project::new("曲線のパラメータ", graph);
+        let ctx = egui::Context::default();
+        let frame = |project: &mut Project, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700., 400.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        inspector_input_transform(
+                            ui,
+                            project.graph.node_mut(target).unwrap(),
+                            input,
+                        );
+                    });
+                },
+            )
+        };
+        let click = |project: &mut Project, pos| {
+            frame(project, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(
+                    project,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        let reverse = input_transform_label(4.);
+        let reparameterize = input_transform_label(5.);
+        let reversed = frame(&mut project, vec![]);
+        assert!(find_text(&reversed, reparameterize).is_none());
+        click(&mut project, find_text(&reversed, reverse).unwrap());
+        let opened = frame(&mut project, vec![]);
+        click(&mut project, find_text(&opened, reparameterize).unwrap());
+        let selected = project.graph.node(target).unwrap().params[&key];
+        assert_eq!(
+            PortTransform::from_number(selected),
+            Ok(PortTransform::Reparameterize)
+        );
+
+        let bytes = persistence::encode_normal_copy(&project).unwrap();
+        let mut reopened = persistence::decode_project(&bytes).unwrap();
+        let visible = frame(&mut reopened, vec![]);
+        assert!(find_text(&visible, reparameterize).is_some());
+        assert!(find_text(&visible, reverse).is_none());
+        assert_eq!(reopened.graph.node(target).unwrap().params[&key], 5.);
+
+        let invalid = f64::NAN;
+        reopened
+            .graph
+            .node_mut(target)
+            .unwrap()
+            .params
+            .insert(key.clone(), invalid);
+        let visible = frame(&mut reopened, vec![]);
+        assert!(find_text(&visible, input_transform_label(invalid)).is_some());
+        assert_eq!(
+            reopened.graph.node(target).unwrap().params[&key].to_bits(),
+            invalid.to_bits()
+        );
     }
 
     #[test]
