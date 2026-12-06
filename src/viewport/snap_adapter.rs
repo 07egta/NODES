@@ -92,7 +92,11 @@ impl ViewportSnap {
     }
 
     pub fn resolve(&mut self, frame: SnapFrame<'_>) -> Option<SnapHit> {
-        if self.index.as_ref().is_none_or(|(hash, _)| *hash != frame.geometry_hash) {
+        if self
+            .index
+            .as_ref()
+            .is_none_or(|(hash, _)| *hash != frame.geometry_hash)
+        {
             self.index = Some((frame.geometry_hash, build_index(frame.scene, frame.items)));
             self.last = None;
         }
@@ -131,9 +135,8 @@ impl ViewportSnap {
 }
 
 fn build_index(scene: &Scene, items: &[PreviewItem]) -> SnapIndex {
-    let mut primitives = Vec::with_capacity(
-        scene.points.len() + scene.segments.len() + scene.triangles.len(),
-    );
+    let mut primitives =
+        Vec::with_capacity(scene.points.len() + scene.segments.len() + scene.triangles.len());
     primitives.extend(scene.points.iter().map(|p| SnapPrimitive {
         owner: p.node_id,
         geometry: SnapGeometry::Point {

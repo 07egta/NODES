@@ -23,9 +23,17 @@ pub enum SnapKind {
 
 impl SnapKind {
     pub const ALL: [Self; 11] = [
-        Self::Endpoint, Self::Vertex, Self::Intersection, Self::Midpoint,
-        Self::Center, Self::Perpendicular, Self::Tangent, Self::Near,
-        Self::Edge, Self::Face, Self::Grid,
+        Self::Endpoint,
+        Self::Vertex,
+        Self::Intersection,
+        Self::Midpoint,
+        Self::Center,
+        Self::Perpendicular,
+        Self::Tangent,
+        Self::Near,
+        Self::Edge,
+        Self::Face,
+        Self::Grid,
     ];
 
     pub fn label(self) -> &'static str {
@@ -104,11 +112,17 @@ struct Projected {
 
 impl SnapView {
     fn valid(self) -> bool {
-        self.scale.is_finite() && self.scale > 0.0
-            && finite(self.target) && finite(self.right) && finite(self.up)
-            && finite(self.eye) && finite(self.center)
+        self.scale.is_finite()
+            && self.scale > 0.0
+            && finite(self.target)
+            && finite(self.right)
+            && finite(self.up)
+            && finite(self.eye)
+            && finite(self.center)
             && self.perspective.is_none_or(|d| d.is_finite() && d > 0.0)
-            && [self.right, self.up, self.eye].iter().all(|v| (dot(*v, *v) - 1.0).abs() < 1e-6)
+            && [self.right, self.up, self.eye]
+                .iter()
+                .all(|v| (dot(*v, *v) - 1.0).abs() < 1e-6)
             && dot(self.right, self.up).abs() < 1e-6
             && dot(self.right, self.eye).abs() < 1e-6
             && dot(self.up, self.eye).abs() < 1e-6
@@ -202,7 +216,9 @@ impl SnapHit {
             .then_with(|| other.depth.total_cmp(&self.depth))
             .then_with(|| self.owner.cmp(&other.owner))
             .then_with(|| {
-                self.position.into_iter().zip(other.position)
+                self.position
+                    .into_iter()
+                    .zip(other.position)
                     .map(|(a, b)| a.total_cmp(&b))
                     .find(|o| !o.is_eq())
                     .unwrap_or(std::cmp::Ordering::Equal)
@@ -248,7 +264,10 @@ impl Aabb {
         if !points.iter().all(|p| finite(*p)) {
             return None;
         }
-        let mut b = Self { lo: first, hi: first };
+        let mut b = Self {
+            lo: first,
+            hi: first,
+        };
         for p in points {
             b = b.union(Self { lo: *p, hi: *p });
         }
@@ -273,8 +292,16 @@ impl Aabb {
         let mut low = [f64::INFINITY; 2];
         let mut high = [f64::NEG_INFINITY; 2];
         for mask in 0..8 {
-            let p = std::array::from_fn(|i| if mask & (1 << i) == 0 { self.lo[i] } else { self.hi[i] });
-            let Some(q) = view.project(p) else { return true; };
+            let p = std::array::from_fn(|i| {
+                if mask & (1 << i) == 0 {
+                    self.lo[i]
+                } else {
+                    self.hi[i]
+                }
+            });
+            let Some(q) = view.project(p) else {
+                return true;
+            };
             for i in 0..2 {
                 low[i] = low[i].min(q[i]);
                 high[i] = high[i].max(q[i]);
@@ -309,22 +336,41 @@ struct Entry {
 }
 
 enum Bvh {
-    Leaf { bounds: Aabb, start: usize, end: usize },
-    Branch { bounds: Aabb, left: Box<Bvh>, right: Box<Bvh> },
+    Leaf {
+        bounds: Aabb,
+        start: usize,
+        end: usize,
+    },
+    Branch {
+        bounds: Aabb,
+        left: Box<Bvh>,
+        right: Box<Bvh>,
+    },
 }
 
 impl Bvh {
     fn build(entries: &mut [Entry], start: usize) -> Self {
-        let bounds = entries.iter().skip(1).fold(entries[0].bounds, |b, e| b.union(e.bounds));
+        let bounds = entries
+            .iter()
+            .skip(1)
+            .fold(entries[0].bounds, |b, e| b.union(e.bounds));
         if entries.len() <= 12 {
-            return Self::Leaf { bounds, start, end: start + entries.len() };
+            return Self::Leaf {
+                bounds,
+                start,
+                end: start + entries.len(),
+            };
         }
-        let axis = (0..3).max_by(|&a, &b| {
-            (bounds.hi[a] - bounds.lo[a]).total_cmp(&(bounds.hi[b] - bounds.lo[b]))
-        }).unwrap_or(0);
+        let axis = (0..3)
+            .max_by(|&a, &b| {
+                (bounds.hi[a] - bounds.lo[a]).total_cmp(&(bounds.hi[b] - bounds.lo[b]))
+            })
+            .unwrap_or(0);
         let mid = entries.len() / 2;
         entries.select_nth_unstable_by(mid, |a, b| {
-            a.bounds.center(axis).total_cmp(&b.bounds.center(axis))
+            a.bounds
+                .center(axis)
+                .total_cmp(&b.bounds.center(axis))
                 .then_with(|| a.primitive.owner.cmp(&b.primitive.owner))
         });
         let (left, right) = entries.split_at_mut(mid);
@@ -363,9 +409,15 @@ pub struct SnapIndex {
 
 impl SnapIndex {
     pub fn new(primitives: impl IntoIterator<Item = SnapPrimitive>) -> Self {
-        let mut entries: Vec<_> = primitives.into_iter().filter_map(|primitive| {
-            Some(Entry { bounds: primitive.geometry.bounds()?, primitive })
-        }).collect();
+        let mut entries: Vec<_> = primitives
+            .into_iter()
+            .filter_map(|primitive| {
+                Some(Entry {
+                    bounds: primitive.geometry.bounds()?,
+                    primitive,
+                })
+            })
+            .collect();
         let root = (!entries.is_empty()).then(|| Bvh::build(&mut entries, 0));
         Self { entries, root }
     }
@@ -378,9 +430,13 @@ impl SnapIndex {
         reference: Option<Point3>,
         grid: Option<GridSnap>,
     ) -> Option<SnapHit> {
-        if !settings.enabled || !view.valid() || !finite(cursor)
-            || !settings.aperture.is_finite() || settings.aperture <= 0.0
-            || !settings.tolerance.is_finite() || settings.tolerance < 0.0
+        if !settings.enabled
+            || !view.valid()
+            || !finite(cursor)
+            || !settings.aperture.is_finite()
+            || settings.aperture <= 0.0
+            || !settings.tolerance.is_finite()
+            || settings.tolerance < 0.0
         {
             return None;
         }
@@ -398,8 +454,15 @@ impl SnapIndex {
         for primitive in &local {
             let owner = Some(primitive.owner);
             match primitive.geometry {
-                SnapGeometry::Point { position, kind } => candidates.push(kind, owner, position, false),
-                SnapGeometry::Segment { a, b, endpoints, midpoint } => {
+                SnapGeometry::Point { position, kind } => {
+                    candidates.push(kind, owner, position, false)
+                }
+                SnapGeometry::Segment {
+                    a,
+                    b,
+                    endpoints,
+                    midpoint,
+                } => {
                     if endpoints {
                         candidates.push(SnapKind::Endpoint, owner, a, false);
                         candidates.push(SnapKind::Endpoint, owner, b, false);
@@ -467,7 +530,8 @@ impl SnapIndex {
         // Pair work is explicitly bounded, in deterministic closest-first order.
         // Skew segments must not be mistaken for a projected intersection.
         segments.sort_unstable_by(|a, b| {
-            a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1))
+            a.0.total_cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
                 .then_with(|| compare_points(a.2, b.2))
                 .then_with(|| compare_points(a.3, b.3))
         });
@@ -509,7 +573,8 @@ impl SnapIndex {
                 }
             }
         }
-        if let Some(grid) = grid.filter(|g| finite(g.origin) && g.step.is_finite() && g.step > 0.0) {
+        if let Some(grid) = grid.filter(|g| finite(g.origin) && g.step.is_finite() && g.step > 0.0)
+        {
             let (origin, dir) = view.ray(cursor);
             if dir[2].abs() > 1e-12 * dot(dir, dir).sqrt() {
                 let t = (grid.origin[2] - origin[2]) / dir[2];
@@ -767,7 +832,11 @@ fn unit(a: Point3) -> Option<Point3> {
 }
 
 fn cross(a: Point3, b: Point3) -> Point3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 fn lerp(a: Point3, b: Point3, t: f64) -> Point3 {
@@ -779,8 +848,11 @@ fn distance2(a: Point2, b: Point2) -> f64 {
 }
 
 fn compare_points(a: Point3, b: Point3) -> std::cmp::Ordering {
-    a.into_iter().zip(b).map(|(a, b)| a.total_cmp(&b))
-        .find(|o| !o.is_eq()).unwrap_or(std::cmp::Ordering::Equal)
+    a.into_iter()
+        .zip(b)
+        .map(|(a, b)| a.total_cmp(&b))
+        .find(|o| !o.is_eq())
+        .unwrap_or(std::cmp::Ordering::Equal)
 }
 
 fn segment_near(view: SnapView, cursor: Point2, a: Point3, b: Point3) -> Option<(Point3, f64)> {
@@ -790,7 +862,8 @@ fn segment_near(view: SnapView, cursor: Point2, a: Point3, b: Point3) -> Option<
     if !l2.is_finite() || l2 <= 1e-20 {
         return None;
     }
-    let s = (((cursor[0] - pa.screen[0]) * d[0] + (cursor[1] - pa.screen[1]) * d[1]) / l2).clamp(0.0, 1.0);
+    let s = (((cursor[0] - pa.screen[0]) * d[0] + (cursor[1] - pa.screen[1]) * d[1]) / l2)
+        .clamp(0.0, 1.0);
     let t = (s / pb.w) / ((1.0 - s) / pa.w + s / pb.w);
     let p = lerp(a, b, t);
     Some((p, distance2(cursor, view.project(p)?)))
@@ -823,12 +896,18 @@ fn intersection(a: Point3, b: Point3, c: Point3, d: Point3, tolerance: f64) -> O
 }
 
 fn triangle_hit(view: SnapView, cursor: Point2, tri: [Point3; 3]) -> Option<Point3> {
-    let [a, b, c] = [view.projected(tri[0])?, view.projected(tri[1])?, view.projected(tri[2])?];
+    let [a, b, c] = [
+        view.projected(tri[0])?,
+        view.projected(tri[1])?,
+        view.projected(tri[2])?,
+    ];
     let v = [b.screen[0] - a.screen[0], b.screen[1] - a.screen[1]];
     let w = [c.screen[0] - a.screen[0], c.screen[1] - a.screen[1]];
     let q = [cursor[0] - a.screen[0], cursor[1] - a.screen[1]];
     let det = v[0] * w[1] - v[1] * w[0];
-    if !det.is_finite() || det.abs() <= 1e-12 * distance2(b.screen, a.screen) * distance2(c.screen, a.screen) {
+    if !det.is_finite()
+        || det.abs() <= 1e-12 * distance2(b.screen, a.screen) * distance2(c.screen, a.screen)
+    {
         return None;
     }
     let s = (q[0] * w[1] - q[1] * w[0]) / det;
@@ -839,7 +918,13 @@ fn triangle_hit(view: SnapView, cursor: Point2, tri: [Point3; 3]) -> Option<Poin
     }
     let weights = [r.max(0.0) / a.w, s.max(0.0) / b.w, t.max(0.0) / c.w];
     let sum = weights.iter().sum::<f64>();
-    let p = add(tri[0], add(mul(sub(tri[1], tri[0]), weights[1] / sum), mul(sub(tri[2], tri[0]), weights[2] / sum)));
+    let p = add(
+        tri[0],
+        add(
+            mul(sub(tri[1], tri[0]), weights[1] / sum),
+            mul(sub(tri[2], tri[0]), weights[2] / sum),
+        ),
+    );
     finite(p).then_some(p)
 }
 
@@ -918,8 +1003,16 @@ fn circle_circle(a: Circle, b: Circle, tolerance: f64) -> [Option<Point3>; 2] {
     [accept(add(base, off)), accept(sub(base, off))]
 }
 
-fn circle_tangents(center: Point3, normal: Point3, radius: f64, reference: Point3, tolerance: f64) -> [Option<Point3>; 2] {
-    let Some(n) = unit(normal) else { return [None; 2]; };
+fn circle_tangents(
+    center: Point3,
+    normal: Point3,
+    radius: f64,
+    reference: Point3,
+    tolerance: f64,
+) -> [Option<Point3>; 2] {
+    let Some(n) = unit(normal) else {
+        return [None; 2];
+    };
     let q = sub(reference, center);
     let h = dot(q, n);
     if h.abs() > tolerance {
