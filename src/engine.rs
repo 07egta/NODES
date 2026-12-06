@@ -217,7 +217,18 @@ impl Evaluator {
                 return out;
             }
         };
-        let hidden = crate::remote_nodes::sources(graph);
+        // All phases of this immutable snapshot share the sender index.
+        // The graph validator also uses indexed sources; no per-node full
+        // graph scans are needed for remote cache keys or evaluation here.
+        let remote_index = crate::remote_nodes::RemoteIndex::new(graph);
+        let hidden = remote_index.sources();
+        let compute_node = |node: &Node, outputs: &BTreeMap<NodeId, Result<Tree, String>>| {
+            if crate::remote_nodes::is_kind(node.kind) && node.baked.is_none() {
+                remote_index.evaluate(node, outputs)
+            } else {
+                crate::cluster::evaluate_any(graph, node, outputs, &stop)
+            }
+        };
         let existing: BTreeSet<_> = graph.nodes.iter().map(|n| n.id).collect();
         let removed: Vec<_> = self
             .cache
@@ -261,7 +272,11 @@ impl Evaluator {
                         .insert(id, NodeTiming::since(node_start, false));
                     continue;
                 }
-                let extra = self.cluster_keys.key_for(graph, node);
+                let extra = if crate::remote_nodes::is_kind(node.kind) {
+                    crate::cluster::CacheExtra::Text(remote_index.key_extra(node))
+                } else {
+                    self.cluster_keys.key_for(graph, node)
+                };
                 let remote = hidden.get(&id).copied();
                 let hit = self
                     .cache
@@ -305,8 +320,7 @@ impl Evaluator {
                                 break;
                             }
                             let began = Instant::now();
-                            let r =
-                                crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
+                            let r = compute_node(slots[i].node, outputs);
                             let spent = began.elapsed();
                             // A result computed while cancelling may be a cancel error.
                             let r = if stop() { None } else { Some(r) };
@@ -343,7 +357,7 @@ impl Evaluator {
                         break;
                     }
                     let began = Instant::now();
-                    let r = crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
+                    let r = compute_node(slots[i].node, outputs);
                     slots[i].compute = began.elapsed();
                     if !stop() {
                         slots[i].fresh = Some(r);
