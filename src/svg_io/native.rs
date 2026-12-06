@@ -398,4 +398,51 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn known_ellipse_geometry_all_arc_flags_and_radii_correction() {
+        let center = [3.0, -2.0];
+        let radii = [8.0, 2.0];
+        let phi: f64 = 0.37;
+        let (sin, cos) = phi.sin_cos();
+        let at = |angle: f64| [
+            center[0] + cos * radii[0] * angle.cos() - sin * radii[1] * angle.sin(),
+            center[1] + sin * radii[0] * angle.cos() + cos * radii[1] * angle.sin(),
+        ];
+        for sweep in [false, true] {
+            for large in [false, true] {
+                let start_angle = 0.83;
+                let magnitude = if large { 4.7 } else { 1.1 };
+                let delta = if sweep { magnitude } else { -magnitude };
+                let mut out = Vec::new();
+                arc(Affine::IDENTITY, at(start_angle), ArcData {
+                    radii,
+                    rotation: phi.to_degrees(),
+                    large,
+                    sweep,
+                    end: at(start_angle + delta),
+                }, &mut out).unwrap();
+                assert!(!out.is_empty() && out.len() <= 4);
+                for (i, piece) in out.iter().enumerate() {
+                    let midpoint = piece.point(0.5).unwrap();
+                    let expected = at(start_angle + (i as f64 + 0.5) * delta / out.len() as f64);
+                    assert!((midpoint[0] - expected[0]).abs() < 1e-11);
+                    assert!((midpoint[1] - expected[1]).abs() < 1e-11);
+                }
+            }
+        }
+        let mut corrected = Vec::new();
+        arc(Affine::IDENTITY, [-2., 0.], ArcData {
+            radii: [1., 1.],
+            rotation: 0.,
+            large: false,
+            sweep: true,
+            end: [2., 0.],
+        }, &mut corrected).unwrap();
+        assert_eq!(corrected.len(), 2);
+        for piece in corrected {
+            let p = piece.point(0.5).unwrap();
+            assert!((p[0].hypot(p[1]) - 2.).abs() < 1e-12);
+        }
+    }
 }
