@@ -855,7 +855,7 @@ fn icon_button(
             painter.rect_stroke(
                 rect.shrink(1.),
                 8,
-                egui::Stroke::new(1.5, theme::teal()),
+                egui::Stroke::new(1.5_f32, theme::teal()),
                 egui::StrokeKind::Inside,
             );
         }
