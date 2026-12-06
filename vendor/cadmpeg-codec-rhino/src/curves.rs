@@ -1,0 +1,3209 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Bounded Rhino point and simple-curve payload decoding.
+
+use crate::loss::Diagnostics;
+use std::f64::consts::{FRAC_PI_2, TAU};
+use std::ops::Range;
+
+use cadmpeg_core::decode::DecodeContext;
+use cadmpeg_core::CodecError;
+use cadmpeg_ir::features::FinitePoint3;
+use cadmpeg_ir::geometry::{nurbs::NurbsCurve, CurveGeometry, SolvedCurveGeometry};
+use cadmpeg_ir::math::{Point3, Vector3};
+use cadmpeg_ir::scalar::{FiniteReal, NonZeroReal, PositiveLength, PositiveReal};
+use cadmpeg_ir::units::OrthonormalFrame3;
+
+use crate::chunks::{ArchiveVersion, BoundedReader, FramingError};
+use crate::objects::parse_class_wrapper;
+use crate::settings::{bbox, interval, plane, MillimeterScale, Point3 as NativePoint3};
+use crate::wire::{vector, Uuid};
+
+const EPS_CURVE_POSITION: f64 = 1.0e-8;
+const EPS_CURVE_DEGENERATE: f64 = 1.0e-10;
+
+/// Maximum embedded curve nesting depth.
+const MAX_CURVE_DEPTH: usize = 32;
+/// Highest degree a polycurve join raises its segments to. Bezier elevation
+/// costs the square of the degree per span; Rhino commands stop at degree 11.
+const MAX_JOIN_DEGREE: usize = 64;
+/// Elevated Bezier poles, `degree` per span, that one polycurve join produces.
+const MAX_JOIN_ELEVATED_POLES: usize = 1 << 20;
+/// Acceptance tolerance for circle plane axes and evaluated radius points.
+const CIRCLE_TOLERANCE: f64 = EPS_CURVE_DEGENERATE;
+
+const POINT: Uuid = Uuid::from_canonical([
+    0xc3, 0x10, 0x1a, 0x1d, 0xf1, 0x57, 0x11, 0xd3, 0xbf, 0xe7, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
+]);
+const POINT_CLOUD: Uuid = Uuid::from_canonical([
+    0x24, 0x88, 0xf3, 0x47, 0xf8, 0xfa, 0x11, 0xd3, 0xbf, 0xec, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
+]);
+const CURVE_PROXY: Uuid = Uuid::from_canonical([
+    0x4e, 0xd7, 0xd4, 0xd9, 0xe9, 0x47, 0x11, 0xd3, 0xbf, 0xe5, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
+]);
+const CURVE_ON_SURFACE: Uuid = Uuid::from_canonical([
+    0x4e, 0xd7, 0xd4, 0xd8, 0xe9, 0x47, 0x11, 0xd3, 0xbf, 0xe5, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
+]);
+const LINE: Uuid = Uuid::from_canonical([
+    0x4e, 0xd7, 0xd4, 0xdb, 0xe9, 0x47, 0x11, 0xd3, 0xbf, 0xe5, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
+]);
+const ARC: Uuid = Uuid::from_canonical([
+    0xcf, 0x33, 0xbe, 0x2a, 0x09, 0xb4, 0x11, 0xd4, 0xbf, 0xfb, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
+]);
+const POLYLINE: Uuid = Uuid::from_canonical([
+    0x4e, 0xd7, 0xd4, 0xe6, 0xe9, 0x47, 0x11, 0xd3, 0xbf, 0xe5, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
+]);
+pub(crate) const POLYCURVE: Uuid = Uuid::from_canonical([
+    0x4e, 0xd7, 0xd4, 0xe0, 0xe9, 0x47, 0x11, 0xd3, 0xbf, 0xe5, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
+]);
+const POLYCURVE_LEGACY: Uuid = Uuid::from_canonical([
+    0xef, 0x63, 0x83, 0x17, 0x15, 0x4b, 0x11, 0xd4, 0x80, 0x00, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
+]);
+const NURBS_CURVE: Uuid = crate::surfaces::NURBS_CURVE;
+const NURBS_CURVE_TL: Uuid = Uuid::from_canonical([
+    0x5e, 0xaf, 0x11, 0x19, 0x0b, 0x51, 0x11, 0xd4, 0xbf, 0xfe, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
+]);
+const NURBS_CURVE_LEGACY: Uuid = Uuid::from_canonical([
+    0x76, 0xa7, 0x09, 0xd5, 0x15, 0x50, 0x11, 0xd4, 0x80, 0x00, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
+]);
+const NURBS_SURFACE: Uuid = crate::surfaces::NURBS_SURFACE;
+const NURBS_SURFACE_TL: Uuid = crate::surfaces::NURBS_SURFACE_TL;
+const NURBS_SURFACE_LEGACY: Uuid = crate::surfaces::NURBS_SURFACE_LEGACY;
+const PLANE_SURFACE: Uuid = crate::surfaces::PLANE_SURFACE;
+const CLIPPING_PLANE_SURFACE: Uuid = crate::surfaces::CLIPPING_PLANE_SURFACE;
+const REV_SURFACE: Uuid = crate::surfaces::REV_SURFACE;
+const REV_SURFACE_LEGACY: Uuid = crate::surfaces::REV_SURFACE_LEGACY;
+const SUM_SURFACE: Uuid = crate::surfaces::SUM_SURFACE;
+
+/// A decoded point or curve before it is inserted into the IR arenas.
+#[derive(Debug, Clone)]
+pub(crate) enum DecodedGeometry {
+    /// One point.
+    Point {
+        /// Decoded coordinates.
+        position: FinitePoint3,
+        /// Whether a unit conversion was applied.
+        scaled: bool,
+    },
+    /// One point cloud; optional native channels are consumed by the bounded
+    /// reader and retained by the source record rather than mapped to points.
+    PointCloud(PointCloud),
+    /// A curve and ordered embedded children.
+    Curve {
+        /// Decoded curve tree.
+        curve: DecodedCurve,
+    },
+    /// A decoded surface carrier.
+    Surface {
+        /// Decoded surface geometry.
+        surface: crate::surfaces::DecodedSurface,
+    },
+}
+
+/// Point-cloud geometry transferred to the neutral model.
+#[derive(Debug, Clone)]
+pub(crate) struct PointCloud {
+    /// Ordered points.
+    pub(crate) points: Vec<FinitePoint3>,
+    /// Whether a unit conversion was applied.
+    pub(crate) scaled: bool,
+    /// Repairs applied to optional channels that do not match the point count.
+    pub(crate) warnings: Diagnostics,
+}
+
+/// A curve carrier or a recursive polycurve construction.
+#[derive(Debug, Clone)]
+pub(crate) enum DecodedCurve {
+    /// Solved leaf geometry.
+    Leaf {
+        /// Solved carrier geometry.
+        geometry: CurveGeometry,
+        /// Non-fatal source warnings.
+        warnings: Diagnostics,
+    },
+    /// Polycurve with one start parameter per child and a closing end parameter.
+    Compound {
+        /// Child curve trees with their start parameters.
+        children: Vec<(FiniteReal, DecodedCurve)>,
+        /// End parameter of the last child.
+        end_parameter: FiniteReal,
+        /// Non-fatal source warnings.
+        warnings: Diagnostics,
+    },
+}
+
+impl DecodedCurve {
+    pub(crate) fn leaf(geometry: CurveGeometry, warnings: Diagnostics) -> Self {
+        Self::Leaf { geometry, warnings }
+    }
+
+    pub(crate) fn warnings(&self) -> &Diagnostics {
+        match self {
+            Self::Leaf { warnings, .. } | Self::Compound { warnings, .. } => warnings,
+        }
+    }
+
+    pub(crate) fn into_warnings(self) -> Diagnostics {
+        match self {
+            Self::Leaf { warnings, .. } | Self::Compound { warnings, .. } => warnings,
+        }
+    }
+
+    fn warnings_mut(&mut self) -> &mut Diagnostics {
+        match self {
+            Self::Leaf { warnings, .. } | Self::Compound { warnings, .. } => warnings,
+        }
+    }
+
+    pub(crate) fn reported_geometry(&self) -> &CurveGeometry {
+        match self {
+            Self::Leaf { geometry, .. } => geometry,
+            Self::Compound { .. } => &UNKNOWN_REPORTED_CURVE,
+        }
+    }
+}
+
+static UNKNOWN_REPORTED_CURVE: CurveGeometry =
+    CurveGeometry::Solved(SolvedCurveGeometry::Unknown { record: None });
+
+/// A semantic geometry error.
+#[derive(Debug)]
+pub(crate) enum GeometryError {
+    /// A bounded payload uses a future or unsupported version.
+    UnsupportedVersion { offset: usize, message: String },
+    /// A bounded payload is malformed.
+    Malformed(FramingError),
+    /// A codec-level refusal that must leave geometry fallback.
+    Codec(CodecError),
+}
+
+impl GeometryError {
+    pub(crate) fn malformed(offset: usize, message: impl Into<String>) -> Self {
+        Self::Malformed(FramingError::structural(offset, message))
+    }
+
+    /// Refuses a derived or already-decoded value that has no byte position.
+    pub(crate) fn unpositioned(message: impl Into<String>) -> Self {
+        Self::Malformed(FramingError::unpositioned(message))
+    }
+
+    pub(crate) fn unsupported(offset: usize, message: impl Into<String>) -> Self {
+        Self::UnsupportedVersion {
+            offset,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for GeometryError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedVersion { offset, message } => {
+                write!(formatter, "unsupported version at {offset}: {message}")
+            }
+            Self::Malformed(error) => error.fmt(formatter),
+            Self::Codec(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl From<CodecError> for GeometryError {
+    fn from(error: CodecError) -> Self {
+        Self::Codec(error)
+    }
+}
+
+impl From<FramingError> for GeometryError {
+    fn from(error: FramingError) -> Self {
+        match error {
+            FramingError::Resource(limit) => Self::Codec(CodecError::ResourceLimit(limit)),
+            other => Self::Malformed(other),
+        }
+    }
+}
+
+impl From<cadmpeg_core::decode::ParseError> for GeometryError {
+    fn from(error: cadmpeg_core::decode::ParseError) -> Self {
+        use cadmpeg_core::decode::ParseErrorKind;
+        let Ok(offset) = usize::try_from(error.location.offset) else {
+            return Self::Codec(CodecError::NotImplemented(
+                "Rhino parse error offset exceeds address space".to_owned(),
+            ));
+        };
+        match error.kind {
+            ParseErrorKind::UnexpectedEof { needed, .. } => {
+                Self::Malformed(FramingError::Truncated {
+                    offset,
+                    needed: match usize::try_from(needed) {
+                        Ok(needed) => needed,
+                        Err(_) => {
+                            return Self::Codec(CodecError::NotImplemented(
+                                "Rhino parse error length exceeds address space".to_owned(),
+                            ))
+                        }
+                    },
+                })
+            }
+            ParseErrorKind::InvalidValue => Self::Malformed(FramingError::Structural {
+                offset,
+                message: format!("invalid value during {}", error.operation),
+            }),
+            ParseErrorKind::InvalidFraming => Self::Malformed(FramingError::Structural {
+                offset,
+                message: format!("invalid framing during {}", error.operation),
+            }),
+        }
+    }
+}
+
+/// Dispatches a class UUID to the supported simple-geometry reader.
+pub(crate) fn supported_class(uuid: Uuid) -> bool {
+    matches!(
+        uuid,
+        POINT
+            | POINT_CLOUD
+            | CURVE_ON_SURFACE
+            | LINE
+            | ARC
+            | POLYLINE
+            | POLYCURVE
+            | POLYCURVE_LEGACY
+            | NURBS_CURVE
+            | NURBS_CURVE_TL
+            | NURBS_CURVE_LEGACY
+            | NURBS_SURFACE
+            | NURBS_SURFACE_TL
+            | NURBS_SURFACE_LEGACY
+            | PLANE_SURFACE
+            | CLIPPING_PLANE_SURFACE
+            | REV_SURFACE
+            | REV_SURFACE_LEGACY
+            | SUM_SURFACE
+    )
+}
+
+/// Returns whether a class derives from the curve carrier family.
+pub(crate) fn curve_class(uuid: Uuid) -> bool {
+    matches!(
+        uuid,
+        CURVE_PROXY
+            | CURVE_ON_SURFACE
+            | LINE
+            | ARC
+            | POLYLINE
+            | POLYCURVE
+            | POLYCURVE_LEGACY
+            | NURBS_CURVE
+            | NURBS_CURVE_TL
+            | NURBS_CURVE_LEGACY
+    )
+}
+
+/// Returns whether a class derives from the surface carrier family.
+pub(crate) fn surface_class(uuid: Uuid) -> bool {
+    matches!(
+        uuid,
+        NURBS_SURFACE
+            | NURBS_SURFACE_TL
+            | NURBS_SURFACE_LEGACY
+            | PLANE_SURFACE
+            | CLIPPING_PLANE_SURFACE
+            | REV_SURFACE
+            | REV_SURFACE_LEGACY
+            | SUM_SURFACE
+    )
+}
+
+#[cfg(test)]
+mod alias_tests {
+    use super::{
+        curve_class, supported_class, surface_class, NURBS_CURVE_LEGACY, NURBS_CURVE_TL,
+        NURBS_SURFACE_LEGACY, NURBS_SURFACE_TL, POLYCURVE_LEGACY,
+    };
+    use crate::chunks::BoundedReader;
+    use crate::settings::MillimeterScale;
+    use cadmpeg_ir::math::Point3;
+
+    fn read_cloud(
+        reader: &mut BoundedReader<'_>,
+        scale: MillimeterScale,
+    ) -> Result<super::PointCloud, super::GeometryError> {
+        super::read_cloud(reader, scale)
+    }
+
+    #[test]
+    fn registered_aliases_keep_their_base_and_dispatch_families() {
+        for class in [POLYCURVE_LEGACY, NURBS_CURVE_TL, NURBS_CURVE_LEGACY] {
+            assert!(supported_class(class));
+            assert!(curve_class(class));
+        }
+        for class in [NURBS_SURFACE_TL, NURBS_SURFACE_LEGACY] {
+            assert!(supported_class(class));
+            assert!(surface_class(class));
+        }
+    }
+
+    #[test]
+    fn point_cloud_keeps_points_when_an_optional_channel_count_is_redundant() {
+        let mut bytes = vec![0x11];
+        bytes.extend_from_slice(&2_i32.to_le_bytes());
+        for point in [[0.0_f64, 0.0, 0.0], [1.0, 0.0, 0.0]] {
+            for coordinate in point {
+                bytes.extend_from_slice(&coordinate.to_le_bytes());
+            }
+        }
+        bytes.extend(std::iter::repeat_n(0_u8, 16 * 8 + 6 * 8));
+        bytes.extend_from_slice(&0_i32.to_le_bytes());
+        bytes.extend_from_slice(&1_i32.to_le_bytes());
+        bytes.extend(std::iter::repeat_n(0_u8, 3 * 8));
+        bytes.extend_from_slice(&0_i32.to_le_bytes());
+
+        let mut reader = BoundedReader::new(&bytes, 0, bytes.len()).expect("point-cloud reader");
+        let cloud = read_cloud(&mut reader, MillimeterScale::IDENTITY)
+            .expect("optional channel is recoverable");
+        assert_eq!(cloud.points.len(), 2);
+        assert_eq!(cloud.warnings.len(), 1);
+        assert_eq!(reader.remaining(), 0);
+    }
+
+    #[test]
+    fn point_cloud_consumes_matching_native_channels_before_neutral_transfer() {
+        let mut bytes = vec![0x12];
+        bytes.extend_from_slice(&1_i32.to_le_bytes());
+        for coordinate in [1.0_f64, 2.0, 3.0] {
+            bytes.extend_from_slice(&coordinate.to_le_bytes());
+        }
+        for value in [
+            0.0_f64, 0.0, 0.0, // plane origin
+            1.0, 0.0, 0.0, // plane X
+            0.0, 1.0, 0.0, // plane Y
+            0.0, 0.0, 1.0, // plane Z
+            0.0, 0.0, 1.0, 0.0, // plane equation
+            0.0, 0.0, 0.0, // bounding-box minimum
+            1.0, 1.0, 1.0, // bounding-box maximum
+        ] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(&3_i32.to_le_bytes());
+        bytes.extend_from_slice(&1_i32.to_le_bytes());
+        for value in [0.0_f64, 0.0, 1.0] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(&1_i32.to_le_bytes());
+        bytes.extend_from_slice(&[11, 22, 33, 44]);
+        bytes.extend_from_slice(&1_i32.to_le_bytes());
+        bytes.extend_from_slice(&12.5_f64.to_le_bytes());
+
+        let mut reader = BoundedReader::new(&bytes, 0, bytes.len()).expect("point-cloud reader");
+        let cloud = read_cloud(&mut reader, MillimeterScale::IDENTITY)
+            .expect("matching channels are recoverable");
+        assert_eq!(
+            cloud
+                .points
+                .iter()
+                .map(|point| point.get())
+                .collect::<Vec<_>>(),
+            vec![Point3::new(1.0, 2.0, 3.0)]
+        );
+        assert!(cloud.warnings.is_empty());
+        assert_eq!(reader.remaining(), 0);
+    }
+}
+
+/// Decode one top-level class-data payload.
+pub(crate) fn decode(
+    ctx: &DecodeContext<'_>,
+    data: &[u8],
+    class_uuid: Uuid,
+    range: Range<usize>,
+    scale: MillimeterScale,
+    archive: ArchiveVersion,
+) -> Result<DecodedGeometry, GeometryError> {
+    decode_inner(ctx, data, class_uuid, range, scale, archive, 0)
+}
+
+/// Decodes a Brep C2 curve in surface parameter space.
+pub(crate) fn decode_2d(
+    ctx: &DecodeContext<'_>,
+    data: &[u8],
+    class_uuid: Uuid,
+    range: Range<usize>,
+    archive: ArchiveVersion,
+) -> Result<DecodedGeometry, GeometryError> {
+    decode_inner_2d(ctx, data, class_uuid, range, archive, 0)
+}
+
+pub(crate) fn decode_inner(
+    ctx: &DecodeContext<'_>,
+    data: &[u8],
+    class_uuid: Uuid,
+    range: Range<usize>,
+    scale: MillimeterScale,
+    archive: ArchiveVersion,
+    depth: usize,
+) -> Result<DecodedGeometry, GeometryError> {
+    let _depth_guard = ctx.enter_nested("Rhino curve tree")?;
+    if depth > MAX_CURVE_DEPTH {
+        return Err(GeometryError::malformed(
+            range.start,
+            "curve recursion limit exceeded",
+        ));
+    }
+    if class_uuid == CURVE_ON_SURFACE {
+        let construction =
+            crate::curve_on_surface::decode(ctx, data, range, scale, archive, depth + 1)?;
+        let Some(mut curve) = construction.model_curve else {
+            return Err(GeometryError::unsupported(
+                construction.source_range.start,
+                "curve-on-surface has no stored model-space carrier",
+            ));
+        };
+        curve.warnings_mut().prepend(construction.warnings);
+        return Ok(DecodedGeometry::Curve { curve });
+    }
+    if matches!(
+        class_uuid,
+        NURBS_SURFACE
+            | NURBS_SURFACE_TL
+            | NURBS_SURFACE_LEGACY
+            | PLANE_SURFACE
+            | CLIPPING_PLANE_SURFACE
+            | REV_SURFACE
+            | REV_SURFACE_LEGACY
+            | SUM_SURFACE
+    ) {
+        return Ok(DecodedGeometry::Surface {
+            surface: crate::surfaces::decode(ctx, data, class_uuid, range, scale, archive, depth)?,
+        });
+    }
+    let mut reader = BoundedReader::new(data, range.start, range.end)?;
+    let result = match class_uuid {
+        POINT => {
+            let position = read_point(&mut reader, scale)?;
+            DecodedGeometry::Point {
+                position,
+                scaled: scale != MillimeterScale::IDENTITY,
+            }
+        }
+        POINT_CLOUD => DecodedGeometry::PointCloud(read_cloud(&mut reader, scale)?),
+        LINE => DecodedGeometry::Curve {
+            curve: DecodedCurve::leaf(
+                CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(read_line(
+                    &mut reader,
+                    scale,
+                    None,
+                )?)),
+                Diagnostics::new(),
+            ),
+        },
+        ARC => {
+            let (geometry, warnings) = read_arc(&mut reader, scale, None, false)?;
+            DecodedGeometry::Curve {
+                curve: DecodedCurve::leaf(geometry, warnings),
+            }
+        }
+        POLYLINE => DecodedGeometry::Curve {
+            curve: DecodedCurve::leaf(
+                CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(read_polyline(
+                    &mut reader,
+                    scale,
+                    None,
+                )?)),
+                Diagnostics::new(),
+            ),
+        },
+        POLYCURVE | POLYCURVE_LEGACY => {
+            let curve = read_polycurve(ctx, data, &mut reader, scale, archive, depth)?;
+            DecodedGeometry::Curve { curve }
+        }
+        NURBS_CURVE | NURBS_CURVE_TL | NURBS_CURVE_LEGACY => DecodedGeometry::Curve {
+            curve: DecodedCurve::leaf(
+                CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(
+                    crate::surfaces::read_nurbs_curve(&mut reader, scale)?,
+                )),
+                Diagnostics::new(),
+            ),
+        },
+        _ => {
+            return Err(GeometryError::unsupported(
+                range.start,
+                "unsupported Rhino geometry class",
+            ));
+        }
+    };
+    reader.skip_remaining()?;
+    Ok(result)
+}
+
+/// Reads one bounded polymorphic child and requires it to be a curve.
+pub(crate) fn decode_embedded_curve(
+    ctx: &DecodeContext<'_>,
+    data: &[u8],
+    reader: &mut BoundedReader<'_>,
+    scale: MillimeterScale,
+    archive: ArchiveVersion,
+    depth: usize,
+) -> Result<DecodedCurve, GeometryError> {
+    if depth > MAX_CURVE_DEPTH {
+        return Err(GeometryError::malformed(
+            reader.position(),
+            "curve recursion limit exceeded",
+        ));
+    }
+    let start = reader.position();
+    let wrapper = crate::chunks::chunk_at(data, start, reader.end(), archive, false)?;
+    let mut wrapper_warnings = Diagnostics::new();
+    let class = parse_class_wrapper(
+        data,
+        start..wrapper.next_offset(),
+        archive,
+        &mut wrapper_warnings,
+    )?;
+    reader.skip(wrapper.next_offset() - start)?;
+    if !matches!(
+        class.class_uuid,
+        LINE | ARC
+            | POLYLINE
+            | POLYCURVE
+            | POLYCURVE_LEGACY
+            | NURBS_CURVE
+            | NURBS_CURVE_TL
+            | NURBS_CURVE_LEGACY
+    ) {
+        return Err(GeometryError::malformed(
+            start,
+            "embedded surface child is not a supported curve",
+        ));
+    }
+    let decoded = decode_inner(
+        ctx,
+        data,
+        class.class_uuid,
+        class.class_data_range,
+        scale,
+        archive,
+        depth,
+    )?;
+    let DecodedGeometry::Curve { mut curve } = decoded else {
+        return Err(GeometryError::malformed(
+            start,
+            "embedded surface child is not a curve",
+        ));
+    };
+    curve.warnings_mut().prepend(wrapper_warnings);
+    Ok(curve)
+}
+
+/// Reads one bounded polymorphic plane-space curve and applies length scaling.
+pub(crate) fn decode_embedded_curve_2d(
+    ctx: &DecodeContext<'_>,
+    data: &[u8],
+    reader: &mut BoundedReader<'_>,
+    scale: MillimeterScale,
+    archive: ArchiveVersion,
+    depth: usize,
+) -> Result<DecodedCurve, GeometryError> {
+    if depth > MAX_CURVE_DEPTH {
+        return Err(GeometryError::malformed(
+            reader.position(),
+            "plane-space curve recursion limit exceeded",
+        ));
+    }
+    let start = reader.position();
+    let wrapper = crate::chunks::chunk_at(data, start, reader.end(), archive, false)?;
+    let mut wrapper_warnings = Diagnostics::new();
+    let class = parse_class_wrapper(
+        data,
+        start..wrapper.next_offset(),
+        archive,
+        &mut wrapper_warnings,
+    )?;
+    reader.skip(wrapper.next_offset() - start)?;
+    if !curve_class(class.class_uuid) || matches!(class.class_uuid, CURVE_PROXY | CURVE_ON_SURFACE)
+    {
+        return Err(GeometryError::malformed(
+            start,
+            "embedded plane-space object is not a supported curve",
+        ));
+    }
+    let decoded = decode_inner_2d(
+        ctx,
+        data,
+        class.class_uuid,
+        class.class_data_range,
+        archive,
+        depth,
+    )?;
+    let DecodedGeometry::Curve { mut curve } = decoded else {
+        return Err(GeometryError::malformed(
+            start,
+            "embedded plane-space object is not a curve",
+        ));
+    };
+    scale_decoded_curve(ctx, &mut curve, scale, start)?;
+    curve.warnings_mut().prepend(wrapper_warnings);
+    Ok(curve)
+}
+
+fn scale_decoded_curve(
+    ctx: &DecodeContext<'_>,
+    curve: &mut DecodedCurve,
+    scale: MillimeterScale,
+    offset: usize,
+) -> Result<(), GeometryError> {
+    match curve {
+        DecodedCurve::Compound { children, .. } => {
+            let _depth = ctx.enter_nested("Rhino plane-space curve scaling nesting")?;
+            for (_, child) in children {
+                scale_decoded_curve(ctx, child, scale, offset)?;
+            }
+            return Ok(());
+        }
+        DecodedCurve::Leaf { geometry, .. } => match geometry {
+            CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(nurbs)) => {
+                if let Err(message) = nurbs.try_map_control_points(|_, point| {
+                    point
+                        .scaled(scale.positive())
+                        .ok_or("scaled plane-space curve is invalid")
+                }) {
+                    return Err(GeometryError::malformed(offset, message.to_owned()));
+                }
+            }
+            CurveGeometry::Solved(SolvedCurveGeometry::Circle(circle_curve)) => {
+                let radius = circle_curve.radius().get();
+                let center = circle_curve
+                    .center()
+                    .scaled(scale.positive())
+                    .ok_or_else(|| {
+                        GeometryError::malformed(
+                            offset,
+                            "scaled plane-space curve point is invalid",
+                        )
+                    })?;
+                let radius = cadmpeg_ir::scalar::PositiveLength::new(radius * scale.value())
+                    .ok_or_else(|| {
+                        GeometryError::malformed(
+                            offset,
+                            "CircleCurve.radius must be positive and finite",
+                        )
+                    })?;
+                *circle_curve = cadmpeg_ir::geometry::analytic::CircleCurve::new(
+                    center,
+                    *circle_curve.frame(),
+                    radius,
+                );
+            }
+            CurveGeometry::Solved(SolvedCurveGeometry::Line(line_curve)) => {
+                let direction = line_curve.direction();
+                let origin = line_curve
+                    .origin()
+                    .scaled(scale.positive())
+                    .ok_or_else(|| {
+                        GeometryError::malformed(
+                            offset,
+                            "scaled plane-space curve point is invalid",
+                        )
+                    })?;
+                *line_curve = cadmpeg_ir::geometry::analytic::LineCurve::new(origin, direction);
+            }
+            CurveGeometry::Solved(SolvedCurveGeometry::Degenerate(degenerate_curve)) => {
+                let point = degenerate_curve
+                    .point()
+                    .scaled(scale.positive())
+                    .ok_or_else(|| {
+                        GeometryError::malformed(
+                            offset,
+                            "scaled plane-space curve point is invalid",
+                        )
+                    })?;
+                *degenerate_curve = cadmpeg_ir::geometry::analytic::DegenerateCurve::new(point);
+            }
+            CurveGeometry::Solved(SolvedCurveGeometry::Unknown { .. }) => {
+                return Err(GeometryError::malformed(
+                    offset,
+                    "plane-space curve has unknown geometry",
+                ));
+            }
+            _ => {
+                return Err(GeometryError::malformed(
+                    offset,
+                    "unsupported plane-space analytic curve",
+                ));
+            }
+        },
+    }
+    Ok(())
+}
+
+/// Converts a decoded curve tree to one exact NURBS curve when possible.
+pub(crate) fn exact_nurbs(
+    ctx: &DecodeContext<'_>,
+    curve: &DecodedCurve,
+    offset: usize,
+) -> Result<NurbsCurve, GeometryError> {
+    match curve {
+        DecodedCurve::Leaf { geometry, .. } => match geometry {
+            CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(nurbs)) => Ok(nurbs.clone()),
+            CurveGeometry::Solved(SolvedCurveGeometry::Circle(circle_curve)) => {
+                let center = circle_curve.center();
+                let axis = circle_curve.frame().axis().as_raw();
+                let ref_direction = circle_curve.frame().reference().as_raw();
+                let radius = circle_curve.radius();
+                let yaxis = axis.cross(*ref_direction);
+                let circle = Circle {
+                    center,
+                    axis: *axis,
+                    xaxis: *ref_direction,
+                    yaxis,
+                    radius,
+                };
+                arc_nurbs(&circle, [0.0, TAU], [0.0, TAU], TAU, offset)
+            }
+            _ => Err(error(offset, "curve has no exact NURBS representation")),
+        },
+        DecodedCurve::Compound {
+            children,
+            end_parameter,
+            ..
+        } => {
+            let mut segments = Vec::new();
+            for (index, (start, child)) in children.iter().enumerate() {
+                let end = children
+                    .get(index + 1)
+                    .map_or(*end_parameter, |(next, _)| *next);
+                let target = [*start, end];
+                if target[0] >= target[1] {
+                    return Err(error(offset, "polycurve segment domain is invalid"));
+                }
+                segments.push(remap_nurbs_domain(
+                    exact_nurbs(ctx, child, offset)?,
+                    target,
+                    offset,
+                )?);
+            }
+            Ok(join_nurbs_segments(ctx, segments, offset)?.curve)
+        }
+    }
+}
+
+pub(crate) fn remap_nurbs_domain(
+    curve: NurbsCurve,
+    target: [FiniteReal; 2],
+    offset: usize,
+) -> Result<NurbsCurve, GeometryError> {
+    let degree =
+        usize::try_from(curve.degree()).map_err(|_| error(offset, "curve degree is too large"))?;
+    let end_index = curve
+        .knots()
+        .len()
+        .checked_sub(degree + 1)
+        .ok_or_else(|| error(offset, "curve knot vector is invalid"))?;
+    let source = [
+        *curve
+            .knots()
+            .get(degree)
+            .ok_or_else(|| error(offset, "curve knot vector is invalid"))?,
+        curve.knots()[end_index],
+    ];
+    if source[0] >= source[1] {
+        return Err(error(offset, "curve domain is invalid"));
+    }
+    if target[0] >= target[1] {
+        return Err(error(offset, "curve target domain is invalid"));
+    }
+    let target = target.map(FiniteReal::get);
+    let mut remapped = Vec::new();
+    for knot in curve.knots().iter().copied() {
+        let fraction = cadmpeg_ir::math::parameter_fraction(knot, source[0], source[1])
+            .map(cadmpeg_ir::scalar::FiniteReal::get)
+            .ok_or_else(|| error(offset, "curve knot remap overflowed"))?;
+        let value = if fraction == 0.0 {
+            target[0]
+        } else if fraction == 1.0 {
+            target[1]
+        } else {
+            (1.0 - fraction) * target[0] + fraction * target[1]
+        };
+        remapped.push(
+            value
+                .is_finite()
+                .then_some(value)
+                .ok_or_else(|| error(offset, "curve knot remap overflowed"))?,
+        );
+    }
+    curve
+        .with_knots(remapped)
+        .map_err(|error| GeometryError::malformed(offset, error.to_string()))
+}
+
+/// Exact joined curve and recoverable join diagnostics.
+pub(crate) struct NurbsJoin {
+    pub(crate) curve: NurbsCurve,
+    pub(crate) warnings: Diagnostics,
+}
+
+#[derive(Clone, Copy)]
+struct Homogeneous([f64; 4]);
+
+impl Homogeneous {
+    fn blend(self, other: Self, alpha: f64) -> Self {
+        Self(std::array::from_fn(|index| {
+            (1.0 - alpha) * self.0[index] + alpha * other.0[index]
+        }))
+    }
+}
+
+fn elevate_bezier(
+    mut values: Vec<Homogeneous>,
+    target: usize,
+) -> Result<Vec<Homogeneous>, GeometryError> {
+    while values.len() - 1 < target {
+        let degree = values.len() - 1;
+        let mut elevated = Vec::new();
+        elevated.push(values[0]);
+        for index in 1..=degree {
+            elevated.push(values[index].blend(
+                values[index - 1],
+                cadmpeg_core::convert::f64_from_index(index).ok_or_else(|| {
+                    GeometryError::unpositioned("geometry index exceeds exact float range")
+                })? / cadmpeg_core::convert::f64_from_index(degree + 1).ok_or_else(|| {
+                    GeometryError::unpositioned("geometry index exceeds exact float range")
+                })?,
+            ));
+        }
+        elevated.push(values[degree]);
+        values = elevated;
+    }
+    Ok(values)
+}
+
+/// A sequence split at a movable gap; `right` holds the suffix reversed. Moving
+/// the gap costs one move per element crossed and inserting at it costs O(1).
+struct GapBuffer<T> {
+    left: Vec<T>,
+    right: Vec<T>,
+}
+
+impl<T: Copy> GapBuffer<T> {
+    fn new(mut values: Vec<T>) -> Self {
+        values.reverse();
+        Self {
+            left: Vec::new(),
+            right: values,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.left.len() + self.right.len()
+    }
+
+    fn get(&self, index: usize) -> Option<T> {
+        match index.checked_sub(self.left.len()) {
+            None => self.left.get(index).copied(),
+            Some(offset) => self
+                .right
+                .len()
+                .checked_sub(offset + 1)
+                .and_then(|position| self.right.get(position))
+                .copied(),
+        }
+    }
+
+    fn move_gap(&mut self, position: usize) {
+        while self.left.len() < position {
+            let Some(value) = self.right.pop() else {
+                return;
+            };
+            self.left.push(value);
+        }
+        while self.left.len() > position {
+            let Some(value) = self.left.pop() else {
+                return;
+            };
+            self.right.push(value);
+        }
+    }
+
+    fn into_vec(mut self) -> Vec<T> {
+        self.right.reverse();
+        self.left.append(&mut self.right);
+        self.left
+    }
+}
+
+/// Raises each of `values` to `multiplicity` by repeated single-knot Boehm
+/// insertion. Every insertion computes exactly what it would on the whole
+/// curve, but ascending values keep both gaps moving forward, so a pass costs
+/// the curve length plus `degree` per insertion.
+fn insert_knots(
+    knots: Vec<f64>,
+    points: Vec<Homogeneous>,
+    degree: usize,
+    values: &[f64],
+    multiplicity: usize,
+    offset: usize,
+    failure: &'static str,
+) -> Result<(Vec<f64>, Vec<Homogeneous>), GeometryError> {
+    let mut knots = GapBuffer::new(knots);
+    let mut points = GapBuffer::new(points);
+    for &value in values {
+        while knots.left.last().is_some_and(|knot| *knot > value) {
+            knots.move_gap(knots.left.len() - 1);
+        }
+        while knots.right.last().is_some_and(|knot| *knot <= value) {
+            knots.move_gap(knots.left.len() + 1);
+        }
+        loop {
+            // Knots are sorted, so the run of `value` ends at the gap. Counting
+            // past `degree + 1` cannot change any decision below.
+            let existing = knots
+                .left
+                .iter()
+                .rev()
+                .take(degree + 1)
+                .take_while(|knot| **knot == value)
+                .count();
+            if existing >= multiplicity {
+                break;
+            }
+            let n = points
+                .len()
+                .checked_sub(1)
+                .ok_or_else(|| error(offset, failure))?;
+            let k = knots
+                .left
+                .len()
+                .checked_sub(1)
+                .ok_or_else(|| error(offset, failure))?;
+            // Endpoint clamping can select a span beyond the last control point.
+            let k = if degree == 0 { k.min(n) } else { k };
+            if existing > degree
+                || k < degree
+                || k - degree > n
+                || k.checked_sub(existing).is_none_or(|tail| tail > n)
+            {
+                return Err(error(offset, failure));
+            }
+            points.move_gap(k - existing + 1);
+            let mut blended = Vec::new();
+            for index in k - degree + 1..=k - existing {
+                let low = knots.get(index).ok_or_else(|| error(offset, failure))?;
+                let high = knots
+                    .get(index + degree)
+                    .ok_or_else(|| error(offset, failure))?;
+                let denominator = high - low;
+                if denominator <= 0.0 || !denominator.is_finite() {
+                    return Err(error(offset, failure));
+                }
+                let alpha = (value - low) / denominator;
+                blended.push(points.left[index - 1].blend(points.left[index], alpha));
+            }
+            let kept = points.left[k - existing];
+            points.left.truncate(k - degree + 1);
+            points.left.append(&mut blended);
+            points.left.push(kept);
+            knots.left.insert(k + 1, value);
+        }
+    }
+    Ok((knots.into_vec(), points.into_vec()))
+}
+
+/// Splits `curve` into Bezier spans raised to `target`, adding the
+/// `target` poles of each span to the join's `elevated_poles`.
+fn elevate_to_degree(
+    ctx: &DecodeContext<'_>,
+    curve: &NurbsCurve,
+    target: usize,
+    elevated_poles: &mut usize,
+    offset: usize,
+) -> Result<NurbsCurve, GeometryError> {
+    let degree =
+        usize::try_from(curve.degree()).map_err(|_| error(offset, "curve degree overflow"))?;
+    if degree > target || curve.periodic() {
+        return Err(error(offset, "polycurve segment knot vector is invalid"));
+    }
+    let pole_count = curve.pole_rows().count();
+    let fallback_weights = match curve.pole_rows() {
+        cadmpeg_ir::geometry::nurbs::NurbsPoles3::Polynomial { .. } => {
+            Some(ctx.alloc_filled(pole_count, 1.0, "Rhino polycurve segment weights")?)
+        }
+        cadmpeg_ir::geometry::nurbs::NurbsPoles3::Rational { .. } => None,
+    };
+    let source_weight_at = |index: usize| match curve.pole_rows() {
+        cadmpeg_ir::geometry::nurbs::NurbsPoles3::Polynomial { .. } => fallback_weights
+            .as_ref()
+            .map_or(1.0, |weights| weights[index]),
+        cadmpeg_ir::geometry::nurbs::NurbsPoles3::Rational { points } => points[index].weight.get(),
+    };
+    let rational = (0..pole_count).any(|index| source_weight_at(index) != 1.0);
+    let point_at = |index: usize| match curve.pole_rows() {
+        cadmpeg_ir::geometry::nurbs::NurbsPoles3::Polynomial { points } => points[index].get(),
+        cadmpeg_ir::geometry::nurbs::NurbsPoles3::Rational { points } => points[index].point.get(),
+    };
+    let normalize = (0..pole_count).any(|index| {
+        let point = point_at(index);
+        let weight = source_weight_at(index);
+        [point.x, point.y, point.z].into_iter().any(|coordinate| {
+            let product = coordinate * weight;
+            !product.is_finite() || (product == 0.0 && coordinate != 0.0)
+        })
+    });
+    let exponent = if normalize {
+        let maximum_weight = (0..pole_count)
+            .map(|index| source_weight_at(index).abs())
+            .fold(0.0, f64::max);
+        let exponent = cadmpeg_ir::math::power_of_two_bound(maximum_weight)
+            .ok_or_else(|| error(offset, "polycurve weight scale is invalid"))?;
+        for index in 0..pole_count {
+            cadmpeg_ir::math::scale_power_of_two(source_weight_at(index), -exponent)
+                .filter(|weight| weight.get() != 0.0)
+                .ok_or_else(|| error(offset, "polycurve weight normalization lost its range"))?;
+        }
+        Some(exponent)
+    } else {
+        None
+    };
+
+    let source_knots = curve.knots();
+    let domain = [
+        source_knots[degree],
+        source_knots[source_knots.len() - degree - 1],
+    ];
+    let internal_knots = source_knots
+        .chunk_by(|left, right| left == right)
+        .filter(|run| {
+            run.first()
+                .is_some_and(|knot| *knot > domain[0] && *knot < domain[1])
+        })
+        .count();
+    *elevated_poles = internal_knots
+        .checked_add(1)
+        .and_then(|spans| spans.checked_mul(target))
+        .and_then(|poles| poles.checked_add(*elevated_poles))
+        .filter(|poles| *poles <= MAX_JOIN_ELEVATED_POLES)
+        .ok_or_else(|| {
+            error(
+                offset,
+                "polycurve degree elevation exceeds MAX_JOIN_ELEVATED_POLES",
+            )
+        })?;
+    let mut elevated_knots = ctx.alloc_filled(
+        target
+            .checked_add(1)
+            .ok_or_else(|| error(offset, "polycurve elevated knot count overflow"))?,
+        domain[0],
+        "Rhino polycurve elevated knots",
+    )?;
+
+    let mut points = ctx.alloc_filled(
+        pole_count,
+        Homogeneous([0.0; 4]),
+        "Rhino polycurve homogeneous points",
+    )?;
+    for (index, value) in points.iter_mut().enumerate() {
+        let point = point_at(index);
+        let weight = match exponent {
+            Some(exponent) => {
+                cadmpeg_ir::math::scale_power_of_two(source_weight_at(index), -exponent)
+                    .ok_or_else(|| error(offset, "polycurve weight normalization lost its range"))?
+                    .get()
+            }
+            None => source_weight_at(index),
+        };
+        *value = Homogeneous([point.x * weight, point.y * weight, point.z * weight, weight]);
+    }
+    let mut knots = Vec::new();
+    knots.extend_from_slice(source_knots);
+    for endpoint in domain {
+        (knots, points) = insert_knots(
+            knots,
+            points,
+            degree,
+            &[endpoint],
+            degree + 1,
+            offset,
+            "polycurve endpoint clamping failed",
+        )?;
+    }
+    let mut internal = Vec::new();
+    for knot in knots
+        .iter()
+        .copied()
+        .filter(|knot| *knot > domain[0] && *knot < domain[1])
+    {
+        internal.push(knot);
+    }
+    internal.dedup();
+    (knots, points) = insert_knots(
+        knots,
+        points,
+        degree,
+        &internal,
+        degree,
+        offset,
+        "polycurve knot insertion failed",
+    )?;
+    let mut spans = Vec::new();
+    for span in (degree..points.len()).filter(|&span| {
+        knots[span] < knots[span + 1] && knots[span] >= domain[0] && knots[span + 1] <= domain[1]
+    }) {
+        spans.push(span);
+    }
+    if spans.is_empty() {
+        return Err(error(offset, "polycurve segment has no nonempty span"));
+    }
+    let mut elevated = Vec::new();
+    for (index, span) in spans.into_iter().enumerate() {
+        let mut bezier = Vec::new();
+        bezier.extend_from_slice(&points[span - degree..=span]);
+        let bezier = elevate_bezier(bezier, target)?;
+        let value = knots[span];
+        let multiplicity = knots.partition_point(|knot| *knot <= value)
+            - knots.partition_point(|knot| *knot < value);
+        let disconnected = multiplicity > degree;
+        let skip = usize::from(index > 0 && !disconnected);
+        if index > 0 {
+            let added = target + usize::from(disconnected);
+
+            elevated_knots.extend(std::iter::repeat_with(|| knots[span]).take(added));
+        }
+
+        elevated.extend(bezier.into_iter().skip(skip));
+    }
+
+    elevated_knots.extend(std::iter::repeat_with(|| domain[1]).take(target + 1));
+    let mut output_weights = Vec::new();
+    let mut control_points = Vec::new();
+    for point in elevated {
+        let Some(weight) = NonZeroReal::new(point.0[3]) else {
+            return Err(error(
+                offset,
+                "polycurve degree elevation produced an invalid weight",
+            ));
+        };
+        control_points.push(Point3::new(
+            point.0[0] / weight.get(),
+            point.0[1] / weight.get(),
+            point.0[2] / weight.get(),
+        ));
+        output_weights.push(weight);
+    }
+    let target = u32::try_from(target)
+        .map_err(|_| GeometryError::unpositioned("polycurve degree exceeds u32"))?;
+    NurbsCurve::from_checked_lanes(
+        target,
+        elevated_knots,
+        control_points,
+        rational.then_some(output_weights),
+        false,
+    )
+    .map_err(|error| GeometryError::malformed(offset, error.to_string()))
+}
+
+pub(crate) fn join_nurbs_segments(
+    ctx: &DecodeContext<'_>,
+    mut segments: Vec<NurbsCurve>,
+    offset: usize,
+) -> Result<NurbsJoin, GeometryError> {
+    let Some(_) = segments.first() else {
+        return Err(error(offset, "polycurve has no segments"));
+    };
+    let degree = segments
+        .iter()
+        .map(NurbsCurve::degree)
+        .max()
+        .ok_or_else(|| error(offset, "polycurve has no segments"))?;
+    let target = usize::try_from(degree).map_err(|_| error(offset, "curve degree overflow"))?;
+    if target == 0 {
+        return Err(error(offset, "polycurve segment degree must be positive"));
+    }
+    if target > MAX_JOIN_DEGREE {
+        return Err(error(offset, "polycurve degree exceeds MAX_JOIN_DEGREE"));
+    }
+    let mut elevated_poles = 0;
+    let mut elevated_segments = Vec::new();
+    for segment in &segments {
+        elevated_segments.push(elevate_to_degree(
+            ctx,
+            segment,
+            target,
+            &mut elevated_poles,
+            offset,
+        )?);
+    }
+    segments = elevated_segments;
+    if segments.len() == 1 {
+        return Ok(NurbsJoin {
+            curve: segments.remove(0),
+            warnings: Diagnostics::new(),
+        });
+    }
+    let multiplicity = usize::try_from(degree)
+        .ok()
+        .and_then(|value| value.checked_add(1))
+        .ok_or_else(|| error(offset, "curve degree overflow"))?;
+    for segment in &segments {
+        let start = segment.knots().get(multiplicity - 1).copied();
+        let end = segment
+            .knots()
+            .len()
+            .checked_sub(multiplicity)
+            .and_then(|index| segment.knots().get(index))
+            .copied();
+        if start.is_none()
+            || end.is_none()
+            || segment.knots()[..multiplicity]
+                .iter()
+                .any(|value| Some(*value) != start)
+            || segment.knots()[segment.knots().len() - multiplicity..]
+                .iter()
+                .any(|value| Some(*value) != end)
+        {
+            return Err(error(offset, "polycurve segment is not endpoint-clamped"));
+        }
+    }
+    let rational = segments.iter().any(|segment| {
+        matches!(
+            segment.pole_rows(),
+            cadmpeg_ir::geometry::nurbs::NurbsPoles3::Rational { .. }
+        )
+    });
+    let mut control_points: Vec<Point3> = Vec::new();
+    let mut knots: Vec<f64> = Vec::new();
+    let mut weights = rational.then(Vec::new);
+    let mut warnings = Diagnostics::new();
+    for (index, segment) in segments.into_iter().enumerate() {
+        let midpoint = if index > 0 {
+            let Some(previous) = control_points.last().copied() else {
+                return Err(error(
+                    offset,
+                    "polycurve join has no previous segment endpoint",
+                ));
+            };
+            let next = segment
+                .pole_rows()
+                .point_at(0)
+                .ok_or_else(|| error(offset, "polycurve segment has no control point"))?
+                .get();
+            let midpoint = Point3::new(
+                previous.x.midpoint(next.x),
+                previous.y.midpoint(next.y),
+                previous.z.midpoint(next.z),
+            );
+            let gap = previous.distance(next);
+            if gap > 0.0 {
+                warnings.push_coded(
+                    crate::loss::RhinoLossCode::PolycurveJoinGap,
+                    format_args!("polycurve join moved endpoints by half of gap {gap}"),
+                );
+            }
+            let Some(previous) = control_points.last_mut() else {
+                return Err(error(offset, "polycurve join has no previous endpoint"));
+            };
+            *previous = midpoint;
+            Some(midpoint)
+        } else {
+            None
+        };
+        // Unequal endpoint weights are different homogeneous poles. Keep both
+        // with a full-multiplicity knot so neither segment's rational shape changes.
+        let unit = NonZeroReal::from(PositiveReal::ONE);
+        let previous_weight = weights
+            .as_ref()
+            .and_then(|weights| weights.last())
+            .copied()
+            .unwrap_or(unit);
+        let next_weight = match segment.pole_rows() {
+            cadmpeg_ir::geometry::nurbs::NurbsPoles3::Polynomial { .. } => unit,
+            cadmpeg_ir::geometry::nurbs::NurbsPoles3::Rational { points } => {
+                points.first().map_or(unit, |point| point.weight)
+            }
+        };
+        let skip = usize::from(index > 0 && previous_weight.get() == next_weight.get());
+        if let Some(target) = &mut weights {
+            for point_index in skip..segment.pole_rows().count() {
+                let weight = match segment.pole_rows() {
+                    cadmpeg_ir::geometry::nurbs::NurbsPoles3::Polynomial { .. } => unit,
+                    cadmpeg_ir::geometry::nurbs::NurbsPoles3::Rational { points } => {
+                        points[point_index].weight
+                    }
+                };
+                target.push(weight);
+            }
+        }
+
+        for point_index in skip..segment.pole_rows().count() {
+            let point = segment
+                .pole_rows()
+                .point_at(point_index)
+                .ok_or_else(|| error(offset, "polycurve segment has no control point"))?
+                .get();
+            control_points.push(if point_index == 0 {
+                midpoint.unwrap_or(point)
+            } else {
+                point
+            });
+        }
+        let segment_start = segment.knots()[multiplicity - 1];
+        let dk = if index == 0 {
+            0.0
+        } else {
+            knots.last().copied().unwrap_or(0.0) - segment_start
+        };
+        if skip > 0 {
+            knots.pop();
+        }
+        let knot_skip = if index == 0 { 0 } else { multiplicity };
+
+        knots.extend(
+            segment
+                .knots()
+                .iter()
+                .copied()
+                .map(|knot| knot + dk)
+                .skip(knot_skip),
+        );
+    }
+    Ok(NurbsJoin {
+        curve: NurbsCurve::from_checked_lanes(degree, knots, control_points, weights, false)
+            .map_err(|error| GeometryError::malformed(offset, error.to_string()))?,
+        warnings,
+    })
+}
+
+pub(crate) fn decode_inner_2d(
+    ctx: &DecodeContext<'_>,
+    data: &[u8],
+    class_uuid: Uuid,
+    range: Range<usize>,
+    archive: ArchiveVersion,
+    depth: usize,
+) -> Result<DecodedGeometry, GeometryError> {
+    let _depth_guard = ctx.enter_nested("Rhino C2 curve tree")?;
+    if depth > MAX_CURVE_DEPTH {
+        return Err(GeometryError::malformed(
+            range.start,
+            "C2 curve recursion limit exceeded",
+        ));
+    }
+    let mut reader = BoundedReader::new(data, range.start, range.end)?;
+    let result = match class_uuid {
+        NURBS_CURVE | NURBS_CURVE_TL | NURBS_CURVE_LEGACY => DecodedGeometry::Curve {
+            curve: DecodedCurve::leaf(
+                CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(
+                    crate::surfaces::read_nurbs_curve_2d(&mut reader)?,
+                )),
+                Diagnostics::new(),
+            ),
+        },
+        LINE => DecodedGeometry::Curve {
+            curve: DecodedCurve::leaf(
+                CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(read_line(
+                    &mut reader,
+                    MillimeterScale::IDENTITY,
+                    Some(2),
+                )?)),
+                Diagnostics::new(),
+            ),
+        },
+        POLYLINE => DecodedGeometry::Curve {
+            curve: DecodedCurve::leaf(
+                CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(read_polyline(
+                    &mut reader,
+                    MillimeterScale::IDENTITY,
+                    Some(2),
+                )?)),
+                Diagnostics::new(),
+            ),
+        },
+        ARC => {
+            let (geometry, warnings) =
+                read_arc(&mut reader, MillimeterScale::IDENTITY, Some(2), true)?;
+            DecodedGeometry::Curve {
+                curve: DecodedCurve::leaf(geometry, warnings),
+            }
+        }
+        POLYCURVE | POLYCURVE_LEGACY => {
+            let curve = read_polycurve_2d(ctx, data, &mut reader, archive, depth)?;
+            DecodedGeometry::Curve { curve }
+        }
+        _ => {
+            return Err(GeometryError::unsupported(
+                range.start,
+                "unsupported Rhino C2 curve class",
+            ));
+        }
+    };
+    reader.skip_remaining()?;
+    Ok(result)
+}
+
+fn read_polycurve_2d(
+    ctx: &DecodeContext<'_>,
+    data: &[u8],
+    reader: &mut BoundedReader<'_>,
+    archive: ArchiveVersion,
+    depth: usize,
+) -> Result<DecodedCurve, GeometryError> {
+    let version = reader.u8()?;
+    if version >> 4 != 1 {
+        return Err(GeometryError::unsupported(
+            reader.position() - 1,
+            "unsupported C2 polycurve payload version",
+        ));
+    }
+    let segment_count = crate::wire::element_count(reader, 1)?;
+    if segment_count == 0 {
+        return Err(GeometryError::malformed(
+            reader.position(),
+            "C2 polycurve has no segments",
+        ));
+    }
+    reader.i32()?;
+    reader.i32()?;
+    reader.skip(48)?;
+    let (parameters, end_parameter) =
+        read_polycurve_parameters(reader, segment_count, "C2 polycurve")?;
+    let mut children = Vec::new();
+    for parameter in parameters {
+        let start = reader.position();
+        let wrapper = crate::chunks::chunk_at(data, start, reader.end(), archive, false)?;
+        let mut wrapper_warnings = Diagnostics::new();
+        let class = parse_class_wrapper(
+            data,
+            start..wrapper.next_offset(),
+            archive,
+            &mut wrapper_warnings,
+        )?;
+        reader.skip(wrapper.next_offset() - start)?;
+        let child = decode_inner_2d(
+            ctx,
+            data,
+            class.class_uuid,
+            class.class_data_range,
+            archive,
+            depth + 1,
+        )?;
+        let DecodedGeometry::Curve { mut curve } = child else {
+            return Err(GeometryError::malformed(
+                start,
+                "C2 polycurve child is not a curve",
+            ));
+        };
+        curve.warnings_mut().prepend(wrapper_warnings);
+        children.push((parameter, curve));
+    }
+    Ok(DecodedCurve::Compound {
+        children,
+        end_parameter,
+        warnings: Diagnostics::new(),
+    })
+}
+
+/// Consumes one legacy Brep C2 polycurve payload and returns its byte range.
+pub(crate) fn consume_legacy_polycurve_2d(
+    ctx: &DecodeContext<'_>,
+    data: &[u8],
+    reader: &mut BoundedReader<'_>,
+    archive: ArchiveVersion,
+) -> Result<Range<usize>, GeometryError> {
+    let start = reader.position();
+    // discarded-value: the payload is consumed for the byte range the caller returns; the decoded curve has no reader
+    let _ = read_polycurve_2d(ctx, data, reader, archive, 0)?;
+    Ok(start..reader.position())
+}
+
+fn read_point(
+    reader: &mut BoundedReader<'_>,
+    scale: MillimeterScale,
+) -> Result<FinitePoint3, GeometryError> {
+    let version = reader.u8()?;
+    require_major(version, reader.position() - 1)?;
+    let point = native_point(reader)?;
+    crate::wire::scaled_point(point.0.get(), scale)
+        .ok_or_else(|| error(reader.position(), "scaled point coordinate is invalid"))
+}
+
+fn read_cloud(
+    reader: &mut BoundedReader<'_>,
+    scale: MillimeterScale,
+) -> Result<PointCloud, GeometryError> {
+    let version = reader.u8()?;
+    require_major(version, reader.position() - 1)?;
+    let minor = version & 0x0f;
+    let point_count = crate::wire::element_count(reader, 24)?;
+    let mut points = Vec::new();
+    for _ in 0..point_count {
+        let point = native_point(reader)?;
+        points.push(
+            crate::wire::scaled_point(point.0.get(), scale)
+                .ok_or_else(|| error(reader.position(), "scaled point coordinate is invalid"))?,
+        );
+    }
+    plane(reader)?;
+    bbox(reader)?;
+    reader.i32()?;
+    let mut warnings = Diagnostics::new();
+    if minor >= 1 {
+        let normal_count = crate::wire::element_count(reader, 24)?;
+        if normal_count != 0 && normal_count != point_count {
+            warnings.push_coded(
+                crate::loss::RhinoLossCode::RedundantFieldRepaired,
+                format_args!("redundant point-cloud normal count mismatch; channel dropped"),
+            );
+        }
+        for _ in 0..normal_count {
+            crate::settings::vector(reader)?;
+        }
+        let color_count = crate::wire::element_count(reader, 4)?;
+        for _ in 0..color_count {
+            reader.take(4)?;
+        }
+        if color_count != 0 && color_count != point_count {
+            warnings.push_coded(
+                crate::loss::RhinoLossCode::RedundantFieldRepaired,
+                format_args!("redundant point-cloud color count mismatch; channel dropped"),
+            );
+        }
+    }
+    if minor >= 2 {
+        let value_count = crate::wire::element_count(reader, 8)?;
+        for _ in 0..value_count {
+            let value_offset = reader.position();
+            let value = reader.f64()?;
+            if !value.is_finite() {
+                return Err(error(value_offset, "point-cloud value is not finite"));
+            }
+        }
+        if value_count != 0 && value_count != point_count {
+            warnings.push_coded(
+                crate::loss::RhinoLossCode::RedundantFieldRepaired,
+                format_args!("redundant point-cloud scalar count mismatch; channel dropped"),
+            );
+        }
+    }
+    if point_count == 0 {
+        return Err(error(
+            reader.position(),
+            "point-cloud point count is invalid",
+        ));
+    }
+    reader.skip_remaining()?;
+    Ok(PointCloud {
+        points,
+        scaled: scale != MillimeterScale::IDENTITY,
+        warnings,
+    })
+}
+
+fn read_line(
+    reader: &mut BoundedReader<'_>,
+    scale: MillimeterScale,
+    expected_dimension: Option<i32>,
+) -> Result<NurbsCurve, GeometryError> {
+    let version = reader.u8()?;
+    require_major(version, reader.position() - 1)?;
+    let from = crate::wire::scaled_point(native_point(reader)?.0.get(), scale)
+        .ok_or_else(|| error(reader.position(), "scaled line coordinate is invalid"))?
+        .get();
+    let to = crate::wire::scaled_point(native_point(reader)?.0.get(), scale)
+        .ok_or_else(|| error(reader.position(), "scaled line coordinate is invalid"))?
+        .get();
+    let domain = interval(reader)?.0.get();
+    let dimension = reader.i32()?;
+    if expected_dimension.is_some_and(|expected| dimension != expected)
+        || !(dimension == 2 || dimension == 3)
+        || from == to
+        || domain[0] >= domain[1]
+    {
+        return Err(error(reader.position(), "invalid bounded line"));
+    }
+    cadmpeg_ir::geometry::nurbs::NurbsCurve::from_lanes(
+        1,
+        vec![domain[0], domain[0], domain[1], domain[1]],
+        vec![from, to],
+        None,
+        false,
+    )
+    .map_err(|error| GeometryError::malformed(reader.position(), error.to_string()))
+}
+
+fn read_polyline(
+    reader: &mut BoundedReader<'_>,
+    scale: MillimeterScale,
+    expected_dimension: Option<i32>,
+) -> Result<NurbsCurve, GeometryError> {
+    let version = reader.u8()?;
+    require_major(version, reader.position() - 1)?;
+    let point_count = crate::wire::element_count(reader, 24)?;
+    if point_count < 2 {
+        return Err(error(
+            reader.position(),
+            "polyline needs at least two points",
+        ));
+    }
+    let mut points = Vec::new();
+    for _ in 0..point_count {
+        let point = native_point(reader)?;
+        points.push(
+            crate::wire::scaled_point(point.0.get(), scale)
+                .ok_or_else(|| error(reader.position(), "scaled polyline coordinate is invalid"))?,
+        );
+    }
+    let parameter_count = crate::wire::element_count(reader, 8)?;
+    if parameter_count != point_count {
+        return Err(error(
+            reader.position(),
+            "polyline parameter count mismatch",
+        ));
+    }
+    let mut parameters = Vec::new();
+    for _ in 0..parameter_count {
+        let value = reader.f64()?;
+        let Some(value) = FiniteReal::new(value) else {
+            return Err(error(
+                reader.position(),
+                "polyline parameters are not increasing",
+            ));
+        };
+        if parameters
+            .last()
+            .is_some_and(|previous: &FiniteReal| value.get() <= previous.get())
+        {
+            return Err(error(
+                reader.position(),
+                "polyline parameters are not increasing",
+            ));
+        }
+        parameters.push(value);
+    }
+    let dimension = reader.i32()?;
+    if expected_dimension.is_some_and(|expected| dimension != expected)
+        || dimension != 2 && dimension != 3
+    {
+        return Err(error(reader.position(), "polyline dimension is invalid"));
+    }
+    let mut knots = Vec::new();
+    knots.push(parameters[0]);
+    knots.push(parameters[0]);
+    knots.extend_from_slice(&parameters[1..point_count - 1]);
+    knots.push(parameters[point_count - 1]);
+    knots.push(parameters[point_count - 1]);
+    let knots = cadmpeg_ir::geometry::nurbs::KnotVector::from_finite_lanes(knots)
+        .map_err(|error| GeometryError::malformed(reader.position(), error.to_string()))?;
+    NurbsCurve::from_checked_lanes(1, knots, points, None, false)
+        .map_err(|error| GeometryError::malformed(reader.position(), error.to_string()))
+}
+
+fn read_arc(
+    reader: &mut BoundedReader<'_>,
+    scale: MillimeterScale,
+    expected_dimension: Option<i32>,
+    force_nurbs: bool,
+) -> Result<(CurveGeometry, Diagnostics), GeometryError> {
+    let version = reader.u8()?;
+    require_major(version, reader.position() - 1)?;
+    let circle = read_circle(reader, scale)?;
+    let angle = interval(reader)?.0.get();
+    let domain = interval(reader)?.0.get();
+    let dimension = reader.i32()?;
+    let mut warnings = Diagnostics::new();
+    if expected_dimension.is_some_and(|expected| dimension != expected) {
+        return Err(error(reader.position(), "arc dimension is invalid"));
+    }
+    if dimension != 2 && dimension != 3 {
+        warnings.push(format_args!(
+            "arc dimension {dimension} normalized to native 3D"
+        ));
+    }
+    if domain[0] >= domain[1] || angle[0] >= angle[1] {
+        return Err(error(reader.position(), "arc interval is not increasing"));
+    }
+    let delta = angle[1] - angle[0];
+    if delta <= 0.0 || delta > TAU + EPS_CURVE_DEGENERATE {
+        return Err(error(reader.position(), "arc angle span is invalid"));
+    }
+    if !force_nurbs && canonical_circle(&circle, angle, domain, delta) {
+        return Ok((
+            CurveGeometry::Solved(SolvedCurveGeometry::Circle(
+                cadmpeg_ir::geometry::analytic::CircleCurve::new(
+                    circle.center,
+                    OrthonormalFrame3::new(circle.axis, circle.xaxis).ok_or_else(|| {
+                        error(
+                            reader.position(),
+                            "CircleCurve.axis/ref_direction must form an orthonormal frame",
+                        )
+                    })?,
+                    circle.radius,
+                ),
+            )),
+            warnings,
+        ));
+    }
+    Ok((
+        CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(arc_nurbs(
+            &circle,
+            angle,
+            domain,
+            delta,
+            reader.position(),
+        )?)),
+        warnings,
+    ))
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Circle {
+    center: FinitePoint3,
+    // The source circle uses a stricter unit and orthogonality tolerance than
+    // the IR frame. These axes keep their source values until frame assembly.
+    axis: Vector3,
+    xaxis: Vector3,
+    yaxis: Vector3,
+    radius: PositiveLength,
+}
+
+fn read_circle(
+    reader: &mut BoundedReader<'_>,
+    scale: MillimeterScale,
+) -> Result<Circle, GeometryError> {
+    let native = plane(reader)?;
+    let radius = reader.f64()?;
+    let zero = native_point(reader)?;
+    let half_pi = native_point(reader)?;
+    let at_pi = native_point(reader)?;
+    let radius = PositiveReal::new(radius)
+        .ok_or_else(|| error(reader.position(), "circle radius is invalid"))?;
+    let scaled_radius = PositiveLength::new(radius.get() * scale.value())
+        .ok_or_else(|| error(reader.position(), "circle radius is invalid"))?;
+    let xaxis = vector(native.xaxis.get());
+    let yaxis = vector(native.yaxis.get());
+    let axis = vector(native.zaxis.get());
+    let center = crate::wire::scaled_point(native.origin.get(), scale)
+        .ok_or_else(|| error(reader.position(), "scaled circle center is invalid"))?;
+    let norm_x = xaxis.norm();
+    let norm_y = yaxis.norm();
+    let norm_axis = axis.norm();
+    if !(norm_x.is_finite()
+        && norm_y.is_finite()
+        && norm_axis.is_finite()
+        && (norm_x - 1.0).abs() < CIRCLE_TOLERANCE
+        && (norm_y - 1.0).abs() < CIRCLE_TOLERANCE
+        && (norm_axis - 1.0).abs() < CIRCLE_TOLERANCE
+        && xaxis.dot(yaxis).abs() < CIRCLE_TOLERANCE
+        && xaxis.dot(axis).abs() < CIRCLE_TOLERANCE
+        && yaxis.dot(axis).abs() < CIRCLE_TOLERANCE
+        && crate::wire::close_vector(xaxis.cross(yaxis), axis, CIRCLE_TOLERANCE)
+        && close_native_point(
+            zero.0.get(),
+            native.origin.get(),
+            native.xaxis.get(),
+            radius.get(),
+        )
+        && close_native_point(
+            half_pi.0.get(),
+            native.origin.get(),
+            native.yaxis.get(),
+            radius.get(),
+        )
+        && close_native_point(
+            at_pi.0.get(),
+            native.origin.get(),
+            negate(native.xaxis.get()),
+            radius.get(),
+        ))
+    {
+        return Err(error(reader.position(), "circle plane axes are invalid"));
+    }
+    Ok(Circle {
+        center,
+        axis,
+        xaxis,
+        yaxis,
+        radius: scaled_radius,
+    })
+}
+
+fn read_polycurve(
+    ctx: &DecodeContext<'_>,
+    data: &[u8],
+    reader: &mut BoundedReader<'_>,
+    scale: MillimeterScale,
+    archive: ArchiveVersion,
+    depth: usize,
+) -> Result<DecodedCurve, GeometryError> {
+    let version = reader.u8()?;
+    if version >> 4 != 1 {
+        return Err(GeometryError::unsupported(
+            reader.position() - 1,
+            "unsupported polycurve payload version",
+        ));
+    }
+    let segment_count = crate::wire::element_count(reader, 1)?;
+    if segment_count == 0 {
+        return Err(GeometryError::malformed(
+            reader.position(),
+            "polycurve has no segments",
+        ));
+    }
+    reader.i32()?;
+    reader.i32()?;
+    reader.skip(48)?;
+    let (parameters, end_parameter) =
+        read_polycurve_parameters(reader, segment_count, "polycurve")?;
+    let mut children = Vec::new();
+    for parameter in parameters {
+        let start = reader.position();
+        let wrapper = crate::chunks::chunk_at(data, start, reader.end(), archive, false)?;
+        let mut wrapper_warnings = Diagnostics::new();
+        let class = parse_class_wrapper(
+            data,
+            start..wrapper.next_offset(),
+            archive,
+            &mut wrapper_warnings,
+        )?;
+        reader.skip(wrapper.next_offset() - start)?;
+        if !supported_class(class.class_uuid) || matches!(class.class_uuid, POINT | POINT_CLOUD) {
+            return Err(GeometryError::malformed(
+                start,
+                "polycurve child is not a curve",
+            ));
+        }
+        let child = decode_inner(
+            ctx,
+            data,
+            class.class_uuid,
+            class.class_data_range,
+            scale,
+            archive,
+            depth + 1,
+        )?;
+        let DecodedGeometry::Curve { mut curve } = child else {
+            return Err(GeometryError::malformed(
+                start,
+                "polycurve child is not a curve",
+            ));
+        };
+        curve.warnings_mut().prepend(wrapper_warnings);
+        children.push((parameter, curve));
+    }
+    Ok(DecodedCurve::Compound {
+        children,
+        end_parameter,
+        warnings: Diagnostics::new(),
+    })
+}
+
+/// Consumes one legacy Brep C3 polycurve payload and returns its byte range.
+pub(crate) fn consume_legacy_polycurve(
+    ctx: &DecodeContext<'_>,
+    data: &[u8],
+    reader: &mut BoundedReader<'_>,
+    scale: MillimeterScale,
+    archive: ArchiveVersion,
+) -> Result<Range<usize>, GeometryError> {
+    let start = reader.position();
+    // discarded-value: the payload is consumed for the byte range the caller returns; the decoded curve has no reader
+    let _ = read_polycurve(ctx, data, reader, scale, archive, 0)?;
+    Ok(start..reader.position())
+}
+
+fn read_polycurve_parameters(
+    reader: &mut BoundedReader<'_>,
+    segment_count: usize,
+    label: &str,
+) -> Result<(Vec<FiniteReal>, FiniteReal), GeometryError> {
+    let parameter_count = crate::wire::element_count(reader, 8)?;
+    if parameter_count != segment_count + 1 {
+        return Err(GeometryError::malformed(
+            reader.position(),
+            format!("{label} parameter count mismatch"),
+        ));
+    }
+    let mut parameters = Vec::new();
+    for _ in 0..segment_count {
+        let value = reader.f64()?;
+        parameters.push(checked_polycurve_parameter(
+            parameters.last().copied(),
+            value,
+            reader.position(),
+            label,
+        )?);
+    }
+    let value = reader.f64()?;
+    let end_parameter =
+        checked_polycurve_parameter(parameters.last().copied(), value, reader.position(), label)?;
+    Ok((parameters, end_parameter))
+}
+
+fn checked_polycurve_parameter(
+    previous: Option<FiniteReal>,
+    value: f64,
+    offset: usize,
+    label: &str,
+) -> Result<FiniteReal, GeometryError> {
+    FiniteReal::new(value)
+        .filter(|value| previous.is_none_or(|previous| value.get() > previous.get()))
+        .ok_or_else(|| GeometryError::malformed(offset, format!("{label} parameters are invalid")))
+}
+
+fn arc_nurbs(
+    circle: &Circle,
+    angle: [f64; 2],
+    domain: [f64; 2],
+    delta: f64,
+    offset: usize,
+) -> Result<NurbsCurve, GeometryError> {
+    let spans = cadmpeg_core::convert::truncate_f64_to_usize((delta / FRAC_PI_2).ceil().max(1.0))
+        .ok_or_else(|| error(offset, "arc span count exceeds address space"))?;
+    let step = delta
+        / cadmpeg_core::convert::f64_from_index(spans)
+            .ok_or_else(|| error(offset, "geometry index exceeds exact float range"))?;
+    let domain_at = |index: usize| -> Result<f64, GeometryError> {
+        let fraction = cadmpeg_core::convert::f64_from_index(index)
+            .ok_or_else(|| error(offset, "geometry index exceeds exact float range"))?
+            / cadmpeg_core::convert::f64_from_index(spans)
+                .ok_or_else(|| error(offset, "geometry index exceeds exact float range"))?;
+        let ordinary = domain[0]
+            + (domain[1] - domain[0])
+                * cadmpeg_core::convert::f64_from_index(index)
+                    .ok_or_else(|| error(offset, "geometry index exceeds exact float range"))?
+                / cadmpeg_core::convert::f64_from_index(spans)
+                    .ok_or_else(|| error(offset, "geometry index exceeds exact float range"))?;
+        if ordinary.is_finite() {
+            Ok(ordinary)
+        } else {
+            cadmpeg_ir::math::interpolate(domain[0], domain[1], fraction)
+                .map(cadmpeg_ir::scalar::FiniteReal::get)
+                .ok_or_else(|| error(offset, "arc parameter domain is invalid"))
+        }
+    };
+    let mut control_points = Vec::new();
+    let mut weights = Vec::new();
+    let mut knots = Vec::new();
+    for span in 0..spans {
+        let a0 = angle[0]
+            + step
+                * cadmpeg_core::convert::f64_from_index(span)
+                    .ok_or_else(|| error(offset, "geometry index exceeds exact float range"))?;
+        let a1 = angle[0]
+            + step
+                * cadmpeg_core::convert::f64_from_index(span + 1)
+                    .ok_or_else(|| error(offset, "geometry index exceeds exact float range"))?;
+        let amid = (a0 + a1) * 0.5;
+        let weight = ((a1 - a0) * 0.5).cos();
+        let p0 = circle_point(circle, a0);
+        let pm = circle_point_scaled(circle, amid, 1.0 / weight);
+        let p1 = circle_point(circle, a1);
+        if span == 0 {
+            control_points.push(p0);
+            weights.push(1.0);
+        }
+        control_points.push(pm);
+        weights.push(weight);
+        control_points.push(p1);
+        weights.push(1.0);
+        let t0 = domain_at(span)?;
+        let t1 = domain_at(span + 1)?;
+        if span == 0 {
+            knots.extend([t0, t0, t0]);
+        } else {
+            knots.extend([t0, t0]);
+        }
+        if span + 1 == spans {
+            knots.extend([t1, t1, t1]);
+        }
+    }
+    cadmpeg_ir::geometry::nurbs::NurbsCurve::from_lanes(
+        2,
+        knots,
+        control_points,
+        Some(weights),
+        false,
+    )
+    .map_err(|error| GeometryError::malformed(offset, error.to_string()))
+}
+
+fn canonical_circle(circle: &Circle, angle: [f64; 2], domain: [f64; 2], delta: f64) -> bool {
+    (delta - TAU).abs() < CIRCLE_TOLERANCE
+        && angle[0].abs() < CIRCLE_TOLERANCE
+        && (domain[0]).abs() < CIRCLE_TOLERANCE
+        && (domain[1] - TAU).abs() < CIRCLE_TOLERANCE
+        && (circle.xaxis.norm() - 1.0).abs() < CIRCLE_TOLERANCE
+}
+
+fn circle_point(circle: &Circle, angle: f64) -> Point3 {
+    circle_point_scaled(circle, angle, 1.0)
+}
+
+fn circle_point_scaled(circle: &Circle, angle: f64, radial_scale: f64) -> Point3 {
+    let radial = Vector3::new(
+        circle.xaxis.x * angle.cos() + circle.yaxis.x * angle.sin(),
+        circle.xaxis.y * angle.cos() + circle.yaxis.y * angle.sin(),
+        circle.xaxis.z * angle.cos() + circle.yaxis.z * angle.sin(),
+    );
+    let center = circle.center.get();
+    let radius = circle.radius.get();
+    Point3::new(
+        center.x + radial.x * radius * radial_scale,
+        center.y + radial.y * radius * radial_scale,
+        center.z + radial.z * radius * radial_scale,
+    )
+}
+
+fn native_point(reader: &mut BoundedReader<'_>) -> Result<NativePoint3, FramingError> {
+    crate::settings::point(reader)
+}
+
+fn require_major(version: u8, offset: usize) -> Result<(), GeometryError> {
+    if version >> 4 == 1 {
+        Ok(())
+    } else {
+        Err(GeometryError::unsupported(
+            offset,
+            "unsupported simple-geometry payload version",
+        ))
+    }
+}
+
+fn negate(value: [f64; 3]) -> [f64; 3] {
+    [-value[0], -value[1], -value[2]]
+}
+
+fn close_native_point(point: [f64; 3], origin: [f64; 3], direction: [f64; 3], radius: f64) -> bool {
+    let expected = [
+        origin[0] + direction[0] * radius,
+        origin[1] + direction[1] * radius,
+        origin[2] + direction[2] * radius,
+    ];
+    point
+        .iter()
+        .zip(expected)
+        .all(|(actual, expected)| (*actual - expected).abs() <= EPS_CURVE_POSITION)
+}
+
+pub(crate) fn error(offset: usize, message: impl Into<String>) -> GeometryError {
+    GeometryError::malformed(offset, message)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn numerical_audit_nurbs_elevation_preserves_active_spans_and_discontinuities() {
+        use cadmpeg_ir::geometry::SolvedCurveGeometry;
+        let cases = [
+            NurbsCurve::from_lanes(
+                2,
+                vec![-1.0, -1.0, 0.0, 1.0, 2.0, 2.0],
+                vec![
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(1.0, 1.0, 0.0),
+                    Point3::new(2.0, 0.0, 0.0),
+                ],
+                None,
+                false,
+            )
+            .unwrap(),
+            NurbsCurve::from_lanes(
+                2,
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0],
+                (0..6)
+                    .map(|x| Point3::new(f64::from(x), 0.0, 0.0))
+                    .collect(),
+                None,
+                false,
+            )
+            .unwrap(),
+        ];
+        for curve in cases {
+            for degree in [2, 3] {
+                let elevated = with_test_context(|ctx| {
+                    super::elevate_to_degree(ctx, &curve, degree, &mut 0, 0)
+                })
+                .unwrap();
+                let start = curve.knots()
+                    [usize::try_from(curve.degree()).expect("fixture value fits usize")];
+                let end = curve.knots()[curve.control_points().len()];
+                assert_eq!(elevated.knots()[degree], start);
+                assert_eq!(elevated.knots()[elevated.control_points().len()], end);
+                for fraction in [0.0, 0.125, 0.25, 0.5, 0.625, 0.875, 1.0] {
+                    let at = start + (end - start) * fraction;
+                    let expected = cadmpeg_ir::eval::decode::curve_point_solved(
+                        cadmpeg_ir::eval::admission::EvaluationAdmission::Standard,
+                        &SolvedCurveGeometry::Nurbs(curve.clone()),
+                        at,
+                    )
+                    .unwrap();
+                    let actual = cadmpeg_ir::eval::decode::curve_point_solved(
+                        cadmpeg_ir::eval::admission::EvaluationAdmission::Standard,
+                        &SolvedCurveGeometry::Nurbs(elevated.clone()),
+                        at,
+                    )
+                    .unwrap();
+                    assert!(actual.distance(expected.get()) <= 64.0 * f64::EPSILON);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn numerical_audit_join_preserves_independently_scaled_rational_segments() {
+        use cadmpeg_ir::geometry::SolvedCurveGeometry;
+        let first = NurbsCurve::from_lanes(
+            2,
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            vec![
+                Point3::new(-2.0, 0.0, 0.0),
+                Point3::new(-1.0, 0.0, 0.0),
+                Point3::new(0.0, 0.0, 0.0),
+            ],
+            Some(vec![2.0; 3]),
+            false,
+        )
+        .unwrap();
+        let second = NurbsCurve::from_lanes(
+            2,
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.0, 1.0, 0.0),
+                Point3::new(1.0, 1.0, 0.0),
+            ],
+            Some(vec![1.0; 3]),
+            false,
+        )
+        .unwrap();
+        let joined =
+            with_test_context(|ctx| super::join_nurbs_segments(ctx, vec![first, second], 0))
+                .unwrap();
+        let actual = cadmpeg_ir::eval::decode::curve_point_solved(
+            cadmpeg_ir::eval::admission::EvaluationAdmission::Standard,
+            &SolvedCurveGeometry::Nurbs(joined.curve),
+            1.5,
+        )
+        .unwrap();
+        assert_eq!(actual, Point3::new(0.25, 0.75, 0.0));
+    }
+
+    #[test]
+    fn numerical_audit_remap_and_join_keep_large_finite_values() {
+        let curve = NurbsCurve::from_lanes(
+            1,
+            vec![0.0, 0.0, 1.0e-200, 1.0e-200],
+            vec![Point3::new(f64::MAX, 0.0, 0.0); 2],
+            None,
+            false,
+        )
+        .unwrap();
+        let remapped = super::remap_nurbs_domain(
+            curve,
+            [FiniteReal::ZERO, FiniteReal::new(1.0e200).unwrap()],
+            0,
+        )
+        .unwrap();
+        assert_eq!(remapped.knots().as_slice(), &[0.0, 0.0, 1.0e200, 1.0e200]);
+        let joined = with_test_context(|ctx| {
+            super::join_nurbs_segments(ctx, vec![remapped.clone(), remapped], 0)
+        })
+        .unwrap();
+        assert!(joined
+            .curve
+            .control_points()
+            .iter()
+            .all(|point| point.x == f64::MAX));
+    }
+
+    use super::{
+        arc_nurbs, canonical_circle, checked_polycurve_parameter, circle_point, exact_nurbs,
+        join_nurbs_segments, read_line, read_polyline, scale_decoded_curve, Circle, DecodedCurve,
+        GeometryError, CURVE_ON_SURFACE, LINE, MAX_CURVE_DEPTH,
+    };
+    use crate::chunks::{ArchiveVersion, BoundedReader, FramingError};
+    use crate::loss::Diagnostics;
+    use crate::settings::MillimeterScale;
+
+    use cadmpeg_ir::features::FinitePoint3;
+    use cadmpeg_ir::geometry::analytic::{CircleCurve, DegenerateCurve, LineCurve};
+    use cadmpeg_ir::geometry::{nurbs::NurbsCurve, CurveGeometry, SolvedCurveGeometry};
+    use cadmpeg_ir::math::{Point3, Vector3};
+    use cadmpeg_ir::scalar::{FiniteReal, PositiveLength};
+    use cadmpeg_ir::units::{OrthonormalFrame3, UnitVector3};
+
+    const EPS_EXACT_ARC: f64 = 1.0e-12;
+
+    fn with_test_context<R>(f: impl FnOnce(&cadmpeg_core::decode::DecodeContext<'_>) -> R) -> R {
+        let arena = cadmpeg_core::decode::DecodeArena::new();
+        let policy = cadmpeg_core::decode::DecodePolicy::service();
+        let (ctx, _) = cadmpeg_core::decode::DecodeContext::from_root_bytes(&[0], &arena, &policy)
+            .expect("build the decode context");
+        f(&ctx)
+    }
+
+    fn rational_line_for_limits() -> NurbsCurve {
+        NurbsCurve::from_lanes(
+            1,
+            vec![0.0, 0.0, 1.0, 1.0],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
+            Some(vec![2.0, 1.0]),
+            false,
+        )
+        .expect("valid rational line")
+    }
+
+    #[test]
+    fn remapped_nurbs_knots_follow_the_target_domain() {
+        let target = [
+            FiniteReal::new(2.0).expect("finite"),
+            FiniteReal::new(3.0).expect("finite"),
+        ];
+        let remapped = super::remap_nurbs_domain(rational_line_for_limits(), target, 0)
+            .expect("remap NURBS domain");
+        assert_eq!(remapped.knots().as_slice(), &[2.0, 2.0, 3.0, 3.0]);
+    }
+
+    #[test]
+    fn polycurve_knot_insertion_adds_one_pole() {
+        let (knots, points) = super::insert_knots(
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            vec![super::Homogeneous([1.0; 4]); 3],
+            2,
+            &[0.5],
+            1,
+            0,
+            "polycurve knot insertion failed",
+        )
+        .expect("insert knot once");
+        assert_eq!(knots, [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]);
+        assert_eq!(points.len(), 4);
+    }
+
+    type Inserted = Result<(Vec<f64>, Vec<[f64; 4]>), String>;
+
+    /// The single Boehm insertion the streaming pass must reproduce bit for
+    /// bit: it rescans and copies the whole curve on every insertion.
+    fn reference_insert_once(
+        knots: &mut Vec<f64>,
+        points: &mut Vec<super::Homogeneous>,
+        degree: usize,
+        value: f64,
+    ) -> Result<(), String> {
+        let n = points.len() - 1;
+        let k = knots
+            .iter()
+            .rposition(|knot| *knot <= value)
+            .ok_or("no span")?;
+        let k = if degree == 0 { k.min(n) } else { k };
+        let multiplicity = knots.iter().filter(|knot| **knot == value).count();
+        if multiplicity > degree
+            || k < degree
+            || k - degree > n
+            || k.checked_sub(multiplicity).is_none_or(|tail| tail > n)
+        {
+            return Err("insertion failed".to_owned());
+        }
+        let mut output = vec![points[0]; points.len() + 1];
+        output[..=k - degree].copy_from_slice(&points[..=k - degree]);
+        output[k - multiplicity + 1..=n + 1].copy_from_slice(&points[k - multiplicity..=n]);
+        for index in k - degree + 1..=k - multiplicity {
+            let denominator = knots[index + degree] - knots[index];
+            if denominator <= 0.0 || !denominator.is_finite() {
+                return Err("insertion failed".to_owned());
+            }
+            let alpha = (value - knots[index]) / denominator;
+            output[index] = points[index - 1].blend(points[index], alpha);
+        }
+        knots.insert(k + 1, value);
+        *points = output;
+        Ok(())
+    }
+
+    /// Endpoint clamping then internal insertion, one knot at a time.
+    fn reference_decompose(
+        mut knots: Vec<f64>,
+        mut points: Vec<super::Homogeneous>,
+        degree: usize,
+    ) -> Inserted {
+        let domain = [knots[degree], knots[knots.len() - degree - 1]];
+        for endpoint in domain {
+            while knots.iter().filter(|value| **value == endpoint).count() < degree + 1 {
+                reference_insert_once(&mut knots, &mut points, degree, endpoint)?;
+            }
+        }
+        let mut internal: Vec<f64> = knots
+            .iter()
+            .copied()
+            .filter(|knot| *knot > domain[0] && *knot < domain[1])
+            .collect();
+        internal.dedup();
+        for knot in internal {
+            while knots.iter().filter(|value| **value == knot).count() < degree {
+                reference_insert_once(&mut knots, &mut points, degree, knot)?;
+            }
+        }
+        Ok((knots, points.into_iter().map(|point| point.0).collect()))
+    }
+
+    fn streaming_decompose(
+        mut knots: Vec<f64>,
+        mut points: Vec<super::Homogeneous>,
+        degree: usize,
+    ) -> Inserted {
+        let failed = |_| "insertion failed".to_owned();
+        let domain = [knots[degree], knots[knots.len() - degree - 1]];
+        for endpoint in domain {
+            (knots, points) =
+                super::insert_knots(knots, points, degree, &[endpoint], degree + 1, 0, "")
+                    .map_err(failed)?;
+        }
+        let mut internal: Vec<f64> = knots
+            .iter()
+            .copied()
+            .filter(|knot| *knot > domain[0] && *knot < domain[1])
+            .collect();
+        internal.dedup();
+        (knots, points) =
+            super::insert_knots(knots, points, degree, &internal, degree, 0, "").map_err(failed)?;
+        Ok((knots, points.into_iter().map(|point| point.0).collect()))
+    }
+
+    #[test]
+    fn streaming_knot_insertion_matches_single_insertions_bit_for_bit() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            state >> 33
+        };
+        let mut compared = 0;
+        for case in 0..400 {
+            let degree = case % 6;
+            let poles = degree + 1 + usize::try_from(next() % 24).expect("small count");
+            let mut knot = -1.5;
+            let knots: Vec<f64> = (0..=poles + degree)
+                .map(|_| {
+                    knot += [0.0, 0.0, 0.25, 0.5, 1.0, 1.75]
+                        [usize::try_from(next() % 6).expect("small index")];
+                    knot
+                })
+                .collect();
+            let points: Vec<super::Homogeneous> = (0..poles)
+                .map(|_| {
+                    let weight = 0.5 + f64::from(u32::try_from(next() % 8).expect("small")) / 4.0;
+                    super::Homogeneous(std::array::from_fn(|lane| {
+                        if lane == 3 {
+                            weight
+                        } else {
+                            f64::from(u32::try_from(next() % 1000).expect("small")) / 7.0 * weight
+                        }
+                    }))
+                })
+                .collect();
+            let reference = reference_decompose(knots.clone(), points.clone(), degree);
+            let streaming = streaming_decompose(knots, points, degree);
+            let bits = |result: &Inserted| {
+                result.clone().map(|(knots, points)| {
+                    (
+                        knots
+                            .iter()
+                            .map(|value| value.to_bits())
+                            .collect::<Vec<_>>(),
+                        points
+                            .iter()
+                            .flatten()
+                            .map(|value| value.to_bits())
+                            .collect::<Vec<_>>(),
+                    )
+                })
+            };
+            assert_eq!(bits(&streaming), bits(&reference), "case {case}");
+            compared += usize::from(reference.is_ok());
+        }
+        assert!(compared > 200, "only {compared} successful decompositions");
+    }
+
+    #[test]
+    fn long_polycurve_segment_decomposes_in_linear_time() {
+        // 2^14 internal knots each need two insertions; a whole-curve copy per
+        // insertion would move about 2^29 poles.
+        let spans = 1_usize << 14;
+        let end = f64::from(u32::try_from(spans).expect("small count"));
+        let mut knots = vec![0.0; 4];
+        knots.extend((1..spans).map(|knot| f64::from(u32::try_from(knot).expect("small"))));
+        knots.extend([end; 4]);
+        let points = (0..spans + 3)
+            .map(|index| {
+                let x = f64::from(u32::try_from(index).expect("small"));
+                Point3::new(x, (x * 0.5).sin(), 0.0)
+            })
+            .collect();
+        let curve = NurbsCurve::from_lanes(3, knots, points, None, false).expect("cubic segment");
+        let joined = with_test_context(|ctx| join_nurbs_segments(ctx, vec![curve.clone()], 0))
+            .expect("join one long segment")
+            .curve;
+        assert_eq!(joined.control_points().len(), 3 * spans + 1);
+        assert_eq!(joined.control_points()[0], curve.control_points()[0]);
+        assert_eq!(
+            joined.control_points().last(),
+            curve.control_points().last()
+        );
+        assert!(joined.knots()[4..joined.knots().len() - 4]
+            .chunks(3)
+            .all(|run| run.iter().all(|knot| *knot == run[0])));
+    }
+
+    #[test]
+    fn polycurve_join_over_the_degree_cap_fails_the_curve() {
+        let degree = super::MAX_JOIN_DEGREE + 1;
+        let mut knots = vec![0.0; degree + 1];
+        knots.extend(vec![1.0; degree + 1]);
+        let points = (0..=degree)
+            .map(|index| Point3::new(f64::from(u32::try_from(index).expect("small")), 0.0, 0.0))
+            .collect();
+        let curve = NurbsCurve::from_lanes(
+            u32::try_from(degree).expect("small degree"),
+            knots,
+            points,
+            None,
+            false,
+        )
+        .expect("high-degree segment");
+        let Err(GeometryError::Malformed(error)) =
+            with_test_context(|ctx| join_nurbs_segments(ctx, vec![curve], 0))
+        else {
+            panic!("a degree above the cap fails the join");
+        };
+        assert!(error.to_string().contains("MAX_JOIN_DEGREE"), "{error}");
+    }
+
+    #[test]
+    fn polycurve_join_over_the_elevated_pole_cap_fails_before_elevation() {
+        let degree = super::MAX_JOIN_DEGREE;
+        let mut knots = vec![0.0; degree + 1];
+        knots.extend(vec![1.0; degree + 1]);
+        let high = NurbsCurve::from_lanes(
+            u32::try_from(degree).expect("small degree"),
+            knots,
+            vec![Point3::new(0.0, 0.0, 0.0); degree + 1],
+            None,
+            false,
+        )
+        .expect("high-degree segment");
+        // One more span than the cap leaves for the high segment's one span.
+        let spans = super::MAX_JOIN_ELEVATED_POLES / degree;
+        let mut knots = vec![1.0];
+        knots.extend((0..=spans).map(|knot| 1.0 + f64::from(u32::try_from(knot).expect("small"))));
+        knots.push(knots[knots.len() - 1]);
+        let polyline = NurbsCurve::from_lanes(
+            1,
+            knots,
+            (0..=spans)
+                .map(|index| Point3::new(f64::from(u32::try_from(index).expect("small")), 0.0, 0.0))
+                .collect(),
+            None,
+            false,
+        )
+        .expect("many-span segment");
+        let Err(GeometryError::Malformed(error)) =
+            with_test_context(|ctx| join_nurbs_segments(ctx, vec![high, polyline], 0))
+        else {
+            panic!("elevated poles above the cap fail the join");
+        };
+        assert!(
+            error.to_string().contains("MAX_JOIN_ELEVATED_POLES"),
+            "{error}"
+        );
+    }
+
+    fn read_cloud(
+        reader: &mut BoundedReader<'_>,
+        scale: MillimeterScale,
+    ) -> Result<super::PointCloud, GeometryError> {
+        super::read_cloud(reader, scale)
+    }
+
+    fn decode_inner(
+        data: &[u8],
+        class: crate::wire::Uuid,
+        range: std::ops::Range<usize>,
+        scale: MillimeterScale,
+        archive: ArchiveVersion,
+        depth: usize,
+    ) -> Result<super::DecodedGeometry, GeometryError> {
+        with_test_context(|ctx| super::decode_inner(ctx, data, class, range, scale, archive, depth))
+    }
+
+    fn read_polycurve(
+        data: &[u8],
+        reader: &mut BoundedReader<'_>,
+        scale: MillimeterScale,
+        archive: ArchiveVersion,
+        depth: usize,
+    ) -> Result<DecodedCurve, GeometryError> {
+        with_test_context(|ctx| super::read_polycurve(ctx, data, reader, scale, archive, depth))
+    }
+
+    fn read_polycurve_2d(
+        data: &[u8],
+        reader: &mut BoundedReader<'_>,
+        archive: ArchiveVersion,
+        depth: usize,
+    ) -> Result<DecodedCurve, GeometryError> {
+        with_test_context(|ctx| super::read_polycurve_2d(ctx, data, reader, archive, depth))
+    }
+
+    /// A point cloud whose optional channels disagree with the point count.
+    fn mismatched_point_cloud_payload() -> Vec<u8> {
+        let mut payload = vec![0x12];
+        payload.extend(2_i32.to_le_bytes());
+        for point in [[0.0_f64, 0.0, 0.0], [1.0, 1.0, 1.0]] {
+            payload.extend(point.into_iter().flat_map(f64::to_le_bytes));
+        }
+        payload.extend(
+            [
+                0.0_f64, 0.0, 0.0, // origin
+                1.0, 0.0, 0.0, // x
+                0.0, 1.0, 0.0, // y
+                0.0, 0.0, 1.0, // z
+                0.0, 0.0, 1.0, 0.0, // equation
+            ]
+            .into_iter()
+            .flat_map(f64::to_le_bytes),
+        );
+        payload.extend([0.0_f64; 6].into_iter().flat_map(f64::to_le_bytes));
+        payload.extend(0_i32.to_le_bytes());
+        payload.extend(1_i32.to_le_bytes());
+        payload.extend([0.0_f64, 0.0, 1.0].into_iter().flat_map(f64::to_le_bytes));
+        payload.extend(1_i32.to_le_bytes());
+        payload.extend([0_u8; 4]);
+        payload.extend(1_i32.to_le_bytes());
+        payload.extend(0.5_f64.to_le_bytes());
+        payload
+    }
+
+    /// A refused scalar names its own first byte, not the byte after it.
+    #[test]
+    fn nonfinite_point_cloud_value_is_refused_at_the_value_first_byte() {
+        let mut payload = mismatched_point_cloud_payload();
+        let value_offset = payload.len() - 8;
+        payload[value_offset..].copy_from_slice(&f64::NAN.to_le_bytes());
+        let mut reader = BoundedReader::new(&payload, 0, payload.len()).expect("reader");
+        let error = read_cloud(&mut reader, MillimeterScale::IDENTITY)
+            .expect_err("nonfinite point-cloud value");
+        assert!(matches!(
+            error,
+            GeometryError::Malformed(FramingError::Structural { offset, ref message })
+                if offset == value_offset && message == "point-cloud value is not finite"
+        ));
+    }
+
+    /// Every redundant point-cloud channel repair carries the repair code itself.
+    #[test]
+    fn point_cloud_channel_repairs_carry_the_redundant_field_code() {
+        let payload = mismatched_point_cloud_payload();
+        let mut reader = BoundedReader::new(&payload, 0, payload.len()).expect("reader");
+        let cloud = read_cloud(&mut reader, MillimeterScale::IDENTITY).expect("point cloud");
+        assert_eq!(
+            cloud
+                .warnings
+                .iter()
+                .map(|diagnostic| (diagnostic.code, diagnostic.message.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    Some(crate::loss::RhinoLossCode::RedundantFieldRepaired),
+                    "redundant point-cloud normal count mismatch; channel dropped"
+                ),
+                (
+                    Some(crate::loss::RhinoLossCode::RedundantFieldRepaired),
+                    "redundant point-cloud color count mismatch; channel dropped"
+                ),
+                (
+                    Some(crate::loss::RhinoLossCode::RedundantFieldRepaired),
+                    "redundant point-cloud scalar count mismatch; channel dropped"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn stored_count_above_legacy_limit_is_bounded_by_payload() {
+        let item_count = 65_537_usize;
+        let mut bytes = (i32::try_from(item_count).expect("fixture value fits i32"))
+            .to_le_bytes()
+            .to_vec();
+        bytes.resize(4 + item_count, 0);
+        let mut reader = BoundedReader::new(&bytes, 0, bytes.len()).expect("reader");
+        assert_eq!(
+            crate::wire::element_count(&mut reader, 1).expect("payload-bounded count"),
+            item_count
+        );
+    }
+
+    #[test]
+    fn curve_on_surface_obeys_the_shared_curve_recursion_limit() {
+        let error = decode_inner(
+            &[],
+            CURVE_ON_SURFACE,
+            0..0,
+            MillimeterScale::IDENTITY,
+            ArchiveVersion::V8,
+            MAX_CURVE_DEPTH + 1,
+        )
+        .expect_err("excessive cross-family recursion must stop before payload parsing");
+        assert!(matches!(error, GeometryError::Malformed(_)));
+        assert!(error.to_string().contains("curve recursion limit exceeded"));
+    }
+    #[test]
+    fn curve_depth_gates_fail_one_curve_without_fusing_the_session() {
+        for gate in 0..4 {
+            with_test_context(|ctx| {
+                let mut reader = BoundedReader::new(&[], 0, 0).expect("empty reader");
+                let depth = MAX_CURVE_DEPTH + 1;
+                let error = match gate {
+                    0 => super::decode_inner(
+                        ctx,
+                        &[],
+                        LINE,
+                        0..0,
+                        MillimeterScale::IDENTITY,
+                        ArchiveVersion::V8,
+                        depth,
+                    )
+                    .expect_err("depth"),
+                    1 => super::decode_inner_2d(ctx, &[], LINE, 0..0, ArchiveVersion::V8, depth)
+                        .expect_err("depth"),
+                    2 => super::decode_embedded_curve(
+                        ctx,
+                        &[],
+                        &mut reader,
+                        MillimeterScale::IDENTITY,
+                        ArchiveVersion::V8,
+                        depth,
+                    )
+                    .expect_err("depth"),
+                    _ => super::decode_embedded_curve_2d(
+                        ctx,
+                        &[],
+                        &mut reader,
+                        MillimeterScale::IDENTITY,
+                        ArchiveVersion::V8,
+                        depth,
+                    )
+                    .expect_err("depth"),
+                };
+                assert!(
+                    matches!(error, GeometryError::Malformed(_)),
+                    "depth must fail the one curve: {error}"
+                );
+                assert!(error.to_string().contains("recursion limit exceeded"));
+                assert_eq!(ctx.resource_refusal(), None);
+            });
+        }
+    }
+    use std::f64::consts::{PI, TAU};
+
+    fn unit_circle() -> Circle {
+        Circle {
+            center: FinitePoint3::new(Point3::new(2.0, -1.0, 3.0)).expect("finite center"),
+            axis: Vector3::new(0.0, 0.0, 1.0),
+            xaxis: Vector3::new(1.0, 0.0, 0.0),
+            yaxis: Vector3::new(0.0, 1.0, 0.0),
+            radius: PositiveLength::new(4.0).expect("positive radius"),
+        }
+    }
+
+    #[test]
+    fn source_circle_keeps_checked_center_and_radius() {
+        let values = [
+            1.0_f64, 2.0, 3.0, // plane origin
+            1.0, 0.0, 0.0, // x axis
+            0.0, 1.0, 0.0, // y axis
+            0.0, 0.0, 1.0, // z axis
+            0.0, 0.0, 1.0, -3.0, // plane equation
+            2.0,  // radius
+            3.0, 2.0, 3.0, // zero angle
+            1.0, 4.0, 3.0, // quarter turn
+            -1.0, 2.0, 3.0, // half turn
+        ];
+        let mut bytes = values
+            .into_iter()
+            .flat_map(f64::to_le_bytes)
+            .collect::<Vec<_>>();
+        let mut reader = BoundedReader::new(&bytes, 0, bytes.len()).expect("circle reader");
+        let circle = super::read_circle(&mut reader, crate::test_support::millimeter_scale(2.0))
+            .expect("valid circle");
+        assert_eq!(circle.center.get(), Point3::new(2.0, 4.0, 6.0));
+        assert_eq!(circle.radius.get(), 4.0);
+
+        bytes[128..136].copy_from_slice(&0.0_f64.to_le_bytes());
+        let mut reader = BoundedReader::new(&bytes, 0, bytes.len()).expect("circle reader");
+        let error = super::read_circle(&mut reader, MillimeterScale::IDENTITY)
+            .expect_err("zero circle radius");
+        assert!(error.to_string().contains("circle radius is invalid"));
+    }
+
+    #[test]
+    fn arc_nurbs_preserves_endpoints_midpoint_and_weights() {
+        let circle = unit_circle();
+        let arc = arc_nurbs(&circle, [0.0, PI], [10.0, 20.0], PI, 0).expect("valid arc");
+        assert_eq!(arc.degree(), 2);
+        assert_eq!(
+            arc.pole_rows().raw_points().first(),
+            Some(&circle_point(&circle, 0.0))
+        );
+        assert_eq!(
+            arc.pole_rows().raw_points().last(),
+            Some(&circle_point(&circle, PI))
+        );
+        assert_eq!(
+            arc.weights().expect("rational arc")[1].get(),
+            2.0_f64.sqrt() / 2.0
+        );
+        let midpoint = circle_point(&circle, PI / 2.0);
+        let pole = arc.control_points()[2];
+        let weight = arc.weights().expect("rational arc")[2].get();
+        assert!((pole.x * weight - midpoint.x).abs() < EPS_EXACT_ARC);
+        assert!((pole.y * weight - midpoint.y).abs() < EPS_EXACT_ARC);
+    }
+
+    #[test]
+    fn arc_nurbs_maps_a_wide_finite_parameter_domain() {
+        let arc = arc_nurbs(&unit_circle(), [0.0, PI], [-f64::MAX, f64::MAX], PI, 0)
+            .expect("wide arc domain has finite knots");
+        let knots = arc.knots().as_slice();
+        assert_eq!(knots.first(), Some(&-f64::MAX));
+        assert!(knots.contains(&0.0));
+        assert_eq!(knots.last(), Some(&f64::MAX));
+    }
+
+    #[test]
+    fn full_canonical_circle_is_analytic_but_shifted_circle_is_rational() {
+        let circle = unit_circle();
+        assert!(canonical_circle(&circle, [0.0, TAU], [0.0, TAU], TAU));
+        let rounded = Circle {
+            xaxis: Vector3::new(1.0 - f64::EPSILON, 0.0, 0.0),
+            ..circle
+        };
+        assert!(canonical_circle(&rounded, [0.0, TAU], [0.0, TAU], TAU));
+        assert!(!canonical_circle(
+            &circle,
+            [0.25, 0.25 + TAU],
+            [0.0, TAU],
+            TAU
+        ));
+        assert!(!canonical_circle(&circle, [0.0, TAU], [2.0, 4.0], TAU));
+    }
+
+    #[test]
+    fn arc_spans_never_exceed_quarter_turn() {
+        let circle = unit_circle();
+        let arc = arc_nurbs(&circle, [0.0, 3.0 * PI], [0.0, 3.0], 3.0 * PI, 0).expect("valid arc");
+        assert_eq!(arc.control_points().len(), 2 * 6 + 1);
+        assert_eq!(arc.knots().len(), arc.control_points().len() + 3);
+    }
+
+    #[test]
+    fn bounded_line_accepts_both_serialized_dimensions() {
+        for dimension in [2_i32, 3] {
+            let mut bytes = vec![0x10];
+            for value in [0.0_f64, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 5.0] {
+                bytes.extend(value.to_le_bytes());
+            }
+            bytes.extend(dimension.to_le_bytes());
+            let mut reader = BoundedReader::new(&bytes, 0, bytes.len()).expect("bounded");
+            let curve =
+                read_line(&mut reader, MillimeterScale::IDENTITY, None).expect("valid line");
+            assert_eq!(curve.knots().as_slice(), vec![2.0, 2.0, 5.0, 5.0]);
+        }
+    }
+
+    #[test]
+    fn bounded_polyline_accepts_both_serialized_dimensions() {
+        for dimension in [2_i32, 3] {
+            let mut bytes = vec![0x10];
+            bytes.extend(2_i32.to_le_bytes());
+            for value in [0.0_f64, 0.0, 0.0, 1.0, 2.0, 0.0] {
+                bytes.extend(value.to_le_bytes());
+            }
+            bytes.extend(2_i32.to_le_bytes());
+            bytes.extend(10.0_f64.to_le_bytes());
+            bytes.extend(12.0_f64.to_le_bytes());
+            bytes.extend(dimension.to_le_bytes());
+            let mut reader = BoundedReader::new(&bytes, 0, bytes.len()).expect("bounded");
+            let curve = read_polyline(&mut reader, MillimeterScale::IDENTITY, None)
+                .expect("valid polyline");
+            assert_eq!(curve.control_points().len(), 2);
+            assert_eq!(curve.knots().as_slice(), vec![10.0, 10.0, 12.0, 12.0]);
+        }
+    }
+
+    #[test]
+    fn bounded_polyline_refuses_nonfinite_and_decreasing_parameters_at_source() {
+        for (parameters, refused_offset) in [([f64::NAN, 12.0], 65), ([10.0, 9.0], 73)] {
+            let mut bytes = vec![0x10];
+            bytes.extend(2_i32.to_le_bytes());
+            for value in [0.0_f64, 0.0, 0.0, 1.0, 2.0, 0.0] {
+                bytes.extend(value.to_le_bytes());
+            }
+            bytes.extend(2_i32.to_le_bytes());
+            for value in parameters {
+                bytes.extend(value.to_le_bytes());
+            }
+            bytes.extend(3_i32.to_le_bytes());
+            let mut reader = BoundedReader::new(&bytes, 0, bytes.len()).expect("bounded");
+            let result = read_polyline(&mut reader, MillimeterScale::IDENTITY, None);
+            assert!(matches!(
+                result,
+                Err(GeometryError::Malformed(FramingError::Structural { offset, message }))
+                    if offset == refused_offset && message == "polyline parameters are not increasing"
+            ));
+        }
+    }
+
+    #[test]
+    fn plane_space_curve_scaling_preserves_depth_refusals() {
+        let original = NurbsCurve::from_lanes(
+            1,
+            vec![0., 0., 1., 1.],
+            vec![Point3::new(1., 2., 3.); 2],
+            None,
+            false,
+        )
+        .expect("curve");
+        let leaf = || {
+            DecodedCurve::leaf(
+                CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(original.clone())),
+                Diagnostics::new(),
+            )
+        };
+        let arena = cadmpeg_core::decode::DecodeArena::new();
+        let mut policy = cadmpeg_core::decode::DecodePolicy::service();
+        policy.limits.max_recursion_depth = 0;
+        let (ctx, _) = cadmpeg_core::decode::DecodeContext::from_root_bytes(&[], &arena, &policy)
+            .expect("root");
+        let mut decoded = DecodedCurve::Compound {
+            children: vec![(FiniteReal::ZERO, leaf())],
+            end_parameter: FiniteReal::ONE,
+            warnings: Diagnostics::new(),
+        };
+        let Err(GeometryError::Codec(cadmpeg_core::CodecError::ResourceLimit(limit))) =
+            scale_decoded_curve(
+                &ctx,
+                &mut decoded,
+                crate::test_support::millimeter_scale(2.),
+                17,
+            )
+        else {
+            panic!("session depth refusal must escape");
+        };
+        assert_eq!(
+            limit.dimension,
+            cadmpeg_core::decode::ResourceDimension::RecursionDepth
+        );
+        let DecodedCurve::Compound { children, .. } = decoded else {
+            panic!("compound retained");
+        };
+        assert_eq!(
+            children[0].1.reported_geometry(),
+            &CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(original))
+        );
+        assert!(
+            matches!(ctx.finish_session(), Err(cadmpeg_core::CodecError::ResourceLimit(sticky)) if sticky == limit)
+        );
+    }
+
+    #[test]
+    fn plane_space_nurbs_scaling_rejects_coordinate_overflow() {
+        let curve = NurbsCurve::from_lanes(
+            1,
+            vec![0.0, 0.0, 1.0, 1.0],
+            vec![Point3::new(2.0, 0.0, 0.0), Point3::new(3.0, 0.0, 0.0)],
+            None,
+            false,
+        )
+        .expect("valid test curve");
+        let mut decoded = DecodedCurve::leaf(
+            CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(curve)),
+            Diagnostics::new(),
+        );
+        let error = scale_decoded_curve(
+            &cadmpeg_test_support::service_decode_context(),
+            &mut decoded,
+            crate::test_support::millimeter_scale(f64::MAX),
+            17,
+        )
+        .expect_err("scaling overflow must reject the NURBS curve");
+        assert!(error
+            .to_string()
+            .contains("scaled plane-space curve is invalid"));
+        let DecodedCurve::Leaf {
+            geometry: CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(curve)),
+            ..
+        } = decoded
+        else {
+            unreachable!("test retains the NURBS curve carrier");
+        };
+        assert_eq!(curve.control_points()[0], Point3::new(2.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn plane_space_circle_scaling_keeps_admitted_center_and_frame() {
+        let center = FinitePoint3::new(Point3::new(1.0, 2.0, 3.0)).expect("finite center");
+        let circle = CircleCurve::new(
+            center,
+            OrthonormalFrame3::IDENTITY,
+            PositiveLength::new(2.0).expect("positive radius"),
+        );
+        let mut decoded = DecodedCurve::leaf(
+            CurveGeometry::Solved(SolvedCurveGeometry::Circle(circle)),
+            Diagnostics::new(),
+        );
+        scale_decoded_curve(
+            &cadmpeg_test_support::service_decode_context(),
+            &mut decoded,
+            crate::test_support::millimeter_scale(2.0),
+            17,
+        )
+        .expect("scaled circle");
+        let DecodedCurve::Leaf {
+            geometry: CurveGeometry::Solved(SolvedCurveGeometry::Circle(circle)),
+            ..
+        } = decoded
+        else {
+            panic!("circle remains solved");
+        };
+        assert_eq!(circle.center().get(), Point3::new(2.0, 4.0, 6.0));
+        assert_eq!(circle.radius().get(), 4.0);
+        assert_eq!(*circle.frame(), OrthonormalFrame3::IDENTITY);
+    }
+
+    #[test]
+    fn plane_space_line_scaling_keeps_admitted_origin_and_direction() {
+        let origin = FinitePoint3::new(Point3::new(1.0, 2.0, 3.0)).expect("finite origin");
+        let line = LineCurve::new(origin, UnitVector3::Z_AXIS);
+        let mut decoded = DecodedCurve::leaf(
+            CurveGeometry::Solved(SolvedCurveGeometry::Line(line)),
+            Diagnostics::new(),
+        );
+        scale_decoded_curve(
+            &cadmpeg_test_support::service_decode_context(),
+            &mut decoded,
+            crate::test_support::millimeter_scale(2.0),
+            17,
+        )
+        .expect("scaled line");
+        let DecodedCurve::Leaf {
+            geometry: CurveGeometry::Solved(SolvedCurveGeometry::Line(line)),
+            ..
+        } = decoded
+        else {
+            panic!("line remains solved");
+        };
+        assert_eq!(line.origin().get(), Point3::new(2.0, 4.0, 6.0));
+        assert_eq!(line.direction(), UnitVector3::Z_AXIS);
+    }
+
+    #[test]
+    fn plane_space_degenerate_scaling_keeps_admitted_point() {
+        let point = FinitePoint3::new(Point3::new(1.0, 2.0, 3.0)).expect("finite point");
+        let curve = DegenerateCurve::new(point);
+        let mut decoded = DecodedCurve::leaf(
+            CurveGeometry::Solved(SolvedCurveGeometry::Degenerate(curve)),
+            Diagnostics::new(),
+        );
+        scale_decoded_curve(
+            &cadmpeg_test_support::service_decode_context(),
+            &mut decoded,
+            crate::test_support::millimeter_scale(2.0),
+            17,
+        )
+        .expect("scaled degenerate curve");
+        let DecodedCurve::Leaf {
+            geometry: CurveGeometry::Solved(SolvedCurveGeometry::Degenerate(curve)),
+            ..
+        } = decoded
+        else {
+            panic!("degenerate curve remains solved");
+        };
+        assert_eq!(curve.point().get(), Point3::new(2.0, 4.0, 6.0));
+    }
+
+    #[test]
+    fn cadir_rejects_future_polycurve_major_for_typed_admission() {
+        let bytes = [0x20];
+        let mut reader = BoundedReader::new(&bytes, 0, bytes.len()).expect("bounded");
+        let result = read_polycurve(
+            &bytes,
+            &mut reader,
+            MillimeterScale::IDENTITY,
+            ArchiveVersion::V5,
+            0,
+        );
+        assert!(matches!(
+            result,
+            Err(GeometryError::UnsupportedVersion { .. })
+        ));
+    }
+
+    #[test]
+    fn cadir_rejects_future_c2_polycurve_major_for_typed_admission() {
+        let bytes = [0x20];
+        let mut reader = BoundedReader::new(&bytes, 0, bytes.len()).expect("bounded");
+        let result = read_polycurve_2d(&bytes, &mut reader, ArchiveVersion::V5, 0);
+        assert!(matches!(
+            result,
+            Err(GeometryError::UnsupportedVersion { .. })
+        ));
+    }
+
+    #[test]
+    fn top_level_polycurve_rejects_equal_adjacent_boundaries() {
+        let previous = FiniteReal::new(1.0);
+        assert!(checked_polycurve_parameter(previous, 1.0, 8, "polycurve").is_err());
+    }
+
+    #[test]
+    fn c2_polycurve_rejects_equal_adjacent_boundaries() {
+        let previous = FiniteReal::new(1.0);
+        assert!(checked_polycurve_parameter(previous, 1.0, 8, "C2 polycurve").is_err());
+    }
+
+    #[test]
+    fn analytic_full_circle_converts_to_exact_quadratic_nurbs() {
+        let circle = unit_circle();
+        let decoded = DecodedCurve::leaf(
+            CurveGeometry::Solved(SolvedCurveGeometry::Circle(
+                cadmpeg_ir::geometry::analytic::CircleCurve::try_new(
+                    circle.center.get(),
+                    circle.axis,
+                    circle.xaxis,
+                    circle.radius.get(),
+                )
+                .unwrap(),
+            )),
+            Diagnostics::new(),
+        );
+        let nurbs =
+            with_test_context(|ctx| exact_nurbs(ctx, &decoded, 0)).expect("required invariant");
+        assert_eq!(nurbs.degree(), 2);
+        assert_eq!(nurbs.control_points().len(), 9);
+        assert_eq!(nurbs.knots().len(), 12);
+        assert_eq!(nurbs.knots()[0], 0.0);
+        assert_eq!(*nurbs.knots().last().expect("nonempty knots"), TAU);
+        assert_eq!(
+            nurbs.weights().expect("rational circle")[1].get(),
+            2.0_f64.sqrt() / 2.0
+        );
+    }
+
+    #[test]
+    fn recursive_compound_conversion_preserves_parent_domain_when_exact() {
+        let line = |start: f64, end: f64| {
+            DecodedCurve::leaf(
+                CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(
+                    NurbsCurve::from_lanes(
+                        1,
+                        vec![start, start, end, end],
+                        vec![Point3::new(start, 0.0, 0.0), Point3::new(end, 0.0, 0.0)],
+                        None,
+                        false,
+                    )
+                    .expect("valid test line"),
+                )),
+                Diagnostics::new(),
+            )
+        };
+        let finite = |value: f64| FiniteReal::new(value).expect("finite parameter");
+        let nested = DecodedCurve::Compound {
+            children: vec![(finite(2.0), line(0.0, 1.0)), (finite(3.0), line(0.0, 1.0))],
+            end_parameter: finite(5.0),
+            warnings: Diagnostics::new(),
+        };
+        let converted =
+            with_test_context(|ctx| exact_nurbs(ctx, &nested, 0)).expect("required invariant");
+        assert_eq!(converted.knots().as_slice(), vec![2.0, 2.0, 3.0, 5.0, 5.0]);
+        assert_eq!(converted.control_points().len(), 3);
+    }
+
+    #[test]
+    fn join_elevates_degree_and_midpoints_a_gap() {
+        let line = NurbsCurve::from_lanes(
+            1,
+            vec![0.0, 0.0, 1.0, 1.0],
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)],
+            None,
+            false,
+        )
+        .expect("valid test line");
+        let quadratic = NurbsCurve::from_lanes(
+            2,
+            vec![5.0, 5.0, 5.0, 7.0, 7.0, 7.0],
+            vec![
+                Point3::new(3.0, 0.0, 0.0),
+                Point3::new(4.0, 1.0, 0.0),
+                Point3::new(5.0, 0.0, 0.0),
+            ],
+            None,
+            false,
+        )
+        .expect("valid test quadratic");
+        let joined = with_test_context(|ctx| join_nurbs_segments(ctx, vec![line, quadratic], 0))
+            .expect("join");
+        assert_eq!(joined.curve.degree(), 2);
+        assert_eq!(
+            joined.curve.knots().as_slice(),
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 3.0, 3.0, 3.0]
+        );
+        assert_eq!(joined.curve.control_points().len(), 5);
+        assert_eq!(joined.curve.control_points()[2], Point3::new(2.0, 0.0, 0.0));
+        assert_eq!(joined.warnings.len(), 1);
+        assert!(joined.warnings[0].contains("gap 2"));
+    }
+    #[test]
+    fn audit_regression_degree_elevation_normalizes_large_common_weights() {
+        let line = |weight| {
+            NurbsCurve::from_lanes(
+                1,
+                vec![0., 0., 1., 1.],
+                vec![Point3::new(1e200, 0., 0.), Point3::new(1e200, 1., 0.)],
+                Some(vec![weight, weight]),
+                false,
+            )
+            .unwrap()
+        };
+        for degree in [1, 2] {
+            let normalized = with_test_context(|ctx| {
+                super::elevate_to_degree(ctx, &line(1.), degree, &mut 0, 0)
+            })
+            .unwrap();
+            let rescaled = with_test_context(|ctx| {
+                super::elevate_to_degree(ctx, &line(1e200), degree, &mut 0, 0)
+            })
+            .unwrap();
+            for (a, b) in normalized
+                .control_points()
+                .iter()
+                .zip(rescaled.control_points())
+            {
+                assert!((a.x / b.x - 1.).abs() <= 8. * f64::EPSILON);
+                assert!((a.y - b.y).abs() <= 8. * f64::EPSILON);
+            }
+        }
+    }
+    #[test]
+    fn numerical_0922b_wide_curve_domain_remap() {
+        for domain in [[0., 1.], [-1e308, 1e308]] {
+            let n = NurbsCurve::from_lanes(
+                1,
+                vec![domain[0], domain[0], domain[1], domain[1]],
+                vec![Point3::new(0., 0., 0.), Point3::new(1., 0., 0.)],
+                None,
+                false,
+            )
+            .unwrap();
+            let r = super::remap_nurbs_domain(n, [FiniteReal::ZERO, FiniteReal::ONE], 0);
+            println!("Rhino remap{domain:?}: {r:?}");
+            assert_eq!(r.unwrap().knots().as_slice(), &[0., 0., 1., 1.]);
+        }
+    }
+}
