@@ -227,3 +227,87 @@ fn large_separated_scene_returns_local_vertex() {
     assert_eq!(hit.owner, Some(61_728));
     close(hit.position, p);
 }
+
+fn circle(owner: u64, center: Point3, normal: Point3, radius: f64) -> SnapPrimitive {
+    SnapPrimitive {
+        owner,
+        geometry: SnapGeometry::Circle { center, normal, radius },
+    }
+}
+
+#[test]
+fn analytic_intersections_handle_circle_line_and_two_circle_planes() {
+    let a = circle(1, [0.; 3], [0., 0., 1.], 1.);
+    let line = segment(2, [-2., 0., 0.], [2., 0., 0.]);
+    let settings = only(&[SnapKind::Intersection]);
+    let p = [1., 0., 0.];
+    let at = view().project(p).unwrap();
+    let hit = SnapIndex::new([a, line]).query(view(), &settings, at, None, None).unwrap();
+    close(hit.position, p);
+
+    let skew = segment(2, [-2., 0., 0.01], [2., 0., 0.01]);
+    assert!(SnapIndex::new([a, skew]).query(view(), &settings, at, None, None).is_none());
+    let b = circle(2, [1., 0., 0.], [0., 0., 1.], 1.);
+    let p = [0.5, 3.0_f64.sqrt() * 0.5, 0.];
+    let hit = SnapIndex::new([a, b]).query(view(), &settings, view().project(p).unwrap(), None, None).unwrap();
+    close(hit.position, p);
+    let b = circle(2, [0.; 3], [0., 1., 0.], 1.);
+    let p = [1., 0., 0.];
+    let hit = SnapIndex::new([a, b]).query(view(), &settings, view().project(p).unwrap(), None, None).unwrap();
+    close(hit.position, p);
+    let b = circle(2, [2., 0., 0.], [0., 0., 1.], 1.);
+    let hit = SnapIndex::new([a, b]).query(view(), &settings, view().project(p).unwrap(), None, None).unwrap();
+    close(hit.position, p);
+}
+
+#[test]
+fn circular_arc_restricts_tangents_and_intersections_to_active_interval() {
+    let arc = SnapPrimitive {
+        owner: 1,
+        geometry: SnapGeometry::CircularArc {
+            center: [0.; 3],
+            normal: [0., 0., 1.],
+            radius: 1.,
+            start_direction: [1., 0., 0.],
+            sweep: std::f64::consts::FRAC_PI_2,
+        },
+    };
+    let settings = only(&[SnapKind::Tangent]);
+    let index = SnapIndex::new([arc]);
+    let reference = Some([2., 0., 0.]);
+    let upper = [0.5, 3.0_f64.sqrt() * 0.5, 0.];
+    let lower = [upper[0], -upper[1], 0.];
+    let hit = index.query(view(), &settings, view().project(upper).unwrap(), reference, None).unwrap();
+    close(hit.position, upper);
+    assert!(index.query(view(), &settings, view().project(lower).unwrap(), reference, None).is_none());
+    let angle = 0.31_f64;
+    let p = [angle.cos(), angle.sin(), 0.];
+    let hit = index.query(view(), &only(&[SnapKind::Near]), view().project(p).unwrap(), None, None).unwrap();
+    assert!(norm(sub(hit.position, p)) < 1e-8);
+    let a = segment(2, [0., -2., 0.], [0., 2., 0.]);
+    let index = SnapIndex::new([arc, a]);
+    let settings = only(&[SnapKind::Intersection]);
+    let p = [0., -1., 0.];
+    assert!(index.query(view(), &settings, view().project(p).unwrap(), None, None).is_none());
+}
+
+#[test]
+fn preview_chords_and_surface_triangles_never_invent_exact_features() {
+    let approximate = SnapPrimitive {
+        owner: 1,
+        geometry: SnapGeometry::PreviewSegment { a: [-1., 0., 0.], b: [1., 0., 0.] },
+    };
+    let line = segment(2, [0., -1., 0.], [0., 1., 0.]);
+    let index = SnapIndex::new([approximate, line]);
+    assert!(index.query(view(), &only(&[SnapKind::Intersection]), [100., 100.], None, None).is_none());
+    let hit = SnapIndex::new([approximate]).query(view(), &only(&[SnapKind::Near]), [100., 100.], None, None).unwrap();
+    assert!(hit.approximate);
+    let tri = SnapPrimitive {
+        owner: 3,
+        geometry: SnapGeometry::PreviewTriangle([[0., 0., 0.], [2., 0., 0.], [0., 2., 0.]]),
+    };
+    let index = SnapIndex::new([tri]);
+    assert!(index.query(view(), &only(&[SnapKind::Vertex, SnapKind::Edge]), [100., 100.], None, None).is_none());
+    let hit = index.query(view(), &only(&[SnapKind::Face]), [110., 90.], None, None).unwrap();
+    assert!(hit.approximate);
+}

@@ -1084,7 +1084,8 @@ impl Viewport {
                         &painter,
                         pos,
                         &format!(
-                            "{}  [{:.4}, {:.4}, {:.4}]",
+                            "{}{}  [{:.6}, {:.6}, {:.6}]",
+                            if hit.approximate { "近似 " } else { "" },
                             hit.kind.label(),
                             hit.position[0],
                             hit.position[1],

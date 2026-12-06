@@ -18,7 +18,7 @@ pub(super) fn circular_arc(curve: &CurveGeometry) -> Option<SnapGeometry> {
     // conics. General splines, periodic bases and tiny ill-conditioned trims
     // retain their normal curve path rather than being called circles.
     if !(3..=33).contains(&count)
-        || count % 2 == 0
+        || count.is_multiple_of(2)
         || knots.len() != count + 3
         || knots[0..3].iter().any(|k| *k != knots[2])
         || knots[count..].iter().any(|k| *k != knots[count])

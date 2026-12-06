@@ -718,7 +718,7 @@ impl Circle {
             }
             let mut a = left as f64 / N as f64;
             let mut b = right as f64 / N as f64;
-            for _ in 0..32 {
+            for _ in 0..48 {
                 let x = a + (b - a) / 3.0;
                 let y = b - (b - a) / 3.0;
                 if distance(x) < distance(y) {
