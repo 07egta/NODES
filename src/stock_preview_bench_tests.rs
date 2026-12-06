@@ -11,6 +11,10 @@
 //! `egui::Context::run -> NodesApp::right_panel -> Viewport::show_shared` frame
 //! after that evaluation is adopted. The paired sum is a proxy only: it excludes
 //! edit dispatch, mailbox delivery, native/GPU work, and OS input latency.
+//! Set `NODES_PREVIEW_PHASES=1` for opt-in CPU phase timings. Scene time
+//! includes `stats_ms`; upload includes `conversion_ms` and only enqueues the
+//! egui texture delta. Raster includes allocation and per-triangle wall times;
+//! the per-triangle timer adds overhead, so use the default run for comparisons.
 
 use super::super::*;
 use super::PreviewTest;
@@ -357,6 +361,7 @@ fn measure_cycle(
 #[test]
 #[ignore = "manual release measurement of stock edit -> CPU evaluation -> completed preview frame"]
 fn benchmark_stock_preview_latency() {
+    let split_phases = std::env::var_os("NODES_PREVIEW_PHASES").is_some();
     println!(
         "{}",
         serde_json::json!({
@@ -384,14 +389,24 @@ fn benchmark_stock_preview_latency() {
         test.frame(vec![]);
 
         let mut measurements = Measurements::new();
+        let mut phases = Vec::new();
         for iteration in 0..ITERATIONS {
             let value = if iteration % 2 == 0 {
                 baseline
             } else {
                 edit.edited
             };
+            if split_phases {
+                crate::viewport::PreviewPhases::start();
+            }
             let (eval_ms, frame_ms, tree) =
                 measure_cycle(&mut test, *edit, terminal, value, &previous);
+            if split_phases {
+                let phase = crate::viewport::PreviewPhases::finish();
+                assert!(phase.scene_ms > 0.0 && phase.projection_ms > 0.0);
+                assert!(phase.raster_ms > 0.0 && phase.upload_ms > 0.0);
+                phases.push(phase);
+            }
             previous = tree;
             measurements.push(eval_ms, frame_ms);
         }
@@ -417,6 +432,7 @@ fn benchmark_stock_preview_latency() {
                 "eval_ms": measurements.eval_ms,
                 "completed_frame_ms": measurements.frame_ms,
                 "paired_total_ms": measurements.paired_ms,
+                "phases_ms": phases,
                 "eval_median_ms": eval_median,
                 "completed_frame_median_ms": frame_median,
                 "paired_total_proxy_median_ms": paired_median,
