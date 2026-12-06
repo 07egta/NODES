@@ -4,7 +4,7 @@ Issue: [#261](https://github.com/07egta/NODES/issues/261)（Rhino 連携の全�
 
 この文書は、NODES を Rhino 9 へ上位互換にする目標に対して、**どこまで証拠があるか** を Tier ごとに記録する台帳です。新しい機能の説明や完了の宣言ではありません。証拠がない項目は「未証明」と書き、推測で埋めません。
 
-- 作成日: 2026-12-06
+- 作成日: 2026-12-06（改訂: PR の状態を 2026-12-06T11:34:44Z に再確認）
 - 基準: `origin/main` の `3a7cb03def91dc96e87f0d9924814fd5ca3280cf`（この台帳の作成時点）
 - 更新方法: 状態は GitHub の Issue / PR の現在の状態で確認し直してから書き換える。PR の状態が変わったら、この表を先に直す。
 
@@ -31,40 +31,42 @@ Issue: [#261](https://github.com/07egta/NODES/issues/261)（Rhino 連携の全�
 
 | Tier | 項目 | 状態（main / PR） | Rhino 9 の証拠 | 残るギャップ |
 |---|---|---|---|---|
-| T1 | archive 90 の読み込み | unsupported（診断 PR #852 のみ、Draft） | 書き出しは確認済み。NODES の読み込みは拒否 | cadmpeg 0.6.12 に V9 テーブル未登録。修正は未統合 |
-| T2 | archive 80 の平面 B-rep 読み込み | main は拒否。PR #853（Open、Draft ではない） | Rhino 9 が書いた箱・シートを確認 | #853 が未統合。曲面は対象外 |
-| T3 | NODES → Rhino の平面 B-rep 書き出しの妥当性 | main の書き出しは Rhino で **無効**。PR #854（Draft）で修正 | main 出力の箱は無効、#854 修正版の箱は有効（報告） | #854 は箱 1 つだけの報告。未統合 |
-| T4 | 複数ボディ | main は 1 体まで。PR #848（Draft、統合保留） | Rhino 側の検証なし | Rhino 検証なし。読み戻し順が入力順と異なる |
-| T5 | 穴・ISO トリム | prototype（codec 側の試作。未配布） | 穴付き平面（1 穴）を Rhino が有効と判定 | main 未対応。未配布。穴が 1 つの平面のみ |
-| T6 | 平面トリムの作業フロー | merged（#846、面積の認定のみ） | 求積は NODES 側の計算。Rhino での照合は T3・T5 の範囲のみ | 曲線トリムの重心・修復は未対応（#407 は Open） |
+| T1 | archive 90 の読み込み | unsupported（main）。診断 PR #852（Open、Ready）、codec vendoring PR #883（Draft） | 書き出しは確認済み。main の NODES は読み込みを拒否 | cadmpeg 0.6.12 に V9 テーブルが未登録。#883 は未統合 |
+| T2 | archive 80 の平面 B-rep 読み込み | main は拒否。PR #853（Open、Ready） | Rhino 9 が書いた箱・シートを確認 | #853 は未統合。曲面は対象外 |
+| T3 | NODES → Rhino の平面 B-rep 書き出しの妥当性 | main の箱は Rhino 9 で無効。PR #854（Draft）で修正 | main 出力の箱は無効。#854 修正版の箱は有効（報告）。シートの Rhino 確認はなし | #854 は箱 1 件の報告。未統合 |
+| T4 | 複数ボディ | main は 1 体まで。PR #848（Draft、統合保留） | Rhino 側の検証なし | Rhino 検証なし。読み戻し順は入力順と異なる |
+| T5 | 穴・ISO トリム | PR open（#883、Draft）。main 未対応 | 穴付き平面（1 穴）を、試作 codec で Rhino 9 が有効と判定 | main 未対応。#883 は未統合。1 穴の平面のみ |
+| T6 | 平面トリムの作業フロー | merged（#846、面積）。PR open（#878 面積重心、Ready。#879 Draft） | 求積・重心は NODES 側の計算。Rhino 照合は T3・T5 の範囲のみ | 曲面のトリム面積・重心は未対応（#407 は Open） |
 | T7 | 曲面・NURBS | unsupported | なし | 全面未対応 |
-| T8 | 速度比較 | not measured | なし | 計測なし |
+| T8 | 速度比較 | not measured | なし | 計測なし。#894 は NODES 内部の改善で、Rhino との比較ではない |
 
 ---
 
 ## T1: archive 90 の読み込み
 
-**状態:** unsupported。main は archive 90 を読めない。診断の文言のみを変える PR #852 が Draft で開いている（受理条件は変えない）。
+**状態:** unsupported（main）。診断文言のみを変える PR #852（Open、Ready）が開いている。codec を vendoring して archive 90 の空の V9 テーブルだけを受理する PR #883（Draft）も開いているが、どちらも main には統合されていない。
 
 **証拠（Rhino 9）**
 
 - Rhino 9 が archive 90 で書いた 10×20×30 mm の箱（閉、6 面、12 稜、8 頂点、面積 2200 mm²、体積 6000 mm³）とシート（20×15 mm の開いた平面）は、Rhino 9 が読み戻して同じ値になる（ローカル検証レポート A）。
-- NODES の main（cadmpeg 0.6.12）は、この 2 つを **コンテナの段階で拒否する**。箱は `expected table or EOF at offset 2527`、シートは offset 2531 （ローカル検証レポート A）。
+- main の NODES（cadmpeg 0.6.12）は、この 2 つを **コンテナの段階で拒否する**。箱は `expected table or EOF at offset 2527`、シートは offset 2531 （ローカル検証レポート A）。
 - PR #852 の記述では、拒否されるオフセットのチャンクは `TCODE_SECTION_STYLE_TABLE`（`0x10000027`）。続く `0x10000028`・`0x10000029` も V9 専用で、cadmpeg 0.6.12 の `table_rank` に登録されていない。#852 の記述では、最新の cadmpeg-codec-rhino 0.7.0 も同じ未登録である（PR の記述に基づく。この台帳では再確認していない）。
-- ローカル検証レポート C では、codec を手元の scratch で一時的に修正した場合（`src/container.rs` の変更、上流には出していない）、archive 90 の箱とシートが decode でき、strict モードで拒否されなかった。異常系（非空の V9 テーブル、終端マーカーなし、順序違い、archive 80 に V9 テーブルがある場合）は想定どおり拒否された。**この検証で Rhino は起動していない。**
+- PR #852 は、vendored codec が返す非空の V9 テーブル・終端マーカー欠落のエラーも、同じ案内の対象として認識するよう更新された（verified_sha `0125c9b7`、PR の記述に基づく）。
+- PR #883（Draft）: cadmpeg-codec-rhino 0.6.12 を vendoring し、4 ファイルのパッチで archive 90 の **空の** V9 テーブルだけを受理する。15 件のテストを含む。Rhino は PR 内で起動していない（PR の記述に基づく）。
+- ローカル検証レポート C では、codec を scratch で一時的に修正した場合（`src/container.rs` の変更）、archive 90 の箱とシートが decode でき、strict モードで拒否されなかった。異常系（非空の V9 テーブル、終端マーカーなし、順序違い、archive 80 に V9 テーブルがある場合）は想定どおり拒否された。**この検証で Rhino は起動していない。** この scratch の修正が #883 のパッチと同じ内容かは、この台帳では確認していない。
 
 **残るギャップ**
 
-- NODES のどの PR も archive 90 の読み込みを受理していない（#852 は診断文言だけ）。
-- 手元の修正は scratch にのみある。依存クレートの変更、vendoring、PR はどれも行っていない（0.6.12 固定のまま）。
-- 修正後の codec で decode した結果を Rhino が検証したものはない。
-- 「Rhino 9 が書いた archive 90 を NODES が読める」と言える証拠はまだない。
+- main の NODES は archive 90 を読めない。#852 は診断文言のみで、受理条件は変えない。
+- #883 は Draft で、未統合。
+- #883 のパッチで decode した結果を Rhino が検証したものはない。
+- 「Rhino 9 が書いた archive 90 を NODES が読める」と言える証拠は、まだない。
 
 ---
 
 ## T2: archive 80 の平面 B-rep 読み込み
 
-**状態:** main は拒否する。修正は PR #853（Open、Draft ではない、レビュー待ち）。
+**状態:** main は拒否する。修正は PR #853（Open、Ready）。
 
 **証拠（Rhino 9）**
 
@@ -92,12 +94,14 @@ Issue: [#261](https://github.com/07egta/NODES/issues/261)（Rhino 連携の全�
   - 面積: 6.0 mm²（期待 2200）、体積: 20.0 mm³（期待 6000）
   - 各面のサーフェスは `[-1,1]×[-1,1]` 固定で、トリムが曲面のパラメータ範囲の外にある
 - Rhino 自身が書いた archive 70 の対照データは正常（面積 2200、体積 6000）。
-- PR #854 の本文の記録では、同じ書き出し経路を修正し、面ごとに実際の範囲を持つ NURBS 平面（次数 1、2×2）で書いたところ、Rhino 9 で `IsValid` true、閉、2200 mm²、6000 mm³、6/12/8 となった。これは `nodes_box_fixed_a70.3dm` 1 件（箱）の報告で、ローカル検証レポートには含まれていない。
+- PR #854 の本文の記録では、同じ書き出し経路を修正し、面ごとに実際の範囲を持つ NURBS 平面（次数 1、2×2）で書いたところ、Rhino 9 で `IsValid` true、閉、2200 mm²、6000 mm³、6/12/8 となった。これは箱 1 件の報告で、ローカル検証レポートには含まれていない。
 
 **残るギャップ**
 
 - #854 は未統合。Draft。
-- 確認は箱 1 件だけ。シート、角柱、複数面の形状、穴のある面は #854 の記録にない。
+- 箱の Rhino 確認は #854 の 1 件だけ。
+- シート: #854 は NODES 内でシートを読み戻すテストを持つが、**Rhino でシートを検査した記録はない**。NODES 出力のシートを Rhino 9 で開いて確認することが未了。
+- 角柱、複数面の形状、穴のある面も #854 の Rhino 記録にない。
 - main の読み込み（T2）が #853 に依存するため、NODES 自身で修正後のファイルを再読み込みする確認は、#853 の統合後になる。
 - 「NODES が書いたファイルを Rhino が正しく扱う」ことを一般に言える証拠は、#854 の箱 1 件まで。
 
@@ -124,7 +128,7 @@ Issue: [#261](https://github.com/07egta/NODES/issues/261)（Rhino 連携の全�
 
 ## T5: 穴・ISO トリム
 
-**状態:** prototype。codec 側の試作（上流互換のパッチ）があるが、PR になっていない。#261 のコメントでは「試作版は未配布」とされている。main の書き出しは、穴のある平面を扱えない（T3 の範囲）。
+**状態:** PR open（#883、Draft）。codec 側の vendoring パッチを含むが、未統合。main の書き出しは、穴のある平面を扱えない（T3 の範囲）。
 
 **証拠（Rhino 9）**
 
@@ -133,30 +137,33 @@ Issue: [#261](https://github.com/07egta/NODES/issues/261)（Rhino 連携の全�
   - 同じファイルを Rhino 9 で archive 80 に保存し直すと、有効性と測定値（面積 300.00000000000006、UV の穴の符号付き面積 −100）が保たれる。
   - 直線の pcurve 版と NURBS の pcurve 版の両方で、同じ結果。
 - #261 のコメント（追試）も、同じ穴付き平面が修復なしで有効と報告している。
+- PR #883（Draft）の記述では、同じ ISO のフラグ（`[4,5,6,3,1,2,1,2]` を含む）を書き出す 15 件のテストを含む。PR 内で Rhino は起動していない（PR の記述に基づく）。
 
 **残るギャップ**
 
-- 試作 codec は PR になっておらず、配布していない（0.6.12 固定の依存を変えていない）。
+- #883 は未統合。
 - 検証は 1 穴の正方形平面だけ。複数の穴、曲面の穴、複数面の形状は未検証。
 - main の NODES は、この穴付き平面を書き出せない（T3・T4 の範囲）。
-- 組み合わせ codec（T1 の修正と ISO の修正を同時に入れたもの）は、decode のテストのみで、Rhino の検証はしていない（ローカル検証レポート C。Rhino は起動していない）。
+- ローカル検証レポート C の組み合わせ（T1 の修正と ISO の修正）は、decode のテストのみで、Rhino の検証はしていない（Rhino は起動していない）。
 
 ---
 
 ## T6: 平面トリムの作業フロー
 
-**状態:** merged。PR #846（平面の直線・円弧の境界で認定できる面積）が main に統合済み（2026-12-05）。
+**状態:** merged（#846、平面トリムの面積）。PR open: #878（開いた平面 B-rep の面積重心、Open・Ready）、#879（Draft）。
 
 **証拠**
 
 - #846 の内容: 面の境界が直線と円弧だけで、機械精度の範囲で認定できる平面トリムの面積を、閉形式（符号付き面積）で合計する。自由曲線、曲面、開いた・自己交差・非連結・入れ子・交差する境界、作業上限、キャンセルは、既存の `ExactArea`（テッセレーション）に戻す。
 - #407 のコメント: 100×100 mm の平面に半径 10 mm の円穴がある場合は 10,000 − 100π mm²。Linux と Windows の CI は成功（#846 の統合候補時点）。
+- PR #878（Open、Ready）: 直線・円弧の境界で認定できる、開いた平面 B-rep の面積重心を解析的に計算する。37 件の回帰テスト。Linux と Windows の CI は成功（PR の記述に基づく）。
+- PR #879（Draft）: Rhino 実ファイルのシートトリムと箱の計測を、NODES の中でグラフとして検証する。Rhino 自体で照合したものではない。
 - 参考（Rhino の値）: 20×20 mm の穴付き平面（T5）の Rhino 9 の面積は 300 mm²。これは試作 codec の結果であり、#846 の NODES 側計算と照合したものではない。
 
 **残るギャップ**
 
-- Rhino 9 で、NODES の出力に対する #846 の面積を照合した証拠はない。
-- 曲面のトリム面積と重心は未対応（#407 のコメントによる）。平面の重心は、この台帳の参照元では扱われていない。
+- Rhino 9 で、NODES の出力に対する #846 の面積・#878 の重心を照合した証拠はない。
+- 曲面のトリム面積と重心は未対応（#407 のコメントによる）。
 - #407 の残り（修復の既存ノードへの接続、面と面のフィレット）は Open。
 - 「平面トリムのワークフローが Rhino で同じ結果になる」とは、まだ言えない。
 
@@ -185,6 +192,7 @@ Issue: [#261](https://github.com/07egta/NODES/issues/261)（Rhino 連携の全�
 **状態:** not measured。
 
 - この台帳の参照元（Issue・PR・ローカル検証レポート）のいずれにも、Rhino 9 と NODES の処理時間の計測値はない。
+- PR #894（Draft）は NODES 内部のビューポート法線の再構築を速める PR で、Rhino との比較ではない。
 - PR #848 の「集合上限」は安全のための上限であり、性能の値ではない。
 - 速度について、NODES が Rhino より速いとも遅いとも言えない。
 
@@ -194,7 +202,8 @@ Issue: [#261](https://github.com/07egta/NODES/issues/261)（Rhino 連携の全�
 
 - Issue [#261](https://github.com/07egta/NODES/issues/261)（コメント）、[#407](https://github.com/07egta/NODES/issues/407)（コメント）
 - PR [#793](https://github.com/07egta/NODES/pull/793)（merged）、[#795](https://github.com/07egta/NODES/pull/795)（merged）、[#800](https://github.com/07egta/NODES/pull/800)（merged）、[#846](https://github.com/07egta/NODES/pull/846)（merged）
-- PR [#848](https://github.com/07egta/NODES/pull/848)（Draft・保留）、[#852](https://github.com/07egta/NODES/pull/852)（Draft）、[#853](https://github.com/07egta/NODES/pull/853)（Open）、[#854](https://github.com/07egta/NODES/pull/854)（Draft）
+- PR [#848](https://github.com/07egta/NODES/pull/848)（Draft・保留）、[#852](https://github.com/07egta/NODES/pull/852)（Open・Ready）、[#853](https://github.com/07egta/NODES/pull/853)（Open・Ready）、[#854](https://github.com/07egta/NODES/pull/854)（Draft）
+- PR [#878](https://github.com/07egta/NODES/pull/878)（Open・Ready）、[#879](https://github.com/07egta/NODES/pull/879)（Draft）、[#883](https://github.com/07egta/NODES/pull/883)（Draft）、[#894](https://github.com/07egta/NODES/pull/894)（Draft）
 - ローカル検証レポート（読み取りのみ。ファイルの場所はこの文書に書かない）
   - A: Rhino 9 ネイティブ互換プローブ（2026-12-06）
   - B: 穴付き平面の ISO 再確認（2026-12-06）
@@ -204,7 +213,7 @@ Issue: [#261](https://github.com/07egta/NODES/issues/261)（Rhino 連携の全�
 
 - 証拠の欄には、確認した Rhino のビルド、方法（API か GUI か）、対象（ファイルの種類と寸法）を必ず書く。
 - PR の結果は「PR の記述による」と書く。この台帳で再実行していないものを、確認済みとして書かない。
-- 状態が変わったら（PR の統合、クローズ）、表と本文の両方を直す。
+- 状態が変わったら（PR の統合、クローズ、Draft の解除）、表と本文の両方を直す。
 
 ```nodes-coordination
 {
@@ -217,8 +226,8 @@ Issue: [#261](https://github.com/07egta/NODES/issues/261)（Rhino 連携の全�
   "issues": [261, 407],
   "depends_on": [],
   "scope": ["docs/development/RHINO9_COMPATIBILITY.md", "docs/IO_NOTES.md"],
-  "checked_at": "2026-12-06T08:51:44Z",
+  "checked_at": "2026-12-06T11:34:44Z",
   "verified_sha": null,
-  "handoff": "docs のみ。コード変更なし。PR #853 と #854 の統合後に T2・T3 を、#848 の再開後に T4 を、穴付き平面の本線統合後に T5 を更新する。速度比較は未計測のまま。"
+  "handoff": "docs のみ。コード変更なし。PR #852・#853・#854・#848・#878・#879・#883・#894 の状態は 2026-12-06 に再確認。#853・#854 の統合後に T2・T3 を、#883 の統合後に T1・T5 を、#848 の再開後に T4 を、#878 の統合後に T6 を更新する。速度比較は未計測のまま。"
 }
 ```
