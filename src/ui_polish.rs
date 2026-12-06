@@ -460,7 +460,7 @@ pub(crate) fn wire_output_type_with<'a>(
 
 /// True when some input of `kind` accepts a value of type `source`.
 pub fn accepts_from(kind: NodeKind, source: DataType) -> bool {
-    kind.spec().inputs.iter().any(|s| s.kind.accepts(source))
+    first_compatible_input(kind, source).is_some()
 }
 
 /// Compatible input ports in preferred order. Exact types beat explicit safe
