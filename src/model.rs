@@ -1034,6 +1034,8 @@ pub enum NodeKind {
     Exact3dmImport,
     // Trim by another B-rep's face while keeping several picked regions, appended.
     ExactTrimRegions,
+    // Sets: majority membership across three input sets (append-only serialized ID).
+    SetMajority,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1889,6 +1891,7 @@ impl NodeKind {
             Self::Weave,
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
+            Self::SetMajority,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
