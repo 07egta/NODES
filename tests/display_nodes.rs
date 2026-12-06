@@ -121,8 +121,12 @@ fn numeric_tags_have_bounded_world_geometry() {
     let value = Value::Number(-12.5);
     let size = Value::Number(2.);
     let decimals = Value::Number(1.);
-    let result = run_item(K::DisplayNumericTag, &[&p, &value, &size, &decimals], &|| false)
-        .unwrap();
+    let result = run_item(
+        K::DisplayNumericTag,
+        &[&p, &value, &size, &decimals],
+        &|| false,
+    )
+    .unwrap();
     assert_eq!(result.len(), 14);
     for value in result {
         let Value::Curve(curve) = value else {
@@ -130,12 +134,21 @@ fn numeric_tags_have_bounded_world_geometry() {
         };
         assert_eq!(curve.points.len(), 2);
         assert_ne!(curve.points[0], curve.points[1]);
-        assert!(curve.points.iter().all(|p| p[2] == 5. && p[1] >= 4. && p[1] <= 6.));
+        assert!(
+            curve
+                .points
+                .iter()
+                .all(|p| p[2] == 5. && p[1] >= 4. && p[1] <= 6.)
+        );
     }
     let invalid = Value::Point([1e9, 1e9, 0.]);
     assert!(
-        run_item(K::DisplayNumericTag, &[&invalid, &value, &size, &decimals], &|| false)
-            .is_err()
+        run_item(
+            K::DisplayNumericTag,
+            &[&invalid, &value, &size, &decimals],
+            &|| false
+        )
+        .is_err()
     );
 }
 
@@ -159,8 +172,14 @@ fn point_list_honors_order_empty_and_resource_limit() {
     assert!(run_list(K::DisplayPointIndices, &[&huge, &size], &|| false).is_err());
     assert!(run_list(K::DisplayPointIndices, &[&points, &size], &|| true).is_err());
     assert!(run_item(K::DisplayColorSwatch, &[&Value::Number(0.)], &|| true).is_err());
-    assert_eq!(for_input(K::DisplayPointIndices, 0), Some(InputAccess::List));
-    assert_eq!(for_input(K::DisplayPointIndices, 1), Some(InputAccess::FirstItem));
+    assert_eq!(
+        for_input(K::DisplayPointIndices, 0),
+        Some(InputAccess::List)
+    );
+    assert_eq!(
+        for_input(K::DisplayPointIndices, 1),
+        Some(InputAccess::FirstItem)
+    );
 }
 
 #[test]
@@ -176,7 +195,12 @@ fn evaluator_preserves_branches_and_rejects_invalid_ports() {
     set(&mut graph, gradient, "lower", -1.);
     set(&mut graph, gradient, "upper", 1.);
     set(&mut graph, gradient, "start", encode_argb([3, 0, 0, 255]));
-    set(&mut graph, gradient, "middle", encode_argb([127, 255, 255, 255]));
+    set(
+        &mut graph,
+        gradient,
+        "middle",
+        encode_argb([127, 255, 255, 255]),
+    );
     set(&mut graph, gradient, "end", encode_argb([253, 255, 0, 0]));
     graph.connect(series, graft, "geometry").unwrap();
     graph.connect(graft, gradient, "parameter").unwrap();
@@ -209,7 +233,10 @@ fn point_indices_reset_per_branch_and_preserve_empty_branches() {
     let labels = add(&mut graph, K::DisplayPointIndices);
     let tree = Tree {
         branches: BTreeMap::from([
-            (vec![2], vec![Value::Point([0.; 3]), Value::Point([10., 0., 0.])]),
+            (
+                vec![2],
+                vec![Value::Point([0.; 3]), Value::Point([10., 0., 0.])],
+            ),
             (vec![5], vec![Value::Point([20., 0., 0.])]),
             (vec![7], vec![]),
         ]),
@@ -236,15 +263,16 @@ fn editable_display_examples_evaluate_and_keep_color_paths() {
     }
     let values = evaluation.outputs[&4].as_ref().unwrap();
     let colors = evaluation.outputs[&5].as_ref().unwrap();
-    assert_eq!(values.branches.keys().collect::<Vec<_>>(), colors.branches.keys().collect::<Vec<_>>());
+    assert_eq!(
+        values.branches.keys().collect::<Vec<_>>(),
+        colors.branches.keys().collect::<Vec<_>>()
+    );
     assert_eq!(colors.item_count(), 9);
     for value in colors.branches.values().flatten() {
         assert_eq!(decode_argb(value.number().unwrap()).unwrap()[0], 255);
     }
-    let indices: Project = serde_json::from_str(include_str!(
-        "../examples/display/02-point-indices.morph"
-    ))
-    .unwrap();
+    let indices: Project =
+        serde_json::from_str(include_str!("../examples/display/02-point-indices.morph")).unwrap();
     indices.validate().unwrap();
     let evaluation = Evaluator::default().evaluate(&indices.graph, &|| false);
     assert_eq!(evaluation.outputs[&2].as_ref().unwrap().item_count(), 13);

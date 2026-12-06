@@ -530,14 +530,11 @@ mod tests {
                 }
             }
         }
-        for kind in K::all()
-            .iter()
-            .filter(|k| {
-                nodes::gh_params_mesh::is_kind(**k)
-                    || nodes::gh_display::is_item_kind(**k)
-                    || nodes::gh_display::is_list_kind(**k)
-            })
-        {
+        for kind in K::all().iter().filter(|k| {
+            nodes::gh_params_mesh::is_kind(**k)
+                || nodes::gh_display::is_item_kind(**k)
+                || nodes::gh_display::is_list_kind(**k)
+        }) {
             assert!(seen.contains(kind), "{kind:?} has no icon");
         }
     }

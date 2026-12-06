@@ -4822,12 +4822,21 @@ fn show_display_colors(ui: &mut egui::Ui, tree: &Tree) {
             let Ok([a, r, g, b]) = value.number().and_then(nodes::gh_display::decode_argb) else {
                 continue;
             };
-            let (rect, response) = ui.allocate_exact_size(egui::vec2(26., 20.), egui::Sense::hover());
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(26., 20.), egui::Sense::hover());
             let mid = rect.center();
             for (min, max, gray) in [
                 (rect.min, mid, 220),
-                (egui::pos2(mid.x, rect.min.y), egui::pos2(rect.max.x, mid.y), 140),
-                (egui::pos2(rect.min.x, mid.y), egui::pos2(mid.x, rect.max.y), 140),
+                (
+                    egui::pos2(mid.x, rect.min.y),
+                    egui::pos2(rect.max.x, mid.y),
+                    140,
+                ),
+                (
+                    egui::pos2(rect.min.x, mid.y),
+                    egui::pos2(mid.x, rect.max.y),
+                    140,
+                ),
                 (mid, rect.max, 220),
             ] {
                 ui.painter().rect_filled(
@@ -4836,11 +4845,8 @@ fn show_display_colors(ui: &mut egui::Ui, tree: &Tree) {
                     egui::Color32::from_gray(gray),
                 );
             }
-            ui.painter().rect_filled(
-                rect,
-                0.,
-                egui::Color32::from_rgba_unmultiplied(r, g, b, a),
-            );
+            ui.painter()
+                .rect_filled(rect, 0., egui::Color32::from_rgba_unmultiplied(r, g, b, a));
             let _ = response.on_hover_text(format!("#{a:02X}{r:02X}{g:02X}{b:02X}  A={a}"));
         }
     });

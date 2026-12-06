@@ -280,7 +280,11 @@ fn label(
                 return Err("点番号・数値タグの線の個数が上限を超えました。".into());
             }
             let points = segment.map(|[x, y]| {
-                [origin[0] + (offset + x) * size, origin[1] + y * size, origin[2]]
+                [
+                    origin[0] + (offset + x) * size,
+                    origin[1] + y * size,
+                    origin[2],
+                ]
             });
             if points.iter().any(|p| !finite_point(*p)) || points[0] == points[1] {
                 return Err("数値タグの座標が表示可能な範囲を超えました。".into());
@@ -328,7 +332,12 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
                 checked_unit(num(a, 2)?)?,
                 checked_unit(num(a, 3)?)?,
             );
-            [unit_channel(alpha), unit_channel(r), unit_channel(g), unit_channel(b)]
+            [
+                unit_channel(alpha),
+                unit_channel(r),
+                unit_channel(g),
+                unit_channel(b),
+            ]
         }
         K::DisplayColorGradient => {
             let t = gradient_parameter(num(a, 2)?, num(a, 0)?, num(a, 1)?)?;
@@ -368,7 +377,11 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
     Ok(vec![Value::Number(encode_argb(color))])
 }
 
-pub fn run_list(kind: K, lists: &[&[Value]], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
+pub fn run_list(
+    kind: K,
+    lists: &[&[Value]],
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
     cancelled(stop)?;
     if kind != K::DisplayPointIndices {
         return Err("未対応の表示リストノードです。".into());
