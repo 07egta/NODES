@@ -206,7 +206,6 @@ fn source(graph: &Graph, id: NodeId) -> Option<(NodeId, bool)> {
 }
 
 struct Target {
-    key: Key,
     min: V3,
     max: V3,
     // Bounded sampled wire preview, never the exact geometry or evaluator state.
@@ -263,7 +262,7 @@ impl Target {
             }
         }
         min.into_iter().chain(max).all(f64::is_finite).then_some(Self {
-            key, min, max, wires,
+            min, max, wires,
         })
     }
 
@@ -473,6 +472,13 @@ impl Gumball {
 
     pub(crate) fn enabled(&self) -> bool {
         self.enabled
+    }
+
+    pub(crate) fn suspend(&mut self) {
+        self.cancel();
+        self.key = None;
+        self.target = None;
+        self.capture = false;
     }
 
     fn reset_amount(&mut self) {
