@@ -49,5 +49,6 @@ degree 1 の正重み NURBS 面は制御点の凸包の内側に必ず収まる�
 ## 範囲外
 
 - Rhino 9 の archive 90 コンテナ（cadmpeg 0.6.12 が未対応。別課題）。
-- 曲面・自由曲面 B-rep、複数シェル、ブロック。
+- 曲面・自由曲面 B-rep は [3DM_CURVED_NURBS_IMPORT.md](3DM_CURVED_NURBS_IMPORT.md) で対応した。
+  複数シェルとブロックは引き続き未対応。
 - 3DM 書き出し側の平面サーフェス表現（別ブランチで対応）。
