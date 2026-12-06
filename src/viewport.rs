@@ -2106,7 +2106,143 @@ fn add_curve(scene: &mut Scene, curve: &Curve, node_id: u64, selected: bool) {
     }
 }
 
+/// Maximum faces per vertex that contribute to a smoothed normal.
+const MAX_FACES_PER_VERTEX: u32 = 48;
+
 fn add_mesh(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bool) {
+    scene.total_triangles = scene.total_triangles.saturating_add(mesh.triangles.len());
+    let remaining = MAX_TRIANGLES.saturating_sub(scene.triangles.len());
+    if remaining == 0 {
+        scene.reduced = true;
+        return;
+    }
+    let bound_stride = mesh.vertices.len().div_ceil(MAX_BOUND_SAMPLES).max(1);
+    for p in mesh.vertices.iter().step_by(bound_stride) {
+        scene.include(*p);
+    }
+    let stride = mesh.triangles.len().div_ceil(remaining).max(1);
+    if stride > 1 {
+        scene.reduced = true;
+    }
+
+    // Per-vertex adjacency (capped, in insertion order) lets smooth faces share
+    // normals while hard creases stay. It is stored as a flat CSR table so no
+    // per-vertex allocation or hashing is needed; the summation order matches the
+    // original `HashMap<u32, Vec<usize>>` exactly, so the normals are bit-identical.
+    // Face storage grows with the faces that survive validation; nothing is
+    // reserved for the sampled budget, which may be mostly rejected.
+    let mut normals: Vec<(V3, [u32; 3], [V3; 3])> = Vec::new();
+    for indices in mesh.triangles.iter().step_by(stride).take(remaining) {
+        let Some(&a) = mesh.vertices.get(indices[0] as usize) else {
+            scene.invalid += 1;
+            continue;
+        };
+        let Some(&b) = mesh.vertices.get(indices[1] as usize) else {
+            scene.invalid += 1;
+            continue;
+        };
+        let Some(&c) = mesh.vertices.get(indices[2] as usize) else {
+            scene.invalid += 1;
+            continue;
+        };
+        if !valid(a) || !valid(b) || !valid(c) {
+            scene.invalid += 1;
+            continue;
+        }
+        scene.include(a);
+        scene.include(b);
+        scene.include(c);
+        let normal = cross(sub(b, a), sub(c, a));
+        let length = dot(normal, normal).sqrt();
+        if !length.is_finite() || length < 1.0e-24 {
+            scene.invalid += 1;
+            continue;
+        }
+        normals.push((mul(normal, 1.0 / length), *indices, [a, b, c]));
+    }
+    if normals.is_empty() {
+        return;
+    }
+    // The adjacency table is indexed by vertex id when the vertex buffer is
+    // comparable to the surviving faces. A sparse buffer (e.g. a large welded
+    // preview of which few vertices are sampled) is first compacted to the
+    // referenced ids so the scratch stays proportional to the faces. Ids are only
+    // used as table keys, so this cannot change any normal.
+    let slots = if mesh.vertices.len() <= normals.len().saturating_mul(12).max(4096) {
+        mesh.vertices.len()
+    } else {
+        let mut ids: Vec<u32> = normals.iter().flat_map(|n| n.1).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        for entry in &mut normals {
+            for id in &mut entry.1 {
+                *id = ids.binary_search(id).unwrap_or(0) as u32;
+            }
+        }
+        ids.len()
+    };
+    let mut offsets = vec![0u32; slots + 1];
+    for (_, indices, _) in &normals {
+        for vertex in indices {
+            // Counts live one slot ahead so the prefix sum yields start offsets.
+            let count = &mut offsets[*vertex as usize + 1];
+            if *count < MAX_FACES_PER_VERTEX {
+                *count += 1;
+            }
+        }
+    }
+    for i in 1..offsets.len() {
+        offsets[i] += offsets[i - 1];
+    }
+    let mut fill = offsets.clone();
+    let mut adjacency = vec![0u32; offsets[offsets.len() - 1] as usize];
+    for (index, (_, indices, _)) in normals.iter().enumerate() {
+        for vertex in indices {
+            let v = *vertex as usize;
+            if fill[v] < offsets[v + 1] {
+                adjacency[fill[v] as usize] = index as u32;
+                fill[v] += 1;
+            }
+        }
+    }
+    // Same plate rule as `gh_nodes::overhang`: the mesh's lowest Z.
+    let lowest = mesh
+        .vertices
+        .iter()
+        .map(|p| p[2])
+        .fold(f64::INFINITY, f64::min);
+    scene.triangles.reserve(normals.len());
+    for (face, indices, p) in &normals {
+        let plate = p.iter().all(|v| (v[2] - lowest).abs() < 1.0e-6);
+        let corner_normals = std::array::from_fn(|i| {
+            let v = indices[i] as usize;
+            let mut sum = [0.0; 3];
+            for index in &adjacency[offsets[v] as usize..offsets[v + 1] as usize] {
+                let n = normals[*index as usize].0;
+                if dot(n, *face) > 0.70 {
+                    sum = add(sum, n);
+                }
+            }
+            if dot(sum, sum) < 1.0e-20 {
+                *face
+            } else {
+                normalize(sum)
+            }
+        });
+        scene.triangles.push(WorldTriangle {
+            p: *p,
+            normals: corner_normals,
+            face: *face,
+            plate,
+            node_id,
+            selected,
+        });
+    }
+}
+
+/// The pre-optimisation implementation, kept to prove the flat table is equivalent.
+#[cfg(test)]
+fn add_mesh_reference(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bool) {
     scene.total_triangles = scene.total_triangles.saturating_add(mesh.triangles.len());
     let remaining = MAX_TRIANGLES.saturating_sub(scene.triangles.len());
     if remaining == 0 {
@@ -4099,5 +4235,174 @@ mod lod_tests {
         assert_eq!(ElementKind::Point.label(), "点");
         assert_eq!(ElementKind::Curve.label(), "曲線・経路");
         assert_eq!(ElementKind::Face.label(), "面");
+    }
+}
+
+#[cfg(test)]
+mod scene_normals_tests {
+    use super::*;
+
+    fn stock_meshes(file: &str) -> Vec<Arc<Mesh>> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("examples")
+            .join(file);
+        let project = persistence::load(&path).expect("load stock example");
+        let mut evaluator = nodes::engine::Evaluator::default();
+        let result = evaluator.evaluate(&project.graph, &|| false);
+        let mut meshes = Vec::new();
+        for tree in result.outputs.values().flatten() {
+            for value in tree.branches.values().flatten() {
+                if let Value::Mesh(mesh) = value {
+                    meshes.push(Arc::clone(mesh));
+                }
+            }
+        }
+        meshes
+    }
+
+    fn bits(v: V3) -> [u64; 3] {
+        v.map(f64::to_bits)
+    }
+
+    fn assert_same(mesh: &Mesh, label: &str) {
+        let mut new = Scene::default();
+        let mut old = Scene::default();
+        add_mesh(&mut new, mesh, 7, true);
+        add_mesh_reference(&mut old, mesh, 7, true);
+        assert_eq!(new.triangles.len(), old.triangles.len(), "{label}");
+        assert_eq!(new.invalid, old.invalid, "{label}");
+        assert_eq!(new.reduced, old.reduced, "{label}");
+        assert_eq!(new.total_triangles, old.total_triangles, "{label}");
+        for (i, (a, b)) in new.triangles.iter().zip(&old.triangles).enumerate() {
+            for k in 0..3 {
+                assert_eq!(bits(a.p[k]), bits(b.p[k]), "{label} tri {i} p{k}");
+                assert_eq!(
+                    bits(a.normals[k]),
+                    bits(b.normals[k]),
+                    "{label} tri {i} n{k}"
+                );
+            }
+            assert_eq!(bits(a.face), bits(b.face), "{label} tri {i} face");
+            assert_eq!(a.plate, b.plate, "{label} tri {i} plate");
+            assert_eq!((a.node_id, a.selected), (b.node_id, b.selected));
+        }
+    }
+
+    #[test]
+    fn stock_mesh_normals_are_bit_identical_to_reference() {
+        let mut checked = 0;
+        for file in ["01.morph", "02.morph", "05.morph"] {
+            for mesh in stock_meshes(file) {
+                assert!(!mesh.triangles.is_empty());
+                assert_same(&mesh, file);
+                checked += 1;
+            }
+        }
+        assert!(checked >= 3);
+    }
+
+    #[test]
+    fn crease_fan_invalid_and_degenerate_normals_match_reference() {
+        // A 60-triangle fan around vertex 0 (valence above the 48 cap), a
+        // folded crease, an out-of-range index, a NaN vertex and a degenerate face.
+        let mut vertices = vec![[0.0, 0.0, 0.0]];
+        let mut triangles = Vec::new();
+        for i in 0..60 {
+            let t = i as f64 / 60.0 * std::f64::consts::TAU;
+            vertices.push([t.cos(), t.sin(), 0.2 * (3.0 * t).sin()]);
+        }
+        for i in 0..60u32 {
+            triangles.push([0, 1 + i, 1 + (i + 1) % 60]);
+        }
+        vertices.push([0.0, 0.0, 5.0]);
+        vertices.push([f64::NAN, 0.0, 0.0]);
+        let top = 61u32;
+        triangles.push([1, 2, top]);
+        triangles.push([2, 1, top]);
+        triangles.push([1, 1, 2]);
+        triangles.push([0, 1, 999]);
+        triangles.push([0, 1, 62]);
+        let mesh = Mesh {
+            vertices,
+            triangles,
+        };
+        assert_same(&mesh, "synthetic");
+    }
+
+    #[test]
+    fn no_surviving_face_matches_reference_and_builds_nothing() {
+        let mesh = Mesh {
+            vertices: vec![[0.0; 3], [1.0, 0.0, 0.0], [f64::NAN, 0.0, 0.0]],
+            // out of range, non-finite vertex, and a zero-area face
+            triangles: vec![[0, 1, 9], [0, 1, 2], [0, 0, 1]],
+        };
+        assert_same(&mesh, "all rejected");
+        let mut scene = Scene::default();
+        add_mesh(&mut scene, &mesh, 1, false);
+        assert!(scene.triangles.is_empty());
+        assert_eq!(scene.invalid, 3);
+        assert_same(&Mesh::default(), "empty");
+    }
+
+    #[test]
+    fn sparse_vertex_buffer_uses_compact_table_with_identical_normals() {
+        // Few faces over a large, mostly unreferenced vertex buffer take the
+        // compacted path; a shared vertex and a crease keep adjacency non-trivial.
+        let mut vertices = vec![[0.0; 3]; 200_000];
+        let ids = [10u32, 77_777, 199_999, 150_000, 42];
+        vertices[10] = [0.0, 0.0, 0.0];
+        vertices[77_777] = [1.0, 0.0, 0.0];
+        vertices[199_999] = [0.0, 1.0, 0.0];
+        vertices[150_000] = [1.0, 1.0, 0.3];
+        vertices[42] = [0.5, 0.5, 2.0];
+        let triangles = vec![
+            [ids[0], ids[1], ids[2]],
+            [ids[1], ids[3], ids[2]],
+            [ids[1], ids[4], ids[3]],
+        ];
+        let mesh = Mesh {
+            vertices,
+            triangles,
+        };
+        assert!(mesh.vertices.len() > 3usize.saturating_mul(12).max(4096));
+        assert_same(&mesh, "sparse");
+    }
+
+    /// Timing of the scene-rebuild normals on stock meshes, old vs new.
+    /// `cargo test --release --locked --bin NODES scene_normals_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore = "timing probe, not a correctness test"]
+    fn scene_normals_timing() {
+        for file in ["01.morph", "02.morph"] {
+            let meshes = stock_meshes(file);
+            // Scope: every Mesh in every evaluated output, not only the Output preview.
+            println!(
+                "{file}: {} meshes, {} triangles (all outputs)",
+                meshes.len(),
+                meshes.iter().map(|m| m.triangles.len()).sum::<usize>()
+            );
+            for (label, f) in [
+                (
+                    "old",
+                    add_mesh_reference as fn(&mut Scene, &Mesh, u64, bool),
+                ),
+                ("new", add_mesh),
+                ("old", add_mesh_reference),
+                ("new", add_mesh),
+            ] {
+                let mut samples = Vec::new();
+                for _ in 0..40 {
+                    let start = std::time::Instant::now();
+                    let mut scene = Scene::default();
+                    for mesh in &meshes {
+                        f(&mut scene, mesh, 1, false);
+                    }
+                    std::hint::black_box(&scene);
+                    samples.push(start.elapsed().as_secs_f64() * 1e3);
+                }
+                samples.sort_by(f64::total_cmp);
+                println!("{file} {label} add_mesh median {:.3} ms", samples[20]);
+            }
+        }
     }
 }
