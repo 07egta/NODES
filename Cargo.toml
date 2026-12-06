@@ -9,6 +9,8 @@ description = "An independent Japanese-first desktop node geometry studio"
 
 [dependencies]
 manifold-rust = "=0.19.6"
+# Already locked through manifold-rust; independent 2D polygon clipping.
+clipper2-rust = "=1.3.0"
 bytemuck = "1"
 wgpu = { version = "=27.0.1", default-features = false, features = ["std", "gles", "wgsl"] }
 cadmpeg-codec-rhino = "=0.6.12"
