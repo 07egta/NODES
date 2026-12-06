@@ -3023,7 +3023,7 @@ impl NodesApp {
         }
         if node.kind == NodeKind::SplitTree {
             ui.label(theme::small(
-                "例: {0;*}（番号か * を、パスの段数だけ ; で並べる）",
+                "例: {0;*} は同じ段数。GH1:{0;*;9} は * が0段以上、? が1段。",
             ));
             if let Some(n) = self.project.graph.node_mut(id) {
                 ui.add(egui::TextEdit::singleline(&mut n.script).char_limit(1024));

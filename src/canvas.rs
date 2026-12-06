@@ -1490,13 +1490,20 @@ impl GraphCanvas {
                     Stroke::new(if selected { 2. } else { 1_f32 }, ring),
                     egui::StrokeKind::Inside,
                 );
-                painter.circle_filled(centre, 4.4 * p.zoom, col);
+                let signal = if blocked_by_failure {
+                    theme::muted()
+                } else if root_error {
+                    theme::error()
+                } else {
+                    col
+                };
+                painter.circle_filled(centre, 4.4 * p.zoom, signal);
                 let body = ui.interact(
                     Rect::from_center_size(centre, egui::vec2(DOT_W - 14., DOT_H) * p.zoom),
                     Id::new(("node_header", n.id)),
                     Sense::click_and_drag(),
                 );
-                if type_hints {
+                if type_hints && error.is_none() {
                     body.clone().on_hover_text("ノード · 中継点");
                 }
                 if body.clicked() && !over_map {
@@ -1534,7 +1541,26 @@ impl GraphCanvas {
                 {
                     self.snap_selected(p);
                 }
-                body.on_hover_text("リルート点 · ドラッグで移動 · Delete で削除");
+                if let (Some(message), Some(remote_inputs)) = (error, remote_inputs) {
+                    body.on_hover_ui(|ui| {
+                        if blocked_by_failure {
+                            ui.label("上流のエラーで停止しています。");
+                        }
+                        let root = melt::root_cause(&p.graph, &is_failed, remote_inputs, n.id);
+                        let root_message = evaluation
+                            .and_then(|e| e.outputs.get(&root))
+                            .and_then(|r| r.as_ref().err())
+                            .map_or(message.as_str(), String::as_str);
+                        let name = p.graph.node(root).map_or("?", |m| m.name.as_str());
+                        ui.label(ui_polish::one_line(
+                            &format!("原因: 「{name}」{root_message}"),
+                            80,
+                        ));
+                        ui.label(theme::small("リルート点 · ドラッグで移動 · Delete で削除"));
+                    });
+                } else {
+                    body.on_hover_text("リルート点 · ドラッグで移動 · Delete で削除");
+                }
                 let linked = n.inputs.contains_key("value");
                 let ip = input_pos(n, 0, rect, p.pan, p.zoom);
                 let can = active_source.map(|_| !blocked.contains(&n.id));
@@ -3830,6 +3856,105 @@ mod premium_tests {
                     "axis {axis}, edge {edge}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn reroute_hover_names_upstream_failure_without_stale_diagnostics() {
+        fn labels_at_shapes(shape: &Shape, center: Pos2, out: &mut Vec<String>) -> Option<Color32> {
+            match shape {
+                Shape::Circle(dot)
+                    if dot.center.distance(center) < 0.1 && (dot.radius - 4.4).abs() < 0.1 =>
+                {
+                    Some(dot.fill)
+                }
+                Shape::Text(text) => {
+                    out.push(text.galley.text().to_owned());
+                    None
+                }
+                Shape::Vec(shapes) => {
+                    let mut signal = None;
+                    for child in shapes {
+                        signal = labels_at_shapes(child, center, out).or(signal);
+                    }
+                    signal
+                }
+                _ => None,
+            }
+        }
+        for (stale, off) in [(false, false), (true, false), (false, true)] {
+            let mut graph = Graph::default();
+            let cause = graph.add(NodeKind::Divide, [35., 45.]).unwrap();
+            let dot = graph.add(NodeKind::Reroute, [410., 45.]).unwrap();
+            let root = graph.node_mut(cause).unwrap();
+            root.name = "分母ゼロの原因".into();
+            root.params.insert("b".into(), 0.);
+            graph.connect(cause, dot, "value").unwrap();
+            let checked = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
+            assert!(checked.outputs[&dot].is_err());
+            graph.node_mut(dot).unwrap().off = off;
+            let mut project = Project::new("reroute upstream diagnostic", graph);
+            project.pan = [0., 0.];
+            project.zoom = 1.;
+            let mut canvas = GraphCanvas::default();
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, theme::Mode::Dark);
+            ctx.style_mut(|s| s.interaction.tooltip_delay = 0.);
+            let mut time = 0.;
+            let mut render = |events| {
+                time += 0.15;
+                let result = ctx.run(
+                    egui::RawInput {
+                        time: Some(time),
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            canvas.show(ui, &mut project, Some(&checked), stale);
+                        });
+                    },
+                );
+                let node = project.graph.node(dot).unwrap();
+                let center = to_screen(
+                    node.position,
+                    canvas.last_rect.unwrap(),
+                    project.pan,
+                    project.zoom,
+                ) + node_size(node) * (project.zoom * 0.5);
+                (result, center)
+            };
+            let (_, center) = render(vec![]);
+            let _ = render(vec![egui::Event::PointerMoved(center)]);
+            let _ = render(vec![]);
+            let (frame, _) = render(vec![]);
+            let mut labels = Vec::new();
+            let mut signal = None;
+            for shape in &frame.shapes {
+                signal = labels_at_shapes(&shape.shape, center, &mut labels).or(signal);
+            }
+            let live_failure = !stale && !off;
+            let expected = if live_failure {
+                theme::muted()
+            } else {
+                theme::category_color(NodeKind::Reroute.spec().category)
+            };
+            assert_eq!(signal, Some(expected), "{stale}/{off}: {labels:?}");
+            assert_eq!(
+                labels
+                    .iter()
+                    .any(|text| text.contains("上流のエラーで停止しています")),
+                live_failure,
+                "{stale}/{off}: {labels:?}"
+            );
+            assert_eq!(
+                labels
+                    .iter()
+                    .any(|text| text.starts_with("原因: 「分母ゼロの原因」")),
+                live_failure,
+                "{stale}/{off}: {labels:?}"
+            );
         }
     }
 
