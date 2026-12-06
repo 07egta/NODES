@@ -140,9 +140,10 @@ fn circumcircle(a: Point3, b: Point3, c: Point3) -> Option<(Point3, Point3, f64)
     );
     let center = add(a, offset);
     let radius = norm(offset);
-    (radius.is_finite() && radius > 0.0 && center.iter().all(|x| x.is_finite()))
-        .then(|| (center, unit(n).ok()?, radius))
-        .flatten()
+    if !radius.is_finite() || radius <= 0.0 || !center.iter().all(|x| x.is_finite()) {
+        return None;
+    }
+    Some((center, unit(n).ok()?, radius))
 }
 
 #[cfg(test)]
