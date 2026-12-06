@@ -1106,3 +1106,9 @@
 - [#902](https://github.com/07egta/NODES/pull/902) を `402a250` に統合。切り詰めた曲線の有効範囲を0〜1に移しても、元の端点と曲線形状を保つ。入力設定の表示修正 [#900](https://github.com/07egta/NODES/pull/900) も履歴ごと含み、別途マージしていない。
 - [mainのCheck](https://github.com/07egta/NODES/actions/runs/47665077297)で、Linux 2,139件・Windows 2,135件合格（失敗0件・無視25件）。[mainのWindows配布物](https://github.com/07egta/NODES/actions/runs/47665077297/artifacts/15997155661)はSHA-256、1,026ファイルの整合性、ビルドコミット、両実行ファイルのx64形式を照合。
 - [mainのLinux配布物](https://github.com/07egta/NODES/actions/runs/47665077297/artifacts/15994683771)で8種類の手順を再実行。曲線の逆向き・再パラメータ化の繰り返し、遠いパラメータ範囲でのプレビュー、保存・再読込を確認した。変換を正確に表現できない入力は拒否する。Windows実機でのGUI操作は未検証。
+
+### 2026-12-07 02:15 JST: B-repの値表示を変更し、明示的な体積計算は維持
+
+- [#903](https://github.com/07egta/NODES/pull/903) を `479a946` に統合。値ビューや配線上の表示で体積を毎回計算せず、厳密B-repの位相と表示メッシュの状態を区別する。開いた面と、閉じたB-repだが表示メッシュが水密でない場合は別の表示にした。
+- [mainのCheck](https://github.com/07egta/NODES/actions/runs/47672006629)で Linux 2,141件・Windows 2,137件合格（失敗0件・無視25件）。[mainのWindows配布物](https://github.com/07egta/NODES/actions/runs/47672006629/artifacts/15998924767)はSHA-256、1,026ファイルの整合性、ビルドコミットと両実行ファイルのx64形式を別に照合。
+- [mainのLinux配布物](https://github.com/07egta/NODES/actions/runs/47672006629/artifacts/15996919263)で、開いた平面の面積300 mm²、閉じた箱の体積6,000 mm³を明示的なノードで確認。保存・再読込で同じ値になり、開いた平面に対する体積計算は拒否された。Windows実機の操作速度と、印刷可否は未検証。
