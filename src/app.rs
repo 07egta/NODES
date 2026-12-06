@@ -6649,7 +6649,14 @@ mod tests {
             (-0.0_f64).to_bits()
         );
         assert!(history.redo(&mut project));
-        assert!(!project.graph.node(target).unwrap().params.contains_key(&key));
+        assert!(
+            !project
+                .graph
+                .node(target)
+                .unwrap()
+                .params
+                .contains_key(&key)
+        );
     }
 
     #[test]
