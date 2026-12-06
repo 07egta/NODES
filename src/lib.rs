@@ -22,6 +22,7 @@ pub mod gcode_job;
 pub mod gcode_nodes;
 pub mod generative;
 pub mod genesis;
+mod gh_affine;
 pub mod gh_curve_surface;
 pub mod gh_extra;
 pub mod gh_flow;
