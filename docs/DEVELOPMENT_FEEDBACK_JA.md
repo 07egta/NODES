@@ -1095,3 +1095,8 @@
 - [#901](https://github.com/07egta/NODES/pull/901) を `e2f17e3` に統合。[#852](https://github.com/07egta/NODES/pull/852) の履歴は保持し、重複マージはしていない。既知のV9専用テーブルで読み込みが止まるときは、元ファイルを変えずにRhino 8互換で別名保存する手順を示す。受理条件・依存ライブラリは変えていない。
 - [同一ソースの事前CI](https://github.com/07egta/NODES/actions/runs/47652712647)で Linux 2,128件・Windows 2,124件合格、失敗0件・無視25件。[事前Windows配布物](https://github.com/07egta/NODES/actions/runs/47652712647/artifacts/15991039677)のSHA-256、1,026ファイルの整合性、ビルドコミット、両実行ファイルのx64形式を別途照合。
 - 公式候補のLinuxアプリでは、メッシュと精密B-repの両方で14条件を確認。該当する6条件だけ互換コピーを案内し、既知のタグが別チャンク内にある場合など8条件では従来のエラーを維持。Rhino実機の互換性や、互換形式での全形状読み込みを保証するものではない。
+
+### 2026-12-07 00:07 JST: Rhino 9読み込み案内の統合後検証
+
+- [mainのCheck](https://github.com/07egta/NODES/actions/runs/47658653195)で、`e2f17e3` は Linux 2,128件・Windows 2,124件合格、失敗0件・無視25件。Rhinoの読み込み案内を扱う対象テストは10件合格。Rhino 9実ファイルを使うテストは未実施。
+- [mainのWindows配布物](https://github.com/07egta/NODES/actions/runs/47658653195/artifacts/15994660594)はSHA-256、1,026ファイルの整合性、ビルドコミット、両実行ファイルのx64形式を別に確認。[mainのLinux配布物](https://github.com/07egta/NODES/actions/runs/47658653195/artifacts/15991924068)で14条件を再確認し、6条件だけ互換コピーを案内、残り8条件は従来のエラーを維持。元ファイルは変えていない。Windows実機GUIやRhino実機での対応範囲は未検証。
