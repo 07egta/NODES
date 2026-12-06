@@ -312,6 +312,52 @@ impl Aabb {
 }
 
 impl SnapGeometry {
+    // Canonical secondary BVH key: the visibility work budget must not
+    // depend on insertion order when many primitives share a center/owner.
+    fn stable_key(self) -> (u8, [f64; 12]) {
+        let mut data = [0.0; 12];
+        let tag = match self {
+            Self::Point { position, kind } => {
+                data[..3].copy_from_slice(&position);
+                data[3] = kind as u8 as f64;
+                0
+            }
+            Self::Segment { a, b, endpoints, midpoint } => {
+                data[..3].copy_from_slice(&a);
+                data[3..6].copy_from_slice(&b);
+                data[6] = u8::from(endpoints) as f64;
+                data[7] = u8::from(midpoint) as f64;
+                1
+            }
+            Self::Triangle(p) | Self::PreviewTriangle(p) => {
+                for (dst, src) in data.chunks_exact_mut(3).zip(p) {
+                    dst.copy_from_slice(&src);
+                }
+                if matches!(self, Self::Triangle(_)) { 2 } else { 3 }
+            }
+            Self::PreviewSegment { a, b } => {
+                data[..3].copy_from_slice(&a);
+                data[3..6].copy_from_slice(&b);
+                4
+            }
+            Self::Circle { center, normal, radius } => {
+                data[..3].copy_from_slice(&center);
+                data[3..6].copy_from_slice(&normal);
+                data[6] = radius;
+                5
+            }
+            Self::CircularArc { center, normal, radius, start_direction, sweep } => {
+                data[..3].copy_from_slice(&center);
+                data[3..6].copy_from_slice(&normal);
+                data[6..9].copy_from_slice(&start_direction);
+                data[9] = radius;
+                data[10] = sweep;
+                6
+            }
+        };
+        (tag, data)
+    }
+
     fn bounds(self) -> Option<Aabb> {
         match self {
             Self::Point { position, .. } => Aabb::from_points(&[position]),
@@ -335,6 +381,22 @@ struct Entry {
     bounds: Aabb,
 }
 
+impl Entry {
+    fn stable_order(&self, other: &Self) -> std::cmp::Ordering {
+        self.primitive.owner.cmp(&other.primitive.owner).then_with(|| {
+            let (a_tag, a) = self.primitive.geometry.stable_key();
+            let (b_tag, b) = other.primitive.geometry.stable_key();
+            a_tag.cmp(&b_tag).then_with(|| {
+                a.into_iter()
+                    .zip(b)
+                    .map(|(a, b)| a.total_cmp(&b))
+                    .find(|o| !o.is_eq())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+        })
+    }
+}
+
 enum Bvh {
     Leaf {
         bounds: Aabb,
@@ -355,6 +417,7 @@ impl Bvh {
             .skip(1)
             .fold(entries[0].bounds, |b, e| b.union(e.bounds));
         if entries.len() <= 12 {
+            entries.sort_unstable_by(Entry::stable_order);
             return Self::Leaf {
                 bounds,
                 start,
@@ -371,7 +434,7 @@ impl Bvh {
             a.bounds
                 .center(axis)
                 .total_cmp(&b.bounds.center(axis))
-                .then_with(|| a.primitive.owner.cmp(&b.primitive.owner))
+                .then_with(|| a.stable_order(b))
         });
         let (left, right) = entries.split_at_mut(mid);
         Self::Branch {
