@@ -138,6 +138,27 @@ fn channel_edits_duplicates_disable_and_rewire_invalidate_only_valid_results() {
     assert_eq!(number(&rewired, 2), 7.);
     assert_eq!(number(&rewired, 3), 8.);
 
+    // Fixed senders are themselves the hidden source; changing their former
+    // input must not dirty the receivers. Unfix restores the live dependency.
+    graph.bake_node(1, rewired.outputs[&1].as_ref().unwrap()).unwrap();
+    let fixed = assert_fresh(&graph, &mut evaluator);
+    assert_eq!(number(&fixed, 3), 8.);
+    graph.nodes[5].params.insert("value".into(), 11.);
+    let fixed_edit = assert_fresh(&graph, &mut evaluator);
+    assert_eq!(number(&fixed_edit, 3), 8.);
+    assert!(fixed_edit.node_timings[&2].cached);
+    assert!(fixed_edit.node_timings[&3].cached);
+    graph.unbake_node(1).unwrap();
+    assert_eq!(number(&assert_fresh(&graph, &mut evaluator), 3), 12.);
+
+    // A fixed receiver has no hidden dependency at all.
+    let live = assert_fresh(&graph, &mut evaluator);
+    graph.bake_node(2, live.outputs[&2].as_ref().unwrap()).unwrap();
+    graph.nodes[5].params.insert("value".into(), 13.);
+    assert_eq!(number(&assert_fresh(&graph, &mut evaluator), 3), 12.);
+    graph.unbake_node(2).unwrap();
+    assert_eq!(number(&assert_fresh(&graph, &mut evaluator), 3), 14.);
+
     // A hidden dependency can close a cycle. It must still be rejected.
     graph.nodes[1].inputs.insert("value".into(), 2);
     assert!(graph.topological_order().is_err());
