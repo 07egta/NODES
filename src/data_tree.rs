@@ -1163,6 +1163,56 @@ mod reparameterize_tests {
     }
 
     #[test]
+    fn reparameterize_accepts_exact_non_power_of_two_rational_windows() {
+        let points = (0..8).map(|i| [i as f64, (i % 3) as f64, 0.]).collect();
+        let basis = NurbsCurve::new(
+            2,
+            points,
+            vec![1., 0.75, 0.5, 0.875, 1., 1., 0.5, 1.],
+            vec![
+                100., 100., 100., 103., 104.5, 106., 107.5, 109., 112., 112., 112.,
+            ],
+        )
+        .unwrap();
+        for (source, exposed) in [([103., 109.], [0., 1.]), ([109., 103.], [1., 0.])] {
+            let old = CurveGeometry::nurbs_on_interval(basis.clone(), source).unwrap();
+            let new = old.unit_domain().unwrap();
+            assert_eq!(new.domain(), exposed);
+            assert_eq!(
+                new.as_nurbs().unwrap().knots(),
+                &[-0.5, -0.5, -0.5, 0., 0.25, 0.5, 0.75, 1., 1.5, 1.5, 1.5]
+            );
+            for i in 0..=8 {
+                let u = f64::from(i) / 8.;
+                let a = old.point(u).unwrap();
+                let b = new.point(u).unwrap();
+                assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-12));
+            }
+        }
+    }
+
+    #[test]
+    fn reparameterize_refuses_inexact_interior_knot_without_changing_the_tree() {
+        let points = vec![[0., 0., 0.], [1., 1., 0.], [2., 1., 0.], [3., 0., 0.]];
+        let basis = NurbsCurve::new(
+            2,
+            points.clone(),
+            vec![1., 0.75, 0.5, 1.],
+            vec![0., 0., 0., 1., 3., 3., 3.],
+        )
+        .unwrap();
+        let source = Tree::single(Value::Curve(Arc::new(Curve {
+            points,
+            closed: false,
+            geometry: Some(CurveGeometry::nurbs(basis)),
+        })));
+        let before = source.clone();
+        let refused = apply_transform(&source, PortTransform::Reparameterize).unwrap_err();
+        assert!(refused.contains("形状を保ったまま"));
+        assert_eq!(source, before);
+    }
+
+    #[test]
     fn reparameterize_keeps_values_without_exact_geometry() {
         let tree = Tree::single(curve_value(None));
         let out = apply_transform(&tree, PortTransform::Reparameterize).unwrap();
