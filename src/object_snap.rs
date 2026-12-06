@@ -1,6 +1,8 @@
 //! View-independent, f64 object snap queries. No renderer or editing dependency.
 //! Screen coordinates and the aperture are in logical UI points, not framebuffer pixels.
 
+use std::collections::BTreeSet;
+
 pub type Point3 = [f64; 3];
 pub type Point2 = [f64; 2];
 
@@ -205,6 +207,24 @@ impl SnapHit {
                     .find(|o| !o.is_eq())
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
+            .then_with(|| self.mesh.cmp(&other.mesh))
+    }
+}
+
+impl PartialEq for SnapHit {
+    fn eq(&self, other: &Self) -> bool {
+        self.order(other).is_eq()
+    }
+}
+impl Eq for SnapHit {}
+impl PartialOrd for SnapHit {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for SnapHit {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.order(other)
     }
 }
 
@@ -315,13 +335,13 @@ impl Bvh {
         }
     }
 
-    fn query(&self, entries: &[Entry], view: SnapView, cursor: Point2, aperture: f64, out: &mut Vec<SnapPrimitive>) {
+    fn query<'a>(&self, entries: &'a [Entry], view: SnapView, cursor: Point2, aperture: f64, out: &mut Vec<&'a SnapPrimitive>) {
         match self {
             Self::Leaf { bounds, start, end } => {
                 if bounds.overlaps(view, cursor, aperture) {
                     out.extend(entries[*start..*end].iter()
                         .filter(|e| e.bounds.overlaps(view, cursor, aperture))
-                        .map(|e| e.primitive));
+                        .map(|e| &e.primitive));
                 }
             }
             Self::Branch { bounds, left, right } => {
@@ -370,7 +390,7 @@ impl SnapIndex {
             root.query(&self.entries, view, cursor, aperture, &mut local);
         }
         let mut candidates = Candidates {
-            view, settings, cursor, aperture, hits: Vec::new(),
+            view, settings, cursor, aperture, hits: BTreeSet::new(),
         };
         let mut segments = Vec::new();
         let reference = reference.filter(|p| finite(*p));
@@ -476,14 +496,19 @@ impl SnapIndex {
                 }
             }
         }
-        candidates.hits.sort_unstable_by(SnapHit::order);
-        // Keep pointer latency bounded in pathological overlapping scenes.
-        // If the first 64 candidates are all hidden, fail closed rather than
-        // snapping through a visible face. Standalone points/curves are overlays.
-        candidates.hits.dedup_by(|a, b| a.kind == b.kind && a.owner == b.owner && a.position == b.position && a.mesh == b.mesh && a.approximate == b.approximate);
-        candidates.hits.into_iter().take(64).find(|hit| {
-            !hit.mesh || !local.iter().any(|p| {
+        // Standalone points/curves are overlays. If the occlusion work
+        // budget is exhausted, fail closed for mesh-derived candidates.
+        let mut remaining = 100_000_usize;
+        candidates.hits.into_iter().find(|hit| {
+            if !hit.mesh {
+                return true;
+            }
+            !local.iter().any(|p| {
                 if let SnapGeometry::Triangle(tri) | SnapGeometry::PreviewTriangle(tri) = p.geometry {
+                    if remaining == 0 {
+                        return true;
+                    }
+                    remaining -= 1;
                     triangle_hit(view, hit.screen, tri).and_then(|p| view.projected(p))
                         .is_some_and(|p| p.depth > hit.depth + settings.tolerance)
                 } else {
@@ -499,7 +524,7 @@ struct Candidates<'a> {
     settings: &'a SnapSettings,
     cursor: Point2,
     aperture: f64,
-    hits: Vec<SnapHit>,
+    hits: BTreeSet<SnapHit>,
 }
 
 impl Candidates<'_> {
@@ -525,10 +550,21 @@ impl Candidates<'_> {
         if let Some(p) = self.view.projected(position) {
             let distance = distance2(self.cursor, p.screen);
             if distance <= self.aperture {
-                self.hits.push(SnapHit {
+                let hit = SnapHit {
                     kind, owner, position, screen: p.screen, distance, approximate,
                     depth: p.depth, mesh,
-                });
+                };
+                // A large coincident mesh must not allocate/sort millions of
+                // candidates. The total order also collapses shared vertices.
+                const MAX_HITS: usize = 64;
+                if self.hits.len() < MAX_HITS
+                    || self.hits.last().is_some_and(|worst| hit < *worst)
+                {
+                    self.hits.insert(hit);
+                    if self.hits.len() > MAX_HITS {
+                        self.hits.pop_last();
+                    }
+                }
             }
         }
     }
