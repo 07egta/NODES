@@ -3270,8 +3270,15 @@ impl NodesApp {
                 if items.is_none() {
                     self.discard_outdated_preview();
                 }
+                self.viewport.cage_overlay = if current {
+                    self.cage_edit
+                        .overlay(&self.project.graph, self.evaluation.as_ref())
+                } else {
+                    None
+                };
                 let gumball_current = current
                     && self.viewport.gumball.enabled()
+                    && self.viewport.cage_overlay.is_none()
                     && !self.suppress_history
                     && !self.replaced_document_this_frame
                     && self.coordinate_popup_allowed()
@@ -3304,12 +3311,6 @@ impl NodesApp {
                 let available = ui.available_width();
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(available, h), Sense::hover());
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                    self.viewport.cage_overlay = if current {
-                        self.cage_edit
-                            .overlay(&self.project.graph, self.evaluation.as_ref())
-                    } else {
-                        None
-                    };
                     self.viewport.box_select_enabled = current;
                     let picked = if let Some(items) = &items {
                         let picked = self.viewport.show_shared(ui, items);

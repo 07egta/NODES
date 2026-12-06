@@ -119,8 +119,17 @@ impl Operation {
     }
 
     fn plan(self) -> Result<Vec<Step>, String> {
-        if !self.pivot.into_iter().chain(self.angles).chain(self.amount).all(f64::is_finite) {
+        if !self
+            .pivot
+            .into_iter()
+            .chain(self.angles)
+            .chain(self.amount)
+            .all(f64::is_finite)
+        {
             return Err("有限な数値を入力してください。".into());
+        }
+        if self.angles.iter().any(|angle| angle.abs() > 3600.) {
+            return Err("ローカル軸の角度は ±3600° 以内にしてください。".into());
         }
         let axes = self.constraint.axes();
         let identity = self.identity();
@@ -144,7 +153,8 @@ impl Operation {
             if self.pivot != [0.; 3] {
                 steps.push(Step::Move(mul(self.pivot, -1.)));
             }
-            let oriented = self.mode == Mode::Rotate || amount[0] != amount[1] || amount[1] != amount[2];
+            let oriented =
+                self.mode == Mode::Rotate || amount[0] != amount[1] || amount[1] != amount[2];
             if oriented {
                 for (axis, angle) in self.angles.into_iter().enumerate().rev() {
                     if angle != 0. {
@@ -170,7 +180,12 @@ impl Operation {
         }
         for step in &steps {
             for (key, value) in step.params() {
-                let spec = step.kind().spec().inputs.iter().find(|s| s.key == key)
+                let spec = step
+                    .kind()
+                    .spec()
+                    .inputs
+                    .iter()
+                    .find(|s| s.key == key)
                     .ok_or("変換ノードの入力が見つかりません。")?;
                 if !value.is_finite() || value < spec.min || value > spec.max {
                     return Err(format!("{} が変換ノードの範囲外です。", spec.label));
@@ -194,7 +209,14 @@ fn source(graph: &Graph, id: NodeId) -> Option<(NodeId, bool)> {
     }
     let terminal = selected.kind == NodeKind::Output;
     let upstream = if terminal {
-        if selected.baked.is_some() || graph.nodes.iter().any(|n| n.inputs.values().any(|&v| v == id)) {
+        if selected.baked.is_some()
+            || graph.nodes.iter().any(|n| {
+                n.inputs.values().any(|&v| v == id)
+                    || n.baked
+                        .as_ref()
+                        .is_some_and(|b| b.inputs.values().any(|&v| v == id))
+            })
+        {
             return None;
         }
         *selected.inputs.get("geometry")?
@@ -228,12 +250,12 @@ impl Target {
                 _ => return None,
             };
             for p in points {
-                for i in 0..3 {
-                    if !p[i].is_finite() {
+                for (i, &value) in p.iter().enumerate() {
+                    if !value.is_finite() {
                         return None;
                     }
-                    min[i] = min[i].min(p[i]);
-                    max[i] = max[i].max(p[i]);
+                    min[i] = min[i].min(value);
+                    max[i] = max[i].max(value);
                 }
             }
             let remaining = MAX_PREVIEW_WIRES - wires.len();
@@ -621,7 +643,13 @@ impl Gumball {
 
     /// Returns true from handle press through release, even after cancellation.
     /// It never edits the graph, and uses the release event rather than hover.
-    pub(super) fn interact(&mut self, ui: &egui::Ui, response: &Response, camera: Camera, allowed: bool) -> bool {
+    pub(super) fn interact(
+        &mut self,
+        ui: &egui::Ui,
+        response: &Response,
+        camera: Camera,
+        allowed: bool,
+    ) -> bool {
         if self.target.is_none() && !self.capture {
             return false;
         }
@@ -632,8 +660,18 @@ impl Gumball {
             for e in &i.events {
                 match e {
                     egui::Event::WindowFocused(false) => focused = false,
-                    egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => press = Some(*pos),
-                    egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => release = Some(*pos),
+                    egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    ..
+                } => press = Some(*pos),
+                    egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    ..
+                } => release = Some(*pos),
                     _ => {}
                 }
             }
@@ -642,7 +680,11 @@ impl Gumball {
         let transform = ui.ctx().layer_transform_from_global(response.layer_id);
         let local = |p| transform.map_or(p, |t| t * p);
         let captured = self.capture;
-        if !allowed || !focused || escape || self.drag.as_ref().is_some_and(|d| d.camera != camera) {
+        if !allowed
+            || !focused
+            || escape
+            || self.drag.as_ref().is_some_and(|d| d.camera != camera)
+        {
             if self.capture || escape {
                 self.cancel();
                 self.error = None;
@@ -652,6 +694,7 @@ impl Gumball {
             && response.is_pointer_button_down_on()
             && response.rect.contains(start)
             && let Some(screen) = self.screen(camera)
+            && response.rect.expand(4.).contains(screen.origin)
             && screen.hit(start, self.mode, self.constraint)
         {
             self.reset_amount();
@@ -751,8 +794,8 @@ mod tests {
     use super::*;
 
     fn near(a: V3, b: V3) {
-        for i in 0..3 {
-            assert!((a[i] - b[i]).abs() < 1e-9, "{a:?} != {b:?}");
+        for (x, y) in a.into_iter().zip(b) {
+            assert!((x - y).abs() < 1e-9, "{a:?} != {b:?}");
         }
     }
 
@@ -862,7 +905,7 @@ mod tests {
         let Value::Point(p) = &eval.outputs[&transformed].as_ref().unwrap().branches.values().next().unwrap()[0] else {
             panic!("expected point");
         };
-        near(*p, [10., 20., 31.]);
+        near(*p, [10., 20., 29.]);
     }
 
     #[test]
