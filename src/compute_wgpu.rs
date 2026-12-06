@@ -4,8 +4,8 @@ use crate::compute::{
     VectorAccelerator, VectorResult, add_vectors,
 };
 use crate::compute_policy::{self, Mode, Precision, Profile, Resources, Route, Workload};
-use std::num::NonZeroU64;
 use std::future::Future;
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::task::{Context, Poll, Waker};
@@ -59,6 +59,14 @@ impl WgpuVectorAccelerator {
             resident_bytes: session.buffers.as_ref().map_or(0, |b| b.capacity * 4),
             allocation_sets: session.allocation_sets,
         })
+    }
+
+    /// Release cached allocations, adapter receipt and timing profiles when
+    /// the caller no longer needs GPU compute (e.g. idle or memory pressure).
+    /// The next explicit GPU request lazily opens a new session.
+    pub fn release_resources(&mut self) {
+        self.retire();
+        self.last_adapter = None;
     }
 
     fn retire(&mut self) {
@@ -125,7 +133,11 @@ impl WgpuVectorAccelerator {
             self.retire();
         }
         let workload = self.workload(lhs.len());
-        let profile = self.profiles.iter().find(|p| p.workload == workload).copied();
+        let profile = self
+            .profiles
+            .iter()
+            .find(|p| p.workload == workload)
+            .copied();
         let route = compute_policy::choose(
             Mode::Auto,
             Precision::ApproximateValidated,
@@ -261,10 +273,14 @@ struct BatchBuffers {
 
 fn buffer_capacity(bytes: u64, limit: u64) -> Option<u64> {
     let limit = limit.min(MAX_BUFFER_BYTES);
-    if bytes == 0 || bytes > limit || bytes % VECTOR_BYTES != 0 {
+    if bytes == 0 || bytes > limit || !bytes.is_multiple_of(VECTOR_BYTES) {
         return None;
     }
-    Some(bytes.next_power_of_two().min(limit / VECTOR_BYTES * VECTOR_BYTES))
+    Some(
+        bytes
+            .next_power_of_two()
+            .min(limit / VECTOR_BYTES * VECTOR_BYTES),
+    )
 }
 
 fn bind_buffers(
@@ -438,18 +454,18 @@ impl Session {
             self.buffers = None;
             self.buffers = Some(BatchBuffers::new(self, capacity, bytes));
             self.allocation_sets += 1;
-        } else if let Some(buffers) = self.buffers.as_mut() {
-            if buffers.active_bytes != bytes {
-                buffers.bindings = bind_buffers(
-                    &self.device,
-                    &self.layout,
-                    &buffers.lhs,
-                    &buffers.rhs,
-                    &buffers.output,
-                    bytes,
-                );
-                buffers.active_bytes = bytes;
-            }
+        } else if let Some(buffers) = self.buffers.as_mut()
+            && buffers.active_bytes != bytes
+        {
+            buffers.bindings = bind_buffers(
+                &self.device,
+                &self.layout,
+                &buffers.lhs,
+                &buffers.rhs,
+                &buffers.output,
+                bytes,
+            );
+            buffers.active_bytes = bytes;
         }
         self.check_device()?;
         let buffers = self.buffers.as_ref().expect("allocated batch buffers");
@@ -597,7 +613,10 @@ mod tests {
         assert_eq!(buffer_capacity(16, 15), None);
         assert_eq!(buffer_capacity(65 * 16, MAX_BUFFER_BYTES), Some(2048));
         assert_eq!(buffer_capacity(65 * 16, 1100), Some(1088));
-        assert_eq!(buffer_capacity(MAX_BUFFER_BYTES, u64::MAX), Some(MAX_BUFFER_BYTES));
+        assert_eq!(
+            buffer_capacity(MAX_BUFFER_BYTES, u64::MAX),
+            Some(MAX_BUFFER_BYTES)
+        );
         assert_eq!(buffer_capacity(MAX_BUFFER_BYTES + 16, u64::MAX), None);
     }
 
@@ -683,10 +702,19 @@ mod tests {
             gpu.add_auto(&lhs[..1], &rhs[..1], &cancel).unwrap().route,
             Route::CpuUnmeasured
         );
-        gpu.device.as_ref().unwrap().device_lost.store(true, Ordering::Relaxed);
-        assert_eq!(gpu.add_auto(&lhs, &rhs, &cancel).unwrap().route, Route::CpuUnavailable);
+        gpu.device
+            .as_ref()
+            .unwrap()
+            .device_lost
+            .store(true, Ordering::Relaxed);
+        assert_eq!(
+            gpu.add_auto(&lhs, &rhs, &cancel).unwrap().route,
+            Route::CpuUnavailable
+        );
         assert!(gpu.profiles.is_empty());
         assert!(gpu.buffer_stats().is_none());
+        gpu.release_resources();
+        assert!(gpu.adapter_info().is_none());
     }
 
     #[test]
