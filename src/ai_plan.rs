@@ -117,11 +117,7 @@ fn validate_base(project: &Project) -> Result<(), PlanError> {
         .map_err(|e| PlanError::new("unsafe_project", e))
 }
 
-fn context(
-    project: &Project,
-    instruction: &str,
-    policy: PlanPolicy,
-) -> Result<String, PlanError> {
+fn context(project: &Project, instruction: &str, policy: PlanPolicy) -> Result<String, PlanError> {
     if instruction.trim().is_empty() || instruction.len() > MAX_PROMPT_BYTES {
         return Err(PlanError::new("prompt", "empty or oversized instruction"));
     }
@@ -140,7 +136,11 @@ fn context(
                 kind: n.kind,
                 position: n.position,
                 params: &n.params,
-                inputs: n.inputs.iter().map(|(k, v)| (k.as_str(), v.to_string())).collect(),
+                inputs: n
+                    .inputs
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.to_string()))
+                    .collect(),
                 fixed: n.baked.is_some(),
                 disabled: n.off,
             })
@@ -160,6 +160,7 @@ pub struct PreparedPlan {
     baseline: Vec<u8>,
     candidate: Project,
     report: Report,
+    request: Request,
     aliases: BTreeMap<String, NodeId>,
 }
 
@@ -170,6 +171,11 @@ impl PreparedPlan {
 
     pub fn diff(&self) -> &Report {
         &self.report
+    }
+
+    /// The validated typed operation sequence, available for detailed review.
+    pub fn request(&self) -> &Request {
+        &self.request
     }
 
     /// New aliases only; native IDs of existing nodes remain unchanged.
@@ -228,7 +234,7 @@ fn prepare_inner(
     if response.len() > MAX_PLAN_BYTES {
         return Err(PlanError::new("limit", "model response exceeds byte budget"));
     }
-    let request = graph_api::parse_request(response).map_err(|e| parse_error(response, e))?;
+    let request = graph_api::parse_request(response).map_err(|_| parse_error(response))?;
     if request.edits.len() > MAX_PLAN_EDITS {
         return Err(PlanError::new("limit", "too many AI edits"));
     }
@@ -251,13 +257,14 @@ fn prepare_inner(
         baseline,
         candidate,
         report,
+        request,
         aliases,
     })
 }
 
 // Parse errors are never recovered by rewriting the response. Inspect JSON
 // solely to provide hints for an unknown kind; the typed parser remains final.
-fn parse_error(bytes: &[u8], fallback: String) -> PlanError {
+fn parse_error(bytes: &[u8]) -> PlanError {
     if let Ok(raw) = serde_json::from_slice::<Value>(bytes)
         && let Some(edits) = raw.get("edits").and_then(Value::as_array)
     {
@@ -276,7 +283,6 @@ fn parse_error(bytes: &[u8], fallback: String) -> PlanError {
     }
     // Native parser errors may echo arbitrary provider fields. Bound the error
     // and avoid reflecting model output into UI/logs.
-    let _ = fallback;
     PlanError::new("invalid_response", "expected strict versioned graph edit JSON")
 }
 
@@ -290,7 +296,7 @@ fn distance(a: &str, b: &str) -> usize {
             let saved = row[j + 1];
             row[j + 1] = (row[j] + 1)
                 .min(saved + 1)
-                .min(prev + usize::from(x != *y));
+                .min(prev + (x != *y) as usize);
             prev = saved;
         }
     }
@@ -302,7 +308,13 @@ fn suggestions<'a>(query: &str, keys: impl IntoIterator<Item = &'a str>) -> Vec<
         return Vec::new();
     }
     let query = query.to_ascii_lowercase();
-    let cutoff = if query.len() < 5 { 1 } else { 3 };
+    let cutoff = if query.len() < 3 {
+        1
+    } else if query.len() < 5 {
+        2
+    } else {
+        3
+    };
     let mut ranked: Vec<_> = keys
         .into_iter()
         .filter_map(|key| {
@@ -377,23 +389,34 @@ fn numeric(node: &Tracked, key: &str, value: Option<f64>) -> Result<(), PlanErro
         return Err(PlanError::new("parameter", "input has no numeric default"));
     }
     if p.key != key && value.is_some() {
-        return Err(PlanError::new("unknown_input", "use the canonical parameter key")
-            .with_suggestions(vec![p.key.into()]));
+        return Err(
+            PlanError::new("unknown_input", "use the canonical parameter key")
+                .with_suggestions(vec![p.key.into()]),
+        );
     }
     if node.inputs.contains_key(p.key) {
-        return Err(PlanError::new("wired_parameter", "edit upstream or disconnect the input"));
+        return Err(PlanError::new(
+            "wired_parameter",
+            "edit upstream or disconnect the input",
+        ));
     }
     if let Some(v) = value
         && (!v.is_finite() || v < p.min || v > p.max || (p.integer && v.fract() != 0.0))
     {
-        return Err(PlanError::new("parameter", "numeric value is outside its declared range"));
+        return Err(PlanError::new(
+            "parameter",
+            "numeric value is outside its declared range",
+        ));
     }
     Ok(())
 }
 
 fn require_destructive(policy: PlanPolicy) -> Result<(), PlanError> {
     if !policy.allow_destructive {
-        return Err(PlanError::new("policy", "destructive edit requires host opt-in"));
+        return Err(PlanError::new(
+            "policy",
+            "destructive edit requires host opt-in",
+        ));
     }
     Ok(())
 }
@@ -411,79 +434,118 @@ fn preflight(project: &Project, request: &Request, policy: PlanPolicy) -> Result
                 Tracked {
                     kind: n.kind,
                     fixed: n.baked.is_some(),
-                    inputs: n.inputs.iter().map(|(k, v)| {
-                        (n.kind.canonical_input_key(k).into(), v.to_string())
-                    }).collect(),
+                    inputs: n
+                        .inputs
+                        .iter()
+                        .map(|(k, v)| (n.kind.canonical_input_key(k).into(), v.to_string()))
+                        .collect(),
                 },
             )
         })
         .collect();
-    let protected: BTreeSet<_> = project.graph.nodes.iter()
+    let protected: BTreeSet<_> = project
+        .graph
+        .nodes
+        .iter()
         .filter_map(|n| n.baked.as_ref())
         .flat_map(|b| b.inputs.values().map(ToString::to_string))
         .collect();
     let mut allocated: BTreeSet<_> = nodes.keys().cloned().collect();
     for (index, edit) in request.edits.iter().enumerate() {
-        let result = match edit {
-            Edit::Add { alias, kind, .. } => {
-                if !graph_api::permitted(*kind) {
-                    Err(PlanError::new("unsupported_kind", "node is not in the safe catalog"))
-                } else if !allocated.insert(alias.clone()) {
-                    Err(PlanError::new("duplicate_alias", "node alias already used"))
-                } else {
-                    nodes.insert(alias.clone(), Tracked {
-                        kind: *kind,
-                        fixed: false,
-                        inputs: BTreeMap::new(),
-                    });
-                    Ok(())
-                }
+        check_edit(&mut nodes, &mut allocated, &protected, edit, policy)
+            .map_err(|e| e.at(index))?;
+    }
+    Ok(())
+}
+
+fn check_edit(
+    nodes: &mut BTreeMap<String, Tracked>,
+    allocated: &mut BTreeSet<String>,
+    protected: &BTreeSet<String>,
+    edit: &Edit,
+    policy: PlanPolicy,
+) -> Result<(), PlanError> {
+    match edit {
+        Edit::Add { alias, kind, .. } => {
+            if !graph_api::permitted(*kind) {
+                return Err(PlanError::new(
+                    "unsupported_kind",
+                    "node is not in the safe catalog",
+                ));
             }
-            Edit::Connect { from, to, input } => (|| {
-                let source = nodes.get(from)
-                    .ok_or_else(|| PlanError::new("unknown_node", "unknown source reference"))?
-                    .kind.spec().output;
-                let target = editable(&mut nodes, to)?;
-                let p = port(target.kind, input)?;
-                if !p.kind.accepts(source) {
-                    return Err(PlanError::new("connection_type", "incompatible port types"));
-                }
-                if target.inputs.get(p.key).is_some_and(|old| old != from) {
-                    require_destructive(policy)?;
-                }
-                target.inputs.insert(p.key.into(), from.clone());
-                Ok(())
-            })(),
-            Edit::Set { node, input, value } => (|| {
-                numeric(editable(&mut nodes, node)?, input, Some(*value))
-            })(),
-            Edit::Reset { node, input } => (|| {
-                numeric(editable(&mut nodes, node)?, input, None)
-            })(),
-            Edit::Move { node, .. } => editable(&mut nodes, node).map(|_| ()),
-            Edit::Disconnect { to, input } => (|| {
+            if !allocated.insert(alias.clone()) {
+                return Err(PlanError::new("duplicate_alias", "node alias already used"));
+            }
+            nodes.insert(
+                alias.clone(),
+                Tracked {
+                    kind: *kind,
+                    fixed: false,
+                    inputs: BTreeMap::new(),
+                },
+            );
+        }
+        Edit::Connect { from, to, input } => {
+            let source = nodes
+                .get(from)
+                .ok_or_else(|| PlanError::new("unknown_node", "unknown source reference"))?
+                .kind
+                .spec()
+                .output;
+            let target = editable(nodes, to)?;
+            let p = port(target.kind, input)?;
+            if !p.kind.accepts(source) {
+                return Err(
+                    PlanError::new("connection_type", "incompatible port types")
+                        .with_suggestions(
+                            target
+                                .kind
+                                .spec()
+                                .inputs
+                                .iter()
+                                .filter(|p| p.kind.accepts(source))
+                                .take(3)
+                                .map(|p| p.key.into())
+                                .collect(),
+                        ),
+                );
+            }
+            if target.inputs.get(p.key).is_some_and(|old| old != from) {
                 require_destructive(policy)?;
-                let target = editable(&mut nodes, to)?;
-                let p = port(target.kind, input)?;
-                if target.inputs.remove(p.key).is_none() {
-                    return Err(PlanError::new("connection", "input is not connected"));
-                }
-                Ok(())
-            })(),
-            Edit::Remove { node } => (|| {
-                require_destructive(policy)?;
-                editable(&mut nodes, node)?;
-                if protected.contains(node) {
-                    return Err(PlanError::new("fixed_node", "removal would change fixed-node history"));
-                }
-                nodes.remove(node);
-                for target in nodes.values_mut() {
-                    target.inputs.retain(|_, source| source != node);
-                }
-                Ok(())
-            })(),
-        };
-        result.map_err(|e| e.at(index))?;
+            }
+            target.inputs.insert(p.key.into(), from.clone());
+        }
+        Edit::Set { node, input, value } => {
+            numeric(editable(nodes, node)?, input, Some(*value))?;
+        }
+        Edit::Reset { node, input } => {
+            numeric(editable(nodes, node)?, input, None)?;
+        }
+        Edit::Move { node, .. } => {
+            editable(nodes, node)?;
+        }
+        Edit::Disconnect { to, input } => {
+            require_destructive(policy)?;
+            let target = editable(nodes, to)?;
+            let p = port(target.kind, input)?;
+            if target.inputs.remove(p.key).is_none() {
+                return Err(PlanError::new("connection", "input is not connected"));
+            }
+        }
+        Edit::Remove { node } => {
+            require_destructive(policy)?;
+            editable(nodes, node)?;
+            if protected.contains(node) {
+                return Err(PlanError::new(
+                    "fixed_node",
+                    "removal would change fixed-node history",
+                ));
+            }
+            nodes.remove(node);
+            for target in nodes.values_mut() {
+                target.inputs.retain(|_, source| source != node);
+            }
+        }
     }
     Ok(())
 }
