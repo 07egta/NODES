@@ -12,8 +12,14 @@ fn conditional_evaluates_only_the_selected_arm() {
     let ir = CompiledExpr::compile(source).unwrap();
     assert!(ir.instruction_count() <= MAX_EXPR_NODES);
     for (x, expected) in [(0., -0.0_f64), (-0., -0.), (2., 0.5), (-4., -0.25)] {
-        assert_eq!(ast.eval([x, 0., 0., 0.]).unwrap().to_bits(), expected.to_bits());
-        assert_eq!(ir.eval([x, 0., 0., 0.]).unwrap().to_bits(), expected.to_bits());
+        assert_eq!(
+            ast.eval([x, 0., 0., 0.]).unwrap().to_bits(),
+            expected.to_bits()
+        );
+        assert_eq!(
+            ir.eval([x, 0., 0., 0.]).unwrap().to_bits(),
+            expected.to_bits()
+        );
     }
     assert!(ir.eval([f64::NAN, 0., 0., 0.]).is_err());
 }
@@ -35,13 +41,20 @@ fn nested_branches_and_shared_registers_preserve_order_and_fresh_inputs() {
     assert_eq!(ir.eval([2., 1., 0., 0.]), Ok(8.));
     assert_eq!(ir.eval([3., 1., 0., 0.]), Ok(18.));
     assert!(ir.eval([2., 0., 0., 0.]).unwrap_err().contains("平方根"));
-    assert!(ir.eval([0., 1., 0., 0.]).unwrap_err().contains("ゼロで割っています"));
+    assert!(
+        ir.eval([0., 1., 0., 0.])
+            .unwrap_err()
+            .contains("ゼロで割っています")
+    );
     assert_eq!(ir.eval([2., 1., 0., 0.]), Ok(8.));
     // Errors in the condition win even if an arm would also fail.
     let invalid = "if(1/0,sqrt(-1),ln(0))";
     let error = parse(invalid).unwrap().eval([0.; 4]).unwrap_err();
     assert!(error.contains("ゼロで割っています"));
-    assert_eq!(CompiledExpr::compile(invalid).unwrap().eval([0.; 4]), Err(error));
+    assert_eq!(
+        CompiledExpr::compile(invalid).unwrap().eval([0.; 4]),
+        Err(error)
+    );
 }
 
 #[test]
@@ -57,7 +70,10 @@ fn comparisons_and_nested_parser_limits_are_checked() {
         ("if(0,1/0,6)", 6.),
     ] {
         assert_eq!(parse(source).unwrap().eval([0.; 4]), Ok(expected));
-        assert_eq!(CompiledExpr::compile(source).unwrap().eval([0.; 4]), Ok(expected));
+        assert_eq!(
+            CompiledExpr::compile(source).unwrap().eval([0.; 4]),
+            Ok(expected)
+        );
     }
     for invalid in ["if(1,2)", "if(1,2,3,4)", "lt(1)", "if(0,unknown,1)"] {
         assert!(parse(invalid).is_err());
@@ -106,13 +122,20 @@ fn native_example_generates_expected_sequence_points_and_convergence() {
     let mut evaluator = Evaluator::default();
     let expected = vec![0., 10., 20., 30., 35., 40., 45.];
     let history = output(&mut evaluator, &graph, 0);
+    assert_eq!(history.branches.len(), 1);
     assert_eq!(
-        history.branches,
-        [(vec![0], expected.iter().copied().map(Value::Number).collect())].into()
+        history.branches.get(&vec![0]).unwrap(),
+        &expected.iter().copied().map(Value::Number).collect::<Vec<_>>()
     );
     assert_eq!(x_coordinates(&output(&mut evaluator, &graph, 1)), expected);
-    assert_eq!(output(&mut evaluator, &graph, 2), Tree::single(Value::Number(3.)));
-    assert_eq!(output(&mut evaluator, &graph, 3), Tree::single(Value::Number(0.)));
+    assert_eq!(
+        output(&mut evaluator, &graph, 2),
+        Tree::single(Value::Number(3.))
+    );
+    assert_eq!(
+        output(&mut evaluator, &graph, 3),
+        Tree::single(Value::Number(0.))
+    );
 }
 
 #[test]
@@ -131,5 +154,8 @@ fn nested_reusable_clusters_recompute_after_conditional_edit_and_reload() {
 
     let bytes = serde_json::to_vec(&Project::new("Conditional points", graph)).unwrap();
     let loaded = persistence::decode_project(&bytes).unwrap();
-    assert_eq!(x_coordinates(&output(&mut Evaluator::default(), &loaded.graph, outer)), changed);
+    assert_eq!(
+        x_coordinates(&output(&mut Evaluator::default(), &loaded.graph, outer)),
+        changed
+    );
 }
