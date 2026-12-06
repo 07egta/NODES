@@ -157,7 +157,19 @@ pub enum SnapGeometry {
     /// not tessellation vertices along a sampled curve.
     Segment { a: Point3, b: Point3, endpoints: bool, midpoint: bool },
     Triangle([Point3; 3]),
+    /// A rendering approximation, not a topological CAD edge or exact face.
+    PreviewTriangle([Point3; 3]),
+    /// A display chord of a nonlinear exact curve; near hint only.
+    PreviewSegment { a: Point3, b: Point3 },
     Circle { center: Point3, normal: Point3, radius: f64 },
+    /// A certified subset of an analytic circle. Sweep is signed radians.
+    CircularArc {
+        center: Point3,
+        normal: Point3,
+        radius: f64,
+        start_direction: Point3,
+        sweep: f64,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -173,6 +185,8 @@ pub struct SnapHit {
     pub position: Point3,
     pub screen: Point2,
     pub distance: f64,
+    /// True for tessellated CAD surfaces and display-only curve chords.
+    pub approximate: bool,
     depth: f64,
     mesh: bool,
 }
@@ -182,6 +196,7 @@ impl SnapHit {
         (self.distance + self.kind.bias())
             .total_cmp(&(other.distance + other.kind.bias()))
             .then_with(|| self.kind.cmp(&other.kind))
+            .then_with(|| self.approximate.cmp(&other.approximate))
             .then_with(|| other.depth.total_cmp(&self.depth))
             .then_with(|| self.owner.cmp(&other.owner))
             .then_with(|| {
@@ -253,13 +268,16 @@ impl SnapGeometry {
     fn bounds(self) -> Option<Aabb> {
         match self {
             Self::Point { position, .. } => Aabb::from_points(&[position]),
-            Self::Segment { a, b, .. } => Aabb::from_points(&[a, b]),
-            Self::Triangle(p) => Aabb::from_points(&p),
-            Self::Circle { center, normal, radius } => {
-                if !finite(normal) || unit(normal).is_none() || !radius.is_finite() || radius <= 0.0 {
-                    return None;
-                }
-                Aabb::from_points(&[sub(center, [radius; 3]), add(center, [radius; 3])])
+            Self::Segment { a, b, .. } | Self::PreviewSegment { a, b } => {
+                Aabb::from_points(&[a, b])
+            }
+            Self::Triangle(p) | Self::PreviewTriangle(p) => Aabb::from_points(&p),
+            circle => {
+                let c = Circle::from_geometry(circle)?;
+                Aabb::from_points(&[
+                    sub(c.center, [c.radius; 3]),
+                    add(c.center, [c.radius; 3]),
+                ])
             }
         }
     }
@@ -395,20 +413,19 @@ impl SnapIndex {
                         candidates.push(SnapKind::Face, owner, point, true);
                     }
                 }
-                SnapGeometry::Circle { center, normal, radius } => {
-                    candidates.push(SnapKind::Center, owner, center, false);
-                    if let Some(reference) = reference {
-                        for p in circle_tangents(center, normal, radius, reference, settings.tolerance).into_iter().flatten() {
-                            candidates.push(SnapKind::Tangent, owner, p, false);
-                        }
-                        if let Some(n) = unit(normal) {
-                            let q = sub(reference, center);
-                            if let Some(radial) = unit(sub(q, mul(n, dot(q, n)))) {
-                                for sign in [-1.0, 1.0] {
-                                    candidates.push(SnapKind::Perpendicular, owner, add(center, mul(radial, sign * radius)), false);
-                                }
-                            }
-                        }
+                SnapGeometry::PreviewTriangle(p) => {
+                    if let Some(point) = triangle_hit(view, cursor, p) {
+                        candidates.push_approx(SnapKind::Face, owner, point, true);
+                    }
+                }
+                SnapGeometry::PreviewSegment { a, b } => {
+                    if let Some((point, _)) = segment_near(view, cursor, a, b) {
+                        candidates.push_approx(SnapKind::Near, owner, point, false);
+                    }
+                }
+                circle => {
+                    if let Some(c) = Circle::from_geometry(circle) {
+                        candidates.circle(c, owner, reference);
                     }
                 }
             }
@@ -463,10 +480,10 @@ impl SnapIndex {
         // Keep pointer latency bounded in pathological overlapping scenes.
         // If the first 64 candidates are all hidden, fail closed rather than
         // snapping through a visible face. Standalone points/curves are overlays.
-        candidates.hits.dedup_by(|a, b| a.kind == b.kind && a.owner == b.owner && a.position == b.position && a.mesh == b.mesh);
+        candidates.hits.dedup_by(|a, b| a.kind == b.kind && a.owner == b.owner && a.position == b.position && a.mesh == b.mesh && a.approximate == b.approximate);
         candidates.hits.into_iter().take(64).find(|hit| {
             !hit.mesh || !local.iter().any(|p| {
-                if let SnapGeometry::Triangle(tri) = p.geometry {
+                if let SnapGeometry::Triangle(tri) | SnapGeometry::PreviewTriangle(tri) = p.geometry {
                     triangle_hit(view, hit.screen, tri).and_then(|p| view.projected(p))
                         .is_some_and(|p| p.depth > hit.depth + settings.tolerance)
                 } else {
@@ -487,15 +504,154 @@ struct Candidates<'a> {
 
 impl Candidates<'_> {
     fn push(&mut self, kind: SnapKind, owner: Option<u64>, position: Point3, mesh: bool) {
+        self.push_quality(kind, owner, position, mesh, false);
+    }
+
+    fn push_approx(&mut self, kind: SnapKind, owner: Option<u64>, position: Point3, mesh: bool) {
+        self.push_quality(kind, owner, position, mesh, true);
+    }
+
+    fn push_quality(
+        &mut self,
+        kind: SnapKind,
+        owner: Option<u64>,
+        position: Point3,
+        mesh: bool,
+        approximate: bool,
+    ) {
         if !self.settings.mode(kind) {
             return;
         }
         if let Some(p) = self.view.projected(position) {
             let distance = distance2(self.cursor, p.screen);
             if distance <= self.aperture {
-                self.hits.push(SnapHit { kind, owner, position, screen: p.screen, distance, depth: p.depth, mesh });
+                self.hits.push(SnapHit {
+                    kind, owner, position, screen: p.screen, distance, approximate,
+                    depth: p.depth, mesh,
+                });
             }
         }
+    }
+
+    fn circle(&mut self, c: Circle, owner: Option<u64>, reference: Option<Point3>) {
+        self.push(SnapKind::Center, owner, c.center, false);
+        if c.sweep.abs() < std::f64::consts::TAU - 1e-10 {
+            self.push(SnapKind::Endpoint, owner, c.point(0.0), false);
+            self.push(SnapKind::Endpoint, owner, c.point(1.0), false);
+            self.push(SnapKind::Midpoint, owner, c.point(0.5), false);
+        }
+        if self.settings.mode(SnapKind::Near)
+            && let Some(p) = c.near(self.view, self.cursor)
+        {
+            self.push(SnapKind::Near, owner, p, false);
+        }
+        if let Some(reference) = reference {
+            for p in circle_tangents(c.center, c.normal, c.radius, reference, self.settings.tolerance)
+                .into_iter().flatten()
+                .filter(|p| c.contains(*p))
+            {
+                self.push(SnapKind::Tangent, owner, p, false);
+            }
+            let q = sub(reference, c.center);
+            if let Some(radial) = unit(sub(q, mul(c.normal, dot(q, c.normal)))) {
+                for sign in [-1.0, 1.0] {
+                    let p = add(c.center, mul(radial, sign * c.radius));
+                    if c.contains(p) {
+                        self.push(SnapKind::Perpendicular, owner, p, false);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Validated orthonormal representation used only inside the snap engine.
+#[derive(Clone, Copy)]
+struct Circle {
+    center: Point3,
+    normal: Point3,
+    radius: f64,
+    start: Point3,
+    sweep: f64,
+}
+
+impl Circle {
+    fn from_geometry(g: SnapGeometry) -> Option<Self> {
+        let (center, normal, radius, start, sweep) = match g {
+            SnapGeometry::Circle { center, normal, radius } => {
+                let normal = unit(normal)?;
+                let helper = if normal[0].abs() < 0.9 { [1., 0., 0.] } else { [0., 1., 0.] };
+                let start = unit(sub(helper, mul(normal, dot(helper, normal))))?;
+                (center, normal, radius, start, std::f64::consts::TAU)
+            }
+            SnapGeometry::CircularArc { center, normal, radius, start_direction, sweep } => {
+                (center, unit(normal)?, radius, unit(start_direction)?, sweep)
+            }
+            _ => return None,
+        };
+        if !finite(center) || !radius.is_finite() || radius <= 0.0
+            || !sweep.is_finite() || sweep.abs() <= 0.0
+            || sweep.abs() > std::f64::consts::TAU
+            || dot(normal, start).abs() > 1e-9
+        {
+            return None;
+        }
+        let start = unit(sub(start, mul(normal, dot(normal, start))))?;
+        Some(Self { center, normal, radius, start, sweep })
+    }
+
+    fn point(self, t: f64) -> Point3 {
+        let (sin, cos) = (self.sweep * t).sin_cos();
+        add(self.center, mul(add(mul(self.start, cos), mul(cross(self.normal, self.start), sin)), self.radius))
+    }
+
+    fn contains(self, point: Point3) -> bool {
+        use std::f64::consts::TAU;
+        if self.sweep.abs() >= TAU - 1e-10 {
+            return true;
+        }
+        let Some(r) = unit(sub(point, self.center)) else { return false; };
+        let angle = dot(self.normal, cross(self.start, r)).atan2(dot(self.start, r));
+        let angle = (angle * self.sweep.signum()).rem_euclid(TAU);
+        angle <= self.sweep.abs() + 1e-10 || TAU - angle <= 1e-10
+    }
+
+    fn near(self, view: SnapView, cursor: Point2) -> Option<Point3> {
+        // Minimize projected distance, not the distance to a display chord.
+        // Multiple local minima in perspective are independently refined.
+        const N: usize = 32;
+        let distance = |t| view.project(self.point(t))
+            .map_or(f64::INFINITY, |p| distance2(p, cursor));
+        let ds: [f64; N + 1] = std::array::from_fn(|i| distance(i as f64 / N as f64));
+        let mut best = (f64::INFINITY, 0.0);
+        for (i, &d) in ds.iter().enumerate() {
+            let t = i as f64 / N as f64;
+            if d < best.0 {
+                best = (d, t);
+            }
+            let left = i.saturating_sub(1);
+            let right = (i + 1).min(N);
+            if !d.is_finite() || d > ds[left] || d > ds[right] || (d == ds[left] && d == ds[right]) {
+                continue;
+            }
+            let mut a = left as f64 / N as f64;
+            let mut b = right as f64 / N as f64;
+            for _ in 0..32 {
+                let x = a + (b - a) / 3.0;
+                let y = b - (b - a) / 3.0;
+                if distance(x) < distance(y) {
+                    b = y;
+                } else {
+                    a = x;
+                }
+            }
+            let t = (a + b) * 0.5;
+            let d = distance(t);
+            if d < best.0 {
+                best = (d, t);
+            }
+        }
+        best.0.is_finite().then(|| self.point(best.1))
     }
 }
 
