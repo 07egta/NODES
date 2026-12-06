@@ -12,6 +12,7 @@ const A: InputSpec = g("a", "始点 A", DataType::Point);
 const B: InputSpec = g("b", "終点 B", DataType::Point);
 const D: InputSpec = g("direction", "方向 (XYZ)", DataType::Point);
 const T: InputSpec = n("t", "パラメータ (0–1)", 0.5, 0., 1., 0.01);
+const T_NATIVE: InputSpec = n("t", "t (正規化/元の区間)", 0.5, -1e9, 1e9, 0.01);
 const NATIVE: InputSpec = i("native_domain", "元の区間 t (0:正規化 1:元)", 0., 0., 1.);
 const FRAME_MODE: InputSpec = i("frame_mode", "軸 (0:局所 1:Frenet)", 0., 0., 1.);
 const DEG: InputSpec = i("degree", "次数", 3., 1., 12.);
@@ -219,7 +220,7 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
             "evaluate curve point on curve",
             "通常は正規化 t=0〜1 の点。元の区間を1にすると、数値入力 t を元の向き付き区間で解釈します。弧長の割合ではありません。",
             Point,
-            [C, T, NATIVE]
+            [C, T_NATIVE, NATIVE]
         ),
         CurveEvaluateLength => spec!(
             "弧長で評価",
@@ -262,26 +263,26 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
             "curve tangent",
             "指定 t の単位接線をXYZで返します。元の区間モードでは元のパラメータ t を数値入力します。",
             Point,
-            [C, T, NATIVE]
+            [C, T_NATIVE, NATIVE]
         ),
         CurveCurvature => spec!(
             "曲率",
             "curve curvature",
             "解析導関数から曲率の大きさを求めます。角は片側微分。元の区間モードでは元のパラメータ t を数値入力します。",
             Number,
-            [C, T, NATIVE]
+            [C, T_NATIVE, NATIVE]
         ),
         CurveTorsion => spec!(
             "ねじれ",
             "curve torsion frenet ねじれ 捩れ",
             "曲線のねじれ T を解析的な3階導関数から求めます。滑らかな平面曲線は0。曲率0や非連続な内部ノットはエラー。元の区間モードでは元の t を使います。点 P は曲線を評価ノードで取得します。",
             Number,
-            [C, T, NATIVE]
+            [C, T_NATIVE, NATIVE]
         ),
         CurveDomain => spec!(
             "曲線の元の区間",
             "curve domain",
-            "基底の向き付きパラメータ区間の2端を返す。評価ノードの入力は正規化0〜1。",
+            "基底の向き付きパラメータ区間の2端を返す。評価ノードは正規化0〜1または元の区間を選択できます。",
             Number,
             [C]
         ),
@@ -383,14 +384,14 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
             "perpendicular frame x frenet normal curvature frame",
             "モード0は従来の局所単位X軸、1は解析微分によるFrenet法線 N。曲率方向が不定の点は1でエラー。元の区間も選択可。平面型やゼロねじれ輸送ではありません。",
             Point,
-            [C, T, FRAME_MODE, NATIVE]
+            [C, T_NATIVE, FRAME_MODE, NATIVE]
         ),
         CurveFrameY => spec!(
             "垂直断面 Y 軸",
             "perpendicular frame y frenet binormal curvature frame",
             "モード0は従来の局所単位Y軸、1はFrenet従法線 B。曲率方向が不定の点は1でエラー。元の区間も選択可。Planeの同時出力ではありません。",
             Point,
-            [C, T, FRAME_MODE, NATIVE]
+            [C, T_NATIVE, FRAME_MODE, NATIVE]
         ),
         CurveLineLine => spec!(
             "線分・線分交点",

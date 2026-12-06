@@ -2,11 +2,12 @@
 //! Independent geometric expectations; this is not a Rhino executable oracle.
 use nodes::curve_geometry::{self as cg, CurveGeometry, NurbsCurve};
 use nodes::engine::Evaluator;
-use nodes::model::{Curve, Graph, NodeKind as K, Value};
+use nodes::model::{Curve, Graph, NodeKind as K, Tree, Value};
 use nodes::persistence::{Project, decode_project};
 use nodes::surface_kernel::{ExactSurface, NurbsSurface, PlaneSurface, Surface, SurfaceValue};
 use nodes::{curve_nodes, gh_curve_surface, surface_nodes};
 use std::{
+    collections::BTreeMap,
     f64::consts::{FRAC_1_SQRT_2, PI, TAU},
     sync::Arc,
 };
@@ -460,4 +461,60 @@ fn rational_surface_isotrim_preserves_degree_weights_and_geometry() {
             );
         }
     }
+}
+
+#[test]
+fn native_parameters_pass_graph_validation_and_keep_tree_branches() {
+    let mut graph = Graph::default();
+    let curves = graph.add(K::CurveArc, [0.; 2]).unwrap();
+    let t = graph.add(K::Number, [0.; 2]).unwrap();
+    let eval = graph.add(K::CurveTangent, [0.; 2]).unwrap();
+    graph
+        .bake_node(
+            curves,
+            &Tree {
+                branches: BTreeMap::from([
+                    (vec![0], vec![cv(quarter()), cv(quarter().reversed())]),
+                    (vec![2], vec![cv(quarter())]),
+                    (vec![3], vec![]),
+                ]),
+            },
+        )
+        .unwrap();
+    graph
+        .bake_node(
+            t,
+            &Tree {
+                branches: BTreeMap::from([
+                    (vec![0], vec![n(4.), n(4.)]),
+                    (vec![2], vec![n(4.)]),
+                    (vec![3], vec![]),
+                ]),
+            },
+        )
+        .unwrap();
+    graph.connect(curves, eval, "curve").unwrap();
+    graph.connect(t, eval, "t").unwrap();
+    graph
+        .node_mut(eval)
+        .unwrap()
+        .params
+        .insert("native_domain".into(), 1.);
+    let result = Evaluator::default().evaluate(&graph, &|| false);
+    let branches = &result.outputs[&eval].as_ref().unwrap().branches;
+    assert_eq!(branches[&vec![0]].len(), 2);
+    near(
+        p(&branches[&vec![0]][0]),
+        [-FRAC_1_SQRT_2, FRAC_1_SQRT_2, 0.],
+    );
+    near(
+        p(&branches[&vec![0]][1]),
+        [FRAC_1_SQRT_2, -FRAC_1_SQRT_2, 0.],
+    );
+    assert_eq!(branches[&vec![2]].len(), 1);
+    near(
+        p(&branches[&vec![2]][0]),
+        [-FRAC_1_SQRT_2, FRAC_1_SQRT_2, 0.],
+    );
+    assert!(branches[&vec![3]].is_empty());
 }
