@@ -2006,9 +2006,10 @@ fn planar_shell(shell: &mt::Shell, size: f64) -> Result<PlanarShellExport> {
                             let (t0, t1) = curve.range_tuple();
                             spline_endpoints_match(from_p3(curve.subs(t0)), from_p3(curve.subs(t1)), from, to, tol)
                                 && straight_control_hull(
-                                    curve.control_points().iter().map(|p| {
-                                        (p.w.is_finite() && p.w > 0.0).then(|| Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w))
-                                    }),
+                                    curve
+                                        .control_points()
+                                        .iter()
+                                        .map(|p| (p.w.is_finite() && p.w > 0.0).then(|| Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w))),
                                     from,
                                     direction,
                                     length,

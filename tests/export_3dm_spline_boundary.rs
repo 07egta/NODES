@@ -54,7 +54,8 @@ fn refuses_curvature_between_old_sampling_parameters() {
 #[test]
 fn a_certified_straight_cubic_boundary_still_round_trips() {
     let (brep, _) = sheet_with_cubic_boundary(0.0);
-    let (bytes, summary) = encode_scene(&[], &[brep]).expect("straight cubic may be kept as a line");
+    let (bytes, summary) =
+        encode_scene(&[], &[brep]).expect("straight cubic may be kept as a line");
     assert_eq!(summary.breps_written, 1);
     assert_eq!(summary.meshes_written, 0);
     assert!(summary.warnings.is_empty());
