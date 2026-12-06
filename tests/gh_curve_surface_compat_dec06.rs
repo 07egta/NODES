@@ -4,7 +4,7 @@ use nodes::curve_geometry::{self as cg, CurveGeometry, NurbsCurve};
 use nodes::engine::Evaluator;
 use nodes::model::{Curve, Graph, NodeKind as K, Value};
 use nodes::persistence::{Project, decode_project};
-use nodes::surface_kernel::{PlaneSurface, Surface, SurfaceValue};
+use nodes::surface_kernel::{ExactSurface, NurbsSurface, PlaneSurface, Surface, SurfaceValue};
 use nodes::{curve_nodes, gh_curve_surface, surface_nodes};
 use std::{
     f64::consts::{FRAC_1_SQRT_2, PI, TAU},
@@ -382,4 +382,81 @@ fn saved_graph_without_new_flag_uses_old_absolute_length() {
         .params
         .insert("normalized".into(), 1.);
     near(output(&restored.graph), circle_point(PI / 4.));
+}
+
+#[test]
+fn rational_surface_isotrim_preserves_degree_weights_and_geometry() {
+    let mut points = Vec::new();
+    let mut weights = Vec::new();
+    for u in 0..4 {
+        for v in 0..3 {
+            points.push([u as f64 * 2., v as f64 * 3., (u * v) as f64 * 0.4]);
+            weights.push(1. + (u + 2 * v) as f64 * 0.15);
+        }
+    }
+    let base = Surface::nurbs(
+        NurbsSurface::new(
+            4,
+            3,
+            2,
+            2,
+            vec![2., 2., 2., 3., 6., 6., 6.],
+            vec![-2., -2., -2., 2., 2., 2.],
+            points,
+            weights,
+        )
+        .unwrap(),
+    );
+    let s = sv(base.clone());
+    for (u0, u1, v0, v1) in [
+        (0.1, 0.8, 0.2, 0.9),
+        (0.25, 1., 0., 0.5),
+        (0., 0.25, 0., 1.),
+        (0.3, 0.7, 0.3, 0.7),
+    ] {
+        for samples in [2., 8.] {
+            let cropped = gh(
+                K::SurfaceIsotrim,
+                &[s.clone(), n(u0), n(u1), n(v0), n(v1), n(samples)],
+            )
+            .unwrap();
+            let Value::Surface(part) = &cropped[0] else {
+                panic!("expected surface");
+            };
+            let ExactSurface::Nurbs { pu, pv, weights, .. } =
+                part.geometry().exact_form().unwrap()
+            else {
+                panic!("expected rational NURBS");
+            };
+            assert_eq!((pu, pv), (2, 2));
+            assert!(weights.iter().any(|w| *w != 1.));
+            for i in 0..=10 {
+                for j in 0..=10 {
+                    let (u, v) = (i as f64 / 10., j as f64 / 10.);
+                    near(
+                        part.geometry().evaluate(u, v).unwrap().point,
+                        base.evaluate(u0 + (u1 - u0) * u, v0 + (v1 - v0) * v)
+                            .unwrap()
+                            .point,
+                    );
+                }
+            }
+        }
+    }
+    let tiles = gh(K::SurfaceTiles, &[s, n(2.), n(3.), n(2.)]).unwrap();
+    assert_eq!(tiles.len(), 6);
+    for (k, tile) in tiles.iter().enumerate() {
+        let Value::Surface(part) = tile else {
+            panic!("expected surface");
+        };
+        let (i, j) = (k / 3, k % 3);
+        for (u, v) in [(0., 0.), (0.5, 0.5), (1., 1.)] {
+            near(
+                part.geometry().evaluate(u, v).unwrap().point,
+                base.evaluate((i as f64 + u) / 2., (j as f64 + v) / 3.)
+                    .unwrap()
+                    .point,
+            );
+        }
+    }
 }
