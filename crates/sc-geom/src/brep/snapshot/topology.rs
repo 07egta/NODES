@@ -277,6 +277,184 @@ impl BrepSnapshot {
     }
 }
 
+impl BrepSnapshot {
+    /// Remove one redundant short axis-aligned straight segment by joining it
+    /// to its straight neighbor. Both segments must lie exactly on the same
+    /// axis line, be monotone through a valence-two vertex, and be traversed
+    /// consecutively in two distinct faces of a closed oriented manifold.
+    /// The explicit tolerance only selects a short segment; it never snaps
+    /// vertices or changes the union of the two line loci.
+    ///
+    /// Reject unsupported curved, angled, seam, branch and ambiguous cases.
+    /// One transactional edit per call; the original remains unchanged.
+    /// Replacement changes shell-local edge/vertex IDs, as documented for
+    /// snapshots. This is not a general geometric healing certificate.
+    pub fn with_merged_short_axis_aligned_edge(&self, id: ShellId, short: EdgeId, tolerance: f64) -> Result<Self, Invalid> {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return Err(Invalid("invalid short edge tolerance"));
+        }
+        let indexed = self.shell(id).ok_or(Invalid("shell reference"))?;
+        if !indexed.audit_topology().is_closed_oriented_manifold() {
+            return Err(Invalid("short edge merge requires a closed oriented manifold"));
+        }
+        let data = indexed.data();
+        let edge = indexed.edge(short).ok_or(Invalid("edge reference"))?;
+        if !exact_line(data, edge) {
+            return Err(Invalid("short edge is not an exact straight carrier"));
+        }
+        let [a, b] = edge.vertices;
+        if distance(data.vertices[a as usize], data.vertices[b as usize]) > tolerance {
+            return Err(Invalid("edge exceeds short edge tolerance"));
+        }
+        for v in [a, b] {
+            if let Some((other, ends)) = merge_neighbor(indexed, short, v)
+                && let Some(repaired) = merge_records(data, short, other, v, ends)
+            {
+                let next = self.with_replaced_shell(id, repaired)?;
+                if !next.shell(id).ok_or(Invalid("shell reference"))?.audit_topology().is_closed_oriented_manifold() {
+                    return Err(Invalid("short edge merge failed postcondition"));
+                }
+                return Ok(next);
+            }
+        }
+        Err(Invalid("no safe collinear valence-two short edge merge"))
+    }
+}
+
+fn exact_line(shell: &crate::brep::Shell, edge: &crate::brep::Edge) -> bool {
+    let [a, b] = edge.vertices;
+    matches!(&edge.curve, Curve::Line { start, end } if a != b && *start == shell.vertices[a as usize] && *end == shell.vertices[b as usize])
+}
+
+fn other_endpoint(vertices: [u32; 2], v: u32) -> Option<u32> {
+    match vertices {
+        [a, b] if a == v && b != v => Some(b),
+        [a, b] if b == v && a != v => Some(a),
+        _ => None,
+    }
+}
+
+fn merge_neighbor(indexed: &IndexedShell, short: EdgeId, v: u32) -> Option<(EdgeId, [u32; 2])> {
+    let [a, b] = indexed.incident_edges(VertexId::new(v))? else { return None };
+    let other = if *a == short { *b } else if *b == short { *a } else { return None };
+    let data = indexed.data();
+    let small = indexed.edge(short)?;
+    let neighbor = indexed.edge(other)?;
+    if !exact_line(data, neighbor) {
+        return None;
+    }
+    // Do not remove a periodic seam or an edge bounding just one face twice.
+    for id in [short, other] {
+        let [a, b] = indexed.edge_uses(id)? else { return None };
+        if a.loop_id.face == b.loop_id.face {
+            return None;
+        }
+    }
+    let a = other_endpoint(small.vertices, v)?;
+    let b = other_endpoint(neighbor.vertices, v)?;
+    if a == b {
+        return None;
+    }
+    let (pa, pm, pb) = (data.vertices[a as usize], data.vertices[v as usize], data.vertices[b as usize]);
+    let axis = (0..3).find(|&i| pa[i] != pm[i])?;
+    if (0..3).any(|i| i != axis && (pa[i] != pm[i] || pm[i] != pb[i])) {
+        return None;
+    }
+    if !((pa[axis] < pm[axis] && pm[axis] < pb[axis]) || (pb[axis] < pm[axis] && pm[axis] < pa[axis])) {
+        return None;
+    }
+    // Keep the short edge's stored direction when replacing its inner endpoint.
+    let ends = if small.vertices[0] == v { [b, a] } else { [a, b] };
+    Some((other, ends))
+}
+
+fn directed_vertices(shell: &crate::brep::Shell, use_: &crate::brep::EdgeUse) -> [u32; 2] {
+    let [a, b] = shell.edges[use_.edge as usize].vertices;
+    if use_.forward { [a, b] } else { [b, a] }
+}
+
+fn merge_records(shell: &crate::brep::Shell, short: EdgeId, other: EdgeId, vertex: u32, ends: [u32; 2]) -> Option<crate::brep::Shell> {
+    let (short, other) = (short.index(), other.index());
+    let mut next = shell.clone();
+    let mut changed_wires = 0;
+    for face in &mut next.faces {
+        for wire in &mut face.loops {
+            let s = wire.iter().position(|u| u.edge == short);
+            let o = wire.iter().position(|u| u.edge == other);
+            let (s, o) = match (s, o) {
+                (None, None) => continue,
+                (Some(s), Some(o)) => (s, o),
+                _ => return None,
+            };
+            let n = wire.len();
+            // Only ordinary loops with one use of each segment. Leave loops
+            // with fewer than three remaining edges to a geometry-aware healer.
+            if n < 4 || wire.iter().filter(|u| u.edge == short || u.edge == other).count() != 2 {
+                return None;
+            }
+            let i = if (s + 1) % n == o {
+                s
+            } else if (o + 1) % n == s {
+                o
+            } else {
+                return None;
+            };
+            let j = (i + 1) % n;
+            let [start, m] = directed_vertices(shell, &wire[i]);
+            let [m2, end] = directed_vertices(shell, &wire[j]);
+            if m != vertex || m2 != vertex {
+                return None;
+            }
+            let forward = if [start, end] == ends {
+                true
+            } else if [end, start] == ends {
+                false
+            } else {
+                return None;
+            };
+            let merged = crate::brep::EdgeUse { edge: short, forward };
+            if j == 0 {
+                // The pair crosses the arbitrary cyclic origin of the wire.
+                wire[0] = merged;
+                wire.pop();
+            } else {
+                wire[i] = merged;
+                wire.remove(j);
+            }
+            changed_wires += 1;
+        }
+    }
+    if changed_wires != 2 {
+        return None;
+    }
+
+    next.edges[short as usize] = crate::brep::Edge {
+        vertices: ends,
+        curve: Curve::Line { start: shell.vertices[ends[0] as usize], end: shell.vertices[ends[1] as usize] },
+    };
+    next.edges.remove(other as usize);
+    next.vertices.remove(vertex as usize);
+    for edge in &mut next.edges {
+        for v in &mut edge.vertices {
+            if *v == vertex {
+                return None;
+            }
+            if *v > vertex {
+                *v -= 1;
+            }
+        }
+    }
+    for use_ in next.faces.iter_mut().flat_map(|f| f.loops.iter_mut().flatten()) {
+        if use_.edge == other {
+            return None;
+        }
+        if use_.edge > other {
+            use_.edge -= 1;
+        }
+    }
+    Some(next)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,6 +704,84 @@ mod tests {
         for invalid in [-1., f64::NAN, f64::INFINITY] {
             assert!(sh.audit_line_edges(invalid).is_err());
         }
+        Ok(())
+    }
+
+    // Split tetra edge 0 at an exact point on its axis, preserving both
+    // oriented boundary uses and making the first segment short.
+    fn split_axis_edge(x: f64) -> Shell {
+        let mut sh = tetra(1., [0.; 3]);
+        let p = [x, 0., 0.];
+        sh.vertices.push(p);
+        sh.edges[0] = Edge { vertices: [0, 4], curve: Curve::Line { start: sh.vertices[0], end: p } };
+        sh.edges.push(Edge { vertices: [4, 1], curve: Curve::Line { start: p, end: sh.vertices[1] } });
+        for wire in sh.faces.iter_mut().flat_map(|f| f.loops.iter_mut()) {
+            if let Some(i) = wire.iter().position(|u| u.edge == 0) {
+                let second = EdgeUse { edge: 6, forward: wire[i].forward };
+                let j = if second.forward { i + 1 } else { i };
+                wire.insert(j, second);
+            }
+        }
+        sh
+    }
+
+    #[test]
+    fn merge_short_axis_edge_restores_exact_tetra_and_preserves_original() -> Result<(), Invalid> {
+        let original = tetra(1., [0.; 3]);
+        for x in [1e-12, 1e-6, 0.125] {
+            let split = split_axis_edge(x);
+            let s = snapshot(split.clone())?;
+            assert!(indexed(&s)?.audit_topology().is_closed_oriented_manifold());
+            assert!(s.with_merged_short_axis_aligned_edge(S, EdgeId::new(0), x / 2.).is_err());
+            let fixed = s.with_merged_short_axis_aligned_edge(S, EdgeId::new(0), x)?;
+            assert_eq!(indexed(&fixed)?.data(), &original);
+            assert_eq!(indexed(&s)?.data(), &split);
+            assert!(indexed(&fixed)?.audit_topology().is_closed_oriented_manifold());
+            assert_eq!(indexed(&fixed)?.audit_line_edges(0.)?.max_endpoint_gap, 0.);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn merge_crosses_wire_origin_but_never_moves_a_corner() -> Result<(), Invalid> {
+        let mut split = split_axis_edge(1e-6);
+        // Rotate an affected wire so the two segments straddle the cyclic
+        // origin. Its locus must still be restored.
+        let wire = &mut split.faces[0].loops[0];
+        let i = wire.iter().position(|u| u.edge == 0).ok_or(Invalid("missing split edge"))?;
+        wire.rotate_left(i);
+        let s = snapshot(split)?;
+        let fixed = s.with_merged_short_axis_aligned_edge(S, EdgeId::new(0), 1e-6)?;
+        let sh = indexed(&fixed)?;
+        assert!(sh.audit_topology().is_closed_oriented_manifold());
+        assert_eq!((sh.data().vertices.len(), sh.data().edges.len(), sh.data().faces.len()), (4, 6, 4));
+        assert_eq!(sh.audit_line_edges(0.)?.max_endpoint_gap, 0.);
+        assert!(fixed.with_merged_short_axis_aligned_edge(S, EdgeId::new(0), 2.).is_err());
+        assert!(s.with_merged_short_axis_aligned_edge(S, EdgeId::new(0), f64::NAN).is_err());
+
+        let periodic = snapshot(torus())?;
+        assert!(periodic.with_merged_short_axis_aligned_edge(S, EdgeId::new(0), 100.).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn merge_rejects_noncollinear_or_inexact_carriers() -> Result<(), Invalid> {
+        let mut kink = split_axis_edge(1e-6);
+        kink.vertices[4][1] = 1e-6;
+        if let Curve::Line { end, .. } = &mut kink.edges[0].curve {
+            end[1] = 1e-6;
+        }
+        if let Curve::Line { start, .. } = &mut kink.edges[6].curve {
+            start[1] = 1e-6;
+        }
+        let s = snapshot(kink)?;
+        assert!(s.with_merged_short_axis_aligned_edge(S, EdgeId::new(0), 2e-6).is_err());
+        let mut gap = split_axis_edge(1e-6);
+        if let Curve::Line { end, .. } = &mut gap.edges[0].curve {
+            end[0] += 1e-12;
+        }
+        let s = snapshot(gap)?;
+        assert!(s.with_merged_short_axis_aligned_edge(S, EdgeId::new(0), 2e-6).is_err());
         Ok(())
     }
 
