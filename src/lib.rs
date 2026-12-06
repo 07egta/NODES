@@ -66,6 +66,7 @@ pub mod parameters;
 pub mod persistence;
 pub mod physics;
 pub mod physics_nodes;
+pub mod planar_region;
 pub mod point_cloud;
 pub mod polygon_triangulation;
 pub mod print_info;

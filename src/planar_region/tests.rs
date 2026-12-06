@@ -176,8 +176,8 @@ fn arbitrary_plane_far_from_origin() {
 
 #[test]
 fn deterministic_integer_rectangle_campaign() {
-    for dx in -12..=12 {
-        for dy in -12..=12 {
+    for dx in -12i32..=12 {
+        for dy in -12i32..=12 {
             let a = region(&[square(0., 0., 10.)]);
             let b = region(&[square(f64::from(dx), f64::from(dy), 10.)]);
             let expected = (10 - dx.abs()).max(0) * (10 - dy.abs()).max(0);
