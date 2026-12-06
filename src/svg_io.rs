@@ -241,7 +241,7 @@ impl Aspect {
         if args.as_slice() == ["none"] {
             return Ok(Self::None);
         }
-        let [name] | [name, "meet"] = args.as_slice() else {
+        let ([name] | [name, "meet"]) = args.as_slice() else {
             return Err("SVG: unsupported preserveAspectRatio (slice clips geometry)".into());
         };
         let (x, y) = match *name {
@@ -351,7 +351,14 @@ fn take_length(attrs: &mut Attrs, key: &str, default: f64) -> Res<f64> {
 fn primitive(name: &str, attrs: &mut Attrs, stop: &dyn Fn() -> bool) -> Res<Vec<Command>> {
     use Command::{Arc, Close, Line, Move};
     let p = match name {
-        "path" => parse_path(&attrs.remove("d").unwrap_or_default(), stop)?,
+        "path" => {
+            let data = attrs.remove("d").unwrap_or_default();
+            if data.trim() == "none" {
+                Vec::new()
+            } else {
+                parse_path(&data, stop)?
+            }
+        }
         "line" => vec![
             Move([take_length(attrs, "x1", 0.)?, take_length(attrs, "y1", 0.)?]),
             Line([take_length(attrs, "x2", 0.)?, take_length(attrs, "y2", 0.)?]),
@@ -431,6 +438,7 @@ pub fn parse_svg(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<SvgDocument> {
     let mut root_info = None;
     let mut elements = 0;
     let mut total_commands = 0;
+    let mut in_metadata = false;
     for event in EventReader::new(bytes) {
         if stop() {
             return Err("SVG: cancelled".into());
@@ -446,6 +454,16 @@ pub fn parse_svg(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<SvgDocument> {
                 }
                 let mut attrs = attributes(raw)?;
                 let tag = name.local_name.as_str();
+                if in_metadata {
+                    return Err("SVG: nested metadata is unsupported".into());
+                }
+                if !stack.is_empty() && matches!(tag, "title" | "desc") {
+                    if !attrs.is_empty() {
+                        return Err("SVG: unsupported metadata attributes".into());
+                    }
+                    in_metadata = true;
+                    continue;
+                }
                 let geometry = if stack.is_empty() {
                     if tag != "svg" || root_info.is_some() {
                         return Err("SVG: expected one svg root".into());
@@ -485,6 +503,10 @@ pub fn parse_svg(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<SvgDocument> {
                 stack.push(common(&mut attrs, geometry)?);
             }
             XmlEvent::EndElement { .. } => {
+                if in_metadata {
+                    in_metadata = false;
+                    continue;
+                }
                 let node = stack.pop().ok_or("SVG: unbalanced structure")?;
                 if let Some(parent) = stack.last_mut() {
                     let Geometry::Group(children) = &mut parent.geometry else {
@@ -496,7 +518,8 @@ pub fn parse_svg(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<SvgDocument> {
                     document = Some(SvgDocument { width_px, height_px, view_box, aspect, root: node });
                 }
             }
-            XmlEvent::Characters(s) if s.trim().is_empty() => {}
+            XmlEvent::Characters(s) if in_metadata || s.trim().is_empty() => {}
+            XmlEvent::CData(_) if in_metadata => {}
             XmlEvent::StartDocument { .. } | XmlEvent::EndDocument | XmlEvent::Comment(_) | XmlEvent::Whitespace(_) => {}
             _ => return Err("SVG: active content or unsupported text".into()),
         }
@@ -516,7 +539,7 @@ fn write_common(out: &mut String, node: &Node) {
     }
     if node.transform != Affine::IDENTITY {
         let [a, b, c, d, e, f] = node.transform.0;
-        write!(out, " transform=\"matrix({a} {b} {c} {d} {e} {f})\"").expect("String");
+        write!(out, " transform=\"matrix({a:e} {b:e} {c:e} {d:e} {e:e} {f:e})\"").expect("String");
     }
     for (key, value) in &node.style.0 {
         write!(out, " {key}=\"{}\"", escape(value)).expect("String");
@@ -548,9 +571,9 @@ fn write_node(out: &mut String, node: &Node, stop: &dyn Fn() -> bool) -> Res<()>
 
 /// Deterministic static SVG output; groups and compound paths are not flattened.
 pub fn encode_svg(doc: &SvgDocument, stop: &dyn Fn() -> bool) -> Res<String> {
-    let mut out = format!("<svg xmlns=\"{NS}\" width=\"{}px\" height=\"{}px\"", doc.width_px, doc.height_px);
+    let mut out = format!("<svg xmlns=\"{NS}\" width=\"{:e}px\" height=\"{:e}px\"", doc.width_px, doc.height_px);
     if let Some([x, y, w, h]) = doc.view_box {
-        write!(out, " viewBox=\"{x} {y} {w} {h}\"").expect("String");
+        write!(out, " viewBox=\"{x:e} {y:e} {w:e} {h:e}\"").expect("String");
     }
     write!(out, " preserveAspectRatio=\"{}\"", doc.aspect.text()).expect("String");
     write_common(&mut out, &doc.root);
