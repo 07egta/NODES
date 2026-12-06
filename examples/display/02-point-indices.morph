@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "name": "点リスト — 0始まりの曲線ラベル（製造用出力なし）",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "series",
+        "name": "点のX座標",
+        "position": [
+          20,
+          100
+        ],
+        "params": {
+          "start": 0,
+          "step": 10,
+          "count": 3
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "point",
+        "name": "3点",
+        "position": [
+          300,
+          100
+        ],
+        "params": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "inputs": {
+          "x": 0
+        },
+        "preview": true
+      },
+      {
+        "id": 2,
+        "kind": "display_point_indices",
+        "name": "点番号0・1・2",
+        "position": [
+          580,
+          100
+        ],
+        "params": {
+          "size": 3
+        },
+        "inputs": {
+          "points": 1
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 3
+  },
+  "pan": [
+    20,
+    35
+  ],
+  "zoom": 0.72
+}
