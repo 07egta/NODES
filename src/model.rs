@@ -1034,6 +1034,14 @@ pub enum NodeKind {
     Exact3dmImport,
     // Trim by another B-rep's face while keeping several picked regions, appended.
     ExactTrimRegions,
+    // Local-coordinate affine transforms; preserve existing serialized kinds.
+    MoveByVector,
+    RotateInPlane,
+    ScaleAtPoint,
+    ScaleInFrame,
+    MirrorInPlane,
+    ShearInFrame,
+    BoxMapOriented,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1889,6 +1897,13 @@ impl NodeKind {
             Self::Weave,
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
+            Self::MoveByVector,
+            Self::RotateInPlane,
+            Self::ScaleAtPoint,
+            Self::ScaleInFrame,
+            Self::MirrorInPlane,
+            Self::ShearInFrame,
+            Self::BoxMapOriented,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
