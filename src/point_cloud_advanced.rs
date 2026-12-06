@@ -242,6 +242,22 @@ pub fn register_icp(
         || source.len().div_ceil(options.sample_stride)>100_000
         || initial.rotation.iter().flatten().chain(initial.translation.iter()).any(|v|!v.is_finite())
     {return Err("ICPの設定または入力点群が不正です。".into());}
+    // A supplied initial transform must be a proper rotation, not a reflection or scale.
+    for i in 0..3 {for j in 0..3 {
+        let dot=(0..3).map(|k|initial.rotation[k][i]*initial.rotation[k][j]).sum::<f64>();
+        if (dot-if i==j {1.} else {0.}).abs()>1e-6 {
+            return Err("ICPの初期回転行列が直交行列ではありません。".into());
+        }
+    }}
+    let r=initial.rotation;
+    let determinant=r[0][0]*(r[1][1]*r[2][2]-r[1][2]*r[2][1])
+        -r[0][1]*(r[1][0]*r[2][2]-r[1][2]*r[2][0])
+        +r[0][2]*(r[1][0]*r[2][1]-r[1][1]*r[2][0]);
+    if (determinant-1.).abs()>1e-6 {return Err("ICPの初期回転に反転が含まれています。".into());}
+    let queries=source.len().div_ceil(options.sample_stride);
+    if queries*(options.max_iterations+1)>5_000_000 {
+        return Err("ICPの対応点探索予算を超えています。サンプリング間隔を増やしてください。".into());
+    }
     check_stop(stop)?;
     let tree=KdTree::new(target,stop)?;
     let mut current=initial;
@@ -436,6 +452,7 @@ mod tests {
         assert!(fitted.rmse<0.01);
         assert!(register_icp(&source,&target,RigidTransform::identity(),IcpOptions::default(),&||true).is_err());
         assert!(register_icp(&source,&target,RigidTransform::identity(),IcpOptions{sample_stride:0,..IcpOptions::default()},&||false).is_err());
+        assert!(register_icp(&source,&target,RigidTransform{rotation:[[2.,0.,0.],[0.,1.,0.],[0.,0.,1.]],translation:[0.;3]},IcpOptions::default(),&||false).is_err());
         assert!(register_icp(&[[0.;3],[1.,0.,0.],[2.,0.,0.]],&[[0.;3],[1.,0.,0.],[2.,0.,0.]],RigidTransform::identity(),IcpOptions::default(),&||false).is_err());
     }
 }
