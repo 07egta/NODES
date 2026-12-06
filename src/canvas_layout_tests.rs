@@ -137,6 +137,101 @@ fn insufficient_live_selection_and_invalid_axes_do_not_edit() {
     assert_eq!(project.graph.nodes, before);
 }
 
+#[test]
+fn grid_snap_keeps_selected_nodes_on_valid_grid_at_both_limits() {
+    let mut graph = Graph::default();
+    let boundary = graph.add(NodeKind::Number, [1e6, -1e6]).unwrap();
+    let ordinary = graph.add(NodeKind::Number, [13., -13.]).unwrap();
+    let other = graph.add(NodeKind::Number, [11., 15.]).unwrap();
+    let mut project = Project::new("grid limits", graph);
+    let mut canvas = GraphCanvas::default();
+    canvas.selected.extend([boundary, ordinary]);
+    canvas.node_indices.update(&project.graph.nodes);
+
+    canvas.snap_selected(&mut project);
+
+    assert_eq!(
+        project.graph.node(boundary).unwrap().position,
+        [999_984., -999_984.]
+    );
+    assert_eq!(
+        project.graph.node(ordinary).unwrap().position,
+        [24., -24.]
+    );
+    assert_eq!(project.graph.node(other).unwrap().position, [11., 15.]);
+    assert!(project.graph.validate().is_ok());
+}
+
+#[test]
+fn layout_round_trips_through_existing_history() {
+    let (mut canvas, mut project) = dense_selection(3);
+    let mut history = nodes::persistence::History::default();
+    let before = project.clone();
+    history.checkpoint(&project);
+    canvas.align_selected_edge(&mut project, 0, 2);
+    let after = project.clone();
+    assert_ne!(before, after);
+
+    assert!(history.undo(&mut project));
+    canvas.restore_graph(&project.graph);
+    assert_eq!(project, before);
+    assert_eq!(canvas.selected.len(), 3);
+    assert!(history.redo(&mut project));
+    canvas.restore_graph(&project.graph);
+    assert_eq!(project, after);
+    assert_eq!(canvas.selected.len(), 3);
+}
+
+#[test]
+fn fitted_selection_renders_inside_native_canvas_at_simulated_dpi() {
+    use eframe::egui;
+    for scale in [1., 1.5, 2.] {
+        let mut graph = Graph::default();
+        let first = graph.add(NodeKind::Number, [40., 100.]).unwrap();
+        let middle = graph.add(NodeKind::Reroute, [340., 150.]).unwrap();
+        let last = graph.add(NodeKind::Number, [700., 200.]).unwrap();
+        let mut project = Project::new("fit selection", graph);
+        let mut canvas = GraphCanvas::default();
+        canvas.selected.extend([first, middle, last]);
+        canvas.align_selected_edge(&mut project, 1, 1);
+        canvas.distribute_selected(&mut project, 0);
+        canvas.fit_selection_requested = true;
+
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280., 800.),
+            )),
+            ..Default::default()
+        };
+        let mut input = input;
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(scale);
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                canvas.show(ui, &mut project, None, false);
+            });
+        });
+        assert!(!output.shapes.is_empty());
+        assert!((output.pixels_per_point - scale).abs() < 0.001);
+        assert!(!canvas.fit_selection_requested);
+        assert_eq!(canvas.selected.len(), 3);
+        let rect = canvas.last_rect.unwrap();
+        for id in [first, middle, last] {
+            let node = project.graph.node(id).unwrap();
+            let card = egui::Rect::from_min_size(
+                super::to_screen(node.position, rect, project.pan, project.zoom),
+                node_size(node) * project.zoom,
+            );
+            assert!(rect.shrink(6.).contains_rect(card), "{card:?} outside {rect:?}");
+        }
+    }
+}
+
 /// Run with cargo test --release --locked --bin NODES benchmark_selection_layout -- --ignored --nocapture
 /// CPU command latency only, excluding project cloning, drawing, and Undo storage.
 #[test]

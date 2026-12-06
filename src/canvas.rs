@@ -598,13 +598,15 @@ impl GraphCanvas {
     }
     /// Moves every selected node onto the nearest grid point (used when 吸着 is on).
     fn snap_selected(&self, p: &mut Project) {
+        // The nearest grid point can lie outside the persisted coordinate
+        // range (1,000,000 rounds to 1,000,008 on the 24-unit grid).
+        let limit = (1e6 / GRID).floor() * GRID;
         for id in &self.selected {
             if let Some(index) = self.node_indices.get(*id) {
                 let m = &mut p.graph.nodes[index];
-                m.position = [
-                    ui_polish::snap(m.position[0], GRID),
-                    ui_polish::snap(m.position[1], GRID),
-                ];
+                m.position = m
+                    .position
+                    .map(|value| ui_polish::snap(value, GRID).clamp(-limit, limit));
             }
         }
     }
