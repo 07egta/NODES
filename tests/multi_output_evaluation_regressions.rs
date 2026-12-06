@@ -48,6 +48,11 @@ fn fixture(graph: &mut Graph) -> (NodeId, NodeId, NodeId) {
     let pattern = add(graph, NodeKind::Number);
     let side = add(graph, NodeKind::Number);
     graph
+        .node_mut(side)
+        .unwrap()
+        .params
+        .insert("value".into(), 0.);
+    graph
         .bake_node(list, &numbers(&[10., 20., 30., 40., 50.]))
         .unwrap();
     graph.bake_node(pattern, &numbers(&[1., 0.])).unwrap();
