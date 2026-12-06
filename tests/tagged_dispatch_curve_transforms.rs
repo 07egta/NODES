@@ -17,8 +17,10 @@ impl Scratch {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let p = std::env::temp_dir()
-            .join(format!("nodes-tagged-reparameterize-{}-{id}", std::process::id()));
+        let p = std::env::temp_dir().join(format!(
+            "nodes-tagged-reparameterize-{}-{id}",
+            std::process::id()
+        ));
         std::fs::create_dir(&p).unwrap();
         Self(p)
     }
@@ -41,7 +43,12 @@ fn line(x: f64, range: [f64; 2]) -> Value {
 }
 
 fn uncertifiable() -> Value {
-    let points = vec![[20., 0., 0.], [20.25, 1., 0.], [20.75, 1., 0.], [21., 0., 0.]];
+    let points = vec![
+        [20., 0., 0.],
+        [20.25, 1., 0.],
+        [20.75, 1., 0.],
+        [21., 0., 0.],
+    ];
     let basis = NurbsCurve::new(
         2,
         points.clone(),
@@ -107,22 +114,39 @@ fn tagged_reparameterize_failure_is_atomic_per_shared_input_and_reverse_keeps_ge
         let sinks: Vec<_> = (0..4)
             .map(|_| graph.add(NodeKind::Reroute, [0., 0.]).unwrap())
             .collect();
-        let mut d = PortProject::from_legacy(Project::new("Tagged curve transform", graph)).unwrap();
+        let mut d =
+            PortProject::from_legacy(Project::new("Tagged curve transform", graph)).unwrap();
         for node in [p, r] {
             d.connect(PortRef::primary(list), node, "list").unwrap();
             d.connect(PortRef::primary(mask), node, "pattern").unwrap();
         }
         let ids = [
-            PortRef { node: p, port: DISPATCH_A_PORT },
-            PortRef { node: p, port: DISPATCH_B_PORT },
-            PortRef { node: r, port: DISPATCH_A_PORT },
-            PortRef { node: r, port: DISPATCH_B_PORT },
+            PortRef {
+                node: p,
+                port: DISPATCH_A_PORT,
+            },
+            PortRef {
+                node: p,
+                port: DISPATCH_B_PORT,
+            },
+            PortRef {
+                node: r,
+                port: DISPATCH_A_PORT,
+            },
+            PortRef {
+                node: r,
+                port: DISPATCH_B_PORT,
+            },
         ];
         for (&port, &id) in ids.iter().zip(&sinks) {
             d.connect(port, id, "value").unwrap();
         }
 
-        let path = scratch.0.join(if negative { "negative.morph" } else { "positive.morph" });
+        let path = scratch.0.join(if negative {
+            "negative.morph"
+        } else {
+            "positive.morph"
+        });
         let raw = d.encode().unwrap();
         std::fs::write(&path, &raw).unwrap();
         let reloaded = PortProject::load_tagged(&path).unwrap();
@@ -139,14 +163,19 @@ fn tagged_reparameterize_failure_is_atomic_per_shared_input_and_reverse_keeps_ge
                 let sink = PortRef::primary(sinks[i]);
                 if negative && i < 2 {
                     let error = e.outputs[&port].as_ref().unwrap_err();
-                    assert!(error.contains("{2;3}") && error.contains("項目 2"), "{error}");
+                    assert!(
+                        error.contains("{2;3}") && error.contains("項目 2"),
+                        "{error}"
+                    );
                     assert!(e.outputs[&sink].is_err());
                 } else {
                     let expected = match i {
                         0 => ([0., 1.], [10.5, 0., 0.]),
                         1 => ([0., 1.], [20.5, 0., 0.]),
                         2 if negative => {
-                            let Value::Curve(c) = uncertifiable() else { unreachable!() };
+                            let Value::Curve(c) = uncertifiable() else {
+                                unreachable!()
+                            };
                             let g = c.geometry.as_ref().unwrap();
                             (g.domain(), g.point(0.5).unwrap())
                         }
