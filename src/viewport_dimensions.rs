@@ -11,9 +11,10 @@ fn labels(min: V3, max: V3) -> Option<[String; 3]> {
         return None;
     }
     let sizes = print_info::size_of(min, max);
-    sizes.iter().all(|size| size.is_finite()).then(|| {
-        std::array::from_fn(|i| format!("{} {:.1} mm", AXIS_NAMES[i], sizes[i]))
-    })
+    sizes
+        .iter()
+        .all(|size| size.is_finite())
+        .then(|| std::array::from_fn(|i| format!("{} {:.1} mm", AXIS_NAMES[i], sizes[i])))
 }
 
 fn box_corners(min: V3, max: V3) -> [V3; 8] {
@@ -68,10 +69,7 @@ fn outside_edge(
         for normal in [perpendicular, -perpendicular] {
             // Neither the line nor the label should lie across the projected
             // bounding box. Test all eight corners, not just their center.
-            if corners
-                .iter()
-                .any(|p| (*p - edge[0]).dot(normal) > 0.75)
-            {
+            if corners.iter().any(|p| (*p - edge[0]).dot(normal) > 0.75) {
                 continue;
             }
             let line = edge.map(|point| point + normal * 13.0);
@@ -80,14 +78,15 @@ fn outside_edge(
             }
             let label_offset =
                 normal.x.abs() * label_size.x * 0.5 + normal.y.abs() * label_size.y * 0.5 + 4.0;
-            let label = Rect::from_center_size(
-                line[0] + vector * 0.5 + normal * label_offset,
-                label_size,
-            );
+            let label =
+                Rect::from_center_size(line[0] + vector * 0.5 + normal * label_offset, label_size);
             if !has_room(label_bounds, label, occupied) {
                 continue;
             }
-            if best.as_ref().is_none_or(|(best_length, _)| length > *best_length) {
+            if best
+                .as_ref()
+                .is_none_or(|(best_length, _)| length > *best_length)
+            {
                 best = Some((
                     length,
                     EdgeAnnotation {
@@ -150,14 +149,9 @@ pub(super) fn paint(
         }
         let galley = painter.layout_no_wrap(text, FontId::proportional(11.0), ink);
         let size = galley.size() + Vec2::new(10., 6.);
-        let label = if let Some(annotation) = outside_edge(
-            &corners,
-            axis,
-            line_bounds,
-            label_bounds,
-            size,
-            &occupied,
-        ) {
+        let label = if let Some(annotation) =
+            outside_edge(&corners, axis, line_bounds, label_bounds, size, &occupied)
+        {
             painter.line_segment(annotation.line, stroke);
             for (edge, end) in annotation.edge.into_iter().zip(annotation.line) {
                 painter.line_segment([edge + annotation.normal * 3., end], extension);
