@@ -1036,6 +1036,16 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // Intersect component adapters (single-output companions), appended.
+    ExactCurveCurveParamA,
+    ExactCurveCurveParamB,
+    ExactCurveCurveEventKind,
+    MeshRayFirst,
+    MeshRayHit,
+    BrepPlaneSectionApprox,
+    CurvePlaneFramePoints,
+    CurvePlaneFrameParams,
+    CurvePlaneFrameUv,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1892,6 +1902,15 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::ExactTrimByCurve,
+            Self::ExactCurveCurveParamA,
+            Self::ExactCurveCurveParamB,
+            Self::ExactCurveCurveEventKind,
+            Self::MeshRayFirst,
+            Self::MeshRayHit,
+            Self::BrepPlaneSectionApprox,
+            Self::CurvePlaneFramePoints,
+            Self::CurvePlaneFrameParams,
+            Self::CurvePlaneFrameUv,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
