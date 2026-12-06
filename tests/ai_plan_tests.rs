@@ -180,7 +180,7 @@ fn destructive_changes_require_host_policy_and_explicit_commit() {
     assert_eq!(error(prepare(&project, changes.clone())).code, "policy");
     assert_eq!(error(prepare(&project, json!([{"op":"remove","node":"0"}]))).code, "policy");
     let bytes = serde_json::to_vec(&json!({"api_version":1,"edits":changes})).unwrap();
-    let plan = ai_plan::prepare(&project, &bytes, PlanPolicy { allow_destructive: true }).unwrap();
+    let plan = ai_plan::prepare(&project, &bytes, PlanPolicy { allow_destructive: true, ..PlanPolicy::default() }).unwrap();
     assert_eq!(project, before);
     assert!(plan.diff().changed);
     plan.commit(&mut project).unwrap();
@@ -214,4 +214,37 @@ fn provider_failure_does_not_echo_credentials_or_mutate() {
     assert_eq!(e.code, "provider");
     assert!(!e.to_string().contains("secret-token"));
     assert_eq!(project, add_project());
+}
+
+#[test]
+fn host_selection_protects_unrelated_nodes_and_removal_side_effects() {
+    let project = add_project();
+    let policy = PlanPolicy {
+        allow_destructive: true,
+        editable_existing_ids: Some([0].into_iter().collect()),
+    };
+    let bytes = |edits: Json| serde_json::to_vec(&json!({"api_version":1,"edits":edits})).unwrap();
+    for edits in [
+        json!([{"op":"set","node":"1","input":"value","value":8}]),
+        json!([{"op":"remove","node":"0"}]),
+        json!([{"op":"connect","from":"1","to":"2","input":"a"}]),
+    ] {
+        let e = error(ai_plan::prepare(&project, &bytes(edits), policy.clone()));
+        assert_eq!(e.code, "scope");
+    }
+    let mut mock = Mock {
+        response: bytes(json!([
+            {"op":"set","node":"0","input":"value","value":8},
+            {"op":"add","alias":"next","kind":"add","position":[0,0]},
+            {"op":"connect","from":"1","to":"next","input":"a"}
+        ])),
+        captured: None,
+    };
+    let plan = ai_plan::propose(&project, "選択した値を変更", &mut mock, policy).unwrap();
+    assert_eq!(mock.captured.unwrap()["policy"]["editable_existing_ids"], json!(["0"]));
+    assert_eq!(plan.request().edits.len(), 3);
+    assert_eq!(plan.candidate().graph.node(0).unwrap().params["value"], 8.0);
+    assert_eq!(plan.candidate().graph.node(1), project.graph.node(1));
+    assert_eq!(plan.candidate().graph.node(2), project.graph.node(2));
+    assert_eq!(plan.candidate().graph.node(plan.aliases()["next"]).unwrap().inputs["a"], 1);
 }
