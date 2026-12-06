@@ -4961,19 +4961,15 @@ impl EditTracker {
         }
         if !pointer_down
             && let Some(before) = self.gesture.take().and_then(|g| g.before)
-            && document_changed(&before, project)
         {
-            history.checkpoint_owned(before);
+            history.commit_edit(before, project);
         }
         (edited, recalculate)
     }
 }
 
 fn document_changed(a: &Project, b: &Project) -> bool {
-    a.name != b.name
-        || a.graph != b.graph
-        || a.controls != b.controls
-        || !persistence::same_parameter_bits(&a.graph, &b.graph)
+    !persistence::same_history_document(a, b)
 }
 fn same_calculation(a: &Graph, b: &Graph) -> bool {
     a.nodes.len() == b.nodes.len()
