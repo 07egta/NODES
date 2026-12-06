@@ -563,9 +563,11 @@ pub fn rank(
             // A type-specific socket outranks generic sockets for the same query.
             // Do not change search ranking when no wire is being dragged.
             if let Some(source) = wire {
-                let quality = compatible_inputs(*kind, source)
-                    .first()
-                    .map_or(0, |port| port_quality(port.kind, source));
+                // Score directly from static descriptors; ranking allocates no port list.
+                let quality = kind.spec().inputs.iter()
+                    .map(|port| port_quality(port.kind, source))
+                    .max()
+                    .unwrap_or(0);
                 score = score.saturating_add(quality * 128);
             }
             if let Some(position) = recent.position(*kind) {
