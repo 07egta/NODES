@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "name": "SubD — 翼のある有機彫刻",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "subd_box_cage",
+        "name": "彫刻の基礎ケージ",
+        "position": [
+          20,
+          60
+        ],
+        "params": {
+          "width": 42,
+          "depth": 30,
+          "height": 14
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "subd_extrude_face",
+        "name": "立ち上がる柱",
+        "position": [
+          280,
+          60
+        ],
+        "params": {
+          "face": 1,
+          "distance": 40
+        },
+        "inputs": {
+          "cage": 0
+        },
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "subd_extrude_face",
+        "name": "横に伸びる翼",
+        "position": [
+          540,
+          60
+        ],
+        "params": {
+          "face": 2,
+          "distance": 22
+        },
+        "inputs": {
+          "cage": 1
+        },
+        "preview": false
+      },
+      {
+        "id": 3,
+        "kind": "subd_subdivide",
+        "name": "滑らかな形へ細分",
+        "position": [
+          800,
+          60
+        ],
+        "params": {
+          "times": 2
+        },
+        "inputs": {
+          "cage": 2
+        },
+        "preview": false
+      },
+      {
+        "id": 4,
+        "kind": "subd_to_mesh",
+        "name": "有限レベルのメッシュ",
+        "position": [
+          800,
+          300
+        ],
+        "params": {},
+        "inputs": {
+          "cage": 3
+        },
+        "preview": false
+      },
+      {
+        "id": 5,
+        "kind": "output",
+        "name": "有機彫刻の表示",
+        "position": [
+          1060,
+          300
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 4
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 6
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.7
+}
