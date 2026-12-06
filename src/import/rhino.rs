@@ -20,66 +20,80 @@ const MAX_ENTITIES: u64 = 1_000_000;
 const RHINO_3DM_MAGIC: &[u8] = b"3D Geometry File Format ";
 const RHINO9_ARCHIVE_VERSION: u64 = 90;
 const RHINO_HEADER_SEARCH_BYTES: usize = 33_554_432;
-const RHINO9_ARCHIVE_GUIDANCE: &str = "Rhino 9 のネイティブ 3DM（archive 90）を検出しました。現在の NODES は、この形式に含まれる新しいテーブル（セクション スタイルなど）をまだ読み取れません。Rhino の「名前を付けて保存」で「Rhino 8 互換ファイル（archive 80）」を選んで保存し直してから読み込んでください。archive 80 に保存し直しても、対応しているジオメトリの範囲は別問題で、平面 B-rep 以外の曲面や NURBS などは読み込めません。";
+const RHINO9_ARCHIVE_GUIDANCE: &str = "Rhino 9 のネイティブ 3DM（archive 90）を検出しました。現在の NODES は、この形式に含まれる新しいテーブル（セクション スタイルなど）をまだ読み取れません。形式の回避策として、Rhino の「名前を付けて保存」で「Rhino 8 互換ファイル（archive 80）」を選んで保存し直してから読み込んでください。これは形式を変える回避策であり、archive 80 に保存し直しても、NODES が読み込めるジオメトリの範囲を保証するものではありません。";
+const RHINO9_UNSUPPORTED_TABLE_TYPES: [u32; 3] = [0x1000_0027, 0x1000_0028, 0x1000_0029];
 
-/// Returns whether the bytes carry a genuine Rhino archive-90 header.
+/// Returns the absolute start of a genuine Rhino archive-90 header.
 ///
 /// This mirrors the codec's start-section grammar: the magic may be preceded by
 /// an application block, and the version word is right-justified decimal text.
-/// It is only consulted after the codec has already rejected the file.
-fn has_rhino9_archive_header(bytes: &[u8]) -> bool {
+fn rhino9_header_start(bytes: &[u8]) -> Option<usize> {
     let search_end = bytes
         .len()
         .min(RHINO_HEADER_SEARCH_BYTES.saturating_add(RHINO_3DM_MAGIC.len()));
-    let Some(start) = bytes[..search_end]
+    let start = bytes[..search_end]
         .windows(RHINO_3DM_MAGIC.len())
-        .position(|window| window == RHINO_3DM_MAGIC)
-    else {
-        return false;
-    };
-    let Some(header) = bytes.get(start..).and_then(|rest| rest.get(..32)) else {
-        return false;
-    };
+        .position(|window| window == RHINO_3DM_MAGIC)?;
+    let header = bytes.get(start..).and_then(|rest| rest.get(..32))?;
     if header[..RHINO_3DM_MAGIC.len()] != *RHINO_3DM_MAGIC {
-        return false;
+        return None;
     }
     let version = &header[RHINO_3DM_MAGIC.len()..];
-    let Some(first_digit) = version.iter().position(|byte| byte.is_ascii_digit()) else {
-        return false;
-    };
+    let first_digit = version.iter().position(|byte| byte.is_ascii_digit())?;
     if version[..first_digit].iter().any(|byte| *byte != b' ') {
-        return false;
+        return None;
     }
     let digits = &version[first_digit..];
     if digits.is_empty() || digits.iter().any(|byte| !byte.is_ascii_digit()) {
-        return false;
+        return None;
     }
-    std::str::from_utf8(digits)
+    (std::str::from_utf8(digits)
         .ok()
         .and_then(|word| word.parse::<u64>().ok())
-        == Some(RHINO9_ARCHIVE_VERSION)
+        == Some(RHINO9_ARCHIVE_VERSION))
+    .then_some(start)
 }
 
-/// Returns whether a codec error is an archive-content rejection rather than a
-/// resource, I/O, or truncation status. Only these rejections get Rhino 9
-/// guidance; size, cancellation-adjacent, and damaged-file statuses keep their
-/// existing messages.
-fn is_rhino9_archive_rejection(error: &DecodeFailure) -> bool {
-    let DecodeFailure::Codec(error) = error else {
-        return false;
+/// Returns Rhino 9 guidance only for the proven V9-only-table rejection.
+///
+/// The codec reports `expected table or EOF at offset N` and exits its scan at
+/// the first unregistered table. `N` is absolute in the bytes handed to the
+/// codec: the scanner starts at `header.start_offset + 32`, so an application
+/// block is already included. Check the error kind and message before doing the
+/// header search, then verify the chunk at `N` is one of the three V9 tables.
+fn rhino9_unsupported_table_guidance(bytes: &[u8], error: &DecodeFailure) -> Option<String> {
+    let DecodeFailure::Codec(CodecError::Malformed(message)) = error else {
+        return None;
     };
-    matches!(
-        error,
-        CodecError::Malformed(_)
-            | CodecError::NotImplemented(_)
-            | CodecError::UnsupportedDialect { .. }
-    )
+    let offset = message
+        .strip_prefix("expected table or EOF at offset ")?
+        .parse::<usize>()
+        .ok()?;
+    let header_start = rhino9_header_start(bytes)?;
+    if offset < header_start.checked_add(32)? {
+        return None;
+    }
+    let typecode = u32::from_le_bytes(bytes.get(offset..offset.checked_add(4)?)?.try_into().ok()?);
+    if !RHINO9_UNSUPPORTED_TABLE_TYPES.contains(&typecode) {
+        return None;
+    }
+    Some(format!(
+        "{RHINO9_ARCHIVE_GUIDANCE} 詳細: {}",
+        decode_failure_detail(error)
+    ))
+}
+
+/// Preserves the existing 200-character diagnostic detail limit.
+fn decode_failure_detail(error: &DecodeFailure) -> String {
+    error.to_string().chars().take(200).collect()
 }
 
 /// Formats the ordinary 3DM decode error, preserving the existing truncation.
 fn ordinary_3dm_decode_error(error: &DecodeFailure) -> String {
-    let detail: String = error.to_string().chars().take(200).collect();
-    format!("3DM を読み込めませんでした。ファイルの形式とサイズを確認してください。 ({detail})")
+    format!(
+        "3DM を読み込めませんでした。ファイルの形式とサイズを確認してください。 ({})",
+        decode_failure_detail(error)
+    )
 }
 
 /// Decodes one `.3dm` archive at geometry depth under the shared resource limits.
@@ -105,11 +119,8 @@ pub(super) fn decode_3dm_archive(bytes: &[u8]) -> Result<CadIr, String> {
     let decoded = RhinoCodec
         .decode(&mut Cursor::new(bytes), &options)
         .map_err(|error| {
-            if has_rhino9_archive_header(bytes) && is_rhino9_archive_rejection(&error) {
-                format!("{RHINO9_ARCHIVE_GUIDANCE} 詳細: {error}")
-            } else {
-                ordinary_3dm_decode_error(&error)
-            }
+            rhino9_unsupported_table_guidance(bytes, &error)
+                .unwrap_or_else(|| ordinary_3dm_decode_error(&error))
         })?;
     Ok(decoded.into_parts().0)
 }
@@ -201,17 +212,25 @@ mod tests {
     use super::*;
     use cadmpeg_core::decode::{ResourceDimension, ResourceLimit};
 
-    /// A genuine Rhino start section followed by the first unsupported V9
-    /// table (`TCODE_SECTION_STYLE_TABLE`, 0x10000027). The codec rejects this
-    /// before any geometry is read, which is the archive-90 failure this
-    /// diagnostic message describes.
-    fn rejected_archive(version: u64) -> Vec<u8> {
+    /// A genuine Rhino start section followed by the unsupported table
+    /// `typecode`. The codec rejects this before any geometry is read.
+    fn archive_with_table(version: u64, typecode: u32) -> Vec<u8> {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(RHINO_3DM_MAGIC);
         bytes.extend_from_slice(format!("{version:>8}").as_bytes());
-        bytes.extend_from_slice(&0x1000_0027u32.to_le_bytes());
+        bytes.extend_from_slice(&typecode.to_le_bytes());
         bytes.extend_from_slice(&12i64.to_le_bytes());
         bytes.extend_from_slice(&[0u8; 12]);
+        bytes
+    }
+
+    fn rejected_archive(version: u64) -> Vec<u8> {
+        archive_with_table(version, 0x1000_0027)
+    }
+
+    fn prefixed_archive_with_table(version: u64, typecode: u32) -> Vec<u8> {
+        let mut bytes = vec![0u8; 16];
+        bytes.extend_from_slice(&archive_with_table(version, typecode));
         bytes
     }
 
@@ -222,7 +241,8 @@ mod tests {
         assert!(error.contains("Rhino 9"));
         assert!(error.contains("archive 90"));
         assert!(error.contains("Rhino 8 互換"));
-        assert!(error.contains("平面 B-rep"));
+        assert!(error.contains("形式の回避策"));
+        assert!(error.contains("保証するものではありません"));
         assert!(
             error.contains("expected table or EOF at offset 32"),
             "raw codec detail must survive: {error}"
@@ -241,6 +261,15 @@ mod tests {
     }
 
     #[test]
+    fn archive90_with_other_unknown_table_keeps_the_existing_error() {
+        let error = decode_3dm_archive(&archive_with_table(90, 0x1000_002b))
+            .expect_err("the synthetic archive is still malformed");
+        assert!(error.starts_with("3DM を読み込めませんでした。"));
+        assert!(!error.contains("Rhino 9"));
+        assert!(error.contains("expected table or EOF at offset 32"));
+    }
+
+    #[test]
     fn non_3dm_input_keeps_the_existing_error() {
         let error = decode_3dm_archive(b"not a mesh").expect_err("not a 3DM file");
         assert!(error.starts_with("3DM を読み込めませんでした。"));
@@ -248,23 +277,40 @@ mod tests {
     }
 
     #[test]
+    fn prefixed_application_block_offset_is_absolute() {
+        let error = decode_3dm_archive(&prefixed_archive_with_table(90, 0x1000_0027))
+            .expect_err("the pinned codec rejects the V9-only table");
+        assert!(error.contains("Rhino 9"));
+        assert!(error.contains("expected table or EOF at offset 48"));
+    }
+
+    #[test]
     fn resource_limit_is_not_reported_as_rhino9_guidance() {
         let error = DecodeFailure::Codec(CodecError::ResourceLimit(
             ResourceLimit::allocation_failed(ResourceDimension::InputBytes, 1, 2, "test"),
         ));
-        assert!(!is_rhino9_archive_rejection(&error));
+        assert!(rhino9_unsupported_table_guidance(&rejected_archive(90), &error).is_none());
         assert!(ordinary_3dm_decode_error(&error).starts_with("3DM を読み込めませんでした。"));
     }
 
     #[test]
     fn header_detection_requires_a_genuine_archive90_word() {
-        assert!(has_rhino9_archive_header(&rejected_archive(90)));
-        assert!(!has_rhino9_archive_header(&rejected_archive(80)));
-        assert!(!has_rhino9_archive_header(&rejected_archive(91)));
+        assert_eq!(rhino9_header_start(&rejected_archive(90)), Some(0));
+        assert_eq!(rhino9_header_start(&rejected_archive(80)), None);
+        assert_eq!(rhino9_header_start(&rejected_archive(91)), None);
+        assert_eq!(
+            rhino9_header_start(&prefixed_archive_with_table(90, 0x1000_0027)),
+            Some(16)
+        );
+    }
 
-        let mut with_application_block = vec![0u8; 16];
-        with_application_block.extend_from_slice(&rejected_archive(90));
-        assert!(has_rhino9_archive_header(&with_application_block));
+    #[test]
+    fn diagnostic_detail_keeps_200_character_limit() {
+        let error = DecodeFailure::Codec(CodecError::Malformed("x".repeat(500)));
+        let detail = decode_failure_detail(&error);
+        assert_eq!(detail.chars().count(), 200);
+        assert!(ordinary_3dm_decode_error(&error).contains(&detail));
+        assert!(!ordinary_3dm_decode_error(&error).contains(&"x".repeat(500)));
     }
 
     /// Fixture provenance: generated by Rhino 9.0.26300.09401 with
