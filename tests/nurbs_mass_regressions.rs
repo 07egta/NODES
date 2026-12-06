@@ -3,7 +3,7 @@ use nodes::kernel_bridge as kb;
 use nodes::kernel_ops as ko;
 use nodes::model::{NodeKind as K, Value};
 use nodes::nurbs_nodes;
-use std::f64::consts::PI;
+use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
 fn go() -> bool {
@@ -52,12 +52,152 @@ fn box_area_and_nodes() {
 }
 
 #[test]
-fn open_sheet_has_area_but_no_centroid() {
-    let b = Value::Brep(Arc::new(kb::box_solid(10., 20., 30., &go).unwrap()));
-    let open = nurbs_nodes::run(K::ExactRemoveFace, &[&b, &Value::Number(0.)], &go).unwrap();
-    let sheet = &open[0];
-    assert!(nurbs_nodes::run(K::ExactArea, &[sheet], &go).is_ok());
-    assert!(nurbs_nodes::run(K::ExactCentroid, &[sheet], &go).is_err());
+fn curved_breps_keep_existing_centroid_behavior() {
+    let cylinder = kb::cylinder([1., 2., 3.], [0., 0., 1.], 10., 20., &go).unwrap();
+    let measured = ko::mass_properties(&cylinder, &go).unwrap().centroid;
+    let closed = Value::Brep(Arc::new(cylinder));
+    assert_centroid(&closed, measured);
+
+    let open = nurbs_nodes::run(K::ExactRemoveFace, &[&closed, &Value::Number(0.)], &go)
+        .unwrap()
+        .remove(0);
+    assert!(nurbs_nodes::run(K::ExactArea, &[&open], &go).is_ok());
+    assert!(nurbs_nodes::run(K::ExactCentroid, &[&open], &go).is_err());
+}
+
+#[test]
+fn open_planar_shell_centroid_weights_each_face_by_area() {
+    use solidcraft_kernel::FaceSource;
+
+    let box_brep = kb::box_solid(10.0, 20.0, 30.0, &go).unwrap();
+    let bottom = box_brep
+        .body()
+        .face_sources()
+        .unwrap()
+        .iter()
+        .position(|source| {
+            matches!(
+                source,
+                Some(FaceSource::Box {
+                    axis: 2,
+                    high: false,
+                    ..
+                })
+            )
+        })
+        .unwrap();
+    let closed = Value::Brep(Arc::new(box_brep));
+    assert_centroid(&closed, [0.0, 0.0, 15.0]);
+    let open = nurbs_nodes::run(
+        K::ExactRemoveFace,
+        &[&closed, &Value::Number(bottom as f64)],
+        &go,
+    )
+    .unwrap()
+    .remove(0);
+    // The 200 mm² top is at z=30; the 1800 mm² of side faces are centered at z=15.
+    assert_centroid(&open, [0.0, 0.0, 16.5]);
+}
+
+fn assert_centroid(input: &Value, expected: [f64; 3]) {
+    let result = nurbs_nodes::run(K::ExactCentroid, &[input], &go).unwrap();
+    let [Value::Point(point)] = result.as_slice() else {
+        panic!("expected a point");
+    };
+    for (actual, expected) in point.iter().zip(expected) {
+        assert!((actual - expected).abs() < 1e-9, "{point:?}");
+    }
+}
+
+fn sheet_with_offset_hole() -> solidcraft_kernel::Body {
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+
+    let region = Region2 {
+        outer: Loop2::polygon(&[
+            Vec2::new(0.0, 0.0),
+            Vec2::new(100.0, 0.0),
+            Vec2::new(100.0, 100.0),
+            Vec2::new(0.0, 100.0),
+        ]),
+        holes: vec![Loop2::circle(Vec2::new(70.0, 50.0), 10.0).reversed()],
+    };
+    solidcraft_kernel::patch_region(&Plane::XY, &region).unwrap()
+}
+
+fn offset_hole_centroid_x() -> f64 {
+    (10_000.0 * 50.0 - 100.0 * PI * 70.0) / (10_000.0 - 100.0 * PI)
+}
+
+#[test]
+fn planar_sheet_with_offset_circular_hole_has_exact_centroid() {
+    let input = Value::Brep(Arc::new(
+        kb::BrepValue::new(sheet_with_offset_hole(), &go).unwrap(),
+    ));
+    assert_centroid(&input, [offset_hole_centroid_x(), 50.0, 0.0]);
+}
+
+#[test]
+fn rotated_and_translated_planar_sheet_has_exact_centroid() {
+    use solidcraft_geom::Vec3;
+
+    let body = solidcraft_kernel::transform(
+        &sheet_with_offset_hole(),
+        Vec3::new(1_000.0, -2_000.0, 300.0),
+        Vec3::ZERO,
+        Vec3::Y,
+        FRAC_PI_2,
+    )
+    .unwrap();
+    let input = Value::Brep(Arc::new(kb::BrepValue::new(body, &go).unwrap()));
+    assert_centroid(
+        &input,
+        [1_000.0, -1_950.0, 300.0 - offset_hole_centroid_x()],
+    );
+}
+
+#[test]
+fn semicircle_centroid_includes_the_arc_moment_about_its_center() {
+    use solidcraft_geom::{Loop2, Plane, Region2, Seg2, Vec2};
+
+    let body = solidcraft_kernel::patch_region(
+        &Plane::XY,
+        &Region2 {
+            outer: Loop2 {
+                segs: vec![
+                    Seg2::Arc {
+                        center: Vec2::ZERO,
+                        radius: 10.0,
+                        start: 0.0,
+                        sweep: PI,
+                    },
+                    Seg2::Line {
+                        a: Vec2::new(-10.0, 0.0),
+                        b: Vec2::new(10.0, 0.0),
+                    },
+                ],
+            },
+            holes: vec![],
+        },
+    )
+    .unwrap();
+    let input = Value::Brep(Arc::new(kb::BrepValue::new(body, &go).unwrap()));
+    assert_centroid(&input, [0.0, 40.0 / (3.0 * PI), 0.0]);
+}
+
+#[test]
+fn exact_centroid_observes_cancellation_during_planar_validation() {
+    use std::cell::Cell;
+
+    let input = Value::Brep(Arc::new(
+        kb::BrepValue::new(sheet_with_offset_hole(), &go).unwrap(),
+    ));
+    let calls = Cell::new(0);
+    let stop = || {
+        calls.set(calls.get() + 1);
+        calls.get() > 7
+    };
+    let error = nurbs_nodes::run(K::ExactCentroid, &[&input], &stop).unwrap_err();
+    assert!(error.contains("停止"), "{error}");
 }
 
 #[test]
@@ -206,6 +346,7 @@ fn free_form_planar_trim_keeps_the_existing_measured_area() {
         *area, approximated,
         "a free-form trim must keep the measured area"
     );
+    assert!(nurbs_nodes::run(K::ExactCentroid, &[&input], &go).is_err());
 }
 
 #[test]
