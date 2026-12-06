@@ -12,7 +12,7 @@
 use crate::curve_geometry::{CurveGeometry, NurbsCurve};
 use crate::engine::{as_mesh, cancelled, cross, dot, finite_point, length, num, sub};
 use crate::model::{Curve, DataType, InputSpec, Mesh, NodeKind as K, NodeSpec, Value, g, i, n};
-use crate::surface_kernel::{NurbsSurface, Surface, SurfaceValue};
+use crate::surface_kernel::{ExactSurface, NurbsSurface, Surface, SurfaceValue};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
@@ -428,7 +428,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::SurfaceIsotrim => node_spec!(
             "曲面の一部を切り出す",
             "精密曲面",
-            "正規化 U・V の範囲で部分曲面を作ります。全範囲は元の精密曲面を保持し、平面の部分範囲は厳密。それ以外の部分範囲は格子点による近似です。",
+            "正規化 U・V で部分曲面を作ります。全範囲、平面、制御点上限内の非周期NURBSは精密形状を保持します。周期面・解析回転面・上限超過時は格子近似です。",
             "isotrim sub surface extract domain 切り出し 部分 範囲",
             Surface,
             [
@@ -443,7 +443,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::SurfaceTiles => node_spec!(
             "曲面を格子状に分割",
             "精密曲面",
-            "曲面をU・V方向に等分し、U優先順のリストにします。1×1は元の曲面を保持。平面の部分範囲は厳密、それ以外は格子点による近似です。",
+            "曲面をU・V方向に等分し、U優先順に返します。1×1、平面、制御点上限内の非周期NURBSは精密。周期面・回転面・上限超過時は格子近似です。",
             "divide surface tiles split patches 分割 タイル 面",
             Surface,
             [
@@ -1136,7 +1136,122 @@ fn grid_surface(
     )?)))
 }
 
-/// Part of a surface between two UV ranges, as a sampled (or, for planes, exact) surface.
+/// Crop one axis of a nonperiodic clamped NURBS. Insert each interior bound
+/// until it has degree multiplicity, then extract the corresponding control
+/// net and clamp its end knots. Only public kernel refinement/validation
+/// APIs are used; the rational weights and native knot units are retained.
+/// None means the existing grid approximation is needed due to kernel limits.
+fn trim_nurbs_axis(
+    source: &Surface,
+    along_u: bool,
+    range: [f64; 2],
+    stop: &dyn Fn() -> bool,
+) -> R<Option<Surface>> {
+    cancelled(stop)?;
+    if range == [0., 1.] {
+        return Ok(Some(source.clone()));
+    }
+    let ExactSurface::Nurbs {
+        nu, nv, pu, pv, ku, kv, ..
+    } = source.exact_form()?
+    else {
+        return Ok(None);
+    };
+    let (n, degree, knots) = if along_u {
+        (nu, pu, &ku)
+    } else {
+        (nv, pv, &kv)
+    };
+    let (first, last) = (knots[degree], knots[n]);
+    let native = |t: f64| {
+        if t == 1. {
+            last
+        } else {
+            first + (last - first) * t
+        }
+    };
+    let [lo, hi] = range.map(native);
+    if hi - lo < 1e-9 || (range[0] > 0. && lo <= first) || (range[1] < 1. && hi >= last) {
+        return Ok(None);
+    }
+
+    let mut insertions = [0; 2];
+    for (index, t) in [lo, hi].into_iter().enumerate() {
+        if t > first && t < last {
+            insertions[index] = degree.saturating_sub(knots.iter().filter(|&&k| k == t).count());
+        }
+    }
+    if n + insertions.iter().sum::<usize>() > MAX_GRID {
+        return Ok(None);
+    }
+    let mut refined = source.clone();
+    for (normalized, count) in range.into_iter().zip(insertions) {
+        for _ in 0..count {
+            cancelled(stop)?;
+            refined = refined.insert_nurbs_knot(along_u, normalized, stop)?;
+        }
+    }
+
+    let ExactSurface::Nurbs {
+        nu, nv, pu, pv, ku, kv, points, weights,
+    } = refined.exact_form()?
+    else {
+        return Err("切り出しに必要なNURBS格子がありません。".into());
+    };
+    let (n, knots) = if along_u { (nu, &ku) } else { (nv, &kv) };
+    // An internal knot of multiplicity degree shares the control point
+    // immediately before the first occurrence between its two pieces.
+    let begin = if lo == first {
+        0
+    } else {
+        knots.partition_point(|k| *k < lo) - 1
+    };
+    let end = if hi == last {
+        n
+    } else {
+        knots.partition_point(|k| *k < hi)
+    };
+    let mut subset_knots = vec![lo; degree + 1];
+    subset_knots.extend(knots.iter().copied().filter(|k| *k > lo && *k < hi));
+    subset_knots.extend(std::iter::repeat_n(hi, degree + 1));
+    if begin >= end || subset_knots.len() != end - begin + degree + 1 {
+        return Err("切り出し区間のノットと制御点の対応を確認できません。".into());
+    }
+    let (u0, u1, v0, v1) = if along_u {
+        (begin, end, 0, nv)
+    } else {
+        (0, nu, begin, end)
+    };
+    let mut subset_points = Vec::with_capacity((u1 - u0) * (v1 - v0));
+    let mut subset_weights = Vec::with_capacity(subset_points.capacity());
+    for i in u0..u1 {
+        cancelled(stop)?;
+        for j in v0..v1 {
+            let index = i * nv + j;
+            subset_points.push(points[index]);
+            subset_weights.push(weights[index]);
+        }
+    }
+    let (ku, kv) = if along_u {
+        (subset_knots, kv)
+    } else {
+        (ku, subset_knots)
+    };
+    let surface = NurbsSurface::new(
+        u1 - u0,
+        v1 - v0,
+        pu,
+        pv,
+        ku,
+        kv,
+        subset_points,
+        subset_weights,
+    )?;
+    Ok(Some(Surface::nurbs(surface)))
+}
+
+/// Part of a surface between two UV ranges. Retain exact planar and supported
+/// nonperiodic rational geometry, otherwise use the documented sampled path.
 fn isotrim(
     s: &Surface,
     u: [f64; 2],
@@ -1162,6 +1277,13 @@ fn isotrim(
             Surface::nurbs(surface),
             stop,
         )?)));
+    }
+    if s.name() == "NURBS"
+        && s.exact_form().is_ok()
+        && let Some(us) = trim_nurbs_axis(s, true, u, stop)?
+        && let Some(uvs) = trim_nurbs_axis(&us, false, v, stop)?
+    {
+        return Ok(Value::Surface(Arc::new(SurfaceValue::new(uvs, stop)?)));
     }
     let count = samples + 1;
     let mut points = Vec::with_capacity(count * count);
