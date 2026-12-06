@@ -3196,7 +3196,12 @@ impl NodesApp {
                     return;
                 }
                 match evaluation.and_then(|e| e.outputs.get(&id)) {
-                    Some(Ok(tree)) => data_view::show_tree(ui, tree, "inspector", 240.),
+                    Some(Ok(tree)) => {
+                        if nodes::gh_display::is_color_output(node.kind) {
+                            show_display_colors(ui, tree);
+                        }
+                        data_view::show_tree(ui, tree, "inspector", 240.);
+                    }
                     Some(Err(e)) => {
                         ui.colored_label(theme::error(), e);
                     }
@@ -4770,6 +4775,43 @@ fn collect_export_trees(
             None => Err(format!("「{}」の計算結果がまだありません。", node.name)),
         })
         .collect()
+}
+
+/// Display a bounded sample of explicit ARGB node output. Ordinary numbers are
+/// never interpreted as colors. A neutral checkerboard reveals transparency.
+fn show_display_colors(ui: &mut egui::Ui, tree: &Tree) {
+    const LIMIT: usize = 16;
+    ui.label(theme::small("色見本（ARGB・形状には未適用）"));
+    ui.horizontal_wrapped(|ui| {
+        for value in tree.branches.values().flatten().take(LIMIT) {
+            let Ok([a, r, g, b]) = value.number().and_then(nodes::gh_display::decode_argb) else {
+                continue;
+            };
+            let (rect, response) = ui.allocate_exact_size(egui::vec2(26., 20.), egui::Sense::hover());
+            let mid = rect.center();
+            for (min, max, gray) in [
+                (rect.min, mid, 220),
+                (egui::pos2(mid.x, rect.min.y), egui::pos2(rect.max.x, mid.y), 140),
+                (egui::pos2(rect.min.x, mid.y), egui::pos2(mid.x, rect.max.y), 140),
+                (mid, rect.max, 220),
+            ] {
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_max(min, max),
+                    0.,
+                    egui::Color32::from_gray(gray),
+                );
+            }
+            ui.painter().rect_filled(
+                rect,
+                0.,
+                egui::Color32::from_rgba_unmultiplied(r, g, b, a),
+            );
+            response.on_hover_text(format!("#{a:02X}{r:02X}{g:02X}{b:02X}  A={a}"));
+        }
+    });
+    if tree.item_count() > LIMIT {
+        ui.label(theme::small("先頭16色のみ表示"));
+    }
 }
 
 fn show_values_window_result(
