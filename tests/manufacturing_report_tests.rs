@@ -1,0 +1,135 @@
+use nodes::manufacturing_report::{Finding, Report, Settings, Severity, Status, inspect};
+use nodes::model::Mesh;
+
+fn block(size: [f64; 3], origin: [f64; 3]) -> Mesh {
+    let [x, y, z] = size;
+    let vertices = [
+        [0., 0., 0.], [x, 0., 0.], [x, y, 0.], [0., y, 0.],
+        [0., 0., z], [x, 0., z], [x, y, z], [0., y, z],
+    ].into_iter().map(|p| std::array::from_fn(|i| p[i] + origin[i])).collect();
+    Mesh {
+        vertices,
+        triangles: vec![
+            [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7],
+            [0, 1, 4], [1, 5, 4], [1, 2, 5], [2, 6, 5],
+            [2, 3, 6], [3, 7, 6], [3, 0, 7], [0, 4, 7],
+        ],
+    }
+}
+
+fn append(a: &mut Mesh, b: &Mesh, reverse: bool) {
+    let offset = a.vertices.len() as u32;
+    a.vertices.extend(&b.vertices);
+    a.triangles.extend(b.triangles.iter().map(|t| {
+        let mut t = t.map(|i| i + offset);
+        if reverse {
+            t.swap(1, 2);
+        }
+        t
+    }));
+}
+
+fn get<'a>(report: &'a Report, code: &str) -> &'a Finding {
+    report.findings.iter().find(|r| r.code == code).unwrap()
+}
+
+fn run(parts: &[&Mesh]) -> Report {
+    inspect(parts, Settings::default(), &|| false).unwrap()
+}
+
+#[test]
+fn analytic_wall_bed_and_volume() {
+    for (height, thin) in [(2., false), (0.6, true)] {
+        let mesh = block([10., 8., height], [1., 2., 3.]);
+        let report = run(&[&mesh]);
+        let wall = get(&report, "wall_sample");
+        assert_eq!(wall.status, Status::Approximate);
+        assert!((wall.metrics["minimum_sample_mm"].as_f64().unwrap() - height).abs() < 0.01);
+        assert_eq!(wall.severity == Severity::Warning, thin);
+        assert_eq!(wall.metrics["sample_count"], 12);
+        assert_eq!(wall.metrics["thin_faces"], if thin { 4 } else { 0 });
+        assert!((get(&report, "warp_hint").metrics["projected_bed_area_mm2"].as_f64().unwrap() - 80.).abs() < 1e-9);
+        assert!((get(&report, "volume").metrics["signed_volume_mm3"].as_f64().unwrap() - 80. * height).abs() < 1e-9);
+        assert_eq!(get(&report, "orientation").metrics["ranked"].as_array().unwrap().len(), 6);
+        assert!(!report.printability_verified);
+    }
+}
+
+#[test]
+fn contact_confusion_matrix_and_point_policy() {
+    let a = block([2.; 3], [0.; 3]);
+    let mut matrix = [0; 4]; // TP, TN, FP, FN
+    for (origin, expected) in [
+        ([0.5, 0.5, 0.5], true),
+        ([2., 2., 2.], true),
+        ([3., 0., 0.], false),
+        ([0., 0., 3.], false),
+    ] {
+        let b = block([2.; 3], origin);
+        let report = run(&[&a, &b]);
+        let contact = get(&report, "part_contact");
+        let detected = contact.metrics["contact_pairs"].as_u64().unwrap() > 0;
+        matrix[match (expected, detected) {
+            (true, true) => 0,
+            (false, false) => 1,
+            (false, true) => 2,
+            (true, false) => 3,
+        }] += 1;
+        if detected {
+            assert_eq!(contact.locations.len(), 2);
+            assert_eq!(contact.locations[0].part, 0);
+            assert_eq!(contact.locations[1].part, 1);
+        }
+    }
+    eprintln!("contact fixture TP/TN/FP/FN = {matrix:?}");
+    assert_eq!(matrix, [2, 2, 0, 0]);
+    let mut merged = a.clone();
+    append(&mut merged, &block([2.; 3], [0.5; 3]), false);
+    assert!(get(&run(&[&merged]), "self_contact").metrics["contact_pairs"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn nested_negative_shell_is_candidate_not_certificate() {
+    let mut hollow = block([8.; 3], [0.; 3]);
+    append(&mut hollow, &block([4.; 3], [2.; 3]), true);
+    let report = run(&[&hollow]);
+    let row = get(&report, "cavity_candidates");
+    let candidates = row.metrics["negative_shell_candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert!((candidates[0]["unsigned_volume_mm3"].as_f64().unwrap() - 64.).abs() < 1e-9);
+    assert_eq!(candidates[0]["inside_positive_shell_aabb"], true);
+    assert_eq!(row.metrics["drain_connectivity_verified"], false);
+    assert_eq!(row.status, Status::Approximate);
+}
+
+#[test]
+fn open_shell_unknown_report_order_and_json_round_trip() {
+    let mut open = block([2.; 3], [0.; 3]);
+    open.triangles.pop();
+    let report = run(&[&open]);
+    assert_eq!(report.findings[0].severity, Severity::Error);
+    assert_eq!(get(&report, "wall_sample").status, Status::NotEvaluated);
+    assert_eq!(get(&report, "warp_hint").status, Status::NotEvaluated);
+    assert_eq!(get(&report, "bridge").status, Status::NotEvaluated);
+    assert_eq!(get(&report, "curved_layer").status, Status::NotEvaluated);
+    let json = report.to_json().unwrap();
+    let decoded: Report = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded.findings.len(), report.findings.len());
+    assert_eq!(decoded.to_text(), report.to_text());
+}
+
+#[test]
+fn nesting_clearance_and_cancelled_or_invalid_input() {
+    let a = block([10.; 3], [12., 24., 8.]);
+    let b = block([10.; 3], [0.; 3]);
+    let report = run(&[&a, &b]);
+    let row = get(&report, "nesting");
+    let placements = row.metrics["placements"].as_array().unwrap();
+    assert_eq!(placements.len(), 2);
+    assert_eq!(placements[0]["translation_mm"][0], -12.);
+    assert_eq!(placements[1]["translation_mm"][0], 12.);
+    assert!(inspect(&[&a], Settings::default(), &|| true).is_err());
+    assert!(inspect(&[&a], Settings { min_wall_mm: f64::NAN, ..Settings::default() }, &|| false).is_err());
+    assert!(inspect(&[], Settings::default(), &|| false).is_err());
+    assert!(inspect(&[&a; 17], Settings::default(), &|| false).is_err());
+}
