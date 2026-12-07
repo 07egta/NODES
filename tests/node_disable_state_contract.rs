@@ -12,10 +12,8 @@ fn set(graph: &mut Graph, id: NodeId, key: &str, value: f64) {
 }
 
 fn expect_number(result: &Evaluation, id: NodeId, expected: f64) {
-    assert_eq!(
-        result.outputs[&id],
-        Ok(Tree::single(Value::Number(expected)))
-    );
+    let expected = Tree::single(Value::Number(expected));
+    assert_eq!(result.outputs[&id], Ok(expected));
 }
 
 fn expect_no_data(result: &Evaluation, id: NodeId) {
