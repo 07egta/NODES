@@ -107,15 +107,26 @@ fn build(mode: &str, keys: &[Vec<u32>], order: &[usize]) -> Storage {
                         // Entry trades one traversal for an owned key on hits.
                         map.entry(key.to_vec()).or_default().extend(value);
                     } else {
+                        let at_capacity = map.len() >= order.len();
                         if mode == "old" {
-                            // Preserve the legacy preliminary lookup in the
-                            // timed loop even without Builder's limit checks.
-                            black_box(map.contains_key(key));
-                        }
-                        if let Some(branch) = map.get_mut(key) {
-                            branch.extend(value);
+                            // Same preflight shape as the original Builder:
+                            // contains_key followed by a separate get_mut.
+                            let new = !map.contains_key(key);
+                            assert!(!at_capacity || !new);
+                            let branch = map.get_mut(key);
+                            if let Some(branch) = branch {
+                                branch.extend(value);
+                            } else {
+                                map.insert(key.to_vec(), value.into_iter().collect());
+                            }
                         } else {
-                            map.insert(key.to_vec(), value.into_iter().collect());
+                            let branch = map.get_mut(key);
+                            assert!(!at_capacity || branch.is_some());
+                            if let Some(branch) = branch {
+                                branch.extend(value);
+                            } else {
+                                map.insert(key.to_vec(), value.into_iter().collect());
+                            }
                         }
                     }
                 }
@@ -151,7 +162,7 @@ impl Storage {
             Self::Hash(m) => {
                 // Hash storage cannot expose GH's sorted order directly.
                 let mut entries: Vec<_> = m.iter().collect();
-                entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+                entries.sort_unstable_by_key(|entry| entry.0);
                 entries.iter().fold(0, |s, (p, v)| fold(s, p, v.len()))
             }
         }
@@ -293,20 +304,34 @@ fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = args.first().map_or("all", String::as_str);
     let parse = |i: usize, default: usize| {
-        args.get(i)
-            .map_or(Ok(default), |s| s.parse::<usize>().map_err(|e| e.to_string()))
+        args.get(i).map_or(Ok(default), |s| {
+            s.parse::<usize>().map_err(|e| e.to_string())
+        })
     };
     let n = parse(1, 100_000)?;
     let depth = parse(2, 4)?;
     if n == 0 || n > 1_000_000 || !(1..=32).contains(&depth) {
         return Err("expected 1..=1000000 branches and depth 1..=32".into());
     }
-    if mode != "all" && mode != "validation" && !MODES.contains(&mode) {
-        return Err("mode: all | old | borrowed | entry | boxed | hash | sorted | validation".into());
+    if mode != "all" && mode != "validation" && mode != "fixture" && !MODES.contains(&mode) {
+        return Err(
+            "mode: all | old | borrowed | entry | boxed | hash | sorted | validation | fixture"
+                .into(),
+        );
     }
+    let layout = args.get(3).map_or("shuffled", String::as_str);
     let keys: Vec<_> = (0..2 * n).map(|i| path(i, depth)).collect();
-    let order = order(n);
-    println!("branches={n} depth={depth} (raw storage; evaluator cap={MAX_ITEMS})");
+    let order = match layout {
+        "shuffled" => order(n),
+        "ascending" => (0..n).collect(),
+        _ => return Err("layout: shuffled | ascending".into()),
+    };
+    println!("branches={n} depth={depth} layout={layout} (raw storage; evaluator cap={MAX_ITEMS})");
+    if mode == "fixture" {
+        // The same fixture-only process is a reference for external RSS tools.
+        black_box((&keys, &order));
+        return Ok(());
+    }
     if mode == "all" {
         for strategy in MODES {
             compare(strategy, &keys, &order);
