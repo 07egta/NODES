@@ -2,6 +2,7 @@
 //! Never widens the untrusted graph allowlist or pretends a declared port is a
 //! native v1 socket. Independent CAD object commands await the shared registry.
 use crate::annotations;
+use crate::data_tree::{MATCH_PARAM, PORT_PREFIX, WIRE_PREFIX};
 use crate::model::{Graph, MAX_NODES, NodeId, NodeKind};
 use crate::multi_port::{self, PRIMARY_PORT, PortId, PortProject, PortRef};
 use serde::Deserialize;
@@ -37,6 +38,72 @@ fn number_schema(input: &crate::model::InputSpec) -> Option<Json> {
     })
 }
 
+/// Policy membership alone is not a guarantee that the default authored node
+/// can be added: for example, a node may carry a nonempty default script.
+fn default_add_supported(kind: NodeKind) -> bool {
+    if !super::permitted(kind) {
+        return false;
+    }
+    let mut graph = Graph::default();
+    graph.add(kind, [0., 0.]).is_ok() && super::validate_safe(&graph).is_ok()
+}
+
+fn setting(kind: NodeKind, id: &str, scope: &str, choices: &[(u32, &str)]) -> Option<Json> {
+    let accepted: Vec<_> = choices
+        .iter()
+        .filter(|(value, _)| {
+            matches!(
+                crate::data_tree_nodes::validate_parameter(kind, id, f64::from(*value)),
+                Ok(true)
+            )
+        })
+        .map(|(value, name)| json!({"value": value, "name": name}))
+        .collect();
+    if accepted.is_empty() {
+        return None;
+    }
+    let values: Vec<_> = accepted.iter().map(|choice| choice["value"].clone()).collect();
+    Some(json!({
+        "id": id,
+        "scope": scope,
+        "choices": accepted,
+        "numeric_schema": {"type": "integer", "enum": values, "default": 0},
+        "native_v1_set": super::permitted(kind)
+    }))
+}
+
+fn settings(kind: NodeKind) -> Vec<Json> {
+    let mut result = Vec::new();
+    result.extend(setting(
+        kind,
+        MATCH_PARAM,
+        "evaluation",
+        &[(0, "longest"), (1, "shortest"), (2, "cross")],
+    ));
+    for input in kind.spec().inputs {
+        result.extend(setting(
+            kind,
+            &format!("{PORT_PREFIX}{}", input.key),
+            "evaluation",
+            &[
+                (0, "none"),
+                (1, "flatten"),
+                (2, "graft"),
+                (3, "simplify"),
+                (4, "reverse"),
+                (5, "reparameterize"),
+            ],
+        ));
+        result.extend(setting(
+            kind,
+            &format!("{WIRE_PREFIX}{}", input.key),
+            "presentation",
+            &[(0, "default"), (1, "faint"), (2, "hidden")],
+        ));
+    }
+    result
+}
+
 /// Complete registry, including unavailable kinds. Discovery is not authorization.
 pub fn catalog() -> Json {
     let nodes: Vec<_> = NodeKind::all()
@@ -45,6 +112,7 @@ pub fn catalog() -> Json {
         .map(|kind| {
             let spec = kind.spec();
             let permitted = super::permitted(kind);
+            let addable = default_add_supported(kind);
             let inputs: Vec<_> = spec.inputs.iter().enumerate().map(|(index, input)| {
                 let access = crate::node_access::for_input(kind, index);
                 let unit = input_unit(kind, input.key);
@@ -87,6 +155,20 @@ pub fn catalog() -> Json {
                 "library_alias": kind.is_library_alias(),
                 "untrusted_graph_allowed": permitted,
                 "unavailable_reason": if permitted { None } else { Some("graph_api_policy") },
+                "native_v1_addable": addable,
+                "native_v1_add_unavailable_reason": if addable {
+                    None
+                } else if permitted {
+                    Some("default_node_rejected")
+                } else {
+                    Some("graph_api_policy")
+                },
+                "settings": settings(kind),
+                "default_branch_matching": if crate::node_access::uses_ordinal_matching(kind) {
+                    "ordinal"
+                } else {
+                    "legacy_paths_unless_explicit"
+                },
                 "inputs": inputs,
                 "outputs": outputs,
                 "item_matching_configurable": crate::node_access::supports_item_matching(kind),
@@ -352,7 +434,7 @@ pub fn schemas() -> Json {
     let kinds: Vec<_> = NodeKind::all()
         .iter()
         .copied()
-        .filter(|kind| super::permitted(*kind))
+        .filter(|kind| default_add_supported(*kind))
         .collect();
     let string = json!({"type": "string"});
     let position = json!({
@@ -486,11 +568,61 @@ mod tests {
     }
 
     #[test]
+    fn reserved_settings_match_graph_api_and_reject_invalid_values() {
+        let catalog = catalog();
+        let add = catalog["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["kind"] == "add")
+            .unwrap();
+        let settings = add["settings"].as_array().unwrap();
+        let keys = [MATCH_PARAM, "__tree_port:a", "__wire:a"];
+        for key in keys {
+            let setting = settings.iter().find(|s| s["id"] == key).unwrap();
+            let mut graph = Graph::default();
+            let id = graph.add(NodeKind::Add, [0., 0.]).unwrap();
+            for value in 0..=6 {
+                let request = super::super::Request {
+                    api_version: super::super::API_VERSION,
+                    edits: vec![super::super::Edit::Set {
+                        node: id.to_string(),
+                        input: key.to_owned(),
+                        value: f64::from(value),
+                    }],
+                };
+                let before = graph.clone();
+                let accepted = setting["numeric_schema"]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(value));
+                assert_eq!(super::super::apply(&mut graph, &request).is_ok(), accepted);
+                if accepted {
+                    assert_eq!(graph.node(id).unwrap().params[key], f64::from(value));
+                } else {
+                    assert_eq!(graph, before);
+                }
+            }
+        }
+        assert!(settings.iter().all(|s| s["id"] != "__tree_port:missing"));
+    }
+
+    #[test]
     fn schema_matches_supported_commands_and_rejects_unknown_fields() {
         let schema = schemas();
         let allowed = schema["graph"]["properties"]["graph"]["properties"]["edits"]["items"]["oneOf"][0]["properties"]["kind"]["enum"].as_array().unwrap();
         for kind in NodeKind::all() {
-            assert_eq!(allowed.contains(&json!(kind)), super::super::permitted(*kind));
+            let mut graph = Graph::default();
+            let add = super::super::Request {
+                api_version: super::super::API_VERSION,
+                edits: vec![super::super::Edit::Add {
+                    alias: "node".to_owned(),
+                    kind: *kind,
+                    position: [0., 0.],
+                }],
+            };
+            let result = super::super::apply(&mut graph, &add);
+            assert_eq!(allowed.contains(&json!(kind)), result.is_ok(), "{kind:?}");
         }
         assert_eq!(schema["cad"]["properties"]["command"]["enum"], json!(["export_stl"]));
         assert_eq!(parse_cad_request(br#"{"capability_version":2,"command":"export_stl"}"#).unwrap().command, CadCommand::ExportStl);

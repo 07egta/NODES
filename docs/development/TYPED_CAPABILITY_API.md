@@ -7,7 +7,7 @@ multi_port と既存 CLI の STL 出力を再利用する追加レイヤー。�
 `nodes-cli catalog/build/apply/export-stl` と .morph 保存形式は変更しない。
 MCP transport、個別演算、評価器、GUI は変更しない。
 
-基準 main: b6adb9e7688104acc1971ac87c617ca8b9fc0699。
+基準 main: db4e2d07ffa13e790e50d19e52a29ba082d2fdcd（初回実装 b6adb9e から更新）。
 #809（読み取り専用 MCP）、#943（隔離 revision 付き MCP）、#945（型付き計画）
 の変更ファイル・概要を確認し、それらの実装は取り込まない。
 #1042 は通常グラフのネイティブ複数入出力、#1063 は共通 CAD コマンド
@@ -36,7 +36,17 @@ NodeKind::all / spec / node_access / multi_port::declared_outputs から毎回�
 - native_max_connections と experimental_max_connections は現行の 1。
   #1042 後に実グラフの PortRef/順序付き fan-in 契約を利用する。
 - schemas.graph / schemas.ports / schemas.cad は JSON Schema Draft 2020-12。
-  graph の追加可能な kind enum は allowlist から動的生成される。
+  graph の追加可能な kind enum は allowlist と既定ノードの安全な構築・
+  検証結果から動的生成される。untrusted_graph_allowed はポリシーの判定、
+  native_v1_addable は既定状態からの追加可否。既定の script 等で拒否される
+  場合は native_v1_add_unavailable_reason=default_node_rejected。
+- settings は通常の入力ポートと区別した既存数値設定。__data_matching、
+  __tree_port:<input>、__wire:<input> の選択肢を既存 validate_parameter
+  で検証し、numeric_schema.enum に公開する。__wire は表示専用。
+  default_branch_matching は既存の ordinal / legacy path 方針。
+  Graph API v1 の set をそのまま使い、reset は従来どおり数値入力のみ。
+  例: {"op":"set","node":"1","input":"__tree_port:a","value":1}。
+  設定の公開は実行権限を付与しない。
 
 ## 通常グラフの編集
 
@@ -137,7 +147,8 @@ python tests/capability_schema_check.py target/debug/nodes-cli
 Python の独立 Schema 検証スクリプトは jsonschema（Draft202012Validator）を
 別途導入した環境で実行する。Rust の追加テストは許可リスト・登録網羅性、
 数値境界・失敗時 rollback、XYZ の明示配線、未知ポート、古い expected、
-未知 JSON キーを検証する。CI/ローカル Rust 検証は未実行の状態で引き渡す。
+未知 JSON キー、全登録 kind の実際の追加可否と schema enum の一致、予約設定の
+有効・無効値および rollback を検証する。CI/ローカル Rust 検証は未実行の状態で引き渡す。
 
 残件: 全ノード単位の正式メタデータ、全ての本来の多出力と native #1042、
 #1063 共通 CAD レジストリ・独立オブジェクト操作、#1049/#1068 統合試験。

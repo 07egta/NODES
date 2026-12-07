@@ -45,12 +45,22 @@ def main():
         "items"
     ]["oneOf"][0]["properties"]["kind"]["enum"]
     assert set(allowed) == {
-        name for name, node in nodes.items() if node["untrusted_graph_allowed"]
+        name for name, node in nodes.items() if node["native_v1_addable"]
     }
     value_spec = next(p for p in nodes["number"]["inputs"] if p["id"] == "value")
     numeric = Draft202012Validator(value_spec["numeric_schema"])
     Draft202012Validator.check_schema(value_spec["numeric_schema"])
     assert numeric.is_valid(25) and not numeric.is_valid(1000001)
+    assert all(nodes[name]["untrusted_graph_allowed"] for name in allowed)
+    add_settings = {s["id"]: s for s in nodes["add"]["settings"]}
+    for node in nodes.values():
+        for setting in node["settings"]:
+            schema = setting["numeric_schema"]
+            Draft202012Validator.check_schema(schema)
+            assert schema["enum"] == [c["value"] for c in setting["choices"]]
+    assert add_settings["__data_matching"]["numeric_schema"]["enum"] == [0, 1, 2]
+    assert add_settings["__tree_port:a"]["numeric_schema"]["enum"] == [0, 1, 2, 3, 4, 5]
+    assert add_settings["__wire:a"]["scope"] == "presentation"
     point_x = next(p for p in nodes["point"]["outputs"] if p["label"] == "X")
     assert point_x["native_v1"] is False
 
@@ -124,6 +134,33 @@ def main():
         normal = root / "port_source.morph"
         cli("build", write(root / "ports_setup.json", port_setup), normal)
         project = json.loads(normal.read_bytes())
+        add_id = str(next(n["id"] for n in project["graph"]["nodes"] if n["kind"] == "add"))
+        setting_request = {
+            "capability_version": 2,
+            "graph": {"api_version": 1, "edits": [
+                {"op": "set", "node": add_id, "input": "__data_matching", "value": 1},
+                {"op": "set", "node": add_id, "input": "__tree_port:a", "value": 1},
+                {"op": "set", "node": add_id, "input": "__wire:a", "value": 2},
+            ]},
+            "groups": [],
+        }
+        validators["graph"].validate(setting_request)
+        original_normal = normal.read_bytes()
+        settings_output = root / "settings.morph"
+        cli("capability-apply", normal, write(root / "settings.json", setting_request), settings_output)
+        saved_add = next(n for n in json.loads(settings_output.read_bytes())["graph"]["nodes"]
+                         if str(n["id"]) == add_id)
+        for edit in setting_request["graph"]["edits"]:
+            setting_schema = Draft202012Validator(add_settings[edit["input"]]["numeric_schema"])
+            setting_schema.validate(edit["value"])
+            assert saved_add["params"][edit["input"]] == edit["value"]
+        setting_request["graph"]["edits"][0]["value"] = 3
+        assert not Draft202012Validator(
+            add_settings["__data_matching"]["numeric_schema"]
+        ).is_valid(3)
+        cli("capability-apply", normal, write(root / "bad_settings.json", setting_request),
+            rejected, success=False)
+        assert normal.read_bytes() == original_normal and not rejected.exists()
         p = str(next(n["id"] for n in project["graph"]["nodes"] if n["kind"] == "point"))
         n = str(next(n["id"] for n in project["graph"]["nodes"] if n["kind"] == "add"))
         tagged = write(root / "tagged.morph", {
