@@ -249,6 +249,68 @@ impl Workspace {
                 let node = self.graph.node(node_id(&arg.node)?).ok_or("unknown node")?;
                 Ok(json!({"revision": self.revision, "node": node_json(node)}))
             }
+            "agent_preview" => {
+                let arg: EditArg = decode(args)?;
+                self.verify(&arg.project, arg.revision)?;
+                let bytes = serde_json::to_vec(&arg.request).map_err(|error| error.to_string())?;
+                let request = graph_api::parse_request(&bytes)?;
+                if request.edits.is_empty() || request.edits.len() > MAX_EDITS {
+                    return Err("preview must contain 1 to 128 edits".into());
+                }
+                let additions = request
+                    .edits
+                    .iter()
+                    .filter(|edit| matches!(edit, graph_api::Edit::Add { .. }))
+                    .count();
+                if self.graph.nodes.len().saturating_add(additions) > MAX_NODES {
+                    return Err("preview may exceed workspace node limit".into());
+                }
+                // Reuse #809's preview on the explicitly selected revision.
+                let base = Project::new("Agent preview", self.graph.clone());
+                let mut candidate = base.clone();
+                let aliases = graph_api::apply(&mut candidate.graph, &request)?;
+                validate_workspace(&candidate.graph)?;
+                candidate.validate()?;
+                budget.check()?;
+                let diff = nodes::project_diff::compare(&base, &candidate, false)?;
+                let evaluation = graph_api::evaluate(&candidate.graph, &|| budget.stopped())?;
+                let report = nodes::diagnostics::diagnose_cancellable(
+                    &candidate.graph,
+                    &evaluation,
+                    || budget.stopped(),
+                )
+                .ok_or("preview cancelled")?;
+                budget.check()?;
+                let aliases: BTreeMap<_, _> = aliases
+                    .into_iter()
+                    .map(|(alias, id)| (alias, id.to_string()))
+                    .collect();
+                let outputs: Vec<_> = candidate
+                    .graph
+                    .nodes
+                    .iter()
+                    .filter(|node| node.kind == nodes::model::NodeKind::Output)
+                    .map(|node| {
+                        let count = evaluation
+                            .outputs
+                            .get(&node.id)
+                            .and_then(|result| result.as_ref().ok())
+                            .map(|tree| tree.item_count());
+                        json!({"id":node.id.to_string(),"disabled":node.off,"item_count":count})
+                    })
+                    .collect();
+                Ok(json!({
+                    "revision":self.revision,
+                    "applied":false,
+                    "snapshot_unchanged":true,
+                    "evaluation_succeeded":report.summary.complete && report.summary.failed_count == 0,
+                    "manufacturability_verified":false,
+                    "diff":diff,
+                    "aliases":aliases,
+                    "output_nodes":outputs,
+                    "diagnostics":report
+                }))
+            }
             "agent_edit" => {
                 if !self.permissions.edit {
                     return Err("editing disabled by operator".into());
@@ -566,6 +628,27 @@ fn output_schema(name: &str) -> Value {
             }),
             &["revision", "node"],
         ),
+        "agent_preview" => object(
+            json!({
+                "revision":integer,"applied":{"const":false},
+                "snapshot_unchanged":{"const":true},"evaluation_succeeded":boolean,
+                "manufacturability_verified":{"const":false},"diff":{"type":"object"},
+                "aliases":{"type":"object","additionalProperties":{"type":"string"}},
+                "output_nodes":{"type":"array","items":{"type":"object"}},
+                "diagnostics":{"type":"object"}
+            }),
+            &[
+                "revision",
+                "applied",
+                "snapshot_unchanged",
+                "evaluation_succeeded",
+                "manufacturability_verified",
+                "diff",
+                "aliases",
+                "output_nodes",
+                "diagnostics",
+            ],
+        ),
         "agent_edit" => object(
             json!({
                 "revision":integer,"aliases":{"type":"object","additionalProperties":{"type":"string"}},
@@ -688,6 +771,12 @@ fn tools(permissions: Permissions) -> Vec<Value> {
             true,
         ),
     ];
+    result.push(tool(
+        "agent_preview",
+        "Evaluate a temporary revision-bound edit and return diff and diagnostics without saving.",
+        edit_schema(),
+        true,
+    ));
     if permissions.edit {
         result.push(tool("agent_edit",
             "Commit one atomic native edit batch to the in-memory graph; requires current revision.",
@@ -707,7 +796,7 @@ fn tools(permissions: Permissions) -> Vec<Value> {
 fn available(name: &str, permissions: Permissions) -> bool {
     match name {
         "agent_catalog" | "agent_status" | "agent_graph" | "agent_node" | "agent_evaluate"
-        | "agent_errors" | "agent_geometry" => true,
+        | "agent_errors" | "agent_geometry" | "agent_preview" => true,
         "agent_edit" => permissions.edit,
         "agent_export_3mf" => permissions.export,
         _ => false,
@@ -906,6 +995,7 @@ fn dispatch_call(
 
 struct Active {
     id: Value,
+    cancellable: bool,
     cancelled: Arc<AtomicU8>,
 }
 
@@ -915,12 +1005,14 @@ struct Job {
 }
 
 fn write_response(response: &Value) -> io::Result<()> {
-    let bytes = serde_json::to_vec(response).map_err(io::Error::other)?;
-    if bytes.len() > MAX_RESPONSE {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "response too large",
-        ));
+    let mut bytes = serde_json::to_vec(response).map_err(io::Error::other)?;
+    if bytes.len() >= MAX_RESPONSE {
+        bytes = serde_json::to_vec(&rpc_error(
+            response["id"].clone(),
+            1002,
+            "response exceeds size limit",
+        ))
+        .map_err(io::Error::other)?;
     }
     let mut out = io::stdout().lock();
     out.write_all(&bytes)?;
@@ -978,6 +1070,7 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
         let Some(id) = message.get("id").cloned() else {
             if message["method"] == "notifications/cancelled"
                 && let Some(current) = slot.as_ref()
+                && current.cancellable
                 && message["params"]["requestId"] == current.id
             {
                 // A transaction that already crossed its commit point is complete.
@@ -1019,6 +1112,7 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
         let budget = Budget::new();
         *slot = Some(Active {
             id,
+            cancellable: message["method"] != "initialize",
             cancelled: Arc::clone(&budget.cancelled),
         });
         sender
@@ -1214,7 +1308,7 @@ mod tests {
         assert_eq!(response["result"]["resultType"], "complete");
         assert_eq!(response["result"]["supportedVersions"][0], VERSION);
         let response = dispatch(&mut ws, &rpc("tools/list", json!({})), &budget);
-        assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 7);
+        assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 8);
         let forbidden = rpc(
             "tools/call",
             json!({"name":"agent_edit","arguments":edit(0,box_edit())}),
