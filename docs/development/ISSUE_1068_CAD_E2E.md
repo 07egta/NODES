@@ -130,3 +130,9 @@ cargo test --all-targets --locked
 - いずれの索引も人手レビューのための構造検査であり、GitHub上の証拠や物理機種・動画・MCP通信を自動認証するものではない。shared_1041 も同一セッションの暗号学的認証ではない。新しい厳格な条件を満たさない旧記録は合格にしない。
 
 追加の合成回帰8件: 上流のSHA/チェックリスト不一致、AI汎用報告と同一セッションの区別、AIレビュー欠落、CI checkoutの不一致、strict Clippy失敗、GUI計測欠測と失敗時値、mixedの計測必須。実機は引き続き 0/23、#208 は 0/6、Rhino実測なし。親Issueは自動クローズしない。
+
+### AI 同一セッション証拠の関連付け
+
+`shared_1041` は追加で `session_link` を必須にする。これは独自ベンチマークではなく既存報告と実機操作の索引である。schema=1, source_sha, upstream_run_id（#1041 reportのrun_id）, upstream_report_sha256, native_mcp_log_sha256, native_project_sha256, native_video_sha256, session_ref, document_ref, reviewer, evidence をJSONで記録する。SHA256は実際に添付する各ファイルをハッシュ化した値であり、別run/別作品の使い回しを検出する。session_ref/document_refは秘密を含まない一貫した参照（必要に応じ匿名化）とし、evidenceには動画時刻、MCP監査ログの該当箇所、同じrevisionでの編集・再読込を示す対応を記録する。アクセストークン・APIキーは保存しない。内容が本当に同じセッションかは引き続き人手レビューで判定する。
+
+追加合成回帰1件（計22件）: 上流run ID・ネイティブ作品ハッシュの不一致を拒否。fixtureを更新したため既存manifestのfixture_sha256が違う場合は新規runを作成する。実機は未実施。

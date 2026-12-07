@@ -59,6 +59,16 @@ class EvidenceTests(unittest.TestCase):
                          k: 0 for k in ("input", "output", "reasoning", "cache_read", "cache_write")}},
                      "operator_review": {"reviewer": "synthetic", "report_sha256": "e"*64,
                          "checks": self.reviewed(harness.AI_REVIEW_CHECKS)}})
+            native = self.artifacts("ai_same_session")
+            self.put(roles["session_link"], {"schema": 1, "source_sha": TARGET,
+                     "upstream_run_id": "synthetic-run",
+                     "upstream_report_sha256": harness.digest(
+                         self.root / roles["upstream_report"])["sha256"],
+                     **{"native_" + role + "_sha256": harness.digest(
+                         self.root / native[role])["sha256"]
+                        for role in ("mcp_log", "project", "video")},
+                     "session_ref": "fake session", "document_ref": "fake document",
+                     "reviewer": "synthetic", "evidence": "synthetic correspondence"})
         if gate == "shared_1049":
             self.put(roles["upstream_report"], {"schema": 1, "issue": 1049,
                      "source_sha": TARGET, "mode": "physical_windows",
@@ -215,6 +225,16 @@ class EvidenceTests(unittest.TestCase):
         report = harness.read_json(self.root / names["upstream_report"])
         del report["operator_review"]["checks"]["gui_selected_session_sync"]
         self.put(names["upstream_report"], report)
+        self.pass_gate("shared_1041", names=names)
+        self.assertEqual(self.result("shared_1041"), "invalid")
+
+    def test_ai_same_session_wrong_run_or_artifact_rejected(self):
+        self.pass_gate("ai_same_session")
+        names = self.artifacts("shared_1041")
+        link = harness.read_json(self.root / names["session_link"])
+        link["upstream_run_id"] = "another-run"
+        link["native_project_sha256"] = "0"*64
+        self.put(names["session_link"], link)
         self.pass_gate("shared_1041", names=names)
         self.assertEqual(self.result("shared_1041"), "invalid")
 

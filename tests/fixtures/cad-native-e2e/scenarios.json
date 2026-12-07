@@ -763,7 +763,7 @@
     {
       "id": "shared_1041",
       "phase": "shared",
-      "instructions": "PR #1113の実クライアント計測・人手レビュー済レポートを参照。同一SHAであり、ai_same_sessionの動画/監査ログと同一セッションが確認できること。合成/CLIのみは不可。",
+      "instructions": "PR #1113の実クライアント計測・人手レビュー済レポートを参照。同一SHA・run ID・ai_same_sessionの動画/監査ログ/保存作品のSHA256をsession_linkに記録し、同一セッションを人手確認する。合成/CLIのみは不可。",
       "expected": {
         "real_opencode_reviewed": {
           "equals": true
@@ -776,7 +776,8 @@
         }
       },
       "roles": [
-        "upstream_report"
+        "upstream_report",
+        "session_link"
       ],
       "dependency": [
         1041

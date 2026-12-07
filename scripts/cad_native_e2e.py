@@ -281,6 +281,29 @@ def reviewed_checks(checks, keys, label):
                 f"{label}: failed or missing evidence for {key}")
 
 
+def check_session_link(root, shared, native, target):
+    # Explicitly bind the existing upstream reviewed report and native CAD
+    # evidence. This is a reviewer-authored index, not a new AI measurement.
+    reports = shared["artifacts"]
+    native_files = native["artifacts"]
+    link = read_json(safe(root, reports["session_link"]["path"]))
+    upstream = read_json(safe(root, reports["upstream_report"]["path"]))
+    require(link["schema"] == 1 and link["source_sha"] == target,
+            "same-session index target mismatch")
+    require(link["upstream_run_id"] == upstream["run_id"],
+            "same-session index references a different AI run")
+    require(link["upstream_report_sha256"] == reports["upstream_report"]["sha256"]
+            and link["native_mcp_log_sha256"] == native_files["mcp_log"]["sha256"]
+            and link["native_project_sha256"] == native_files["project"]["sha256"]
+            and link["native_video_sha256"] == native_files["video"]["sha256"],
+            "same-session index references different evidence bytes")
+    require(all(nonempty(link[k]) for k in
+                ("session_ref", "document_ref", "reviewer", "evidence")),
+            "same-session reviewer/identity/evidence missing")
+    # A redacted stable reference is sufficient; never store access tokens.
+    # Review must still establish the actual session from the logs and video.
+
+
 def check_upstream_native(root, row, target):
     # #1159 has a documented native gate list but no stable machine report
     # format. Index its existing reviewed evidence, never fabricate results.
@@ -367,9 +390,15 @@ def check(root, review_path=None):
                                 row.get("process_peak_working_set_bytes") if not errors else None)}
     # If the linked same-session action has no valid result, the shared AI
     # report cannot independently count as acceptance of the native CAD task.
-    if results["shared_1041"]["status"] == "pass" and results["ai_same_session"]["status"] != "pass":
-        results["shared_1041"]["status"] = "invalid"
-        results["shared_1041"]["errors"].append("native same-session gate not passed")
+    if results["shared_1041"]["status"] == "pass":
+        try:
+            require(results["ai_same_session"]["status"] == "pass",
+                    "native same-session gate not passed")
+            check_session_link(root, manifest["results"]["shared_1041"],
+                               manifest["results"]["ai_same_session"], manifest["source_sha"])
+        except (OSError, ValueError, KeyError, TypeError, OverflowError, AttributeError, IndexError) as exc:
+            results["shared_1041"]["status"] = "invalid"
+            results["shared_1041"]["errors"].append(str(exc))
     complete = all(row["status"] == "pass" for row in results.values())
     review_errors = []
     reviewed = False
