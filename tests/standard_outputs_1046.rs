@@ -487,11 +487,17 @@ fn grouped_sort_keys_values_stable_and_legacy_compatible() {
     assert_eq!(out[1].0.kind, DataType::Any);
     assert_eq!(
         out[0].1,
-        tree(&[(vec![2, 7], numbers(&[-1., -0., 0., 3.])), (vec![9], vec![])])
+        tree(&[
+            (vec![2, 7], numbers(&[-1., -0., 0., 3.])),
+            (vec![9], vec![])
+        ])
     );
     assert_eq!(
         out[1].1,
-        tree(&[(vec![2, 7], numbers(&[40., 20., 30., 10.])), (vec![9], vec![])])
+        tree(&[
+            (vec![2, 7], numbers(&[40., 20., 30., 10.])),
+            (vec![9], vec![])
+        ])
     );
     let path = vec![2, 7];
     let sorted_keys = &out[0].1.branches[&path];
