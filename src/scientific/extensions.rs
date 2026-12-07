@@ -39,6 +39,7 @@ pub(super) fn input_is_list(kind: K, index: usize) -> bool {
     match kind {
         K::ScientificTapeGradient | K::ScientificTapeHessian | K::ScientificTensorAxisSum
         | K::ScientificOdeLinear | K::ScientificThermalResistance => index < 2,
+        K::ScientificTapeJacobian => index < 3,
         K::ScientificTruss2d | K::ScientificRobotTrajectory => index < 4,
         K::ScientificRobot2rClearance => matches!(index, 2 | 3),
         K::ScientificHeat1d | K::ScientificImageLuminance | K::ScientificImageContours
@@ -87,6 +88,7 @@ mod tests {
         let kinds = [
             K::ScientificTapeGradient,
             K::ScientificTapeHessian,
+            K::ScientificTapeJacobian,
             K::ScientificTensorAxisSum,
             K::ScientificOdeLinear,
             K::ScientificHeat1d,

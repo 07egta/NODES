@@ -30,6 +30,19 @@ pub(super) fn spec(kind: K) -> Option<&'static NodeSpec> {
             };
             Some(if kind == K::ScientificTapeGradient { &GRAD } else { &HESS })
         }
+        K::ScientificTapeJacobian => ext_spec!(
+            "自動微分・Jacobian",
+            "数値",
+            "指定した出力スロットの値と行優先 Jacobian。出力番号は 0 始まり、最大16出力・16変数。",
+            "automatic differentiation vector jacobian 自動微分 ヤコビアン",
+            Number,
+            [
+                g("values", "変数・定数", DataType::Number),
+                g("tape", "命令三つ組", DataType::Number),
+                g("outputs", "出力スロット番号", DataType::Number),
+                i("variables", "変数数", 2., 1., 16.)
+            ]
+        ),
         K::ScientificTensorAxisSum => ext_spec!(
             "テンソル軸総和", "数値", "行優先テンソルの指定軸を縮約。軸は 0 始まり。最大4階。",
             "tensor axis sum reduction テンソル", Number,
@@ -88,13 +101,12 @@ fn partials(op: usize, a: f64, b: f64) -> Result<[f64; 6], String> {
     Ok(p)
 }
 
-fn tape(
+fn build_tape(
     initial: &[f64],
     code: &[f64],
     variables: usize,
-    hessian: bool,
     stop: &dyn Fn() -> bool,
-) -> Result<Vec<f64>, String> {
+) -> Result<(Vec<f64>, Vec<Step>), String> {
     if variables == 0 || variables > 16 || variables > initial.len()
         || initial.len() > 128 || code.len() > 3 * 512 || !code.len().is_multiple_of(3)
         || code.is_empty()
@@ -112,18 +124,66 @@ fn tape(
         values.push(p[0]);
         steps.push(Step { a, b, p });
     }
+    Ok((values, steps))
+}
+
+fn reverse_row(
+    steps: &[Step],
+    initial_len: usize,
+    variables: usize,
+    target: usize,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<f64>, String> {
+    let mut adjoint = vec![0.; initial_len + steps.len()];
+    adjoint[target] = 1.;
+    for (k, s) in steps.iter().enumerate().rev() {
+        cancelled(stop)?;
+        let d = adjoint[initial_len + k];
+        if d == 0. {
+            continue;
+        }
+        adjoint[s.a] = finite(adjoint[s.a] + d * s.p[1])?;
+        adjoint[s.b] = finite(adjoint[s.b] + d * s.p[2])?;
+    }
+    adjoint.truncate(variables);
+    Ok(adjoint)
+}
+
+fn jacobian(
+    initial: &[f64],
+    code: &[f64],
+    outputs: &[f64],
+    variables: usize,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<f64>, String> {
+    if outputs.is_empty() || outputs.len() > 16 {
+        return Err("Jacobian の出力数は1〜16です。".into());
+    }
+    let (values, steps) = build_tape(initial, code, variables, stop)?;
+    let targets: Vec<usize> = outputs
+        .iter()
+        .map(|&index| integer(index, 0, values.len() - 1))
+        .collect::<Result<_, _>>()?;
+    let mut result: Vec<f64> = targets.iter().map(|&index| values[index]).collect();
+    for target in targets {
+        cancelled(stop)?;
+        result.extend(reverse_row(&steps, initial.len(), variables, target, stop)?);
+    }
+    Ok(result)
+}
+
+fn tape(
+    initial: &[f64],
+    code: &[f64],
+    variables: usize,
+    hessian: bool,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<f64>, String> {
+    let (values, steps) = build_tape(initial, code, variables, stop)?;
     let last = values.len() - 1;
     let mut result = vec![values[last]];
     if !hessian {
-        let mut adjoint = vec![0.; values.len()];
-        adjoint[last] = 1.;
-        for (k, s) in steps.iter().enumerate().rev() {
-            cancelled(stop)?;
-            let d = adjoint[initial.len() + k];
-            adjoint[s.a] = finite(adjoint[s.a] + d * s.p[1])?;
-            adjoint[s.b] = finite(adjoint[s.b] + d * s.p[2])?;
-        }
-        result.extend_from_slice(&adjoint[..variables]);
+        result.extend(reverse_row(&steps, initial.len(), variables, last, stop)?);
         return Ok(result);
     }
     let n = variables;
@@ -248,6 +308,13 @@ pub(super) fn run(kind: K, lists: &[&[Value]], stop: &dyn Fn() -> bool) -> Resul
         K::ScientificTapeGradient | K::ScientificTapeHessian => tape(
             &list(lists,0,128)?, &list(lists,1,1536)?, setting(lists,2,16)?,
             kind==K::ScientificTapeHessian,stop)?,
+        K::ScientificTapeJacobian => jacobian(
+            &list(lists, 0, 128)?,
+            &list(lists, 1, 1536)?,
+            &list(lists, 2, 16)?,
+            setting(lists, 3, 16)?,
+            stop,
+        )?,
         K::ScientificTensorAxisSum => axis_sum(&list(lists,0,4096)?,&list(lists,1,4)?,integer(scalar(lists,2)?,0,3)?,stop)?,
         K::ScientificOdeLinear => ode(&list(lists,0,256)?,&list(lists,1,16)?,scalar(lists,2)?,scalar(lists,3)?,setting(lists,4,4096)?,stop)?,
         K::ScientificHeat1d => heat(&list(lists,0,4096)?,scalar(lists,1)?,scalar(lists,2)?,scalar(lists,3)?,setting(lists,4,4096)?,stop)?,
@@ -267,6 +334,25 @@ mod tests {
         assert!(tape(&[0.],&[7.,0.,0.],1,false,&||false).is_err());
         assert!(tape(&[1.],&[0.,9.,0.],1,false,&||false).is_err());
     }
+    #[test]
+    fn jacobian_respects_output_order_and_shared_tape() {
+        // f = (xy, x+y, x), evaluated at (2,3).
+        let initial = [2., 3.];
+        let code = [2., 0., 1., 0., 0., 1.];
+        assert_eq!(
+            jacobian(&initial, &code, &[2., 3., 0.], 2, &|| false).unwrap(),
+            vec![6., 5., 2., 3., 2., 1., 1., 1., 0.]
+        );
+        assert_eq!(
+            jacobian(&initial, &code, &[3., 3.], 2, &|| false).unwrap(),
+            vec![5., 5., 1., 1., 1., 1.]
+        );
+        assert!(jacobian(&initial, &code, &[4.], 2, &|| false).is_err());
+        assert!(jacobian(&initial, &code, &[2.5], 2, &|| false).is_err());
+        assert!(jacobian(&initial, &code, &[], 2, &|| false).is_err());
+        assert!(jacobian(&initial, &code, &[2.], 2, &|| true).is_err());
+    }
+
     #[test]
     fn tensor_ode_and_heat_oracles() {
         assert_eq!(axis_sum(&[1.,2.,3.,4.,5.,6.,7.,8.],&[2.,2.,2.],1,&||false).unwrap(),vec![4.,6.,12.,14.]);
