@@ -5290,10 +5290,13 @@ mod export_3dm_project_drop_tests {
         settle(&mut app);
         app.stage_3dm_export(target.clone()).unwrap();
         let (_, meshes, _) = app.pending_3dm_export.as_ref().unwrap();
-        let (lo, hi) = meshes[0].vertices.iter().map(|p| p[0]).fold(
-            (f64::INFINITY, f64::NEG_INFINITY),
-            |(lo, hi), x| (lo.min(x), hi.max(x)),
-        );
+        let (lo, hi) = meshes[0]
+            .vertices
+            .iter()
+            .map(|p| p[0])
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            });
         assert!((hi - lo - 80.).abs() < 1e-9);
         app.finish_pending_3dm_export();
         assert_ne!(std::fs::read(target).unwrap(), before);
