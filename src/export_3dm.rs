@@ -11,6 +11,9 @@
 //! values twice produces identical bytes.
 
 mod brep;
+mod selection;
+
+pub use selection::SceneSelection;
 
 use crate::kernel_bridge::BrepValue;
 use crate::model::{Mesh, Tree, Value};

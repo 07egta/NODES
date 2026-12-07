@@ -344,13 +344,8 @@ pub struct NodesApp {
     cage_edit: crate::cage_edit::CageEdit,
     /// STEP export node and graph revision captured when its picker opens.
     step_export: Option<(NodeId, u64)>,
-    /// Meshes and exact B-rep values waiting for the 3DM write, processed after the status
-    /// toast paints.
-    pending_3dm_export: Option<(
-        PathBuf,
-        Vec<nodes::model::Mesh>,
-        Vec<std::sync::Arc<nodes::kernel_bridge::BrepValue>>,
-    )>,
+    /// Selected geometry waiting for the 3DM write, after the status toast paints.
+    pending_3dm_export: Option<(PathBuf, nodes::export_3dm::SceneSelection)>,
     stl_export: StlExportUi,
     toast: Option<(String, bool, Instant)>,
     confirm_action: Option<PendingAction>,
@@ -991,20 +986,11 @@ impl NodesApp {
                     }
                     FileTask::Export3dm => {
                         let result = self.result_trees().and_then(|trees| {
-                            let meshes = nodes::export_3dm::meshes_from_trees(&trees);
-                            let breps = nodes::export_3dm::breps_from_trees(&trees);
-                            if meshes.is_empty() && breps.is_empty() {
-                                Err(
-                                    "3DM: 書き出せるメッシュまたは平面 B-rep がありません。曲面・NURBS の B-rep と複数の B-rep は未対応です。"
-                                        .to_string(),
-                                )
-                            } else {
-                                Ok((meshes, breps))
-                            }
+                            nodes::export_3dm::SceneSelection::from_trees(&trees)
                         });
                         match result {
-                            Ok((meshes, breps)) => {
-                                self.pending_3dm_export = Some((path, meshes, breps));
+                            Ok(scene) => {
+                                self.pending_3dm_export = Some((path, scene));
                                 self.notify("3DM を書き出しています…", false);
                                 ctx.request_repaint();
                             }
@@ -1063,10 +1049,10 @@ impl NodesApp {
         }
     }
     fn finish_pending_3dm_export(&mut self) {
-        let Some((path, meshes, breps)) = self.pending_3dm_export.take() else {
+        let Some((path, scene)) = self.pending_3dm_export.take() else {
             return;
         };
-        match nodes::export_3dm::write_scene(&path, &meshes, &breps) {
+        match scene.write(&path) {
             Ok((bytes, summary)) => {
                 let mut message = format!(
                     "3DM に書き出しました（メッシュ {} 件・B-rep {} 件・{bytes} バイト）",
