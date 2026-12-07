@@ -68,12 +68,17 @@ impl Job {
     }
 
     fn running(&self) -> bool {
-        self.handle.as_ref().is_some_and(|handle| !handle.is_finished())
+        self.handle
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
     }
 
     fn poll(&mut self) -> Snapshot {
         if self.handle.as_ref().is_some_and(JoinHandle::is_finished) {
-            let failed = self.handle.take().is_some_and(|handle| handle.join().is_err());
+            let failed = self
+                .handle
+                .take()
+                .is_some_and(|handle| handle.join().is_err());
             if failed && let Ok(mut state) = self.snapshot.lock() {
                 state.result = Some(Err("探索スレッドが停止しました。".into()));
             }
@@ -176,9 +181,9 @@ impl Panel {
                 } else {
                     1
                 };
-                match EvolutionRequest::prepare(node, evaluation).and_then(|req| {
-                    Job::start(req, node.id, revision, workers, ui.ctx().clone())
-                }) {
+                match EvolutionRequest::prepare(node, evaluation)
+                    .and_then(|req| Job::start(req, node.id, revision, workers, ui.ctx().clone()))
+                {
                     Ok(job) => {
                         self.job = Some(job);
                         // The snapshot above belongs to the previous run.
@@ -193,7 +198,8 @@ impl Panel {
                 if ui.button("探索を中断").clicked() {
                     job.cancel();
                 }
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(50));
             }
             if !job.valid || job.revision != revision {
                 ui.label("作品が変更されたため、この探索結果は採用できません。");
@@ -210,11 +216,13 @@ impl Panel {
                     last.best_score, last.evaluations
                 ));
                 egui::CollapsingHeader::new("世代履歴").show(ui, |ui| {
-                    egui::ScrollArea::vertical().max_height(130.).show(ui, |ui| {
-                        for p in &state.history {
-                            ui.label(format!("{}: {:.8e}", p.generation, p.best_score));
-                        }
-                    });
+                    egui::ScrollArea::vertical()
+                        .max_height(130.)
+                        .show(ui, |ui| {
+                            for p in &state.history {
+                                ui.label(format!("{}: {:.8e}", p.generation, p.best_score));
+                            }
+                        });
                 });
             } else if running {
                 ui.spinner();

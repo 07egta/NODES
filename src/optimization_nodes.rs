@@ -399,9 +399,7 @@ fn evolve_observed(
     let bounds: Vec<(f64, f64)> = lower.into_iter().zip(upper).collect();
     if bounds
         .iter()
-        .any(|&(lo, hi)| {
-            !lo.is_finite() || !hi.is_finite() || lo > hi || !(hi - lo).is_finite()
-        })
+        .any(|&(lo, hi)| !lo.is_finite() || !hi.is_finite() || lo > hi || !(hi - lo).is_finite())
     {
         return Err("遺伝子の下限は上限以下の有限値にしてください。".into());
     }

@@ -191,12 +191,18 @@ pub fn apply_genes(graph: &mut Graph, ids: &[NodeId], genes: &[f64]) -> Result<(
             || value > spec.max
             || (spec.integer && value.fract() != 0.)
         {
-            return Err(format!("#{id}: 遺伝子がスライダーの範囲・整数条件に適合しません。"));
+            return Err(format!(
+                "#{id}: 遺伝子がスライダーの範囲・整数条件に適合しません。"
+            ));
         }
     }
     for (&id, &value) in ids.iter().zip(genes) {
         // Existence and uniqueness checked above; no external mutation is possible.
-        graph.node_mut(id).expect("validated slider").params.insert("value".into(), value);
+        graph
+            .node_mut(id)
+            .expect("validated slider")
+            .params
+            .insert("value".into(), value);
     }
     Ok(())
 }
@@ -211,8 +217,16 @@ mod tests {
         let lo = graph.add(NodeKind::Number, [0., 0.]).unwrap();
         let hi = graph.add(NodeKind::Number, [0., 0.]).unwrap();
         let id = graph.add(NodeKind::OptEvolution, [0., 0.]).unwrap();
-        graph.node_mut(lo).unwrap().params.insert("value".into(), -10.);
-        graph.node_mut(hi).unwrap().params.insert("value".into(), 10.);
+        graph
+            .node_mut(lo)
+            .unwrap()
+            .params
+            .insert("value".into(), -10.);
+        graph
+            .node_mut(hi)
+            .unwrap()
+            .params
+            .insert("value".into(), 10.);
         graph.connect(lo, id, "lower").unwrap();
         graph.connect(hi, id, "upper").unwrap();
         let node = graph.node_mut(id).unwrap();
@@ -242,7 +256,11 @@ mod tests {
         assert_eq!(serial.len(), 41);
         assert_eq!(serial[40].evaluations, 41 * 24);
         assert!((a[0] - 3.).abs() < 0.5, "{a:?}");
-        assert!(serial.windows(2).all(|w| w[1].best_score <= w[0].best_score));
+        assert!(
+            serial
+                .windows(2)
+                .all(|w| w[1].best_score <= w[0].best_score)
+        );
     }
 
     #[test]
@@ -286,7 +304,10 @@ mod tests {
                     let elapsed = start.elapsed();
                     assert_eq!(actual, expected);
                     if sample != 0 {
-                        eprintln!("population={population} workers={workers} sample={sample} wall_us={}", elapsed.as_micros());
+                        eprintln!(
+                            "population={population} workers={workers} sample={sample} wall_us={}",
+                            elapsed.as_micros()
+                        );
                     }
                 }
             }

@@ -169,9 +169,7 @@ impl Grid {
         budget: &Budget<'_>,
     ) -> Result<State, String> {
         budget.check()?;
-        if density.len() != self.edges.len()
-            || density.iter().any(|v| !(0. ..=1.).contains(v))
-        {
+        if density.len() != self.edges.len() || density.iter().any(|v| !(0. ..=1.).contains(v)) {
             return Err("密度は辺ごとに0〜1の有限値が必要です。".into());
         }
         let weights: Vec<_> = density
@@ -186,9 +184,7 @@ impl Grid {
             conductance += k * square;
             // Envelope theorem: the minimizing potential is stationary, so
             // its derivative does not appear in d(min energy)/d(rho).
-            gradient.push(
-                penalty * (1. - MIN_CONDUCTANCE) * rho.powf(penalty - 1.) * square,
-            );
+            gradient.push(penalty * (1. - MIN_CONDUCTANCE) * rho.powf(penalty - 1.) * square);
         }
         if !conductance.is_finite() || gradient.iter().any(|v| !v.is_finite()) {
             return Err("密度モデルの目的値または感度が有限ではありません。".into());
@@ -245,10 +241,7 @@ fn project(values: &[f64], total: f64, budget: &Budget<'_>) -> Result<Vec<f64>, 
 /// Optimize a scalar grid network from a uniform density. Fixed material floor
 /// keeps the discrete state problem well posed. Backtracking accepts only
 /// increasing conductance; no global-optimum or structural adequacy claim.
-pub fn optimize_density(
-    config: DensityConfig,
-    stop: &AtomicBool,
-) -> Result<DensityResult, String> {
+pub fn optimize_density(config: DensityConfig, stop: &AtomicBool) -> Result<DensityResult, String> {
     let grid = Grid::new(config)?;
     let budget = Budget {
         stop,
@@ -343,7 +336,9 @@ mod tests {
     fn uniform_grid_matches_series_parallel_analytic_conductance() {
         let grid = Grid::new(config(5, 4)).unwrap();
         let stop = AtomicBool::new(false);
-        let state = grid.evaluate(&vec![0.5; grid.edges.len()], 2., &budget(&stop)).unwrap();
+        let state = grid
+            .evaluate(&vec![0.5; grid.edges.len()], 2., &budget(&stop))
+            .unwrap();
         let expected = 4. * (0.05 + 0.95 * 0.25) / 4.;
         assert!((state.conductance - expected).abs() < 1e-12);
         for (i, &u) in state.potential.iter().enumerate() {
@@ -356,7 +351,9 @@ mod tests {
         let grid = Grid::new(config(4, 3)).unwrap();
         let stop = AtomicBool::new(false);
         let budget = budget(&stop);
-        let density: Vec<_> = (0..grid.edges.len()).map(|i| 0.2 + 0.05 * (i % 9) as f64).collect();
+        let density: Vec<_> = (0..grid.edges.len())
+            .map(|i| 0.2 + 0.05 * (i % 9) as f64)
+            .collect();
         let exact = grid.evaluate(&density, 2., &budget).unwrap();
         for i in 0..density.len() {
             let mut plus = density.clone();
@@ -364,8 +361,13 @@ mod tests {
             plus[i] += 1e-5;
             minus[i] -= 1e-5;
             let fd = (grid.evaluate(&plus, 2., &budget).unwrap().conductance
-                - grid.evaluate(&minus, 2., &budget).unwrap().conductance) / 2e-5;
-            assert!((fd - exact.gradient[i]).abs() < 1e-7, "edge {i}: {fd} vs {}", exact.gradient[i]);
+                - grid.evaluate(&minus, 2., &budget).unwrap().conductance)
+                / 2e-5;
+            assert!(
+                (fd - exact.gradient[i]).abs() < 1e-7,
+                "edge {i}: {fd} vs {}",
+                exact.gradient[i]
+            );
         }
     }
 
@@ -383,7 +385,10 @@ mod tests {
 
     #[test]
     fn volume_is_preserved_and_repeat_is_deterministic() {
-        let config = DensityConfig { penalty: 3., ..config(8, 5) };
+        let config = DensityConfig {
+            penalty: 3.,
+            ..config(8, 5)
+        };
         let stop = AtomicBool::new(false);
         let a = optimize_density(config, &stop).unwrap();
         let b = optimize_density(config, &stop).unwrap();
@@ -398,7 +403,16 @@ mod tests {
     fn rejects_invalid_configuration_and_honors_cancellation() {
         let stop = AtomicBool::new(false);
         assert!(optimize_density(config(33, 2), &stop).is_err());
-        assert!(optimize_density(DensityConfig { volume_fraction: f64::NAN, ..config(2, 2) }, &stop).is_err());
+        assert!(
+            optimize_density(
+                DensityConfig {
+                    volume_fraction: f64::NAN,
+                    ..config(2, 2)
+                },
+                &stop
+            )
+            .is_err()
+        );
         stop.store(true, Ordering::Relaxed);
         assert!(optimize_density(config(2, 2), &stop).is_err());
     }
@@ -407,13 +421,22 @@ mod tests {
     #[ignore = "manual release-mode wall-clock benchmark"]
     fn density_grid_benchmark() {
         for side in [8, 16, 32] {
-            let config = DensityConfig { iterations: 20, penalty: 3., ..config(side, side) };
+            let config = DensityConfig {
+                iterations: 20,
+                penalty: 3.,
+                ..config(side, side)
+            };
             for sample in 0..6 {
                 let start = Instant::now();
                 let result = optimize_density(config, &AtomicBool::new(false)).unwrap();
-                eprintln!("side={side} sample={sample} edges={} accepted={} conductance={} wall_us={} termination={:?}",
-                    result.edges.len(), result.history.len() - 1, result.conductance,
-                    start.elapsed().as_micros(), result.termination);
+                eprintln!(
+                    "side={side} sample={sample} edges={} accepted={} conductance={} wall_us={} termination={:?}",
+                    result.edges.len(),
+                    result.history.len() - 1,
+                    result.conductance,
+                    start.elapsed().as_micros(),
+                    result.termination
+                );
             }
         }
     }

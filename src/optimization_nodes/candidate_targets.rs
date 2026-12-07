@@ -90,7 +90,9 @@ pub fn score_point_targets(
             Ok(batch) => {
                 let mut approximate = Vec::with_capacity(batch.values.len());
                 let mut max_error = 0_f64;
-                for (index, (residual, exact)) in batch.values.iter().zip(&report.distances).enumerate() {
+                for (index, (residual, exact)) in
+                    batch.values.iter().zip(&report.distances).enumerate()
+                {
                     if index % 256 == 0 {
                         cancelled(stop)?;
                     }
@@ -134,7 +136,11 @@ mod tests {
         let target = [1e9, 0., 0.];
         let points = [[1e9 + 2., 0., 0.], [1e9 + 1., 0., 0.], [1e9, 1., 0.]];
         let report = score_point_targets(
-            &points, target, ComputeMode::CpuOnly, None, &AtomicBool::new(false),
+            &points,
+            target,
+            ComputeMode::CpuOnly,
+            None,
+            &AtomicBool::new(false),
         )
         .unwrap();
         assert_eq!(report.distances, vec![2., 1., 1.]);
@@ -148,34 +154,55 @@ mod tests {
     fn invalid_accelerator_falls_back_without_changing_exact_result() {
         let points = [[3., 4., 0.], [0., 0., 1.]];
         let report = score_point_targets(
-            &points, [0.; 3], ComputeMode::PreferAccelerator,
-            Some(&mut Invalid), &AtomicBool::new(false),
+            &points,
+            [0.; 3],
+            ComputeMode::PreferAccelerator,
+            Some(&mut Invalid),
+            &AtomicBool::new(false),
         )
         .unwrap();
         assert_eq!(report.distances, vec![5., 1.]);
         assert_eq!(report.approximate_distances.unwrap(), vec![5., 1.]);
         assert_eq!(report.best_index, Some(1));
-        assert_eq!(report.backend, Some(Backend::CpuFallback(AcceleratorFailure::InvalidOutput)));
+        assert_eq!(
+            report.backend,
+            Some(Backend::CpuFallback(AcceleratorFailure::InvalidOutput))
+        );
     }
 
     #[test]
     fn f32_range_limit_is_not_a_false_f64_failure() {
         let report = score_point_targets(
-            &[[1e100, 0., 0.]], [0.; 3], ComputeMode::PreferAccelerator,
-            None, &AtomicBool::new(false),
+            &[[1e100, 0., 0.]],
+            [0.; 3],
+            ComputeMode::PreferAccelerator,
+            None,
+            &AtomicBool::new(false),
         )
         .unwrap();
         assert_eq!(report.distances, vec![1e100]);
         assert!(report.backend.is_none());
         assert!(report.approximate_distances.is_none());
         assert_eq!(
-            score_point_targets(&[[f64::NAN, 0., 0.]], [0.; 3],
-                ComputeMode::CpuOnly, None, &AtomicBool::new(false)).unwrap_err(),
+            score_point_targets(
+                &[[f64::NAN, 0., 0.]],
+                [0.; 3],
+                ComputeMode::CpuOnly,
+                None,
+                &AtomicBool::new(false)
+            )
+            .unwrap_err(),
             ComputeError::NonFiniteInput
         );
         assert_eq!(
-            score_point_targets(&[], [0.; 3], ComputeMode::CpuOnly,
-                None, &AtomicBool::new(true)).unwrap_err(),
+            score_point_targets(
+                &[],
+                [0.; 3],
+                ComputeMode::CpuOnly,
+                None,
+                &AtomicBool::new(true)
+            )
+            .unwrap_err(),
             ComputeError::Cancelled
         );
     }
@@ -195,24 +222,38 @@ mod tests {
             let target = [4., 3., 0.];
             for sample in 0..6 {
                 let start = Instant::now();
-                let cpu = score_point_targets(&points, target, ComputeMode::CpuOnly, None, &stop).unwrap();
+                let cpu = score_point_targets(&points, target, ComputeMode::CpuOnly, None, &stop)
+                    .unwrap();
                 let cpu_time = start.elapsed();
                 let start = Instant::now();
                 let gpu = score_point_targets(
-                    &points, target, ComputeMode::PreferAccelerator, Some(&mut accelerator), &stop,
-                ).unwrap();
+                    &points,
+                    target,
+                    ComputeMode::PreferAccelerator,
+                    Some(&mut accelerator),
+                    &stop,
+                )
+                .unwrap();
                 let gpu_time = start.elapsed();
                 assert_eq!(cpu.distances, gpu.distances);
                 assert_eq!(cpu.best_index, gpu.best_index);
                 if gpu.backend == Some(Backend::AcceleratorVerified) {
                     verified += 1;
                 }
-                eprintln!("n={count} sample={sample} cold_or_warm={} cpu_us={} gpu_path_us={} backend={:?} max_error={:?} adapter={:?}",
+                eprintln!(
+                    "n={count} sample={sample} cold_or_warm={} cpu_us={} gpu_path_us={} backend={:?} max_error={:?} adapter={:?}",
                     if sample == 0 { "first" } else { "repeat" },
-                    cpu_time.as_micros(), gpu_time.as_micros(), gpu.backend,
-                    gpu.max_absolute_error, accelerator.adapter_info());
+                    cpu_time.as_micros(),
+                    gpu_time.as_micros(),
+                    gpu.backend,
+                    gpu.max_absolute_error,
+                    accelerator.adapter_info()
+                );
             }
         }
-        assert!(verified > 0, "no GPU-verified batches; not hardware acceptance evidence");
+        assert!(
+            verified > 0,
+            "no GPU-verified batches; not hardware acceptance evidence"
+        );
     }
 }

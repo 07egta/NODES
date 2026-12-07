@@ -3111,7 +3111,11 @@ impl NodesApp {
             let current = !self.stale()
                 && !self.replaced_document_this_frame
                 && same_calculation(&self.edits.previous.graph, &self.project.graph);
-            let evaluation = if current { self.evaluation.as_ref() } else { None };
+            let evaluation = if current {
+                self.evaluation.as_ref()
+            } else {
+                None
+            };
             self.evolution_panel.show(
                 ui,
                 &node,
