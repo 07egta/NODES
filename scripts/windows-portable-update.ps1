@@ -1,0 +1,263 @@
+#Requires -Version 5.1
+# Explicit, offline, per-user portable update helper. No downloads or autorun.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidateSet('Install','Rollback','Status')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('stable','development')][string]$Channel,
+    [string]$Archive,
+    [string]$ExpectedSha256,
+    [string]$ExpectedSource,
+    [string]$SignerThumbprint,
+    [string]$TestRoot
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Windows only' }
+if ($SignerThumbprint -and $SignerThumbprint -notmatch '^[a-fA-F0-9]{40}$') { throw 'Invalid signer thumbprint' }
+if ($Channel -eq 'stable' -and -not $SignerThumbprint) { throw 'Stable requires independently trusted signer thumbprint' }
+if ($TestRoot) {
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') { throw 'TestRoot is CI only' }
+    $base = [IO.Path]::GetFullPath($TestRoot)
+    $tempPrefix = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
+    if (-not $base.StartsWith($tempPrefix, [StringComparison]::OrdinalIgnoreCase)) { throw 'TestRoot outside runner temp' }
+} else {
+    $base = Join-Path $env:LOCALAPPDATA 'Programs\NODES-Portable'
+}
+$root = Join-Path $base $Channel
+$statePath = Join-Path $root 'current.json'
+$maxTotal = 2GB
+$maxEntries = 20000
+
+function Assert-NoReparse([string]$Path) {
+    $p = [IO.Path]::GetFullPath($Path)
+    while ($p) {
+        if (Test-Path -LiteralPath $p) {
+            $item = Get-Item -LiteralPath $p -Force
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Reparse point refused: $p" }
+        }
+        $p = [IO.Path]::GetDirectoryName($p)
+    }
+}
+function Assert-Relative([string]$Name) {
+    if (-not $Name -or $Name.Length -gt 1024) { throw 'Invalid payload path length' }
+    foreach ($part in $Name.Split('/')) {
+        if (-not $part -or $part -eq '.' -or $part -eq '..' -or
+            $part -match '[\\/:*?"<>|$\x00-\x1f]' -or $part -match '[. ]$' -or
+            $part.Split('.')[0] -match '^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])$') {
+            throw "Unsafe payload path: $Name"
+        }
+    }
+}
+function Hash-File([string]$Path) {
+    return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
+}
+function Assert-Signature([string]$Path) {
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    $status = $signature.Status.ToString()
+    if ($status -eq 'NotSigned' -and $Channel -eq 'development' -and -not $SignerThumbprint) {
+        Write-Host "Unsigned development binary: $Path"
+        return
+    }
+    if ($status -ne 'Valid' -or -not $signature.SignerCertificate) { throw "Signature rejected ($status): $Path" }
+    if ($SignerThumbprint -and $signature.SignerCertificate.Thumbprint -ine $SignerThumbprint) { throw "Wrong signer: $Path" }
+    Write-Host "Valid Authenticode: $Path"
+}
+function Expand-VerifiedZip([string]$Zip, [string]$Stage, [string]$Hash) {
+    Assert-NoReparse $Zip
+    Add-Type -AssemblyName System.IO.Compression
+    # One held read-only handle: hash and extract the same bytes, deny writes/deletion.
+    $stream = [IO.File]::Open($Zip, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        if ($stream.Length -gt $maxTotal) { throw 'Archive exceeds 2 GiB' }
+        if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ine $Hash) { throw 'Archive checksum mismatch' }
+        $stream.Position = 0
+        $zipFile = New-Object IO.Compression.ZipArchive($stream, [IO.Compression.ZipArchiveMode]::Read, $true)
+        try {
+            if ($zipFile.Entries.Count -gt $maxEntries) { throw 'Too many ZIP entries' }
+            $names = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            $prefixes = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
+            [long]$total = 0
+            foreach ($entry in $zipFile.Entries) {
+                $name = $entry.FullName
+                Assert-Relative $name
+                # The producer writes regular files only, never links or directories.
+                $kind = ($entry.ExternalAttributes -shr 16) -band 0xf000
+                if ($kind -ne 0x8000 -or ($entry.ExternalAttributes -band 0x400)) { throw "Nonregular ZIP entry: $name" }
+                if (-not $names.Add($name)) { throw "Duplicate ZIP entry: $name" }
+                $prefix = ''
+                foreach ($part in $name.Split('/')) {
+                    $prefix = if ($prefix) { "$prefix/$part" } else { $part }
+                    if ($prefixes.ContainsKey($prefix) -and $prefixes[$prefix] -cne $prefix) { throw "Case collision: $name" }
+                    $prefixes[$prefix] = $prefix
+                }
+                $total += $entry.Length
+                if ($entry.Length -gt 256MB -or $total -gt $maxTotal) { throw 'ZIP expansion budget exceeded' }
+                $dest = Join-Path $Stage $name.Replace('/','\')
+                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest)) | Out-Null
+                $inputStream = $entry.Open()
+                try {
+                    $outputStream = [IO.File]::Open($dest, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+                    try {
+                        $buffer = New-Object byte[] 65536
+                        [long]$written = 0
+                        while (($n = $inputStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                            $written += $n
+                            if ($written -gt $entry.Length) { throw 'ZIP declared length exceeded' }
+                            $outputStream.Write($buffer, 0, $n)
+                        }
+                        if ($written -ne $entry.Length) { throw 'Truncated ZIP entry' }
+                    } finally { $outputStream.Dispose() }
+                } finally { $inputStream.Dispose() }
+            }
+        } finally { $zipFile.Dispose() }
+    } finally { $stream.Dispose() }
+}
+function Verify-Slot([string]$Directory, [string]$Source, [string]$ManifestHash) {
+    Assert-NoReparse $Directory
+    $manifestPath = Join-Path $Directory 'MANIFEST.json'
+    Assert-NoReparse $manifestPath
+    if ((Get-Item -LiteralPath $manifestPath).Length -gt 8MB) { throw 'Manifest too large' }
+    if ($ManifestHash -and (Hash-File $manifestPath) -cne $ManifestHash) { throw 'Manifest checksum mismatch' }
+    $m = Get-Content -Raw -LiteralPath $manifestPath -Encoding UTF8 | ConvertFrom-Json
+    if ($m.schema -ne 2 -or $m.channel -cne $Channel -or $m.source -cne $Source -or
+        $m.source -cnotmatch '^[0-9a-f]{40}$' -or $m.target -cne 'x86_64-pc-windows-msvc' -or
+        $m.build_id -cne $Source.Substring(0,12) -or $m.agent_available -isnot [bool] -or
+        $m.version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?$') { throw 'Unexpected package identity' }
+    if ($Channel -eq 'stable' -and (-not $m.agent_available -or $m.version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$')) { throw 'Incomplete stable package' }
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    [long]$size = 0
+    foreach ($record in $m.files) {
+        Assert-Relative $record.path
+        if ($record.path -ieq 'MANIFEST.json' -or -not $seen.Add($record.path) -or
+            $record.sha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'Invalid manifest record' }
+        $file = Join-Path $Directory $record.path.Replace('/','\')
+        Assert-NoReparse $file
+        $item = Get-Item -LiteralPath $file -Force
+        if ($item.PSIsContainer -or $item.Length -ne $record.bytes -or $item.Length -gt 256MB -or
+            (Hash-File $file) -cne $record.sha256) { throw "Payload mismatch: $file" }
+        $size += $item.Length
+        if ($size -gt $maxTotal -or $seen.Count -gt $maxEntries) { throw 'Manifest size/count limit' }
+    }
+    $expected = @('NODES.exe','nodes-cli.exe')
+    if ($m.agent_available) { $expected += 'nodes-agent.exe' }
+    if ($seen.Contains('nodes-agent.exe') -ne $m.agent_available) { throw 'Agent inventory mismatch' }
+    foreach ($name in $expected) {
+        if (-not $seen.Contains($name)) { throw "Missing executable: $name" }
+        Assert-Signature (Join-Path $Directory $name)
+    }
+    # Enumerate without following directory junctions; reject extra files.
+    $pending = New-Object 'System.Collections.Generic.Stack[string]'
+    $pending.Push($Directory)
+    $count = 0
+    while ($pending.Count) {
+        foreach ($item in Get-ChildItem -LiteralPath ($pending.Pop()) -Force) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected reparse point' }
+            if ($item.PSIsContainer) { $pending.Push($item.FullName); continue }
+            $relative = $item.FullName.Substring($Directory.Length + 1).Replace('\','/')
+            if ($relative -ine 'MANIFEST.json' -and -not $seen.Contains($relative)) { throw "Unexpected payload: $relative" }
+            $count++
+        }
+    }
+    if ($count -ne ($seen.Count + 1)) { throw 'Payload file count mismatch' }
+    return $m
+}
+function Test-Launch([string]$Directory, [bool]$Agent) {
+    $scratch = Join-Path $root ('.probe-' + [Guid]::NewGuid().ToString('N'))
+    [IO.Directory]::CreateDirectory($scratch) | Out-Null
+    try {
+        $cases = @(@{name='NODES.exe'; arg='--node-catalog'}, @{name='nodes-cli.exe'; arg='catalog'})
+        if ($Agent) { $cases += @{name='nodes-agent.exe'; arg='--empty'} }
+        $empty = Join-Path $scratch 'empty.txt'
+        [IO.File]::WriteAllBytes($empty, [byte[]]@())
+        foreach ($case in $cases) {
+            $exe = Join-Path $Directory $case.name
+            $stdout = Join-Path $scratch ($case.name + '.out')
+            $stderr = Join-Path $scratch ($case.name + '.err')
+            $process = Start-Process -FilePath $exe -ArgumentList $case.arg -WorkingDirectory $Directory -RedirectStandardInput $empty -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+            try {
+                if (-not $process.WaitForExit(40000)) { $process.Kill(); $process.WaitForExit(); throw "Startup timeout: $exe" }
+                if ($process.ExitCode -ne 0) { throw "Startup failed: $exe (exit $($process.ExitCode)); check runtime dependencies" }
+                if ($case.name -eq 'nodes-cli.exe') {
+                    $response = Get-Content -Raw -LiteralPath $stdout -Encoding UTF8 | ConvertFrom-Json
+                    if ($response.ok -ne $true -or $response.command -cne 'catalog') { throw 'Invalid CLI catalog response' }
+                } elseif ($case.name -eq 'nodes-agent.exe' -and (Get-Item -LiteralPath $stdout).Length -ne 0) {
+                    throw 'Agent emitted unexpected stdout at EOF'
+                }
+            } finally { $process.Dispose() }
+        }
+    } finally { Remove-Item -LiteralPath $scratch -Recurse -Force }
+}
+function Slot-Directory($Entry) {
+    if ($Entry.slot -cnotmatch '^[0-9a-f]{12}-[0-9a-f]{16}$' -or
+        $Entry.source -cnotmatch '^[0-9a-f]{40}$' -or $Entry.archive_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        $Entry.manifest_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        $Entry.slot -cne ($Entry.source.Substring(0,12) + '-' + $Entry.archive_sha256.Substring(0,16))) { throw 'Invalid current state entry' }
+    return (Join-Path $root $Entry.slot)
+}
+function Write-State($Active, $Previous) {
+    $new = Join-Path $root ('.state-' + [Guid]::NewGuid().ToString('N'))
+    try {
+        $json = @{schema=1; channel=$Channel; active=$Active; previous=$Previous} | ConvertTo-Json -Depth 5
+        [IO.File]::WriteAllText($new, $json, (New-Object Text.UTF8Encoding($false)))
+        Assert-NoReparse $statePath
+        if (Test-Path -LiteralPath $statePath) {
+            # Keep the old pointer as evidence; no deletion of installed slots.
+            $backup = Join-Path $root ('previous-' + [Guid]::NewGuid().ToString('N') + '.json')
+            [IO.File]::Replace($new, $statePath, $backup)
+        } else { [IO.File]::Move($new, $statePath) }
+    } finally { if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force } }
+}
+
+Assert-NoReparse $root
+if ($Action -eq 'Status' -and -not (Test-Path -LiteralPath $root)) { Write-Output 'Not installed'; return }
+[IO.Directory]::CreateDirectory($root) | Out-Null
+$lockPath = Join-Path $root 'update.lock'
+Assert-NoReparse $lockPath
+$lock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+try {
+    $state = $null
+    Assert-NoReparse $statePath
+    if (Test-Path -LiteralPath $statePath) {
+        if ((Get-Item -LiteralPath $statePath).Length -gt 64KB) { throw 'Oversized current state' }
+        $state = Get-Content -Raw -LiteralPath $statePath -Encoding UTF8 | ConvertFrom-Json
+        if ($state.schema -ne 1 -or $state.channel -cne $Channel -or -not $state.active) { throw 'Invalid current state' }
+        $null = Slot-Directory $state.active
+        if ($state.previous) { $null = Slot-Directory $state.previous }
+    }
+    if ($Action -eq 'Status') {
+        if (-not $state) { Write-Output 'Not installed'; return }
+        $activePath = Slot-Directory $state.active
+        $m = Verify-Slot $activePath $state.active.source $state.active.manifest_sha256
+    } elseif ($Action -eq 'Rollback') {
+        if (-not $state -or -not $state.previous) { throw 'No previous verified slot' }
+        $activePath = Slot-Directory $state.previous
+        $m = Verify-Slot $activePath $state.previous.source $state.previous.manifest_sha256
+        Test-Launch $activePath $m.agent_available
+        Write-State $state.previous $state.active
+    } else {
+        if (-not $Archive -or $ExpectedSha256 -notmatch '^[0-9a-fA-F]{64}$' -or $ExpectedSource -cnotmatch '^[0-9a-f]{40}$') {
+            throw 'Install requires trusted archive SHA-256 and full lowercase source SHA'
+        }
+        $archiveHash = $ExpectedSha256.ToLowerInvariant()
+        $slot = $ExpectedSource.Substring(0,12) + '-' + $archiveHash.Substring(0,16)
+        $activePath = Join-Path $root $slot
+        if (Test-Path -LiteralPath $activePath) { throw 'Slot already exists; no overwrite' }
+        $stage = Join-Path $root ('.stage-' + [Guid]::NewGuid().ToString('N'))
+        [IO.Directory]::CreateDirectory($stage) | Out-Null
+        try {
+            Expand-VerifiedZip ([IO.Path]::GetFullPath($Archive)) $stage $archiveHash
+            $m = Verify-Slot $stage $ExpectedSource ''
+            Test-Launch $stage $m.agent_available
+            $entry = @{slot=$slot; source=$ExpectedSource; archive_sha256=$archiveHash; manifest_sha256=(Hash-File (Join-Path $stage 'MANIFEST.json'))}
+            [IO.Directory]::Move($stage, $activePath)
+            $previous = if ($state) { $state.active } else { $null }
+            Write-State $entry $previous
+        } finally { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force } }
+    }
+    [pscustomobject]@{
+        channel = $Channel; version = $m.version; source = $m.source; directory = $activePath
+        gui = Join-Path $activePath 'NODES.exe'; cli = Join-Path $activePath 'nodes-cli.exe'
+        agent = if ($m.agent_available) { Join-Path $activePath 'nodes-agent.exe' } else { $null }
+        interactive_gui_verified = $false
+    }
+} finally { $lock.Dispose() }
