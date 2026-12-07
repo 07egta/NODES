@@ -1,5 +1,6 @@
 pub mod annotations;
 pub mod baked;
+pub mod bambu_sliced;
 mod bio_patterns;
 mod biomorph;
 pub mod brep_edit_nodes;

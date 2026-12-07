@@ -339,7 +339,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::GcodeWrite => spec!(
             "Gコード書き出し",
-            "このノードを選ぶと、右のパネルに「.gcode を書き出す」ボタンが出ます。安全チェックでエラーがあると書き出せません。既存のファイルは確認なしに上書きしません。Bambu の .gcode.3mf は未対応（TODO）です。",
+            "このノードを選ぶと、右のパネルに「.gcode を書き出す」ボタンが出ます。安全チェックでエラーがあると書き出せません。既存のファイルは確認なしに上書きしません。Bambu向けは実験的なStudio外部連携APIがあります。このボタンからの直接.gcode.3mf出力は未対応です。",
             "write export save file gcode 書き出し 保存 出力 .gcode",
             Gcode,
             [JOB]
