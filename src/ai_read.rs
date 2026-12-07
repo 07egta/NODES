@@ -115,7 +115,7 @@ pub enum ReadError {
     Serialization,
 }
 
-type ReadResult<T> = Result<T, ReadError>;
+pub type ReadResult<T> = Result<T, ReadError>;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -153,11 +153,7 @@ fn json_size<T: Serialize>(value: &T) -> ReadResult<usize> {
         .map_err(|_| ReadError::Serialization)
 }
 
-fn page<T: Serialize>(
-    revision: &Revision,
-    request: &PageRequest,
-    rows: impl Iterator<Item = T>,
-) -> ReadResult<Page<T>> {
+fn validate_request(revision: &Revision, request: &PageRequest) -> ReadResult<()> {
     if revision != &request.revision {
         return Err(ReadError::StaleRevision);
     }
@@ -166,6 +162,15 @@ fn page<T: Serialize>(
     {
         return Err(ReadError::InvalidPage);
     }
+    Ok(())
+}
+
+fn page<T: Serialize>(
+    revision: &Revision,
+    request: &PageRequest,
+    rows: impl Iterator<Item = T>,
+) -> ReadResult<Page<T>> {
+    validate_request(revision, request)?;
     let mut rows = rows.peekable();
     if rows.by_ref().take(request.offset).count() != request.offset {
         return Err(ReadError::InvalidOffset);
@@ -249,6 +254,26 @@ pub struct NodeSummary {
     pub incoming: usize,
     pub outgoing: usize,
     pub evaluated_ports: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct NodeDetail {
+    pub summary: NodeSummary,
+    pub position: [f32; 2],
+    pub preview: bool,
+    pub baked: bool,
+    pub parameter_count: usize,
+    pub declared_output_count: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ParameterSummary {
+    pub key: TextPreview,
+    pub value: Option<f64>,
+    pub default: Option<f64>,
+    pub minimum: Option<f64>,
+    pub maximum: Option<f64>,
+    pub integer: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -536,6 +561,7 @@ impl<'a> Snapshot<'a> {
         request: &PageRequest,
         filter: &NodeFilter,
     ) -> ReadResult<Page<NodeSummary>> {
+        validate_request(&self.revision, request)?;
         let query = normalize_query(filter.query.as_deref())?;
         let rows = self.nodes.values().filter_map(|node| {
             if filter.kind.is_some_and(|kind| kind != node.kind)
@@ -551,12 +577,57 @@ impl<'a> Snapshot<'a> {
         page(&self.revision, request, rows)
     }
 
+    pub fn node_detail(&self, revision: &Revision, id: NodeId) -> ReadResult<NodeDetail> {
+        if revision != &self.revision {
+            return Err(ReadError::StaleRevision);
+        }
+        let node = self.nodes.get(&id).ok_or(ReadError::MissingNode)?;
+        if node.position.iter().any(|v| !v.is_finite()) {
+            return Err(ReadError::InvalidSnapshot);
+        }
+        Ok(NodeDetail {
+            summary: self.node_row(node),
+            position: node.position,
+            preview: node.preview,
+            baked: node.baked.is_some(),
+            parameter_count: node.params.len(),
+            declared_output_count: multi_port::declared_outputs(node.kind).len(),
+        })
+    }
+
+    pub fn parameters(
+        &self,
+        request: &PageRequest,
+        id: NodeId,
+    ) -> ReadResult<Page<ParameterSummary>> {
+        validate_request(&self.revision, request)?;
+        let node = self.nodes.get(&id).ok_or(ReadError::MissingNode)?;
+        let spec = node.kind.spec();
+        let finite = |v: f64| v.is_finite().then_some(v);
+        page(
+            &self.revision,
+            request,
+            node.params.iter().map(|(key, value)| {
+                let input = spec.inputs.iter().find(|input| input.key == key.as_str());
+                ParameterSummary {
+                    key: text_preview(key),
+                    value: finite(*value),
+                    default: input.and_then(|input| input.default).and_then(finite),
+                    minimum: input.and_then(|input| finite(input.min)),
+                    maximum: input.and_then(|input| finite(input.max)),
+                    integer: input.map(|input| input.integer),
+                }
+            }),
+        )
+    }
+
     pub fn catalog(
         &self,
         request: &PageRequest,
         query: Option<&str>,
         safe_only: bool,
     ) -> ReadResult<Page<CatalogEntry>> {
+        validate_request(&self.revision, request)?;
         let query = normalize_query(query)?;
         let rows = NodeKind::all().iter().copied().filter_map(|kind| {
             let spec = kind.spec();
@@ -581,6 +652,7 @@ impl<'a> Snapshot<'a> {
         request: &PageRequest,
         node: Option<NodeId>,
     ) -> ReadResult<Page<Connection>> {
+        validate_request(&self.revision, request)?;
         if node.is_some_and(|id| !self.nodes.contains_key(&id)) {
             return Err(ReadError::MissingNode);
         }
@@ -604,6 +676,7 @@ impl<'a> Snapshot<'a> {
         request: &PageRequest,
         node: NodeId,
     ) -> ReadResult<Page<OutputSummary>> {
+        validate_request(&self.revision, request)?;
         let node = self.nodes.get(&node).ok_or(ReadError::MissingNode)?;
         // Include declared ports even when not requested or evaluated. Include
         // actual extra endpoints as well, without inventing values for either.
@@ -652,6 +725,7 @@ impl<'a> Snapshot<'a> {
         request: &PageRequest,
         endpoint: Endpoint,
     ) -> ReadResult<Page<BranchSummary>> {
+        validate_request(&self.revision, request)?;
         let tree = self.tree(endpoint)?;
         page(
             &self.revision,
@@ -670,6 +744,7 @@ impl<'a> Snapshot<'a> {
         path: &[u32],
         kind: Option<DataType>,
     ) -> ReadResult<Page<ItemSummary>> {
+        validate_request(&self.revision, request)?;
         crate::data_tree::validate_path(path).map_err(|_| ReadError::InvalidQuery)?;
         let items = crate::data_tree::branch(self.tree(endpoint)?, path)
             .ok_or(ReadError::MissingBranch)?;
@@ -726,6 +801,7 @@ impl<'a> Snapshot<'a> {
         request: &PageRequest,
         previous: Option<&Self>,
     ) -> ReadResult<Page<ErrorSummary>> {
+        validate_request(&self.revision, request)?;
         if let Some(previous) = previous {
             self.check_previous(previous)?;
         }
@@ -737,9 +813,9 @@ impl<'a> Snapshot<'a> {
             }
             let Err(message) = result else { return None };
             if previous.is_some_and(|old| {
-                old.outputs.get(&endpoint).is_some_and(|old_result| {
-                    matches!(old_result, Err(old_message) if old_message == message)
-                }) && old.classes.get(&endpoint.node) == self.classes.get(&endpoint.node)
+                matches!(old.outputs.get(&endpoint).copied(), Some(Err(old_message)) if old_message == message)
+                    && old.classes.get(&endpoint.node) == self.classes.get(&endpoint.node)
+                    && !old.report.is_some_and(|r| r.graph_error.is_some())
             }) {
                 return None;
             }
@@ -779,6 +855,9 @@ impl<'a> Snapshot<'a> {
         if stop() {
             return Err(ReadError::Cancelled);
         }
+        if json_size(&result)? > MAX_PAGE_BYTES {
+            return Err(ReadError::ResponseLimit);
+        }
         Ok(result)
     }
 
@@ -789,9 +868,7 @@ impl<'a> Snapshot<'a> {
         kind: TopologyKind,
         stop: &dyn Fn() -> bool,
     ) -> ReadResult<Page<TopologyEntry>> {
-        if request.revision != self.revision {
-            return Err(ReadError::StaleRevision);
-        }
+        validate_request(&self.revision, request)?;
         let value = self.resolve(reference)?;
         if stop() {
             return Err(ReadError::Cancelled);
@@ -820,6 +897,7 @@ impl<'a> Snapshot<'a> {
     /// allocation identity, never by tessellation equality or serialized content.
     /// Recomputed but equal geometry may be reported as changed (safe false positive).
     pub fn delta(&self, previous: &Self, request: &PageRequest) -> ReadResult<Page<DeltaEntry>> {
+        validate_request(&self.revision, request)?;
         self.check_previous(previous)?;
         let ids: BTreeSet<_> = self.nodes.keys().chain(previous.nodes.keys()).copied().collect();
         let clusters_changed = self.graph.clusters != previous.graph.clusters;
@@ -828,10 +906,10 @@ impl<'a> Snapshot<'a> {
             .map(|address| address.endpoint.node)
             .collect();
         let rows = ids.into_iter().filter_map(|id| {
-            let (change, definition, connections, outputs, selection) =
+            let (change, definition, connections, outputs, selection, diagnostics) =
                 match (previous.nodes.get(&id), self.nodes.get(&id)) {
-                    (None, Some(_)) => (Change::Added, true, true, true, true),
-                    (Some(_), None) => (Change::Removed, true, true, true, true),
+                    (None, Some(_)) => (Change::Added, true, true, true, true, true),
+                    (Some(_), None) => (Change::Removed, true, true, true, true, true),
                     (Some(old), Some(new)) => {
                         let definition = node_changed(old, new)
                             || (clusters_changed && new.cluster.is_some());
@@ -840,14 +918,17 @@ impl<'a> Snapshot<'a> {
                         let selection = self.selection.nodes.contains(&id)
                             != previous.selection.nodes.contains(&id)
                             || selected_items_changed.contains(&id);
-                        if !(definition || connections || outputs || selection) {
+                        let diagnostics = self.classes.get(&id) != previous.classes.get(&id)
+                            || (outputs && (self.node_status(new) == Status::Failed
+                                || previous.node_status(old) == Status::Failed));
+                        if !(definition || connections || outputs || selection || diagnostics) {
                             return None;
                         }
-                        (Change::Changed, definition, connections, outputs, selection)
+                        (Change::Changed, definition, connections, outputs, selection, diagnostics)
                     }
                     (None, None) => return None,
                 };
-            Some(DeltaEntry { id, change, definition, connections, outputs, selection })
+            Some(DeltaEntry { id, change, definition, connections, outputs, selection, diagnostics })
         });
         page(&self.revision, request, rows)
     }
@@ -932,6 +1013,7 @@ pub struct DeltaEntry {
     pub connections: bool,
     pub outputs: bool,
     pub selection: bool,
+    pub diagnostics: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
