@@ -625,10 +625,176 @@ mod tests {
         assert!(!token_matches("1234", "1235"));
         assert!(!token_matches("1234", "123"));
         let stop = AtomicBool::new(false);
-        let mut oversized = ((MAX_FRAME + 1) as u32).to_be_bytes();
-        assert!(read_frame(&mut &mut oversized[..], &stop, Instant::now() + DEADLINE).is_err());
+        let oversized = ((MAX_FRAME + 1) as u32).to_be_bytes();
+        assert!(read_frame(&mut &oversized[..], &stop, Instant::now() + DEADLINE).is_err());
         let mut short = &[0, 0, 0, 3, 1][..];
         assert!(read_frame(&mut short, &stop, Instant::now() + DEADLINE).is_err());
+    }
+
+    #[cfg(unix)]
+    fn connect(endpoint: &str) -> impl Read + Write {
+        let stream = std::os::unix::net::UnixStream::connect(endpoint).unwrap();
+        stream.set_read_timeout(Some(DEADLINE)).unwrap();
+        stream.set_write_timeout(Some(DEADLINE)).unwrap();
+        stream
+    }
+
+    #[cfg(windows)]
+    fn connect(endpoint: &str) -> impl Read + Write {
+        // This is a local test peer, not the GUI worker. Retry only the
+        // brief disconnect/accept transition of the single named pipe.
+        let until = Instant::now() + DEADLINE;
+        loop {
+            match std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(endpoint)
+            {
+                Ok(file) => return file,
+                Err(error) => {
+                    assert!(Instant::now() < until, "{error}");
+                    thread::sleep(POLL);
+                }
+            }
+        }
+    }
+
+    fn ready(session: &mut Session, graph: &mut Graph) -> Value {
+        let until = Instant::now() + DEADLINE;
+        loop {
+            session.tick(graph, false, false, false).unwrap();
+            if let Some(descriptor) = session.connection_json() {
+                return serde_json::from_str(&descriptor).unwrap();
+            }
+            assert!(Instant::now() < until, "IPC startup timed out");
+            thread::sleep(POLL);
+        }
+    }
+
+    fn request(
+        session: &mut Session,
+        graph: &mut Graph,
+        descriptor: &Value,
+        command: Value,
+    ) -> Value {
+        let endpoint = descriptor["endpoint"].as_str().unwrap().to_owned();
+        let payload = serde_json::to_vec(&json!({
+            "protocol": 1,
+            "token": descriptor["token"],
+            "command": command,
+        }))
+        .unwrap();
+        let (send, receive) = mpsc::sync_channel(1);
+        let client = thread::spawn(move || {
+            let mut stream = connect(&endpoint);
+            stream
+                .write_all(&(payload.len() as u32).to_be_bytes())
+                .unwrap();
+            stream.write_all(&payload).unwrap();
+            let mut header = [0; 4];
+            stream.read_exact(&mut header).unwrap();
+            let length = u32::from_be_bytes(header) as usize;
+            assert!((1..=MAX_FRAME).contains(&length));
+            let mut response = vec![0; length];
+            stream.read_exact(&mut response).unwrap();
+            stream.write_all(&[0]).unwrap();
+            send.send(serde_json::from_slice::<Value>(&response).unwrap())
+                .unwrap();
+        });
+        let until = Instant::now() + DEADLINE + Duration::from_secs(1);
+        loop {
+            session.tick(graph, false, false, false).unwrap();
+            match receive.try_recv() {
+                Ok(response) => {
+                    client.join().unwrap();
+                    return response;
+                }
+                Err(TryRecvError::Disconnected) => panic!("client failed"),
+                Err(TryRecvError::Empty) => {}
+            }
+            assert!(Instant::now() < until, "IPC request timed out");
+            thread::sleep(POLL);
+        }
+    }
+
+    #[test]
+    fn actual_ipc_authentication_edit_conflict_and_window_isolation() {
+        let ctx = eframe::egui::Context::default();
+        let mut first = Session::start(ctx.clone()).unwrap();
+        let mut second = Session::start(ctx).unwrap();
+        let mut a = Graph::default();
+        let mut b = Graph::default();
+        let first_connection = ready(&mut first, &mut a);
+        let second_connection = ready(&mut second, &mut b);
+        assert_ne!(first_connection["endpoint"], second_connection["endpoint"]);
+        assert_ne!(first_connection["token"], second_connection["token"]);
+
+        let mut wrong = first_connection.clone();
+        wrong["token"] = second_connection["token"].clone();
+        let denied = request(&mut first, &mut a, &wrong, json!({"op":"inspect"}));
+        assert_eq!(denied["error"], "authentication_failed");
+
+        let inspection = request(
+            &mut first,
+            &mut a,
+            &first_connection,
+            json!({"op":"inspect"}),
+        );
+        assert_eq!(inspection["revision"], 0);
+        let edit = json!({
+            "op": "edit",
+            "expected_revision": 0,
+            "request": {
+                "api_version": 1,
+                "edits": [{"op":"add","alias":"number","kind":"Number","position":[0,0]}]
+            }
+        });
+        // Serialize the actual NodeKind representation rather than assume it.
+        let mut edit = edit;
+        edit["request"]["edits"][0]["kind"] = serde_json::to_value(NodeKind::Number).unwrap();
+        let applied = request(&mut first, &mut a, &first_connection, edit.clone());
+        assert_eq!(applied["ok"], true, "{applied}");
+        assert_eq!(applied["revision"], 1);
+        assert_eq!(a.nodes.len(), 1);
+        assert!(b.nodes.is_empty());
+
+        let id = a.nodes[0].id;
+        a.node_mut(id).unwrap().position = [42., 7.];
+        first.tick(&mut a, true, false, false).unwrap();
+        edit["expected_revision"] = json!(1);
+        let conflict = request(&mut first, &mut a, &first_connection, edit);
+        assert_eq!(conflict["error"], "revision_conflict");
+        assert_eq!(a.nodes[0].position, [42., 7.]);
+
+        let inspected = request(
+            &mut second,
+            &mut b,
+            &second_connection,
+            json!({"op":"inspect"}),
+        );
+        assert_eq!(inspected["revision"], 0);
+        assert_eq!(inspected["graph"]["nodes"], json!([]));
+        drop(first);
+
+        // A new document/connection does not inherit an old session token.
+        let mut replacement = Session::start(eframe::egui::Context::default()).unwrap();
+        let replacement_connection = ready(&mut replacement, &mut a);
+        let mut stale = replacement_connection;
+        stale["token"] = first_connection["token"].clone();
+        assert_eq!(
+            request(&mut replacement, &mut a, &stale, json!({"op":"inspect"}))["error"],
+            "authentication_failed"
+        );
+    }
+
+    #[test]
+    fn expired_ticket_is_rejected_even_without_worker_poll() {
+        let mut graph = Graph::default();
+        let mut revision = 0;
+        let (command, reply) = commit(0, Ticket::new(Instant::now()));
+        assert!(!service(command, &mut graph, &mut revision, false, false));
+        assert!(reply.recv().is_err());
+        assert!(graph.nodes.is_empty());
     }
 
     #[test]

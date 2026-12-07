@@ -21,7 +21,7 @@ use windows_sys::Win32::{
     Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile},
     System::{
         Pipes::{
-            ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_NOWAIT,
+            ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PeekNamedPipe, PIPE_NOWAIT,
             PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
         },
         Threading::{GetCurrentProcess, OpenProcessToken},
@@ -177,7 +177,23 @@ impl Read for Connection<'_> {
         if unsafe { ReadFile(self.0.0, output.as_mut_ptr(), count, &mut read, null_mut()) } == 0 {
             let error = io::Error::last_os_error();
             if error.raw_os_error() == Some(ERROR_NO_DATA as i32) {
-                return Err(io::ErrorKind::WouldBlock.into());
+                // NOWAIT reports NO_DATA for an empty live pipe as well as a
+                // closing pipe. Verify the connection before treating it as idle.
+                // SAFETY: zero-sized probe with optional output pointers omitted.
+                if unsafe {
+                    PeekNamedPipe(
+                        self.0.0,
+                        null_mut(),
+                        0,
+                        null_mut(),
+                        null_mut(),
+                        null_mut(),
+                    )
+                } != 0
+                {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                return Err(io::Error::last_os_error());
             }
             return Err(error);
         }
