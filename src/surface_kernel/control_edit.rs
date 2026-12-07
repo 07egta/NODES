@@ -1,7 +1,7 @@
 //! Exact tensor-product control editing, with explicit closed-U seam protection.
 use super::{
     Geometry, NurbsSurface, Point3, R, Surface, SurfaceValue, basis, check_cancel, fail,
-    normalized_axis_chart, support_window, uv,
+    normalized_axis_chart, sub, support_window, uv,
 };
 use crate::curve_geometry::control_edit::{
     ControlEdit, ControlNet, ControlPoint, greville, point_displacements, prepare, translated,
@@ -72,6 +72,24 @@ impl NurbsSurface {
         Ok(())
     }
 
+    // Even a common mathematical translation can lose small local features
+    // when rounded at a large world coordinate. Check adjacent control
+    // differences across both endpoint support bands before accepting it.
+    fn verify_seam_translation(&self, net: &ControlNet, points: &[Point3]) -> R<()> {
+        for &[a, b] in &net.edges {
+            if self.seam_support(a / self.nv) && self.seam_support(b / self.nv) {
+                let before = sub(self.points[b], self.points[a]);
+                let after = sub(points[b], points[a]);
+                for (old, new) in before.into_iter().zip(after) {
+                    if (old - new).abs() > 1e-10 * old.abs() {
+                        return fail("継ぎ目の制御点間隔を維持できない移動です。");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Edit the exact grid, then validate it with the existing constructor.
     /// The duplicate seam row follows its logical handle; the flag is retained.
     /// On closed-U surfaces, arbitrary edits of the endpoint support bands
@@ -95,6 +113,9 @@ impl NurbsSurface {
                 points[i + count] = p;
                 weights[i + count] = w;
             }
+        }
+        if self.closed_u {
+            self.verify_seam_translation(&net, &points)?;
         }
         let mut edited = Self::new(
             self.nu,

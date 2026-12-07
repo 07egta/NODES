@@ -298,3 +298,35 @@ fn exact_value_preview_is_regenerated_and_cancelled_without_mutation() {
     assert!(Surface::plane(2., 2.).unwrap().control_net().is_err());
     assert!(Curve::default().edit_nurbs_controls(&edits, &[], 8, &|| false).is_err());
 }
+
+#[test]
+fn closed_surface_refuses_world_translation_that_rounds_away_local_detail() {
+    let s = NurbsSurface::vase(0.0011, 0.0013, 0.0017, 0.0023).unwrap();
+    let net = s.control_net().unwrap();
+    let edits: Vec<_> = [0, 1, 2, 6, 7]
+        .into_iter()
+        .flat_map(|u| net.at_u(u).unwrap())
+        .map(|i| ControlEdit::translation(i, [9e8, 0., 0.]))
+        .collect();
+    assert!(s.edit_controls(&edits, &[]).is_err());
+    assert_eq!(s.control_net().unwrap(), net);
+}
+
+#[test]
+fn periodic_edit_point_preserves_aliases_and_fixed_controls() {
+    let c = NurbsCurve::uniform(
+        vec![[0., 0., 0.], [2., 0., 0.], [2., 2., 0.], [0., 2., 0.]],
+        2,
+        true,
+    )
+    .unwrap();
+    let [a, b] = c.domain();
+    let before = c.point(a).unwrap();
+    let edited = c.move_edit_point(a, [0., 0., 1.], &[1, 2, 3]).unwrap();
+    let points = edited.control_points();
+    assert_eq!(&points[1..4], &c.control_points()[1..4]);
+    assert_eq!(&points[..2], &points[4..]);
+    close(edited.point(a).unwrap(), [before[0], before[1], before[2] + 1.]);
+    close(edited.point(a).unwrap(), edited.point(b).unwrap());
+    close(edited.derivatives(a).unwrap()[1], edited.derivatives(b).unwrap()[1]);
+}
