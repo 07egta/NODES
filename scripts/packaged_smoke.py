@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import queue
@@ -40,19 +41,30 @@ def stage_agent(metadata, binaries, package):
     return expected
 
 
-def run(binary, args, cwd, input_bytes=None):
+def smoke_environment():
+    """Windows package probes must not find developer runtimes on PATH."""
+    env = os.environ.copy()
+    if platform.system() == "Windows":
+        root = Path(os.environ["SystemRoot"])
+        if not root.is_absolute() or not (root / "System32").is_dir():
+            raise ValueError("invalid Windows system directory")
+        env["PATH"] = os.pathsep.join((str(root / "System32"), str(root)))
+    return env
+
+
+def run(binary, args, cwd, input_bytes=None, env=None):
     start = time.monotonic()
     result = subprocess.run([str(binary), *args], cwd=cwd, input=input_bytes,
                             stdin=subprocess.DEVNULL if input_bytes is None else None,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            timeout=40, check=False)
+                            timeout=40, check=False, env=env)
     if result.returncode:
         raise RuntimeError(f"{binary.name} exit {result.returncode}: "
                            f"{result.stderr[-2000:].decode(errors='replace')}")
     return result.stdout, round((time.monotonic() - start) * 1000, 2)
 
 
-def legacy_agent_smoke(command, cwd):
+def legacy_agent_smoke(command, cwd, env=None):
     """Probe the extracted executable, not a library or a real AI client."""
     start = time.monotonic()
     version = "2025-11-25"
@@ -60,7 +72,7 @@ def legacy_agent_smoke(command, cwd):
     messages = queue.Queue(maxsize=3)
     with tempfile.TemporaryFile() as stderr:
         with subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=stderr) as process:
+                              stdout=subprocess.PIPE, stderr=stderr, env=env) as process:
             def read_frames():
                 # Two expected responses and one EOF; bounded even on a noisy child.
                 for _ in range(3):
@@ -160,6 +172,14 @@ if mode == "extra":
         root = Path(directory)
         path = root / "fake_agent.py"
         path.write_text(fixture, encoding="utf-8")
+        # Independently verify that a child sees the requested CWD and PATH.
+        child_env = smoke_environment()
+        stdout, _ = run(Path(sys.executable).absolute(),
+                        ["-c", "import json, os; print(json.dumps([os.getcwd(), os.environ.get('PATH')]))"],
+                        root, env=child_env)
+        actual_cwd, actual_path = json.loads(stdout)
+        assert Path(actual_cwd).resolve() == root.resolve()
+        assert actual_path == child_env.get("PATH")
         assert legacy_agent_smoke([sys.executable, str(path), "valid"], root)["tools_list_count"] == 1
         for mode in ("empty", "duplicate", "noise", "wrong-id", "extra"):
             try:
@@ -172,12 +192,19 @@ if mode == "extra":
 
 def smoke(package, expected):
     package = package.resolve(strict=True)
+    # Absolute executable paths, unrelated Unicode/spaced CWD, no developer PATH.
+    with tempfile.TemporaryDirectory(prefix="NODES launch \u65e5\u672c ") as directory:
+        return smoke_from_directory(package, expected, Path(directory).resolve(), smoke_environment())
+
+
+def smoke_from_directory(package, expected, cwd, env):
     names = ["NODES", "nodes-cli"] + (["nodes-agent"] if expected else [])
     if (package / executable("nodes-agent")).exists() != expected:
         raise ValueError("agent inventory disagrees with source/manifest")
     report = {"platform": platform.system(), "architecture": platform.machine(),
               "agent_expected": expected, "gui_interactive_verified": False,
-              "external_ai_verified": False, "files": {}}
+              "external_ai_verified": False, "headless_cwd": "outside_package",
+              "windows_system_path_only": platform.system() == "Windows", "files": {}}
     for name in names:
         path = package / executable(name)
         if not path.is_file() or path.is_symlink():
@@ -186,8 +213,8 @@ def smoke(package, expected):
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         report["files"][name] = {"path": str(path), "bytes": path.stat().st_size,
                                  "sha256": digest}
-    gui, gui_ms = run(package / executable("NODES"), ["--node-catalog"], package)
-    cli, cli_ms = run(package / executable("nodes-cli"), ["catalog"], package)
+    gui, gui_ms = run(package / executable("NODES"), ["--node-catalog"], cwd, env=env)
+    cli, cli_ms = run(package / executable("nodes-cli"), ["catalog"], cwd, env=env)
     # The GUI entrypoint and CLI must enumerate the same catalog.
     gui_data, cli_data = json.loads(gui), json.loads(cli)
     if not gui_data or cli_data.get("ok") is not True or gui_data != cli_data.get("result", {}).get("catalog"):
@@ -198,12 +225,12 @@ def smoke(package, expected):
         # Read-only empty session: EOF and legacy initialize/tools/list must work.
         # Full transport conformance and real clients remain separate.
         output, agent_ms = run(package / executable("nodes-agent"), ["--empty"],
-                               package, b"")
+                               cwd, b"", env=env)
         if output.strip():
             raise ValueError("unexpected stdout on agent startup/EOF")
         report["files"]["nodes-agent"]["empty_start_exit_ms"] = agent_ms
         report["files"]["nodes-agent"].update(legacy_agent_smoke(
-            [str(package / executable("nodes-agent")), "--empty"], package))
+            [str(package / executable("nodes-agent")), "--empty"], cwd, env=env))
     return report
 
 

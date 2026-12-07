@@ -131,6 +131,18 @@ if ((Get-FileHash -LiteralPath $state).Hash -cne $firstStateHash -or
 }
 $afterLock = & $updater @common -Action Status
 if ($afterLock.directory -cne $first.directory) { throw 'Locked pointer changed active slot' }
+# Retry the exact archive only after rechecking every file in the orphan slot.
+$orphanBuild = Join-Path $orphan 'BUILD-INFO.txt'
+$originalBuild = [IO.File]::ReadAllBytes($orphanBuild)
+[IO.File]::WriteAllBytes($orphanBuild, [byte[]]@(1,2,3))
+Expect-Failure { & $updater @common -Action Install -Archive $lockedZip -ExpectedSource $Source -ExpectedSha256 $lockedHash } 'Payload mismatch:*'
+if ((Get-FileHash -LiteralPath $state).Hash -cne $firstStateHash) { throw 'Corrupt orphan changed current pointer' }
+[IO.File]::WriteAllBytes($orphanBuild, $originalBuild)
+$retried = & $updater @common -Action Install -Archive $lockedZip -ExpectedSource $Source -ExpectedSha256 $lockedHash
+if ($retried.directory -cne $orphan) { throw 'Retry did not activate the verified existing slot' }
+$restored = & $updater @common -Action Rollback
+if ($restored.directory -cne $first.directory) { throw 'Retry rollback did not restore original slot' }
+Expect-Failure { & $updater @common -Action Install -Archive $lockedZip -ExpectedSource $Source -ExpectedSha256 $lockedHash } 'Slot already active or previous; no overwrite'
 $secondZip = Join-Path $root 'second-encoding.zip'
 Repack $secondZip $false $false
 $secondHash = (Get-FileHash -LiteralPath $secondZip).Hash
@@ -151,8 +163,8 @@ if ($current.directory -cne $first.directory) { throw 'Invalid rollback changed 
 @{passed=$true; source=$Source; first=$initialHash.ToLowerInvariant();
   second=$secondHash.ToLowerInvariant(); real_version_upgrade=$false;
   stable_signature_positive_verified=$false; user_project_preserved=$true;
-  rollback=$true; pointer_failure_old_state_preserved=$true; negative_cases=@('wrong hash','duplicate slot','missing signer','channel mismatch',
+  rollback=$true; pointer_failure_old_state_preserved=$true; verified_orphan_retry=$true; negative_cases=@('wrong hash','duplicate slot','missing signer','channel mismatch',
   'truncated zip','manifest tamper','path traversal','wrong signer','tampered rollback',
   'exit-zero empty GUI catalog','exit-zero malformed GUI catalog','exit-zero mismatched GUI catalog',
-  'missing PE import inventory','locked current pointer after staging')} |
+  'missing PE import inventory','locked current pointer after staging','tampered orphan retry','previous slot reinstall')} |
     ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $Evidence 'portable-update.json') -Encoding UTF8

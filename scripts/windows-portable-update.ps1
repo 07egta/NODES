@@ -226,7 +226,7 @@ function Test-Launch([string]$Directory, [bool]$Agent) {
             $exe = Join-Path $Directory $case.name
             $stdout = Join-Path $scratch ($case.name + '.out')
             $stderr = Join-Path $scratch ($case.name + '.err')
-            $process = Start-Process -FilePath $exe -ArgumentList $case.arg -WorkingDirectory $Directory -RedirectStandardInput $empty -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+            $process = Start-Process -FilePath $exe -ArgumentList $case.arg -WorkingDirectory $scratch -RedirectStandardInput $empty -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
             try {
                 if (-not $process.WaitForExit(40000)) { $process.Kill(); $process.WaitForExit(); throw "Startup timeout: $exe" }
                 if ($process.ExitCode -ne 0) { throw "Startup failed: $exe (exit $($process.ExitCode)); check runtime dependencies" }
@@ -311,7 +311,13 @@ try {
         $archiveHash = $ExpectedSha256.ToLowerInvariant()
         $slot = $ExpectedSource.Substring(0,12) + '-' + $archiveHash.Substring(0,16)
         $activePath = Join-Path $root $slot
-        if (Test-Path -LiteralPath $activePath) { throw 'Slot already exists; no overwrite' }
+        # A failed pointer replacement can leave a verified but unreferenced slot.
+        # Never replace an active/previous slot; a retry must independently revalidate
+        # the trusted archive and the exact existing slot, without overwriting files.
+        if ($state -and ($state.active.slot -ceq $slot -or
+            ($state.previous -and $state.previous.slot -ceq $slot))) {
+            throw 'Slot already active or previous; no overwrite'
+        }
         $stage = Join-Path $root ('.stage-' + [Guid]::NewGuid().ToString('N'))
         [IO.Directory]::CreateDirectory($stage) | Out-Null
         try {
@@ -319,7 +325,12 @@ try {
             $m = Verify-Slot $stage $ExpectedSource ''
             Test-Launch $stage $m.agent_available
             $entry = @{slot=$slot; source=$ExpectedSource; archive_sha256=$archiveHash; manifest_sha256=(Hash-File (Join-Path $stage 'MANIFEST.json'))}
-            [IO.Directory]::Move($stage, $activePath)
+            if (-not (Test-Path -LiteralPath $activePath)) {
+                [IO.Directory]::Move($stage, $activePath)
+            }
+            # Verify and launch from the final absolute path before activating it.
+            $m = Verify-Slot $activePath $ExpectedSource $entry.manifest_sha256
+            Test-Launch $activePath $m.agent_available
             $previous = if ($state) { $state.active } else { $null }
             Write-State $entry $previous
         } finally { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force } }
