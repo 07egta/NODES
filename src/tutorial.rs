@@ -33,31 +33,85 @@ const STEPS: [(&str, &str); 5] = [
 ];
 
 const STEPS_EN: [(&str, &str); 5] = [
-    ("Create a box", "Press Tab in an empty area, search for box and add it."),
-    ("Connect a Move node", "Select the box and use Ctrl+Shift+K, or drag its output to Move."),
-    ("Change its position", "Set X on Move to 20 or another nonzero value. Ctrl+Z undoes the edit."),
-    ("Choose the final shape", "Connect Move to the geometry input of Output."),
-    ("Export an STL", "Open the export panel, check the result and choose an STL destination."),
+    (
+        "Create a box",
+        "Press Tab in an empty area, search for box and add it.",
+    ),
+    (
+        "Connect a Move node",
+        "Select the box and use Ctrl+Shift+K, or drag its output to Move.",
+    ),
+    (
+        "Change its position",
+        "Set X on Move to 20 or another nonzero value. Ctrl+Z undoes the edit.",
+    ),
+    (
+        "Choose the final shape",
+        "Connect Move to the geometry input of Output.",
+    ),
+    (
+        "Export an STL",
+        "Open the export panel, check the result and choose an STL destination.",
+    ),
 ];
 
 const GEOMETRY_STEPS: [(&str, &str); 7] = [
-    ("点を作ろう", "「点」を追加し、X・Y・Z の値を変更して3Dビューを確認します。"),
-    ("曲線を作ろう", "「円」を追加し、半径を変えて曲線を確認します。"),
-    ("曲面を作ろう", "「平面曲面」を追加します。幅と奥行を変えて数学曲面を確認します。"),
-    ("閉じた形にしよう", "円の出力を「押し出し」の断面に接続します。表示される立体メッシュを確認します。"),
-    ("数値で設計を制御しよう", "「数値」を追加して値を25にし、押し出しの高さに接続します。"),
-    ("完成形を指定しよう", "押し出しの出力を「出力」の形状入力につなぎます。"),
-    ("STL に書き出そう", "計算結果を確認して STL として保存します。失敗した場合は設定や接続を見直してください。"),
+    (
+        "点を作ろう",
+        "「点」を追加し、X・Y・Z の値を変更して3Dビューを確認します。",
+    ),
+    (
+        "曲線を作ろう",
+        "「円」を追加し、半径を変えて曲線を確認します。",
+    ),
+    (
+        "曲面を作ろう",
+        "「平面曲面」を追加します。幅と奥行を変えて数学曲面を確認します。",
+    ),
+    (
+        "閉じた形にしよう",
+        "円の出力を「押し出し」の断面に接続します。表示される立体メッシュを確認します。",
+    ),
+    (
+        "数値で設計を制御しよう",
+        "「数値」を追加して値を25にし、押し出しの高さに接続します。",
+    ),
+    (
+        "完成形を指定しよう",
+        "押し出しの出力を「出力」の形状入力につなぎます。",
+    ),
+    (
+        "STL に書き出そう",
+        "計算結果を確認して STL として保存します。失敗した場合は設定や接続を見直してください。",
+    ),
 ];
 
 const GEOMETRY_STEPS_EN: [(&str, &str); 7] = [
-    ("Create a point", "Add Point and inspect its X, Y and Z coordinates in the 3D view."),
+    (
+        "Create a point",
+        "Add Point and inspect its X, Y and Z coordinates in the 3D view.",
+    ),
     ("Create a curve", "Add Circle and inspect the radius."),
-    ("Create a surface", "Add Plane Surface and inspect the width and depth."),
-    ("Make a closed shape", "Connect Circle to the section input of Extrude and inspect the mesh."),
-    ("Control the design with a parameter", "Add Number, set its value to 25 and connect it to Extrude height."),
-    ("Choose the final shape", "Connect Extrude to the geometry input of Output."),
-    ("Export an STL", "Inspect the evaluated result and save it as STL. Check the connection or settings if export fails."),
+    (
+        "Create a surface",
+        "Add Plane Surface and inspect the width and depth.",
+    ),
+    (
+        "Make a closed shape",
+        "Connect Circle to the section input of Extrude and inspect the mesh.",
+    ),
+    (
+        "Control the design with a parameter",
+        "Add Number, set its value to 25 and connect it to Extrude height.",
+    ),
+    (
+        "Choose the final shape",
+        "Connect Extrude to the geometry input of Output.",
+    ),
+    (
+        "Export an STL",
+        "Inspect the evaluated result and save it as STL. Check the connection or settings if export fails.",
+    ),
 ];
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -182,13 +236,20 @@ fn geometry_progress(graph: &Graph, evaluation: Option<&Evaluation>) -> (usize, 
     for node in &graph.nodes {
         if node.off
             || node.kind != NodeKind::Extrude
-            || !node.inputs.get("curve").is_some_and(|id| circles.contains(id))
+            || !node
+                .inputs
+                .get("curve")
+                .is_some_and(|id| circles.contains(id))
             || !valid(node.id, DataType::Mesh)
         {
             continue;
         }
         extruded = true;
-        if node.inputs.get("height").is_some_and(|id| numbers.contains(id)) {
+        if node
+            .inputs
+            .get("height")
+            .is_some_and(|id| numbers.contains(id))
+        {
             parameterized.insert(node.id);
         }
     }
@@ -204,7 +265,10 @@ fn geometry_progress(graph: &Graph, evaluation: Option<&Evaluation>) -> (usize, 
         .filter(|node| {
             !node.off
                 && node.kind == NodeKind::Output
-                && node.inputs.get("geometry").is_some_and(|id| parameterized.contains(id))
+                && node
+                    .inputs
+                    .get("geometry")
+                    .is_some_and(|id| parameterized.contains(id))
                 && valid(node.id, DataType::Mesh)
         })
         .map(|node| node.id)
@@ -543,12 +607,19 @@ mod tests {
         let number = add(&mut graph, NodeKind::Number);
         graph.connect(number, extrusion, "height").unwrap();
         assert_eq!(geometry_progress(&graph, None).0, 4);
-        graph.node_mut(number).unwrap().params.insert("value".into(), 25.0);
+        graph
+            .node_mut(number)
+            .unwrap()
+            .params
+            .insert("value".into(), 25.0);
         let output = add(&mut graph, NodeKind::Output);
         graph.connect(extrusion, output, "geometry").unwrap();
         assert_eq!(geometry_progress(&graph, Some(&Evaluation::default())).0, 0);
         let evaluated = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
-        assert_eq!(geometry_progress(&graph, Some(&evaluated)), (6, vec![output]));
+        assert_eq!(
+            geometry_progress(&graph, Some(&evaluated)),
+            (6, vec![output])
+        );
         guide.record_stl_export(&graph, &evaluated);
         assert!(guide.exported);
         guide.project_changed();
@@ -561,7 +632,12 @@ mod tests {
     fn lesson_text_is_complete_in_both_languages() {
         assert_eq!(STEPS.len(), STEPS_EN.len());
         assert_eq!(GEOMETRY_STEPS.len(), GEOMETRY_STEPS_EN.len());
-        for (title, body) in STEPS.iter().chain(&STEPS_EN).chain(&GEOMETRY_STEPS).chain(&GEOMETRY_STEPS_EN) {
+        for (title, body) in STEPS
+            .iter()
+            .chain(&STEPS_EN)
+            .chain(&GEOMETRY_STEPS)
+            .chain(&GEOMETRY_STEPS_EN)
+        {
             assert!(!title.is_empty() && !body.is_empty());
         }
         assert_eq!(translated(false, "日本語", "English"), "日本語");

@@ -1186,7 +1186,12 @@ mod tests {
 
     #[test]
     fn reduce_motion_defaults_off_for_legacy_or_invalid_settings() {
-        for text in ["", "theme=dark", "reduce_motion=off", "reduce_motion=unknown"] {
+        for text in [
+            "",
+            "theme=dark",
+            "reduce_motion=off",
+            "reduce_motion=unknown",
+        ] {
             assert!(!load_reduce_motion(&SettingsSnapshot::from_text(text)));
         }
         assert!(load_reduce_motion(&SettingsSnapshot::from_text(

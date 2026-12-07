@@ -4474,13 +4474,12 @@ impl eframe::App for NodesApp {
         self.persist_workspace();
         self.shortcuts_dialog(ctx);
         self.template_dialog(ctx);
-        let tutorial_evaluation = if !self.stale()
-            && same_calculation(&self.edits.previous.graph, &self.project.graph)
-        {
-            self.evaluation.as_ref()
-        } else {
-            None
-        };
+        let tutorial_evaluation =
+            if !self.stale() && same_calculation(&self.edits.previous.graph, &self.project.graph) {
+                self.evaluation.as_ref()
+            } else {
+                None
+            };
         match self
             .tutorial
             .show(ctx, &self.project.graph, tutorial_evaluation)
