@@ -410,6 +410,7 @@ impl NodesApp {
         ui_polish::set_nav_preset(ui_polish::load_nav_preset(&settings));
         ui_polish::set_hover_labels(ui_polish::load_hover_labels(&settings));
         theme::configure(&cc.egui_ctx, theme_mode);
+        theme::set_reduce_motion(&cc.egui_ctx, ui_polish::load_reduce_motion(&settings));
         let ui_scale = if screenshot.is_some() {
             1.
         } else {
