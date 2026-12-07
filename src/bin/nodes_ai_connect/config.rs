@@ -179,42 +179,82 @@ pub fn powershell_add(
     Ok(Some(format!("& {} {quoted}", client.executable())))
 }
 
-/// Only a blank TOML file or the exact generated stanza may be edited.
-/// No parsing or rewriting of user-authored TOML, comments or other tables.
+// Parse only: do not serialize or reformat the user's TOML or expose parser
+// diagnostics, which can contain raw configuration values.
+fn codex_has_nodes(source: &str) -> Result<bool, String> {
+    if source.len() > LIMIT {
+        return Err("設定ファイルが 512 KiB を超えています。".into());
+    }
+    let doc = source
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|_| "TOML の構文が不正です。手動で確認してください。".to_owned())?;
+    match doc.get("mcp_servers") {
+        Some(item) => item
+            .as_table_like()
+            .map(|table| table.get(SERVER_NAME).is_some())
+            .ok_or_else(|| "mcp_servers がテーブルではありません。".into()),
+        None => Ok(false),
+    }
+}
+
+/// Append only a parse-validated managed suffix; preserve every original byte.
+/// Remove only that exact suffix, or a whole legacy generated file. If a user
+/// edits or moves our stanza, refuses ambiguous ownership rather than guessing.
 pub fn edit_codex(source: &str, launch: &Launch, action: Action) -> Result<Edit, String> {
     let expected = snippet(Client::Codex, launch)?;
-    let empty = source.trim().is_empty();
-    let same = source == expected;
-    if !empty && !same {
-        return Err("既存 TOML を保持します。Codex の設定断片を手動で統合してください。".into());
-    }
-    let changed =
-        matches!(action, Action::Register) && empty || matches!(action, Action::Remove) && same;
-    let after = match (action, changed) {
-        (Action::Register, true) => format!("{source}{expected}"),
-        (Action::Remove, true) => String::new(),
-        _ => source.to_owned(),
+    let has_nodes = codex_has_nodes(source)?;
+    let block = format!("\n# NODES AI connection: managed entry\n{expected}");
+    let crlf_block = block.replace('\n', "\r\n");
+    let prefix = if source == expected {
+        Some("")
+    } else {
+        source
+            .strip_suffix(block.as_str())
+            .or_else(|| source.strip_suffix(crlf_block.as_str()))
     };
-    // A whitespace-only existing file is left byte-for-byte intact unless
-    // it is entirely empty; otherwise removal could not prove ownership.
-    if changed && action == Action::Register && !source.is_empty() {
-        return Err("空白のみの既存 TOML も手動で変更してください。".into());
-    }
+    let owned = match prefix {
+        Some(before) if has_nodes && !codex_has_nodes(before)? => Some(before),
+        _ => None,
+    };
+    let after = match (action, has_nodes, owned) {
+        (Action::Register, true, Some(_)) | (Action::Remove, false, _) => {
+            return Ok(Edit {
+                after: source.into(),
+                summary: "変更なし。".into(),
+                changed: false,
+            });
+        }
+        (Action::Remove, true, Some(before)) => before.to_owned(),
+        (Action::Register, false, _) => {
+            let suffix = if source.contains("\r\n") {
+                &crlf_block
+            } else {
+                &block
+            };
+            let after = format!("{source}{suffix}");
+            if !codex_has_nodes(&after)? {
+                return Err("追加した MCP 設定を確認できません。".into());
+            }
+            after
+        }
+        _ => {
+            return Err(
+                "同名の異なる設定または編集済みの設定があります。手動で確認してください。"
+                    .into(),
+            );
+        }
+    };
     Ok(Edit {
         after,
-        summary: if changed {
-            format!(
-                "{}: {expected}",
-                if action == Action::Register {
-                    "追加"
-                } else {
-                    "削除"
-                }
-            )
-        } else {
-            "変更なし。".into()
-        },
-        changed,
+        summary: format!(
+            "{}: {expected}",
+            if action == Action::Register {
+                "追加"
+            } else {
+                "削除"
+            }
+        ),
+        changed: true,
     })
 }
 
@@ -815,22 +855,66 @@ mod tests {
     }
 
     #[test]
-    fn codex_edits_only_owned_or_empty_toml() {
-        let added = edit_codex("", &launch(), Action::Register).unwrap();
-        assert!(added.changed);
-        assert!(
-            !edit_codex(&added.after, &launch(), Action::Register)
-                .unwrap()
-                .changed
-        );
+    fn codex_preserves_existing_toml_bytes_and_secrets() {
+        let fixture = include_str!("fixtures/codex-existing.toml");
+        for source in ["", fixture, "# comment without final newline"] {
+            let added = edit_codex(source, &launch(), Action::Register).unwrap();
+            assert!(added.changed);
+            assert!(added.after.starts_with(source));
+            assert!(codex_has_nodes(&added.after).unwrap());
+            assert!(!added.summary.contains("FIXTURE_NOT_A_REAL_SECRET"));
+            assert!(
+                !edit_codex(&added.after, &launch(), Action::Register)
+                    .unwrap()
+                    .changed
+            );
+            let removed = edit_codex(&added.after, &launch(), Action::Remove).unwrap();
+            assert_eq!(removed.after, source);
+            assert!(!removed.summary.contains("FIXTURE_NOT_A_REAL_SECRET"));
+        }
+        let crlf = fixture.replace('\n', "\r\n");
+        let added = edit_codex(&crlf, &launch(), Action::Register).unwrap();
+        assert!(added.after.starts_with(&crlf));
         assert_eq!(
             edit_codex(&added.after, &launch(), Action::Remove)
                 .unwrap()
                 .after,
+            crlf
+        );
+        let legacy = snippet(Client::Codex, &launch()).unwrap();
+        assert_eq!(
+            edit_codex(&legacy, &launch(), Action::Remove)
+                .unwrap()
+                .after,
             ""
         );
-        assert!(edit_codex("model = \"test\"\n", &launch(), Action::Register).is_err());
-        assert!(edit_codex("# keep\n", &launch(), Action::Remove).is_err());
+    }
+
+    #[test]
+    fn codex_refuses_conflicts_malformed_or_edited_stanza() {
+        for source in [
+            "[mcp_servers.nodes]\ncommand = \"other\"\n",
+            "[mcp_servers.\"nodes\"]\ncommand = \"other\"\n",
+            "mcp_servers.nodes.command = \"other\"\n",
+            "mcp_servers = { nodes = { command = \"other\" } }\n",
+            "mcp_servers = 1\n",
+            "model = \"FIXTURE_NOT_A_REAL_SECRET",
+        ] {
+            for action in [Action::Register, Action::Remove] {
+                let error = edit_codex(source, &launch(), action).unwrap_err();
+                assert!(!error.contains("FIXTURE_NOT_A_REAL_SECRET"));
+            }
+        }
+        let added = edit_codex("# keep\n", &launch(), Action::Register).unwrap();
+        let edited = format!("{}# user comment\n", added.after);
+        for action in [Action::Register, Action::Remove] {
+            assert!(edit_codex(&edited, &launch(), action).is_err());
+        }
+        assert!(
+            !edit_codex("# keep\n", &launch(), Action::Remove)
+                .unwrap()
+                .changed
+        );
     }
 
     #[test]

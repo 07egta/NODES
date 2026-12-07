@@ -27,7 +27,7 @@ NODES はクライアントをインストールせず、API キー、サイン�
 | OpenCode V2 | プロジェクト opencode.json(c) または .opencode/opencode.json(c)、グローバル ~/.config/opencode/opencode.json(c)。mcp.servers.nodes、type: local、command 配列 | JSON/JSONC の限定変更、手動コピー、PowerShell コマンド | opencode --version / opencode mcp list。公式例と同じ成功記号・nodes・connected の3トークンだけの行を接続報告として扱う |
 | OpenCode V1 | 同じファイル候補、mcp.nodes、type: local、command 配列 | V2 と混在する構造を拒否、手動設定コピー | opencode --version / mcp list。古い表示形式は手動確認 |
 | Claude Code | プロジェクト .mcp.json、mcpServers.nodes、type: stdio、command と args 配列 | プロジェクト JSON の限定変更、手動コピー、PowerShell コマンド。user/local は CLI で手動設定 | claude mcp get nodes / 対話画面の /mcp。project approval と workspace trust はクライアント側 |
-| Codex | プロジェクト .codex/config.toml（trusted project）、グローバル ~/.codex/config.toml、[mcp_servers.nodes] | 新規・長さ0・完全一致する生成設定のみ自動変更。一般の既存 TOML は自動編集しない。断片を手動統合、ユーザー設定用 CLI コマンドをコピー | codex mcp list、対話画面の /mcp。list の成功だけでは接続済みとしない |
+| Codex | プロジェクト .codex/config.toml（trusted project）、グローバル ~/.codex/config.toml、[mcp_servers.nodes] | 構文確認済み TOML の末尾に管理用ブロックを追記。完全一致する末尾ブロック（または旧版の生成ファイル全体）だけ解除。衝突・編集済みブロックは手動統合、ユーザー設定用 CLI コマンドをコピー | codex mcp list、対話画面の /mcp。list の成功だけでは接続済みとしない |
 | Cursor / Grok Build | プロジェクト .cursor/mcp.json、グローバル ~/.cursor/mcp.json、mcpServers.nodes、type: stdio、command / args | JSON の限定変更、手動設定コピー | MCP 設定画面と Available Tools / MCP Logs。自動接続判定なし |
 
 参照した公式資料（2026-12-07、文書仕様のみ確認。クライアントのビルド番号は実機未取得）:
@@ -93,7 +93,7 @@ args = ["--empty"]
 
 - OpenCode: `opencode --version`、`opencode mcp list`、対話画面 `/mcps`。opencode.json と opencode.jsonc が両方ある場合、またはプロジェクト直下と .opencode の両方に設定がある場合は自動変更を拒否する。V2 で .opencode のみに既存ファイルがある場合はそのファイルを使用する。親フォルダーの設定も読み込まれ、.opencode 側が直下の設定より優先されるため、別スコープの同名登録は利用者が確認する。設定先に影響する環境変数、親ディレクトリ、管理者設定の優先順位は公式仕様を確認。
 - Claude Code: `claude mcp get nodes`、`claude mcp list`。Pending approval は対話画面でユーザー自身が承認。手動で解除する場合は `claude mcp --help` で版と scope を確認。
-- Codex: `codex mcp list`、`codex mcp --help`。既存 TOML はユーザーが該当テーブルだけを編集するか、適切な scope で native CLI を使用する。CODEX_HOME がある場合は手動確認。project trust を変更する操作は行わない。
+- Codex: `codex mcp list`、`codex mcp --help`。既存 TOML の同名衝突、変更済み・末尾以外の管理ブロックは自動変更せず、該当テーブルだけの手動編集または適切な scope で native CLI を使用する。CODEX_HOME がある場合は手動確認。project trust を変更する操作は行わない。
 - Cursor / Grok Build: Customize / MCP の一覧、利用可能ツールと MCP Logs を確認。旧版では表示名や UI が異なる可能性がある。
 - Windows の .cmd / .bat ラッパーは検出するがアダプターから実行しない。ターミナルから手動確認。PATH の相対エントリーを無視し、実行可能ファイルは絶対パスで選ぶ。自動検出は網羅的なインストーラー探索ではない。
 - 未導入、起動失敗、非0終了、タイムアウト、出力上限、版不一致は別のエラーとして表示する。接続確認は --version と一覧/取得コマンドを別々に実行。stdout の保持は64 KiB、stderr と raw 出力を保存・表示しない。子プロセスの待機上限は5秒/45秒。OS の子孫プロセスの強制終了は保証しない。
@@ -132,7 +132,7 @@ cargo test --all-targets --locked
 
 受入試験では実際の client --version、OS、統合 MCP server SHA とバイナリ名、サーバー protocol、設定パス・変更前後のハッシュ（秘密情報を公開しない）、初回登録 / 解除 / 再登録、既存の他MCP・コメント保持、接続結果、catalog/status 等の読み取りツール実行を記録する。編集権限を明示的に許可した隔離された空グラフでのみ小さな edit と revision を確認する。既存作品への実編集や自動保存を受入試験として行わない。
 
-作業環境の直接 clone は DNS エラー、cargo/rustc/rustfmt と各クライアントは未導入。従ってコンパイル・fmt・strict Clippy・テスト・実機確認は未実施。Draft PR の対象 SHA に対する CI 結果と実機試験を別途確認し、成功まで Issue を完了扱いしない。配布 ZIP と NODES 本体メニューの統合、既存 TOML の一般編集、Cursor の自動接続確認は未実装。
+作業環境の直接 clone は DNS エラー、cargo/rustc/rustfmt と各クライアントは未導入。従ってコンパイル・fmt・strict Clippy・テスト・実機確認は未実施。Draft PR の対象 SHA に対する CI 結果と実機試験を別途確認し、成功まで Issue を完了扱いしない。配布 ZIP と NODES 本体メニューの統合、任意位置にある既存 TOML エントリーの編集、Cursor の自動接続確認は未実装。
 
 ### 2026-12-07 追加監査
 
@@ -149,4 +149,11 @@ PR #1112 の旧 SHA `56a29b0c0f132d7623aa3110f78671c245e94696` は Check [478247
 - 同梱候補は統合予定の nodes-agent を旧 nodes-mcp より優先。サーバーや起動引数契約は変更しない。
 - 独立 fixture は既存 MCP、コメント、タイムアウト、環境変数参照、架空の秘密文字列を含む。BOM/CRLF の登録・解除で意味と既存コメントを保持し、プレビューが架空の秘密情報を表示しないことをテストする。
 - OpenCode の診断は同名の複数状態行や壊れた制御文字を含む行を接続成功と判定しない。実際のサーバーの同一性・読み取り・編集は実クライアントで別途確認する。
-- 新しいコミットの fmt/check/strict Clippy/test と実クライアント検証は未確認。Windows ACL、一般既存 TOML、ネイティブ GUI 統合は未解決のため Draft を維持する。
+- 新しいコミットの fmt/check/strict Clippy/test と実クライアント検証は未確認。Windows ACL、任意位置の既存 TOML 編集、ネイティブ GUI 統合は未解決のため Draft を維持する。
+
+
+### Codex の既存 TOML 対応
+
+既存 Cargo.lock に含まれる `toml_edit 0.25.21` を parse-only の直接依存として固定した。既存のパーサーで入力と出力を検証し、TOML を再シリアライズしない。登録は `mcp_servers.nodes` が存在しないときだけ管理用の末尾ブロックを追加する。既存設定のバイト列、コメント、改行、他サーバー、秘密情報をそのまま保持する。解除は生成した末尾ブロックとの完全一致を要求し、元のバイト列に戻す。旧版の生成ファイル全体と完全一致する場合も解除できる。既存同名エントリー、破損 TOML、変更されたブロック、末尾以外のブロック、追加後の構文エラーは自動処理しない。パーサーの生エラーを表示しない。
+
+テスト用 `fixtures/codex-existing.toml` は架空の秘密文字列、他の MCP、コメントを含む。登録/解除のバイト完全一致、CRLF、末尾改行なし、同名の引用キー・dotted key・inline table、壊れた構文、手動編集後の拒否を検証する。テストは CI で未確認。実クライアントのバージョン・接続・読み取り・編集は引き続き未検証。

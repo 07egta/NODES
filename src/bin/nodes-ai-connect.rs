@@ -323,7 +323,7 @@ impl Setup {
             }
         });
         if self.client == Client::Codex {
-            ui.label("Codex は新規・空ファイルまたは完全一致する生成済み設定のみ自動変更できます。既存 TOML の統合は手動です。");
+            ui.label("Codex は既存 TOML を再整形せず末尾に追記します。変更・移動した登録や同名衝突は手動で確認してください。");
         }
         if let Some(plan) = &self.plan {
             ui.label(format!("対象: {}", plan.path().display()));

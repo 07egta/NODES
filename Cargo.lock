@@ -1925,6 +1925,7 @@ dependencies = [
  "solidcraft-kernel",
  "solidcraft-sketch",
  "spade",
+ "toml_edit",
  "wgpu",
  "xml-rs 1.0.0",
 ]
