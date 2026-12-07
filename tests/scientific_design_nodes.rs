@@ -59,3 +59,43 @@ fn representative_projects_load_and_evaluate() {
         assert!(mesh_tree.branches.values().flatten().all(|v| matches!(v, Value::Mesh(_))));
     }
 }
+
+#[test]
+fn image_heightfield_project_exports_and_rereads_closed_stl() {
+    use nodes::{import, model::Tree, persistence, stl_export};
+    use std::{fs, sync::Arc};
+
+    let project: Project =
+        serde_json::from_str(include_str!("../examples/scientific/image-heightfield.morph"))
+            .unwrap();
+    let result = Evaluator::default().evaluate(&project.graph, &|| false);
+    let tree = result.outputs[&1].as_ref().unwrap();
+    let (meshes, skipped) = stl_export::gather_meshes(std::slice::from_ref(tree)).unwrap();
+    assert_eq!((meshes.len(), skipped), (1, 0));
+    let path = std::env::temp_dir().join(format!(
+        "nodes-science-heightfield-{}-{}.stl",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(path.clone());
+    let written =
+        stl_export::write_bodies(stl_export::OutputFormat::StlBinary, &path, &meshes, false)
+            .unwrap();
+    assert_eq!(written.triangles, 12);
+    let imported = import::parse_stl(&fs::read(&path).unwrap(), &|| false).unwrap();
+    let report = persistence::mesh_stats(&[Tree::single(Value::Mesh(Arc::new(imported)))])
+        .unwrap();
+    assert!(report.is_closed());
+    // The four heights are 2, 11/3, 16/3, 7, lying on a plane.
+    // A 10x10 square under that plane has mean height 4.5 and volume 450.
+    assert!((report.signed_volume_mm3 - 450.).abs() < 1e-3);
+}
