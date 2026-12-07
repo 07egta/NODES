@@ -1307,8 +1307,8 @@ mod branch_storage_tests {
         empty.append(&[1, 2], &[]).unwrap();
         empty.append(&[1], &[]).unwrap();
         let tree = empty.finish();
-        assert_eq!(branch(&tree, &[1]), Some([].as_slice()));
-        assert_eq!(branch(&tree, &[1, 2]), Some([].as_slice()));
+        assert_eq!(branch(&tree, &[1]), Some(&[][..]));
+        assert_eq!(branch(&tree, &[1, 2]), Some(&[][..]));
         assert_eq!(branch(&tree, &[1, 3]), None);
         assert_eq!(statistics(&tree), vec![(vec![1], 0), (vec![1, 2], 0)]);
     }
@@ -1392,7 +1392,10 @@ mod branch_storage_tests {
         ] {
             let legacy = format!(
                 "{{{}}}",
-                path.iter().map(u32::to_string).collect::<Vec<_>>().join(";")
+                path.iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(";")
             );
             assert_eq!(path_text(&path), legacy);
         }
