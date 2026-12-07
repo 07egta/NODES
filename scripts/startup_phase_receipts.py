@@ -33,7 +33,8 @@ pub fn start(entry: Instant) {
     }));
 }
 fn record(t: &mut Trace, name: &'static str) {
-    t.marks.entry(name).or_insert_with(|| t.entry.elapsed().as_secs_f64() * 1000.0);
+    let elapsed = t.entry.elapsed().as_secs_f64() * 1000.0;
+    t.marks.entry(name).or_insert(elapsed);
 }
 pub fn mark(name: &'static str) {
     TRACE.with(|s| { if let Some(t) = s.borrow_mut().as_mut() { record(t, name); } });
@@ -146,7 +147,7 @@ def prepare(a):
                 "instrumentation_sha256": digest(__file__),
                 "instrumented_files": {p: digest(dest / p) for p in [*EDIT, "src/startup_measure.rs"]}}
     (dest / "startup-measure-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    print(f"Scratch only: {dest}; build there with cargo build --locked --release --bin NODES")
+    print(f"Scratch only: {dest}; run build --manifest {dest / 'startup-measure-manifest.json'}")
 
 def windows_api():
     from ctypes import wintypes as w
@@ -243,20 +244,27 @@ def fixture_hash(path):
         h.update(json.dumps([p.relative_to(path).as_posix(), digest(p)], ensure_ascii=True).encode())
     return h.hexdigest()
 
-def sample(exe, target, fixture, mode, manifest, boot_id, hardware, binary_hash):
+def sample(exe, target, fixture, mode, manifest, boot_id, hardware, binary_hash, prepared=None):
     user, kernel, w = windows_api()
-    target.mkdir()
     profile = target / "profile"
-    if fixture:
-        shutil.copytree(fixture, profile)
+    if prepared is None:
+        target.mkdir()
+        if fixture:
+            shutil.copytree(fixture, profile)
+        else:
+            profile.mkdir()
+        profile_hash = fixture_hash(profile)
     else:
-        profile.mkdir()
+        if not profile.is_dir() or (target / "receipt.json").exists() or (target / "ui.json").exists() or (target / "signal.txt").exists():
+            raise ValueError("cold profile already used or missing")
+        profile_hash = prepared["profile_sha256"]
     signal, report = target / "signal.txt", target / "ui.json"
     env = dict(os.environ, LOCALAPPDATA=str(profile), APPDATA=str(profile),
                XDG_DATA_HOME=str(profile), NODES_STARTUP_PHASE_SIGNAL=str(signal))
     row = {"schema": 1, "mode": mode, "boot_id": boot_id, "hardware": hardware,
            "uptime_ms": int(kernel.GetTickCount64()), "binary_sha256": binary_hash,
-           "profile_sha256": fixture_hash(profile), "manifest": manifest,
+           "profile_sha256": profile_hash, "manifest": manifest,
+           "cold_preparation": prepared,
            "os": platform.platform(), "status": "failed", "phases": None}
     proc = None
     try:
@@ -293,6 +301,10 @@ def sample(exe, target, fixture, mode, manifest, boot_id, hardware, binary_hash)
         row["launcher_epoch_ns"] = wall
         data = json.loads(report.read_text(encoding="utf-8"))
         row["phases"] = phases(data.get("startup_measure"), created, wall, drift < 20_000_000)
+        actual_binary_hash = digest(exe)
+        row["binary_sha256"] = actual_binary_hash
+        if actual_binary_hash != binary_hash:
+            raise ValueError("executable differs from build receipt")
         row["status"] = "proxy_measured"
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
         row["error"] = str(e)
@@ -302,6 +314,48 @@ def sample(exe, target, fixture, mode, manifest, boot_id, hardware, binary_hash)
             proc.wait()
         (target / "receipt.json").write_text(json.dumps(row, indent=2, allow_nan=False), encoding="utf-8")
     return row
+
+def verify_sources(root, manifest):
+    if git(root, "rev-parse", "HEAD") != manifest["source_sha"] or any(
+        digest(root / p) != h for p,h in manifest["instrumented_files"].items()):
+        raise ValueError("prepared source does not match manifest")
+
+def build(a):
+    manifest_path = a.manifest.resolve()
+    root = manifest_path.parent
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("instrumentation_sha256") != digest(__file__):
+        raise ValueError("instrumentation script differs from prepared source")
+    verify_sources(root, manifest)
+    target = root / "startup-measure-target"
+    subprocess.run(["cargo", "build", "--locked", "--release", "--bin", "NODES", "--target-dir", str(target)], cwd=root, check=True)
+    verify_sources(root, manifest)
+    exe = target / "release" / ("NODES.exe" if os.name == "nt" else "NODES")
+    manifest["build"] = {"binary_sha256": digest(exe), "binary_relative_path": exe.relative_to(root).as_posix(),
+                         "rustc": subprocess.check_output(["rustc", "-Vv"], text=True),
+                         "cargo": subprocess.check_output(["cargo", "-V"], text=True),
+                         "command": "cargo build --locked --release --bin NODES", "platform": platform.platform()}
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    print(exe)
+
+def stage_cold(a):
+    if os.name != "nt":
+        raise ValueError("Windows required")
+    out = a.output.resolve()
+    fixture = a.fixture.resolve() if a.fixture else None
+    if fixture and (not fixture.is_dir() or out.is_relative_to(fixture)):
+        raise ValueError("fixture must be a separate directory")
+    out.mkdir(parents=True, exist_ok=False)
+    sample_dir = out / "sample-001"
+    sample_dir.mkdir()
+    profile = sample_dir / "profile"
+    if fixture:
+        shutil.copytree(fixture, profile)
+    else:
+        profile.mkdir()
+    data = {"profile_sha256": fixture_hash(profile), "prepared_epoch_ns": time.time_ns()}
+    (out / "cold-prepared.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+    print("Reboot Windows (Restart, not Fast Startup shutdown); do not read or launch the binary or profile before collection.")
 
 def collect(a):
     if os.name != "nt":
@@ -315,14 +369,36 @@ def collect(a):
     if manifest.get("instrumentation_sha256") != digest(__file__):
         raise ValueError("instrumentation script differs from prepared source")
     root = a.manifest.resolve().parent
-    if git(root, "rev-parse", "HEAD") != manifest["source_sha"] or any(
-        digest(root / p) != h for p,h in manifest["instrumented_files"].items()):
-        raise ValueError("prepared source does not match manifest")
+    build_info = manifest.get("build")
+    if not build_info or exe != (root / build_info["binary_relative_path"]).resolve():
+        raise ValueError("build receipt absent or executable path mismatch")
+    binary_hash = build_info["binary_sha256"]
     fixture = a.fixture.resolve() if a.fixture else None
     if fixture and (not fixture.is_dir() or out.is_relative_to(fixture)):
         raise ValueError("fixture must be a separate directory")
+    if a.mode == "cold":
+        if fixture is not None:
+            raise ValueError("use stage-cold before reboot to copy the fixture")
+        prepared = json.loads((out / "cold-prepared.json").read_text(encoding="utf-8"))
+        _, kernel, _ = windows_api()
+        boot_epoch = time.time_ns() - int(kernel.GetTickCount64()) * 1_000_000
+        if boot_epoch <= prepared["prepared_epoch_ns"] + 1_000_000_000:
+            raise ValueError("no later reboot observed after profile preparation")
+        prepared["estimated_boot_epoch_ns"] = boot_epoch
+        # Do not hash executable or settings before this sample: that warms cache.
+        row = sample(exe, out / "sample-001", None, a.mode, manifest, a.boot_id, a.hardware, binary_hash, prepared)
+        try:
+            verify_sources(root, manifest)
+        except (ValueError, OSError, subprocess.CalledProcessError) as error:
+            row["status"] = "failed"
+            row["error"] = str(error)
+            (out / "sample-001" / "receipt.json").write_text(json.dumps(row, indent=2, allow_nan=False), encoding="utf-8")
+        print(row["status"], row["phases"])
+        return
+    verify_sources(root, manifest)
+    if digest(exe) != binary_hash:
+        raise ValueError("executable differs from build receipt")
     out.mkdir(parents=True, exist_ok=False)
-    binary_hash = digest(exe)
     if a.mode == "warm":
         primer = sample(exe, out / "primer", fixture, "primer", manifest, a.boot_id, a.hardware, binary_hash)
         if primer["status"] != "proxy_measured":
@@ -353,7 +429,9 @@ def summarize(rows):
         boots = [r.get("boot_id") for r in group]
         complete = len(good) == len(group) and len(good) >= (10 if mode == "cold" else 30)
         if mode == "cold":
-            complete = complete and all(boots) and len(set(boots)) == len(boots)
+            epochs = [r.get("cold_preparation", {}).get("estimated_boot_epoch_ns") for r in group if r.get("cold_preparation")]
+            distinct_reboots = len(epochs) == len(group) and all(b-a > 2_000_000_000 for a,b in zip(sorted(epochs), sorted(epochs)[1:]))
+            complete = complete and all(boots) and len(set(boots)) == len(boots) and distinct_reboots
         p95 = metrics.get("input_readback_proxy_ms", {}).get("p95")
         result.append({"identity": json.loads(identity), "attempts": len(group), "valid": len(good),
                        "failed": len(group)-len(good), "metrics_ms": metrics,
@@ -397,6 +475,11 @@ def main():
     prep.add_argument("--repo", type=Path, required=True)
     prep.add_argument("--sha", required=True)
     prep.add_argument("--worktree", type=Path, required=True)
+    b = s.add_parser("build")
+    b.add_argument("--manifest", type=Path, required=True)
+    sc = s.add_parser("stage-cold")
+    sc.add_argument("--output", type=Path, required=True)
+    sc.add_argument("--fixture", type=Path)
     c = s.add_parser("collect")
     for name in ("exe","manifest","output"):
         c.add_argument("--"+name, required=True, type=Path)
@@ -411,6 +494,10 @@ def main():
     a = p.parse_args()
     if a.command == "prepare":
         prepare(a)
+    elif a.command == "build":
+        build(a)
+    elif a.command == "stage-cold":
+        stage_cold(a)
     elif a.command == "collect":
         collect(a)
     elif a.command == "summarize":
