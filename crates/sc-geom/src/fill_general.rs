@@ -656,7 +656,7 @@ fn fit_round(st: &[Station], spec: &FillSpec, start: usize) -> SplineResult<Roun
             check_folds(&surface, &dev.d, lo, hi)?;
             let mut got = got;
             if spec.crown != 0.0 {
-                recheck_crowned(&surface, st, &dev, spec, &located, &near, &fade, &mut got)?;
+                recheck_crowned(&surface, st, &dev, spec, &located, (&near, &fade), &mut got)?;
             }
             let final_spans = surface.count().map(|n| n.saturating_sub(3));
             return Ok(Round::Done(Box::new(GeneralFill {
@@ -1142,8 +1142,9 @@ fn final_point_gap(surface: &NurbsSurface, located: &[[f64; 2]], points: &[Vec3]
 }
 
 fn recheck_crowned(
-    surface: &NurbsSurface, st: &[Station], dev: &Developed, spec: &FillSpec, located: &[[f64; 2]], near: &Near, fade: &Fade, got: &mut Measured,
+    surface: &NurbsSurface, st: &[Station], dev: &Developed, spec: &FillSpec, located: &[[f64; 2]], corners: (&Near, &Fade), got: &mut Measured,
 ) -> SplineResult<()> {
+    let (near, fade) = corners;
     let sense = if dev.counter_clockwise { 1.0 } else { -1.0 };
     let (mut gap, mut angle, mut angle_all) = (0.0f64, 0.0f64, 0.0f64);
     for (k, (s, q)) in st.iter().zip(&dev.d).enumerate() {
