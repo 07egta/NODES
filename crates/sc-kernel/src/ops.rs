@@ -194,42 +194,59 @@ fn halton(mut i: usize, b: usize) -> f64 {
     r
 }
 
-/// Fraction of sample points where `result` disagrees with `op` applied to `a` and `b`
-/// (membership by ray parity). Samples cover the overlap box densely and the union box lightly.
-fn mismatch(a: &solidcraft_geom::Mesh, b: &solidcraft_geom::Mesh, result: &solidcraft_geom::Mesh, op: BoolOp) -> Option<f64> {
-    if a.triangles.len() + b.triangles.len() + result.triangles.len() > 60_000 {
-        return None;
+/// Expected membership depends only on the two operand meshes, not on the
+/// candidate. Build it lazily and reuse it for successive retries in this call.
+struct MismatchSamples<'a> {
+    a: &'a solidcraft_geom::Mesh,
+    b: &'a solidcraft_geom::Mesh,
+    op: BoolOp,
+    expected: std::cell::OnceCell<Vec<(Vec3, bool)>>,
+}
+impl<'a> MismatchSamples<'a> {
+    fn new(a: &'a solidcraft_geom::Mesh, b: &'a solidcraft_geom::Mesh, op: BoolOp) -> Self {
+        Self { a, b, op, expected: std::cell::OnceCell::new() }
     }
-    let (ba, bb) = (a.bounds(), b.bounds());
-    let lo = ba.min.max(bb.min);
-    let hi = ba.max.min(bb.max);
-    let all = ba.union(&bb);
-    let mut boxes = vec![(all, 300usize)];
-    // A touching seam can overlap by round-off only. Samples there sit on the
-    // operands' boundaries, where ray parity cannot classify membership reliably.
-    let gap = all.diagonal().max(1.0) * 1e-9;
-    if hi.x - lo.x > gap && hi.y - lo.y > gap && hi.z - lo.z > gap {
-        boxes.push((solidcraft_geom::Aabb3 { min: lo, max: hi }, 900));
+
+    /// Fraction of points where the candidate disagrees with the operation.
+    fn mismatch(&self, result: &solidcraft_geom::Mesh) -> Option<f64> {
+        if self.a.triangles.len() + self.b.triangles.len() + result.triangles.len() > 60_000 {
+            return None;
+        }
+        let expected = self.expected.get_or_init(|| self.operand_membership());
+        let index = result.inside_index();
+        let bad = expected.iter().filter(|&&(p, want)| index.contains(p) != want).count();
+        Some(bad as f64 / expected.len().max(1) as f64)
     }
-    let (ia_idx, ib_idx, ir_idx) = (a.inside_index(), b.inside_index(), result.inside_index());
-    let (mut n, mut bad) = (0usize, 0usize);
-    for (bx, count) in boxes {
-        let s = bx.size();
-        for i in 1..=count {
-            let p = bx.min + Vec3::new(s.x * halton(i, 2), s.y * halton(i, 3), s.z * halton(i, 5));
-            let (ia, ib) = (ia_idx.contains(p), ib_idx.contains(p));
-            let want = match op {
-                BoolOp::Union => ia || ib,
-                BoolOp::Cut => ia && !ib,
-                BoolOp::Intersect => ia && ib,
-            };
-            n += 1;
-            if ir_idx.contains(p) != want {
-                bad += 1;
+
+    fn operand_membership(&self) -> Vec<(Vec3, bool)> {
+        let (ba, bb) = (self.a.bounds(), self.b.bounds());
+        let lo = ba.min.max(bb.min);
+        let hi = ba.max.min(bb.max);
+        let all = ba.union(&bb);
+        let mut boxes = vec![(all, 300usize)];
+        // A touching seam can overlap by round-off only. Samples there sit on the
+        // operands' boundaries, where ray parity cannot classify membership reliably.
+        let gap = all.diagonal().max(1.0) * 1e-9;
+        if hi.x - lo.x > gap && hi.y - lo.y > gap && hi.z - lo.z > gap {
+            boxes.push((solidcraft_geom::Aabb3 { min: lo, max: hi }, 900));
+        }
+        let mut expected = Vec::with_capacity(boxes.iter().map(|&(_, count)| count).sum());
+        let (ia_idx, ib_idx) = (self.a.inside_index(), self.b.inside_index());
+        for (bx, count) in boxes {
+            let s = bx.size();
+            for i in 1..=count {
+                let p = bx.min + Vec3::new(s.x * halton(i, 2), s.y * halton(i, 3), s.z * halton(i, 5));
+                let (ia, ib) = (ia_idx.contains(p), ib_idx.contains(p));
+                let want = match self.op {
+                    BoolOp::Union => ia || ib,
+                    BoolOp::Cut => ia && !ib,
+                    BoolOp::Intersect => ia && ib,
+                };
+                expected.push((p, want));
             }
         }
+        expected
     }
-    Some(bad as f64 / n.max(1) as f64)
 }
 
 /// How one body sits relative to another, from sample points: (fraction of `b`'s samples
@@ -835,7 +852,7 @@ fn with_hollow_tool(a: &Body, b: &Body, op: BoolOp) -> Option<Option<Body>> {
         Some(r) => r.tessellate_with(t, true).ok()?,
         None => solidcraft_geom::Mesh::default(),
     };
-    mismatch(&a.tessellate_with(t, true).ok()?, &b.tessellate_with(t, true).ok()?, &mr, op).is_some_and(|f| f < 0.004).then_some(r)
+    MismatchSamples::new(&a.tessellate_with(t, true).ok()?, &b.tessellate_with(t, true).ok()?, op).mismatch(&mr).is_some_and(|f| f < 0.004).then_some(r)
 }
 
 /// [`with_hollow_tool`]'s booleans, with `b` as its outer shell's solid, then its voids'.
@@ -1206,6 +1223,7 @@ where
             && b.union_lumps().is_ok()
             && crate::coplanar::faces_touch(a, b)
     };
+    let membership = meshes.0.as_ref().zip(meshes.1.as_ref()).map(|(ma, mb)| MismatchSamples::new(ma, mb, op));
     let check = |r: &Body| -> (bool, f64) {
         if let Some(reason) = reach.as_ref().and_then(|reach| reach.runaway(r)) {
             reject(reason);
@@ -1220,10 +1238,7 @@ where
         if unfused(r) || crate::coplanar::has_skin(r, &mr) {
             return (false, v);
         }
-        let consistent = match &meshes {
-            (Some(ma), Some(mb)) => mismatch(ma, mb, &mr, op).is_none_or(|f| f < 0.004),
-            _ => true,
-        };
+        let consistent = membership.as_ref().is_none_or(|samples| samples.mismatch(&mr).is_none_or(|f| f < 0.004));
         (consistent, v)
     };
     if refine {
@@ -2335,6 +2350,29 @@ pub enum BoolOp {
 #[cfg(test)]
 mod shortcut_tests {
     use super::*;
+
+    #[test]
+    fn retry_membership_samples_are_lazy_and_candidate_independent() {
+        let box_mesh = |lo, hi| crate::box_solid(lo, hi).unwrap().tessellate_with(0.001, true).unwrap();
+        let a = box_mesh(Vec3::ZERO, Vec3::new(4., 4., 4.));
+        let b = box_mesh(Vec3::new(2., 1., 1.), Vec3::new(6., 3., 3.));
+        let t = solidcraft_geom::Mesh { triangles: vec![[0; 3]; 60_001], ..Default::default() };
+        let empty = solidcraft_geom::Mesh::default();
+        for op in [BoolOp::Union, BoolOp::Cut, BoolOp::Intersect] {
+            let check = MismatchSamples::new(&a, &b, op);
+            assert!(check.expected.get().is_none());
+            assert_eq!(check.mismatch(&t), None);
+            assert!(check.expected.get().is_none());
+            for candidate in [&empty, &a, &b] {
+                let expected = MismatchSamples::new(&a, &b, op).mismatch(candidate);
+                assert!(expected.is_some());
+                assert_eq!(check.mismatch(candidate), expected);
+                assert_eq!(check.expected.get().unwrap().len(), 1200);
+            }
+            assert_eq!(check.mismatch(&t), None);
+            assert_eq!(check.expected.get().unwrap().len(), 1200);
+        }
+    }
 
     #[test]
     fn seam_roundoff_is_not_a_thin_meeting_but_real_thin_solids_are() {
