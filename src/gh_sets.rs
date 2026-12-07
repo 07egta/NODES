@@ -10,6 +10,8 @@ use crate::engine::cancelled;
 use crate::model::{DataType, MAX_ITEMS, Node, NodeKind as K, NodeSpec, Tree, Value, g, i};
 use std::collections::BTreeMap;
 
+pub mod sift;
+
 const LIMIT: f64 = MAX_ITEMS as f64;
 /// Largest number of (target, candidate) distance checks in one closest-member search.
 const MAX_SEARCH: usize = 4_000_000;
@@ -93,7 +95,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::SetSift => node_spec!(
             "パターンで番号ごとに分ける",
-            "リストの各要素に、パターンの番号（整数）を順に割り当て、「出力番号」と同じ番号の要素だけを出します。パターンは繰り返し使います。",
+            "リストの各要素に、パターンの番号（整数）を順に割り当て、「出力番号」と同じ番号の要素だけを出します（旧単一出力版。Null の位置保持は未対応）。パターンは繰り返し使います。",
             "sift pattern split lists filter number 仕分け 番号 パターン",
             DataType::Any,
             [
