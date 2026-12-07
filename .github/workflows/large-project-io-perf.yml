@@ -1,0 +1,70 @@
+name: Large project I/O measurement
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tests/large_project_io_perf.rs'
+      - '.github/workflows/large-project-io-perf.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: large-project-io-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_TERM_COLOR: never
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Install desktop build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - name: Run fixtures and record actual SHA and timings
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            git rev-parse HEAD
+            rustc --version --verbose
+            cargo --version
+            uname -a
+            lscpu
+            cargo test --locked --test large_project_io_perf
+            cargo test --locked --test large_project_io_perf benchmark_legacy_10000 -- --ignored --nocapture --test-threads=1
+            cargo test --locked --test large_project_io_perf benchmark_tagged_10000 -- --ignored --nocapture --test-threads=1
+          } 2>&1 | tee large-project-io.txt
+      - name: Upload evidence
+        if: ${{ always() && hashFiles('large-project-io.txt') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: large-project-io-${{ github.event.pull_request.head.sha }}
+          path: large-project-io.txt
+          if-no-files-found: error
+          retention-days: 14
