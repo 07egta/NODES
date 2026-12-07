@@ -65,8 +65,12 @@ jobs:
         shell: pwsh
         run: |
           rustc --version --verbose
+          $cachedAgent = "target/x86_64-pc-windows-msvc/release/nodes-agent.exe"
+          if (Test-Path -LiteralPath $cachedAgent) { Remove-Item -LiteralPath $cachedAgent -Force -ErrorAction Stop }
           cargo build --release --locked --bins --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "Static CRT build failed" }
+          cargo metadata --locked --no-deps --format-version 1 | Set-Content -Encoding utf8NoBOM "$env:RUNNER_TEMP/nodes-static-metadata.json"
+          if ($LASTEXITCODE -ne 0) { throw "Cargo metadata failed" }
       - name: Build ZIP and three installer candidates
         shell: pwsh
         run: |
@@ -84,7 +88,7 @@ jobs:
           New-Item -ItemType Directory -Path $publish | Out-Null
           foreach ($build in @($id, "$id-test1", "$id-test2")) {
             $package = Join-Path $env:RUNNER_TEMP "nodes-package-$build"
-            python scripts/windows_distribution.py --binaries $binaries --output $package --build-id $build --source $source
+            python scripts/windows_distribution.py --binaries $binaries --output $package --build-id $build --source $source --metadata "$env:RUNNER_TEMP/nodes-static-metadata.json"
             if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
             $setup = Join-Path $package "NODES-$build-Setup-x64.exe"
             & $nsis /INPUTCHARSET UTF8 "/DBUILD_ID=$build" "/DPAYLOAD=$package\payload" "/DOUTPUT=$setup" "/DPAYLOAD_INCLUDE=$package\payload.nsh" packaging/windows/NODES-candidate.nsi
