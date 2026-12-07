@@ -370,8 +370,9 @@ impl FilePicker {
                                     };
                                     // A refresh must not transfer keyboard focus to
                                     // another path merely occupying the same row index.
+                                    let row_id = ui.make_persistent_id(("file-row", &entry.path));
                                     let row = ui
-                                        .push_id(&entry.path, |ui| {
+                                        .scope_builder(egui::UiBuilder::new().id(row_id), |ui| {
                                             ui.add_sized(
                                                 [ui.available_width(), 27.0],
                                                 egui::Button::new(label)
@@ -1397,7 +1398,7 @@ mod directory_listing_tests {
                             }
                         });
                         if let Some(picker) = picker.as_mut() {
-                            event = picker.show(ctx);
+                            event = event.take().or_else(|| picker.show(ctx));
                         }
                     },
                 );
@@ -1471,9 +1472,16 @@ mod directory_listing_tests {
         fs::write(directory.0.join("a.morph"), b"other").unwrap();
         picker.refresh();
 
-        let output = ctx.run(egui::RawInput::default(), |ctx| {
-            assert!(picker.show(ctx).is_none());
-        });
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 720.),
+                )),
+                ..Default::default()
+            },
+            |ctx| assert!(picker.show(ctx).is_none()),
+        );
         assert_eq!(ctx.memory(|memory| memory.focused()), Some(focused));
         let stroke = egui::Stroke::new(2.0, ctx.style().visuals.selection.stroke.color);
         assert!(output.shapes.iter().any(|shape| {
