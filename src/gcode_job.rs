@@ -828,7 +828,11 @@ impl GcodeJob {
                 if let Err(e) = validate_script(&script.text) {
                     push(true, e);
                 } else if !pr.can_emit_m600() && contains_m600(&script.text) {
-                    push(true, "開始・終了スクリプトのM600は、対応確認済みMarlin汎用機のみ許可されます。".into());
+                    push(
+                        true,
+                        "開始・終了スクリプトのM600は、対応確認済みMarlin汎用機のみ許可されます。"
+                            .into(),
+                    );
                 }
             }
         }
@@ -1116,7 +1120,7 @@ impl Text {
 /// Detect explicit M600 commands, including lower-case, leading zeroes and
 /// numbered lines. This is not a general G-code interpreter or safety proof.
 pub(crate) fn contains_m600(text: &str) -> bool {
-    text.lines().any(|line| {
+    text.split(['\r', '\n']).any(|line| {
         let mut comment_depth = 0usize;
         let mut bytes = line.as_bytes().iter().copied().peekable();
         while let Some(b) = bytes.next() {
@@ -1141,7 +1145,9 @@ pub(crate) fn contains_m600(text: &str) -> bool {
             let mut digits = 0usize;
             while bytes.peek().is_some_and(u8::is_ascii_digit) {
                 if let Some(digit) = bytes.next() {
-                    value = value.saturating_mul(10).saturating_add(u32::from(digit - b'0'));
+                    value = value
+                        .saturating_mul(10)
+                        .saturating_add(u32::from(digit - b'0'));
                     digits += 1;
                 }
             }
@@ -2522,7 +2528,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod explicit_m600_guard_tests {
     use super::*;
@@ -2532,6 +2537,9 @@ mod explicit_m600_guard_tests {
         assert!(contains_m600("N12 m0600 E5*42"));
         assert!(contains_m600("N12M600"));
         assert!(contains_m600("M 600"));
+        assert!(contains_m600("; comment\rM600\r"));
+        assert!(contains_m600("; comment\r\nM600\r\n"));
+        assert!(!contains_m600("; M600\rG90\r"));
         assert!(!contains_m600("; M600\n(M600) G90\nM6000"));
     }
 
@@ -2545,9 +2553,17 @@ mod explicit_m600_guard_tests {
             rank: 0,
             closed: false,
         });
-        job.start = Script { mode: ScriptMode::AutoPlus, text: "N1 m600".into() };
+        job.start = Script {
+            mode: ScriptMode::AutoPlus,
+            text: "N1 m600".into(),
+        };
         assert!(job.render(&|| false).unwrap_err().contains("M600"));
         job.start.text = "; M600".into();
-        assert!(!job.check(&|| false).unwrap().iter().any(|i| i.error && i.text.contains("M600")));
+        assert!(
+            !job.check(&|| false)
+                .unwrap()
+                .iter()
+                .any(|i| i.error && i.text.contains("M600"))
+        );
     }
 }

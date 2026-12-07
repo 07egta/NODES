@@ -397,44 +397,63 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             "境界高さmmを印刷層の開始高さへ切り上げます。RGBは0xRRGGBBの整数。確認済みMarlinのみM600を追加し、それ以外は計画のみです。フィラメント不足では変更しません。実機未確認。",
             "height color plan filament 色替え 高さ 計画",
             Gcode,
-            [JOB, g("heights", "境界高さ mm（リスト）", D::Number),
-             g("colors", "色 RGB 整数（リスト）", D::Number),
-             i("available", "フィラメント本数", 3., 1., 257.)]
+            [
+                JOB,
+                g("heights", "境界高さ mm（リスト）", D::Number),
+                g("colors", "色 RGB 整数（リスト）", D::Number),
+                i("available", "フィラメント本数", 3., 1., 257.)
+            ]
         ),
         K::PrintAxisCompensation => spec!(
             "軸別収縮補正",
             "水密メッシュを原点基準に軸別倍率で補正します。任意輪郭のオフセットではありません。",
             "axis shrink scale compensation 収縮 公差",
             Mesh,
-            [g("mesh","メッシュ",D::Mesh), n("x","X倍率",1.,0.001,100.,0.001),
-             n("y","Y倍率",1.,0.001,100.,0.001), n("z","Z倍率",1.,0.001,100.,0.001)]
+            [
+                g("mesh", "メッシュ", D::Mesh),
+                n("x", "X倍率", 1., 0.001, 100., 0.001),
+                n("y", "Y倍率", 1., 0.001, 100., 0.001),
+                n("z", "Z倍率", 1., 0.001, 100., 0.001)
+            ]
         ),
         K::PrintCalibrationCoupon => spec!(
             "印刷試験体",
             "0=段付き温度塔（A=底幅 B=段の縮み C=段高）、1=ブリッジ（A=隙間 B=壁 C=高さ）、2=張り出し（A=角度 B=壁 C=高さ）、3=穴（A=穴径 B=径補正 C=外径 幅=高さ）、4=壁厚（A=最小 B=増分 C=段高）。温度指令は生成しません。実機で確認してから使ってください。",
             "calibration tower bridge hole wall overhang tolerance 試験 温度 壁厚",
             Mesh,
-            [i("mode","種類 0〜4",0.,0.,4.), n("a","寸法 A",10.,0.,1000.,0.1),
-             n("b","寸法 B",1.,-100.,1000.,0.1), n("c","寸法 C",5.,0.01,1000.,0.1),
-             n("width","幅 / 穴試験高さ",10.,0.01,1000.,0.1),
-             i("count","段数",4.,2.,32.), i("printer","機種 0〜4",0.,0.,4.)]
+            [
+                i("mode", "種類 0〜4", 0., 0., 4.),
+                n("a", "寸法 A", 10., 0., 1000., 0.1),
+                n("b", "寸法 B", 1., -100., 1000., 0.1),
+                n("c", "寸法 C", 5., 0.01, 1000., 0.1),
+                n("width", "幅 / 穴試験高さ", 10., 0.01, 1000., 0.1),
+                i("count", "段数", 4., 2., 32.),
+                i("printer", "機種 0〜4", 0., 0., 4.)
+            ]
         ),
         K::PrintSnapFit => spec!(
             "スナップフィット爪",
             "片持ち梁の小変形近似 ε=1.5*t*y/L²。許容ひずみは材料メーカー値や実測から入力。超過時はエラー（必要長を表示）。実機未確認。",
             "snap fit cantilever 爪 嵌合",
             Mesh,
-            [n("length","長さ mm",20.,0.01,1000.,0.1), n("thickness","厚み mm",2.,0.01,1000.,0.1),
-             n("width","幅 mm",5.,0.01,1000.,0.1), n("hook","引っかかり mm",1.,0.01,1000.,0.1),
-             n("strain","許容ひずみ（比率）",0.02,0.0001,0.99,0.001)]
+            [
+                n("length", "長さ mm", 20., 0.01, 1000., 0.1),
+                n("thickness", "厚み mm", 2., 0.01, 1000., 0.1),
+                n("width", "幅 mm", 5., 0.01, 1000., 0.1),
+                n("hook", "引っかかり mm", 1., 0.01, 1000., 0.1),
+                n("strain", "許容ひずみ（比率）", 0.02, 0.0001, 0.99, 0.001)
+            ]
         ),
         K::PrintScrewHole => spec!(
             "ねじ・インサート下穴寸法",
             "M2〜M6の並目切削タップ下穴（呼び径−ピッチ）。熱圧入インサートはメーカー指定の穴径を入力（0=切削タップ）。出力は径・深さの順。実機で確かめてください。",
             "tap drill heat set insert screw ねじ 下穴 インサート ヘリサート",
             Number,
-            [n("nominal","呼び径 mm",3.,2.,6.,0.5), n("depth","深さ mm",8.,0.01,1000.,0.1),
-             n("insert","インサート指定径（0=タップ）",0.,0.,1000.,0.1)]
+            [
+                n("nominal", "呼び径 mm", 3., 2., 6., 0.5),
+                n("depth", "深さ mm", 8., 0.01, 1000., 0.1),
+                n("insert", "インサート指定径（0=タップ）", 0., 0., 1000., 0.1)
+            ]
         ),
         K::GcodeSafety => spec!(
             "安全チェック",
@@ -520,8 +539,10 @@ pub fn run(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tr
         K::GcodePrinter => return printer(inputs),
         K::GcodeJoin => return join(inputs),
         K::GcodeSlice => return slice(inputs, cancel),
-        K::PrintAxisCompensation | K::PrintCalibrationCoupon | K::PrintSnapFit | K::PrintScrewHole =>
-            return preparation_node(kind, inputs, cancel),
+        K::PrintAxisCompensation
+        | K::PrintCalibrationCoupon
+        | K::PrintSnapFit
+        | K::PrintScrewHole => return preparation_node(kind, inputs, cancel),
         _ => {}
     }
     let source = jobs_of(inputs.first())?;
@@ -534,8 +555,12 @@ pub fn run(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tr
                 cancelled(cancel)?;
                 if (7..=20).contains(&item) {
                     let b = crate::print_preparation::breakdown(&job, cancel)?;
-                    let bucket = b.buckets()[((item-7)%7) as usize];
-                    values.push(Value::Number(if item < 14 { bucket.seconds/60.0 } else { bucket.filament_mm/1000.0 }));
+                    let bucket = b.buckets()[((item - 7) % 7) as usize];
+                    values.push(Value::Number(if item < 14 {
+                        bucket.seconds / 60.0
+                    } else {
+                        bucket.filament_mm / 1000.0
+                    }));
                     continue;
                 }
                 let stats = job.stats(cancel)?;
@@ -724,27 +749,54 @@ fn apply(
             job.add_color_changes(&layers)?;
         }
         K::GcodeHeightColorPlan => {
-            let read = |index: usize| -> Result<Vec<f64>,String> {
+            let read = |index: usize| -> Result<Vec<f64>, String> {
                 let tree = inputs.get(index).ok_or("色替え計画の入力がありません。")?;
-                if tree.item_count() > MAX_COLOR_CHANGES+1 { return Err("色替え計画の入力が多すぎます。".into()); }
-                tree.branches.values().flatten().map(Value::number).collect()
+                if tree.item_count() > MAX_COLOR_CHANGES + 1 {
+                    return Err("色替え計画の入力が多すぎます。".into());
+                }
+                tree.branches
+                    .values()
+                    .flatten()
+                    .map(Value::number)
+                    .collect()
             };
             let heights = read(1)?;
-            let colors: Vec<u32> = read(2)?.into_iter().map(|v| {
-                if (0.0..=16777215.0).contains(&v) && v.fract()==0.0 { Ok(v as u32) }
-                else { Err("RGB色は0〜16777215の整数にしてください。".to_owned()) }
-            }).collect::<Result<_,_>>()?;
-            let count = index_of(inputs,3)?;
-            if !(1..=257).contains(&count) { return Err("フィラメント本数が不正です。".into()); }
-            let plan = crate::print_preparation::color_plan(&job,&heights,&colors,count as usize,cancel)?;
+            let colors: Vec<u32> = read(2)?
+                .into_iter()
+                .map(|v| {
+                    if (0.0..=16777215.0).contains(&v) && v.fract() == 0.0 {
+                        Ok(v as u32)
+                    } else {
+                        Err("RGB色は0〜16777215の整数にしてください。".to_owned())
+                    }
+                })
+                .collect::<Result<_, _>>()?;
+            let count = index_of(inputs, 3)?;
+            if !(1..=257).contains(&count) {
+                return Err("フィラメント本数が不正です。".into());
+            }
+            let plan = crate::print_preparation::color_plan(
+                &job,
+                &heights,
+                &colors,
+                count as usize,
+                cancel,
+            )?;
             if plan.enough_filaments && job.printer.can_emit_m600() {
                 if job.color_changes.iter().any(|l| !plan.changes.contains(l)) {
-                    return Err("既存の色替えと計画が競合します。既存の色替えノードを外してください。".into());
+                    return Err(
+                        "既存の色替えと計画が競合します。既存の色替えノードを外してください。"
+                            .into(),
+                    );
                 }
                 job.add_color_changes(&plan.changes)?;
             }
-            job.notes.retain(|issue| !issue.text.starts_with("色替え計画（"));
-            job.notes.push(crate::gcode_job::Issue { error: false, text: plan.report() });
+            job.notes
+                .retain(|issue| !issue.text.starts_with("色替え計画（"));
+            job.notes.push(crate::gcode_job::Issue {
+                error: false,
+                text: plan.report(),
+            });
         }
         K::GcodeColorGradient => {
             require_paths(&job)?;
@@ -772,49 +824,65 @@ fn apply(
     Ok(job)
 }
 
-fn preparation_node(kind: K, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tree,String> {
+fn preparation_node(kind: K, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
     use crate::print_preparation as prep;
     cancelled(cancel)?;
-    let s = |i| scalar(inputs,i);
+    let s = |i| scalar(inputs, i);
     if kind == K::PrintAxisCompensation {
         let mut branches = BTreeMap::new();
         let tree = inputs.first().ok_or("メッシュを接続してください。")?;
-        let factors = [s(1)?,s(2)?,s(3)?];
-        for (path,values) in &tree.branches {
+        let factors = [s(1)?, s(2)?, s(3)?];
+        for (path, values) in &tree.branches {
             let mut out = Vec::new();
             for value in values {
                 cancelled(cancel)?;
-                let Value::Mesh(mesh) = value else { return Err("メッシュを接続してください。".into()); };
-                out.push(Value::Mesh(Arc::new(prep::scale_mesh(mesh,factors,[0.;3],cancel)?)));
+                let Value::Mesh(mesh) = value else {
+                    return Err("メッシュを接続してください。".into());
+                };
+                out.push(Value::Mesh(Arc::new(prep::scale_mesh(
+                    mesh, factors, [0.; 3], cancel,
+                )?)));
             }
-            branches.insert(path.clone(),out);
+            branches.insert(path.clone(), out);
         }
-        return Ok(Tree{branches});
+        return Ok(Tree { branches });
     }
     if kind == K::PrintScrewHole {
         let insert = s(2)?;
-        let v = prep::screw_hole(s(0)?,s(1)?,if insert == 0.0 {None} else {Some(insert)})?;
-        return Ok(Tree{branches:BTreeMap::from([(vec![0],v.into_iter().map(Value::Number).collect())])});
+        let v = prep::screw_hole(
+            s(0)?,
+            s(1)?,
+            if insert == 0.0 { None } else { Some(insert) },
+        )?;
+        return Ok(Tree {
+            branches: BTreeMap::from([(vec![0], v.into_iter().map(Value::Number).collect())]),
+        });
     }
     let mesh = if kind == K::PrintSnapFit {
-        let (mesh, info) = prep::snap_fit(s(0)?,s(1)?,s(2)?,s(3)?,s(4)?,cancel)?;
+        let (mesh, info) = prep::snap_fit(s(0)?, s(1)?, s(2)?, s(3)?, s(4)?, cancel)?;
         if info.exceeds_limit {
-            return Err(format!("許容ひずみを超過: {:.6}、必要長の目安 {:.3} mm（小変形近似）",info.strain,info.minimum_length));
+            return Err(format!(
+                "許容ひずみを超過: {:.6}、必要長の目安 {:.3} mm（小変形近似）",
+                info.strain, info.minimum_length
+            ));
         }
         mesh
     } else {
-        let a=s(1)?; let b=s(2)?; let c=s(3)?; let width=s(4)?;
-        let count=usize::try_from(index_of(inputs,5)?).map_err(|_|"段数が不正です。")?;
-        let mesh = match index_of(inputs,0)? {
-            0=>prep::stepped_tower(a,width,c,b,count,cancel)?,
-            1=>prep::bridge(a,b,c,width,cancel)?,
-            2=>prep::overhang(a,c,b,width,cancel)?,
-            3=>prep::hole_coupon(a,b,c,width,cancel)?,
-            4=>prep::wall_coupon(a,b,c,width,count,cancel)?,
-            _=>return Err("試験体の種類が不正です。".into()),
+        let a = s(1)?;
+        let b = s(2)?;
+        let c = s(3)?;
+        let width = s(4)?;
+        let count = usize::try_from(index_of(inputs, 5)?).map_err(|_| "段数が不正です。")?;
+        let mesh = match index_of(inputs, 0)? {
+            0 => prep::stepped_tower(a, width, c, b, count, cancel)?,
+            1 => prep::bridge(a, b, c, width, cancel)?,
+            2 => prep::overhang(a, c, b, width, cancel)?,
+            3 => prep::hole_coupon(a, b, c, width, cancel)?,
+            4 => prep::wall_coupon(a, b, c, width, count, cancel)?,
+            _ => return Err("試験体の種類が不正です。".into()),
         };
-        let preset=Preset::from_index(index_of(inputs,6)?).ok_or("機種が不正です。")?;
-        prep::fit(&mesh,preset.bed())?;
+        let preset = Preset::from_index(index_of(inputs, 6)?).ok_or("機種が不正です。")?;
+        prep::fit(&mesh, preset.bed())?;
         mesh
     };
     Ok(Tree::single(Value::Mesh(Arc::new(mesh))))
