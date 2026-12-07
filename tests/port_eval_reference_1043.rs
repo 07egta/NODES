@@ -1,7 +1,9 @@
 //! Actual tagged graph baseline for the native endpoint migration (#1043).
 //! Keep this fixture independent of the unmerged native graph/evaluator PRs.
 use nodes::model::{Graph, NodeKind, Tree, Value};
-use nodes::multi_port::{PortEvaluation, PortEvaluator, PortProject, PortRef, Wire, X_PORT, Z_PORT};
+use nodes::multi_port::{
+    PortEvaluation, PortEvaluator, PortProject, PortRef, Wire, X_PORT, Z_PORT,
+};
 use nodes::persistence::Project;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -52,11 +54,7 @@ fn fixture(groups: usize) -> Fixture {
                 .unwrap()
                 .params
                 .insert("b".into(), f64::from(lane));
-            let (from, expected) = if lane < 2 {
-                (x, x_value)
-            } else {
-                (z, z_value)
-            };
+            let (from, expected) = if lane < 2 { (x, x_value) } else { (z, z_value) };
             wires.push(Wire {
                 from,
                 to: consumer,
