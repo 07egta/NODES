@@ -158,9 +158,18 @@ fn root_scalar(tree: &Tree) -> Option<u64> {
     }
 }
 
+/// Compile-time eligibility, not a guarantee that a runtime guard will pass.
+/// Exact scalar f64 has no implicit SIMD or approximate GPU conversion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutionTarget {
+    Reference,
+    GuardedCpuF64,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlanStats {
     pub instructions: usize,
+    pub reference_nodes: usize,
     pub folded: usize,
     pub fold_reuses: usize,
     pub common_expressions: usize,
@@ -172,7 +181,8 @@ pub struct PlanStats {
 #[derive(Debug)]
 pub struct ScalarPlan<'a> {
     graph: &'a Graph,
-    instructions: BTreeMap<NodeId, Instruction>,
+    // Sorted by stable native ID; sparse IDs never allocate an ID-sized array.
+    instructions: Vec<(NodeId, Instruction)>,
     stats: PlanStats,
 }
 
@@ -227,15 +237,40 @@ impl<'a> ScalarPlan<'a> {
         }
         engine::cancelled(cancel)?;
         stats.instructions = instructions.len();
+        stats.reference_nodes = graph.nodes.len() - stats.instructions;
         Ok(Self {
             graph,
-            instructions,
+            instructions: instructions.into_iter().collect(),
             stats,
         })
     }
 
     pub fn stats(&self) -> PlanStats {
         self.stats
+    }
+
+    /// The conservative default for unsupported or unknown IDs is Reference.
+    pub fn target(&self, id: NodeId) -> ExecutionTarget {
+        if self.instruction(id).is_some() {
+            ExecutionTarget::GuardedCpuF64
+        } else {
+            ExecutionTarget::Reference
+        }
+    }
+
+    /// Retained plan object and vector capacity in bytes. Excludes the borrowed
+    /// graph, allocator overhead, temporary compilation maps and evaluator RSS.
+    pub fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.instructions.capacity() * std::mem::size_of::<(NodeId, Instruction)>()
+    }
+
+    fn instruction(&self, id: NodeId) -> Option<&Instruction> {
+        let index = self
+            .instructions
+            .binary_search_by_key(&id, |(node_id, _)| *node_id)
+            .ok()?;
+        Some(&self.instructions[index].1)
     }
 
     pub(crate) fn graph(&self) -> &'a Graph {
@@ -250,7 +285,7 @@ impl<'a> ScalarPlan<'a> {
         outputs: &BTreeMap<NodeId, Result<Tree, String>>,
         cancel: &dyn Fn() -> bool,
     ) -> Option<Result<Tree, String>> {
-        let instruction = self.instructions.get(&id)?;
+        let instruction = self.instruction(id)?;
         if cancel() {
             return None;
         }

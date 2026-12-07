@@ -1,5 +1,5 @@
 use nodes::engine::{Evaluation, Evaluator};
-use nodes::graph_compiler::ScalarPlan;
+use nodes::graph_compiler::{ExecutionTarget, ScalarPlan};
 use nodes::model::{Graph, MAX_NODES, NodeId, NodeKind, Tree, Value};
 use nodes::persistence::Project;
 use std::time::Instant;
@@ -9,11 +9,7 @@ fn add(graph: &mut Graph, kind: NodeKind) -> NodeId {
 }
 
 fn set(graph: &mut Graph, id: NodeId, key: &str, value: f64) {
-    graph
-        .node_mut(id)
-        .unwrap()
-        .params
-        .insert(key.into(), value);
+    graph.node_mut(id).unwrap().params.insert(key.into(), value);
 }
 
 fn binary(graph: &mut Graph, kind: NodeKind, a: NodeId, b: NodeId) -> NodeId {
@@ -112,17 +108,19 @@ fn unknown_trees_disabled_inputs_error_order_and_explicit_matching_fall_back() {
     set(&mut graph, divide, "b", -0.);
     let next = binary(&mut graph, NodeKind::Multiply, divide, number);
     let explicit = binary(&mut graph, NodeKind::Add, range, number);
-    set(
-        &mut graph,
-        explicit,
-        nodes::data_tree::MATCH_PARAM,
-        1.,
-    );
+    set(&mut graph, explicit, nodes::data_tree::MATCH_PARAM, 1.);
     let plan = ScalarPlan::compile(&graph, &|| false).unwrap();
     assert!(plan.stats().folded < plan.stats().instructions);
     let result = compare(&graph);
     assert_eq!(scalar(&result, dynamic), 4.0f64.to_bits());
-    assert_eq!(result.outputs[&tree_result].as_ref().unwrap().branches.len(), 4);
+    assert_eq!(
+        result.outputs[&tree_result]
+            .as_ref()
+            .unwrap()
+            .branches
+            .len(),
+        4
+    );
     assert_eq!(result.outputs[&off], Ok(Tree::default()));
     assert_eq!(result.outputs[&empty].as_ref().unwrap().item_count(), 0);
     for id in [bad, error, divide, next] {
@@ -153,11 +151,39 @@ fn graph_edits_and_cancellation_do_not_poison_cache() {
     assert!(cancelled.cancelled);
     assert!(cancelled.outputs.is_empty());
     let fresh = evaluator.evaluate_compiled(&plan, &|| false);
-    assert_equal(
-        &Evaluator::default().evaluate(&graph, &|| false),
-        &fresh,
-    );
+    assert_equal(&Evaluator::default().evaluate(&graph, &|| false), &fresh);
     assert_eq!(scalar(&fresh, product), (-0.0f64).to_bits());
+}
+
+#[test]
+fn sparse_reordered_ids_and_ordered_dynamic_expressions() {
+    let mut graph = Graph {
+        next_id: 1 << 40,
+        ..Graph::default()
+    };
+    let source = add(&mut graph, NodeKind::Series);
+    set(&mut graph, source, "count", 1.);
+    set(&mut graph, source, "start", 7.);
+    let number = add(&mut graph, NodeKind::Number);
+    set(&mut graph, number, "value", 3.);
+    let left = binary(&mut graph, NodeKind::Subtract, source, number);
+    let right = binary(&mut graph, NodeKind::Subtract, number, source);
+    let duplicate = binary(&mut graph, NodeKind::Subtract, source, number);
+    graph.nodes.reverse();
+
+    let plan = ScalarPlan::compile(&graph, &|| false).unwrap();
+    assert_eq!(plan.stats().instructions, 4);
+    assert_eq!(plan.stats().reference_nodes, 1);
+    assert_eq!(plan.stats().common_expressions, 1);
+    assert_eq!(plan.stats().folded, 1);
+    assert_eq!(plan.target(source), ExecutionTarget::Reference);
+    assert_eq!(plan.target(0), ExecutionTarget::Reference);
+    assert_eq!(plan.target(left), ExecutionTarget::GuardedCpuF64);
+    assert!(plan.retained_bytes() < 4096);
+    let result = compare(&graph);
+    assert_eq!(scalar(&result, left), 4.0f64.to_bits());
+    assert_eq!(scalar(&result, right), (-4.0f64).to_bits());
+    assert_eq!(scalar(&result, duplicate), 4.0f64.to_bits());
 }
 
 fn wide_graph(count: usize) -> Graph {
@@ -249,9 +275,75 @@ fn compiler_paired_benchmark() {
         let (b50, b95) = percentiles(base_times);
         let (c50, c95) = percentiles(compiled_times);
         println!(
-            "nodes={count}, compile_ms={compile_ms:.3}, reference_p50={b50:.3}, reference_p95={b95:.3}, compiled_p50={c50:.3}, compiled_p95={c95:.3}, first_run_estimate_ms={:.3}, stats={:?}",
+            "nodes={count}, compile_ms={compile_ms:.3}, reference_p50={b50:.3}, reference_p95={b95:.3}, compiled_p50={c50:.3}, compiled_p95={c95:.3}, first_run_estimate_ms={:.3}, retained_plan_bytes={}, stats={:?}",
             compile_ms + c50,
+            plan.retained_bytes(),
             plan.stats()
         );
+    }
+}
+
+// Fresh test processes separate lifetime high-water marks for the two modes.
+// Linux VmHWM includes process startup, fixture, plan and evaluation. It is
+// not the retained IR allocation alone. Other platforms report unavailable.
+fn peak_rss_kib() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+#[test]
+#[ignore = "isolated benchmark worker; invoke compiler_memory_benchmark"]
+fn compiler_memory_worker() {
+    let Ok(mode) = std::env::var("NODES_COMPILER_MEMORY_MODE") else {
+        return;
+    };
+    let count = 10_000;
+    let graph = wide_graph(count);
+    let start = Instant::now();
+    let plan = match mode.as_str() {
+        "reference" => None,
+        "compiled" => Some(ScalarPlan::compile(&graph, &|| false).unwrap()),
+        _ => panic!("unknown compiler memory mode"),
+    };
+    let compile_ms = plan
+        .as_ref()
+        .map(|_| start.elapsed().as_secs_f64() * 1e3);
+    let (elapsed_ms, result) = timed(&graph, plan.as_ref());
+    assert!(!result.cancelled);
+    assert_eq!(result.outputs.len(), count);
+    assert_eq!(scalar(&result, 9998), 5.0f64.to_bits());
+    assert_eq!(scalar(&result, 9999), 20.0f64.to_bits());
+    println!(
+        "mode={mode}, nodes={count}, compile_ms={compile_ms:?}, evaluation_ms={elapsed_ms:.3}, peak_rss_kib={:?}, retained_plan_bytes={:?}",
+        peak_rss_kib(),
+        plan.as_ref().map(ScalarPlan::retained_bytes)
+    );
+}
+
+#[test]
+#[ignore = "manual isolated process RAM benchmark"]
+fn compiler_memory_benchmark() {
+    let exe = std::env::current_exe().unwrap();
+    for mode in ["reference", "compiled", "compiled", "reference"] {
+        let output = std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "compiler_memory_worker",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("NODES_COMPILER_MEMORY_MODE", mode)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            output.status.success(),
+            "{mode}: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(stdout.contains(&format!("mode={mode}, nodes=10000")));
+        println!("{stdout}");
     }
 }

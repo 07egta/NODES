@@ -35,3 +35,13 @@ The release benchmark alternates baseline and candidate order over 11 fresh eval
 No automatic dead-node removal (all native outputs observable); no general cross-node fusion of tree/list or geometry kernels; no new SIMD backend or scheduler; no native multi-output compilation, incremental patching of an edited graph, RSS or GPU transfer benchmark. A safe demand-rooted optimizer must coordinate with #838 and the native multi-port contract. Product rollout and measured CPU/GPU wins are not claimed.
 
 Authoring environment has no Rust compiler or network checkout. Tests and benchmark are added, not locally executed. Keep this PR draft until exact-SHA CI and independent performance measurements are available.
+
+## Follow-up: compact plan and measurement boundary
+
+The original head 57037a7f18938e7c7564352367b80dbb995b6b4d failed rustfmt in tests/graph_compiler.rs (Check run 47837159887); all subsequent steps were skipped. This follow-up applies the four reported format corrections, keeps the original evaluator hook unchanged, stores retained instructions in a sorted contiguous vector with sparse-ID-safe binary search, and exposes a conservative GuardedCpuF64/Reference eligibility report and retained-plan byte count. GPU and SIMD are not silently selected: exact f64 semantics must be preserved, and #974/#885 own those backends. Runtime guards remain authoritative.
+
+Additional sparse/reordered-ID and noncommutative dynamic CSE test checks independent results and fallback eligibility. The existing release paired benchmark now reports retained IR bytes separately from timing. Run isolated RAM comparisons with:
+
+`cargo test --release --locked --test graph_compiler compiler_memory_benchmark -- --ignored --nocapture --test-threads=1`
+
+This launches independent test processes in AB/BA order for a 10,000-node fixture, reporting Linux process VmHWM (KiB) including startup, graph, compilation and evaluation; unavailable metrics are None, not zero. Windows working-set evidence remains separate (#1015). Retained vector bytes do not include temporary compilation maps or allocator overhead. No speedup or RAM reduction has been measured in this authoring environment. The previous check result does not validate the new head.
