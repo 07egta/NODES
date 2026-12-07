@@ -85,7 +85,7 @@ fn containment_checks_third_ray_when_face_votes_disagree() {
             // There is no general inside/outside convention for boundary points.
             // Here both versions must use the same decision when two rays disagree.
             let boundary = center + Vec3::new(face, 0., 0.) * scale;
-            let votes = RAYS.map(|ray| mesh.ray_crossings(boundary, ray) % 2 != 0);
+            let votes = RAYS.map(|ray| !mesh.ray_crossings(boundary, ray).is_multiple_of(2));
             assert_eq!(votes, expected, "{boundary:?}");
             assert_ne!(votes[0], votes[1], "{boundary:?}");
             assert_eq!(mesh.contains(boundary), votes[2], "{boundary:?}");
@@ -93,7 +93,7 @@ fn containment_checks_third_ray_when_face_votes_disagree() {
 
             for (multiplier, inside) in [(1. - step, true), (1. + step, false)] {
                 let p = center + Vec3::new(face * multiplier, 0., 0.) * scale;
-                let votes = RAYS.map(|ray| mesh.ray_crossings(p, ray) % 2 != 0);
+                let votes = RAYS.map(|ray| !mesh.ray_crossings(p, ray).is_multiple_of(2));
                 assert_eq!(votes, [inside; 3], "{p:?}");
                 assert_eq!(mesh.contains(p), inside, "{p:?}");
                 assert_eq!(index.contains(p), inside, "{p:?}");
