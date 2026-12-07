@@ -602,6 +602,20 @@ fn boundary_preview_area(value: &Value) -> f64 {
         .sum()
 }
 
+fn boundary_signed_xy_area(value: &Value) -> f64 {
+    let Value::Brep(b) = value else {
+        panic!("expected brep")
+    };
+    let mesh = b.preview();
+    mesh.triangles
+        .iter()
+        .map(|t| {
+            let [a, c, d] = t.map(|i| mesh.vertices[i as usize]);
+            0.5 * ((c[0] - a[0]) * (d[1] - a[1]) - (c[1] - a[1]) * (d[0] - a[0]))
+        })
+        .sum()
+}
+
 #[test]
 fn planar_boundary_holes_islands_order_and_orientation() {
     let shapes = [
@@ -614,6 +628,18 @@ fn planar_boundary_holes_islands_order_and_orientation() {
     assert_eq!(out.len(), 3);
     let area: f64 = out.iter().map(boundary_preview_area).sum();
     assert!((area - 77. * 2_f64.sqrt()).abs() < 1e-6, "{area}");
+    let reordered = [
+        boundary_box(0., 0., 10., false),
+        boundary_box(20., 20., 3., true),
+        boundary_box(2., 2., 6., false),
+        boundary_box(3., 3., 2., true),
+    ];
+    let second = run_list(K::BoundarySurfaces, &[&reordered], &|| false).unwrap();
+    assert_eq!(second.len(), 3);
+    let signed: f64 = out.iter().map(boundary_signed_xy_area).sum();
+    let signed_second: f64 = second.iter().map(boundary_signed_xy_area).sum();
+    assert!((signed.abs() - 77.).abs() < 1e-6, "{signed}");
+    assert!((signed - signed_second).abs() < 1e-6, "{signed_second}");
     assert!(
         run_list(
             K::BoundarySurfaces,

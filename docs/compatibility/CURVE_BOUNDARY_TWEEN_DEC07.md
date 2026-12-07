@@ -33,3 +33,8 @@ Eight Rust regression tests authored across curve_geometry_tests and gh_curve_su
 Independent numerical sanity check: 2,000 random rational scalar quadratics, 4,097 uniformly spaced probes each, seed 405690662, weights 1e-4 to 1, no sampled range violation. This is not execution of Rust or certification of the general extrema algorithm.
 
 No local cargo/rustc/rustfmt or direct repository checkout available. GitHub CI must check formatting, compile, Clippy and run tests; no claim of passing Rust tests or real Grasshopper parity. Actual STL export and periodic surfaces/singularities were not validated. Further work: higher-order and closed curve intersection splitting, curved/nonplanar boundaries, general fillets, periodic/singular surface frames and direction handling, complete GH ports, and exact continuous NURBS multi-section interpolation. Keep issues open.
+
+## Follow-up audit (2026-12-07)
+- The former Check run 47838602876 failed at rustfmt; check, strict Clippy and tests were skipped. Commit 66abc21b4a1d4e8f4287de12466619412bee701b applies all 32 formatter hunks from the Linux log.
+- Boundary regions now explicitly normalize outer loops counter-clockwise and holes clockwise, matching the existing Region2 contract; plane orientation prefers +Z, then +Y, then +X. Added a reordered/reversed tilted-hole signed-area oracle.
+- Split now deduplicates normalized parameters before charging the output-piece budget, preserving exact endpoints and counting repeated cutter visits once. Added an analytic repeated-contact regression. These follow-up changes still require Rust CI.

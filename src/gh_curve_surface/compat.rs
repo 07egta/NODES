@@ -114,18 +114,24 @@ pub(super) fn split(a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
             if dist(g.point(t)?, p) > tol {
                 return Err("交点のパラメータを精度内で復元できません。".into());
             }
-            if cuts.len() >= MAX_PIECES {
+            // Deduplicate before counting pieces. A repeated visit of the
+            // cutter to the same parameter must not exhaust the output budget.
+            // The original endpoints remain exact and are never overwritten.
+            let index = cuts.partition_point(|v| *v < t);
+            let near = |v: &f64| (*v - t).abs() <= 1e-12;
+            if cuts.get(index).is_some_and(near)
+                || index
+                    .checked_sub(1)
+                    .and_then(|i| cuts.get(i))
+                    .is_some_and(near)
+            {
+                continue;
+            }
+            if cuts.len() > MAX_PIECES {
                 return Err("分割位置が多すぎます。".into());
             }
-            cuts.push(t);
+            cuts.insert(index, t);
         }
-    }
-    cuts.sort_by(f64::total_cmp);
-    cuts.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
-    // Ensure the terminal parameter is retained even when an interior contact
-    // rounds to within the duplicate threshold of the end.
-    if let Some(last) = cuts.last_mut() {
-        *last = 1.;
     }
     if cuts.len() == 2 {
         return Ok(vec![(*a[0]).clone()]);
@@ -258,6 +264,17 @@ pub(super) fn boundary(list: &[Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         rings.push(spans.into_iter().map(|s| s.p[0]).collect());
     }
     let plane = kb::fit_plane(&rings[0], None)?;
+    // Choose the same normal for either winding and any input loop order.
+    // Prefer +Z, then +Y, then +X for nearly vertical planes.
+    let n = plane.normal();
+    let sign = if n.z.abs() > 1e-9 {
+        n.z
+    } else if n.y.abs() > 1e-9 {
+        n.y
+    } else {
+        n.x
+    };
+    let plane = if sign < 0. { plane.flipped(false) } else { plane };
     for p in rings.iter().flatten() {
         if plane.height(kb::v3(*p)).abs() > PLANAR_TOL {
             return Err("境界が同一平面上にありません。非平面境界は未対応です。".into());
@@ -335,12 +352,12 @@ pub(super) fn boundary(list: &[Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         }
         cancelled(stop)?;
         let region = Region2 {
-            outer: outer.clone(),
+            outer: outer.ccw(),
             holes: loops
                 .iter()
                 .enumerate()
                 .filter(|(j, _)| parent[*j] == Some(i))
-                .map(|(_, lp)| lp.clone())
+                .map(|(_, lp)| lp.ccw().reversed())
                 .collect(),
         };
         let body = kb::kernel("境界曲面", stop, || {

@@ -742,6 +742,26 @@ fn curve_split_at_crossings_preserves_exact_rational_spans() {
         near(g.point(1.).unwrap(), [endpoints[1], 0., 0.], 1e-8);
         assert_eq!(g.as_nurbs().unwrap().degree(), 1);
     }
+    // Every cutter segment revisits the same intersection; count it once.
+    let repeated = val(CurveGeometry::nurbs(
+        NurbsCurve::polyline(
+            (0..2050)
+                .map(|i| [5., if i % 2 == 0 { -1. } else { 1. }, 0.])
+                .collect(),
+            false,
+        )
+        .unwrap(),
+    ));
+    let pieces = run(&source, &repeated).unwrap();
+    assert_eq!(pieces.len(), 2);
+    let Value::Curve(first) = &pieces[0] else {
+        panic!("expected curve")
+    };
+    near(
+        first.geometry.as_ref().unwrap().point(1.).unwrap(),
+        [5., 0., 0.],
+        1e-8,
+    );
     let no_hit = line([5., -1., 0.01], [5., 1., 0.01]);
     assert_eq!(run(&source, &no_hit).unwrap(), vec![source.clone()]);
     assert!(run(&source, &line([1., 0., 0.], [9., 0., 0.])).is_err());
