@@ -110,14 +110,37 @@ pub fn port_marker(
         Marker::Cross => {
             let rect = Rect::from_center_size(center, egui::vec2(r * 1.9, r * 1.9));
             painter.rect(rect, radius(r * 0.15), fill, stroke, StrokeKind::Inside);
-            let detail = Stroke::new(width, if color == fill { theme::canvas_bg() } else { color });
-            painter.line_segment([center - egui::vec2(r * 0.55, 0.0), center + egui::vec2(r * 0.55, 0.0)], detail);
-            painter.line_segment([center - egui::vec2(0.0, r * 0.55), center + egui::vec2(0.0, r * 0.55)], detail);
+            let detail = Stroke::new(
+                width,
+                if color == fill {
+                    theme::canvas_bg()
+                } else {
+                    color
+                },
+            );
+            painter.line_segment(
+                [
+                    center - egui::vec2(r * 0.55, 0.0),
+                    center + egui::vec2(r * 0.55, 0.0),
+                ],
+                detail,
+            );
+            painter.line_segment(
+                [
+                    center - egui::vec2(0.0, r * 0.55),
+                    center + egui::vec2(0.0, r * 0.55),
+                ],
+                detail,
+            );
         }
         Marker::Ring => {
             painter.circle_filled(center, r, fill);
             painter.circle_stroke(center, r, stroke);
-            let detail = if color == fill { theme::canvas_bg() } else { color };
+            let detail = if color == fill {
+                theme::canvas_bg()
+            } else {
+                color
+            };
             painter.circle_stroke(center, r * 0.44, Stroke::new(width * 0.75, detail));
         }
         Marker::VerticalPill => {
@@ -762,13 +785,26 @@ mod tests {
         assert_eq!(marker_of(DataType::Point), Marker::Diamond);
         assert_eq!(marker_of(DataType::Curve), Marker::Pill);
         let kinds = [
-            DataType::Number, DataType::Point, DataType::Curve, DataType::Surface,
-            DataType::Mesh, DataType::Brep, DataType::Geometry, DataType::Solid,
-            DataType::DisplayGeometry, DataType::Cage, DataType::Any, DataType::Gcode,
+            DataType::Number,
+            DataType::Point,
+            DataType::Curve,
+            DataType::Surface,
+            DataType::Mesh,
+            DataType::Brep,
+            DataType::Geometry,
+            DataType::Solid,
+            DataType::DisplayGeometry,
+            DataType::Cage,
+            DataType::Any,
+            DataType::Gcode,
         ];
         for (index, kind) in kinds.iter().enumerate() {
             for other in &kinds[index + 1..] {
-                assert_ne!(marker_of(*kind), marker_of(*other), "{kind:?} and {other:?}");
+                assert_ne!(
+                    marker_of(*kind),
+                    marker_of(*other),
+                    "{kind:?} and {other:?}"
+                );
             }
         }
     }

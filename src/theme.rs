@@ -680,6 +680,38 @@ mod tests {
     }
 
     #[test]
+    fn full_strength_port_markers_contrast_with_card_and_canvas() {
+        use nodes::model::DataType;
+
+        let kinds = [
+            DataType::Number,
+            DataType::Point,
+            DataType::Curve,
+            DataType::Surface,
+            DataType::Mesh,
+            DataType::Brep,
+            DataType::Geometry,
+            DataType::Solid,
+            DataType::DisplayGeometry,
+            DataType::Cage,
+            DataType::Any,
+            DataType::Gcode,
+        ];
+        for mode in Mode::ALL {
+            set_mode(mode);
+            for kind in kinds {
+                for background in [card_bg(), canvas_bg()] {
+                    assert!(
+                        contrast(port_color(kind), background) >= 3.0,
+                        "{mode:?} {kind:?}"
+                    );
+                }
+            }
+        }
+        set_mode(Mode::Melt);
+    }
+
+    #[test]
     fn reduce_motion_is_context_local_and_survives_every_theme() {
         let ctx = egui::Context::default();
         let other = egui::Context::default();

@@ -323,106 +323,113 @@ impl Tutorial {
                     .corner_radius(10)
                     .inner_margin(14)
                     .show(ui, |ui| {
-                        ui.set_max_width(300.0_f32.min((ctx.content_rect().width() - 48.0).max(120.0)));
-                        let mut english = self.english;
-                        ui.horizontal_wrapped(|ui| {
-                            ui.selectable_value(&mut english, false, "日本語");
-                            ui.selectable_value(&mut english, true, "English");
-                        });
-                        if english != self.english {
-                            match ui_polish::save_setting_line(if english {
-                                "tutorial_language=en"
-                            } else {
-                                "tutorial_language=ja"
-                            }) {
-                                Ok(()) => {
-                                    self.english = english;
-                                    self.language_error = None;
+                        ui.set_max_width(
+                            300.0_f32.min((ctx.content_rect().width() - 48.0).max(120.0)),
+                        );
+                        egui::ScrollArea::vertical()
+                            .id_salt("tutorial_scroll")
+                            .max_height((ctx.content_rect().height() - 100.0).max(80.0))
+                            .show(ui, |ui| {
+                                let mut english = self.english;
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.selectable_value(&mut english, false, "日本語");
+                                    ui.selectable_value(&mut english, true, "English");
+                                });
+                                if english != self.english {
+                                    match ui_polish::save_setting_line(if english {
+                                        "tutorial_language=en"
+                                    } else {
+                                        "tutorial_language=ja"
+                                    }) {
+                                        Ok(()) => {
+                                            self.english = english;
+                                            self.language_error = None;
+                                        }
+                                        Err(error) => self.language_error = Some(error),
+                                    }
                                 }
-                                Err(error) => self.language_error = Some(error),
-                            }
-                        }
-                        if let Some(error) = &self.language_error {
-                            ui.label(RichText::new(error).color(theme::error()));
-                        }
-                        let english = self.english;
-                        let tr = |ja, en| translated(english, ja, en);
-                        if !self.exported && (step.is_none() || graph.nodes.is_empty()) {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.selectable_value(&mut self.lesson, Lesson::Box, tr("箱と移動", "Box and Move"));
-                                ui.selectable_value(&mut self.lesson, Lesson::Geometry, tr("形状と数値", "Geometry and parameters"));
+                                if let Some(error) = &self.language_error {
+                                    ui.label(RichText::new(error).color(theme::error()));
+                                }
+                                let english = self.english;
+                                let tr = |ja, en| translated(english, ja, en);
+                                if !self.exported && (step.is_none() || graph.nodes.is_empty()) {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.selectable_value(&mut self.lesson, Lesson::Box, tr("箱と移動", "Box and Move"));
+                                        ui.selectable_value(&mut self.lesson, Lesson::Geometry, tr("形状と数値", "Geometry and parameters"));
+                                    });
+                                }
+                                if self.exported {
+                                    ui.label(
+                                        RichText::new(tr("STL を書き出しました！", "STL exported!"))
+                                            .strong()
+                                            .color(theme::teal()),
+                                    );
+                                    ui.label(tr("形状を書き出せました。編集を続けるには作品も .morph で保存しましょう。", "Your shape was exported. Save the editable project as .morph too."));
+                                    ui.add_space(8.);
+                                    ui.horizontal(|ui| {
+                                        if ui.button(tr("作品例を見る", "View examples")).clicked() {
+                                            action = Some(Action::Examples);
+                                            close = true;
+                                        }
+                                        if ui.button(tr("閉じる", "Close")).clicked() {
+                                            close = true;
+                                        }
+                                    });
+                                } else if let Some(step) = step {
+                                    let steps: &[(&str, &str)] = match (self.lesson, english) {
+                                        (Lesson::Box, false) => &STEPS,
+                                        (Lesson::Box, true) => &STEPS_EN,
+                                        (Lesson::Geometry, false) => &GEOMETRY_STEPS,
+                                        (Lesson::Geometry, true) => &GEOMETRY_STEPS_EN,
+                                    };
+                                    // Recompute after selecting a lesson on an empty graph.
+                                    let step = step.min(steps.len() - 1);
+                                    ui.label(theme::small(format!(
+                                        "{} · {}/{}",
+                                        tr("はじめの実習", "First practice"),
+                                        step + 1,
+                                        steps.len()
+                                    )));
+                                    let (title, body) = steps[step];
+                                    ui.label(RichText::new(title).strong().size(14.));
+                                    ui.label(body);
+                                    let ready = self.lesson == Lesson::Box || evaluation.is_some();
+                                    if !ready {
+                                        ui.label(tr("計算結果を確認中（進捗は仮表示）", "Waiting for current evaluation (provisional progress)"));
+                                    }
+                                    if step == steps.len() - 1
+                                        && ui.add_enabled(ready, egui::Button::new(tr("STL 書き出し画面を開く", "Open STL export"))).clicked()
+                                    {
+                                        action = Some(Action::ExportStl);
+                                    }
+                                } else {
+                                    ui.label(RichText::new(tr("はじめての形づくり", "Your first shape")).strong().size(14.));
+                                    for line in [
+                                        tr("1. 作品例を開いて形を見る。", "1. Open an example and inspect the shape."),
+                                        tr("2. ノードの数値を変えてみる。", "2. Change the numbers."),
+                                        tr("3. 丸から丸へドラッグしてノードをつなぐ。", "3. Drag from output to input to connect nodes."),
+                                    ] {
+                                        ui.label(theme::small(line));
+                                    }
+                                    ui.add_space(8.);
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui.button(tr("作品例を見る", "View examples")).clicked() {
+                                            action = Some(Action::Examples);
+                                        }
+                                        if ui.button(tr("新規作品で練習", "Start a new practice")).clicked() {
+                                            action = Some(Action::NewPractice);
+                                        }
+                                    });
+                                    ui.label(theme::small(tr("空の作品から形状を作り、STL に書き出すまでを案内します。", "Build a shape in an empty project, then export STL.")));
+                                }
+                                if !self.exported {
+                                    ui.add_space(8.);
+                                    if ui.small_button(tr("あとで（もう出さない）", "Dismiss first-run guide")).clicked() {
+                                        close = true;
+                                    }
+                                }
                             });
-                        }
-                        if self.exported {
-                            ui.label(
-                                RichText::new(tr("STL を書き出しました！", "STL exported!"))
-                                    .strong()
-                                    .color(theme::teal()),
-                            );
-                            ui.label(tr("形状を書き出せました。編集を続けるには作品も .morph で保存しましょう。", "Your shape was exported. Save the editable project as .morph too."));
-                            ui.add_space(8.);
-                            ui.horizontal(|ui| {
-                                if ui.button(tr("作品例を見る", "View examples")).clicked() {
-                                    action = Some(Action::Examples);
-                                    close = true;
-                                }
-                                if ui.button(tr("閉じる", "Close")).clicked() {
-                                    close = true;
-                                }
-                            });
-                        } else if let Some(step) = step {
-                            let steps: &[(&str, &str)] = match (self.lesson, english) {
-                                (Lesson::Box, false) => &STEPS,
-                                (Lesson::Box, true) => &STEPS_EN,
-                                (Lesson::Geometry, false) => &GEOMETRY_STEPS,
-                                (Lesson::Geometry, true) => &GEOMETRY_STEPS_EN,
-                            };
-                            // Recompute after selecting a lesson on an empty graph.
-                            let step = step.min(steps.len() - 1);
-                            ui.label(theme::small(format!(
-                                "{} · {}/{}",
-                                tr("はじめの実習", "First practice"),
-                                step + 1,
-                                steps.len()
-                            )));
-                            let (title, body) = steps[step];
-                            ui.label(RichText::new(title).strong().size(14.));
-                            ui.label(body);
-                            let ready = self.lesson == Lesson::Box || evaluation.is_some();
-                            if !ready {
-                                ui.label(tr("計算結果を確認中（進捗は仮表示）", "Waiting for current evaluation (provisional progress)"));
-                            }
-                            if step == steps.len() - 1
-                                && ui.add_enabled(ready, egui::Button::new(tr("STL 書き出し画面を開く", "Open STL export"))).clicked()
-                            {
-                                action = Some(Action::ExportStl);
-                            }
-                        } else {
-                            ui.label(RichText::new(tr("はじめての形づくり", "Your first shape")).strong().size(14.));
-                            for line in [
-                                tr("1. 作品例を開いて形を見る。", "1. Open an example and inspect the shape."),
-                                tr("2. ノードの数値を変えてみる。", "2. Change the numbers."),
-                                tr("3. 丸から丸へドラッグしてノードをつなぐ。", "3. Drag from output to input to connect nodes."),
-                            ] {
-                                ui.label(theme::small(line));
-                            }
-                            ui.add_space(8.);
-                            ui.horizontal_wrapped(|ui| {
-                                if ui.button(tr("作品例を見る", "View examples")).clicked() {
-                                    action = Some(Action::Examples);
-                                }
-                                if ui.button(tr("新規作品で練習", "Start a new practice")).clicked() {
-                                    action = Some(Action::NewPractice);
-                                }
-                            });
-                            ui.label(theme::small(tr("空の作品から形状を作り、STL に書き出すまでを案内します。", "Build a shape in an empty project, then export STL.")));
-                        }
-                        if !self.exported {
-                            ui.add_space(8.);
-                            if ui.small_button(tr("あとで（もう出さない）", "Dismiss first-run guide")).clicked() {
-                                close = true;
-                            }
-                        }
                     });
             });
         if close {
