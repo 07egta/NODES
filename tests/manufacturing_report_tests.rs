@@ -4,15 +4,33 @@ use nodes::model::Mesh;
 fn block(size: [f64; 3], origin: [f64; 3]) -> Mesh {
     let [x, y, z] = size;
     let vertices = [
-        [0., 0., 0.], [x, 0., 0.], [x, y, 0.], [0., y, 0.],
-        [0., 0., z], [x, 0., z], [x, y, z], [0., y, z],
-    ].into_iter().map(|p| std::array::from_fn(|i| p[i] + origin[i])).collect();
+        [0., 0., 0.],
+        [x, 0., 0.],
+        [x, y, 0.],
+        [0., y, 0.],
+        [0., 0., z],
+        [x, 0., z],
+        [x, y, z],
+        [0., y, z],
+    ]
+    .into_iter()
+    .map(|p| std::array::from_fn(|i| p[i] + origin[i]))
+    .collect();
     Mesh {
         vertices,
         triangles: vec![
-            [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7],
-            [0, 1, 4], [1, 5, 4], [1, 2, 5], [2, 6, 5],
-            [2, 3, 6], [3, 7, 6], [3, 0, 7], [0, 4, 7],
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 4],
+            [1, 5, 4],
+            [1, 2, 5],
+            [2, 6, 5],
+            [2, 3, 6],
+            [3, 7, 6],
+            [3, 0, 7],
+            [0, 4, 7],
         ],
     }
 }
@@ -48,10 +66,30 @@ fn analytic_wall_bed_and_volume() {
         assert_eq!(wall.severity == Severity::Warning, thin);
         assert_eq!(wall.metrics["sample_count"], 12);
         assert_eq!(wall.metrics["thin_faces"], if thin { 4 } else { 0 });
-        assert!((get(&report, "warp_hint").metrics["projected_bed_area_mm2"].as_f64().unwrap() - 80.).abs() < 1e-9);
-        assert!((get(&report, "volume").metrics["signed_volume_mm3"].as_f64().unwrap() - 80. * height).abs() < 1e-9);
+        assert!(
+            (get(&report, "warp_hint").metrics["projected_bed_area_mm2"]
+                .as_f64()
+                .unwrap()
+                - 80.)
+                .abs()
+                < 1e-9
+        );
+        assert!(
+            (get(&report, "volume").metrics["signed_volume_mm3"]
+                .as_f64()
+                .unwrap()
+                - 80. * height)
+                .abs()
+                < 1e-9
+        );
         assert_eq!(get(&report, "warp_hint").metrics["corner_count"], 4);
-        assert_eq!(get(&report, "orientation").metrics["ranked"].as_array().unwrap().len(), 6);
+        assert_eq!(
+            get(&report, "orientation").metrics["ranked"]
+                .as_array()
+                .unwrap()
+                .len(),
+            6
+        );
         assert!(!report.printability_verified);
     }
 }
@@ -86,7 +124,12 @@ fn contact_confusion_matrix_and_point_policy() {
     assert_eq!(matrix, [2, 2, 0, 0]);
     let mut merged = a.clone();
     append(&mut merged, &block([2.; 3], [0.5; 3]), false);
-    assert!(get(&run(&[&merged]), "self_contact").metrics["contact_pairs"].as_u64().unwrap() > 0);
+    assert!(
+        get(&run(&[&merged]), "self_contact").metrics["contact_pairs"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
 }
 
 #[test]
@@ -132,31 +175,59 @@ fn nesting_clearance_and_cancelled_or_invalid_input() {
     assert_eq!(placements[0]["translation_mm"][0], -12.);
     assert_eq!(placements[1]["translation_mm"][0], 12.);
     assert!(inspect(&[&a], Settings::default(), &|| true).is_err());
-    assert!(inspect(&[&a], Settings { min_wall_mm: f64::NAN, ..Settings::default() }, &|| false).is_err());
+    assert!(
+        inspect(
+            &[&a],
+            Settings {
+                min_wall_mm: f64::NAN,
+                ..Settings::default()
+            },
+            &|| false
+        )
+        .is_err()
+    );
     assert!(inspect(&[], Settings::default(), &|| false).is_err());
     assert!(inspect(&[&a; 17], Settings::default(), &|| false).is_err());
 }
 
 fn arch() -> Mesh {
     let profile = [
-        [0., 0.], [5., 0.], [5., 10.], [25., 10.],
-        [25., 0.], [30., 0.], [30., 10.], [30., 12.],
-        [25., 12.], [5., 12.], [0., 12.], [0., 10.],
+        [0., 0.],
+        [5., 0.],
+        [5., 10.],
+        [25., 10.],
+        [25., 0.],
+        [30., 0.],
+        [30., 10.],
+        [30., 12.],
+        [25., 12.],
+        [5., 12.],
+        [0., 12.],
+        [0., 10.],
     ];
     let mut mesh = Mesh::default();
     for y in [0., 4.] {
-        mesh.vertices.extend(profile.iter().map(|p| [p[0], y, p[1]]));
+        mesh.vertices
+            .extend(profile.iter().map(|p| [p[0], y, p[1]]));
     }
     let n = profile.len() as u32;
     for [a, b, c, d] in [
-        [0, 1, 2, 11], [4, 5, 6, 3], [11, 2, 9, 10],
-        [2, 3, 8, 9], [3, 6, 7, 8],
+        [0, 1, 2, 11],
+        [4, 5, 6, 3],
+        [11, 2, 9, 10],
+        [2, 3, 8, 9],
+        [3, 6, 7, 8],
     ] {
-        mesh.triangles.extend([[a, b, c], [a, c, d], [a+n, c+n, b+n], [a+n, d+n, c+n]]);
+        mesh.triangles.extend([
+            [a, b, c],
+            [a, c, d],
+            [a + n, c + n, b + n],
+            [a + n, d + n, c + n],
+        ]);
     }
     for i in 0..n {
-        let j = (i+1)%n;
-        mesh.triangles.extend([[i, i+n, j], [j, i+n, j+n]]);
+        let j = (i + 1) % n;
+        mesh.triangles.extend([[i, i + n, j], [j, i + n, j + n]]);
     }
     mesh
 }

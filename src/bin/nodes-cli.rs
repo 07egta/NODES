@@ -464,10 +464,7 @@ fn mesh_outputs(
     Ok((project, trees, output_ids))
 }
 
-fn manufacturing_check(
-    project_path: &Path,
-    budget: Option<Duration>,
-) -> Result<Json, CliError> {
+fn manufacturing_check(project_path: &Path, budget: Option<Duration>) -> Result<Json, CliError> {
     let start = Instant::now();
     let (project, trees, output_ids) = mesh_outputs(project_path, budget)?;
     let stop = || budget.is_some_and(|limit| start.elapsed() >= limit);
@@ -559,7 +556,13 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     };
     let supports_budget = matches!(
         command,
-        "evaluate" | "diagnose" | "build" | "apply" | "export-stl" | "convert-ghx" | "manufacturing-check"
+        "evaluate"
+            | "diagnose"
+            | "build"
+            | "apply"
+            | "export-stl"
+            | "convert-ghx"
+            | "manufacturing-check"
     );
     let (arguments, budget) = if supports_budget && arguments.len() == expected + 2 {
         if arguments[expected].to_str() != Some("--timeout-ms") {

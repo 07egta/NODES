@@ -53,17 +53,25 @@ impl Default for Settings {
 impl Settings {
     fn validate(self) -> Result<(), String> {
         let dimensions = [
-            self.bed_mm[0], self.bed_mm[1], self.bed_mm[2], self.min_wall_mm,
-            self.bed_tolerance_mm, self.drain_diameter_mm,
-            self.layer_height_mm, self.bridge_scan_spacing_mm,
+            self.bed_mm[0],
+            self.bed_mm[1],
+            self.bed_mm[2],
+            self.min_wall_mm,
+            self.bed_tolerance_mm,
+            self.drain_diameter_mm,
+            self.layer_height_mm,
+            self.bridge_scan_spacing_mm,
         ];
-        if dimensions.iter().any(|x| !x.is_finite() || *x <= 0. || *x > 1e6)
+        if dimensions
+            .iter()
+            .any(|x| !x.is_finite() || *x <= 0. || *x > 1e6)
             || !self.curved_slope_limit_deg.is_finite()
             || !(0.0..=90.0).contains(&self.curved_slope_limit_deg)
             || !self.overhang_deg.is_finite()
             || !(0.0..=90.0).contains(&self.overhang_deg)
             || [self.clearance_mm, self.support_gap_mm]
-                .iter().any(|x| !x.is_finite() || *x < 0. || *x > 1e6)
+                .iter()
+                .any(|x| !x.is_finite() || *x < 0. || *x > 1e6)
         {
             return Err("製造検査: 寸法・角度・許容誤差が無効です。".into());
         }
@@ -125,8 +133,13 @@ impl Report {
         for finding in &self.findings {
             out.push_str(&format!(
                 "[{:?}/{:?}] {} parts={:?}: {}\n  {}\n  {}\n",
-                finding.severity, finding.status, finding.code, finding.parts,
-                finding.message, finding.metrics, finding.suggestion
+                finding.severity,
+                finding.status,
+                finding.code,
+                finding.parts,
+                finding.message,
+                finding.metrics,
+                finding.suggestion
             ));
             for location in &finding.locations {
                 out.push_str(&format!(
@@ -139,17 +152,37 @@ impl Report {
     }
 }
 
-fn finding(code: &str, parts: Vec<usize>, severity: Severity, status: Status,
-    message: &str, suggestion: &str, metrics: Value) -> Finding {
+fn finding(
+    code: &str,
+    parts: Vec<usize>,
+    severity: Severity,
+    status: Status,
+    message: &str,
+    suggestion: &str,
+    metrics: Value,
+) -> Finding {
     Finding {
-        code: code.into(), parts, severity, status, message: message.into(),
-        suggestion: suggestion.into(), metrics, locations: Vec::new(),
+        code: code.into(),
+        parts,
+        severity,
+        status,
+        message: message.into(),
+        suggestion: suggestion.into(),
+        metrics,
+        locations: Vec::new(),
     }
 }
 
 fn unknown(code: &str, parts: Vec<usize>, message: &str) -> Finding {
-    finding(code, parts, Severity::Warning, Status::NotEvaluated, message,
-        "入力または検査条件を確認し、必要に応じて外部ツールで検証してください。", Value::Null)
+    finding(
+        code,
+        parts,
+        Severity::Warning,
+        Status::NotEvaluated,
+        message,
+        "入力または検査条件を確認し、必要に応じて外部ツールで検証してください。",
+        Value::Null,
+    )
 }
 
 fn triangle(m: &Mesh, face: usize) -> [Point; 3] {
@@ -183,8 +216,18 @@ fn bounds(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<[Point; 2], String> {
 }
 
 fn contacts(ids: Vec<usize>, summary: ContactSummary, self_check: bool) -> Finding {
-    let mut row = finding(if self_check { "self_contact" } else { "part_contact" },
-        ids.clone(), if summary.count > 0 { Severity::Warning } else { Severity::Info },
+    let mut row = finding(
+        if self_check {
+            "self_contact"
+        } else {
+            "part_contact"
+        },
+        ids.clone(),
+        if summary.count > 0 {
+            Severity::Warning
+        } else {
+            Severity::Info
+        },
         Status::Approximate,
         if self_check {
             "共有頂点を持たない三角形の接触検査。ゼロは自己交差なしの証明ではありません。"
@@ -192,12 +235,14 @@ fn contacts(ids: Vec<usize>, summary: ContactSummary, self_check: bool) -> Findi
             "部品表面の接触検査。点・辺接触も警告。ゼロでも完全包含は未判定です。"
         },
         "表示位置付近の形状と部品間クリアランスを確認してください。",
-        json!({"contact_pairs": summary.count, "tolerance_mm": CONTACT_TOL_MM}));
+        json!({"contact_pairs": summary.count, "tolerance_mm": CONTACT_TOL_MM}),
+    );
     if let Some(witness) = summary.first {
         for (i, face) in witness.faces.into_iter().enumerate() {
             row.locations.push(Location {
                 part: ids[if self_check { 0 } else { i }],
-                face: Some(face), position_mm: witness.position,
+                face: Some(face),
+                position_mm: witness.position,
             });
         }
     }
@@ -209,7 +254,11 @@ fn contacts(ids: Vec<usize>, summary: ContactSummary, self_check: bool) -> Findi
 fn wall(m: &Mesh, part: usize, cfg: Settings, stop: &dyn Fn() -> bool) -> Result<Finding, String> {
     let n = m.triangles.len();
     if n.saturating_mul(n) > MAX_RAYS {
-        return Ok(unknown("wall_sample", vec![part], "面ごとの肉厚サンプルは計算上限を超えます。"));
+        return Ok(unknown(
+            "wall_sample",
+            vec![part],
+            "面ごとの肉厚サンプルは計算上限を超えます。",
+        ));
     }
     let mut minimum = f64::INFINITY;
     let mut thin = 0;
@@ -227,16 +276,28 @@ fn wall(m: &Mesh, part: usize, cfg: Settings, stop: &dyn Fn() -> bool) -> Result
         if nearest < cfg.min_wall_mm {
             thin += 1;
             if locations.len() < MAX_LOCATIONS {
-                locations.push(Location { part, face: Some(i), position_mm: p });
+                locations.push(Location {
+                    part,
+                    face: Some(i),
+                    position_mm: p,
+                });
             }
         }
     }
-    let mut row = finding("wall_sample", vec![part],
-        if thin > 0 { Severity::Warning } else { Severity::Info }, Status::Approximate,
+    let mut row = finding(
+        "wall_sample",
+        vec![part],
+        if thin > 0 {
+            Severity::Warning
+        } else {
+            Severity::Info
+        },
+        Status::Approximate,
         "全三角形の中心から内向きに測定。真の最小肉厚ではありません。",
         "薄い領域を精密CADで確認し、必要な肉厚を確保してください。",
         json!({"minimum_sample_mm": minimum, "threshold_mm": cfg.min_wall_mm,
-            "sample_count": n, "thin_faces": thin, "locations_truncated": thin > locations.len()}));
+            "sample_count": n, "thin_faces": thin, "locations_truncated": thin > locations.len()}),
+    );
     row.locations = locations;
     Ok(row)
 }
@@ -261,7 +322,10 @@ fn bed_boundary(
         if i.is_multiple_of(512) {
             cancelled(stop)?;
         }
-        if face.iter().all(|&v| m.vertices[v as usize][2] - floor <= tolerance) {
+        if face
+            .iter()
+            .all(|&v| m.vertices[v as usize][2] - floor <= tolerance)
+        {
             for k in 0..3 {
                 let (a, b) = (face[k], face[(k + 1) % 3]);
                 *edges.entry((a.min(b), a.max(b))).or_default() += 1;
@@ -297,17 +361,20 @@ fn bed_boundary(
         if scale <= 0. {
             return Ok((None, None));
         }
-        if (a[0] * b[1] - a[1] * b[0]).abs() > 1e-8 * scale
-            || a[0] * b[0] + a[1] * b[1] > 0.
-        {
+        if (a[0] * b[1] - a[1] * b[0]).abs() > 1e-8 * scale || a[0] * b[0] + a[1] * b[1] > 0. {
             corners += 1;
         }
     }
     Ok((Some(corners), Some(longest)))
 }
 
-fn orientations(m: &Mesh, part: usize, b: [Point; 2], cfg: Settings,
-    stop: &dyn Fn() -> bool) -> Result<Vec<Finding>, String> {
+fn orientations(
+    m: &Mesh,
+    part: usize,
+    b: [Point; 2],
+    cfg: Settings,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Finding>, String> {
     let mut ranks = Vec::new();
     let mut locations = Vec::new();
     let mut overhang_faces = 0;
@@ -326,51 +393,88 @@ fn orientations(m: &Mesh, part: usize, b: [Point; 2], cfg: Settings,
                 let raw = normal(t);
                 let norm = length(raw);
                 let z = dot(raw, up) / norm;
-                if t.iter().all(|p| dot(*p, up) - floor <= cfg.bed_tolerance_mm) {
+                if t.iter()
+                    .all(|p| dot(*p, up) - floor <= cfg.bed_tolerance_mm)
+                {
                     bed_area += 0.5 * norm * z.abs();
                 } else if is_overhang_face([0., 0., z], cfg.overhang_deg) {
                     overhang_area += 0.5 * norm;
                     if axis == 2 && sign > 0. {
                         overhang_faces += 1;
                         if locations.len() < MAX_LOCATIONS {
-                            locations.push(Location { part, face: Some(i), position_mm: centroid(t) });
+                            locations.push(Location {
+                                part,
+                                face: Some(i),
+                                position_mm: centroid(t),
+                            });
                         }
                     }
                 }
             }
-            ranks.push(Orientation { up, overhang_area_mm2: overhang_area,
-                bed_area_mm2: bed_area, height_mm: b[1][axis] - b[0][axis] });
+            ranks.push(Orientation {
+                up,
+                overhang_area_mm2: overhang_area,
+                bed_area_mm2: bed_area,
+                height_mm: b[1][axis] - b[0][axis],
+            });
         }
     }
     let current = ranks[4];
     let (corners, longest_edge) = bed_boundary(m, b[0][2], cfg.bed_tolerance_mm, stop)?;
-    ranks.sort_by(|a, b| a.overhang_area_mm2.total_cmp(&b.overhang_area_mm2)
-        .then(a.height_mm.total_cmp(&b.height_mm))
-        .then(b.bed_area_mm2.total_cmp(&a.bed_area_mm2)));
-    let mut overhang = finding("overhang", vec![part],
-        if overhang_faces > 0 { Severity::Warning } else { Severity::Info }, Status::Approximate,
+    ranks.sort_by(|a, b| {
+        a.overhang_area_mm2
+            .total_cmp(&b.overhang_area_mm2)
+            .then(a.height_mm.total_cmp(&b.height_mm))
+            .then(b.bed_area_mm2.total_cmp(&a.bed_area_mm2))
+    });
+    let mut overhang = finding(
+        "overhang",
+        vec![part],
+        if overhang_faces > 0 {
+            Severity::Warning
+        } else {
+            Severity::Info
+        },
+        Status::Approximate,
         "現在のZ方向、部品最下部を床とした角度検査。実際の支持材量ではありません。",
         "印刷方向や支持材をスライサーで確認してください。",
         json!({"area_mm2": current.overhang_area_mm2, "faces": overhang_faces,
-            "locations_truncated": overhang_faces > locations.len()}));
+            "locations_truncated": overhang_faces > locations.len()}),
+    );
     overhang.locations = locations;
     Ok(vec![
         overhang,
-        finding("orientation", vec![part], Severity::Info, Status::Approximate,
+        finding(
+            "orientation",
+            vec![part],
+            Severity::Info,
+            Status::Approximate,
             "6軸候補を張り出し面積、高さ、接地面積の順に比較。任意角度の最適解ではありません。",
-            "造形範囲、強度方向、材料も確認してください。", json!({"ranked": ranks})),
-        finding("warp_hint", vec![part], Severity::Info, Status::Approximate,
+            "造形範囲、強度方向、材料も確認してください。",
+            json!({"ranked": ranks}),
+        ),
+        finding(
+            "warp_hint",
+            vec![part],
+            Severity::Info,
+            Status::Approximate,
             "反りの目安であり予測ではありません。材料ごとに実機で確かめる必要があります。",
             "底面寸法、角、ベッド温度、ブリムを確認してください。",
             json!({"projected_bed_area_mm2": current.bed_area_mm2,
                 "xy_bounding_span_mm": (b[1][0]-b[0][0]).max(b[1][1]-b[0][1]),
-                "corner_count": corners, "longest_boundary_segment_mm": longest_edge})),
+                "corner_count": corners, "longest_boundary_segment_mm": longest_edge}),
+        ),
     ])
 }
 
 /// Candidate vertical centerlines only. No cylinder radius/collision certificate.
-fn supports(m: &Mesh, part: usize, floor: f64, cfg: Settings,
-    stop: &dyn Fn() -> bool) -> Result<Finding, String> {
+fn supports(
+    m: &Mesh,
+    part: usize,
+    floor: f64,
+    cfg: Settings,
+    stop: &dyn Fn() -> bool,
+) -> Result<Finding, String> {
     let n = m.triangles.len();
     let budget = (MAX_RAYS / n).min(MAX_SUPPORTS);
     let mut segments = Vec::new();
@@ -406,21 +510,37 @@ fn supports(m: &Mesh, part: usize, floor: f64, cfg: Settings,
         }
         let top = p[2] - cfg.support_gap_mm;
         if top > bottom + cfg.support_gap_mm {
-            segments.push(json!({"face": i, "start_mm": [p[0], p[1], bottom + cfg.support_gap_mm],
-                "end_mm": [p[0], p[1], top]}));
+            segments.push(
+                json!({"face": i, "start_mm": [p[0], p[1], bottom + cfg.support_gap_mm],
+                "end_mm": [p[0], p[1], top]}),
+            );
         }
     }
-    Ok(finding("support_candidates", vec![part], Severity::Info, Status::Approximate,
+    Ok(finding(
+        "support_candidates",
+        vec![part],
+        Severity::Info,
+        Status::Approximate,
         "張り出し面中心から床または直下の面までの候補線。柱の半径・衝突・実機造形は未検証。",
         "スライサーで支持材を生成し、隙間と衝突を確認してください。",
         json!({"segments": segments, "candidate_faces": candidates, "examined_faces": examined,
-            "truncated": examined < candidates, "gap_mm": cfg.support_gap_mm})))
+            "truncated": examined < candidates, "gap_mm": cfg.support_gap_mm}),
+    ))
 }
 
-fn cavities(m: &Mesh, part: usize, cfg: Settings, stop: &dyn Fn() -> bool) -> Result<Finding, String> {
+fn cavities(
+    m: &Mesh,
+    part: usize,
+    cfg: Settings,
+    stop: &dyn Fn() -> bool,
+) -> Result<Finding, String> {
     let shells = split_islands(m, stop)?;
     if shells.len() > MAX_PARTS {
-        return Ok(unknown("cavity_candidates", vec![part], "殻の個数上限です。"));
+        return Ok(unknown(
+            "cavity_candidates",
+            vec![part],
+            "殻の個数上限です。",
+        ));
     }
     let mut negative = Vec::new();
     let mut positive = Vec::new();
@@ -438,9 +558,8 @@ fn cavities(m: &Mesh, part: usize, cfg: Settings, stop: &dyn Fn() -> bool) -> Re
     let mut locations = Vec::new();
     let sample_limit = (MAX_RAYS / m.triangles.len() / negative.len().max(1)).min(64);
     for (shell, volume, b) in negative {
-        let contains = |outer: &[Point; 2]| {
-            (0..3).all(|j| b[0][j] > outer[0][j] && b[1][j] < outer[1][j])
-        };
+        let contains =
+            |outer: &[Point; 2]| (0..3).all(|j| b[0][j] > outer[0][j] && b[1][j] < outer[1][j]);
         let contained = positive.iter().any(|(_, outer)| contains(outer));
         let inner = &shells[shell];
         let count = sample_limit.min(inner.triangles.len());
@@ -469,7 +588,9 @@ fn cavities(m: &Mesh, part: usize, cfg: Settings, stop: &dyn Fn() -> bool) -> Re
                     }
                 }
                 if let Some((j, true)) = target
-                    && positive.iter().any(|(id, outer)| *id == j && contains(outer))
+                    && positive
+                        .iter()
+                        .any(|(id, outer)| *id == j && contains(outer))
                     && best.is_none_or(|(distance, _, _)| nearest < distance)
                 {
                     let q = std::array::from_fn(|i| p[i] + nearest * d[i]);
@@ -478,7 +599,11 @@ fn cavities(m: &Mesh, part: usize, cfg: Settings, stop: &dyn Fn() -> bool) -> Re
             }
         }
         if let Some((_, _, q)) = best {
-            locations.push(Location { part, face: None, position_mm: q });
+            locations.push(Location {
+                part,
+                face: None,
+                position_mm: q,
+            });
         }
         candidates.push(json!({"shell": shell, "unsigned_volume_mm3": volume,
             "inside_positive_shell_aabb": contained, "drain_diameter_mm": cfg.drain_diameter_mm,
@@ -486,29 +611,31 @@ fn cavities(m: &Mesh, part: usize, cfg: Settings, stop: &dyn Fn() -> bool) -> Re
             "drain_centerline_mm": best.map(|(_, p, q)| [p, q]),
             "sampled_ray_count": if contained { count } else { 0 }}));
     }
-    let mut row = finding("cavity_candidates", vec![part],
-        if candidates.is_empty() { Severity::Info } else { Severity::Warning }, Status::Approximate,
+    let mut row = finding(
+        "cavity_candidates",
+        vec![part],
+        if candidates.is_empty() {
+            Severity::Info
+        } else {
+            Severity::Warning
+        },
+        Status::Approximate,
         "負向きの分離殻と短い排液中心線候補。包含・穴径の衝突・排液連結は未検証。",
         "実際の穴を作る前に、空洞の連結・方向・穴径・残り肉厚を検証してください。",
-        json!({"negative_shell_candidates": candidates, "drain_connectivity_verified": false}));
+        json!({"negative_shell_candidates": candidates, "drain_connectivity_verified": false}),
+    );
     row.locations = locations;
     Ok(row)
 }
 
 /// Even-odd section intervals on a scanline, in the requested horizontal axis.
 /// Half-open crossing convention avoids double counting vertices.
-fn scan_intervals(
-    loops: &[Vec<[f64; 2]>],
-    axis: usize,
-    line: f64,
-) -> Option<Vec<[f64; 2]>> {
+fn scan_intervals(loops: &[Vec<[f64; 2]>], axis: usize, line: f64) -> Option<Vec<[f64; 2]>> {
     let across = 1 - axis;
     let mut hits = Vec::new();
     for ring in loops {
         for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
-            if (a[across] <= line && line < b[across])
-                || (b[across] <= line && line < a[across])
-            {
+            if (a[across] <= line && line < b[across]) || (b[across] <= line && line < a[across]) {
                 let t = (line - a[across]) / (b[across] - a[across]);
                 hits.push(a[axis] + t * (b[axis] - a[axis]));
             }
@@ -523,8 +650,13 @@ fn scan_intervals(
 
 /// Screens horizontal underside levels, rather than actual generated toolpaths.
 /// Require material on both ends of the unsupported interval in the lower slice.
-fn bridges(m: &Mesh, part: usize, b: [Point; 2], cfg: Settings,
-    stop: &dyn Fn() -> bool) -> Result<Finding, String> {
+fn bridges(
+    m: &Mesh,
+    part: usize,
+    b: [Point; 2],
+    cfg: Settings,
+    stop: &dyn Fn() -> bool,
+) -> Result<Finding, String> {
     const MAX_LEVELS: usize = 32;
     const MAX_LINES: usize = 128;
     let mut levels = Vec::new();
@@ -535,7 +667,8 @@ fn bridges(m: &Mesh, part: usize, b: [Point; 2], cfg: Settings,
         let t = triangle(m, i);
         let p = centroid(t);
         if p[2] > b[0][2] + cfg.layer_height_mm
-            && t.iter().all(|q| (q[2] - p[2]).abs() <= cfg.bed_tolerance_mm)
+            && t.iter()
+                .all(|q| (q[2] - p[2]).abs() <= cfg.bed_tolerance_mm)
             && normal(t)[2] < 0.
         {
             levels.push(p[2]);
@@ -544,7 +677,11 @@ fn bridges(m: &Mesh, part: usize, b: [Point; 2], cfg: Settings,
     levels.sort_by(f64::total_cmp);
     levels.dedup_by(|a, b| (*a - *b).abs() <= cfg.bed_tolerance_mm);
     if levels.len() > MAX_LEVELS {
-        return Ok(unknown("bridge", vec![part], "水平な張り出し高さの個数上限です。"));
+        return Ok(unknown(
+            "bridge",
+            vec![part],
+            "水平な張り出し高さの個数上限です。",
+        ));
     }
     let mut work = 0usize;
     let mut spans = Vec::new();
@@ -558,9 +695,11 @@ fn bridges(m: &Mesh, part: usize, b: [Point; 2], cfg: Settings,
         if work > MAX_RAYS {
             return Ok(unknown("bridge", vec![part], "断面計算の作業上限です。"));
         }
-        let low = crate::gcode::slice_plane(&m.vertices, &m.triangles, z - cfg.layer_height_mm / 2.);
+        let low =
+            crate::gcode::slice_plane(&m.vertices, &m.triangles, z - cfg.layer_height_mm / 2.);
         cancelled(stop)?;
-        let high = crate::gcode::slice_plane(&m.vertices, &m.triangles, z + cfg.layer_height_mm / 2.);
+        let high =
+            crate::gcode::slice_plane(&m.vertices, &m.triangles, z + cfg.layer_height_mm / 2.);
         cancelled(stop)?;
         if high.is_empty() {
             continue;
@@ -580,19 +719,28 @@ fn bridges(m: &Mesh, part: usize, b: [Point; 2], cfg: Settings,
                 cancelled(stop)?;
                 let line = b[0][across] + spacing * (k as f64 + 0.5);
                 let Some(lower) = scan_intervals(&low, axis, line) else {
-                    return Ok(unknown("bridge", vec![part], "下側断面の偶奇判定が無効です。"));
+                    return Ok(unknown(
+                        "bridge",
+                        vec![part],
+                        "下側断面の偶奇判定が無効です。",
+                    ));
                 };
                 let Some(upper) = scan_intervals(&high, axis, line) else {
-                    return Ok(unknown("bridge", vec![part], "上側断面の偶奇判定が無効です。"));
+                    return Ok(unknown(
+                        "bridge",
+                        vec![part],
+                        "上側断面の偶奇判定が無効です。",
+                    ));
                 };
                 for pair in lower.windows(2) {
                     let [left, right] = [pair[0], pair[1]];
                     let gap = right[0] - left[1];
                     let u = upper.get(upper.partition_point(|u| u[1] <= left[1]));
                     if gap <= cfg.bed_tolerance_mm
-                        || !u.is_some_and(|u|
+                        || !u.is_some_and(|u| {
                             u[0].max(left[0]) + cfg.bed_tolerance_mm < left[1]
-                            && right[0] + cfg.bed_tolerance_mm < u[1].min(right[1]))
+                                && right[0] + cfg.bed_tolerance_mm < u[1].min(right[1])
+                        })
                     {
                         continue;
                     }
@@ -606,26 +754,41 @@ fn bridges(m: &Mesh, part: usize, b: [Point; 2], cfg: Settings,
                     longest = longest.max(gap);
                     if spans.len() < MAX_LOCATIONS {
                         spans.push(json!({"start_mm": start, "end_mm": end, "length_mm": gap}));
-                        locations.push(Location { part, face: None,
-                            position_mm: std::array::from_fn(|j| 0.5 * start[j] + 0.5 * end[j]) });
+                        locations.push(Location {
+                            part,
+                            face: None,
+                            position_mm: std::array::from_fn(|j| 0.5 * start[j] + 0.5 * end[j]),
+                        });
                     }
                 }
             }
         }
     }
-    let mut row = finding("bridge", vec![part],
-        if count > 0 { Severity::Warning } else { Severity::Info }, Status::Approximate,
+    let mut row = finding(
+        "bridge",
+        vec![part],
+        if count > 0 {
+            Severity::Warning
+        } else {
+            Severity::Info
+        },
+        Status::Approximate,
         "水平下面の上下断面をXY走査した両端支持の候補区間。スライス経路・実際の橋渡しは未検証。",
         "候補の長さと材料・冷却・印刷方向をスライサーで確認してください。",
         json!({"spans": spans, "sampled_span_count": count, "longest_sample_mm": longest,
             "levels": levels.len(), "layer_height_mm": cfg.layer_height_mm,
-            "max_scan_spacing_mm": max_spacing, "locations_truncated": count > locations.len()}));
+            "max_scan_spacing_mm": max_spacing, "locations_truncated": count > locations.len()}),
+    );
     row.locations = locations;
     Ok(row)
 }
 
-fn curved_layer(m: &Mesh, part: usize, cfg: Settings, stop: &dyn Fn() -> bool)
-    -> Result<Finding, String> {
+fn curved_layer(
+    m: &Mesh,
+    part: usize,
+    cfg: Settings,
+    stop: &dyn Fn() -> bool,
+) -> Result<Finding, String> {
     let mut upward_area = 0.;
     let mut steep_area = 0.;
     let mut steep_faces = 0;
@@ -645,18 +808,30 @@ fn curved_layer(m: &Mesh, part: usize, cfg: Settings, stop: &dyn Fn() -> bool)
                 steep_area += 0.5 * norm;
                 steep_faces += 1;
                 if locations.len() < MAX_LOCATIONS {
-                    locations.push(Location { part, face: Some(i), position_mm: centroid(t) });
+                    locations.push(Location {
+                        part,
+                        face: Some(i),
+                        position_mm: centroid(t),
+                    });
                 }
             }
         }
     }
-    let mut row = finding("curved_layer", vec![part],
-        if steep_faces > 0 { Severity::Warning } else { Severity::Info }, Status::Approximate,
+    let mut row = finding(
+        "curved_layer",
+        vec![part],
+        if steep_faces > 0 {
+            Severity::Warning
+        } else {
+            Severity::Info
+        },
+        Status::Approximate,
         "上向き面の傾斜だけを検査した曲面積層の予備指標。高さ場・経路・ノズル衝突・装置適性は未判定。",
         "装置の角度限界と高さ場、ノズル・造形物の干渉を別途検証してください。",
         json!({"upward_area_mm2": upward_area, "above_slope_limit_area_mm2": steep_area,
             "slope_limit_deg": cfg.curved_slope_limit_deg, "steep_faces": steep_faces,
-            "locations_truncated": steep_faces > locations.len()}));
+            "locations_truncated": steep_faces > locations.len()}),
+    );
     row.locations = locations;
     Ok(row)
 }
@@ -687,11 +862,19 @@ fn nesting(boxes: &[[Point; 2]], cfg: Settings) -> Finding {
         x += size[0] + cfg.clearance_mm;
         row_depth = row_depth.max(size[1]);
     }
-    finding("nesting", (0..boxes.len()).collect(),
-        if skipped.is_empty() { Severity::Info } else { Severity::Warning }, Status::Approximate,
+    finding(
+        "nesting",
+        (0..boxes.len()).collect(),
+        if skipped.is_empty() {
+            Severity::Info
+        } else {
+            Severity::Warning
+        },
+        Status::Approximate,
         "XY境界箱の保守的な棚配置候補。形状は回転・変更しません。最適配置ではありません。",
         "未配置部品や実際の余白を確認してください。",
-        json!({"placements": placements, "unplaced_parts": skipped, "clearance_mm": cfg.clearance_mm}))
+        json!({"placements": placements, "unplaced_parts": skipped, "clearance_mm": cfg.clearance_mm}),
+    )
 }
 
 /// Returns no partial report on cancellation or invalid input. All expensive
@@ -699,9 +882,16 @@ fn nesting(boxes: &[[Point; 2]], cfg: Settings) -> Finding {
 pub fn inspect(parts: &[&Mesh], cfg: Settings, stop: &dyn Fn() -> bool) -> Result<Report, String> {
     cancelled(stop)?;
     cfg.validate()?;
-    if parts.is_empty() || parts.len() > MAX_PARTS
-        || parts.iter().fold(0usize, |n, m| n.saturating_add(m.triangles.len())) > MAX_FACES
-        || parts.iter().fold(0usize, |n, m| n.saturating_add(m.vertices.len())) > MAX_VERTICES
+    if parts.is_empty()
+        || parts.len() > MAX_PARTS
+        || parts
+            .iter()
+            .fold(0usize, |n, m| n.saturating_add(m.triangles.len()))
+            > MAX_FACES
+        || parts
+            .iter()
+            .fold(0usize, |n, m| n.saturating_add(m.vertices.len()))
+            > MAX_VERTICES
     {
         return Err("製造検査: 部品・頂点・面の個数上限です。".into());
     }
@@ -728,9 +918,19 @@ pub fn inspect(parts: &[&Mesh], cfg: Settings, stop: &dyn Fn() -> bool) -> Resul
                 "duplicate_faces": topology.duplicate_faces, "degenerate_faces": topology.degenerate_faces})));
         let size = sub(b[1], b[0]);
         let fits = fits_in_volume(size, cfg.bed_mm);
-        rows.push(finding("bed_fit", vec![part], if fits { Severity::Info } else { Severity::Error },
-            Status::Checked, "現在の向きでの部品寸法と造形範囲。",
-            "単位と造形範囲を確認してください。", json!({"size_mm": size, "fits": fits})));
+        rows.push(finding(
+            "bed_fit",
+            vec![part],
+            if fits {
+                Severity::Info
+            } else {
+                Severity::Error
+            },
+            Status::Checked,
+            "現在の向きでの部品寸法と造形範囲。",
+            "単位と造形範囲を確認してください。",
+            json!({"size_mm": size, "fits": fits}),
+        ));
         rows.push(match self_contact_summary(m, stop) {
             Ok(summary) => contacts(vec![part], summary, true),
             Err(error) => unknown("self_contact", vec![part], &error),
@@ -754,21 +954,47 @@ pub fn inspect(parts: &[&Mesh], cfg: Settings, stop: &dyn Fn() -> bool) -> Resul
                     });
                 }
                 _ => {
-                    for code in ["volume", "wall_sample", "overhang", "orientation", "warp_hint",
-                        "support_candidates", "cavity_candidates", "bridge", "curved_layer"] {
-                        rows.push(unknown(code, vec![part], "正の符号付き体積を確定できません。"));
+                    for code in [
+                        "volume",
+                        "wall_sample",
+                        "overhang",
+                        "orientation",
+                        "warp_hint",
+                        "support_candidates",
+                        "cavity_candidates",
+                        "bridge",
+                        "curved_layer",
+                    ] {
+                        rows.push(unknown(
+                            code,
+                            vec![part],
+                            "正の符号付き体積を確定できません。",
+                        ));
                     }
                 }
             }
         } else {
-            for code in ["volume", "wall_sample", "overhang", "orientation", "warp_hint",
-                "support_candidates", "cavity_candidates", "bridge", "curved_layer"] {
-                rows.push(unknown(code, vec![part], "閉じた一貫したメッシュが必要です。"));
+            for code in [
+                "volume",
+                "wall_sample",
+                "overhang",
+                "orientation",
+                "warp_hint",
+                "support_candidates",
+                "cavity_candidates",
+                "bridge",
+                "curved_layer",
+            ] {
+                rows.push(unknown(
+                    code,
+                    vec![part],
+                    "閉じた一貫したメッシュが必要です。",
+                ));
             }
         }
     }
     for i in 0..parts.len() {
-        for j in i+1..parts.len() {
+        for j in i + 1..parts.len() {
             cancelled(stop)?;
             rows.push(match part_contact_summary(parts[i], parts[j], stop) {
                 Ok(summary) => contacts(vec![i, j], summary, false),
@@ -779,6 +1005,11 @@ pub fn inspect(parts: &[&Mesh], cfg: Settings, stop: &dyn Fn() -> bool) -> Resul
     rows.push(nesting(&boxes, cfg));
     cancelled(stop)?;
     rows.sort_by_key(|r| r.severity);
-    Ok(Report { schema_version: 1, units: "mm".into(), settings: cfg,
-        printability_verified: false, findings: rows })
+    Ok(Report {
+        schema_version: 1,
+        units: "mm".into(),
+        settings: cfg,
+        printability_verified: false,
+        findings: rows,
+    })
 }
