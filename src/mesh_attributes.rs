@@ -78,7 +78,7 @@ type Result<T> = std::result::Result<T, AttributeError>;
 type Column<T> = Option<Arc<Vec<T>>>;
 
 fn tick(index: usize, stop: &dyn Fn() -> bool) -> Result<()> {
-    if index % 1024 == 0 && stop() {
+    if index.is_multiple_of(1024) && stop() {
         return Err(AttributeError::Cancelled);
     }
     Ok(())
@@ -153,7 +153,11 @@ fn validated<T: Copy>(
     Ok(Arc::new(values))
 }
 
-fn build<T>(count: usize, stop: &dyn Fn() -> bool, mut f: impl FnMut(usize) -> Result<T>) -> Result<Vec<T>> {
+fn build<T>(
+    count: usize,
+    stop: &dyn Fn() -> bool,
+    mut f: impl FnMut(usize) -> Result<T>,
+) -> Result<Vec<T>> {
     tick(0, stop)?;
     let mut out = Vec::new();
     out.try_reserve_exact(count).map_err(|_| AttributeError::Allocation)?;
@@ -278,11 +282,51 @@ impl AttributedMesh {
         self.mesh.triangles.len()
     }
 
-    column_methods!(vertex_normals, set_vertex_normals, clear_vertex_normals, vertex_normals, Normal, vertex_count, unit);
-    column_methods!(face_normals, set_face_normals, clear_face_normals, face_normals, Normal, face_count, unit);
-    column_methods!(tangents, set_tangents, clear_tangents, tangents, Tangent, vertex_count, valid_tangent);
-    column_methods!(uvs, set_uvs, clear_uvs, uvs, Uv, vertex_count, valid_uv);
-    column_methods!(colors, set_colors, clear_colors, colors, Color, vertex_count, valid_color);
+    column_methods!(
+        vertex_normals,
+        set_vertex_normals,
+        clear_vertex_normals,
+        vertex_normals,
+        Normal,
+        vertex_count,
+        unit,
+    );
+    column_methods!(
+        face_normals,
+        set_face_normals,
+        clear_face_normals,
+        face_normals,
+        Normal,
+        face_count,
+        unit,
+    );
+    column_methods!(
+        tangents,
+        set_tangents,
+        clear_tangents,
+        tangents,
+        Tangent,
+        vertex_count,
+        valid_tangent,
+    );
+    column_methods!(
+        uvs,
+        set_uvs,
+        clear_uvs,
+        uvs,
+        Uv,
+        vertex_count,
+        valid_uv,
+    );
+    column_methods!(
+        colors,
+        set_colors,
+        clear_colors,
+        colors,
+        Color,
+        vertex_count,
+        valid_color,
+    );
 
     pub fn face_scalar(&self, name: &str) -> Option<&[f64]> {
         self.face_scalars.get(name).map(|values| values.as_slice())
@@ -292,9 +336,16 @@ impl AttributedMesh {
         self.face_scalars.keys().map(String::as_str)
     }
 
-    pub fn set_face_scalar(&mut self, name: &str, values: Vec<f64>, stop: &dyn Fn() -> bool) -> Result<()> {
-        if name.is_empty() || name.len() > MAX_NAME_BYTES
-            || name.trim() != name || name.chars().any(char::is_control)
+    pub fn set_face_scalar(
+        &mut self,
+        name: &str,
+        values: Vec<f64>,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        if name.is_empty()
+            || name.len() > MAX_NAME_BYTES
+            || name.trim() != name
+            || name.chars().any(char::is_control)
         {
             return Err(AttributeError::InvalidName);
         }
@@ -328,7 +379,9 @@ impl AttributedMesh {
     /// Piecewise constant triangle attribute, not a vertex interpolation.
     pub fn face_scalar_at(&self, name: &str, face: usize) -> Result<f64> {
         check_index("face", face, self.face_count())?;
-        Ok(self.face_scalar(name).ok_or_else(|| AttributeError::MissingFaceScalar(name.to_owned()))?[face])
+        Ok(self
+            .face_scalar(name)
+            .ok_or_else(|| AttributeError::MissingFaceScalar(name.to_owned()))?[face])
     }
 
     /// Barycentric interpolation on one triangle. Missing columns stay None.
@@ -345,8 +398,51 @@ impl AttributedMesh {
         })
     }
 
+    /// Sample a single present vertex column without being affected by
+    /// undefined directions or seams in another column.
+    pub fn interpolate_normal(&self, face: usize, weights: Barycentric) -> Result<Normal> {
+        self.sample_attribute(
+            face,
+            weights,
+            self.vertex_normals(),
+            "vertex_normals",
+            blend_normal,
+        )
+    }
+
+    pub fn interpolate_tangent(&self, face: usize, weights: Barycentric) -> Result<Tangent> {
+        self.sample_attribute(face, weights, self.tangents(), "tangents", blend_tangent)
+    }
+
+    pub fn interpolate_uv(&self, face: usize, weights: Barycentric) -> Result<Uv> {
+        self.sample_attribute(face, weights, self.uvs(), "uvs", blend_array)
+    }
+
+    pub fn interpolate_color(&self, face: usize, weights: Barycentric) -> Result<Color> {
+        self.sample_attribute(face, weights, self.colors(), "colors", blend_color)
+    }
+
+    fn sample_attribute<T: Copy>(
+        &self,
+        face: usize,
+        weights: Barycentric,
+        column: Option<&[T]>,
+        name: &'static str,
+        blend: fn([T; 3], [f64; 3]) -> Result<T>,
+    ) -> Result<T> {
+        check_index("face", face, self.face_count())?;
+        self.sample(
+            column.ok_or(AttributeError::Missing(name))?,
+            VertexSource::Triangle { face, weights },
+            blend,
+        )
+    }
+
     fn sample<T: Copy>(
-        &self, column: &[T], source: VertexSource, blend: fn([T; 3], [f64; 3]) -> Result<T>,
+        &self,
+        column: &[T],
+        source: VertexSource,
+        blend: fn([T; 3], [f64; 3]) -> Result<T>,
     ) -> Result<T> {
         match source {
             VertexSource::Vertex(index) => Ok(column[index]),
@@ -354,7 +450,9 @@ impl AttributedMesh {
                 let corners = self.mesh.triangles[face].map(|v| column[v as usize]);
                 let w = weights.weights();
                 // Preserve exact authored values at corners, including signed zero.
-                if let Some(i) = w.iter().position(|x| *x == 1.0) {
+                if let Some(i) = (0..3).find(|&i| {
+                    w[i] == 1.0 && w[(i + 1) % 3] == 0.0 && w[(i + 2) % 3] == 0.0
+                }) {
                     return Ok(corners[i]);
                 }
                 blend(corners, w)
@@ -363,11 +461,17 @@ impl AttributedMesh {
     }
 
     fn transfer_vertex_column<T: Copy>(
-        &self, column: Option<&[T]>, sources: &[VertexSource],
-        blend: fn([T; 3], [f64; 3]) -> Result<T>, stop: &dyn Fn() -> bool,
+        &self,
+        column: Option<&[T]>,
+        sources: &[VertexSource],
+        blend: fn([T; 3], [f64; 3]) -> Result<T>,
+        stop: &dyn Fn() -> bool,
     ) -> Result<Column<T>> {
-        column.map(|values| build(sources.len(), stop, |i| self.sample(values, sources[i], blend))
-            .map(Arc::new)).transpose()
+        column
+            .map(|values| {
+                build(sources.len(), stop, |i| self.sample(values, sources[i], blend)).map(Arc::new)
+            })
+            .transpose()
     }
 
     /// Transfer every present column onto a target mesh. Each destination
@@ -377,8 +481,11 @@ impl AttributedMesh {
     /// O(V + F) validation plus O(V * vertex_columns + F * face_columns)
     /// copying, no pairwise search, no geometry copies or per-element heap allocations.
     pub fn transfer(
-        &self, target: Arc<Mesh>, vertex_sources: &[VertexSource],
-        face_sources: &[usize], stop: &dyn Fn() -> bool,
+        &self,
+        target: Arc<Mesh>,
+        vertex_sources: &[VertexSource],
+        face_sources: &[usize],
+        stop: &dyn Fn() -> bool,
     ) -> Result<Self> {
         tick(0, stop)?;
         check_length("vertex_sources", target.vertices.len(), vertex_sources.len())?;
@@ -395,12 +502,20 @@ impl AttributedMesh {
             tick(i, stop)?;
             check_index("source face", face, self.face_count())?;
         }
-        out.vertex_normals = self.transfer_vertex_column(self.vertex_normals(), vertex_sources, blend_normal, stop)?;
-        out.tangents = self.transfer_vertex_column(self.tangents(), vertex_sources, blend_tangent, stop)?;
+        out.vertex_normals = self.transfer_vertex_column(
+            self.vertex_normals(),
+            vertex_sources,
+            blend_normal,
+            stop,
+        )?;
+        out.tangents =
+            self.transfer_vertex_column(self.tangents(), vertex_sources, blend_tangent, stop)?;
         out.uvs = self.transfer_vertex_column(self.uvs(), vertex_sources, blend_array, stop)?;
         out.colors = self.transfer_vertex_column(self.colors(), vertex_sources, blend_color, stop)?;
         if let Some(normals) = self.face_normals() {
-            out.face_normals = Some(Arc::new(build(face_sources.len(), stop, |i| Ok(normals[face_sources[i]]))?));
+            out.face_normals = Some(Arc::new(build(face_sources.len(), stop, |i| {
+                Ok(normals[face_sources[i]])
+            })?));
         }
         for (name, values) in &self.face_scalars {
             let mapped = build(face_sources.len(), stop, |i| Ok(values[face_sources[i]]))?;
@@ -414,7 +529,9 @@ impl AttributedMesh {
     /// within one triangle is counted only once. Isolated vertices are errors.
     /// The online mean avoids accumulating an overflowing raw sum.
     pub fn face_scalar_to_vertices(&self, name: &str, stop: &dyn Fn() -> bool) -> Result<Vec<f64>> {
-        let values = self.face_scalar(name).ok_or_else(|| AttributeError::MissingFaceScalar(name.to_owned()))?;
+        let values = self
+            .face_scalar(name)
+            .ok_or_else(|| AttributeError::MissingFaceScalar(name.to_owned()))?;
         let mut means = build(self.vertex_count(), stop, |_| Ok(0.0_f64))?;
         let mut counts = build(self.vertex_count(), stop, |_| Ok(0_usize))?;
         for (face, triangle) in self.mesh.triangles.iter().enumerate() {
@@ -583,7 +700,12 @@ mod tests {
         assert_eq!(m.interpolate_vertex(0, w), Err(AttributeError::UndefinedDirection));
         m.clear_vertex_normals();
         m.set_tangents(vec![[1., 0., 0., 1.], [1., 0., 0., -1.], [1., 0., 0., 1.], [1., 0., 0., 1.]], &|| false).unwrap();
-        assert_eq!(m.interpolate_vertex(0, w), Err(AttributeError::IncompatibleTangents));
+        assert_eq!(
+            m.interpolate_vertex(0, w),
+            Err(AttributeError::IncompatibleTangents)
+        );
+        assert_eq!(m.interpolate_uv(0, w).unwrap(), [0.5, 0.]);
+        assert_eq!(m.interpolate_normal(0, w), Err(AttributeError::Missing("vertex_normals")));
         assert_eq!(m.interpolate_vertex(0, Barycentric::new([0., 1., 0.]).unwrap()).unwrap().tangent, Some([1., 0., 0., -1.]));
     }
 
@@ -693,6 +815,31 @@ mod tests {
         assert_eq!(transferred.vertex_normals(), m.vertex_normals());
         assert_eq!(transferred.face_scalar("test"), m.face_scalar("test"));
         assert!(Arc::ptr_eq(transferred.mesh(), &mesh));
-        eprintln!("vertices={} triangles={} set+derive={set_time:?} direct_transfer={transfer_time:?}", m.vertex_count(), m.face_count());
+        drop(transferred);
+        let centers: Vec<_> = (0..(W - 1) * (W - 1))
+            .map(|i| [(i % (W - 1)) as f64 + 0.5, (i / (W - 1)) as f64 + 0.5, 0.])
+            .collect();
+        let center_mesh = Arc::new(Mesh {
+            vertices: centers,
+            triangles: vec![],
+        });
+        let weights = Barycentric::new([0.5, 0., 0.5]).unwrap();
+        let center_map: Vec<_> = (0..center_mesh.vertices.len())
+            .map(|i| VertexSource::Triangle {
+                face: 2 * i,
+                weights,
+            })
+            .collect();
+        let start = Instant::now();
+        let sampled = m.transfer(center_mesh, &center_map, &[], &|| false).unwrap();
+        let sample_time = start.elapsed();
+        assert_eq!(sampled.uvs().unwrap()[0], [0.5, 0.5]);
+        assert_eq!(sampled.uvs().unwrap().last(), Some(&[998.5, 998.5]));
+        assert_eq!(sampled.vertex_normals().unwrap().last(), Some(&[0., 0., 1.]));
+        eprintln!(
+            "vertices={} triangles={} set+derive={set_time:?} direct_transfer={transfer_time:?} barycentric_transfer={sample_time:?}",
+            m.vertex_count(),
+            m.face_count()
+        );
     }
 }
