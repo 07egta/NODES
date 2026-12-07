@@ -211,8 +211,125 @@ fn viewport_hover_does_not_probe_until_stationary_and_drops_stale_result() {
     ));
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum DisplayStyle {
+    #[default]
+    Shaded,
+    Wireframe,
+    Translucent,
+    HiddenLines,
+}
+
+impl DisplayStyle {
+    const ALL: [Self; 4] = [
+        Self::Shaded,
+        Self::Wireframe,
+        Self::Translucent,
+        Self::HiddenLines,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Shaded => "シェーディング",
+            Self::Wireframe => "ワイヤー",
+            Self::Translucent => "半透明",
+            Self::HiddenLines => "隠線表示",
+        }
+    }
+}
+
+/// Session-only, axis-aligned clipping of preview primitives. Never changes a Tree.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SectionPlane {
+    axis: usize,
+    position: f64,
+    keep_lower: bool,
+}
+
+impl SectionPlane {
+    fn contains(self, p: V3) -> bool {
+        if self.keep_lower {
+            p[self.axis] <= self.position
+        } else {
+            p[self.axis] >= self.position
+        }
+    }
+
+    fn intersection(self, a: V3, b: V3) -> (V3, f64) {
+        let t = ((self.position - a[self.axis]) / (b[self.axis] - a[self.axis]))
+            .clamp(0.0, 1.0);
+        let mut p = add(a, mul(sub(b, a), t));
+        // Avoid a round-off sliver on the wrong side of the clipping plane.
+        p[self.axis] = self.position;
+        (p, t)
+    }
+
+    fn segment(self, mut segment: WorldSegment) -> Option<WorldSegment> {
+        match (self.contains(segment.a), self.contains(segment.b)) {
+            (true, true) => Some(segment),
+            (false, false) => None,
+            (true, false) => {
+                segment.b = self.intersection(segment.a, segment.b).0;
+                Some(segment)
+            }
+            (false, true) => {
+                segment.a = self.intersection(segment.a, segment.b).0;
+                Some(segment)
+            }
+        }
+    }
+
+    fn triangles(self, triangle: WorldTriangle) -> [Option<WorldTriangle>; 2] {
+        let inside = triangle.p.map(|p| self.contains(p));
+        if inside.into_iter().all(|v| v) {
+            return [Some(triangle), None];
+        }
+        if !inside.into_iter().any(|v| v) {
+            return [None, None];
+        }
+
+        // A triangle clipped by one plane has at most four vertices.
+        let mut polygon = [([0.0; 3], [0.0; 3]); 4];
+        let mut count = 0;
+        for i in 0..3 {
+            let j = (i + 1) % 3;
+            let (a, b) = (triangle.p[i], triangle.p[j]);
+            if inside[i] {
+                polygon[count] = (a, triangle.normals[i]);
+                count += 1;
+            }
+            if inside[i] != inside[j]
+                && a[self.axis] != self.position
+                && b[self.axis] != self.position
+            {
+                let (p, t) = self.intersection(a, b);
+                let normal = normalize(add(
+                    triangle.normals[i],
+                    mul(sub(triangle.normals[j], triangle.normals[i]), t),
+                ));
+                polygon[count] = (p, normal);
+                count += 1;
+            }
+        }
+        let make = |i: usize| {
+            let vertices = [polygon[0], polygon[i], polygon[i + 1]];
+            WorldTriangle {
+                p: vertices.map(|v| v.0),
+                normals: vertices.map(|v| v.1),
+                ..triangle
+            }
+        };
+        [
+            (count >= 3).then(|| make(1)),
+            (count == 4).then(|| make(2)),
+        ]
+    }
+}
+
 pub struct Viewport {
     pub wireframe: bool,
+    display_style: DisplayStyle,
+    section: Option<SectionPlane>,
     pub show_grid: bool,
     pub auto_rotate: bool,
     /// `true` is parallel (orthographic) projection, the default. `false` is perspective.
@@ -266,6 +383,8 @@ impl Default for Viewport {
     fn default() -> Self {
         Self {
             wireframe: false,
+            display_style: DisplayStyle::Shaded,
+            section: None,
             show_grid: true,
             auto_rotate: false,
             orthographic: true,
@@ -352,6 +471,7 @@ impl Bounds {
     }
 }
 
+#[derive(Clone, Copy)]
 struct WorldTriangle {
     p: [V3; 3],
     normals: [V3; 3],
@@ -363,6 +483,7 @@ struct WorldTriangle {
     selected: bool,
 }
 
+#[derive(Clone, Copy)]
 struct WorldSegment {
     a: V3,
     b: V3,
@@ -772,7 +893,9 @@ impl Viewport {
         }
         // Cage editing: picks and Ctrl+drags go to the cage, not the camera.
         let mut cage_used = false;
-        if let Some(overlay) = &self.cage_overlay {
+        if self.section.is_none()
+            && let Some(overlay) = &self.cage_overlay
+        {
             let camera = self.camera(rect);
             let project = move |p: V3| camera.project(p);
             let view = crate::cage_edit::View {
@@ -796,7 +919,7 @@ impl Viewport {
             self.box_drag = Some(BoxDrag {
                 start: press.position,
                 current,
-                geometry: screen_geometry(&self.scene, camera),
+                geometry: screen_geometry(&self.scene, camera, self.section),
                 geometry_hash: self.geometry_hash,
                 camera,
                 cancelled: false,
@@ -863,7 +986,9 @@ impl Viewport {
             }
             painter.extend(projection.over.iter().cloned());
         }
-        if let Some(overlay) = &self.cage_overlay {
+        if self.section.is_none()
+            && let Some(overlay) = &self.cage_overlay
+        {
             let project = move |p: V3| camera.project(p);
             let view = crate::cage_edit::View {
                 project: &project,
@@ -1115,6 +1240,86 @@ impl Viewport {
         self.projected = None;
     }
 
+    fn effective_display_style(&self) -> DisplayStyle {
+        if self.wireframe {
+            DisplayStyle::Wireframe
+        } else {
+            self.display_style
+        }
+    }
+
+    fn set_display_style(&mut self, style: DisplayStyle) {
+        self.wireframe = style == DisplayStyle::Wireframe;
+        self.display_style = if self.wireframe {
+            DisplayStyle::Shaded
+        } else {
+            style
+        };
+    }
+
+    fn set_section(&mut self, section: Option<SectionPlane>) {
+        if self.section != section {
+            self.section = section;
+            self.projected = None;
+            self.empty_box_press = None;
+            self.pending_box_selection = None;
+            if let Some(drag) = &mut self.box_drag {
+                drag.cancelled = true;
+            }
+        }
+    }
+
+    fn section_controls(&mut self, ui: &mut egui::Ui) {
+        let bounds = self.scene.bounds;
+        let mut section = self.section;
+        let mut enabled = section.is_some();
+        if ui.checkbox(&mut enabled, "断面表示（表示専用）").changed() {
+            section = enabled.then(|| SectionPlane {
+                axis: 2,
+                position: bounds.map_or(0.0, |b| b.center()[2]),
+                keep_lower: true,
+            });
+        }
+        if let Some(plane) = &mut section {
+            ui.horizontal_wrapped(|ui| {
+                let old_axis = plane.axis;
+                for (axis, label) in ["X", "Y", "Z"].into_iter().enumerate() {
+                    ui.selectable_value(&mut plane.axis, axis, label);
+                }
+                if old_axis != plane.axis {
+                    plane.position = bounds.map_or(0.0, |b| b.center()[plane.axis]);
+                }
+                ui.checkbox(&mut plane.keep_lower, "小さい座標側を残す");
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("切断位置");
+                ui.add(
+                    egui::DragValue::new(&mut plane.position)
+                        .range(-MAX_COORDINATE..=MAX_COORDINATE)
+                        .speed(0.01)
+                        .suffix(" mm"),
+                );
+            });
+            if let Some(b) = bounds {
+                let (min, max) = (b.min[plane.axis], b.max[plane.axis]);
+                if min < max {
+                    let mut slider_position = plane.position.clamp(min, max);
+                    if ui
+                        .add(egui::Slider::new(&mut slider_position, min..=max).show_value(false))
+                        .changed()
+                    {
+                        plane.position = slider_position;
+                    }
+                }
+            }
+            ui.label("断面は開いたプレビューです。寸法・体積・書き出しは元の形状のままです。");
+            if self.cage_overlay.is_some() {
+                ui.label("断面表示中はケージ操作を休止します。");
+            }
+        }
+        self.set_section(section.filter(|plane| plane.position.is_finite()));
+    }
+
     /// Toolbar for the parent panel: display toggles, view presets, print options.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
@@ -1151,13 +1356,30 @@ impl Viewport {
                 });
             });
         ui.horizontal_wrapped(|ui| {
+            let old_style = self.effective_display_style();
+            let mut style = old_style;
+            egui::ComboBox::from_id_salt("display-style")
+                .selected_text(old_style.label())
+                .show_ui(ui, |ui| {
+                    for choice in DisplayStyle::ALL {
+                        ui.selectable_value(&mut style, choice, choice.label());
+                    }
+                });
+            if style != old_style {
+                self.set_display_style(style);
+            }
+            // Keep the original toggle and keyboard shortcut as a temporary override.
             ui.checkbox(&mut self.wireframe, "ワイヤー");
             ui.checkbox(&mut self.show_grid, "グリッド");
             ui.checkbox(&mut self.orthographic, "正投影")
                 .on_hover_text("外すと透視投影になります");
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
-                .on_hover_text("交差する面も前後を正しく描きます。ワイヤー表示中は従来の描画です");
+                .on_hover_text("シェーディング・隠線表示では正しい奥行き。ワイヤー・半透明は重ね描きです");
         });
+        if self.effective_display_style() == DisplayStyle::HiddenLines {
+            ui.label("隠線表示：三角形の辺を重ねます（破線判定なし）。");
+        }
+        self.section_controls(ui);
         ui.horizontal_wrapped(|ui| {
             for (label, view) in [
                 ("上", "top"),
@@ -1188,6 +1410,15 @@ impl Viewport {
             }
         });
         ui.horizontal_wrapped(|ui| {
+            if ui
+                .small_button("造形台を上から確認")
+                .on_hover_text("正投影の上面に切り替えます。書き出し設定は変えません")
+                .clicked()
+            {
+                self.orthographic = true;
+                self.set_view("top");
+                self.fit_requested = true;
+            }
             ui.label("造形台");
             egui::ComboBox::from_id_salt("print-bed")
                 .selected_text(self.printer.name())
@@ -1664,7 +1895,15 @@ impl Viewport {
         for v in [rect.min.x, rect.min.y, rect.max.x, rect.max.y] {
             v.to_bits().hash(&mut h);
         }
-        self.wireframe.hash(&mut h);
+        self.effective_display_style().hash(&mut h);
+        if let Some(section) = self.section {
+            true.hash(&mut h);
+            section.axis.hash(&mut h);
+            section.position.to_bits().hash(&mut h);
+            section.keep_lower.hash(&mut h);
+        } else {
+            false.hash(&mut h);
+        }
         self.show_grid.hash(&mut h);
         dark.hash(&mut h);
         self.orthographic.hash(&mut h);
@@ -1696,8 +1935,10 @@ impl Viewport {
             paint_shadow(&mut under, camera, bounds, ground, dark);
         }
 
-        // Depth-correct path: one z-buffer texture. Wireframe keeps the painter.
-        let raster_on = self.accurate_depth && !self.wireframe;
+        // Depth-correct path is unchanged for the legacy shaded/wire modes.
+        let style = self.effective_display_style();
+        let raster_on = self.accurate_depth
+            && matches!(style, DisplayStyle::Shaded | DisplayStyle::HiddenLines);
         let overhang_on = self.overhang_preview;
         let limit = self.overhang_limit_deg;
 
@@ -1706,10 +1947,20 @@ impl Viewport {
             mul(camera.right, -0.65),
         ));
         let specular_direction = normalize(add(light, camera.eye));
-        let lod = self.scene.triangles.len() > LOD_MIN_TRIANGLES;
-        let mut projected: Vec<_> = self
-            .scene
-            .triangles
+        let clipped_triangles;
+        let display_triangles = if let Some(plane) = self.section {
+            clipped_triangles = self
+                .scene
+                .triangles
+                .iter()
+                .flat_map(|triangle| plane.triangles(*triangle).into_iter().flatten())
+                .collect::<Vec<_>>();
+            clipped_triangles.as_slice()
+        } else {
+            self.scene.triangles.as_slice()
+        };
+        let lod = display_triangles.len() > LOD_MIN_TRIANGLES;
+        let mut projected: Vec<_> = display_triangles
             .iter()
             .enumerate()
             .filter_map(|(index, triangle)| {
@@ -1777,7 +2028,15 @@ impl Viewport {
                 let soft_specular = dot(normal, specular_direction).max(0.0).powf(28.0) * 0.12;
                 let brightness = (0.42 + diffuse * 0.62 + soft_specular + (1.0 - facing) * 0.08)
                     .clamp(0.28, 1.15);
-                *color = surface_color(kind, dark, brightness, self.wireframe);
+                *color = surface_color(
+                    kind,
+                    dark,
+                    brightness,
+                    style == DisplayStyle::Wireframe,
+                );
+                if style == DisplayStyle::Translucent {
+                    *color = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 100);
+                }
             }
             match frame.as_mut() {
                 Some(frame) => {
@@ -1819,7 +2078,9 @@ impl Viewport {
                     node_id: triangle.node_id,
                 });
             }
-            if self.wireframe && wires.len() < 24_000 {
+            if matches!(style, DisplayStyle::Wireframe | DisplayStyle::HiddenLines)
+                && wires.len() < 24_000
+            {
                 let color = if triangle.selected {
                     Color32::from_rgba_unmultiplied(36, 137, 117, 115)
                 } else if dark {
@@ -1829,6 +2090,21 @@ impl Viewport {
                 };
                 for edge in [[p[0], p[1]], [p[1], p[2]], [p[2], p[0]]] {
                     wires.push(Shape::line_segment(edge, Stroke::new(0.65_f32, color)));
+                }
+            }
+            if let Some(plane) = self.section
+                && wires.len() < 24_000
+                && !triangle.p.iter().all(|v| v[plane.axis] == plane.position)
+            {
+                for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                    if triangle.p[i][plane.axis] == plane.position
+                        && triangle.p[j][plane.axis] == plane.position
+                    {
+                        wires.push(Shape::line_segment(
+                            [p[i], p[j]],
+                            Stroke::new(1.3, Color32::from_rgb(232, 138, 52)),
+                        ));
+                    }
                 }
             }
         }
@@ -1845,7 +2121,15 @@ impl Viewport {
         over.extend(wires);
 
         let mut segments = Vec::with_capacity(self.scene.segments.len());
-        for segment in &self.scene.segments {
+        for original in &self.scene.segments {
+            let segment = if let Some(plane) = self.section {
+                let Some(segment) = plane.segment(*original) else {
+                    continue;
+                };
+                segment
+            } else {
+                *original
+            };
             let a = camera.project(segment.a);
             let b = camera.project(segment.b);
             if !Rect::from_two_pos(a, b).expand(3.0).intersects(rect) {
@@ -1872,6 +2156,9 @@ impl Viewport {
         }
         let mut points = Vec::with_capacity(self.scene.points.len());
         for point in &self.scene.points {
+            if self.section.is_some_and(|plane| !plane.contains(point.p)) {
+                continue;
+            }
             let p = camera.project(point.p);
             if !rect.expand(5.0).contains(p) {
                 continue;
@@ -2637,16 +2924,31 @@ fn surface_color(kind: SurfaceKind, dark: bool, brightness: f64, wireframe: bool
 
 /// Select from the same bounded primitives as the preview. Keep off-screen
 /// vertices so panning out of view cannot make a partially enclosed node fit.
-fn screen_geometry(scene: &Scene, camera: Camera) -> Vec<ScreenGeometry> {
+fn screen_geometry(
+    scene: &Scene,
+    camera: Camera,
+    section: Option<SectionPlane>,
+) -> Vec<ScreenGeometry> {
     let mut shapes = std::collections::BTreeMap::<u64, ScreenGeometry>::new();
     let finite = |p: Pos2| p.x.is_finite() && p.y.is_finite();
     for point in &scene.points {
+        if section.is_some_and(|plane| !plane.contains(point.p)) {
+            continue;
+        }
         let p = camera.project(point.p);
         if finite(p) {
             shapes.entry(point.node_id).or_default().points.push(p);
         }
     }
-    for segment in &scene.segments {
+    for original in &scene.segments {
+        let segment = if let Some(plane) = section {
+            let Some(segment) = plane.segment(*original) else {
+                continue;
+            };
+            segment
+        } else {
+            *original
+        };
         let [a, b] = [segment.a, segment.b].map(|p| camera.project(p));
         if finite(a) && finite(b) {
             let shape = shapes.entry(segment.node_id).or_default();
@@ -2654,8 +2956,19 @@ fn screen_geometry(scene: &Scene, camera: Camera) -> Vec<ScreenGeometry> {
             shape.edges.push([a, b]);
         }
     }
-    let lod = scene.triangles.len() > LOD_MIN_TRIANGLES;
-    for (index, triangle) in scene.triangles.iter().enumerate() {
+    let clipped_triangles;
+    let display_triangles = if let Some(plane) = section {
+        clipped_triangles = scene
+            .triangles
+            .iter()
+            .flat_map(|triangle| plane.triangles(*triangle).into_iter().flatten())
+            .collect::<Vec<_>>();
+        clipped_triangles.as_slice()
+    } else {
+        scene.triangles.as_slice()
+    };
+    let lod = display_triangles.len() > LOD_MIN_TRIANGLES;
+    for (index, triangle) in display_triangles.iter().enumerate() {
         let p = triangle.p.map(|v| camera.project(v));
         if !p.into_iter().all(finite) {
             continue;
@@ -3976,6 +4289,100 @@ mod rendering_tests {
             plate: false,
             node_id,
             selected: node_id == 1,
+        }
+    }
+
+    #[test]
+    fn style_menu_preserves_legacy_raster_and_wireframe_output() {
+        let camera = camera(false);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let mut view = Viewport::default();
+        view.scene.triangles = vec![triangle(camera, [0.0; 3], 1)];
+        let old_shaded = view.project(camera, rect, 1.0, false, 0);
+        view.set_display_style(DisplayStyle::Shaded);
+        let shaded = view.project(camera, rect, 1.0, false, 0);
+        assert_eq!(old_shaded.image.unwrap().pixels, shaded.image.unwrap().pixels);
+
+        view.wireframe = true;
+        let legacy = view.project(camera, rect, 1.0, false, 0);
+        view.set_display_style(DisplayStyle::Wireframe);
+        let wire = view.project(camera, rect, 1.0, false, 0);
+        assert!(!wire.raster);
+        assert_eq!(legacy.under, wire.under);
+        assert_eq!(legacy.over, wire.over);
+        view.set_display_style(DisplayStyle::Translucent);
+        let translucent = view.project(camera, rect, 1.0, false, 0);
+        assert!(!translucent.raster);
+        assert!(translucent.over.len() < wire.over.len());
+        view.set_display_style(DisplayStyle::HiddenLines);
+        let hidden = view.project(camera, rect, 1.0, false, 0);
+        assert!(hidden.raster);
+        assert!(hidden.over.len() > translucent.over.len());
+        assert!(view.accurate_depth);
+    }
+
+    #[test]
+    fn section_clips_preview_without_modifying_world_geometry() {
+        let camera = camera(false);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let mut view = Viewport::default();
+        view.scene.triangles = vec![triangle(camera, [0.0; 3], 1)];
+        view.scene.points = vec![
+            WorldPoint { p: [-20.0, 0.0, 0.0], node_id: 2, selected: false },
+            WorldPoint { p: [20.0, 0.0, 0.0], node_id: 3, selected: false },
+        ];
+        let source = view.scene.triangles[0].p;
+        let old = view.project(camera, rect, 1.0, true, 0);
+        let old_hash = view.projection_hash(rect, true, 1.0);
+        view.set_section(Some(SectionPlane { axis: 0, position: 0.0, keep_lower: true }));
+        assert_ne!(old_hash, view.projection_hash(rect, true, 1.0));
+        let clipped = view.project(camera, rect, 1.0, true, 0);
+        assert_eq!(clipped.points.len(), 1);
+        assert_eq!(clipped.points[0].node_id, 2);
+        let image = clipped.image.as_ref().unwrap();
+        assert_eq!(image.pixels[20 * image.size[0] + 20].a(), 255);
+        assert_eq!(image.pixels[20 * image.size[0] + 65].a(), 0);
+        let shapes = screen_geometry(&view.scene, camera, view.section);
+        assert!(!shapes.iter().any(|s| s.node_id == 3));
+        assert_eq!(view.scene.triangles[0].p, source);
+        assert_eq!(view.scene.points.len(), 2);
+        view.set_section(None);
+        let restored = view.project(camera, rect, 1.0, true, 0);
+        assert_eq!(old.image.unwrap().pixels, restored.image.unwrap().pixels);
+    }
+
+    #[test]
+    fn section_intersection_respects_axis_side_and_boundary_at_multiple_scales() {
+        for axis in 0..3 {
+            for (origin, delta) in [(1.0e12, 1.0), (0.0, 1.0e-12), (-3.0, 1.0)] {
+                for keep_lower in [true, false] {
+                    let plane = SectionPlane { axis, position: origin, keep_lower };
+                    let mut a = [0.0; 3];
+                    let mut b = a;
+                    a[axis] = origin - delta;
+                    b[axis] = origin + delta;
+                    let segment = WorldSegment { a, b, node_id: 7, selected: false, color: None };
+                    let clipped = plane.segment(segment).unwrap();
+                    assert!(plane.contains(clipped.a) && plane.contains(clipped.b));
+                    assert_eq!(if keep_lower { clipped.b } else { clipped.a }[axis], origin);
+                    let mut c = a;
+                    c[(axis + 1) % 3] = delta;
+                    let tri = WorldTriangle {
+                        p: [a, b, c],
+                        normals: [[0.0, 0.0, 1.0]; 3],
+                        face: [0.0, 0.0, 1.0],
+                        plate: false,
+                        node_id: 7,
+                        selected: false,
+                    };
+                    let clipped: Vec<_> = plane.triangles(tri).into_iter().flatten().collect();
+                    assert_eq!(clipped.len(), if keep_lower { 2 } else { 1 });
+                    for fragment in clipped {
+                        assert!(fragment.p.into_iter().all(|p| plane.contains(p)));
+                        assert_eq!(fragment.node_id, 7);
+                    }
+                }
+            }
         }
     }
 
