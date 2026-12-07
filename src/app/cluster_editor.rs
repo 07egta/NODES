@@ -16,10 +16,7 @@ struct Step {
 
 /// Instance IDs are local to each graph; definition IDs alone do not establish
 /// parentage. Resolve both at every level, including after undo/redo.
-fn resolve<'a>(
-    root: &'a Graph,
-    path: &[Step],
-) -> Result<&'a Graph, String> {
+fn resolve<'a>(root: &'a Graph, path: &[Step]) -> Result<&'a Graph, String> {
     let mut graph = root;
     if path.len() > cluster::MAX_CLUSTER_DEPTH {
         return Err("部品の階層が深すぎます。".into());
@@ -77,6 +74,22 @@ fn commit_inner(root: &mut Graph, path: &[Step], mut candidate: Graph) -> Result
     }
     // Validate inner baked data and annotations through the ordinary graph
     // validator. Definition copies exist only during this changed edit.
+    // Legacy graphs can contain slots beyond a definition's declared inputs.
+    // Do not silently create new wires to such slots in this editor.
+    for node in &candidate.nodes {
+        if node.kind != NodeKind::Cluster {
+            continue;
+        }
+        let count = cluster::real_input_count(root, node);
+        for (key, source) in &node.inputs {
+            let existed = old.node(node.id).and_then(|n| n.inputs.get(key)) == Some(source);
+            if !existed
+                && !node.kind.spec().inputs.iter().take(count).any(|s| s.key == key)
+            {
+                return Err("公開されていない部品の入力には接続できません。".into());
+            }
+        }
+    }
     candidate.clusters.clone_from(&root.clusters);
     candidate.validate()?;
     candidate.clusters.clear();
@@ -132,7 +145,8 @@ impl ClusterEditor {
     }
 
     pub(super) fn enter(&mut self, root: &Graph, id: NodeId) -> Result<(), String> {
-        self.path.push(child(root, &self.path, id)?);
+        let step = child(root, &self.path, id)?;
+        self.path.push(step);
         self.reset_canvas();
         Ok(())
     }
@@ -148,6 +162,14 @@ impl ClusterEditor {
         root: &mut Graph,
         allowed: bool,
     ) -> Result<(), String> {
+        if !allowed {
+            // Canvas key handlers inspect input directly. Do not invoke them
+            // behind a save picker or other modal, even in a disabled Ui.
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.label("部品編集中 · ダイアログを閉じると編集を再開できます。");
+            });
+            return Ok(());
+        }
         let mut view = match resolve(root, &self.path) {
             Ok(inner) => Project::new("部品編集", inner.clone()),
             Err(error) => {
@@ -179,8 +201,7 @@ impl ClusterEditor {
             .collect();
         // Esc belongs first to text input, IME, popups and active wiring.
         let mut back = None;
-        let escape_allowed = allowed
-            && !ctx.wants_keyboard_input()
+        let escape_allowed = !ctx.wants_keyboard_input()
             && !egui::Popup::is_any_open(ctx)
             && self.canvas.connecting.is_none()
             && ctx.input(|i| {
@@ -293,7 +314,7 @@ impl ClusterEditor {
                         });
                     }
                     ui.separator();
-                    self.canvas.allow_keyboard_zoom_once(allowed && !ctx.wants_keyboard_input());
+                    self.canvas.allow_keyboard_zoom_once(!ctx.wants_keyboard_input());
                     let outcome = self.canvas.show(ui, &mut view, None, true);
                     if let Some(message) = outcome.error {
                         error = Some(message);
@@ -391,7 +412,11 @@ fn short_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nodes::{cluster::ClusterDef, engine::Evaluator, model::Value};
+    use nodes::{
+        cluster::ClusterDef,
+        engine::Evaluator,
+        model::{Tree, Value},
+    };
 
     fn fixture() -> (Graph, NodeId, NodeId) {
         let mut inner = Graph::default();
@@ -459,7 +484,7 @@ mod tests {
         let eval = Evaluator::default().evaluate(&loaded.graph, &|| false);
         for id in [instance, other] {
             let tree = eval.outputs[&id].as_ref().unwrap();
-            assert_eq!(tree.flatten().next(), Some(&Value::Number(7.)));
+            assert_eq!(tree, &Tree::single(Value::Number(7.)));
         }
     }
 
@@ -474,8 +499,54 @@ mod tests {
         edit.remove(0);
         assert!(commit_inner(&mut root, &editor.path, edit).is_err());
         assert_eq!(root, original);
-        root.node_mut(instance).unwrap().cluster = root.node(other).unwrap().cluster;
+        let retarget = root.node(other).unwrap().cluster;
+        root.node_mut(instance).unwrap().cluster = retarget;
         assert!(resolve(&root, &editor.path).is_err());
+    }
+
+    fn escape_frame(
+        ctx: &egui::Context,
+        root: &mut Graph,
+        editor: &mut ClusterEditor,
+        pressed: bool,
+    ) {
+        let _ = ctx.run(
+            egui::RawInput {
+                focused: true,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 700.),
+                )),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ctx| editor.show(ctx, root, true).unwrap(),
+        );
+    }
+
+    #[test]
+    fn escape_cancels_wire_before_ascending_one_level() {
+        let (mut root, instance, _) = fixture();
+        let mut editor = ClusterEditor::default();
+        editor.enter(&root, instance).unwrap();
+        editor.enter(&root, 0).unwrap();
+        let ctx = egui::Context::default();
+        editor.canvas.connecting = Some(0);
+        escape_frame(&ctx, &mut root, &mut editor, true);
+        assert_eq!(editor.path.len(), 2);
+        assert!(editor.canvas.connecting.is_none());
+        escape_frame(&ctx, &mut root, &mut editor, false);
+        escape_frame(&ctx, &mut root, &mut editor, true);
+        assert_eq!(editor.path.len(), 1);
+        escape_frame(&ctx, &mut root, &mut editor, false);
+        escape_frame(&ctx, &mut root, &mut editor, true);
+        assert!(!editor.is_open());
     }
 
     #[test]
