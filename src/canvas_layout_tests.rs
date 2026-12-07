@@ -154,10 +154,7 @@ fn grid_snap_keeps_selected_nodes_on_valid_grid_at_both_limits() {
         project.graph.node(boundary).unwrap().position,
         [999_984., -999_984.]
     );
-    assert_eq!(
-        project.graph.node(ordinary).unwrap().position,
-        [24., -24.]
-    );
+    assert_eq!(project.graph.node(ordinary).unwrap().position, [24., -24.]);
     assert_eq!(project.graph.node(other).unwrap().position, [11., 15.]);
     assert!(project.graph.validate().is_ok());
 }
@@ -227,7 +224,10 @@ fn fitted_selection_renders_inside_native_canvas_at_simulated_dpi() {
                 super::to_screen(node.position, rect, project.pan, project.zoom),
                 node_size(node) * project.zoom,
             );
-            assert!(rect.shrink(6.).contains_rect(card), "{card:?} outside {rect:?}");
+            assert!(
+                rect.shrink(6.).contains_rect(card),
+                "{card:?} outside {rect:?}"
+            );
         }
     }
 }
