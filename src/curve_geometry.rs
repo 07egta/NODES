@@ -1794,9 +1794,8 @@ impl CurveGeometry {
         if !finite(p) {
             return Err("点の座標が無効です。".into());
         }
-        if self.has_resolution_limited_quadratic_clock()
-            && self.full_quadratic_unit_controls().is_none()
-        {
+        let controls = self.full_quadratic_unit_controls();
+        if controls.is_none() && self.has_resolution_limited_quadratic_clock() {
             stopped(cancel)?;
             return Err("ノット区間が狭すぎて最近点の精度を確認できません。".into());
         }
@@ -1807,7 +1806,15 @@ impl CurveGeometry {
         ts.extend((0..=128).map(|i| i as f64 / 128.));
         ts.sort_by(f64::total_cmp);
         ts.dedup();
-        let dist = |t| -> R<f64> { Ok(norm(sub(self.point(t)?, p))) };
+        let prepared = controls.map(high_order::UnitQuadraticPoint::new);
+        let dist = |t| -> R<f64> {
+            let q = match &prepared {
+                Some(Ok(quadratic)) => quadratic.point(t)?,
+                Some(Err(error)) => return Err(error.clone()),
+                None => self.point(t)?,
+            };
+            Ok(norm(sub(q, p)))
+        };
         let ds = ts
             .iter()
             .map(|&t| {
@@ -2338,6 +2345,32 @@ mod narrow_quadratic_closest_tests {
             }
             assert!(norm(sub(d, scale(first, sign))) <= 2e-13);
             assert!(norm(sub(dd, second)) <= 2e-13);
+        }
+    }
+
+    #[test]
+    fn prepared_quadratic_points_are_bit_identical_to_the_generic_unit_jet() {
+        let large_clock = 2_f64.powi(52);
+        for [lo, hi] in [[-2., 7.], [large_clock, large_clock + 65.]] {
+            for offset in [[0.; 3], [2_f64.powi(48), -2_f64.powi(50), 2_f64.powi(49)]] {
+                for weight in [1e-12, 1., 3., 1e12] {
+                    let curve = CurveGeometry::nurbs(make_curve(lo, hi, offset, weight));
+                    for g in [curve.clone(), curve.reversed()] {
+                        let controls = g.full_quadratic_unit_controls().unwrap();
+                        let prepared = high_order::UnitQuadraticPoint::new(controls).unwrap();
+                        let samples = (0..=1024).map(|i| f64::from(i) / 1024.);
+                        for t in samples.chain([0_f64.next_up(), 1_f64.next_down()]) {
+                            assert_eq!(
+                                prepared.point(t).unwrap().map(f64::to_bits),
+                                g.point(t).unwrap().map(f64::to_bits)
+                            );
+                        }
+                        for t in [f64::NAN, -0.1, 1.1] {
+                            assert_eq!(prepared.point(t).unwrap_err(), g.point(t).unwrap_err());
+                        }
+                    }
+                }
+            }
         }
     }
 
