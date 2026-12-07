@@ -5,6 +5,8 @@ use crate::model::*;
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+mod simulation_nodes;
+
 const GOLDEN_ANGLE: f64 = 2.399963229728653;
 const KINDS: &[NodeKind] = &[
     NodeKind::Phyllotaxis,
@@ -22,7 +24,7 @@ const KINDS: &[NodeKind] = &[
 ];
 
 pub(crate) fn is_kind(kind: NodeKind) -> bool {
-    KINDS.contains(&kind)
+    KINDS.contains(&kind) || simulation_nodes::spec(kind).is_some()
 }
 
 static PHYLLOTAXIS: NodeSpec = NodeSpec {
@@ -207,7 +209,7 @@ pub(crate) fn spec(kind: NodeKind) -> &'static NodeSpec {
         ReactionDiffusion => &REACTION_DIFFUSION,
         PoissonDisk2d => &POISSON_DISK2D,
         SpurGearProfile => &SPUR_GEAR_PROFILE,
-        _ => unreachable!("not a procedural pattern"),
+        _ => simulation_nodes::spec(kind).expect("not a procedural pattern"),
     }
 }
 
@@ -255,7 +257,7 @@ pub(crate) fn estimate(kind: NodeKind, args: &[&Value]) -> Result<(usize, usize)
             let n = count(args, 3)?;
             (n, n)
         }
-        _ => return Err("生成デザインの種類が無効です。".into()),
+        _ => return simulation_nodes::estimate(kind, args),
     };
     Ok(result)
 }
@@ -396,6 +398,7 @@ fn reaction(args: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, St
     for _ in 0..steps {
         cancelled(cancel)?;
         for y in 0..side {
+            cancelled(cancel)?;
             for x in 0..side {
                 let j = y * side + x;
                 let neighbors = [
@@ -498,6 +501,9 @@ pub(crate) fn run_item(
     use NodeKind::*;
     cancelled(cancel)?;
     validate(kind, args)?;
+    if simulation_nodes::spec(kind).is_some() {
+        return simulation_nodes::run(kind, args, cancel);
+    }
     match kind {
         Phyllotaxis => {
             let n = count(args, 0)?;
