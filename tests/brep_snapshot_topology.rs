@@ -11,7 +11,8 @@ use solidcraft_geom::{
 use solidcraft_kernel::{box_solid, encode_native_body};
 
 #[test]
-fn native_box_orientation_repair_is_exact_and_transactional() -> Result<(), Box<dyn std::error::Error>> {
+fn native_box_orientation_repair_is_exact_and_transactional()
+-> Result<(), Box<dyn std::error::Error>> {
     let body = box_solid(Vec3::ZERO, Vec3::new(10., 20., 30.))?;
     let bytes = encode_native_body(&body)?;
     let correct = body.topology_snapshot()?;
@@ -29,7 +30,14 @@ fn native_box_orientation_repair_is_exact_and_transactional() -> Result<(), Box<
         }
     }
     let broken = BrepSnapshot::new(damaged.clone())?;
-    assert!(!broken.shell(id).ok_or("missing broken shell")?.audit_topology().orientation_conflicts.is_empty());
+    assert!(
+        !broken
+            .shell(id)
+            .ok_or("missing broken shell")?
+            .audit_topology()
+            .orientation_conflicts
+            .is_empty()
+    );
     let (fixed, count) = broken.with_repaired_shell_orientation(id)?;
     assert_eq!(count, 1);
     assert_eq!(fixed.to_portable(), correct.to_portable());
@@ -39,7 +47,8 @@ fn native_box_orientation_repair_is_exact_and_transactional() -> Result<(), Box<
 }
 
 #[test]
-fn native_box_redundant_micro_edge_merge_preserves_carriers() -> Result<(), Box<dyn std::error::Error>> {
+fn native_box_redundant_micro_edge_merge_preserves_carriers()
+-> Result<(), Box<dyn std::error::Error>> {
     let body = box_solid(Vec3::ZERO, Vec3::new(10., 20., 30.))?;
     let correct = body.topology_snapshot()?;
     let mut split = correct.to_portable();
@@ -60,18 +69,33 @@ fn native_box_redundant_micro_edge_merge_preserves_carriers() -> Result<(), Box<
     let v = shell.vertices.len() as u32;
     let long = shell.edges.len() as u32;
     shell.vertices.push(p);
-    shell.edges[i] = Edge { vertices: [a, v], curve: Curve::Line { start, end: p } };
-    shell.edges.push(Edge { vertices: [v, b], curve: Curve::Line { start: p, end } });
+    shell.edges[i] = Edge {
+        vertices: [a, v],
+        curve: Curve::Line { start, end: p },
+    };
+    shell.edges.push(Edge {
+        vertices: [v, b],
+        curve: Curve::Line { start: p, end },
+    });
     for wire in shell.faces.iter_mut().flat_map(|f| f.loops.iter_mut()) {
         if let Some(pos) = wire.iter().position(|u| u.edge as usize == i) {
-            let use_ = EdgeUse { edge: long, forward: wire[pos].forward };
+            let use_ = EdgeUse {
+                edge: long,
+                forward: wire[pos].forward,
+            };
             let insert = if use_.forward { pos + 1 } else { pos };
             wire.insert(insert, use_);
         }
     }
     let id = ShellId::new(0);
     let broken = BrepSnapshot::new(split.clone())?;
-    assert!(broken.shell(id).ok_or("missing split shell")?.audit_topology().is_closed_oriented_manifold());
+    assert!(
+        broken
+            .shell(id)
+            .ok_or("missing split shell")?
+            .audit_topology()
+            .is_closed_oriented_manifold()
+    );
     let fixed = broken.with_merged_short_axis_aligned_edge(id, EdgeId::new(i as u32), 1e-6)?;
     assert_eq!(fixed.to_portable(), correct.to_portable());
     assert_eq!(broken.to_portable(), split);

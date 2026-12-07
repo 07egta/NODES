@@ -176,12 +176,7 @@ impl IndexedShell {
             return Err(Invalid("invalid line audit tolerance"));
         }
         let shell = self.data();
-        let mut audit = LineEdgeAudit {
-            short_edges: Vec::new(),
-            mismatched_endpoints: Vec::new(),
-            unchecked_curved_edges: 0,
-            max_endpoint_gap: 0.0,
-        };
+        let mut audit = LineEdgeAudit { short_edges: Vec::new(), mismatched_endpoints: Vec::new(), unchecked_curved_edges: 0, max_endpoint_gap: 0.0 };
         for (i, edge) in shell.edges.iter().enumerate() {
             let Curve::Line { start, end } = &edge.curve else {
                 audit.unchecked_curved_edges += 1;
@@ -191,8 +186,7 @@ impl IndexedShell {
             if distance(*start, *end) <= tolerance {
                 audit.short_edges.push(id);
             }
-            let gap = distance(*start, shell.vertices[edge.vertices[0] as usize])
-                .max(distance(*end, shell.vertices[edge.vertices[1] as usize]));
+            let gap = distance(*start, shell.vertices[edge.vertices[0] as usize]).max(distance(*end, shell.vertices[edge.vertices[1] as usize]));
             audit.max_endpoint_gap = audit.max_endpoint_gap.max(gap);
             if gap > tolerance {
                 audit.mismatched_endpoints.push(id);
@@ -336,7 +330,13 @@ fn other_endpoint(vertices: [u32; 2], v: u32) -> Option<u32> {
 
 fn merge_neighbor(indexed: &IndexedShell, short: EdgeId, v: u32) -> Option<(EdgeId, [u32; 2])> {
     let [a, b] = indexed.incident_edges(VertexId::new(v))? else { return None };
-    let other = if *a == short { *b } else if *b == short { *a } else { return None };
+    let other = if *a == short {
+        *b
+    } else if *b == short {
+        *a
+    } else {
+        return None;
+    };
     let data = indexed.data();
     let small = indexed.edge(short)?;
     let neighbor = indexed.edge(other)?;
@@ -428,10 +428,8 @@ fn merge_records(shell: &crate::brep::Shell, short: EdgeId, other: EdgeId, verte
         return None;
     }
 
-    next.edges[short as usize] = crate::brep::Edge {
-        vertices: ends,
-        curve: Curve::Line { start: shell.vertices[ends[0] as usize], end: shell.vertices[ends[1] as usize] },
-    };
+    next.edges[short as usize] =
+        crate::brep::Edge { vertices: ends, curve: Curve::Line { start: shell.vertices[ends[0] as usize], end: shell.vertices[ends[1] as usize] } };
     next.edges.remove(other as usize);
     next.vertices.remove(vertex as usize);
     for edge in &mut next.edges {
