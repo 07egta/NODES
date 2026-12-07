@@ -195,6 +195,9 @@ static POISSON_DISK2D: NodeSpec = NodeSpec {
 };
 
 pub(crate) fn spec(kind: NodeKind) -> &'static NodeSpec {
+    if let Some(spec) = simulation_nodes::spec(kind) {
+        return spec;
+    }
     use NodeKind::*;
     match kind {
         Phyllotaxis => &PHYLLOTAXIS,
@@ -209,7 +212,7 @@ pub(crate) fn spec(kind: NodeKind) -> &'static NodeSpec {
         ReactionDiffusion => &REACTION_DIFFUSION,
         PoissonDisk2d => &POISSON_DISK2D,
         SpurGearProfile => &SPUR_GEAR_PROFILE,
-        _ => simulation_nodes::spec(kind).expect("not a procedural pattern"),
+        _ => unreachable!("not a procedural pattern"),
     }
 }
 
