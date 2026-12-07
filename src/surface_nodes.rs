@@ -212,7 +212,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::SurfaceTranspose => spec!(
             "曲面 U と V の入れ替え",
-            "NURBSまたは平面の U と V の向きを入れ替えます。新しい曲面の点は元の曲面の(v, u)の点と一致します。回転体は未対応。",
+            "非周期NURBSまたは平面の U と V を入れ替えます。新しい曲面の点は元の曲面の(v, u)に一致し、法線は反転します。回転体と閉じたNURBSは未対応。",
             "surface transpose swap uv 転置 入れ替え",
             Surface,
             [S]
@@ -517,15 +517,15 @@ fn reverse_uv(
     match &mut form {
         ExactSurface::Plane { origin, u, v } => {
             if reverse_u {
-                for axis in 0..3 {
-                    origin[axis] += u[axis];
-                    u[axis] = -u[axis];
+                for (o, d) in origin.iter_mut().zip(u.iter_mut()) {
+                    *o += *d;
+                    *d = -*d;
                 }
             }
             if reverse_v {
-                for axis in 0..3 {
-                    origin[axis] += v[axis];
-                    v[axis] = -v[axis];
+                for (o, d) in origin.iter_mut().zip(v.iter_mut()) {
+                    *o += *d;
+                    *d = -*d;
                 }
             }
         }
@@ -582,6 +582,22 @@ fn normalized_uv(surface: &Surface, stop: &dyn Fn() -> bool) -> Result<Surface, 
         // Analytic primitives already have the normalized external domain.
         Ok(surface.clone())
     }
+}
+
+// Identity edits keep the existing preview and exact geometry, including
+// periodic primitives whose external domain was already normalized.
+fn made_uv_edit(
+    a: &[&Value],
+    edited: Surface,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
+    cancelled(stop)?;
+    if let Value::Surface(original) = shape(a)?
+        && original.geometry() == &edited
+    {
+        return Ok(vec![Value::Surface(original.clone())]);
+    }
+    made(edited, stop)
 }
 
 pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
@@ -687,7 +703,8 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             stop,
         ),
         K::SurfaceTranspose => made(surface(a)?.transposed()?, stop),
-        K::SurfaceReverseUv => made(
+        K::SurfaceReverseUv => made_uv_edit(
+            a,
             reverse_uv(
                 surface(a)?,
                 uv_flag(num(a, 1)?)?,
@@ -696,7 +713,7 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             )?,
             stop,
         ),
-        K::SurfaceReparameterize => made(normalized_uv(surface(a)?, stop)?, stop),
+        K::SurfaceReparameterize => made_uv_edit(a, normalized_uv(surface(a)?, stop)?, stop),
         K::SurfaceIsoCurve => Ok(vec![Value::Curve(Arc::new(surface(a)?.iso_curve(
             num(a, 1)? == 0.,
             num(a, 2)?,
@@ -817,5 +834,30 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         K::BrepOffset => Ok(body(solid(a, 0)?.offset_box(num(a, 1)?)?)),
         K::BrepMesh => Ok(vec![Value::Mesh(solid(a, 0)?.preview().clone())]),
         _ => Err("未対応の曲面ノードです。".into()),
+    }
+}
+
+#[cfg(test)]
+mod uv_edit_precision_tests {
+    use super::{normalize_knots, reverse_knots};
+
+    #[test]
+    fn native_knot_edits_preserve_multiplicity_and_nonunit_bounds() {
+        let original = [-4., -4., -4., -2., -2., 4., 4., 4.];
+        let reversed = reverse_knots(&original).unwrap();
+        assert_eq!(reversed, vec![-4., -4., -4., 2., 2., 4., 4., 4.]);
+        assert_eq!(reverse_knots(&reversed).unwrap(), original);
+        assert_eq!(
+            normalize_knots(&original).unwrap(),
+            vec![0., 0., 0., 0.25, 0.25, 1., 1., 1.]
+        );
+    }
+
+    #[test]
+    fn reject_rounded_away_nonzero_knot_spans() {
+        let tiny = 2_f64.powi(-54);
+        let near_one = f64::from_bits(1_f64.to_bits() - 1);
+        assert!(reverse_knots(&[0., 0., 0., tiny, 1., 1., 1.]).is_err());
+        assert!(normalize_knots(&[-1., -1., -1., near_one, 1., 1., 1.]).is_err());
     }
 }
