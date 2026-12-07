@@ -25,6 +25,7 @@ fn input_details_distinguish_length_angle_and_unknown_units() {
     let scale = NodeKind::Scale.spec().inputs;
     assert_eq!(input_unit(NodeKind::Scale, &scale[1]), "なし（倍率）");
     let dispatch = NodeKind::SetDispatch.spec().inputs;
+    assert_eq!(input_unit(NodeKind::SetDispatch, &dispatch[0]), "記載なし");
     assert!(input_detail(NodeKind::SetDispatch, &dispatch[1]).contains("既定値なし"));
     assert!(!input_detail(NodeKind::SetDispatch, &dispatch[1]).contains("0 〜 0"));
 }
@@ -50,9 +51,9 @@ fn registered_outputs_preserve_actual_order_labels_and_types() {
     assert_eq!(
         dispatch,
         [
-            "Result（主出力）  /  型: データ（種類は処理による）  /  単位: —（数値以外）",
-            "A（補助出力）  /  型: データ（種類は処理による）  /  単位: —（数値以外）",
-            "B（補助出力）  /  型: データ（種類は処理による）  /  単位: —（数値以外）",
+            "Result（主出力）  /  型: データ（種類は処理による）  /  単位: 記載なし",
+            "A（補助出力）  /  型: データ（種類は処理による）  /  単位: 記載なし",
+            "B（補助出力）  /  型: データ（種類は処理による）  /  単位: 記載なし",
         ]
     );
 
@@ -154,9 +155,5 @@ fn generic_page_renders_setup_guide_and_unknown_units_without_availability_claim
     );
     assert!(!labels.iter().any(|label| label.contains("そのまま使えます")));
     let labels = rendered_labels(NodeKind::Add);
-    assert!(
-        labels
-            .iter()
-            .any(|label| label.contains("単位: 記載なし"))
-    );
+    assert!(labels.iter().any(|label| label.contains("単位: 記載なし")));
 }

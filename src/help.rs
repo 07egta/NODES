@@ -342,23 +342,23 @@ const UNKNOWN_UNIT: &str = "記載なし";
 const NON_NUMERIC_UNIT: &str = "—（数値以外）";
 
 fn input_unit(kind: NodeKind, input: &InputSpec) -> &'static str {
+    if input.kind == DataType::Any {
+        return UNKNOWN_UNIT;
+    }
     if input.kind != DataType::Number {
         return NON_NUMERIC_UNIT;
     }
-    for (suffixes, unit) in [
-        (
-            ["(rad)", "（rad）", "(ラジアン)", "（ラジアン）"],
-            "rad（ラジアン）",
-        ),
-        (["(度)", "（度）", "(deg)", "（deg）"], "度（°）"),
-        (
-            ["(mm)", "（mm）", "(ミリメートル)", "（ミリメートル）"],
-            "mm",
-        ),
-    ] {
-        if suffixes.iter().any(|suffix| input.label.ends_with(*suffix)) {
-            return unit;
-        }
+    let annotation = input
+        .label
+        .strip_suffix(')')
+        .or_else(|| input.label.strip_suffix('）'))
+        .and_then(|label| label.rsplit_once(['(', '（']))
+        .map(|(_, unit)| unit);
+    match annotation {
+        Some("rad" | "ラジアン") => return "rad（ラジアン）",
+        Some("deg" | "度") => return "度（°）",
+        Some("mm" | "ミリメートル") => return "mm",
+        _ => {}
     }
     use NodeKind::*;
     // Point's spec explicitly documents mm; the basic geometry operations use
@@ -405,7 +405,7 @@ fn output_unit(kind: NodeKind, port: &OutputPort) -> &'static str {
         (NodeKind::Point, _, _) => "mm（座標）",
         (NodeKind::Degrees, PRIMARY_PORT, DataType::Number) => "度（°）",
         (NodeKind::Radians, PRIMARY_PORT, DataType::Number) => "rad（ラジアン）",
-        (_, _, DataType::Number) => UNKNOWN_UNIT,
+        (_, _, DataType::Number | DataType::Any) => UNKNOWN_UNIT,
         _ => NON_NUMERIC_UNIT,
     }
 }
