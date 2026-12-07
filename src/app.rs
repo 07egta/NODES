@@ -6845,7 +6845,7 @@ mod tests {
                 ..Default::default()
             },
             |ctx| {
-                app.keyboard(ctx);
+                let _ = app.keyboard(ctx);
             },
         );
         let pasted: Vec<_> = app.canvas.selected.iter().copied().collect();
