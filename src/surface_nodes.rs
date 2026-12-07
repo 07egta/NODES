@@ -3,7 +3,7 @@
 use crate::curve_geometry::{CurveGeometry, NurbsCurve};
 use crate::engine::{as_mesh, cancelled, num, shape};
 use crate::model::{DataType as D, NodeKind as K, NodeSpec, Value, g, i, n};
-use crate::surface_kernel::{ClosedSolid, NurbsSurface, Surface, SurfaceValue};
+use crate::surface_kernel::{ClosedSolid, ExactSurface, NurbsSurface, Surface, SurfaceValue};
 use std::sync::Arc;
 
 pub const KINDS: &[K] = &[
@@ -45,6 +45,8 @@ pub const KINDS: &[K] = &[
     K::SurfaceUvCondition,
     K::SurfaceInsertKnot,
     K::SurfaceTranspose,
+    K::SurfaceReverseUv,
+    K::SurfaceReparameterize,
 ];
 const S: crate::model::InputSpec = g("surface", "曲面", D::Surface);
 const B: crate::model::InputSpec = g("solid", "閉じた立体", D::Solid);
@@ -212,6 +214,24 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             "曲面 U と V の入れ替え",
             "NURBSまたは平面の U と V の向きを入れ替えます。新しい曲面の点は元の曲面の(v, u)の点と一致します。回転体は未対応。",
             "surface transpose swap uv 転置 入れ替え",
+            Surface,
+            [S]
+        ),
+        K::SurfaceReverseUv => spec!(
+            "曲面 UV 反転",
+            "平面・非周期NURBSのU/Vを個別に逆向きにします。片軸だけの反転は法線も反転します。回転体と閉じたNURBSは未対応で、近似せずエラーにします。",
+            "reverse surface flip surface normal reverse u v uv 曲面 反転 法線",
+            Surface,
+            [
+                S,
+                i("reverse_u", "Uを反転 (0/1)", 1., 0., 1.),
+                i("reverse_v", "Vを反転 (0/1)", 0., 0., 1.)
+            ]
+        ),
+        K::SurfaceReparameterize => spec!(
+            "曲面パラメータを正規化",
+            "非周期NURBSのネイティブ節点範囲をU/Vとも0〜1に変換し、制御点・重みを保持します。平面・解析回転体は既に0〜1です。閉じたNURBSは未対応。",
+            "reparameterize surface normalize domain uv knot 正規化 再パラメータ化",
             Surface,
             [S]
         ),
@@ -403,6 +423,167 @@ fn made(s: Surface, stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
 fn body(s: ClosedSolid) -> Vec<Value> {
     vec![Value::Solid(Arc::new(s))]
 }
+// The public exact-form boundary only exposes open, clamped NURBS. Do
+// not silently convert unsupported periodic or trimmed shapes to a grid.
+fn uv_flag(value: f64) -> Result<bool, String> {
+    match value {
+        0. => Ok(false),
+        1. => Ok(true),
+        _ => Err("反転の指定は0または1です。".into()),
+    }
+}
+
+// Preserve every positive knot span and every repeated knot. Refuse mappings
+// whose binary64 rounding would change a span materially (or collapse it).
+fn check_mapped_spans(
+    original: impl Iterator<Item = f64>,
+    mapped: &[f64],
+    scale: f64,
+) -> Result<(), String> {
+    for (old, pair) in original.zip(mapped.windows(2)) {
+        let expected = old * scale;
+        let actual = pair[1] - pair[0];
+        if !actual.is_finite()
+            || (old == 0. && actual != 0.)
+            || (old > 0.
+                && (expected <= 0.
+                    || actual <= 0.
+                    || (actual / expected - 1.).abs() > 1e-10))
+        {
+            return Err("節点区間を数値精度で保持できません。曲面を変更していません。".into());
+        }
+    }
+    Ok(())
+}
+
+fn reverse_knots(knots: &[f64]) -> Result<Vec<f64>, String> {
+    let a = *knots.first().ok_or("節点がありません。")?;
+    let b = *knots.last().ok_or("節点がありません。")?;
+    let result: Vec<_> = knots
+        .iter()
+        .rev()
+        .map(|&k| {
+            if k == a {
+                b
+            } else if k == b {
+                a
+            } else if k - a <= b - k {
+                b - (k - a)
+            } else {
+                a + (b - k)
+            }
+        })
+        .collect();
+    check_mapped_spans(knots.windows(2).rev().map(|w| w[1] - w[0]), &result, 1.)?;
+    Ok(result)
+}
+
+fn normalize_knots(knots: &[f64]) -> Result<Vec<f64>, String> {
+    let a = *knots.first().ok_or("節点がありません。")?;
+    let b = *knots.last().ok_or("節点がありません。")?;
+    let width = b - a;
+    if !width.is_finite() || width <= 0. {
+        return Err("節点の範囲が無効です。".into());
+    }
+    let result: Vec<_> = knots
+        .iter()
+        .map(|&k| {
+            if k == a {
+                0.
+            } else if k == b {
+                1.
+            } else {
+                (k - a) / width
+            }
+        })
+        .collect();
+    check_mapped_spans(knots.windows(2).map(|w| w[1] - w[0]), &result, 1. / width)?;
+    Ok(result)
+}
+
+fn reverse_uv(
+    surface: &Surface,
+    reverse_u: bool,
+    reverse_v: bool,
+    stop: &dyn Fn() -> bool,
+) -> Result<Surface, String> {
+    cancelled(stop)?;
+    if !reverse_u && !reverse_v {
+        return Ok(surface.clone());
+    }
+    let mut form = surface.exact_form().map_err(|_| {
+        "閉じたNURBSのUV反転は未対応です。近似曲面には変換しません。".to_string()
+    })?;
+    match &mut form {
+        ExactSurface::Plane { origin, u, v } => {
+            if reverse_u {
+                for axis in 0..3 {
+                    origin[axis] += u[axis];
+                    u[axis] = -u[axis];
+                }
+            }
+            if reverse_v {
+                for axis in 0..3 {
+                    origin[axis] += v[axis];
+                    v[axis] = -v[axis];
+                }
+            }
+        }
+        ExactSurface::Nurbs {
+            nu,
+            nv,
+            ku,
+            kv,
+            points,
+            weights,
+            ..
+        } => {
+            let (nu, nv) = (*nu, *nv);
+            if reverse_u {
+                *ku = reverse_knots(ku)?;
+                for i in 0..nu / 2 {
+                    cancelled(stop)?;
+                    for j in 0..nv {
+                        let a = i * nv + j;
+                        let b = (nu - 1 - i) * nv + j;
+                        points.swap(a, b);
+                        weights.swap(a, b);
+                    }
+                }
+            }
+            if reverse_v {
+                *kv = reverse_knots(kv)?;
+                for i in 0..nu {
+                    cancelled(stop)?;
+                    for j in 0..nv / 2 {
+                        let a = i * nv + j;
+                        let b = i * nv + nv - 1 - j;
+                        points.swap(a, b);
+                        weights.swap(a, b);
+                    }
+                }
+            }
+        }
+        _ => return Err("この解析曲面のUV反転は未対応です。近似曲面には変換しません。".into()),
+    }
+    Surface::from_exact_form(form)
+}
+
+fn normalized_uv(surface: &Surface, stop: &dyn Fn() -> bool) -> Result<Surface, String> {
+    cancelled(stop)?;
+    let mut form = surface.exact_form().map_err(|_| {
+        "閉じたNURBSのネイティブ節点の正規化は未対応です。".to_string()
+    })?;
+    if let ExactSurface::Nurbs { ku, kv, .. } = &mut form {
+        *ku = normalize_knots(ku)?;
+        *kv = normalize_knots(kv)?;
+        Surface::from_exact_form(form)
+    } else {
+        // Analytic primitives already have the normalized external domain.
+        Ok(surface.clone())
+    }
+}
+
 pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
     cancelled(stop)?;
     match kind {
@@ -506,6 +687,16 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             stop,
         ),
         K::SurfaceTranspose => made(surface(a)?.transposed()?, stop),
+        K::SurfaceReverseUv => made(
+            reverse_uv(
+                surface(a)?,
+                uv_flag(num(a, 1)?)?,
+                uv_flag(num(a, 2)?)?,
+                stop,
+            )?,
+            stop,
+        ),
+        K::SurfaceReparameterize => made(normalized_uv(surface(a)?, stop)?, stop),
         K::SurfaceIsoCurve => Ok(vec![Value::Curve(Arc::new(surface(a)?.iso_curve(
             num(a, 1)? == 0.,
             num(a, 2)?,
