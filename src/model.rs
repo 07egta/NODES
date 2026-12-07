@@ -1036,6 +1036,26 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // Bounded scientific design adapters (append-only serialized IDs).
+    ScientificTapeGradient,
+    ScientificTapeHessian,
+    ScientificTensorAxisSum,
+    ScientificOdeLinear,
+    ScientificHeat1d,
+    ScientificCantilever,
+    ScientificTruss2d,
+    ScientificThermalResistance,
+    ScientificRobotYawFk,
+    ScientificRobotYawIk,
+    ScientificRobotTrajectory,
+    ScientificRobot2rClearance,
+    ScientificImageLuminance,
+    ScientificImageContours,
+    ScientificImageHeightMesh,
+    ScientificAssemblyConnections,
+    ScientificCirclePacking,
+    ScientificMeshFrameRods,
+    ScientificLocalDeform,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1892,6 +1912,25 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::ExactTrimByCurve,
+            Self::ScientificTapeGradient,
+            Self::ScientificTapeHessian,
+            Self::ScientificTensorAxisSum,
+            Self::ScientificOdeLinear,
+            Self::ScientificHeat1d,
+            Self::ScientificCantilever,
+            Self::ScientificTruss2d,
+            Self::ScientificThermalResistance,
+            Self::ScientificRobotYawFk,
+            Self::ScientificRobotYawIk,
+            Self::ScientificRobotTrajectory,
+            Self::ScientificRobot2rClearance,
+            Self::ScientificImageLuminance,
+            Self::ScientificImageContours,
+            Self::ScientificImageHeightMesh,
+            Self::ScientificAssemblyConnections,
+            Self::ScientificCirclePacking,
+            Self::ScientificMeshFrameRods,
+            Self::ScientificLocalDeform,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
