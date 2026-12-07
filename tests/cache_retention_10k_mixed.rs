@@ -2,6 +2,7 @@
 //! The retained mesh buffer capacity is a lower bound, not total cache bytes/RSS.
 use nodes::engine::{Evaluation, Evaluator};
 use nodes::model::{Graph, Mesh, NodeId, NodeKind, Value};
+use std::io::{self, Write};
 use std::mem::size_of;
 use std::sync::{Arc, Weak};
 
@@ -108,9 +109,12 @@ fn record(phase: &str, evaluation: Evaluation, refs: &[(NodeId, Weak<Mesh>)]) {
     } else {
         format!("{:.6}", hits as f64 / attempts as f64)
     };
-    println!(
+    // Write directly to stdout so ordinary successful CI test runs retain metrics.
+    writeln!(
+        io::stdout().lock(),
         "phase={phase} hits={hits} misses={misses} hit_rate={rate} ms={ms:.3} retained_meshes={live} retained_mesh_buffer_bytes={bytes}"
-    );
+    )
+    .unwrap();
     assert_eq!(live, refs.len());
 }
 
