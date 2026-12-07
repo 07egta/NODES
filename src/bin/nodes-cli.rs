@@ -521,8 +521,14 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     };
     let supports_budget = matches!(
         command,
-        "evaluate" | "diagnose" | "build" | "apply" | "export-stl" | "convert-ghx"
-            | "capability-apply" | "cad"
+        "evaluate"
+            | "diagnose"
+            | "build"
+            | "apply"
+            | "export-stl"
+            | "convert-ghx"
+            | "capability-apply"
+            | "cad"
     );
     let (arguments, budget) = if supports_budget && arguments.len() == expected + 2 {
         if arguments[expected].to_str() != Some("--timeout-ms") {
@@ -564,7 +570,8 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             let aliases = capabilities::apply_graph(&mut project.graph, &request)
                 .map_err(|message| problem("apply_failed", message))?;
             let mut result = save_evaluated(&project, destination, budget)?;
-            let ids: BTreeMap<_, _> = aliases.into_iter()
+            let ids: BTreeMap<_, _> = aliases
+                .into_iter()
                 .map(|(alias, id)| (alias, id.to_string()))
                 .collect();
             result["node_ids"] = json!(ids);
@@ -573,7 +580,11 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         "port-edit" => {
             let source = Path::new(&arguments[0]);
             let destination = Path::new(&arguments[2]);
-            protect_input(source, destination, "Tagged port edit requires a separate output.")?;
+            protect_input(
+                source,
+                destination,
+                "Tagged port edit requires a separate output.",
+            )?;
             protect_request(Path::new(&arguments[1]), destination)?;
             let bytes = read_request_bytes(Path::new(&arguments[1]))?;
             let request = capabilities::parse_port_request(&bytes)
@@ -582,7 +593,8 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
                 .map_err(|message| problem("invalid_project", message))?;
             capabilities::apply_port_wires(&mut project, &request)
                 .map_err(|message| problem("apply_failed", message))?;
-            let encoded = project.encode()
+            let encoded = project
+                .encode()
                 .map_err(|message| problem("invalid_project", message))?;
             persistence::save_bytes_atomic(destination, &encoded)
                 .map_err(|message| problem("save_failed", message))?;

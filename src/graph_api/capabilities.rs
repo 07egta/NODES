@@ -20,9 +20,10 @@ fn input_unit(kind: NodeKind, key: &str) -> Option<&'static str> {
         | (NodeKind::Circle | NodeKind::Sphere | NodeKind::Cylinder | NodeKind::Cone, "radius")
         | (NodeKind::Box, "width" | "depth" | "height")
         | (NodeKind::Cylinder | NodeKind::Cone, "height") => Some("mm"),
-        (NodeKind::Rotate | NodeKind::Twist | NodeKind::Revolve | NodeKind::RadialArray, "angle") => {
-            Some("deg")
-        }
+        (
+            NodeKind::Rotate | NodeKind::Twist | NodeKind::Revolve | NodeKind::RadialArray,
+            "angle",
+        ) => Some("deg"),
         _ => None,
     }
 }
@@ -62,7 +63,10 @@ fn setting(kind: NodeKind, id: &str, scope: &str, choices: &[(u32, &str)]) -> Op
     if accepted.is_empty() {
         return None;
     }
-    let values: Vec<_> = accepted.iter().map(|choice| choice["value"].clone()).collect();
+    let values: Vec<_> = accepted
+        .iter()
+        .map(|choice| choice["value"].clone())
+        .collect();
     Some(json!({
         "id": id,
         "scope": scope,
@@ -113,40 +117,52 @@ pub fn catalog() -> Json {
             let spec = kind.spec();
             let permitted = super::permitted(kind);
             let addable = default_add_supported(kind);
-            let inputs: Vec<_> = spec.inputs.iter().enumerate().map(|(index, input)| {
-                let access = crate::node_access::for_input(kind, index);
-                let unit = input_unit(kind, input.key);
-                json!({
-                    "id": input.key,
-                    "label": input.label,
-                    "type": input.kind,
-                    "unit": unit,
-                    "unit_status": if unit.is_some() { "reviewed" } else { "not_declared" },
-                    "access": access.map_or("Unknown", |a| a.label()),
-                    "access_description": access.map_or("", |a| a.description()),
-                    "numeric_schema": number_schema(input),
-                    "step": input.default.map(|_| input.step),
-                    "native_max_connections": 1,
-                    "experimental_max_connections": 1
+            let inputs: Vec<_> = spec
+                .inputs
+                .iter()
+                .enumerate()
+                .map(|(index, input)| {
+                    let access = crate::node_access::for_input(kind, index);
+                    let unit = input_unit(kind, input.key);
+                    json!({
+                        "id": input.key,
+                        "label": input.label,
+                        "type": input.kind,
+                        "unit": unit,
+                        "unit_status": if unit.is_some() { "reviewed" } else { "not_declared" },
+                        "access": access.map_or("Unknown", |a| a.label()),
+                        "access_description": access.map_or("", |a| a.description()),
+                        "numeric_schema": number_schema(input),
+                        "step": input.default.map(|_| input.step),
+                        "native_max_connections": 1,
+                        "experimental_max_connections": 1
+                    })
                 })
-            }).collect();
-            let outputs: Vec<_> = multi_port::declared_outputs(kind).iter().map(|output| {
-                let unit = match kind {
-                    NodeKind::Point | NodeKind::Circle | NodeKind::Box | NodeKind::Sphere
-                    | NodeKind::Cylinder | NodeKind::Cone => Some("mm"),
-                    _ => None,
-                };
-                json!({
-                    "id": output.id,
-                    "label": output.label,
-                    "type": output.kind,
-                    "unit": unit,
-                    "unit_status": if unit.is_some() { "reviewed" } else { "not_declared" },
-                    "native_v1": permitted && output.id == PRIMARY_PORT,
-                    "experimental_declared": true,
-                    "experimental_requires_validation": true
+                .collect();
+            let outputs: Vec<_> = multi_port::declared_outputs(kind)
+                .iter()
+                .map(|output| {
+                    let unit = match kind {
+                        NodeKind::Point
+                        | NodeKind::Circle
+                        | NodeKind::Box
+                        | NodeKind::Sphere
+                        | NodeKind::Cylinder
+                        | NodeKind::Cone => Some("mm"),
+                        _ => None,
+                    };
+                    json!({
+                        "id": output.id,
+                        "label": output.label,
+                        "type": output.kind,
+                        "unit": unit,
+                        "unit_status": if unit.is_some() { "reviewed" } else { "not_declared" },
+                        "native_v1": permitted && output.id == PRIMARY_PORT,
+                        "experimental_declared": true,
+                        "experimental_requires_validation": true
+                    })
                 })
-            }).collect();
+                .collect();
             json!({
                 "kind": kind,
                 "label": spec.label,
@@ -241,17 +257,19 @@ pub fn parse_graph_request(bytes: &[u8]) -> Result<GraphRequest, String> {
 fn check_graph_request(request: &GraphRequest) -> Result<(), String> {
     check_version(request.capability_version)?;
     if request.graph.api_version != super::API_VERSION
-        || request.graph.edits.len().saturating_add(request.groups.len()) > super::MAX_EDITS
+        || request
+            .graph
+            .edits
+            .len()
+            .saturating_add(request.groups.len())
+            > super::MAX_EDITS
     {
         return Err("unsupported graph API version or too many edits".into());
     }
     Ok(())
 }
 
-fn members(
-    aliases: &BTreeMap<String, NodeId>,
-    nodes: &[String],
-) -> Result<Vec<NodeId>, String> {
+fn members(aliases: &BTreeMap<String, NodeId>, nodes: &[String]) -> Result<Vec<NodeId>, String> {
     if nodes.is_empty() || nodes.len() > MAX_NODES {
         return Err("invalid group member count".into());
     }
@@ -371,7 +389,12 @@ pub fn apply_port_wires(project: &mut PortProject, request: &PortRequest) -> Res
     let mut touched = BTreeSet::new();
     for edit in &request.edits {
         let to = node_id(&edit.to)?;
-        let kind = candidate.project.graph.node(to).ok_or("unknown target node")?.kind;
+        let kind = candidate
+            .project
+            .graph
+            .node(to)
+            .ok_or("unknown target node")?
+            .kind;
         let input = kind.canonical_input_key(&edit.input);
         if !touched.insert((to, input.to_owned())) {
             return Err("duplicate input wire edit".into());
@@ -442,15 +465,39 @@ pub fn schemas() -> Json {
         "items": {"type": "number", "minimum": -1_000_000, "maximum": 1_000_000}
     });
     let edits = [
-        operation("add", json!({
-            "alias": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "not": {"pattern": "^[0-9]+$"}},
-            "kind": {"enum": kinds}, "position": position
-        }), &["alias", "kind", "position"]),
-        operation("connect", json!({"from": string, "to": string, "input": string}), &["from", "to", "input"]),
-        operation("set", json!({"node": string, "input": string, "value": {"type": "number"}}), &["node", "input", "value"]),
-        operation("disconnect", json!({"to": string, "input": string}), &["to", "input"]),
-        operation("reset", json!({"node": string, "input": string}), &["node", "input"]),
-        operation("move", json!({"node": string, "position": position}), &["node", "position"]),
+        operation(
+            "add",
+            json!({
+                "alias": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "not": {"pattern": "^[0-9]+$"}},
+                "kind": {"enum": kinds}, "position": position
+            }),
+            &["alias", "kind", "position"],
+        ),
+        operation(
+            "connect",
+            json!({"from": string, "to": string, "input": string}),
+            &["from", "to", "input"],
+        ),
+        operation(
+            "set",
+            json!({"node": string, "input": string, "value": {"type": "number"}}),
+            &["node", "input", "value"],
+        ),
+        operation(
+            "disconnect",
+            json!({"to": string, "input": string}),
+            &["to", "input"],
+        ),
+        operation(
+            "reset",
+            json!({"node": string, "input": string}),
+            &["node", "input"],
+        ),
+        operation(
+            "move",
+            json!({"node": string, "position": position}),
+            &["node", "position"],
+        ),
         operation("remove", json!({"node": string}), &["node"]),
     ];
     let group_nodes = json!({
@@ -458,39 +505,61 @@ pub fn schemas() -> Json {
         "uniqueItems": true, "items": string
     });
     let groups = [
-        operation("add", json!({
-            "name": {"type": "string", "minLength": 1, "maxLength": annotations::MAX_GROUP_NAME_BYTES},
-            "nodes": group_nodes
-        }), &["name", "nodes"]),
+        operation(
+            "add",
+            json!({
+                "name": {"type": "string", "minLength": 1, "maxLength": annotations::MAX_GROUP_NAME_BYTES},
+                "nodes": group_nodes
+            }),
+            &["name", "nodes"],
+        ),
         operation("ungroup", json!({"nodes": group_nodes}), &["nodes"]),
     ];
-    let legacy = object(json!({
-        "api_version": {"const": super::API_VERSION},
-        "edits": {"type": "array", "maxItems": super::MAX_EDITS, "items": {"oneOf": edits}}
-    }), &["api_version", "edits"]);
-    let graph = document_schema(object(json!({
-        "capability_version": {"const": VERSION},
-        "graph": legacy,
-        "groups": {"type": "array", "maxItems": super::MAX_EDITS, "items": {"oneOf": groups}}
-    }), &["capability_version", "graph", "groups"]));
+    let legacy = object(
+        json!({
+            "api_version": {"const": super::API_VERSION},
+            "edits": {"type": "array", "maxItems": super::MAX_EDITS, "items": {"oneOf": edits}}
+        }),
+        &["api_version", "edits"],
+    );
+    let graph = document_schema(object(
+        json!({
+            "capability_version": {"const": VERSION},
+            "graph": legacy,
+            "groups": {"type": "array", "maxItems": super::MAX_EDITS, "items": {"oneOf": groups}}
+        }),
+        &["capability_version", "graph", "groups"],
+    ));
     let node = json!({"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"});
-    let endpoint = object(json!({
-        "node": node,
-        "port": {"type": "integer", "minimum": 0, "maximum": PortId::MAX}
-    }), &["node", "port"]);
-    let wire = object(json!({
-        "to": node, "input": string,
-        "expected": {"oneOf": [endpoint, {"type": "null"}]},
-        "next": {"oneOf": [endpoint, {"type": "null"}]}
-    }), &["to", "input", "expected", "next"]);
-    let ports = document_schema(object(json!({
-        "capability_version": {"const": VERSION},
-        "edits": {"type": "array", "maxItems": super::MAX_EDITS, "items": wire}
-    }), &["capability_version", "edits"]));
-    let cad = document_schema(object(json!({
-        "capability_version": {"const": VERSION},
-        "command": {"enum": ["export_stl"]}
-    }), &["capability_version", "command"]));
+    let endpoint = object(
+        json!({
+            "node": node,
+            "port": {"type": "integer", "minimum": 0, "maximum": PortId::MAX}
+        }),
+        &["node", "port"],
+    );
+    let wire = object(
+        json!({
+            "to": node, "input": string,
+            "expected": {"oneOf": [endpoint, {"type": "null"}]},
+            "next": {"oneOf": [endpoint, {"type": "null"}]}
+        }),
+        &["to", "input", "expected", "next"],
+    );
+    let ports = document_schema(object(
+        json!({
+            "capability_version": {"const": VERSION},
+            "edits": {"type": "array", "maxItems": super::MAX_EDITS, "items": wire}
+        }),
+        &["capability_version", "edits"],
+    ));
+    let cad = document_schema(object(
+        json!({
+            "capability_version": {"const": VERSION},
+            "command": {"enum": ["export_stl"]}
+        }),
+        &["capability_version", "command"],
+    ));
     json!({"graph": graph, "ports": ports, "cad": cad})
 }
 
@@ -508,9 +577,18 @@ mod tests {
         for (node, kind) in nodes.iter().zip(NodeKind::all()) {
             assert!(kinds.insert(node["kind"].as_str().unwrap()));
             assert_eq!(node["kind"], json!(kind));
-            assert_eq!(node["untrusted_graph_allowed"], json!(super::super::permitted(*kind)));
-            assert_eq!(node["inputs"].as_array().unwrap().len(), kind.spec().inputs.len());
-            assert_eq!(node["outputs"].as_array().unwrap().len(), multi_port::declared_outputs(*kind).len());
+            assert_eq!(
+                node["untrusted_graph_allowed"],
+                json!(super::super::permitted(*kind))
+            );
+            assert_eq!(
+                node["inputs"].as_array().unwrap().len(),
+                kind.spec().inputs.len()
+            );
+            assert_eq!(
+                node["outputs"].as_array().unwrap().len(),
+                multi_port::declared_outputs(*kind).len()
+            );
         }
         let point = nodes.iter().find(|node| node["kind"] == "point").unwrap();
         assert_eq!(point["outputs"][1]["id"], json!(multi_port::X_PORT));
@@ -523,12 +601,15 @@ mod tests {
     #[test]
     fn graph_batch_groups_and_rejects_out_of_range_without_mutation() {
         let mut graph = Graph::default();
-        let request = parse_graph_request(br#"{
+        let request = parse_graph_request(
+            br#"{
             "capability_version":2, "graph":{"api_version":1,"edits":[
                 {"op":"add","kind":"number","alias":"a","position":[0,0]},
                 {"op":"set","node":"a","input":"value","value":10}
             ]},"groups":[{"op":"add","name":"part","nodes":["a"]}]
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
         let aliases = apply_graph(&mut graph, &request).unwrap();
         assert_eq!(graph.groups[0].nodes, vec![aliases["a"]]);
         assert_eq!(graph.node(aliases["a"]).unwrap().params["value"], 10.);
@@ -536,7 +617,13 @@ mod tests {
         let invalid = json!({"capability_version":2,"graph":{"api_version":1,"edits":[
             {"op":"set","node":aliases["a"].to_string(),"input":"value","value":1000001}
         ]},"groups":[]});
-        assert!(apply_graph(&mut graph, &parse_graph_request(&serde_json::to_vec(&invalid).unwrap()).unwrap()).is_err());
+        assert!(
+            apply_graph(
+                &mut graph,
+                &parse_graph_request(&serde_json::to_vec(&invalid).unwrap()).unwrap()
+            )
+            .is_err()
+        );
         assert_eq!(graph, before);
         let invalid_group = br#"{"capability_version":2,"graph":{"api_version":1,"edits":[
             {"op":"add","kind":"number","alias":"b","position":[0,0]}
@@ -555,15 +642,37 @@ mod tests {
             "to": number.to_string(), "input":"value", "expected":null,
             "next":{"node":point.to_string(),"port":multi_port::X_PORT}
         }]});
-        apply_port_wires(&mut project, &parse_port_request(&serde_json::to_vec(&request).unwrap()).unwrap()).unwrap();
-        assert_eq!(project.wires[0].from, PortRef { node: point, port: multi_port::X_PORT });
+        apply_port_wires(
+            &mut project,
+            &parse_port_request(&serde_json::to_vec(&request).unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            project.wires[0].from,
+            PortRef {
+                node: point,
+                port: multi_port::X_PORT
+            }
+        );
         let before = project.clone();
         let mut bad = request.clone();
         bad["edits"][0]["expected"] = request["edits"][0]["next"].clone();
         bad["edits"][0]["next"]["port"] = json!(99);
-        assert!(apply_port_wires(&mut project, &parse_port_request(&serde_json::to_vec(&bad).unwrap()).unwrap()).is_err());
+        assert!(
+            apply_port_wires(
+                &mut project,
+                &parse_port_request(&serde_json::to_vec(&bad).unwrap()).unwrap()
+            )
+            .is_err()
+        );
         assert_eq!(project, before);
-        assert!(apply_port_wires(&mut project, &parse_port_request(&serde_json::to_vec(&request).unwrap()).unwrap()).is_err());
+        assert!(
+            apply_port_wires(
+                &mut project,
+                &parse_port_request(&serde_json::to_vec(&request).unwrap()).unwrap()
+            )
+            .is_err()
+        );
         assert_eq!(project, before);
     }
 
@@ -624,12 +733,30 @@ mod tests {
             let result = super::super::apply(&mut graph, &add);
             assert_eq!(allowed.contains(&json!(kind)), result.is_ok(), "{kind:?}");
         }
-        assert_eq!(schema["cad"]["properties"]["command"]["enum"], json!(["export_stl"]));
-        assert_eq!(parse_cad_request(br#"{"capability_version":2,"command":"export_stl"}"#).unwrap().command, CadCommand::ExportStl);
-        assert!(parse_cad_request(br#"{"capability_version":2,"command":"export_stl","path":"anything"}"#).is_err());
+        assert_eq!(
+            schema["cad"]["properties"]["command"]["enum"],
+            json!(["export_stl"])
+        );
+        assert_eq!(
+            parse_cad_request(br#"{"capability_version":2,"command":"export_stl"}"#)
+                .unwrap()
+                .command,
+            CadCommand::ExportStl
+        );
+        assert!(
+            parse_cad_request(
+                br#"{"capability_version":2,"command":"export_stl","path":"anything"}"#
+            )
+            .is_err()
+        );
         assert!(parse_cad_request(br#"{"capability_version":2,"command":"unknown"}"#).is_err());
         assert!(parse_graph_request(br#"{"capability_version":2,"graph":{"api_version":1,"edits":[{"op":"connect","from":"a","to":"b","input":"value","port":1}]},"groups":[]}"#).is_err());
         assert!(parse_port_request(br#"{"capability_version":3,"edits":[]}"#).is_err());
-        assert!(parse_port_request(br#"{"capability_version":2,"edits":[{"to":"1","input":"a","expected":null}]}"#).is_err());
+        assert!(
+            parse_port_request(
+                br#"{"capability_version":2,"edits":[{"to":"1","input":"a","expected":null}]}"#
+            )
+            .is_err()
+        );
     }
 }
