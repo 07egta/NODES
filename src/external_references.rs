@@ -285,7 +285,10 @@ impl ReferenceStore {
     /// Cheap metadata-based polling. Does not parse files or replace geometry.
     /// Same-size writes preserving mtime need an explicit reload.
     pub fn poll(&mut self, id: ReferenceId) -> Result<ReferenceState, ReferenceError> {
-        let link = self.links.get(&id).ok_or(ReferenceError::UnknownReference)?;
+        let link = self
+            .links
+            .get(&id)
+            .ok_or(ReferenceError::UnknownReference)?;
         let state = match self.resolve(link.parent, &link.path) {
             Err(error) => ReferenceState::Failed(error),
             Ok(stamp) => match (&link.snapshot, &link.last_reload_error) {
@@ -343,7 +346,10 @@ impl ReferenceStore {
         id: ReferenceId,
         cancel: &dyn Fn() -> bool,
     ) -> Result<ReferenceSnapshot, ReferenceError> {
-        let link = self.links.get(&id).ok_or(ReferenceError::UnknownReference)?;
+        let link = self
+            .links
+            .get(&id)
+            .ok_or(ReferenceError::UnknownReference)?;
         check_cancel(cancel)?;
         let before = self.resolve(link.parent, &link.path)?;
         if before.bytes > MAX_IMPORT_BYTES {
@@ -387,7 +393,10 @@ impl ReferenceStore {
             if ancestors.len() >= MAX_REFERENCE_DEPTH - 1 {
                 return Err(ReferenceError::TooDeep);
             }
-            let link = self.links.get(&id).ok_or(ReferenceError::UnknownReference)?;
+            let link = self
+                .links
+                .get(&id)
+                .ok_or(ReferenceError::UnknownReference)?;
             ancestors.push(link.path.as_path());
             cursor = link.parent;
         }
@@ -407,8 +416,7 @@ impl ReferenceStore {
                 Ok(canonical) => canonical,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     // A not-yet-saved host can still be the target of a cycle.
-                    if let (Some(parent), Some(name)) =
-                        (candidate.parent(), candidate.file_name())
+                    if let (Some(parent), Some(name)) = (candidate.parent(), candidate.file_name())
                         && let Ok(parent) = fs::canonicalize(parent)
                         && seen.contains(&parent.join(name))
                     {
@@ -428,7 +436,9 @@ impl ReferenceStore {
                     "通常のファイルではありません。".into(),
                 ));
             }
-            let modified = meta.modified().map_err(|error| io_error(&canonical, error))?;
+            let modified = meta
+                .modified()
+                .map_err(|error| io_error(&canonical, error))?;
             directory = canonical
                 .parent()
                 .ok_or(ReferenceError::InvalidPath)?
@@ -454,9 +464,9 @@ fn validate_link_path(path: &Path) -> Result<(), ReferenceError> {
     if path.as_os_str().is_empty()
         || path.file_name().is_none()
         || (!path.is_absolute()
-            && path.components().any(|part| {
-                matches!(part, Component::RootDir | Component::Prefix(_))
-            }))
+            && path
+                .components()
+                .any(|part| matches!(part, Component::RootDir | Component::Prefix(_))))
     {
         return Err(ReferenceError::InvalidPath);
     }

@@ -475,7 +475,6 @@ mod obj_legacy_faces {
     }
 }
 
-
 mod external_references {
     use nodes::external_references::{
         MAX_REFERENCE_DEPTH, ReferenceError, ReferenceGeometry, ReferenceId, ReferenceMode,
@@ -497,8 +496,8 @@ mod external_references {
         fn new() -> Self {
             loop {
                 let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-                let dir = std::env::temp_dir()
-                    .join(format!("nodes-xref-{}-{id}", std::process::id()));
+                let dir =
+                    std::env::temp_dir().join(format!("nodes-xref-{}-{id}", std::process::id()));
                 match fs::create_dir(&dir) {
                     Ok(()) => return Self(fs::canonicalize(dir).unwrap()),
                     Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -551,10 +550,7 @@ mod external_references {
         dir.write("parts/part.obj", TRIANGLE);
         let mut store = dir.store();
         let id = attach(&mut store, "parts/part.obj");
-        assert_eq!(
-            store.get(id).unwrap().path(),
-            Path::new("parts/part.obj")
-        );
+        assert_eq!(store.get(id).unwrap().path(), Path::new("parts/part.obj"));
         assert_eq!(store.poll(id).unwrap(), ReferenceState::Unloaded);
         store.reload(id, &|| false).unwrap();
         let before = last_good(&store, id);
@@ -575,7 +571,10 @@ mod external_references {
         assert!(mesh(&before).vertices.contains(&[1., 0., 0.]));
         assert_eq!(local.vertices[0], [5., 6., 7.]);
         assert_eq!(store.poll(id).unwrap(), ReferenceState::Current);
-        assert_eq!(fs::read(dir.path("parts/part.obj")).unwrap(), UPDATED.as_bytes());
+        assert_eq!(
+            fs::read(dir.path("parts/part.obj")).unwrap(),
+            UPDATED.as_bytes()
+        );
     }
 
     #[test]
@@ -612,7 +611,11 @@ mod external_references {
         dir.write("part.obj", UPDATED);
         store.reload(id, &|| false).unwrap();
         assert!(store.get(id).unwrap().last_reload_error().is_none());
-        assert!(mesh(&last_good(&store, id)).vertices.contains(&[123., 0., 0.]));
+        assert!(
+            mesh(&last_good(&store, id))
+                .vertices
+                .contains(&[123., 0., 0.])
+        );
     }
 
     #[test]
@@ -623,10 +626,7 @@ mod external_references {
         let id = attach(&mut store, "part.obj");
         store.reload(id, &|| false).unwrap();
         let before = last_good(&store, id);
-        assert_eq!(
-            store.reload(id, &|| true),
-            Err(ReferenceError::Cancelled)
-        );
+        assert_eq!(store.reload(id, &|| true), Err(ReferenceError::Cancelled));
         assert!(Arc::ptr_eq(&before, &last_good(&store, id)));
         assert!(store.get(id).unwrap().current().is_none());
 
@@ -646,7 +646,11 @@ mod external_references {
         );
         assert!(Arc::ptr_eq(&before, &last_good(&store, id)));
         store.reload(id, &|| false).unwrap();
-        assert!(mesh(&last_good(&store, id)).vertices.contains(&[123., 0., 0.]));
+        assert!(
+            mesh(&last_good(&store, id))
+                .vertices
+                .contains(&[123., 0., 0.])
+        );
     }
 
     #[test]
@@ -659,11 +663,7 @@ mod external_references {
         let mut store = dir.store();
         let parent = attach(&mut store, "a/parent.obj");
         let child = store
-            .attach(
-                Some(parent),
-                "child.obj".into(),
-                ReferenceMode::Mesh,
-            )
+            .attach(Some(parent), "child.obj".into(), ReferenceMode::Mesh)
             .unwrap();
         store.reload(child, &|| false).unwrap();
         let old_child = last_good(&store, child);
@@ -681,14 +681,15 @@ mod external_references {
         ));
         assert_eq!(store.detach(parent), Err(ReferenceError::HasChildren));
         store.relink(parent, "b/parent.obj".into()).unwrap();
-        assert_eq!(
-            store.get(child).unwrap().state(),
-            &ReferenceState::Changed
-        );
+        assert_eq!(store.get(child).unwrap().state(), &ReferenceState::Changed);
         assert!(Arc::ptr_eq(&old_child, &last_good(&store, child)));
         store.reload(child, &|| false).unwrap();
         assert_eq!(last_good(&store, child).source(), dir.path("b/child.obj"));
-        assert!(mesh(&last_good(&store, child)).vertices.contains(&[123., 0., 0.]));
+        assert!(
+            mesh(&last_good(&store, child))
+                .vertices
+                .contains(&[123., 0., 0.])
+        );
         store.detach(child).unwrap();
         store.detach(parent).unwrap();
         assert_eq!(store.iter().count(), 0);
@@ -717,7 +718,10 @@ mod external_references {
         );
         assert_eq!(store.get(relative).unwrap().path(), Path::new("part.obj"));
         store.reload(relative, &|| false).unwrap();
-        assert_eq!(last_good(&store, relative).source(), dir.path("new/part.obj"));
+        assert_eq!(
+            last_good(&store, relative).source(),
+            dir.path("new/part.obj")
+        );
     }
 
     #[cfg(unix)]
@@ -789,7 +793,10 @@ mod external_references {
     #[test]
     fn existing_step_import_produces_a_read_only_exact_snapshot() {
         let dir = Scratch::new();
-        dir.write("sheet.step", include_bytes!("fixtures/step/open-square.step"));
+        dir.write(
+            "sheet.step",
+            include_bytes!("fixtures/step/open-square.step"),
+        );
         let mut store = dir.store();
         let id = store
             .attach(None, "sheet.step".into(), ReferenceMode::ExactBrep)
