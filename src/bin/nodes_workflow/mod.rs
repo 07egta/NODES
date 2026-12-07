@@ -56,11 +56,7 @@ enum Metric {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Goal {
-    Range {
-        metric: Metric,
-        min: f64,
-        max: f64,
-    },
+    Range { metric: Metric, min: f64, max: f64 },
     ClosedMesh,
 }
 
@@ -122,11 +118,19 @@ fn short(message: &str) -> String {
 // Windows ADS/device aliases and both platforms' separators are rejected even
 // when running on Unix. Unicode ordinary filenames remain supported.
 fn name_ok(name: &str, extension: Option<&str>) -> bool {
-    let stem = name.split('.').next().unwrap_or("").trim_end().to_uppercase();
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_uppercase();
     let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
         || ["COM", "LPT"].iter().any(|prefix| {
             stem.strip_prefix(*prefix).is_some_and(|tail| {
-                matches!(tail, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+                matches!(
+                    tail,
+                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
             })
         });
     !name.is_empty()
@@ -135,7 +139,9 @@ fn name_ok(name: &str, extension: Option<&str>) -> bool {
         && !name.starts_with(' ')
         && !name.ends_with(['.', ' '])
         && !device
-        && !name.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+        && !name
+            .chars()
+            .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
         && extension.is_none_or(|ext| {
             Path::new(name)
                 .extension()
@@ -260,22 +266,34 @@ fn candidate(base: Option<&Project>, request: &Request) -> Result<Project, Strin
 
 fn output_trees(project: &Project, evaluation: &Evaluation) -> Result<Vec<Tree>, String> {
     let mut trees = Vec::new();
-    for node in project.graph.nodes.iter().filter(|n| n.kind == NodeKind::Output) {
+    for node in project
+        .graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Output)
+    {
         if node.off {
             return Err(format!("disabled Output {}", node.id));
         }
-        let tree = evaluation.outputs.get(&node.id)
+        let tree = evaluation
+            .outputs
+            .get(&node.id)
             .ok_or_else(|| format!("missing Output {}", node.id))?
             .as_ref()
             .map_err(Clone::clone)?;
-        if tree.item_count() == 0 || tree.branches.values().flatten().any(|value| {
-            match value {
+        if tree.item_count() == 0
+            || tree.branches.values().flatten().any(|value| match value {
                 Value::Mesh(mesh) => mesh.vertices.is_empty() || mesh.triangles.is_empty(),
-                Value::Brep(body) => body.preview().vertices.is_empty() || body.preview().triangles.is_empty(),
+                Value::Brep(body) => {
+                    body.preview().vertices.is_empty() || body.preview().triangles.is_empty()
+                }
                 _ => true,
-            }
-        }) {
-            return Err(format!("Output {} must contain nonempty mesh or B-rep data only", node.id));
+            })
+        {
+            return Err(format!(
+                "Output {} must contain nonempty mesh or B-rep data only",
+                node.id
+            ));
         }
         trees.push(tree.clone());
     }
@@ -304,14 +322,21 @@ fn metrics(trees: &[Tree]) -> Result<Metrics, String> {
     {
         return Err("invalid or incomplete geometry statistics".into());
     }
-    let has_brep = trees.iter().flat_map(|t| t.branches.values()).flatten()
+    let has_brep = trees
+        .iter()
+        .flat_map(|t| t.branches.values())
+        .flatten()
         .any(|value| matches!(value, Value::Brep(_)));
     Ok(Metrics {
         dimensions_mm,
         signed_volume_mm3: stats.signed_volume_mm3,
         triangles: stats.triangles,
         closed: stats.is_closed(),
-        basis: if has_brep { "brep_display_mesh_approximation" } else { "evaluated_mesh" },
+        basis: if has_brep {
+            "brep_display_mesh_approximation"
+        } else {
+            "evaluated_mesh"
+        },
     })
 }
 
@@ -337,9 +362,15 @@ struct Stage(PathBuf);
 
 impl Stage {
     fn new(root: &Path) -> Result<Self, String> {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos();
         for i in 0..32 {
-            let path = root.join(format!(".nodes-workflow-{}-{stamp}-{i}", std::process::id()));
+            let path = root.join(format!(
+                ".nodes-workflow-{}-{stamp}-{i}",
+                std::process::id()
+            ));
             #[cfg(unix)]
             let builder = {
                 use std::os::unix::fs::DirBuilderExt;
@@ -365,16 +396,32 @@ impl Drop for Stage {
     }
 }
 
-fn export_file(format: Format, path: &Path, trees: &[Tree], stop: &dyn Fn() -> bool) -> Result<Json, String> {
-    let values: Vec<_> = trees.iter().flat_map(|t| t.branches.values()).flatten().collect();
+fn export_file(
+    format: Format,
+    path: &Path,
+    trees: &[Tree],
+    stop: &dyn Fn() -> bool,
+) -> Result<Json, String> {
+    let values: Vec<_> = trees
+        .iter()
+        .flat_map(|t| t.branches.values())
+        .flatten()
+        .collect();
     if matches!(format, Format::Step) {
-        let bodies = values.iter().map(|value| match value {
-            Value::Brep(body) => Ok(body.as_ref()),
-            _ => Err("STEP requires only native B-rep Output values; no automatic mesh conversion"),
-        }).collect::<Result<Vec<_>, _>>()?;
+        let bodies = values
+            .iter()
+            .map(|value| match value {
+                Value::Brep(body) => Ok(body.as_ref()),
+                _ => Err(
+                    "STEP requires only native B-rep Output values; no automatic mesh conversion",
+                ),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let step = nodes::kernel_bridge::step_export(&bodies, stop)?;
         persistence::save_bytes_atomic(path, step.as_bytes())?;
-        return Ok(json!({"format": "step_ap242", "geometry": "native_brep", "body_count": bodies.len()}));
+        return Ok(
+            json!({"format": "step_ap242", "geometry": "native_brep", "body_count": bodies.len()}),
+        );
     }
     if values.iter().any(|value| !matches!(value, Value::Mesh(_))) {
         return Err("mesh export requires explicit Mesh Output values".into());
@@ -382,8 +429,10 @@ fn export_file(format: Format, path: &Path, trees: &[Tree], stop: &dyn Fn() -> b
     match format {
         Format::Stl => {
             let stats = persistence::export_stl(path, trees)?;
-            Ok(json!({"format": "binary_stl", "geometry": "mesh_f32", "triangles": stats.triangles,
-                "topologically_closed": stats.is_closed()}))
+            Ok(
+                json!({"format": "binary_stl", "geometry": "mesh_f32", "triangles": stats.triangles,
+                "topologically_closed": stats.is_closed()}),
+            )
         }
         Format::Obj => {
             let stats = persistence::export_obj(path, trees)?;
@@ -446,7 +495,10 @@ fn save_results(
         return Err("reloaded project did not reproduce the accepted Output values".into());
     }
     drop(fresh);
-    let mut files = vec![(&plan.save, json!({"file": plan.save, "format": "morph", "bytes": size, "reload_verified": true, "output_re_evaluated": true}))];
+    let mut files = vec![(
+        &plan.save,
+        json!({"file": plan.save, "format": "morph", "bytes": size, "reload_verified": true, "output_re_evaluated": true}),
+    )];
     for export in &plan.exports {
         if stop() {
             return Err("workflow stopped before export".into());
@@ -484,7 +536,10 @@ fn save_results(
 }
 
 fn evaluation_weight(evaluation: &Evaluation) -> usize {
-    evaluation.outputs.values().filter_map(|r| r.as_ref().ok())
+    evaluation
+        .outputs
+        .values()
+        .filter_map(|r| r.as_ref().ok())
         .fold(0usize, |sum, tree| sum.saturating_add(tree.weight()))
 }
 
@@ -523,12 +578,23 @@ fn run(args: &[OsString], report: &mut Report) -> Result<&'static str, String> {
         report.message = reason.into();
         return Ok("stopped");
     }
-    let base = plan.source.as_ref().map(|name| graph_api::load_safe(&root.join(name))).transpose()?;
-    if base.as_ref().is_some_and(|p| p.graph.nodes.len() > MAX_NODES) {
+    let base = plan
+        .source
+        .as_ref()
+        .map(|name| graph_api::load_safe(&root.join(name)))
+        .transpose()?;
+    if base
+        .as_ref()
+        .is_some_and(|p| p.graph.nodes.len() > MAX_NODES)
+    {
         return Err("source exceeds workflow node limit".into());
     }
     let mut invalid = false;
-    let count = if dry_run { plan.candidates.len() } else { plan.limits.iterations };
+    let count = if dry_run {
+        plan.candidates.len()
+    } else {
+        plan.limits.iterations
+    };
     for (index, request) in plan.candidates.iter().take(count).enumerate() {
         if let Some(reason) = stop_reason() {
             report.message = reason.into();
@@ -538,7 +604,9 @@ fn run(args: &[OsString], report: &mut Report) -> Result<&'static str, String> {
             Ok(project) => project,
             Err(message) => {
                 invalid = true;
-                report.attempts.push(json!({"index": index, "status": "invalid_plan", "message": short(&message)}));
+                report.attempts.push(
+                    json!({"index": index, "status": "invalid_plan", "message": short(&message)}),
+                );
                 continue;
             }
         };
@@ -554,20 +622,28 @@ fn run(args: &[OsString], report: &mut Report) -> Result<&'static str, String> {
             }
         };
         if stop() || evaluation.cancelled {
-            report.attempts.push(json!({"index": index, "status": "stopped"}));
+            report
+                .attempts
+                .push(json!({"index": index, "status": "stopped"}));
             report.message = stop_reason().unwrap_or("evaluation_cancelled").into();
             return Ok("stopped");
         }
         let weight = evaluation_weight(&evaluation);
         if weight > plan.limits.max_weight {
-            report.attempts.push(json!({"index": index, "status": "weight_limit", "weight": weight}));
+            report
+                .attempts
+                .push(json!({"index": index, "status": "weight_limit", "weight": weight}));
             continue;
         }
-        let Some(diagnostic) = diagnostics::diagnose_cancellable(&project.graph, &evaluation, stop) else {
+        let Some(diagnostic) = diagnostics::diagnose_cancellable(&project.graph, &evaluation, stop)
+        else {
             report.message = stop_reason().unwrap_or("diagnostic_cancelled").into();
             return Ok("stopped");
         };
-        if !diagnostic.summary.complete || diagnostic.summary.failed_count != 0 || diagnostic.graph_error.is_some() {
+        if !diagnostic.summary.complete
+            || diagnostic.summary.failed_count != 0
+            || diagnostic.graph_error.is_some()
+        {
             let roots: Vec<_> = diagnostic.root_failures.iter().take(16).map(|failure| {
                 let inputs: Vec<_> = project.graph.node(failure.node.id).into_iter().flat_map(|node| {
                     node.kind.spec().inputs.iter().filter_map(move |input| {
@@ -580,15 +656,16 @@ fn run(args: &[OsString], report: &mut Report) -> Result<&'static str, String> {
                 json!({"node_id": failure.node.id.to_string(), "message": short(&failure.message),
                     "repairable_numeric_inputs": inputs})
             }).collect();
-            report.attempts.push(json!({"index": index, "status": "evaluation_failed",
+            report
+                .attempts
+                .push(json!({"index": index, "status": "evaluation_failed",
                 "summary": diagnostic.summary, "graph_error": diagnostic.graph_error,
                 "root_failures": roots, "roots_truncated": diagnostic.root_failures.len() > 16,
                 "causality": diagnostic.causality}));
             continue;
         }
-        let measured = output_trees(&project, &evaluation).and_then(|trees| {
-            metrics(&trees).map(|stats| (trees, stats))
-        });
+        let measured = output_trees(&project, &evaluation)
+            .and_then(|trees| metrics(&trees).map(|stats| (trees, stats)));
         let (trees, stats) = match measured {
             Ok(pair) => pair,
             Err(message) => {
@@ -596,22 +673,38 @@ fn run(args: &[OsString], report: &mut Report) -> Result<&'static str, String> {
                 continue;
             }
         };
-        let goals: Vec<_> = plan.goals.iter().map(|goal| json!({"goal": goal, "met": assess(goal, &stats)})).collect();
+        let goals: Vec<_> = plan
+            .goals
+            .iter()
+            .map(|goal| json!({"goal": goal, "met": assess(goal, &stats)}))
+            .collect();
         let achieved = plan.goals.iter().all(|goal| assess(goal, &stats));
-        report.attempts.push(json!({"index": index, "status": if achieved { "goals_met" } else { "goals_unmet" },
-            "weight": weight, "metrics": stats, "goals": goals, "manufacturing_verified": false}));
+        report.attempts.push(
+            json!({"index": index, "status": if achieved { "goals_met" } else { "goals_unmet" },
+            "weight": weight, "metrics": stats, "goals": goals, "manufacturing_verified": false}),
+        );
         if achieved {
             // Keep only the accepted output trees while reloading and exporting.
             drop(evaluation);
             if let Err(message) = save_results(&root, &plan, &project, &trees, &stop, report) {
                 report.message = short(&message);
-                return Ok(if !report.artifacts.is_empty() { "partial" } else if stop() { "stopped" } else { "save_failed" });
+                return Ok(if !report.artifacts.is_empty() {
+                    "partial"
+                } else if stop() {
+                    "stopped"
+                } else {
+                    "save_failed"
+                });
             }
             return Ok("achieved");
         }
     }
     Ok(if dry_run {
-        if invalid { "preflight_failed" } else { "validated" }
+        if invalid {
+            "preflight_failed"
+        } else {
+            "validated"
+        }
     } else if let Some(reason) = stop_reason() {
         report.message = reason.into();
         "stopped"
@@ -620,7 +713,8 @@ fn run(args: &[OsString], report: &mut Report) -> Result<&'static str, String> {
             "iteration_limit"
         } else {
             "candidates_exhausted"
-        }.into();
+        }
+        .into();
         "not_achieved"
     })
 }
@@ -647,7 +741,13 @@ pub(super) fn entry(args: &[OsString]) -> ExitCode {
     if serde_json::to_writer(&mut stdout, &result).is_err() || writeln!(stdout).is_err() {
         return ExitCode::FAILURE;
     }
-    if ok { ExitCode::SUCCESS } else if report.status == "usage" { ExitCode::from(2) } else { ExitCode::FAILURE }
+    if ok {
+        ExitCode::SUCCESS
+    } else if report.status == "usage" {
+        ExitCode::from(2)
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 #[cfg(test)]
@@ -656,8 +756,18 @@ mod tests {
 
     #[test]
     fn portable_filename_rules() {
-        for name in ["../x.morph", "x/y.morph", "x\\y.morph", "C:x.morph",
-            "a.morph:stream", "NUL.morph", "COM¹.morph", "x.morph.", "x.morph ", ".hidden.morph"] {
+        for name in [
+            "../x.morph",
+            "x/y.morph",
+            "x\\y.morph",
+            "C:x.morph",
+            "a.morph:stream",
+            "NUL.morph",
+            "COM¹.morph",
+            "x.morph.",
+            "x.morph ",
+            ".hidden.morph",
+        ] {
             assert!(!name_ok(name, Some("morph")), "{name}");
         }
         assert!(name_ok("花器 01.morph", Some("morph")));

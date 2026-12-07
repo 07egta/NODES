@@ -15,9 +15,15 @@ struct Workspace(PathBuf);
 
 impl Workspace {
     fn new() -> Self {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("nodes-ai-workflow-{}-{stamp}-{seq}", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "nodes-ai-workflow-{}-{stamp}-{seq}",
+            std::process::id()
+        ));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -28,17 +34,25 @@ impl Workspace {
 
     fn invoke(&self, extra: &[&str]) -> (bool, Value) {
         let out = Command::new(env!("CARGO_BIN_EXE_nodes-cli"))
-            .arg("workflow").arg(&self.0).arg("plan.json").args(extra).output().unwrap();
-        let json: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|error| {
-            panic!("{error}: {}", String::from_utf8_lossy(&out.stderr))
-        });
+            .arg("workflow")
+            .arg(&self.0)
+            .arg("plan.json")
+            .args(extra)
+            .output()
+            .unwrap();
+        let json: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&out.stderr)));
         assert_eq!(json["ok"], out.status.success());
         (out.status.success(), json["result"].clone())
     }
 
     fn clean(&self) {
         assert!(!fs::read_dir(&self.0).unwrap().any(|entry| {
-            entry.unwrap().file_name().to_string_lossy().starts_with(".nodes-workflow-")
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".nodes-workflow-")
         }));
     }
 }
@@ -52,8 +66,15 @@ impl Drop for Workspace {
 fn native_evaluate(path: &Path) {
     for command in ["validate", "evaluate"] {
         let out = Command::new(env!("CARGO_BIN_EXE_nodes-cli"))
-            .arg(command).arg(path).output().unwrap();
-        assert!(out.status.success(), "{command}: {}", String::from_utf8_lossy(&out.stdout));
+            .arg(command)
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
     }
 }
 
@@ -71,7 +92,9 @@ fn stl_oracle(path: &Path) -> (usize, [f64; 3], f64) {
         for (i, point) in points.iter_mut().enumerate() {
             for (j, coord) in point.iter_mut().enumerate() {
                 let offset = 12 + 12 * i + 4 * j;
-                *coord = f64::from(f32::from_le_bytes(face[offset..offset + 4].try_into().unwrap()));
+                *coord = f64::from(f32::from_le_bytes(
+                    face[offset..offset + 4].try_into().unwrap(),
+                ));
                 assert!(coord.is_finite());
                 lo[j] = lo[j].min(*coord);
                 hi[j] = hi[j].max(*coord);
@@ -80,7 +103,8 @@ fn stl_oracle(path: &Path) -> (usize, [f64; 3], f64) {
         let [a, b, c] = points;
         volume += (a[0] * (b[1] * c[2] - b[2] * c[1])
             + a[1] * (b[2] * c[0] - b[0] * c[2])
-            + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0;
+            + a[2] * (b[0] * c[1] - b[1] * c[0]))
+            / 6.0;
     }
     (count, std::array::from_fn(|i| hi[i] - lo[i]), volume)
 }
@@ -97,7 +121,10 @@ fn vase_mock_agent_repairs_evaluation_then_meets_constraints() {
     assert!(ok, "{result}");
     assert_eq!(result["status"], "achieved");
     assert_eq!(result["attempts"][0]["status"], "evaluation_failed");
-    assert_eq!(result["attempts"][0]["root_failures"][0]["repairable_numeric_inputs"][1]["key"], "b");
+    assert_eq!(
+        result["attempts"][0]["root_failures"][0]["repairable_numeric_inputs"][1]["key"],
+        "b"
+    );
     assert_eq!(result["attempts"][1]["status"], "goals_unmet");
     assert_eq!(result["attempts"][2]["status"], "goals_met");
     assert_eq!(result["artifacts"][0]["output_re_evaluated"], true);
@@ -125,9 +152,16 @@ fn part_optimizes_then_exports_mesh_formats_without_replacing_any_file() {
     assert!((volume - 2400.0).abs() < 1e-8);
     let bytes = fs::read(ws.0.join("part.3mf")).unwrap();
     assert!(bytes.starts_with(b"PK\x03\x04"));
-    assert!(bytes.windows(b"unit=\"millimeter\"".len()).any(|w| w == b"unit=\"millimeter\""));
+    assert!(
+        bytes
+            .windows(b"unit=\"millimeter\"".len())
+            .any(|w| w == b"unit=\"millimeter\"")
+    );
     let obj = fs::read_to_string(ws.0.join("part.obj")).unwrap();
-    assert_eq!(obj.lines().filter(|line| line.starts_with("f ")).count(), 12);
+    assert_eq!(
+        obj.lines().filter(|line| line.starts_with("f ")).count(),
+        12
+    );
     native_evaluate(&ws.0.join("part.morph"));
     let before = fs::read(ws.0.join("part.morph")).unwrap();
     assert!(!ws.invoke(&[]).0);
@@ -141,7 +175,10 @@ fn native_step_round_trip_uses_existing_codec() {
     ws.plan(STEP);
     let (ok, result) = ws.invoke(&[]);
     assert!(ok, "{result}");
-    assert_eq!(result["attempts"][0]["metrics"]["basis"], "brep_display_mesh_approximation");
+    assert_eq!(
+        result["attempts"][0]["metrics"]["basis"],
+        "brep_display_mesh_approximation"
+    );
     let text = fs::read_to_string(ws.0.join("native.step")).unwrap();
     assert!(text.starts_with("ISO-10303-21;"));
     let imported = nodes::kernel_bridge::step_import(&text, &|| false).unwrap();
@@ -163,7 +200,8 @@ fn existing_source_is_immutable_and_a_new_candidate_is_reloaded() {
     plan["save"] = json!("resized.morph");
     plan["exports"] = json!([]);
     plan["goals"] = json!([{"kind":"range","metric":"width_mm","min":24.999,"max":25.001}]);
-    plan["candidates"] = json!([{"api_version":1,"edits":[{"op":"set","node":"0","input":"width","value":25}]}]);
+    plan["candidates"] =
+        json!([{"api_version":1,"edits":[{"op":"set","node":"0","input":"width","value":25}]}]);
     ws.plan(&plan.to_string());
     let (ok, result) = ws.invoke(&[]);
     assert!(ok, "{result}");
@@ -176,7 +214,12 @@ fn existing_source_is_immutable_and_a_new_candidate_is_reloaded() {
 fn rejected_paths_overwrite_and_staging_failure_do_not_publish() {
     let ws = Workspace::new();
     let mut plan: Value = serde_json::from_str(PART).unwrap();
-    for invalid in ["../outside.morph", "C:\\outside.morph", "NUL.morph", "part.morph:stream"] {
+    for invalid in [
+        "../outside.morph",
+        "C:\\outside.morph",
+        "NUL.morph",
+        "part.morph:stream",
+    ] {
         plan["save"] = json!(invalid);
         ws.plan(&plan.to_string());
         assert!(!ws.invoke(&[]).0, "{invalid}");
@@ -185,7 +228,10 @@ fn rejected_paths_overwrite_and_staging_failure_do_not_publish() {
     fs::write(ws.0.join("part.3mf"), b"existing user data").unwrap();
     ws.plan(&plan.to_string());
     assert!(!ws.invoke(&[]).0);
-    assert_eq!(fs::read(ws.0.join("part.3mf")).unwrap(), b"existing user data");
+    assert_eq!(
+        fs::read(ws.0.join("part.3mf")).unwrap(),
+        b"existing user data"
+    );
     assert!(!ws.0.join("part.morph").exists());
     fs::remove_file(ws.0.join("part.3mf")).unwrap();
     plan["limits"]["max_output_bytes"] = json!(1);
