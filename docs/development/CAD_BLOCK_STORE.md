@@ -5,7 +5,7 @@ Related: #1056 (shared definitions and instances), #1062 (scene object integrati
 ## API contract
 
 - `nodes::blocks::BlockStore`: one store per scene. Stable typed session IDs; names trimmed and Unicode-lowercase unique (not full Unicode normalization).
-- `define`, `replace_members`, `rename`, `insert_instance`, `set_transform`, `retarget`, `usage`, `remove_instance`, `remove_definition`.
+- `define`, `define_from_tree` (explicit deterministic graph-output snapshot), `replace_members`, `rename`, `insert_instance`, `set_transform`, `retarget`, `usage`, `remove_instance`, `remove_definition`.
 - Members can be point, curve, mesh, exact surface, solid, B-rep or cage values, or nested block references. Numeric/G-code values are not CAD objects. Shape validity beyond finite point coordinates is the existing shape producer's responsibility. A definition is an explicit snapshot of a value, not a hidden live graph connection.
 - Each instance stores only an ID and a finite affine matrix. Geometry is not duplicated; existing Arc-backed values are shared. Replacing a definition changes all placements on subsequent resolution. Previous exploded descriptors remain independent snapshots.
 - Coordinates are definition-local. Compose parent * child, with the rightmost transform applied first. Base points may be represented through local member offsets. Reflections and nonuniform scales are retained, not approximated; singular finite matrices can be represented but exact materializers may refuse them.
@@ -28,7 +28,7 @@ let flat = blocks.explode(placement, 100, &|| false)?;
 
 ## Verification and remaining integration
 
-Nine focused unit tests cover noncommuting transforms, updates, local edits, missing references, atomic cycle rejection, nested usage, 10,000 mesh placements with Arc identity and reference-count assertions, exact NURBS preservation, cancellation, depth/expansion limits and name/value validation.
+Eleven focused unit tests cover noncommuting transforms, updates, local edits, missing references, atomic cycle rejection, nested usage, 10,000 mesh placements with Arc identity and reference-count assertions, exact NURBS and B-rep preservation, graph-output snapshot order, cancellation, depth/expansion limits and name/value validation.
 
 Run `cargo fmt --check`, `cargo check --workspace --all-targets`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --lib blocks::tests`, and the repository CI. No measured memory/RSS or speed comparison with Rhino is claimed. The local editing environment lacks Rust tooling and direct Git checkout; authored tests are not yet verified.
 
