@@ -8,6 +8,9 @@ use std::{sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
 pub const MAX_GRID_SAMPLES: usize = 64 * 1024 * 1024;
 const MAX_AXIS: usize = 1024;
 const PREVIEW_STRIDE: usize = 256;
+// f64 output + packed GPU readback, excluding driver and caller storage.
+const HOST_BYTES_PER_SAMPLE: usize = 24;
+const HOST_FIXED_BYTES: usize = 96;
 // Keep WGSL length(), products and quotients in a conservative normal range.
 // Other valid f64 inputs use the CPU path; do not silently clamp them.
 const GPU_MAX_MAGNITUDE: f64 = 1e15;
@@ -83,7 +86,9 @@ fn combine(kind: Blend, a: f64, b: f64, k: f64) -> f64 {
 }
 
 fn tpms(kind: Tpms, p: [f64; 3], cell: f64) -> f64 {
-    let [x, y, z] = p.map(|v| (std::f64::consts::TAU / cell) * v);
+    // Reduce periodic coordinates before scaling: TAU / cell can overflow
+    // even when the phase of a finite input is well defined.
+    let [x, y, z] = p.map(|v| std::f64::consts::TAU * ((v % cell) / cell));
     let ((sx, cx), (sy, cy), (sz, cz)) = (x.sin_cos(), y.sin_cos(), z.sin_cos());
     match kind {
         Tpms::Gyroid => (sx * cy + sy * cz + sz * cx) / 1.5,
@@ -235,6 +240,43 @@ pub struct Grid {
     pub dims: [usize; 3],
 }
 impl Grid {
+    /// Choose independent axis counts from a maximum model-unit pitch.
+    /// Includes both bounds (up to f64 coordinate rounding). Never silently
+    /// coarsens a request to fit the sample/axis limits.
+    pub fn from_bounds(lo: [f64; 3], hi: [f64; 3], max_pitch: f64) -> Result<Self, Failure> {
+        if !finite(&lo) || !finite(&hi) || !positive(max_pitch) {
+            return Err(Failure::InvalidInput);
+        }
+        let mut dims = [0; 3];
+        let mut step = [0.; 3];
+        for i in 0..3 {
+            let span = hi[i] - lo[i];
+            if !positive(span) {
+                return Err(Failure::InvalidInput);
+            }
+            let intervals = (span / max_pitch).ceil().max(1.);
+            if intervals >= MAX_AXIS as f64 {
+                return Err(Failure::ResourceLimit);
+            }
+            dims[i] = intervals as usize + 1;
+            step[i] = span / intervals;
+            if step[i] > max_pitch {
+                return Err(Failure::ResourceLimit);
+            }
+        }
+        let grid = Self { origin: lo, step, dims };
+        grid.sample_count()?;
+        Ok(grid)
+    }
+
+    fn boundary(self, index: usize) -> bool {
+        let [nx, ny, nz] = self.dims;
+        let x = index % nx;
+        let y = (index / nx) % ny;
+        let z = index / (nx * ny);
+        x == 0 || x + 1 == nx || y == 0 || y + 1 == ny || z == 0 || z + 1 == nz
+    }
+
     pub fn sample_count(self) -> Result<usize, Failure> {
         if !finite(&self.origin) || !self.step.into_iter().all(positive)
             || self.dims.iter().any(|&n| n == 0) {
@@ -323,6 +365,8 @@ pub struct GridReport {
     pub completed_upload_bytes: u64,
     pub completed_download_bytes: u64,
     pub logical_gpu_bytes: u64,
+    /// Logical host tile payload, excluding caller output and driver staging.
+    pub logical_host_tile_bound: usize,
 }
 
 impl GpuEngine {
@@ -356,7 +400,8 @@ fn verify_tile(grid: Grid, field: Field, start: usize, candidate: &[Packed],
         report.checked_samples += 1;
         report.max_checked_abs_error = Some(report.max_checked_abs_error.map_or(error, |old| old.max(error)));
         let bound = options.tolerance.absolute + options.tolerance.relative * expected.abs();
-        if !bound.is_finite() || error > bound || (actual < 0.) != (expected < 0.) {
+        if !bound.is_finite() || error > bound || (actual < 0.) != (expected < 0.)
+            || (actual == 0.) != (expected == 0.) {
             accepted = false;
         }
     }
@@ -384,6 +429,7 @@ pub fn sample_grid(
     let tile = options.tile_samples.min(gpu.as_ref().map_or(MAX_COUNT, |g| g.capacity));
     let mut report = GridReport {
         samples: total,
+        logical_host_tile_bound: HOST_FIXED_BYTES + tile.min(total) * HOST_BYTES_PER_SAMPLE,
         logical_gpu_bytes: gpu.as_ref().map_or(0, |g| g.logical_buffer_bytes()),
         ..GridReport::default()
     };
@@ -453,6 +499,68 @@ pub fn sample_grid(
         emit(start, &values)?;
     }
     check_cancel(cancel)?;
+    Ok(report)
+}
+
+/// Stream with a caller-supplied logical scratch budget. This cap covers the
+/// f64 tile and packed GPU result, not caller-owned output or driver staging.
+/// Lower the tile size rather than changing the requested grid resolution.
+pub fn sample_grid_bounded(
+    grid: Grid,
+    field: Field,
+    mut options: GridOptions,
+    host_scratch_bytes: usize,
+    gpu: Option<&mut GpuEngine>,
+    cancel: &AtomicBool,
+    emit: impl FnMut(usize, &[f64]) -> Result<(), Failure>,
+) -> Result<GridReport, Failure> {
+    check_cancel(cancel)?;
+    if options.tile_samples == 0 || options.tile_samples > MAX_COUNT {
+        return Err(Failure::InvalidInput);
+    }
+    let slots = host_scratch_bytes.saturating_sub(HOST_FIXED_BYTES) / HOST_BYTES_PER_SAMPLE;
+    if slots == 0 {
+        return Err(Failure::ResourceLimit);
+    }
+    options.tile_samples = options.tile_samples.min(slots);
+    sample_grid(grid, field, options, gpu, cancel, emit)
+}
+
+/// Preflight a grid intended for closed zero-isosurface extraction. Every
+/// boundary sample must be strictly positive and at least one interior sample
+/// must be negative. This is necessary, not sufficient, for a closed manifold
+/// mesh. It does not certify missed features between samples or mesh quality.
+/// Preview-only GPU values are rejected. As with sample_grid, discard all
+/// emitted data on any error (including a late boundary/empty-field failure).
+pub fn sample_closed_grid(
+    grid: Grid,
+    field: Field,
+    options: GridOptions,
+    host_scratch_bytes: usize,
+    gpu: Option<&mut GpuEngine>,
+    cancel: &AtomicBool,
+    mut emit: impl FnMut(usize, &[f64]) -> Result<(), Failure>,
+) -> Result<GridReport, Failure> {
+    if options.validation != Validation::Full || grid.dims.iter().any(|&n| n < 3) {
+        return Err(Failure::InvalidInput);
+    }
+    let mut inside = false;
+    let report = sample_grid_bounded(grid, field, options, host_scratch_bytes, gpu, cancel,
+        |start, values| {
+            for (i, &value) in values.iter().enumerate() {
+                if i % 256 == 0 {
+                    check_cancel(cancel)?;
+                }
+                if grid.boundary(start + i) && value <= 0. {
+                    return Err(Failure::InvalidOutput);
+                }
+                inside |= value < 0.;
+            }
+            emit(start, values)
+        })?;
+    if !inside {
+        return Err(Failure::InvalidOutput);
+    }
     Ok(report)
 }
 
@@ -571,6 +679,53 @@ mod tests {
         let mut bad = candidate;
         bad[256][0] += 1.;
         assert!(!verify_tile(g, sphere(), 0, &bad, options, &mut GridReport::default(), &cancel).unwrap());
+    }
+
+    #[test]
+    fn aspect_aware_grid_budget_and_boundary_preflight() {
+        let grid = Grid::from_bounds([-2., -2., -2.], [2., 2., 2.], 0.5).unwrap();
+        assert_eq!(grid.dims, [9; 3]);
+        let thin = Grid::from_bounds([0.; 3], [4., 2., 1.], 0.5).unwrap();
+        assert_eq!(thin.dims, [9, 5, 3]);
+        assert!(matches!(Grid::from_bounds([0.; 3], [4.; 3], 1e-6),
+            Err(Failure::ResourceLimit)));
+        let cancel = AtomicBool::new(false);
+        let budget = HOST_FIXED_BYTES + 7 * HOST_BYTES_PER_SAMPLE;
+        let mut output = Vec::new();
+        let report = sample_closed_grid(grid, sphere(), GridOptions::default(), budget,
+            None, &cancel, |start, values| {
+                assert_eq!(start, output.len());
+                assert!(values.len() <= 7);
+                output.extend_from_slice(values);
+                Ok(())
+            }).unwrap();
+        assert_eq!(output.len(), 729);
+        assert_eq!(output[364], -1.);
+        assert_eq!(report.cpu_tiles, 729_usize.div_ceil(7));
+        assert!(report.logical_host_tile_bound <= budget);
+        let clipped = Grid::from_bounds([-0.5; 3], [0.5; 3], 0.25).unwrap();
+        let empty = Field::Primitive { kind: Primitive::Sphere, center: [10.; 3], size: 1. };
+        for (g, field) in [(clipped, sphere()), (grid, empty)] {
+            assert!(matches!(sample_closed_grid(g, field, GridOptions::default(),
+                budget, None, &cancel, |_, _| Ok(())), Err(Failure::InvalidOutput)));
+        }
+        assert!(matches!(sample_grid_bounded(grid, sphere(), GridOptions::default(),
+            HOST_FIXED_BYTES, None, &cancel, |_, _| Ok(())), Err(Failure::ResourceLimit)));
+        assert!(matches!(sample_closed_grid(grid, sphere(), GridOptions {
+            validation: Validation::Preview, ..Default::default()
+        }, budget, None, &cancel, |_, _| Ok(())), Err(Failure::InvalidInput)));
+    }
+
+    #[test]
+    fn zero_boundary_is_not_interchangeable_with_positive_and_periodic_phase_is_finite() {
+        let g = Grid { origin: [1., 0., 0.], step: [1.; 3], dims: [1; 3] };
+        assert!(!verify_tile(g, sphere(), 0, &[[1e-8, 0., 0., 0.]],
+            GridOptions::default(), &mut GridReport::default(),
+            &AtomicBool::new(false)).unwrap());
+        // TAU / cell would overflow although the point is an exact quarter period.
+        let field = Field::TpmsLevel { kind: Tpms::Gyroid, cell: 1e-310 };
+        let actual = field.evaluate([2.5e-311, 0., 0.]).unwrap();
+        assert!((actual - 2. / 3.).abs() < 1e-12);
     }
 
     #[test]

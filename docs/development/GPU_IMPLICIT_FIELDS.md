@@ -88,3 +88,7 @@ The Rust/Naga tests and actual device measurements have **not been run**.
 Do not merge until compilation, CPU tests and physical Intel Arc/DX12 or
 Vulkan testing have been completed; publish observed measurements rather than
 assuming a speedup from theoretical transfer savings.
+
+## Bounded grid and extraction preflight
+
+`Grid::from_bounds` selects per-axis counts from an explicit maximum pitch, preserving anisotropic bounds without silently reducing resolution. It rejects unrepresentable grids and limit violations. `sample_grid_bounded` reduces the streaming tile size (not the resolution) to a logical host budget of 96 + 24 bytes per sample, excluding caller/driver storage. `sample_closed_grid` requires full validation, positive outer samples, and at least one negative interior sample; discard all output on failure. This is a necessary sampled boundary test, not a watertightness or manifold certificate. Actual extraction via the existing CPU mesher and mesh audit remain integration work. Periodic CPU phase reduction precedes scaling for tiny cells; full validation distinguishes exact zero from positive values as well as negative classification. The new tests include anisotropic bounds, budget and empty/clipped field rejection, exact-zero classification and tiny periodic cells.
