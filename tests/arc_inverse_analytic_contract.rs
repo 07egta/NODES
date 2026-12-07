@@ -132,7 +132,9 @@ fn nonuniform_rational_arc_inverse_matches_angle_and_native_clock() {
             1.
         );
         let mut previous = 0.;
-        for f in [0.001, 0.02, 0.125, 0.25, 0.49, 0.5, 0.51, 0.75, 0.9, 0.999] {
+        for f in [
+            0.001, 0.02, 0.125, 0.25, 0.49, 0.5, 0.51, 0.75, 0.9, 0.999,
+        ] {
             // Distances come from the independent formula, not table.total().
             let s = exact_length * f;
             let t = table.parameter(&curve, s, &|| false).unwrap();
