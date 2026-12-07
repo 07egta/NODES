@@ -25,6 +25,15 @@ struct Measurement {
     kind: Kind,
     points: [V3; 3],
     value: f64,
+    approximate: bool,
+}
+
+#[derive(Default)]
+struct Capture {
+    points: [V3; 3],
+    count: usize,
+    generation: Option<u64>,
+    approximate: bool,
 }
 
 #[derive(Default)]
@@ -33,6 +42,8 @@ pub(super) struct PrecisionMeasure {
     inputs: [String; 3],
     result: Option<Measurement>,
     error: Option<&'static str>,
+    capture: Option<Capture>,
+    allow_approximate: bool,
 }
 
 fn parse_point(input: &str) -> Result<V3, &'static str> {
@@ -82,6 +93,7 @@ fn measure(kind: Kind, points: [V3; 3]) -> Result<Measurement, &'static str> {
         kind,
         points,
         value,
+        approximate: false,
     })
 }
 
@@ -94,18 +106,118 @@ fn label(value: f64, kind: Kind) -> String {
     }
 }
 
+fn detailed_label(value: f64, kind: Kind) -> String {
+    let unit = kind.unit();
+    if value != 0.0 && !(0.001..1.0e9).contains(&value) {
+        format!("{value:e} {unit}")
+    } else {
+        format!("{value} {unit}")
+    }
+}
+
+impl Measurement {
+    fn text(self, detailed: bool) -> String {
+        let value = if detailed {
+            detailed_label(self.value, self.kind)
+        } else {
+            label(self.value, self.kind)
+        };
+        if self.approximate {
+            format!("近似 {value}")
+        } else {
+            value
+        }
+    }
+}
+
 impl PrecisionMeasure {
     pub(super) fn clear(&mut self) {
         self.result = None;
         self.error = None;
+        self.capture = None;
+    }
+
+    pub(super) fn capturing(&self) -> bool {
+        self.capture.is_some()
+    }
+
+    fn begin_capture(&mut self) {
+        self.clear();
+        self.capture = Some(Capture::default());
+    }
+
+    fn required(&self) -> usize {
+        if self.kind == Kind::Angle { 3 } else { 2 }
+    }
+
+    pub(super) fn validate_capture(&mut self, generation: u64, fresh: bool) {
+        if self.capture.as_ref().is_some_and(|capture| {
+            !fresh || capture.generation.is_some_and(|saved| saved != generation)
+        }) {
+            self.capture = None;
+            self.error = Some("表示形状またはフォーカスが変化したため計測を中止しました");
+        }
+    }
+
+    pub(super) fn capture_hit(&mut self, point: Option<(V3, bool)>, generation: u64) {
+        let needed = self.required();
+        self.validate_capture(generation, true);
+        let Some(capture) = &mut self.capture else {
+            return;
+        };
+        let Some((point, approximate)) = point.filter(|(p, _)| valid(*p)) else {
+            self.error = Some("有効な3Dスナップ候補がありません");
+            return;
+        };
+        if approximate && !self.allow_approximate {
+            self.error = Some("近似候補です。近似点を許可するか厳密な候補を選んでください");
+            return;
+        }
+        capture.generation = Some(generation);
+        capture.points[capture.count] = point;
+        capture.count += 1;
+        capture.approximate |= approximate;
+        self.error = None;
+        if capture.count == needed {
+            let Some(capture) = self.capture.take() else {
+                return;
+            };
+            match measure(self.kind, capture.points) {
+                Ok(mut result) => {
+                    result.approximate = capture.approximate;
+                    self.result = Some(result);
+                }
+                Err(error) => self.error = Some(error),
+            }
+        }
     }
 
     pub(super) fn controls(&mut self, ui: &mut egui::Ui) {
+        let previous_kind = self.kind;
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.kind, Kind::Distance, "距離");
             ui.selectable_value(&mut self.kind, Kind::Angle, "角度");
             ui.selectable_value(&mut self.kind, Kind::Radius, "半径");
         });
+        if self.kind != previous_kind && self.capturing() {
+            self.clear();
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("3D上の点を計測").clicked() {
+                self.begin_capture();
+            }
+            if self.capturing() && ui.button("点の選択を中止").clicked() {
+                self.clear();
+            }
+            ui.checkbox(&mut self.allow_approximate, "近似点を許可");
+        });
+        if let Some(capture) = &self.capture {
+            ui.label(format!(
+                "3D候補をONにし、点をクリック ({}/{})。Ctrlで一時解除、Escで中止。",
+                capture.count,
+                self.required()
+            ));
+        }
         let names: &[&str] = match self.kind {
             Kind::Distance => &["始点", "終点"],
             Kind::Angle => &["頂点", "点A", "点B"],
@@ -137,8 +249,8 @@ impl PrecisionMeasure {
         });
         if let Some(result) = self.result {
             ui.label(format!(
-                "計測結果（確定時の座標）: {}",
-                label(result.value, result.kind)
+                "計測結果（確定時の座標・詳細値）: {}",
+                result.text(true)
             ));
         }
         if let Some(error) = self.error {
@@ -180,7 +292,7 @@ impl PrecisionMeasure {
         painter.text(
             rect.center_top() + egui::vec2(0.0, 12.0),
             Align2::CENTER_TOP,
-            label(result.value, result.kind),
+            result.text(false),
             FontId::proportional(13.0),
             color,
         );
@@ -218,6 +330,50 @@ mod tests {
         assert!(measure(Kind::Angle, [[0.0; 3]; 3]).is_err());
         assert!(measure(Kind::Radius, [[0.0; 3]; 3]).is_err());
         assert_eq!(measure(Kind::Distance, [[0.0; 3]; 3]).unwrap().value, 0.0);
+    }
+
+    #[test]
+    fn click_capture_uses_candidate_positions_and_distinguishes_approximation() {
+        let mut m = PrecisionMeasure::default();
+        m.begin_capture();
+        m.capture_hit(Some(([0.; 3], false)), 7);
+        m.capture_hit(Some(([3., 4., 12.], true)), 7);
+        assert!(m.capturing());
+        assert!(m.result.is_none());
+        m.allow_approximate = true;
+        m.capture_hit(Some(([3., 4., 12.], true)), 7);
+        let result = m.result.unwrap();
+        assert_eq!(result.value, 13.0);
+        assert!(result.approximate);
+        assert!(result.text(true).starts_with("近似 "));
+        assert!(!m.capturing());
+    }
+
+    #[test]
+    fn capture_rejects_missing_candidates_and_geometry_revision_changes() {
+        let mut m = PrecisionMeasure::default();
+        m.begin_capture();
+        m.capture_hit(None, 1);
+        assert_eq!(m.capture.as_ref().unwrap().count, 0);
+        m.capture_hit(Some(([0.; 3], false)), 1);
+        m.capture_hit(Some(([3., 4., 12.], false)), 2);
+        assert!(!m.capturing());
+        assert!(m.result.is_none());
+        m.begin_capture();
+        m.validate_capture(2, false);
+        assert!(!m.capturing());
+        assert!(m.result.is_none());
+    }
+
+    #[test]
+    fn detailed_values_roundtrip_without_rounding_nonzero_results_to_zero() {
+        for value in [1e-200, 0.123456789, 13.0, 1e14 + 0.25] {
+            let text = detailed_label(value, Kind::Distance);
+            assert_eq!(
+                text.strip_suffix(" mm").unwrap().parse::<f64>().unwrap(),
+                value
+            );
+        }
     }
 
     #[test]
