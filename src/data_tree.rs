@@ -1099,7 +1099,7 @@ mod reparameterize_tests {
     }
 
     #[test]
-    fn reparameterize_refreshes_preview_when_the_old_clock_skips_the_curve_interior() {
+    fn reparameterize_refreshes_a_stale_preview_for_a_coarse_native_clock() {
         let lo = 2_f64.powi(52);
         let hi = lo + 1.;
         let basis = NurbsCurve::new(
@@ -1110,8 +1110,11 @@ mod reparameterize_tests {
         )
         .unwrap();
         let geometry = CurveGeometry::nurbs(basis);
-        let old_points = geometry.preview(4, &|| false).unwrap();
-        assert!(old_points.iter().all(|p| p[1] == 0.));
+        let center = [10., 10., 0.];
+        assert!(geometry.preview(4, &|| false).unwrap().contains(&center));
+        // Files saved before the unit chart could cache only the endpoints,
+        // even though the stored exact curve bends between them.
+        let old_points = vec![[0., 0., 0.], [20., 0., 0.]];
         let source = Tree::single(Value::Curve(Arc::new(Curve {
             points: old_points.clone(),
             closed: false,
@@ -1121,7 +1124,6 @@ mod reparameterize_tests {
         let Value::Curve(c) = &out.branches[&vec![0]][0] else {
             panic!("expected remapped curve");
         };
-        let center = [10., 10., 0.];
         assert_eq!(c.geometry.as_ref().unwrap().point(0.5).unwrap(), center);
         assert!(c.points.contains(&center));
         let Value::Curve(original) = &source.branches[&vec![0]][0] else {
