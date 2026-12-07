@@ -1,7 +1,9 @@
 //! Regression tests for the opt-in planar contour containment node.
 use nodes::curve_geometry::{CurveGeometry, NurbsCurve};
+use nodes::engine::Evaluator;
 use nodes::gh_curve_surface::run_item;
-use nodes::model::{Curve, NodeKind, Value};
+use nodes::model::{Curve, Graph, NodeKind, Value};
+use nodes::persistence::{Project, decode_project};
 use std::sync::Arc;
 
 fn poly(points: Vec<[f64; 3]>) -> Value {
@@ -155,4 +157,67 @@ fn rejects_unreliable_geometry_invalid_modes_and_cancellation() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn saved_graph_without_new_port_params_keeps_xy_behavior() {
+    let mut graph = Graph::default();
+    let mut combined = None;
+    for [x, y, z] in square() {
+        let id = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let params = &mut graph.node_mut(id).unwrap().params;
+        params.insert("x".into(), x);
+        params.insert("y".into(), y);
+        params.insert("z".into(), z);
+        combined = Some(if let Some(previous) = combined {
+            let merge = graph.add(NodeKind::MergeTree, [0., 0.]).unwrap();
+            graph.connect(previous, merge, "a").unwrap();
+            graph.connect(id, merge, "b").unwrap();
+            merge
+        } else {
+            id
+        });
+    }
+    let curve = graph.add(NodeKind::CurvePolyline, [0., 0.]).unwrap();
+    graph
+        .node_mut(curve)
+        .unwrap()
+        .params
+        .insert("closed".into(), 1.);
+    graph.connect(combined.unwrap(), curve, "points").unwrap();
+    let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+    let params = &mut graph.node_mut(point).unwrap().params;
+    params.insert("x".into(), 5.);
+    params.insert("y".into(), 5.);
+    params.insert("z".into(), 25.);
+
+    let legacy = graph.add(NodeKind::PointInCurve, [0., 0.]).unwrap();
+    let strict = graph.add(NodeKind::PointInCurve, [0., 0.]).unwrap();
+    for id in [legacy, strict] {
+        graph.connect(curve, id, "curve").unwrap();
+        graph.connect(point, id, "point").unwrap();
+    }
+    let params = &mut graph.node_mut(legacy).unwrap().params;
+    params.remove("plane_mode");
+    params.remove("tolerance");
+    graph
+        .node_mut(strict)
+        .unwrap()
+        .params
+        .insert("plane_mode".into(), 1.);
+
+    let saved = serde_json::to_vec(&Project::new("PointInCurve defaults", graph)).unwrap();
+    let restored = decode_project(&saved).unwrap();
+    let result = Evaluator::default().evaluate(&restored.graph, &|| false);
+    for (id, expected) in [(legacy, 2.), (strict, 0.)] {
+        let values: Vec<_> = result.outputs[&id]
+            .as_ref()
+            .unwrap()
+            .branches
+            .values()
+            .flatten()
+            .collect();
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[0].number().unwrap(), expected);
+    }
 }
