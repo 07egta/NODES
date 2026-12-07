@@ -894,6 +894,23 @@ pub fn save_hover_labels(on: bool) -> Result<(), String> {
     })
 }
 
+/// The view cube is opt-in; missing or unknown settings keep the old layout.
+pub fn load_view_cube(settings: &SettingsSnapshot) -> bool {
+    matches!(settings.get("viewport_view_cube").as_deref(), Some("on"))
+}
+
+fn view_cube_setting(shown: bool) -> &'static str {
+    if shown {
+        "viewport_view_cube=on"
+    } else {
+        "viewport_view_cube=off"
+    }
+}
+
+pub fn save_view_cube(shown: bool) -> Result<(), String> {
+    save_setting_line(view_cube_setting(shown))
+}
+
 pub fn load_ui_scale(settings: &SettingsSnapshot) -> f32 {
     settings
         .get("ui_scale")
@@ -1169,6 +1186,20 @@ mod tests {
         assert_eq!(find_in_graph(&graph, "境界"), vec![reroute]);
         assert_eq!(find_in_graph(&graph, "中継"), vec![reroute]);
         assert!(find_in_graph(&graph, "存在しない語ゼロ").is_empty());
+    }
+
+    #[test]
+    fn view_cube_preference_preserves_unrelated_settings_and_old_defaults() {
+        let old = "theme=dark\nunknown=a=b\n";
+        assert!(!load_view_cube(&SettingsSnapshot::from_text(old)));
+        assert!(!load_view_cube(&SettingsSnapshot::from_text(
+            "viewport_view_cube=invalid\n"
+        )));
+        let on = replace_settings(old, &[view_cube_setting(true)]).unwrap();
+        assert!(load_view_cube(&SettingsSnapshot::from_text(&on)));
+        let off = replace_settings(&on, &[view_cube_setting(false)]).unwrap();
+        assert!(!load_view_cube(&SettingsSnapshot::from_text(&off)));
+        assert_eq!(off, "theme=dark\nunknown=a=b\nviewport_view_cube=off\n");
     }
 
     #[test]

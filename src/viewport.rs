@@ -1129,6 +1129,16 @@ impl Viewport {
         self.ensure_scene(&[]);
     }
 
+    /// Set the application-wide display preference on a fresh viewport.
+    pub fn with_view_cube(mut self, shown: bool) -> Self {
+        self.show_orientation_cube = shown;
+        self
+    }
+
+    pub fn view_cube_enabled(&self) -> bool {
+        self.show_orientation_cube
+    }
+
     pub fn set_view(&mut self, view: &str) {
         self.auto_rotate = false;
         match view {
