@@ -150,16 +150,17 @@ fn rational_curve_retains_exact_geometry_and_native_domain() {
     let geometry = output.geometry.as_ref().unwrap();
     assert!(geometry.as_nurbs().is_some());
     assert_eq!(geometry.domain(), [2., 6.]);
-    // At the midpoint of the knot interval, weights 1:3 give 1/4 A + 3/4 B.
-    near(geometry.point(2.).unwrap(), [-7., 11., 5.]);
-    near(geometry.point(4.).unwrap(), [-3.25, 14., 12.5]);
-    near(geometry.point(6.).unwrap(), [-2., 15., 15.]);
+    // CurveGeometry::point takes normalized t, despite the native domain [2, 6].
+    // At t=0.5, native u=4 and weights 1:3 give 1/4 A + 3/4 B.
+    near(geometry.point(0.).unwrap(), [-7., 11., 5.]);
+    near(geometry.point(0.5).unwrap(), [-3.25, 14., 12.5]);
+    near(geometry.point(1.).unwrap(), [-2., 15., 15.]);
     let Value::Curve(restored) = orient(mapped, TARGET, SOURCE).unwrap() else {
         panic!("expected a curve");
     };
     let geometry = restored.geometry.as_ref().unwrap();
     assert_eq!(geometry.domain(), [2., 6.]);
-    near(geometry.point(4.).unwrap(), [11.5, -11.75, 33.]);
+    near(geometry.point(0.5).unwrap(), [11.5, -11.75, 33.]);
 }
 
 #[test]
