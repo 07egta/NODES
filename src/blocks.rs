@@ -5,7 +5,7 @@
 //! exact local geometry with composed transforms, not tessellated or baked copies.
 //! The document/scene adapter owns object IDs, persistence, undo and rendering.
 
-use crate::model::Value;
+use crate::model::{Tree, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -321,10 +321,10 @@ impl BlockStore {
             }
             for member in self.require_definition(current)?.members() {
                 check_cancel(cancel)?;
-                if let BlockMember::Instance { definition, .. } = member {
-                    if seen.insert(*definition) {
-                        pending.push(*definition);
-                    }
+                if let BlockMember::Instance { definition, .. } = member
+                    && seen.insert(*definition)
+                {
+                    pending.push(*definition);
                 }
             }
         }
@@ -345,13 +345,42 @@ impl BlockStore {
             return Err(BlockError::Capacity("definitions"));
         }
         let id = DefinitionId(self.next_definition);
-        let next = self.next_definition.checked_add(1).ok_or(BlockError::Capacity("definition IDs"))?;
+        let next = self
+            .next_definition
+            .checked_add(1)
+            .ok_or(BlockError::Capacity("definition IDs"))?;
         self.validate_members(id, &members, 0, cancel)?;
         self.total_members += members.len();
-        self.definitions.insert(id, BlockDefinition { name: name.trim().to_owned(), members });
+        self.definitions.insert(
+            id,
+            BlockDefinition {
+                name: name.trim().to_owned(),
+                members,
+            },
+        );
         self.names.insert(key, id);
         self.next_definition = next;
         Ok(id)
+    }
+
+    /// Explicitly snapshot graph output in deterministic branch/item order.
+    /// Paths are not object IDs and are intentionally not stored. Arc-backed
+    /// geometry is shared with the source; no live graph reference is retained.
+    pub fn define_from_tree(
+        &mut self,
+        name: &str,
+        tree: &Tree,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<DefinitionId> {
+        let mut members = Vec::new();
+        for value in tree.branches.values().flatten() {
+            check_cancel(cancel)?;
+            if members.len() >= MAX_DEFINITION_MEMBERS {
+                return Err(BlockError::Capacity("members"));
+            }
+            members.push(BlockMember::geometry(value.clone()));
+        }
+        self.define(name, members, cancel)
     }
 
     /// Every existing placement sees the new members via the same definition ID.
@@ -364,7 +393,10 @@ impl BlockStore {
     ) -> Result<()> {
         let old_len = self.require_definition(id)?.members.len();
         self.validate_members(id, &members, old_len, cancel)?;
-        let definition = self.definitions.get_mut(&id).ok_or(BlockError::MissingDefinition(id))?;
+        let definition = self
+            .definitions
+            .get_mut(&id)
+            .ok_or(BlockError::MissingDefinition(id))?;
         self.total_members = self.total_members - old_len + members.len();
         definition.members = members;
         Ok(())
@@ -376,7 +408,10 @@ impl BlockStore {
         if self.names.get(&key).is_some_and(|&other| other != id) {
             return Err(BlockError::DuplicateName);
         }
-        let definition = self.definitions.get_mut(&id).ok_or(BlockError::MissingDefinition(id))?;
+        let definition = self
+            .definitions
+            .get_mut(&id)
+            .ok_or(BlockError::MissingDefinition(id))?;
         definition.name = name.trim().to_owned();
         self.names.remove(&old_key);
         self.names.insert(key, id);
@@ -393,25 +428,42 @@ impl BlockStore {
             return Err(BlockError::Capacity("instances"));
         }
         let id = InstanceId(self.next_instance);
-        let next = self.next_instance.checked_add(1).ok_or(BlockError::Capacity("instance IDs"))?;
-        self.instances.insert(id, BlockInstance { definition, transform });
+        let next = self
+            .next_instance
+            .checked_add(1)
+            .ok_or(BlockError::Capacity("instance IDs"))?;
+        self.instances.insert(
+            id,
+            BlockInstance {
+                definition,
+                transform,
+            },
+        );
         self.next_instance = next;
         Ok(id)
     }
 
     pub fn set_transform(&mut self, id: InstanceId, transform: BlockTransform) -> Result<()> {
-        self.instances.get_mut(&id).ok_or(BlockError::MissingInstance(id))?.transform = transform;
+        self.instances
+            .get_mut(&id)
+            .ok_or(BlockError::MissingInstance(id))?
+            .transform = transform;
         Ok(())
     }
 
     pub fn retarget(&mut self, id: InstanceId, definition: DefinitionId) -> Result<()> {
         self.require_definition(definition)?;
-        self.instances.get_mut(&id).ok_or(BlockError::MissingInstance(id))?.definition = definition;
+        self.instances
+            .get_mut(&id)
+            .ok_or(BlockError::MissingInstance(id))?
+            .definition = definition;
         Ok(())
     }
 
     pub fn remove_instance(&mut self, id: InstanceId) -> Result<BlockInstance> {
-        self.instances.remove(&id).ok_or(BlockError::MissingInstance(id))
+        self.instances
+            .remove(&id)
+            .ok_or(BlockError::MissingInstance(id))
     }
 
     /// Build the reverse dependency index once per query. No expansion of
@@ -427,7 +479,10 @@ impl BlockStore {
                 if let BlockMember::Instance { definition, .. } = member {
                     parents.entry(*definition).or_default().insert(owner);
                     if *definition == id {
-                        result.nested_uses.push(NestedUse { parent: owner, member_index });
+                        result.nested_uses.push(NestedUse {
+                            parent: owner,
+                            member_index,
+                        });
                     }
                 }
             }
@@ -466,7 +521,10 @@ impl BlockStore {
         }
         let key = name_key(self.require_definition(id)?.name())?;
         check_cancel(cancel)?;
-        let old = self.definitions.remove(&id).ok_or(BlockError::MissingDefinition(id))?;
+        let old = self
+            .definitions
+            .remove(&id)
+            .ok_or(BlockError::MissingDefinition(id))?;
         self.names.remove(&key);
         self.total_members -= old.members.len();
         Ok(())
@@ -475,7 +533,11 @@ impl BlockStore {
     /// One-level explosion: child blocks stay as references, while every
     /// returned member's transform is now in the instance's parent/world space.
     /// The input is unchanged so a scene can commit the replacement atomically.
-    pub fn explode_one(&self, id: InstanceId, cancel: &dyn Fn() -> bool) -> Result<Vec<BlockMember>> {
+    pub fn explode_one(
+        &self,
+        id: InstanceId,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Vec<BlockMember>> {
         let instance = self.require_instance(id)?;
         let definition = self.require_definition(instance.definition)?;
         let mut result = Vec::with_capacity(definition.members.len());
@@ -486,7 +548,10 @@ impl BlockStore {
                     value: value.clone(),
                     transform: instance.transform.compose(*transform)?,
                 },
-                BlockMember::Instance { definition, transform } => BlockMember::Instance {
+                BlockMember::Instance {
+                    definition,
+                    transform,
+                } => BlockMember::Instance {
                     definition: *definition,
                     transform: instance.transform.compose(*transform)?,
                 },
@@ -529,9 +594,15 @@ impl BlockStore {
                         return Err(BlockError::ExpansionLimit);
                     }
                     let transform = parent.compose(*transform)?;
-                    result.push(PlacedGeometry { value: value.clone(), transform });
+                    result.push(PlacedGeometry {
+                        value: value.clone(),
+                        transform,
+                    });
                 }
-                BlockMember::Instance { definition, transform } => {
+                BlockMember::Instance {
+                    definition,
+                    transform,
+                } => {
                     let transform = parent.compose(*transform)?;
                     if stack.len() >= MAX_EXPANSION_DEPTH {
                         return Err(BlockError::ExpansionLimit);
