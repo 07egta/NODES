@@ -6,7 +6,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') { throw 'CI only' }
 $updater = Join-Path $PSScriptRoot 'windows-portable-update.ps1'
-$root = Join-Path $env:RUNNER_TEMP ('NODES update smoke ' + [Guid]::NewGuid().ToString('N'))
+$root = Join-Path $env:RUNNER_TEMP ('NODES update ' + [char]0x65e5 + [char]0x672c + ' ' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root | Out-Null
 New-Item -ItemType Directory -Path $Evidence | Out-Null
 $sentinel = Join-Path $root 'project.morph'
@@ -22,11 +22,11 @@ function Expect-Failure([scriptblock]$Call) {
 function Repack([string]$Destination, [bool]$Tamper, [bool]$Traversal) {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $input = [IO.Compression.ZipFile]::OpenRead($sourceZip)
+    $archiveIn = [IO.Compression.ZipFile]::OpenRead($sourceZip)
     try {
         $out = [IO.Compression.ZipFile]::Open($Destination, [IO.Compression.ZipArchiveMode]::Create)
         try {
-            foreach ($entry in $input.Entries) {
+            foreach ($entry in $archiveIn.Entries) {
                 $new = $out.CreateEntry($entry.FullName, [IO.Compression.CompressionLevel]::NoCompression)
                 $new.ExternalAttributes = $entry.ExternalAttributes
                 $write = $new.Open()
@@ -46,7 +46,7 @@ function Repack([string]$Destination, [bool]$Tamper, [bool]$Traversal) {
                 $bad.Open().Dispose()
             }
         } finally { $out.Dispose() }
-    } finally { $input.Dispose() }
+    } finally { $archiveIn.Dispose() }
 }
 $common = @{Channel='development'; TestRoot=$root}
 $first = & $updater @common -Action Install -Archive $sourceZip -ExpectedSource $Source -ExpectedSha256 $initialHash

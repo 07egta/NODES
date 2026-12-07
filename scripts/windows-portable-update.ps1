@@ -12,6 +12,7 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$Channel = $Channel.ToLowerInvariant()
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Windows only' }
 if ($SignerThumbprint -and $SignerThumbprint -notmatch '^[a-fA-F0-9]{40}$') { throw 'Invalid signer thumbprint' }
 if ($Channel -eq 'stable' -and -not $SignerThumbprint) { throw 'Stable requires independently trusted signer thumbprint' }
@@ -258,6 +259,7 @@ try {
         channel = $Channel; version = $m.version; source = $m.source; directory = $activePath
         gui = Join-Path $activePath 'NODES.exe'; cli = Join-Path $activePath 'nodes-cli.exe'
         agent = if ($m.agent_available) { Join-Path $activePath 'nodes-agent.exe' } else { $null }
+        pe_imports = $m.pe_imports
         interactive_gui_verified = $false
     }
 } finally { $lock.Dispose() }
