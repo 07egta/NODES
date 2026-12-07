@@ -183,7 +183,7 @@ fn normalized_axis_chart<'a>(
     n: usize,
     p: usize,
     t: f64,
-    buffer: &'a mut BasisBuffer,
+    buffer: &'a mut Option<BasisBuffer>,
 ) -> R<AxisChart<'a>> {
     // The clamped full linear and quadratic spans have Bernstein bases
     // in normalized coordinates. Do not round t through a distant native knot.
@@ -205,6 +205,7 @@ fn normalized_axis_chart<'a>(
     // coordinates can jump across a knot. In this same-sign range, subtracting
     // a from each knot is exact; divide the small offsets after recentering.
     if width <= a.abs() / 1_048_576. {
+        let buffer = buffer.insert([0.; MAX_CONTROL + MAX_DEGREE + 1]);
         let local = &mut buffer[..k.len()];
         for (dst, &src) in local.iter_mut().zip(k) {
             *dst = (src - a) / width;
@@ -679,7 +680,7 @@ impl NurbsSurface {
         } else {
             (self.nv, self.pv, &self.kv, self.nu, self.pu, &self.ku)
         };
-        let mut buffer = [0.; MAX_CONTROL + MAX_DEGREE + 1];
+        let mut buffer = None;
         let chart = normalized_axis_chart(fixed_knots, fixed_count, fixed_degree, t, &mut buffer)?;
         let (coefficients, _) = basis(chart.knots, fixed_count, fixed_degree, chart.t);
         let mut points = Vec::with_capacity(count);
@@ -740,8 +741,8 @@ impl NurbsSurface {
     pub fn derivatives2(&self, u: f64, v: f64, stop: &dyn Fn() -> bool) -> R<SurfaceJet2> {
         check_cancel(stop)?;
         let (u, v) = (uv(u)?, uv(v)?);
-        let mut ku = [0.; MAX_CONTROL + MAX_DEGREE + 1];
-        let mut kv = [0.; MAX_CONTROL + MAX_DEGREE + 1];
+        let mut ku = None;
+        let mut kv = None;
         let u = normalized_axis_chart(&self.ku, self.nu, self.pu, u, &mut ku)?;
         let v = normalized_axis_chart(&self.kv, self.nv, self.pv, v, &mut kv)?;
         require_second_order_continuity(u.knots, self.nu, self.pu, u.t)?;
@@ -817,8 +818,8 @@ impl NurbsSurface {
     }
     pub fn evaluate(&self, u: f64, v: f64) -> R<Sample> {
         let (u, v) = (uv(u)?, uv(v)?);
-        let mut ku = [0.; MAX_CONTROL + MAX_DEGREE + 1];
-        let mut kv = [0.; MAX_CONTROL + MAX_DEGREE + 1];
+        let mut ku = None;
+        let mut kv = None;
         self.evaluate_in_charts(
             normalized_axis_chart(&self.ku, self.nu, self.pu, u, &mut ku)?,
             normalized_axis_chart(&self.kv, self.nv, self.pv, v, &mut kv)?,
@@ -1006,6 +1007,24 @@ mod linear_uv_chart_tests {
             close(jet.duv, [0., 0., 6. * dr]);
             close(jet.dvv, [0.; 3]);
         }
+    }
+
+    #[test]
+    fn normalized_chart_only_prepares_scratch_when_recentering() {
+        let mut scratch = None;
+        let ordinary = [0., 0., 0.125, 1., 1.];
+        let chart = normalized_axis_chart(&ordinary, 3, 1, 0.375, &mut scratch).unwrap();
+        assert_eq!(chart.knots, &ordinary);
+        assert_eq!(chart.t, 0.375);
+        assert!(scratch.is_none());
+
+        let a = (1_u64 << 29) as f64;
+        let step = a.next_up() - a;
+        let narrow = [a, a, a + 8. * step, a + 64. * step, a + 64. * step];
+        let chart = normalized_axis_chart(&narrow, 3, 1, 0.375, &mut scratch).unwrap();
+        assert_eq!(chart.knots, &ordinary);
+        assert_eq!(chart.t, 0.375);
+        assert!(scratch.is_some());
     }
 
     #[test]
