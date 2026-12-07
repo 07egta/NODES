@@ -56,7 +56,11 @@ fn children(edge: Edge, old_count: usize, new_edges: &BTreeSet<Edge>) -> [Edge; 
     [(a, mid), (b, mid)]
 }
 
-fn split_all(edges: &BTreeSet<Edge>, old_count: usize, new_edges: &BTreeSet<Edge>) -> BTreeSet<Edge> {
+fn split_all(
+    edges: &BTreeSet<Edge>,
+    old_count: usize,
+    new_edges: &BTreeSet<Edge>,
+) -> BTreeSet<Edge> {
     edges
         .iter()
         .flat_map(|&edge| children(edge, old_count, new_edges))
