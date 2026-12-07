@@ -170,7 +170,8 @@
     "Pagination is not transactional; open PR list differed from search count 293 earlier.",
     "Only three most recent repository PR workflow pages requested; missing run is unknown, observed success is not candidate/required-job proof.",
     "Declared scopes and issue associations are advisory; actual diffs, mergeability, reviews and acceptance not inspected in this snapshot.",
-    "No merge authorization."
+    "No merge authorization.",
+    "Five selected overlapping or non-draft PRs have additional path/mergeability observations; not transactional with original snapshot. Other actual diffs remain unverified."
   ],
   "ci_pages_returned": [
     100,
@@ -5955,7 +5956,21 @@
       },
       "actual_files": "not_fetched",
       "merge_conflict": "unknown",
-      "acceptance": "not_verified"
+      "acceptance": "not_verified",
+      "detail_observation": {
+        "head": "0b5e17fbb95fe49288d11ad718962c912876f6b9",
+        "base_sha": "7873f09f3c090fc8085627d0319a31f32060191e",
+        "mergeable": true,
+        "mergeable_state": "unstable",
+        "merge_candidate": "27b05061668a7f0b7b30a795a39d3dddbe34fac1",
+        "changed_files": 3,
+        "filenames": [
+          "src/app.rs",
+          "src/viewport.rs",
+          "src/viewport/camera_navigation.rs"
+        ],
+        "notes": "File paths only, not patch or semantic review; rename origins unavailable."
+      }
     },
     {
       "number": 1018,
@@ -6262,7 +6277,21 @@
       },
       "actual_files": "not_fetched",
       "merge_conflict": "unknown",
-      "acceptance": "not_verified"
+      "acceptance": "not_verified",
+      "detail_observation": {
+        "head": "4acc3db3028175ca4f5fb39513b302ddf1657688",
+        "base_sha": "b6adb9e7688104acc1971ac87c617ca8b9fc0699",
+        "mergeable": true,
+        "mergeable_state": "unstable",
+        "merge_candidate": "84cb677b336c7b061afb48237de068817a894668",
+        "changed_files": 3,
+        "filenames": [
+          "docs/development/SURFACE_DEVELOPMENT.md",
+          "src/lib.rs",
+          "src/surface_development.rs"
+        ],
+        "notes": "File paths only, not patch or semantic review; rename origins unavailable."
+      }
     },
     {
       "number": 1070,
@@ -6300,7 +6329,23 @@
       },
       "actual_files": "not_fetched",
       "merge_conflict": "unknown",
-      "acceptance": "not_verified"
+      "acceptance": "not_verified",
+      "detail_observation": {
+        "head": "2a1a339cd448e40c5812f556d0e1a23b65c19b6a",
+        "base_sha": "b6adb9e7688104acc1971ac87c617ca8b9fc0699",
+        "mergeable": true,
+        "mergeable_state": "unstable",
+        "merge_candidate": "9b4c73049a3253ce0752f3791a7fc232aba26b35",
+        "changed_files": 5,
+        "filenames": [
+          "crates/sc-geom/src/fill_general.rs",
+          "crates/sc-geom/src/fill_general_tests.rs",
+          "crates/sc-kernel/src/fill.rs",
+          "src/kernel_ops.rs",
+          "tests/nurbs_kernel.rs"
+        ],
+        "notes": "File paths only, not patch or semantic review; rename origins unavailable."
+      }
     },
     {
       "number": 1071,
@@ -6372,7 +6417,22 @@
       },
       "actual_files": "not_fetched",
       "merge_conflict": "unknown",
-      "acceptance": "not_verified"
+      "acceptance": "not_verified",
+      "detail_observation": {
+        "head": "0487ec8540be87555c4f0666b74e318861da3189",
+        "base_sha": "b6adb9e7688104acc1971ac87c617ca8b9fc0699",
+        "mergeable": true,
+        "mergeable_state": "unstable",
+        "merge_candidate": "ff890530791f4e28bbadaa0ea47b1c5cd4725e76",
+        "changed_files": 4,
+        "filenames": [
+          "crates/sc-geom/src/fill_general.rs",
+          "crates/sc-geom/src/fill_general_quality.rs",
+          "crates/sc-geom/src/fill_general_tests.rs",
+          "docs/SOLIDCRAFT_CHANGES.md"
+        ],
+        "notes": "File paths only, not patch or semantic review; rename origins unavailable."
+      }
     },
     {
       "number": 1073,
@@ -6477,7 +6537,21 @@
       },
       "actual_files": "not_fetched",
       "merge_conflict": "unknown",
-      "acceptance": "not_verified"
+      "acceptance": "not_verified",
+      "detail_observation": {
+        "head": "8ca00f0c4942bf214b3164d132d7096494b1e25a",
+        "base_sha": "b6adb9e7688104acc1971ac87c617ca8b9fc0699",
+        "mergeable": true,
+        "mergeable_state": "unstable",
+        "merge_candidate": "2000c0c83d8ccff2a55068fd7b32b9ff5f280901",
+        "changed_files": 3,
+        "filenames": [
+          "src/lib.rs",
+          "src/surface_development_metrics.rs",
+          "tests/surface_development_metrics.rs"
+        ],
+        "notes": "File paths only, not patch or semantic review; rename origins unavailable."
+      }
     },
     {
       "number": 1076,
