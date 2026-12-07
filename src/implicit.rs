@@ -6,6 +6,8 @@ use crate::model::{DataType, InputSpec, Mesh, NodeKind as K, NodeSpec, Value, i,
 use crate::nodes_shape::{EMPTY_SCALAR_BOUNDARY, mesh_scalar_field};
 use std::f64::consts::TAU;
 
+pub mod shrink_wrap;
+
 pub const DEFAULT_FORMULA: &str = "sqrt(x*x+y*y+z*z)-w";
 const EXTENT: InputSpec = n("extent", "立方体の半幅 (mm)", 32., 0.1, 1000., 1.);
 const RES: InputSpec = i("resolution", "分解能", 24., 8., 64.);
