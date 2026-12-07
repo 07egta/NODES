@@ -161,7 +161,7 @@ static POINTARRAY: NodeSpec = NodeSpec {
 static ROTATE3D: NodeSpec = NodeSpec {
     label: "任意軸回転 3D",
     category: "変形",
-    description: "指定された中心点と軸ベクトルの周りを右手系で回転します。角度は度。ゼロ軸は不可。",
+    description: "指定された中心点と軸ベクトルの周りを右手系で回転します。角度は度。軸の長さには依存せず、ゼロ軸は不可。",
     keywords: "rotate 3d axis angle rodrigues 任意軸 回転",
     inputs: &[
         GEOMETRY,
@@ -1534,6 +1534,147 @@ mod tests {
         let p = point(&v[0]).unwrap();
         assert!(dist2(p, [2., 2., 0.]) < 1e-20);
     }
+    fn rotate_value(
+        source: Value,
+        center: [f64; 3],
+        axis: [f64; 3],
+        angle: f64,
+    ) -> Result<Value, String> {
+        let args = [
+            source,
+            Value::Point(center),
+            Value::Number(axis[0]),
+            Value::Number(axis[1]),
+            Value::Number(axis[2]),
+            Value::Number(angle),
+        ];
+        let refs: Vec<_> = args.iter().collect();
+        Ok(run_item(NodeKind::Rotate3d, &refs, &|| false)?.remove(0))
+    }
+
+    fn near_affine(actual: [f64; 3], expected: [f64; 3], tolerance: f64) {
+        for (a, b) in actual.into_iter().zip(expected) {
+            assert!((a - b).abs() <= tolerance, "{actual:?} != {expected:?}");
+        }
+    }
+
+    #[test]
+    fn rotate3d_axis_magnitude_is_irrelevant_even_at_float_limits() {
+        for scale in [f64::from_bits(1), 1e-300, 1e-15, 1., 1e300, f64::MAX] {
+            let result = rotate_value(
+                Value::Point([2., 0., 0.]),
+                [0.; 3],
+                [scale, scale, 0.],
+                180.,
+            )
+            .unwrap();
+            near_affine(point(&result).unwrap(), [0., 2., 0.], 1e-12);
+        }
+        let result = rotate_value(
+            Value::Point([1., 0., 0.]),
+            [0.; 3],
+            [0., 0., -2.],
+            90.,
+        )
+        .unwrap();
+        assert_eq!(result, Value::Point([0., -1., 0.]));
+    }
+
+    #[test]
+    fn rotate3d_preserves_full_turn_and_tiny_rotation_at_distant_center() {
+        let source = Value::Point([1e-8, 2e-8, 3.]);
+        let center = [1e9, 0., 0.];
+        for angle in [0., 360., -720., 360_000_000_000.] {
+            assert_eq!(
+                rotate_value(source.clone(), center, [0., 0., 1.], angle).unwrap(),
+                source
+            );
+        }
+        let result = rotate_value(source, center, [0., 0., 1.], 1e-9).unwrap();
+        let p = point(&result).unwrap();
+        assert!(p[0] > 0.99e-8, "lost source coordinate: {p:?}");
+        assert!((p[1] - (2e-8 - 1e9 * 1e-9_f64.to_radians())).abs() < 1e-12);
+        assert_eq!(p[2], 3.);
+    }
+
+    #[test]
+    fn rotate3d_refuses_invalid_axis_and_angle() {
+        for axis in [[0.; 3], [f64::NAN, 0., 0.], [f64::INFINITY, 0., 0.]] {
+            assert!(rotate_value(Value::Point([1., 2., 3.]), [0.; 3], axis, 90.).is_err());
+        }
+        assert!(
+            rotate_value(
+                Value::Point([1., 2., 3.]),
+                [0.; 3],
+                [0., 0., 1.],
+                f64::INFINITY,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn shear_preserves_small_residual_after_cancellation() {
+        let args = [
+            Value::Point([1e9, 0., 1e9]),
+            Value::Number(-1. - f64::EPSILON),
+            Value::Number(0.),
+        ];
+        let refs: Vec<_> = args.iter().collect();
+        let values = run_item(NodeKind::Shear, &refs, &|| false).unwrap();
+        assert_eq!(
+            values,
+            vec![Value::Point([-1e9 * f64::EPSILON, 0., 1e9])]
+        );
+    }
+
+    #[test]
+    fn rotate3d_and_shear_preserve_rational_curve_and_round_trip() {
+        use crate::curve_geometry::{CurveGeometry, NurbsCurve};
+
+        let basis = NurbsCurve::new(
+            2,
+            vec![[1., 2., 3.], [4., 5., 7.], [8., 3., 6.]],
+            vec![1., 0.5, 2.],
+            vec![0., 0., 0., 1., 1., 1.],
+        )
+        .unwrap();
+        let geometry = CurveGeometry::nurbs_on_interval(basis, [0.2, 0.8]).unwrap();
+        let original = Value::Curve(Arc::new(Curve {
+            points: geometry.preview(8, &|| false).unwrap(),
+            closed: false,
+            geometry: Some(geometry.clone()),
+        }));
+        let center = [2., -3., 1.];
+        let axis = [2., -1., 3.];
+        let rotated = rotate_value(original, center, axis, 47.).unwrap();
+        let shear = |source, x, y| {
+            let args = [source, Value::Number(x), Value::Number(y)];
+            let refs: Vec<_> = args.iter().collect();
+            run_item(NodeKind::Shear, &refs, &|| false).unwrap().remove(0)
+        };
+        let sheared = shear(rotated, 0.25, -0.5);
+        let back = rotate_value(shear(sheared, -0.25, 0.5), center, axis, -47.).unwrap();
+        let Value::Curve(back) = back else {
+            panic!("expected exact curve");
+        };
+        let restored = back.geometry.as_ref().unwrap();
+        assert!(!back.closed);
+        assert_eq!(geometry.domain(), restored.domain());
+        let (a, b) = (geometry.as_nurbs().unwrap(), restored.as_nurbs().unwrap());
+        assert_eq!(a.degree(), b.degree());
+        assert_eq!(a.knots(), b.knots());
+        assert_eq!(a.weights(), b.weights());
+        for i in 0..=32 {
+            let t = f64::from(i) / 32.;
+            near_affine(
+                restored.point(t).unwrap(),
+                geometry.point(t).unwrap(),
+                1e-10,
+            );
+        }
+    }
+
     #[test]
     fn wrapping_preserves_closed_flag_and_subdivides() {
         let src = curve(
