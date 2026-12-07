@@ -112,3 +112,27 @@ The new module deliberately does not modify their evaluator implementations.
 - Native production graph and grouped kernel integration are still separate:
   #1117 and #1119 remain unmerged, hidden dependency projection and real
   canonical graph adaptation must be verified before closing #1043.
+
+### Actual authored reference (native path)
+
+The native test-only adapter now indexes incoming wires and node references
+once. The additional actual fixture mirrors #1165's 2000 Point + 8000 Add
+topology, demanding primary Point, X/Z and Add endpoints (14,000 results).
+Independent scalar and full Tree assertions cover every endpoint, cold/warm
+and one X edit, with 1 and 4 worker caps. Expected native kernel invocations
+are 10000/0/3, and computed port counts 14000/0/5; unlike the legacy reference,
+no transient XYZ nodes are scheduled. The adapter uses existing Point/Add
+kernels; only those pure kernels opt into parallel dispatch. It is a tagged
+test adapter, not canonical production integration.
+
+The native test reports time for two plan snapshots separately from evaluation;
+the legacy test includes lowering in its time, so do not compare those timings
+as equivalent end-to-end measurements. Process HWM includes fixture and test
+harness allocations. Run individually in release mode for meaningful results:
+
+```sh
+cargo test --release --locked --lib engine::port_eval::tests::ten_thousand_authored_nodes_native_point_add_reference -- --nocapture --test-threads=1
+```
+
+A final-checkpoint cancellation test compares the old keys, revisions and
+values after cancellation, including retained non-demanded sibling ports.

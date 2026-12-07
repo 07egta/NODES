@@ -1,8 +1,8 @@
 use super::*;
 use crate::model::{Graph, Node, NodeKind, Value};
 use crate::multi_port::{
-    DISPATCH_A_PORT, DISPATCH_B_PORT, PRIMARY_PORT, PortEvaluator, PortProject, X_PORT, Y_PORT,
-    Z_PORT, declared_outputs,
+    DISPATCH_A_PORT, DISPATCH_B_PORT, PRIMARY_PORT, PortEvaluator, PortProject, Wire, X_PORT,
+    Y_PORT, Z_PORT, declared_outputs,
 };
 use crate::persistence::Project;
 use std::sync::Mutex;
@@ -127,10 +127,7 @@ fn fixture_plan() -> Plan {
         ),
         (1, node([(0, spec(vec![binding(a)]))])),
         (2, node([(0, spec(vec![binding(b)]))])),
-        (
-            3,
-            node([(0, spec(vec![binding(b), binding(a)]))]),
-        ),
+        (3, node([(0, spec(vec![binding(b), binding(a)]))])),
     ])
 }
 
@@ -244,6 +241,55 @@ fn cancellation_is_latched_and_never_commits_partial_cache() {
 }
 
 #[test]
+fn cancellation_at_final_cache_checkpoint_preserves_previous_revisions() {
+    let mut plan = fixture_plan();
+    let kernel = FixtureKernel::default();
+    let roots = [1, 2, 3].map(PortRef::primary);
+    let mut reference = NativePortEvaluator::default();
+    let mut cancelled = NativePortEvaluator::default();
+    for eval in [&mut reference, &mut cancelled] {
+        eval.set_max_threads(1);
+        eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    }
+    let old_cache = cancelled.cache.clone();
+    let old_revision = cancelled.revision;
+    plan.get_mut(&0).unwrap().revision += 1;
+    kernel.bits.store(5_f64.to_bits(), Ordering::Relaxed);
+
+    // Count polls in the identical serial run, then cancel on its last
+    // checkpoint. Other ports are retained from the old demand set.
+    let polls = AtomicUsize::new(0);
+    reference
+        .evaluate(&plan, &roots[..1], &kernel, &|| {
+            polls.fetch_add(1, Ordering::Relaxed);
+            false
+        })
+        .unwrap();
+    let last = polls.swap(0, Ordering::Relaxed);
+    assert!(last > 0);
+    let stopped = cancelled
+        .evaluate(&plan, &roots[..1], &kernel, &|| {
+            polls.fetch_add(1, Ordering::Relaxed) + 1 == last
+        })
+        .unwrap();
+    assert!(stopped.cancelled);
+    assert!(stopped.outputs.is_empty());
+    assert_eq!(cancelled.revision, old_revision);
+    assert_eq!(cancelled.cache.len(), old_cache.len());
+    for (endpoint, before) in &old_cache {
+        let after = &cancelled.cache[endpoint];
+        assert_eq!(before.key, after.key);
+        assert_eq!(before.revision, after.revision);
+        assert!(same_value(&before.value, &after.value));
+    }
+    let recovered = cancelled
+        .evaluate(&plan, &roots[..1], &kernel, &|| false)
+        .unwrap();
+    assert_eq!(recovered.computed_nodes, 2);
+    assert_eq!(scalar(&recovered, roots[0]), 5.);
+}
+
+#[test]
 fn transient_error_retries_only_affected_endpoints_without_revision_change() {
     let mut plan = fixture_plan();
     let kernel = FixtureKernel::default();
@@ -313,12 +359,33 @@ fn rejects_invalid_endpoint_type_and_demanded_cycle() {
 /// The generic evaluator above is ready for the #1042 adapter, not a
 /// replacement for the application/cluster/remote/safe evaluation entrypoints.
 struct LegacyAdapter<'a> {
-    project: &'a PortProject,
+    nodes: BTreeMap<NodeId, &'a Node>,
     calls: Mutex<BTreeMap<NodeId, usize>>,
+}
+
+impl<'a> LegacyAdapter<'a> {
+    fn new(project: &'a PortProject) -> Self {
+        Self {
+            nodes: project
+                .project
+                .graph
+                .nodes
+                .iter()
+                .map(|node| (node.id, node))
+                .collect(),
+            calls: Mutex::default(),
+        }
+    }
 }
 
 fn legacy_plan(project: &PortProject, revisions: &BTreeMap<NodeId, u64>) -> Plan {
     project.validate().unwrap();
+    // Index authored wires once and keep their sequence; do not scan all
+    // edges for every node or every output declaration.
+    let mut incoming: BTreeMap<NodeId, Vec<&Wire>> = BTreeMap::new();
+    for wire in &project.wires {
+        incoming.entry(wire.to).or_default().push(wire);
+    }
     project
         .project
         .graph
@@ -328,12 +395,12 @@ fn legacy_plan(project: &PortProject, revisions: &BTreeMap<NodeId, u64>) -> Plan
             let outputs = declared_outputs(node.kind)
                 .into_iter()
                 .map(|output| {
-                    let bindings = project
-                        .wires
-                        .iter()
+                    let bindings = incoming
+                        .get(&node.id)
+                        .into_iter()
+                        .flatten()
                         .filter(|wire| {
-                            wire.to == node.id
-                                && node.baked.is_none()
+                            node.baked.is_none()
                                 && (node.kind != NodeKind::SetDispatch
                                     || output.id == PRIMARY_PORT
                                     || wire.input != "side")
@@ -457,7 +524,7 @@ impl Kernel for LegacyAdapter<'_> {
         stop: &(dyn Fn() -> bool + Sync),
     ) -> BTreeMap<PortId, Result<Tree, String>> {
         *self.calls.lock().unwrap().entry(id).or_default() += 1;
-        let node = self.project.project.graph.node(id).unwrap();
+        let node = self.nodes[&id];
         if node.kind == NodeKind::Point {
             // All XYZ projections share exactly one existing Point kernel call.
             let point = legacy_single(node, requests[0], stop);
@@ -498,11 +565,19 @@ impl Kernel for LegacyAdapter<'_> {
                 })
                 .collect();
         }
-        assert!(matches!(node.kind, NodeKind::Number | NodeKind::Reroute));
+        assert!(matches!(
+            node.kind,
+            NodeKind::Number | NodeKind::Reroute | NodeKind::Add
+        ));
         requests
             .iter()
             .map(|request| (request.port, legacy_single(node, request, stop)))
             .collect()
+    }
+
+    fn parallel_safe(&self, node: NodeId) -> bool {
+        // Only opt in the two pure kernels used by the large actual fixture.
+        matches!(self.nodes[&node].kind, NodeKind::Point | NodeKind::Add)
     }
 }
 
@@ -570,10 +645,7 @@ fn actual_xyz_and_sparse_dispatch_match_existing_endpoint_api() {
         .evaluate(&project, &roots, &|| false)
         .unwrap();
     let plan = legacy_plan(&project, &BTreeMap::new());
-    let kernel = LegacyAdapter {
-        project: &project,
-        calls: Mutex::default(),
-    };
+    let kernel = LegacyAdapter::new(&project);
     let mut eval = NativePortEvaluator::default();
     let actual = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
     for endpoint in endpoints.into_iter().chain(roots.iter().copied()) {
@@ -723,5 +795,148 @@ cache_weight={cold_weight} rss_hwm_before_kib={rss_before:?} rss_hwm_after_kib={
         .unwrap();
         // A new evaluator starts a distinct cache namespace in the next case.
         plan.get_mut(&17).unwrap().revision += 1;
+    }
+}
+
+#[test]
+fn ten_thousand_authored_nodes_native_point_add_reference() {
+    // Same authored topology as the separate #1165 legacy reference:
+    // 2000 Point producers, four Add consumers per point, X/Z fan-out.
+    let mut graph = Graph::default();
+    let mut wires = Vec::new();
+    let mut roots = Vec::new();
+    let mut numbers = Vec::new();
+    let mut points = Vec::new();
+    let mut affected = BTreeSet::new();
+    for group in 0..2_000 {
+        let id = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let xyz = [f64::from(group), 0., 10_000. + f64::from(group)];
+        let node = graph.nodes.last_mut().unwrap();
+        node.params.insert("x".into(), xyz[0]);
+        node.params.insert("y".into(), xyz[1]);
+        node.params.insert("z".into(), xyz[2]);
+        let primary = PortRef::primary(id);
+        let x = port(id, X_PORT);
+        let z = port(id, Z_PORT);
+        roots.push(primary);
+        points.push((primary, xyz));
+        numbers.extend([(x, xyz[0]), (z, xyz[2])]);
+        if group == 0 {
+            affected.insert(x);
+        }
+        for lane in 0..4 {
+            let sink = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+            graph
+                .nodes
+                .last_mut()
+                .unwrap()
+                .params
+                .insert("b".into(), f64::from(lane));
+            let (from, value) = if lane < 2 { (x, xyz[0]) } else { (z, xyz[2]) };
+            wires.push(Wire {
+                from,
+                to: sink,
+                input: "a".into(),
+            });
+            let output = PortRef::primary(sink);
+            roots.push(output);
+            numbers.push((output, value + f64::from(lane)));
+            if group == 0 && lane < 2 {
+                affected.insert(output);
+            }
+        }
+    }
+    let edited = points[0].0;
+    let mut project = PortProject::from_legacy(Project::new("native reference", graph)).unwrap();
+    project.wires = wires;
+    let mut changed = project.clone();
+    changed
+        .project
+        .graph
+        .node_mut(edited.node)
+        .unwrap()
+        .params
+        .insert("x".into(), 100.);
+    let plan_start = Instant::now();
+    let plan = legacy_plan(&project, &BTreeMap::new());
+    let changed_plan = legacy_plan(&changed, &BTreeMap::from([(edited.node, 1)]));
+    let plan_elapsed = plan_start.elapsed();
+    assert_eq!(plan.len(), 10_000);
+    assert_eq!(project.wires.len(), 8_000);
+
+    let verify = |result: &PortEvaluation, delta: f64| {
+        assert!(!result.cancelled);
+        assert_eq!(result.outputs.len(), 14_000);
+        for &(endpoint, mut xyz) in &points {
+            if endpoint == edited {
+                xyz[0] += delta;
+            }
+            assert_eq!(
+                result.outputs[&endpoint].as_ref().unwrap().as_ref(),
+                &Tree::single(Value::Point(xyz))
+            );
+        }
+        for &(endpoint, value) in &numbers {
+            let expected = value
+                + if affected.contains(&endpoint) {
+                    delta
+                } else {
+                    0.
+                };
+            assert_eq!(
+                result.outputs[&endpoint].as_ref().unwrap().as_ref(),
+                &number(expected)
+            );
+        }
+    };
+
+    for workers in [1, 4] {
+        let mut eval = NativePortEvaluator::default();
+        eval.set_max_threads(workers);
+        let kernel = LegacyAdapter::new(&project);
+        let changed_kernel = LegacyAdapter::new(&changed);
+        let rss_before = peak_rss_kib();
+        let cold = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+        verify(&cold, 0.);
+        assert_eq!((cold.computed_nodes, cold.computed_ports), (10_000, 14_000));
+        assert_eq!(kernel.calls.lock().unwrap().len(), 10_000);
+        assert!(
+            kernel
+                .calls
+                .lock()
+                .unwrap()
+                .values()
+                .all(|&calls| calls == 1)
+        );
+        let cold_weight = eval.cached_weight();
+
+        let warm = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+        verify(&warm, 0.);
+        assert_eq!((warm.computed_nodes, warm.cache_hits), (0, 14_000));
+        assert_eq!(eval.cached_weight(), cold_weight);
+        let dirty = eval
+            .evaluate(&changed_plan, &roots, &changed_kernel, &|| false)
+            .unwrap();
+        verify(&dirty, 100.);
+        assert_eq!((dirty.computed_nodes, dirty.computed_ports), (3, 5));
+        assert_eq!(dirty.cache_hits, 13_995);
+        assert_eq!(changed_kernel.calls.lock().unwrap().len(), 3);
+        assert_eq!(changed_kernel.calls.lock().unwrap()[&edited.node], 1);
+        assert_eq!(eval.cached_ports(), 14_000);
+        assert_eq!(eval.cached_weight(), cold_weight);
+        assert!(cold_weight <= MAX_TOTAL_WEIGHT);
+        let rss_after = peak_rss_kib();
+        use std::io::Write as _;
+        writeln!(
+            std::io::stderr(),
+            "native_actual nodes=10000 ports=14000 workers={workers} \
+plan_two_snapshots_ms={:.3} cold_ms={:.3} warm_ms={:.3} dirty_ms={:.3} \
+cache_weight={cold_weight} rss_hwm_before_kib={rss_before:?} rss_hwm_after_kib={rss_after:?}",
+            plan_elapsed.as_secs_f64() * 1000.,
+            cold.elapsed.as_secs_f64() * 1000.,
+            warm.elapsed.as_secs_f64() * 1000.,
+            dirty.elapsed.as_secs_f64() * 1000.
+        )
+        .unwrap();
     }
 }
