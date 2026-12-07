@@ -132,7 +132,9 @@ impl KeyboardPorts {
             self.source = None;
             return;
         }
-        let current = self.focus.and_then(|focus| ports.iter().position(|p| *p == focus));
+        let current = self
+            .focus
+            .and_then(|focus| ports.iter().position(|p| *p == focus));
         let next = match (current, reverse) {
             (Some(index), false) => (index + 1) % ports.len(),
             (Some(index), true) => (index + ports.len() - 1) % ports.len(),
@@ -171,7 +173,9 @@ impl KeyboardPorts {
                     self.source = Some(id);
                 }
                 Some(Socket::Input(to, key)) => {
-                    let from = self.source.ok_or("先に出力端子を選んで Enter を押してください。")?;
+                    let from = self
+                        .source
+                        .ok_or("先に出力端子を選んで Enter を押してください。")?;
                     // Graph::connect validates the type, baked target and cycle,
                     // and rolls back rejected changes; do not duplicate it.
                     graph.connect(from, to, key)?;
@@ -217,7 +221,13 @@ impl KeyboardPorts {
         project.pan[1] = (project.pan[1] + delta.y).clamp(-1.0e7, 1.0e7);
     }
 
-    pub(super) fn draw(&mut self, ui: &mut egui::Ui, painter: &Painter, project: &Project, rect: Rect) {
+    pub(super) fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &Painter,
+        project: &Project,
+        rect: Rect,
+    ) {
         let Some(socket) = self.focus else {
             return;
         };
@@ -236,9 +246,10 @@ impl KeyboardPorts {
             Stroke::new(2., theme::ink()),
             egui::StrokeKind::Outside,
         );
-        if let Some(source) = self.source.and_then(|id| {
-            Socket::Output(id).anchor(project, rect)
-        }) {
+        if let Some(source) = self
+            .source
+            .and_then(|id| Socket::Output(id).anchor(project, rect))
+        {
             painter.circle_stroke(source, 15., Stroke::new(2., theme::teal()));
         }
         // Give the explicit mode one native focus target with a Japanese
@@ -289,6 +300,7 @@ impl GraphCanvas {
         ctx: &egui::Context,
         project: &mut Project,
     ) -> Option<Result<(), String>> {
+        let active = self.keyboard_ports.active();
         let blocked = ctx.input(|i| {
             !i.raw.focused
                 || i.pointer.any_down()
@@ -296,10 +308,25 @@ impl GraphCanvas {
                 || i.events.iter().any(|event| matches!(event, egui::Event::Ime(_)))
         }) || egui::Popup::is_any_open(ctx);
         if blocked {
+            // A simultaneous pointer action or IME event must not turn the
+            // mode's Delete into the application's Delete-selected command.
+            let suppress = active
+                && ctx.input(|i| {
+                    i.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::Key {
+                                key,
+                                pressed: true,
+                                modifiers,
+                                ..
+                            } if command(*key, *modifiers, true).is_some()
+                        )
+                    })
+                });
             self.cancel_keyboard_ports(ctx);
-            return None;
+            return suppress.then_some(Ok(()));
         }
-        let active = self.keyboard_ports.active();
         if !active && ctx.wants_keyboard_input() {
             return None;
         }
@@ -477,9 +504,15 @@ mod tests {
     fn keyboard_mode_keeps_normal_tab_and_modified_shortcuts() {
         assert_eq!(command(Key::Tab, Modifiers::NONE, false), None);
         assert_eq!(command(Key::Delete, Modifiers::NONE, false), None);
-        assert_eq!(command(Key::Tab, Modifiers::SHIFT, true), Some(Command::Previous));
+        assert_eq!(
+            command(Key::Tab, Modifiers::SHIFT, true),
+            Some(Command::Previous)
+        );
         assert_eq!(command(Key::Tab, Modifiers::CTRL, true), None);
-        assert_eq!(command(Key::Enter, Modifiers::NONE, true), Some(Command::Enter));
+        assert_eq!(
+            command(Key::Enter, Modifiers::NONE, true),
+            Some(Command::Enter)
+        );
     }
 
     #[test]
@@ -490,9 +523,13 @@ mod tests {
         ports.execute(&ctx, &mut graph, Command::Toggle).unwrap();
         assert_eq!(ports.focus, Some(Socket::Output(from)));
         ports.execute(&ctx, &mut graph, Command::Enter).unwrap();
-        while ports.focus != Some(Socket::Input(to, "a")) {
+        for _ in 0..sockets(&graph).len() {
+            if ports.focus == Some(Socket::Input(to, "a")) {
+                break;
+            }
             ports.execute(&ctx, &mut graph, Command::Next).unwrap();
         }
+        assert_eq!(ports.focus, Some(Socket::Input(to, "a")));
         ports.execute(&ctx, &mut graph, Command::Enter).unwrap();
         assert_eq!(graph.node(to).unwrap().inputs.get("a"), Some(&from));
         ports.execute(&ctx, &mut graph, Command::Disconnect).unwrap();
@@ -556,56 +593,138 @@ mod tests {
         }
     }
 
+    fn key_frame(
+        ctx: &egui::Context,
+        canvas: &mut GraphCanvas,
+        project: &mut Project,
+        key: Key,
+        modifiers: Modifiers,
+    ) {
+        let mut handled = None;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.))),
+                modifiers,
+                events: vec![
+                    egui::Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    },
+                    egui::Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: false,
+                        repeat: false,
+                        modifiers,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ctx| {
+                handled = canvas.keyboard_port_key(ctx, project);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let _ = canvas.show_with_coordinate_keys(ui, project, None, false, true);
+                });
+            },
+        );
+        assert!(handled.is_some_and(|result| result.is_ok()));
+    }
+
     #[test]
     fn normal_canvas_raw_keyboard_connect_and_cut() {
         let (graph, from, to) = fixture();
         let mut project = Project::new("keyboard", graph);
         let mut canvas = GraphCanvas::default();
         let ctx = egui::Context::default();
-        let mut frame = |key: Key, modifiers: Modifiers| {
-            let mut handled = None;
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.))),
-                    modifiers,
-                    events: vec![
-                        egui::Event::Key {
-                            key,
-                            physical_key: Some(key),
-                            pressed: true,
-                            repeat: false,
-                            modifiers,
-                        },
-                        egui::Event::Key {
-                            key,
-                            physical_key: Some(key),
-                            pressed: false,
-                            repeat: false,
-                            modifiers,
-                        },
-                    ],
-                    ..Default::default()
-                },
-                |ctx| {
-                    handled = canvas.keyboard_port_key(ctx, &mut project);
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        let _ = canvas.show_with_coordinate_keys(ui, &mut project, None, false, true);
-                    });
-                },
-            );
-            assert!(handled.is_some_and(|result| result.is_ok()));
-        };
-        frame(Key::F6, Modifiers::NONE);
-        frame(Key::Enter, Modifiers::NONE);
-        // Number output, Number value input, Add output, Add a input.
-        for _ in 0..3 {
-            frame(Key::Tab, Modifiers::NONE);
+        let steps = sockets(&project.graph)
+            .iter()
+            .position(|socket| *socket == Socket::Input(to, "a"))
+            .unwrap();
+        key_frame(&ctx, &mut canvas, &mut project, Key::F6, Modifiers::NONE);
+        key_frame(&ctx, &mut canvas, &mut project, Key::Enter, Modifiers::NONE);
+        for _ in 0..steps {
+            key_frame(&ctx, &mut canvas, &mut project, Key::Tab, Modifiers::NONE);
         }
-        frame(Key::Enter, Modifiers::NONE);
-        frame(Key::Delete, Modifiers::NONE);
-        drop(frame);
+        key_frame(&ctx, &mut canvas, &mut project, Key::Enter, Modifiers::NONE);
+        assert_eq!(project.graph.node(to).unwrap().inputs.get("a"), Some(&from));
+        key_frame(&ctx, &mut canvas, &mut project, Key::Delete, Modifiers::NONE);
         assert!(project.graph.node(from).is_some());
         assert!(!project.graph.node(to).unwrap().inputs.contains_key("a"));
         assert_eq!(canvas.keyboard_ports.focus, Some(Socket::Input(to, "a")));
+    }
+
+    fn pointer_frame(
+        ctx: &egui::Context,
+        canvas: &mut GraphCanvas,
+        project: &mut Project,
+        events: Vec<egui::Event>,
+    ) -> super::super::CanvasOutcome {
+        let mut outcome = super::super::CanvasOutcome::default();
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    outcome = canvas.show(ui, project, None, false);
+                });
+            },
+        );
+        outcome
+    }
+
+    #[test]
+    fn normal_canvas_flags_target_exact_node_and_route_existing_actions() {
+        let (graph, from, to) = fixture();
+        let mut project = Project::new("flags", graph);
+        project.pan = [0., 0.];
+        let mut canvas = GraphCanvas::default();
+        let ctx = egui::Context::default();
+        pointer_frame(&ctx, &mut canvas, &mut project, vec![]);
+        let rect = canvas.last_rect.unwrap();
+        let node = project.graph.node(from).unwrap();
+        let card = Rect::from_min_size(
+            super::super::to_screen(node.position, rect, project.pan, project.zoom),
+            egui::vec2(WIDTH, 43.) * project.zoom,
+        );
+        let preview_before = node.preview;
+        let mut click = |flag: NodeFlag| {
+            let pos = flag.rect(card, 1.).center();
+            pointer_frame(
+                &ctx,
+                &mut canvas,
+                &mut project,
+                vec![egui::Event::PointerMoved(pos)],
+            );
+            for pressed in [true, false] {
+                let outcome = pointer_frame(
+                    &ctx,
+                    &mut canvas,
+                    &mut project,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+                if !pressed {
+                    return outcome;
+                }
+            }
+            unreachable!()
+        };
+        let preview = click(NodeFlag::Preview);
+        assert!(!preview.toggle_off && !preview.bake && !preview.unbake);
+        assert!(click(NodeFlag::Disabled).toggle_off);
+        assert!(click(NodeFlag::Fixed).bake);
+        assert_ne!(project.graph.node(from).unwrap().preview, preview_before);
+        assert_eq!(canvas.selected.iter().copied().collect::<Vec<_>>(), [from]);
+        assert!(project.graph.node(to).is_some());
     }
 }

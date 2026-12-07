@@ -6658,6 +6658,74 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_port_connection_uses_existing_history_checkpoint() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let receiver = graph.add(NodeKind::Add, [320., 0.]).unwrap();
+        let mut project = Project::new("keyboard history", graph);
+        let mut canvas = GraphCanvas::default();
+        let mut tracker = EditTracker::new(&project);
+        let mut history = History::default();
+        let ctx = egui::Context::default();
+
+        let count = 2 + NodeKind::Number.spec().inputs.len();
+        let keys = [egui::Key::F6, egui::Key::Enter]
+            .into_iter()
+            .chain(std::iter::repeat_n(egui::Key::Tab, count))
+            .chain([egui::Key::Enter]);
+        for key in keys {
+            tracker.begin(&project, false);
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::Key {
+                            key,
+                            physical_key: Some(key),
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                        egui::Event::Key {
+                            key,
+                            physical_key: Some(key),
+                            pressed: false,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(canvas
+                        .keyboard_port_key(ctx, &mut project)
+                        .is_some_and(|result| result.is_ok()));
+                },
+            );
+            tracker.finish(&project, false, false, &mut history);
+        }
+        assert_eq!(
+            project.graph.node(receiver).unwrap().inputs.get("a"),
+            Some(&source)
+        );
+        assert!(history.undo(&mut project));
+        canvas.restore_graph(&project.graph);
+        assert!(
+            !project
+                .graph
+                .node(receiver)
+                .unwrap()
+                .inputs
+                .contains_key("a")
+        );
+        assert!(!history.can_undo());
+        assert!(history.redo(&mut project));
+        assert_eq!(
+            project.graph.node(receiver).unwrap().inputs.get("a"),
+            Some(&source)
+        );
+    }
+
+    #[test]
     fn repaint_and_view_gestures_reuse_the_snapshot_and_drag_keeps_one_undo() {
         let mut project = Project::new("追跡", Graph::default());
         let id = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
