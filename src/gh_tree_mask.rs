@@ -125,6 +125,27 @@ fn matches_gh1(mask: &[ExtendedPart], path: &[u32]) -> bool {
     reachable[path.len()]
 }
 
+/// Compiled GH1-style path-only mask for Path Compare and Replace Paths.
+/// Unlike legacy Split Tree masks, `*` consumes zero or more indices and
+/// `?` consumes exactly one. No item selectors or expression syntax.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathMask(Vec<ExtendedPart>);
+
+impl PathMask {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        if text.len() > MAX_MASK_TEXT {
+            return Err("パスのマスクが長すぎます。".into());
+        }
+        let text = text.trim();
+        parse_gh1(text.strip_prefix("GH1:").unwrap_or(text)).map(Self)
+    }
+
+    pub fn matches(&self, path: &[u32]) -> Result<bool, String> {
+        validate_path(path)?;
+        Ok(matches_gh1(&self.0, path))
+    }
+}
+
 /// Keep matching paths (`side` 0) or the complementary paths (`side` 1).
 pub fn split_tree(tree: &Tree, mask_text: &str, side: usize) -> Result<Tree, String> {
     split_tree_cancellable(tree, mask_text, side, &|| false)
