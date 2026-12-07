@@ -162,6 +162,32 @@ function Verify-Slot([string]$Directory, [string]$Source, [string]$ManifestHash)
     if ($count -ne ($seen.Count + 1)) { throw 'Payload file count mismatch' }
     return $m
 }
+# Compare JSON object keys ordinally, ignoring property order; arrays retain order.
+function Test-CatalogValue($Left, $Right, [int]$Depth = 0) {
+    if ($Depth -gt 64) { throw 'Catalog nesting exceeds comparison limit' }
+    if ($null -eq $Left -or $null -eq $Right) { return ($null -eq $Left -and $null -eq $Right) }
+    if ($Left -is [pscustomobject] -or $Right -is [pscustomobject]) {
+        if ($Left -isnot [pscustomobject] -or $Right -isnot [pscustomobject]) { return $false }
+        $leftProperties = @($Left.PSObject.Properties)
+        $rightProperties = @($Right.PSObject.Properties)
+        if ($leftProperties.Count -ne $rightProperties.Count) { return $false }
+        $rightByName = [System.Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+        foreach ($property in $rightProperties) { $rightByName.Add($property.Name, $property.Value) }
+        foreach ($property in $leftProperties) {
+            if (-not $rightByName.ContainsKey($property.Name) -or
+                -not (Test-CatalogValue $property.Value ($rightByName[$property.Name]) ($Depth + 1))) { return $false }
+        }
+        return $true
+    }
+    if ($Left -is [array] -or $Right -is [array]) {
+        if ($Left -isnot [array] -or $Right -isnot [array] -or $Left.Length -ne $Right.Length) { return $false }
+        for ($i = 0; $i -lt $Left.Length; $i++) {
+            if (-not (Test-CatalogValue ($Left[$i]) ($Right[$i]) ($Depth + 1))) { return $false }
+        }
+        return $true
+    }
+    return [object]::Equals($Left, $Right)
+}
 function Test-Launch([string]$Directory, [bool]$Agent) {
     $scratch = Join-Path $root ('.probe-' + [Guid]::NewGuid().ToString('N'))
     [IO.Directory]::CreateDirectory($scratch) | Out-Null
@@ -170,6 +196,7 @@ function Test-Launch([string]$Directory, [bool]$Agent) {
         if ($Agent) { $cases += @{name='nodes-agent.exe'; arg='--empty'} }
         $empty = Join-Path $scratch 'empty.txt'
         [IO.File]::WriteAllBytes($empty, [byte[]]@())
+        $guiCatalog = $null
         foreach ($case in $cases) {
             $exe = Join-Path $Directory $case.name
             $stdout = Join-Path $scratch ($case.name + '.out')
@@ -178,9 +205,26 @@ function Test-Launch([string]$Directory, [bool]$Agent) {
             try {
                 if (-not $process.WaitForExit(40000)) { $process.Kill(); $process.WaitForExit(); throw "Startup timeout: $exe" }
                 if ($process.ExitCode -ne 0) { throw "Startup failed: $exe (exit $($process.ExitCode)); check runtime dependencies" }
-                if ($case.name -eq 'nodes-cli.exe') {
-                    $response = Get-Content -Raw -LiteralPath $stdout -Encoding UTF8 | ConvertFrom-Json
-                    if ($response.ok -ne $true -or $response.command -cne 'catalog') { throw 'Invalid CLI catalog response' }
+                if ((Get-Item -LiteralPath $stdout).Length -gt 32MB) { throw 'Oversized startup output' }
+                if ($case.name -eq 'NODES.exe') {
+                    try {
+                        $raw = Get-Content -Raw -LiteralPath $stdout -Encoding UTF8
+                        if ([string]::IsNullOrWhiteSpace($raw)) { throw 'Empty catalog' }
+                        $guiCatalog = ConvertFrom-Json -InputObject $raw -ErrorAction Stop
+                        if ($guiCatalog -is [array]) {
+                            if ($guiCatalog.Length -eq 0) { throw 'Empty catalog' }
+                        } elseif ($guiCatalog -is [pscustomobject]) {
+                            if (@($guiCatalog.PSObject.Properties).Count -eq 0) { throw 'Empty catalog' }
+                        } else { throw 'Invalid catalog root' }
+                    } catch { throw 'Invalid GUI catalog response' }
+                } elseif ($case.name -eq 'nodes-cli.exe') {
+                    try {
+                        $response = Get-Content -Raw -LiteralPath $stdout -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
+                        if ($response.ok -isnot [bool] -or -not $response.ok -or
+                            $response.command -cne 'catalog') { throw 'Invalid CLI envelope' }
+                        $cliCatalog = $response.result.catalog
+                    } catch { throw 'Invalid CLI catalog response' }
+                    if (-not (Test-CatalogValue $guiCatalog $cliCatalog)) { throw 'GUI/CLI catalog mismatch' }
                 } elseif ($case.name -eq 'nodes-agent.exe' -and (Get-Item -LiteralPath $stdout).Length -ne 0) {
                     throw 'Agent emitted unexpected stdout at EOF'
                 }

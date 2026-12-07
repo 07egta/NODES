@@ -48,3 +48,10 @@ Windows の動的 CRT 版は既存 docs/WINDOWS_RUNTIME.md の VC++ 再頒布条
 - GitHub blob `37389c964ece0f0f37e327f4b2df66aff0edf364` と一致した packaged_smoke.py を Linux で実行：空白入りパスの合成サブプロセスで agent 有無の両経路、既存/余分な agent、異なる catalog の拒否を確認。本物の NODES ビルドではない。
 - Windows のポータブル更新 CI フィクスチャは同一ソースの二つのアーカイブ符号化で、正常導入、異なるハッシュ、途中失敗、改ざん、パス逸脱、署名者不一致、安定/開発チャネル分離、旧版復帰、改ざん旧版拒否を検査する。実際に異なるリリース間の移行ではない。
 - Rust fmt/check/strict Clippy/test、実行物の Windows/Linux/macOS 起動、PowerShell 実行結果は対象 SHA の Actions で確認するまで未検証。実 OpenCode 接続は #1031 の統合後に必要。新規署名済み安定版・実機 GPU、DPI、日本語フォント、RAM、起動時間の実測値は未取得。
+
+## 追加の統合前ハードニング
+
+- static Windows ZIP/NSIS も同一ビルドの Cargo metadata の workspace target を使い、独自 bin path の agent を認識する。`--require-agent` は metadata に target がない場合に失敗する。旧キャッシュの agent 実行ファイルだけでは条件を満たさない。
+- 実配布の agent が存在する場合、起動直後 EOF に加え、空セッションで legacy MCP 2025-11-25 initialize → notifications/initialized → tools/list → EOF を検証する。JSON-RPC ID、行境界、tool schema、重複名、余分な stdout を検査。実 OpenCode や modern transport の網羅テストではない。
+- ポータブル更新の GUI/CLI catalog を JSON として、オブジェクトのキー順序に依存せず配列順序を保持して比較する。exit 0 だけの不正な起動候補を拒否する。CI では空・不正 JSON・異なる catalog を返す小さな Rust 実行ファイルを含む、ハッシュ整合済みの ZIP を生成し、current.json が変更されないことを確認する。
+- 統合候補は #1162（#1031）。#809/#943/#1120/#1122 を別途重複マージしない。#870 の共有 workflow の起動診断を維持して統合する。agent の実配布、署名済み stable、実機は依然未達。

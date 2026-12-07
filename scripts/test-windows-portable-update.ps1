@@ -14,16 +14,29 @@ Set-Content -LiteralPath $sentinel -Value 'must survive' -Encoding UTF8
 $sentinelHash = (Get-FileHash -LiteralPath $sentinel).Hash
 $sourceZip = (Resolve-Path -LiteralPath $Archive).Path
 $initialHash = (Get-FileHash -LiteralPath $sourceZip).Hash
-function Expect-Failure([scriptblock]$Call) {
+function Expect-Failure([scriptblock]$Call, [string]$Pattern) {
     $failed = $false
-    try { & $Call | Out-Null } catch { $failed = $true }
+    try { & $Call | Out-Null } catch {
+        if ($Pattern -and $_.Exception.Message -notlike $Pattern) { throw }
+        $failed = $true
+    }
     if (-not $failed) { throw 'Expected rejection did not happen' }
 }
-function Repack([string]$Destination, [bool]$Tamper, [bool]$Traversal) {
+function Repack([string]$Destination, [bool]$Tamper, [bool]$Traversal, [string]$GuiReplacement) {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archiveIn = [IO.Compression.ZipFile]::OpenRead($sourceZip)
     try {
+        if ($GuiReplacement) {
+            $reader = [IO.StreamReader]::new($archiveIn.GetEntry('MANIFEST.json').Open())
+            try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+            $records = @($manifest.files | Where-Object { $_.path -ceq 'NODES.exe' })
+            if ($records.Count -ne 1) { throw 'Missing fixture manifest GUI record' }
+            $records[0].bytes = (Get-Item -LiteralPath $GuiReplacement).Length
+            $records[0].sha256 = (Get-FileHash -LiteralPath $GuiReplacement -Algorithm SHA256).Hash.ToLowerInvariant()
+            $manifestBytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $manifest -Depth 100))
+            $guiBytes = [IO.File]::ReadAllBytes($GuiReplacement)
+        }
         $out = [IO.Compression.ZipFile]::Open($Destination, [IO.Compression.ZipArchiveMode]::Create)
         try {
             foreach ($entry in $archiveIn.Entries) {
@@ -31,7 +44,11 @@ function Repack([string]$Destination, [bool]$Tamper, [bool]$Traversal) {
                 $new.ExternalAttributes = $entry.ExternalAttributes
                 $write = $new.Open()
                 try {
-                    if ($Tamper -and $entry.FullName -eq 'BUILD-INFO.txt') {
+                    if ($GuiReplacement -and $entry.FullName -ceq 'NODES.exe') {
+                        $write.Write($guiBytes, 0, $guiBytes.Length)
+                    } elseif ($GuiReplacement -and $entry.FullName -ceq 'MANIFEST.json') {
+                        $write.Write($manifestBytes, 0, $manifestBytes.Length)
+                    } elseif ($Tamper -and $entry.FullName -eq 'BUILD-INFO.txt') {
                         $data = [Text.Encoding]::UTF8.GetBytes('tampered')
                         $write.Write($data,0,$data.Length)
                     } else {
@@ -65,6 +82,25 @@ Expect-Failure { & $updater @common -Action Install -Archive $bad -ExpectedSourc
 $traversal = Join-Path $root 'traversal.zip'
 Repack $traversal $false $true
 Expect-Failure { & $updater @common -Action Install -Archive $traversal -ExpectedSource $Source -ExpectedSha256 (Get-FileHash -LiteralPath $traversal).Hash }
+# Real, exit-zero Rust fixtures with independently updated payload hashes.
+# This reaches the launch gate, rather than only testing checksum rejection.
+$fixtures = @(
+    @{ name='empty'; source='fn main() {}'; error='Invalid GUI catalog response' },
+    @{ name='malformed'; source='fn main() { println!("not JSON"); }'; error='Invalid GUI catalog response' },
+    @{ name='mismatch'; source='fn main() { println!("{}", r#"{"wrong":true}"#); }'; error='GUI/CLI catalog mismatch' }
+)
+foreach ($fixture in $fixtures) {
+    $fixtureSource = Join-Path $root ($fixture.name + '.rs')
+    $fixtureExe = Join-Path $root ($fixture.name + '.exe')
+    $fixtureZip = Join-Path $root ($fixture.name + '.zip')
+    Set-Content -LiteralPath $fixtureSource -Value $fixture.source -Encoding ASCII
+    & rustc --edition=2024 --target x86_64-pc-windows-msvc -C target-feature=+crt-static -o $fixtureExe $fixtureSource
+    if ($LASTEXITCODE -ne 0) { throw 'Startup fixture compilation failed' }
+    Repack $fixtureZip $false $false $fixtureExe
+    $fixtureHash = (Get-FileHash -LiteralPath $fixtureZip -Algorithm SHA256).Hash
+    Expect-Failure { & $updater @common -Action Install -Archive $fixtureZip -ExpectedSource $Source -ExpectedSha256 $fixtureHash } $fixture.error
+    if ((Get-FileHash -LiteralPath $state).Hash -cne $firstStateHash) { throw 'Launch rejection changed current pointer' }
+}
 if ((Get-FileHash -LiteralPath $state).Hash -cne $firstStateHash) { throw 'Failed update changed current pointer' }
 if (Test-Path -LiteralPath (Join-Path $root 'development\escape.txt')) { throw 'Traversal escaped staging' }
 if (Test-Path -LiteralPath (Join-Path $root 'stable\current.json')) { throw 'Stable channel was activated' }
@@ -89,5 +125,6 @@ if ($current.directory -cne $first.directory) { throw 'Invalid rollback changed 
   second=$secondHash.ToLowerInvariant(); real_version_upgrade=$false;
   stable_signature_positive_verified=$false; user_project_preserved=$true;
   rollback=$true; negative_cases=@('wrong hash','duplicate slot','missing signer','channel mismatch',
-  'truncated zip','manifest tamper','path traversal','wrong signer','tampered rollback')} |
+  'truncated zip','manifest tamper','path traversal','wrong signer','tampered rollback',
+  'exit-zero empty GUI catalog','exit-zero malformed GUI catalog','exit-zero mismatched GUI catalog')} |
     ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $Evidence 'portable-update.json') -Encoding UTF8
