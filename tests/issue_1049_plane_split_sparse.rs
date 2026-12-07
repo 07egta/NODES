@@ -4,8 +4,8 @@
 use nodes::engine::Evaluator;
 use nodes::model::{Graph, NodeId, NodeKind, Tree, Value};
 use nodes::multi_port::{
-    DISPATCH_A_PORT, DISPATCH_B_PORT, PortEvaluation, PortEvaluator, PortProject, PortRef,
-    X_PORT, Y_PORT, Z_PORT,
+    DISPATCH_A_PORT, DISPATCH_B_PORT, PortEvaluation, PortEvaluator, PortProject, PortRef, X_PORT,
+    Y_PORT, Z_PORT,
 };
 use nodes::persistence::{self, Project};
 use serde_json::{Value as Json, json};
@@ -25,9 +25,15 @@ fn param(graph: &mut Graph, id: NodeId, key: &str, value: f64) {
 fn sparse(values: [&[f64]; 2]) -> Tree {
     Tree {
         branches: [
-            (vec![2, 3], values[0].iter().copied().map(Value::Number).collect()),
+            (
+                vec![2, 3],
+                values[0].iter().copied().map(Value::Number).collect(),
+            ),
             (vec![5], vec![]),
-            (vec![9, 1], values[1].iter().copied().map(Value::Number).collect()),
+            (
+                vec![9, 1],
+                values[1].iter().copied().map(Value::Number).collect(),
+            ),
         ]
         .into(),
     }
@@ -198,7 +204,10 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("nodes-1049-plane-{}-{stamp}", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "nodes-1049-plane-{}-{stamp}",
+            std::process::id()
+        ));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -305,7 +314,12 @@ fn sparse_plane_dispatch_split_across_tagged_reopen_and_ordinary_cli() {
     // Consumer-side failure only, not a native producer-port error.
     assert!(
         reopened
-            .replace_input_wire(Some(b), Some(PortRef::primary(ids.zero)), ids.quotient, "b")
+            .replace_input_wire(
+                Some(b),
+                Some(PortRef::primary(ids.zero)),
+                ids.quotient,
+                "b",
+            )
             .unwrap()
     );
     // B is no longer connected: explicitly request it, not a false pass for an absent lane.
@@ -313,7 +327,12 @@ fn sparse_plane_dispatch_split_across_tagged_reopen_and_ordinary_cli() {
     assert_tagged(&broken, &ids, true);
     assert!(
         reopened
-            .replace_input_wire(Some(PortRef::primary(ids.zero)), Some(b), ids.quotient, "b")
+            .replace_input_wire(
+                Some(PortRef::primary(ids.zero)),
+                Some(b),
+                ids.quotient,
+                "b",
+            )
             .unwrap()
     );
     assert_eq!(reopened.encode().unwrap(), bytes);
@@ -344,9 +363,10 @@ fn sparse_plane_dispatch_split_across_tagged_reopen_and_ordinary_cli() {
     let saved = persistence::load(&legacy_path).unwrap();
     let evaluated = Evaluator::default().evaluate(&saved.graph, &|| false);
     let cli = evaluate_cli(&legacy_path);
-    for (id, tree) in expected(&ids).into_iter().chain([
-        (legacy_b, sparse([&[2., -4.], &[-3.]])),
-    ]) {
+    for (id, tree) in expected(&ids)
+        .into_iter()
+        .chain([(legacy_b, sparse([&[2., -4.], &[-3.]]))])
+    {
         assert_eq!(evaluated.outputs[&id].as_ref().unwrap(), &tree);
         // CLI v1 exposes only summary counts and bounded preview, not paths.
         assert_cli_tree(&cli, id, &tree);
