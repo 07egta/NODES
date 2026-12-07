@@ -26,6 +26,7 @@ pub mod fill_general;
 mod grid;
 pub mod hlr;
 pub mod mass_quadrature;
+pub mod curved_trim_mass;
 mod mesh;
 pub mod mesh_distance;
 pub mod network;
