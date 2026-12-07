@@ -6,20 +6,22 @@ use crate::{melt, theme};
 use eframe::egui::{self, Align2, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke};
 use nodes::{
     model::{Graph, Node, NodeId},
+    multi_port::{PRIMARY_PORT, PortRef},
     persistence::Project,
 };
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Socket {
-    Output(NodeId),
+    Output(PortRef),
     Input(NodeId, &'static str),
 }
 
 impl Socket {
     fn node(self) -> NodeId {
         match self {
-            Self::Output(id) | Self::Input(id, _) => id,
+            Self::Output(source) => source.node,
+            Self::Input(id, _) => id,
         }
     }
 
@@ -27,13 +29,14 @@ impl Socket {
         let node = project.graph.node(self.node())?;
         let compact = folded.contains(&node.id);
         match self {
-            Self::Output(_) => Some(display_output(
+            Self::Output(source) if source.port == PRIMARY_PORT => Some(display_output(
                 node,
                 rect,
                 project.pan,
                 project.zoom,
                 compact,
             )),
+            Self::Output(_) => None,
             Self::Input(_, key) => {
                 let index = node.kind.spec().inputs.iter().position(|s| s.key == key)?;
                 Some(display_input(
@@ -51,11 +54,12 @@ impl Socket {
     fn label(self, graph: &Graph) -> Option<String> {
         let node = graph.node(self.node())?;
         match self {
-            Self::Output(_) => Some(format!(
+            Self::Output(source) if source.port == PRIMARY_PORT => Some(format!(
                 "{}：{}の出力",
                 node.name,
                 node.kind.spec().output.label()
             )),
+            Self::Output(_) => None,
             Self::Input(_, key) => {
                 let spec = node.kind.spec().inputs.iter().find(|s| s.key == key)?;
                 Some(format!(
@@ -69,28 +73,115 @@ impl Socket {
     }
 }
 
-/// Graph order, then primary output, then the declaration order of inputs.
-/// No saved connections or data are stored in the UI.
-fn sockets(graph: &Graph) -> Vec<Socket> {
-    graph
-        .nodes
+/// UI boundary only. Normal canvas delegates to Graph; the tagged
+/// endpoint adapter is exercised in tests until native graph adoption.
+/// Whole-input compare-and-replace mirrors the #1042 public contract.
+trait PortAccess {
+    fn graph(&self) -> &Graph;
+    fn append_outputs(&self, node: &Node, sockets: &mut Vec<Socket>);
+    fn connect_endpoint(&mut self, source: PortRef, to: NodeId, key: &str) -> Result<(), String>;
+    fn incoming(&self, to: NodeId, key: &str) -> Vec<PortRef>;
+    fn replace_inputs(
+        &mut self,
+        to: NodeId,
+        key: &str,
+        expected: &[PortRef],
+        next: &[PortRef],
+    ) -> Result<(), String>;
+}
+
+impl PortAccess for Graph {
+    fn graph(&self) -> &Graph {
+        self
+    }
+
+    fn append_outputs(&self, node: &Node, sockets: &mut Vec<Socket>) {
+        sockets.push(Socket::Output(PortRef::primary(node.id)));
+    }
+
+    fn connect_endpoint(&mut self, source: PortRef, to: NodeId, key: &str) -> Result<(), String> {
+        if source.port != PRIMARY_PORT {
+            return Err("通常キャンバスはこの出力にまだ対応していません。".into());
+        }
+        self.connect(source.node, to, key)
+    }
+
+    fn incoming(&self, to: NodeId, key: &str) -> Vec<PortRef> {
+        self.node(to)
+            .and_then(|node| node.inputs.get(key).copied())
+            .map(PortRef::primary)
+            .into_iter()
+            .collect()
+    }
+
+    fn replace_inputs(
+        &mut self,
+        to: NodeId,
+        key: &str,
+        expected: &[PortRef],
+        next: &[PortRef],
+    ) -> Result<(), String> {
+        if self.incoming(to, key).as_slice() != expected {
+            return Err("入力の接続が変更されました。".into());
+        }
+        match next {
+            [] => {
+                self.disconnect(to, key);
+                Ok(())
+            }
+            [source] => self.connect_endpoint(*source, to, key),
+            _ => Err("複数入力はまだ通常キャンバスに統合されていません。".into()),
+        }
+    }
+}
+
+/// Graph order, then declared output order, then declared input order.
+fn sockets(graph: &impl PortAccess) -> Vec<Socket> {
+    let mut result = Vec::new();
+    for node in &graph.graph().nodes {
+        graph.append_outputs(node, &mut result);
+        result.extend(
+            node.kind
+                .spec()
+                .inputs
+                .iter()
+                .map(|spec| Socket::Input(node.id, spec.key)),
+        );
+    }
+    result
+}
+
+/// A UI reorder is a permutation, not a new graph. Backend compares the
+/// observed sequence atomically before publishing.
+fn move_source(
+    graph: &mut impl PortAccess,
+    to: NodeId,
+    key: &str,
+    expected: &[PortRef],
+    source: PortRef,
+    to_index: usize,
+) -> Result<(), String> {
+    let from = expected
         .iter()
-        .flat_map(|node| {
-            std::iter::once(Socket::Output(node.id)).chain(
-                node.kind
-                    .spec()
-                    .inputs
-                    .iter()
-                    .map(|spec| Socket::Input(node.id, spec.key)),
-            )
-        })
-        .collect()
+        .position(|port| *port == source)
+        .ok_or("移動する接続が見つかりません。")?;
+    if to_index >= expected.len() {
+        return Err("入力の接続順序が範囲外です。".into());
+    }
+    if from == to_index {
+        return Ok(());
+    }
+    let mut next = expected.to_vec();
+    next.remove(from);
+    next.insert(to_index, source);
+    graph.replace_inputs(to, key, expected, &next)
 }
 
 #[derive(Default)]
 pub(super) struct KeyboardPorts {
     focus: Option<Socket>,
-    source: Option<NodeId>,
+    source: Option<PortRef>,
+    selected_wire: Option<PortRef>,
 }
 
 fn focus_id() -> Id {
@@ -104,6 +195,10 @@ enum Command {
     Previous,
     Enter,
     Disconnect,
+    PreviousWire,
+    NextWire,
+    MoveWireUp,
+    MoveWireDown,
     Cancel,
     Ignore,
 }
@@ -117,6 +212,15 @@ fn command(key: Key, modifiers: Modifiers, active: bool) -> Option<Command> {
     }
     if key == Key::Tab && modifiers == Modifiers::SHIFT {
         return Some(Command::Previous);
+    }
+    if modifiers == Modifiers::ALT {
+        return match key {
+            Key::ArrowLeft => Some(Command::PreviousWire),
+            Key::ArrowRight => Some(Command::NextWire),
+            Key::ArrowUp => Some(Command::MoveWireUp),
+            Key::ArrowDown => Some(Command::MoveWireDown),
+            _ => None,
+        };
     }
     if modifiers != Modifiers::NONE {
         return None;
@@ -140,7 +244,8 @@ impl KeyboardPorts {
         ctx.memory_mut(|m| m.surrender_focus(focus_id()));
     }
 
-    fn step(&mut self, graph: &Graph, reverse: bool) {
+    fn step(&mut self, graph: &impl PortAccess, reverse: bool) {
+        self.selected_wire = None;
         let ports = sockets(graph);
         if ports.is_empty() {
             self.focus = None;
@@ -162,10 +267,13 @@ impl KeyboardPorts {
     fn execute(
         &mut self,
         ctx: &egui::Context,
-        graph: &mut Graph,
+        graph: &mut impl PortAccess,
         action: Command,
     ) -> Result<(), String> {
-        if self.source.is_some_and(|id| graph.node(id).is_none()) {
+        if self
+            .source
+            .is_some_and(|source| graph.graph().node(source.node).is_none())
+        {
             self.source = None;
         }
         match action {
@@ -184,8 +292,8 @@ impl KeyboardPorts {
                 }
             }
             Command::Enter => match self.focus {
-                Some(Socket::Output(id)) if graph.node(id).is_some() => {
-                    self.source = Some(id);
+                Some(Socket::Output(source)) if graph.graph().node(source.node).is_some() => {
+                    self.source = Some(source);
                 }
                 Some(Socket::Input(to, key)) => {
                     let from = self
@@ -193,18 +301,53 @@ impl KeyboardPorts {
                         .ok_or("先に出力端子を選んで Enter を押してください。")?;
                     // Graph::connect validates the type, baked target and cycle,
                     // and rolls back rejected changes; do not duplicate it.
-                    graph.connect(from, to, key)?;
+                    graph.connect_endpoint(from, to, key)?;
                     self.source = None;
+                    self.selected_wire = None;
                 }
                 _ => return Err("端子が見つかりません。".into()),
             },
             Command::Disconnect => match self.focus {
                 Some(Socket::Input(to, key)) => {
-                    graph.disconnect(to, key);
+                    let expected = graph.incoming(to, key);
+                    if let Some(source) = self.selected_wire.or_else(|| expected.first().copied()) {
+                        let index = expected
+                            .iter()
+                            .position(|port| *port == source)
+                            .ok_or("選択した接続は変更されました。")?;
+                        let mut next = expected.clone();
+                        next.remove(index);
+                        graph.replace_inputs(to, key, &expected, &next)?;
+                    }
                     self.source = None;
+                    self.selected_wire = None;
                 }
                 _ => return Err("切断する入力端子を選んでください。".into()),
             },
+            Command::PreviousWire
+            | Command::NextWire
+            | Command::MoveWireUp
+            | Command::MoveWireDown => {
+                if let Some(Socket::Input(to, key)) = self.focus {
+                    let expected = graph.incoming(to, key);
+                    if let Some(source) = self.selected_wire.or_else(|| expected.first().copied()) {
+                        let index = expected
+                            .iter()
+                            .position(|port| *port == source)
+                            .ok_or("選択した接続は変更されました。")?;
+                        let target = match action {
+                            Command::PreviousWire | Command::MoveWireUp => index.saturating_sub(1),
+                            _ => (index + 1).min(expected.len() - 1),
+                        };
+                        if matches!(action, Command::MoveWireUp | Command::MoveWireDown) {
+                            move_source(graph, to, key, &expected, source, target)?;
+                            self.selected_wire = Some(source);
+                        } else {
+                            self.selected_wire = Some(expected[target]);
+                        }
+                    }
+                }
+            }
             Command::Ignore => {}
         }
         Ok(())
@@ -267,7 +410,7 @@ impl KeyboardPorts {
         );
         if let Some(source) = self
             .source
-            .and_then(|id| Socket::Output(id).anchor(project, rect, folded))
+            .and_then(|source| Socket::Output(source).anchor(project, rect, folded))
         {
             painter.circle_stroke(source, 15., Stroke::new(2., theme::teal()));
         }
@@ -516,7 +659,149 @@ pub(super) fn node_flags(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nodes::model::NodeKind;
+    use nodes::{model::NodeKind, multi_port::PortProject};
+
+    impl PortAccess for PortProject {
+        fn graph(&self) -> &Graph {
+            &self.project.graph
+        }
+
+        fn append_outputs(&self, node: &Node, sockets: &mut Vec<Socket>) {
+            sockets.extend(
+                nodes::multi_port::declared_outputs(node.kind)
+                    .into_iter()
+                    .map(|port| Socket::Output(PortRef { node: node.id, port: port.id })),
+            );
+        }
+
+        fn connect_endpoint(&mut self, source: PortRef, to: NodeId, key: &str) -> Result<(), String> {
+            self.connect(source, to, key)
+        }
+
+        fn incoming(&self, to: NodeId, key: &str) -> Vec<PortRef> {
+            self.wires
+                .iter()
+                .filter(|wire| wire.to == to && wire.input == key)
+                .map(|wire| wire.from)
+                .collect()
+        }
+
+        fn replace_inputs(
+            &mut self,
+            to: NodeId,
+            key: &str,
+            expected: &[PortRef],
+            next: &[PortRef],
+        ) -> Result<(), String> {
+            if expected.len() > 1 || next.len() > 1 {
+                return Err("tagged adapter has only one source per input".into());
+            }
+            self.replace_input_wire(expected.first().copied(), next.first().copied(), to, key)
+                .map(|_| ())
+        }
+    }
+
+    /// Test-only ordered sequence fixture; no duplicate production graph model.
+    /// Only one input is needed to test the UI permutation and stale CAS.
+    struct OrderedFixture {
+        graph: Graph,
+        to: NodeId,
+        sources: Vec<PortRef>,
+    }
+
+    impl PortAccess for OrderedFixture {
+        fn graph(&self) -> &Graph {
+            &self.graph
+        }
+
+        fn append_outputs(&self, node: &Node, sockets: &mut Vec<Socket>) {
+            self.graph.append_outputs(node, sockets);
+        }
+
+        fn connect_endpoint(&mut self, _: PortRef, _: NodeId, _: &str) -> Result<(), String> {
+            Err("not part of ordered fixture".into())
+        }
+
+        fn incoming(&self, to: NodeId, key: &str) -> Vec<PortRef> {
+            if to == self.to && key == "a" {
+                self.sources.clone()
+            } else {
+                Vec::new()
+            }
+        }
+
+        fn replace_inputs(
+            &mut self,
+            to: NodeId,
+            key: &str,
+            expected: &[PortRef],
+            next: &[PortRef],
+        ) -> Result<(), String> {
+            if to != self.to || key != "a" || self.sources.as_slice() != expected {
+                return Err("stale ordered fixture".into());
+            }
+            self.sources = next.to_vec();
+            Ok(())
+        }
+    }
+
+    fn focus_socket(ports: &mut KeyboardPorts, graph: &impl PortAccess, desired: Socket) {
+        for _ in 0..sockets(graph).len() {
+            if ports.focus == Some(desired) {
+                return;
+            }
+            ports.step(graph, false);
+        }
+        assert_eq!(ports.focus, Some(desired));
+    }
+
+    #[test]
+    fn keyboard_ordered_input_permutation_and_single_wire_cut() {
+        let (mut graph, a, to) = fixture();
+        let b = graph.add(NodeKind::Number, [30., 100.]).unwrap();
+        let c = graph.add(NodeKind::Number, [30., 200.]).unwrap();
+        let [a, b, c] = [a, b, c].map(PortRef::primary);
+        let mut backend = OrderedFixture {
+            graph,
+            to,
+            sources: vec![a, b, c],
+        };
+        let mut ports = KeyboardPorts {
+            focus: Some(Socket::Input(to, "a")),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        assert_eq!(
+            command(Key::ArrowRight, Modifiers::ALT, true),
+            Some(Command::NextWire)
+        );
+        ports
+            .execute(&ctx, &mut backend, Command::NextWire)
+            .unwrap();
+        ports
+            .execute(&ctx, &mut backend, Command::MoveWireUp)
+            .unwrap();
+        assert_eq!(backend.sources, [b, a, c]);
+        assert_eq!(ports.selected_wire, Some(b));
+        assert!(move_source(&mut backend, to, "a", &[a, b, c], a, 2).is_err());
+        assert_eq!(backend.sources, [b, a, c]);
+        ports
+            .execute(&ctx, &mut backend, Command::MoveWireDown)
+            .unwrap();
+        assert_eq!(backend.sources, [a, b, c]);
+        ports
+            .execute(&ctx, &mut backend, Command::Disconnect)
+            .unwrap();
+        assert_eq!(backend.sources, [a, c]);
+
+        ports.selected_wire = Some(b);
+        assert!(
+            ports
+                .execute(&ctx, &mut backend, Command::Disconnect)
+                .is_err()
+        );
+        assert_eq!(backend.sources, [a, c]);
+    }
 
     fn fixture() -> (Graph, NodeId, NodeId) {
         let mut graph = Graph::default();
@@ -546,7 +831,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut ports = KeyboardPorts::default();
         ports.execute(&ctx, &mut graph, Command::Toggle).unwrap();
-        assert_eq!(ports.focus, Some(Socket::Output(from)));
+        assert_eq!(ports.focus, Some(Socket::Output(PortRef::primary(from))));
         ports.execute(&ctx, &mut graph, Command::Enter).unwrap();
         for _ in 0..sockets(&graph).len() {
             if ports.focus == Some(Socket::Input(to, "a")) {
@@ -561,7 +846,7 @@ mod tests {
             .execute(&ctx, &mut graph, Command::Disconnect)
             .unwrap();
         assert!(!graph.node(to).unwrap().inputs.contains_key("a"));
-        ports.focus = Some(Socket::Output(from));
+        ports.focus = Some(Socket::Output(PortRef::primary(from)));
         ports.execute(&ctx, &mut graph, Command::Previous).unwrap();
         assert_eq!(ports.focus, sockets(&graph).last().copied());
     }
@@ -571,15 +856,15 @@ mod tests {
         let (mut graph, _, to) = fixture();
         let ctx = egui::Context::default();
         let mut ports = KeyboardPorts {
-            focus: Some(Socket::Output(to)),
-            source: None,
+            focus: Some(Socket::Output(PortRef::primary(to))),
+            ..Default::default()
         };
         let before = graph.clone();
         ports.execute(&ctx, &mut graph, Command::Enter).unwrap();
         ports.focus = Some(Socket::Input(to, "a"));
         assert!(ports.execute(&ctx, &mut graph, Command::Enter).is_err());
         assert_eq!(graph, before);
-        assert_eq!(ports.source, Some(to));
+        assert_eq!(ports.source, Some(PortRef::primary(to)));
         ports.execute(&ctx, &mut graph, Command::Cancel).unwrap();
         assert!(ports.active());
         ports.execute(&ctx, &mut graph, Command::Cancel).unwrap();
@@ -595,7 +880,7 @@ mod tests {
         let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 500.));
         let ports = KeyboardPorts {
             focus: Some(Socket::Input(to, "a")),
-            source: None,
+            ..Default::default()
         };
         for zoom in [0.38, 1., 2.] {
             project.zoom = zoom;
@@ -717,8 +1002,7 @@ mod tests {
     #[test]
     fn tagged_adapter_routes_named_xyz_and_dispatch_endpoints_independently() {
         use nodes::multi_port::{
-            DISPATCH_A_PORT, DISPATCH_B_PORT, PortProject, PortRef, X_PORT, Y_PORT, Z_PORT,
-            declared_outputs,
+            DISPATCH_A_PORT, DISPATCH_B_PORT, X_PORT, Y_PORT, Z_PORT, declared_outputs,
         };
 
         let mut graph = Graph::default();
@@ -739,6 +1023,11 @@ mod tests {
             (dispatch, DISPATCH_A_PORT, "A"),
             (dispatch, DISPATCH_B_PORT, "B"),
         ];
+        let ctx = egui::Context::default();
+        let mut keyboard = KeyboardPorts::default();
+        keyboard
+            .execute(&ctx, &mut document, Command::Toggle)
+            .unwrap();
         for ((node, port, label), to) in sources.into_iter().zip(targets.iter().copied()) {
             let kind = document.project.graph.node(node).unwrap().kind;
             assert!(
@@ -746,7 +1035,18 @@ mod tests {
                     .iter()
                     .any(|p| p.id == port && p.label == label)
             );
-            document.connect(PortRef { node, port }, to, "a").unwrap();
+            focus_socket(
+                &mut keyboard,
+                &document,
+                Socket::Output(PortRef { node, port }),
+            );
+            keyboard
+                .execute(&ctx, &mut document, Command::Enter)
+                .unwrap();
+            focus_socket(&mut keyboard, &document, Socket::Input(to, "a"));
+            keyboard
+                .execute(&ctx, &mut document, Command::Enter)
+                .unwrap();
         }
         let before = document.clone();
         assert_eq!(document.wires.len(), 5);
