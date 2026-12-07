@@ -33,3 +33,5 @@ Eleven focused unit tests cover noncommuting transforms, updates, local edits, m
 Run `cargo fmt --check`, `cargo check --workspace --all-targets`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --lib blocks::tests`, and the repository CI. No measured memory/RSS or speed comparison with Rhino is claimed. The local editing environment lacks Rust tooling and direct Git checkout; authored tests are not yet verified.
 
 Deliberately no changes to GPU instancing, layers, external references, node clusters, or the .morph schema. GUI commands, persistent scene integration, global undo, actual world-coordinate kernel transforms, file round trips and Windows UI verification remain follow-up integration with #1062/#1056; this is a session-only block API and does not close those issues.
+
+`duplicate_instance` allocates a fresh placement ID without cloning the definition or its geometry, and leaves transform and retarget edits independent. Added a regression with Arc identity, transform isolation, and removed-ID rejection. This is not a persistent scene or a measured RSS benchmark.

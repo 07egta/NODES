@@ -441,6 +441,13 @@ impl BlockStore {
         Ok(id)
     }
 
+    /// Duplicate the placement only. Both IDs share the same definition and
+    /// geometry, but their transforms and future retargets are independent.
+    pub fn duplicate_instance(&mut self, id: InstanceId) -> Result<InstanceId> {
+        let instance = self.require_instance(id)?;
+        self.insert_instance(instance.definition, instance.transform)
+    }
+
     pub fn set_transform(&mut self, id: InstanceId, transform: BlockTransform) -> Result<()> {
         self.instances
             .get_mut(&id)

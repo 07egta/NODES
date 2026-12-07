@@ -441,3 +441,44 @@ fn exact_brep_placements_retain_the_original_kernel_value() {
     }
     assert_eq!(Arc::strong_count(&brep), 2);
 }
+
+#[test]
+fn duplicate_placement_shares_geometry_but_has_independent_transform() {
+    let mesh = Arc::new(Mesh {
+        vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+        triangles: vec![[0, 1, 2]],
+    });
+    let mut store = BlockStore::default();
+    let definition = store
+        .define(
+            "mesh",
+            vec![BlockMember::geometry(Value::Mesh(Arc::clone(&mesh)))],
+            &never,
+        )
+        .unwrap();
+    let original = store
+        .insert_instance(definition, BlockTransform::IDENTITY)
+        .unwrap();
+    let copy = store.duplicate_instance(original).unwrap();
+    assert_ne!(original, copy);
+    assert_eq!(store.instance(original), store.instance(copy));
+    assert_eq!(store.total_members(), 1);
+    assert_eq!(Arc::strong_count(&mesh), 2);
+    store.set_transform(copy, translation(5., 0., 0.)).unwrap();
+    let a = store.explode(original, 1, &never).unwrap();
+    let b = store.explode(copy, 1, &never).unwrap();
+    for leaf in [&a[0], &b[0]] {
+        let Value::Mesh(shared) = &leaf.value else {
+            panic!("expected mesh");
+        };
+        assert!(Arc::ptr_eq(&mesh, shared));
+    }
+    assert_eq!(a[0].transform, BlockTransform::IDENTITY);
+    assert_eq!(b[0].transform, translation(5., 0., 0.));
+    store.remove_instance(original).unwrap();
+    assert_eq!(
+        store.duplicate_instance(original),
+        Err(BlockError::MissingInstance(original))
+    );
+    assert!(store.instance(copy).is_some());
+}
