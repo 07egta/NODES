@@ -179,22 +179,25 @@ struct AxisChart<'a> {
 }
 
 fn normalized_axis_chart(k: &[f64], n: usize, p: usize, t: f64) -> AxisChart<'_> {
-    // check_knots guarantees clamped knots. A complete linear span has
-    // basis [1-t, t] regardless of its native origin and width. Evaluate
-    // in its exact unit chart rather than rounding an absolute knot value.
-    if n == 2 && p == 1 {
-        AxisChart {
-            knots: &[0., 0., 1., 1.],
+    // The clamped full linear and quadratic spans have Bernstein bases
+    // in normalized coordinates. Do not round t through a distant native knot.
+    let bezier_knots: Option<&[f64]> = match (n, p) {
+        (2, 1) => Some(&[0., 0., 1., 1.]),
+        (3, 2) => Some(&[0., 0., 0., 1., 1., 1.]),
+        _ => None,
+    };
+    if let Some(knots) = bezier_knots {
+        return AxisChart {
+            knots,
             t,
             scale: 1.,
-        }
-    } else {
-        let (a, b) = (k[p], k[n]);
-        AxisChart {
-            knots: k,
-            t: if t == 1. { b } else { a + (b - a) * t },
-            scale: b - a,
-        }
+        };
+    }
+    let (a, b) = (k[p], k[n]);
+    AxisChart {
+        knots: k,
+        t: if t == 1. { b } else { a + (b - a) * t },
+        scale: b - a,
     }
 }
 
@@ -867,6 +870,69 @@ mod linear_uv_chart_tests {
                 (a - b).abs() <= 2e-13 * b.abs().max(1.),
                 "{a} differs from {b}"
             );
+        }
+    }
+
+    #[test]
+    fn shifted_quadratic_axis_preserves_the_polynomial_jet_in_both_directions() {
+        let a = (1_u64 << 29) as f64;
+        for end in [a.next_up(), a + 64. * (a.next_up() - a)] {
+            let k = vec![a, a, a, end, end, end];
+            let linear = vec![0., 0., 1., 1.];
+            let rows = [
+                [0., 0., 0.],
+                [0., 8., 0.],
+                [6., 0., 0.],
+                [6., 8., 0.],
+                [12., 0., 0.],
+                [12., 8., 8.],
+            ];
+            let u_patch = NurbsSurface::new(
+                3,
+                2,
+                2,
+                1,
+                k.clone(),
+                linear.clone(),
+                rows.to_vec(),
+                vec![1.; 6],
+            )
+            .unwrap();
+            let v_patch = NurbsSurface::new(
+                2,
+                3,
+                1,
+                2,
+                linear,
+                k,
+                vec![rows[0], rows[2], rows[4], rows[1], rows[3], rows[5]],
+                vec![1.; 6],
+            )
+            .unwrap();
+            let (t, s) = (17. / 128., 13. / 32.);
+            let point = [12. * t, 8. * s, 8. * t * t * s];
+            let dt = [12., 0., 16. * t * s];
+            let ds = [0., 8., 8. * t * t];
+            let dtt = [0., 0., 16. * s];
+            let dts = [0., 0., 16. * t];
+            assert_eq!(u_patch.native_domain(), [[a, end], [0., 1.]]);
+            assert_eq!(v_patch.native_domain(), [[0., 1.], [a, end]]);
+            let first = u_patch.derivatives2(t, s, &|| false).unwrap();
+            let other = v_patch.derivatives2(s, t, &|| false).unwrap();
+            close(u_patch.evaluate(t, s).unwrap().point, point);
+            close(v_patch.evaluate(s, t).unwrap().point, point);
+            close(first.first.point, point);
+            close(other.first.point, point);
+            close(first.first.du, dt);
+            close(first.first.dv, ds);
+            close(other.first.du, ds);
+            close(other.first.dv, dt);
+            close(first.duu, dtt);
+            close(other.dvv, dtt);
+            close(first.duv, dts);
+            close(other.duv, dts);
+            close(first.dvv, [0.; 3]);
+            close(other.duu, [0.; 3]);
         }
     }
 
