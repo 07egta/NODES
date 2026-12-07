@@ -7,9 +7,8 @@ use crate::compute_policy::{self, Mode, Precision, Profile, Resources, Route, Wo
 use std::future::Future;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
-use std::task::{Context, Poll, Waker};
-use std::thread;
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 const WORKGROUP: u32 = 64;
@@ -26,6 +25,18 @@ const CALIBRATION_SAMPLES: usize = 5;
 pub struct BufferStats {
     pub resident_bytes: u64,
     pub allocation_sets: u64,
+}
+
+/// Host wall time of successful session creation, not GPU execution time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InitTimings {
+    pub instance: Duration,
+    pub adapter: Duration,
+    pub device: Duration,
+    pub shader: Duration,
+    pub pipeline: Duration,
+    pub validation_and_layout: Duration,
+    pub total: Duration,
 }
 
 /// Policy decision and verified result. A requested GPU route can still fall
@@ -51,6 +62,12 @@ impl WgpuVectorAccelerator {
     /// after its session is retired. No receipt is carried to a new attempt.
     pub fn adapter_info(&self) -> Option<&wgpu::AdapterInfo> {
         self.last_adapter.as_ref()
+    }
+
+    /// Initialization receipt for the current live session only.
+    /// Driver compilation deferred until first dispatch is not included.
+    pub fn init_timings(&self) -> Option<InitTimings> {
+        self.device.as_ref().map(|session| session.init_timings)
     }
 
     /// Session-local counters; reset on device retirement.
@@ -260,6 +277,7 @@ struct Session {
     dispatch_failed: Arc<AtomicBool>,
     buffers: Option<BatchBuffers>,
     allocation_sets: u64,
+    init_timings: InitTimings,
 }
 
 /// One bounded, exclusively borrowed buffer set per session. Explicit binding
@@ -360,20 +378,30 @@ impl Session {
         cancel: &AtomicBool,
         last_adapter: &mut Option<wgpu::AdapterInfo>,
     ) -> Result<Self, Failure> {
-        let deadline = Instant::now() + WAIT_LIMIT;
+        let started = Instant::now();
+        let deadline = started + WAIT_LIMIT;
         check_wait(cancel, deadline, Failure::Unavailable)?;
+        let stage = Instant::now();
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::GL,
             ..Default::default()
         });
+        let instance_time = stage.elapsed();
+        check_wait(cancel, deadline, Failure::Unavailable)?;
+        let stage = Instant::now();
         let adapter = wait_for(
-            instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
+            instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                ..Default::default()
+            }),
             cancel,
             deadline,
             Failure::Unavailable,
         )?
         .map_err(|_| Failure::Unavailable)?;
+        let adapter_time = stage.elapsed();
         *last_adapter = Some(adapter.get_info());
+        let stage = Instant::now();
         let (device, queue) = wait_for(
             adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("NODES vector batch"),
@@ -386,6 +414,7 @@ impl Session {
         )?
         .map_err(|_| Failure::Unavailable)?;
 
+        let device_time = stage.elapsed();
         let device_lost = Arc::new(AtomicBool::new(false));
         let lost = Arc::clone(&device_lost);
         device.set_device_lost_callback(move |_, _| lost.store(true, Ordering::Relaxed));
@@ -393,11 +422,16 @@ impl Session {
         let failed = Arc::clone(&dispatch_failed);
         device.on_uncaptured_error(Arc::new(move |_| failed.store(true, Ordering::Relaxed)));
 
+        check_wait(cancel, deadline, Failure::Dispatch)?;
         device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let stage = Instant::now();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("NODES vector addition"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
+        let shader_time = stage.elapsed();
+        check_wait(cancel, deadline, Failure::Dispatch)?;
+        let stage = Instant::now();
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("NODES vector addition"),
             layout: None,
@@ -406,6 +440,8 @@ impl Session {
             compilation_options: Default::default(),
             cache: None,
         });
+        let pipeline_time = stage.elapsed();
+        let stage = Instant::now();
         let compilation_error = wait_for(
             device.pop_error_scope(),
             cancel,
@@ -416,6 +452,19 @@ impl Session {
             return Err(Failure::Dispatch);
         }
         let layout = pipeline.get_bind_group_layout(0);
+        check_wait(cancel, deadline, Failure::Dispatch)?;
+        if device_lost.load(Ordering::Relaxed) {
+            return Err(Failure::DeviceLost);
+        }
+        let init_timings = InitTimings {
+            instance: instance_time,
+            adapter: adapter_time,
+            device: device_time,
+            shader: shader_time,
+            pipeline: pipeline_time,
+            validation_and_layout: stage.elapsed(),
+            total: started.elapsed(),
+        };
         Ok(Self {
             device,
             queue,
@@ -425,6 +474,7 @@ impl Session {
             dispatch_failed,
             buffers: None,
             allocation_sets: 0,
+            init_timings,
         })
     }
 
@@ -549,6 +599,37 @@ fn check_wait(cancel: &AtomicBool, deadline: Instant, failure: Failure) -> Resul
     Ok(())
 }
 
+// Wake promptly when a driver future notifies us. The short timed poll remains
+// necessary for cancellation and backends that do not issue wake notifications.
+// A private signal avoids consuming the caller thread's park/unpark token.
+#[derive(Default)]
+struct WaitSignal {
+    ready: Mutex<bool>,
+    wake: Condvar,
+}
+
+impl Wake for WaitSignal {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        *self.ready.lock().unwrap() = true;
+        self.wake.notify_one();
+    }
+}
+
+impl WaitSignal {
+    fn wait(&self, timeout: Duration) {
+        let ready = self.ready.lock().unwrap();
+        let (mut ready, _) = self
+            .wake
+            .wait_timeout_while(ready, timeout, |ready| !*ready)
+            .unwrap();
+        *ready = false;
+    }
+}
+
 fn wait_for<F: Future>(
     future: F,
     cancel: &AtomicBool,
@@ -556,13 +637,16 @@ fn wait_for<F: Future>(
     failure: Failure,
 ) -> Result<F::Output, Failure> {
     let mut future = std::pin::pin!(future);
-    let mut context = Context::from_waker(Waker::noop());
+    let signal = Arc::new(WaitSignal::default());
+    let waker = Waker::from(Arc::clone(&signal));
+    let mut context = Context::from_waker(&waker);
     loop {
         check_wait(cancel, deadline, failure)?;
         if let Poll::Ready(result) = future.as_mut().poll(&mut context) {
+            check_wait(cancel, deadline, failure)?;
             return Ok(result);
         }
-        thread::sleep(POLL_INTERVAL);
+        signal.wait(POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())));
     }
 }
 
@@ -584,6 +668,93 @@ fn pack_into(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wake_is_latched_and_consumed() {
+        let signal = Arc::new(WaitSignal::default());
+        let waker = Waker::from(Arc::clone(&signal));
+        waker.wake_by_ref();
+        assert!(*signal.ready.lock().unwrap());
+        signal.wait(Duration::ZERO);
+        assert!(!*signal.ready.lock().unwrap());
+    }
+
+    #[test]
+    fn wait_handles_wake_poll_fallback_and_cancellation() {
+        let cancel = AtomicBool::new(false);
+        for wake in [true, false] {
+            let mut polls = 0;
+            let future = std::future::poll_fn(|cx| {
+                polls += 1;
+                if polls == 1 {
+                    if wake {
+                        cx.waker().wake_by_ref();
+                    }
+                    Poll::Pending
+                } else {
+                    Poll::Ready(7)
+                }
+            });
+            let deadline = Instant::now() + WAIT_LIMIT;
+            assert_eq!(
+                wait_for(future, &cancel, deadline, Failure::Unavailable),
+                Ok(7)
+            );
+        }
+        let future = std::future::poll_fn(|_| {
+            cancel.store(true, Ordering::Relaxed);
+            Poll::Ready(7)
+        });
+        let deadline = Instant::now() + WAIT_LIMIT;
+        assert_eq!(
+            wait_for(future, &cancel, deadline, Failure::Unavailable),
+            Err(Failure::Unavailable)
+        );
+    }
+
+    #[test]
+    #[ignore = "manual release measurement; requires a physical compute-capable GL adapter"]
+    fn wgpu_initialization_receipt() {
+        let cancel = AtomicBool::new(false);
+        let mut gpu = WgpuVectorAccelerator::default();
+        assert!(gpu.init_timings().is_none());
+        let lhs = [[1.0; 3]; 65];
+        let rhs = [[2.0; 3]; 65];
+        let start = Instant::now();
+        let first = add_vectors(
+            &lhs,
+            &rhs,
+            ComputeMode::PreferAccelerator,
+            Some(&mut gpu),
+            &cancel,
+        )
+        .unwrap();
+        let first_wall = start.elapsed();
+        assert_eq!(first.backend, Backend::AcceleratorVerified);
+        let adapter = gpu.adapter_info().unwrap();
+        assert!(matches!(
+            adapter.device_type,
+            wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+        ));
+        let timings = gpu.init_timings().unwrap();
+        eprintln!("adapter={adapter:?} init={timings:?} first_wall={first_wall:?}");
+        let start = Instant::now();
+        let second = add_vectors(
+            &lhs,
+            &rhs,
+            ComputeMode::PreferAccelerator,
+            Some(&mut gpu),
+            &cancel,
+        )
+        .unwrap();
+        eprintln!("warm_wall={:?}", start.elapsed());
+        assert_eq!(second.backend, Backend::AcceleratorVerified);
+        assert_eq!(first.values, second.values);
+        assert_eq!(gpu.init_timings(), Some(timings));
+        gpu.release_resources();
+        assert!(gpu.init_timings().is_none());
+    }
+
     #[test]
     fn empty_or_cancelled_batches_do_not_initialize_a_device() {
         let cancel = AtomicBool::new(false);
@@ -609,6 +780,7 @@ mod tests {
             .is_err()
         );
         assert!(gpu.adapter_info().is_none());
+        assert!(gpu.init_timings().is_none());
     }
 
     #[test]
@@ -667,9 +839,7 @@ mod tests {
             // Change even the overlapping prefix on every request: stale
             // buffer contents must never pass the verified GPU path.
             let offset = batch as f32 * 17.0;
-            let lhs: Vec<_> = (0..size)
-                .map(|i| [i as f32 + offset, 0.25, -3.0])
-                .collect();
+            let lhs: Vec<_> = (0..size).map(|i| [i as f32 + offset, 0.25, -3.0]).collect();
             let rhs = vec![[2.0, 0.75, 5.0]; size];
             let result = add_vectors(
                 &lhs,
