@@ -248,7 +248,7 @@ fn chart_cells(s: &NurbsSurface, loops: &[Vec<Uv>], periodic: [bool; 2], stop: &
         if active.len() % 2 != 0 || active.iter().any(|(u, _)| !u.is_finite()) || active.windows(2).any(|w| w[0].0 >= w[1].0) {
             return Err(invalid("ambiguous trim crossing order"));
         }
-        for pair in active.chunks_exact(2) {
+        for pair in active.as_chunks::<2>().0 {
             work += us.len();
             if work > MAX_PLAN_WORK {
                 return Err(budget_exceeded());
