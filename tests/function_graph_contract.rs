@@ -463,3 +463,180 @@ fn a_failed_secondary_result_reports_internal_node_and_no_partial_map() {
     assert_eq!(ok["sum"], number(9.));
     assert_eq!(ok["quotient"], number(2.));
 }
+
+#[test]
+fn lazy_function_branch_checks_contract_without_invoking_the_other_graph() {
+    let (mut graph, inputs, outputs) = arithmetic();
+    let mut library = FunctionLibrary::default();
+    library
+        .register(
+            FunctionDefinition::from_cluster(
+                &graph,
+                7,
+                reference(0),
+                inputs.clone(),
+                outputs.clone(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let mul = graph.clusters[0]
+        .graph
+        .nodes
+        .iter_mut()
+        .find(|node| node.kind == NodeKind::Multiply)
+        .unwrap();
+    mul.kind = NodeKind::Divide;
+    let mut reversed = outputs.clone();
+    reversed.reverse();
+    library
+        .register(
+            FunctionDefinition::from_cluster(
+                &graph,
+                7,
+                reference(1),
+                inputs.clone(),
+                reversed,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+    let good = library
+        .invoke_if(
+            &number(1.),
+            &reference(0),
+            &reference(1),
+            |selected, _| {
+                assert_eq!(selected, &reference(0));
+                Ok(BTreeMap::from([("x".into(), number(4.))]))
+            },
+            &|| false,
+        )
+        .unwrap();
+    assert_eq!(good["sum"], number(7.));
+    assert_eq!(good["product"], number(12.));
+
+    let bad = library.invoke_if(
+        &number(0.),
+        &reference(0),
+        &reference(1),
+        |selected, _| {
+            assert_eq!(selected, &reference(1));
+            Ok(BTreeMap::from([
+                ("x".into(), number(4.)),
+                ("y".into(), number(0.)),
+            ]))
+        },
+        &|| false,
+    );
+    assert!(bad.is_err());
+    let recovered = library
+        .invoke_if(
+            &number(-1.),
+            &reference(1),
+            &reference(0),
+            |selected, _| {
+                assert_eq!(selected, &reference(1));
+                Ok(BTreeMap::from([
+                    ("x".into(), number(4.)),
+                    ("y".into(), number(2.)),
+                ]))
+            },
+            &|| false,
+        )
+        .unwrap();
+    assert_eq!(recovered["product"], number(2.));
+
+    library
+        .register(
+            FunctionDefinition::from_cluster(
+                &graph,
+                7,
+                reference(2),
+                inputs,
+                vec![outputs[0].clone()],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert!(
+        library
+            .invoke_if(
+                &number(1.),
+                &reference(0),
+                &reference(2),
+                |_, _| panic!("incompatible branch must not evaluate arguments"),
+                &|| false,
+            )
+            .is_err()
+    );
+    for condition in [
+        Tree::default(),
+        number(f64::NAN),
+        Tree::single(Value::Point([0., 0., 0.])),
+    ] {
+        assert!(
+            library
+                .invoke_if(
+                    &condition,
+                    &reference(0),
+                    &reference(1),
+                    |_, _| panic!("invalid condition must not evaluate arguments"),
+                    &|| false,
+                )
+                .is_err()
+        );
+    }
+    assert!(
+        library
+            .invoke_if(
+                &number(1.),
+                &reference(0),
+                &reference(1),
+                |_, _| panic!("cancelled branch must not evaluate arguments"),
+                &|| true,
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn external_objective_contract_requires_one_finite_declared_number() {
+    let (graph, inputs, outputs) = arithmetic();
+    let mut library = FunctionLibrary::default();
+    library
+        .register(
+            FunctionDefinition::from_cluster(&graph, 7, reference(0), inputs, outputs).unwrap(),
+        )
+        .unwrap();
+    let args = || BTreeMap::from([("x".into(), number(4.))]);
+    assert_eq!(
+        library
+            .invoke_scalar(call(0, args()), "product", &|| false)
+            .unwrap(),
+        12.
+    );
+    assert!(
+        library
+            .invoke_scalar(call(0, args()), "missing", &|| false)
+            .is_err()
+    );
+    let list = Tree {
+        branches: BTreeMap::from([(vec![0], vec![Value::Number(1.), Value::Number(2.)])]),
+    };
+    assert!(
+        library
+            .invoke_scalar(
+                call(0, BTreeMap::from([("x".into(), list)])),
+                "product",
+                &|| false,
+            )
+            .is_err()
+    );
+    assert!(
+        library
+            .invoke_scalar(call(0, args()), "product", &|| true)
+            .is_err()
+    );
+}

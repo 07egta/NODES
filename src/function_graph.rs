@@ -120,6 +120,75 @@ impl FunctionLibrary {
             .ok_or("指定された関数のバージョンが登録されていません。")?
             .invoke(call, cancel)
     }
+
+    /// Select a versioned function using a single finite numeric condition.
+    /// Both declared output contracts must agree by name and type; only the
+    /// selected branch's argument builder and graph execute. This is a callable
+    /// boundary, not an arbitrary graph-wire conditional or a new evaluator.
+    pub fn invoke_if(
+        &self,
+        condition: &Tree,
+        when_true: &FunctionRef,
+        when_false: &FunctionRef,
+        arguments: impl FnOnce(
+            &FunctionRef,
+            &dyn Fn() -> bool,
+        ) -> Result<BTreeMap<String, Tree>, String>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<BTreeMap<String, Tree>, String> {
+        let stopped = std::cell::Cell::new(false);
+        let cancel = &|| {
+            let value = stopped.get() || cancel();
+            stopped.set(value);
+            value
+        };
+        crate::engine::cancelled(cancel)?;
+        let condition = finite_scalar(condition)?;
+        let yes = self.get(when_true).ok_or("真分岐の関数がありません。")?;
+        let no = self.get(when_false).ok_or("偽分岐の関数がありません。")?;
+        if yes.outputs().len() != no.outputs().len()
+            || yes.outputs().iter().any(|output| {
+                !no.outputs()
+                    .iter()
+                    .any(|other| output.name == other.name && output.kind == other.kind)
+            })
+        {
+            return Err("条件分岐の出力名または型が一致しません。".into());
+        }
+        let selected = if condition != 0. { yes } else { no };
+        crate::engine::cancelled(cancel)?;
+        let supplied = arguments(selected.reference(), cancel)?;
+        crate::engine::cancelled(cancel)?;
+        selected.invoke(
+            FunctionCall {
+                target: selected.reference().clone(),
+                arguments: supplied,
+            },
+            cancel,
+        )
+    }
+
+    /// Objective-function adapter for an external solver. Requires a declared
+    /// Number result with exactly one finite numeric item in exactly one branch.
+    /// All ordinary function validation, limits and error handling still apply.
+    pub fn invoke_scalar(
+        &self,
+        call: FunctionCall,
+        output: &str,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<f64, String> {
+        crate::engine::cancelled(cancel)?;
+        let definition = self.get(&call.target).ok_or("目的関数がありません。")?;
+        if !definition
+            .outputs()
+            .iter()
+            .any(|port| port.name == output && port.kind == DataType::Number)
+        {
+            return Err("目的関数の数値出力が宣言されていません。".into());
+        }
+        let values = definition.invoke(call, cancel)?;
+        finite_scalar(values.get(output).ok_or("目的関数の出力がありません。")?)
+    }
 }
 
 impl FunctionDefinition {
@@ -242,6 +311,12 @@ impl FunctionDefinition {
         mut call: FunctionCall,
         cancel: &dyn Fn() -> bool,
     ) -> Result<BTreeMap<String, Tree>, String> {
+        let stopped = std::cell::Cell::new(false);
+        let cancel = &|| {
+            let value = stopped.get() || cancel();
+            stopped.set(value);
+            value
+        };
         crate::engine::cancelled(cancel)?;
         if &call.target != self.reference() {
             return Err("呼び出し先の関数 ID またはバージョンが一致しません。".into());
@@ -294,6 +369,18 @@ impl FunctionDefinition {
         crate::engine::cancelled(cancel)?;
         Ok(outputs)
     }
+}
+
+fn finite_scalar(tree: &Tree) -> Result<f64, String> {
+    let mut branches = tree.branches.values();
+    if let Some(values) = branches.next()
+        && branches.next().is_none()
+        && let [Value::Number(value)] = values.as_slice()
+        && value.is_finite()
+    {
+        return Ok(*value);
+    }
+    Err("1 枝に有限の数値を 1 個だけ指定してください。".into())
 }
 
 fn check_key(key: &str) -> Result<(), String> {

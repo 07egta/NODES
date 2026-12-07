@@ -2,7 +2,7 @@
 
 Refs #260, #404 (function-contract portion only). Baseline: `b6adb9e7688104acc1971ac87c617ca8b9fc0699`.
 
-NODES' existing Cluster stores one primary output and up to eight input slots, including shared targets. `function_graph` wraps a validated existing `ClusterDef` and its transitive dependencies as a standalone immutable function definition. It does not register a new node or change the legacy Cluster schema, normal .morph, .morphpart, Data Tree, evaluator scheduling, or control flow.
+NODES' existing Cluster stores one primary output and up to eight input slots, including shared targets. `function_graph` wraps a validated existing `ClusterDef` and its transitive dependencies as a standalone immutable function definition. It does not register a new node or change the legacy Cluster schema, normal .morph, .morphpart, Data Tree, evaluator scheduling, or expression/loop implementation.
 
 ## Contract
 
@@ -41,12 +41,20 @@ The tagged JSON envelope (`nodes-function-graph`, schema 1) embeds the existing 
 
 This uses the ordinary trusted cluster execution path, not a new sandbox. Existing nodes with external file access keep their current behavior; do not invoke an untrusted package merely because decoding succeeded. No I/O or execution is performed automatically by decode or registration. Evaluation still follows the entire existing root cluster in deterministic topological order; unused internal nodes are not pruned. No persistent cross-invocation result cache or direct function-call NodeKind/UI, native secondary-port binding, CLI command, or function-to-function recursion is introduced. Nested legacy cluster calls reuse existing cycle/depth checks.
 
+## Selected branch and solver call adapters
+
+`FunctionLibrary::invoke_if` requires one finite numeric item in exactly one branch (zero false, nonzero true). Both exact version references must exist and declare matching output names/types, independent of order. The supplied argument builder receives only the selected function reference and cancellation predicate; the unselected builder/graph is not evaluated. Errors in the chosen branch propagate, and cancellation is sticky within the call. This is a function-call API, not lazy execution of arbitrary authored wires.
+
+`FunctionLibrary::invoke_scalar` provides the external evolutionary solver with an explicit objective callback: the selected output must be declared Number and actually return exactly one finite number in one branch. It invokes the existing atomic function path once; it does not implement candidate generation, history, mutation, ranking, or optimization. A multi-item/multi-branch result is rejected rather than flattened or averaged.
+
 ## Parallel work boundaries
 
 - #942: legacy instance placement, recursive numeric slider defaults and version snapshots; this feature is an independent typed call interface, not another instance placement API.
 - #667: bounded cluster loops; the existing single-output `run_def` signature is preserved. The small shared extraction in cluster.rs may require rebasing against its concurrent edits.
-- #859: conditions; #838: evaluator planning; #857: GHX. No changes to these systems.
+- #859: scalar expression conditions; #838: evaluator planning; #857: GHX. No changes to these systems. #1114 owns live Cluster port/error semantics; reconcile the shared extraction so only one inner traversal remains.
 
 ## Verification
 
 `cargo fmt --all --check`, `cargo check --all-targets`, `cargo clippy --all-targets -- -D warnings`, `cargo test --test function_graph_contract`, `cargo test --test cluster_fanout` and the repository CI are required. Local Cargo/Rust and direct Git network access were unavailable during authoring; no compile/test pass or measured performance is claimed.
+
+Follow-up: applied exact formatting diagnostics from Check run 47823784413, and authored two new regression tests for lazy selected-function execution and the scalar objective boundary. New-head CI and native graph integration remain required.
