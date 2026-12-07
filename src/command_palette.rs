@@ -37,6 +37,7 @@ pub enum CommandAction {
     Redo,
     Duplicate,
     Delete,
+    DirectCad,
     FitAll,
     FitSelection,
     ToggleCanvasGrid,
@@ -196,6 +197,13 @@ pub fn commands(context: &AppCommandContext) -> Vec<Command> {
             "delete remove 削除 さくじょ",
             Some("Delete"),
             CommandAction::Delete,
+        ),
+        command(
+            "cad.commands",
+            "直接モデリング",
+            "cad command direct modeling ちょくせつ モデリング コマンド",
+            None,
+            CommandAction::DirectCad,
         ),
         command(
             "view.fit",

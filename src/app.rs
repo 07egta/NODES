@@ -3975,6 +3975,7 @@ impl NodesApp {
             Redo => self.redo(ctx),
             Duplicate => self.duplicate_selected(),
             Delete => self.delete_selected(),
+            DirectCad => self.cad_commands.open(),
             FitAll => {
                 self.canvas.fit_requested = true;
                 self.fit_preview();
