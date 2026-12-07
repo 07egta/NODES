@@ -51,6 +51,8 @@ struct Qr {
     n: usize,
     upper: Vec<f64>,
     rhs: Vec<Point3>,
+    // Exclusive right edge of each triangular row's structural support.
+    ends: Vec<usize>,
 }
 
 impl Qr {
@@ -59,6 +61,7 @@ impl Qr {
             n,
             upper: vec![0.; n * n],
             rhs: vec![[0.; 3]; n],
+            ends: vec![0; n],
         }
     }
 
@@ -66,12 +69,17 @@ impl Qr {
         if self.n == 0 {
             return;
         }
-        for (j, (r, z)) in self
+        let mut end = row.iter().rposition(|&v| v != 0.).map_or(0, |i| i + 1);
+        for (j, ((r, z), row_end)) in self
             .upper
             .chunks_exact_mut(self.n)
             .zip(&mut self.rhs)
+            .zip(&mut self.ends)
             .enumerate()
         {
+            if j >= end {
+                break;
+            }
             let b = row[j];
             if b == 0. {
                 continue;
@@ -80,7 +88,11 @@ impl Qr {
             let h = a.hypot(b);
             let (c, s) = (a / h, b / h);
             r[j] = h;
-            for (u, v) in r[j + 1..].iter_mut().zip(&mut row[j + 1..]) {
+            // For open B-splines the design row has local support. Do not
+            // rotate zero tails; periodic seam rows may legitimately fill in.
+            end = end.max(*row_end);
+            *row_end = end;
+            for (u, v) in r[j + 1..end].iter_mut().zip(&mut row[j + 1..end]) {
                 let old = *u;
                 *u = c * old + s * *v;
                 *v = c * *v - s * old;
@@ -387,7 +399,7 @@ pub fn fit_geometry(g: &CurveGeometry, options: FitOptions, stop: Stop) -> R<Fit
     let breaks = g.breaks();
     let spans = breaks.len().saturating_sub(1);
     let uniform = options.count * 8;
-    let available = limits::MAX_SAMPLES - uniform - 2;
+    let available = limits::MAX_SAMPLES - uniform - 3;
     if spans == 0 || spans > available {
         return Err("近似する曲線の区間数が上限を超えます。".into());
     }
@@ -515,7 +527,12 @@ mod tests {
         opts.periodic = true;
         let result = fit(&circle, opts, &|| false).unwrap();
         assert!(result.curve.periodic());
-        assert!(norm(sub(result.curve.point(0.).unwrap(), result.curve.point(1.).unwrap())) < 1e-12);
+        assert!(
+            norm(sub(
+                result.curve.point(0.).unwrap(),
+                result.curve.point(1.).unwrap()
+            )) < 1e-12
+        );
         assert!(result.max_error < 1e-3);
         for degree in 1..=MAX_DEGREE {
             let mut opts = options(degree + 3);
@@ -537,6 +554,57 @@ mod tests {
         );
         let result = fit_geometry(&line, opts, &|| false).unwrap();
         assert!(result.max_error < 1e-10);
+    }
+
+    #[test]
+    fn rebuild_adapter_preserves_source_orientation_and_legacy_lines() {
+        use crate::model::Curve;
+
+        let source = CurveGeometry::nurbs(
+            NurbsCurve::bezier(vec![[0., 0., 0.], [3., 4., 0.], [8., 2., 1.], [10., 0., 0.]])
+                .unwrap(),
+        )
+        .reversed();
+        let input = Curve {
+            points: vec![],
+            closed: false,
+            geometry: Some(source.clone()),
+        };
+        let result = super::super::rebuild_curve(&input, 16, 3, &|| false).unwrap();
+        let g = result.geometry.unwrap();
+        assert_eq!(g.point(0.).unwrap(), source.point(0.).unwrap());
+        assert_eq!(g.point(1.).unwrap(), source.point(1.).unwrap());
+        assert!(!result.closed);
+        assert_eq!(g.as_nurbs().unwrap().control_points().len(), 16);
+
+        let input = Curve {
+            points: vec![[1., 2., 3.], [11., 2., 3.]],
+            closed: false,
+            geometry: None,
+        };
+        let result = super::super::rebuild_curve(&input, 8, 3, &|| false).unwrap();
+        let g = result.geometry.unwrap();
+        for i in 0..=100 {
+            let t = i as f64 / 100.;
+            assert!(norm(sub(g.point(t).unwrap(), [1. + 10. * t, 2., 3.])) < 1e-10);
+        }
+    }
+
+    #[test]
+    fn cancellation_during_large_fit_and_invalid_options() {
+        let points = wave(1000);
+        let calls = std::cell::Cell::new(0);
+        let stop = || {
+            calls.set(calls.get() + 1);
+            calls.get() > 1100
+        };
+        assert_eq!(fit(&points, options(32), &stop).unwrap_err(), super::super::STOPPED);
+        let mut opts = options(32);
+        opts.smoothing = f64::INFINITY;
+        assert!(fit(&points, opts, &|| false).is_err());
+        opts.smoothing = 0.;
+        opts.max_error = Some(-1.);
+        assert!(fit(&points, opts, &|| false).is_err());
     }
 
     #[test]
