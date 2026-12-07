@@ -91,11 +91,7 @@ impl Default for BlockTransform {
 }
 
 impl BlockTransform {
-    pub const IDENTITY: Self = Self([
-        [1., 0., 0., 0.],
-        [0., 1., 0., 0.],
-        [0., 0., 1., 0.],
-    ]);
+    pub const IDENTITY: Self = Self([[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
 
     pub fn new(rows: [[f64; 4]; 3]) -> Result<Self> {
         if rows.iter().flatten().all(|v| v.is_finite()) {
@@ -134,9 +130,9 @@ impl BlockTransform {
         if !point.iter().all(|v| v.is_finite()) {
             return Err(BlockError::NonFinitePoint);
         }
-        let result = self.0.map(|row| {
-            row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3]
-        });
+        let result = self
+            .0
+            .map(|row| row[0] * point[0] + row[1] * point[1] + row[2] * point[2] + row[3]);
         if result.iter().all(|v| v.is_finite()) {
             Ok(result)
         } else {
@@ -251,7 +247,9 @@ impl BlockStore {
     }
 
     pub fn definitions(&self) -> impl Iterator<Item = (DefinitionId, &BlockDefinition)> {
-        self.definitions.iter().map(|(&id, definition)| (id, definition))
+        self.definitions
+            .iter()
+            .map(|(&id, definition)| (id, definition))
     }
 
     pub fn instance(&self, id: InstanceId) -> Option<BlockInstance> {

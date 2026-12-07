@@ -40,8 +40,7 @@ fn nested_transforms_are_composed_in_parent_child_order() {
         )
         .unwrap();
     let rotate =
-        BlockTransform::new([[0., -1., 0., 10.], [1., 0., 0., 20.], [0., 0., 2., 30.]])
-            .unwrap();
+        BlockTransform::new([[0., -1., 0., 10.], [1., 0., 0., 20.], [0., 0., 2., 30.]]).unwrap();
     let root = store.insert_instance(parent, rotate).unwrap();
     let exploded = store.explode(root, 1, &never).unwrap();
     assert_eq!(world_point(&exploded[0]), [10., 25., 30.]);
@@ -67,24 +66,49 @@ fn definition_update_reaches_all_instances_but_transform_edit_is_local() {
             &never,
         )
         .unwrap();
-    let a = store.insert_instance(part, translation(10., 0., 0.)).unwrap();
-    let b = store.insert_instance(parent, translation(20., 0., 0.)).unwrap();
-    store.replace_members(part, vec![point(4.)], &never).unwrap();
-    assert_eq!(world_point(&store.explode(a, 1, &never).unwrap()[0]), [14., 0., 0.]);
-    assert_eq!(world_point(&store.explode(b, 1, &never).unwrap()[0]), [26., 0., 0.]);
+    let a = store
+        .insert_instance(part, translation(10., 0., 0.))
+        .unwrap();
+    let b = store
+        .insert_instance(parent, translation(20., 0., 0.))
+        .unwrap();
+    store
+        .replace_members(part, vec![point(4.)], &never)
+        .unwrap();
+    assert_eq!(
+        world_point(&store.explode(a, 1, &never).unwrap()[0]),
+        [14., 0., 0.]
+    );
+    assert_eq!(
+        world_point(&store.explode(b, 1, &never).unwrap()[0]),
+        [26., 0., 0.]
+    );
     store.set_transform(a, translation(-2., 0., 0.)).unwrap();
-    assert_eq!(world_point(&store.explode(a, 1, &never).unwrap()[0]), [2., 0., 0.]);
-    assert_eq!(world_point(&store.explode(b, 1, &never).unwrap()[0]), [26., 0., 0.]);
+    assert_eq!(
+        world_point(&store.explode(a, 1, &never).unwrap()[0]),
+        [2., 0., 0.]
+    );
+    assert_eq!(
+        world_point(&store.explode(b, 1, &never).unwrap()[0]),
+        [26., 0., 0.]
+    );
     store.retarget(a, parent).unwrap();
-    assert_eq!(world_point(&store.explode(a, 1, &never).unwrap()[0]), [4., 0., 0.]);
+    assert_eq!(
+        world_point(&store.explode(a, 1, &never).unwrap()[0]),
+        [4., 0., 0.]
+    );
 }
 
 #[test]
 fn cycles_missing_targets_and_cancelled_edits_are_atomic() {
     let mut store = BlockStore::default();
     let a = store.define("a", vec![point(1.)], &never).unwrap();
-    let b = store.define("b", vec![nested(a, BlockTransform::IDENTITY)], &never).unwrap();
-    let c = store.define("c", vec![nested(b, BlockTransform::IDENTITY)], &never).unwrap();
+    let b = store
+        .define("b", vec![nested(a, BlockTransform::IDENTITY)], &never)
+        .unwrap();
+    let c = store
+        .define("c", vec![nested(b, BlockTransform::IDENTITY)], &never)
+        .unwrap();
     let stale = store.define("stale", vec![point(2.)], &never).unwrap();
     store.remove_definition(stale, &never).unwrap();
     for target in [a, b, c] {
@@ -152,17 +176,25 @@ fn usage_counts_nested_occurrences_and_deduplicates_affected_roots() {
     );
     assert_eq!(usage.affected_instances, vec![direct, indirect]);
     assert_eq!(store.explode(indirect, 3, &never).unwrap().len(), 3);
-    assert_eq!(store.remove_definition(a, &never), Err(BlockError::DefinitionInUse(a)));
+    assert_eq!(
+        store.remove_definition(a, &never),
+        Err(BlockError::DefinitionInUse(a))
+    );
     store.remove_instance(direct).unwrap();
     store.remove_instance(indirect).unwrap();
-    assert_eq!(store.remove_definition(a, &never), Err(BlockError::DefinitionInUse(a)));
+    assert_eq!(
+        store.remove_definition(a, &never),
+        Err(BlockError::DefinitionInUse(a))
+    );
     store.remove_definition(c, &never).unwrap();
     store.remove_definition(b, &never).unwrap();
     store.remove_definition(a, &never).unwrap();
     assert_eq!(store.total_members(), 0);
     let fresh = store.define("a", vec![point(0.)], &never).unwrap();
     assert_ne!(fresh, a);
-    let fresh_instance = store.insert_instance(fresh, BlockTransform::IDENTITY).unwrap();
+    let fresh_instance = store
+        .insert_instance(fresh, BlockTransform::IDENTITY)
+        .unwrap();
     assert_ne!(fresh_instance, direct);
 }
 
@@ -177,12 +209,21 @@ fn ten_thousand_instances_share_one_mesh_allocation() {
     let definition = store.define_from_tree("mesh", &tree, &never).unwrap();
     drop(tree);
     for i in 0..10_000 {
-        store.insert_instance(definition, translation(f64::from(i), 0., 0.)).unwrap();
+        store
+            .insert_instance(definition, translation(f64::from(i), 0., 0.))
+            .unwrap();
     }
     assert_eq!(store.total_members(), 1);
     assert_eq!(store.instances().count(), 10_000);
     assert_eq!(Arc::strong_count(&mesh), 2);
-    assert_eq!(store.usage(definition, &never).unwrap().affected_instances.len(), 10_000);
+    assert_eq!(
+        store
+            .usage(definition, &never)
+            .unwrap()
+            .affected_instances
+            .len(),
+        10_000
+    );
     for (id, instance) in store.instances() {
         let leaves = store.explode(id, 1, &never).unwrap();
         let Value::Mesh(shared) = &leaves[0].value else {
@@ -221,7 +262,10 @@ fn exact_nurbs_is_shared_not_converted_to_preview_mesh() {
     };
     assert!(Arc::ptr_eq(&curve, shared));
     assert!(shared.geometry.as_ref().unwrap().as_nurbs().is_some());
-    assert_eq!(leaves[0].transform.apply_point([2., 1., 0.]).unwrap(), [1., 3., 0.]);
+    assert_eq!(
+        leaves[0].transform.apply_point([2., 1., 0.]).unwrap(),
+        [1., 3., 0.]
+    );
 }
 
 #[test]
@@ -237,14 +281,22 @@ fn expansion_is_bounded_and_never_removes_the_original() {
             )
             .unwrap();
     }
-    let root = store.insert_instance(child, BlockTransform::IDENTITY).unwrap();
-    assert_eq!(store.explode(root, 128, &never), Err(BlockError::ExpansionLimit));
+    let root = store
+        .insert_instance(child, BlockTransform::IDENTITY)
+        .unwrap();
+    assert_eq!(
+        store.explode(root, 128, &never),
+        Err(BlockError::ExpansionLimit)
+    );
     let calls = std::cell::Cell::new(0);
     let cancel = || {
         calls.set(calls.get() + 1);
         calls.get() > 10
     };
-    assert_eq!(store.explode(root, 128, &cancel), Err(BlockError::Cancelled));
+    assert_eq!(
+        store.explode(root, 128, &cancel),
+        Err(BlockError::Cancelled)
+    );
     assert!(store.instance(root).is_some());
     assert_eq!(store.explode_one(root, &never).unwrap().len(), 2);
 }
@@ -263,13 +315,26 @@ fn deep_nesting_and_nonfinite_composition_fail_without_recursion() {
             )
             .unwrap();
     }
-    let root = store.insert_instance(child, BlockTransform::IDENTITY).unwrap();
-    assert_eq!(store.explode(root, 1, &never), Err(BlockError::ExpansionLimit));
+    let root = store
+        .insert_instance(child, BlockTransform::IDENTITY)
+        .unwrap();
+    assert_eq!(
+        store.explode(root, 1, &never),
+        Err(BlockError::ExpansionLimit)
+    );
     let huge = translation(f64::MAX, 0., 0.);
-    let large = store.define("large", vec![nested(leaf, huge)], &never).unwrap();
+    let large = store
+        .define("large", vec![nested(leaf, huge)], &never)
+        .unwrap();
     let instance = store.insert_instance(large, huge).unwrap();
-    assert_eq!(store.explode(instance, 1, &never), Err(BlockError::NonFiniteTransform));
-    assert_eq!(store.explode_one(instance, &never), Err(BlockError::NonFiniteTransform));
+    assert_eq!(
+        store.explode(instance, 1, &never),
+        Err(BlockError::NonFiniteTransform)
+    );
+    assert_eq!(
+        store.explode_one(instance, &never),
+        Err(BlockError::NonFiniteTransform)
+    );
     assert!(store.instance(instance).is_some());
     assert_eq!(
         BlockTransform::translation([f64::NAN, 0., 0.]),
@@ -282,13 +347,22 @@ fn names_invalid_values_and_member_limits_are_checked() {
     let mut store = BlockStore::default();
     let a = store.define(" Bolt ", vec![point(0.)], &never).unwrap();
     assert_eq!(store.find_definition("BOLT"), Some(a));
-    assert_eq!(store.define("bolt", vec![point(1.)], &never), Err(BlockError::DuplicateName));
+    assert_eq!(
+        store.define("bolt", vec![point(1.)], &never),
+        Err(BlockError::DuplicateName)
+    );
     let b = store.define("ナット", vec![point(1.)], &never).unwrap();
     assert_eq!(store.rename(b, "Bolt"), Err(BlockError::DuplicateName));
     store.rename(a, "BOLT").unwrap();
     assert_eq!(store.definition(a).unwrap().name(), "BOLT");
-    assert_eq!(store.define(" ", vec![point(1.)], &never), Err(BlockError::InvalidName));
-    assert_eq!(store.replace_members(a, vec![], &never), Err(BlockError::EmptyDefinition));
+    assert_eq!(
+        store.define(" ", vec![point(1.)], &never),
+        Err(BlockError::InvalidName)
+    );
+    assert_eq!(
+        store.replace_members(a, vec![], &never),
+        Err(BlockError::EmptyDefinition)
+    );
     assert_eq!(
         store.replace_members(a, vec![BlockMember::geometry(Value::Number(2.))], &never),
         Err(BlockError::UnsupportedGeometry)
