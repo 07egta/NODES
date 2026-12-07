@@ -1036,6 +1036,17 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // Bounded design simulation adapters (append-only serialized kinds).
+    SimGrayScottField,
+    SimLife3d,
+    SimPhysarumPoints,
+    SimCellDivision,
+    SimBallistic,
+    SimMagneticTrajectory,
+    SimFlock,
+    SimSphParticles,
+    SimSphDensity,
+    SimSphPressure,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1892,6 +1903,16 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::ExactTrimByCurve,
+            Self::SimGrayScottField,
+            Self::SimLife3d,
+            Self::SimPhysarumPoints,
+            Self::SimCellDivision,
+            Self::SimBallistic,
+            Self::SimMagneticTrajectory,
+            Self::SimFlock,
+            Self::SimSphParticles,
+            Self::SimSphDensity,
+            Self::SimSphPressure,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
