@@ -1,5 +1,5 @@
 use nodes::ghx::endpoint_migration::{
-    SourceEvidence, TargetBinding, bind_reviewed_wires, inspect_endpoints,
+    SourceEvidence, TargetBinding, bind_reviewed_wires, inspect_endpoints, plan_reviewed_wires,
 };
 use nodes::model::{Graph, NodeKind, Tree, Value};
 use nodes::multi_port::{
@@ -250,4 +250,86 @@ fn mixed_component_direct_target_is_archived_but_not_connected() {
             .contains("ambiguous GHX target")
     );
     assert_eq!(base.encode().unwrap(), before);
+}
+
+#[test]
+fn ordered_plan_hands_off_both_source_orders_without_lowering() {
+    let mut graph = Graph::default();
+    let first = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let second = graph.add(NodeKind::Number, [0., 100.]).unwrap();
+    let third = graph.add(NodeKind::Number, [0., 200.]).unwrap();
+    let add = graph.add(NodeKind::Add, [200., 0.]).unwrap();
+    let project = PortProject::from_legacy(Project::new("Ordered", graph)).unwrap();
+    let before = project.encode().unwrap();
+    let sources = BTreeMap::from([
+        (
+            "11111111-1111-1111-1111-111111111110".into(),
+            PortRef::primary(first),
+        ),
+        (
+            "11111111-1111-1111-1111-111111111111".into(),
+            PortRef::primary(second),
+        ),
+        (
+            "11111111-1111-1111-1111-111111111112".into(),
+            PortRef::primary(third),
+        ),
+    ]);
+    let targets = BTreeMap::from([
+        (
+            "33333333-3333-3333-3333-333333333333".into(),
+            TargetBinding {
+                node: add,
+                input: "a".into(),
+            },
+        ),
+        (
+            "44444444-4444-4444-4444-444444444444".into(),
+            TargetBinding {
+                node: add,
+                input: "b".into(),
+            },
+        ),
+    ]);
+    for (sample, expected) in [
+        (
+            include_bytes!("fixtures/ghx/ordered.ghx").as_slice(),
+            [first, second],
+        ),
+        (
+            include_bytes!("fixtures/ghx/reversed.ghx").as_slice(),
+            [second, first],
+        ),
+    ] {
+        let (_, wires) =
+            plan_reviewed_wires(sample, &project.project.graph, &sources, &targets).unwrap();
+        assert_eq!(wires.len(), 3);
+        for (wire, node) in wires[..2].iter().zip(expected) {
+            assert_eq!(wire.from, PortRef::primary(node));
+            assert_eq!(wire.to, add);
+            assert_eq!(wire.input, "a");
+        }
+        assert_eq!(wires[2].from, PortRef::primary(third));
+        assert_eq!(wires[2].to, add);
+        assert_eq!(wires[2].input, "b");
+    }
+    let fake_slider = include_str!("fixtures/ghx/ordered.ghx")
+        .replace("<item name=\"Value\">2</item>", "<item name=\"Unknown\">2</item>");
+    assert_ne!(fake_slider, include_str!("fixtures/ghx/ordered.ghx"));
+    let archive = inspect_endpoints(fake_slider.as_bytes()).unwrap();
+    assert_eq!(
+        archive.wires[0].source_evidence,
+        SourceEvidence::UnverifiedStandalone
+    );
+    assert!(
+        plan_reviewed_wires(
+            fake_slider.as_bytes(),
+            &project.project.graph,
+            &sources,
+            &targets,
+        )
+        .unwrap_err()
+        .contains("unverified GHX source")
+    );
+    assert_eq!(project.encode().unwrap(), before);
 }

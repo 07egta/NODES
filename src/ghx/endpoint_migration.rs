@@ -1,7 +1,7 @@
 //! A reviewed, wire-only bridge from archived GHX endpoints to native PortRef.
 //! This module never guesses component semantics or silently rewrites a fan-in.
 use super::{Report, SLIDER, inspect};
-use crate::model::NodeId;
+use crate::model::{Graph, NodeId};
 use crate::multi_port::{PortProject, PortRef, Wire};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,6 +37,13 @@ pub struct EndpointArchive {
     pub wires: Vec<EndpointWire>,
 }
 
+fn has_component_layout(object: &super::Object) -> Result<bool, String> {
+    Ok(object.details.chunk("Container")?.is_some_and(|c| {
+        c.chunks()
+            .any(|e| matches!(e.name(), "ParameterData" | "param_input" | "param_output"))
+    }))
+}
+
 /// Read-only endpoint inventory. A fabricated or unverified implicit output
 /// in the older inspector is not evidence for a native connection.
 pub fn inspect_endpoints(bytes: &[u8]) -> Result<EndpointArchive, String> {
@@ -52,15 +59,7 @@ pub fn inspect_endpoints(bytes: &[u8]) -> Result<EndpointArchive, String> {
             .iter()
             .find(|p| p.index == connection.target_port)
             .ok_or("missing GHX target port")?;
-        let target_is_unambiguous = input.index.is_some()
-            || target.details.chunk("Container")?.is_some_and(|c| {
-                !c.chunks().any(|e| {
-                    matches!(
-                        e.name(),
-                        "ParameterData" | "param_input" | "param_output"
-                    )
-                })
-            });
+        let target_is_unambiguous = input.index.is_some() || !has_component_layout(target)?;
         let source = connection
             .source_object
             .and_then(|index| inspection.objects.get(index));
@@ -77,14 +76,7 @@ pub fn inspect_endpoints(bytes: &[u8]) -> Result<EndpointArchive, String> {
                             && object.inputs.is_empty()
                             && object.outputs.len() == 1
                             && object.slider_value.is_some()
-                            && object.details.chunk("Container")?.is_some_and(|c| {
-                                !c.chunks().any(|e| {
-                                    matches!(
-                                        e.name(),
-                                        "ParameterData" | "param_input" | "param_output"
-                                    )
-                                })
-                            }) =>
+                            && !has_component_layout(object)? =>
                     {
                         SourceEvidence::StandaloneSlider
                     }
@@ -114,20 +106,7 @@ pub struct TargetBinding {
     pub input: String,
 }
 
-/// Apply only explicitly reviewed GUID bindings to a prepared native project.
-/// The caller is responsible for component semantics, defaults and modifiers;
-/// this is not an automatic GHX converter. Unknown objects remain in the
-/// returned archive, never become executable components. The existing
-/// single-source native contract cannot represent fan-in: reject it before
-/// writing anything, retaining the order in inspect_endpoints instead.
-/// Neither the input archive nor the supplied project is modified.
-pub fn bind_reviewed_wires(
-    bytes: &[u8],
-    project: &PortProject,
-    sources: &BTreeMap<String, PortRef>,
-    targets: &BTreeMap<String, TargetBinding>,
-) -> Result<(EndpointArchive, PortProject), String> {
-    let archive = inspect_endpoints(bytes)?;
+fn validate_archive(archive: &EndpointArchive, allow_fan_in: bool) -> Result<(), String> {
     if archive
         .inspection
         .diagnostics
@@ -136,17 +115,22 @@ pub fn bind_reviewed_wires(
     {
         return Err("cyclic GHX graph".into());
     }
-    let mut seen = BTreeSet::new();
+    let mut next_slots = BTreeMap::new();
     for wire in &archive.wires {
         if !wire.target_is_unambiguous {
             return Err(format!("ambiguous GHX target: {}", wire.target_port_guid));
         }
-        if wire.source_order != 0 || !seen.insert(&wire.target_port_guid) {
+        let slot = next_slots.entry(&wire.target_port_guid).or_insert(0);
+        if !allow_fan_in && *slot != 0 {
             return Err(format!(
                 "ordered fan-in requires native multi-input support: {}",
                 wire.target_port_guid
             ));
         }
+        if wire.source_order != *slot {
+            return Err("noncontiguous GHX source slots".into());
+        }
+        *slot += 1;
         if !matches!(
             wire.source_evidence,
             SourceEvidence::ArchivedPort | SourceEvidence::StandaloneSlider
@@ -154,19 +138,26 @@ pub fn bind_reviewed_wires(
             return Err(format!("unverified GHX source: {}", wire.source_guid));
         }
     }
+    Ok(())
+}
 
-    project.validate()?;
-    let mut candidate = project.clone();
-    let mut occupied: BTreeSet<_> = candidate
-        .wires
-        .iter()
-        .map(|wire| (wire.to, wire.input.clone()))
-        .collect();
+fn map_reviewed_wires(
+    archive: &EndpointArchive,
+    graph: &Graph,
+    sources: &BTreeMap<String, PortRef>,
+    targets: &BTreeMap<String, TargetBinding>,
+) -> Result<Vec<Wire>, String> {
+    let mut wires = Vec::with_capacity(archive.wires.len());
     let mut native_sources = BTreeMap::new();
+    let mut native_targets = BTreeMap::new();
+    let mut seen_routes = BTreeSet::new();
     for wire in &archive.wires {
         let from = *sources
             .get(&wire.source_guid)
             .ok_or_else(|| format!("missing reviewed source binding: {}", wire.source_guid))?;
+        if graph.node(from.node).is_none() {
+            return Err("unknown native source node".into());
+        }
         if let Some(previous) = native_sources.insert(from, wire.source_guid.as_str())
             && previous != wire.source_guid
         {
@@ -175,24 +166,78 @@ pub fn bind_reviewed_wires(
         let target = targets
             .get(&wire.target_port_guid)
             .ok_or_else(|| format!("missing reviewed target binding: {}", wire.target_port_guid))?;
-        let node = candidate
-            .project
-            .graph
-            .node(target.node)
-            .ok_or("unknown native target")?;
+        let node = graph.node(target.node).ok_or("unknown native target")?;
         if node.baked.is_some() {
             return Err("cannot connect a baked native target".into());
         }
-        let input = node.kind.canonical_input_key(&target.input).to_owned();
-        if !occupied.insert((target.node, input.clone())) {
-            return Err("native input already occupied or aliased by another GHX port".into());
+        let input = node.kind.canonical_input_key(&target.input);
+        if !node.kind.spec().inputs.iter().any(|spec| spec.key == input) {
+            return Err("unknown native input".into());
         }
-        candidate.wires.push(Wire {
+        if let Some(previous) =
+            native_targets.insert((target.node, input), wire.target_port_guid.as_str())
+            && previous != wire.target_port_guid
+        {
+            return Err("native input aliased by another GHX port".into());
+        }
+        if !seen_routes.insert((from, target.node, input)) {
+            return Err("duplicate native route for one GHX input".into());
+        }
+        wires.push(Wire {
             from,
             to: target.node,
-            input,
+            input: input.to_owned(),
         });
     }
+    Ok(wires)
+}
+
+/// Produce ordered, explicitly reviewed native wires without changing a graph.
+/// This is a handoff to the native ordered graph model (#1042), not an
+/// executable graph. The consumer must atomically validate the complete
+/// candidate (including output declarations, types, existing routes and cycles)
+/// using the graph model before publishing or evaluating it. No port is
+/// selected by name or primary fallback, and no input is overwritten here.
+pub fn plan_reviewed_wires(
+    bytes: &[u8],
+    graph: &Graph,
+    sources: &BTreeMap<String, PortRef>,
+    targets: &BTreeMap<String, TargetBinding>,
+) -> Result<(EndpointArchive, Vec<Wire>), String> {
+    let archive = inspect_endpoints(bytes)?;
+    validate_archive(&archive, true)?;
+    let wires = map_reviewed_wires(&archive, graph, sources, targets)?;
+    Ok((archive, wires))
+}
+
+/// Apply reviewed bindings to the current single-source tagged project.
+/// The caller is responsible for component semantics, defaults and modifiers;
+/// this is not an automatic GHX converter. Unknown objects remain inert in
+/// the archive. Fan-in remains available to the native model through the
+/// separate planning API; this older project contract must refuse it.
+/// Neither the input archive nor the supplied project is modified.
+pub fn bind_reviewed_wires(
+    bytes: &[u8],
+    project: &PortProject,
+    sources: &BTreeMap<String, PortRef>,
+    targets: &BTreeMap<String, TargetBinding>,
+) -> Result<(EndpointArchive, PortProject), String> {
+    let archive = inspect_endpoints(bytes)?;
+    validate_archive(&archive, false)?;
+    project.validate()?;
+    let wires = map_reviewed_wires(&archive, &project.project.graph, sources, targets)?;
+    let mut occupied: BTreeSet<_> = project
+        .wires
+        .iter()
+        .map(|wire| (wire.to, wire.input.as_str()))
+        .collect();
+    for wire in &wires {
+        if !occupied.insert((wire.to, wire.input.as_str())) {
+            return Err("native input already occupied".into());
+        }
+    }
+    let mut candidate = project.clone();
+    candidate.wires.extend(wires);
     candidate.validate()?;
     Ok((archive, candidate))
 }

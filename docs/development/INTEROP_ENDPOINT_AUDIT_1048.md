@@ -20,9 +20,16 @@ type or native cycle fails without changing the supplied project. The archive
 is returned alongside the candidate; it is not embedded in the native format.
 It is a wire-only adapter, not a general converter or a new graph model.
 
-Current PortProject enforces one wire per input. Ordered fan-in stays in the
-inspection, and the native adapter refuses it until #1042 lands. Existing
-two-slider Addition scalar conversion remains unchanged. Automatic XYZ and
+Current PortProject enforces one wire per input. The old binding API refuses
+ordered fan-in. New `plan_reviewed_wires` produces ordered native `Vec<Wire>`
+using the existing Wire/PortRef types and canonical input keys without lowering
+to a merge node. It rejects ambiguous identities, duplicate routes, missing
+bindings and baked or unknown input targets. This is not an executable graph:
+the consumer of #1117 must combine it with existing routes and atomically call
+`PortGraph::from_parts` or `replace_inputs_batch` to validate types, declarations,
+limits and cycles. Tests use both ordered/reversed fixtures and compare the
+exact authored sequence. No compile-time dependency on the unmerged PR is added.
+Existing two-slider Addition scalar conversion remains unchanged. Automatic XYZ and
 Dispatch component GUID mappings and semantic translation, including modifiers,
 defaults, clusters, sparse Data Trees and unknown components, are not claimed.
 The fixture uses synthetic component GUIDs; binding to native point coordinate
@@ -93,7 +100,8 @@ these audited sources, not proof that no other prototype exists.
   Previous head baaf6d97472e0deecb4833f46fd21a3364e9ebd4 failed the Check
   formatting step (run 47823940492); check, Clippy and tests were skipped.
   Applied the logged rustfmt changes, plus regression coverage for an occupied
-  input, an invalid output ID and an ambiguous mixed-layout target.
+  input, an invalid output ID and an ambiguous mixed-layout target. Added
+  the ordered wire handoff test and absent slider-value refusal.
   Local Rust toolchain and git DNS access unavailable; the updated exact SHA
   requires fresh CI. No passing result is claimed.
 - Public format reference: https://www.rhino3d.com/kb/labs-grasshopper-fileformat/
