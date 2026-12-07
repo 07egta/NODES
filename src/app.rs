@@ -2788,7 +2788,7 @@ impl NodesApp {
                 ));
             }
         }
-        if crate::cluster::is_definition_node(node.kind)
+        if nodes::cluster::is_definition_node(node.kind)
             && let Some(action) = crate::script_ui::cluster_panel(ui, &mut self.project.graph, id)
         {
             self.part_action(action);
@@ -4226,7 +4226,7 @@ fn batch_parameter_state(
     kind: NodeKind,
     key: &str,
 ) -> Option<(f64, bool)> {
-    if selected.len() < 2 || crate::cluster::is_definition_node(kind) {
+    if selected.len() < 2 || nodes::cluster::is_definition_node(kind) {
         return None;
     }
     let spec = kind.spec().inputs.iter().find(|input| input.key == key)?;
