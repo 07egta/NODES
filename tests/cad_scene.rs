@@ -6,7 +6,7 @@ use nodes::model::{Graph, Mesh, NodeKind, Tree, Value};
 use nodes::persistence::{self, History, Project};
 use nodes::subd::Cage;
 use nodes::surface_kernel::{ExactSurface, Surface, SurfaceValue};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 fn project() -> Project {
@@ -316,4 +316,81 @@ fn manually_rebaked_reference_is_diagnosed_and_never_overwritten() {
     p.cad_detach_reference(reference).unwrap();
     let evaluation = Evaluator::default().evaluate(&p.graph, &|| false);
     assert_eq!(evaluation.outputs[&reference], Ok(Tree::single(mesh(99.))));
+}
+
+#[test]
+fn undo_then_branch_does_not_recycle_cad_ids_even_after_reload() {
+    let mut p = project();
+    let mut history = History::default();
+    history.checkpoint(&p);
+    let retired = p
+        .cad_insert(&mesh(0.), CadMetadata::default(), &|| false)
+        .unwrap();
+    assert!(history.undo(&mut p));
+    assert!(p.cad_scene.get(retired).is_none());
+    assert!(history.redo(&mut p));
+    assert!(p.cad_scene.get(retired).is_some());
+    assert!(history.undo(&mut p));
+    history.checkpoint(&p);
+    let mut p = persistence::decode_project(&persistence::encode_normal_copy(&p).unwrap()).unwrap();
+    let replacement = p
+        .cad_insert(&mesh(4.), CadMetadata::default(), &|| false)
+        .unwrap();
+    assert!(replacement > retired);
+    assert!(p.cad_scene.get(retired).is_none());
+    assert!(!history.can_redo());
+}
+
+#[test]
+fn subd_placement_and_reference_round_trip_keep_control_cage_and_sharpness() {
+    let base = Cage::box_cage(3., 4., 5., &|| false).unwrap();
+    let face = &base.faces()[0];
+    let edge = (face[0].min(face[1]), face[0].max(face[1]));
+    let hard = (face[1].min(face[2]), face[1].max(face[2]));
+    let sharpness = BTreeMap::from([(edge, 1.5)]);
+    let creases = BTreeSet::from([hard]);
+    let cage = Cage::from_stored(
+        base.vertices().to_vec(),
+        base.faces().to_vec(),
+        creases.clone(),
+        sharpness.clone(),
+        &|| false,
+    )
+    .unwrap();
+    let mut p = project();
+    let id = p
+        .cad_insert(
+            &Value::Cage(Arc::new(cage)),
+            CadMetadata::default(),
+            &|| false,
+        )
+        .unwrap();
+    let mut transform = IDENTITY_TRANSFORM;
+    transform[0][3] = 10.;
+    transform[2][2] = 2.;
+    p.cad_set_transform(id, transform, &|| false).unwrap();
+    let node = p.cad_reference(id, [100., 0.], &|| false).unwrap();
+    let p = persistence::decode_project(&persistence::encode_normal_copy(&p).unwrap()).unwrap();
+    let expected: Vec<_> = base
+        .vertices()
+        .iter()
+        .map(|&[x, y, z]| [x + 10., y, 2. * z])
+        .collect();
+    let evaluation = Evaluator::default().evaluate(&p.graph, &|| false);
+    let world = p.cad_scene.get(id).unwrap().world_value(&|| false).unwrap();
+    let snapshot = &evaluation.outputs[&node].as_ref().unwrap().branches[&vec![0]][0];
+    for value in [&world, snapshot] {
+        let Value::Cage(actual) = value else {
+            panic!("expected an exact polygon control cage, not a preview mesh");
+        };
+        assert_eq!(actual.vertices(), expected.as_slice());
+        assert_eq!(actual.faces(), base.faces());
+        assert_eq!(actual.creases(), &creases);
+        assert_eq!(actual.semi_sharp_edges(), &sharpness);
+    }
+    let local = p.cad_scene.get(id).unwrap().local_value(&|| false).unwrap();
+    let Value::Cage(local) = local else {
+        panic!("expected local cage");
+    };
+    assert_eq!(local.vertices(), base.vertices());
 }

@@ -628,7 +628,8 @@ impl History {
 
     /// Returns the replaced project from the redo stack without cloning it.
     pub fn undo_replacing(&mut self, project: &mut Project) -> Option<&Project> {
-        let previous = self.undo.pop()?;
+        let mut previous = self.undo.pop()?;
+        previous.cad_scene.preserve_id_high_water(&project.cad_scene);
         self.redo.push(std::mem::replace(project, previous));
         self.redo.last()
     }
@@ -639,7 +640,8 @@ impl History {
 
     /// Returns the replaced project from the undo stack without cloning it.
     pub fn redo_replacing(&mut self, project: &mut Project) -> Option<&Project> {
-        let next = self.redo.pop()?;
+        let mut next = self.redo.pop()?;
+        next.cad_scene.preserve_id_high_water(&project.cad_scene);
         self.undo.push(std::mem::replace(project, next));
         self.undo.last()
     }

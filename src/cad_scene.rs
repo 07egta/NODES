@@ -174,6 +174,12 @@ impl CadScene {
         self.next_id == 0 && self.objects.is_empty() && self.references.is_empty()
     }
 
+    /// Undo and redo may restore geometry, but IDs already handed out in this
+    /// document must never be allocated to unrelated objects on a new branch.
+    pub(crate) fn preserve_id_high_water(&mut self, other: &Self) {
+        self.next_id = self.next_id.max(other.next_id);
+    }
+
     pub fn objects(&self) -> &[CadObject] {
         &self.objects
     }
@@ -496,8 +502,8 @@ fn transform_value(
             let cage = crate::subd::Cage::from_stored(
                 c.vertices().iter().copied().map(point).collect(),
                 c.faces().to_vec(),
-                c.creases().iter().copied().collect(),
-                c.semi_sharp().iter().map(|(&k, &v)| (k, v)).collect(),
+                c.creases().clone(),
+                c.semi_sharp_edges().clone(),
                 cancel,
             )?;
             Value::Cage(Arc::new(cage))
