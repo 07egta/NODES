@@ -416,7 +416,18 @@ fn hatch_family(
     let spacing = family.spacing * family.space.factor(frame) * multiplier;
     require((MIN_PATTERN_MM..=MAX_COORDINATE_MM).contains(&spacing), "ハッチ間隔が範囲外です。")?;
     let dash = family.stroke.dash(frame, multiplier)?;
-    let u = Vec2::from_angle(family.angle.rem_euclid(std::f64::consts::TAU));
+    let angle = family.angle.rem_euclid(std::f64::consts::TAU);
+    let u = if angle == 0.0 {
+        Vec2::X
+    } else if angle == std::f64::consts::FRAC_PI_2 {
+        Vec2::Y
+    } else if angle == std::f64::consts::PI {
+        -Vec2::X
+    } else if angle == 3.0 * std::f64::consts::FRAC_PI_2 {
+        -Vec2::Y
+    } else {
+        Vec2::from_angle(angle)
+    };
     let v = u.perp();
     let project = |p: Vec2| Vec2::new((p - origin).dot(u), (p - origin).dot(v));
     let local: Vec<_> = edges.iter().map(|e| (project(e.a), project(e.b))).collect();
@@ -536,8 +547,8 @@ pub fn emit_stroke(
             require(len > EPS, "描画曲線の近似辺が退化しています。")?;
             let end = distance + len;
             dash.walk(distance, end, &mut work, |lo, hi| {
-                let x = a.lerp(b, (lo - distance) / len);
-                let y = a.lerp(b, (hi - distance) / len);
+                let x = a.lerp(b, ((lo - distance) / len).clamp(0.0, 1.0));
+                let y = a.lerp(b, ((hi - distance) / len).clamp(0.0, 1.0));
                 if !run.is_empty()
                     && ((lo - last_ink_end).abs() > EPS
                         || run.last().is_some_and(|s| s.end().dist(x) > EPS))
