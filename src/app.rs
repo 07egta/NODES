@@ -2696,6 +2696,22 @@ impl NodesApp {
     fn multi_selection_tools(&mut self, ui: &mut egui::Ui, kind: NodeKind) {
         let selected = self.canvas.selected.clone();
         ui.label(RichText::new(format!("{} ノードを一括編集", selected.len())).strong());
+        let (mut enabled, mut visible) = (0, 0);
+        for node in self
+            .project
+            .graph
+            .nodes
+            .iter()
+            .filter(|node| selected.contains(&node.id))
+        {
+            enabled += usize::from(!node.off);
+            visible += usize::from(node.preview);
+        }
+        ui.label(theme::small(format!(
+            "有効 {enabled}/{} · 3D表示 {visible}/{}",
+            selected.len(),
+            selected.len()
+        )));
         ui.horizontal_wrapped(|ui| {
             if ui
                 .small_button("有効 / 無効")
@@ -2733,7 +2749,7 @@ impl NodesApp {
             let selection_key: Vec<_> = selected.iter().copied().collect();
             ui.push_id(("batch_parameters", selection_key), |ui| {
                 for input in kind.spec().inputs {
-                    let Some((mut value, mixed)) =
+                    let Some((contract, mut value, mixed)) =
                         batch_parameter_state(&self.project.graph, &selected, kind, input.key)
                     else {
                         continue;
@@ -2741,7 +2757,7 @@ impl NodesApp {
                     count += 1;
                     ui.push_id(input.key, |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(input.label);
+                            ui.label(inspector_parameter_label(kind, input));
                             ui.label(theme::small(if mixed {
                                 "異なる値"
                             } else {
@@ -2750,10 +2766,13 @@ impl NodesApp {
                         });
                         let before = value.to_bits();
                         ui.horizontal_wrapped(|ui| {
-                            ui.add(parameter_drag_value(&mut value, input))
-                                .on_hover_text("ドラッグまたは数値を入力して全選択ノードに反映");
+                            inspector_drag_value(ui, &mut value, &contract)
+                                .on_hover_text("数値入力は確定時、ドラッグは操作中に反映");
                             let unify = ui
-                                .add_enabled(mixed, egui::Button::new("この値に統一"))
+                                .add_enabled(
+                                    mixed && inspector_number_valid(value, &contract),
+                                    egui::Button::new("この値に統一"),
+                                )
                                 .clicked();
                             if unify || before != value.to_bits() {
                                 apply_batch_parameter(
@@ -2770,7 +2789,7 @@ impl NodesApp {
             });
             if count == 0 {
                 ui.label(theme::small(
-                    "全ノードで共通する未接続の数値入力がありません。",
+                    "共通の未接続入力または一致する数値制約がありません。",
                 ));
             }
         }
@@ -2785,11 +2804,15 @@ impl NodesApp {
             ));
             return;
         };
-        let Some(node) = self.project.graph.node(id).cloned() else {
+        let Some(mut node) = self.project.graph.node(id).cloned() else {
             return;
         };
         if self.canvas.selected.len() > 1 {
             self.multi_selection_tools(ui, node.kind);
+            // A bulk action can change the node inspected below in this frame.
+            if let Some(current) = self.project.graph.node(id) {
+                node = current.clone();
+            }
             ui.label(theme::small(format!("以下は個別設定（#{id} のみ）")));
         }
         let spec = node.kind.spec();
@@ -2804,9 +2827,14 @@ impl NodesApp {
             });
         });
         ui.add_space(3.);
+        ui.label(RichText::new(&node.name).strong());
+        ui.label(theme::small(format!(
+            "型: {} · 出力型: {}",
+            spec.label,
+            spec.output.label()
+        )));
         ui.label(theme::small(spec.description));
         if self.workspace_mode == WorkspaceMode::Easy {
-            ui.label(theme::small(format!("出力: {}", spec.output.label())));
             let tip = crate::help::tip(node.kind);
             if tip != crate::help::FALLBACK_TIP {
                 egui::CollapsingHeader::new("使い方のヒント")
@@ -2945,6 +2973,27 @@ impl NodesApp {
                             );
                         }
                     });
+                    if linked.is_none()
+                        && !needs_link
+                        && let Some(default) = input.default
+                    {
+                        let control = inspector_numeric_spec(&self.project.graph, &node, input);
+                        let edit_spec = control.as_ref().unwrap_or(input);
+                        let value = self
+                            .project
+                            .graph
+                            .node(id)
+                            .and_then(|n| n.params.get(input.key))
+                            .copied()
+                            .unwrap_or(default);
+                        ui.label(theme::small(inspector_numeric_hint(node.kind, edit_spec)));
+                        if !inspector_number_valid(value, edit_spec) {
+                            ui.colored_label(
+                                theme::error(),
+                                "現在値が入力範囲または整数条件に適合しません。",
+                            );
+                        }
+                    }
                 },
             );
         }
@@ -3182,7 +3231,10 @@ impl NodesApp {
                     return;
                 }
                 match evaluation.and_then(|e| e.outputs.get(&id)) {
-                    Some(Ok(tree)) => data_view::show_tree(ui, tree, "inspector", 240.),
+                    Some(Ok(tree)) => {
+                        inspector_output_overview(ui, tree);
+                        data_view::show_tree(ui, tree, "inspector", 240.);
+                    }
                     Some(Err(e)) => {
                         ui.colored_label(theme::error(), e);
                     }
@@ -3194,7 +3246,7 @@ impl NodesApp {
         if open_values {
             self.values_open = true;
         }
-        egui::CollapsingHeader::new("ノードの設定")
+        egui::CollapsingHeader::new("ノードの設定（編集可能）")
             .id_salt("node_settings")
             .show(ui, |ui| {
                 if let Some(n) = self.project.graph.node_mut(id) {
@@ -5765,8 +5817,6 @@ fn inspector_numeric_spec(graph: &Graph, node: &Node, input: &InputSpec) -> Opti
 
 // Reading a parameter must not quantize it or change a loaded document. The
 // metadata step is interaction speed, not an origin-offset grid of valid values.
-/// A bulk edit is available only for a real, unconnected numeric parameter
-/// shared by every selected node. Clusters have definition-dependent ports.
 fn inspector_numeric_parameter(
     ui: &mut egui::Ui,
     node: &mut Node,
@@ -5787,24 +5837,107 @@ fn inspector_numeric_parameter(
     response
 }
 
+/// Read-only contract: do not infer units from ambiguous parameter names.
+fn inspector_unit(kind: NodeKind, input: &InputSpec) -> &'static str {
+    match (kind, input.key) {
+        (NodeKind::Rotate | NodeKind::Twist, "angle") => "°",
+        (NodeKind::Scale, "factor") => "倍率",
+        _ => "未定義",
+    }
+}
+
+fn inspector_parameter_label(kind: NodeKind, input: &InputSpec) -> String {
+    match inspector_unit(kind, input) {
+        "未定義" => input.label.into(),
+        unit => format!("{} ({unit})", input.label),
+    }
+}
+
+fn inspector_numeric_hint(kind: NodeKind, input: &InputSpec) -> String {
+    format!(
+        "編集可 · {} · {} ～ {} · 単位: {}",
+        if input.integer { "整数" } else { "実数" },
+        input.min,
+        input.max,
+        inspector_unit(kind, input)
+    )
+}
+
+fn inspector_number_valid(value: f64, spec: &InputSpec) -> bool {
+    value.is_finite()
+        && value >= spec.min
+        && value <= spec.max
+        && (!spec.integer || value.fract() == 0.)
+}
+
+fn same_inspector_contract(a: &InputSpec, b: &InputSpec) -> bool {
+    a.min == b.min && a.max == b.max && a.step == b.step && a.integer == b.integer
+}
+
+/// The overview is read-only: reuse the adopted Tree and existing value
+/// formatter; never run a geometry measurement or traverse mesh vertices.
+fn inspector_output_overview(ui: &mut egui::Ui, tree: &Tree) {
+    ui.label(RichText::new("出力概要（読み取り専用）").strong());
+    ui.label(theme::small(format!(
+        "{} 枝 · {} 要素",
+        tree.branches.len(),
+        tree.item_count()
+    )));
+    if let Some(value) = tree.branches.values().find_map(|items| items.first()) {
+        ui.label(theme::small(format!(
+            "先頭要素の型: {}",
+            value.kind().label()
+        )));
+        // The representative value is not an aggregate of the whole tree.
+        ui.label(theme::small(data_view::value_text(value)));
+    } else {
+        ui.label(theme::small("出力に値がありません。"));
+    }
+}
+
+/// A bulk edit requires every selected node to expose the same real,
+/// unconnected numeric input and effective bounds (including Number fanout).
 fn batch_parameter_state(
     graph: &Graph,
     selected: &BTreeSet<NodeId>,
     kind: NodeKind,
     key: &str,
-) -> Option<(f64, bool)> {
+) -> Option<(InputSpec, f64, bool)> {
     if selected.len() < 2 || kind == NodeKind::Cluster {
         return None;
     }
     let spec = kind.spec().inputs.iter().find(|input| input.key == key)?;
     let default = spec.default?;
     let mut first: Option<f64> = None;
+    let mut common: Option<InputSpec> = None;
     let mut mixed = false;
     let mut count = 0;
+    // Avoid a per-Number graph scan for large selections of unconnected Numbers.
+    let consumers: BTreeSet<_> = if kind == NodeKind::Number && key == "value" {
+        graph
+            .nodes
+            .iter()
+            .flat_map(|node| node.inputs.values().copied())
+            .filter(|id| selected.contains(id))
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     for node in graph.nodes.iter().filter(|n| selected.contains(&n.id)) {
         if node.kind != kind || node.inputs.contains_key(key) {
             return None;
         }
+        let effective = if consumers.contains(&node.id) {
+            // A connected Number with ambiguous downstream contracts is
+            // individually editable, but cannot safely participate in bulk.
+            graph.number_control_spec(node.id)?
+        } else {
+            *spec
+        };
+        if common.is_some_and(|other| !same_inspector_contract(&other, &effective)) {
+            return None;
+        }
+        common = Some(effective);
         let value = node.params.get(key).copied().unwrap_or(default);
         if !value.is_finite() {
             return None;
@@ -5819,7 +5952,7 @@ fn batch_parameter_state(
     if count != selected.len() {
         return None;
     }
-    first.map(|value| (value, mixed))
+    Some((common?, first?, mixed))
 }
 
 /// Validate the entire selection before mutating anything, and retain existing
@@ -5831,16 +5964,15 @@ fn apply_batch_parameter(
     key: &str,
     value: f64,
 ) -> bool {
-    if !value.is_finite() || batch_parameter_state(graph, selected, kind, key).is_none() {
-        return false;
-    }
-    let Some(spec) = kind.spec().inputs.iter().find(|input| input.key == key) else {
+    let Some((spec, _, _)) = batch_parameter_state(graph, selected, kind, key) else {
         return false;
     };
+    if !inspector_number_valid(value, &spec) {
+        return false;
+    }
     let Some(default) = spec.default else {
         return false;
     };
-    let value = if spec.integer { value.round() } else { value }.clamp(spec.min, spec.max);
     let mut changed = false;
     for node in graph.nodes.iter_mut().filter(|n| selected.contains(&n.id)) {
         let previous = node.params.get(key).copied().unwrap_or(default);
@@ -5998,6 +6130,35 @@ pub(crate) fn parameter_drag_value<'a>(
         .custom_parser(parse_parameter_number)
 }
 
+/// Inspector text commits on focus loss or Enter, not on every partial digit.
+fn inspector_drag_value(
+    ui: &mut egui::Ui,
+    value: &mut f64,
+    spec: &InputSpec,
+) -> egui::Response {
+    let invalid = std::cell::Cell::new(None);
+    let response = ui.add(
+        parameter_drag_value(value, spec)
+            .update_while_editing(false)
+            .custom_parser(|text| {
+                let parsed = parse_parameter_number(text);
+                invalid.set(Some(parsed.is_none()));
+                parsed
+            }),
+    );
+    let key = response.id.with("invalid_inspector_number");
+    if let Some(invalid) = invalid.get() {
+        ui.data_mut(|data| data.insert_temp(key, invalid));
+    } else if response.changed() || response.gained_focus() {
+        ui.data_mut(|data| data.remove::<bool>(key));
+    }
+    if ui.data(|data| data.get_temp::<bool>(key).unwrap_or_default()) {
+        ui.colored_label(theme::error(), "入力エラー")
+            .on_hover_text("有効な有限数または数式を入力してください。変更前の値を保持しました。");
+    }
+    response
+}
+
 /// Keep the text field bound directly to the parameter. Slider's built-in value
 /// editor copies through ordinary f64 equality, which discards a +0 -> -0 edit.
 pub(crate) fn parameter_editor(
@@ -6009,7 +6170,7 @@ pub(crate) fn parameter_editor(
     let mut response = ui
         .horizontal(|ui| {
             let track = ui.add(parameter_track(value, spec, false));
-            let number = ui.add(parameter_drag_value(value, spec));
+            let number = inspector_drag_value(ui, value, spec);
             track.union(number)
         })
         .inner;
@@ -6316,7 +6477,7 @@ mod tests {
             .insert("value".into(), -0.);
         let selected = BTreeSet::from([a, b]);
         let state = batch_parameter_state(&graph, &selected, NodeKind::Number, "value");
-        assert!(state.is_some_and(|(_, mixed)| mixed));
+        assert!(state.is_some_and(|(_, _, mixed)| mixed));
         assert!(apply_batch_parameter(
             &mut graph,
             &selected,
