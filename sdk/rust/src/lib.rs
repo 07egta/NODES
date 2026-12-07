@@ -540,3 +540,6 @@ pub fn encode_response(
     validate_response(manifest, request, response)?;
     bounded_json(response, MAX_MESSAGE_BYTES)
 }
+
+#[path = "extension.rs"]
+pub mod extension;

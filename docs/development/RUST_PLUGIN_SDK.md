@@ -113,3 +113,28 @@ root lockfile 変更なし。Linux/Windows の exact-head CI が成功するま�
 - Rust Reference: https://doc.rust-lang.org/stable/reference/items/external-blocks.html
 - SemVer 2.0.0: https://semver.org/spec/v2.0.0.html
 - 既存 docs/development/OMEGA18_NODE_PACKAGES.md
+
+
+## 追加: Extension manifest v1 / CAD コマンド・依存契約
+
+`nodes_plugin_sdk::extension`（本体側は `nodes::plugin_sdk::extension`）を追加する。
+従来の node protocol 1.0 と .nodespkg v1 は変更しない。別 schema の ExtensionManifest は
+ノード SDK manifest を任意で内包し、CAD command-only パッケージも宣言できる。
+command ID は拡張内の固定キー、入力・出力の順序・型・access は PortSpec を共有する。
+read_only / edit_project は区別し、必要な permission の重複・不足・余剰を拒否する。
+`validate_command` にはホストがその呼び出しに対して付与した明示許可が必要。
+応答も ID と release、request_id、型・順序・容量を検証する。
+新しいコマンドを NODES に登録・実行する処理ではなく、#1063 の既存コマンド契約との
+接続に使う検証 API。ネイティブ CAD 型、単位、選択、revision、原子的変更はホスト側で別途検証する。
+権限の列挙や検証成功は OS sandbox やユーザー承認そのものを意味しない。
+
+依存は plugin_id + exact release + SHA-256 を固定する。最大32直接依存、64 local releases。
+`resolve_dependencies` は承認済み digest を持つローカル catalog のみを読み、子依存から順に返す。
+欠落、digest 不一致、循環、同一 ID の異なる版、重複登録を拒む。自動取得・実行・更新・権限継承なし。
+approved_sha256 は呼出側が信頼経路で実 bytes を検証した結果であり、自己申告を信頼してはならない。
+署名の実検証・鍵失効・publisher trust store、Marketplace #1143 への永続統合、アンインストール時の
+逆依存検査は未実装。暗号署名とハッシュ照合を混同しない。
+
+`sdk/rust/src/extension_tests.rs` に厳密 schema、型付き command、権限、
+推移依存の順序・不足・digest・循環・版競合・上限の独立テストを追加。
+CI で root と独立 SDK 両方の確認が必要。実行前の開発プレビューであり、安定版の保証ではない。
