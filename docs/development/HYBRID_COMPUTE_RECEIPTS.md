@@ -50,3 +50,25 @@ The dedicated path-filtered Linux/Windows workflow `GPU compute receipt (CPU gat
 No local rustc, cargo or rustfmt; GitHub direct git DNS unavailable. Rust tests, formatting, Clippy, exact-head CI, actual GPU execution and power/peak RSS/VRAM/distribution size measurements must be recorded separately. Do not merge unverified. Intel Arc, AMD, NVIDIA, Linux physical Vulkan and Metal are **unverified** here. No performance numbers are claimed.
 
 Integration remains: #885 and #1099 require their own exact-head checks and integration with graph evaluation and actual resident handles/fences. The desktop path needs optional GPU-free build, production cancellation/fallback and diagnostics UI verification. This example does not eliminate graph upload/readback, does not implement user-defined arbitrary WGSL, and does not resolve #163/#164/#171/#172 by itself.
+
+## Independent receipt validation and dashboard data
+
+The optional developer-only Python 3 standard-library validator is deliberately independent of the Rust producer. A Rust CSV consumer would require a second parser/dependency or share the implementation under test. No product/runtime dependency, Cargo or GPU change is introduced. Run the validator regressions without a GPU:
+
+```sh
+python tools/gpu-compute/test_verify_receipt.py -v
+```
+
+For an actual release DX12 run (POSIX shell; on Windows PowerShell use `$LASTEXITCODE` immediately after cargo and `git rev-parse HEAD` for the SHA):
+
+```sh
+cargo run --release --manifest-path tools/gpu-compute/Cargo.toml --example hybrid_compute_receipt -- --dx12 > dx12-receipt.csv
+rc=$?
+python tools/gpu-compute/verify_receipt.py dx12-receipt.csv --expect dx12 --source-sha "$(git rev-parse HEAD)" --build release --exit-code "$rc" > dx12-summary.json
+```
+
+Use `--expect cpu` or `--expect vulkan` for the corresponding mode. Supply the actual producer exit status, source SHA and build type; these are reported metadata, not independently attested. In CI the validation step runs only after successful CPU production and the checkout SHA is recorded (for a pull_request workflow this is normally the tested merge SHA, not necessarily the PR head). The summary includes the CSV SHA-256, all six fixture groups, warm medians and min/max ranges, CPU/GPU ratio when defined, first-use initialization and attempt, dispatch/readback and verification time, reported error, logical bytes, estimated payload and Auto reason. Unknown physical VRAM, peak RSS and power remain null. No GUI performance dashboard is wired to this tool; it is structured dashboard data for later display.
+
+The validator is fail-closed on a nonzero producer exit, more than 1 MiB, invalid schema, missing/extra/duplicate/out-of-order rows, mixed adapter/driver/backend/preset, fallback, wrong allocation or transfer sizes, nonfinite error, contradictory timings and a wrong 20% Auto threshold. A mixed-adapter run must be repeated per adapter, not averaged. Reported error is checked against a conservative envelope, not independently recomputed from absent output values. Neither validated CSV nor an adapter class is physical-device attestation; synthetic fixtures can pass the same schema and must never be published as hardware measurements. Treat untrusted CSV text as data (do not directly open it in a formula-evaluating spreadsheet). The CI artifact includes raw CSV and validated JSON; CPU-only debug receipts are not GPU performance evidence.
+
+Local Python 3.13.5 synthetic validator suite: 6 tests passed. Rust producer compilation, native GPU timings, physical memory/power and the new exact-head Actions run remain separate verification gates.

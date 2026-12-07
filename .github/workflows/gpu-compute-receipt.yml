@@ -35,13 +35,19 @@ jobs:
         run: |
           rustc --version --verbose
           cargo --version
+      - name: Test independent receipt validator (synthetic, no GPU)
+        run: python tools/gpu-compute/test_verify_receipt.py -v
       - name: Validate fixed shader and bounded receipt
         run: cargo test --manifest-path tools/gpu-compute/Cargo.toml --lib --example hybrid_compute_receipt
       - name: Execute CPU-only subprocess benchmark (debug smoke, not GPU evidence)
         run: cargo run --manifest-path tools/gpu-compute/Cargo.toml --example hybrid_compute_receipt -- --cpu > cpu-receipt.csv
+      - name: Reject incomplete CPU receipt and generate summary
+        run: python tools/gpu-compute/verify_receipt.py cpu-receipt.csv --expect cpu --source-sha "${{ github.sha }}" --build debug --exit-code 0 > cpu-summary.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: cpu-receipt-${{ matrix.os }}-${{ github.sha }}
-          path: cpu-receipt.csv
+          path: |
+            cpu-receipt.csv
+            cpu-summary.json
           if-no-files-found: error
           retention-days: 14
