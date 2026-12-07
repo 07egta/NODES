@@ -26,7 +26,8 @@ changes. No issue closure or dependency on unmerged branches.
 - Hover on an explicit plane: world and local coordinate hint, optional nearest
   lattice point and marker. Ctrl (or command) temporarily disables the hint snap
   without mutating the preference. Printer mode shows its fixed 10 mm ruling and
-  suppresses the planar probe. Grid off hides the readout.
+  suppresses the planar probe. Grid off hides the coordinate hint but keeps the
+  visible OFF status.
 - The probe uses the existing kernel ray/plane intersection, rejects parallel and
   behind-near-plane intersections, and never changes selection or geometry. No
   object-snap priority or point-picking is implemented. CAD commands do not yet
@@ -41,9 +42,9 @@ changes. No issue closure or dependency on unmerged branches.
 
 ## Tests and Windows desktop operation protocol
 
-Seven authored Rust regressions: legacy grid; rotated/translated signed lattice;
+Eight authored Rust regressions: legacy grid; rotated/translated signed lattice;
 far-origin rejection/tiny local spacing; bounded thinning; orthographic and
-perspective probe/Ctrl release; invalid/parallel/behind-eye cases; real egui
+perspective probe/Ctrl release; round-trip coordinate labels; invalid/parallel/behind-eye cases; real egui
 RawInput controls/cache/save/selection fixture. Run:
 
 ```text

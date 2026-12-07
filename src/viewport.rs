@@ -956,30 +956,32 @@ impl Viewport {
             muted,
         );
         self.paint_print_info(&painter, rect, dark, ink, muted);
-        if self.show_grid {
-            let status = if self.printer == Printer::Off {
-                let ground = self.scene.bounds.map_or(0.0, |b| b.min[2].min(0.0));
-                self.grid.status(camera, self.span, ground, ctrl)
-            } else {
-                format!("造形台グリッド {BED_GRID_MM} mm · 格子スナップ OFF")
-            };
-            painter.text(
-                rect.min + Vec2::new(14.0, 26.0),
-                Align2::LEFT_TOP,
-                status,
-                FontId::proportional(10.0),
-                muted,
-            );
-            if self.printer == Printer::Off
-                && focused
-                && response.hovered()
-                && !ui.input(|i| i.pointer.any_down())
-                && !self.auto_rotate
-                && self.cage_overlay.is_none()
-                && let Some(p) = pointer
-            {
-                self.grid.paint_probe(&painter, rect, camera, p, self.span, ctrl, ink);
-            }
+        let grid_status = if !self.show_grid {
+            "格子 非表示 · スナップ OFF".into()
+        } else if self.printer == Printer::Off {
+            let ground = self.scene.bounds.map_or(0.0, |b| b.min[2].min(0.0));
+            self.grid.status(camera, self.span, ground, ctrl)
+        } else {
+            format!("造形台グリッド {BED_GRID_MM} mm · 格子スナップ OFF")
+        };
+        painter.text(
+            rect.min + Vec2::new(14.0, 26.0),
+            Align2::LEFT_TOP,
+            grid_status,
+            FontId::proportional(10.0),
+            muted,
+        );
+        if self.show_grid
+            && self.printer == Printer::Off
+            && focused
+            && response.hovered()
+            && !ui.input(|i| i.pointer.any_down())
+            && !self.auto_rotate
+            && self.cage_overlay.is_none()
+            && let Some(p) = pointer
+        {
+            self.grid
+                .paint_probe(&painter, camera, p, self.span, ctrl, ink);
         }
 
         if self.scene.bounds.is_none() {

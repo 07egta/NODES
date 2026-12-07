@@ -2,7 +2,7 @@
 //! Geometry snapping/selection and CAD command execution are separate consumers.
 use std::hash::{Hash, Hasher};
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Shape, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Shape, Stroke, Vec2};
 use solidcraft_geom::{Plane, Vec2 as Local, Vec3 as World};
 
 use super::{Camera, MIN_EYE_DISTANCE_FRACTION, V3, valid};
@@ -123,10 +123,9 @@ fn camera_plane_point(camera: Camera, screen: Pos2, plane: Plane) -> Option<Worl
     let point = plane.intersect_ray(origin, direction)?;
     if !world_valid(point)
         || (camera.perspective
-            && (point - origin).dot(direction) <= 0.0)
-        || (camera.perspective
-            && camera.depth(point.into())
-                > camera.distance * (1.0 - MIN_EYE_DISTANCE_FRACTION))
+            && ((point - origin).dot(direction) <= 0.0
+                || camera.depth(point.into())
+                    > camera.distance * (1.0 - MIN_EYE_DISTANCE_FRACTION)))
     {
         return None;
     }
@@ -135,17 +134,16 @@ fn camera_plane_point(camera: Camera, screen: Pos2, plane: Plane) -> Option<Worl
 
 impl GridSettings {
     pub(super) fn set_plane(&mut self, plane: Option<Plane>) -> bool {
-        if let Some(p) = plane {
-            // The kernel exposes public fields; reject malformed external planes.
-            if !world_valid(p.origin)
+        // The kernel exposes public fields; reject malformed external planes.
+        if let Some(p) = plane
+            && (!world_valid(p.origin)
                 || !p.x.is_finite()
                 || !p.y.is_finite()
                 || (p.x.len() - 1.0).abs() > 1.0e-10
                 || (p.y.len() - 1.0).abs() > 1.0e-10
-                || p.x.dot(p.y).abs() > 1.0e-10
-            {
-                return false;
-            }
+                || p.x.dot(p.y).abs() > 1.0e-10)
+        {
+            return false;
         }
         self.plane = plane;
         true
@@ -346,13 +344,13 @@ impl GridSettings {
     pub(super) fn paint_probe(
         self,
         painter: &egui::Painter,
-        rect: Rect,
         camera: Camera,
         screen: Pos2,
         span: f64,
         ctrl: bool,
         ink: Color32,
     ) {
+        let rect = painter.clip_rect();
         let Some(probe) = self.probe(camera, screen, span, ctrl) else {
             return;
         };
@@ -425,13 +423,12 @@ fn project_line(camera: Camera, mut a: World, mut b: World) -> Option<[Pos2; 2]>
 }
 
 fn number(value: f64) -> String {
-    if value != 0.0 && !(0.001..1.0e9).contains(&value.abs()) {
-        format!("{value:.6e}")
+    // Shortest round-trippable f64 text: never collapse distinct remote
+    // coordinates into the same six-significant-digit label.
+    if value != 0.0 && value.abs() < 0.001 {
+        format!("{value:e}")
     } else {
-        format!("{value:.6}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_owned()
+        value.to_string()
     }
 }
 
@@ -509,7 +506,10 @@ mod tests {
         grid.paint(&mut shapes, camera(false), 1000.0, 0.0, false);
         assert_eq!(shapes.len(), 108);
         let status = grid.status(camera(false), 1000.0, 0.0, false);
-        assert!(status.contains("表示 100 / 格子 0.01 mm"));
+        assert!(status.contains(&format!(
+            "表示 {} / 格子 0.01 mm",
+            number(layout.drawn)
+        )));
     }
 
     #[test]
@@ -532,6 +532,14 @@ mod tests {
             assert_eq!(bypass.snapped, None);
             assert!(grid.probe(camera, screen, 140.0, false).unwrap().snapped.is_some());
         }
+    }
+
+    #[test]
+    fn coordinate_labels_preserve_remote_increments_and_small_nonzero_values() {
+        for value in [9.0e13, 9.0e13 + 0.25, -1.0e-11, 0.0, 0.123456789] {
+            assert_eq!(number(value).parse::<f64>().unwrap(), value);
+        }
+        assert_ne!(number(9.0e13), number(9.0e13 + 0.25));
     }
 
     #[test]
