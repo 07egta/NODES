@@ -154,16 +154,15 @@ pub(super) fn tween(lists: &[&[Value]], stop: &dyn Fn() -> bool) -> R<Vec<Value>
         return Err("曲線と通過位置を同じ数だけ (2〜64) 指定してください。".into());
     }
     let keys = positions.iter().map(Value::number).collect::<R<Vec<_>>>()?;
-    if keys.first() != Some(&0.) || keys.last() != Some(&1.)
+    if keys.first() != Some(&0.)
+        || keys.last() != Some(&1.)
         || keys.windows(2).any(|w| w[1] - w[0] < 1e-9)
     {
         return Err("通過位置は0から1まで、十分な間隔で昇順に指定してください。".into());
     }
     let factor = setting(lists, 2)?;
     let samples = setting(lists, 3)?;
-    if !(0. ..=1.).contains(&factor) || !(4. ..=512.).contains(&samples)
-        || samples.fract() != 0.
-    {
+    if !(0. ..=1.).contains(&factor) || !(4. ..=512.).contains(&samples) || samples.fract() != 0. {
         return Err("割合または分割数が範囲外です。".into());
     }
     let mut refs = Vec::with_capacity(curves.len());
@@ -188,7 +187,12 @@ pub(super) fn tween(lists: &[&[Value]], stop: &dyn Fn() -> bool) -> R<Vec<Value>
     if curves.len() == 2 {
         return run_item(
             K::CurveTween,
-            &[&curves[0], &curves[1], &Value::Number(factor), &Value::Number(samples)],
+            &[
+                &curves[0],
+                &curves[1],
+                &Value::Number(factor),
+                &Value::Number(samples),
+            ],
             stop,
         );
     }
@@ -216,10 +220,12 @@ pub(super) fn tween(lists: &[&[Value]], stop: &dyn Fn() -> bool) -> R<Vec<Value>
 
 fn inside(p: Vec2, ring: &[Vec2]) -> bool {
     let mut inside = false;
-    for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)).take(ring.len()) {
-        if (a.y > p.y) != (b.y > p.y)
-            && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y)
-        {
+    for (a, b) in ring
+        .iter()
+        .zip(ring.iter().cycle().skip(1))
+        .take(ring.len())
+    {
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y) {
             inside = !inside;
         }
     }
@@ -284,17 +290,26 @@ pub(super) fn boundary(list: &[Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             }
         }
     }
-    let local: Vec<Vec<Vec2>> = rings.iter().map(|ring| {
-        ring.iter().map(|p| plane.to_local(kb::v3(*p))).collect()
-    }).collect();
-    let loops: Vec<Loop2> = local.iter().map(|ring| Loop2 {
-        segs: (0..ring.len()).map(|i| Seg2::Line {
-            a: ring[i],
-            b: ring[(i + 1) % ring.len()],
-        }).collect(),
-    }).collect();
+    let local: Vec<Vec<Vec2>> = rings
+        .iter()
+        .map(|ring| ring.iter().map(|p| plane.to_local(kb::v3(*p))).collect())
+        .collect();
+    let loops: Vec<Loop2> = local
+        .iter()
+        .map(|ring| Loop2 {
+            segs: (0..ring.len())
+                .map(|i| Seg2::Line {
+                    a: ring[i],
+                    b: ring[(i + 1) % ring.len()],
+                })
+                .collect(),
+        })
+        .collect();
     let area: Vec<f64> = loops.iter().map(|lp| lp.signed_area().abs()).collect();
-    if area.iter().any(|a| !a.is_finite() || *a <= PLANAR_TOL * PLANAR_TOL) {
+    if area
+        .iter()
+        .any(|a| !a.is_finite() || *a <= PLANAR_TOL * PLANAR_TOL)
+    {
         return Err("境界の面積がゼロまたは無効です。".into());
     }
     let mut parent = vec![None; local.len()];
@@ -321,10 +336,16 @@ pub(super) fn boundary(list: &[Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         cancelled(stop)?;
         let region = Region2 {
             outer: outer.clone(),
-            holes: loops.iter().enumerate().filter(|(j, _)| parent[*j] == Some(i))
-                .map(|(_, lp)| lp.clone()).collect(),
+            holes: loops
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| parent[*j] == Some(i))
+                .map(|(_, lp)| lp.clone())
+                .collect(),
         };
-        let body = kb::kernel("境界曲面", stop, || solidcraft_kernel::patch_region(&plane, &region))?;
+        let body = kb::kernel("境界曲面", stop, || {
+            solidcraft_kernel::patch_region(&plane, &region)
+        })?;
         result.push(Value::Brep(Arc::new(kb::brep(body, stop)?)));
     }
     Ok(result)
@@ -350,7 +371,10 @@ pub(super) fn side(a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
         }
         let d = sub(end, start);
         let axis = unit(d).ok_or("退化した曲線区間です。")?;
-        let q = add(start, scale(axis, dot(sub(p, start), axis).clamp(0., length(d))));
+        let q = add(
+            start,
+            scale(axis, dot(sub(p, start), axis).clamp(0., length(d))),
+        );
         let offset = sub(p, q);
         let distance = length(offset);
         let signed = dot(cross(axis, offset), normal);
@@ -429,7 +453,10 @@ pub(super) fn extreme(a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
         }
         Ok(())
     };
-    let degree = g.as_nurbs().map(NurbsCurve::degree).ok_or("現在は一次・二次NURBSのみ対応しています。")?;
+    let degree = g
+        .as_nurbs()
+        .map(NurbsCurve::degree)
+        .ok_or("現在は一次・二次NURBSのみ対応しています。")?;
     if degree == 1 {
         for span in linear_spans(&g, stop)? {
             consider(span.p[0])?;
@@ -442,9 +469,7 @@ pub(super) fn extreme(a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
             let [h0, h1, h2] = piece.h.as_slice() else {
                 return Err("二次曲線を精密に分解できません。".into());
             };
-            let scalar = |h: &[f64; 4]| {
-                dot(sub([h[0], h[1], h[2]], scale(origin, h[3])), d)
-            };
+            let scalar = |h: &[f64; 4]| dot(sub([h[0], h[1], h[2]], scale(origin, h[3])), d);
             let power = |a: f64, b: f64, c: f64| [a, 2. * (b - a), (c - b) - (b - a)];
             let n = power(scalar(h0), scalar(h1), scalar(h2));
             let w = power(h0[3], h1[3], h2[3]);
@@ -488,7 +513,10 @@ pub(super) fn fillet(a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
     }
     corners.sort_by(|a, b| a.0.total_cmp(&b.0));
     let &(_, index, u, v, theta) = corners.first().ok_or("丸められる角がありません。")?;
-    if corners.get(1).is_some_and(|other| (other.0 - corners[0].0).abs() <= 1e-12) {
+    if corners
+        .get(1)
+        .is_some_and(|other| (other.0 - corners[0].0).abs() <= 1e-12)
+    {
         return Err("同じ距離に複数の角があります。位置を指定し直してください。".into());
     }
     let vertex = spans[index].p[1];
@@ -509,7 +537,8 @@ pub(super) fn fillet(a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
     let actual_start = arc.point(0.)?;
     let actual_end = arc.point(1.)?;
     let error = 1e-8 * r.max(1.);
-    if dist(actual_start, start) > error || dist(actual_end, end) > error
+    if dist(actual_start, start) > error
+        || dist(actual_end, end) > error
         || (length(radial) - r).abs() > error
         || dot(radial, u).abs() > error
     {
