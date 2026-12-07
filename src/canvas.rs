@@ -1325,9 +1325,9 @@ impl GraphCanvas {
                             at_midpoint: Rect::from_center_size(mid, egui::vec2(18., 18.))
                                 .contains(pos),
                         };
-                        if wire_probe.is_none_or(|(previous, _, _)| {
-                            candidate.is_closer_than(previous)
-                        }) {
+                        if wire_probe
+                            .is_none_or(|(previous, _, _)| candidate.is_closer_than(previous))
+                        {
                             wire_probe = Some((candidate, a, b));
                         }
                     }
@@ -3705,10 +3705,12 @@ mod premium_tests {
         );
         assert_eq!(halos(&away.shapes), 0);
 
-        project.graph.node_mut(to).unwrap().params.insert(
-            format!("{}a", nodes::data_tree::WIRE_PREFIX),
-            2.,
-        );
+        project
+            .graph
+            .node_mut(to)
+            .unwrap()
+            .params
+            .insert(format!("{}a", nodes::data_tree::WIRE_PREFIX), 2.);
         let hidden = wire_frame(
             &ctx,
             &mut canvas,
@@ -3741,7 +3743,11 @@ mod premium_tests {
             .collect();
         graph.next_id = to + 12_000;
         assert_eq!(
-            graph.nodes.iter().map(|node| node.inputs.len()).sum::<usize>(),
+            graph
+                .nodes
+                .iter()
+                .map(|node| node.inputs.len())
+                .sum::<usize>(),
             12_000
         );
         assert!(graph.validate().is_ok());
@@ -3786,7 +3792,12 @@ mod premium_tests {
             reference.push(start.elapsed().as_secs_f64() * 1_000.);
             let start = Instant::now();
             for &(a, b, pointer) in &cases {
-                black_box(wire_probe_distance(a, b, wire_bounds(a, b), black_box(pointer)));
+                black_box(wire_probe_distance(
+                    a,
+                    b,
+                    wire_bounds(a, b),
+                    black_box(pointer),
+                ));
             }
             pruned.push(start.elapsed().as_secs_f64() * 1_000.);
         }
