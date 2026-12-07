@@ -253,11 +253,7 @@ pub fn validate_solid_with_cancel(brep: &Brep, options: ValidationOptions, stop:
                 planar.push(face);
             }
         }
-        if brep.shells.len() == 1
-            && planar.len() - first == shell.faces.len()
-            && report.defect_count == defects_before
-            && work.active()
-        {
+        if brep.shells.len() == 1 && planar.len() - first == shell.faces.len() && report.defect_count == defects_before && work.active() {
             signed_volume(&planar[first..], tol, &mut report, &mut work);
         }
     }
@@ -575,7 +571,11 @@ fn planar_face(shell: &Shell, s: usize, f: usize, tol: f64, report: &mut Validat
             ring.push(p);
         }
         if ring.len() < 3 {
-            report.defect(Code::ZeroAreaFace, Location::Trim { shell: s, face: f, loop_index: l, edge_use: None }, "straight trim has fewer than three edges");
+            report.defect(
+                Code::ZeroAreaFace,
+                Location::Trim { shell: s, face: f, loop_index: l, edge_use: None },
+                "straight trim has fewer than three edges",
+            );
             bad = true;
         }
         points.push(ring);
@@ -635,17 +635,17 @@ fn planar_face(shell: &Shell, s: usize, f: usize, tol: f64, report: &mut Validat
                     let adjacent = l == k && (j == i + 1 || (i == 0 && j + 1 == a.len()));
                     let contact = if adjacent {
                         let (u, v) = if j == i + 1 { (p - q, t - q) } else { (q - p, r - p) };
-                        if u.cross(v) == 0.0 && u.dot(v) > 0.0 {
-                            Contact::Proper
-                        } else {
-                            Contact::None
-                        }
+                        if u.cross(v) == 0.0 && u.dot(v) > 0.0 { Contact::Proper } else { Contact::None }
                     } else {
                         segment_contact(p, q, r, t, guard)
                     };
                     match contact {
                         Contact::Proper | Contact::ExactTouch => {
-                            report.defect(Code::TrimIntersection, loc, "trim segments cross, overlap or touch outside their allowed consecutive endpoint");
+                            report.defect(
+                                Code::TrimIntersection,
+                                loc,
+                                "trim segments cross, overlap or touch outside their allowed consecutive endpoint",
+                            );
                             valid = false;
                         }
                         Contact::Near => {
@@ -705,11 +705,7 @@ fn segments(ring: &[Vec2]) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
 fn distance_to_segment(p: Vec2, a: Vec2, b: Vec2) -> f64 {
     let ab = b - a;
     let len2 = ab.len2();
-    if len2 == 0.0 {
-        p.dist(a)
-    } else {
-        p.dist(a + ab * ((p - a).dot(ab) / len2).clamp(0.0, 1.0))
-    }
+    if len2 == 0.0 { p.dist(a) } else { p.dist(a + ab * ((p - a).dot(ab) / len2).clamp(0.0, 1.0)) }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -739,10 +735,7 @@ fn segment_contact(a: Vec2, b: Vec2, c: Vec2, d: Vec2, tol: f64) -> Contact {
             return Contact::Near;
         }
     }
-    let distance = distance_to_segment(a, c, d)
-        .min(distance_to_segment(b, c, d))
-        .min(distance_to_segment(c, a, b))
-        .min(distance_to_segment(d, a, b));
+    let distance = distance_to_segment(a, c, d).min(distance_to_segment(b, c, d)).min(distance_to_segment(c, a, b)).min(distance_to_segment(d, a, b));
     if distance == 0.0 {
         Contact::ExactTouch
     } else if distance <= tol {
