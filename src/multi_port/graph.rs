@@ -3,7 +3,10 @@
 //! The legacy Graph is retained as node/annotation/cluster metadata, with its
 //! top-level Node::inputs empty. Only the ordered Wire list owns live edges.
 //! No evaluation adapters, serialization changes or shadow NodeId edges.
-use super::{MAX_WIRES, OutputPort, PRIMARY_PORT, PortProject, PortRef, Wire, declared_outputs};
+use super::{
+    FORMAT, MAX_WIRES, OutputPort, PORT_SCHEMA_VERSION, PRIMARY_PORT, PortProject, PortRef, Wire,
+    declared_outputs,
+};
 use crate::model::{DataType, Graph, Node, NodeId, NodeKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -18,6 +21,7 @@ pub const MAX_PORT_WIRES: usize = MAX_WIRES;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PortGraphError {
     InvalidLegacy(String),
+    InvalidTaggedFormat,
     EmbeddedWires,
     WireLimit,
     OutputLimit,
@@ -77,6 +81,38 @@ pub struct InputReplacement<'a> {
 /// Maximum number of distinct input replacements in a single transaction.
 pub const MAX_INPUT_EDITS: usize = MAX_WIRES;
 
+/// Read-only, borrowed index for querying many connections in one snapshot.
+/// It cannot outlive or be used across a mutable graph edit. The wire list
+/// remains the only authority; building this index never changes the graph.
+pub struct PortGraphIndex<'a> {
+    nodes: BTreeMap<NodeId, &'a Node>,
+    incoming: BTreeMap<NodeId, BTreeMap<&'a str, Vec<PortRef>>>,
+    outgoing: BTreeMap<PortRef, Vec<&'a Wire>>,
+}
+
+impl<'a> PortGraphIndex<'a> {
+    /// Authored metadata by stable node ID, without scanning the node list.
+    pub fn node(&self, id: NodeId) -> Option<&'a Node> {
+        self.nodes.get(&id).copied()
+    }
+
+    /// Ordered sources of a declared input, accepting canonical aliases.
+    pub fn incoming(&self, to: NodeId, input: &str) -> Result<&[PortRef], PortGraphError> {
+        let node = self.node(to).ok_or(PortGraphError::UnknownNode(to))?;
+        let key = canonical_input_for_node(node, input)?;
+        Ok(self
+            .incoming
+            .get(&to)
+            .and_then(|inputs| inputs.get(key))
+            .map_or(&[], Vec::as_slice))
+    }
+
+    /// Downstream wires in authored order, including all fan-in positions.
+    pub fn outgoing(&self, source: PortRef) -> &[&'a Wire] {
+        self.outgoing.get(&source).map_or(&[], Vec::as_slice)
+    }
+}
+
 /// Validated graph with stable output identities and ordered fan-in.
 /// This type does not implement Serialize; consumers must opt into migration.
 /// No mutable reference to the authoritative edge list is exposed.
@@ -95,9 +131,15 @@ impl Graph {
 impl TryFrom<&PortProject> for PortGraph {
     type Error = PortGraphError;
 
-    /// Import the existing tagged graph's exact endpoint IDs and wire order.
-    /// Project-level metadata remains with the caller; this is a graph snapshot.
+    /// Import exact endpoint IDs and wire order from the supported tagged format.
+    /// This validates the native graph, not project-level data or adapter lowering.
     fn try_from(project: &PortProject) -> Result<Self, Self::Error> {
+        if project.schema_version != PORT_SCHEMA_VERSION || project.format != FORMAT {
+            return Err(PortGraphError::InvalidTaggedFormat);
+        }
+        if project.wires.len() > MAX_WIRES {
+            return Err(PortGraphError::WireLimit);
+        }
         Self::from_parts(PortGraphParts {
             metadata: project.project.graph.clone(),
             wires: project.wires.clone(),
@@ -247,6 +289,28 @@ impl PortGraph {
             .ok_or(PortGraphError::UnknownOutput(source))
     }
 
+    /// Index authored nodes and both directions of wiring for repeated reads.
+    /// The snapshot holds references/copyable endpoints, not editable edges.
+    /// Memory is proportional to authored nodes and wires, not ID magnitude.
+    pub fn connection_index(&self) -> PortGraphIndex<'_> {
+        let mut index = PortGraphIndex {
+            nodes: self.metadata().nodes.iter().map(|n| (n.id, n)).collect(),
+            incoming: BTreeMap::new(),
+            outgoing: BTreeMap::new(),
+        };
+        for wire in self.wires() {
+            index
+                .incoming
+                .entry(wire.to)
+                .or_default()
+                .entry(wire.input.as_str())
+                .or_default()
+                .push(wire.from);
+            index.outgoing.entry(wire.from).or_default().push(wire);
+        }
+        index
+    }
+
     /// Return existing downstream wires without exposing mutable graph state.
     pub fn outgoing(&self, source: PortRef) -> impl Iterator<Item = &Wire> {
         self.wires().iter().filter(move |wire| wire.from == source)
@@ -368,17 +432,27 @@ impl PortGraph {
         if edits.len() > MAX_INPUT_EDITS {
             return Err(PortGraphError::EditLimit);
         }
-        let mut indices = BTreeMap::<NodeId, BTreeMap<String, usize>>::new();
+        if edits.is_empty() {
+            return Ok(false);
+        }
+        let nodes: BTreeMap<_, _> = self.metadata().nodes.iter().map(|n| (n.id, n)).collect();
+        let mut indices = BTreeMap::<NodeId, BTreeMap<&str, usize>>::new();
         let mut keys = Vec::with_capacity(edits.len());
         for (index, edit) in edits.iter().enumerate() {
-            let key = canonical_input(self.metadata(), edit.to, edit.input)?;
+            let node = nodes
+                .get(&edit.to)
+                .ok_or(PortGraphError::UnknownNode(edit.to))?;
+            let key = canonical_input_for_node(node, edit.input)?;
             if indices
                 .entry(edit.to)
                 .or_default()
-                .insert(key.clone(), index)
+                .insert(key, index)
                 .is_some()
             {
-                return Err(PortGraphError::DuplicateInputEdit { node: edit.to, key });
+                return Err(PortGraphError::DuplicateInputEdit {
+                    node: edit.to,
+                    key: key.to_owned(),
+                });
             }
             keys.push(key);
         }
@@ -421,7 +495,7 @@ impl PortGraph {
             candidate.extend(edit.next.iter().map(|&from| Wire {
                 from,
                 to: edit.to,
-                input: keys[index].clone(),
+                input: keys[index].to_owned(),
             }));
         };
         let mut candidate = Vec::with_capacity(remaining + added);
@@ -486,16 +560,23 @@ impl PortGraph {
     }
 }
 
-fn canonical_input(graph: &Graph, to: NodeId, input: &str) -> Result<String, PortGraphError> {
+fn canonical_input(graph: &Graph, to: NodeId, input: &str) -> Result<&'static str, PortGraphError> {
     let node = graph.node(to).ok_or(PortGraphError::UnknownNode(to))?;
+    canonical_input_for_node(node, input)
+}
+
+fn canonical_input_for_node(node: &Node, input: &str) -> Result<&'static str, PortGraphError> {
     let key = node.kind.canonical_input_key(input);
-    if !node.kind.spec().inputs.iter().any(|spec| spec.key == key) {
-        return Err(PortGraphError::UnknownInput {
-            node: to,
+    node.kind
+        .spec()
+        .inputs
+        .iter()
+        .find(|spec| spec.key == key)
+        .map(|spec| spec.key)
+        .ok_or_else(|| PortGraphError::UnknownInput {
+            node: node.id,
             key: input.to_owned(),
-        });
-    }
-    Ok(key.to_owned())
+        })
 }
 
 fn connection_order(

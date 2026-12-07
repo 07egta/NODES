@@ -643,3 +643,90 @@ fn native_removal_and_rename_reject_newly_active_remote_cycles() {
             .unwrap()
     );
 }
+
+#[test]
+fn tagged_snapshot_rejects_unknown_format_and_version() {
+    let tagged = PortProject::from_legacy(Project::new("tagged", Graph::default())).unwrap();
+    for (key, value) in [
+        ("format", serde_json::json!("foreign-port-graph")),
+        ("schema_version", serde_json::json!(999)),
+    ] {
+        let mut raw = serde_json::to_value(&tagged).unwrap();
+        raw[key] = value;
+        let malformed: PortProject = serde_json::from_value(raw).unwrap();
+        assert_eq!(
+            PortGraph::try_from(&malformed),
+            Err(PortGraphError::InvalidTaggedFormat)
+        );
+    }
+}
+
+#[test]
+fn tagged_snapshot_checks_wire_bound_before_migration() {
+    let mut legacy = Graph::default();
+    let a = add(&mut legacy, NodeKind::Number);
+    let b = add(&mut legacy, NodeKind::Add);
+    let mut tagged = PortProject::from_legacy(Project::new("tagged", legacy)).unwrap();
+    tagged.wires = vec![
+        Wire {
+            from: PortRef::primary(a),
+            to: b,
+            input: "a".into(),
+        };
+        MAX_PORT_WIRES + 1
+    ];
+    assert_eq!(
+        PortGraph::try_from(&tagged),
+        Err(PortGraphError::WireLimit)
+    );
+}
+
+#[test]
+fn borrowed_connection_index_keeps_exact_fan_in_and_aliases() {
+    let mut legacy = Graph {
+        next_id: u64::MAX - 10,
+        ..Graph::default()
+    };
+    let p = add(&mut legacy, NodeKind::Point);
+    let q = add(&mut legacy, NodeKind::Point);
+    let target = add(&mut legacy, NodeKind::ClosestPoint);
+    let sum = add(&mut legacy, NodeKind::Add);
+    let mut native = legacy.into_port_graph().unwrap();
+    let a = PortRef::primary(p);
+    let b = PortRef::primary(q);
+    let x = endpoint(p, X_PORT);
+    let y = endpoint(p, Y_PORT);
+    native.connect(b, target, "points").unwrap();
+    native.connect(x, sum, "a").unwrap();
+    native.connect(a, target, "candidates").unwrap();
+    native.connect(y, sum, "a").unwrap();
+    native.connect(x, sum, "b").unwrap();
+
+    {
+        let index = native.connection_index();
+        assert_eq!(index.node(p).unwrap().id, p);
+        assert!(index.node(0).is_none());
+        assert_eq!(index.incoming(target, "points").unwrap(), &[b, a]);
+        assert_eq!(index.incoming(sum, "a").unwrap(), &[x, y]);
+        assert!(index.incoming(target, "queries").unwrap().is_empty());
+        assert_eq!(
+            index.outgoing(x),
+            native.outgoing(x).collect::<Vec<_>>().as_slice()
+        );
+        assert!(index.outgoing(endpoint(p, Z_PORT)).is_empty());
+        assert!(matches!(
+            index.incoming(sum, "missing"),
+            Err(PortGraphError::UnknownInput { .. })
+        ));
+        assert_eq!(
+            index.incoming(0, "a"),
+            Err(PortGraphError::UnknownNode(0))
+        );
+    }
+
+    native.disconnect(x, sum, "a").unwrap();
+    let index = native.connection_index();
+    assert_eq!(index.incoming(sum, "a").unwrap(), &[y]);
+    assert_eq!(index.outgoing(x).len(), 1);
+    assert_eq!(index.outgoing(x)[0].input, "b");
+}

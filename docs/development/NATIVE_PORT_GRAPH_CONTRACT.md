@@ -15,7 +15,10 @@ merged. The staged evaluator and tagged document are unchanged.
 - `PortGraph::from_parts` validates raw model handoffs; mixed legacy/native
   live edges are rejected. `into_parts` returns all data, including declarations.
   `TryFrom<&PortProject>` imports a graph snapshot using the same existing
-  Wire, PortRef and PortId types; document-level metadata stays with its owner.
+  Wire, PortRef and PortId types; unsupported envelope identities and excessive
+  wire counts are rejected before cloning. This is native graph validation,
+  not tagged adapter lowering or project-level validation; document-level
+  metadata stays with its owner.
 - `add_node` uses the ordinary allocator and defaults. `remove_nodes` removes
   the selected node IDs, their incident native wires and extra declarations,
   and prunes legacy group membership and baked restoration references. Unknown
@@ -36,6 +39,12 @@ merged. The staged evaluator and tagged document are unchanged.
   Different output endpoints from one node may feed the same input; the same
   endpoint may feed different inputs or nodes. `incoming` returns authored order;
   `outgoing` and `output_type` expose read-only downstream and declared types.
+  For bulk consumers, `connection_index()` builds a borrowed snapshot with
+  indexed node lookup, canonical input lookup and downstream wire slices. It
+  preserves per-input order and exact endpoint identity, has storage
+  proportional to the authored node/wire counts, and cannot be used across a
+  mutable graph edit. It is derived from the single authoritative wire list,
+  not a second editable graph.
 - `replace_inputs` compares the entire previous sequence before atomic replace,
   reorder, or clear. `disconnect` removes one exact endpoint, with absence as
   a no-op. `reconnect` replaces one exact old endpoint in place; missing old
@@ -48,7 +57,9 @@ merged. The staged evaluator and tagged document are unchanged.
   edge reversals can succeed even when an intermediate edit would form a
   cycle. Stale, invalid, over-limit or cyclic transactions leave every wire
   unchanged. Unchanged wires retain their relative order; previously empty
-  input sequences append in request order. No evaluator or codec is invoked.
+  input sequences append in request order. Target IDs are indexed once for
+  the batch instead of repeatedly scanning all nodes. No evaluator or codec
+  is invoked.
 - Every edit validates endpoint declaration, type, duplicate policy, baked
   restrictions, total wire count (65,536), and node-level cycles, including
   hidden remote dependencies. Kahn traversal uses compact maps keyed by actual
@@ -89,3 +100,8 @@ CI is required. The earlier follow-up merges pinned main `db4e2d07ffa13e790e50d1
 remaining changes before integration rather than reverting the current main.
 #1118 (codec), #1115 (canvas), #1119 (standard outputs) and #1114 (clusters)
 are separate integration boundaries. No changes to their files are included.
+
+The follow-up graph-only migration guard and borrowed connection index add
+three focused tests: rejection of foreign envelope identity, wire limit
+rejection, and exact indexed fan-in/outgoing order with sparse node IDs and
+canonical aliases. They require exact-head compilation and CI verification.
