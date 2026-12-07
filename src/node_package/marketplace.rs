@@ -33,18 +33,25 @@ struct Release {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Marketplace {
+struct Catalog {
     format: String,
     schema_version: u32,
     releases: Vec<Release>,
 }
 
+#[derive(Debug)]
+pub struct Marketplace {
+    catalog: Catalog,
+}
+
 impl Default for Marketplace {
     fn default() -> Self {
         Self {
-            format: FORMAT.into(),
-            schema_version: MARKETPLACE_VERSION,
-            releases: Vec::new(),
+            catalog: Catalog {
+                format: FORMAT.into(),
+                schema_version: MARKETPLACE_VERSION,
+                releases: Vec::new(),
+            },
         }
     }
 }
@@ -110,32 +117,34 @@ impl Marketplace {
         if bytes.len() > MAX_LIBRARY_BYTES {
             return Err("ライブラリのサイズ上限を超えています。".into());
         }
-        let market: Self = serde_json::from_slice(bytes)
+        let catalog: Catalog = serde_json::from_slice(bytes)
             .map_err(|e| format!("ライブラリ JSON が正しくありません: {e}"))?;
-        if market.format != FORMAT || market.schema_version != MARKETPLACE_VERSION {
+        if catalog.format != FORMAT || catalog.schema_version != MARKETPLACE_VERSION {
             return Err("未対応のライブラリ形式です。".into());
         }
-        if market.releases.len() > MAX_RELEASES {
+        if catalog.releases.len() > MAX_RELEASES {
             return Err("登録件数の上限を超えています。".into());
         }
         let mut identities = BTreeSet::new();
         let mut active = BTreeMap::new();
-        for release in &market.releases {
+        for release in &catalog.releases {
             release.package()?;
             if !identities.insert((&release.id, &release.version)) {
                 return Err("同一 ID・バージョンが重複しています。".into());
             }
             let count = active.entry(&release.id).or_insert(0usize);
-            *count += usize::from(release.active);
+            if release.active {
+                *count += 1;
+            }
         }
         if active.values().any(|&count| count != 1) {
             return Err("各パッケージに選択済みバージョンが一つ必要です。".into());
         }
-        Ok(market)
+        Ok(Self { catalog })
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, String> {
-        let bytes = serde_json::to_vec(self)
+        let bytes = serde_json::to_vec(&self.catalog)
             .map_err(|e| format!("ライブラリを保存できません: {e}"))?;
         if bytes.len() > MAX_LIBRARY_BYTES {
             return Err("ライブラリのサイズ上限を超えています。".into());
@@ -169,13 +178,18 @@ impl Marketplace {
         if manifest.license != approved_license || !allowed_license(approved_license) {
             return Err("ライセンスの承認または互換性を確認できません。".into());
         }
-        if self.releases.len() >= MAX_RELEASES {
+        if self.catalog.releases.len() >= MAX_RELEASES {
             return Err("登録件数の上限を超えています。".into());
         }
-        if self.releases.iter().any(|r| r.id == manifest.id && r.version == manifest.version) {
+        if self
+            .catalog
+            .releases
+            .iter()
+            .any(|r| r.id == manifest.id && r.version == manifest.version)
+        {
             return Err("同一 ID・バージョンは既に登録されています。".into());
         }
-        let active = !self.releases.iter().any(|r| r.id == manifest.id);
+        let active = !self.catalog.releases.iter().any(|r| r.id == manifest.id);
         let release = Release {
             id: manifest.id.clone(),
             version: manifest.version.clone(),
@@ -190,7 +204,7 @@ impl Marketplace {
         if self.encode()?.len() + encoded_release.len() + 1 > MAX_LIBRARY_BYTES {
             return Err("ライブラリのサイズ上限を超えています。".into());
         }
-        self.releases.push(release);
+        self.catalog.releases.push(release);
         Ok(info(&package, digest, active))
     }
 
@@ -199,13 +213,19 @@ impl Marketplace {
     pub fn search(&self, query: &str) -> Result<Vec<ReleaseInfo>, String> {
         let query = query.to_lowercase();
         let mut results = Vec::new();
-        for release in &self.releases {
+        for release in &self.catalog.releases {
             let package = release.package()?;
             let manifest = package.info().manifest;
-            if [&manifest.id, &manifest.title, &manifest.author, &manifest.description, &manifest.license]
-                .into_iter()
-                .chain(manifest.tags.iter())
-                .any(|field| field.to_lowercase().contains(&query))
+            if [
+                &manifest.id,
+                &manifest.title,
+                &manifest.author,
+                &manifest.description,
+                &manifest.license,
+            ]
+            .into_iter()
+            .chain(manifest.tags.iter())
+            .any(|field| field.to_lowercase().contains(&query))
             {
                 results.push(info(&package, release.sha256.clone(), release.active));
             }
@@ -225,7 +245,7 @@ impl Marketplace {
     /// Explicit update or rollback. Already imported graphs are independent copies.
     pub fn select(&mut self, id: &str, version: &str) -> Result<(), String> {
         self.release(id, version)?;
-        for release in &mut self.releases {
+        for release in &mut self.catalog.releases {
             if release.id == id {
                 release.active = release.version == version;
             }
@@ -236,15 +256,26 @@ impl Marketplace {
     /// Removing a selected release is refused while other versions remain.
     pub fn uninstall(&mut self, id: &str, version: &str) -> Result<(), String> {
         let release = self.release(id, version)?;
-        if release.active && self.releases.iter().any(|r| r.id == id && r.version != version) {
+        if release.active
+            && self
+                .catalog
+                .releases
+                .iter()
+                .any(|r| r.id == id && r.version != version)
+        {
             return Err("先に別のバージョンを選択してください。".into());
         }
-        self.releases.retain(|r| r.id != id || r.version != version);
+        self.catalog
+            .releases
+            .retain(|r| r.id != id || r.version != version);
         Ok(())
     }
 
     fn release(&self, id: &str, version: &str) -> Result<&Release, String> {
-        self.releases.iter().find(|r| r.id == id && r.version == version)
+        self.catalog
+            .releases
+            .iter()
+            .find(|r| r.id == id && r.version == version)
             .ok_or_else(|| "指定の ID・バージョンは登録されていません。".into())
     }
 
@@ -261,6 +292,10 @@ impl Marketplace {
     }
 
     pub fn active_version(&self, id: &str) -> Option<&str> {
-        self.releases.iter().find(|r| r.id == id && r.active).map(|r| r.version.as_str())
+        self.catalog
+            .releases
+            .iter()
+            .find(|r| r.id == id && r.active)
+            .map(|r| r.version.as_str())
     }
 }
