@@ -1036,6 +1036,11 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // Surface analysis adapters (no new geometry representations).
+    SurfaceFrameAt,
+    SurfaceClosestDistance,
+    SurfaceDomainBounds,
+    SurfacePrincipalDirection,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1892,6 +1897,10 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::ExactTrimByCurve,
+            Self::SurfaceFrameAt,
+            Self::SurfaceClosestDistance,
+            Self::SurfaceDomainBounds,
+            Self::SurfacePrincipalDirection,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
