@@ -1116,8 +1116,9 @@ fn contour_paths(
             });
         }
         if layer < cfg.bottom {
-            planar::check_scan(&innermost, width, &mut budget).map_err(layer_error)?;
-            for (a, b) in gcode::infill(&innermost, width) {
+            let fill = planar::scan_lines(&innermost, width, width, &mut budget)
+                .map_err(layer_error)?;
+            for (a, b) in fill {
                 points += 2;
                 if points > MAX_POINTS || paths.len() >= crate::gcode_job::MAX_PATHS {
                     return Err("充填経路が上限を超えました。".into());
@@ -1734,6 +1735,88 @@ mod tests {
             for pair in paths.windows(2).filter(|w| w[0].layer != w[1].layer) {
                 assert!(dist3(pair[0].pts[0], pair[1].pts[0]) < 1.0);
             }
+        }
+    }
+
+
+    #[test]
+    fn small_cavity_is_not_filtered_out_of_mesh_slices() {
+        let mut mesh = cube_mesh(10.);
+        let cavity = cube_mesh(0.5);
+        let offset = mesh.vertices.len() as u32;
+        mesh.vertices.extend(cavity.vertices.into_iter().map(|p| p.map(|v| v + 4.)));
+        mesh.triangles.extend(cavity.triangles.into_iter().map(|[a, b, c]| {
+            [a + offset, c + offset, b + offset]
+        }));
+        let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
+        let mut job = GcodeJob::new(Printer::from_preset(Preset::GenericMarlin));
+        job.profile.width = 0.1;
+        job.profile.layer_h = 0.25;
+        job.slices = slice_mesh(&tree, &mesh, &job, 0.25, false, &never).unwrap();
+        assert_eq!(job.slices.len(), 40);
+        assert_eq!(job.slices[15].loops.len(), 1);
+        assert_eq!(job.slices[16].loops.len(), 2);
+        assert_eq!(job.slices[17].loops.len(), 2);
+        assert_eq!(job.slices[18].loops.len(), 1);
+        let cfg = ContourConfig {
+            walls: 1,
+            inner_first: false,
+            bottom: 0,
+            spacing: 1.,
+            inset: true,
+        };
+        let paths = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(paths.len(), 42);
+    }
+
+    #[test]
+    fn rectangular_solid_path_volume_matches_independent_geometry() {
+        let mut job = GcodeJob::new(Printer::from_preset(Preset::GenericMarlin));
+        job.profile.width = 0.5;
+        job.profile.layer_h = 0.2;
+        job.slices = (1..=10).map(|layer| Slice {
+            z_top: f64::from(layer) * 0.2,
+            loops: vec![vec![[20., 20.], [30., 20.], [30., 30.], [20., 30.]]],
+        }).collect();
+        let cfg = ContourConfig {
+            walls: 1,
+            inner_first: false,
+            bottom: 10,
+            spacing: 1.,
+            inset: true,
+        };
+        let paths = contour_paths(&job, cfg, &never).unwrap();
+        let length = paths.iter().map(PathSeg::length).sum::<f64>();
+        // Analytic volume of the 10 x 10 x 2 mm box, independent of path generation.
+        assert!((length * 0.5 * 0.2 - 200.).abs() / 200. < 0.02);
+        let rows = paths.iter().filter(|p| p.kind == PathKind::Infill && p.layer == 0).count();
+        assert_eq!(rows, 18);
+    }
+
+    #[test]
+    #[ignore = "manual release-mode wall-clock benchmark; no hardware-independent threshold"]
+    fn planar_paths_benchmark() {
+        let mut job = GcodeJob::new(Printer::from_preset(Preset::GenericMarlin));
+        job.profile.width = 0.5;
+        job.profile.layer_h = 0.2;
+        let ring = vec![[20., 20.], [120., 20.], [120., 120.], [20., 120.]];
+        let hole = vec![[40., 40.], [100., 40.], [100., 100.], [40., 100.]];
+        let cfg = ContourConfig {
+            walls: 2,
+            inner_first: false,
+            bottom: 3,
+            spacing: 1.,
+            inset: true,
+        };
+        for count in [10, 100, 300] {
+            job.slices = (1..=count).map(|layer| Slice {
+                z_top: f64::from(layer) * 0.2,
+                loops: vec![ring.clone(), hole.clone()],
+            }).collect();
+            let start = std::time::Instant::now();
+            let paths = contour_paths(&job, cfg, &never).unwrap();
+            eprintln!("{count} layers: {} paths, {:?}, {} points",
+                paths.len(), start.elapsed(), paths.iter().map(|p| p.pts.len()).sum::<usize>());
         }
     }
 
