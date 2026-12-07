@@ -653,7 +653,10 @@ mod tests {
         use std::cell::Cell;
 
         let f = expr::parse("if(eq(y,2),1/0,x+1)").unwrap();
-        assert_eq!(history(&f, &open_budget(), 0., 2).unwrap(), vec![0., 1., 2.]);
+        assert_eq!(
+            history(&f, &open_budget(), 0., 2).unwrap(),
+            vec![0., 1., 2.]
+        );
         let error = history(&f, &open_budget(), 0., 3).unwrap_err();
         assert!(error.contains("ゼロで割っています"));
 

@@ -125,7 +125,11 @@ fn native_example_generates_expected_sequence_points_and_convergence() {
     assert_eq!(history.branches.len(), 1);
     assert_eq!(
         history.branches.get(&vec![0]).unwrap(),
-        &expected.iter().copied().map(Value::Number).collect::<Vec<_>>()
+        &expected
+            .iter()
+            .copied()
+            .map(Value::Number)
+            .collect::<Vec<_>>()
     );
     assert_eq!(x_coordinates(&output(&mut evaluator, &graph, 1)), expected);
     assert_eq!(
@@ -146,11 +150,20 @@ fn nested_reusable_clusters_recompute_after_conditional_edit_and_reload() {
     graph.validate().unwrap();
     let mut evaluator = Evaluator::default();
     let expected = vec![0., 10., 20., 30., 35., 40., 45.];
-    assert_eq!(x_coordinates(&output(&mut evaluator, &graph, outer)), expected);
-    assert_eq!(x_coordinates(&output(&mut evaluator, &graph, outer)), expected);
+    assert_eq!(
+        x_coordinates(&output(&mut evaluator, &graph, outer)),
+        expected
+    );
+    assert_eq!(
+        x_coordinates(&output(&mut evaluator, &graph, outer)),
+        expected
+    );
     graph.clusters[0].graph.node_mut(0).unwrap().script = "if(lt(y,3),x+2,x+1)".into();
     let changed = vec![0., 2., 4., 6., 7., 8., 9.];
-    assert_eq!(x_coordinates(&output(&mut evaluator, &graph, outer)), changed);
+    assert_eq!(
+        x_coordinates(&output(&mut evaluator, &graph, outer)),
+        changed
+    );
 
     let bytes = serde_json::to_vec(&Project::new("Conditional points", graph)).unwrap();
     let loaded = persistence::decode_project(&bytes).unwrap();
