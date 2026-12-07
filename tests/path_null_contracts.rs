@@ -40,7 +40,13 @@ fn construct_retains_empty_and_missing_branches_and_checks_every_index() {
             .is_empty()
     );
     assert!(construct_path(&[]).is_err());
-    for n in [-1.0, 0.5, f64::from(i32::MAX) + 1.0, f64::NAN, f64::INFINITY] {
+    for n in [
+        -1.0,
+        0.5,
+        f64::from(i32::MAX) + 1.0,
+        f64::NAN,
+        f64::INFINITY,
+    ] {
         assert!(construct_path(&[Value::Number(n)]).is_err());
     }
     assert!(construct_path(&[Value::Point([0.0; 3])]).is_err());
@@ -148,7 +154,12 @@ fn is_invalid(item: &Item) -> bool {
 
 #[test]
 fn missing_empty_list_null_and_invalid_are_distinct() {
-    let data = [Item::Null, Item::List(vec![]), Item::Integer(0), Item::Invalid];
+    let data = [
+        Item::Null,
+        Item::List(vec![]),
+        Item::Integer(0),
+        Item::Invalid,
+    ];
     assert_eq!(slot_at(Some(&data), 0, is_null), Slot::Null);
     assert_eq!(slot_at(Some(&data), 1, is_null), Slot::Item(&data[1]));
     assert_eq!(slot_at(Some(&data), 2, is_null), Slot::Item(&data[2]));
@@ -160,7 +171,11 @@ fn missing_empty_list_null_and_invalid_are_distinct() {
         null_flags(&data, is_null, &|| false).unwrap(),
         vec![true, false, false, false]
     );
-    assert!(null_flags::<Item>(&[], is_null, &|| false).unwrap().is_empty());
+    assert!(
+        null_flags::<Item>(&[], is_null, &|| false)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -168,7 +183,12 @@ fn clean_nulls_never_conflates_empty_branches_or_invalid_payloads() {
     let data = BTreeMap::from([
         (
             vec![0],
-            vec![Item::Null, Item::Integer(0), Item::List(vec![]), Item::Invalid],
+            vec![
+                Item::Null,
+                Item::Integer(0),
+                Item::List(vec![]),
+                Item::Invalid,
+            ],
         ),
         (vec![1], vec![Item::Null]),
         (vec![2, 1], vec![]),
@@ -240,7 +260,15 @@ fn operations_bound_counts_and_discard_cancelled_results() {
     assert!(null_flags(&too_many, Option::is_none, &|| false).is_err());
     let oversized = BTreeMap::from([(vec![0], too_many)]);
     assert!(
-        clean_tree(&oversized, false, false, Option::is_none, |_| false, &|| false).is_err()
+        clean_tree(
+            &oversized,
+            false,
+            false,
+            Option::is_none,
+            |_| false,
+            &|| false
+        )
+        .is_err()
     );
     let invalid = BTreeMap::from([(vec![], vec![Item::Null])]);
     assert!(clean_tree(&invalid, false, false, is_null, is_invalid, &|| false).is_err());
