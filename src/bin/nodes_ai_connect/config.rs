@@ -687,21 +687,21 @@ mod tests {
     #[test]
     fn cursor_explicit_stdio_and_legacy_entry_are_distinct() {
         let launch = launch();
-        let value: Value =
-            serde_json::from_str(&snippet(Client::Cursor, &launch).unwrap()).unwrap();
+        let generated = snippet(Client::Cursor, &launch).unwrap();
+        let value: Value = serde_json::from_str(&generated).unwrap();
         assert_eq!(value["mcpServers"]["nodes"]["type"], "stdio");
         assert_eq!(value["mcpServers"]["nodes"]["args"][1], "日本語 空白");
 
         let mut legacy = value;
-        legacy["mcpServers"]["nodes"]
+        let removed = legacy["mcpServers"]["nodes"]
             .as_object_mut()
             .unwrap()
             .remove("type");
+        assert_eq!(removed, Some(json!("stdio")));
+        let source = legacy.to_string();
         for action in [Action::Register, Action::Remove] {
-            assert!(
-                edit_config(&legacy.to_string(), Client::Cursor, &launch, action, false)
-                    .is_err()
-            );
+            let result = edit_config(&source, Client::Cursor, &launch, action, false);
+            assert!(result.is_err());
         }
     }
 
