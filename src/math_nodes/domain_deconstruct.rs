@@ -17,6 +17,8 @@ pub struct Interval {
 /// Local typed result: one domain item is not two independent scalar items.
 pub type IntervalTree = BTreeMap<Path, Vec<Interval>>;
 
+type Branches<T> = BTreeMap<Path, Vec<T>>;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum OutputData {
     Number(Tree),
@@ -54,7 +56,7 @@ fn project<T, const N: usize>(
     input: &Tree,
     stop: &dyn Fn() -> bool,
     extract: impl Fn(&[Value]) -> Result<[T; N], String>,
-) -> Result<[BTreeMap<Path, Vec<T>>; N], String> {
+) -> Result<[Branches<T>; N], String> {
     cancelled(stop)?;
     validate_topology(input)?;
     let mut outputs = std::array::from_fn(|_| BTreeMap::new());
@@ -77,7 +79,7 @@ fn project<T, const N: usize>(
 
 fn numeric<const N: usize>(
     labels: [&'static str; N],
-    branches: [BTreeMap<Path, Vec<Value>>; N],
+    branches: [Branches<Value>; N],
 ) -> Vec<Output> {
     labels
         .into_iter()
@@ -175,8 +177,16 @@ mod tests {
         assert_eq!(
             actual,
             vec![
-                number(1, "S", &[(&[0], &[-2.]), (&[3, 9], &[8.]), (&[7], &[5.]), (&[9], &[])]),
-                number(2, "E", &[(&[0], &[7.]), (&[3, 9], &[-4.]), (&[7], &[5.]), (&[9], &[])]),
+                number(
+                    1,
+                    "S",
+                    &[(&[0], &[-2.]), (&[3, 9], &[8.]), (&[7], &[5.]), (&[9], &[])],
+                ),
+                number(
+                    2,
+                    "E",
+                    &[(&[0], &[7.]), (&[3, 9], &[-4.]), (&[7], &[5.]), (&[9], &[])],
+                ),
             ]
         );
     }
@@ -246,10 +256,7 @@ mod tests {
             assert!(deconstruct(component, &input, &|| false).is_err());
         }
         let wrong_type = Tree {
-            branches: BTreeMap::from([(
-                vec![0],
-                vec![Value::Number(1.), Value::Point([0.; 3])],
-            )]),
+            branches: BTreeMap::from([(vec![0], vec![Value::Number(1.), Value::Point([0.; 3])])]),
         };
         assert!(deconstruct(Component::Domain, &wrong_type, &|| false).is_err());
         let invalid_path = tree(&[(&[], &[1., 2.])]);
@@ -266,8 +273,8 @@ mod tests {
             ([f64::MAX, -f64::MAX], f64::MAX, -f64::MAX),
         ] {
             let items = input.map(Value::Number);
-            let grouped = deconstruct(Component::Domain, &tree(&[(&[0], &input)]), &|| false)
-                .unwrap();
+            let grouped =
+                deconstruct(Component::Domain, &tree(&[(&[0], &input)]), &|| false).unwrap();
             for (index, want) in [start, end].into_iter().enumerate() {
                 let selector = [Value::Number(index as f64)];
                 let legacy =
@@ -276,11 +283,18 @@ mod tests {
                     panic!("expected a numeric port");
                 };
                 assert_eq!(legacy[0].number().unwrap().to_bits(), want.to_bits());
-                assert_eq!(tree.branches[&vec![0]][0].number().unwrap().to_bits(), want.to_bits());
+                assert_eq!(
+                    tree.branches[&vec![0]][0].number().unwrap().to_bits(),
+                    want.to_bits()
+                );
             }
         }
         assert_eq!(
-            run_list(NodeKind::DomainEndpoint, &[&[], &[Value::Number(0.)]], &|| false),
+            run_list(
+                NodeKind::DomainEndpoint,
+                &[&[], &[Value::Number(0.)]],
+                &|| false
+            ),
             Ok(vec![])
         );
     }

@@ -8,6 +8,10 @@ Public references (GH1):
 - https://iarchway.com/deconstruct_domain%C2%B2dedom2num/ — U0/U1/V0/V1 numeric order.
 - https://developer.rhino3d.com/api/rhinocommon/type/rhino.geometry.interval/ — directed and singleton intervals.
 
-Main has DomainEndpoint (legacy selector), numeric-pair storage, and no native Domain or Domain² Value/DataType. Implement an independent node-local grouped contract with ordered, typed results, preserving the exact existing one-interval-per-branch numeric transport. No graph registration, evaluator, shared type, Domain generation, serialization or general Maths changes. Never sort endpoints. Empty branches remain empty; reject malformed nonempty branches rather than guess grouping. Actual GH runtime capture and graph routing require later work.
+Main has DomainEndpoint (legacy selector), numeric-pair storage, and no native Domain or Domain² Value/DataType. This PR implements an independent node-local grouped contract with ordered, typed results, preserving the exact existing one-interval-per-branch numeric transport. No graph registration, evaluator, shared type, Domain generation, serialization or general Maths changes. Never sort endpoints. Empty branches remain empty; reject malformed nonempty branches rather than guess grouping. Actual GH runtime capture and graph routing require later work.
 
-Coordination: #1119 grouped output API does not cover domains; #1117 owns native port graph; #451 owns DomainIntersection. Keep their changes intact. Existing Check workflow runs all targets. No executed test evidence yet.
+Coordination: #1119 grouped output API does not cover domains; #1117 owns native port graph; #451 owns DomainIntersection. Keep their changes intact. Existing Check workflow runs all targets. The existing Check workflow validates the PR merge candidate and records checkout SHA; no executed test evidence yet.
+
+## Independent fixtures
+
+Five unit tests in `src/math_nodes/domain_deconstruct.rs`: directed S/E and sparse paths; typed U/V; four ordered numeric endpoints; empty/malformed/non-finite/wrong-type/path/cancellation cases; legacy selector parity with literal expectations, signed zero and extreme finite values. The input convention is a NODES transport choice, not a claim about GH item matching. Output IDs 1..N are local to these contracts, not registered native port IDs. No native graph, UI, save, Domain construction or other Maths changes. Full fmt/check/Clippy/tests require Check; the editing environment has no Rust toolchain.
