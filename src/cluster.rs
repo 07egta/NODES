@@ -411,6 +411,23 @@ fn run_def(
     budget: &Cell<usize>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
+    let mut local = run_def_values(defs, def, slots, depth, stack, budget, cancel)?;
+    local
+        .remove(&def.output)
+        .ok_or_else(|| "まとめノードの出力ノードが見つかりません。".into())?
+}
+
+type LocalResults = BTreeMap<NodeId, Result<Tree, String>>;
+
+fn run_def_values(
+    defs: &[ClusterDef],
+    def: &ClusterDef,
+    slots: Vec<Tree>,
+    depth: usize,
+    stack: &mut Vec<u64>,
+    budget: &Cell<usize>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<LocalResults, String> {
     let order = def.graph.topological_nodes()?;
     // Exposed inputs are fed through "virtual" source ids so lists/trees keep working.
     let mut local: BTreeMap<NodeId, Result<Tree, String>> = BTreeMap::new();
@@ -469,10 +486,35 @@ fn run_def(
         }
         local.insert(id, Ok(tree));
     }
-    match local.remove(&def.output) {
-        Some(result) => result,
-        None => Err("まとめノードの出力ノードが見つかりません。".into()),
+    Ok(local)
+}
+
+/// Evaluate a validated root with already-bound input trees and take several
+/// inner primary results from the same execution. Legacy Cluster callers keep
+/// their single-output path and the same nested evaluator and shared budget.
+pub(crate) fn evaluate_function_outputs(
+    defs: &[ClusterDef],
+    def: &ClusterDef,
+    slots: Vec<Tree>,
+    requested: &[NodeId],
+    cancel: &dyn Fn() -> bool,
+) -> Result<BTreeMap<NodeId, Tree>, String> {
+    if slots.len() != def.inputs.len() {
+        return Err("関数入力スロットの数が一致しません。".into());
     }
+    let budget = Cell::new(MAX_CLUSTER_EVAL_NODES);
+    let mut stack = vec![def.id];
+    let mut local = run_def_values(defs, def, slots, 1, &mut stack, &budget, cancel)?;
+    let mut outputs = BTreeMap::new();
+    for &id in requested {
+        let value = local
+            .remove(&id)
+            .ok_or("指定された関数出力ノードが見つかりません。")?
+            .map_err(|e| format!("部品「{}」の出力 (ID {id}): {e}", def.name))?;
+        outputs.insert(id, value);
+    }
+    engine::cancelled(cancel)?;
+    Ok(outputs)
 }
 
 // ---------------------------------------------------------------- UI helpers

@@ -17,6 +17,7 @@ pub mod export_3dm;
 pub mod expr;
 mod field_nodes;
 pub mod friendly;
+pub mod function_graph;
 pub mod gcode;
 pub mod gcode_job;
 pub mod gcode_nodes;
