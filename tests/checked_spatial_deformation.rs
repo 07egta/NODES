@@ -176,6 +176,21 @@ fn invalid_axes_intervals_and_foldovers_are_errors() {
         .is_err()
     );
 
+    // Squaring the offset would underflow, hiding an enormous local gradient.
+    let mut tiny_offsets = [[0.; 3]; 8];
+    tiny_offsets[1] = [1e-180, 0., 0.];
+    assert!(
+        CageMap::new(
+            Frame::world(),
+            [0.; 3],
+            [1e-200, 1., 1.],
+            tiny_offsets,
+            1.,
+            CageBoundary::Clamp,
+        )
+        .is_err()
+    );
+
     let mut offsets = [[0.; 3]; 8];
     offsets[1] = [-20., 0., 0.];
     assert!(
@@ -240,6 +255,11 @@ fn mesh_failures_and_cancellation_are_atomic() {
         triangles: vec![[0, 1, 99]],
     }));
     assert!(twist.apply(&invalid, &|| false).is_err());
+    let degenerate = Value::Mesh(Arc::new(Mesh {
+        vertices: vec![[1., 0., 0.], [1., 0., 5.], [1., 0., 10.]],
+        triangles: vec![[0, 1, 2]],
+    }));
+    assert!(twist.apply(&degenerate, &|| false).is_err());
     let curve = Value::Curve(Arc::new(Curve {
         points: (0..1024).map(|i| [1., 0., f64::from(i) / 102.4]).collect(),
         closed: false,
