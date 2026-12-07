@@ -322,6 +322,90 @@ fn revolve_loft_and_sweep_reuse_native_kernel() {
 }
 
 #[test]
+fn sheet_loft_between_two_lines_preserves_order_and_exact_surface() {
+    let a = as_curve(create(CreateRequest::Line {
+        from: [10., 20., 30.],
+        to: [14., 20., 30.],
+    }));
+    let b = as_curve(create(CreateRequest::Line {
+        from: [10., 20., 33.],
+        to: [14., 20., 33.],
+    }));
+    let request = CreateRequest::Loft {
+        sections: vec![Arc::clone(&a), Arc::clone(&b)],
+        mode: LoftMode::Sheet,
+    };
+    let prepared = request.prepare(&|| false).unwrap();
+    let Value::Surface(preview) = prepared.preview() else {
+        panic!("expected exact ruled surface");
+    };
+    let preview = Arc::clone(preview);
+    let Value::Surface(final_surface) = prepared.into_value() else {
+        panic!("expected exact ruled surface");
+    };
+    assert!(Arc::ptr_eq(&preview, &final_surface));
+    let g = final_surface.geometry();
+    for (u, v, expected) in [
+        (0., 0., [10., 20., 30.]),
+        (0., 1., [14., 20., 30.]),
+        (1., 0., [10., 20., 33.]),
+        (1., 1., [14., 20., 33.]),
+        (0.5, 0.5, [12., 20., 31.5]),
+    ] {
+        point_close(g.evaluate(u, v).unwrap().point, expected);
+    }
+    close(g.area(12, &|| false).unwrap(), 12., 1e-8);
+
+    let reversed = as_curve(create(CreateRequest::Line {
+        from: [14., 23., 33.],
+        to: [10., 23., 33.],
+    }));
+    let Value::Surface(s) = create(CreateRequest::Loft {
+        sections: vec![Arc::clone(&a), reversed],
+        mode: LoftMode::Sheet,
+    }) else {
+        panic!("expected exact ruled surface");
+    };
+    point_close(s.geometry().evaluate(1., 0.).unwrap().point, [14., 23., 33.]);
+    point_close(s.geometry().evaluate(1., 1.).unwrap().point, [10., 23., 33.]);
+
+    assert!(
+        CreateRequest::Loft {
+            sections: vec![Arc::clone(&a), Arc::clone(&a)],
+            mode: LoftMode::Sheet,
+        }
+        .prepare(&|| false)
+        .is_err()
+    );
+    assert!(
+        CreateRequest::Loft {
+            sections: vec![a, b],
+            mode: LoftMode::RuledSolid,
+        }
+        .prepare(&|| false)
+        .is_err()
+    );
+    assert!(request.prepare(&|| true).is_err());
+}
+
+#[test]
+fn near_closed_open_rail_is_not_silently_closed_by_bridge() {
+    let rail = as_curve(create(CreateRequest::Polyline {
+        points: vec![[0., 0., 0.], [0., 0., 5.], [3., 0., 5.], [0.0005, 0., 0.]],
+        closed: false,
+    }));
+    assert!(!rail.closed);
+    assert!(kb::curve_pieces(&rail, &|| false).unwrap().1);
+    let error = CreateRequest::Sweep {
+        profile: rectangle(0., 2., 3.),
+        rail,
+    }
+    .prepare(&|| false)
+    .unwrap_err();
+    assert!(error.contains("閉曲線"));
+}
+
+#[test]
 fn cancellation_and_invalid_inputs_return_no_prepared_geometry() {
     let p = CreateRequest::Point([1., 2., 3.]);
     assert!(p.prepare(&|| true).is_err());

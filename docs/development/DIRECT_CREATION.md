@@ -80,12 +80,13 @@ let prepared = request.prepare(&|| false)?;
 | Patch | kernel_ops::planar_patch | native sheet from closed planar boundary only |
 | Extrude | kernel_bridge::extrude | closed planar profile + optional coplanar holes; signed height relative to bridge's normal (+Z when possible) |
 | Revolve | kernel_bridge::revolve | planar profile with coplanar axis; open closure only by explicit opt-in |
-| Loft | kernel_bridge::loft(false) / loft_sheet | ordered closed planar sections for ruled solid; planar sections for open sheet; no silent smooth-to-ruled fallback |
+| Loft | kernel_bridge::loft(false) / loft_sheet, NurbsSurface::bilinear | ordered closed planar sections for ruled solid; planar sections for open sheet, or exact bilinear Value::Surface for two affine line sections (ordered, oriented endpoints); no silent smooth-to-ruled fallback |
 | Sweep | kernel_bridge::sweep1 | closed planar profile, open degree-one rail whose start is on section plane; curved rails refused rather than silently sampled |
 
 The adapter rejects non-finite coordinates/dimensions, invalid axes,
 degenerate polyline edges, unsupported native profile types, higher-degree
-rational profiles the bridge would approximate, and results without
+rational profiles the bridge would approximate, open curves that the bridge
+would silently reclassify as closed, and results without
 the requested native closed topology for solid commands. Planar conversion
 uses the existing tolerance; control-hull coplanarity is checked as well.
 The world-coordinate limit is checked on inputs and generated control points
@@ -97,12 +98,13 @@ the underlying existing kernel. No new geometry algorithms are introduced.
 
 ## Verification
 
-`tests/direct_creation.rs` contains twelve regression functions: exact
+`tests/direct_creation.rs` contains fourteen regression functions: exact
 curve lengths/endpoints, rotated plane and box bounds, rational curve and
 NURBS surface evaluation, sphere/cylinder/cone/revolution/loft/sweep volumes,
 patch area, extrusion with a hole, immutable selected profile, preview/final
 Arc identity, cancellation, invalid inputs, refusal of unsupported freeform
-sources, and a node-free native STEP round trip. Volume checks for curved
+sources, a node-free native STEP round trip, an exact two-line sheet loft with
+ordered endpoints and area, and near-closed open rail refusal. Volume checks for curved
 solids use finite tolerances around analytical values (not exact analytical
 measurements of kernel output). The tests are authored but **not executed**
 in this environment (cargo/rustc/rustfmt unavailable; git clone DNS fails).
@@ -126,5 +128,22 @@ curve during a pending preview (old result refused); Undo/Redo; save/reopen
 a mixed set of native curves, surfaces, and B-rep solids. Confirm actual
 screen behavior and repeat commands. The STEP round trip is not a
 substitute for .morph save/reopen or scene undo.
+
+## Integration checkpoint (2026-12-07)
+
+Reviewed independent scene PR #1134 at
+`d1e23c0ea15686b8e72a647f74ea01b6fcab1ab7`.
+Its public `Project::cad_insert(&Value, CadMetadata, cancel)` is the
+appropriate commit path after explicit acceptance; no new scene or hidden
+graph nodes should be added. The source command must retain document
+revision, selected object revisions and layer validity until insertion.
+Scene insertion currently encodes the value, so in-memory preview Arc
+identity is not a claim of save/reopen equivalence. Verify actual decoded
+native geometry (including the new mathematical sheet loft), layer and
+stable object identity after save/reopen and one Undo/Redo transaction.
+PR #1106 currently stages graph operations, not this independent object
+path. PR #1094 resolves construction-plane coordinates. All three were
+unmerged at this checkpoint. Actual picking, command wiring and native
+scene rendering remain unimplemented in this PR.
 
 This PR is a partial implementation and must not close #1064 or #1050.

@@ -325,8 +325,39 @@ fn native_curve(c: &Curve, must_close: bool, stop: Stop) -> R<()> {
     Ok(())
 }
 
-fn planar_curve(c: &Curve, must_close: bool, stop: Stop) -> R<()> {
+/// The bridge uses a different, larger closure tolerance. Never let it
+/// silently turn a mathematically open section or rail into a closed one.
+fn bridge_curve(c: &Curve, must_close: bool, stop: Stop) -> R<()> {
     native_curve(c, must_close, stop)?;
+    if !c.closed && kb::curve_pieces(c, stop)?.1 {
+        return Err("開いた曲線がカーネルの許容差で閉曲線と判定されます。端点を離してください。".into());
+    }
+    Ok(())
+}
+
+/// Recognize a single affine line segment without rebuilding or sampling it.
+/// Preserve source direction (including reversed or trimmed line segments).
+fn linear_section(c: &Curve, stop: Stop) -> R<Option<[Point3; 2]>> {
+    native_curve(c, false, stop)?;
+    if c.closed {
+        return Ok(None);
+    }
+    let g = c.geometry.as_ref().ok_or("数学曲線がありません。")?;
+    let n = g.as_nurbs().ok_or("NURBS が必要です。")?;
+    let weights = n.weights();
+    if n.degree() != 1 || weights.len() != 2 || weights[0] != weights[1] {
+        return Ok(None);
+    }
+    let a = g.point(0.)?;
+    let b = g.point(1.)?;
+    if norm(sub(a, b)) <= tol::ABS {
+        return Err("ロフト断面の長さが無効です。".into());
+    }
+    Ok(Some([a, b]))
+}
+
+fn planar_curve(c: &Curve, must_close: bool, stop: Stop) -> R<()> {
+    bridge_curve(c, must_close, stop)?;
     // The bridge derives a plane from samples. Verify the entire positive
     // weight control hull against that plane as well, using its tolerance.
     let g = c.geometry.as_ref().ok_or("数学曲線がありません。")?;
@@ -627,6 +658,18 @@ impl CreateRequest {
                     return Err("ロフト断面数が対応範囲外です。".into());
                 }
                 let solid = *mode == LoftMode::RuledSolid;
+                // Two straight sections do not define individual profile planes.
+                // Reuse the exact bilinear surface constructor for this case,
+                // retaining section order and endpoint direction.
+                if !solid
+                    && let [first, second] = sections.as_slice()
+                    && let (Some(a), Some(b)) =
+                        (linear_section(first, stop)?, linear_section(second, stop)?)
+                {
+                    let s = Surface::nurbs(NurbsSurface::bilinear(a[0], a[1], b[0], b[1])?);
+                    s.area(12, stop)?;
+                    return surface(s, stop);
+                }
                 for c in sections {
                     planar_curve(c, solid, stop)?;
                 }
@@ -640,7 +683,7 @@ impl CreateRequest {
             }
             Self::Sweep { profile, rail } => {
                 planar_curve(profile, true, stop)?;
-                native_curve(rail, false, stop)?;
+                bridge_curve(rail, false, stop)?;
                 let g = rail
                     .geometry
                     .as_ref()
