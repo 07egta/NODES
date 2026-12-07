@@ -27,6 +27,8 @@ use crate::{theme, ui_polish};
 
 type V3 = [f64; 3];
 
+mod precision_measure;
+
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
 /// preview is decimated and drawn with the same cap.
 const MAX_TRIANGLES: usize = 200_000;
@@ -258,6 +260,7 @@ pub struct Viewport {
     /// The app clears this while a newer evaluation is pending. A stale scene
     /// must never start or apply a box selection.
     pub box_select_enabled: bool,
+    precision_measure: precision_measure::PrecisionMeasure,
     #[cfg(test)]
     cache_work: CacheWork,
 }
@@ -295,6 +298,7 @@ impl Default for Viewport {
             box_drag: None,
             pending_box_selection: None,
             box_select_enabled: true,
+            precision_measure: precision_measure::PrecisionMeasure::default(),
             #[cfg(test)]
             cache_work: CacheWork::default(),
         }
@@ -952,6 +956,15 @@ impl Viewport {
             muted,
         );
         self.paint_print_info(&painter, rect, dark, ink, muted);
+        if items.is_some() && self.box_select_enabled {
+            if response.hovered()
+                && !ui.ctx().wants_keyboard_input()
+                && ui.input(|i| i.key_pressed(egui::Key::Escape))
+            {
+                self.precision_measure.clear();
+            }
+            self.precision_measure.paint(&painter, rect, camera, ink);
+        }
 
         if self.scene.bounds.is_none() {
             let center = rect.center();
@@ -1088,6 +1101,7 @@ impl Viewport {
 
     /// Invalidate a result superseded while the viewport was not being shown.
     pub fn clear(&mut self) {
+        self.precision_measure.clear();
         self.empty_box_press = None;
         self.ensure_scene(&[]);
     }
@@ -1117,6 +1131,8 @@ impl Viewport {
 
     /// Toolbar for the parent panel: display toggles, view presets, print options.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new("精密計測（世界XYZ）")
+            .show(ui, |ui| self.precision_measure.controls(ui));
         ui.horizontal_wrapped(|ui| {
             let before = ui_polish::nav_preset();
             let mut preset = before;
