@@ -8,6 +8,7 @@ use std::{
 };
 
 mod certified_quadratic_length;
+mod evaluation;
 mod high_order;
 pub use high_order::{KnotSide, MAX_CURVE_DERIVATIVE};
 
@@ -80,7 +81,7 @@ fn mix(a: H, b: H, t: f64) -> H {
     std::array::from_fn(|i| (1. - t) * a[i] + t * b[i])
 }
 fn span(p: usize, count: usize, knots: &[f64], t: f64) -> usize {
-    if t == knots[count] {
+    if count == p + 1 || t == knots[count] {
         count - 1
     } else {
         (knots.partition_point(|x| *x <= t) - 1).clamp(p, count - 1)
@@ -88,8 +89,7 @@ fn span(p: usize, count: usize, knots: &[f64], t: f64) -> usize {
 }
 // Locally evaluate a homogeneous B-spline. Repeated knots are handled by taking the
 // right-hand span, except at the final endpoint. The triangular recurrence is de Boor.
-fn deboor(p: usize, count: usize, k: &[f64], t: f64, control: impl Fn(usize) -> H) -> H {
-    let s = span(p, count, k, t);
+fn deboor_in_span(p: usize, s: usize, k: &[f64], t: f64, control: impl Fn(usize) -> H) -> H {
     let mut d = [[0.; 4]; MAX_DEGREE + 1];
     for (j, v) in d.iter_mut().take(p + 1).enumerate() {
         *v = control(s - p + j);
@@ -231,7 +231,7 @@ impl NurbsCurve {
         [self.knots[self.degree], self.knots[self.h.len()]]
     }
     fn homogeneous(&self, t: f64) -> H {
-        deboor(self.degree, self.h.len(), &self.knots, t, |j| self.h[j])
+        self.homogeneous_in_span(t, span(self.degree, self.h.len(), &self.knots, t))
     }
     fn first_control(&self, j: usize) -> H {
         let p = self.degree;
@@ -263,25 +263,7 @@ impl NurbsCurve {
     pub fn derivatives(&self, t: f64) -> R<[Point3; 3]> {
         let [a, b] = self.domain();
         check_t(t, a, b)?;
-        let p = self.degree;
-        let n = self.h.len();
-        let k = &self.knots;
-        let h = self.homogeneous(t);
-        let dh = deboor(p - 1, n - 1, &k[1..k.len() - 1], t, |j| {
-            self.first_control(j)
-        });
-        let ddh = if p >= 2 {
-            deboor(p - 2, n - 2, &k[2..k.len() - 2], t, |j| {
-                self.second_control(j)
-            })
-        } else {
-            [0.; 4]
-        };
-        let c = checked(xyz(h).map(|x| x / h[3]))?;
-        let d = checked(sub(xyz(dh), scale(c, dh[3])).map(|x| x / h[3]))?;
-        let dd =
-            checked(sub(sub(xyz(ddh), scale(d, 2. * dh[3])), scale(c, ddh[3])).map(|x| x / h[3]))?;
-        Ok([c, d, dd])
+        self.derivatives_in_span(t, span(self.degree, self.h.len(), &self.knots, t))
     }
     /// Single interior knot insertion in homogeneous coordinates, preserving the locus.
     /// Periodic knot insertion needs a separate periodic representation and is rejected.
