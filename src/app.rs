@@ -271,11 +271,11 @@ fn adoptable_result(
     }
 }
 
-/// Keeping one snapshot in flight is what lets a drag coalesce into the next
-/// request instead of cancelling the running one on every frame.
 const COMPUTE_SUBMIT_INTERVAL: Duration = Duration::from_millis(35);
 const RECOVERY_INTERVAL: Duration = Duration::from_secs(20);
 
+/// Keeping one snapshot in flight is what lets a drag coalesce into the next
+/// request instead of cancelling the running one on every frame.
 fn may_submit(pending_compute: bool, in_flight: Option<u64>, elapsed: Duration) -> bool {
     pending_compute && in_flight.is_none() && elapsed >= COMPUTE_SUBMIT_INTERVAL
 }
@@ -693,7 +693,6 @@ impl NodesApp {
                 self.last_submit = Instant::now();
             } else {
                 self.mark_worker_failed();
-                return;
             }
         }
     }
