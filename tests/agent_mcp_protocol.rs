@@ -618,3 +618,51 @@ fn startup_failure_does_not_pollute_stdout() {
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("usage: nodes-agent"));
 }
+
+#[test]
+fn typed_ports_over_actual_agent_tools() {
+    let mut server = Server::start(true);
+    let status = server.tool("agent_status", json!({}));
+    let project = status["result"]["structuredContent"]["project"]
+        .as_str()
+        .unwrap();
+    let edits = server.tool(
+        "agent_edit",
+        json!({"project":project,"revision":0,"request":{"api_version":1,"edits":[
+            {"op":"add","alias":"p","kind":"point","position":[0,0]},
+            {"op":"set","node":"p","input":"x","value":2},
+            {"op":"set","node":"p","input":"z","value":19},
+            {"op":"add","alias":"sum","kind":"add","position":[200,0]},
+            {"op":"set","node":"sum","input":"b","value":100}
+        ]}}),
+    );
+    assert_eq!(edits["result"]["isError"], false, "{edits}");
+    let aliases = &edits["result"]["structuredContent"]["aliases"];
+    let p = aliases["p"].as_str().unwrap();
+    let sum = aliases["sum"].as_str().unwrap();
+    let connect = server.tool(
+        "agent_port_connect",
+        json!({"project":project,"revision":1,"to":sum,"input":"a",
+            "expected":null,"from":{"node":p,"port":3}}),
+    );
+    assert_eq!(connect["result"]["isError"], false, "{connect}");
+    assert_eq!(connect["result"]["structuredContent"]["revision"], 2);
+    let graph = server.tool("agent_port_graph", json!({"project":project,"revision":2}));
+    assert_eq!(
+        graph["result"]["structuredContent"]["nodes"][1]["inputs"][0]["from"]["port"],
+        3
+    );
+    let output = server.tool(
+        "agent_port_output",
+        json!({"project":project,"revision":2,"node":sum,"port":0}),
+    );
+    assert_eq!(output["result"]["isError"], false, "{output}");
+    let data = &output["result"]["structuredContent"];
+    assert_eq!(data["state"], "ok");
+    assert_eq!(data["branch"]["items"][0]["value"], 119.);
+    let invalid = server.tool(
+        "agent_port_output",
+        json!({"project":project,"revision":2,"node":p,"port":99}),
+    );
+    assert_eq!(invalid["result"]["isError"], true);
+}

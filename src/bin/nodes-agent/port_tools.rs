@@ -1,6 +1,6 @@
 //! Typed tool boundary for the existing experimental PortProject API.
 use super::*;
-use nodes::multi_port::{PortEvaluator, PortId, PortProject, PortRef, declared_outputs};
+use nodes::multi_port::{PRIMARY_PORT, PortEvaluator, PortId, PortProject, PortRef, declared_outputs};
 
 const PATH_LIMIT: usize = 256;
 
@@ -118,7 +118,7 @@ pub(super) fn call(
                 return Ok(json!({"revision":ws.revision,"changed":false}));
             }
             let revision = ws.revision.checked_add(1).ok_or("revision exhausted")?;
-            let legacy = if candidate.wires.iter().all(|wire| wire.from.port == 0) {
+            let legacy = if candidate.wires.iter().all(|wire| wire.from.port == PRIMARY_PORT) {
                 let project = candidate.to_legacy()?;
                 validate_workspace(&project.graph)?;
                 Some(project.graph)
@@ -150,9 +150,8 @@ pub(super) fn call(
                 .into_iter()
                 .find(|port| port.id == source.port)
                 .ok_or("unknown output port")?;
-            let evaluation = PortEvaluator::default().evaluate_safe(&doc, &[source], &|| {
-                budget.stopped()
-            })?;
+            let evaluation = PortEvaluator::default()
+                .evaluate_safe(&doc, &[source], &|| budget.stopped())?;
             budget.check()?;
             if evaluation.cancelled {
                 return Err("evaluation cancelled".into());
@@ -192,7 +191,10 @@ pub(super) fn call(
                             "next_item_offset":next_offset(arg.item_offset,page.len(),items.len()),
                             "next_branch_offset":next_offset(arg.branch_offset,1,tree.branches.len())
                         });
-                    } else if !tree.branches.is_empty() || arg.branch_offset != 0 || arg.item_offset != 0 {
+                    } else if !tree.branches.is_empty()
+                        || arg.branch_offset != 0
+                        || arg.item_offset != 0
+                    {
                         return Err("branch offset outside tree".into());
                     }
                 }
@@ -215,7 +217,9 @@ fn item_json(item: &CadValue, budget: &Budget) -> Result<Value, String> {
         }
         CadValue::Number(_) | CadValue::Point(_) => Err("non-finite output value".into()),
         // Do not serialize arbitrary kernel internals or silently substitute a mesh.
-        _ => Ok(json!({"kind":item.kind(),"representation":"summary","weight":item.weight()})),
+        _ => Ok(
+            json!({"kind":item.kind(),"representation":"summary","weight":item.weight()}),
+        ),
     }
 }
 
@@ -333,15 +337,43 @@ pub(super) fn output_schema(name: &str) -> Value {
                     "total":integer(),"item_offset":integer(),
                     "items":{"type":"array","items":item,"maxItems":PAGE},
                     "next_item_offset":page_offset(),"next_branch_offset":page_offset()}),
-                &["offset","path","total","item_offset","items","next_item_offset","next_branch_offset"],
+                &[
+                    "offset",
+                    "path",
+                    "total",
+                    "item_offset",
+                    "items",
+                    "next_item_offset",
+                    "next_branch_offset",
+                ],
             );
-            object(
+            let mut schema = object(
                 json!({"revision":revision,"node":node_schema(),"output":port_schema(),
                     "state":{"enum":["ok","error","unavailable"]},"error":nullable(json!({"type":"string","maxLength":512})),
                     "error_truncated":{"type":"boolean"},"branch_count":page_offset(),
                     "item_count":page_offset(),"branch":nullable(branch)}),
-                &["revision","node","output","state","error","error_truncated","branch_count","item_count","branch"],
-            )
+                &[
+                    "revision",
+                    "node",
+                    "output",
+                    "state",
+                    "error",
+                    "error_truncated",
+                    "branch_count",
+                    "item_count",
+                    "branch",
+                ],
+            );
+            schema["oneOf"] = json!([
+                {"properties":{"state":{"const":"ok"},"error":{"type":"null"},
+                    "error_truncated":{"const":false},"branch_count":integer(),"item_count":integer()}},
+                {"properties":{"state":{"const":"error"},"error":{"type":"string"},
+                    "branch_count":{"type":"null"},"item_count":{"type":"null"},"branch":{"type":"null"}}},
+                {"properties":{"state":{"const":"unavailable"},"error":{"type":"null"},
+                    "error_truncated":{"const":false},"branch_count":{"type":"null"},
+                    "item_count":{"type":"null"},"branch":{"type":"null"}}}
+            ]);
+            schema
         }
         _ => unreachable!("not a port tool"),
     }
@@ -392,7 +424,12 @@ mod tests {
         assert_eq!(commit["revision"], 1);
         let result = invoke(&mut ws, "agent_port_output", output(&target, 0, 1)).unwrap();
         assert_eq!(result["branch"]["items"][0]["value"], 119.);
-        let graph = invoke(&mut ws, "agent_port_graph", json!({"project":"test","revision":1})).unwrap();
+        let graph = invoke(
+            &mut ws,
+            "agent_port_graph",
+            json!({"project":"test","revision":1}),
+        )
+        .unwrap();
         assert_eq!(graph["nodes"][1]["inputs"][0]["from"]["port"], 3);
         assert!(invoke(&mut ws, "agent_evaluate", json!({"project":"test","revision":1})).is_err());
         assert!(invoke(&mut ws, "agent_port_connect", connect(&source, &target, 2)).is_err());
@@ -415,7 +452,10 @@ mod tests {
         let all = super::tools(ws.permissions);
         let schema = &all[2]["inputSchema"];
         assert_eq!(schema["additionalProperties"], false);
-        assert_eq!(schema["properties"]["from"]["oneOf"][0]["properties"]["port"]["maximum"], u32::MAX);
+        assert_eq!(
+            schema["properties"]["from"]["oneOf"][0]["properties"]["port"]["maximum"],
+            u32::MAX
+        );
         for key in ["expected", "from", "revision"] {
             assert!(schema["required"].as_array().unwrap().contains(&json!(key)));
         }
@@ -426,8 +466,14 @@ mod tests {
         wrong["from"]["port"] = json!("3");
         assert!(invoke(&mut ws, "agent_port_connect", wrong).is_err());
         assert_eq!(ws.revision, 0);
-        let graph = invoke(&mut ws, "agent_port_graph", json!({"project":"test","revision":0})).unwrap();
-        let schema = &all[0]["outputSchema"]["properties"]["nodes"]["items"]["properties"]["outputs"]["items"];
+        let graph = invoke(
+            &mut ws,
+            "agent_port_graph",
+            json!({"project":"test","revision":0}),
+        )
+        .unwrap();
+        let schema = &all[0]["outputSchema"]["properties"]["nodes"]["items"]["properties"]
+            ["outputs"]["items"];
         for key in schema["required"].as_array().unwrap() {
             assert!(graph["nodes"][0]["outputs"][0].get(key.as_str().unwrap()).is_some());
         }

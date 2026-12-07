@@ -35,5 +35,7 @@ the candidate parent PR; integrate the selected parent first, then this delta.
 Run cargo fmt --all -- --check, cargo check --all-targets --locked,
 cargo clippy --all-targets --locked -- -D warnings, cargo test --all-targets
 --locked. Registry contract tests check actual tool schemas and strict
-deserialization. Independent full JSON Schema validation and external AI
-client interoperability are not yet verified.
+deserialization. The independent Draft 2020-12 contract script is scripts/test_agent_port_schema.py;
+run it against a built nodes-agent using the development-only Python jsonschema
+package. Neither the script nor Rust tests have been executed locally. Real AI
+client interoperability remains unverified.
