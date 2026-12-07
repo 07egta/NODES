@@ -137,9 +137,17 @@ fn marketplace_digest_approval_and_license_are_required() {
     assert!(preview.license_supported);
     assert!(!preview.active);
     assert!(market.install(&bytes, "wrong", "MIT").is_err());
-    assert!(market.install(&bytes, &preview.sha256, "Apache-2.0").is_err());
+    assert!(
+        market
+            .install(&bytes, &preview.sha256, "Apache-2.0")
+            .is_err()
+    );
     let unsupported = release("1.0.0", "Proprietary");
-    assert!(!Marketplace::inspect(&unsupported).unwrap().license_supported);
+    assert!(
+        !Marketplace::inspect(&unsupported)
+            .unwrap()
+            .license_supported
+    );
     assert!(
         market
             .install(&unsupported, &sha256(&unsupported), "Proprietary")
@@ -235,7 +243,11 @@ fn marketplace_release_limit_preserves_existing_entries() {
     assert!(market.install(&extra, &sha256(&extra), "MIT").is_err());
     assert_eq!(market.encode().unwrap(), before);
     assert_eq!(
-        Marketplace::decode(&before).unwrap().search("").unwrap().len(),
+        Marketplace::decode(&before)
+            .unwrap()
+            .search("")
+            .unwrap()
+            .len(),
         MAX_RELEASES
     );
 }
@@ -246,7 +258,10 @@ fn legacy_palette_aliases_survive_full_project_round_trip() {
         (NodeKind::ImplicitSchwarzP, NodeKind::TpmsLattice),
         (NodeKind::ImplicitSchwarzD, NodeKind::TpmsLattice),
         (NodeKind::ImplicitSmoothUnion, NodeKind::ImplicitBlend),
-        (NodeKind::OptParetoIndices, NodeKind::ScientificParetoIndices),
+        (
+            NodeKind::OptParetoIndices,
+            NodeKind::ScientificParetoIndices,
+        ),
     ];
     let mut graph = Graph::default();
     let mut legacy = Vec::new();
