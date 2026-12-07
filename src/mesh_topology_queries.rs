@@ -61,17 +61,72 @@ fn bounded_push(out: &mut Vec<Value>, index: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// Mark neighbours directly by original vertex index. For large valence this
-/// avoids a tree insertion for every incident corner. Scratch uses one bit
-/// per vertex; output is deterministic without sorting.
+/// Small neighbourhoods avoid vertex-sized allocation. Once the sparse list
+/// reaches 32 unique entries, mark directly by vertex index. The dense
+/// representation uses one byte per vertex and avoids tree insertion costs.
+enum Neighbours {
+    Sparse(Vec<u32>),
+    Dense(Vec<bool>),
+}
+
+impl Neighbours {
+    fn insert(&mut self, v: u32, vertex_count: usize) -> Result<bool, String> {
+        if v as usize >= vertex_count {
+            return Err("面の頂点番号が範囲外です。".into());
+        }
+        match self {
+            Self::Sparse(ids) => {
+                if ids.contains(&v) {
+                    return Ok(false);
+                }
+                if ids.len() < 32 {
+                    ids.push(v);
+                } else {
+                    let mut seen = vec![false; vertex_count];
+                    for &id in ids.iter() {
+                        seen[id as usize] = true;
+                    }
+                    seen[v as usize] = true;
+                    *self = Self::Dense(seen);
+                }
+                Ok(true)
+            }
+            Self::Dense(seen) => Ok(!std::mem::replace(&mut seen[v as usize], true)),
+        }
+    }
+
+    fn sorted(self, count: usize, stop: &dyn Fn() -> bool) -> Result<Vec<u32>, String> {
+        match self {
+            Self::Sparse(mut ids) => {
+                ids.sort_unstable();
+                cancelled(stop)?;
+                Ok(ids)
+            }
+            Self::Dense(seen) => {
+                let mut ids = Vec::with_capacity(count);
+                for (i, present) in seen.into_iter().enumerate() {
+                    if i.is_multiple_of(512) {
+                        cancelled(stop)?;
+                    }
+                    if present {
+                        ids.push(i as u32);
+                    }
+                }
+                cancelled(stop)?;
+                Ok(ids)
+            }
+        }
+    }
+}
+
 fn scan_vertex_neighbors(
     triangles: &[[u32; 3]],
     vertex_count: usize,
     selected: u32,
     limit: usize,
     stop: &dyn Fn() -> bool,
-) -> Result<(Vec<bool>, usize), String> {
-    let mut seen = vec![false; vertex_count];
+) -> Result<(Neighbours, usize), String> {
+    let mut seen = Neighbours::Sparse(Vec::new());
     let mut count = 0;
     for (f, t) in triangles.iter().enumerate() {
         if f.is_multiple_of(512) {
@@ -82,16 +137,10 @@ fn scan_vertex_neighbors(
         }
         if t.contains(&selected) {
             for &v in t {
-                if v != selected {
-                    let flag = seen
-                        .get_mut(v as usize)
-                        .ok_or("面の頂点番号が範囲外です。")?;
-                    if !*flag {
-                        *flag = true;
-                        count += 1;
-                        if count > limit {
-                            return Err("隣接頂点の個数が上限を超えました。".into());
-                        }
+                if v != selected && seen.insert(v, vertex_count)? {
+                    count += 1;
+                    if count > limit {
+                        return Err("隣接頂点の個数が上限を超えました。".into());
                     }
                 }
             }
@@ -168,17 +217,11 @@ pub fn run(kind: NodeKind, args: &[&Value], stop: &dyn Fn() -> bool) -> Result<V
         if valence_only {
             return Ok(vec![Value::Number(count as f64)]);
         }
-        let mut out = Vec::with_capacity(count);
-        for (v, present) in seen.into_iter().enumerate() {
-            if v.is_multiple_of(512) {
-                cancelled(stop)?;
-            }
-            if present {
-                bounded_push(&mut out, v)?;
-            }
-        }
-        cancelled(stop)?;
-        return Ok(out);
+        return Ok(seen
+            .sorted(count, stop)?
+            .into_iter()
+            .map(|v| Value::Number(v as f64))
+            .collect());
     }
     let other = if kind == NodeKind::MeshEdgeFacets {
         let v = index(num(args, 2)?, mesh.vertices.len())?;
@@ -386,6 +429,21 @@ mod tests {
     }
 
     #[test]
+    fn dense_neighbours_are_unique_sorted_and_cancelable() {
+        let triangles: Vec<_> = (1..100).rev().map(|v| [0, v, v + 1]).collect();
+        let (seen, count) = scan_vertex_neighbors(&triangles, 101, 0, MAX_ITEMS, &|| false)
+            .unwrap();
+        assert_eq!(count, 100);
+        assert_eq!(
+            seen.sorted(count, &|| false).unwrap(),
+            (1..=100).collect::<Vec<_>>()
+        );
+        let (seen, count) = scan_vertex_neighbors(&triangles, 101, 0, MAX_ITEMS, &|| false)
+            .unwrap();
+        assert!(seen.sorted(count, &|| true).is_err());
+    }
+
+    #[test]
     fn component_pages_keep_original_face_order() {
         let m = sample();
         // Faces 0 and 1 share an edge. Face 2 touches only at a vertex.
@@ -465,7 +523,7 @@ mod tests {
     }
 
     #[test]
-    fn bitmap_matches_ordered_reference_on_generated_meshes() {
+    fn hybrid_matches_ordered_reference_on_generated_meshes() {
         for w in 1..9 {
             let m = grid(w, 7);
             for v in 0..m.vertices.len() {
@@ -484,11 +542,7 @@ mod tests {
                     &|| false,
                 )
                 .unwrap();
-                let actual: Vec<_> = seen
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(i, present)| present.then_some(i as u32))
-                    .collect();
+                let actual = seen.sorted(count, &|| false).unwrap();
                 assert_eq!(count, reference.len());
                 assert_eq!(actual, reference.into_iter().collect::<Vec<_>>());
             }
@@ -500,13 +554,24 @@ mod tests {
     fn benchmark_indexed_vertex_queries() {
         use std::hint::black_box;
         use std::time::Instant;
+        let mut inputs = Vec::new();
         for (w, h) in [(100, 100), (499, 499), (1000, 500)] {
-            let m = grid(w, h);
-            let selected = ((h / 2) * (w + 1) + w / 2) as u32;
-            let mut bitmap_times = Vec::new();
+            inputs.push((grid(w, h), ((h / 2) * (w + 1) + w / 2) as u32, 6));
+        }
+        let n = 16_000;
+        inputs.push((
+            Mesh {
+                vertices: vec![[0., 0., 0.]; n + 1],
+                triangles: (1..n).map(|v| [0, v as u32, v as u32 + 1]).collect(),
+            },
+            0,
+            n,
+        ));
+        for (m, selected, expected) in inputs {
+            let mut hybrid_times = Vec::new();
             let mut tree_times = Vec::new();
             for iteration in 0..12 {
-                let bitmap = || {
+                let hybrid = || {
                     let start = Instant::now();
                     let (seen, count) = scan_vertex_neighbors(
                         black_box(&m.triangles),
@@ -516,11 +581,7 @@ mod tests {
                         &|| false,
                     )
                     .unwrap();
-                    let ids: Vec<_> = seen
-                        .into_iter()
-                        .enumerate()
-                        .filter_map(|(i, present)| present.then_some(i as u32))
-                        .collect();
+                    let ids = seen.sorted(count, &|| false).unwrap();
                     (ids, count, start.elapsed().as_secs_f64() * 1000.)
                 };
                 let tree = || {
@@ -539,26 +600,26 @@ mod tests {
                     (ids, start.elapsed().as_secs_f64() * 1000.)
                 };
                 let (a, b) = if iteration % 2 == 0 {
-                    (bitmap(), tree())
+                    (hybrid(), tree())
                 } else {
                     let b = tree();
-                    (bitmap(), b)
+                    (hybrid(), b)
                 };
                 assert_eq!(a.0, b.0);
-                assert_eq!(a.1, 6);
+                assert_eq!(a.1, expected);
                 if iteration >= 2 {
-                    bitmap_times.push(a.2);
+                    hybrid_times.push(a.2);
                     tree_times.push(b.1);
                 }
             }
-            bitmap_times.sort_by(f64::total_cmp);
+            hybrid_times.sort_by(f64::total_cmp);
             tree_times.sort_by(f64::total_cmp);
             println!(
-                "faces={} vertices={} bitmap_ms_p50={:.3} bitmap_ms_p95={:.3} tree_ms_p50={:.3} tree_ms_p95={:.3}",
+                "faces={} vertices={} hybrid_ms_p50={:.3} hybrid_ms_p95={:.3} tree_ms_p50={:.3} tree_ms_p95={:.3}",
                 m.triangles.len(),
                 m.vertices.len(),
-                (bitmap_times[4] + bitmap_times[5]) / 2.,
-                bitmap_times[9],
+                (hybrid_times[4] + hybrid_times[5]) / 2.,
+                hybrid_times[9],
                 (tree_times[4] + tree_times[5]) / 2.,
                 tree_times[9]
             );
