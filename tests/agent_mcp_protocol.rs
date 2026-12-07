@@ -446,6 +446,62 @@ fn malformed_metadata_does_not_select_protocol_era() {
 }
 
 #[test]
+fn malformed_initialized_notification_does_not_unlock_legacy_tools() {
+    let mut server = Server::start(false);
+    server.send(json!({
+        "jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{"protocolVersion":"2025-11-25","capabilities":{},
+                  "clientInfo":{"name":"fixture","version":"1"}}
+    }));
+    assert_eq!(server.receive()["result"]["protocolVersion"], "2025-11-25");
+    server.send(json!({
+        "jsonrpc":"2.0","method":"notifications/initialized","params":{"_meta":[]}
+    }));
+    server.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+    let reply = server.receive();
+    assert_eq!(reply["id"], 2);
+    assert_eq!(reply["error"]["code"], -32602);
+    server.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    server.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}));
+    let reply = server.receive();
+    assert_eq!(reply["id"], 3);
+    assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 8);
+    assert!(reply["result"].get("resultType").is_none());
+}
+
+#[test]
+fn modern_completed_request_id_can_be_reused_and_errors_are_correlated() {
+    let mut server = Server::start(false);
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities":{}
+    });
+    for method in ["ping", "tools/list"] {
+        server.send(json!({
+            "jsonrpc":"2.0","id":"reusable","method":method,"params":{"_meta":meta}
+        }));
+        let reply = server.receive();
+        assert_eq!(reply["id"], "reusable");
+        assert_eq!(reply["result"]["resultType"], "complete");
+    }
+    server.send(json!({
+        "jsonrpc":"2.0","id":"invalid","method":"tools/call",
+        "params":{"_meta":meta,"name":"agent_status","arguments":[]}
+    }));
+    let reply = server.receive();
+    assert_eq!(reply["id"], "invalid");
+    assert_eq!(reply["error"]["code"], -32602);
+    server.send(json!({
+        "jsonrpc":"2.0","method":"notifications/cancelled",
+        "params":{"requestId":"reusable","reason":42}
+    }));
+    assert_eq!(
+        server.request("ping", json!({}))["result"]["resultType"],
+        "complete"
+    );
+}
+
+#[test]
 fn unterminated_frame_is_rejected_on_eof() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_nodes-agent"))
         .arg("--empty")

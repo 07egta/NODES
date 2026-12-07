@@ -819,6 +819,29 @@ fn valid_id(id: &Value) -> bool {
     id.is_i64() || id.is_u64() || id.as_str().is_some_and(|text| text.len() <= 128)
 }
 
+// Cancellation is a notification, not an RPC. Ignore malformed notifications
+// instead of allowing an invalid request to change the active job's state.
+fn notification_params_valid(message: &Value) -> bool {
+    message.get("params").is_none_or(|params| {
+        params.is_object() && params.get("_meta").is_none_or(Value::is_object)
+    })
+}
+
+fn cancellation_id(message: &Value) -> Option<&Value> {
+    if message["jsonrpc"] != "2.0"
+        || message["method"] != "notifications/cancelled"
+        || message.get("id").is_some()
+        || !notification_params_valid(message)
+    {
+        return None;
+    }
+    let params = message.get("params")?;
+    if !params.get("reason").is_none_or(Value::is_string) {
+        return None;
+    }
+    params.get("requestId").filter(|id| valid_id(id))
+}
+
 fn client_info_valid(info: &Value) -> bool {
     info["name"].as_str().is_some() && info["version"].as_str().is_some()
 }
@@ -1076,10 +1099,10 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
             .lock()
             .map_err(|_| io::Error::other("active request poisoned"))?;
         let Some(id) = message.get("id").cloned() else {
-            if message["method"] == "notifications/cancelled"
+            if let Some(request_id) = cancellation_id(&message)
                 && let Some(current) = slot.as_ref()
                 && current.cancellable
-                && message["params"]["requestId"] == current.id
+                && request_id == &current.id
             {
                 // A transaction that already crossed its commit point is complete.
                 let _ = current.cancelled.compare_exchange(
@@ -1090,7 +1113,7 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
                 );
             } else if message["method"] == "notifications/initialized"
                 && slot.is_none()
-                && (message.get("params").is_none() || message["params"].is_object())
+                && notification_params_valid(&message)
             {
                 // Queue ahead of the next request without writing a response.
                 sender
@@ -1236,6 +1259,34 @@ mod tests {
             "io.modelcontextprotocol/clientCapabilities":{}
         });
         json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})
+    }
+
+    #[test]
+    fn cancellation_notification_requires_valid_envelope_and_params() {
+        let valid = json!({
+            "jsonrpc":"2.0","method":"notifications/cancelled",
+            "params":{"requestId":"active","reason":"stop","_meta":{}}
+        });
+        assert_eq!(cancellation_id(&valid), Some(&json!("active")));
+        let mut numeric = valid.clone();
+        numeric["params"]["requestId"] = json!(7);
+        numeric["params"].as_object_mut().unwrap().remove("reason");
+        assert_eq!(cancellation_id(&numeric), Some(&json!(7)));
+
+        for invalid in [
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled"}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":[]}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":null}}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1.5}}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"active","reason":42}}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"active","_meta":[]}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"notifications/cancelled","params":{"requestId":"active"}}),
+            json!({"jsonrpc":"1.0","method":"notifications/cancelled","params":{"requestId":"active"}}),
+        ] {
+            assert!(cancellation_id(&invalid).is_none(), "{invalid}");
+        }
+        assert!(!notification_params_valid(&json!({"params":{"_meta":[]}})));
+        assert!(notification_params_valid(&json!({})));
     }
 
     #[test]
