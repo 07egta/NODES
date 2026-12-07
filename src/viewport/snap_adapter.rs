@@ -1,5 +1,7 @@
 //! Snap-only adapter; no change to picking, camera gestures or the renderer.
-use super::{BED_GRID_MM, Camera, MAX_SEGMENTS, MAX_VALUES, PreviewItem, Scene, V3, Viewport, valid};
+use super::{
+    BED_GRID_MM, Camera, MAX_SEGMENTS, MAX_VALUES, PreviewItem, Scene, V3, Viewport, valid,
+};
 use eframe::egui::{self, Pos2};
 use nodes::model::{Curve, Value};
 use std::cell::Cell;
@@ -38,8 +40,19 @@ pub(super) struct SnapFrame<'a> {
 }
 
 impl ViewportSnap {
-    pub fn enabled(&self) -> bool {
-        self.settings.enabled
+    /// Ctrl temporarily bypasses the hint, without changing persistent settings.
+    pub fn enabled_for(&self, ctrl: bool) -> bool {
+        self.settings.enabled && !ctrl
+    }
+
+    pub fn status(&self, ctrl: bool) -> &'static str {
+        if !self.settings.enabled {
+            "3D候補 OFF"
+        } else if ctrl {
+            "3D候補 一時OFF (Ctrl)"
+        } else {
+            "3D候補 ON"
+        }
     }
 
     pub fn controls(&mut self, ui: &mut egui::Ui) {
@@ -145,9 +158,16 @@ fn build_index(scene: &Scene, items: &[PreviewItem]) -> SnapIndex {
         },
     }));
     let values = || {
-        items.iter().flat_map(|item| {
-            item.tree.branches.values().flatten().map(move |v| (item.node_id, v))
-        }).take(MAX_VALUES)
+        items
+            .iter()
+            .flat_map(|item| {
+                item.tree
+                    .branches
+                    .values()
+                    .flatten()
+                    .map(move |v| (item.node_id, v))
+            })
+            .take(MAX_VALUES)
     };
     let mut drawn = BTreeMap::<u64, usize>::new();
     for s in scene.segments.iter().filter(|s| s.color.is_none()) {
@@ -175,15 +195,19 @@ fn build_index(scene: &Scene, items: &[PreviewItem]) -> SnapIndex {
     // Match per-owner visible chord counts rather than a global reduced flag:
     // a giant unrelated mesh must not disable a small exact circle.
     let complete = |owner| {
-        expected.get(&owner).is_some_and(|n| *n > 0 && drawn.get(&owner) == Some(n))
+        expected
+            .get(&owner)
+            .is_some_and(|n| *n > 0 && drawn.get(&owner) == Some(n))
     };
     primitives.extend(
-        scene.segments.iter().filter(|s| s.color.is_none() && !complete(s.node_id)).map(|s| {
-            SnapPrimitive {
+        scene
+            .segments
+            .iter()
+            .filter(|s| s.color.is_none() && !complete(s.node_id))
+            .map(|s| SnapPrimitive {
                 owner: s.node_id,
                 geometry: SnapGeometry::PreviewSegment { a: s.a, b: s.b },
-            }
-        })
+            }),
     );
     primitives.extend(scene.triangles.iter().map(|t| SnapPrimitive {
         owner: t.node_id,
@@ -219,7 +243,10 @@ fn curve_spans(points: &[V3], closed: bool) -> impl Iterator<Item = (V3, V3)> + 
     } else {
         None
     };
-    points.windows(2).map(|p| (p[0], p[1])).chain(closing)
+    points
+        .windows(2)
+        .map(|p| (p[0], p[1]))
+        .chain(closing)
         .filter(|(a, b)| valid(*a) && valid(*b) && a != b)
 }
 
@@ -235,22 +262,33 @@ fn add_source_curve(
     if let Some(g) = &curve.geometry
         && let Some(arc) = conic::circular_arc(g)
     {
-        out.push(SnapPrimitive { owner, geometry: arc });
+        out.push(SnapPrimitive {
+            owner,
+            geometry: arc,
+        });
         return;
     }
     // Degree one has an exact straight locus; the existing preview includes
     // its mandatory knot corners. Higher degrees use display-only chords.
-    let linear = curve.geometry.as_ref().is_none_or(|g| {
-        g.as_nurbs().is_some_and(|n| n.degree() == 1)
-    });
-    out.extend(curve_spans(&curve.points, curve.closed).map(|(a, b)| SnapPrimitive {
-        owner,
-        geometry: if linear {
-            SnapGeometry::Segment { a, b, endpoints: false, midpoint: false }
-        } else {
-            SnapGeometry::PreviewSegment { a, b }
-        },
-    }));
+    let linear = curve
+        .geometry
+        .as_ref()
+        .is_none_or(|g| g.as_nurbs().is_some_and(|n| n.degree() == 1));
+    out.extend(
+        curve_spans(&curve.points, curve.closed).map(|(a, b)| SnapPrimitive {
+            owner,
+            geometry: if linear {
+                SnapGeometry::Segment {
+                    a,
+                    b,
+                    endpoints: false,
+                    midpoint: false,
+                }
+            } else {
+                SnapGeometry::PreviewSegment { a, b }
+            },
+        }),
+    );
     if curve.closed {
         return;
     }
@@ -260,7 +298,10 @@ fn add_source_curve(
     };
     let mut feature = |kind, position| {
         if valid(position) {
-            out.push(SnapPrimitive { owner, geometry: SnapGeometry::Point { kind, position } });
+            out.push(SnapPrimitive {
+                owner,
+                geometry: SnapGeometry::Point { kind, position },
+            });
         }
     };
     for t in [0.0, 1.0] {
@@ -355,6 +396,20 @@ pub(super) fn grid_for(viewport: &Viewport, camera: Camera) -> Option<GridSnap> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_bypasses_snap_without_changing_settings() {
+        let mut snap = ViewportSnap::default();
+        assert!(!snap.enabled_for(false));
+        assert_eq!(snap.status(true), "3D候補 OFF");
+        snap.settings.enabled = true;
+        assert!(snap.enabled_for(false));
+        assert_eq!(snap.status(false), "3D候補 ON");
+        assert!(!snap.enabled_for(true));
+        assert_eq!(snap.status(true), "3D候補 一時OFF (Ctrl)");
+        assert!(snap.enabled_for(false));
+        assert!(snap.settings.enabled);
+    }
 
     #[test]
     fn midpoint_is_half_the_polyline_length_not_a_tessellation_vertex() {

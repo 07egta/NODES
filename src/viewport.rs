@@ -1057,7 +1057,14 @@ impl Viewport {
         // Snap hints are a separate opt-in query, never a replacement for
         // element_at/pick, or a source of graph edits. Do not advertise stale
         // geometry while an evaluation, a drag or camera motion is in flight.
-        if self.snap.enabled()
+        painter.text(
+            rect.right_bottom() - Vec2::new(14.0, 12.0),
+            Align2::RIGHT_BOTTOM,
+            self.snap.status(ctrl),
+            FontId::proportional(10.0),
+            muted,
+        );
+        if self.snap.enabled_for(ctrl)
             && focused
             && response.hovered()
             && !response.dragged()
@@ -1084,7 +1091,7 @@ impl Viewport {
                         &painter,
                         pos,
                         &format!(
-                            "{}{}  [{:.6}, {:.6}, {:.6}]",
+                            "{}{}  [{}, {}, {}] mm",
                             if hit.approximate { "近似 " } else { "" },
                             hit.kind.label(),
                             hit.position[0],

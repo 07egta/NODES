@@ -60,17 +60,13 @@ pub(super) fn circular_arc(curve: &CurveGeometry) -> Option<SnapGeometry> {
     let mut q = Vec::with_capacity(count);
     for (&point, &weight) in controls.iter().zip(&weights) {
         let r = scale(sub(point, center), 1.0 / radius);
-        if !weight.is_finite() || weight <= 0.0
-            || dot(r, normal).abs() > eps * norm(r).max(1.0)
-        {
+        if !weight.is_finite() || weight <= 0.0 || dot(r, normal).abs() > eps * norm(r).max(1.0) {
             return None;
         }
         q.push(scale(r, weight));
     }
     for i in (0..count - 2).step_by(2) {
-        let f = |a: usize, b: usize| {
-            dot(q[i + a], q[i + b]) - weights[i + a] * weights[i + b]
-        };
+        let f = |a: usize, b: usize| dot(q[i + a], q[i + b]) - weights[i + a] * weights[i + b];
         // Bernstein coefficients of |Q(t)|^2 - W(t)^2, degree 4.
         // They vanish identically for a circle of normalized radius one.
         let coeff = [
@@ -81,15 +77,16 @@ pub(super) fn circular_arc(curve: &CurveGeometry) -> Option<SnapGeometry> {
             f(2, 2),
         ];
         let w = weights[i..i + 3].iter().copied().fold(0.0, f64::max);
-        if coeff.iter().any(|v| !v.is_finite() || v.abs() > eps * w * w) {
+        if coeff
+            .iter()
+            .any(|v| !v.is_finite() || v.abs() > eps * w * w)
+        {
             return None;
         }
     }
     // The actual curve may be trimmed or reversed. Respect its active
     // normalized interval, not the full untrimmed circle.
-    let radial = |t| -> Option<Point3> {
-        unit(sub(curve.point(t).ok()?, center)).ok()
-    };
+    let radial = |t| -> Option<Point3> { unit(sub(curve.point(t).ok()?, center)).ok() };
     let start_direction = radial(0.0)?;
     let mut previous = start_direction;
     let mut sweep = 0.0_f64;
@@ -156,8 +153,12 @@ mod tests {
     fn recognizes_exact_circle_and_trimmed_reversed_arc() {
         let center = [4., -3., 2.];
         let circle = CurveGeometry::circle(center, [0., 1., 0.], 5.).unwrap();
-        let SnapGeometry::CircularArc { center: found, radius, sweep, .. } =
-            circular_arc(&circle).unwrap()
+        let SnapGeometry::CircularArc {
+            center: found,
+            radius,
+            sweep,
+            ..
+        } = circular_arc(&circle).unwrap()
         else {
             panic!("expected circle");
         };
@@ -165,8 +166,11 @@ mod tests {
         assert!((radius - 5.).abs() < 1e-10);
         assert!((sweep.abs() - TAU).abs() < 1e-10);
         let trim = circle.subcurve(0.0, 0.25).unwrap().reversed();
-        let SnapGeometry::CircularArc { center: found, sweep, .. } =
-            circular_arc(&trim).unwrap()
+        let SnapGeometry::CircularArc {
+            center: found,
+            sweep,
+            ..
+        } = circular_arc(&trim).unwrap()
         else {
             panic!("expected arc");
         };
@@ -176,9 +180,7 @@ mod tests {
 
     #[test]
     fn rejects_ellipse_and_nonrational_quadratic() {
-        let ellipse = CurveGeometry::arc(
-            [0.; 3], [2., 0., 0.], [0., 1., 0.], 0., TAU,
-        ).unwrap();
+        let ellipse = CurveGeometry::arc([0.; 3], [2., 0., 0.], [0., 1., 0.], 0., TAU).unwrap();
         assert!(circular_arc(&ellipse).is_none());
         let parabola = CurveGeometry::nurbs(
             NurbsCurve::bezier(vec![[0., 0., 0.], [1., 2., 0.], [2., 0., 0.]]).unwrap(),
