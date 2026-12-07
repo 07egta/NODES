@@ -11,3 +11,8 @@ Refs #1044, #406, #628, #631, #636. Base: `b6adb9e7688104acc1971ac87c617ca8b9fc0
 
 ## Acceptance gates
 Normal desktop XYZ/Dispatch independent outputs, ordered fan-in, modifier gestures, groups, Principal, collapse and saved restoration remain outstanding. Windows GUI at 100/150/200% DPI, Undo/Redo, reload, type/cycle/baked rejection and actual keyboard navigation must be checked on the final integrated SHA. Local Rust toolchain and direct Git DNS are unavailable in this chat runtime; no green checks claimed.
+
+## Implementation checkpoint
+- Added explicit F6 keyboard socket mode with deterministic Tab/Shift+Tab traversal, Enter connection, Delete/Backspace input cut, Esc cancellation; delegates to Graph and does not hold a parallel model. F6 avoids changing existing plain Tab node search outside the mode. Existing EditTracker remains the sole edit-history integration.
+- Added three shape-distinct, theme-token status flags. Disable and fixed use existing CanvasOutcome actions; preview uses existing per-node toggle. Updated Japanese user guide and shortcut list. Shared guide/shortcut hunks of #1007 checked (different insertion points); #1013 keyboard dispatcher still requires manual integration.
+- Added source-level tests for key routing, deterministic ordering, connect/cut, cycle atomicity, cancellation, logical-point reveal, nonoverlapping flag hit targets, and an egui RawInput keyboard sequence. No local compile or test run. Native screen reader, actual Windows DPI and clicking flags through the full app remain unverified.

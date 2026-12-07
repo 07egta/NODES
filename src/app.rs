@@ -1775,7 +1775,19 @@ impl NodesApp {
         }
     }
     fn keyboard(&mut self, ctx: &egui::Context) -> Option<bool> {
-        let wants = ctx.wants_keyboard_input();
+        // Explicit canvas-port mode owns Tab/Enter/Delete before the global
+        // node palette and Delete-selection shortcuts.
+        if self.coordinate_popup_allowed() && !self.command_palette.open {
+            if let Some(result) = self.canvas.keyboard_port_key(ctx, &mut self.project) {
+                if let Err(error) = result {
+                    self.notify(error, true);
+                }
+                return None;
+            }
+        } else {
+            self.canvas.cancel_keyboard_ports(ctx);
+        }
+        let wants = ctx.wants_keyboard_input() && !self.canvas.keyboard_ports_owns_focus(ctx);
         let save_shortcut = if ctx.input_mut(|i| {
             i.consume_key(
                 egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
@@ -4552,6 +4564,7 @@ impl eframe::App for NodesApp {
             && !ctx.input(|i| i.viewport().close_requested());
         if !allowed {
             self.canvas.close_coordinate_keyboard_popup(ctx);
+            self.canvas.cancel_keyboard_ports(ctx);
         } else if let Some(intent) = coordinate_intent
             && !document_changed(&self.edits.previous, &self.project)
             && (!intent.keyboard

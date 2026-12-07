@@ -1,0 +1,611 @@
+//! UI-only socket focus and state flags for the normal canvas.
+//! Endpoint operations intentionally delegate to the existing Graph contract.
+//! Native named outputs/fan-in must replace this legacy lookup after #1042.
+use super::{GraphCanvas, WIDTH, input_pos, output_pos};
+use crate::{melt, theme};
+use eframe::egui::{self, Align2, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke};
+use nodes::{
+    model::{Graph, Node, NodeId},
+    persistence::Project,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Socket {
+    Output(NodeId),
+    Input(NodeId, &'static str),
+}
+
+impl Socket {
+    fn node(self) -> NodeId {
+        match self {
+            Self::Output(id) | Self::Input(id, _) => id,
+        }
+    }
+
+    fn anchor(self, project: &Project, rect: Rect) -> Option<Pos2> {
+        let node = project.graph.node(self.node())?;
+        match self {
+            Self::Output(_) => Some(output_pos(node, rect, project.pan, project.zoom)),
+            Self::Input(_, key) => {
+                let index = node.kind.spec().inputs.iter().position(|s| s.key == key)?;
+                Some(input_pos(node, index, rect, project.pan, project.zoom))
+            }
+        }
+    }
+
+    fn label(self, graph: &Graph) -> Option<String> {
+        let node = graph.node(self.node())?;
+        match self {
+            Self::Output(_) => Some(format!(
+                "{}：{}の出力",
+                node.name,
+                node.kind.spec().output.label()
+            )),
+            Self::Input(_, key) => {
+                let spec = node.kind.spec().inputs.iter().find(|s| s.key == key)?;
+                Some(format!(
+                    "{}：{}の入力、{}",
+                    node.name,
+                    spec.kind.label(),
+                    spec.label
+                ))
+            }
+        }
+    }
+}
+
+/// Graph order, then primary output, then the declaration order of inputs.
+/// No saved connections or data are stored in the UI.
+fn sockets(graph: &Graph) -> Vec<Socket> {
+    graph
+        .nodes
+        .iter()
+        .flat_map(|node| {
+            std::iter::once(Socket::Output(node.id)).chain(
+                node.kind
+                    .spec()
+                    .inputs
+                    .iter()
+                    .map(|spec| Socket::Input(node.id, spec.key)),
+            )
+        })
+        .collect()
+}
+
+#[derive(Default)]
+pub(super) struct KeyboardPorts {
+    focus: Option<Socket>,
+    source: Option<NodeId>,
+}
+
+fn focus_id() -> Id {
+    Id::new("normal_canvas_keyboard_socket")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Command {
+    Toggle,
+    Next,
+    Previous,
+    Enter,
+    Disconnect,
+    Cancel,
+    Ignore,
+}
+
+fn command(key: Key, modifiers: Modifiers, active: bool) -> Option<Command> {
+    if key == Key::F6 && modifiers == Modifiers::NONE {
+        return Some(Command::Toggle);
+    }
+    if !active {
+        return None;
+    }
+    if key == Key::Tab && modifiers == Modifiers::SHIFT {
+        return Some(Command::Previous);
+    }
+    if modifiers != Modifiers::NONE {
+        return None;
+    }
+    match key {
+        Key::Tab => Some(Command::Next),
+        Key::Enter => Some(Command::Enter),
+        Key::Delete | Key::Backspace => Some(Command::Disconnect),
+        Key::Escape => Some(Command::Cancel),
+        _ => None,
+    }
+}
+
+impl KeyboardPorts {
+    pub(super) fn active(&self) -> bool {
+        self.focus.is_some()
+    }
+
+    fn clear(&mut self, ctx: &egui::Context) {
+        *self = Self::default();
+        ctx.memory_mut(|m| m.surrender_focus(focus_id()));
+    }
+
+    fn step(&mut self, graph: &Graph, reverse: bool) {
+        let ports = sockets(graph);
+        if ports.is_empty() {
+            self.focus = None;
+            self.source = None;
+            return;
+        }
+        let current = self.focus.and_then(|focus| ports.iter().position(|p| *p == focus));
+        let next = match (current, reverse) {
+            (Some(index), false) => (index + 1) % ports.len(),
+            (Some(index), true) => (index + ports.len() - 1) % ports.len(),
+            (None, false) => 0,
+            (None, true) => ports.len() - 1,
+        };
+        self.focus = Some(ports[next]);
+    }
+
+    fn execute(
+        &mut self,
+        ctx: &egui::Context,
+        graph: &mut Graph,
+        action: Command,
+    ) -> Result<(), String> {
+        if self.source.is_some_and(|id| graph.node(id).is_none()) {
+            self.source = None;
+        }
+        match action {
+            Command::Toggle => {
+                if self.active() {
+                    self.clear(ctx);
+                } else {
+                    self.step(graph, false);
+                }
+            }
+            Command::Next => self.step(graph, false),
+            Command::Previous => self.step(graph, true),
+            Command::Cancel => {
+                if self.source.take().is_none() {
+                    self.clear(ctx);
+                }
+            }
+            Command::Enter => match self.focus {
+                Some(Socket::Output(id)) if graph.node(id).is_some() => {
+                    self.source = Some(id);
+                }
+                Some(Socket::Input(to, key)) => {
+                    let from = self.source.ok_or("先に出力端子を選んで Enter を押してください。")?;
+                    // Graph::connect validates the type, baked target and cycle,
+                    // and rolls back rejected changes; do not duplicate it.
+                    graph.connect(from, to, key)?;
+                    self.source = None;
+                }
+                _ => return Err("端子が見つかりません。".into()),
+            },
+            Command::Disconnect => match self.focus {
+                Some(Socket::Input(to, key)) => {
+                    graph.disconnect(to, key);
+                    self.source = None;
+                }
+                _ => return Err("切断する入力端子を選んでください。".into()),
+            },
+            Command::Ignore => {}
+        }
+        Ok(())
+    }
+
+    /// Keep the focused socket within the canvas, including resized windows.
+    /// All distances are logical egui points; no manual DPI scaling.
+    pub(super) fn reveal(&self, project: &mut Project, rect: Rect) {
+        let Some(pos) = self.focus.and_then(|focus| focus.anchor(project, rect)) else {
+            return;
+        };
+        if rect.width() <= 1. || rect.height() <= 1. {
+            return;
+        }
+        let safe = if rect.width() > 100. && rect.height() > 110. {
+            Rect::from_min_max(
+                rect.min + egui::vec2(40., 35.),
+                rect.max - egui::vec2(40., 55.),
+            )
+        } else {
+            Rect::from_min_max(rect.center(), rect.center())
+        };
+        let target = egui::pos2(
+            pos.x.clamp(safe.left(), safe.right()),
+            pos.y.clamp(safe.top(), safe.bottom()),
+        );
+        let delta = target - pos;
+        project.pan[0] = (project.pan[0] + delta.x).clamp(-1.0e7, 1.0e7);
+        project.pan[1] = (project.pan[1] + delta.y).clamp(-1.0e7, 1.0e7);
+    }
+
+    pub(super) fn draw(&mut self, ui: &mut egui::Ui, painter: &Painter, project: &Project, rect: Rect) {
+        let Some(socket) = self.focus else {
+            return;
+        };
+        let Some((position, label)) = socket
+            .anchor(project, rect)
+            .zip(socket.label(&project.graph))
+        else {
+            self.clear(ui.ctx());
+            return;
+        };
+        let painter = painter.with_clip_rect(rect);
+        let target = Rect::from_center_size(position, egui::vec2(24., 24.));
+        painter.rect_stroke(
+            target,
+            3,
+            Stroke::new(2., theme::ink()),
+            egui::StrokeKind::Outside,
+        );
+        if let Some(source) = self.source.and_then(|id| {
+            Socket::Output(id).anchor(project, rect)
+        }) {
+            painter.circle_stroke(source, 15., Stroke::new(2., theme::teal()));
+        }
+        // Give the explicit mode one native focus target with a Japanese
+        // accessible name; the ordinary mouse socket still owns its hitbox.
+        let response = ui.interact(
+            target.intersect(rect),
+            focus_id(),
+            Sense::focusable_noninteractive(),
+        );
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, &label));
+        if !response.has_focus() {
+            response.request_focus();
+        }
+
+        let bar = Rect::from_min_max(
+            rect.left_bottom() - egui::vec2(0., 29.),
+            rect.right_bottom(),
+        );
+        painter.rect_filled(bar, 0, theme::canvas_bg());
+        let prefix = if self.source.is_some() {
+            "接続先"
+        } else {
+            "端子"
+        };
+        painter.text(
+            bar.left_center() + egui::vec2(10., 0.),
+            Align2::LEFT_CENTER,
+            format!("{prefix}: {label} · Tab / Enter / Delete / Esc"),
+            FontId::proportional(12.),
+            theme::ink(),
+        );
+    }
+}
+
+impl GraphCanvas {
+    pub(crate) fn cancel_keyboard_ports(&mut self, ctx: &egui::Context) {
+        self.keyboard_ports.clear(ctx);
+    }
+
+    pub(crate) fn keyboard_ports_owns_focus(&self, ctx: &egui::Context) -> bool {
+        self.keyboard_ports.active() && ctx.memory(|m| m.focused() == Some(focus_id()))
+    }
+
+    /// Called before global shortcuts. Only this explicit mode owns plain Tab,
+    /// Enter and Delete; a normal Tab still opens the existing node palette.
+    pub(crate) fn keyboard_port_key(
+        &mut self,
+        ctx: &egui::Context,
+        project: &mut Project,
+    ) -> Option<Result<(), String>> {
+        let blocked = ctx.input(|i| {
+            !i.raw.focused
+                || i.pointer.any_down()
+                || i.pointer.any_pressed()
+                || i.events.iter().any(|event| matches!(event, egui::Event::Ime(_)))
+        }) || egui::Popup::is_any_open(ctx);
+        if blocked {
+            self.cancel_keyboard_ports(ctx);
+            return None;
+        }
+        let active = self.keyboard_ports.active();
+        if !active && ctx.wants_keyboard_input() {
+            return None;
+        }
+        let action = ctx.input_mut(|i| {
+            let mut action = None;
+            i.events.retain(|event| {
+                let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                let Some(next) = command(*key, *modifiers, active) else {
+                    return true;
+                };
+                if action.is_none() || action == Some(Command::Ignore) {
+                    action = Some(if *repeat { Command::Ignore } else { next });
+                }
+                false
+            });
+            action
+        });
+        if let Some(action) = action {
+            if action == Command::Toggle && !active {
+                // Never share a mouse gesture with the keyboard mode.
+                self.connecting = None;
+                self.wire_drag = false;
+            }
+            let result = self.keyboard_ports.execute(ctx, &mut project.graph, action);
+            if !self.keyboard_ports.active() {
+                self.cancel_keyboard_ports(ctx);
+            }
+            Some(result)
+        } else {
+            if active && ctx.wants_keyboard_input() && !self.keyboard_ports_owns_focus(ctx) {
+                self.cancel_keyboard_ports(ctx);
+            }
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NodeFlag {
+    Preview,
+    Disabled,
+    Fixed,
+}
+
+impl NodeFlag {
+    const ALL: [Self; 3] = [Self::Preview, Self::Disabled, Self::Fixed];
+
+    fn active(self, node: &Node) -> bool {
+        match self {
+            Self::Preview => node.preview,
+            Self::Disabled => node.off,
+            Self::Fixed => node.baked.is_some(),
+        }
+    }
+
+    fn tooltip(self, node: &Node) -> &'static str {
+        match (self, self.active(node)) {
+            (Self::Preview, true) => "プレビュー表示中：押すと非表示（計算は継続）",
+            (Self::Preview, false) => "プレビュー非表示：押すと表示",
+            (Self::Disabled, true) => "無効：押すと有効にする",
+            (Self::Disabled, false) => "有効：押すと無効にする（出力なし）",
+            (Self::Fixed, true) => "固定中：押すと固定を解除",
+            (Self::Fixed, false) => "未固定：評価済みの値として固定",
+        }
+    }
+
+    fn rect(self, card: Rect, zoom: f32) -> Rect {
+        let x = match self {
+            Self::Preview => WIDTH - 57.,
+            Self::Disabled => WIDTH - 36.,
+            Self::Fixed => WIDTH - 15.,
+        };
+        Rect::from_center_size(
+            card.min + egui::vec2(x, 31.) * zoom,
+            egui::vec2(19., 16.) * zoom,
+        )
+    }
+
+    fn draw(self, painter: &Painter, rect: Rect, zoom: f32, active: bool) {
+        let color = if active {
+            match self {
+                Self::Preview => theme::teal(),
+                Self::Disabled => theme::error(),
+                Self::Fixed => theme::ink(),
+            }
+        } else {
+            theme::muted()
+        };
+        let c = rect.center();
+        let at = |x, y| c + egui::vec2(x, y) * zoom;
+        let stroke = Stroke::new((1.3 * zoom).max(0.8), color);
+        match self {
+            Self::Preview => {
+                melt::eye(
+                    painter,
+                    Rect::from_center_size(c, egui::vec2(14., 14.) * zoom),
+                    active,
+                    color,
+                );
+            }
+            Self::Disabled => {
+                painter.circle_stroke(c, 5.5 * zoom, stroke);
+                if active {
+                    painter.line_segment([at(-4., 4.), at(4., -4.)], stroke);
+                } else {
+                    painter.line_segment([at(0., -3.), at(0., 3.)], stroke);
+                }
+            }
+            Self::Fixed => {
+                painter.rect_stroke(
+                    Rect::from_center_size(at(0., 2.), egui::vec2(11., 7.) * zoom),
+                    1,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+                painter.line_segment([at(-3., -1.5), at(-3., -5.)], stroke);
+                painter.line_segment([at(-3., -5.), at(3., -5.)], stroke);
+                if active {
+                    painter.line_segment([at(3., -5.), at(3., -1.5)], stroke);
+                    painter.circle_filled(at(0., 2.), 1.2 * zoom, color);
+                }
+            }
+        }
+    }
+}
+
+/// Return an intent; disable/fix operations are handled by existing app actions.
+/// Preview uses the existing per-node toggle and EditTracker.
+pub(super) fn node_flags(
+    ui: &mut egui::Ui,
+    painter: &Painter,
+    card: Rect,
+    zoom: f32,
+    node: &Node,
+    over_map: bool,
+) -> Option<NodeFlag> {
+    let mut action = None;
+    for flag in NodeFlag::ALL {
+        let rect = flag.rect(card, zoom);
+        flag.draw(painter, rect, zoom, flag.active(node));
+        if !over_map
+            && ui
+                .interact(rect, Id::new(("node_flag", node.id, flag as u8)), Sense::click())
+                .on_hover_text(flag.tooltip(node))
+                .clicked()
+        {
+            action = Some(flag);
+        }
+    }
+    action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nodes::model::NodeKind;
+
+    fn fixture() -> (Graph, NodeId, NodeId) {
+        let mut graph = Graph::default();
+        let from = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+        let to = graph.add(NodeKind::Add, [450., 40.]).unwrap();
+        (graph, from, to)
+    }
+
+    #[test]
+    fn keyboard_mode_keeps_normal_tab_and_modified_shortcuts() {
+        assert_eq!(command(Key::Tab, Modifiers::NONE, false), None);
+        assert_eq!(command(Key::Delete, Modifiers::NONE, false), None);
+        assert_eq!(command(Key::Tab, Modifiers::SHIFT, true), Some(Command::Previous));
+        assert_eq!(command(Key::Tab, Modifiers::CTRL, true), None);
+        assert_eq!(command(Key::Enter, Modifiers::NONE, true), Some(Command::Enter));
+    }
+
+    #[test]
+    fn keyboard_socket_order_wraps_and_reuses_graph_connect_disconnect() {
+        let (mut graph, from, to) = fixture();
+        let ctx = egui::Context::default();
+        let mut ports = KeyboardPorts::default();
+        ports.execute(&ctx, &mut graph, Command::Toggle).unwrap();
+        assert_eq!(ports.focus, Some(Socket::Output(from)));
+        ports.execute(&ctx, &mut graph, Command::Enter).unwrap();
+        while ports.focus != Some(Socket::Input(to, "a")) {
+            ports.execute(&ctx, &mut graph, Command::Next).unwrap();
+        }
+        ports.execute(&ctx, &mut graph, Command::Enter).unwrap();
+        assert_eq!(graph.node(to).unwrap().inputs.get("a"), Some(&from));
+        ports.execute(&ctx, &mut graph, Command::Disconnect).unwrap();
+        assert!(!graph.node(to).unwrap().inputs.contains_key("a"));
+        ports.focus = Some(Socket::Output(from));
+        ports.execute(&ctx, &mut graph, Command::Previous).unwrap();
+        assert_eq!(ports.focus, sockets(&graph).last().copied());
+    }
+
+    #[test]
+    fn keyboard_cycle_rejection_is_atomic_and_escape_preserves_graph() {
+        let (mut graph, _, to) = fixture();
+        let ctx = egui::Context::default();
+        let mut ports = KeyboardPorts {
+            focus: Some(Socket::Output(to)),
+            source: None,
+        };
+        let before = graph.clone();
+        ports.execute(&ctx, &mut graph, Command::Enter).unwrap();
+        ports.focus = Some(Socket::Input(to, "a"));
+        assert!(ports.execute(&ctx, &mut graph, Command::Enter).is_err());
+        assert_eq!(graph, before);
+        assert_eq!(ports.source, Some(to));
+        ports.execute(&ctx, &mut graph, Command::Cancel).unwrap();
+        assert!(ports.active());
+        ports.execute(&ctx, &mut graph, Command::Cancel).unwrap();
+        assert!(!ports.active());
+        assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn distant_keyboard_socket_is_revealed_at_multiple_zooms() {
+        let (mut graph, _, to) = fixture();
+        graph.node_mut(to).unwrap().position = [4000., -3000.];
+        let mut project = Project::new("keyboard", graph);
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 500.));
+        let ports = KeyboardPorts {
+            focus: Some(Socket::Input(to, "a")),
+            source: None,
+        };
+        for zoom in [0.38, 1., 2.] {
+            project.zoom = zoom;
+            project.pan = [0., 0.];
+            ports.reveal(&mut project, rect);
+            let position = ports.focus.unwrap().anchor(&project, rect).unwrap();
+            assert!(rect.shrink(30.).contains(position));
+        }
+    }
+
+    #[test]
+    fn flag_targets_are_distinct_and_inside_header_at_multiple_zooms() {
+        for zoom in [0.38, 0.62, 1., 2.] {
+            let card = Rect::from_min_size(Pos2::ZERO, egui::vec2(WIDTH, 43.) * zoom);
+            let flags = NodeFlag::ALL.map(|flag| flag.rect(card, zoom));
+            for (index, rect) in flags.iter().enumerate() {
+                assert!(card.contains_rect(*rect));
+                for other in &flags[index + 1..] {
+                    assert!(!rect.intersects(*other));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn normal_canvas_raw_keyboard_connect_and_cut() {
+        let (graph, from, to) = fixture();
+        let mut project = Project::new("keyboard", graph);
+        let mut canvas = GraphCanvas::default();
+        let ctx = egui::Context::default();
+        let mut frame = |key: Key, modifiers: Modifiers| {
+            let mut handled = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.))),
+                    modifiers,
+                    events: vec![
+                        egui::Event::Key {
+                            key,
+                            physical_key: Some(key),
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                        },
+                        egui::Event::Key {
+                            key,
+                            physical_key: Some(key),
+                            pressed: false,
+                            repeat: false,
+                            modifiers,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| {
+                    handled = canvas.keyboard_port_key(ctx, &mut project);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let _ = canvas.show_with_coordinate_keys(ui, &mut project, None, false, true);
+                    });
+                },
+            );
+            assert!(handled.is_some_and(|result| result.is_ok()));
+        };
+        frame(Key::F6, Modifiers::NONE);
+        frame(Key::Enter, Modifiers::NONE);
+        // Number output, Number value input, Add output, Add a input.
+        for _ in 0..3 {
+            frame(Key::Tab, Modifiers::NONE);
+        }
+        frame(Key::Enter, Modifiers::NONE);
+        frame(Key::Delete, Modifiers::NONE);
+        drop(frame);
+        assert!(project.graph.node(from).is_some());
+        assert!(!project.graph.node(to).unwrap().inputs.contains_key("a"));
+        assert_eq!(canvas.keyboard_ports.focus, Some(Socket::Input(to, "a")));
+    }
+}

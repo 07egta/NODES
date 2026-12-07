@@ -12,6 +12,9 @@ use nodes::{
 };
 use std::collections::{BTreeSet, HashMap};
 
+#[path = "canvas_accessibility.rs"]
+mod accessibility;
+
 const WIDTH: f32 = 218.0;
 const HEADER: f32 = 43.0;
 const ROW: f32 = 28.0;
@@ -71,6 +74,7 @@ pub struct GraphCanvas {
     keyboard_zoom_start_focus_free: bool,
     space_pan_blocked_until_release: bool,
     keyboard_coordinate_focus: Option<Id>,
+    keyboard_ports: accessibility::KeyboardPorts,
 }
 
 #[derive(Default)]
@@ -579,6 +583,7 @@ impl GraphCanvas {
         self.probe_source = None;
         self.wire_menu = None;
         self.wire_menu_epoch = self.wire_menu_epoch.wrapping_add(1);
+        self.keyboard_ports = Default::default();
     }
 
     pub fn center_for_add(&self, p: &Project) -> [f32; 2] {
@@ -934,6 +939,9 @@ impl GraphCanvas {
         keyboard_allowed: bool,
     ) -> CanvasOutcome {
         let mut out = CanvasOutcome::default();
+        if !keyboard_allowed {
+            self.cancel_keyboard_ports(ui.ctx());
+        }
         let mut seen_keyboard_popup = false;
         let keyboard_zoom_focus_free = std::mem::take(&mut self.keyboard_zoom_start_focus_free);
         let keep_keyboard_menu = keyboard_allowed
@@ -979,6 +987,7 @@ impl GraphCanvas {
                 zoom_about(p, rect, rect.center(), delta);
             }
         }
+        self.keyboard_ports.reveal(p, rect);
         let pointer = ui.input(|i| i.pointer.hover_pos());
         // Cancel before processing any release in the same frame.
         let cancel_wire = ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -989,6 +998,7 @@ impl GraphCanvas {
             self.box_base.clear();
         }
         let map_rect = (!self.hide_minimap
+            && !self.keyboard_ports.active()
             && p.graph.nodes.len() >= 10
             && rect.width() >= 340.
             && rect.height() >= 220.
@@ -1454,7 +1464,10 @@ impl GraphCanvas {
             let nr = *nr;
             let selected = self.selected.contains(&n.id);
             let col = theme::category_color(n.kind.spec().category);
-            let lod = melt::lod(p.zoom, self.connecting.is_some());
+            let lod = melt::lod(
+                p.zoom,
+                self.connecting.is_some() || self.keyboard_ports.active(),
+            );
             let overview = lod == melt::Lod::Shape;
             let error = evaluation
                 .filter(|_| !stale && !n.off)
@@ -1678,10 +1691,14 @@ impl GraphCanvas {
                 Stroke::new(1_f32, theme::line()),
             );
             let col = if n.off { Color32::from_gray(170) } else { col };
-            painter.circle_filled(pos + egui::vec2(19., 21.) * p.zoom, 4.4 * p.zoom, col);
+            painter.circle_filled(pos + egui::vec2(19., 14.) * p.zoom, 4.4 * p.zoom, col);
             if !overview {
-                painter.with_clip_rect(nr).text(
-                    pos + egui::vec2(31., 19.) * p.zoom,
+                let title_rect = Rect::from_min_max(
+                    nr.min,
+                    nr.min + egui::vec2(WIDTH - 27., 23.) * p.zoom,
+                );
+                painter.with_clip_rect(title_rect).text(
+                    pos + egui::vec2(31., 14.) * p.zoom,
                     Align2::LEFT_CENTER,
                     ui_polish::one_line(&n.name, 10),
                     FontId::proportional(13.5 * p.zoom),
@@ -1833,7 +1850,7 @@ impl GraphCanvas {
             }
             if selected {
                 let q = Rect::from_center_size(
-                    pos + egui::vec2(WIDTH - 38., 20.) * p.zoom,
+                    pos + egui::vec2(WIDTH - 15., 12.) * p.zoom,
                     egui::vec2(18., 18.) * p.zoom,
                 );
                 painter.circle_stroke(q.center(), 7. * p.zoom, Stroke::new(1_f32, theme::muted()));
@@ -1852,23 +1869,23 @@ impl GraphCanvas {
                     out.help = Some(n.kind);
                 }
             }
-            let eye = Rect::from_center_size(
-                pos + egui::vec2(WIDTH - 15., 20.) * p.zoom,
-                egui::vec2(20., 22.) * p.zoom,
-            );
-            melt::eye(
-                &painter,
-                Rect::from_center_size(eye.center(), egui::vec2(16., 16.) * p.zoom),
-                n.preview,
-                if n.preview { col } else { theme::muted() },
-            );
-            if ui
-                .interact(eye, Id::new(("node_preview", n.id)), Sense::click())
-                .on_hover_text("表示対象を切替（「表示中」モード）")
-                .clicked()
-            {
-                let m = &mut p.graph.nodes[*node_index];
-                m.preview = !m.preview;
+            match accessibility::node_flags(ui, &painter, nr, p.zoom, n, over_map) {
+                Some(accessibility::NodeFlag::Preview) => {
+                    p.graph.nodes[*node_index].preview = !n.preview;
+                }
+                Some(accessibility::NodeFlag::Disabled) => {
+                    self.select_only(n.id);
+                    out.toggle_off = true;
+                }
+                Some(accessibility::NodeFlag::Fixed) => {
+                    self.select_only(n.id);
+                    if n.baked.is_some() {
+                        out.unbake = true;
+                    } else {
+                        out.bake = true;
+                    }
+                }
+                None => {}
             }
             if lod == melt::Lod::Header {
                 // Header only while zoomed out: no ports, rows or footer.
@@ -2444,6 +2461,7 @@ impl GraphCanvas {
         if let Some(map) = map_rect {
             self.draw_minimap(ui, &painter, p, rect, map);
         }
+        self.keyboard_ports.draw(ui, &painter, p, rect);
         if let Some(id) = self.probe_source {
             if let Some(node) = p.graph.node(id) {
                 let mut open = true;
