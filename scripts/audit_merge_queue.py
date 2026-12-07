@@ -26,7 +26,7 @@ def numbers(value):
 
 def declaration(body):
     blocks = BLOCK.findall(body or "")
-    if len(blocks) != 1:
+    if len(blocks) != 1 or len(re.findall(r"(?m)^```nodes-coordination(?:[ \t]*$|[ \t]*\r$)", body or "")) != 1:
         return None
     try:
         d = json.loads(blocks[0])
@@ -166,6 +166,27 @@ def inspect(api, p, base):
                 f"NODES-linux-x64-{candidate}", f"NODES-windows-x64-{candidate}"} <= names
     if not exact:
         reasons.append("exact_candidate_check_missing")
+    if run is None:
+        reasons.append("check_unknown")
+    elif run["status"] != "completed":
+        reasons.append("check_pending")
+    elif run["conclusion"] != "success":
+        reasons.append("check_failed_or_incomplete")
+    if exact and not reasons:
+        reviews = list(api.pages(f"pulls/{n}/reviews"))
+        effective = {}
+        for review in sorted(reviews, key=lambda r: r["id"]):
+            if review["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+                effective[review["user"]["login"]] = review["state"]
+        if "CHANGES_REQUESTED" in effective.values():
+            reasons.append("changes_requested")
+        combined = api.get(f"commits/{head}/status")
+        if combined.get("total_count", 0) and combined["state"] != "success":
+            reasons.append("commit_status_not_success")
+        checks = list(api.pages(f"commits/{head}/check-runs?filter=latest", "check_runs"))
+        if any(c["status"] != "completed" or c["conclusion"] not in ("success", "neutral", "skipped")
+               for c in checks):
+            reasons.append("other_checks_not_success")
     # This inventory deliberately does not authorize merge, even with successful checks.
     return {"number": n, "title": p["title"], "head": head, "base": p["base"]["ref"],
             "draft": p["draft"], "declaration": d, "paths": paths,
@@ -284,6 +305,25 @@ def self_test():
     assert "dependency_not_integrated:3" in a["holds"]
     assert b["classification"] == "hold" and c["classification"] == "review_candidate_only"
     assert declaration("malformed") is None
+    d = {"version": 1, "priority": "P0", "state": "review", "base_sha": "a" * 40,
+         "issues": [1051], "depends_on": [], "scope": ["src/"]}
+    block = "```nodes-coordination\n" + json.dumps(d) + "\n```"
+    assert declaration(block) == d
+    assert declaration(block + "\n" + block) is None
+    assert declaration(block + "\n```nodes-coordination") is None
+    assert declaration(block.replace('"issues": [1051]', '"issues": [true]')) is None
+    class FailedApi:
+        def get(self, path):
+            raise RuntimeError("simulated unavailable API")
+    try:
+        main_sha(FailedApi())
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("API failure was accepted")
+    unknown = row(7, holds=("detail_unknown", "snapshot_changed_or_unverified"))
+    classify([unknown], set())
+    assert unknown["classification"] == "hold"
     assert covered("src/a.rs", ["src/"]) and not covered("src2/a.rs", ["src/"])
     assert file_paths([{"filename": "new", "previous_filename": "old"}]) == ["new", "old"]
     print("merge audit self-test passed")
