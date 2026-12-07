@@ -118,6 +118,14 @@ fn clamped_knots(count: usize, p: usize) -> Vec<f64> {
         .collect()
 }
 
+/// Parameter spacing of the interpolation sites, before averaged knots are built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InterpolationParameterization {
+    Uniform,
+    ChordLength,
+    Centripetal,
+}
+
 /// Non-uniform rational B-spline with a complete knot vector (count + degree + 1).
 /// Homogeneous coordinates are retained internally; exported weights are normalized by a
 /// common factor (which does not change the locus). Only positive weights are supported.
@@ -381,9 +389,24 @@ impl NurbsCurve {
         })
     }
 
-    /// Global chord-length interpolation, using averaged clamped knots and partial pivoting.
-    /// Bounded dense solve; no implicit degree reduction.
+    /// Global chord-length interpolation (legacy entry point).
     pub fn interpolate(points: &[Point3], degree: usize, cancel: &dyn Fn() -> bool) -> R<Self> {
+        Self::interpolate_with_parameterization(
+            points,
+            degree,
+            InterpolationParameterization::ChordLength,
+            cancel,
+        )
+    }
+
+    /// Global open interpolation using averaged clamped knots and partial pivoting.
+    /// Bounded dense solve; no implicit degree reduction or periodic interpolation.
+    pub fn interpolate_with_parameterization(
+        points: &[Point3],
+        degree: usize,
+        parameterization: InterpolationParameterization,
+        cancel: &dyn Fn() -> bool,
+    ) -> R<Self> {
         let n = points.len();
         if n > 128
             || degree == 0
@@ -399,7 +422,12 @@ impl NurbsCurve {
             if d == 0. || !d.is_finite() {
                 return Err("隣り合う補間点が同じか無効です。".into());
             }
-            u[i] = u[i - 1] + d;
+            let step = match parameterization {
+                InterpolationParameterization::Uniform => 1.,
+                InterpolationParameterization::ChordLength => d,
+                InterpolationParameterization::Centripetal => d.sqrt(),
+            };
+            u[i] = u[i - 1] + step;
         }
         let len = u[n - 1];
         if !len.is_finite() {
@@ -407,6 +435,9 @@ impl NurbsCurve {
         }
         for v in &mut u {
             *v /= len;
+        }
+        if u.windows(2).any(|w| w[0] >= w[1]) {
+            return Err("補間パラメータを区別できません。".into());
         }
         let p = degree;
         let mut k = clamped_knots(n, p);
