@@ -1194,15 +1194,28 @@ impl GraphCanvas {
                 || middle_pan_active
                 || (keyboard_pan && ui.input(|i| i.pointer.primary_down())));
         if !cancel_node_gesture && !node_gesture_active && (middle_down || middle_pan_active) {
-            if self.middle_pan_pointer.is_none()
-                && middle_down
-                && (response.dragged_by(egui::PointerButton::Middle)
-                    || (!over_map && response.hovered()))
-            {
-                // Ignore pointer motion before pressing the middle button.
-                self.middle_pan_pointer = ui.input(|i| {
-                    i.pointer.press_origin().or_else(|| i.pointer.interact_pos())
+            if self.middle_pan_pointer.is_none() && middle_down {
+                // Start only on a fresh middle press in this canvas, even
+                // above a node card; never recapture a canceled held button.
+                let origin = ui.input(|i| {
+                    i.raw.events.iter().rev().find_map(|event| match event {
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Middle,
+                            pressed: true,
+                            ..
+                        } => Some(*pos),
+                        _ => None,
+                    })
                 });
+                if let Some(origin) = origin
+                    && rect.contains(origin)
+                    && !map_rect.is_some_and(|map| map.contains(origin))
+                    && (response.hovered()
+                        || ui.ctx().layer_id_at(origin) == Some(response.layer_id))
+                {
+                    self.middle_pan_pointer = Some(origin);
+                }
             }
             if let Some(previous) = self.middle_pan_pointer
                 && let Some((at, released)) = pointer_drag_sample(ui, egui::PointerButton::Middle)
@@ -4859,6 +4872,124 @@ mod premium_tests {
         assert_eq!(project.pan, [45., 10.]);
         assert_eq!(canvas.selected, BTreeSet::from([first]));
         assert!(canvas.middle_pan_pointer.is_none());
+    }
+
+    /// Headless CPU frame benchmark with real pointer events and tessellation.
+    /// cargo test --release --locked --bin NODES benchmark_canvas_selection_gestures -- --ignored --nocapture
+    #[test]
+    #[ignore = "manual release benchmark; no machine-dependent timing assertion"]
+    fn benchmark_canvas_selection_gestures() {
+        use std::{hint::black_box, time::Instant};
+
+        for (count, zoom) in [(1_000, 1.), (4_000, 0.3)] {
+            let mut graph = Graph::default();
+            for i in 0..count {
+                graph
+                    .add(
+                        NodeKind::Number,
+                        [60. + (i % 80) as f32 * 300., 120. + (i / 80) as f32 * 165.],
+                    )
+                    .unwrap();
+            }
+            assert!(graph.validate().is_ok());
+            for scenario in ["selected-drag", "marquee", "middle-pan"] {
+                let ctx = egui::Context::default();
+                let mut canvas = GraphCanvas {
+                    hide_minimap: true,
+                    ..Default::default()
+                };
+                let mut project = Project::new("canvas gesture benchmark", graph.clone());
+                project.pan = [0., 0.];
+                project.zoom = zoom;
+                if scenario == "selected-drag" {
+                    canvas
+                        .selected
+                        .extend(project.graph.nodes.iter().map(|node| node.id));
+                }
+                wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+                let rect = canvas.last_rect.unwrap();
+                let start = if scenario == "selected-drag" {
+                    to_screen([95., 133.], rect, project.pan, zoom)
+                } else {
+                    rect.min + egui::vec2(12., 10.)
+                };
+                let button = |pos, pressed| egui::Event::PointerButton {
+                    pos,
+                    button: if scenario == "middle-pan" {
+                        egui::PointerButton::Middle
+                    } else {
+                        egui::PointerButton::Primary
+                    },
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let offset = |frame| {
+                    if scenario == "marquee" {
+                        egui::vec2(500. + (frame % 2) as f32 * 40., 350.)
+                    } else {
+                        egui::vec2(18. + (frame % 2) as f32 * 12., 6.)
+                    }
+                };
+                wire_frame(
+                    &ctx,
+                    &mut canvas,
+                    &mut project,
+                    false,
+                    vec![egui::Event::PointerMoved(start)],
+                );
+                wire_frame(
+                    &ctx,
+                    &mut canvas,
+                    &mut project,
+                    false,
+                    vec![button(start, true)],
+                );
+                let mut elapsed = Vec::with_capacity(60);
+                for frame in 0..70 {
+                    let started = Instant::now();
+                    let output = wire_frame(
+                        &ctx,
+                        &mut canvas,
+                        &mut project,
+                        false,
+                        vec![egui::Event::PointerMoved(start + offset(frame))],
+                    );
+                    black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
+                    if frame >= 10 {
+                        elapsed.push(started.elapsed().as_secs_f64() * 1_000.);
+                    }
+                }
+                wire_frame(
+                    &ctx,
+                    &mut canvas,
+                    &mut project,
+                    false,
+                    vec![button(start + offset(69), false)],
+                );
+                match scenario {
+                    "selected-drag" => {
+                        assert_eq!(canvas.selected.len(), count);
+                        let pos = project.graph.nodes[count - 1].position;
+                        let before = graph.nodes[count - 1].position;
+                        let expected = offset(69) / zoom;
+                        let actual = egui::vec2(pos[0] - before[0], pos[1] - before[1]);
+                        assert!((actual - expected).length() < 0.05);
+                    }
+                    "marquee" => assert!(!canvas.selected.is_empty()),
+                    _ => assert_eq!(project.pan, [offset(69).x, offset(69).y]),
+                }
+                elapsed.sort_unstable_by(f64::total_cmp);
+                let percentile =
+                    |percent: usize| elapsed[(elapsed.len() * percent).div_ceil(100) - 1];
+                println!(
+                    "{scenario} nodes={count} zoom={zoom} frames={} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3}",
+                    elapsed.len(),
+                    percentile(50),
+                    percentile(95),
+                    percentile(99)
+                );
+            }
+        }
     }
 
     #[test]
