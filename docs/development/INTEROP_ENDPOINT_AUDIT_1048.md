@@ -108,3 +108,38 @@ these audited sources, not proof that no other prototype exists.
   (GH binary / GHX XML). No proprietary runtime introduced.
 
 Neither issue is closed by this partial integration.
+
+## Dec 8 follow-up: actual archives and parameter class IDs
+
+Refs #1048, #261. Main audited: `1daf5712ac431d53aad5bdc8fa8db1e64cde10f5`. The prior head
+`7612a5c1b667613cfa274be9ff30272c2f748235` failed only the observed formatting step
+([Check 47842449300](https://github.com/07egta/NODES/actions/runs/47842449300));
+check/Clippy/tests were skipped. Applied both reported formatting diffs.
+
+- [McNeel file format](https://www.rhino3d.com/kb/labs-grasshopper-fileformat/)
+  documents GHX as a nested dictionary archive, not a complete component schema.
+  [Component parameter server](https://developer.rhino3d.com/api/gh1/type/grasshopper.kernel.gh-componentparamserver/)
+  exposes ordered parameter lists and lookup by InstanceGuid; [IGH_Param](https://developer.rhino3d.com/api/grasshopper/html/T_Grasshopper_Kernel_IGH_Param.htm)
+  exposes source parameters. Modern archived InputId/OutputId identify parameter
+  classes, not individual wire endpoints. Preserve their explicit slot associations
+  separately, including unconnected ports; reject duplicate/invalid class slots.
+  Missing type metadata is not guessed, and a type GUID is not a source fallback.
+- External fixture included unchanged from
+  [Speckle GrasshopperAsyncComponent](https://github.com/specklesystems/GrasshopperAsyncComponent/blob/867e6d724f0ad519d3190f04e7a08206dcc92e45/SampleGhFile.ghx),
+  Apache-2.0, Git blob `1f66ade8c8bfdb258006eaf0abb4b012509ce46e`.
+  Upstream license copied alongside the fixture. Actual archived slider value 769,
+  target input index 0, third-party component and its output instance GUID are
+  independently asserted; this is **not** a real multi-output evaluation fixture.
+- McNeel's public [test_param_outparam_index.ghx](https://github.com/mcneel/rhinocodetests/blob/e86738465bf376b8230729d14448ab09f5aebecb/_temp/tests_rhinogh/test_param_outparam_index.ghx)
+  (blob `c345ce6e61b6525ce9541d26b15c75dc5fce8ab7`) contains a modern script output
+  at index 1 and a two-source Match Text input. The GUIDs, class ID and source
+  order were inspected from the original XML. No redistribution license was found;
+  the original is not copied. With an authorized local original, run:
+  `NODES_GHX_REAL_FIXTURE=/path/to/test_param_outparam_index.ghx cargo test --test ghx_reviewed_endpoints external_mcneel_nonprimary_and_fan_in -- --ignored --exact`.
+  This opt-in regression is not run in the ordinary CI. Scripts/plugins are never executed.
+- #857 retains ownership of general parser changes; #1117 owns native ordered
+  fan-in; #1119 owns native standard output mapping. Reviewed bindings remain
+  explicit and strict conversion remains conservative; full automatic GHX
+  conversion/evaluation is not claimed. GHX export, native save, and evaluator untouched.
+- No local Rust binaries or direct Git DNS. The new head requires CI;
+  tests and external fixture execution are not yet claimed successful.

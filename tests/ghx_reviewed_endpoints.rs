@@ -245,9 +245,14 @@ fn mixed_component_direct_target_is_archived_but_not_connected() {
     let base = PortProject::from_legacy(Project::new("Unchanged", graph)).unwrap();
     let before = base.encode().unwrap();
     assert!(
-        bind_reviewed_wires(changed.as_bytes(), &base, &BTreeMap::new(), &BTreeMap::new())
-            .unwrap_err()
-            .contains("ambiguous GHX target")
+        bind_reviewed_wires(
+            changed.as_bytes(),
+            &base,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap_err()
+        .contains("ambiguous GHX target")
     );
     assert_eq!(base.encode().unwrap(), before);
 }
@@ -313,8 +318,10 @@ fn ordered_plan_hands_off_both_source_orders_without_lowering() {
         assert_eq!(wires[2].to, add);
         assert_eq!(wires[2].input, "b");
     }
-    let fake_slider = include_str!("fixtures/ghx/ordered.ghx")
-        .replace("<item name=\"Value\">2</item>", "<item name=\"Unknown\">2</item>");
+    let fake_slider = include_str!("fixtures/ghx/ordered.ghx").replace(
+        "<item name=\"Value\">2</item>",
+        "<item name=\"Unknown\">2</item>",
+    );
     assert_ne!(fake_slider, include_str!("fixtures/ghx/ordered.ghx"));
     let archive = inspect_endpoints(fake_slider.as_bytes()).unwrap();
     assert_eq!(
@@ -332,4 +339,118 @@ fn ordered_plan_hands_off_both_source_orders_without_lowering() {
         .contains("unverified GHX source")
     );
     assert_eq!(project.encode().unwrap(), before);
+}
+
+#[test]
+fn modern_parameter_class_ids_are_not_wire_instance_ids() {
+    let archive = inspect_endpoints(SAMPLE.as_bytes()).unwrap();
+    for (i, port) in [(3, 0), (4, 1)] {
+        let wire = &archive.wires[i];
+        assert_eq!(wire.source_port_index, Some(port));
+        assert_eq!(wire.source_parameter_type_guid, Some(guid(201)));
+        assert_ne!(wire.source_guid, guid(201));
+        assert_eq!(archive.parameter_type_guids[&wire.source_guid], guid(201));
+    }
+    assert_eq!(archive.wires[0].source_parameter_type_guid, None);
+    let ordered = inspect_endpoints(include_bytes!("fixtures/ghx/ordered.ghx")).unwrap();
+    let number_type = "8ec86459-bf01-4409-baee-174d0d2b13d0";
+    for wire in &ordered.wires {
+        assert_eq!(
+            wire.target_parameter_type_guid.as_deref(),
+            Some(number_type)
+        );
+    }
+    assert_eq!(
+        ordered.parameter_type_guids["55555555-5555-5555-5555-555555555555"],
+        number_type
+    );
+
+    let changed = SAMPLE.replace(
+        &format!("name=\"Source\" index=\"0\">{}</item>", guid(22)),
+        &format!("name=\"Source\" index=\"0\">{}</item>", guid(201)),
+    );
+    assert_ne!(changed, SAMPLE);
+    let report = inspect_endpoints(changed.as_bytes()).unwrap();
+    assert_eq!(report.wires[4].source_evidence, SourceEvidence::Missing);
+    assert_eq!(report.wires[4].source_port_index, None);
+    assert_eq!(report.wires[4].source_parameter_type_guid, None);
+}
+
+#[test]
+fn malformed_modern_parameter_class_slots_are_not_guessed() {
+    for index in ["0", "2", "-1"] {
+        let changed = SAMPLE.replace(
+            "name=\"OutputId\" index=\"1\"",
+            &format!("name=\"OutputId\" index=\"{index}\""),
+        );
+        assert_ne!(changed, SAMPLE);
+        assert!(inspect_endpoints(changed.as_bytes()).is_err());
+    }
+    let without_ids = SAMPLE.replace("name=\"OutputId\"", "name=\"UnrecognizedTypeId\"");
+    let report = inspect_endpoints(without_ids.as_bytes()).unwrap();
+    assert!(report.parameter_type_guids.is_empty());
+    assert_eq!(report.wires[4].source_port_index, Some(1));
+    assert_eq!(report.wires[4].source_evidence, SourceEvidence::ArchivedPort);
+}
+
+#[test]
+fn external_speckle_archive_preserves_real_slider_and_unknown_component() {
+    let bytes = include_bytes!("fixtures/ghx/external/speckle-sample.ghx");
+    let archive = inspect_endpoints(bytes).unwrap();
+    assert_eq!(archive.inspection.source_xml.as_bytes(), bytes);
+    assert_eq!(archive.inspection.objects.len(), 3);
+    assert_eq!(archive.wires.len(), 1);
+    let wire = &archive.wires[0];
+    assert_eq!(wire.source_guid, "fadc4348-0eb2-42b5-b744-04478b2a90ae");
+    assert_eq!(wire.source_evidence, SourceEvidence::StandaloneSlider);
+    assert_eq!(wire.source_port_index, None);
+    assert_eq!(wire.target_port_guid, "d89ad114-fb4c-4bbc-9a0c-d0a430acdbe9");
+    assert_eq!(wire.target_port_index, Some(0));
+    assert_eq!(wire.source_order, 0);
+    let unknown = &archive.inspection.objects[2];
+    assert_eq!(unknown.component_guid, "df2b93e2-052d-4be4-bc62-90dc1f169bf6");
+    assert!(unknown.candidate_node.is_none());
+    assert_eq!(
+        unknown.outputs[0].instance_guid,
+        "95cec75f-9dc0-49c5-a502-c2445299cb1b"
+    );
+    assert_eq!(archive.inspection.objects[1].slider_value, Some(769.0));
+    assert!(nodes::ghx::convert(bytes).is_err());
+}
+
+// The upstream McNeel repository does not declare a redistribution license.
+// Supply the original authorized archive locally; it is not vendored or executed.
+#[test]
+#[ignore = "requires authorized original McNeel GHX fixture"]
+fn external_mcneel_nonprimary_and_fan_in() {
+    let path = std::env::var_os("NODES_GHX_REAL_FIXTURE").expect("set NODES_GHX_REAL_FIXTURE");
+    let bytes = std::fs::read(path).unwrap();
+    let archive = inspect_endpoints(&bytes).unwrap();
+    assert_eq!(archive.inspection.source_xml.as_bytes(), bytes.as_slice());
+    let wire = archive
+        .wires
+        .iter()
+        .find(|wire| wire.target_port_guid == "ba06889b-4d39-41df-8934-40749aa35b74")
+        .unwrap();
+    assert_eq!(wire.source_guid, "87f088b8-9fab-44f9-8a55-3d834be81963");
+    assert_eq!(wire.source_port_index, Some(1));
+    assert_eq!(wire.source_evidence, SourceEvidence::ArchivedPort);
+    assert_eq!(
+        wire.source_parameter_type_guid.as_deref(),
+        Some("08908df5-fa14-4982-9ab2-1aa0927566aa")
+    );
+    let fan_in: Vec<_> = archive
+        .wires
+        .iter()
+        .filter(|wire| wire.target_port_guid == "3fbc2de0-5e73-4c06-86b4-5bb684400add")
+        .map(|wire| (wire.source_order, wire.source_guid.as_str()))
+        .collect();
+    assert_eq!(
+        fan_in,
+        [
+            (0, "29b901b1-2f21-4be4-81c5-4e8e80e219e3"),
+            (1, "ba06889b-4d39-41df-8934-40749aa35b74"),
+        ]
+    );
+    assert!(nodes::ghx::convert(&bytes).is_err());
 }

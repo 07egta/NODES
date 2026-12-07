@@ -20,10 +20,13 @@ pub struct EndpointWire {
     pub source_guid: String,
     pub source_object_guid: Option<String>,
     pub source_port_index: Option<usize>,
+    /// Parameter class ID from ParameterData; never a wire endpoint ID.
+    pub source_parameter_type_guid: Option<String>,
     pub source_evidence: SourceEvidence,
     pub target_object_guid: String,
     pub target_port_guid: String,
     pub target_port_index: Option<usize>,
+    pub target_parameter_type_guid: Option<String>,
     /// Direct sources on an indexed component are ambiguous, not standalone parameters.
     pub target_is_unambiguous: bool,
     pub source_order: usize,
@@ -34,6 +37,9 @@ pub struct EndpointWire {
 #[derive(Debug, Serialize)]
 pub struct EndpointArchive {
     pub inspection: Report,
+    /// Modern parameter class IDs keyed by actual port instance GUID, including
+    /// unconnected ports. Multiple instances may have the same class ID.
+    pub parameter_type_guids: BTreeMap<String, String>,
     pub wires: Vec<EndpointWire>,
 }
 
@@ -44,10 +50,41 @@ fn has_component_layout(object: &super::Object) -> Result<bool, String> {
     }))
 }
 
+/// Keep modern InputId/OutputId class IDs separate from InstanceGuid.
+fn parameter_type_guids(inspection: &Report) -> Result<BTreeMap<String, String>, String> {
+    let mut types = BTreeMap::new();
+    for object in &inspection.objects {
+        let Some(container) = object.details.chunk("Container")? else {
+            continue;
+        };
+        let Some(data) = container.chunk("ParameterData")? else {
+            continue;
+        };
+        for (field, ports) in [("InputId", &object.inputs), ("OutputId", &object.outputs)] {
+            for item in data.items().filter(|item| item.name() == field) {
+                let index = item.index()?;
+                let port = ports
+                    .get(index)
+                    .filter(|port| port.index == Some(index))
+                    .ok_or_else(|| format!("{field} refers to a missing GHX port"))?;
+                if !item.children.is_empty() {
+                    return Err(format!("invalid GHX {field}"));
+                }
+                let type_guid = super::guid(&item.text)?;
+                if types.insert(port.instance_guid.clone(), type_guid).is_some() {
+                    return Err(format!("duplicate GHX {field} index"));
+                }
+            }
+        }
+    }
+    Ok(types)
+}
+
 /// Read-only endpoint inventory. A fabricated or unverified implicit output
 /// in the older inspector is not evidence for a native connection.
 pub fn inspect_endpoints(bytes: &[u8]) -> Result<EndpointArchive, String> {
     let inspection = inspect(bytes)?;
+    let parameter_type_guids = parameter_type_guids(&inspection)?;
     let mut wires = Vec::with_capacity(inspection.connections.len());
     for connection in &inspection.connections {
         let target = inspection
@@ -89,15 +126,21 @@ pub fn inspect_endpoints(bytes: &[u8]) -> Result<EndpointArchive, String> {
             source_guid: connection.source_guid.clone(),
             source_object_guid: source.map(|o| o.instance_guid.clone()),
             source_port_index: connection.source_port,
+            source_parameter_type_guid: parameter_type_guids.get(&connection.source_guid).cloned(),
             source_evidence: evidence,
             target_object_guid: target.instance_guid.clone(),
             target_port_guid: input.instance_guid.clone(),
             target_port_index: input.index,
+            target_parameter_type_guid: parameter_type_guids.get(&input.instance_guid).cloned(),
             target_is_unambiguous,
             source_order: connection.source_order,
         });
     }
-    Ok(EndpointArchive { inspection, wires })
+    Ok(EndpointArchive {
+        inspection,
+        parameter_type_guids,
+        wires,
+    })
 }
 
 #[derive(Clone, Debug)]
