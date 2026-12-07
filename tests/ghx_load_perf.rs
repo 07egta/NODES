@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use xml::reader::EventReader;
 
 const UNKNOWN: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const SLIDER: &str = "57da07bd-ecab-415d-9d86-af36d7073abc";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shape {
@@ -15,6 +16,7 @@ enum Shape {
     Strings,
     Ports,
     Duplicate,
+    Sliders,
 }
 
 #[derive(Clone, Copy)]
@@ -61,6 +63,11 @@ const CASES: &[Case] = &[
         shape: Shape::Ports,
     },
     Case {
+        label: "sliders-1000",
+        count: 1_000,
+        shape: Shape::Sliders,
+    },
+    Case {
         label: "duplicate-10000",
         count: 10_000,
         shape: Shape::Duplicate,
@@ -86,12 +93,12 @@ fn archive(case: Case) -> Vec<u8> {
 
     for i in 0..case.count {
         write!(out, r#"<chunk name="Object" index="{i}"><items>"#).unwrap();
-        item(&mut out, "GUID", UNKNOWN);
-        let name = if case.shape == Shape::Ports {
-            "Synthetic component"
-        } else {
-            "Group"
+        let (component, name) = match case.shape {
+            Shape::Ports => (UNKNOWN, "Synthetic component"),
+            Shape::Sliders => (SLIDER, "Number Slider"),
+            _ => (UNKNOWN, "Group"),
         };
+        item(&mut out, "GUID", component);
         item(&mut out, "Name", name);
         out.push_str(r#"</items><chunks><chunk name="Container"><items>"#);
         let object = if case.shape == Shape::Duplicate && i == case.count - 1 {
@@ -117,19 +124,28 @@ fn archive(case: Case) -> Vec<u8> {
                 // Physical XML order differs from archived source order.
                 for index in [1, 0] {
                     let source = guid(i - 1, 3 - index);
-                    write!(out, r#"<item name="Source" index="{index}">{source}</item>"#)
-                        .unwrap();
+                    write!(out, r#"<item name="Source" index="{index}">"#).unwrap();
+                    out.push_str(&source);
+                    out.push_str("</item>");
                 }
                 out.push_str("</items></chunk>");
             }
             for index in [1, 0] {
-                write!(out, r#"<chunk name="OutputParam" index="{index}"><items>"#)
-                    .unwrap();
+                write!(out, r#"<chunk name="OutputParam" index="{index}">"#).unwrap();
+                out.push_str("<items>");
                 item(&mut out, "InstanceGuid", &guid(i, index + 2));
                 item(&mut out, "SourceCount", "0");
                 out.push_str("</items></chunk>");
             }
             out.push_str("</chunks></chunk></chunks>");
+        } else if case.shape == Shape::Sliders {
+            out.push_str(r#"<chunks><chunk name="Attributes"><items>"#);
+            out.push_str(r#"<item name="Pivot"><X>50</X><Y>100</Y></item>"#);
+            out.push_str(r#"</items></chunk><chunk name="Slider"><items>"#);
+            item(&mut out, "Min", "0");
+            item(&mut out, "Max", "10");
+            item(&mut out, "Value", "7");
+            out.push_str("</items></chunk></chunks>");
         }
         out.push_str("</chunk></chunks></chunk>");
     }
@@ -153,14 +169,19 @@ fn verify(case: Case, bytes: &[u8], result: Result<ghx::Report, String>) {
     assert!(report.source_xml.as_bytes() == bytes, "exact source changed");
     assert_eq!(report.summary.objects, case.count);
     assert_eq!(report.objects.len(), case.count);
-    assert_eq!(report.summary.unmapped_objects, case.count);
+    let unmapped = if case.shape == Shape::Sliders {
+        0
+    } else {
+        case.count
+    };
+    assert_eq!(report.summary.unmapped_objects, unmapped);
     assert_eq!(report.summary.unresolved_connections, 0);
     let expected_nickname = "日本語 & ".repeat(128);
     for (i, object) in report.objects.iter().enumerate() {
         assert_eq!(object.index, i);
         assert_eq!(object.instance_guid, guid(i, 0));
         if case.shape == Shape::Strings {
-            assert_eq!(object.nickname, expected_nickname);
+            assert_eq!(object.nickname, expected_nickname.trim());
         }
         if case.shape == Shape::Ports {
             assert_eq!(object.inputs.len(), if i == 0 { 0 } else { 1 });
@@ -169,6 +190,12 @@ fn verify(case: Case, bytes: &[u8], result: Result<ghx::Report, String>) {
                 assert_eq!(port.index, Some(index));
                 assert_eq!(port.instance_guid, guid(i, index + 2));
             }
+        } else if case.shape == Shape::Sliders {
+            assert!(object.inputs.is_empty());
+            assert_eq!(object.outputs.len(), 1);
+            assert_eq!(object.outputs[0].index, None);
+            assert_eq!(object.outputs[0].instance_guid, guid(i, 0));
+            assert_eq!(object.slider_value, Some(7.0));
         } else {
             assert!(object.inputs.is_empty());
             assert!(object.outputs.is_empty());
@@ -200,6 +227,10 @@ fn generated_ghx_archives_preserve_inspection_contract() {
     for &case in CASES {
         let bytes = archive(case);
         verify(case, &bytes, ghx::inspect(&bytes));
+        if case.shape == Shape::Sliders {
+            let project = ghx::convert(&bytes).expect("scalar slider conversion");
+            assert_eq!(project.graph.nodes.len(), case.count);
+        }
     }
 }
 
@@ -220,7 +251,10 @@ fn millis(duration: Duration) -> f64 {
 fn benchmark_ghx_load() {
     let selected = std::env::var("NODES_GHX_PERF_CASE").ok();
     let mut ran = false;
-    println!("case,objects,xml_bytes,inspect_min_ms,inspect_p50_ms,inspect_max_ms,xml_events_p50_ms");
+    println!(concat!(
+        "case,objects,xml_bytes,inspect_min_ms,inspect_p50_ms,",
+        "inspect_max_ms,xml_events_p50_ms,convert_p50_ms"
+    ));
     for &case in CASES {
         if selected.as_deref().is_some_and(|name| name != case.label) {
             continue;
@@ -232,6 +266,7 @@ fn benchmark_ghx_load() {
 
         let mut inspect = Vec::with_capacity(7);
         let mut xml = Vec::with_capacity(7);
+        let mut convert = Vec::with_capacity(7);
         for _ in 0..7 {
             let start = Instant::now();
             let report = ghx::inspect(black_box(bytes.as_slice()));
@@ -241,11 +276,25 @@ fn benchmark_ghx_load() {
             let start = Instant::now();
             xml_events_only(&bytes);
             xml.push(start.elapsed());
+
+            if case.shape == Shape::Sliders {
+                let start = Instant::now();
+                let project = ghx::convert(black_box(bytes.as_slice()));
+                convert.push(start.elapsed());
+                assert_eq!(
+                    project.expect("scalar conversion").graph.nodes.len(),
+                    case.count
+                );
+            }
         }
         inspect.sort_unstable();
         xml.sort_unstable();
+        convert.sort_unstable();
+        let convert_ms = convert
+            .get(3)
+            .map_or_else(|| "NA".to_owned(), |&time| format!("{:.3}", millis(time)));
         println!(
-            "{},{},{},{:.3},{:.3},{:.3},{:.3}",
+            "{},{},{},{:.3},{:.3},{:.3},{:.3},{}",
             case.label,
             case.count,
             bytes.len(),
@@ -253,6 +302,7 @@ fn benchmark_ghx_load() {
             millis(inspect[3]),
             millis(inspect[6]),
             millis(xml[3]),
+            convert_ms,
         );
     }
     assert!(ran, "unknown NODES_GHX_PERF_CASE");
