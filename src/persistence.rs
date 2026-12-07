@@ -41,7 +41,10 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<NodeId>,
     /// Independent document-local CAD objects, separate from graph preview.
-    #[serde(default, skip_serializing_if = "crate::cad_scene::CadScene::is_pristine")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::cad_scene::CadScene::is_pristine"
+    )]
     pub cad_scene: crate::cad_scene::CadScene,
 }
 

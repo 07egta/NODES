@@ -4582,6 +4582,22 @@ impl eframe::App for NodesApp {
         if save_shortcut.is_some() {
             crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph);
         }
+        // The ordinary canvas edits Graph directly. Validate potential CAD
+        // refresh dependencies before recording or evaluating the graph edit.
+        if !self.suppress_history
+            && !self.project.cad_scene.references().is_empty()
+            && self.project.graph != self.edits.previous.graph
+            && let Err(error) = self.project.cad_scene.validate_cycles(&self.project.graph)
+        {
+            self.project.graph = self.edits.previous.graph.clone();
+            self.project.controls = self.edits.previous.controls.clone();
+            self.project.cad_scene = self.edits.previous.cad_scene.clone();
+            self.canvas
+                .selected
+                .retain(|id| self.project.graph.node(*id).is_some());
+            self.canvas.connecting = None;
+            self.notify(error, true);
+        }
         let (edited, recalculate) = self.edits.finish(
             &self.project,
             ctx.input(|i| i.pointer.any_down()),

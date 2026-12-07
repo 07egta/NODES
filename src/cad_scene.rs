@@ -56,9 +56,10 @@ impl CadMetadata {
             || self.layer.is_empty()
             || !text_ok(&self.layer, 512)
             || self.attributes.len() > 128
-            || self.attributes.iter().any(|(k, v)| {
-                k.is_empty() || !text_ok(k, 256) || !text_ok(v, 4096)
-            })
+            || self
+                .attributes
+                .iter()
+                .any(|(k, v)| k.is_empty() || !text_ok(k, 256) || !text_ok(v, 4096))
         {
             return Err("CAD オブジェクトの属性が無効です。".into());
         }
@@ -149,22 +150,10 @@ pub struct CadReference {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CadDiagnostic {
-    MissingSource {
-        object: ObjectId,
-        node: NodeId,
-    },
-    MissingReferenceNode {
-        object: ObjectId,
-        node: NodeId,
-    },
-    ChangedReferenceNode {
-        object: ObjectId,
-        node: NodeId,
-    },
-    StaleReference {
-        object: ObjectId,
-        node: NodeId,
-    },
+    MissingSource { object: ObjectId, node: NodeId },
+    MissingReferenceNode { object: ObjectId, node: NodeId },
+    ChangedReferenceNode { object: ObjectId, node: NodeId },
+    StaleReference { object: ObjectId, node: NodeId },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -234,11 +223,7 @@ impl CadScene {
         diagnostics
     }
 
-    pub(crate) fn validate(
-        &self,
-        graph: &Graph,
-        cancel: &dyn Fn() -> bool,
-    ) -> Result<(), String> {
+    pub(crate) fn validate(&self, graph: &Graph, cancel: &dyn Fn() -> bool) -> Result<(), String> {
         if self.is_pristine() {
             return Ok(());
         }
@@ -285,12 +270,11 @@ impl CadScene {
     /// Add the potential explicit refresh dependencies to ordinary live
     /// graph wires (including wireless parameters). Frozen detached values
     /// do not contribute an edge. Missing nodes are diagnostics, not data loss.
-    pub(crate) fn validate_cycles(&self, graph: &Graph) -> Result<(), String> {
+    pub fn validate_cycles(&self, graph: &Graph) -> Result<(), String> {
         if self.references.is_empty() {
             return Ok(());
         }
-        let mut indegree: BTreeMap<_, usize> =
-            graph.nodes.iter().map(|n| (n.id, 0)).collect();
+        let mut indegree: BTreeMap<_, usize> = graph.nodes.iter().map(|n| (n.id, 0)).collect();
         let mut edges: Vec<_> = graph
             .nodes
             .iter()
@@ -303,9 +287,7 @@ impl CadScene {
         );
         for reference in &self.references {
             if is_reference_node(graph, reference.node)
-                && let Some(source) = self
-                    .get(reference.object)
-                    .and_then(CadObject::source)
+                && let Some(source) = self.get(reference.object).and_then(CadObject::source)
                 && indegree.contains_key(&source.node)
             {
                 edges.push((source.node, reference.node));
@@ -337,7 +319,9 @@ impl CadScene {
             }
         }
         if visited != indegree.len() {
-            return Err("CAD オブジェクトとノードの参照が循環します。リンクを解除してください。".into());
+            return Err(
+                "CAD オブジェクトとノードの参照が循環します。リンクを解除してください。".into(),
+            );
         }
         Ok(())
     }
@@ -367,7 +351,10 @@ fn compatible_geometry(old: &Value, new: &Value) -> Result<(), String> {
     if old.kind() != new.kind()
         || matches!((old, new), (Value::Curve(a), Value::Curve(b)) if a.geometry.is_some() && b.geometry.is_none())
     {
-        return Err("形状の種類または精度が変わる置換はできません。別のオブジェクトを作成してください。".into());
+        return Err(
+            "形状の種類または精度が変わる置換はできません。別のオブジェクトを作成してください。"
+                .into(),
+        );
     }
     Ok(())
 }
@@ -402,14 +389,15 @@ fn encode_geometry(
 }
 
 fn validate_transform(m: Transform) -> Result<(), String> {
-    if m.iter().flatten().any(|x| !x.is_finite() || x.abs() > 1.0e9)
+    if m.iter()
+        .flatten()
+        .any(|x| !x.is_finite() || x.abs() > 1.0e9)
         || m[3] != [0., 0., 0., 1.]
     {
         return Err("CAD 変換行列が無効です。".into());
     }
     let [a, b, c, _] = m;
-    let det = a[0] * (b[1] * c[2] - b[2] * c[1])
-        - a[1] * (b[0] * c[2] - b[2] * c[0])
+    let det = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
         + a[2] * (b[0] * c[1] - b[1] * c[0]);
     // Refuse singular/mirrored transformations here; a mirror command needs
     // orientation-aware topology handling (not part of this scene contract).
@@ -429,9 +417,8 @@ fn transform_value(
     if m == IDENTITY_TRANSFORM {
         return Ok(value.clone());
     }
-    let vector = |p: [f64; 3]| {
-        std::array::from_fn(|i| m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2])
-    };
+    let vector =
+        |p: [f64; 3]| std::array::from_fn(|i| m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2]);
     let point = |p: [f64; 3]| {
         let v: [f64; 3] = vector(p);
         std::array::from_fn(|i| v[i] + m[i][3])
@@ -467,15 +454,16 @@ fn transform_value(
                     weights,
                 },
                 _ => {
-                    return Err("この解析曲面の厳密な変換は未対応です。形状は変更されません。".into());
+                    return Err(
+                        "この解析曲面の厳密な変換は未対応です。形状は変更されません。".into(),
+                    );
                 }
             };
             let surface = Surface::from_exact_form(form)?;
             Value::Surface(Arc::new(SurfaceValue::new(surface, cancel)?))
         }
         Value::Brep(b) => {
-            let mut copies =
-                crate::kernel_ops::transformed_copies(b, &[m], "CAD 変換", cancel)?;
+            let mut copies = crate::kernel_ops::transformed_copies(b, &[m], "CAD 変換", cancel)?;
             let body = copies.pop().ok_or("CAD B-rep の変換結果がありません。")?;
             Value::Brep(Arc::new(body))
         }
@@ -623,11 +611,7 @@ impl Project {
         commit(self, candidate, cancel)
     }
 
-    pub fn cad_set_metadata(
-        &mut self,
-        id: ObjectId,
-        metadata: CadMetadata,
-    ) -> Result<(), String> {
+    pub fn cad_set_metadata(&mut self, id: ObjectId, metadata: CadMetadata) -> Result<(), String> {
         metadata.validate()?;
         let mut candidate = self.clone();
         candidate.cad_scene.get_mut(id)?.metadata = metadata;
@@ -669,7 +653,10 @@ impl Project {
         if self.cad_scene.references.len() >= MAX_CAD_REFERENCES {
             return Err("CAD 参照数が上限です。".into());
         }
-        let object = self.cad_scene.get(id).ok_or("CAD オブジェクトがありません。")?;
+        let object = self
+            .cad_scene
+            .get(id)
+            .ok_or("CAD オブジェクトがありません。")?;
         let world = object.world_value(cancel)?;
         let revision = object.revision;
         let mut candidate = self.clone();
@@ -737,7 +724,12 @@ impl Project {
     /// No implicit cascading deletion of references or source nodes.
     pub fn cad_remove(&mut self, id: ObjectId) -> Result<(), String> {
         let mut candidate = self.clone();
-        if candidate.cad_scene.references.iter().any(|r| r.object == id) {
+        if candidate
+            .cad_scene
+            .references
+            .iter()
+            .any(|r| r.object == id)
+        {
             return Err("CAD オブジェクトは参照中です。先にリンクを解除してください。".into());
         }
         let before = candidate.cad_scene.objects.len();
@@ -750,12 +742,7 @@ impl Project {
 
     /// Use this entry point for graph wiring when a CAD scene is present.
     /// It validates the potential explicit-refresh dependencies atomically.
-    pub fn cad_connect(
-        &mut self,
-        from: NodeId,
-        to: NodeId,
-        input: &str,
-    ) -> Result<(), String> {
+    pub fn cad_connect(&mut self, from: NodeId, to: NodeId, input: &str) -> Result<(), String> {
         let mut candidate = self.clone();
         candidate.graph.connect(from, to, input)?;
         commit(self, candidate, &|| false)
