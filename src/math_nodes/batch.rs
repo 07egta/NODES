@@ -305,8 +305,19 @@ mod tests {
 
     #[test]
     fn binary_edges_and_tails() {
-        let special = [0., -0., f64::from_bits(1), -f64::MIN_POSITIVE,
-            f64::MAX, -f64::MAX, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 3., -7.];
+        let special = [
+            0.,
+            -0.,
+            f64::from_bits(1),
+            -f64::MIN_POSITIVE,
+            f64::MAX,
+            -f64::MAX,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            3.,
+            -7.,
+        ];
         for n in [0, 1, 63, 64, 65, 255, 256, 257, 1027] {
             let a: Vec<_> = (0..n).map(|i| special[i % special.len()]).collect();
             let b: Vec<_> = (0..n).map(|i| special[(i / special.len()) % special.len()]).collect();
@@ -376,6 +387,46 @@ mod tests {
         assert!(try_dense(K::Add, &[&bad, &b], a.len(), &|| false).is_none());
         let z = vec![Value::Point([0.; 3]); 257];
         assert!(try_dense(K::Unitize, &[&z], z.len(), &|| false).is_none());
+    }
+
+    #[test]
+    #[ignore = "release Remap benchmark"]
+    fn benchmark_remap_kernel() {
+        use std::{hint::black_box, time::Instant};
+        for n in [100_000, 1_000_000, 10_000_000] {
+            let a: Vec<_> = (0..n).map(|i| i as f64 * 0.001 - 7.).collect();
+            let mut x = a.clone();
+            for clamp in [false, true] {
+                let source = [-5000., 5000.];
+                let target = [-1., 1.];
+                let mut before = [0.; 5];
+                let mut after = [0.; 5];
+                for trial in 0..5 {
+                    x.copy_from_slice(&a);
+                    let t = Instant::now();
+                    for v in black_box(x.as_mut_slice()) {
+                        *v = remap_one(*v, source, target, clamp);
+                    }
+                    before[trial] = t.elapsed().as_secs_f64();
+                    black_box(&x);
+                    x.copy_from_slice(&a);
+                    let t = Instant::now();
+                    remap(black_box(x.as_mut_slice()), source, target, clamp, &|| false).unwrap();
+                    after[trial] = t.elapsed().as_secs_f64();
+                    for (got, &v) in x.iter().zip(&a) {
+                        assert_same(*got, remap_one(v, source, target, clamp));
+                    }
+                }
+                before.sort_by(f64::total_cmp);
+                after.sort_by(f64::total_cmp);
+                println!(
+                    "Remap n={n} clamp={clamp}: scalar={:.3} ms batch={:.3} ms ratio={:.3}x (bit-exact)",
+                    before[2] * 1000.,
+                    after[2] * 1000.,
+                    before[2] / after[2]
+                );
+            }
+        }
     }
 
     // Run explicitly in release mode; no wall-clock threshold in CI.
