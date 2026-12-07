@@ -1058,6 +1058,7 @@ pub enum NodeKind {
     ScientificLocalDeform,
     ScientificAssemblyBlocks,
     ScientificTapeJacobian,
+    ScientificImageResample,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1935,6 +1936,7 @@ impl NodeKind {
             Self::ScientificLocalDeform,
             Self::ScientificAssemblyBlocks,
             Self::ScientificTapeJacobian,
+            Self::ScientificImageResample,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {

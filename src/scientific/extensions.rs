@@ -43,7 +43,7 @@ pub(super) fn input_is_list(kind: K, index: usize) -> bool {
         K::ScientificTruss2d | K::ScientificRobotTrajectory => index < 4,
         K::ScientificRobot2rClearance => matches!(index, 2 | 3),
         K::ScientificHeat1d | K::ScientificImageLuminance | K::ScientificImageContours
-        | K::ScientificImageHeightMesh => index == 0,
+        | K::ScientificImageHeightMesh | K::ScientificImageResample => index == 0,
         _ => false,
     }
 }
@@ -102,6 +102,7 @@ mod tests {
             K::ScientificImageLuminance,
             K::ScientificImageContours,
             K::ScientificImageHeightMesh,
+            K::ScientificImageResample,
             K::ScientificAssemblyConnections,
             K::ScientificAssemblyBlocks,
             K::ScientificCirclePacking,

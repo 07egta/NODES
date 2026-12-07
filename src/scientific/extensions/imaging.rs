@@ -19,6 +19,20 @@ pub(super) fn spec(kind:K)->Option<&'static NodeSpec>{
              i("height","高さ",32.,1.,128.),n("threshold","しきい値",0.5,0.,1.,0.01),
              n("spacing","画素幅 (モデル単位)",1.,0.001,1e6,0.1)]
         ),
+        K::ScientificImageResample => ext_spec!(
+            "画像・双線形リサンプリング",
+            "数値",
+            "0〜1の行優先標本を画素中心対応・境界クランプで双線形補間。色空間変換は別ノード。縮小時のアンチエイリアスなし。",
+            "image bilinear resample raster 画像 リサンプリング",
+            Number,
+            [
+                g("pixels", "標本 (0〜1)", DataType::Number),
+                i("width", "元の幅", 32., 1., 128.),
+                i("height", "元の高さ", 32., 1., 128.),
+                i("out_width", "出力幅", 16., 1., 128.),
+                i("out_height", "出力高さ", 16., 1., 128.)
+            ]
+        ),
         K::ScientificImageHeightMesh=>ext_spec!(
             "画像高さ場・閉じたメッシュ", "メッシュ", "0〜1の行優先標本を高さへ変換。一定底厚の閉じたメッシュ。画像から実物の奥行きを推定しない。",
             "image height field relief mesh stl 画像 高さ場 レリーフ", Mesh,
@@ -47,6 +61,48 @@ fn luminance(rgb:&[f64],stop:&dyn Fn()->bool)->Result<Vec<f64>,String>{
         cancelled(stop)?;
         finite(0.2126*linear(p[0])+0.7152*linear(p[1])+0.0722*linear(p[2]))
     }).collect()
+}
+
+// Pixel-center mapping with clamped boundaries; a singleton output samples
+// the source center. Interpolate the provided numeric channel, not encoded RGB.
+fn resample(
+    pixels: &[f64],
+    width: usize,
+    height: usize,
+    out_width: usize,
+    out_height: usize,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<f64>, String> {
+    valid_pixels(pixels, width, height)?;
+    if !(1..=128).contains(&out_width)
+        || !(1..=128).contains(&out_height)
+        || out_width * out_height > 4096
+    {
+        return Err("リサンプリング出力は4096画素までです。".into());
+    }
+    let source = |index: usize, input: usize, output: usize| {
+        ((index as f64 + 0.5) * input as f64 / output as f64 - 0.5)
+            .clamp(0., (input - 1) as f64)
+    };
+    let lerp = |a: f64, b: f64, t: f64| (1. - t) * a + t * b;
+    let mut result = Vec::with_capacity(out_width * out_height);
+    for y in 0..out_height {
+        cancelled(stop)?;
+        let sy = source(y, height, out_height);
+        let y0 = sy.floor() as usize;
+        let y1 = (y0 + 1).min(height - 1);
+        for x in 0..out_width {
+            let sx = source(x, width, out_width);
+            let x0 = sx.floor() as usize;
+            let x1 = (x0 + 1).min(width - 1);
+            let tx = sx - x0 as f64;
+            let ty = sy - y0 as f64;
+            let low = lerp(pixels[y0 * width + x0], pixels[y0 * width + x1], tx);
+            let high = lerp(pixels[y1 * width + x0], pixels[y1 * width + x1], tx);
+            result.push(finite(lerp(low, high, ty))?.clamp(0., 1.));
+        }
+    }
+    Ok(result)
 }
 
 type PixelCorner=(usize,usize);
@@ -141,6 +197,14 @@ pub(super) fn run(kind:K,lists:&[&[Value]],stop:&dyn Fn()->bool)->Result<Vec<Val
     let p=list(lists,0,if kind==K::ScientificImageLuminance{12288}else{4096})?;
     match kind{
         K::ScientificImageLuminance=>output(luminance(&p,stop)?),
+        K::ScientificImageResample => output(resample(
+            &p,
+            setting(lists, 1, 128)?,
+            setting(lists, 2, 128)?,
+            setting(lists, 3, 128)?,
+            setting(lists, 4, 128)?,
+            stop,
+        )?),
         K::ScientificImageContours=>contours(&p,setting(lists,1,128)?,setting(lists,2,128)?,scalar(lists,3)?,scalar(lists,4)?,stop),
         K::ScientificImageHeightMesh=>as_mesh(height_mesh(&p,setting(lists,1,128)?,setting(lists,2,128)?,scalar(lists,3)?,scalar(lists,4)?,scalar(lists,5)?,stop)?,stop),
         _=>Err("未知の画像ノードです。".into()),
@@ -166,6 +230,30 @@ mod tests{
         assert!((y[0]-0.2126).abs()<1e-12);
         assert!((y[1]-0.21404114048223255).abs()<1e-12);
     }
+    #[test]
+    fn resampling_uses_pixel_centers_and_clamps_edges() {
+        let source = [0., 1., 1., 0.];
+        assert_eq!(
+            resample(&source, 2, 2, 3, 3, &|| false).unwrap(),
+            vec![0., 0.5, 1., 0.5, 0.5, 0.5, 1., 0.5, 0.]
+        );
+        assert_eq!(
+            resample(&source, 2, 2, 1, 1, &|| false).unwrap(),
+            vec![0.5]
+        );
+        assert_eq!(
+            resample(&source, 2, 2, 2, 2, &|| false).unwrap(),
+            source.to_vec()
+        );
+        assert_eq!(
+            resample(&[0.25], 1, 1, 3, 2, &|| false).unwrap(),
+            vec![0.25; 6]
+        );
+        assert!(resample(&source, 2, 3, 3, 3, &|| false).is_err());
+        assert!(resample(&source, 2, 2, 65, 65, &|| false).is_err());
+        assert!(resample(&source, 2, 2, 3, 3, &|| true).is_err());
+    }
+
     #[test]
     fn heightfield_is_closed_and_correct(){
         let m=height_mesh(&[0.,1.,0.,1.],2,2,2.,3.,1.,&||false).unwrap();
