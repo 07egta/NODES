@@ -104,9 +104,63 @@ mod tests {
         let multi = Tree {
             branches: BTreeMap::from([(vec![0], vec![Value::Number(0.), Value::Number(1.)])]),
         };
-        for tree in [multi, Tree::default(), Tree::single(Value::Number(2.))] {
+        let split = Tree {
+            branches: BTreeMap::from([
+                (vec![0], vec![Value::Number(0.)]),
+                (vec![1], vec![Value::Number(1.)]),
+            ]),
+        };
+        for tree in [
+            multi,
+            split,
+            Tree::default(),
+            Tree::single(Value::Number(2.)),
+            Tree::single(Value::Number(f64::NAN)),
+            Tree::single(Value::Number(f64::INFINITY)),
+            Tree::single(Value::Point([0.; 3])),
+        ] {
             let outputs = BTreeMap::from([(gate, Ok(tree))]);
             assert!(resolve(node, &outputs, None, &|| false).is_err());
         }
+    }
+
+    #[test]
+    fn reopen_releases_latest_tree_without_mutating_previous_hold() {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::DataDam, [0., 0.]).unwrap();
+        let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let gate = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        graph.connect(source, id, "data").unwrap();
+        graph.connect(gate, id, "pass").unwrap();
+        let node = graph.node(id).unwrap();
+        let held = Tree::single(Value::Number(7.));
+        let latest = Tree {
+            branches: BTreeMap::from([
+                (vec![4, 2], vec![Value::Number(12.)]),
+                (vec![9], Vec::new()),
+            ]),
+        };
+        let mut outputs = BTreeMap::from([
+            (source, Ok(latest.clone())),
+            (gate, Ok(Tree::single(Value::Number(0.)))),
+        ]);
+        assert_eq!(
+            resolve(node, &outputs, Some(&held), &|| false).unwrap(),
+            (held.clone(), false)
+        );
+        outputs.insert(gate, Ok(Tree::single(Value::Number(1.))));
+        assert!(resolve(node, &outputs, Some(&held), &|| true).is_err());
+        assert_eq!(
+            resolve(node, &outputs, Some(&held), &|| false).unwrap(),
+            (latest.clone(), true)
+        );
+        outputs.insert(gate, Err("bad gate".into()));
+        assert!(resolve(node, &outputs, Some(&held), &|| false).is_err());
+        assert_eq!(held, Tree::single(Value::Number(7.)));
+        outputs.insert(gate, Ok(Tree::single(Value::Number(0.))));
+        assert_eq!(
+            resolve(node, &outputs, Some(&latest), &|| false).unwrap(),
+            (latest, false)
+        );
     }
 }
