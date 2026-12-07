@@ -88,17 +88,10 @@ fn on_edge(p: [f64; 3], a: [f64; 2], b: [f64; 2]) -> bool {
     let (x, y) = (p[0] - a[0], p[1] - a[1]);
     let length_squared = dx * dx + dy * dy;
     let projection = x * dx + y * dy;
-    (dx * y - dy * x).abs() < TOL
-        && (-TOL..=length_squared + TOL).contains(&projection)
+    (dx * y - dy * x).abs() < TOL && (-TOL..=length_squared + TOL).contains(&projection)
 }
 
-fn assert_ring(
-    curve: &Curve,
-    polygon: &[[f64; 2]],
-    z: f64,
-    perimeter: f64,
-    area: f64,
-) {
+fn assert_ring(curve: &Curve, polygon: &[[f64; 2]], z: f64, perimeter: f64, area: f64) {
     assert!(curve.closed, "expected a closed section: {curve:?}");
     assert!(curve.points.len() >= polygon.len());
     for (i, &p) in curve.points.iter().enumerate() {
@@ -123,11 +116,7 @@ fn assert_ring(
     }
     let mut length = 0.;
     let mut twice_area = 0.;
-    for (&a, &b) in curve
-        .points
-        .iter()
-        .zip(curve.points.iter().cycle().skip(1))
-    {
+    for (&a, &b) in curve.points.iter().zip(curve.points.iter().cycle().skip(1)) {
         let edge = distance(a, b);
         assert!(edge > TOL, "zero-length section edge");
         length += edge;
@@ -157,11 +146,7 @@ fn transverse_triangle_returns_analytic_endpoints_in_both_directions() {
         triangles: vec![[0, 1, 2]],
     };
     for normal in [[0., 0., 1.], [0., 0., -3.]] {
-        assert_segment(
-            &slice(&mesh, 0., normal),
-            [2., 0., 0.],
-            [0., 3., 0.],
-        );
+        assert_segment(&slice(&mesh, 0., normal), [2., 0., 0.], [0., 3., 0.]);
         assert!(slice(&mesh, 2., normal).is_empty());
     }
 }
