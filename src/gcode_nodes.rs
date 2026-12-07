@@ -23,6 +23,8 @@ use crate::persistence;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+mod planar;
+
 pub const KINDS: &[K] = &[
     K::GcodePrinter,
     K::GcodeSlice,
@@ -114,8 +116,8 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::GcodeContour => spec!(
             "等高線パス",
-            "輪切りの輪郭から、壁（外壁・内壁）の経路を作ります。順序 0=外壁が先 1=内壁が先。底の層は塗りつぶします。壁を 2 本以上にする単純なオフセットは、尖った角や薄い部分で崩れることがあります。",
-            "contour perimeter walls extrude path gcode 等高線 壁 パス 経路",
+            "輪切りから外壁・内壁と底の充填経路を作ります。順序 0=外壁が先 1=内壁が先。初層の補正、ブリム、スカートは任意（0=無効）。輪郭の交差やオフセットで穴・細い領域が消える場合はエラーにします。",
+            "contour perimeter walls extrude path brim skirt elephant foot gcode 等高線 壁 パス 経路 初層 ブリム スカート",
             Gcode,
             [
                 JOB,
@@ -123,7 +125,18 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 i("order", "順序（0=外壁が先 1=内壁が先）", 0., 0., 1.),
                 i("bottom_layers", "底の塗りつぶし層数", 3., 0., 50.),
                 n("spacing", "サンプル間隔 (mm)", 1., 0.2, 10., 0.1),
-                i("inset", "外寸を保つ（1=壁を半線幅内側に）", 1., 0., 1.)
+                i("inset", "外寸を保つ（1=壁を半線幅内側に）", 1., 0., 1.),
+                n("elephant_foot", "初層の広がり補正 (mm)", 0., 0., 5., 0.05),
+                i(
+                    "elephant_target",
+                    "補正対象（0=外形 1=穴 2=両方）",
+                    0.,
+                    0.,
+                    2.
+                ),
+                n("brim_width", "ブリム幅 (mm)", 0., 0., 30., 0.1),
+                n("brim_gap", "ブリムと本体の隙間 (mm)", 0., 0., 10., 0.05),
+                n("skirt_gap", "スカート隙間 (mm、0=なし)", 0., 0., 30., 0.1)
             ]
         ),
         K::GcodeSpiral => spec!(
@@ -527,7 +540,23 @@ fn apply(
                 spacing: s(4)?,
                 inset: index_of(inputs, 5)? == 1,
             };
-            job.paths = contour_paths(&job, cfg, cancel)?;
+            // Resolve new settings by stable port key so that additional inputs can
+            // be appended or reordered without changing their meaning.
+            let at = |key: &str| {
+                spec(K::GcodeContour)
+                    .inputs
+                    .iter()
+                    .position(|input| input.key == key)
+                    .ok_or_else(|| format!("設定 {key} がありません。"))
+            };
+            let adhesion = planar::Adhesion {
+                compensation: s(at("elephant_foot")?)?,
+                target: index_of(inputs, at("elephant_target")?)?,
+                brim_width: s(at("brim_width")?)?,
+                brim_gap: s(at("brim_gap")?)?,
+                skirt_gap: s(at("skirt_gap")?)?,
+            };
+            job.paths = configured_contour(&mut job, cfg, adhesion, cancel)?;
             job.notes.clear();
         }
         K::GcodeSpiral => {
@@ -892,7 +921,19 @@ fn slice_mesh(
         let plane = (k as f64 + 0.5) * h;
         let loops: Vec<Vec<[f64; 2]>> = gcode::slice_plane(&verts, bucket, plane)
             .into_iter()
-            .filter(|l| gcode::signed_area(l).abs() >= 1.0)
+            // A fixed 1 mm² cutoff silently discarded printable small holes.
+            // Drop only zero-length point/edge contacts at the slicing plane.
+            // Nondegenerate but invalid polygons are rejected by the path planner.
+            .filter(|l| {
+                let Some(a) = l.first() else { return false };
+                let far = |p: &[f64; 2], q: &[f64; 2]| {
+                    (p[0] - q[0]).hypot(p[1] - q[1]) > 1e-7
+                };
+                let Some(b) = l.iter().find(|p| far(a, p)) else {
+                    return false;
+                };
+                l.iter().any(|p| far(a, p) && far(b, p))
+            })
             .collect();
         if loops.is_empty() {
             return Err(format!(
@@ -1011,53 +1052,34 @@ fn contour_paths(
     if job.slices.is_empty() {
         return Err("輪切りがありません。「輪切り」のあとにつないでください。".into());
     }
+    job.profile.validate()?;
     let width = job.profile.width;
     let half = if cfg.inset { 0.5 } else { 0.0 };
     let mut paths: Vec<PathSeg> = Vec::new();
     let mut points = 0usize;
     let mut seam: Option<[f64; 2]> = None;
+    let mut budget = planar::Budget::new(cancel);
     for (layer, slice) in job.slices.iter().enumerate() {
         cancelled(cancel)?;
-        if slice.loops.len() > MAX_LOOPS_PER_LAYER {
-            return Err(format!(
-                "層 {} の輪郭が {MAX_LOOPS_PER_LAYER} 個を超えています。形状を簡略化してください。",
-                layer + 1
-            ));
-        }
-        let depth = depths(&slice.loops);
+        let layer_error = |error: String| format!("層 {}: {error}", layer + 1);
+        let (base, depth) = planar::prepare(&slice.loops, &mut budget).map_err(layer_error)?;
         let mut walls: Vec<Wall> = Vec::new();
-        let mut innermost: Vec<Vec<[f64; 2]>> = Vec::new();
-        for (loop_index, lp) in slice.loops.iter().enumerate() {
-            let Some(mut base) = gcode::resample_ring(lp, cfg.spacing) else {
-                continue;
-            };
-            let hole = depth.get(loop_index).copied().unwrap_or(0) % 2 == 1;
-            if hole {
-                base.reverse();
-            }
-            let area0 = gcode::signed_area(&base);
-            let mut previous = area0.abs();
-            let mut last_good: Option<Vec<[f64; 2]>> = None;
-            for w in 0..cfg.walls {
-                let d = (w as f64 + half) * width;
-                let Some(mut ring) = offset_left(&base, d) else {
-                    break;
-                };
-                let area = gcode::signed_area(&ring);
-                let same_side = area * area0 > 0.0;
-                let sensible = if hole {
-                    area.abs() >= previous * 0.999
-                } else {
-                    area.abs() > 0.5 && area.abs() <= previous * 1.001
-                };
-                if !same_side || !sensible {
-                    break;
+        let mut innermost = Vec::new();
+        for w in 0..cfg.walls {
+            let d = (w as f64 + half) * width;
+            // Offset all boundaries together. A hole and an outer shell must not
+            // cross, overlap, or change nesting when material gets narrower.
+            innermost = planar::offset_set(&base, &depth, |_| d, width, &mut budget)
+                .map_err(|error| layer_error(format!("壁 {}: {error}", w + 1)))?;
+            for (loop_index, boundary) in innermost.iter().enumerate() {
+                let ring = planar::sample(boundary, cfg.spacing, &mut budget)
+                    .map_err(layer_error)?;
+                points += ring.len();
+                if points > MAX_POINTS
+                    || paths.len() + walls.len() >= crate::gcode_job::MAX_PATHS
+                {
+                    return Err("壁の経路が上限を超えました。".into());
                 }
-                previous = area.abs();
-                if let Some(s) = seam {
-                    gcode::rotate_to_nearest(&mut ring, s);
-                }
-                last_good = Some(ring.clone());
                 let outer = w == 0;
                 let (rank, order_key) = match (cfg.inner_first, outer) {
                     (false, true) => (0, 0),
@@ -1077,19 +1099,14 @@ fn contour_paths(
                     ring,
                 });
             }
-            if let Some(ring) = last_good {
-                innermost.push(ring);
-            }
         }
         walls.sort_by_key(|w| (w.rank, w.order_key, w.loop_index));
         let z = slice.z_top;
-        if seam.is_none()
-            && let Some(first) = walls.first().and_then(|w| w.ring.first())
-        {
-            seam = Some(*first);
-        }
-        for wall in walls {
-            points += wall.ring.len();
+        for mut wall in walls {
+            if let Some(target) = seam {
+                gcode::rotate_to_nearest(&mut wall.ring, target);
+            }
+            seam = wall.ring.first().copied();
             paths.push(PathSeg {
                 pts: lift(&wall.ring, z),
                 kind: wall.kind,
@@ -1099,8 +1116,12 @@ fn contour_paths(
             });
         }
         if layer < cfg.bottom {
+            planar::check_scan(&innermost, width, &mut budget).map_err(layer_error)?;
             for (a, b) in gcode::infill(&innermost, width) {
                 points += 2;
+                if points > MAX_POINTS || paths.len() >= crate::gcode_job::MAX_PATHS {
+                    return Err("充填経路が上限を超えました。".into());
+                }
                 paths.push(PathSeg {
                     pts: vec![[a[0], a[1], z], [b[0], b[1], z]],
                     kind: PathKind::Infill,
@@ -1108,17 +1129,83 @@ fn contour_paths(
                     rank: 2,
                     closed: false,
                 });
+                seam = Some(b);
             }
-        }
-        if points > MAX_POINTS || paths.len() > crate::gcode_job::MAX_PATHS {
-            return Err(
-                "経路が多すぎます。層の高さやサンプル間隔を大きくするか、形状を小さくしてください。"
-                    .into(),
-            );
         }
     }
     if paths.is_empty() {
         return Err("経路ができませんでした。壁の本数を減らすか、形状を確認してください。".into());
+    }
+    Ok(paths)
+}
+
+// First-layer compensation is applied only to a temporary slice. The source
+// contours stay intact, so running another path node cannot apply it twice.
+fn configured_contour(
+    job: &mut GcodeJob,
+    cfg: ContourConfig,
+    adhesion: planar::Adhesion,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<PathSeg>, String> {
+    adhesion.validate()?;
+    if !adhesion.enabled() {
+        return contour_paths(job, cfg, cancel);
+    }
+    job.profile.validate()?;
+    if !cfg.inset && (adhesion.brim_width > 0. || adhesion.skirt_gap > 0.) {
+        return Err("接地経路を作るときは「外寸を保つ」を 1 にしてください。".into());
+    }
+    let first = job.slices.first_mut().ok_or("初層の輪郭がありません。")?;
+    let (corrected, rings) = planar::first_layer(
+        &first.loops,
+        job.profile.width,
+        adhesion,
+        &mut planar::Budget::new(cancel),
+    )?;
+    let z = first.z_top;
+    let source = std::mem::replace(&mut first.loops, corrected);
+    let result = contour_paths(job, cfg, cancel);
+    // The slice still exists: contour_paths reads it without mutation.
+    if let Some(first) = job.slices.first_mut() {
+        first.loops = source;
+    }
+    let mut model = result?;
+    if rings.is_empty() {
+        return Ok(model);
+    }
+    let mut paths = Vec::with_capacity(rings.len());
+    let offset = job.printer.offset();
+    let half = job.profile.width / 2.;
+    for (rank, ring) in rings {
+        // The full bead, not only its centre, must fit on the bed.
+        if ring.iter().any(|p| {
+            (0..2).any(|axis| {
+                let c = p[axis] + offset[axis];
+                c < half || c > job.printer.bed[axis] - half
+            })
+        }) {
+            return Err("ブリムまたはスカートが造形範囲からはみ出します。".into());
+        }
+        paths.push(PathSeg {
+            pts: lift(&ring, z),
+            // Reuse the existing closed extrusion path type; rank separates
+            // skirt (0), brim (1), walls (2/3) and first-layer infill (4).
+            kind: PathKind::Outer,
+            layer: 0,
+            rank,
+            closed: true,
+        });
+    }
+    for path in &mut model {
+        if path.layer == 0 {
+            path.rank += 2;
+        }
+    }
+    paths.extend(model);
+    if paths.len() > crate::gcode_job::MAX_PATHS
+        || paths.iter().map(|p| p.pts.len()).sum::<usize>() > MAX_POINTS
+    {
+        return Err("接地経路を含む経路が上限を超えました。".into());
     }
     Ok(paths)
 }
@@ -1147,7 +1234,19 @@ fn spiral_paths(
     let mut nesting_budget = gcode::MAX_VASE_NESTING_CHECKS;
     for (layer, slice) in job.slices.iter().enumerate() {
         cancelled(cancel)?;
-        let outer = gcode::vase_outer(&slice.loops, &mut nesting_budget, cancel)
+        // The contour node now retains sub-mm² loops. Preserve the previous
+        // vase-mode selection and bottom fill for those meshes.
+        let legacy_loops;
+        let loops = if slice.loops.iter().all(|l| gcode::signed_area(l).abs() >= 1.) {
+            &slice.loops
+        } else {
+            legacy_loops = slice.loops.iter()
+                .filter(|l| gcode::signed_area(l).abs() >= 1.)
+                .cloned()
+                .collect::<Vec<_>>();
+            &legacy_loops
+        };
+        let outer = gcode::vase_outer(loops, &mut nesting_budget, cancel)
             .map_err(|e| format!("層 {}: {e}", layer + 1))?
             .ok_or_else(|| format!("層 {} に輪郭がありません。", layer + 1))?;
         let base = gcode::resample_ring(outer, spacing)
@@ -1174,7 +1273,7 @@ fn spiral_paths(
                 rank: 0,
                 closed: true,
             });
-            for (a, b) in gcode::infill(&slice.loops, width) {
+            for (a, b) in gcode::infill(loops, width) {
                 paths.push(PathSeg {
                     pts: vec![[a[0], a[1], z_top], [b[0], b[1], z_top]],
                     kind: PathKind::Infill,
@@ -1539,4 +1638,103 @@ mod tests {
             Err(error) if error.contains("別々の外側輪郭")
         ));
     }
+
+    #[test]
+    fn first_layer_settings_do_not_mutate_source_or_second_layer() {
+        let mut job = GcodeJob::new(Printer::from_preset(Preset::GenericMarlin));
+        let rings = vec![vec![[20., 20.], [40., 20.], [40., 40.], [20., 40.]]];
+        job.slices = (1..=2).map(|layer| Slice {
+            z_top: f64::from(layer) * job.profile.layer_h,
+            loops: rings.clone(),
+        }).collect();
+        let cfg = ContourConfig {
+            walls: 1,
+            inner_first: false,
+            bottom: 0,
+            spacing: 1.,
+            inset: true,
+        };
+        let base = contour_paths(&job, cfg, &never).unwrap();
+        let adhesion = planar::Adhesion {
+            compensation: 0.2,
+            ..planar::Adhesion::default()
+        };
+        let corrected = configured_contour(&mut job, cfg, adhesion, &never).unwrap();
+        let twice = configured_contour(&mut job, cfg, adhesion, &never).unwrap();
+        assert_eq!(corrected, twice);
+        assert_eq!(job.slices[0].loops, rings);
+        let min_x = |path: &PathSeg| path.pts.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+        assert!((min_x(&corrected[0]) - min_x(&base[0]) - 0.2).abs() < 1e-8);
+        assert!((min_x(&corrected[1]) - min_x(&base[1])).abs() < 1e-8);
+        assert!((corrected[1].length() - base[1].length()).abs() < 1e-8);
+    }
+
+    #[test]
+    fn adhesion_precedes_model_and_survives_rank_sorting() {
+        let mut job = GcodeJob::new(Printer::from_preset(Preset::GenericMarlin));
+        job.profile.width = 0.5;
+        job.slices.push(Slice {
+            z_top: job.profile.layer_h,
+            loops: vec![vec![[20., 20.], [30., 20.], [30., 30.], [20., 30.]]],
+        });
+        let cfg = ContourConfig {
+            walls: 2,
+            inner_first: true,
+            bottom: 0,
+            spacing: 1.,
+            inset: true,
+        };
+        let adhesion = planar::Adhesion {
+            brim_width: 5.,
+            brim_gap: 0.2,
+            skirt_gap: 1.,
+            ..planar::Adhesion::default()
+        };
+        job.paths = configured_contour(&mut job, cfg, adhesion, &never).unwrap();
+        assert_eq!(job.paths.len(), 13);
+        assert_eq!(job.paths[0].rank, 0);
+        assert_eq!(job.paths[11].kind, PathKind::Inner);
+        assert_eq!(job.paths[12].kind, PathKind::Outer);
+        job.sort_nearest(&never).unwrap();
+        assert!(job.paths.windows(2).all(|w| w[0].rank <= w[1].rank));
+        assert_eq!(job.paths[11].kind, PathKind::Inner);
+        assert_eq!(job.paths[12].kind, PathKind::Outer);
+        let (_, stats) = job.render(&never).unwrap();
+        assert_eq!(stats.layers, 1);
+        // 91.6 mm skirt + 10 concentric square brim lines + 34/38 mm walls.
+        assert!((stats.print_mm - (91.6 + 616. + 72.)).abs() < 1e-7, "{}", stats.print_mm);
+    }
+
+    #[test]
+    fn wall_order_and_next_layer_seam_are_deterministic() {
+        let mut job = GcodeJob::new(Printer::from_preset(Preset::GenericMarlin));
+        job.profile.width = 0.5;
+        job.slices = (1..=4).map(|layer| {
+            let x = 20. + f64::from(layer) * 0.1;
+            Slice {
+                z_top: f64::from(layer) * job.profile.layer_h,
+                loops: vec![vec![[x, 20.], [x + 10., 20.], [x + 10., 30.], [x, 30.]]],
+            }
+        }).collect();
+        for inner_first in [false, true] {
+            let cfg = ContourConfig {
+                walls: 2,
+                inner_first,
+                bottom: 0,
+                spacing: 1.,
+                inset: true,
+            };
+            let paths = contour_paths(&job, cfg, &never).unwrap();
+            assert_eq!(paths, contour_paths(&job, cfg, &never).unwrap());
+            assert_eq!(paths.len(), 8);
+            for layer in paths.chunks_exact(2) {
+                let expected = if inner_first { PathKind::Inner } else { PathKind::Outer };
+                assert_eq!(layer[0].kind, expected);
+            }
+            for pair in paths.windows(2).filter(|w| w[0].layer != w[1].layer) {
+                assert!(dist3(pair[0].pts[0], pair[1].pts[0]) < 1.0);
+            }
+        }
+    }
+
 }
