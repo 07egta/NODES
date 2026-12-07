@@ -169,12 +169,36 @@ fn move_source(
         return Err("入力の接続順序が範囲外です。".into());
     }
     if from == to_index {
-        return Ok(());
+        // A delayed no-op must not report success for a stale observation.
+        return if graph.incoming(to, key).as_slice() == expected {
+            Ok(())
+        } else {
+            Err("入力の接続が変更されました。".into())
+        };
     }
     let mut next = expected.to_vec();
     next.remove(from);
     next.insert(to_index, source);
     graph.replace_inputs(to, key, expected, &next)
+}
+
+/// Present the identity and position of the selected incoming connection.
+fn incoming_label(
+    graph: &impl PortAccess,
+    to: NodeId,
+    key: &str,
+    selected: Option<PortRef>,
+) -> Option<String> {
+    let sources = graph.incoming(to, key);
+    let source = selected.or_else(|| sources.first().copied())?;
+    let Some(index) = sources.iter().position(|port| *port == source) else {
+        return Some("選択した接続は変更されました。".into());
+    };
+    let name = graph
+        .graph()
+        .node(source.node)
+        .map_or("不明な出力元", |node| node.name.as_str());
+    Some(format!("接続 {}/{}：{name}", index + 1, sources.len()))
 }
 
 #[derive(Default)]
@@ -393,13 +417,19 @@ impl KeyboardPorts {
         let Some(socket) = self.focus else {
             return;
         };
-        let Some((position, label)) = socket
+        let Some((position, mut label)) = socket
             .anchor(project, rect, folded)
             .zip(socket.label(&project.graph))
         else {
             self.clear(ui.ctx());
             return;
         };
+        if let Socket::Input(to, key) = socket
+            && let Some(incoming) = incoming_label(&project.graph, to, key, self.selected_wire)
+        {
+            label.push_str(" · ");
+            label.push_str(&incoming);
+        }
         let painter = painter.with_clip_rect(rect);
         let target = Rect::from_center_size(position, egui::vec2(24., 24.));
         painter.rect_stroke(
@@ -463,6 +493,12 @@ impl GraphCanvas {
         project: &mut Project,
     ) -> Option<Result<(), String>> {
         let active = self.keyboard_ports.active();
+        // A different focused widget owns its own keys. Check before consuming
+        // any event, including Delete, Enter and Tab on the focus-change frame.
+        if active && ctx.wants_keyboard_input() && !self.keyboard_ports_owns_focus(ctx) {
+            self.cancel_keyboard_ports(ctx);
+            return None;
+        }
         let blocked = ctx.input(|i| {
             !i.raw.focused
                 || i.pointer.any_down()
@@ -529,9 +565,6 @@ impl GraphCanvas {
             }
             Some(result)
         } else {
-            if active && ctx.wants_keyboard_input() && !self.keyboard_ports_owns_focus(ctx) {
-                self.cancel_keyboard_ports(ctx);
-            }
             None
         }
     }
@@ -670,7 +703,12 @@ mod tests {
             sockets.extend(
                 nodes::multi_port::declared_outputs(node.kind)
                     .into_iter()
-                    .map(|port| Socket::Output(PortRef { node: node.id, port: port.id })),
+                    .map(|port| {
+                        Socket::Output(PortRef {
+                            node: node.id,
+                            port: port.id,
+                        })
+                    }),
             );
         }
 
@@ -696,8 +734,13 @@ mod tests {
             if expected.len() > 1 || next.len() > 1 {
                 return Err("tagged adapter has only one source per input".into());
             }
-            self.replace_input_wire(expected.first().copied(), next.first().copied(), to, key)
-                .map(|_| ())
+            self.replace_input_wire(
+                expected.first().copied(),
+                next.first().copied(),
+                to,
+                key,
+            )
+            .map(|_| ())
         }
     }
 
@@ -783,6 +826,12 @@ mod tests {
             .unwrap();
         assert_eq!(backend.sources, [b, a, c]);
         assert_eq!(ports.selected_wire, Some(b));
+        assert!(
+            incoming_label(&backend, to, "a", Some(b))
+                .unwrap()
+                .starts_with("接続 1/3")
+        );
+        assert!(move_source(&mut backend, to, "a", &[a, b, c], a, 0).is_err());
         assert!(move_source(&mut backend, to, "a", &[a, b, c], a, 2).is_err());
         assert_eq!(backend.sources, [b, a, c]);
         ports
@@ -795,6 +844,10 @@ mod tests {
         assert_eq!(backend.sources, [a, c]);
 
         ports.selected_wire = Some(b);
+        assert_eq!(
+            incoming_label(&backend, to, "a", Some(b)).as_deref(),
+            Some("選択した接続は変更されました。")
+        );
         assert!(
             ports
                 .execute(&ctx, &mut backend, Command::Disconnect)
@@ -1001,13 +1054,32 @@ mod tests {
 
     #[test]
     fn tagged_adapter_routes_named_xyz_and_dispatch_endpoints_independently() {
-        use nodes::multi_port::{
-            DISPATCH_A_PORT, DISPATCH_B_PORT, X_PORT, Y_PORT, Z_PORT, declared_outputs,
+        use nodes::{
+            model::{Tree, Value},
+            multi_port::{
+                DISPATCH_A_PORT, DISPATCH_B_PORT, PortEvaluator, X_PORT, Y_PORT, Z_PORT,
+                declared_outputs,
+            },
         };
+        use std::collections::BTreeMap;
 
         let mut graph = Graph::default();
         let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
         let dispatch = graph.add(NodeKind::SetDispatch, [0., 100.]).unwrap();
+        let list = graph.add(NodeKind::Number, [-300., 100.]).unwrap();
+        let pattern = graph.add(NodeKind::Number, [-300., 200.]).unwrap();
+        let tree = |values: &[f64]| Tree {
+            branches: BTreeMap::from([(
+                vec![0],
+                values.iter().copied().map(Value::Number).collect(),
+            )]),
+        };
+        graph.bake_node(list, &tree(&[10., 20., 30., 40.])).unwrap();
+        graph.bake_node(pattern, &tree(&[1., 0.])).unwrap();
+        let node = graph.node_mut(point).unwrap();
+        node.params.insert("x".into(), 3.);
+        node.params.insert("y".into(), 7.);
+        node.params.insert("z".into(), 11.);
         let targets: Vec<_> = (0..5)
             .map(|index| {
                 graph
@@ -1015,6 +1087,9 @@ mod tests {
                     .unwrap()
             })
             .collect();
+        for &target in &targets {
+            graph.node_mut(target).unwrap().params.insert("b".into(), 0.);
+        }
         let mut document = PortProject::from_legacy(Project::new("named", graph)).unwrap();
         let sources = [
             (point, X_PORT, "X"),
@@ -1048,13 +1123,19 @@ mod tests {
                 .execute(&ctx, &mut document, Command::Enter)
                 .unwrap();
         }
-        let before = document.clone();
         assert_eq!(document.wires.len(), 5);
         assert_eq!(document.wires[0].from.port, X_PORT);
         assert_eq!(document.wires[1].from.port, Y_PORT);
         assert_eq!(document.wires[2].from.port, Z_PORT);
         assert_eq!(document.wires[3].from.port, DISPATCH_A_PORT);
         assert_eq!(document.wires[4].from.port, DISPATCH_B_PORT);
+        document
+            .connect(PortRef::primary(list), dispatch, "list")
+            .unwrap();
+        document
+            .connect(PortRef::primary(pattern), dispatch, "pattern")
+            .unwrap();
+        let before = document.clone();
         assert!(
             document
                 .replace_input_wire(Some(PortRef::primary(point)), None, targets[0], "a")
@@ -1063,6 +1144,60 @@ mod tests {
         assert_eq!(document, before);
         let restored = PortProject::decode(&document.encode().unwrap()).unwrap();
         assert_eq!(restored, before);
+
+        // Verify actual downstream values rather than just wire IDs. The
+        // tagged evaluator is existing product code, not a new evaluator.
+        let mut evaluator = PortEvaluator::default();
+        let evaluation = evaluator.evaluate(&restored, &[], &|| false).unwrap();
+        let expected: [&[f64]; 5] = [&[3.], &[7.], &[11.], &[10., 30.], &[20., 40.]];
+        for (&target, expected) in targets.iter().zip(expected) {
+            let output = evaluation.outputs[&PortRef::primary(target)]
+                .as_ref()
+                .unwrap();
+            let actual: Vec<_> = output
+                .branches
+                .values()
+                .flatten()
+                .map(|value| value.number().unwrap())
+                .collect();
+            assert_eq!(actual.as_slice(), expected);
+        }
+        assert_eq!(restored, before);
+    }
+
+    #[test]
+    fn keyboard_foreign_widget_keeps_delete_and_enter() {
+        let (mut graph, from, to) = fixture();
+        graph.connect(from, to, "a").unwrap();
+        let mut project = Project::new("focus", graph);
+        let ctx = egui::Context::default();
+        let foreign = Id::new("foreign_text_field");
+        for key in [Key::Delete, Key::Enter, Key::Tab] {
+            let before = project.graph.clone();
+            let mut canvas = GraphCanvas::default();
+            canvas.keyboard_ports.focus = Some(Socket::Input(to, "a"));
+            canvas.keyboard_ports.source = Some(PortRef::primary(from));
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |ctx| {
+                    ctx.memory_mut(|memory| memory.request_focus(foreign));
+                    assert!(canvas.keyboard_port_key(ctx, &mut project).is_none());
+                    assert!(!canvas.keyboard_ports.active());
+                    assert!(ctx.input(|input| input.key_pressed(key)));
+                    assert_eq!(ctx.memory(|memory| memory.focused()), Some(foreign));
+                },
+            );
+            assert_eq!(project.graph, before);
+        }
     }
 
     #[test]
