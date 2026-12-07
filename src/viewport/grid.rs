@@ -94,10 +94,7 @@ fn grid_point(plane: Plane, world: World, step: f64) -> Option<World> {
     {
         return None;
     }
-    let point = plane.to_world(Local::new(
-        nearest(uv.x, step)?,
-        nearest(uv.y, step)?,
-    ));
+    let point = plane.to_world(Local::new(nearest(uv.x, step)?, nearest(uv.y, step)?));
     world_valid(point).then_some(point)
 }
 
@@ -115,7 +112,10 @@ fn camera_plane_point(camera: Camera, screen: Pos2, plane: Plane) -> Option<Worl
     let y = f64::from(camera.center.y - screen.y) / camera.scale;
     let offset = World::from(camera.right) * x + World::from(camera.up) * y;
     let (origin, direction) = if camera.perspective {
-        (target + eye * camera.distance, offset - eye * camera.distance)
+        (
+            target + eye * camera.distance,
+            offset - eye * camera.distance,
+        )
     } else {
         (target + offset, -eye)
     };
@@ -218,11 +218,8 @@ impl GridSettings {
                 .selected_text(caption)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut choice, None, "従来の床");
-                    for (label, plane) in [
-                        ("XY", Plane::XY),
-                        ("XZ", Plane::XZ),
-                        ("YZ", Plane::YZ),
-                    ] {
+                    for (label, plane) in [("XY", Plane::XY), ("XZ", Plane::XZ), ("YZ", Plane::YZ)]
+                    {
                         ui.selectable_value(&mut choice, Some(plane), label);
                     }
                 });
@@ -305,8 +302,7 @@ impl GridSettings {
         };
         for i in -HALF_LINES..=HALF_LINES {
             let offset = f64::from(i) * layout.drawn;
-            let alpha = ((1.0 - f64::from(i.abs()) / 34.0)
-                * if dark { 27.0 } else { 37.0 }) as u8;
+            let alpha = ((1.0 - f64::from(i.abs()) / 34.0) * if dark { 27.0 } else { 37.0 }) as u8;
             let color = if dark {
                 Color32::from_rgba_unmultiplied(166, 193, 203, alpha)
             } else {
@@ -373,11 +369,7 @@ impl GridSettings {
         painter.text(
             rect.min + Vec2::new(14.0, 43.0),
             Align2::LEFT_TOP,
-            format!(
-                "{state}  U,V {}, {} mm",
-                number(local.x),
-                number(local.y)
-            ),
+            format!("{state}  U,V {}, {} mm", number(local.x), number(local.y)),
             FontId::proportional(10.0),
             ink,
         );
@@ -456,17 +448,15 @@ mod tests {
         assert_eq!(layout.plane.origin.z, -7.0);
         assert_eq!(layout.drawn, 10.0);
         assert!(!grid.effective(false));
-        assert!(grid.probe(camera(false), Pos2::ZERO, 140.0, false).is_none());
+        assert!(
+            grid.probe(camera(false), Pos2::ZERO, 140.0, false)
+                .is_none()
+        );
     }
 
     #[test]
     fn tilted_translated_grid_quantizes_local_coordinates() {
-        let plane = Plane::new(
-            World::new(100.0, 200.0, 300.0),
-            World::Y,
-            World::Z,
-        )
-        .unwrap();
+        let plane = Plane::new(World::new(100.0, 200.0, 300.0), World::Y, World::Z).unwrap();
         let raw = plane.to_world(Local::new(-2.6, 7.4));
         assert_eq!(
             grid_point(plane, raw, 2.0),
@@ -483,8 +473,7 @@ mod tests {
         let remote = World::new(9.0e13 + 0.25, -9.0e13 + 0.5, 0.0);
         assert_eq!(grid_point(Plane::XY, remote, 0.25), Some(remote));
         assert!(grid_point(Plane::XY, remote, 1.0e-6).is_none());
-        let tiny = grid_point(Plane::XY, World::new(2.4e-11, -3.6e-11, 0.0), 1.0e-11)
-            .unwrap();
+        let tiny = grid_point(Plane::XY, World::new(2.4e-11, -3.6e-11, 0.0), 1.0e-11).unwrap();
         assert!((tiny.x - 2.0e-11).abs() < 1.0e-25);
         assert!((tiny.y + 4.0e-11).abs() < 1.0e-25);
         assert!(grid_point(Plane::XY, World::new(f64::NAN, 0.0, 0.0), 1.0).is_none());
@@ -506,10 +495,7 @@ mod tests {
         grid.paint(&mut shapes, camera(false), 1000.0, 0.0, false);
         assert_eq!(shapes.len(), 108);
         let status = grid.status(camera(false), 1000.0, 0.0, false);
-        assert!(status.contains(&format!(
-            "表示 {} / 格子 0.01 mm",
-            number(layout.drawn)
-        )));
+        assert!(status.contains(&format!("表示 {} / 格子 0.01 mm", number(layout.drawn))));
     }
 
     #[test]
@@ -530,7 +516,12 @@ mod tests {
             let bypass = grid.probe(camera, screen, 140.0, true).unwrap();
             assert_eq!(bypass.raw, probe.raw);
             assert_eq!(bypass.snapped, None);
-            assert!(grid.probe(camera, screen, 140.0, false).unwrap().snapped.is_some());
+            assert!(
+                grid.probe(camera, screen, 140.0, false)
+                    .unwrap()
+                    .snapped
+                    .is_some()
+            );
         }
     }
 
@@ -545,12 +536,14 @@ mod tests {
     #[test]
     fn parallel_invalid_or_behind_eye_has_no_coordinate() {
         assert!(camera_plane_point(camera(false), Pos2::new(400.0, 300.0), Plane::YZ).is_none());
-        assert!(camera_plane_point(
-            camera(true),
-            Pos2::new(400.0, 300.0),
-            Plane::XY.offset(110.0),
-        )
-        .is_none());
+        assert!(
+            camera_plane_point(
+                camera(true),
+                Pos2::new(400.0, 300.0),
+                Plane::XY.offset(110.0),
+            )
+            .is_none()
+        );
         let mut grid = GridSettings::default();
         assert!(!grid.set_plane(Some(Plane {
             x: World::ZERO,
