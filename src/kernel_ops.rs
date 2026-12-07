@@ -386,7 +386,12 @@ pub(crate) fn shell_checked_result(what: &str, body: Body, stop: Stop) -> R<Brep
 
 /// Construct only the requested remaining sheet, then delegate both the offset and its
 /// boundary walls to Thicken. Do not reinterpret an index as a spatial face pick.
-fn shell_thickened_sheet(b: &BrepValue, faces: &[usize], thickness: f64, stop: Stop) -> R<BrepValue> {
+fn shell_thickened_sheet(
+    b: &BrepValue,
+    faces: &[usize],
+    thickness: f64,
+    stop: Stop,
+) -> R<BrepValue> {
     stopped(stop)?;
     if b.body().shell_count() != 1 {
         return Err("シェル: 曲面・外向き経路は単一の閉じたシェルが必要です。".into());
@@ -2649,7 +2654,10 @@ mod shell_faces_tests {
         .unwrap();
         let (bottom, top) = cap_indices(&b);
         let err = shell_faces(&b, 21., &[bottom, top], &|| false).unwrap_err();
-        assert!(err.contains("fold the face over") || err.contains("局所曲率"), "{err}");
+        assert!(
+            err.contains("fold the face over") || err.contains("局所曲率"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -2665,7 +2673,11 @@ mod shell_faces_tests {
             holes: Vec::new(),
         };
         let sheet = kb::brep(sk::patch_region(&Plane::XY, &region).unwrap(), &|| false).unwrap();
-        for (t, both, lo, hi) in [(0.05, false, 0., 0.05), (-2., false, -2., 0.), (2., true, -1., 1.)] {
+        for (t, both, lo, hi) in [
+            (0.05, false, 0., 0.05),
+            (-2., false, -2., 0.),
+            (2., true, -1., 1.),
+        ] {
             let out = thicken(&sheet, t, both, &|| false).unwrap();
             assert!(out.native_is_closed() && out.is_closed());
             let faces = out.body().faces(1e-3).unwrap();
@@ -2676,7 +2688,10 @@ mod shell_faces_tests {
                 .collect();
             z.sort_by(f64::total_cmp);
             assert_eq!(z.len(), 2);
-            assert!((z[0] - lo).abs() < 1e-6 && (z[1] - hi).abs() < 1e-6, "{z:?}");
+            assert!(
+                (z[0] - lo).abs() < 1e-6 && (z[1] - hi).abs() < 1e-6,
+                "{z:?}"
+            );
             assert!((out.volume().unwrap() - 400. * t.abs()).abs() < 1e-5);
         }
         assert!(!sheet.native_is_closed());

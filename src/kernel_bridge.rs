@@ -1529,26 +1529,35 @@ pub fn shell(b: &BrepValue, thickness: f64, open: Option<usize>, stop: Stop) -> 
         if b.face_count() == 1 {
             return Err("シェル: 少なくとも1面を残してください。".into());
         }
-        match kernel("シェル", stop, || sk::shell_convex_by_face_indices(b.body(), &[face], t)) {
+        match kernel("シェル", stop, || {
+            sk::shell_convex_by_face_indices(b.body(), &[face], t)
+        }) {
             Ok(body) => return crate::kernel_ops::shell_checked_result("シェル", body, stop),
             Err(e) if e == STOPPED => return Err(e),
-            Err(e) if e.contains("bodies with curved faces")
-                || e.contains("shell and draft of non-convex bodies") => {
+            Err(e)
+                if e.contains("bodies with curved faces")
+                    || e.contains("shell and draft of non-convex bodies") =>
+            {
                 // Retain the existing non-convex/curved inward kernel path.
             }
             Err(e) if e.contains("selected opening is too narrow for the requested thickness") => {
-                return Err("シェル: この厚みでは指定した面に開口が残りません。厚みを減らしてください。".into());
+                return Err(
+                    "シェル: この厚みでは指定した面に開口が残りません。厚みを減らしてください。"
+                        .into(),
+                );
             }
             Err(e) => return Err(e),
         }
     }
     let open_at: Vec<Vec3> = match selected {
         None => Vec::new(),
-        Some(i) => vec![faces
-            .get(i)
-            .filter(|f| f.area.is_finite() && f.area > 0.0)
-            .map(|f| f.centroid)
-            .ok_or_else(|| format!("シェル: 面番号 {i} の位置を確認できません。"))?],
+        Some(i) => vec![
+            faces
+                .get(i)
+                .filter(|f| f.area.is_finite() && f.area > 0.0)
+                .map(|f| f.centroid)
+                .ok_or_else(|| format!("シェル: 面番号 {i} の位置を確認できません。"))?,
+        ],
     };
     match kernel("シェル", stop, || sk::shell(b.body(), &open_at, t)) {
         Ok(body) => crate::kernel_ops::shell_checked_result("シェル", body, stop),
