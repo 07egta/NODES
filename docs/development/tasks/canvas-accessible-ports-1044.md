@@ -20,3 +20,10 @@ Normal desktop XYZ/Dispatch independent outputs, ordered fan-in, modifier gestur
 ## Follow-up
 - Preserve Delete-selection safety when a pointer/IME event interrupts active keyboard wiring. Bounded traversal tests now assert the actual connected edge before cutting. Added real egui pointer flag test and existing EditTracker history round-trip test. Source only; these tests have not run.
 - New F6 shortcut is a local design choice to preserve ordinary Tab node creation. It must remain reserved when #1013 is integrated; its local mode dispatch must run before the global dispatcher and release focus on modal/IME/pointer transitions. Screen reader/real DPI tests and the integrated port-model migration still outstanding.
+
+## Follow-up 2026-12-07
+
+- Inspected latest main db4e2d07ffa13e790e50d19e52a29ba082d2fdcd. Existing PR #1115 was 23 commits behind; all six changed files were unchanged between its original base and inspected main. Preserve the existing branch and merge ancestry without touching main.
+- Previous Check 47824309991 failed at rustfmt (job 146646537068); six exact formatting hunks applied. Subsequent checks were skipped, not passed.
+- Session-only compact display via header context menu. Shared display geometry for card, wires, target hit, keyboard focus, group bounds, fit and minimap; do not alter graph/codec/autoplacement. Compact parameter inputs are hidden, not removed. Clear transient state on history/project restore; persistence explicitly deferred to the display metadata contract (#1045). Two additional regression tests: scaled-DPI compact keyboard wiring and existing tagged XYZ/Dispatch independent routing with stale compare-and-replace rejection. These are not native multi-port normal GUI tests.
+- #1157 owns nested groups/Ctrl input rewire, #1007 Shift continuation. Reconcile actual hunks on shared canvas. Native ordered fan-in, Principal semantics, persistence, Windows GUI, and exact-head CI remain pending. Do not close issues or merge before acceptance.

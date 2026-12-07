@@ -6696,9 +6696,11 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    assert!(canvas
-                        .keyboard_port_key(ctx, &mut project)
-                        .is_some_and(|result| result.is_ok()));
+                    assert!(
+                        canvas
+                            .keyboard_port_key(ctx, &mut project)
+                            .is_some_and(|result| result.is_ok())
+                    );
                 },
             );
             tracker.finish(&project, false, false, &mut history);

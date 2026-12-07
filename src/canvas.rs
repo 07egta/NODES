@@ -18,6 +18,7 @@ mod accessibility;
 const WIDTH: f32 = 218.0;
 const HEADER: f32 = 43.0;
 const ROW: f32 = 28.0;
+const COMPACT_ROW: f32 = 20.0;
 /// Size of a reroute dot, which is drawn small instead of as a full card.
 const DOT_W: f32 = 34.0;
 const DOT_H: f32 = 26.0;
@@ -75,6 +76,8 @@ pub struct GraphCanvas {
     space_pan_blocked_until_release: bool,
     keyboard_coordinate_focus: Option<Id>,
     keyboard_ports: accessibility::KeyboardPorts,
+    // Session-local presentation only; reset when a graph is restored.
+    folded: BTreeSet<NodeId>,
 }
 
 #[derive(Default)]
@@ -133,6 +136,7 @@ struct MinimapDrawing {
     options: TessellationOptions,
     nodes: Vec<MinimapNode>,
     selected: BTreeSet<NodeId>,
+    folded: BTreeSet<NodeId>,
     bounds: Rect,
     scale: f32,
     shape: Shape,
@@ -146,13 +150,17 @@ impl MinimapDrawing {
     fn new(
         nodes: &[Node],
         selected: &BTreeSet<NodeId>,
+        folded: &BTreeSet<NodeId>,
         inner: Rect,
         dark: bool,
         pixels_per_point: f32,
         options: TessellationOptions,
     ) -> Option<Self> {
         let bounds = nodes.iter().fold(Rect::NOTHING, |bounds, node| {
-            bounds.union(Rect::from_min_size(node.position.into(), node_size(node)))
+            bounds.union(Rect::from_min_size(
+                node.position.into(),
+                display_size(node, folded.contains(&node.id)),
+            ))
         });
         if !bounds.is_positive() {
             return None;
@@ -165,6 +173,7 @@ impl MinimapDrawing {
             options,
             nodes: nodes.iter().map(MinimapNode::from).collect(),
             selected: selected.clone(),
+            folded: folded.clone(),
             bounds,
             scale,
             shape: Shape::Noop,
@@ -176,7 +185,7 @@ impl MinimapDrawing {
         let mut mesh = egui::Mesh::default();
         for node in nodes {
             let start = drawing.project(node.position.into());
-            let full = node_size(node);
+            let full = display_size(node, folded.contains(&node.id));
             let size = egui::vec2((full.x * scale).max(1.), (full.y * scale).max(1.));
             let color = if selected.contains(&node.id) {
                 theme::teal()
@@ -223,14 +232,20 @@ pub struct CanvasOutcome {
 }
 
 /// Screen rectangle of a group: the union of its live members plus a label band.
-fn group_rect(p: &Project, indices: &NodeIndices, members: &[NodeId], rect: Rect) -> Option<Rect> {
+fn group_rect(
+    p: &Project,
+    indices: &NodeIndices,
+    members: &[NodeId],
+    rect: Rect,
+    folded: &BTreeSet<NodeId>,
+) -> Option<Rect> {
     let mut bounds = Rect::NOTHING;
     for id in members {
         if let Some(index) = indices.get(*id) {
             let n = &p.graph.nodes[index];
             bounds = bounds.union(Rect::from_min_size(
                 to_screen(n.position, rect, p.pan, p.zoom),
-                node_size(n) * p.zoom,
+                display_size(n, folded.contains(&n.id)) * p.zoom,
             ));
         }
     }
@@ -261,6 +276,60 @@ fn node_size(node: &Node) -> Vec2 {
     } else {
         egui::vec2(WIDTH, height(node))
     }
+}
+
+fn display_size(node: &Node, folded: bool) -> Vec2 {
+    if folded && node.kind != NodeKind::Reroute {
+        egui::vec2(
+            WIDTH,
+            HEADER + COMPACT_ROW * node.kind.spec().inputs.len() as f32 + 27.,
+        )
+    } else {
+        node_size(node)
+    }
+}
+
+fn display_output(
+    node: &Node,
+    rect: Rect,
+    pan: [f32; 2],
+    zoom: f32,
+    folded: bool,
+) -> Pos2 {
+    if !folded || node.kind == NodeKind::Reroute {
+        return output_pos(node, rect, pan, zoom);
+    }
+    to_screen(
+        [
+            node.position[0] + WIDTH,
+            node.position[1] + display_size(node, true).y - 13.,
+        ],
+        rect,
+        pan,
+        zoom,
+    )
+}
+
+fn display_input(
+    node: &Node,
+    index: usize,
+    rect: Rect,
+    pan: [f32; 2],
+    zoom: f32,
+    folded: bool,
+) -> Pos2 {
+    if !folded || node.kind == NodeKind::Reroute {
+        return input_pos(node, index, rect, pan, zoom);
+    }
+    to_screen(
+        [
+            node.position[0],
+            node.position[1] + HEADER + COMPACT_ROW * (index as f32 + 0.5),
+        ],
+        rect,
+        pan,
+        zoom,
+    )
 }
 
 fn parameter_number(
@@ -317,11 +386,11 @@ fn to_world(screen: Pos2, rect: Rect, pan: [f32; 2], zoom: f32) -> [f32; 2] {
     [p.x, p.y]
 }
 /// Check whether a sampled gesture point lies over a node card.
-fn point_over_card(p: &Project, rect: Rect, point: Pos2) -> bool {
+fn point_over_card(p: &Project, rect: Rect, point: Pos2, folded: &BTreeSet<NodeId>) -> bool {
     p.graph.nodes.iter().any(|n| {
         Rect::from_min_size(
             to_screen(n.position, rect, p.pan, p.zoom),
-            node_size(n) * p.zoom,
+            display_size(n, folded.contains(&n.id)) * p.zoom,
         )
         .expand(12.)
         .contains(point)
@@ -433,6 +502,7 @@ fn nearest_wire_target(
     pointer: Pos2,
     source: DataType,
     blocked: &BTreeSet<NodeId>,
+    folded: &BTreeSet<NodeId>,
 ) -> Option<WireTarget> {
     if !rect.contains(pointer) {
         return None;
@@ -442,13 +512,20 @@ fn nearest_wire_target(
     for node in &p.graph.nodes {
         let bounds = Rect::from_min_size(
             to_screen(node.position, rect, p.pan, p.zoom),
-            node_size(node) * p.zoom,
+            display_size(node, folded.contains(&node.id)) * p.zoom,
         );
         if !bounds.expand(radius).contains(pointer) {
             continue;
         }
         for (index, spec) in node.kind.spec().inputs.iter().enumerate() {
-            let position = input_pos(node, index, rect, p.pan, p.zoom);
+            let position = display_input(
+                node,
+                index,
+                rect,
+                p.pan,
+                p.zoom,
+                folded.contains(&node.id),
+            );
             if !rect.contains(position) {
                 continue;
             }
@@ -584,6 +661,7 @@ impl GraphCanvas {
         self.wire_menu = None;
         self.wire_menu_epoch = self.wire_menu_epoch.wrapping_add(1);
         self.keyboard_ports = Default::default();
+        self.folded.clear();
     }
 
     pub fn center_for_add(&self, p: &Project) -> [f32; 2] {
@@ -629,7 +707,7 @@ impl GraphCanvas {
             }
             bounds = bounds.union(Rect::from_min_size(
                 egui::pos2(n.position[0], n.position[1]),
-                node_size(n),
+                display_size(n, self.folded.contains(&n.id)),
             ));
         }
         if bounds.is_positive() {
@@ -966,6 +1044,8 @@ impl GraphCanvas {
         }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.node_indices.update(&p.graph.nodes);
+        self.folded
+            .retain(|id| self.node_indices.get(*id).is_some());
         self.last_rect = Some(rect);
         if self.fit_selection_requested {
             self.fit_nodes(p, rect, true);
@@ -987,7 +1067,7 @@ impl GraphCanvas {
                 zoom_about(p, rect, rect.center(), delta);
             }
         }
-        self.keyboard_ports.reveal(p, rect);
+        self.keyboard_ports.reveal(p, rect, &self.folded);
         let pointer = ui.input(|i| i.pointer.hover_pos());
         // Cancel before processing any release in the same frame.
         let cancel_wire = ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -1169,7 +1249,7 @@ impl GraphCanvas {
             && needs_card_hit
             && let Some(pos) = wire_pointer
         {
-            card_under = point_over_card(p, rect, pos);
+            card_under = point_over_card(p, rect, pos, &self.folded);
         }
         if response.double_clicked()
             && !card_under
@@ -1219,7 +1299,7 @@ impl GraphCanvas {
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             && rect.contains(origin)
             && !map_rect.is_some_and(|map| map.contains(origin))
-            && !point_over_card(p, rect, origin)
+            && !point_over_card(p, rect, origin, &self.folded)
         {
             self.box_start = Some(origin);
             self.box_base = if ui.input(|i| i.modifiers.shift) {
@@ -1254,7 +1334,7 @@ impl GraphCanvas {
                 for n in &p.graph.nodes {
                     let nr = Rect::from_min_size(
                         to_screen(n.position, rect, p.pan, zoom),
-                        node_size(n) * zoom,
+                        display_size(n, self.folded.contains(&n.id)) * zoom,
                     );
                     if box_rect.intersects(nr) {
                         self.selected.insert(n.id);
@@ -1289,8 +1369,15 @@ impl GraphCanvas {
                     n.kind.spec().inputs.iter().position(|s| s.key == key),
                 ) {
                     let src = &p.graph.nodes[source_index];
-                    let a = output_pos(src, rect, p.pan, p.zoom);
-                    let b = input_pos(n, index, rect, p.pan, p.zoom);
+                    let a = display_output(src, rect, p.pan, p.zoom, self.folded.contains(from));
+                    let b = display_input(
+                        n,
+                        index,
+                        rect,
+                        p.pan,
+                        p.zoom,
+                        self.folded.contains(&n.id),
+                    );
                     let bounds = wire_bounds(a, b);
                     if !bounds.intersects(rect) {
                         continue;
@@ -1390,7 +1477,7 @@ impl GraphCanvas {
             && !p.graph.nodes.iter().any(|node| {
                 Rect::from_min_size(
                     to_screen(node.position, rect, p.pan, p.zoom),
-                    node_size(node) * p.zoom,
+                    display_size(node, self.folded.contains(&node.id)) * p.zoom,
                 )
                 .contains(pos)
             })
@@ -1434,7 +1521,9 @@ impl GraphCanvas {
         });
         let wire_target = if !over_map && !pan_active {
             active_source.and_then(|(_, source)| {
-                wire_pointer.and_then(|pos| nearest_wire_target(p, rect, pos, source, &blocked))
+                wire_pointer.and_then(|pos| {
+                    nearest_wire_target(p, rect, pos, source, &blocked, &self.folded)
+                })
             })
         } else {
             None
@@ -1448,7 +1537,7 @@ impl GraphCanvas {
             .filter_map(|(index, n)| {
                 let bounds = Rect::from_min_size(
                     to_screen(n.position, rect, p.pan, p.zoom),
-                    node_size(n) * p.zoom,
+                    display_size(n, self.folded.contains(&n.id)) * p.zoom,
                 );
                 bounds
                     .expand(28.)
@@ -1459,7 +1548,9 @@ impl GraphCanvas {
         // One lazy diagnostic index for all failed cards; successful and
         // stale frames never inspect remote channels.
         let failed_remote = std::cell::OnceCell::new();
+        let mut toggle_fold = None;
         for (node_index, n, nr) in &cards {
+            let folded = self.folded.contains(&n.id);
             let pos = nr.min;
             let nr = *nr;
             let selected = self.selected.contains(&n.id);
@@ -1693,10 +1784,8 @@ impl GraphCanvas {
             let col = if n.off { Color32::from_gray(170) } else { col };
             painter.circle_filled(pos + egui::vec2(19., 14.) * p.zoom, 4.4 * p.zoom, col);
             if !overview {
-                let title_rect = Rect::from_min_max(
-                    nr.min,
-                    nr.min + egui::vec2(WIDTH - 27., 23.) * p.zoom,
-                );
+                let title_rect =
+                    Rect::from_min_max(nr.min, nr.min + egui::vec2(WIDTH - 27., 23.) * p.zoom);
                 painter.with_clip_rect(title_rect).text(
                     pos + egui::vec2(31., 14.) * p.zoom,
                     Align2::LEFT_CENTER,
@@ -1762,6 +1851,17 @@ impl GraphCanvas {
                 n.kind.spec().description
             ));
             hr.context_menu(|ui| {
+                if ui
+                    .button(if folded {
+                        "ノードを展開"
+                    } else {
+                        "ノードを折りたたむ"
+                    })
+                    .clicked()
+                {
+                    toggle_fold = Some(n.id);
+                    ui.close();
+                }
                 if ui.button("このノードを選択").clicked() {
                     self.select_only(n.id);
                     ui.close();
@@ -1901,7 +2001,7 @@ impl GraphCanvas {
                 .map(|s| s.key)
                 .collect();
             for (index, spec) in n.kind.spec().inputs.iter().enumerate() {
-                let ip = input_pos(n, index, rect, p.pan, p.zoom);
+                let ip = display_input(n, index, rect, p.pan, p.zoom, folded);
                 let linked = n.inputs.contains_key(spec.key);
                 let status =
                     active_source.map(|(_, source)| wire_status(source, &blocked, n.id, spec));
@@ -1928,7 +2028,14 @@ impl GraphCanvas {
                 let pr = ui.interact(
                     Rect::from_center_size(
                         ip,
-                        egui::vec2((22. * p.zoom).max(12.), (24. * p.zoom).max(12.)),
+                        egui::vec2(
+                            (22. * p.zoom).max(12.),
+                            if folded {
+                                (COMPACT_ROW - 2.) * p.zoom
+                            } else {
+                                (24. * p.zoom).max(12.)
+                            },
+                        ),
                     ),
                     Id::new(("in", n.id, spec.key)),
                     Sense::click_and_drag(),
@@ -1994,6 +2101,9 @@ impl GraphCanvas {
                         theme::muted()
                     },
                 );
+                if folded {
+                    continue;
+                }
                 if p.zoom > 0.62
                     && let Some(default) = spec.default
                     && slider_keys.contains(&spec.key)
@@ -2081,7 +2191,7 @@ impl GraphCanvas {
                     }
                 }
             }
-            let op = output_pos(n, rect, p.pan, p.zoom);
+            let op = display_output(n, rect, p.pan, p.zoom, folded);
             let fanout = output_fanout.get(&n.id).copied().unwrap_or(0);
             let out_col = if error.is_some() {
                 theme::error()
@@ -2250,17 +2360,19 @@ impl GraphCanvas {
             let footer_split = nr.left() + 112. * p.zoom;
             let status_rect =
                 Rect::from_min_max(nr.left_top(), egui::pos2(footer_split, nr.bottom()));
-            painter.with_clip_rect(status_rect).text(
-                nr.left_bottom() + egui::vec2(13., -13.) * p.zoom,
-                Align2::LEFT_CENTER,
-                text,
-                FontId::proportional(10. * p.zoom),
-                if root_error {
-                    theme::error()
-                } else {
-                    theme::muted()
-                },
-            );
+            if !folded || root_error || blocked_by_failure {
+                painter.with_clip_rect(status_rect).text(
+                    nr.left_bottom() + egui::vec2(13., -13.) * p.zoom,
+                    Align2::LEFT_CENTER,
+                    text,
+                    FontId::proportional(10. * p.zoom),
+                    if root_error {
+                        theme::error()
+                    } else {
+                        theme::muted()
+                    },
+                );
+            }
             painter
                 .with_clip_rect(Rect::from_min_max(
                     egui::pos2(footer_split, nr.bottom() - 26. * p.zoom),
@@ -2342,7 +2454,7 @@ impl GraphCanvas {
             });
             bezier(
                 &painter,
-                output_pos(n, rect, p.pan, p.zoom),
+                display_output(n, rect, p.pan, p.zoom, self.folded.contains(&n.id)),
                 end,
                 Stroke::new(2_f32, color),
             );
@@ -2461,7 +2573,7 @@ impl GraphCanvas {
         if let Some(map) = map_rect {
             self.draw_minimap(ui, &painter, p, rect, map);
         }
-        self.keyboard_ports.draw(ui, &painter, p, rect);
+        self.keyboard_ports.draw(ui, &painter, p, rect, &self.folded);
         if let Some(id) = self.probe_source {
             if let Some(node) = p.graph.node(id) {
                 let mut open = true;
@@ -2494,6 +2606,12 @@ impl GraphCanvas {
         if !seen_keyboard_popup {
             self.close_coordinate_keyboard_popup(ui.ctx());
         }
+        if let Some(id) = toggle_fold {
+            if !self.folded.remove(&id) {
+                self.folded.insert(id);
+            }
+            ui.ctx().request_repaint();
+        }
         out
     }
 
@@ -2515,6 +2633,7 @@ impl GraphCanvas {
                 || drawing.pixels_per_point != pixels_per_point
                 || drawing.options != options
                 || drawing.selected != self.selected
+                || drawing.folded != self.folded
                 || drawing.nodes.len() != p.graph.nodes.len()
                 || !p
                     .graph
@@ -2526,6 +2645,7 @@ impl GraphCanvas {
             self.minimap = MinimapDrawing::new(
                 &p.graph.nodes,
                 &self.selected,
+                &self.folded,
                 inner,
                 dark,
                 pixels_per_point,
@@ -2586,7 +2706,8 @@ impl GraphCanvas {
             let Some(group) = p.graph.groups.get(gi).cloned() else {
                 continue;
             };
-            let Some(gr) = group_rect(p, &self.node_indices, &group.nodes, rect) else {
+            let Some(gr) = group_rect(p, &self.node_indices, &group.nodes, rect, &self.folded)
+            else {
                 continue;
             };
             if !rect.intersects(gr) {
@@ -3760,7 +3881,9 @@ mod premium_tests {
         let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(700., 400.));
         let point = input_pos(p.graph.node(first).unwrap(), 0, rect, p.pan, p.zoom);
         let blocked = BTreeSet::from([source]);
-        let find = |p: &Project, pos| nearest_wire_target(p, rect, pos, DataType::Mesh, &blocked);
+        let find = |p: &Project, pos| {
+            nearest_wire_target(p, rect, pos, DataType::Mesh, &blocked, &BTreeSet::new())
+        };
         let target = find(&p, point).unwrap();
         assert_eq!(target.node, first);
         assert_eq!(target.key, "a");
@@ -4397,6 +4520,7 @@ mod premium_tests {
             &canvas.node_indices,
             &[a, b],
             canvas.last_rect.unwrap(),
+            &canvas.folded,
         )
         .unwrap();
         let start = bounds.min + egui::vec2(44., 12. * zoom);

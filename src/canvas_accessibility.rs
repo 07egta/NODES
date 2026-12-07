@@ -1,13 +1,14 @@
 //! UI-only socket focus and state flags for the normal canvas.
 //! Endpoint operations intentionally delegate to the existing Graph contract.
 //! Native named outputs/fan-in must replace this legacy lookup after #1042.
-use super::{GraphCanvas, WIDTH, input_pos, output_pos};
+use super::{GraphCanvas, WIDTH, display_input, display_output};
 use crate::{melt, theme};
 use eframe::egui::{self, Align2, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke};
 use nodes::{
     model::{Graph, Node, NodeId},
     persistence::Project,
 };
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Socket {
@@ -22,13 +23,27 @@ impl Socket {
         }
     }
 
-    fn anchor(self, project: &Project, rect: Rect) -> Option<Pos2> {
+    fn anchor(self, project: &Project, rect: Rect, folded: &BTreeSet<NodeId>) -> Option<Pos2> {
         let node = project.graph.node(self.node())?;
+        let compact = folded.contains(&node.id);
         match self {
-            Self::Output(_) => Some(output_pos(node, rect, project.pan, project.zoom)),
+            Self::Output(_) => Some(display_output(
+                node,
+                rect,
+                project.pan,
+                project.zoom,
+                compact,
+            )),
             Self::Input(_, key) => {
                 let index = node.kind.spec().inputs.iter().position(|s| s.key == key)?;
-                Some(input_pos(node, index, rect, project.pan, project.zoom))
+                Some(display_input(
+                    node,
+                    index,
+                    rect,
+                    project.pan,
+                    project.zoom,
+                    compact,
+                ))
             }
         }
     }
@@ -197,8 +212,11 @@ impl KeyboardPorts {
 
     /// Keep the focused socket within the canvas, including resized windows.
     /// All distances are logical egui points; no manual DPI scaling.
-    pub(super) fn reveal(&self, project: &mut Project, rect: Rect) {
-        let Some(pos) = self.focus.and_then(|focus| focus.anchor(project, rect)) else {
+    pub(super) fn reveal(&self, project: &mut Project, rect: Rect, folded: &BTreeSet<NodeId>) {
+        let Some(pos) = self
+            .focus
+            .and_then(|focus| focus.anchor(project, rect, folded))
+        else {
             return;
         };
         if rect.width() <= 1. || rect.height() <= 1. {
@@ -227,12 +245,13 @@ impl KeyboardPorts {
         painter: &Painter,
         project: &Project,
         rect: Rect,
+        folded: &BTreeSet<NodeId>,
     ) {
         let Some(socket) = self.focus else {
             return;
         };
         let Some((position, label)) = socket
-            .anchor(project, rect)
+            .anchor(project, rect, folded)
             .zip(socket.label(&project.graph))
         else {
             self.clear(ui.ctx());
@@ -248,7 +267,7 @@ impl KeyboardPorts {
         );
         if let Some(source) = self
             .source
-            .and_then(|id| Socket::Output(id).anchor(project, rect))
+            .and_then(|id| Socket::Output(id).anchor(project, rect, folded))
         {
             painter.circle_stroke(source, 15., Stroke::new(2., theme::teal()));
         }
@@ -305,7 +324,9 @@ impl GraphCanvas {
             !i.raw.focused
                 || i.pointer.any_down()
                 || i.pointer.any_pressed()
-                || i.events.iter().any(|event| matches!(event, egui::Event::Ime(_)))
+                || i.events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::Ime(_)))
         }) || egui::Popup::is_any_open(ctx);
         if blocked {
             // A simultaneous pointer action or IME event must not turn the
@@ -478,7 +499,11 @@ pub(super) fn node_flags(
         flag.draw(painter, rect, zoom, flag.active(node));
         if !over_map
             && ui
-                .interact(rect, Id::new(("node_flag", node.id, flag as u8)), Sense::click())
+                .interact(
+                    rect,
+                    Id::new(("node_flag", node.id, flag as u8)),
+                    Sense::click(),
+                )
                 .on_hover_text(flag.tooltip(node))
                 .clicked()
         {
@@ -532,7 +557,9 @@ mod tests {
         assert_eq!(ports.focus, Some(Socket::Input(to, "a")));
         ports.execute(&ctx, &mut graph, Command::Enter).unwrap();
         assert_eq!(graph.node(to).unwrap().inputs.get("a"), Some(&from));
-        ports.execute(&ctx, &mut graph, Command::Disconnect).unwrap();
+        ports
+            .execute(&ctx, &mut graph, Command::Disconnect)
+            .unwrap();
         assert!(!graph.node(to).unwrap().inputs.contains_key("a"));
         ports.focus = Some(Socket::Output(from));
         ports.execute(&ctx, &mut graph, Command::Previous).unwrap();
@@ -573,8 +600,12 @@ mod tests {
         for zoom in [0.38, 1., 2.] {
             project.zoom = zoom;
             project.pan = [0., 0.];
-            ports.reveal(&mut project, rect);
-            let position = ports.focus.unwrap().anchor(&project, rect).unwrap();
+            ports.reveal(&mut project, rect, &BTreeSet::new());
+            let position = ports
+                .focus
+                .unwrap()
+                .anchor(&project, rect, &BTreeSet::new())
+                .unwrap();
             assert!(rect.shrink(30.).contains(position));
         }
     }
@@ -634,6 +665,108 @@ mod tests {
     }
 
     #[test]
+    fn compact_keyboard_wiring_at_scaled_dpi_keeps_graph_identity() {
+        let (graph, from, to) = fixture();
+        let mut project = Project::new("compact", graph);
+        let mut canvas = GraphCanvas::default();
+        let ctx = egui::Context::default();
+        canvas.folded.insert(to);
+        ctx.set_pixels_per_point(2.);
+        let _ = pointer_frame(&ctx, &mut canvas, &mut project, vec![]);
+        let before = project.graph.clone();
+        let node = project.graph.node(to).unwrap();
+        assert!(super::super::display_size(node, true).y < super::super::node_size(node).y);
+        let steps = sockets(&project.graph)
+            .iter()
+            .position(|socket| *socket == Socket::Input(to, "a"))
+            .unwrap();
+        key_frame(&ctx, &mut canvas, &mut project, Key::F6, Modifiers::NONE);
+        key_frame(&ctx, &mut canvas, &mut project, Key::Enter, Modifiers::NONE);
+        for _ in 0..steps {
+            key_frame(&ctx, &mut canvas, &mut project, Key::Tab, Modifiers::NONE);
+        }
+        key_frame(&ctx, &mut canvas, &mut project, Key::Enter, Modifiers::NONE);
+        assert_eq!(project.graph.node(to).unwrap().inputs.get("a"), Some(&from));
+        let rect = canvas.last_rect.unwrap();
+        let node = project.graph.node(to).unwrap();
+        let anchor = Socket::Input(to, "a")
+            .anchor(&project, rect, &canvas.folded)
+            .unwrap();
+        let target = super::super::nearest_wire_target(
+            &project,
+            rect,
+            anchor,
+            nodes::model::DataType::Number,
+            &BTreeSet::new(),
+            &canvas.folded,
+        )
+        .unwrap();
+        assert_eq!((target.node, target.key), (to, "a"));
+        key_frame(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            Key::Delete,
+            Modifiers::NONE,
+        );
+        assert_eq!(project.graph, before);
+        assert!(canvas.folded.contains(&to));
+        canvas.restore_graph(&project.graph);
+        assert!(canvas.folded.is_empty());
+    }
+
+    #[test]
+    fn tagged_adapter_routes_named_xyz_and_dispatch_endpoints_independently() {
+        use nodes::multi_port::{
+            DISPATCH_A_PORT, DISPATCH_B_PORT, PortProject, PortRef, X_PORT, Y_PORT, Z_PORT,
+            declared_outputs,
+        };
+
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let dispatch = graph.add(NodeKind::SetDispatch, [0., 100.]).unwrap();
+        let targets: Vec<_> = (0..5)
+            .map(|index| {
+                graph
+                    .add(NodeKind::Add, [300., index as f32 * 100.])
+                    .unwrap()
+            })
+            .collect();
+        let mut document = PortProject::from_legacy(Project::new("named", graph)).unwrap();
+        let sources = [
+            (point, X_PORT, "X"),
+            (point, Y_PORT, "Y"),
+            (point, Z_PORT, "Z"),
+            (dispatch, DISPATCH_A_PORT, "A"),
+            (dispatch, DISPATCH_B_PORT, "B"),
+        ];
+        for ((node, port, label), to) in sources.into_iter().zip(targets.iter().copied()) {
+            let kind = document.project.graph.node(node).unwrap().kind;
+            assert!(
+                declared_outputs(kind)
+                    .iter()
+                    .any(|p| p.id == port && p.label == label)
+            );
+            document.connect(PortRef { node, port }, to, "a").unwrap();
+        }
+        let before = document.clone();
+        assert_eq!(document.wires.len(), 5);
+        assert_eq!(document.wires[0].from.port, X_PORT);
+        assert_eq!(document.wires[1].from.port, Y_PORT);
+        assert_eq!(document.wires[2].from.port, Z_PORT);
+        assert_eq!(document.wires[3].from.port, DISPATCH_A_PORT);
+        assert_eq!(document.wires[4].from.port, DISPATCH_B_PORT);
+        assert!(
+            document
+                .replace_input_wire(Some(PortRef::primary(point)), None, targets[0], "a")
+                .is_err()
+        );
+        assert_eq!(document, before);
+        let restored = PortProject::decode(&document.encode().unwrap()).unwrap();
+        assert_eq!(restored, before);
+    }
+
+    #[test]
     fn normal_canvas_raw_keyboard_connect_and_cut() {
         let (graph, from, to) = fixture();
         let mut project = Project::new("keyboard", graph);
@@ -650,7 +783,13 @@ mod tests {
         }
         key_frame(&ctx, &mut canvas, &mut project, Key::Enter, Modifiers::NONE);
         assert_eq!(project.graph.node(to).unwrap().inputs.get("a"), Some(&from));
-        key_frame(&ctx, &mut canvas, &mut project, Key::Delete, Modifiers::NONE);
+        key_frame(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            Key::Delete,
+            Modifiers::NONE,
+        );
         assert!(project.graph.node(from).is_some());
         assert!(!project.graph.node(to).unwrap().inputs.contains_key("a"));
         assert_eq!(canvas.keyboard_ports.focus, Some(Socket::Input(to, "a")));

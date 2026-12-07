@@ -612,3 +612,7 @@ GH binary、IGES、glTF / GLB、Grasshopper の GHA plugin の読み込みは未
 機能・ラベル・保存/出力の説明は、Ω のソース checkpoint **`0aa286a93a8b61f23ce691b1d15a025780ec1fc8`**を基点に、現行メニューと実装に合わせて更新しました。この checkpoint では Linux の全 target 自動テスト **520 passed / 0 failed / 3 ignored**と fmt / check / strict Clippy の成功を記録しています。旧ガイドに残っていた「追加ノードはまだコンパイルしていない」という過去の記述は、現在の検証状態として扱いません。
 
 この件数は Grasshopper の全標準ノードの期待値比較、全 GUI 操作、Windows / Intel Arc / 全 DPI、実機造形を検証した件数ではありません。自動テスト、OS ごとの build、実画面操作、未完了事項は別々に [検証結果](../TEST_RESULTS.md) と [開発状況](development/STATUS.md) に記録します。保存・出力の詳しい仕様は [IO_NOTES.md](IO_NOTES.md)、各ノードの限定・近似対応は [NODE_COVERAGE.md](../NODE_COVERAGE.md) を参照してください。
+
+### ノードのコンパクト表示（試験的）
+
+ノードの見出しを右クリックし「ノードを折りたたむ」を選ぶと、数値入力欄を隠して端子の間隔を縮めます。「ノードを展開」で元に戻ります。端子とワイヤは同じ表示座標を共有し、キーボード配線も利用できます。現段階では表示だけのセッション状態であり、保存・再読込・履歴からの作品復元で解除されます。計算、配線、保存形式は変更しません。
