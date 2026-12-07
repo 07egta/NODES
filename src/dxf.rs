@@ -99,9 +99,9 @@ fn validate_value(group: &Group) -> Result<(), String> {
         }
         90..=99 | 420..=429 | 440..=459 | 1071 => value.parse::<i32>().is_ok(),
         160..=169 => value.parse::<i64>().is_ok(),
-        290..=299 => matches!(value, "0" | "1"),
+        290..=299 => matches!(value.parse::<u8>(), Ok(0 | 1)),
         310..=319 | 1004 => {
-            value.len() % 2 == 0 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+            value.len().is_multiple_of(2) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
         }
         // Unknown/reserved code values are kept, not guessed or discarded.
         _ => true,
