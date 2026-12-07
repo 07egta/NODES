@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""Read-only, SHA-bound PR inventory. No dispatch, labels, merge or issue writes."""
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from collections import defaultdict
+from datetime import datetime, timezone
+
+SHA = re.compile(r"[0-9a-f]{40}\Z")
+BLOCK = re.compile(r"(?m)^```nodes-coordination[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$")
+HOLD = {"do-not-merge", "no-auto-merge", "hold", "wip", "blocked"}
+PRIORITY = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+
+
+def sha(value):
+    return isinstance(value, str) and SHA.fullmatch(value) is not None
+
+
+def numbers(value):
+    return (isinstance(value, list) and all(type(n) is int and n > 0 for n in value)
+            and len(set(value)) == len(value))
+
+
+def declaration(body):
+    blocks = BLOCK.findall(body or "")
+    if len(blocks) != 1:
+        return None
+    try:
+        d = json.loads(blocks[0])
+        if (not isinstance(d, dict) or type(d.get("version")) is not int
+                or d["version"] != 1 or d.get("priority") not in PRIORITY
+                or d.get("state") not in ("active", "blocked", "review", "handoff")
+                or not sha(d.get("base_sha")) or not numbers(d.get("depends_on"))
+                or not numbers(d.get("issues")) or not isinstance(d.get("scope"), list)
+                or not d["scope"] or not all(isinstance(s, str) and s and not s.startswith("/")
+                    and ".." not in s.split("/") and not any(c in s for c in "*?[]\\")
+                    for s in d["scope"])):
+            return None
+        return d
+    except (ValueError, TypeError):
+        return None
+
+
+def covered(path, scope):
+    return any(path == s or (s.endswith("/") and path.startswith(s)) for s in scope)
+
+
+def file_paths(files):
+    return sorted({p for f in files for p in (f["filename"], f.get("previous_filename")) if p})
+
+
+def file_signature(files):
+    # Only a candidate duplicate: identical paths/status/post-image IDs do not prove semantics.
+    if not files or any(not sha(f.get("sha")) for f in files):
+        return None
+    rows = sorted((f["filename"], f.get("previous_filename") or "", f["status"], f["sha"])
+                  for f in files)
+    return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
+
+
+class Api:
+    def __init__(self, repo, budget):
+        self.repo, self.budget, self.calls = repo, budget, 0
+
+    def get(self, path):
+        if self.calls >= self.budget:
+            raise RuntimeError("GET budget exhausted")
+        self.calls += 1
+        cmd = ["gh", "api", "--method", "GET", f"repos/{self.repo}/{path}"]
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=45, check=True)
+            return json.loads(result.stdout)
+        except (subprocess.SubprocessError, ValueError, OSError) as exc:
+            raise RuntimeError(f"GET failed: {path}: {type(exc).__name__}") from exc
+
+    def pages(self, path, key=None):
+        for page in range(1, 101):
+            sep = "&" if "?" in path else "?"
+            response = self.get(f"{path}{sep}per_page=100&page={page}")
+            items = response[key] if key else response
+            if not isinstance(items, list):
+                raise RuntimeError("Expected paginated list")
+            yield from items
+            if len(items) < 100:
+                return
+        raise RuntimeError("Pagination limit exceeded")
+
+
+def pr_identity(p):
+    return (p["number"], p["head"]["sha"], p["base"]["ref"], p["base"]["sha"],
+            p["draft"], p.get("updated_at"), p.get("body"),
+            tuple(sorted(x["name"] for x in p["labels"])))
+
+
+def main_sha(api):
+    result = api.get("git/ref/heads/main")["object"]["sha"]
+    if not sha(result):
+        raise RuntimeError("Invalid main SHA")
+    return result
+
+
+def inspect(api, p, base):
+    n, head = p["number"], p["head"]["sha"]
+    if not sha(head):
+        raise RuntimeError("Invalid PR head")
+    detail = api.get(f"pulls/{n}")
+    if pr_identity(detail) != pr_identity(p):
+        raise RuntimeError("PR changed since enumeration")
+    files = list(api.pages(f"pulls/{n}/files"))
+    if len(files) != detail["changed_files"] or len(files) >= 3000:
+        raise RuntimeError("Incomplete changed-file list")
+    paths = file_paths(files)
+    d = declaration(p.get("body"))
+    reasons = []
+    if p["draft"]:
+        reasons.append("draft")
+    if p["base"]["ref"] != "main":
+        reasons.append("non_main_base")
+    if p["base"]["sha"] != base:
+        reasons.append("base_not_current")
+    if not d:
+        reasons.append("missing_or_invalid_declaration")
+    else:
+        if d["state"] != "review":
+            reasons.append("declaration_not_review")
+        if any(not covered(path, d["scope"]) for path in paths):
+            reasons.append("scope_mismatch")
+        try:
+            checked = datetime.fromisoformat(d["checked_at"].replace("Z", "+00:00"))
+            age = (datetime.now(timezone.utc) - checked).total_seconds()
+            if not 0 <= age <= 86400:
+                reasons.append("stale_declaration")
+        except (KeyError, TypeError, ValueError, AttributeError):
+            reasons.append("invalid_declaration_timestamp")
+    if HOLD.intersection(x["name"].lower() for x in p["labels"]):
+        reasons.append("hold_label")
+    if detail.get("mergeable") is not True or detail.get("mergeable_state") != "clean":
+        reasons.append("conflict_or_mergeability_unknown")
+    if detail.get("requested_reviewers") or detail.get("requested_teams"):
+        reasons.append("review_requested")
+    if any(path.startswith((".github/", "scripts/", ".cargo/")) or path.endswith("/build.rs")
+           or path == "build.rs" for path in paths):
+        reasons.append("manual_infrastructure_review")
+    runs = list(api.pages(f"actions/workflows/windows.yml/runs?event=pull_request&head_sha={head}",
+                          "workflow_runs"))
+    matches = [r for r in runs if r["head_sha"] == head
+               and r["path"].split("@")[0] == ".github/workflows/windows.yml"
+               and any(q["number"] == n and q["head"]["sha"] == head
+                       for q in r.get("pull_requests", []))]
+    run = max(matches, key=lambda r: (r["id"], r["run_attempt"]), default=None)
+    ci = None if run is None else {k: run.get(k) for k in
+                                  ("id", "run_attempt", "status", "conclusion", "head_sha")}
+    candidate = detail.get("merge_commit_sha")
+    exact = False
+    if run and run["status"] == "completed" and run["conclusion"] == "success" and sha(candidate):
+        commit = api.get(f"git/commits/{candidate}")
+        if [x["sha"] for x in commit["parents"]] == [base, head]:
+            jobs = list(api.pages(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs", "jobs"))
+            good = {j["name"] for j in jobs if j["status"] == "completed" and j["conclusion"] == "success"}
+            artifacts = list(api.pages(f"actions/runs/{run['id']}/artifacts", "artifacts"))
+            names = {a["name"] for a in artifacts if not a["expired"]}
+            exact = {"linux", "windows"} <= good and {
+                f"NODES-linux-x64-{candidate}", f"NODES-windows-x64-{candidate}"} <= names
+    if not exact:
+        reasons.append("exact_candidate_check_missing")
+    # This inventory deliberately does not authorize merge, even with successful checks.
+    return {"number": n, "title": p["title"], "head": head, "base": p["base"]["ref"],
+            "draft": p["draft"], "declaration": d, "paths": paths,
+            "file_signature": file_signature(files), "ci": ci, "candidate": candidate,
+            "exact_regular_check": exact, "mergeable": detail.get("mergeable"),
+            "mergeable_state": detail.get("mergeable_state"), "holds": reasons,
+            "acceptance": "manual_review_required"}
+
+
+def classify(rows, merged_dependencies):
+    by_number = {r["number"]: r for r in rows}
+    by_path, by_signature = defaultdict(list), defaultdict(list)
+    graph = {}
+    for r in rows:
+        n = r["number"]
+        d = r.get("declaration") or {}
+        deps = d.get("depends_on", [])
+        graph[n] = set(dep for dep in deps if dep in by_number)
+        for dep in deps:
+            if dep not in merged_dependencies:
+                r["holds"].append(f"dependency_not_integrated:{dep}")
+        for path in r.get("paths", []):
+            by_path[path].append(n)
+        if r.get("file_signature"):
+            by_signature[r["file_signature"]].append(n)
+    # Deterministic dependency-first ordering. A cycle or dependent on it remains blocked.
+    remaining = set(graph)
+    ordered = []
+    while remaining:
+        ready = [n for n in remaining if not (graph[n] & remaining)]
+        if not ready:
+            break
+        n = min(ready, key=lambda i: (PRIORITY.get(
+            (by_number[i].get("declaration") or {}).get("priority"), 4), i))
+        ordered.append(n)
+        remaining.remove(n)
+    for n in sorted(remaining):
+        by_number[n]["holds"].append("cycle_or_blocked_by_cycle")
+    for r in rows:
+        r["classification"] = "hold" if r["holds"] else "review_candidate_only"
+    return {"dependency_order": ordered, "cycle_or_blocked": sorted(remaining),
+            "path_overlap": {k: v for k, v in sorted(by_path.items()) if len(v) > 1},
+            "possible_duplicate_file_signatures": [v for v in by_signature.values() if len(v) > 1]}
+
+
+def audit(api, baseline, start, count):
+    base = main_sha(api)
+    initial = list(api.pages("pulls?state=open&sort=created&direction=asc"))
+    issue_rows = list(api.pages("issues?state=open&sort=created&direction=asc"))
+    issues = sorted(x["number"] for x in issue_rows if "pull_request" not in x)
+    unique = {p["number"]: p for p in initial}
+    selected = set(sorted(unique)[start:start + count])
+    rows = []
+    for n, p in sorted(unique.items()):
+        try:
+            if n not in selected:
+                raise RuntimeError("Not selected in this detail batch")
+            # Reserve GETs for ending snapshot and dependency resolution.
+            if api.calls >= api.budget - 12:
+                raise RuntimeError("Budget reserve reached")
+            rows.append(inspect(api, p, base))
+        except (RuntimeError, KeyError, TypeError, ValueError) as exc:
+            rows.append({"number": n, "title": p["title"], "head": p["head"]["sha"],
+                         "base": p["base"]["ref"], "draft": p["draft"],
+                         "declaration": declaration(p.get("body")), "paths": [],
+                         "holds": ["detail_unknown"], "error": str(exc),
+                         "acceptance": "not_verified"})
+    integrated = set()
+    dependencies = {dep for r in rows for dep in (r.get("declaration") or {}).get("depends_on", [])
+                    if dep not in unique}
+    for dep in sorted(dependencies):
+        if api.calls >= api.budget - 12:
+            break
+        try:
+            p = api.get(f"pulls/{dep}")
+            m = p.get("merge_commit_sha")
+            if p.get("merged") and p["base"]["ref"] == "main" and sha(m):
+                compare = api.get(f"compare/{m}...{base}")
+                if compare["status"] in ("ahead", "identical") and compare["merge_base_commit"]["sha"] == m:
+                    integrated.add(dep)
+        except (RuntimeError, KeyError, TypeError, ValueError):
+            pass
+    try:
+        final = list(api.pages("pulls?state=open&sort=created&direction=asc"))
+        end = main_sha(api)
+        stable = (base == end and len(unique) == len(initial) == len(final)
+                  and sorted(map(pr_identity, initial)) == sorted(map(pr_identity, final)))
+    except (RuntimeError, KeyError, TypeError, ValueError):
+        end, stable = None, False
+    if not stable:
+        for r in rows:
+            r["holds"].append("snapshot_changed_or_unverified")
+    result = classify(rows, integrated)
+    return {"schema": 1, "read_only": True, "main_start": base, "main_end": end,
+            "snapshot_stable": stable, "issue_baseline": baseline, "open_issues": issues,
+            "issue_count_delta": len(issues) - baseline, "open_pr_count": len(unique),
+            "api_calls": api.calls, "complete_details": all("detail_unknown" not in r["holds"] for r in rows),
+            "integrated_dependencies": sorted(integrated), **result, "prs": rows}
+
+
+def self_test():
+    def row(n, deps=(), paths=(), signature=None, holds=()):
+        return {"number": n, "declaration": {"depends_on": list(deps), "priority": "P1"},
+                "paths": list(paths), "file_signature": signature, "holds": list(holds)}
+    a = row(1, (3,), ("a",), "same")
+    b = row(2, (), ("a",), "same", ("exact_candidate_check_missing",))
+    c = row(3, (8,))
+    d = row(4, (5,))
+    e = row(5, (4,))
+    f = row(6, (4,))
+    result = classify([a, b, c, d, e, f], {8})
+    assert result["dependency_order"] == [2, 3, 1]
+    assert result["cycle_or_blocked"] == [4, 5, 6]
+    assert result["path_overlap"] == {"a": [1, 2]}
+    assert result["possible_duplicate_file_signatures"] == [[1, 2]]
+    assert "dependency_not_integrated:3" in a["holds"]
+    assert b["classification"] == "hold" and c["classification"] == "review_candidate_only"
+    assert declaration("malformed") is None
+    assert covered("src/a.rs", ["src/"]) and not covered("src2/a.rs", ["src/"])
+    assert file_paths([{"filename": "new", "previous_filename": "old"}]) == ["new", "old"]
+    print("merge audit self-test passed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", default="07egta/NODES")
+    parser.add_argument("--baseline", type=int, default=144)
+    parser.add_argument("--budget", type=int, default=950)
+    parser.add_argument("--start", type=int, default=0)
+    parser.add_argument("--count", type=int, default=10000)
+    parser.add_argument("--output", default="merge-audit.json")
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args()
+    if args.self_test:
+        self_test()
+        return 0
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo) or min(
+            args.start, args.count, args.baseline, args.budget) < 0:
+        parser.error("Invalid repository or bounds")
+    report = audit(Api(args.repo, args.budget), args.baseline, args.start, args.count)
+    with open(args.output, "w", encoding="utf-8") as out:
+        json.dump(report, out, ensure_ascii=False, indent=2)
+        out.write("\n")
+    print(f"Open issues: {len(report['open_issues'])}; PRs: {report['open_pr_count']}; "
+          f"stable: {report['snapshot_stable']}; complete: {report['complete_details']}")
+    return 0 if report["snapshot_stable"] and report["complete_details"] else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
