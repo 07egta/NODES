@@ -462,6 +462,7 @@ def capture(case, opencode, cli, model, directory, report, timeout):
     verify_saved_projects(cli, directory, report)
     require(report["metrics"]["tool_calls"] is not None and report["metrics"]["tokens_by_category"] is not None
             and not report["metrics"]["client_errors"], "missing or unsuccessful client telemetry")
+    report["evidence_sha256"] = evidence_manifest(directory)
     # Even complete outputs cannot establish GUI/session synchronization,
     # actual MCP provenance, or absence of a shell fallback. Human audit required.
 
@@ -474,9 +475,82 @@ REVIEW_CHECKS = (
 )
 
 
-def review(report_path, audit_path, output):
-    record = read_json(report_path)
-    audit = read_json(audit_path)
+# The manifest is local evidence, not an authenticated signature. Keep raw logs
+# and the reviewed config private until independently sanitized.
+EVIDENCE_FILES = (
+    "opencode.json", "before.morph", "after.morph", "before.stl", "after.stl",
+    "after.3mf", "before-verified.stl", "after-verified.stl",
+    *(label + suffix for label in ("version", "connection", "opencode",
+        "before_verify", "before_reexport", "after_verify", "after_reexport")
+      for suffix in (".stdout", ".stderr")),
+)
+
+
+def full_hex(value, length):
+    return isinstance(value, str) and len(value) == length and all(
+        c in "0123456789abcdef" for c in value)
+
+
+def evidence_manifest(directory):
+    return {name: digest(directory / name) for name in EVIDENCE_FILES}
+
+
+def same_observation(a, b):
+    # Allow cross-platform floating-point rounding; never relax hashes/counts.
+    if type(a) is float or type(b) is float:
+        return type(a) in (int, float) and type(b) in (int, float) and math.isclose(
+            a, b, rel_tol=1e-9, abs_tol=1e-8)
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same_observation(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(same_observation(x, y) for x, y in zip(a, b))
+    return type(a) is type(b) and a == b
+
+
+def verify_candidate(record, directory):
+    require(record.get("schema_version") == 1 and record.get("mode") == "real_opencode"
+            and record.get("status") == "needs_manual_review"
+            and record.get("case") in CASES, "invalid real-client candidate")
+    require(full_hex(record.get("source_revision"), 40)
+            and all(full_hex(record.get(k), 64) for k in
+                    ("client_sha256", "nodes_cli_sha256", "config_sha256")),
+            "missing source or binary/config hash")
+    require(isinstance(record.get("model"), str) and bool(record["model"].strip()),
+            "missing model")
+    observed = evidence_manifest(directory)
+    require(record.get("evidence_sha256") == observed, "missing or changed evidence bytes")
+    require(record["config_sha256"] == observed["opencode.json"], "config hash mismatch")
+    require(record.get("client_version") ==
+            read_bytes(directory / "version.stdout").decode("utf-8").strip()
+            and bool(record.get("client_version")), "client version mismatch")
+    labels = ("version", "connection", "opencode", "before_verify", "before_reexport",
+              "after_verify", "after_reexport")
+    commands = record["commands"]
+    require(tuple(c["name"] for c in commands) == labels, "incomplete command history")
+    for command in commands:
+        label = command["name"]
+        require(command["exit_code"] == 0, "unsuccessful command: " + label)
+        for suffix in ("stdout", "stderr"):
+            require(command[suffix + "_bytes"] == (directory / (label + "." + suffix)).stat().st_size,
+                    "log size mismatch: " + label)
+    metrics = parse_opencode(directory / "opencode.stdout")
+    require(metrics == record.get("metrics") and metrics["tool_calls"] is not None
+            and metrics["tool_calls"] > 0 and metrics["tokens_by_category"] is not None
+            and not metrics["client_errors"], "client telemetry missing or inconsistent")
+    geometry = check_pair(record["case"], directory, require_3mf=True)
+    require(same_observation(record.get("geometry"), geometry), "geometry report mismatch")
+    for name in ("before", "after"):
+        for label in (name + "_verify", name + "_reexport"):
+            require(read_json(directory / (label + ".stdout")).get("ok") is True,
+                    "saved project command failed: " + label)
+        require(triangle_signature(directory / (name + ".stl")) ==
+                triangle_signature(directory / (name + "-verified.stl")), "saved graph/STL mismatch")
+    # This verifies consistency, not whether a real executable made the evidence.
+    # The independent operator still must authenticate binaries, MCP and GUI logs.
+
+
+def reviewed_record(record, audit, report_path):
+    verify_candidate(record, report_path.parent)
     require(record["mode"] == "real_opencode" and record["status"] == "needs_manual_review",
             "only complete real-client candidates can be reviewed")
     require(audit["report_sha256"] == digest(report_path), "review bound to wrong report")
@@ -487,8 +561,12 @@ def review(report_path, audit_path, output):
         require(type(check["passed"]) is bool and isinstance(check["evidence"], str)
                 and check["evidence"].strip(), f"missing review evidence: {name}")
     require(record["os"].startswith("Windows"), "parent acceptance requires Windows")
-    record["status"] = "reviewed_pass" if all(c["passed"] for c in checks.values()) else "reviewed_fail"
-    record["operator_review"] = audit
+    status = "reviewed_pass" if all(c["passed"] for c in checks.values()) else "reviewed_fail"
+    return dict(record, status=status, operator_review=audit)
+
+
+def review(report_path, audit_path, output):
+    record = reviewed_record(read_json(report_path), read_json(audit_path), report_path)
     # Operator attestations are not independently authenticated by this utility.
     write_json(output, record)
     return record["status"]
@@ -571,6 +649,90 @@ def summarize(paths):
             for k, rows in groups.items()]
 
 
+def make_plan(directory, revision, model, trials):
+    require(full_hex(revision, 40) and isinstance(model, str) and bool(model.strip()),
+            "plan requires full SHA and explicit model")
+    require(type(trials) is int and 3 <= trials <= 20, "plan requires 3-20 trials per case")
+    directory = new_directory(directory)
+    write_json(directory / "plan.json", {"schema_version": 1, "source_revision": revision,
+               "model": model, "trials_per_case": trials})
+    return directory
+
+
+def audit_suite(directory):
+    plan = read_json(directory / "plan.json")
+    require(plan.get("schema_version") == 1 and full_hex(plan.get("source_revision"), 40)
+            and isinstance(plan.get("model"), str) and bool(plan["model"].strip())
+            and type(plan.get("trials_per_case")) is int and 3 <= plan["trials_per_case"] <= 20,
+            "invalid trial plan")
+    trials = plan["trials_per_case"]
+    seen = set()
+    environment = None
+    results = []
+    for case in CASES:
+        for index in range(1, trials + 1):
+            name = f"{case}-{index:02d}"
+            folder = directory / name
+            raw = folder / "report.json"
+            item = {"trial": name, "case": case, "status": "missing"}
+            results.append(item)
+            if not raw.exists():
+                continue
+            try:
+                require(not folder.is_symlink(), "symlink trial directory")
+                record = read_json(raw)
+                require(record.get("schema_version") == 1 and record.get("mode") == "real_opencode"
+                        and record.get("case") == case
+                        and record.get("source_revision") == plan["source_revision"]
+                        and record.get("model") == plan["model"]
+                        and isinstance(record.get("os"), str) and record["os"].startswith("Windows"),
+                        "trial does not match Windows/SHA/model/fixture plan")
+                run_id = record.get("run_id")
+                require(isinstance(run_id, str) and run_id and run_id not in seen, "duplicate/missing run ID")
+                seen.add(run_id)
+                status = record.get("status")
+                require(status in ("failed", "needs_manual_review"), "expected original raw report")
+                # Config may contain a different session/output directory per trial.
+                # The operator checks semantic equivalence; never erase its hash.
+                if status == "needs_manual_review":
+                    verify_candidate(record, folder)
+                    signature = tuple(record.get(k) for k in ("os", "machine", "processor",
+                        "logical_cpu_count", "client_sha256", "client_version", "nodes_cli_sha256"))
+                    if environment is None:
+                        environment = signature
+                    require(signature == environment, "inconsistent benchmark environment")
+                    reviewed = folder / "reviewed.json"
+                    if reviewed.exists():
+                        value = read_json(reviewed)
+                        expected = reviewed_record(record, value["operator_review"], raw)
+                        require(value == expected, "review does not match original evidence")
+                        status = expected["status"]
+                else:
+                    require(not (folder / "reviewed.json").exists(), "failed report has a review")
+                item.update(status=status, run_id=run_id, failure=record.get("failure"),
+                            config_sha256=record.get("config_sha256"))
+            except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError,
+                    zipfile.BadZipFile, ET.ParseError, OverflowError) as exc:
+                item.update(status="invalid", failure=str(exc))
+    counts = dict(Counter(item["status"] for item in results))
+    by_case = {}
+    for case in CASES:
+        rows = [item for item in results if item["case"] == case]
+        statuses = dict(Counter(row["status"] for row in rows))
+        passes = statuses.get("reviewed_pass", 0)
+        observed = sum(statuses.get(s, 0) for s in
+                       ("failed", "needs_manual_review", "reviewed_pass", "reviewed_fail"))
+        by_case[case] = {"planned": trials, "recorded": observed, "statuses": statuses,
+                        "reviewed_passes_over_planned": passes / trials,
+                        "reviewed_passes_over_recorded": passes / observed if observed else None}
+    total = len(results)
+    complete = not any(counts.get(k, 0) for k in ("missing", "invalid", "needs_manual_review"))
+    return {"source_revision": plan["source_revision"], "model": plan["model"],
+            "planned": total, "statuses": counts, "cases": by_case, "trials": results,
+            "complete": complete, "all_reviewed_pass": counts.get("reviewed_pass", 0) == total,
+            "operator_attestations_authenticated": False}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
@@ -586,6 +748,13 @@ def main():
             p.add_argument("--reviewed-config", type=Path, required=True,
                            help="operator-reviewed disposable OpenCode project JSON config")
             p.add_argument("--timeout", type=int, default=600)
+    p = sub.add_parser("plan")
+    p.add_argument("--output-dir", type=Path, required=True)
+    p.add_argument("--source-revision", required=True)
+    p.add_argument("--model", required=True)
+    p.add_argument("--trials", type=int, default=3)
+    p = sub.add_parser("suite")
+    p.add_argument("--directory", type=Path, required=True)
     p = sub.add_parser("summary")
     p.add_argument("reports", type=Path, nargs="+")
     p = sub.add_parser("review")
@@ -595,6 +764,13 @@ def main():
     p = sub.add_parser("prompt")
     p.add_argument("--case", choices=CASES, required=True)
     args = parser.parse_args()
+    if args.mode == "plan":
+        print(make_plan(args.output_dir, args.source_revision, args.model, args.trials))
+        return 0
+    if args.mode == "suite":
+        result = audit_suite(args.directory)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0 if result["all_reviewed_pass"] else 1
     if args.mode == "summary":
         print(json.dumps(summarize(args.reports), indent=2, ensure_ascii=False))
         return 0

@@ -87,3 +87,35 @@ exit 2 は人手レビュー待ち。reportを上書きせず別ファイルに�
 | #1029 | open維持。全子Issue/ exact-SHA CI / Windows実機の全受入条件達成時だけ閉じる |
 
 このPRは試験基盤の先行実装。結果を実測で埋め、レビューを完了するまでは製品の統合完了としない。
+
+
+## 事前登録した実機試行・証拠の再照合
+
+4課題×3試行以上の計画を先に作成し、欠落した試行を成功率の分母から消さない。
+```powershell
+$sha = git rev-parse HEAD
+python scripts/ai_e2e_benchmark.py plan --source-revision $sha --model provider/model --trials 3 --output-dir C:/nodes-bench/suite-01
+```
+出力ルート直下の `vase-01` ～ `vase-03`、`catenoid-01` ～ `catenoid-03`、
+`ellipsoid-01` ～ `ellipsoid-03`、`block-01` ～ `block-03` を各実行の
+`--output-dir` に指定する（ディレクトリは runner が新規作成）。各試行の GUI セッション、
+許可出力先、OpenCode の構成は別途操作者が準備・照合する。構成のセッション/パスは
+試行ごとに変わり得るため、個々の構成ハッシュを保持し、同等の権限・モデル設定かを人がレビューする。
+
+候補レポートには生ログ、構成、保存グラフ、STL/3MF、再出力 STL の SHA256 を記録する。
+レビュー時はファイルの欠落・改変、コマンド記録、ログから再計算したテレメトリ、
+独立形状検査、再出力照合を再確認する。以前の manifest なしレポートは新しい受入ゲート
+では再測定が必要。レビュー済み JSON を各試行の `reviewed.json` として保存する。
+```powershell
+python scripts/ai_e2e_benchmark.py suite --directory C:/nodes-bench/suite-01
+```
+suite は計画 SHA/model/Windows/課題の一致、run ID の重複、候補の実行環境の一致、
+原本とレビューの対応をチェック。missing/invalid/failed/needs_manual_review/
+reviewed_pass/reviewed_fail を分離し、計画全試行と記録済み試行の両方を分母に出す。
+全試行記録・レビュー完了の `complete` と全試行合格の `all_reviewed_pass` は別。
+後者だけ exit 0 とする保守的なローカルゲートであり、Issue の自動closeは行わない。
+事前登録日時、実機由来、レビュー者の身元、計画外試行の不存在までは証明しない。
+生ログ・構成は認証情報や個人パスが含まれ得るため、このゲートから自動アップロードしない。
+
+本追加の合成テストは実機実測ではない。公開レポートは個別に秘匿・レビューし、元の
+証拠ハッシュを保持したまま安全な公開用要約を別途作成する。

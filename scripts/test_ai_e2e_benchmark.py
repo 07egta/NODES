@@ -5,6 +5,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 import ai_e2e_benchmark as bench
@@ -144,13 +145,16 @@ class BenchmarkTests(unittest.TestCase):
             bench.review(p, a, o)
         audit["checks"]["gui_selected_session_sync"] = missing
         a.write_text(json.dumps(audit), encoding="utf-8")
-        self.assertEqual(bench.review(p, a, o), "reviewed_pass")
+        # This specific test isolates the human checklist; the manifest test below
+        # checks evidence independently. No synthetic candidate counts as real AI.
+        with patch.object(bench, "verify_candidate"):
+            self.assertEqual(bench.review(p, a, o), "reviewed_pass")
         self.assertEqual(bench.read_json(p)["status"], "needs_manual_review")
         record["os"] = "Linux-test"
         p.write_text(json.dumps(record), encoding="utf-8")
         audit["report_sha256"] = bench.digest(p)
         a.write_text(json.dumps(audit), encoding="utf-8")
-        with self.assertRaises(ValueError):
+        with patch.object(bench, "verify_candidate"), self.assertRaises(ValueError):
             bench.review(p, a, self.directory / "linux-reviewed.json")
 
     def test_summary_disjoint_modes_and_duplicate_run(self):
@@ -210,6 +214,56 @@ class BenchmarkTests(unittest.TestCase):
             bench.write_json(path, {"mode": mode, "status": status})
             with self.assertRaises(ValueError):
                 bench.summarize([path])
+
+    def test_evidence_manifest_detects_modified_and_missing_files(self):
+        for name in bench.EVIDENCE_FILES:
+            (self.directory / name).write_bytes(b"synthetic only")
+        first = bench.evidence_manifest(self.directory)
+        self.assertEqual(set(first), set(bench.EVIDENCE_FILES))
+        (self.directory / "opencode.stdout").write_bytes(b"changed")
+        self.assertNotEqual(bench.evidence_manifest(self.directory), first)
+        (self.directory / "after.3mf").unlink()
+        with self.assertRaises(ValueError):
+            bench.evidence_manifest(self.directory)
+
+    def test_candidate_rejects_unbound_or_missing_evidence(self):
+        record = {"schema_version": 1, "mode": "real_opencode",
+                  "status": "needs_manual_review", "case": "block",
+                  "source_revision": "a"*40, "model": "test",
+                  "client_sha256": "b"*64, "nodes_cli_sha256": "c"*64,
+                  "config_sha256": "d"*64}
+        for name in bench.EVIDENCE_FILES:
+            (self.directory / name).write_bytes(b"synthetic only")
+        with self.assertRaisesRegex(ValueError, "evidence"):
+            bench.verify_candidate(record, self.directory)
+        record["evidence_sha256"] = bench.evidence_manifest(self.directory)
+        (self.directory / "connection.stdout").write_bytes(b"tampered")
+        with self.assertRaisesRegex(ValueError, "evidence"):
+            bench.verify_candidate(record, self.directory)
+
+    def test_planned_suite_counts_missing_failed_and_wrong_sha(self):
+        suite = bench.make_plan(self.directory / "suite", "a"*40, "provider/model", 3)
+        result = bench.audit_suite(suite)
+        self.assertEqual(result["planned"], 12)
+        self.assertEqual(result["statuses"], {"missing": 12})
+        self.assertFalse(result["complete"])
+        record = {"schema_version": 1, "mode": "real_opencode", "status": "failed",
+                  "case": "block", "source_revision": "a"*40, "model": "provider/model",
+                  "os": "Windows-test", "run_id": "synthetic-1", "failure": "synthetic"}
+        first = suite / "block-01"
+        first.mkdir()
+        bench.write_json(first / "report.json", record)
+        second = suite / "block-02"
+        second.mkdir()
+        bench.write_json(second / "report.json", dict(record, source_revision="b"*40))
+        third = suite / "block-03"
+        third.mkdir()
+        bench.write_json(third / "report.json", record)
+        result = bench.audit_suite(suite)
+        self.assertEqual(result["statuses"], {"missing": 9, "failed": 1, "invalid": 2})
+        self.assertEqual(result["cases"]["block"]["recorded"], 1)
+        self.assertFalse(result["all_reviewed_pass"])
+        self.assertFalse(result["operator_attestations_authenticated"])
 
     def test_fixture_request_and_prompt(self):
         for case in bench.CASES:
