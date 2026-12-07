@@ -3,10 +3,13 @@
 use nodes::data_tree;
 use nodes::kernel_bridge as kb;
 use nodes::kernel_ops;
-use nodes::model::{Tree, Value};
+use nodes::model::{Mesh, Tree, Value};
+use nodes::{import, persistence};
 use serde_json::{Value as Json, json};
 use std::hint::black_box;
-use std::time::Instant;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 fn timed<T>(f: impl FnOnce() -> T) -> (T, f64) {
     let start = Instant::now();
@@ -31,7 +34,10 @@ fn tree_case(branches: u32, out: &mut Vec<Json>) {
     let (grafted, ms) = timed(|| data_tree::graft(&tree).unwrap());
     assert_eq!(grafted.branches.len(), branches as usize);
     for i in 0..branches {
-        assert_eq!(grafted.branches[&vec![7, i, 0]], [Value::Number(f64::from(i))]);
+        assert_eq!(
+            grafted.branches[&vec![7, i, 0]],
+            [Value::Number(f64::from(i))]
+        );
     }
     out.push(json!({"name": format!("tree.graft.{branches}"), "ms": ms}));
 }
@@ -75,11 +81,15 @@ fn geometry_case(count: usize, out: &mut Vec<Json>) {
             .map(|(b, _, _)| kernel_ops::exact_intersection(&a, b, go).unwrap())
             .collect::<Vec<_>>()
     });
-    for group in &curves {
+    for (index, group) in curves.iter().enumerate() {
+        let x = 2. + (index % 3) as f64;
         assert!(!group.is_empty(), "overlapping non-coplanar boxes must meet");
         for curve in group {
             assert!(curve.points.len() >= 2);
-            assert!(curve.points.iter().flatten().all(|x| x.is_finite()));
+            for point in &curve.points {
+                assert!(on_box(point, [-5., -5., 0.], [5., 5., 10.]));
+                assert!(on_box(point, [x - 5., -2., 4.], [x + 5., 8., 14.]));
+            }
         }
     }
     out.push(json!({"name": format!("intersection.overlap.{count}"), "ms": ms}));
@@ -93,6 +103,102 @@ fn geometry_case(count: usize, out: &mut Vec<Json>) {
     out.push(json!({"name": format!("intersection.disjoint.{count}"), "ms": ms}));
 }
 
+fn on_box(p: &[f64; 3], low: [f64; 3], high: [f64; 3]) -> bool {
+    const EPS: f64 = 1e-4;
+    (0..3).all(|i| p[i].is_finite() && p[i] >= low[i] - EPS && p[i] <= high[i] + EPS)
+        && (0..3).any(|i| (p[i] - low[i]).abs() <= EPS || (p[i] - high[i]).abs() <= EPS)
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "nodes-product-perf-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        for file in ["grid.stl", "grid.obj"] {
+            let _ = std::fs::remove_file(self.0.join(file));
+        }
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+fn grid_io(cells: u32, out: &mut Vec<Json>) {
+    let mut mesh = Mesh::default();
+    let side = cells + 1;
+    for y in 0..side {
+        for x in 0..side {
+            mesh.vertices.push([f64::from(x), f64::from(y), 0.]);
+        }
+    }
+    for y in 0..cells {
+        for x in 0..cells {
+            let a = y * side + x;
+            mesh.triangles
+                .extend([[a, a + 1, a + side + 1], [a, a + side + 1, a + side]]);
+        }
+    }
+    let triangles = mesh.triangles.len();
+    let trees = [Tree {
+        branches: [(vec![0], vec![Value::Mesh(Arc::new(mesh))])]
+            .into_iter()
+            .collect(),
+    }];
+    let scratch = Scratch::new();
+    for kind in ["stl", "obj"] {
+        let path = scratch.0.join(format!("grid.{kind}"));
+        let (_, ms) = timed(|| {
+            if kind == "stl" {
+                persistence::export_stl(&path, &trees).unwrap()
+            } else {
+                persistence::export_obj(&path, &trees).unwrap()
+            }
+        });
+        out.push(json!({"name": format!("io.{kind}.export.{triangles}"), "ms": ms}));
+        let (loaded, ms) = timed(|| {
+            let bytes = std::fs::read(&path).unwrap();
+            if kind == "stl" {
+                import::parse_stl(&bytes, &|| false).unwrap()
+            } else {
+                import::parse_obj(&bytes, &|| false).unwrap()
+            }
+        });
+        assert_eq!(loaded.triangles.len(), triangles);
+        let area = loaded
+            .triangles
+            .iter()
+            .map(|tri| {
+                let [a, b, c] = tri.map(|i| loaded.vertices[i as usize]);
+                assert!(a[2] == 0. && b[2] == 0. && c[2] == 0.);
+                ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+                    .abs()
+                    * 0.5
+            })
+            .sum::<f64>();
+        assert_eq!(area, f64::from(cells) * f64::from(cells));
+        assert!(loaded.vertices.iter().all(|p| {
+            p[0] >= 0.
+                && p[0] <= f64::from(cells)
+                && p[1] >= 0.
+                && p[1] <= f64::from(cells)
+                && p[2] == 0.
+        }));
+        out.push(json!({"name": format!("io.{kind}.import.{triangles}"), "ms": ms}));
+    }
+}
+
 fn main() {
     let mut results = Vec::new();
     for branches in [128, 2048, 12_288] {
@@ -100,6 +206,9 @@ fn main() {
     }
     for count in [1, 4, 16] {
         geometry_case(count, &mut results);
+    }
+    for cells in [8, 32, 128] {
+        grid_io(cells, &mut results);
     }
     println!(
         "{}",

@@ -10,6 +10,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -151,14 +152,14 @@ def parse(example, raw, revision):
             if len(vals) != fixture["sample_count"] or not vals:
                 raise ValueError("geometry sample count mismatch")
             add("geometry." + fixture["name"], percentile(vals, 50) / 1000)
-        if not result:
-            raise ValueError("no geometry fixtures")
+        if len(result) != 15:
+            raise ValueError("geometry fixture count changed")
     else:
         if data.get("schema_version") != 1:
             raise ValueError("fixed fixture schema changed")
         for fixture in data["results"]:
             add(fixture["name"], fixture["ms"])
-        if len(result) != 18:
+        if len(result) != 30:
             raise ValueError("fixed fixture count changed")
     return result
 
@@ -193,7 +194,8 @@ def execute(exe, args, cwd, env, destination, timeout=600, marker=None):
         cmd = ["/usr/bin/time", "-f", "%M", "-o", str(memory_file), *cmd]
         mode = "gnu_time_peak_rss_bytes"
     with destination.open("wb") as stdout, destination.with_suffix(".stderr").open("wb") as stderr:
-        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=stdout, stderr=stderr)
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=stdout, stderr=stderr,
+                                start_new_session=(os.name != "nt"))
         try:
             while True:
                 if os.name == "nt":
@@ -214,7 +216,10 @@ def execute(exe, args, cwd, env, destination, timeout=600, marker=None):
                 time.sleep(0.005 if marker is not None else 0.02)
         finally:
             if proc.poll() is None:
-                proc.kill()
+                if os.name == "nt":
+                    proc.kill()
+                else:
+                    os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
     if mode == "gnu_time_peak_rss_bytes" and memory_file.exists():
         peak = int(memory_file.read_text().strip()) * 1024
@@ -227,7 +232,7 @@ def execute(exe, args, cwd, env, destination, timeout=600, marker=None):
 
 def prepare(root, target, driver_root, output, gui):
     revision = command(["git", "rev-parse", "HEAD"], root)
-    if command(["git", "status", "--porcelain", "--untracked-files=no"], root):
+    if command(["git", "status", "--porcelain", "--untracked-files=all"], root):
         raise ValueError("tracked changes in checkout: " + str(root))
     env = dict(os.environ, CARGO_TARGET_DIR=str(target), NODES_SOURCE_SHA=revision,
                NODES_RUSTC_VERSION=command(["rustc", "--version"]))
@@ -258,7 +263,20 @@ def prepare(root, target, driver_root, output, gui):
     finally:
         if injected is not None:
             injected.unlink()
-    return revision, env, hashes
+    # Keep compiled executables but discard intermediate build files before the
+    # other revision is built. A clean target directory per side is mandatory.
+    keep = output / (target.name + "-bin")
+    examples = keep / "release" / "examples"
+    examples.mkdir(parents=True)
+    ext = ".exe" if os.name == "nt" else ""
+    for name in EXAMPLES:
+        exe = target / "release" / "examples" / (name + ext)
+        shutil.copy2(exe, examples / exe.name)
+    if gui:
+        exe = target / "release" / ("NODES" + ext)
+        shutil.copy2(exe, keep / "release" / exe.name)
+    shutil.rmtree(target)
+    return revision, env, hashes, keep
 
 
 def run_side(root, target, revision, env, raw_dir, gui):
@@ -298,8 +316,11 @@ def compare(base, candidate):
     consistent = count >= math.ceil(0.7 * len(base))
     status = ("REGRESSION" if exceeded and consistent else
               "INCONCLUSIVE" if exceeded or consistent else "PASS")
+    speedup = b["p50"] / c["p50"] if c["p50"] > 0 and b["p50"] > 0 else None
     return {"base": b, "candidate": c, "exceeding_pairs": count, "status": status,
-            "speedup_p50": b["p50"] / c["p50"] if c["p50"] > 0 else None,
+            "speedup_p50": speedup,
+            "relative_10x_goal": "UNRESOLVED" if speedup is None else
+                                 ("MET" if speedup >= 10 else "NOT_MET"),
             "samples_base": base, "samples_candidate": candidate}
 
 
@@ -307,14 +328,14 @@ def report_markdown(report):
     lines = ["# NODES paired performance", "", "Status: " + report["status"], "",
              "Baseline: " + report.get("base_sha", "unknown"),
              "Candidate: " + report.get("candidate_sha", "unknown"), "",
-             "| Metric | Base p50 ms | Candidate p50 ms | p95 / p99 candidate ms | Speedup | Gate |",
-             "|---|---:|---:|---:|---:|---|"]
+             "| Metric | Base p50 ms | Candidate p50 ms | p95 / p99 candidate ms | Speedup | 10x vs base | Gate |",
+             "|---|---:|---:|---:|---:|---|---|"]
     for key, row in sorted(report.get("comparison", {}).items()):
         a, b = row["base"], row["candidate"]
         speed = row["speedup_p50"]
         lines.append(f"| {key} | {a['p50']:.4f} | {b['p50']:.4f} | "
                      f"{b['p95']:.4f} / {b['p99']:.4f} | "
-                     f"{format(speed, '.2f') if speed is not None else 'N/A'} | {row['status']} |")
+                     f"{format(speed, '.2f') if speed is not None else 'N/A'} | {row['relative_10x_goal']} | {row['status']} |")
     lines += ["", "Targets (not proof of physical laptop performance):", "",
               *[f"- {key}: {value}" for key, value in report.get("targets", {}).items()],
               "", "Peak memory: see JSON (separate process high-water observations; not whole-system RAM).",
@@ -328,7 +349,8 @@ def report_markdown(report):
 
 def campaign(args):
     base, candidate, output = [x.resolve() for x in (args.base, args.candidate, args.output_dir)]
-    if base == candidate or any(output.is_relative_to(x) for x in (base, candidate)):
+    if (base == candidate or base.is_relative_to(candidate) or candidate.is_relative_to(base)
+            or any(output.is_relative_to(x) or x.is_relative_to(output) for x in (base, candidate))):
         raise ValueError("use separate checkouts and an output directory outside both")
     output.mkdir(parents=True, exist_ok=False)
     report = {"schema_version": SCHEMA, "status": "FAILED", "pairs": [],
@@ -342,11 +364,15 @@ def campaign(args):
         report["environment"] = metadata(args.machine_class)
         driver = base if (base / "examples/product_perf_fixed.rs").exists() else candidate
         base_target, cand_target = output / "base-target", output / "candidate-target"
-        bs, be, bh = prepare(base, base_target, driver, output, args.gui)
-        cs, ce, ch = prepare(candidate, cand_target, driver, output, args.gui)
+        bs, be, bh, base_target = prepare(base, base_target, driver, output, args.gui)
+        cs, ce, ch, cand_target = prepare(candidate, cand_target, driver, output, args.gui)
         assert bh == ch
         report.update(base_sha=bs, candidate_sha=cs, fixture_sha256=bh,
-                      collector_sha256=digest(Path(__file__)))
+                      collector_sha256=digest(Path(__file__)),
+                      binary_sha256={
+                          side: {str(p.relative_to(target)): digest(p)
+                                 for p in sorted(target.rglob("*")) if p.is_file()}
+                          for side, target in (("base", base_target), ("candidate", cand_target))})
         for i in range(args.warmups + args.samples):
             pair = {}
             order = ("base", "candidate") if i % 2 == 0 else ("candidate", "base")
@@ -454,6 +480,16 @@ def self_test():
     assert compare([10] * 7, [10, 10, 10, 10, 10, 10, 100])["status"] == "PASS"
     assert compare([0.1] * 7, [0.2] * 7)["status"] == "PASS"
     assert compare([10] * 7, [13, 13, 13, 13, 10, 10, 10])["status"] == "INCONCLUSIVE"
+    assert compare([10] * 7, [1] * 7)["relative_10x_goal"] == "MET"
+    assert compare([0] * 7, [0] * 7)["relative_10x_goal"] == "UNRESOLVED"
+    raw_mesh = "\n".join(f"vertices={i},faces={i},summary_ms=1.0,loops_ms=2.0" for i in (10, 20, 30))
+    assert len(parse("mesh_topology_benchmark", raw_mesh, "unused")) == 6
+    try:
+        parse("mesh_topology_benchmark", raw_mesh + "\ninvalid", "unused")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("invalid mesh report accepted")
     for invalid in (float("nan"), float("inf"), -1, True):
         try:
             positive(invalid)
