@@ -313,7 +313,11 @@ impl ReferenceStore {
     /// Explicitly reload one reference, even when metadata has not changed.
     /// Commit only after a complete, uncancelled import and a second source
     /// check. The caller may retain old snapshots through Arc for previews.
-    pub fn reload(&mut self, id: ReferenceId, cancel: &dyn Fn() -> bool) -> Result<(), ReferenceError> {
+    pub fn reload(
+        &mut self,
+        id: ReferenceId,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<(), ReferenceError> {
         let result = self.prepare_reload(id, cancel);
         let link = self
             .links
