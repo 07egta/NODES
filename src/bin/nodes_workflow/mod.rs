@@ -68,6 +68,7 @@ enum Goal {
 #[serde(rename_all = "snake_case")]
 enum Format {
     Stl,
+    #[serde(rename = "3mf")]
     ThreeMf,
     Obj,
     Step,
@@ -124,7 +125,7 @@ fn name_ok(name: &str, extension: Option<&str>) -> bool {
     let stem = name.split('.').next().unwrap_or("").trim_end().to_uppercase();
     let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
         || ["COM", "LPT"].iter().any(|prefix| {
-            stem.strip_prefix(prefix).is_some_and(|tail| {
+            stem.strip_prefix(*prefix).is_some_and(|tail| {
                 matches!(tail, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
             })
         });
@@ -268,7 +269,11 @@ fn output_trees(project: &Project, evaluation: &Evaluation) -> Result<Vec<Tree>,
             .as_ref()
             .map_err(Clone::clone)?;
         if tree.item_count() == 0 || tree.branches.values().flatten().any(|value| {
-            !matches!(value, Value::Mesh(_) | Value::Brep(_))
+            match value {
+                Value::Mesh(mesh) => mesh.vertices.is_empty() || mesh.triangles.is_empty(),
+                Value::Brep(body) => body.preview().vertices.is_empty() || body.preview().triangles.is_empty(),
+                _ => true,
+            }
         }) {
             return Err(format!("Output {} must contain nonempty mesh or B-rep data only", node.id));
         }
@@ -335,12 +340,15 @@ impl Stage {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos();
         for i in 0..32 {
             let path = root.join(format!(".nodes-workflow-{}-{stamp}-{i}", std::process::id()));
-            let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
-            {
+            let builder = {
                 use std::os::unix::fs::DirBuilderExt;
+                let mut builder = fs::DirBuilder::new();
                 builder.mode(0o700);
-            }
+                builder
+            };
+            #[cfg(not(unix))]
+            let builder = fs::DirBuilder::new();
             match builder.create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -409,7 +417,7 @@ fn save_results(
     plan: &Plan,
     project: &Project,
     trees: &[Tree],
-    stop: &dyn Fn() -> bool,
+    stop: &(dyn Fn() -> bool + Sync),
     report: &mut Report,
 ) -> Result<(), String> {
     if stop() {
@@ -424,12 +432,34 @@ fn save_results(
     }
     let mut total = 0;
     let size = check_size(&project_path, &mut total, plan.limits.max_output_bytes)?;
-    let mut files = vec![(&plan.save, json!({"file": plan.save, "format": "morph", "bytes": size, "reload_verified": true}))];
+    // A fresh evaluator checks the persisted graph, not merely the decoder.
+    // BrepValue equality compares its preview and closure flags, not exact
+    // native geometry equivalence; do not advertise STEP round-trip proof.
+    let fresh = graph_api::evaluate(&reloaded.graph, stop)?;
+    if stop()
+        || fresh.cancelled
+        || fresh.outputs.len() != reloaded.graph.nodes.len()
+        || fresh.outputs.values().any(Result::is_err)
+        || evaluation_weight(&fresh) > plan.limits.max_weight
+        || output_trees(&reloaded, &fresh)?.as_slice() != trees
+    {
+        return Err("reloaded project did not reproduce the accepted Output values".into());
+    }
+    drop(fresh);
+    let mut files = vec![(&plan.save, json!({"file": plan.save, "format": "morph", "bytes": size, "reload_verified": true, "output_re_evaluated": true}))];
     for export in &plan.exports {
         if stop() {
             return Err("workflow stopped before export".into());
         }
         let path = stage.0.join(&export.file);
+        if matches!(export.format, Format::Stl) {
+            let triangles = persistence::mesh_stats(trees)?.triangles as u64;
+            if triangles.saturating_mul(50).saturating_add(84)
+                > plan.limits.max_output_bytes.saturating_sub(total)
+            {
+                return Err("STL exceeds remaining output byte budget".into());
+            }
+        }
         let mut details = export_file(export.format, &path, trees, stop)?;
         let size = check_size(&path, &mut total, plan.limits.max_output_bytes)?;
         details["file"] = json!(export.file);
@@ -453,6 +483,11 @@ fn save_results(
     Ok(())
 }
 
+fn evaluation_weight(evaluation: &Evaluation) -> usize {
+    evaluation.outputs.values().filter_map(|r| r.as_ref().ok())
+        .fold(0usize, |sum, tree| sum.saturating_add(tree.weight()))
+}
+
 fn run(args: &[OsString], report: &mut Report) -> Result<&'static str, String> {
     let dry_run = args.len() == 3 && args[2] == "--validate";
     if args.len() != 2 && !dry_run {
@@ -472,13 +507,20 @@ fn run(args: &[OsString], report: &mut Report) -> Result<&'static str, String> {
     let plan = read_plan(&root.join(plan_name))?;
     preflight(&root, plan_name, &plan)?;
     let cancel = plan.cancel_file.as_ref().map(|name| root.join(name));
-    let stop = || {
-        start.elapsed() >= Duration::from_millis(plan.limits.timeout_ms)
-            || cancel.as_ref().is_some_and(|path| {
-                !matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound)
-            })
+    let stop_reason = || {
+        if start.elapsed() >= Duration::from_millis(plan.limits.timeout_ms) {
+            Some("deadline_exceeded")
+        } else if cancel.as_ref().is_some_and(|path| {
+            !matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        }) {
+            Some("cancel_requested_or_unreadable")
+        } else {
+            None
+        }
     };
-    if stop() {
+    let stop = || stop_reason().is_some();
+    if let Some(reason) = stop_reason() {
+        report.message = reason.into();
         return Ok("stopped");
     }
     let base = plan.source.as_ref().map(|name| graph_api::load_safe(&root.join(name))).transpose()?;
@@ -488,7 +530,8 @@ fn run(args: &[OsString], report: &mut Report) -> Result<&'static str, String> {
     let mut invalid = false;
     let count = if dry_run { plan.candidates.len() } else { plan.limits.iterations };
     for (index, request) in plan.candidates.iter().take(count).enumerate() {
-        if stop() {
+        if let Some(reason) = stop_reason() {
+            report.message = reason.into();
             return Ok("stopped");
         }
         let project = match candidate(base.as_ref(), request) {
@@ -512,15 +555,16 @@ fn run(args: &[OsString], report: &mut Report) -> Result<&'static str, String> {
         };
         if stop() || evaluation.cancelled {
             report.attempts.push(json!({"index": index, "status": "stopped"}));
+            report.message = stop_reason().unwrap_or("evaluation_cancelled").into();
             return Ok("stopped");
         }
-        let weight = evaluation.outputs.values().filter_map(|r| r.as_ref().ok())
-            .fold(0usize, |sum, tree| sum.saturating_add(tree.weight()));
+        let weight = evaluation_weight(&evaluation);
         if weight > plan.limits.max_weight {
             report.attempts.push(json!({"index": index, "status": "weight_limit", "weight": weight}));
             continue;
         }
         let Some(diagnostic) = diagnostics::diagnose_cancellable(&project.graph, &evaluation, stop) else {
+            report.message = stop_reason().unwrap_or("diagnostic_cancelled").into();
             return Ok("stopped");
         };
         if !diagnostic.summary.complete || diagnostic.summary.failed_count != 0 || diagnostic.graph_error.is_some() {
@@ -557,6 +601,8 @@ fn run(args: &[OsString], report: &mut Report) -> Result<&'static str, String> {
         report.attempts.push(json!({"index": index, "status": if achieved { "goals_met" } else { "goals_unmet" },
             "weight": weight, "metrics": stats, "goals": goals, "manufacturing_verified": false}));
         if achieved {
+            // Keep only the accepted output trees while reloading and exporting.
+            drop(evaluation);
             if let Err(message) = save_results(&root, &plan, &project, &trees, &stop, report) {
                 report.message = short(&message);
                 return Ok(if !report.artifacts.is_empty() { "partial" } else if stop() { "stopped" } else { "save_failed" });
@@ -566,27 +612,42 @@ fn run(args: &[OsString], report: &mut Report) -> Result<&'static str, String> {
     }
     Ok(if dry_run {
         if invalid { "preflight_failed" } else { "validated" }
-    } else if stop() {
+    } else if let Some(reason) = stop_reason() {
+        report.message = reason.into();
         "stopped"
     } else {
+        report.message = if plan.limits.iterations < plan.candidates.len() {
+            "iteration_limit"
+        } else {
+            "candidates_exhausted"
+        }.into();
         "not_achieved"
     })
 }
 
 pub(super) fn entry(args: &[OsString]) -> ExitCode {
     let mut report = Report::default();
-    match run(args, &mut report) {
-        Ok(status) => report.status = status,
-        Err(message) => report.message = short(&message),
+    if args.len() != 2 && !(args.len() == 3 && args[2] == "--validate") {
+        report.status = "usage";
+        report.message = "usage: nodes-cli workflow WORKSPACE PLAN.json [--validate]".into();
+    } else {
+        match run(args, &mut report) {
+            Ok(status) => report.status = status,
+            Err(message) => report.message = short(&message),
+        }
     }
     let ok = matches!(report.status, "achieved" | "validated");
-    let result = json!({"cli_version": super::CLI_VERSION, "api_version": graph_api::API_VERSION,
-        "command": "workflow", "ok": ok, "result": report});
+    let mut result = json!({"cli_version": super::CLI_VERSION, "api_version": graph_api::API_VERSION,
+        "command": "workflow", "ok": ok, "result": &report});
+    if !ok {
+        result["error"] = json!({"code": format!("workflow_{}", report.status),
+            "message": report.message, "nodes": []});
+    }
     let mut stdout = io::stdout().lock();
     if serde_json::to_writer(&mut stdout, &result).is_err() || writeln!(stdout).is_err() {
         return ExitCode::FAILURE;
     }
-    if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    if ok { ExitCode::SUCCESS } else if report.status == "usage" { ExitCode::from(2) } else { ExitCode::FAILURE }
 }
 
 #[cfg(test)]
