@@ -831,6 +831,8 @@ pub(crate) fn evaluate_node(
                 crate::gh_maths::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_vector::is_list_kind(node.kind) {
                 crate::gh_vector::run_list(node.kind, &lists, cancel)?
+            } else if crate::text_nodes::is_list_kind(node.kind) {
+                crate::text_nodes::run_list(node.kind, &lists, cancel)?
             } else if curve_list {
                 crate::curve_nodes::run_list(node.kind, &lists, cancel)?
             } else if list_kind {

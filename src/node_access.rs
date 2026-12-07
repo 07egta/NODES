@@ -69,6 +69,7 @@ pub fn uses_list_access(kind: NodeKind) -> bool {
         || crate::point_cloud::is_list_kind(kind)
         || crate::gh_extra::is_list_kind(kind)
         || crate::scientific::is_kind(kind)
+        || crate::text_nodes::is_list_kind(kind)
 }
 
 /// Return the actual input-access contract, or None for a nonexistent port.
