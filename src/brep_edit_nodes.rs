@@ -1,4 +1,6 @@
 //! Native B-rep edit nodes. All selected faces use local integer topology indices.
+pub mod deconstruct;
+
 use crate::engine::num;
 use crate::kernel_bridge::{self as kb, BrepValue, R, Stop, brep, kernel, p3, stopped};
 use crate::model::{NodeKind as K, Value};
