@@ -38,6 +38,10 @@ clients. Neither can retract information already released under a valid grant.
    Render added_nodes() and removed_nodes() alongside the native diff: the
    native report only includes the kind for added/deleted nodes, while these
    safe summaries include numeric inputs, coordinates and wiring.
+   If group_review() is present, show group membership and ordering before and
+   after the operation, including groups deleted as a consequence of removal.
+   The review omits private group names; the trusted UI can resolve names
+   from the current document's original group indices.
    Obtain explicit host approval when required. Do not log Prepared debug data
    as an operation record; its Debug implementation intentionally omits the
    candidate, alias strings and report values.
@@ -94,8 +98,13 @@ tamper-proof log or a record of I/O performed outside this API.
   a worker and an exclusive serialized commit path. This PR does not wire
   the new API into the GUI or either pending MCP binary. A transport bypassing
   this layer does not inherit its guarantees.
-- Pending previews are opaque host-owned objects; bound their count and
-  lifetime in the dispatcher. No sandbox or hard timeout guarantee.
+- Pending previews are opaque host-owned objects. Session permits at most eight
+  live Prepared values, including stale/revoked ones, so an abandoned preview
+  cannot allow unbounded detached candidates within that Session. Consuming or
+  dropping a Prepared releases its slot; rejection/cancellation before preparation
+  does not reserve one. The dispatcher must still expire abandoned handles,
+  bound sessions globally, and release stale handles on disconnect. No sandbox
+  or hard timeout guarantee.
 
 ## Verification
 
@@ -119,3 +128,10 @@ claiming #1036 complete.
 ## Follow-up audit
 
 Updated against main `db4e2d07ffa13e790e50d19e52a29ba082d2fdcd` after the initial draft; applied the exact formatting changes reported by Check run 47824183635, which stopped at formatting before compilation. Added individual grant revocation, detailed safe node summaries for additions/removals, redacted Prepared Debug and cancellation classification. No transport, GUI history, geometry or history-core changes. Re-run all checks at the new head; live integration and durable audit remain unverified.
+
+## Cascade and resource follow-up
+
+Group membership changes are now reviewable without echoing group names. Added
+regression tests for group deletion, surviving membership, exact native undo/redo,
+preview exhaustion, revocation, cancellation and slot recovery. This keeps the
+same authority and existing history; no transport or GUI changes.

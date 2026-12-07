@@ -1,4 +1,6 @@
-use nodes::ai_session::{Action, Error, MAX_AUDIT_EVENTS, Permissions, Session};
+use nodes::ai_session::{
+    Action, Error, MAX_AUDIT_EVENTS, MAX_PENDING_PREVIEWS, Permissions, Session,
+};
 use nodes::graph_api;
 use nodes::model::Graph;
 use nodes::persistence::{History, Project};
@@ -380,4 +382,89 @@ fn preview_discloses_added_node_values_and_redacts_private_debug() {
     assert_eq!(plan.removed_nodes().len(), 1);
     assert_eq!(plan.removed_nodes()[0].id, 0);
     assert!(plan.requires_approval());
+}
+
+#[test]
+fn cascading_group_removal_is_reviewed_and_undo_restores_membership() {
+    let mut doc = session();
+    let grant = doc.grant(EDIT).unwrap();
+    let mut project = doc.host_project().clone();
+    nodes::annotations::add_group(&mut project.graph, &[0], "PRIVATE_GROUP").unwrap();
+    nodes::annotations::add_group(&mut project.graph, &[0, 1], "mixed").unwrap();
+    nodes::annotations::add_group(&mut project.graph, &[2], "untouched").unwrap();
+    assert!(doc.host_edit(project).unwrap());
+    let original = bytes(&doc);
+
+    let plan = doc.preview(&grant, 1, DELETE, &|| false).unwrap();
+    assert!(plan.requires_approval());
+    let review = plan.group_review().unwrap();
+    assert_eq!(review.before.len(), 3);
+    assert_eq!(review.before[0].members, vec![0]);
+    assert_eq!(review.before[1].members, vec![0, 1]);
+    assert_eq!(review.before[2].members, vec![2]);
+    assert_eq!(review.after.len(), 2);
+    assert_eq!(review.after[0].index, 0);
+    assert_eq!(review.after[0].members, vec![1]);
+    assert_eq!(review.after[1].index, 1);
+    assert_eq!(review.after[1].members, vec![2]);
+    assert!(
+        !serde_json::to_string(review)
+            .unwrap()
+            .contains("PRIVATE_GROUP")
+    );
+    assert_eq!(bytes(&doc), original);
+
+    let approval = doc.approve(&grant, &plan).unwrap();
+    doc.commit(&grant, plan, Some(approval), &|| false)
+        .unwrap();
+    let edited = bytes(&doc);
+    assert_eq!(doc.host_project().graph.groups[0].name, "mixed");
+    assert!(doc.host_undo().unwrap());
+    assert_eq!(bytes(&doc), original);
+    assert!(doc.host_redo().unwrap());
+    assert_eq!(bytes(&doc), edited);
+}
+
+#[test]
+fn retained_previews_are_bounded_and_slots_release_on_every_exit() {
+    let mut doc = session();
+    let grant = doc.grant(EDIT).unwrap();
+    let original = bytes(&doc);
+    let mut pending = Vec::new();
+    for _ in 0..MAX_PENDING_PREVIEWS {
+        pending.push(doc.preview(&grant, 0, SET, &|| false).unwrap());
+    }
+    assert_eq!(
+        doc.preview(&grant, 0, SET, &|| false).unwrap_err(),
+        Error::Limit
+    );
+    drop(pending.pop().unwrap());
+    assert_eq!(
+        doc.preview(&grant, 0, SET, &|| true).unwrap_err(),
+        Error::Cancelled
+    );
+    pending.push(doc.preview(&grant, 0, SET, &|| false).unwrap());
+    doc.revoke_all();
+    let grant = doc.grant(EDIT).unwrap();
+    // Revocation does not release memory still owned by the dispatcher.
+    assert_eq!(
+        doc.preview(&grant, 0, SET, &|| false).unwrap_err(),
+        Error::Limit
+    );
+    let stale = pending.pop().unwrap();
+    assert_eq!(
+        doc.commit(&grant, stale, None, &|| false).unwrap_err(),
+        Error::WrongSession
+    );
+    let plan = doc.preview(&grant, 0, SET, &|| false).unwrap();
+    doc.discard(&grant, plan).unwrap();
+    let plan = doc.preview(&grant, 0, SET, &|| false).unwrap();
+    assert_eq!(
+        doc.commit(&grant, plan, None, &|| true).unwrap_err(),
+        Error::Cancelled
+    );
+    assert!(doc.preview(&grant, 0, SET, &|| false).is_ok());
+    assert_eq!(bytes(&doc), original);
+    assert_eq!(doc.revision(), 0);
+    assert!(!doc.host_undo().unwrap());
 }

@@ -15,6 +15,8 @@ pub const MAX_AI_NODES: usize = 512;
 pub const MAX_AI_EDITS: usize = 256;
 pub const MAX_AI_REQUEST_BYTES: usize = 256 * 1024;
 pub const MAX_AUDIT_EVENTS: usize = 1024;
+/// Bound detached candidates even when a host retains stale previews.
+pub const MAX_PENDING_PREVIEWS: usize = 8;
 
 /// Granted by trusted host UI/configuration, never deserialized from a client.
 /// Preview and commit require both read and edit; export requires read and export.
@@ -112,11 +114,40 @@ pub struct ReadView {
     pub nodes: Vec<NodeSummary>,
 }
 
+/// Group membership and ordering for reviewing cascading node removal.
+#[derive(Debug, Serialize)]
+pub struct GroupMembership {
+    pub index: usize,
+    pub members: Vec<NodeId>,
+}
+
+/// Exact before/after group membership, including groups that disappear.
+/// Names are deliberately excluded; the host can resolve them by index.
+#[derive(Debug, Serialize)]
+pub struct GroupReview {
+    pub before: Vec<GroupMembership>,
+    pub after: Vec<GroupMembership>,
+}
+
+fn group_memberships(project: &Project) -> Vec<GroupMembership> {
+    project
+        .graph
+        .groups
+        .iter()
+        .enumerate()
+        .map(|(index, group)| GroupMembership {
+            index,
+            members: group.nodes.clone(),
+        })
+        .collect()
+}
+
 /// Immutable reviewed plan. The candidate cannot be modified or submitted by
 /// the client independently of this token. Consumed by commit or discard.
 pub struct Prepared {
     epoch: Arc<()>,
     token: Arc<()>,
+    _slot: Arc<()>,
     grant_id: u64,
     revision: u64,
     candidate: Project,
@@ -124,6 +155,7 @@ pub struct Prepared {
     aliases: BTreeMap<String, NodeId>,
     added_nodes: Vec<NodeSummary>,
     removed_nodes: Vec<NodeSummary>,
+    group_review: Option<GroupReview>,
     destructive: bool,
     changed: bool,
     operations: usize,
@@ -150,6 +182,11 @@ impl Prepared {
 
     pub fn removed_nodes(&self) -> &[NodeSummary] {
         &self.removed_nodes
+    }
+
+    /// Native project_diff reports group changes without membership details.
+    pub fn group_review(&self) -> Option<&GroupReview> {
+        self.group_review.as_ref()
     }
 
     pub fn revision(&self) -> u64 {
@@ -188,6 +225,7 @@ pub struct Session {
     project: Project,
     history: History,
     epoch: Arc<()>,
+    preview_slots: Arc<()>,
     revision: u64,
     next_grant: u64,
     audit_sequence: u64,
@@ -233,6 +271,7 @@ impl Session {
             project,
             history,
             epoch: Arc::new(()),
+            preview_slots: Arc::new(()),
             revision: 0,
             next_grant: 0,
             audit_sequence: 0,
@@ -395,7 +434,12 @@ impl Session {
     ) -> Result<Prepared, Error> {
         self.authorize(grant, true, false)?;
         self.expect_revision(revision)?;
-        if bytes.len() > MAX_AI_REQUEST_BYTES {
+        // One strong reference belongs to this Session. Every live Prepared
+        // holds exactly one additional reference; consuming or dropping it
+        // releases the slot, even after cancellation or revocation.
+        if bytes.len() > MAX_AI_REQUEST_BYTES
+            || Arc::strong_count(&self.preview_slots) > MAX_PENDING_PREVIEWS
+        {
             return Err(Error::Limit);
         }
 
@@ -488,10 +532,16 @@ impl Session {
             .filter(|node| candidate.graph.node(node.id).is_none())
             .map(NodeSummary::from)
             .collect();
+        let group_review =
+            (self.project.graph.groups != candidate.graph.groups).then(|| GroupReview {
+                before: group_memberships(&self.project),
+                after: group_memberships(&candidate),
+            });
         check_cancel(&stop)?;
         Ok(Prepared {
             epoch: Arc::clone(&self.epoch),
             token: Arc::new(()),
+            _slot: Arc::clone(&self.preview_slots),
             grant_id: grant.id,
             revision,
             candidate,
@@ -499,6 +549,7 @@ impl Session {
             aliases,
             added_nodes,
             removed_nodes,
+            group_review,
             destructive,
             changed,
             operations: request.edits.len(),
