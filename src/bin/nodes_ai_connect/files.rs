@@ -67,10 +67,12 @@ fn read(path: &Path) -> Result<Option<String>, String> {
 }
 
 /// A staged file is removed even when a later validation or rename fails.
-struct Staged(PathBuf);
+struct Staged(PathBuf, bool);
 impl Drop for Staged {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        if !self.1 {
+            let _ = fs::remove_file(&self.0);
+        }
     }
 }
 
@@ -88,10 +90,10 @@ fn stage(parent: &Path, bytes: &[u8], backup: bool) -> Result<Staged, String> {
         }
         match opts.open(&path) {
             Ok(mut file) => {
-                let staged = Staged(path);
-                file.write_all(bytes)
-                    .and_then(|()| file.sync_all())
-                    .map_err(|e| e.to_string())?;
+                let staged = Staged(path, false);
+                let written = file.write_all(bytes).and_then(|()| file.sync_all());
+                drop(file);
+                written.map_err(|e| e.to_string())?;
                 return Ok(staged);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -149,7 +151,7 @@ impl Plan {
         let _lock = match OpenOptions::new().write(true).create_new(true).open(&lock_path) {
             Ok(file) => {
                 drop(file);
-                Staged(lock_path)
+                Staged(lock_path, false)
             }
             Err(e) => return Err(format!("設定のロックを取得できません: {e}")),
         };
@@ -164,10 +166,10 @@ impl Plan {
         }
 
         let backup = if let Some(before) = &self.before {
-            let saved = stage(parent, before.as_bytes(), true)?;
+            let mut saved = stage(parent, before.as_bytes(), true)?;
             let path = saved.0.clone();
             // Keep the original bytes after applying (including comments).
-            std::mem::forget(saved);
+            saved.1 = true;
             Some(path)
         } else {
             None
@@ -200,7 +202,11 @@ pub fn prepare(
 ) -> Result<Plan, String> {
     let before = read(&path)?;
     let jsonc = path.extension().is_some_and(|e| e == "jsonc");
-    let edit = config::edit_config(before.as_deref().unwrap_or("{}\n"), client, launch, action, jsonc)?;
+    let edit = if client == Client::Codex {
+        config::edit_codex(before.as_deref().unwrap_or(""), launch, action)?
+    } else {
+        config::edit_config(before.as_deref().unwrap_or("{}\n"), client, launch, action, jsonc)?
+    };
     Ok(Plan {
         path,
         before,
