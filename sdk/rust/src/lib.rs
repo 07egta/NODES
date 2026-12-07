@@ -81,7 +81,12 @@ pub struct Manifest {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", content = "value", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "type",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum Atom {
     Number(f64),
     Point([f64; 3]),
@@ -105,7 +110,12 @@ pub struct Branch {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "access", content = "data", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "access",
+    content = "data",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum Payload {
     Item(Atom),
     List(Vec<Atom>),
@@ -163,7 +173,10 @@ pub struct SdkError {
 
 impl SdkError {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
-        Self { code, message: message.into() }
+        Self {
+            code,
+            message: message.into(),
+        }
     }
 }
 
@@ -176,7 +189,12 @@ impl fmt::Display for SdkError {
 impl std::error::Error for SdkError {}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "status", content = "data", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "status",
+    content = "data",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum Outcome {
     Ok(Vec<NamedValue>),
     Error(SdkError),
@@ -195,7 +213,10 @@ fn error(code: ErrorCode, message: &str) -> SdkError {
 
 fn protocol(version: ProtocolVersion) -> Result<(), SdkError> {
     if version != PROTOCOL {
-        return Err(error(ErrorCode::UnsupportedVersion, "unsupported protocol version"));
+        return Err(error(
+            ErrorCode::UnsupportedVersion,
+            "unsupported protocol version",
+        ));
     }
     Ok(())
 }
@@ -205,7 +226,9 @@ fn key(s: &str, separator: u8) -> bool {
     !bytes.is_empty()
         && bytes.len() <= 64
         && bytes[0].is_ascii_lowercase()
-        && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == separator)
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == separator)
         && !bytes.ends_with(&[separator])
 }
 
@@ -220,16 +243,16 @@ fn text(s: &str, max: usize) -> bool {
 fn port_specs(ports: &[PortSpec]) -> bool {
     let mut keys = BTreeSet::new();
     ports.len() <= MAX_PORTS
-        && ports.iter().all(|p| {
-            key(&p.key, b'_') && text(&p.label, 128) && keys.insert(p.key.as_str())
-        })
+        && ports
+            .iter()
+            .all(|p| key(&p.key, b'_') && text(&p.label, 128) && keys.insert(p.key.as_str()))
 }
 
 fn signature_equal(a: &[PortSpec], b: &[PortSpec]) -> bool {
     a.len() == b.len()
-        && a.iter().zip(b).all(|(a, b)| {
-            a.key == b.key && a.kind == b.kind && a.access == b.access
-        })
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| a.key == b.key && a.kind == b.kind && a.access == b.access)
 }
 
 impl Manifest {
@@ -254,7 +277,10 @@ impl Manifest {
                 || node.outputs.is_empty()
                 || !port_specs(&node.outputs)
             {
-                return Err(error(ErrorCode::InvalidManifest, "invalid node or port declaration"));
+                return Err(error(
+                    ErrorCode::InvalidManifest,
+                    "invalid node or port declaration",
+                ));
             }
         }
         // Also bound manifests constructed directly through the Rust API.
@@ -277,16 +303,22 @@ impl Manifest {
             || (self.release == old.release && self != old)
             || (self.release.minor == old.release.minor && self.nodes.len() != old.nodes.len())
         {
-            return Err(error(ErrorCode::IncompatibleUpgrade, "incompatible release identity"));
+            return Err(error(
+                ErrorCode::IncompatibleUpgrade,
+                "incompatible release identity",
+            ));
         }
         for before in &old.nodes {
-            let after = self.node(&before.id).ok_or_else(|| {
-                error(ErrorCode::IncompatibleUpgrade, "existing node removed")
-            })?;
+            let after = self
+                .node(&before.id)
+                .ok_or_else(|| error(ErrorCode::IncompatibleUpgrade, "existing node removed"))?;
             if !signature_equal(&before.inputs, &after.inputs)
                 || !signature_equal(&before.outputs, &after.outputs)
             {
-                return Err(error(ErrorCode::IncompatibleUpgrade, "existing port signature changed"));
+                return Err(error(
+                    ErrorCode::IncompatibleUpgrade,
+                    "existing port signature changed",
+                ));
             }
         }
         Ok(())
@@ -312,9 +344,9 @@ fn payload(value: &Payload, spec: &PortSpec, budget: &mut Budget) -> bool {
             budget.branches = budget.branches.saturating_add(branches.len());
             budget.branches <= MAX_BRANCHES
                 && branches.windows(2).all(|p| p[0].path < p[1].path)
-                && branches.iter().all(|b| {
-                    b.path.len() <= MAX_PATH_DEPTH && atoms(&b.items, spec.kind, budget)
-                })
+                && branches
+                    .iter()
+                    .all(|b| b.path.len() <= MAX_PATH_DEPTH && atoms(&b.items, spec.kind, budget))
         }
         _ => false,
     }
@@ -323,11 +355,15 @@ fn payload(value: &Payload, spec: &PortSpec, budget: &mut Budget) -> bool {
 fn values(specs: &[PortSpec], actual: &[NamedValue], code: ErrorCode) -> Result<(), SdkError> {
     let mut budget = Budget::default();
     if specs.len() != actual.len()
-        || !specs.iter().zip(actual).all(|(spec, v)| {
-            spec.key == v.key && payload(&v.value, spec, &mut budget)
-        })
+        || !specs
+            .iter()
+            .zip(actual)
+            .all(|(spec, v)| spec.key == v.key && payload(&v.value, spec, &mut budget))
     {
-        return Err(error(code, "port order, type, access, finite value or budget mismatch"));
+        return Err(error(
+            code,
+            "port order, type, access, finite value or budget mismatch",
+        ));
     }
     Ok(())
 }
@@ -339,11 +375,14 @@ pub fn validate_request<'a>(
     manifest.validate()?;
     protocol(request.call.protocol)?;
     if request.call.plugin_id != manifest.plugin_id || request.call.release != manifest.release {
-        return Err(error(ErrorCode::IdentityMismatch, "plugin identity or exact release mismatch"));
+        return Err(error(
+            ErrorCode::IdentityMismatch,
+            "plugin identity or exact release mismatch",
+        ));
     }
-    let spec = manifest.node(&request.call.node_id).ok_or_else(|| {
-        error(ErrorCode::UnknownNode, "unknown node")
-    })?;
+    let spec = manifest
+        .node(&request.call.node_id)
+        .ok_or_else(|| error(ErrorCode::UnknownNode, "unknown node"))?;
     values(&spec.inputs, &request.inputs, ErrorCode::InvalidInput)?;
     bounded_json(request, MAX_MESSAGE_BYTES)?;
     Ok(spec)
@@ -352,7 +391,9 @@ pub fn validate_request<'a>(
 fn valid_failure(e: &SdkError) -> bool {
     matches!(
         e.code,
-        ErrorCode::EvaluationFailed | ErrorCode::Cancelled | ErrorCode::PluginPanicked
+        ErrorCode::EvaluationFailed
+            | ErrorCode::Cancelled
+            | ErrorCode::PluginPanicked
             | ErrorCode::InvalidOutput
     ) && text(&e.message, MAX_ERROR_BYTES)
 }
@@ -365,7 +406,10 @@ pub fn validate_response(
 ) -> Result<(), SdkError> {
     let spec = validate_request(manifest, request)?;
     if request.call != response.call {
-        return Err(error(ErrorCode::IdentityMismatch, "response identity mismatch"));
+        return Err(error(
+            ErrorCode::IdentityMismatch,
+            "response identity mismatch",
+        ));
     }
     match &response.outcome {
         Outcome::Ok(output) => values(&spec.outputs, output, ErrorCode::InvalidOutput)?,
@@ -398,7 +442,10 @@ where
         Ok(Err(_)) => Outcome::Error(error(ErrorCode::EvaluationFailed, "invalid plugin error")),
         Err(_) => Outcome::Error(error(ErrorCode::PluginPanicked, "plugin panicked")),
     };
-    let mut response = Response { call: request.call.clone(), outcome };
+    let mut response = Response {
+        call: request.call.clone(),
+        outcome,
+    };
     if let Err(e) = bounded_json(&response, MAX_MESSAGE_BYTES) {
         if e.code != ErrorCode::TooLarge {
             return Err(e);
@@ -437,9 +484,17 @@ impl Write for BoundedWriter {
 }
 
 fn bounded_json<T: Serialize>(value: &T, max: usize) -> Result<Vec<u8>, SdkError> {
-    let mut writer = BoundedWriter { bytes: Vec::new(), max, exceeded: false };
+    let mut writer = BoundedWriter {
+        bytes: Vec::new(),
+        max,
+        exceeded: false,
+    };
     if serde_json::to_writer(&mut writer, value).is_err() {
-        let code = if writer.exceeded { ErrorCode::TooLarge } else { ErrorCode::InvalidJson };
+        let code = if writer.exceeded {
+            ErrorCode::TooLarge
+        } else {
+            ErrorCode::InvalidJson
+        };
         return Err(error(code, "could not encode bounded JSON"));
     }
     Ok(writer.bytes)
