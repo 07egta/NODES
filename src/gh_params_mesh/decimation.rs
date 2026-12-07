@@ -76,6 +76,8 @@ impl Ord for Candidate {
             .total_cmp(&self.cost)
             .then_with(|| other.length.total_cmp(&self.length))
             .then_with(|| (other.u, other.v).cmp(&(self.u, self.v)))
+            .then_with(|| (other.t - 0.5).abs().total_cmp(&(self.t - 0.5).abs()))
+            .then_with(|| other.t.total_cmp(&self.t))
     }
 }
 impl PartialOrd for Candidate {
@@ -192,7 +194,9 @@ impl State {
             }
             let mut links = BTreeMap::<usize, Vec<usize>>::new();
             for &f in incident {
-                let Some(t) = state.faces[f] else { continue };
+                let Some(t) = state.faces[f] else {
+                    continue;
+                };
                 let other: Vec<_> = t.into_iter().filter(|&w| w != v).collect();
                 links.entry(other[0]).or_default().push(other[1]);
                 links.entry(other[1]).or_default().push(other[0]);
@@ -235,23 +239,30 @@ impl State {
         let (u, v) = (u.min(v), u.max(v));
         let (a, b) = (self.pos[u], self.pos[v]);
         let q = self.quadrics[u].sum(self.quadrics[v]);
-        let t = if self.fixed[u] {
-            0.
+        let options = if self.fixed[u] {
+            [0., 0., 0., 0.]
         } else if self.fixed[v] {
-            1.
+            [1., 1., 1., 1.]
         } else {
-            q.parameter(a, b)
+            [q.parameter(a, b), 0.5, 0., 1.]
         };
-        let cost = q.at(a + (b - a) * t).max(0.);
-        if cost.is_finite() {
-            self.queue.push(Candidate {
-                cost,
-                length: (a - b).len2(),
-                u,
-                v,
-                stamps: (self.stamps[u], self.stamps[v]),
-                t,
-            });
+        // A cheaper point can fail the normal check even though an endpoint
+        // would be safe. Queue alternatives at their own QEM cost.
+        for (i, &t) in options.iter().enumerate() {
+            if options[..i].contains(&t) {
+                continue;
+            }
+            let cost = q.at(a + (b - a) * t).max(0.);
+            if cost.is_finite() {
+                self.queue.push(Candidate {
+                    cost,
+                    length: (a - b).len2(),
+                    u,
+                    v,
+                    stamps: (self.stamps[u], self.stamps[v]),
+                    t,
+                });
+            }
         }
     }
 
@@ -284,10 +295,16 @@ impl State {
             if shared.contains(&f) {
                 continue;
             }
-            let Some(face) = self.faces[f] else { return false };
+            let Some(face) = self.faces[f] else {
+                return false;
+            };
             let moved = face.map(|w| if w == u || w == v { p } else { self.pos[w] });
-            let Some(after) = normal(moved) else { return false };
-            let Some(before) = normal(face.map(|w| self.pos[w])) else { return false };
+            let Some(after) = normal(moved) else {
+                return false;
+            };
+            let Some(before) = normal(face.map(|w| self.pos[w])) else {
+                return false;
+            };
             if before.dot(after) < NORMAL_COS || self.original_normals[f].dot(after) < NORMAL_COS {
                 return false;
             }
@@ -299,7 +316,9 @@ impl State {
             }
         }
         for f in incident {
-            let Some(face) = self.faces[f] else { continue };
+            let Some(face) = self.faces[f] else {
+                continue;
+            };
             for w in face {
                 self.around[w].remove(&f);
             }
@@ -439,12 +458,7 @@ impl Surface {
         found.get()
     }
 
-    fn within(
-        &self,
-        other: &Self,
-        tolerance: f64,
-        stop: &dyn Fn() -> bool,
-    ) -> Result<bool, String> {
+    fn within(&self, other: &Self, tolerance: f64, stop: &dyn Fn() -> bool) -> Result<bool, String> {
         for (i, &[a, b, c]) in self.triangles.iter().enumerate() {
             if i.is_multiple_of(256) {
                 cancelled(stop)?;
