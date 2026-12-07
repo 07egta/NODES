@@ -258,7 +258,7 @@ pub fn validate_solid_with_cancel(brep: &Brep, options: ValidationOptions, stop:
             && report.defect_count == defects_before
             && work.active()
         {
-            signed_volume(&planar[first..], tol, &mut report);
+            signed_volume(&planar[first..], tol, &mut report, &mut work);
         }
     }
     if work.active() {
@@ -388,11 +388,11 @@ impl Components {
 }
 
 fn start_incidence(use_: EdgeUse) -> usize {
-    2 * use_.edge as usize + usize::from(!use_.forward)
+    2 * use_.edge as usize + (!use_.forward) as usize
 }
 
 fn end_incidence(use_: EdgeUse) -> usize {
-    2 * use_.edge as usize + usize::from(use_.forward)
+    2 * use_.edge as usize + use_.forward as usize
 }
 
 fn topology(shell: &Shell, s: usize, report: &mut ValidationReport, work: &mut Work<'_>) {
@@ -408,7 +408,7 @@ fn topology(shell: &Shell, s: usize, report: &mut ValidationReport, work: &mut W
                 }
                 let (count, forward, first) = &mut uses[use_.edge as usize];
                 *count += 1;
-                *forward += usize::from(use_.forward);
+                *forward += use_.forward as usize;
                 if let Some(previous_face) = *first {
                     faces.join(previous_face, f);
                 } else {
@@ -479,7 +479,6 @@ fn roundoff(p: Vec3) -> f64 {
     64.0 * f64::EPSILON * p.x.abs().max(p.y.abs()).max(p.z.abs())
 }
 
-#[derive(Clone)]
 struct PlanarFace {
     shell: usize,
     face: usize,
@@ -728,12 +727,17 @@ fn opposite(a: f64, b: f64, tol: f64) -> bool {
 fn segment_contact(a: Vec2, b: Vec2, c: Vec2, d: Vec2, tol: f64) -> Contact {
     let (ab, cd) = (b - a, d - c);
     let (l1, l2) = (ab.len(), cd.len());
-    if l1 > 0.0
-        && l2 > 0.0
-        && opposite(ab.cross(c - a) / l1, ab.cross(d - a) / l1, tol)
-        && opposite(cd.cross(a - c) / l2, cd.cross(b - c) / l2, tol)
-    {
-        return Contact::Proper;
+    if l1 > 0.0 && l2 > 0.0 {
+        let ac = ab.cross(c - a) / l1;
+        let ad = ab.cross(d - a) / l1;
+        let ca = cd.cross(a - c) / l2;
+        let cb = cd.cross(b - c) / l2;
+        if opposite(ac, ad, tol) && opposite(ca, cb, tol) {
+            return Contact::Proper;
+        }
+        if opposite(ac, ad, 0.0) && opposite(ca, cb, 0.0) {
+            return Contact::Near;
+        }
     }
     let distance = distance_to_segment(a, c, d)
         .min(distance_to_segment(b, c, d))
@@ -789,7 +793,7 @@ fn point_in_face(p: Vec3, face: &PlanarFace, tol: f64, work: &mut Work<'_>) -> O
     Some(PointSide::Inside)
 }
 
-fn signed_volume(faces: &[PlanarFace], tol: f64, report: &mut ValidationReport) {
+fn signed_volume(faces: &[PlanarFace], tol: f64, report: &mut ValidationReport, work: &mut Work<'_>) {
     let Some(first) = faces.first() else { return };
     let origin = first.origin;
     let mut sum = 0.0;
@@ -800,6 +804,9 @@ fn signed_volume(faces: &[PlanarFace], tol: f64, report: &mut ValidationReport) 
         area += face.area;
         for ring in &face.points {
             for w in ring[1..].windows(2) {
+                if !work.active() {
+                    return;
+                }
                 let value = (ring[0] - origin).dot((w[0] - origin).cross(w[1] - origin)) / 6.0;
                 absolute += value.abs();
                 let adjusted = value - correction;
@@ -883,10 +890,11 @@ fn face_pairs(faces: &[PlanarFace], tol: f64, report: &mut ValidationReport, wor
             let loc = Location::FacePair { shell: a.shell, face: a.face, other_shell: b.shell, other_face: b.face };
             if let Some(p) = crossing(a, b, guard, work).or_else(|| crossing(b, a, guard, work)) {
                 report.add(Severity::Defect, Code::FaceIntersection, loc, "straight trim crosses the interior of a planar face", Some(p), None);
-            } else if a.normal.cross(b.normal).len() == 0.0 && a.signed_distance(b.origin) == 0.0 {
-                if let Some(p) = coplanar_overlap(a, b, guard, work).or_else(|| coplanar_overlap(b, a, guard, work)) {
-                    report.add(Severity::Defect, Code::CoplanarOverlap, loc, "coplanar faces overlap at a strict interior witness", Some(p), None);
-                }
+            } else if a.normal.cross(b.normal).len() == 0.0
+                && a.signed_distance(b.origin) == 0.0
+                && let Some(p) = coplanar_overlap(a, b, guard, work).or_else(|| coplanar_overlap(b, a, guard, work))
+            {
+                report.add(Severity::Defect, Code::CoplanarOverlap, loc, "coplanar faces overlap at a strict interior witness", Some(p), None);
             }
         }
     }

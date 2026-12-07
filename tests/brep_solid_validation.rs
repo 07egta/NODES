@@ -1,6 +1,6 @@
 //! Portable B-rep rejection/audit regressions, independent of display meshes.
 use solidcraft_geom::brep::solid_validation::{Code, Location, Severity, ValidationOptions, ValidationStatus, validate_solid, validate_solid_with_cancel};
-use solidcraft_geom::brep::{Brep, Curve, Edge, EdgeUse, Face, Shell, Surface, VERSION};
+use solidcraft_geom::brep::{Brep, Curve, Edge, EdgeUse, Face, Frame, Shell, Surface, VERSION};
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     std::array::from_fn(|i| a[i] - b[i])
@@ -155,7 +155,8 @@ fn endpoint_mismatch_and_off_surface_trim() {
 
 #[test]
 fn bow_tie_and_collinear_trim() {
-    let b = body(shell(vec![[0., 0., 0.], [2., 2., 0.], [0., 2., 0.], [2., 0., 0.]], &[&[0, 1, 2, 3]]));
+    let mut b = body(shell(vec![[0., 0., 0.], [2., 2., 0.], [0., 2., 0.], [2., 0., 0.]], &[&[0, 1, 2, 3]]));
+    b.shells[0].faces[0].surface = Surface::Plane { origin: [0.; 3], u_axis: [1., 0., 0.], v_axis: [0., 1., 0.] };
     assert!(has(&b, Code::TrimIntersection));
     assert!(has(&b, Code::ZeroAreaFace));
 
@@ -210,4 +211,79 @@ fn work_budget_cancellation_and_invalid_tolerance() {
     let r = validate_solid(&b, ValidationOptions { linear_tolerance_mm: f64::NAN, ..ValidationOptions::default() });
     assert_eq!(r.status, ValidationStatus::Invalid);
     assert_eq!(r.findings[0].code, Code::InvalidOptions);
+}
+
+fn holed_face(x: f64, reversed: bool) -> Brep {
+    let vertices = vec![
+        [0., 0., 0.],
+        [4., 0., 0.],
+        [4., 4., 0.],
+        [0., 4., 0.],
+        [x, 1., 0.],
+        [x + 1., 1., 0.],
+        [x + 1., 2., 0.],
+        [x, 2., 0.],
+    ];
+    let hole: &[u32] = if reversed { &[4, 5, 6, 7] } else { &[4, 7, 6, 5] };
+    let mut s = shell(vertices, &[&[0, 1, 2, 3], hole]);
+    let inner = s.faces.remove(1).loops.remove(0);
+    // Loop order is intentionally reversed: the outer loop is not first.
+    s.faces[0].loops.insert(0, inner);
+    body(s)
+}
+
+#[test]
+fn planar_trim_holes_containment_and_winding() {
+    let b = holed_face(1., false);
+    assert!(!has(&b, Code::TrimContainment));
+    assert!(!has(&b, Code::TrimOrientation));
+    assert!(!has(&b, Code::ZeroAreaFace));
+    assert!(has(&holed_face(5., false), Code::TrimContainment));
+    assert!(has(&holed_face(1., true), Code::TrimOrientation));
+}
+
+#[test]
+fn coplanar_overlap_witness_without_mesh() {
+    let a = shell(vec![[0., 0., 0.], [2., 0., 0.], [2., 2., 0.], [0., 2., 0.]], &[&[0, 1, 2, 3]]);
+    let b = shell(vec![[1., 1., 0.], [3., 1., 0.], [3., 3., 0.], [1., 3., 0.]], &[&[0, 1, 2, 3]]);
+    let r = validate_solid(&Brep { version: VERSION, shells: vec![a, b] }, ValidationOptions::default());
+    assert!(r.findings.iter().any(|f| f.code == Code::CoplanarOverlap && f.point_mm.is_some()));
+}
+
+#[test]
+fn periodic_seam_uses_are_not_mistaken_for_a_nonmanifold_edge() {
+    let frame = Frame { origin: [0.; 3], x_axis: [1., 0., 0.], y_axis: [0., 1., 0.] };
+    let meridian = Frame { origin: [3., 0., 0.], x_axis: [1., 0., 0.], y_axis: [0., 0., 1.] };
+    let tau = std::f64::consts::TAU;
+    let b = body(Shell {
+        vertices: vec![[4., 0., 0.]],
+        edges: vec![
+            Edge { vertices: [0, 0], curve: Curve::CircleArc { frame: frame.clone(), radius: 4., angle: [0., tau] } },
+            Edge { vertices: [0, 0], curve: Curve::CircleArc { frame: meridian, radius: 1., angle: [0., tau] } },
+        ],
+        faces: vec![Face {
+            loops: vec![vec![
+                EdgeUse { edge: 0, forward: true },
+                EdgeUse { edge: 1, forward: true },
+                EdgeUse { edge: 0, forward: false },
+                EdgeUse { edge: 1, forward: false },
+            ]],
+            surface: Surface::Torus { frame, major_radius: 3., minor_radius: 1., longitude: [0., tau], meridian: [0., tau] },
+            forward: true,
+        }],
+    });
+    let report = validate_solid(&b, ValidationOptions::default());
+    assert_eq!(report.defect_count, 0, "{report:?}");
+    assert_eq!(report.status, ValidationStatus::Incomplete);
+    assert!(report.findings.iter().any(|f| f.code == Code::UnsupportedFaceCarrier));
+    assert!(report.findings.iter().any(|f| f.code == Code::UnsupportedEdgeCarrier));
+}
+
+#[test]
+fn distant_geometry_with_sub_resolution_tolerance_is_unchecked() {
+    let b = body(tetra([1e10, 0., 0.], 1.));
+    let report = validate_solid(&b, ValidationOptions::default());
+    assert_eq!(report.defect_count, 0, "{report:?}");
+    assert!(report.findings.iter().any(|f| f.code == Code::PrecisionLimit));
+    assert_eq!(report.status, ValidationStatus::Incomplete);
 }
