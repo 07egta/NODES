@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 mod adaptive;
 pub mod certified_intersection;
+pub mod face_fillet;
 #[path = "surface_projection.rs"]
 mod projection;
 pub use adaptive::AdaptiveMesh;
