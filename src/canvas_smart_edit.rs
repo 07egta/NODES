@@ -1,0 +1,432 @@
+//! Canvas-only smart editing. The graph, wire renderer, sockets and evaluator
+//! remain authoritative; these helpers only propose or invoke existing edits.
+use super::*;
+
+const GUIDE_RADIUS: f32 = 5.;
+
+fn anchors(bounds: Rect, axis: usize) -> [f32; 3] {
+    if axis == 0 {
+        [bounds.left(), bounds.center().x, bounds.right()]
+    } else {
+        [bounds.top(), bounds.center().y, bounds.bottom()]
+    }
+}
+
+/// One nearest anchor per axis, independent of iteration order. Compare all
+/// three anchors on each axis (including edge-to-center) in logical UI points.
+fn alignment_guides(moving: Rect, stationary: impl Iterator<Item = Rect>) -> [Option<f32>; 2] {
+    if !moving.is_positive() {
+        return [None; 2];
+    }
+    let moving = [anchors(moving, 0), anchors(moving, 1)];
+    let mut best: [Option<(f32, f32)>; 2] = [None; 2];
+    for bounds in stationary.filter(|bounds| bounds.is_positive()) {
+        for axis in 0..2 {
+            for target in anchors(bounds, axis) {
+                for source in moving[axis] {
+                    let distance = (target - source).abs();
+                    if distance <= GUIDE_RADIUS
+                        && best[axis].is_none_or(|(old, coordinate)| {
+                            distance
+                                .total_cmp(&old)
+                                .then(target.total_cmp(&coordinate))
+                                .is_lt()
+                        })
+                    {
+                        best[axis] = Some((distance, target));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|hit| hit.map(|(_, coordinate)| coordinate))
+}
+
+pub(super) fn draw_guides(
+    painter: &egui::Painter,
+    p: &Project,
+    rect: Rect,
+    indices: &NodeIndices,
+    selected: &BTreeSet<NodeId>,
+    visible_cards: &[(usize, Node, Rect)],
+) {
+    let moving = selected
+        .iter()
+        .filter_map(|id| indices.get(*id))
+        .filter_map(|index| p.graph.nodes.get(index))
+        .fold(Rect::NOTHING, |bounds, node| {
+            bounds.union(Rect::from_min_size(
+                to_screen(node.position, rect, p.pan, p.zoom),
+                node_size(node) * p.zoom,
+            ))
+        });
+    // Reuse the visible-card pass; do not clone nodes, allocate a second card
+    // list or compare every selected node with every other node.
+    let [x, y] = alignment_guides(
+        moving,
+        visible_cards
+            .iter()
+            .filter(|(_, node, bounds)| !selected.contains(&node.id) && rect.intersects(*bounds))
+            .map(|(_, _, bounds)| *bounds),
+    );
+    let stroke = Stroke::new(1., theme::teal());
+    if let Some(x) = x.filter(|x| rect.x_range().contains(*x)) {
+        painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], stroke);
+    }
+    if let Some(y) = y.filter(|y| rect.y_range().contains(*y)) {
+        painter.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], stroke);
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct InsertionHit {
+    pub(super) a: Pos2,
+    pub(super) b: Pos2,
+    from: NodeId,
+    to: NodeId,
+    key: &'static str,
+    distance: f32,
+}
+
+/// Restore the dropped-card insertion from #701 without touching the core wire
+/// path. Reuse the renderer's curve distance and its cheap control-hull rejection.
+/// Hidden wires and wires already touching the card are not insertion targets.
+pub(super) fn nearest_insertion(
+    p: &Project,
+    indices: &NodeIndices,
+    rect: Rect,
+    dragged: NodeId,
+) -> Option<InsertionHit> {
+    let node = p.graph.nodes.get(indices.get(dragged)?)?;
+    let centre = to_screen(node.position, rect, p.pan, p.zoom) + node_size(node) * p.zoom / 2.;
+    if !rect.contains(centre) {
+        return None;
+    }
+    let mut nearest: Option<InsertionHit> = None;
+    let mut display_key = String::new();
+    for target in &p.graph.nodes {
+        if target.id == dragged {
+            continue;
+        }
+        for (input_index, spec) in target.kind.spec().inputs.iter().enumerate() {
+            let Some(&from) = target.inputs.get(spec.key) else {
+                continue;
+            };
+            if from == dragged {
+                continue;
+            }
+            let Some(source) = indices.get(from).and_then(|i| p.graph.nodes.get(i)) else {
+                continue;
+            };
+            let a = output_pos(source, rect, p.pan, p.zoom);
+            let b = input_pos(target, input_index, rect, p.pan, p.zoom);
+            let Some(distance) = wire_probe_distance(a, b, wire_bounds(a, b), centre) else {
+                continue;
+            };
+            display_key.clear();
+            display_key.push_str(nodes::data_tree::WIRE_PREFIX);
+            display_key.push_str(spec.key);
+            if target.params.get(&display_key).copied() == Some(2.) {
+                continue;
+            }
+            let hit = InsertionHit {
+                a,
+                b,
+                from,
+                to: target.id,
+                key: spec.key,
+                distance,
+            };
+            if nearest.is_none_or(|old| {
+                hit.distance
+                    .total_cmp(&old.distance)
+                    .then((hit.to, hit.key, hit.from).cmp(&(old.to, old.key, old.from)))
+                    .is_lt()
+            }) {
+                nearest = Some(hit);
+            }
+        }
+    }
+    nearest
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct InsertionPlan {
+    from: NodeId,
+    to: NodeId,
+    key: &'static str,
+    dragged: NodeId,
+    input: &'static str,
+}
+
+/// Validate only the nearest edge, never jump through a closer incompatible
+/// edge. Unlike #701, do not replace an occupied input on the inserted card.
+pub(super) fn insertion_plan(
+    graph: &Graph,
+    indices: &NodeIndices,
+    dragged: NodeId,
+    hit: InsertionHit,
+) -> Result<InsertionPlan, &'static str> {
+    let lookup = |id| indices.get(id).and_then(|i| graph.nodes.get(i));
+    let (Some(node), Some(source), Some(target)) =
+        (lookup(dragged), lookup(hit.from), lookup(hit.to))
+    else {
+        return Err("ノードが見つかりません。");
+    };
+    if node.off || node.baked.is_some() || target.baked.is_some() {
+        return Err("停止中または固定中のノードには挿入できません。");
+    }
+    if target.inputs.get(hit.key) != Some(&hit.from) {
+        return Err("配線が変更されたため、挿入できません。");
+    }
+    let Some(target_input) = target.kind.spec().inputs.iter().find(|s| s.key == hit.key) else {
+        return Err("接続先の入力が見つかりません。");
+    };
+    let declared_source = source.kind.spec().output;
+    let effective_source =
+        ui_polish::wire_output_type_with(hit.from, lookup).unwrap_or(declared_source);
+    let declared_output = node.kind.spec().output;
+    let effective_output = if node.kind == NodeKind::Reroute {
+        effective_source
+    } else {
+        declared_output
+    };
+    if !target_input.kind.accepts(declared_output) || !target_input.kind.accepts(effective_output) {
+        return Err("挿入するノードの出力型が合いません。");
+    }
+    let Some(input) = node
+        .kind
+        .spec()
+        .inputs
+        .iter()
+        .filter(|s| {
+            !node.inputs.contains_key(s.key)
+                && s.kind.accepts(declared_source)
+                && s.kind.accepts(effective_source)
+        })
+        .min_by_key(|s| {
+            if s.kind == effective_source {
+                0
+            } else if s.kind == DataType::Any {
+                2
+            } else {
+                1
+            }
+        })
+    else {
+        return Err("型の合う空き入力がありません。既存の入力は置き換えません。");
+    };
+    if wire_ancestors(graph, indices, hit.from).contains(&dragged)
+        || wire_ancestors(graph, indices, dragged).contains(&hit.to)
+    {
+        return Err("循環する接続はできません。");
+    }
+    Ok(InsertionPlan {
+        from: hit.from,
+        to: hit.to,
+        key: hit.key,
+        dragged,
+        input: input.key,
+    })
+}
+
+/// Graph::connect is still the authority for invariants. The first edit is
+/// rolled back if the second fails; the original downstream edge is preserved.
+pub(super) fn commit_insertion(graph: &mut Graph, plan: InsertionPlan) -> Result<(), String> {
+    if graph.node(plan.to).and_then(|n| n.inputs.get(plan.key)) != Some(&plan.from)
+        || graph
+            .node(plan.dragged)
+            .is_none_or(|n| n.inputs.contains_key(plan.input))
+    {
+        return Err("配線が変更されたため、挿入できません。".into());
+    }
+    graph.connect(plan.from, plan.dragged, plan.input)?;
+    if let Err(error) = graph.connect(plan.dragged, plan.to, plan.key) {
+        graph.disconnect(plan.dragged, plan.input);
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
+    }
+
+    #[test]
+    fn guides_match_edges_centres_and_clear_outside_radius() {
+        let moving = rect(20., 30., 40., 20.);
+        assert_eq!(
+            alignment_guides(moving, [rect(19., 100., 40., 20.)].into_iter()),
+            [Some(19.), None]
+        );
+        assert_eq!(
+            alignment_guides(moving, [rect(100., 39., 20., 2.)].into_iter()),
+            [None, Some(40.)]
+        );
+        assert_eq!(
+            alignment_guides(moving, [rect(100., 100., 20., 20.)].into_iter()),
+            [None, None]
+        );
+        let ties = [rect(18., 100., 40., 20.), rect(22., 100., 40., 20.)];
+        assert_eq!(alignment_guides(moving, ties.into_iter()), [Some(18.), None]);
+        assert_eq!(
+            alignment_guides(moving, ties.into_iter().rev()),
+            [Some(18.), None]
+        );
+    }
+
+    #[test]
+    fn guides_match_group_envelope_and_ten_thousand_cards() {
+        let moving = rect(20., 20., 200., 100.).union(rect(280., 130., 100., 100.));
+        let mut cards: Vec<_> = (0..9_999)
+            .map(|i| rect(1_000. + i as f32 * 10., 1_000., 5., 5.))
+            .collect();
+        cards.push(rect(377., 1_000., 3., 5.));
+        assert_eq!(
+            alignment_guides(moving, cards.iter().copied()),
+            [Some(380.), None]
+        );
+        assert_eq!(
+            alignment_guides(moving, cards.iter().rev().copied()),
+            [Some(380.), None]
+        );
+    }
+
+    fn fixture() -> (Project, NodeIndices, NodeId, NodeId, NodeId, InsertionHit) {
+        let mut graph = Graph::default();
+        let from = graph.add(NodeKind::Number, [20., 20.]).unwrap();
+        let to = graph.add(NodeKind::Reroute, [600., 64.]).unwrap();
+        let dragged = graph.add(NodeKind::Reroute, [350., 64.]).unwrap();
+        graph.connect(from, to, "value").unwrap();
+        let p = Project::new("smart edit", graph);
+        let mut indices = NodeIndices::default();
+        indices.update(&p.graph.nodes);
+        let hit = InsertionHit {
+            a: Pos2::ZERO,
+            b: Pos2::ZERO,
+            from,
+            to,
+            key: "value",
+            distance: 0.,
+        };
+        (p, indices, from, to, dragged, hit)
+    }
+
+    #[test]
+    fn insertion_preserves_edge_on_stale_or_occupied_input_and_round_trips() {
+        let (mut p, indices, from, to, dragged, hit) = fixture();
+        let before = p.graph.clone();
+        let plan = insertion_plan(&p.graph, &indices, dragged, hit).unwrap();
+        commit_insertion(&mut p.graph, plan).unwrap();
+        assert_eq!(p.graph.node(to).unwrap().inputs["value"], dragged);
+        assert_eq!(p.graph.node(dragged).unwrap().inputs["value"], from);
+        let inserted = p.graph.clone();
+        assert!(commit_insertion(&mut p.graph, plan).is_err());
+        assert_eq!(p.graph, inserted);
+        p.graph = before;
+        p.graph.connect(from, dragged, "value").unwrap();
+        let occupied = p.graph.clone();
+        assert!(insertion_plan(&p.graph, &indices, dragged, hit).is_err());
+        assert_eq!(p.graph, occupied);
+    }
+
+    #[test]
+    fn insertion_refuses_cycle_and_type_mismatch() {
+        let (mut p, mut indices, _, to, dragged, hit) = fixture();
+        p.graph.connect(to, dragged, "value").unwrap();
+        assert!(insertion_plan(&p.graph, &indices, dragged, hit).is_err());
+        let curve_only = p.graph.add(NodeKind::CurveLength, [350., 300.]).unwrap();
+        indices.update(&p.graph.nodes);
+        assert!(insertion_plan(&p.graph, &indices, curve_only, hit).is_err());
+    }
+
+    #[test]
+    fn insertion_rollback_if_second_connect_rejects() {
+        let (mut p, indices, _, to, dragged, hit) = fixture();
+        let plan = insertion_plan(&p.graph, &indices, dragged, hit).unwrap();
+        // Inject a now-invalid downstream port while retaining the exact edge;
+        // the first valid connect must be undone on second-connect failure.
+        let target = p.graph.node_mut(to).unwrap();
+        target.kind = NodeKind::Number;
+        let before = p.graph.clone();
+        assert!(commit_insertion(&mut p.graph, plan).is_err());
+        assert_eq!(p.graph, before);
+    }
+
+    fn large_graph() -> (Project, NodeIndices, NodeId) {
+        let mut graph = Graph::default();
+        for i in 0..4_999 {
+            let x = (i % 100) as f32 * 300.;
+            let y = (i / 100) as f32 * 120.;
+            let source = graph.add(NodeKind::Number, [x, y]).unwrap();
+            let sink = graph.add(NodeKind::Reroute, [x + 260., y + 44.]).unwrap();
+            // Construct the acyclic fixture directly, avoiding thousands of
+            // unrelated topological validations during benchmark setup.
+            graph.node_mut(sink).unwrap().inputs.insert("value".into(), source);
+        }
+        graph.add(NodeKind::Number, [20., 8_000.]).unwrap();
+        let dragged = graph.add(NodeKind::Reroute, [238., 44.]).unwrap();
+        let mut p = Project::new("10k smart editing", graph);
+        p.zoom = 0.5;
+        p.pan = [0., 0.];
+        let mut indices = NodeIndices::default();
+        indices.update(&p.graph.nodes);
+        (p, indices, dragged)
+    }
+
+    #[test]
+    fn layout_and_insertion_lookup_keep_ten_thousand_node_fixture_intact() {
+        let (mut p, indices, dragged) = large_graph();
+        let viewport = rect(0., 0., 1280., 720.);
+        assert_eq!(p.graph.nodes.len(), 10_000);
+        let before = p.graph.clone();
+        let _ = nearest_insertion(&p, &indices, viewport, dragged);
+        assert_eq!(p.graph, before);
+        GraphCanvas::default().auto_arrange(&mut p);
+        assert!(p.graph.topological_order().is_ok());
+        for (new, old) in p.graph.nodes.iter().zip(&before.nodes) {
+            assert_eq!(new.id, old.id);
+            assert_eq!(new.inputs, old.inputs);
+            assert!(new.position.iter().all(|v| v.is_finite() && v.abs() <= 1e6));
+        }
+    }
+
+    #[test]
+    #[ignore = "manual release CPU microbenchmark; not a GPU or GUI FPS measurement"]
+    fn benchmark_smart_edit_10000() {
+        let (p, indices, dragged) = large_graph();
+        let viewport = rect(0., 0., 1280., 720.);
+        let cards: Vec<_> = p
+            .graph
+            .nodes
+            .iter()
+            .map(|n| rect(n.position[0], n.position[1], 218., 70.))
+            .collect();
+        let mut times = Vec::with_capacity(100);
+        for i in 0..110 {
+            let start = Instant::now();
+            std::hint::black_box(alignment_guides(
+                rect(i as f32, 20., 218., 70.),
+                cards.iter().copied(),
+            ));
+            std::hint::black_box(nearest_insertion(&p, &indices, viewport, dragged));
+            if i >= 10 {
+                times.push(start.elapsed().as_secs_f64() * 1_000.);
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        println!(
+            "10k nodes, 4999 wires; guide scan + insertion hit-test CPU ms p50={:.3} p95={:.3} p99={:.3}",
+            times[49], times[94], times[98]
+        );
+        let mut layout = p.clone();
+        let start = Instant::now();
+        GraphCanvas::default().auto_arrange(&mut layout);
+        println!("10k auto-layout CPU ms={:.3}", start.elapsed().as_secs_f64() * 1_000.);
+    }
+}

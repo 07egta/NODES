@@ -34,6 +34,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod palette_type_filter;
 
 struct ComputeRequest {
     revision: u64,
@@ -3734,9 +3735,9 @@ impl NodesApp {
                 ui.set_width(width);
                 let r = ui.add(egui::TextEdit::singleline(&mut self.palette_query)
                     .hint_text(if wire_type.is_some() {
-                        "円 / twist / 点を並べたい"
+                        "円 / twist / 出力:曲線"
                     } else {
-                        "箱 / move / 操作: > 保存"
+                        "箱 / move / 入力:数値 / > 保存"
                     })
                     .desired_width(f32::INFINITY));
                 let first = self.palette_focus;
@@ -3779,7 +3780,7 @@ impl NodesApp {
                 if wire_type.is_none() {
                     ui.label(theme::small("「>」から保存・書き出しなどの操作を検索できます。"));
                 }
-                let matches = ui_polish::rank(&ordered, &self.palette_query, &self.recent, wire_type);
+                let matches = palette_type_filter::rank(&ordered, &self.palette_query, &self.recent, wire_type);
                 let last = matches.len().saturating_sub(1);
                 if down && !r.changed() { self.palette_cursor = (self.palette_cursor + 1).min(last); }
                 if up && !r.changed() { self.palette_cursor = self.palette_cursor.saturating_sub(1); }

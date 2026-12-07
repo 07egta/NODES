@@ -12,6 +12,9 @@ use nodes::{
 };
 use std::collections::{BTreeSet, HashMap};
 
+#[path = "canvas_smart_edit.rs"]
+mod smart_edit;
+
 const WIDTH: f32 = 218.0;
 const HEADER: f32 = 43.0;
 const ROW: f32 = 28.0;
@@ -1192,7 +1195,7 @@ impl GraphCanvas {
                 ui.close();
             }
         });
-        self.draw_groups(ui, &painter, p, rect, pan_active);
+        let group_dragged = self.draw_groups(ui, &painter, p, rect, pan_active);
         self.draw_notes(ui, &painter, p, rect, pan_active);
         if response.clicked() && !card_under && !self.wire_drag {
             if !primary_click_has_shift(ui, &response) {
@@ -2268,6 +2271,68 @@ impl GraphCanvas {
                 .on_hover_text(message);
             }
         }
+        // Smart guides are visual only, and use the final moved positions rather
+        // than the pre-drag card snapshot. Alt temporarily hides them.
+        let primary_down = ui.input(|i| i.pointer.primary_down());
+        let smart_gesture = !pan_active
+            && !over_map
+            && !cancel_wire
+            && self.connecting.is_none()
+            && ui.input(|i| i.raw.focused);
+        if smart_gesture
+            && primary_down
+            && (self.dragging.is_some() || group_dragged)
+            && !ui.input(|i| i.modifiers.alt)
+        {
+            smart_edit::draw_guides(&painter, p, rect, &self.node_indices, &self.selected, &cards);
+        }
+        // A lost pointer or focus is not a drop. Only the actual primary
+        // release event inside the canvas can commit a splice.
+        let released_inside = ui.input(|i| {
+            i.pointer.primary_released()
+                && i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            ..
+                        } if rect.contains(*pos)
+                    )
+                })
+        });
+        if smart_gesture
+            && !group_dragged
+            && (released_inside || (primary_down && pointer.is_some_and(|pos| rect.contains(pos))))
+            && self.selected.len() == 1
+            && let Some(id) = self.dragging.filter(|id| self.selected.contains(id))
+            && let Some(hit) = smart_edit::nearest_insertion(p, &self.node_indices, rect, id)
+        {
+            let plan = smart_edit::insertion_plan(&p.graph, &self.node_indices, id, hit);
+            let (color, hint) = match &plan {
+                Ok(_) => (theme::teal(), "ここに挿入します"),
+                Err(reason) => (theme::error(), *reason),
+            };
+            bezier(&painter, hit.a, hit.b, Stroke::new(4.5, color));
+            painter.text(
+                hit.a.lerp(hit.b, 0.5) + egui::vec2(0., -10.),
+                Align2::CENTER_BOTTOM,
+                hint,
+                FontId::proportional(12.),
+                color,
+            );
+            if released_inside && !primary_down {
+                match plan {
+                    Ok(plan) => {
+                        if let Err(error) = smart_edit::commit_insertion(&mut p.graph, plan) {
+                            out.error = Some(error);
+                        }
+                    }
+                    Err(reason) => out.error = Some(reason.into()),
+                }
+            }
+        }
         // egui captures the pointer for the output widget during a drag, so
         // Response::hovered on the target is not a reliable release test.
         if self.wire_drag && !ui.input(|i| i.pointer.primary_down()) {
@@ -2562,7 +2627,8 @@ impl GraphCanvas {
         p: &mut Project,
         rect: Rect,
         pan_active: bool,
-    ) {
+    ) -> bool {
+        let mut group_dragged = false;
         let mut remove = None;
         for gi in 0..p.graph.groups.len() {
             let Some(group) = p.graph.groups.get(gi).cloned() else {
@@ -2609,6 +2675,7 @@ impl GraphCanvas {
                     .collect();
             }
             if !pan_active && lr.dragged_by(egui::PointerButton::Primary) {
+                group_dragged = true;
                 // On threshold crossing, include movement since pointer-down.
                 // Subsequent frames apply only their new motion.
                 let delta = if lr.drag_started_by(egui::PointerButton::Primary) {
@@ -2666,6 +2733,7 @@ impl GraphCanvas {
         {
             p.graph.groups.remove(gi);
         }
+        group_dragged
     }
 
     /// Sticky notes: drag to move, double-click to edit, right-click to delete.
