@@ -1,0 +1,36 @@
+name: GPU nearest preview checks
+
+on:
+  pull_request:
+    paths:
+      - 'tools/gpu-compute/**'
+      - 'src/compute.rs'
+      - '.github/workflows/gpu-nearest-preview.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cpu-and-shader:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: CPU reference, resource limits, cancellation, and Naga validation
+        run: cargo test --manifest-path tools/gpu-compute/Cargo.toml --all-targets
+      - name: Check hardware benchmark compiles without claiming hardware execution
+        run: cargo check --manifest-path tools/gpu-compute/Cargo.toml --example nearest_grid
