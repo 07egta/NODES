@@ -53,6 +53,13 @@ impl CommandUi {
         self.open
     }
 
+    pub(super) fn needs_current_evaluation(&self) -> bool {
+        self.runner.kind() == Some(CommandKind::MoveBrep)
+            && self.runner.next_step().is_none()
+            && !self.runner.pending()
+            && self.preview.is_none()
+    }
+
     pub(super) fn open(&mut self) {
         self.open = true;
         self.message = None;
@@ -71,7 +78,14 @@ impl CommandUi {
         self.entry.clear();
         self.focus_entry = false;
         self.message = None;
-        self.preview = None;
+        self.clear_preview();
+    }
+
+    fn clear_preview(&mut self) {
+        if self.preview.take().is_some() {
+            // Viewport caches also own the geometry; do not retain it after cancel.
+            self.viewport = Viewport::default();
+        }
     }
 
     fn spawn(&mut self, request: PreviewRequest) -> Result<(), String> {
@@ -93,7 +107,7 @@ impl CommandUi {
         Ok(())
     }
 
-    fn poll(&mut self, ctx: &egui::Context) {
+    pub(super) fn poll(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.job else {
             return;
         };
@@ -141,11 +155,12 @@ impl CommandUi {
         if !self.open {
             return None;
         }
-        if let Err(error) = self.runner.check_document(graph, revision) {
+        // Revision checks are constant-time here. Preview and confirmation
+        // also compare the full graph snapshot, including non-evaluation edits.
+        if !self.runner.is_revision_current(revision) {
             self.cancel();
-            return Some(Err(error));
+            return Some(Err("作品が変更されました。コマンドを開始し直してください。".into()));
         }
-        self.poll(ctx);
         let idle = self.runner.kind().is_none();
         let modal = egui::Modal::new(egui::Id::new("direct_cad_command")).show(ctx, |ui| {
             ui.set_width(420.);
@@ -272,7 +287,7 @@ impl CommandUi {
             Action::Back => {
                 self.stop_job();
                 let _ = self.runner.back();
-                self.preview = None;
+                self.clear_preview();
                 Ok(())
             }
             Action::Preview => {
@@ -284,7 +299,7 @@ impl CommandUi {
             }
             Action::Confirm => match self.runner.confirm(graph, revision) {
                 Ok(id) => {
-                    self.preview = None;
+                    self.clear_preview();
                     self.entry.clear();
                     self.focus_entry = false;
                     self.message = Some("確定しました。Enter で前回のコマンドを開始できます。".into());
@@ -306,5 +321,76 @@ impl CommandUi {
         }
         ctx.request_repaint();
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(
+        ctx: &egui::Context,
+        modal: &mut CommandUi,
+        graph: &mut Graph,
+        revision: u64,
+        events: Vec<egui::Event>,
+    ) -> Option<Result<NodeId, String>> {
+        let mut outcome = None;
+        let _ = ctx.run(
+            egui::RawInput {
+                focused: true,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 700.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                modal.poll(ctx);
+                outcome = modal.show(ctx, graph, revision, None, None, [0., 0.]);
+            },
+        );
+        outcome
+    }
+
+    fn escape() -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            modifiers: egui::Modifiers::NONE,
+            pressed: true,
+            repeat: false,
+        }
+    }
+
+    #[test]
+    fn escape_cancels_active_modal_without_mutating_document() {
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        let before = graph.clone();
+        let mut modal = CommandUi::default();
+        modal.open();
+        modal.runner.start(CommandKind::Line, &graph, 1, [0., 0.]).unwrap();
+        modal.runner.submit(Arg::Point([0., 0., 0.])).unwrap();
+        assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![]).is_none());
+        assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![escape()]).is_none());
+        assert!(!modal.is_open());
+        assert!(modal.runner.kind().is_none());
+        assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn changed_revision_closes_modal_and_preserves_new_document() {
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        let mut modal = CommandUi::default();
+        modal.open();
+        modal.runner.start(CommandKind::Line, &graph, 1, [0., 0.]).unwrap();
+        graph.add(nodes::model::NodeKind::Point, [0., 0.]).unwrap();
+        let changed = graph.clone();
+        assert!(matches!(frame(&ctx, &mut modal, &mut graph, 2, vec![]), Some(Err(_))));
+        assert!(!modal.is_open());
+        assert_eq!(graph, changed);
     }
 }
