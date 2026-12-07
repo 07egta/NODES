@@ -2120,7 +2120,18 @@ fn chamfer_picks(body: &Body, points: &[Vec3]) -> Result<Vec<(usize, Vec3)>> {
                 // Work from an interior point of the selected edge, not an arbitrary point
                 // at its endpoint that can disappear when another edge is cut.
                 let mid = edge_mid(&all[index]).ok_or_else(|| KernelError::Invalid("chamfer edge has no midpoint".into()))?;
-                selected.push((index, mid));
+                let nearest = |q| body.nearest_edge(q, (size * 2e-3).max(1e-3)).map(|hit| hit.map(|(i, _)| i));
+                // A curved edge's exact midpoint may be slightly off its sampled polyline.
+                // The polyline midpoint is an alternative selection point on that very edge.
+                let point = if nearest(mid)? == Some(index) {
+                    mid
+                } else {
+                    polys.iter().find(|e| e.index == index).map(|e| e.mid).ok_or_else(|| unsupported("cannot locate the selected chamfer edge"))?
+                };
+                if nearest(point)? != Some(index) {
+                    return Err(unsupported("the selected chamfer edge cannot be distinguished from a neighbouring edge"));
+                }
+                selected.push((index, point));
             }
         }
         Ok(selected)
@@ -2167,18 +2178,19 @@ pub fn chamfer(body: &Body, edges: &[Vec3], distance: f64) -> Result<Body> {
     if !(distance.is_finite() && distance > 1e-6 && distance < 1e6) {
         return Err(KernelError::Invalid("chamfer size must be positive".into()));
     }
-    let picks: Vec<_> = chamfer_picks(body, edges)?.into_iter().map(|(_, p)| p).collect();
+    let selection = chamfer_picks(body, edges)?;
+    let picks: Vec<_> = selection.iter().map(|(_, p)| *p).collect();
     // A chamfer that would run past its faces into other geometry or another chamfer, or whose
     // result changes more than the chamfers can (#1080).
     let size = crate::blend_fit::Size::Chamfer(distance);
-    match chamfer_built(body, &picks, distance) {
+    match chamfer_built(body, &picks, &selection, distance) {
         Ok(b) => checked_chamfer(body, b, &picks, size),
         Err(e) => Err(crate::blend_fit::explain(body, &picks, size, e)),
     }
 }
 
 /// [`chamfer`], once the size is known to fit.
-fn chamfer_built(body: &Body, edges: &[Vec3], distance: f64) -> Result<Body> {
+fn chamfer_built(body: &Body, edges: &[Vec3], selection: &[(usize, Vec3)], distance: f64) -> Result<Body> {
     // Each step's result carries its history over `[body]`.
     let counts = record::counts(&[body]);
     // All cutters at once (their union mitres the corners), else one edge at a time.
@@ -2259,7 +2271,21 @@ fn chamfer_built(body: &Body, edges: &[Vec3], distance: f64) -> Result<Body> {
                         .map_err(|_| e)
                 })
         };
-        for p in edges {
+        for ((original, _), p) in selection.iter().zip(edges) {
+            // For a straight cutter selection, the original midpoint can have been cut off
+            // at a corner. Locate the exact surviving edge, not the closest bevel rail.
+            // Curved chains retain the existing chain-aware route below.
+            let point = if progressed && tools.is_ok() {
+                let (index, point) = chamfer_remaining_pick(&cur, *original)?;
+                let nearest = cur.nearest_edge(point, (cur.size() * 2e-3).max(1e-3))?;
+                if nearest.map(|(i, _)| i) != Some(index) {
+                    return Err(unsupported("cannot uniquely locate the remaining selected chamfer edge"));
+                }
+                point
+            } else {
+                *p
+            };
+            let p = &point;
             let tool = chamfer_tool(&cur, *p, distance, 0);
             // The extension is inside the wall. The local blend is one bevel on a hole corner.
             // Where that blend cannot build the edge, the cutter is what used to succeed (#814).
@@ -2319,6 +2345,20 @@ fn chamfer_batch(body: &Body, tools: &[Cutter]) -> Option<Body> {
     let r = crate::ops::boolean(body, &tool, crate::BoolOp::Cut).ok().flatten()?;
     let h = cut_history(crate::boolean_record::through(&r, 1, h.as_ref()), body, tools);
     Some(r.with_checked_history(h, &counts))
+}
+
+/// An unequal cutter has done its job only when the result retains a planar face on its
+/// prescribed bevel plane, with the opposite normal to the cutter. A face swallowed by
+/// another cut must not count as a completed selected edge.
+fn chamfer_has_bevel(out: &Body, tool: &Cutter) -> bool {
+    let Some(face) = tool.face.and_then(|i| tool.body.solid.face_iter().nth(i)) else { return false };
+    let (Some(normal), Some(vertex)) = (plane_normal(face), face.vertex_iter().next()) else { return false };
+    let point = vtx(&vertex);
+    let tol = (out.size() * 1e-7).max(1e-9);
+    out.solid.face_iter().any(|f| {
+        plane_normal(f).is_some_and(|n| n.dot(normal) < -1.0 + 1e-7)
+            && f.vertex_iter().next().is_some_and(|v| (vtx(&v) - point).dot(normal).abs() <= tol)
+    })
 }
 
 /// `cur` cut by one cutter, with its history over `[cur]` (`None`: nothing left).
@@ -2439,6 +2479,7 @@ pub fn chamfer_sides(body: &Body, edges: &[Vec3], d1: f64, side: ChamferSide, fl
                 .collect();
             if let Ok(tools) = tools
                 && let Some(result) = chamfer_batch(body, &tools)
+                && tools.iter().all(|tool| chamfer_has_bevel(&result, tool))
             {
                 return Ok(result);
             }
@@ -2446,6 +2487,7 @@ pub fn chamfer_sides(body: &Body, edges: &[Vec3], d1: f64, side: ChamferSide, fl
         // If the cutter union fails, use exact edge lineage for sequential cuts. Missing or
         // ambiguous lineage is a refusal, never permission to chamfer the nearest new rail.
         let mut cur = crate::boolean_record::operand(body, 0, &counts);
+        let mut made = Vec::with_capacity(selection.len());
         for (k, (original, _)) in selection.iter().enumerate() {
             let (index, p) = chamfer_remaining_pick(&cur, *original)?;
             let t = chamfer_tool_sides(&cur, p, d1, Some((side, flip)), k)?;
@@ -2454,6 +2496,10 @@ pub fn chamfer_sides(body: &Body, edges: &[Vec3], d1: f64, side: ChamferSide, fl
             }
             let step = cut_one(&cur, &t)?.ok_or_else(|| KernelError::Failed("the chamfer removed everything".into()))?;
             cur = record::after(step, &cur, &counts);
+            made.push(t);
+        }
+        if selection.len() > 1 && !made.iter().all(|tool| chamfer_has_bevel(&cur, tool)) {
+            return Err(too_large("a selected bevel plane was lost in the neighbouring chamfers"));
         }
         Ok(cur)
     };
@@ -2999,6 +3045,9 @@ mod tests {
         assert!(out.validity().is_empty());
         let out = chamfer_sides(&body, &[a, b], 0.4, ChamferSide::Distance(0.4), true).unwrap();
         assert!((crate::measure(&out).unwrap().volume - 39.92).abs() < 1e-6);
+        let out = chamfer_sides(&body, &[a, b], 0.4, ChamferSide::Distance(0.2), false).unwrap();
+        assert!((crate::measure(&out).unwrap().volume - 39.96).abs() < 1e-6);
+        assert!(out.validity().is_empty());
         for bad in [Vec3::new(f64::NAN, 0.0, 5.0), Vec3::new(f64::INFINITY, 0.0, 5.0), Vec3::new(100.0, 100.0, 100.0)] {
             assert!(matches!(chamfer(&body, &[a, bad], 0.4), Err(KernelError::Invalid(_))));
             assert!(matches!(chamfer_sides(&body, &[a, bad], 0.4, ChamferSide::Distance(0.2), false), Err(KernelError::Invalid(_))));
@@ -3014,6 +3063,10 @@ mod tests {
         assert!(chamfer(&body, &[a], 4.0).is_err());
         assert!(chamfer_sides(&body, &[a], 4.0, ChamferSide::Distance(1.0), false).is_err());
         assert!(chamfer_sides(&body, &[a, b], 2.0, ChamferSide::Distance(1.0), false).is_err());
+        assert!(matches!(
+            chamfer_sides(&body, &[a], 900_000.0, ChamferSide::Angle(80f64.to_radians()), false),
+            Err(KernelError::TooLarge(_))
+        ));
         // A valid unequal cut still has the exact requested setbacks and volume.
         let out = chamfer_sides(&body, &[a, b], 0.5, ChamferSide::Distance(1.0), false).unwrap();
         assert!((crate::measure(&out).unwrap().volume - 145.0).abs() < 1e-6);
