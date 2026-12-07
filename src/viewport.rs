@@ -3,8 +3,9 @@
 //! Geometry and smoothed normals are cached independently of the camera.
 //! Solid surfaces are drawn by a software z-buffer (`raster.rs`) into one
 //! texture, so intersecting parts are depth-correct. Meshes are capped at
-//! `MAX_TRIANGLES`. Wireframe mode, or turning off 正確な奥行き, uses the
-//! older back-to-front painter sort. See docs/ARCHITECTURE.md section 6.
+//! `MAX_TRIANGLES`. Wireframe, ghosted and the legacy wire style use the
+//! existing painter path; opaque styles can also use it when 正確な奥行き
+//! is off. See docs/ARCHITECTURE.md section 6.
 //!
 //! The 3D print helpers (build plate, fit check, volume, weight, overhang
 //! colouring) are in `print_info.rs`.
@@ -1296,8 +1297,11 @@ impl Viewport {
             ui.checkbox(&mut self.show_grid, "グリッド");
             ui.checkbox(&mut self.orthographic, "正投影")
                 .on_hover_text("外すと透視投影になります");
-            ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
-                .on_hover_text("シェード・技術表示風・白色シェードで使用します。ワイヤーや半透明では従来の描画になり、この設定は保持されます。");
+            ui.add_enabled(
+                self.effective_display_style().supports_depth(),
+                egui::Checkbox::new(&mut self.accurate_depth, "正確な奥行き"),
+            )
+            .on_hover_text("シェード・技術表示風・白色シェードで使用します。ワイヤーや半透明では無効になり、設定は保持されます。");
         });
         ui.horizontal_wrapped(|ui| {
             for (label, view) in [
@@ -4378,10 +4382,7 @@ mod rendering_tests {
         view.show_mesh_edges = true;
         view.prepare_curvature_review();
         let review = view.project(camera, rect, 1.0, true, 0);
-        assert_eq!(
-            review.image.as_ref().unwrap().pixels,
-            original_image.pixels
-        );
+        assert_eq!(review.image.as_ref().unwrap().pixels, original_image.pixels);
         assert_eq!(view.generation, generation);
         assert_eq!(review.raster_owners, original.raster_owners);
     }
