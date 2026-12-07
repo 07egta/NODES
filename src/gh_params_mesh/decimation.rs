@@ -269,13 +269,17 @@ impl State {
     fn collapse(&mut self, candidate: Candidate) -> bool {
         let Candidate { u, v, t, .. } = candidate;
         let (keep, drop) = if self.fixed[v] { (v, u) } else { (u, v) };
-        let p = if t == 0. {
-            self.pos[u]
-        } else if t == 1. {
-            self.pos[v]
-        } else {
-            self.pos[u] + (self.pos[v] - self.pos[u]) * t
+        let interpolate = |a: Vec3, b: Vec3| {
+            if t == 0. {
+                a
+            } else if t == 1. {
+                b
+            } else {
+                a + (b - a) * t
+            }
         };
+        let p = interpolate(self.pos[u], self.pos[v]);
+        let world_p = interpolate(self.world[u], self.world[v]);
         let shared: BTreeSet<_> = self.around[u]
             .intersection(&self.around[v])
             .copied()
@@ -298,11 +302,24 @@ impl State {
             let Some(face) = self.faces[f] else {
                 return false;
             };
-            let moved = face.map(|w| if w == u || w == v { p } else { self.pos[w] });
+            // Validate the actual emitted coordinates, not only normalized QEM
+            // coordinates: rounding at a large translation can flatten a face.
+            let original = face.map(|w| self.world[w]);
+            let moved = face.map(|w| {
+                if w == u || w == v {
+                    world_p
+                } else {
+                    self.world[w]
+                }
+            });
+            let area = |[a, b, c]: [Vec3; 3]| (b - a).cross(c - a).len();
+            if area(moved) < area(original) * 1e-8 {
+                return false;
+            }
             let Some(after) = normal(moved) else {
                 return false;
             };
-            let Some(before) = normal(face.map(|w| self.pos[w])) else {
+            let Some(before) = normal(original) else {
                 return false;
             };
             if before.dot(after) < NORMAL_COS || self.original_normals[f].dot(after) < NORMAL_COS {
@@ -334,13 +351,7 @@ impl State {
             }
         }
         self.pos[keep] = p;
-        self.world[keep] = if t == 0. {
-            self.world[u]
-        } else if t == 1. {
-            self.world[v]
-        } else {
-            self.world[u] + (self.world[v] - self.world[u]) * t
-        };
+        self.world[keep] = world_p;
         self.quadrics[keep] = self.quadrics[u].sum(self.quadrics[v]);
         // Eligibility and costs of edges in the changed one-ring can change,
         // including edges previously rejected for topology or normal reasons.
