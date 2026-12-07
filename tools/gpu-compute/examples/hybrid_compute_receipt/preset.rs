@@ -70,7 +70,7 @@ impl Preset {
                     + f64::from(row[2]) * f64::from(point[2])
                     + f64::from(row[3]);
                 let error = (*actual - expected).abs();
-                if !actual.is_finite() || error > 2e-4 + 1e-5 * expected.abs() {
+                if !expected.is_finite() || !actual.is_finite() || error > 2e-4 + 1e-5 * expected.abs() {
                     return Err("independent affine oracle mismatch");
                 }
                 max_error = max_error.max(error);
@@ -93,6 +93,7 @@ mod tests {
     fn approval_is_required_even_for_valid_data() {
         assert!(Preset::parse(IDENTITY, false).is_err());
         assert!(Preset::parse(IDENTITY, true).is_ok());
+        assert!(Preset::parse("-16,0,0,0,0,1e0,0,0,0,0,+16,0", true).is_ok());
     }
 
     #[test]
@@ -124,5 +125,6 @@ mod tests {
         assert!(preset.audit(&input, &[[-2.0, 0.0, 2.0, 1.0]]).is_err());
         assert!(preset.audit(&input, &[[-2.0, 0.0, 3.0, 0.0]]).is_err());
         assert!(preset.audit(&input, &[[f64::NAN, 0.0, 2.0, 0.0]]).is_err());
+        assert!(preset.audit(&[[f32::NAN, 5.0, -4.0, 0.0]], &[[-2.0, 0.0, 2.0, 0.0]]).is_err());
     }
 }
