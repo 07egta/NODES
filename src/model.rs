@@ -1028,6 +1028,11 @@ pub enum NodeKind {
     TextCase,
     TextReplace,
     TextFormat,
+    TextJoinList,
+    TextSubstring,
+    TextMatch,
+    TextTrim,
+    TextFormatList,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1857,6 +1862,11 @@ impl NodeKind {
             Self::TextCase,
             Self::TextReplace,
             Self::TextFormat,
+            Self::TextJoinList,
+            Self::TextSubstring,
+            Self::TextMatch,
+            Self::TextTrim,
+            Self::TextFormatList,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
