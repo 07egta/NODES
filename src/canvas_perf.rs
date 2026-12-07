@@ -178,7 +178,7 @@ fn legacy_wire_samples(a: egui::Pos2, b: egui::Pos2) -> [egui::Pos2; 41] {
 #[test]
 fn wire_cache_10000_incremental() {
     let mut cache = super::WireSampleCache::default();
-    for pass in 0..3 {
+    for (pass, expected) in [10_000, 0, 100].into_iter().enumerate() {
         let before = cache.generated;
         let started = Instant::now();
         for i in 0..10_000 {
@@ -188,11 +188,14 @@ fn wire_cache_10000_incremental() {
             }
             let mut scratch = None;
             let points = cache.get(super::wire_control_points(a, b), &mut scratch);
-            assert_eq!(*points, legacy_wire_samples(a, b));
+            for (actual, expected) in points.iter().zip(legacy_wire_samples(a, b)) {
+                assert_eq!(actual.x.to_bits(), expected.x.to_bits());
+                assert_eq!(actual.y.to_bits(), expected.y.to_bits());
+            }
         }
         cache.finish_frame();
         let generated = cache.generated - before;
-        assert_eq!(generated, [10_000, 0, 100][pass]);
+        assert_eq!(generated, expected);
         assert_eq!(cache.entries.len(), 10_000);
         println!(
             "wire_cache_10000 pass={pass} generated={generated} including_oracle_ms={:.3}",

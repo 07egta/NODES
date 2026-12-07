@@ -16,3 +16,5 @@ cargo test --locked --bin NODES wire_cache_ -- --nocapture
 cargo test --release --locked --bin NODES benchmark_canvas_wires_10000 -- --ignored --nocapture
 ```
 The latter measures p50/p95 headless CPU canvas frame times including egui tessellation with exactly 10,000 graph connections and a separate legacy vs warm sampling microbenchmark. No GPU present/FPS or Windows hardware claim. No native compiler or direct clone available in authoring environment; final SHA CI and release timings required before merge.
+
+The separate `Wire performance (exact head)` workflow is scoped to changes to the performance fixture or its workflow, checks out the PR head SHA explicitly, runs formatting and the focused regressions and records dev-profile benchmark timings in the job log and step summary. The existing Check still validates the merge candidate. Dev and release timings must not be conflated.

@@ -2984,10 +2984,7 @@ const fn cubic_weights<const N: usize>() -> [[f32; 4]; N] {
 
 const WIRE_SAMPLE_WEIGHTS: [[f32; 4]; 41] = cubic_weights::<41>();
 
-fn cubic_points<const N: usize>(
-    [p0, p1, p2, p3]: [Pos2; 4],
-    weights: &[[f32; 4]; N],
-) -> [Pos2; N] {
+fn cubic_points<const N: usize>([p0, p1, p2, p3]: [Pos2; 4], weights: &[[f32; 4]; N]) -> [Pos2; N] {
     std::array::from_fn(|i| {
         let [a, b, c, d] = weights[i];
         (p0.to_vec2() * a + p1.to_vec2() * b + p2.to_vec2() * c + p3.to_vec2() * d).to_pos2()
