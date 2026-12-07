@@ -136,3 +136,45 @@ fn nesting_clearance_and_cancelled_or_invalid_input() {
     assert!(inspect(&[], Settings::default(), &|| false).is_err());
     assert!(inspect(&[&a; 17], Settings::default(), &|| false).is_err());
 }
+
+fn arch() -> Mesh {
+    let profile = [
+        [0., 0.], [5., 0.], [5., 10.], [25., 10.],
+        [25., 0.], [30., 0.], [30., 10.], [30., 12.],
+        [25., 12.], [5., 12.], [0., 12.], [0., 10.],
+    ];
+    let mut mesh = Mesh::default();
+    for y in [0., 4.] {
+        mesh.vertices.extend(profile.iter().map(|p| [p[0], y, p[1]]));
+    }
+    let n = profile.len() as u32;
+    for [a, b, c, d] in [
+        [0, 1, 2, 11], [4, 5, 6, 3], [11, 2, 9, 10],
+        [2, 3, 8, 9], [3, 6, 7, 8],
+    ] {
+        mesh.triangles.extend([[a, b, c], [a, c, d], [a+n, c+n, b+n], [a+n, d+n, c+n]]);
+    }
+    for i in 0..n {
+        let j = (i+1)%n;
+        mesh.triangles.extend([[i, i+n, j], [j, i+n, j+n]]);
+    }
+    mesh
+}
+
+#[test]
+fn bridge_twenty_mm_and_supported_negative_control() {
+    let bridge = arch();
+    let report = run(&[&bridge]);
+    assert_eq!(get(&report, "topology").metrics["closed_oriented"], true);
+    let row = get(&report, "bridge");
+    assert_eq!(row.status, Status::Approximate);
+    assert!((row.metrics["longest_sample_mm"].as_f64().unwrap() - 20.).abs() < 0.5);
+    assert!(row.metrics["sampled_span_count"].as_u64().unwrap() > 0);
+    assert!(!row.locations.is_empty());
+    let support = get(&report, "support_candidates");
+    assert!(!support.metrics["segments"].as_array().unwrap().is_empty());
+    let filled = block([30., 4., 12.], [0.; 3]);
+    let control = run(&[&filled]);
+    assert_eq!(get(&control, "bridge").metrics["sampled_span_count"], 0);
+    assert_eq!(get(&control, "curved_layer").metrics["steep_faces"], 0);
+}
