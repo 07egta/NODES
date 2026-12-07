@@ -284,12 +284,13 @@ fn with_deadline<T>(
     work: impl FnOnce(&AtomicBool) -> Result<T, String>,
 ) -> Result<T, String> {
     let cancel = AtomicBool::new(false);
+    let start = Instant::now();
     thread::scope(|scope| {
         let (done_tx, done_rx) = mpsc::channel::<()>();
         let flag = &cancel;
         let monitor = thread::Builder::new()
             .spawn_scoped(scope, move || {
-                if let Err(mpsc::RecvTimeoutError::Timeout) = done_rx.recv_timeout(limit) {
+                if let Err(mpsc::RecvTimeoutError::Timeout) = done_rx.recv_timeout(limit.saturating_sub(start.elapsed())) {
                     flag.store(true, Ordering::Relaxed);
                 }
             })
@@ -297,7 +298,7 @@ fn with_deadline<T>(
         let result = work(&cancel);
         drop(done_tx);
         monitor.join().map_err(|_| "deadline monitor panicked")?;
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) || start.elapsed() >= limit {
             return Err("cooperative worker deadline exceeded".into());
         }
         result
@@ -318,6 +319,9 @@ fn run_worker_inner(options: &Options, count: usize, cancel: &AtomicBool) -> Res
     let mut info = None;
     let mut gpu = None;
     if let Some(backends) = options.target.backends() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled before adapter initialization".into());
+        }
         let start = Instant::now();
         let result = GpuEngine::new(backends, count, BUDGET);
         init = Some(start.elapsed());
