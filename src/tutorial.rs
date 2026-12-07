@@ -4,7 +4,7 @@
 use crate::{theme, ui_polish};
 use eframe::egui::{self, RichText};
 use nodes::engine::Evaluation;
-use nodes::model::{Graph, NodeId, NodeKind, Value};
+use nodes::model::{Graph, Node, NodeId, NodeKind, Value};
 use std::collections::BTreeSet;
 
 const SETTING_KEY: &str = "tutorial";
@@ -58,7 +58,7 @@ const STEPS_EN: [(&str, &str); 5] = [
 const GEOMETRY_STEPS: [(&str, &str); 7] = [
     (
         "点を作ろう",
-        "「点」を追加し、X・Y・Z の値を変更して3Dビューを確認します。",
+        "「点」を追加し、X・Y・Z のどれかを変更して3Dビューを確認します。",
     ),
     (
         "曲線を作ろう",
@@ -66,7 +66,7 @@ const GEOMETRY_STEPS: [(&str, &str); 7] = [
     ),
     (
         "曲面を作ろう",
-        "「平面曲面」を追加します。幅と奥行を変えて数学曲面を確認します。",
+        "「平面曲面」を追加します。幅または奥行を変えて数学曲面を確認します。",
     ),
     (
         "閉じた形にしよう",
@@ -89,12 +89,12 @@ const GEOMETRY_STEPS: [(&str, &str); 7] = [
 const GEOMETRY_STEPS_EN: [(&str, &str); 7] = [
     (
         "Create a point",
-        "Add Point and inspect its X, Y and Z coordinates in the 3D view.",
+        "Add Point, change X, Y or Z, then inspect the 3D view.",
     ),
-    ("Create a curve", "Add Circle and inspect the radius."),
+    ("Create a curve", "Add Circle, change the radius and inspect the curve."),
     (
         "Create a surface",
-        "Add Plane Surface and inspect the width and depth.",
+        "Add Plane Surface, change its width or depth and inspect it.",
     ),
     (
         "Make a closed shape",
@@ -181,6 +181,23 @@ fn practice_progress(graph: &Graph) -> (usize, Vec<NodeId>) {
     (if outputs.is_empty() { 3 } else { 4 }, outputs)
 }
 
+/// An editable, locally changed numeric input, not just a node with defaults.
+fn edited_parameter(node: &Node, keys: &[&str]) -> bool {
+    node.baked.is_none()
+        && node.kind.spec().inputs.iter().any(|input| {
+            keys.contains(&input.key)
+                && !node.inputs.contains_key(input.key)
+                && input.default.is_some_and(|default| {
+                    node.params.get(input.key).is_some_and(|value| {
+                        value.is_finite()
+                            && *value >= input.min
+                            && *value <= input.max
+                            && *value != default
+                    })
+                })
+        })
+}
+
 /// Check enabled nodes, their actual connected sources, and fresh evaluated values.
 /// With no evaluation, structural progress is only a hint; export stays disabled.
 fn geometry_progress(graph: &Graph, evaluation: Option<&Evaluation>) -> (usize, Vec<NodeId>) {
@@ -200,25 +217,27 @@ fn geometry_progress(graph: &Graph, evaluation: Option<&Evaluation>) -> (usize, 
                     })
         })
     };
-    let ids = |kind, expected| -> BTreeSet<NodeId> {
+    let ids = |kind, expected, keys: &[&str]| -> BTreeSet<NodeId> {
         graph
             .nodes
             .iter()
-            .filter(|n| !n.off && n.kind == kind && valid(n.id, expected))
+            .filter(|n| {
+                !n.off && n.kind == kind && edited_parameter(n, keys) && valid(n.id, expected)
+            })
             .map(|n| n.id)
             .collect()
     };
-    if ids(NodeKind::Point, DataType::Point).is_empty() {
+    if ids(NodeKind::Point, DataType::Point, &["x", "y", "z"]).is_empty() {
         return (0, Vec::new());
     }
-    let circles = ids(NodeKind::Circle, DataType::Curve);
+    let circles = ids(NodeKind::Circle, DataType::Curve, &["radius"]);
     if circles.is_empty() {
         return (1, Vec::new());
     }
-    if ids(NodeKind::PlaneSurface, DataType::Surface).is_empty() {
+    if ids(NodeKind::PlaneSurface, DataType::Surface, &["width", "depth"]).is_empty() {
         return (2, Vec::new());
     }
-    let number_ids = ids(NodeKind::Number, DataType::Number);
+    let number_ids = ids(NodeKind::Number, DataType::Number, &["value"]);
     let numbers: BTreeSet<_> = graph
         .nodes
         .iter()
@@ -235,6 +254,7 @@ fn geometry_progress(graph: &Graph, evaluation: Option<&Evaluation>) -> (usize, 
     let mut parameterized = BTreeSet::new();
     for node in &graph.nodes {
         if node.off
+            || node.baked.is_some()
             || node.kind != NodeKind::Extrude
             || !node
                 .inputs
@@ -264,6 +284,7 @@ fn geometry_progress(graph: &Graph, evaluation: Option<&Evaluation>) -> (usize, 
         .iter()
         .filter(|node| {
             !node.off
+                && node.baked.is_none()
                 && node.kind == NodeKind::Output
                 && node
                     .inputs
@@ -274,6 +295,21 @@ fn geometry_progress(graph: &Graph, evaluation: Option<&Evaluation>) -> (usize, 
         .map(|node| node.id)
         .collect();
     (if outputs.is_empty() { 5 } else { 6 }, outputs)
+}
+
+fn has_evaluated_mesh(evaluation: &Evaluation, outputs: &[NodeId]) -> bool {
+    !evaluation.cancelled
+        && outputs.iter().any(|id| {
+            evaluation
+                .outputs
+                .get(id)
+                .and_then(|result| result.as_ref().ok())
+                .is_some_and(|tree| {
+                    tree.branches.values().flatten().any(
+                        |value| matches!(value, Value::Mesh(mesh) if !mesh.triangles.is_empty()),
+                    )
+                })
+        })
 }
 
 pub enum Action {
@@ -338,17 +374,7 @@ impl Tutorial {
         };
         // A different output may also have been exported. Require actual triangles
         // from the exercise's own Output, not just a successful file notification.
-        if outputs.iter().any(|id| {
-            evaluation
-                .outputs
-                .get(id)
-                .and_then(|result| result.as_ref().ok())
-                .is_some_and(|tree| {
-                    tree.branches.values().flatten().any(
-                        |value| matches!(value, Value::Mesh(mesh) if !mesh.triangles.is_empty()),
-                    )
-                })
-        }) {
+        if has_evaluated_mesh(evaluation, &outputs) {
             self.exported = true;
         }
     }
@@ -368,6 +394,7 @@ impl Tutorial {
         if !self.active {
             return None;
         }
+        let evaluation = evaluation.filter(|e| !e.cancelled);
         let step = self.observe_graph(graph).map(|step| {
             if self.lesson == Lesson::Geometry {
                 geometry_progress(graph, evaluation).0
@@ -458,9 +485,17 @@ impl Tutorial {
                                     let (title, body) = steps[step];
                                     ui.label(RichText::new(title).strong().size(14.));
                                     ui.label(body);
-                                    let ready = self.lesson == Lesson::Box || evaluation.is_some();
-                                    if !ready {
+                                    let ready = step == steps.len() - 1 && evaluation.is_some_and(|e| {
+                                        let (_, outputs) = match self.lesson {
+                                            Lesson::Box => practice_progress(graph),
+                                            Lesson::Geometry => geometry_progress(graph, Some(e)),
+                                        };
+                                        has_evaluated_mesh(e, &outputs)
+                                    });
+                                    if evaluation.is_none() {
                                         ui.label(tr("計算結果を確認中（進捗は仮表示）", "Waiting for current evaluation (provisional progress)"));
+                                    } else if step == steps.len() - 1 && !ready {
+                                        ui.label(tr("書き出せる形状がありません。接続やエラーを確認してください。", "No exportable shape. Check connections and errors."));
                                     }
                                     if step == steps.len() - 1
                                         && ui.add_enabled(ready, egui::Button::new(tr("STL 書き出し画面を開く", "Open STL export"))).clicked()
@@ -519,6 +554,14 @@ mod tests {
 
     fn add(graph: &mut Graph, kind: NodeKind) -> NodeId {
         graph.add(kind, [0., 0.]).unwrap()
+    }
+
+    fn edit(graph: &mut Graph, id: NodeId, key: &str, value: f64) {
+        graph
+            .node_mut(id)
+            .unwrap()
+            .params
+            .insert(key.into(), value);
     }
 
     #[test]
@@ -597,9 +640,15 @@ mod tests {
         let mut guide = guide();
         guide.lesson = Lesson::Geometry;
         assert_eq!(guide.observe_graph(&graph), Some(0));
-        add(&mut graph, NodeKind::Point);
+        let point = add(&mut graph, NodeKind::Point);
         let circle = add(&mut graph, NodeKind::Circle);
-        add(&mut graph, NodeKind::PlaneSurface);
+        let surface = add(&mut graph, NodeKind::PlaneSurface);
+        assert_eq!(geometry_progress(&graph, None).0, 0);
+        edit(&mut graph, point, "x", 10.);
+        assert_eq!(geometry_progress(&graph, None).0, 1);
+        edit(&mut graph, circle, "radius", 20.);
+        assert_eq!(geometry_progress(&graph, None).0, 2);
+        edit(&mut graph, surface, "width", 60.);
         assert_eq!(geometry_progress(&graph, None).0, 3);
         let extrusion = add(&mut graph, NodeKind::Extrude);
         graph.connect(circle, extrusion, "curve").unwrap();
@@ -626,6 +675,25 @@ mod tests {
         assert!(!guide.exported);
         graph.node_mut(extrusion).unwrap().off = true;
         assert_eq!(geometry_progress(&graph, None).0, 3);
+    }
+
+    #[test]
+    fn geometry_lesson_rejects_default_invalid_and_connected_local_parameters() {
+        let mut graph = Graph::default();
+        let point = add(&mut graph, NodeKind::Point);
+        edit(&mut graph, point, "x", 10.);
+        assert_eq!(geometry_progress(&graph, None).0, 1);
+        edit(&mut graph, point, "x", 0.);
+        assert_eq!(geometry_progress(&graph, None).0, 0);
+        edit(&mut graph, point, "x", f64::NAN);
+        assert_eq!(geometry_progress(&graph, None).0, 0);
+        edit(&mut graph, point, "x", 1e6);
+        assert_eq!(geometry_progress(&graph, None).0, 0);
+        edit(&mut graph, point, "x", 10.);
+        let number = add(&mut graph, NodeKind::Number);
+        graph.connect(number, point, "x").unwrap();
+        assert_eq!(geometry_progress(&graph, None).0, 0);
+        assert!(!has_evaluated_mesh(&Evaluation::default(), &[point]));
     }
 
     #[test]
