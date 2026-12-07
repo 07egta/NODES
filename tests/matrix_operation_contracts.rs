@@ -43,12 +43,9 @@ fn rectangular_add_multiply_and_transpose_have_literal_row_major_oracles() {
         run(MatrixTranspose, &[&a, &[2.], &[3.]]).unwrap(),
         vec![1., 4., 2., 5., 3., 6.]
     );
+    let transposed = [1., 4., 2., 5., 3., 6.];
     assert_eq!(
-        run(
-            MatrixTranspose,
-            &[&[1., 4., 2., 5., 3., 6.], &[3.], &[2.]]
-        )
-        .unwrap(),
+        run(MatrixTranspose, &[&transposed, &[3.], &[2.]]).unwrap(),
         a
     );
 }
@@ -98,7 +95,7 @@ fn inverse_and_solve_match_analytic_results() {
     }
     let solution = run(
         LinearSolve,
-        &[&[0., 2., 1., 3., 0., -1., 2., 1., 1.], &[1., 5., 4.], &[3.]],
+        &[&[0., 2., 1., 3., 0., -1., 2., 1., 1.], &[1., 3., 6.], &[3.]],
     )
     .unwrap();
     for (actual, expected) in solution.into_iter().zip([2., -1., 3.]) {
@@ -147,9 +144,7 @@ fn new_matrix_nodes_check_cancellation_after_entry() {
         count.set(count.get() + 1);
         count.get() == 2
     };
-    assert!(
-        math_nodes::run_list(MatrixAdd, &[&matrix, &matrix, &rows, &cols], &stop).is_err()
-    );
+    assert!(math_nodes::run_list(MatrixAdd, &[&matrix, &matrix, &rows, &cols], &stop).is_err());
     assert_eq!(count.get(), 2);
     count.set(0);
     let one = [Value::Number(1.)];
@@ -174,10 +169,7 @@ fn new_nodes_are_registered_and_evaluated_as_branch_lists() {
         assert!(node_access::uses_list_access(kind));
         assert_eq!(node_access::for_input(kind, 0), Some(InputAccess::List));
     }
-    assert_eq!(
-        node_access::for_input(MatrixAdd, 1),
-        Some(InputAccess::List)
-    );
+    assert_eq!(node_access::for_input(MatrixAdd, 1), Some(InputAccess::List));
     assert_eq!(
         node_access::for_input(MatrixAdd, 2),
         Some(InputAccess::FirstItem)
@@ -189,8 +181,8 @@ fn new_nodes_are_registered_and_evaluated_as_branch_lists() {
     let mut graph = Graph::default();
     let a = graph.add(Script, [0., 0.]).unwrap();
     let b = graph.add(Script, [0., 100.]).unwrap();
-    graph.node_mut(a).unwrap().script = "[4,7,2,6]".into();
-    graph.node_mut(b).unwrap().script = "[2,0,7,5]".into();
+    graph.node_mut(a).unwrap().script = "[4.0, 7.0, 2.0, 6.0]".into();
+    graph.node_mut(b).unwrap().script = "[2.0, 0.0, 7.0, 5.0]".into();
     let sum = graph.add(MatrixAdd, [200., 0.]).unwrap();
     let det = graph.add(MatrixDeterminant, [200., 100.]).unwrap();
     graph.connect(a, sum, "a").unwrap();
