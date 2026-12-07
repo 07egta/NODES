@@ -41,7 +41,7 @@ impl Chord {
     }
 
     /// Match the modifiers of the actual key event, not end-of-frame state.
-    /// Repeated key presses are consumed but do not repeat discrete commands.
+    /// Multiple matching presses are consumed as one action per frame.
     pub(super) fn take(self, input: &mut egui::InputState) -> bool {
         take_matching(input, |key, mods| self.matches(key, mods))
     }
@@ -54,12 +54,11 @@ fn take_matching(input: &mut egui::InputState, matches: impl Fn(Key, Modifiers) 
             key,
             modifiers,
             pressed: true,
-            repeat,
             ..
         } = event
             && matches(*key, *modifiers)
         {
-            pressed |= !repeat;
+            pressed = true;
             false
         } else {
             true
@@ -201,7 +200,10 @@ impl Action {
             Self::Open => &[Chord::new(Key::O, Mods::Command)],
             Self::Find => &[Chord::new(Key::F, Mods::Command)],
             Self::Undo => &[Chord::new(Key::Z, Mods::Command)],
-            Self::Redo => &[Chord::new(Key::Z, Mods::CommandShift), Chord::new(Key::Y, Mods::Command)],
+            Self::Redo => &[
+                Chord::new(Key::Z, Mods::CommandShift),
+                Chord::new(Key::Y, Mods::Command),
+            ],
             Self::Duplicate => &[Chord::new(Key::D, Mods::Command)],
             Self::RepeatAdd => &[Chord::new(Key::R, Mods::Command)],
             Self::ToggleOff => &[Chord::new(Key::E, Mods::Command)],
@@ -213,7 +215,10 @@ impl Action {
             Self::Upstream => &[Chord::new(Key::ArrowLeft, Mods::Command)],
             Self::Downstream => &[Chord::new(Key::ArrowRight, Mods::Command)],
             Self::FitCanvas => &[Chord::new(Key::Home, Mods::Plain)],
-            Self::Delete => &[Chord::new(Key::Delete, Mods::Plain), Chord::new(Key::Backspace, Mods::Plain)],
+            Self::Delete => &[
+                Chord::new(Key::Delete, Mods::Plain),
+                Chord::new(Key::Backspace, Mods::Plain),
+            ],
             Self::SelectAll => &[Chord::new(Key::A, Mods::Command)],
             Self::FitSelection => &[Chord::new(Key::F, Mods::Shift)],
             Self::FitAll => &[Chord::new(Key::F, Mods::Plain)],
