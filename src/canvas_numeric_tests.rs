@@ -593,7 +593,6 @@ fn canvas_numeric_conflicting_downstream_contracts_keep_the_wide_range() {
     );
 }
 
-
 // RawInput takes logical points, just like the native integration. The physical
 // pixel rounding below is an independent fixture, not a second DPI transform
 // in the production canvas.
@@ -670,8 +669,7 @@ fn hidpi_canvas_painted_header_and_click_agree_across_scale_transitions() {
                 let node = project.graph.node(target).unwrap();
                 let world = node.position;
                 // Expected header in points, independently of to_screen().
-                let min = rect.min
-                    + egui::vec2(world[0] * zoom + pan[0], world[1] * zoom + pan[1]);
+                let min = rect.min + egui::vec2(world[0] * zoom + pan[0], world[1] * zoom + pan[1]);
                 let expected = Rect::from_min_size(min, egui::vec2(WIDTH, HEADER) * zoom);
                 assert!(painted.shapes.iter().any(|clipped| {
                     matches!(&clipped.shape, Shape::Rect(shape)
@@ -731,10 +729,7 @@ fn hidpi_canvas_zoom_anchor_stays_within_one_physical_pixel() {
     for native_scale in [1., 1.25, 1.5, 2.] {
         for app_scale in [1., 1.25] {
             let scale = native_scale * app_scale;
-            let rect = Rect::from_min_size(
-                egui::pos2(73., 51.),
-                egui::vec2(1400., 900.) / scale,
-            );
+            let rect = Rect::from_min_size(egui::pos2(73., 51.), egui::vec2(1400., 900.) / scale);
             for (zoom, scroll) in [(0.8, 120.), (1.2, -100.), (2.5, 500.), (0.1, -500.)] {
                 let mut project = Project::new("HiDPI zoom", Graph::default());
                 project.pan = [31., -47.];
