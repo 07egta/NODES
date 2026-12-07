@@ -1053,7 +1053,10 @@ impl GraphCanvas {
         let cancel_node_gesture = cancel_wire
             || ui.input(|i| {
                 !i.raw.focused
-                    || i.raw.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false)))
+                    || i.raw
+                        .events
+                        .iter()
+                        .any(|e| matches!(e, egui::Event::WindowFocused(false)))
             });
         if cancel_node_gesture {
             self.clear_node_drag();
@@ -1084,7 +1087,11 @@ impl GraphCanvas {
                     && !input.pointer.any_down()
                     && !input.pointer.any_pressed()
             });
-        if !over_map && !node_gesture_active && response.hovered() && !ui.ctx().wants_keyboard_input() {
+        if !over_map
+            && !node_gesture_active
+            && response.hovered()
+            && !ui.ctx().wants_keyboard_input()
+        {
             let preset = ui_polish::nav_preset();
             let (scroll, command, pinch) =
                 ui.input(|i| (i.smooth_scroll_delta, i.modifiers.command, i.zoom_delta()));
@@ -1284,6 +1291,7 @@ impl GraphCanvas {
             && self.connecting.is_none()
             && !cancel_node_gesture
             && !node_gesture_active
+            && !space_down
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             && rect.contains(origin)
             && !map_rect.is_some_and(|map| map.contains(origin))
@@ -4168,6 +4176,22 @@ mod premium_tests {
     }
 
     #[test]
+    fn saturated_or_invalid_zoom_does_not_drift_the_camera() {
+        let mut project = Project::new("zoom limit", Graph::default());
+        project.pan = [12_345.678, -9_876.543];
+        project.zoom = 2.5;
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.));
+        let pos = rect.center();
+        let original = (project.pan, project.zoom);
+        for _ in 0..100 {
+            zoom_about(&mut project, rect, pos, 120.);
+        }
+        zoom_about(&mut project, rect, pos, f32::NAN);
+        zoom_about(&mut project, rect, egui::pos2(f32::INFINITY, 0.), -120.);
+        assert_eq!((project.pan, project.zoom), original);
+    }
+
+    #[test]
     fn input_transform_choices_match_the_saved_decoder() {
         use nodes::data_tree::PortTransform;
 
@@ -4617,6 +4641,166 @@ mod premium_tests {
             egui::PointerButton::Primary,
             release_shift,
         );
+    }
+
+    fn primary_event(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn node_drag_keeps_threshold_and_release_motion_for_the_entire_selection() {
+        for (kind, zoom, dx) in [
+            (NodeKind::Number, 1., 35.),
+            (NodeKind::Number, 0.3, 35.),
+            (NodeKind::Reroute, 0.7, DOT_W / 2.),
+        ] {
+            for offsets in [vec![egui::vec2(18., 6.)], vec![
+                egui::vec2(2., 0.),
+                egui::vec2(4., 0.),
+                egui::vec2(9., 1.),
+                egui::vec2(18., 6.),
+            ]] {
+                let (ctx, mut canvas, mut project, first, second) =
+                    canvas_selection_fixture(kind, zoom);
+                canvas.selected.insert(second);
+                let start = to_screen(
+                    [340. + dx, 120. + DOT_H / 2.],
+                    canvas.last_rect.unwrap(),
+                    project.pan,
+                    zoom,
+                );
+                let mut frame =
+                    |events| wire_frame(&ctx, &mut canvas, &mut project, false, events);
+                frame(vec![egui::Event::PointerMoved(start)]);
+                frame(vec![primary_event(start, true)]);
+                for offset in offsets {
+                    frame(vec![egui::Event::PointerMoved(start + offset)]);
+                }
+                let delta = egui::vec2(34., 12.);
+                frame(vec![
+                    primary_event(start + delta, false),
+                    egui::Event::PointerMoved(start + egui::vec2(90., 60.)),
+                ]);
+                for (id, x) in [(first, 60.), (second, 340.)] {
+                    let pos = project.graph.node(id).unwrap().position;
+                    let actual = egui::vec2(pos[0] - x, pos[1] - 120.);
+                    assert!(
+                        (actual - delta / zoom).length() < 0.001,
+                        "{kind:?} at {zoom}: {actual:?}"
+                    );
+                }
+                assert_eq!(canvas.selected, BTreeSet::from([first, second]));
+                assert!(canvas.dragging.is_none() && canvas.drag_pointer.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn node_drag_keeps_capture_after_source_leaves_the_visible_canvas() {
+        let (ctx, mut canvas, mut project, first, second) =
+            canvas_selection_fixture(NodeKind::Number, 1.);
+        let start = to_screen(
+            [375., 133.],
+            canvas.last_rect.unwrap(),
+            project.pan,
+            project.zoom,
+        );
+        let mut frame = |events| wire_frame(&ctx, &mut canvas, &mut project, false, events);
+        frame(vec![egui::Event::PointerMoved(start)]);
+        frame(vec![primary_event(start, true)]);
+        frame(vec![egui::Event::PointerMoved(start + egui::vec2(18., 0.))]);
+        frame(vec![egui::Event::PointerMoved(start + egui::vec2(1_000., 0.))]);
+        frame(vec![egui::Event::PointerMoved(start + egui::vec2(1_200., 0.))]);
+        frame(vec![primary_event(start + egui::vec2(1_300., 0.), false)]);
+        assert_eq!(project.graph.node(second).unwrap().position, [1_640., 120.]);
+        assert_eq!(project.graph.node(first).unwrap().position, [60., 120.]);
+        assert_eq!(canvas.selected, BTreeSet::from([second]));
+        assert!(canvas.dragging.is_none() && canvas.drag_pointer.is_none());
+    }
+
+    #[test]
+    fn marquee_uses_the_release_position_not_later_pointer_motion() {
+        let (ctx, mut canvas, mut project, first, _) =
+            canvas_selection_fixture(NodeKind::Number, 1.);
+        let rect = canvas.last_rect.unwrap();
+        let start = rect.min + egui::vec2(20., 75.);
+        let end = rect.min + egui::vec2(160., 180.);
+        let mut frame = |events| wire_frame(&ctx, &mut canvas, &mut project, false, events);
+        frame(vec![egui::Event::PointerMoved(start)]);
+        frame(vec![primary_event(start, true)]);
+        frame(vec![egui::Event::PointerMoved(start + egui::vec2(20., 30.))]);
+        frame(vec![
+            primary_event(end, false),
+            egui::Event::PointerMoved(rect.min + egui::vec2(750., 450.)),
+        ]);
+        assert_eq!(canvas.selected, BTreeSet::from([first]));
+        assert!(canvas.box_start.is_none());
+    }
+
+    #[test]
+    fn losing_pointer_clears_node_capture_without_moving_it_again() {
+        let (ctx, mut canvas, mut project, _, second) =
+            canvas_selection_fixture(NodeKind::Number, 1.);
+        let start = to_screen(
+            [375., 133.],
+            canvas.last_rect.unwrap(),
+            project.pan,
+            project.zoom,
+        );
+        wire_frame(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            false,
+            vec![egui::Event::PointerMoved(start)],
+        );
+        wire_frame(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            false,
+            vec![primary_event(start, true)],
+        );
+        wire_frame(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            false,
+            vec![egui::Event::PointerMoved(start + egui::vec2(18., 0.))],
+        );
+        assert!(canvas.dragging.is_some());
+        let previous = project.graph.node(second).unwrap().position;
+        wire_frame(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            false,
+            vec![egui::Event::PointerGone],
+        );
+        wire_frame(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            false,
+            vec![primary_event(start + egui::vec2(90., 0.), false)],
+        );
+        assert_eq!(project.graph.node(second).unwrap().position, previous);
+        assert!(canvas.dragging.is_none() && canvas.drag_pointer.is_none());
+    }
+
+    #[test]
+    fn context_action_preserves_an_existing_multi_selection() {
+        let mut canvas = GraphCanvas::default();
+        canvas.selected = BTreeSet::from([1, 2]);
+        canvas.select_for_action(2);
+        assert_eq!(canvas.selected, BTreeSet::from([1, 2]));
+        canvas.select_for_action(3);
+        assert_eq!(canvas.selected, BTreeSet::from([3]));
     }
 
     #[test]
