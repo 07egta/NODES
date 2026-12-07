@@ -119,3 +119,17 @@ reviewed_pass/reviewed_fail を分離し、計画全試行と記録済み試行�
 
 本追加の合成テストは実機実測ではない。公開レポートは個別に秘匿・レビューし、元の
 証拠ハッシュを保持したまま安全な公開用要約を別途作成する。
+
+
+## CI による実 CLI ベースライン（実 AI ではない）
+
+PR専用workflowの `Windows hosted deterministic CLI (not OpenCode or GUI)` は、
+合成テスト合格後に対象PR headを明示的にcheckoutし、既存Checkと同じRust toolchainで
+`cargo build --locked --bin nodes-cli` を実行する。既存CheckのWindowsキャッシュを
+読み取りのみで再利用する。全4課題を実CLIで試し、失敗も収集し、1件でも失敗すれば
+ジョブは失敗する。Windows hosted runner・dev profileの機能ベースラインであり、
+配布ZIP、実機GUI、OpenCode、MCP、トークン、release性能の合格証拠ではない。
+カテノイドの許可不足など未統合機能がある場合は赤のまま記録する。
+成果物は決定的なfixtureのみ（実AIのログ・構成・認証情報はアップロードしない）。
+既存Checkのfmt/check/strict Clippy/testは別ジョブとして確認する。
+今回のworkflowのcheckoutはPR head SHAを明示しており、従来の既定merge SHAと区別する。

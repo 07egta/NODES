@@ -141,7 +141,7 @@ class BenchmarkTests(unittest.TestCase):
                  "checks": {key: {"passed": True, "evidence": "synthetic-only"} for key in bench.REVIEW_CHECKS}}
         missing = audit["checks"].pop("gui_selected_session_sync")
         bench.write_json(a, audit)
-        with self.assertRaises(ValueError):
+        with patch.object(bench, "verify_candidate"), self.assertRaises(ValueError):
             bench.review(p, a, o)
         audit["checks"]["gui_selected_session_sync"] = missing
         a.write_text(json.dumps(audit), encoding="utf-8")
@@ -264,6 +264,62 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(result["cases"]["block"]["recorded"], 1)
         self.assertFalse(result["all_reviewed_pass"])
         self.assertFalse(result["operator_attestations_authenticated"])
+
+    def test_full_synthetic_evidence_and_review_tamper(self):
+        # All files are manufactured test fixtures, NOT genuine client evidence.
+        suite = bench.make_plan(self.directory / "suite", "a"*40, "provider/model", 3)
+        folder = suite / "block-01"
+        folder.mkdir()
+        for phase, width, denominator in (("before", 20, 1), ("after", 30, 2)):
+            project(folder / f"{phase}.morph", width, denominator)
+            stl(folder / f"{phase}.stl", width)
+            stl(folder / f"{phase}-verified.stl", width)
+        model(folder / "after.3mf", 30)
+        bench.write_json(folder / "opencode.json", {"synthetic": True})
+        events = [
+            {"type": "tool_use", "part": {"callID": "1", "tool": "nodes_test",
+                "state": {"status": "completed", "output": "synthetic"}}},
+            {"type": "step_finish", "part": {"tokens": {"input": 5, "output": 3,
+                "reasoning": 0, "cache": {"read": 0, "write": 0}}}},
+        ]
+        logs = {"version": "synthetic-version", "connection": "synthetic connection",
+                "opencode": "\n".join(json.dumps(e) for e in events)}
+        for label in ("before_verify", "before_reexport", "after_verify", "after_reexport"):
+            logs[label] = '{"ok":true}'
+        commands = []
+        for label, stdout in logs.items():
+            (folder / (label + ".stdout")).write_bytes(stdout.encode("utf-8"))
+            (folder / (label + ".stderr")).write_bytes(b"")
+            commands.append({"name": label, "exit_code": 0, "elapsed_s": 1,
+                             "stdout_bytes": len(stdout.encode("utf-8")), "stderr_bytes": 0})
+        raw = folder / "report.json"
+        record = {"schema_version": 1, "mode": "real_opencode", "status": "needs_manual_review",
+                  "case": "block", "source_revision": "a"*40, "model": "provider/model",
+                  "os": "Windows-synthetic", "run_id": "synthetic-1",
+                  "client_sha256": "b"*64, "nodes_cli_sha256": "c"*64,
+                  "config_sha256": bench.digest(folder / "opencode.json"),
+                  "client_version": "synthetic-version", "commands": commands,
+                  "metrics": bench.parse_opencode(folder / "opencode.stdout"),
+                  "geometry": bench.check_pair("block", folder, require_3mf=True),
+                  "evidence_sha256": bench.evidence_manifest(folder)}
+        bench.write_json(raw, record)
+        audit = folder / "audit.json"
+        reviewed = folder / "reviewed.json"
+        bench.write_json(audit, {"report_sha256": bench.digest(raw), "reviewer": "synthetic",
+            "checks": {key: {"passed": True, "evidence": "manufactured fixture"}
+                       for key in bench.REVIEW_CHECKS}})
+        self.assertEqual(bench.review(raw, audit, reviewed), "reviewed_pass")
+        result = bench.audit_suite(suite)
+        self.assertEqual(result["statuses"], {"missing": 11, "reviewed_pass": 1})
+        self.assertFalse(result["all_reviewed_pass"])
+        self.assertFalse(result["operator_attestations_authenticated"])
+        value = bench.read_json(reviewed)
+        value["metrics"]["tool_calls"] = 999
+        reviewed.write_text(json.dumps(value), encoding="utf-8")
+        self.assertEqual(bench.audit_suite(suite)["statuses"], {"missing": 11, "invalid": 1})
+        (folder / "after.stl").write_bytes(b"tampered")
+        with self.assertRaisesRegex(ValueError, "evidence"):
+            bench.verify_candidate(record, folder)
 
     def test_fixture_request_and_prompt(self):
         for case in bench.CASES:
