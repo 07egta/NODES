@@ -1,4 +1,4 @@
-use nodes::data_tree::{MAX_DEPTH, Slot};
+use nodes::data_tree::{self, MAX_DEPTH, Slot};
 use nodes::model::{Graph, MAX_ITEMS, NodeKind, Tree, Value};
 use nodes::path_null::{
     MAX_REPLACEMENT_RULES, clean_tree, construct_path, construct_paths, null_flags, path_compare,
@@ -289,4 +289,52 @@ fn operations_bound_counts_and_discard_cancelled_results() {
     assert!(replace_nulls_in_branch(&items, &items[1..], is_null, &cancel).is_err());
     assert!(construct_paths(&Tree::default(), &|| true).is_err());
     assert!(replace_paths(&Tree::default(), &[], &|| true).is_err());
+}
+
+#[test]
+fn construct_deconstruct_roundtrip_and_reject_invalid_paths() {
+    use nodes::path_null::deconstruct_path;
+
+    for path in [vec![0], vec![2, 7], vec![0, i32::MAX as u32]] {
+        let indices = deconstruct_path(&path).unwrap();
+        assert_eq!(construct_path(&indices).unwrap(), path);
+    }
+    let deep = vec![5; MAX_DEPTH];
+    assert_eq!(construct_path(&deconstruct_path(&deep).unwrap()).unwrap(), deep);
+    assert!(deconstruct_path(&[]).is_err());
+    assert!(deconstruct_path(&[i32::MAX as u32 + 1]).is_err());
+    assert!(deconstruct_path(&[0; MAX_DEPTH + 1]).is_err());
+}
+
+#[test]
+fn replaced_paths_compose_with_existing_tree_modifiers_and_matching() {
+    let input = numbers(&[(&[4, 0], &[1.0, 2.0]), (&[4, 1], &[]), (&[4, 2], &[3.0])]);
+    let replaced = replace_paths(&input, &[("{4;2}", &[4, 3])], &|| false).unwrap();
+    let simple = data_tree::simplify(&replaced).unwrap();
+    assert_eq!(
+        simple,
+        numbers(&[(&[0], &[1.0, 2.0]), (&[1], &[]), (&[3], &[3.0])])
+    );
+    let grafted = data_tree::graft(&simple).unwrap();
+    assert_eq!(
+        grafted,
+        numbers(&[(&[0, 0], &[1.0]), (&[0, 1], &[2.0]), (&[1], &[]), (&[3, 0], &[3.0])])
+    );
+    let mapped = data_tree::path_mapper(&grafted, "{A;B}->{B;A}").unwrap();
+    assert_eq!(
+        mapped,
+        numbers(&[(&[0, 0], &[1.0]), (&[0, 3], &[3.0]), (&[1], &[]), (&[1, 0], &[2.0])])
+    );
+    assert_eq!(
+        data_tree::flatten(&mapped).unwrap(),
+        numbers(&[(&[0], &[1.0, 3.0, 2.0])])
+    );
+    let inputs = [simple, numbers(&[(&[9], &[10.0])])];
+    let matched = data_tree::match_branches(&inputs).unwrap();
+    assert_eq!(matched.len(), 3);
+    for (branch, expected) in matched.iter().zip([0, 1, 3]) {
+        assert_eq!(branch.path, vec![expected]);
+        assert_eq!(branch.lists[1], &[Value::Number(10.0)]);
+    }
+    assert!(matched[1].lists[0].is_empty());
 }

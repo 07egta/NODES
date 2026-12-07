@@ -83,3 +83,7 @@ Integrate these primitives when reconciling #687 with main; test actual
 native Path/Null .morph round trips then. The project round-trip here covers
 existing numeric values/empty branches after a real path remap only.
 Explode Tree multi-output is out of scope. GH2 parity not claimed.
+
+### Additional composition checks
+
+Deconstruct Path converts validated path indices back to numeric values, exactly invertible within the existing nonnegative i32 index range. See [GH1 public component reference](https://grasshopperdocs.com/components/grasshoppersets/deconstructPath.html). Regression coverage composes Replace Paths with the existing Simplify, Graft, Path Mapper, Flatten, and ordinal branch matching, including an explicitly empty branch and independent expected results. This is an API contract, not a registered native Path node or an executable Grasshopper oracle.

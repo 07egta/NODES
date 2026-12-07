@@ -27,6 +27,16 @@ pub fn construct_path(indices: &[Value]) -> Result<Path, String> {
     Ok(path)
 }
 
+/// Deconstruct one validated path into the integer indices used by Construct Path.
+/// The current runtime represents numbers as f64; every allowed index is exact.
+pub fn deconstruct_path(path: &[u32]) -> Result<Vec<Value>, String> {
+    dt::validate_path(path)?;
+    Ok(path
+        .iter()
+        .map(|&index| Value::Number(f64::from(index)))
+        .collect())
+}
+
 /// Construct one path item per nonempty branch, preserving source paths.
 /// An explicit empty branch remains empty; an absent branch is not created.
 /// This typed API is not a graph Value or a new project serialization format.
