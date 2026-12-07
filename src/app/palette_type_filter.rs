@@ -11,10 +11,14 @@ fn data_type(token: &str) -> Option<DataType> {
         "めっしゅ" | "mesh" => DataType::Mesh,
         "形状" | "geometry" | "けいじょう" => DataType::Geometry,
         "でーた" | "any" | "data" => DataType::Any,
-        "数学曲面" | "曲面" | "surface" => DataType::Surface,
-        "立体" | "solid" | "brep-solid" => DataType::Solid,
-        "表示形状" | "displaygeometry" | "display" => DataType::DisplayGeometry,
-        "厳密brep" | "brep" | "厳密b-rep" => DataType::Brep,
+        "数学曲面" | "曲面" | "surface" | "きょくめん" | "すうがくきょくめん" => {
+            DataType::Surface
+        }
+        "立体" | "solid" | "brep-solid" | "りったい" | "そりっど" => DataType::Solid,
+        "表示形状" | "displaygeometry" | "display" | "ひょうじけいじょう" => {
+            DataType::DisplayGeometry
+        }
+        "厳密brep" | "brep" | "厳密b-rep" | "げんみつb-rep" => DataType::Brep,
         "cage" | "subd" | "けーじ" => DataType::Cage,
         "gこーど" | "gcode" | "g-code" => DataType::Gcode,
         _ => return None,
@@ -40,8 +44,8 @@ pub(super) fn rank(
     for token in normalized.split_whitespace() {
         if let Some((prefix, value)) = token.split_once(':') {
             let target = match prefix {
-                "in" | "入力" => Some(&mut input),
-                "out" | "出力" => Some(&mut output),
+                "in" | "input" | "入力" | "にゅうりょく" => Some(&mut input),
+                "out" | "output" | "出力" | "しゅつりょく" => Some(&mut output),
                 _ => None,
             };
             if let Some(target) = target {
@@ -96,6 +100,24 @@ mod tests {
             assert_eq!(
                 rank(&base, query, &recent, None),
                 ui_polish::rank(&base, query, &recent, None)
+            );
+        }
+    }
+
+    #[test]
+    fn english_and_kana_facets_agree_with_canonical_type_names() {
+        let base = NodeKind::library();
+        let recent = Recent::default();
+        for (a, b) in [
+            ("input:curve", "ニュウリョク:キョクセン"),
+            ("output:surface", "シュツリョク:キョクメン"),
+            ("out:solid", "出力:りったい"),
+            ("out:displaygeometry", "出力:ひょうじけいじょう"),
+            ("out:brep", "出力:げんみつb-rep"),
+        ] {
+            assert_eq!(
+                rank(&base, a, &recent, None),
+                rank(&base, b, &recent, None)
             );
         }
     }

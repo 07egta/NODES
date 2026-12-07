@@ -35,3 +35,5 @@ Manual acceptance: replay single/multiple-card and group drags, edge/center matc
 ## Local auto-layout
 
 The `選択：自動整列` action reuses the full layered planner on the selected induced subgraph. External inputs do not influence local depth, but all connections are preserved. Translate the planned layout to the old top-left; if a stationary card would overlap it or a coordinate would exceed the allowed range, leave the entire graph unchanged and report why. Collision lookup groups non-overlapping planned cards by column and uses binary search, rather than testing every selected card against every unselected card. A regression verifies exact positions, preserved external edges, and atomic rejection. This is not a measured GUI performance result.
+
+Type facets also accept `input:` / `output:` and Japanese phonetic prefixes (`にゅうりょく:` / `しゅつりょく:`), with tests for kana readings of declared geometry types. A 10,000-node document regression arranges a 200-card subset, checks every untouched card and edge, and verifies storage-order determinism. These added Rust tests remain subject to exact-head CI.

@@ -17,7 +17,7 @@ pub(super) fn port_alignment_offset(source: &Node, target: &Node, input_index: u
 /// Keep a local layout at its previous top-left and reject collisions with
 /// stationary cards before applying anything. Each planned column has
 /// non-overlapping, vertically ordered cards, so collision queries need only
-/// examine nearby columns and one binary-search result in each column.
+/// examine nearby columns and the vertical interval found by binary search.
 pub(super) fn anchor_selected_layout(
     graph: &Graph,
     selected: &BTreeSet<NodeId>,
@@ -596,6 +596,32 @@ mod tests {
             assert_eq!(new.id, old.id);
             assert_eq!(new.inputs, old.inputs);
             assert!(new.position.iter().all(|v| v.is_finite() && v.abs() <= 1e6));
+        }
+    }
+
+    #[test]
+    fn selected_layout_on_ten_thousand_node_document_preserves_outside_cards() {
+        let (mut p, _, _) = large_graph();
+        let mut canvas = GraphCanvas::default();
+        // Arrange a sparse subset far from the unselected cards.
+        for (i, node) in p.graph.nodes.iter_mut().take(200).enumerate() {
+            canvas.selected.insert(node.id);
+            node.position = [100_000., 100_000. + i as f32 * 300.];
+        }
+        let before = p.graph.clone();
+        canvas.auto_arrange_selected(&mut p).unwrap();
+        for (new, old) in p.graph.nodes.iter().zip(&before.nodes) {
+            assert_eq!(new.inputs, old.inputs);
+            if !canvas.selected.contains(&new.id) {
+                assert_eq!(new, old);
+            }
+        }
+        let arranged = p.graph.clone();
+        p.graph = before;
+        p.graph.nodes.reverse();
+        canvas.auto_arrange_selected(&mut p).unwrap();
+        for node in &p.graph.nodes {
+            assert_eq!(Some(node), arranged.node(node.id));
         }
     }
 
