@@ -92,7 +92,7 @@ fn stdio_discovery_and_notification_framing() {
     assert_eq!(result["result"]["supportedVersions"][0], "2026-07-28");
     let result = server.request("tools/list", json!({}));
     let tools = result["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 7);
+    assert_eq!(tools.len(), 8);
     assert!(!tools.iter().any(|tool| tool["name"] == "agent_edit"));
 
     // An unknown cancellation is a notification, not a request.
@@ -160,4 +160,125 @@ fn stdio_transaction_parameters_wires_and_evaluation() {
         geometry["result"]["structuredContent"]["types"]["Number"],
         1
     );
+}
+
+#[test]
+fn legacy_initialization_and_structured_results() {
+    let mut server = Server::start(false);
+    server.send(json!({"jsonrpc":"2.0","id":"before","method":"tools/list"}));
+    assert_eq!(server.receive()["error"]["code"], -32602);
+    server.send(json!({
+        "jsonrpc":"2.0","id":"init","method":"initialize",
+        "params":{"protocolVersion":"2025-11-25","capabilities":{},
+                  "clientInfo":{"name":"fixture","version":"1"}}
+    }));
+    let reply = server.receive();
+    assert_eq!(reply["id"], "init");
+    assert_eq!(reply["result"]["protocolVersion"], "2025-11-25");
+    assert!(reply["result"].get("resultType").is_none());
+    server.send(json!({"jsonrpc":"2.0","id":"not-ready","method":"tools/list"}));
+    assert_eq!(server.receive()["error"]["code"], -32602);
+    server.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    server.send(json!({"jsonrpc":"2.0","id":"list","method":"tools/list"}));
+    let list = server.receive();
+    assert_eq!(list["id"], "list");
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
+    server.send(json!({"jsonrpc":"2.0","id":"call","method":"tools/call",
+                      "params":{"name":"agent_status","arguments":{}}}));
+    let reply = server.receive();
+    assert_eq!(reply["id"], "call");
+    assert_eq!(reply["result"]["structuredContent"]["revision"], 0);
+    assert!(reply["result"].get("resultType").is_none());
+    assert_eq!(
+        server.request("ping", json!({}))["result"]["resultType"],
+        "complete"
+    );
+}
+
+#[test]
+fn older_legacy_client_receives_text_only() {
+    let mut server = Server::start(false);
+    for (index, version) in ["2024-11-05", "2025-03-26"].into_iter().enumerate() {
+        if index > 0 {
+            server = Server::start(false);
+        }
+        server.send(json!({
+            "jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{"protocolVersion":version,"capabilities":{},
+                      "clientInfo":{"name":"fixture","version":"1"}}
+        }));
+        assert_eq!(server.receive()["result"]["protocolVersion"], version);
+        server.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        server.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+        let list = server.receive();
+        assert!(list["result"]["tools"][0].get("outputSchema").is_none());
+        server.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+                          "params":{"name":"agent_status"}}));
+        let reply = server.receive();
+        assert!(reply["result"].get("structuredContent").is_none());
+        let data: Value =
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(data["revision"], 0);
+    }
+}
+
+#[test]
+fn independent_workspaces_and_preview_rollback() {
+    let mut first = Server::start(false);
+    let mut second = Server::start(false);
+    let a = first.tool("agent_status", json!({}));
+    let b = second.tool("agent_status", json!({}));
+    let project = &a["result"]["structuredContent"]["project"];
+    assert_ne!(project, &b["result"]["structuredContent"]["project"]);
+    let foreign = second.tool("agent_graph", json!({"project":project,"revision":0}));
+    assert_eq!(foreign["result"]["isError"], true);
+    let preview = first.tool(
+        "agent_preview",
+        json!({"project":project,"revision":0,"request":{"api_version":1,"edits":[
+            {"op":"add","alias":"n","kind":"number","position":[0,0]}
+        ]}}),
+    );
+    assert_eq!(preview["result"]["isError"], false, "{preview}");
+    assert_eq!(preview["result"]["structuredContent"]["applied"], false);
+    let state = first.tool("agent_status", json!({}));
+    assert_eq!(state["result"]["structuredContent"]["revision"], 0);
+    assert_eq!(state["result"]["structuredContent"]["node_count"], 0);
+}
+
+#[test]
+fn malformed_and_unknown_requests_do_not_break_framing() {
+    let mut server = Server::start(false);
+    writeln!(server.input, "{{").unwrap();
+    server.input.flush().unwrap();
+    assert_eq!(server.receive()["error"]["code"], -32700);
+    assert_eq!(
+        server.request("unsupported/method", json!({}))["error"]["code"],
+        -32601
+    );
+    server.send(json!({"jsonrpc":"2.0","id":null,"method":"ping"}));
+    assert_eq!(server.receive()["error"]["code"], -32600);
+    server.send(json!({"jsonrpc":"2.0","method":"notifications/unknown"}));
+    assert_eq!(
+        server.request("ping", json!({}))["result"]["resultType"],
+        "complete"
+    );
+}
+
+#[test]
+fn oversized_frame_terminates_without_stdout_garbage() {
+    let mut server = Server::start(false);
+    let mut oversized = vec![b' '; 1024 * 1024];
+    oversized.extend_from_slice(b"{}\n");
+    let _ = server.input.write_all(&oversized);
+    let _ = server.input.flush();
+    assert!(server.output.recv_timeout(Duration::from_secs(20)).is_err());
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(status) = server.child.try_wait().unwrap() {
+            assert!(!status.success());
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "server did not exit");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
