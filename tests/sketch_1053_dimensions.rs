@@ -28,6 +28,14 @@ dx origin c.center 3
 dy origin c.center 4
 radius c 5";
 
+const SIGNED_ANGLE: &str = "point p 4 -3
+line ray origin p
+length ray 5
+line_angle ray -30";
+
+const DISTANCE_ONLY: &str = "point p 3 4
+distance origin p 5";
+
 fn near(actual: f64, expected: f64) {
     assert!(
         actual.is_finite() && (actual - expected).abs() <= TOL,
@@ -176,9 +184,7 @@ fn coordinate_distances_and_radius_batch_edit_preserve_quadrant() {
 
 #[test]
 fn signed_line_angle_edits_use_radians_not_degrees() {
-    let mut session =
-        SketchSession::from_text("point p 4 -3\nline ray origin p\nlength ray 5\nline_angle ray -30")
-            .unwrap();
+    let mut session = SketchSession::from_text(SIGNED_ANGLE).unwrap();
     let angle = dimension_at(&session, 4);
     let initial = session.solve();
     check_solve(&session, &initial, 0, "signed angle initial");
@@ -195,8 +201,7 @@ fn signed_line_angle_edits_use_radians_not_degrees() {
 
 #[test]
 fn distance_only_has_one_remaining_degree_of_freedom() {
-    let mut session =
-        SketchSession::from_text("point p 3 4\ndistance origin p 5").unwrap();
+    let mut session = SketchSession::from_text(DISTANCE_ONLY).unwrap();
     let distance = dimension_at(&session, 2);
     let initial = session.solve();
     check_solve(&session, &initial, 1, "distance only initial");
