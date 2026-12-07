@@ -1047,6 +1047,9 @@ pub enum NodeKind {
     SimSphParticles,
     SimSphDensity,
     SimSphPressure,
+    SimPhysarumField,
+    SimMyceliumNetwork,
+    SimSphVelocity,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1913,6 +1916,9 @@ impl NodeKind {
             Self::SimSphParticles,
             Self::SimSphDensity,
             Self::SimSphPressure,
+            Self::SimPhysarumField,
+            Self::SimMyceliumNetwork,
+            Self::SimSphVelocity,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
