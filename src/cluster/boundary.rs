@@ -85,8 +85,8 @@ impl ClusterBoundary {
     /// Inputs use the existing in0..in7 slots, fan-out, defaults and upstream
     /// Tree results. Every call has a fresh invocation stack and node budget.
     /// No cache, graph mutation, second evaluator, or optimizer is introduced.
-    /// The v1 runner remains fail-fast for internal node errors; extraction
-    /// errors are reported by port. Cancellation discards the whole call.
+    /// Internal errors are isolated by output; the legacy evaluator remains
+    /// fail-fast. Cancellation and shared resource-limit failures discard the call.
     pub fn call(
         &self,
         graph: &Graph,
@@ -94,6 +94,13 @@ impl ClusterBoundary {
         upstream: &BTreeMap<NodeId, Result<Tree, String>>,
         cancel: &dyn Fn() -> bool,
     ) -> Result<OutputResults, String> {
+        // A one-shot cancellation signal must not become a port-local error.
+        let stopped = Cell::new(false);
+        let cancel = &|| {
+            let value = stopped.get() || cancel();
+            stopped.set(value);
+            value
+        };
         engine::cancelled(cancel)?;
         graph.validate_with_cancel(cancel)?;
         let node = graph.node(instance).ok_or("Missing cluster instance")?;
@@ -102,6 +109,7 @@ impl ClusterBoundary {
         }
         let def = find(&graph.clusters, self.definition).ok_or("Missing cluster definition")?;
         self.validate(def)?;
+        engine::cancelled(cancel)?;
         if node.off {
             return Ok(self
                 .outputs
@@ -129,12 +137,16 @@ impl ClusterBoundary {
             checked.push(engine::checked_tree(tree, cancel)?);
         }
         let budget = Cell::new(MAX_CLUSTER_EVAL_NODES);
+        let fatal = Cell::new(false);
         let mut stack = vec![def.id];
         let mut local = run_def_all(
             &graph.clusters,
             def,
             checked,
-            1,
+            RunMode {
+                depth: 1,
+                fatal: Some(&fatal),
+            },
             &mut stack,
             &budget,
             cancel,
@@ -156,7 +168,10 @@ impl ClusterBoundary {
                     {
                         Ok(tree)
                     } else {
-                        Err(format!("Output {} has an incompatible value type", port.label))
+                        Err(format!(
+                            "Output {} has an incompatible value type",
+                            port.label
+                        ))
                     }
                 });
             results.insert(port.id, result);

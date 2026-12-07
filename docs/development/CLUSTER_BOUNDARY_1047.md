@@ -11,9 +11,9 @@ Base: b6adb9e7688104acc1971ac87c617ca8b9fc0699.
 - #635: existing inspector lists only inputs, not a nested editable canvas. Requires actual canvas navigation, edit transaction, focus and Undo/Redo integration; not provided here.
 
 ## Contract
-ClusterBoundary is an explicit, separately serializable descriptor bound to one v1 definition. Output ID 0 must still identify ClusterDef.output. Additional stable IDs identify distinct primary inner endpoints; list order is display order and not identity. Secondary inner endpoints are rejected, not silently projected. Types are checked against node specs and extracted values. Existing in0..in7 mapping, defaults, fan-out, and nested primary calls use the same v1 runner. A call executes the inner graph once, extracts the outputs by ID, and retains no state. The ordinary v1 evaluator uses the same runner and remains fail-fast; no new graph evaluator or solver was added. The solver may call this contract with supplied upstream trees and select a declared numeric output, but no evolutionary optimization is included.
+ClusterBoundary is an explicit, separately serializable descriptor bound to one v1 definition. Output ID 0 must still identify ClusterDef.output. Additional stable IDs identify distinct primary inner endpoints; list order is display order and not identity. Secondary inner endpoints are rejected, not silently projected. Types are checked against node specs and extracted values. Existing in0..in7 mapping, defaults, fan-out, and nested primary calls use the same v1 runner. A call executes the inner graph once, extracts the outputs by ID, and retains no state. The ordinary v1 evaluator uses the same runner and remains fail-fast. Boundary calls retain per-node errors, propagate them only to dependent nodes, and continue independent outputs, including nested primary calls. Shared node-budget/retained-intermediate-weight failures are fatal across nesting, and a sticky cooperative cancellation discards all outputs. Input resolution remains call-wide. No new graph evaluator or solver was added. The solver may call this contract with supplied upstream trees and select a declared numeric output, but no evolutionary optimization is included.
 
-The descriptor is NOT automatically stored in a .morph file or a .morphpart; no change to the current file format. The separately serialized descriptor can round-trip with unchanged legacy graph data. Dynamic output sockets, graph-wide lazy branching, loop integration, secondary inner ports, per-output internal-error isolation, and breadcrumb UI remain open. Shared source changes in cluster.rs will need coordination with #667. This is a partial draft increment, not a resolution of any parent issue.
+The descriptor is NOT automatically stored in a .morph file or a .morphpart; no change to the current file format. The separately serialized descriptor can round-trip with unchanged legacy graph data. Dynamic output sockets, graph-wide lazy branching, loop integration, secondary inner ports, and breadcrumb UI remain open. Internal-error isolation is covered only by the explicit call API, not native graph wiring. Shared source changes in cluster.rs will need coordination with #667. This is a partial draft increment, not a resolution of any parent issue.
 
 ## Verification
 Run on exact PR head:
@@ -25,3 +25,8 @@ Run on exact PR head:
 - cargo test --all-targets --locked
 
 Rust toolchain and direct git network are unavailable in the chat container; tests have not run locally.
+
+## Follow-up regressions
+- Independent arithmetic outputs survive an unrelated divide-by-zero and its dependent consumer; legacy evaluation still fails fast and a subsequent repaired invocation is fresh.
+- Every observed cancellation checkpoint in a successful small call is exercised with a one-shot signal; no partial result may escape.
+- Corrected the exact formatting differences from [Check run 47823586353](https://github.com/07egta/NODES/actions/runs/47823586353); the revised head still requires CI.

@@ -322,7 +322,10 @@ pub fn evaluate_any(
                 &graph.clusters,
                 node,
                 outputs,
-                1,
+                RunMode {
+                    depth: 1,
+                    fatal: None,
+                },
                 &mut stack,
                 &budget,
                 cancel,
@@ -354,16 +357,39 @@ pub fn port_default(def: &ClusterDef, port: &ClusterPort) -> Option<f64> {
         .then_some(default)
 }
 
+/// The legacy evaluator stays fail-fast. A boundary call can keep independent
+/// output errors while sharing a fatal resource-limit flag across nesting.
+#[derive(Clone, Copy)]
+struct RunMode<'a> {
+    depth: usize,
+    fatal: Option<&'a Cell<bool>>,
+}
+
+impl RunMode<'_> {
+    fn descend(self) -> Self {
+        Self {
+            depth: self.depth + 1,
+            ..self
+        }
+    }
+
+    fn mark_fatal(self) {
+        if let Some(flag) = self.fatal {
+            flag.set(true);
+        }
+    }
+}
+
 fn eval_cluster_node(
     defs: &[ClusterDef],
     node: &Node,
     outputs: &BTreeMap<NodeId, Result<Tree, String>>,
-    depth: usize,
+    mode: RunMode<'_>,
     stack: &mut Vec<u64>,
     budget: &Cell<usize>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
-    if depth > MAX_CLUSTER_DEPTH {
+    if mode.depth > MAX_CLUSTER_DEPTH {
         return Err(format!(
             "まとめノードの入れ子が深すぎます（上限 {MAX_CLUSTER_DEPTH} 段）。"
         ));
@@ -377,7 +403,7 @@ fn eval_cluster_node(
     }
     let slots = resolve_slots(def, node, outputs)?;
     stack.push(id);
-    let result = run_def(defs, def, slots, depth, stack, budget, cancel);
+    let result = run_def(defs, def, slots, mode, stack, budget, cancel);
     stack.pop();
     result
 }
@@ -417,12 +443,12 @@ fn run_def(
     defs: &[ClusterDef],
     def: &ClusterDef,
     slots: Vec<Tree>,
-    depth: usize,
+    mode: RunMode<'_>,
     stack: &mut Vec<u64>,
     budget: &Cell<usize>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
-    let mut local = run_def_all(defs, def, slots, depth, stack, budget, cancel)?;
+    let mut local = run_def_all(defs, def, slots, mode, stack, budget, cancel)?;
     local
         .remove(&def.output)
         .ok_or_else(|| "まとめノードの出力ノードが見つかりません。".to_owned())?
@@ -432,7 +458,7 @@ fn run_def_all(
     defs: &[ClusterDef],
     def: &ClusterDef,
     slots: Vec<Tree>,
-    depth: usize,
+    mode: RunMode<'_>,
     stack: &mut Vec<u64>,
     budget: &Cell<usize>,
     cancel: &dyn Fn() -> bool,
@@ -450,6 +476,7 @@ fn run_def_all(
         }
         let left = budget.get();
         if left == 0 {
+            mode.mark_fatal();
             return Err(format!(
                 "まとめノードの計算量が上限（内部ノード {MAX_CLUSTER_EVAL_NODES} 個分）を超えました。"
             ));
@@ -462,7 +489,9 @@ fn run_def_all(
             local.insert(id, Ok(Tree::default()));
             continue;
         }
-        if let Some(baked) = &original.baked {
+        if let Some(baked) = &original.baked
+            && mode.fatal.is_none()
+        {
             local.insert(id, crate::baked::decode_tree(&baked.data, cancel));
             continue;
         }
@@ -472,25 +501,41 @@ fn run_def_all(
                 node.inputs.insert(key.to_owned(), VIRTUAL_BASE + k as u64);
             }
         }
-        let result = match node.kind {
-            NodeKind::Script => crate::script::evaluate_node(&node, &local, cancel),
-            NodeKind::Cluster => {
-                eval_cluster_node(defs, &node, &local, depth + 1, stack, budget, cancel)
+        let result = if let Some(baked) = &node.baked {
+            crate::baked::decode_tree(&baked.data, cancel)
+        } else {
+            match node.kind {
+                NodeKind::Script => crate::script::evaluate_node(&node, &local, cancel),
+                NodeKind::Cluster => {
+                    eval_cluster_node(defs, &node, &local, mode.descend(), stack, budget, cancel)
+                }
+                NodeKind::RemoteSend | NodeKind::RemoteReceive => Err(format!(
+                    "「{}」の無線入力は、まとめノードの内部では使えません。",
+                    def.name
+                )),
+                _ => engine::evaluate_node(&node, &local, cancel),
             }
-            NodeKind::RemoteSend | NodeKind::RemoteReceive => Err(format!(
-                "「{}」の無線入力は、まとめノードの内部では使えません。",
-                def.name
-            )),
-            _ => engine::evaluate_node(&node, &local, cancel),
         };
-        let tree = result.map_err(|e| {
+        if mode.fatal.is_some() {
+            engine::cancelled(cancel)?;
+        }
+        let result = result.map_err(|e| {
             format!(
                 "部品「{}」(ID {}) の「{}」(ID {}): {e}",
                 def.name, def.id, node.name, id
             )
-        })?;
+        });
+        let tree = match result {
+            Ok(tree) => tree,
+            Err(error) if mode.fatal.is_some_and(|flag| !flag.get()) => {
+                local.insert(id, Err(error));
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         weight = weight.saturating_add(tree.weight());
         if weight > MAX_TOTAL_WEIGHT {
+            mode.mark_fatal();
             return Err("まとめノードの中間結果が大きすぎます。".into());
         }
         local.insert(id, Ok(tree));

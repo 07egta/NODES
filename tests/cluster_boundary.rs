@@ -11,7 +11,11 @@ fn fixture() -> (Graph, ClusterBoundary, NodeId, NodeId, NodeId, NodeId) {
     let add = inner.add(NodeKind::Add, [0., 0.]).unwrap();
     let multiply = inner.add(NodeKind::Multiply, [200., 0.]).unwrap();
     inner.connect(add, multiply, "a").unwrap();
-    inner.node_mut(multiply).unwrap().params.insert("b".into(), 3.);
+    inner
+        .node_mut(multiply)
+        .unwrap()
+        .params
+        .insert("b".into(), 3.);
     let def = ClusterDef {
         id: 1,
         name: "Arithmetic".into(),
@@ -43,7 +47,11 @@ fn fixture() -> (Graph, ClusterBoundary, NodeId, NodeId, NodeId, NodeId) {
     graph.connect(a, first, "in0").unwrap();
     graph.connect(b, first, "in1").unwrap();
     graph.connect(b, second, "in0").unwrap();
-    graph.node_mut(second).unwrap().params.insert("in1".into(), 5.);
+    graph
+        .node_mut(second)
+        .unwrap()
+        .params
+        .insert("in1".into(), 5.);
     graph.validate().unwrap();
     (graph, boundary, a, b, first, second)
 }
@@ -111,7 +119,9 @@ fn separate_descriptor_and_unchanged_v1_graph_round_trip() {
     assert_eq!(restored, boundary);
     let upstream = BTreeMap::from([(a, Ok(scalar(2.))), (b, Ok(scalar(4.)))]);
     assert_eq!(
-        restored.call(&loaded.graph, first, &upstream, &|| false).unwrap()[&17],
+        restored
+            .call(&loaded.graph, first, &upstream, &|| false)
+            .unwrap()[&17],
         Ok(scalar(6.))
     );
 }
@@ -122,7 +132,11 @@ fn rejects_stale_ports_wrong_type_and_cancelled_calls() {
     let upstream = BTreeMap::from([(a, Ok(scalar(2.))), (b, Ok(scalar(4.)))]);
     assert!(boundary.call(&graph, first, &upstream, &|| true).is_err());
     assert!(boundary.call(&graph, a, &upstream, &|| false).is_err());
-    assert!(boundary.call(&graph, first, &BTreeMap::new(), &|| false).is_err());
+    assert!(
+        boundary
+            .call(&graph, first, &BTreeMap::new(), &|| false)
+            .is_err()
+    );
     let mut invalid = boundary.clone();
     invalid.outputs[1].id = PRIMARY_PORT;
     assert!(invalid.call(&graph, first, &upstream, &|| false).is_err());
@@ -135,5 +149,70 @@ fn rejects_stale_ports_wrong_type_and_cancelled_calls() {
     invalid = boundary.clone();
     invalid.outputs[1].kind = DataType::Point;
     assert!(invalid.call(&graph, first, &upstream, &|| false).is_err());
+    assert!(boundary.call(&graph, first, &upstream, &|| false).is_ok());
+}
+
+#[test]
+fn internal_failure_is_port_local_but_legacy_remains_fail_fast() {
+    let (mut graph, mut boundary, a, b, first, _) = fixture();
+    let def = &mut graph.clusters[0];
+    let divide = def.graph.add(NodeKind::Divide, [100., 100.]).unwrap();
+    def.graph
+        .node_mut(divide)
+        .unwrap()
+        .params
+        .insert("b".into(), 0.);
+    let dependent = def.graph.add(NodeKind::Add, [200., 100.]).unwrap();
+    def.graph.connect(divide, dependent, "a").unwrap();
+    for (id, node, label) in [(18, divide, "Quotient"), (19, dependent, "Dependent")] {
+        boundary.outputs.push(ClusterOutput {
+            id,
+            label: label.into(),
+            kind: DataType::Number,
+            source: PortRef::primary(node),
+        });
+    }
+    graph.validate().unwrap();
+    let upstream = BTreeMap::from([(a, Ok(scalar(2.))), (b, Ok(scalar(4.)))]);
+    let result = boundary.call(&graph, first, &upstream, &|| false).unwrap();
+    assert_eq!(result[&PRIMARY_PORT], Ok(scalar(18.)));
+    assert_eq!(result[&17], Ok(scalar(6.)));
+    assert!(result[&18].as_ref().unwrap_err().contains("Arithmetic"));
+    assert!(result[&19].is_err());
+    let legacy = Evaluator::default().evaluate(&graph, &|| false);
+    assert!(legacy.outputs[&first].is_err());
+
+    graph.clusters[0]
+        .graph
+        .node_mut(divide)
+        .unwrap()
+        .params
+        .insert("b".into(), 1.);
+    let repaired = boundary.call(&graph, first, &upstream, &|| false).unwrap();
+    assert_eq!(repaired[&18], Ok(scalar(1.)));
+    assert!(repaired[&19].is_ok());
+}
+
+#[test]
+fn one_shot_cancel_never_publishes_partial_results() {
+    use std::cell::Cell;
+
+    let (graph, boundary, a, b, first, _) = fixture();
+    let upstream = BTreeMap::from([(a, Ok(scalar(2.))), (b, Ok(scalar(4.)))]);
+    let total = Cell::new(0);
+    boundary
+        .call(&graph, first, &upstream, &|| {
+            total.set(total.get() + 1);
+            false
+        })
+        .unwrap();
+    for stop_at in 1..=total.get() {
+        let count = Cell::new(0);
+        let result = boundary.call(&graph, first, &upstream, &|| {
+            count.set(count.get() + 1);
+            count.get() == stop_at
+        });
+        assert!(result.is_err(), "cancellation check {stop_at} was lost");
+    }
     assert!(boundary.call(&graph, first, &upstream, &|| false).is_ok());
 }
