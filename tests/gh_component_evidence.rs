@@ -212,6 +212,9 @@ fn add_node(graph: &mut Graph, fixture: &Node) -> R<u64> {
         .map_err(|e| format!("unknown node kind {}: {e}", fixture.kind))?;
     let id = graph.add(kind, [0., 0.])?;
     for (key, value) in &fixture.params {
+        if !kind.spec().inputs.iter().any(|input| input.key == key.as_str()) {
+            return Err(format!("{}: unknown numeric port {key}", fixture.kind));
+        }
         graph
             .node_mut(id)
             .ok_or("new node missing")?
@@ -226,7 +229,9 @@ fn add_node(graph: &mut Graph, fixture: &Node) -> R<u64> {
 
 fn validate_values(values: &[Json], abs: f64, rel: f64) -> R<()> {
     require(
-        abs.is_finite() && rel.is_finite() && (0.0..=0.001).contains(&abs)
+        abs.is_finite()
+            && rel.is_finite()
+            && (0.0..=0.001).contains(&abs)
             && (0.0..=0.001).contains(&rel),
         "invalid numeric tolerance",
     )?;
@@ -438,7 +443,7 @@ fn matches_output(actual: &Json, expected: &Expected) -> bool {
         return actual["kind"] == "error"
             && actual["message"]
                 .as_str()
-                .is_some_and(|s| contains.as_ref().is_none_or(|text| s.contains(text)));
+                .is_some_and(|s| contains.as_ref().is_none_or(|text| s.contains(text.as_str())));
     }
     if actual["kind"] != "tree" {
         return false;
@@ -509,7 +514,7 @@ fn evaluate_case(case: &Case) -> R<Vec<Json>> {
             observed.insert(port.port, observe(value));
         }
     } else {
-        let doc = PortProject::from_legacy(Project::new(&case.id, graph))?;
+        let doc = PortProject::from_legacy(Project::new(case.id.as_str(), graph))?;
         let result = PortEvaluator::default().evaluate(&doc, &requested, &|| false)?;
         require(!result.cancelled, "port evaluation cancelled")?;
         for source in sources {
@@ -573,7 +578,11 @@ fn run_case(case: &Case) -> Json {
 }
 
 fn rate(matches: usize, compared: usize) -> Option<f64> {
-    (compared != 0).then(|| 100.0 * matches as f64 / compared as f64)
+    if compared == 0 {
+        None
+    } else {
+        Some(100.0 * matches as f64 / compared as f64)
+    }
 }
 
 fn category_report(rows: &[Json], catalog: &Json) -> Vec<Json> {
@@ -618,10 +627,40 @@ fn category_report(rows: &[Json], catalog: &Json) -> Vec<Json> {
             let spec_mismatch = count("public_spec", "mismatch");
             let reference_match = count("grasshopper_run", "match");
             let reference_mismatch = count("grasshopper_run", "mismatch");
+            let builds: BTreeSet<_> = cases
+                .iter()
+                .filter(|row| row["evidence"] == "grasshopper_run")
+                .filter_map(|row| row["provenance"]["build"].as_str())
+                .collect();
+            let by_build: Vec<_> = builds
+                .iter()
+                .map(|build| {
+                    let count_status = |status: &str| {
+                        cases
+                            .iter()
+                            .filter(|row| {
+                                row["evidence"] == "grasshopper_run"
+                                    && row["provenance"]["build"] == *build
+                                    && row["result"]["status"] == status
+                            })
+                            .count()
+                    };
+                    let pass = count_status("match");
+                    let fail = count_status("mismatch");
+                    json!({
+                        "build": build, "match": pass, "mismatch": fail,
+                        "runner_error": count_status("runner_error"),
+                        "case_match_percent": rate(pass, pass + fail)
+                    })
+                })
+                .collect();
             let compared_names: BTreeSet<_> = cases
                 .iter()
                 .filter(|row| {
                     matches!(
+                        row["evidence"].as_str(),
+                        Some("public_spec" | "grasshopper_run")
+                    ) && matches!(
                         row["result"]["status"].as_str(),
                         Some("match" | "mismatch")
                     )
@@ -649,7 +688,12 @@ fn category_report(rows: &[Json], catalog: &Json) -> Vec<Json> {
                 },
                 "grasshopper_run": {
                     "match": reference_match, "mismatch": reference_mismatch,
-                    "case_match_percent": rate(reference_match, reference_match + reference_mismatch)
+                    "case_match_percent": if by_build.len() == 1 {
+                        rate(reference_match, reference_match + reference_mismatch)
+                    } else {
+                        None
+                    },
+                    "by_build": by_build
                 },
                 "nodes_policy": {
                     "match": count("nodes_policy", "match"),
@@ -663,9 +707,12 @@ fn category_report(rows: &[Json], catalog: &Json) -> Vec<Json> {
 }
 
 fn report_percent(value: &Json) -> String {
-    value
-        .as_f64()
-        .map_or_else(|| "N/A".into(), |n| format!("{n:.1}%"))
+    let matched = value["match"].as_u64().unwrap_or(0);
+    let compared = matched + value["mismatch"].as_u64().unwrap_or(0);
+    value["case_match_percent"].as_f64().map_or_else(
+        || format!("{matched}/{compared} (N/A)"),
+        |n| format!("{matched}/{compared} ({n:.1}%)"),
+    )
 }
 
 fn write_summary(report: &Json) -> std::io::Result<()> {
@@ -695,8 +742,8 @@ fn write_summary(report: &Json) -> std::io::Result<()> {
             row["category"].as_str().unwrap(),
             row["catalog_candidates"],
             row["cases"],
-            report_percent(&row["public_spec"]["case_match_percent"]),
-            report_percent(&row["grasshopper_run"]["case_match_percent"]),
+            report_percent(&row["public_spec"]),
+            report_percent(&row["grasshopper_run"]),
             row["pending"],
             row["runner_error"]
         )?;
@@ -742,17 +789,23 @@ fn gh_component_evidence_report() {
         "{}",
         serde_json::to_string_pretty(&report["categories"]).unwrap()
     );
-    let strict = std::env::var("NODES_GH_COMPAT_STRICT").as_deref() == Ok("1");
+    let strict = std::env::var("NODES_GH_COMPAT_STRICT").ok().as_deref() == Some("1");
     let problems: Vec<_> = rows
         .iter()
         .filter(|row| {
             let status = &row["result"]["status"];
             status == "runner_error"
-                || (status == "mismatch" && (strict || row["evidence"] == "grasshopper_run"))
+                || (status == "mismatch"
+                    && (strict
+                        || row["evidence"] == "grasshopper_run"
+                        || row["evidence"] == "nodes_policy"))
         })
         .map(|row| &row["id"])
         .collect();
-    assert!(problems.is_empty(), "see report; failing cases: {problems:?}");
+    assert!(
+        problems.is_empty(),
+        "see report; failing cases: {problems:?}"
+    );
 }
 
 #[test]
@@ -794,4 +847,33 @@ fn comparator_preserves_type_order_path_empty_and_error_distinctions() {
     ));
     assert_eq!(rate(0, 0), None);
     assert_eq!(rate(1, 2), Some(50.));
+}
+
+#[test]
+fn report_does_not_promote_spec_or_policy_matches_to_reference_matches() {
+    let catalog = json!({
+        "components": [
+            {"version_family":"GH1","category":"Sets","name":"A"},
+            {"version_family":"GH1","category":"Sets","name":"B"}
+        ],
+        "gh2": {"components":[{"version_family":"GH2","category":"Sets","name":"A"}]}
+    });
+    let rows = [
+        json!({"family":"GH1","category":"Sets","component":"A","evidence":"public_spec",
+            "result":{"status":"match"}}),
+        json!({"family":"GH1","category":"Sets","component":"B","evidence":"nodes_policy",
+            "result":{"status":"match"}}),
+    ];
+    let report = category_report(&rows, &catalog);
+    assert_eq!(report.len(), 2);
+    assert_eq!(report[0]["catalog_candidates"], 2);
+    assert_eq!(report[0]["catalog_candidates_without_comparison"], 1);
+    assert_eq!(report[0]["public_spec"]["case_match_percent"], 100.0);
+    assert!(report[0]["grasshopper_run"]["case_match_percent"].is_null());
+    assert_eq!(
+        report[0]["catalog_candidates_with_any_matching_reference_case"],
+        0
+    );
+    assert_eq!(report[1]["catalog_candidates_without_comparison"], 1);
+    assert!(report[1]["public_spec"]["case_match_percent"].is_null());
 }

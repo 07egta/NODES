@@ -230,8 +230,8 @@
         "target": {
           "kind": "power",
           "params": {
-            "a": 2,
-            "b": 3
+            "base": 2,
+            "exponent": 3
           },
           "baked": null
         },
@@ -662,7 +662,78 @@
       "evidence": {
         "kind": "public_spec",
         "url": "https://mcneel.github.io/grasshopper-api-docs/api/grasshopper/html/T_Grasshopper_Kernel_Data_IGH_Structure.htm",
-        "note": "Flatten combines all branches into one. {0} path is an explicit expected candidate (NODES default); GH component-specific default path remains unmeasured."
+        "note": "Flatten combines branches into one ordered sequence. Exact default GH component path is unmeasured; path expectation is a separate NODES policy case."
+      },
+      "graph": {
+        "target": {
+          "kind": "flatten",
+          "params": {},
+          "baked": null
+        },
+        "inputs": [
+          {
+            "port": "geometry",
+            "source": {
+              "kind": "number",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    2,
+                    1
+                  ],
+                  "items": [
+                    3,
+                    1
+                  ]
+                },
+                {
+                  "path": [
+                    5
+                  ],
+                  "items": []
+                },
+                {
+                  "path": [
+                    9,
+                    2
+                  ],
+                  "items": [
+                    7,
+                    8
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "outputs": [
+        {
+          "name": "T",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              3,
+              1,
+              7,
+              8
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "flatten.path.nodes-policy",
+      "family": "GH1",
+      "category": "Sets",
+      "component": "Flatten Tree",
+      "evidence": {
+        "kind": "nodes_policy",
+        "note": "NODES default Flatten path is {0}; exact GH component path not captured. Retain the separate NODES tree contract."
       },
       "graph": {
         "target": {
