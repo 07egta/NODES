@@ -332,9 +332,10 @@ pub fn tool_button(
     show_label: bool,
 ) -> Response {
     if !theme::is_melt() {
-        let response = ui.add_sized(
-            [28.0, 28.0],
-            egui::Button::new(if show_label { label } else { "" }).selected(on),
+        let response = ui.add(
+            egui::Button::new(if show_label { label } else { "" })
+                .min_size(egui::vec2(28.0, 28.0))
+                .selected(on),
         );
         if !show_label {
             let icon_rect = Rect::from_center_size(response.rect.center(), egui::vec2(16.0, 16.0));
