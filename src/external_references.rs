@@ -193,7 +193,11 @@ impl ReferenceStore {
     /// links keep their original text; no old snapshots are discarded.
     pub fn rebase_host(&mut self, host: PathBuf) -> Result<(), ReferenceError> {
         validate_host(&host)?;
-        self.host = host;
+        let previous = std::mem::replace(&mut self.host, host);
+        if let Err(error) = self.reject_resolvable_cycles() {
+            self.host = previous;
+            return Err(error);
+        }
         self.poll_all();
         Ok(())
     }
@@ -252,8 +256,15 @@ impl ReferenceStore {
             .links
             .get_mut(&id)
             .ok_or(ReferenceError::UnknownReference)?;
-        link.path = path;
-        link.last_reload_error = None;
+        let previous = std::mem::replace(&mut link.path, path);
+        if let Err(error) = self.reject_resolvable_cycles() {
+            self.links.get_mut(&id).expect("validated link").path = previous;
+            return Err(error);
+        }
+        self.links
+            .get_mut(&id)
+            .expect("validated link")
+            .last_reload_error = None;
         self.poll_all();
         Ok(())
     }
@@ -266,6 +277,18 @@ impl ReferenceStore {
             .remove(&id)
             .map(|_| ())
             .ok_or(ReferenceError::UnknownReference)
+    }
+
+    /// A changed parent or host can make an existing descendant cyclic.
+    /// Reject the proposed topology before changing states or snapshots.
+    /// Missing paths remain diagnostic entries, checked again before reload.
+    fn reject_resolvable_cycles(&self) -> Result<(), ReferenceError> {
+        for link in self.links.values() {
+            if let Err(error @ ReferenceError::Cycle(_)) = self.resolve(link.parent, &link.path) {
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     fn initial_state(

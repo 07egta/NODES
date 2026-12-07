@@ -76,3 +76,6 @@ explicit exact mode and an existing STEP fixture. The Unix-only symlink test
 does not require administrator privileges on Windows. No local Rust toolchain
 is available in this session. Run committed-source fmt/check/strict Clippy/test
 on Linux and Windows before integration.
+
+## Atomic topology edits
+Parent relink and host rebase now reject any currently resolvable cycle before publishing the changed path or refreshing link states. Two regression tests preserve the old path resolution, status and Arc snapshot on rejected edits. Missing paths remain diagnostic entries; a later poll/reload must detect cycles introduced by external filesystem changes. Tests are authored, not locally executed. No automatic geometry reload or writes.

@@ -696,6 +696,49 @@ mod external_references {
     }
 
     #[test]
+    fn parent_relink_rejects_descendant_cycle_without_mutating_snapshots() {
+        let dir = Scratch::new();
+        dir.write("a/parent.obj", TRIANGLE);
+        dir.write("a/child.obj", TRIANGLE);
+        dir.write("b/child.obj", UPDATED);
+        let mut store = dir.store();
+        let parent = attach(&mut store, "a/parent.obj");
+        let child = store
+            .attach(Some(parent), "child.obj".into(), ReferenceMode::Mesh)
+            .unwrap();
+        store.reload(parent, &|| false).unwrap();
+        store.reload(child, &|| false).unwrap();
+        let before_parent = last_good(&store, parent);
+        let before_child = last_good(&store, child);
+        assert!(matches!(
+            store.relink(parent, "b/child.obj".into()),
+            Err(ReferenceError::Cycle(_))
+        ));
+        assert_eq!(store.get(parent).unwrap().path(), Path::new("a/parent.obj"));
+        assert_eq!(store.get(child).unwrap().state(), &ReferenceState::Current);
+        assert!(Arc::ptr_eq(&before_parent, &last_good(&store, parent)));
+        assert!(Arc::ptr_eq(&before_child, &last_good(&store, child)));
+    }
+
+    #[test]
+    fn host_rebase_rejects_cycle_and_retains_original_resolution() {
+        let dir = Scratch::new();
+        dir.write("old/part.obj", TRIANGLE);
+        let mut store = ReferenceStore::new(dir.path("old/host.morph")).unwrap();
+        let id = store
+            .attach(None, dir.path("old/part.obj"), ReferenceMode::Mesh)
+            .unwrap();
+        store.reload(id, &|| false).unwrap();
+        let before = last_good(&store, id);
+        assert!(matches!(
+            store.rebase_host(dir.path("old/part.obj")),
+            Err(ReferenceError::Cycle(_))
+        ));
+        assert_eq!(store.poll(id).unwrap(), ReferenceState::Current);
+        assert!(Arc::ptr_eq(&before, &last_good(&store, id)));
+    }
+
+    #[test]
     fn rebasing_host_keeps_relative_link_text_and_detects_new_source() {
         let dir = Scratch::new();
         dir.write("old/part.obj", TRIANGLE);
