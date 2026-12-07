@@ -2596,3 +2596,373 @@ mod basis_scratch_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod grid_evaluation_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    fn knots(n: usize, p: usize) -> Vec<f64> {
+        (0..n + p + 1)
+            .map(|i| {
+                if i <= p {
+                    0.
+                } else if i >= n {
+                    1.
+                } else {
+                    (i - p) as f64 / (n - p) as f64
+                }
+            })
+            .collect()
+    }
+
+    fn planar() -> NurbsSurface {
+        NurbsSurface::bilinear([0., 0., 0.], [0., 3., 0.], [2., 0., 0.], [2., 3., 0.])
+            .unwrap()
+    }
+
+    // Tensor product of two exact rational quarter-circle arcs, not the
+    // separate analytic sphere evaluator. The V=1 edge collapses at the pole.
+    fn spherical() -> NurbsSurface {
+        let circle = [(1., 0.), (1., 1.), (0., 1.)];
+        let w = [1., std::f64::consts::FRAC_1_SQRT_2, 1.];
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for (i, &(x, y)) in circle.iter().enumerate() {
+            for (j, &(r, z)) in circle.iter().enumerate() {
+                points.push([x * r, y * r, z]);
+                weights.push(w[i] * w[j]);
+            }
+        }
+        NurbsSurface::new(3, 3, 2, 2, knots(3, 2), knots(3, 2), points, weights).unwrap()
+    }
+
+    fn freeform(n: usize, m: usize, p: usize, q: usize, shift: Point3) -> NurbsSurface {
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for i in 0..n {
+            for j in 0..m {
+                let u = i as f64 / (n - 1) as f64;
+                let v = j as f64 / (m - 1) as f64;
+                points.push(add(shift, [u * 12., v * 7., (u * 4.).sin() * (v * 3.).cos()]));
+                weights.push(0.25 + ((i * 7 + j * 11) % 17) as f64 / 8.);
+            }
+        }
+        NurbsSurface::new(n, m, p, q, knots(n, p), knots(m, q), points, weights).unwrap()
+    }
+
+    fn assert_close(a: Point3, b: Point3, tolerance: f64) {
+        for (x, y) in a.into_iter().zip(b) {
+            assert!((x - y).abs() <= tolerance, "{a:?} != {b:?}");
+        }
+    }
+
+    fn compare_grid(surface: &NurbsSurface, us: &[f64], vs: &[f64]) {
+        let mut index = 0;
+        surface
+            .visit_grid(us, vs, &|| false, |sample| {
+                let expected = surface.evaluate(us[index % us.len()], vs[index / us.len()])?;
+                assert_eq!(sample, expected);
+                assert_eq!(sample.normal(), expected.normal());
+                index += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(index, us.len() * vs.len());
+        index = 0;
+        surface
+            .visit_grid_jets(us, vs, &|| false, |jet| {
+                let expected = surface.derivatives2(
+                    us[index % us.len()],
+                    vs[index / us.len()],
+                    &|| false,
+                )?;
+                assert_eq!(jet, expected);
+                index += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(index, us.len() * vs.len());
+    }
+
+    #[test]
+    fn grids_preserve_scalar_order_derivatives_and_normals() {
+        // Deliberately unsorted, repeated and including domain endpoints.
+        let us = [1., 0.01, 0.5, 0.01, 0.8, 0.];
+        let vs = [0.8, 1., 0., 0.4, 0.8];
+        for surface in [
+            planar(),
+            spherical(),
+            freeform(9, 8, 3, 4, [0.; 3]),
+            freeform(32, 32, 8, 8, [0.; 3]),
+            freeform(9, 8, 3, 4, [1e8, -1e8, 1e8]),
+        ] {
+            compare_grid(&surface, &us, &vs);
+        }
+    }
+
+    #[test]
+    fn exact_planar_and_spherical_grid_oracles() {
+        let us = [0., 0.25, 0.5, 0.75, 1.];
+        let vs = [0.1, 0.3, 0.6, 0.9];
+        let mut i = 0;
+        planar()
+            .visit_grid_jets(&us, &vs, &|| false, |jet| {
+                let u = us[i % us.len()];
+                let v = vs[i / us.len()];
+                assert_close(jet.first.point, [2. * u, 3. * v, 0.], 1e-12);
+                assert_close(jet.first.du, [2., 0., 0.], 1e-12);
+                assert_close(jet.first.dv, [0., 3., 0.], 1e-12);
+                assert_close(jet.duu, [0.; 3], 1e-12);
+                assert_close(jet.duv, [0.; 3], 1e-12);
+                assert_close(jet.dvv, [0.; 3], 1e-12);
+                assert_close(jet.first.normal()?, [0., 0., 1.], 1e-12);
+                i += 1;
+                Ok(())
+            })
+            .unwrap();
+        spherical()
+            .visit_grid_jets(&us, &vs, &|| false, |jet| {
+                let s = jet.first;
+                assert!((norm(s.point) - 1.).abs() < 1e-12);
+                assert_close(s.normal()?, s.point, 1e-12);
+                assert!(dot(s.point, s.du).abs() < 1e-12);
+                assert!(dot(s.point, s.dv).abs() < 1e-12);
+                // Twice differentiating S dot S = 1 gives these identities.
+                assert!((dot(s.point, jet.duu) + dot(s.du, s.du)).abs() < 1e-10);
+                assert!((dot(s.point, jet.duv) + dot(s.du, s.dv)).abs() < 1e-10);
+                assert!((dot(s.point, jet.dvv) + dot(s.dv, s.dv)).abs() < 1e-10);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    // Independent single-span Bernstein oracle for rational high-order points.
+    fn bernstein(n: usize, i: usize, t: f64) -> f64 {
+        let mut choose = 1.;
+        for k in 0..i {
+            choose *= (n - k) as f64 / (k + 1) as f64;
+        }
+        choose * t.powi(i as i32) * (1. - t).powi((n - i) as i32)
+    }
+
+    fn bezier_oracle(surface: &NurbsSurface, u: f64, v: f64) -> Point3 {
+        let mut h = [0.; 3];
+        let mut w = 0.;
+        for i in 0..surface.nu {
+            for j in 0..surface.nv {
+                let k = i * surface.nv + j;
+                let a = bernstein(surface.pu, i, u)
+                    * bernstein(surface.pv, j, v)
+                    * surface.weights[k];
+                h = add(h, mul(surface.points[k], a));
+                w += a;
+            }
+        }
+        mul(h, 1. / w)
+    }
+
+    #[test]
+    fn degree_eight_grid_matches_independent_bernstein_points_and_differences() {
+        let s = freeform(9, 9, 8, 8, [0.; 3]);
+        let us = [0.13, 0.29, 0.57, 0.91];
+        let vs = [0.11, 0.4, 0.82];
+        let mut i = 0;
+        let eps = 1e-4;
+        s.visit_grid_jets(&us, &vs, &|| false, |jet| {
+            let u = us[i % us.len()];
+            let v = vs[i / us.len()];
+            let p = bezier_oracle(&s, u, v);
+            let up = bezier_oracle(&s, u + eps, v);
+            let um = bezier_oracle(&s, u - eps, v);
+            let vp = bezier_oracle(&s, u, v + eps);
+            let vm = bezier_oracle(&s, u, v - eps);
+            assert_close(jet.first.point, p, 1e-11);
+            assert_close(jet.first.du, mul(sub(up, um), 0.5 / eps), 1e-5);
+            assert_close(jet.first.dv, mul(sub(vp, vm), 0.5 / eps), 1e-5);
+            assert_close(jet.duu, mul(sub(add(up, um), mul(p, 2.)), 1. / (eps * eps)), 1e-3);
+            assert_close(jet.dvv, mul(sub(add(vp, vm), mul(p, 2.)), 1. / (eps * eps)), 1e-3);
+            let mixed = sub(
+                sub(bezier_oracle(&s, u + eps, v + eps), bezier_oracle(&s, u + eps, v - eps)),
+                sub(bezier_oracle(&s, u - eps, v + eps), bezier_oracle(&s, u - eps, v - eps)),
+            );
+            assert_close(jet.duv, mul(mixed, 0.25 / (eps * eps)), 1e-3);
+            i += 1;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn repeated_knot_and_stream_failure_policies() {
+        let surface = NurbsSurface::new(
+            3,
+            2,
+            1,
+            1,
+            vec![0., 0., 0.5, 1., 1.],
+            knots(2, 1),
+            vec![
+                [0., 0., 0.],
+                [0., 1., 0.],
+                [1., 0., 0.],
+                [1., 1., 0.],
+                [3., 0., 1.],
+                [3., 1., 1.],
+            ],
+            vec![1.; 6],
+        )
+        .unwrap();
+        let mut count = 0;
+        surface
+            .visit_grid(&[0., 0.5, 1.], &[0.25], &|| false, |sample| {
+                assert_eq!(sample, surface.evaluate([0., 0.5, 1.][count], 0.25)?);
+                count += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(count, 3);
+        assert!(
+            surface
+                .visit_grid_jets(&[0.5], &[0.25], &|| false, |_| Ok(()))
+                .is_err()
+        );
+        assert!(
+            surface
+                .visit_grid(&[f64::NAN], &[0.5], &|| false, |_| Ok(()))
+                .is_err()
+        );
+        assert!(
+            surface
+                .visit_grid(&[0.5], &[1.01], &|| false, |_| Ok(()))
+                .is_err()
+        );
+        assert!(
+            surface
+                .visit_grid(&vec![0.; MAX_GRID_COLUMNS + 1], &[0.5], &|| false, |_| Ok(()))
+                .is_err()
+        );
+        assert!(
+            surface
+                .visit_grid(&[0.; 1024], &[0.; 1025], &|| false, |_| Ok(()))
+                .is_err()
+        );
+        let emitted = Cell::new(0);
+        assert!(
+            surface
+                .visit_grid(
+                    &[0.5; 128],
+                    &[0.5; 4],
+                    &|| emitted.get() >= 64,
+                    |_| {
+                        emitted.set(emitted.get() + 1);
+                        Ok(())
+                    },
+                )
+                .is_err()
+        );
+        assert_eq!(emitted.get(), 64);
+        assert!(
+            surface
+                .visit_grid(&[0.5], &[0.5], &|| false, |_| Err("callback".into()))
+                .is_err()
+        );
+        surface.visit_grid(&[], &[0.5], &|| false, |_| panic!("empty grid")).unwrap();
+    }
+
+    #[test]
+    fn fixed_tessellation_retains_sample_positions_and_vertex_order() {
+        let surface = freeform(9, 8, 3, 4, [0.; 3]);
+        let us = adaptive::seed(16, &surface.ku, surface.pu, surface.nu);
+        let vs = adaptive::seed(12, &surface.kv, surface.pv, surface.nv);
+        let mut expected = Vec::new();
+        for &v in &vs {
+            for &u in &us {
+                expected.push(surface.evaluate(u, v).unwrap().point);
+            }
+        }
+        let mesh = Surface::nurbs(surface).tessellate(16, 12, &|| false).unwrap();
+        assert_eq!(mesh.vertices, expected);
+        let mut triangles = Vec::new();
+        for j in 0..vs.len() - 1 {
+            for i in 0..us.len() - 1 {
+                let a = (j * us.len() + i) as u32;
+                let b = a + 1;
+                let d = a + us.len() as u32;
+                let c = d + 1;
+                triangles.extend([[a, b, c], [a, c, d]]);
+            }
+        }
+        assert_eq!(mesh.triangles, triangles);
+    }
+
+    // Run: cargo test --release --lib grid_evaluation_benchmark -- --ignored --nocapture
+    // No timing threshold: timing noise and CPU choice must not make CI flaky.
+    #[test]
+    #[ignore = "manual release-mode benchmark"]
+    fn grid_evaluation_benchmark() {
+        for (name, s) in [
+            ("plane", planar()),
+            ("rational sphere", spherical()),
+            ("freeform", freeform(9, 8, 3, 4, [0.; 3])),
+            ("degree 8, 32x32 controls", freeform(32, 32, 8, 8, [0.; 3])),
+        ] {
+            for n in [32, 128, 512] {
+                let axis: Vec<_> = (0..n).map(|i| (i as f64 + 0.5) / n as f64).collect();
+                let stop = || false;
+                let mut scalar_first = f64::INFINITY;
+                let mut grid_first = f64::INFINITY;
+                let mut scalar_second = f64::INFINITY;
+                let mut grid_second = f64::INFINITY;
+                for _ in 0..3 {
+                    let start = Instant::now();
+                    for &v in &axis {
+                        for &u in &axis {
+                            let sample = black_box(s.evaluate(black_box(u), black_box(v)).unwrap());
+                            black_box(sample.normal().unwrap());
+                        }
+                    }
+                    scalar_first = scalar_first.min(start.elapsed().as_secs_f64());
+
+                    let start = Instant::now();
+                    s.visit_grid(&axis, &axis, &stop, |sample| {
+                        black_box(black_box(sample).normal()?);
+                        Ok(())
+                    })
+                    .unwrap();
+                    grid_first = grid_first.min(start.elapsed().as_secs_f64());
+
+                    let start = Instant::now();
+                    for &v in &axis {
+                        for &u in &axis {
+                            black_box(s.derivatives2(black_box(u), black_box(v), &stop).unwrap());
+                        }
+                    }
+                    scalar_second = scalar_second.min(start.elapsed().as_secs_f64());
+
+                    let start = Instant::now();
+                    s.visit_grid_jets(&axis, &axis, &stop, |jet| {
+                        black_box(jet);
+                        Ok(())
+                    })
+                    .unwrap();
+                    grid_second = grid_second.min(start.elapsed().as_secs_f64());
+                }
+                println!(
+                    "{name} {n}x{n}: first+normal {:.3}/{:.3} ms ({:.2}x), second {:.3}/{:.3} ms ({:.2}x)",
+                    scalar_first * 1e3,
+                    grid_first * 1e3,
+                    scalar_first / grid_first,
+                    scalar_second * 1e3,
+                    grid_second * 1e3,
+                    scalar_second / grid_second,
+                );
+                // Exact comparison outside timing, including all jet components.
+                compare_grid(&s, &axis, &axis);
+            }
+        }
+    }
+}
+
