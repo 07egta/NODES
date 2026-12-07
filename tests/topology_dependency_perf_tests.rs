@@ -90,18 +90,11 @@ fn large_topology_and_selection_match_independent_expectations() {
             let graph = fixture(count, sparse);
             let expected_order = reference_order(&graph);
             let id = |index| fixture_id(index, sparse);
-            let selected: BTreeSet<_> = (0..count)
-                .filter(|index| index % 2 == 1)
-                .map(id)
-                .collect();
-            let expected_upstream: BTreeSet<_> = (0..count)
-                .filter(|index| index % 2 == 0)
-                .map(id)
-                .collect();
-            let expected_downstream: BTreeSet<_> = (4..count)
-                .filter(|index| index % 4 == 2)
-                .map(id)
-                .collect();
+            let selected: BTreeSet<_> = (0..count).filter(|index| index % 2 == 1).map(id).collect();
+            let expected_upstream: BTreeSet<_> =
+                (0..count).filter(|index| index % 2 == 0).map(id).collect();
+            let expected_downstream: BTreeSet<_> =
+                (4..count).filter(|index| index % 4 == 2).map(id).collect();
 
             let start = Instant::now();
             let order = graph.topological_order().unwrap();
