@@ -1,6 +1,6 @@
 //! A bounding volume hierarchy over boxes: the nearest hit along a ray, or every item whose box
-//! passes a test, without looking at each item. Built once (median split on the widest axis of
-//! the box centres, a few items per leaf) and only read afterwards. [`MeshIndex`] holds one over
+//! passes a test, without looking at each item. The generic builder uses a median split on the
+//! widest centroid axis; the triangle builder also considers surface area. [`MeshIndex`] holds one over
 //! a mesh's triangles and one over its edge segments. Triangle hierarchies also support
 //! region and nearest-point queries, and can be refitted after vertex edits.
 
@@ -233,7 +233,7 @@ fn farthest_along(o: Vec3, d: Vec3, b: &Aabb3) -> f64 {
 }
 
 /// A mesh's triangles and edge segments in hierarchies, for picking: the nearest triangle along
-/// a ray, and the edge segments near one. Built from one mesh and answers only for it.
+/// a ray, and the edge segments near one. Built from one mesh; refresh it with `refit` after edits.
 #[derive(Clone, Debug, Default)]
 pub struct MeshIndex {
     triangles: Bvh,
@@ -252,7 +252,7 @@ impl MeshIndex {
     }
 
     /// [`Mesh::raycast`] through the index: the same answer, including which triangle wins a tie.
-    /// For a mesh other than the one indexed, the plain scan answers.
+    /// A different triangle count falls back to a scan; otherwise use the indexed/refitted mesh.
     pub fn raycast(&self, mesh: &Mesh, o: Vec3, dir: Vec3) -> Option<(f64, usize)> {
         if mesh.triangles.len() != self.triangle_count {
             return mesh.raycast(o, dir);

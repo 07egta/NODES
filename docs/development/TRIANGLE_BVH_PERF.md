@@ -34,6 +34,7 @@ selection, point-cloud indexing, rendering and request management are unchanged.
 ```sh
 cargo fmt --all -- --check
 cargo test -p solidcraft-geom bvh
+cargo test --test triangle_mesh_bvh
 cargo test --release -p solidcraft-geom triangle_bvh_million_benchmark -- --ignored --nocapture
 ```
 
@@ -45,7 +46,8 @@ for the whole old implementation. Use /usr/bin/time -v around the benchmark
 process to measure whole-process peak RSS (not index-only peak memory).
 Run multiple times on the same hardware; record CPU, Rust version and timings.
 Regression tests include brute-force comparison, ties, invalid membership and
-refit/rebuild agreement.
+refit/rebuild agreement. The root integration test also exercises the public mesh index
+through the existing workspace root CI test command.
 
 **Status:** Rust/Cargo and direct GitHub network access are unavailable in the
 authoring runtime. The tests and benchmark have been authored, not executed;
