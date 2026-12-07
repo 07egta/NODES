@@ -1604,7 +1604,17 @@ fn rigid_frame(m: &[[f64; 4]; 4]) -> Result<([f64; 3], [f64; 3], [f64; 3])> {
     let z = [m[2][0], m[2][1], m[2][2]];
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let cross = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
-    let ok = (dot(x, x) - 1.0).abs() < 1e-6 && (dot(y, y) - 1.0).abs() < 1e-6 && dot(x, y).abs() < 1e-6 && dot(cross, z) > 0.999_999;
+    // AXIS2_PLACEMENT_3D can encode a proper rigid frame only. In
+    // particular its directions cannot carry scale, shear or perspective.
+    let affine = m[0][3] == 0.0 && m[1][3] == 0.0 && m[2][3] == 0.0 && m[3][3] == 1.0;
+    let ok = affine
+        && (dot(x, x) - 1.0).abs() < 1e-6
+        && (dot(y, y) - 1.0).abs() < 1e-6
+        && (dot(z, z) - 1.0).abs() < 1e-6
+        && dot(x, y).abs() < 1e-6
+        && dot(x, z).abs() < 1e-6
+        && dot(y, z).abs() < 1e-6
+        && (dot(cross, z) - 1.0).abs() < 1e-6;
     if !ok || m.iter().flatten().any(|v| !v.is_finite()) {
         return Err(KernelError::Invalid("component placements must be rigid (rotation and translation) to export as STEP".into()));
     }
