@@ -738,8 +738,12 @@ fn apply(
             if !(1..=257).contains(&count) { return Err("フィラメント本数が不正です。".into()); }
             let plan = crate::print_preparation::color_plan(&job,&heights,&colors,count as usize,cancel)?;
             if plan.enough_filaments && job.printer.can_emit_m600() {
+                if job.color_changes.iter().any(|l| !plan.changes.contains(l)) {
+                    return Err("既存の色替えと計画が競合します。既存の色替えノードを外してください。".into());
+                }
                 job.add_color_changes(&plan.changes)?;
             }
+            job.notes.retain(|issue| !issue.text.starts_with("色替え計画（"));
             job.notes.push(crate::gcode_job::Issue { error: false, text: plan.report() });
         }
         K::GcodeColorGradient => {

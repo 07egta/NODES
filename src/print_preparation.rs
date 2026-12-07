@@ -74,9 +74,13 @@ pub struct ColorPlan {
 impl ColorPlan {
     pub fn report(&self) -> String {
         let mut s = String::from("色替え計画（層の開始高さへ切り上げ、層番号は0始まり。実機未確認）");
-        for (i, color) in self.colors.iter().enumerate() {
-            let layer = if i == 0 { 0 } else { self.changes[i-1] };
-            s.push_str(&format!("\n層 {layer}: Z={:.6} mm, #{color:06X}, フィラメント {}", self.starts_mm[i], i+1));
+        for (i, ((layer, height), color)) in std::iter::once(0)
+            .chain(self.changes.iter().copied())
+            .zip(self.starts_mm.iter())
+            .zip(self.colors.iter())
+            .enumerate()
+        {
+            s.push_str(&format!("\n層 {layer}: Z={height:.6} mm, #{color:06X}, フィラメント {}", i+1));
         }
         if !self.enough_filaments { s.push_str("\n警告: フィラメント本数不足。自動設定しません。"); }
         s

@@ -164,9 +164,7 @@ pub fn validate_archive(bytes:&[u8], expected_model:&str, stop:&dyn Fn()->bool) 
     if code.is_empty() || code.contains(&0) {return Err("G-codeが不正です。".into());}
     for (i,line) in code_text.lines().enumerate() {
         if i%1024==0 {stop_check(stop)?;}
-        let command=line.split(';').next().unwrap_or("").trim_start();
-        if command.get(..4).is_some_and(|s|s.eq_ignore_ascii_case("M600")) &&
-           command.as_bytes().get(4).is_none_or(|c|!c.is_ascii_digit()) {
+        if crate::gcode_job::contains_m600(line) {
             return Err("Bambu機種のM600は確認されていないため出力しません。".into());
         }
     }
@@ -296,7 +294,7 @@ mod tests {
         zip_stored(&[
             ("[Content_Types].xml",b"<Types/>"),("_rels/.rels",b"<Relationships/>"),
             ("3D/3dmodel.model",b"<model/>"),
-            ("Metadata/model_settings.config",b"<config><plate><metadata key=\"index\" value=\"1\"/><metadata key=\"gcode_file\" value=\"Metadata/plate_1.gcode\"/></plate></config>"),
+            ("Metadata/model_settings.config",b"<config><plate><metadata key=\"plater_id\" value=\"1\"/><metadata key=\"gcode_file\" value=\"Metadata/plate_1.gcode\"/></plate></config>"),
             ("Metadata/project_settings.config",b"{}"),
             ("Metadata/slice_info.config",slice.as_bytes()),
             ("Metadata/plate_1.gcode",code),("Metadata/plate_1.gcode.md5",checksum.as_bytes()),
