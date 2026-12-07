@@ -30,6 +30,7 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 
 | 日付 | ファイル | 変更 | 理由 |
 |---|---|---|---|
+| 2026-12-07 | `crates/sc-geom/src/mesh.rs`, `crates/sc-geom/src/mesh/mesh_mass.rs` | 閉メッシュの質量特性を補償和・局所スケーリング・対称テンソル・順序固定並列リダクションに変更し、面積同時計算 API を追加 | 巨大/微小メッシュでの安定性と走査・メモリ効率の改善。開メッシュの measure、B-rep、依存関係は変更しない |
 | 2026-11-27 | `crates/sc-geom/Cargo.toml`, `crates/sc-kernel/Cargo.toml` | `workspace = true` の継承を明示値に置き換え、`publish = false`、`rust-version = "1.88"`。lint 設定は SolidCraft の workspace と同じ内容を各 crate に複写 | NODES の workspace は SolidCraft の workspace 定義を持たないため |
 | 2026-11-27 | `crates/sc-kernel/Cargo.toml` | dev-dependencies（proptest、truck-meshalgo の `test-hooks`）を削除し、`crates/kernel/tests/` を取り込まない | NODES の CI はルート package のテストのみ実行し、ロックファイルを小さく保つため。カーネル自身の網羅テストは上流で実行される |
 | 2026-11-27 | `crates/sc-*/rustfmt.toml` | SolidCraft の `rustfmt.toml`（max_width 150）を複写 | `cargo fmt --all -- --check` が上流の整形のまま通るように |
