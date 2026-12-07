@@ -14,7 +14,7 @@ The existing 200,000-triangle scene-build cap is unchanged, so this does NOT cer
 - `cargo check --all-targets --locked`
 - `cargo clippy --all-targets --locked -- -D warnings`
 - `cargo test --all-targets --locked`
-- `cargo test --release --locked --bin nodes benchmark_sample_exact_lod -- --ignored --nocapture --test-threads=1` (if the executable target name differs, use `cargo test --release --locked --all-targets benchmark_sample_exact_lod -- --ignored --nocapture --test-threads=1`).
+- `cargo test --release --locked --bin NODES benchmark_sample_exact_lod -- --ignored --nocapture --test-threads=1` (if the executable target name differs, use `cargo test --release --locked --all-targets benchmark_sample_exact_lod -- --ignored --nocapture --test-threads=1`).
 
 Unit tests compare full and LOD RGBA buffers exactly and compare the resolved node ID of every owner pixel, under perspective/orthographic projection, zoom, fractional DPI and different eye distances. They also cover winding, boundary samples, invalid positions, and retention of rectangle-selection triangles. The ignored benchmark reports alternating CPU projection times, raster submissions and logical RGBA texture payload for 100,001/200,000 retained triangles; this is not presentation FPS or physical VRAM. Capture median and p95 by configuration. Compare additionally against the old lossy main using identical scene and camera trajectories, including painter and selection costs.
 
