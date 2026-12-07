@@ -1,0 +1,605 @@
+//! Bounded, offline workflow for an external agent. No model provider, codec,
+//! optimization algorithm or permission system lives here.
+use nodes::diagnostics;
+use nodes::engine::Evaluation;
+use nodes::graph_api::{self, Request};
+use nodes::model::{NodeKind, Tree, Value};
+use nodes::persistence::{self, Project};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs::{self, File, Metadata};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const MAX_PLAN: usize = 1024 * 1024;
+const MAX_NODES: usize = 512;
+const MAX_ATTEMPTS: usize = 32;
+const MAX_BYTES: u64 = 128 * 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    version: u32,
+    // None means each candidate starts from an empty project.
+    source: Option<String>,
+    candidates: Vec<Request>,
+    goals: Vec<Goal>,
+    save: String,
+    exports: Vec<Export>,
+    cancel_file: Option<String>,
+    limits: Limits,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Limits {
+    iterations: usize,
+    timeout_ms: u64,
+    max_weight: usize,
+    max_output_bytes: u64,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Metric {
+    WidthMm,
+    DepthMm,
+    HeightMm,
+    SignedVolumeMm3,
+    Triangles,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Goal {
+    Range {
+        metric: Metric,
+        min: f64,
+        max: f64,
+    },
+    ClosedMesh,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Format {
+    Stl,
+    ThreeMf,
+    Obj,
+    Step,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Export {
+    file: String,
+    format: Format,
+}
+
+impl Format {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Stl => "stl",
+            Self::ThreeMf => "3mf",
+            Self::Obj => "obj",
+            Self::Step => "step",
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Report {
+    status: &'static str,
+    message: String,
+    attempts: Vec<Json>,
+    artifacts: Vec<Json>,
+}
+
+impl Default for Report {
+    fn default() -> Self {
+        Self {
+            status: "failed",
+            message: String::new(),
+            attempts: Vec::new(),
+            artifacts: Vec::new(),
+        }
+    }
+}
+
+fn err(error: io::Error) -> String {
+    error.to_string()
+}
+
+fn short(message: &str) -> String {
+    message.chars().take(2048).collect()
+}
+
+// Windows ADS/device aliases and both platforms' separators are rejected even
+// when running on Unix. Unicode ordinary filenames remain supported.
+fn name_ok(name: &str, extension: Option<&str>) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end().to_uppercase();
+    let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
+        || ["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix).is_some_and(|tail| {
+                matches!(tail, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+            })
+        });
+    !name.is_empty()
+        && name.len() <= 240
+        && !name.starts_with('.')
+        && !name.starts_with(' ')
+        && !name.ends_with(['.', ' '])
+        && !device
+        && !name.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+        && extension.is_none_or(|ext| {
+            Path::new(name)
+                .extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|value| value.eq_ignore_ascii_case(ext))
+        })
+}
+
+fn linked(meta: &Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT includes directory junctions.
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn regular(path: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path).map_err(err)?;
+    if linked(&meta) || !meta.is_file() {
+        return Err("input must be a regular, non-link file".into());
+    }
+    Ok(())
+}
+
+fn absent(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(err(error)),
+        Ok(_) => Err(format!("destination already exists: {}", path.display())),
+    }
+}
+
+fn read_plan(path: &Path) -> Result<Plan, String> {
+    regular(path)?;
+    let file = File::open(path).map_err(err)?;
+    let meta = file.metadata().map_err(err)?;
+    if !meta.is_file() || meta.len() > MAX_PLAN as u64 {
+        return Err("plan must be a regular file no larger than 1 MiB".into());
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_PLAN + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(err)?;
+    if bytes.len() > MAX_PLAN {
+        return Err("plan exceeds 1 MiB".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+}
+
+fn preflight(root: &Path, plan_name: &str, plan: &Plan) -> Result<(), String> {
+    let limits = &plan.limits;
+    if plan.version != 1
+        || plan.candidates.is_empty()
+        || plan.candidates.len() > MAX_ATTEMPTS
+        || !(1..=MAX_ATTEMPTS).contains(&limits.iterations)
+        || !(1..=120_000).contains(&limits.timeout_ms)
+        || !(1..=nodes::model::MAX_TOTAL_WEIGHT).contains(&limits.max_weight)
+        || !(1..=MAX_BYTES).contains(&limits.max_output_bytes)
+        || plan.exports.len() > 4
+        || !(1..=16).contains(&plan.goals.len())
+    {
+        return Err("unsupported workflow version or limits".into());
+    }
+    for request in &plan.candidates {
+        if request.api_version != graph_api::API_VERSION
+            || request.edits.len() > graph_api::MAX_EDITS
+        {
+            return Err("unsupported Graph API version or edit count".into());
+        }
+    }
+    for goal in &plan.goals {
+        if let Goal::Range { min, max, .. } = goal
+            && (!min.is_finite() || !max.is_finite() || min > max)
+        {
+            return Err("invalid goal range".into());
+        }
+    }
+    let mut names = BTreeSet::from([plan_name.to_lowercase()]);
+    let mut add = |name: &str, ext: Option<&str>| -> Result<(), String> {
+        if !name_ok(name, ext) || !names.insert(name.to_lowercase()) {
+            return Err(format!("invalid or duplicate workspace filename: {name}"));
+        }
+        Ok(())
+    };
+    if let Some(source) = &plan.source {
+        add(source, Some("morph"))?;
+        regular(&root.join(source))?;
+    }
+    if let Some(cancel) = &plan.cancel_file {
+        add(cancel, None)?;
+    }
+    add(&plan.save, Some("morph"))?;
+    absent(&root.join(&plan.save))?;
+    for export in &plan.exports {
+        add(&export.file, Some(export.format.extension()))?;
+        absent(&root.join(&export.file))?;
+    }
+    Ok(())
+}
+
+fn candidate(base: Option<&Project>, request: &Request) -> Result<Project, String> {
+    let project = if let Some(base) = base {
+        let mut project = base.clone();
+        graph_api::apply(&mut project.graph, request)?;
+        project
+    } else {
+        graph_api::build(request)?
+    };
+    project.validate()?;
+    if project.graph.nodes.len() > MAX_NODES {
+        return Err("workflow node limit exceeded".into());
+    }
+    Ok(project)
+}
+
+fn output_trees(project: &Project, evaluation: &Evaluation) -> Result<Vec<Tree>, String> {
+    let mut trees = Vec::new();
+    for node in project.graph.nodes.iter().filter(|n| n.kind == NodeKind::Output) {
+        if node.off {
+            return Err(format!("disabled Output {}", node.id));
+        }
+        let tree = evaluation.outputs.get(&node.id)
+            .ok_or_else(|| format!("missing Output {}", node.id))?
+            .as_ref()
+            .map_err(Clone::clone)?;
+        if tree.item_count() == 0 || tree.branches.values().flatten().any(|value| {
+            !matches!(value, Value::Mesh(_) | Value::Brep(_))
+        }) {
+            return Err(format!("Output {} must contain nonempty mesh or B-rep data only", node.id));
+        }
+        trees.push(tree.clone());
+    }
+    if trees.is_empty() {
+        return Err("explicit Output node required".into());
+    }
+    Ok(trees)
+}
+
+#[derive(Serialize)]
+struct Metrics {
+    dimensions_mm: [f64; 3],
+    signed_volume_mm3: f64,
+    triangles: usize,
+    closed: bool,
+    basis: &'static str,
+}
+
+fn metrics(trees: &[Tree]) -> Result<Metrics, String> {
+    let stats = persistence::mesh_stats(trees)?;
+    let [lo, hi] = stats.bounds.ok_or("missing mesh bounds")?;
+    let dimensions_mm = std::array::from_fn(|i| hi[i] - lo[i]);
+    if dimensions_mm.iter().any(|v| !v.is_finite())
+        || !stats.signed_volume_mm3.is_finite()
+        || stats.skipped_values != 0
+    {
+        return Err("invalid or incomplete geometry statistics".into());
+    }
+    let has_brep = trees.iter().flat_map(|t| t.branches.values()).flatten()
+        .any(|value| matches!(value, Value::Brep(_)));
+    Ok(Metrics {
+        dimensions_mm,
+        signed_volume_mm3: stats.signed_volume_mm3,
+        triangles: stats.triangles,
+        closed: stats.is_closed(),
+        basis: if has_brep { "brep_display_mesh_approximation" } else { "evaluated_mesh" },
+    })
+}
+
+fn assess(goal: &Goal, stats: &Metrics) -> bool {
+    match goal {
+        Goal::ClosedMesh => stats.closed,
+        Goal::Range { metric, min, max } => {
+            let actual = match metric {
+                Metric::WidthMm => stats.dimensions_mm[0],
+                Metric::DepthMm => stats.dimensions_mm[1],
+                Metric::HeightMm => stats.dimensions_mm[2],
+                Metric::SignedVolumeMm3 => stats.signed_volume_mm3,
+                Metric::Triangles => stats.triangles as f64,
+            };
+            actual >= *min && actual <= *max
+        }
+    }
+}
+
+// A private staging directory on the destination filesystem. Never use a
+// check-then-replacing rename on the final filenames.
+struct Stage(PathBuf);
+
+impl Stage {
+    fn new(root: &Path) -> Result<Self, String> {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos();
+        for i in 0..32 {
+            let path = root.join(format!(".nodes-workflow-{}-{stamp}-{i}", std::process::id()));
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(err(error)),
+            }
+        }
+        Err("could not create unique staging directory".into())
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn export_file(format: Format, path: &Path, trees: &[Tree], stop: &dyn Fn() -> bool) -> Result<Json, String> {
+    let values: Vec<_> = trees.iter().flat_map(|t| t.branches.values()).flatten().collect();
+    if matches!(format, Format::Step) {
+        let bodies = values.iter().map(|value| match value {
+            Value::Brep(body) => Ok(body.as_ref()),
+            _ => Err("STEP requires only native B-rep Output values; no automatic mesh conversion"),
+        }).collect::<Result<Vec<_>, _>>()?;
+        let step = nodes::kernel_bridge::step_export(&bodies, stop)?;
+        persistence::save_bytes_atomic(path, step.as_bytes())?;
+        return Ok(json!({"format": "step_ap242", "geometry": "native_brep", "body_count": bodies.len()}));
+    }
+    if values.iter().any(|value| !matches!(value, Value::Mesh(_))) {
+        return Err("mesh export requires explicit Mesh Output values".into());
+    }
+    match format {
+        Format::Stl => {
+            let stats = persistence::export_stl(path, trees)?;
+            Ok(json!({"format": "binary_stl", "geometry": "mesh_f32", "triangles": stats.triangles,
+                "topologically_closed": stats.is_closed()}))
+        }
+        Format::Obj => {
+            let stats = persistence::export_obj(path, trees)?;
+            Ok(json!({"format": "obj", "geometry": "mesh_f64", "triangles": stats.triangles}))
+        }
+        Format::ThreeMf => {
+            let (meshes, skipped) = nodes::stl_export::gather_meshes(trees)?;
+            if skipped != 0 {
+                return Err("3MF export would skip geometry".into());
+            }
+            let bytes = nodes::stl_export::encode_3mf(&meshes)?;
+            persistence::save_bytes_atomic(path, &bytes)?;
+            Ok(json!({"format": "3mf", "geometry": "mesh", "experimental": true}))
+        }
+        Format::Step => unreachable!(),
+    }
+}
+
+fn check_size(path: &Path, total: &mut u64, max: u64) -> Result<u64, String> {
+    regular(path)?;
+    let size = fs::metadata(path).map_err(err)?.len();
+    *total = total.checked_add(size).ok_or("output size overflow")?;
+    if size == 0 || *total > max {
+        return Err("output is empty or exceeds aggregate byte limit".into());
+    }
+    Ok(size)
+}
+
+fn save_results(
+    root: &Path,
+    plan: &Plan,
+    project: &Project,
+    trees: &[Tree],
+    stop: &dyn Fn() -> bool,
+    report: &mut Report,
+) -> Result<(), String> {
+    if stop() {
+        return Err("workflow stopped before staging".into());
+    }
+    let stage = Stage::new(root)?;
+    let project_path = stage.0.join(&plan.save);
+    persistence::save(&project_path, project)?;
+    let reloaded = graph_api::load_safe(&project_path)?;
+    if reloaded != *project || !persistence::same_parameter_bits(&reloaded.graph, &project.graph) {
+        return Err("native project round-trip mismatch".into());
+    }
+    let mut total = 0;
+    let size = check_size(&project_path, &mut total, plan.limits.max_output_bytes)?;
+    let mut files = vec![(&plan.save, json!({"file": plan.save, "format": "morph", "bytes": size, "reload_verified": true}))];
+    for export in &plan.exports {
+        if stop() {
+            return Err("workflow stopped before export".into());
+        }
+        let path = stage.0.join(&export.file);
+        let mut details = export_file(export.format, &path, trees, stop)?;
+        let size = check_size(&path, &mut total, plan.limits.max_output_bytes)?;
+        details["file"] = json!(export.file);
+        details["bytes"] = json!(size);
+        details["units"] = json!("millimeters");
+        details["printability_verified"] = json!(false);
+        files.push((&export.file, details));
+    }
+    // Check all destinations again before publishing anything. hard_link itself
+    // refuses existing files (including a link created after this check).
+    for (name, _) in &files {
+        absent(&root.join(name))?;
+    }
+    for (name, details) in files {
+        if stop() {
+            return Err("workflow stopped during publication".into());
+        }
+        fs::hard_link(stage.0.join(name), root.join(name)).map_err(err)?;
+        report.artifacts.push(details);
+    }
+    Ok(())
+}
+
+fn run(args: &[OsString], report: &mut Report) -> Result<&'static str, String> {
+    let dry_run = args.len() == 3 && args[2] == "--validate";
+    if args.len() != 2 && !dry_run {
+        return Err("usage: nodes-cli workflow WORKSPACE PLAN.json [--validate]".into());
+    }
+    let root_arg = Path::new(&args[0]);
+    let meta = fs::symlink_metadata(root_arg).map_err(err)?;
+    if linked(&meta) || !meta.is_dir() {
+        return Err("workspace must be an explicitly selected, non-link directory".into());
+    }
+    let root = root_arg.canonicalize().map_err(err)?;
+    let plan_name = args[1].to_str().ok_or("plan filename must be Unicode")?;
+    if !name_ok(plan_name, Some("json")) {
+        return Err("plan must be a workspace-local .json filename".into());
+    }
+    let start = Instant::now();
+    let plan = read_plan(&root.join(plan_name))?;
+    preflight(&root, plan_name, &plan)?;
+    let cancel = plan.cancel_file.as_ref().map(|name| root.join(name));
+    let stop = || {
+        start.elapsed() >= Duration::from_millis(plan.limits.timeout_ms)
+            || cancel.as_ref().is_some_and(|path| {
+                !matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            })
+    };
+    if stop() {
+        return Ok("stopped");
+    }
+    let base = plan.source.as_ref().map(|name| graph_api::load_safe(&root.join(name))).transpose()?;
+    if base.as_ref().is_some_and(|p| p.graph.nodes.len() > MAX_NODES) {
+        return Err("source exceeds workflow node limit".into());
+    }
+    let mut invalid = false;
+    let count = if dry_run { plan.candidates.len() } else { plan.limits.iterations };
+    for (index, request) in plan.candidates.iter().take(count).enumerate() {
+        if stop() {
+            return Ok("stopped");
+        }
+        let project = match candidate(base.as_ref(), request) {
+            Ok(project) => project,
+            Err(message) => {
+                invalid = true;
+                report.attempts.push(json!({"index": index, "status": "invalid_plan", "message": short(&message)}));
+                continue;
+            }
+        };
+        if dry_run {
+            report.attempts.push(json!({"index": index, "status": "validated", "node_count": project.graph.nodes.len()}));
+            continue;
+        }
+        let evaluation = match graph_api::evaluate(&project.graph, &stop) {
+            Ok(evaluation) => evaluation,
+            Err(message) => {
+                report.attempts.push(json!({"index": index, "status": "evaluation_failed", "message": short(&message)}));
+                continue;
+            }
+        };
+        if stop() || evaluation.cancelled {
+            report.attempts.push(json!({"index": index, "status": "stopped"}));
+            return Ok("stopped");
+        }
+        let weight = evaluation.outputs.values().filter_map(|r| r.as_ref().ok())
+            .fold(0usize, |sum, tree| sum.saturating_add(tree.weight()));
+        if weight > plan.limits.max_weight {
+            report.attempts.push(json!({"index": index, "status": "weight_limit", "weight": weight}));
+            continue;
+        }
+        let Some(diagnostic) = diagnostics::diagnose_cancellable(&project.graph, &evaluation, stop) else {
+            return Ok("stopped");
+        };
+        if !diagnostic.summary.complete || diagnostic.summary.failed_count != 0 || diagnostic.graph_error.is_some() {
+            let roots: Vec<_> = diagnostic.root_failures.iter().take(16).map(|failure| {
+                let inputs: Vec<_> = project.graph.node(failure.node.id).into_iter().flat_map(|node| {
+                    node.kind.spec().inputs.iter().filter_map(move |input| {
+                        let default = input.default?;
+                        if node.inputs.contains_key(input.key) { return None; }
+                        Some(json!({"key": input.key, "value": node.params.get(input.key).copied().unwrap_or(default),
+                            "min": input.min, "max": input.max, "integer": input.integer}))
+                    })
+                }).take(32).collect();
+                json!({"node_id": failure.node.id.to_string(), "message": short(&failure.message),
+                    "repairable_numeric_inputs": inputs})
+            }).collect();
+            report.attempts.push(json!({"index": index, "status": "evaluation_failed",
+                "summary": diagnostic.summary, "graph_error": diagnostic.graph_error,
+                "root_failures": roots, "roots_truncated": diagnostic.root_failures.len() > 16,
+                "causality": diagnostic.causality}));
+            continue;
+        }
+        let measured = output_trees(&project, &evaluation).and_then(|trees| {
+            metrics(&trees).map(|stats| (trees, stats))
+        });
+        let (trees, stats) = match measured {
+            Ok(pair) => pair,
+            Err(message) => {
+                report.attempts.push(json!({"index": index, "status": "invalid_geometry", "message": short(&message)}));
+                continue;
+            }
+        };
+        let goals: Vec<_> = plan.goals.iter().map(|goal| json!({"goal": goal, "met": assess(goal, &stats)})).collect();
+        let achieved = plan.goals.iter().all(|goal| assess(goal, &stats));
+        report.attempts.push(json!({"index": index, "status": if achieved { "goals_met" } else { "goals_unmet" },
+            "weight": weight, "metrics": stats, "goals": goals, "manufacturing_verified": false}));
+        if achieved {
+            if let Err(message) = save_results(&root, &plan, &project, &trees, &stop, report) {
+                report.message = short(&message);
+                return Ok(if !report.artifacts.is_empty() { "partial" } else if stop() { "stopped" } else { "save_failed" });
+            }
+            return Ok("achieved");
+        }
+    }
+    Ok(if dry_run {
+        if invalid { "preflight_failed" } else { "validated" }
+    } else if stop() {
+        "stopped"
+    } else {
+        "not_achieved"
+    })
+}
+
+pub(super) fn entry(args: &[OsString]) -> ExitCode {
+    let mut report = Report::default();
+    match run(args, &mut report) {
+        Ok(status) => report.status = status,
+        Err(message) => report.message = short(&message),
+    }
+    let ok = matches!(report.status, "achieved" | "validated");
+    let result = json!({"cli_version": super::CLI_VERSION, "api_version": graph_api::API_VERSION,
+        "command": "workflow", "ok": ok, "result": report});
+    let mut stdout = io::stdout().lock();
+    if serde_json::to_writer(&mut stdout, &result).is_err() || writeln!(stdout).is_err() {
+        return ExitCode::FAILURE;
+    }
+    if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portable_filename_rules() {
+        for name in ["../x.morph", "x/y.morph", "x\\y.morph", "C:x.morph",
+            "a.morph:stream", "NUL.morph", "COM¹.morph", "x.morph.", "x.morph ", ".hidden.morph"] {
+            assert!(!name_ok(name, Some("morph")), "{name}");
+        }
+        assert!(name_ok("花器 01.morph", Some("morph")));
+        assert!(name_ok("PART.MORPH", Some("morph")));
+    }
+}
