@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+"""Developer-only external AI benchmark (#1041). No product implementation."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import hashlib
+import json
+import math
+from pathlib import Path
+import platform
+import statistics
+import struct
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+import zipfile
+
+LIMIT = 32 * 1024 * 1024
+ROOT = Path(__file__).resolve().parents[1]
+CASES = {
+    "vase": {
+        "shape": "vase", "parameter": "radius", "initial": 32, "final": 36,
+        "description": "ねじれた花器: radius=32→36, height=104, thickness=2.4, "
+                       "lobes=7, amplitude=0.18, segments=72, layers=40, twist=110 degrees",
+        "triangles": 11808, "boundary": 0, "height": 104,
+    },
+    "catenoid": {
+        "shape": "catenoid", "parameter": "radius", "initial": 20, "final": 24,
+        "description": "カテノイド自由曲面: radius=20→24, extent=1.2, "
+                       "u_segments=64, v_segments=32. 開いた面のまま保持",
+        "triangles": 4096, "boundary": 128, "height": 57.6,
+    },
+    "block": {
+        "shape": "box", "parameter": "width", "initial": 20, "final": 30,
+        "description": "機械部品の角形ブランク: width=20→30, depth=10, height=12",
+        "triangles": 12, "boundary": 0, "height": 12,
+    },
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def read_bytes(path):
+    require(path.is_file() and not path.is_symlink(), f"not a regular artifact: {path.name}")
+    require(path.stat().st_size <= LIMIT, f"artifact too large: {path.name}")
+    with path.open("rb") as stream:
+        data = stream.read(LIMIT + 1)
+    require(len(data) <= LIMIT, f"artifact too large: {path.name}")
+    return data
+
+
+def read_json(path):
+    return json.loads(read_bytes(path), parse_constant=lambda value: fail(value))
+
+
+def fail(value):
+    raise ValueError(f"invalid numeric constant: {value}")
+
+
+def write_json(path, value):
+    with path.open("x", encoding="utf-8") as stream:
+        json.dump(value, stream, ensure_ascii=False, allow_nan=False, indent=2)
+        stream.write("\n")
+
+
+def digest(path):
+    return hashlib.sha256(read_bytes(path)).hexdigest()
+
+
+def new_directory(path):
+    path.mkdir(parents=True, exist_ok=False)
+    return path.resolve()
+
+
+def request(edits):
+    return {"api_version": 1, "edits": edits}
+
+
+def build_request(case):
+    if case == "vase":
+        edits = read_json(ROOT / "examples/interop/ai-vase.json")["edits"]
+    else:
+        kind, params = (
+            ("catenoid", {"radius": 20, "extent": 1.2, "u_segments": 64, "v_segments": 32})
+            if case == "catenoid" else ("box", {"width": 20, "depth": 10, "height": 12})
+        )
+        edits = [
+            {"op": "add", "alias": "shape", "kind": kind, "position": [20, 30]},
+            {"op": "add", "alias": "output", "kind": "output", "position": [300, 30]},
+            *({"op": "set", "node": "shape", "input": k, "value": v} for k, v in params.items()),
+            {"op": "connect", "from": "shape", "to": "output", "input": "geometry"},
+        ]
+    return request(edits + [
+        {"op": "add", "alias": "diagnostic", "kind": "divide", "position": [20, 400]},
+        {"op": "set", "node": "diagnostic", "input": "a", "value": 8},
+        {"op": "set", "node": "diagnostic", "input": "b", "value": 1},
+    ])
+
+
+def prompt(case):
+    return (
+        "NODESのローカルMCPだけを使用して、空の許可済みプロジェクトで次を実行。"
+        "シェル、ファイル直接編集、他サーバー、外部ファイルは使わない。"
+        "不足ツールがあれば実行できない段階を明示して停止し、成功を捏造しない。"
+        f"\n課題: {CASES[case]['description']}。寸法単位mm。"
+        "\nカタログとセッションを取得し、形状ノードを作成・接続し明示Outputを用意。"
+        "診断用Divide(8/1)を追加し評価。初期状態を before.morph、before.stl に保存/出力。"
+        "寸法を指定値に変更。Divideの分母を0に変更し、拒否または診断エラーを確認。"
+        "分母を2に直して再評価し、エラーがなくなり、形状が変更されたことを確認。"
+        "after.morphを新規保存し、再読込して評価、after.stlとafter.3mfへ書き出す。"
+        "GUIで選択したテストセッションとの同期を確認。既存ファイルは上書きしない。"
+        "実行したツール名、エラーと復旧、保存場所、不足機能を報告。"
+    )
+
+
+def inspect_triangles(triangles):
+    edges = Counter()
+    directions = Counter()
+    points = set()
+    areas, volumes = [], []
+    for a, b, c in triangles:
+        require(all(math.isfinite(x) for p in (a, b, c) for x in p), "nonfinite vertex")
+        require(len({a, b, c}) == 3, "collapsed triangle")
+        ab = tuple(y - x for x, y in zip(a, b))
+        ac = tuple(y - x for x, y in zip(a, c))
+        cross = lambda u, v: (u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0])
+        area = math.hypot(*cross(ab, ac)) / 2
+        require(math.isfinite(area) and area > 0, "invalid triangle area")
+        areas.append(area)
+        volumes.append(sum(x*y for x, y in zip(a, cross(b, c))) / 6)
+        points.update((a, b, c))
+        for u, v in ((a, b), (b, c), (c, a)):
+            key = tuple(sorted((u, v)))
+            edges[key] += 1
+            directions[key] += 1 if u < v else -1
+    require(points, "empty mesh")
+    lo = [min(p[i] for p in points) for i in range(3)]
+    hi = [max(p[i] for p in points) for i in range(3)]
+    boundary = sum(n == 1 for n in edges.values())
+    nonmanifold = sum(n > 2 for n in edges.values())
+    conflicts = sum(n == 2 and directions[k] != 0 for k, n in edges.items())
+    return {"triangles": len(areas), "vertices_exact_weld": len(points),
+            "bounds_min": lo, "bounds_max": hi, "dimensions": [b-a for a, b in zip(lo, hi)],
+            "area_mm2": math.fsum(areas),
+            "signed_volume_mm3": math.fsum(volumes) if not (boundary or nonmanifold or conflicts) else None,
+            "boundary_edges": boundary, "nonmanifold_edges": nonmanifold,
+            "orientation_conflicts": conflicts}, points
+
+
+def inspect_stl(path):
+    data = read_bytes(path)
+    require(len(data) >= 84, "short binary STL")
+    count, = struct.unpack_from("<I", data, 80)
+    require(count > 0 and len(data) == 84 + 50 * count, "invalid STL length/count")
+    def triangles():
+        for offset in range(84, len(data), 50):
+            values = struct.unpack_from("<12fH", data, offset)
+            require(all(math.isfinite(v) for v in values[:12]), "nonfinite STL field")
+            yield tuple(tuple(values[i:i+3]) for i in (3, 6, 9))
+    metrics, points = inspect_triangles(triangles())
+    metrics["sha256"] = digest(path)
+    return metrics, points
+
+
+def inspect_3mf(path):
+    # Independent restricted oracle, not a new product codec. Fail closed for
+    # assemblies/transforms/multiple meshes; the three cases require one mesh.
+    raw = read_bytes(path)
+    import io
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        entries = archive.infolist()
+        require(len(entries) <= 100 and sum(x.file_size for x in entries) <= LIMIT,
+                "3MF decompressed size limit")
+        models = [x for x in entries if x.filename.lower().endswith(".model")]
+        require(len(models) == 1, "expected one 3MF model part")
+        model = archive.read(models[0])
+    require(b"<!DOCTYPE" not in model.upper() and b"<!ENTITY" not in model.upper(),
+            "XML declarations forbidden")
+    root = ET.fromstring(model)
+    ns = "{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}"
+    require(root.tag == ns + "model" and root.get("unit", "millimeter") == "millimeter",
+            "expected millimeter 3MF")
+    objects = root.findall(f"{ns}resources/{ns}object")
+    items = root.findall(f"{ns}build/{ns}item")
+    require(len(objects) == len(items) == 1 and items[0].get("objectid") == objects[0].get("id")
+            and items[0].get("transform") is None, "unsupported 3MF build/transform")
+    mesh = objects[0].find(ns + "mesh")
+    require(mesh is not None, "missing 3MF mesh")
+    vertices = [tuple(float(v.attrib[k]) for k in ("x", "y", "z"))
+                for v in mesh.findall(f"{ns}vertices/{ns}vertex")]
+    def triangles():
+        for t in mesh.findall(f"{ns}triangles/{ns}triangle"):
+            indices = [int(t.attrib[k]) for k in ("v1", "v2", "v3")]
+            require(all(0 <= i < len(vertices) for i in indices), "invalid 3MF index")
+            yield tuple(vertices[i] for i in indices)
+    metrics, points = inspect_triangles(triangles())
+    metrics["sha256"] = digest(path)
+    return metrics, points
+
+
+def close(a, b, tolerance=1e-4):
+    return math.isclose(a, b, rel_tol=1e-6, abs_tol=tolerance)
+
+
+def check_shape(case, phase, result, points):
+    spec = CASES[case]
+    value = spec[phase]
+    require(result["triangles"] == spec["triangles"], "unexpected triangle count")
+    require(result["boundary_edges"] == spec["boundary"], "unexpected boundary count")
+    require(result["nonmanifold_edges"] == result["orientation_conflicts"] == 0, "bad edge topology")
+    height = 2.4 * value if case == "catenoid" else spec["height"]
+    require(close(result["dimensions"][2], height), "unexpected height")
+    if case == "block":
+        require(all(close(a, b) for a, b in zip(result["dimensions"], [value, 10, 12])),
+                "wrong box dimensions")
+        require(close(abs(result["signed_volume_mm3"]), value * 120), "wrong box volume")
+    if case == "catenoid":
+        error = max(abs(math.hypot(x, y) - value * math.cosh(z/value)) for x, y, z in points)
+        require(error <= 2e-4, "catenoid analytic radius error")
+        result["max_analytic_error_mm"] = error
+    if case == "vase":
+        require(abs(result["signed_volume_mm3"]) > 0, "zero vase volume")
+
+
+def check_pair(case, directory, require_3mf=False):
+    results = {}
+    for phase, filename in (("initial", "before"), ("final", "after")):
+        project = read_json(directory / (filename + ".morph"))
+        nodes = project["graph"]["nodes"]
+        spec = CASES[case]
+        shapes = [n for n in nodes if n["kind"] == spec["shape"]]
+        divisions = [n for n in nodes if n["kind"] == "divide"]
+        require(len(shapes) == len(divisions) == 1, "missing/ambiguous parametric nodes")
+        require(shapes[0]["params"].get(spec["parameter"]) == spec[phase], "saved dimension mismatch")
+        require(divisions[0]["params"].get("b") == (1 if phase == "initial" else 2),
+                "saved diagnostic parameter mismatch")
+        # Require the effective output path, not merely an unused matching node.
+        output = [n for n in nodes if n["kind"] == "output"]
+        require(len(output) == 1, "expected one output node")
+        upstream = output[0]["inputs"].get("geometry")
+        if case == "vase":
+            twists = [n for n in nodes if n["kind"] == "twist"]
+            require(len(twists) == 1 and twists[0]["id"] == upstream
+                    and twists[0]["inputs"].get("geometry") == shapes[0]["id"]
+                    and twists[0]["params"].get("angle") == 110, "wrong vase twist chain")
+        else:
+            require(upstream == shapes[0]["id"], "wrong output connection")
+        metrics, points = inspect_stl(directory / (filename + ".stl"))
+        check_shape(case, phase, metrics, points)
+        metrics["project_sha256"] = digest(directory / (filename + ".morph"))
+        results[phase] = metrics
+    require(results["initial"]["sha256"] != results["final"]["sha256"], "unchanged geometry bytes")
+    require(results["final"]["dimensions"][0] > results["initial"]["dimensions"][0],
+            "radius/width edit did not increase measured width")
+    if require_3mf:
+        metrics, points = inspect_3mf(directory / "after.3mf")
+        check_shape(case, "final", metrics, points)
+        final = results["final"]
+        require(all(close(a, b) for a, b in zip(metrics["bounds_min"], final["bounds_min"]))
+                and all(close(a, b) for a, b in zip(metrics["bounds_max"], final["bounds_max"]))
+                and close(metrics["area_mm2"], final["area_mm2"], 0.01), "STL/3MF mismatch")
+        results["3mf"] = metrics
+    return results
+
+
+def execute(command, directory, label, timeout):
+    start = time.monotonic()
+    out, err = directory / (label + ".stdout"), directory / (label + ".stderr")
+    with out.open("xb") as stdout, err.open("xb") as stderr:
+        try:
+            completed = subprocess.run(command, cwd=directory, stdout=stdout, stderr=stderr,
+                                       timeout=timeout, check=False)
+            code = completed.returncode
+        except subprocess.TimeoutExpired:
+            code = None
+    return {"name": label, "exit_code": code, "elapsed_s": time.monotonic() - start,
+            "stdout_bytes": out.stat().st_size, "stderr_bytes": err.stat().st_size}
+
+
+def cli_case(case, cli, directory, report):
+    def call(label, *args, expected=0):
+        event = execute([str(cli), *map(str, args)], directory, label, 60)
+        report["commands"].append(event)
+        response = read_json(directory / (label + ".stdout"))
+        require(event["exit_code"] == expected and response.get("ok") is (expected == 0),
+                f"{label}: unexpected CLI response")
+        return response
+    write_json(directory / "build.json", build_request(case))
+    call("build", "build", "build.json", "before.morph")
+    before = digest(directory / "before.morph")
+    call("initial_evaluate", "evaluate", "before.morph")
+    call("initial_export", "export-stl", "before.morph", "before.stl")
+    project = read_json(directory / "before.morph")
+    divide = next(n for n in project["graph"]["nodes"] if n["kind"] == "divide")
+    shape = next(n for n in project["graph"]["nodes"] if n["kind"] == CASES[case]["shape"])
+    edit = lambda node, key, value: {"op": "set", "node": str(node["id"]), "input": key, "value": value}
+    write_json(directory / "bad.json", request([edit(divide, "b", 0)]))
+    response = call("expected_error", "apply", "before.morph", "bad.json", "before.morph", expected=1)
+    require(response["error"]["code"] == "evaluation_failed", "wrong failure reason")
+    require(any(n["node_id"] == divide["id"] for n in response["error"]["nodes"]), "wrong error node")
+    require(before == digest(directory / "before.morph"), "failed edit changed source")
+    spec = CASES[case]
+    write_json(directory / "repair.json", request([
+        edit(divide, "b", 2), edit(shape, spec["parameter"], spec["final"])]))
+    call("repair", "apply", "before.morph", "repair.json", "after.morph")
+    call("reload", "validate", "after.morph")
+    call("final_evaluate", "evaluate", "after.morph")
+    call("final_export", "export-stl", "after.morph", "after.stl")
+    require(before == digest(directory / "before.morph"), "source overwritten")
+    report["geometry"] = check_pair(case, directory)
+    report["status"] = "pass"
+
+
+def parse_opencode(path):
+    """Known JSONL event family only; absence/unknown schema is not zero usage."""
+    calls = {}
+    tokens = Counter()
+    finishes = 0
+    usage_complete = True
+    malformed = 0
+    errors = 0
+    for line in read_bytes(path).splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+            part = event.get("part", {})
+            if event.get("type") == "tool_use":
+                call_id = part.get("callID")
+                state = part.get("state", {})
+                require(isinstance(call_id, str) and isinstance(part.get("tool"), str), "unknown call schema")
+                calls[call_id] = (part["tool"], state.get("status"), state.get("output"))
+            elif event.get("type") == "step_finish":
+                finishes += 1
+                usage = part.get("tokens", {})
+                for key in ("input", "output", "reasoning"):
+                    value = usage.get(key)
+                    if type(value) is int and value >= 0:
+                        tokens[key] += value
+                    else:
+                        usage_complete = False
+                for key in ("read", "write"):
+                    value = usage.get("cache", {}).get(key)
+                    if type(value) is int and value >= 0:
+                        tokens["cache_" + key] += value
+                    else:
+                        usage_complete = False
+            elif event.get("type") == "error":
+                errors += 1
+        except (ValueError, AttributeError, TypeError):
+            malformed += 1
+    return {"tool_calls": len(calls) if calls and not malformed else None,
+            "tools": dict(Counter(v[0] for v in calls.values())),
+            "tool_errors": sum(v[1] == "error" for v in calls.values()) if calls else None,
+            "recorded_tool_output_utf8_bytes": sum(len(v[2].encode("utf-8")) for v in calls.values()
+                                                   if isinstance(v[2], str)) if calls and all(
+                                                       isinstance(v[2], str) for v in calls.values()) else None,
+            "tokens_by_category": dict(tokens) if finishes and usage_complete and not malformed else None,
+            "step_finish_events": finishes, "malformed_events": malformed, "client_errors": errors}
+
+
+def capture(case, opencode, model, directory, report, timeout):
+    # Operator must provision a disposable, reviewed configuration in the fresh
+    # run directory before execution. No configuration mutation or shell fallback.
+    report["status"] = "needs_manual_review"
+    report["commands"].append(execute([str(opencode), "--version"], directory, "version", 30))
+    report["commands"].append(execute([str(opencode), "mcp", "list"], directory, "connection", 60))
+    require(all(x["exit_code"] == 0 for x in report["commands"]), "client/connection command failed")
+    report["commands"].append(execute([str(opencode), "run", "--standalone", "--format", "json",
+                                      "--model", model, prompt(case)], directory, "opencode", timeout))
+    report["metrics"] = parse_opencode(directory / "opencode.stdout")
+    require(report["commands"][-1]["exit_code"] == 0, "OpenCode failed or timed out")
+    report["geometry"] = check_pair(case, directory, require_3mf=True)
+    require(report["metrics"]["tool_calls"] is not None and report["metrics"]["tokens_by_category"] is not None
+            and not report["metrics"]["client_errors"], "missing or unsuccessful client telemetry")
+    # Even complete outputs cannot establish GUI/session synchronization,
+    # actual MCP provenance, or absence of a shell fallback. Human audit required.
+
+
+def summarize(paths):
+    groups = {}
+    for path in paths:
+        record = read_json(path)
+        key = (record["mode"], record["case"], record["source_revision"], record.get("model"),
+               record["os"], record["client_sha256"])
+        groups.setdefault(key, []).append(record)
+    return [{"mode": k[0], "case": k[1], "source_revision": k[2], "model": k[3], "os": k[4],
+             "client_sha256": k[5], "attempts": len(rows),
+             "statuses": dict(Counter(r["status"] for r in rows)),
+             "verified_pass_rate": (sum(r["status"] == "pass" for r in rows) / len(rows)
+                                    if k[0] == "deterministic_cli" else None),
+             "median_elapsed_s": statistics.median(r["elapsed_s"] for r in rows)}
+            for k, rows in groups.items()]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="mode", required=True)
+    for name in ("deterministic_cli", "real_opencode"):
+        p = sub.add_parser(name)
+        p.add_argument("--case", choices=CASES, required=True)
+        p.add_argument("--client", type=Path, required=True, help="explicit executable path")
+        p.add_argument("--output-dir", type=Path, required=True)
+        p.add_argument("--source-revision", required=True, help="operator-supplied full NODES commit")
+        if name == "real_opencode":
+            p.add_argument("--model", required=True)
+            p.add_argument("--reviewed-config", type=Path, required=True,
+                           help="operator-reviewed disposable OpenCode project JSON config")
+            p.add_argument("--timeout", type=int, default=600)
+    p = sub.add_parser("summary")
+    p.add_argument("reports", type=Path, nargs="+")
+    p = sub.add_parser("prompt")
+    p.add_argument("--case", choices=CASES, required=True)
+    args = parser.parse_args()
+    if args.mode == "summary":
+        print(json.dumps(summarize(args.reports), indent=2, ensure_ascii=False))
+        return 0
+    if args.mode == "prompt":
+        print(prompt(args.case))
+        return 0
+    require(len(args.source_revision) == 40 and all(c in "0123456789abcdef" for c in args.source_revision),
+            "source revision must be a full lowercase commit SHA")
+    client = args.client.resolve(strict=True)
+    require(client.is_file(), "client must be executable file")
+    # Real executables may be larger than the bounded evidence files.
+    with client.open("rb") as stream:
+        client_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+    directory = new_directory(args.output_dir)
+    report = {"schema_version": 1, "mode": args.mode, "case": args.case,
+              "source_revision": args.source_revision, "source_revision_verified": False,
+              "client_sha256": client_hash, "os": platform.platform(),
+              "model": getattr(args, "model", None), "commands": [], "status": "failed"}
+    start = time.monotonic()
+    try:
+        if args.mode == "deterministic_cli":
+            cli_case(args.case, client, directory, report)
+        else:
+            require(1 <= args.timeout <= 3600, "invalid timeout")
+            config = read_json(args.reviewed_config.resolve(strict=True))
+            write_json(directory / "opencode.json", config)
+            report["config_sha256"] = digest(directory / "opencode.json")
+            capture(args.case, client, args.model, directory, report, args.timeout)
+    except (OSError, ValueError, KeyError, TypeError, IndexError, StopIteration, zipfile.BadZipFile,
+            ET.ParseError, OverflowError) as exc:
+        report["status"] = "failed"
+        report["failure"] = str(exc)
+    report["elapsed_s"] = time.monotonic() - start
+    write_json(directory / "report.json", report)
+    print(f"{args.case}: {report['status']}; {directory / 'report.json'}")
+    return 0 if report["status"] == "pass" else (2 if report["status"] == "needs_manual_review" else 1)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
