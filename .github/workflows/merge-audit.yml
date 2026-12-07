@@ -1,0 +1,62 @@
+name: PR integration audit
+
+on:
+  pull_request:
+    paths:
+      - scripts/audit_merge_queue.py
+      - .github/workflows/merge-audit.yml
+  workflow_dispatch:
+    inputs:
+      start:
+        description: Zero-based PR number sorted detail offset
+        type: string
+        default: '0'
+      count:
+        description: Number of PRs to inspect in detail
+        type: string
+        default: '10000'
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  actions: read
+
+concurrency:
+  group: nodes-integration-audit-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  self-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/audit_merge_queue.py --self-test
+
+  live-audit:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: self-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Collect read-only report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          START: ${{ inputs.start }}
+          COUNT: ${{ inputs.count }}
+        run: |
+          python3 scripts/audit_merge_queue.py --repo "$GITHUB_REPOSITORY" --start "$START" --count "$COUNT" --output "$RUNNER_TEMP/merge-audit.json"
+      - name: Preserve report even when incomplete
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: merge-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/merge-audit.json
+          if-no-files-found: warn
+          retention-days: 14
