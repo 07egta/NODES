@@ -383,10 +383,8 @@ impl PartLibrary {
             .collect()
     }
 
-    /// Explicitly open a native graph part using the existing validated codec.
-    /// No evaluation, script execution, or mutation. Other CAD formats should
-    /// be opened by the external-reference/import adapter after user selection.
-    pub fn open_native(&self, id: &str) -> Result<Project, String> {
+    /// Resolve a user-selected native part without opening its contents.
+    fn native_path(&self, id: &str) -> Result<PathBuf, String> {
         let part = self
             .get(id)
             .ok_or_else(|| "部品が見つかりません。".to_string())?;
@@ -398,9 +396,15 @@ impl PartLibrary {
             return Err("この部品はネイティブ作品ではありません。".into());
         }
         match observe_file(&self.root, &part.source) {
-            FileState::Present { canonical_path, .. } => persistence::load(&canonical_path),
+            FileState::Present { canonical_path, .. } => Ok(canonical_path),
             state => Err(format!("部品ファイルを開けません: {state:?}")),
         }
+    }
+
+    /// Explicitly open a native graph part using the existing validated codec.
+    /// No evaluation, script execution, or mutation.
+    pub fn open_native(&self, id: &str) -> Result<Project, String> {
+        persistence::load(&self.native_path(id)?)
     }
 }
 
@@ -521,10 +525,8 @@ impl ProjectSearch {
         if bytes > MAX_SEARCH_BYTES {
             return Err("検索メタデータの容量上限を超えています。".into());
         }
-        self.entries.insert(
-            record.key.clone(),
-            IndexedRecord { record, normalized },
-        );
+        self.entries
+            .insert(record.key.clone(), IndexedRecord { record, normalized });
         self.bytes = bytes;
         Ok(())
     }
@@ -567,6 +569,8 @@ impl ProjectSearch {
         Ok(SearchPage { total, hits })
     }
 }
+
+pub mod documents;
 
 #[cfg(test)]
 mod tests;
