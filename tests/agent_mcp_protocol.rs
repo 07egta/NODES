@@ -96,7 +96,7 @@ fn stdio_discovery_and_notification_framing() {
     assert_eq!(result["result"]["supportedVersions"][0], "2026-07-28");
     let result = server.request("tools/list", json!({}));
     let tools = result["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 10);
     assert!(!tools.iter().any(|tool| tool["name"] == "agent_edit"));
 
     // An unknown cancellation is a notification, not a request.
@@ -186,7 +186,7 @@ fn legacy_initialization_and_structured_results() {
     server.send(json!({"jsonrpc":"2.0","id":"list","method":"tools/list"}));
     let list = server.receive();
     assert_eq!(list["id"], "list");
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 10);
     server.send(json!({"jsonrpc":"2.0","id":"call","method":"tools/call",
                       "params":{"name":"agent_status","arguments":{}}}));
     let reply = server.receive();
@@ -465,7 +465,7 @@ fn malformed_initialized_notification_does_not_unlock_legacy_tools() {
     server.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}));
     let reply = server.receive();
     assert_eq!(reply["id"], 3);
-    assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 8);
+    assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 10);
     assert!(reply["result"].get("resultType").is_none());
 }
 
