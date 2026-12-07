@@ -749,7 +749,7 @@ impl CurveGeometry {
             interval: [0., 1.],
         })
     }
-    fn narrow_quadratic_unit_controls(&self) -> Option<[H; 3]> {
+    fn full_quadratic_unit_controls(&self) -> Option<[H; 3]> {
         let curve = self.clamped_quadratic_basis()?;
         let [lo, hi] = curve.domain();
         let [a, b, c] = curve.h.as_slice() else {
@@ -762,19 +762,18 @@ impl CurveGeometry {
         } else {
             return None;
         };
-        // Interior float steps are bounded by the larger step at either
-        // endpoint. Skip the exact tick count for ordinary wide clocks.
-        let max_tick = (lo.next_up() - lo).max(hi - hi.next_down());
-        (hi - lo <= max_tick * 32. && self.has_resolution_limited_quadratic_clock())
-            .then_some(controls)
+        // A full clamped quadratic is a rational Bézier on the unit
+        // interval. Its normalized evaluation need not round through the
+        // native knot coordinates, regardless of the interval width.
+        Some(controls)
     }
 
-    fn narrow_quadratic_unit_jet(
+    fn full_quadratic_unit_jet(
         &self,
         t: f64,
         order: usize,
     ) -> Option<R<[Point3; MAX_CURVE_DERIVATIVE + 1]>> {
-        let controls = self.narrow_quadratic_unit_controls()?;
+        let controls = self.full_quadratic_unit_controls()?;
         // Reorient controls, not t, to avoid a second round trip by 1 - t.
         // The native basis and its serialized clock are not changed.
         let side = if t == 1. {
@@ -803,7 +802,7 @@ impl CurveGeometry {
         })
     }
     pub fn point(&self, t: f64) -> R<Point3> {
-        if let Some(jet) = self.narrow_quadratic_unit_jet(t, 0) {
+        if let Some(jet) = self.full_quadratic_unit_jet(t, 0) {
             return Ok(jet?[0]);
         }
         let u = self.native(t)?;
@@ -827,10 +826,14 @@ impl CurveGeometry {
     }
     /// Derivatives with respect to normalized parameter, including reversed intervals.
     pub fn derivatives(&self, t: f64) -> R<[Point3; 3]> {
-        if let Some(jet) = self.narrow_quadratic_unit_jet(t, 2) {
+        if let Some(jet) = self.full_quadratic_unit_jet(t, 2) {
             let [point, first, second, ..] = jet?;
             return Ok([point, first, second]);
         }
+        self.derivatives_native_clock(t)
+    }
+
+    fn derivatives_native_clock(&self, t: f64) -> R<[Point3; 3]> {
         let u = self.native(t)?;
         let [p, d, dd] = match self.basis.as_ref() {
             Basis::Nurbs(c) => c.derivatives(u)?,
@@ -862,7 +865,7 @@ impl CurveGeometry {
         ])
     }
     pub fn tangent(&self, t: f64) -> R<Point3> {
-        if let Some(jet) = self.narrow_quadratic_unit_jet(t, 1) {
+        if let Some(jet) = self.full_quadratic_unit_jet(t, 1) {
             return unit(jet?[1]);
         }
         let previous = self.derivatives(t)?[1];
@@ -881,7 +884,7 @@ impl CurveGeometry {
         unit(previous)
     }
     pub fn curvature(&self, t: f64) -> R<f64> {
-        let (d, dd) = if let Some(jet) = self.narrow_quadratic_unit_jet(t, 2) {
+        let (d, dd) = if let Some(jet) = self.full_quadratic_unit_jet(t, 2) {
             let [_, d, dd, ..] = jet?;
             (d, dd)
         } else {
@@ -970,7 +973,7 @@ impl CurveGeometry {
     /// At a trimmed endpoint use the inward limit. At an interior knot the two-sided
     /// derivatives through order three must agree (within arithmetic rounding).
     pub fn torsion(&self, t: f64) -> R<f64> {
-        if let Some(jet) = self.narrow_quadratic_unit_jet(t, 3) {
+        if let Some(jet) = self.full_quadratic_unit_jet(t, 3) {
             return Self::torsion_from_jet(&jet?);
         }
         let u = self.native(t)?;
@@ -1663,7 +1666,8 @@ impl CurveGeometry {
             (-0.906179845938664, 0.2369268850561891),
             (0.906179845938664, 0.2369268850561891),
         ] {
-            result += w * norm(self.derivatives(mid + half * x)?[1]);
+            // Keep arc-length quadrature on its established native clock.
+            result += w * norm(self.derivatives_native_clock(mid + half * x)?[1]);
         }
         let result = result * half;
         if result.is_finite() {
@@ -1790,9 +1794,8 @@ impl CurveGeometry {
         if !finite(p) {
             return Err("点の座標が無効です。".into());
         }
-        if self.has_resolution_limited_quadratic_clock()
-            && self.narrow_quadratic_unit_controls().is_none()
-        {
+        let controls = self.full_quadratic_unit_controls();
+        if controls.is_none() && self.has_resolution_limited_quadratic_clock() {
             stopped(cancel)?;
             return Err("ノット区間が狭すぎて最近点の精度を確認できません。".into());
         }
@@ -1803,7 +1806,15 @@ impl CurveGeometry {
         ts.extend((0..=128).map(|i| i as f64 / 128.));
         ts.sort_by(f64::total_cmp);
         ts.dedup();
-        let dist = |t| -> R<f64> { Ok(norm(sub(self.point(t)?, p))) };
+        let prepared = controls.map(high_order::UnitQuadraticPoint::new);
+        let dist = |t| -> R<f64> {
+            let q = match &prepared {
+                Some(Ok(quadratic)) => quadratic.point(t)?,
+                Some(Err(error)) => return Err(error.clone()),
+                None => self.point(t)?,
+            };
+            Ok(norm(sub(q, p)))
+        };
         let ds = ts
             .iter()
             .map(|&t| {
@@ -2338,13 +2349,48 @@ mod narrow_quadratic_closest_tests {
     }
 
     #[test]
-    fn narrow_chart_respects_tick_limit_and_refuses_underresolved_crops() {
+    fn prepared_quadratic_points_are_bit_identical_to_the_generic_unit_jet() {
+        let large_clock = 2_f64.powi(52);
+        for [lo, hi] in [[-2., 7.], [large_clock, large_clock + 65.]] {
+            for offset in [[0.; 3], [2_f64.powi(48), -2_f64.powi(50), 2_f64.powi(49)]] {
+                for weight in [1e-12, 1., 3., 1e12] {
+                    let curve = CurveGeometry::nurbs(make_curve(lo, hi, offset, weight));
+                    for g in [curve.clone(), curve.reversed()] {
+                        let controls = g.full_quadratic_unit_controls().unwrap();
+                        let prepared = high_order::UnitQuadraticPoint::new(controls).unwrap();
+                        let samples = (0..=1024).map(|i| f64::from(i) / 1024.);
+                        for t in samples.chain([0_f64.next_up(), 1_f64.next_down()]) {
+                            assert_eq!(
+                                prepared.point(t).unwrap().map(f64::to_bits),
+                                g.point(t).unwrap().map(f64::to_bits)
+                            );
+                        }
+                        for t in [f64::NAN, -0.1, 1.1] {
+                            assert_eq!(prepared.point(t).unwrap_err(), g.point(t).unwrap_err());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn full_chart_crosses_the_old_tick_limit_but_still_refuses_underresolved_crops() {
         let lo = 2_f64.powi(52);
         let hi = lo.next_up();
         let q = [3., 27. / 14., 0.];
-        for (ticks, supported) in [(32., true), (33., false)] {
-            let curve = CurveGeometry::nurbs(make_curve(lo, lo + ticks, [0.; 3], 3.));
-            assert_eq!(curve.narrow_quadratic_unit_controls().is_some(), supported);
+        for [a, b] in [
+            [0., 1.],
+            [lo, lo + 32.],
+            [lo, lo + 33.],
+            [lo, lo + 65.],
+            [lo, lo + 1024.],
+        ] {
+            let curve = CurveGeometry::nurbs(make_curve(a, b, [0.; 3], 3.));
+            for (view, t) in [(curve.clone(), 0.25), (curve.reversed(), 0.75)] {
+                assert!(norm(sub(view.point(t).unwrap(), q)) < 1e-10);
+                assert!((view.closest_parameter(q, &|| false).unwrap() - t).abs() < 1e-8);
+            }
         }
         let trimmed = CurveGeometry::nurbs_on_interval(
             make_curve(lo, lo + 128., [0.; 3], 3.),
