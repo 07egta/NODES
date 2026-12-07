@@ -9,14 +9,14 @@ pub(super) fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::ScientificRobotYawFk => ext_spec!(
             "3軸アーム順運動学", "点", "基部ヨーと同一平面の2Rピッチ関節。原点・肘・先端。角度は度、長さはモデル単位。",
             "robot 3d yaw pitch forward kinematics ロボット 順運動学", Point,
-            [n("l1","第1リンク",40.,1e-6,1e6,1.),n("l2","第2リンク",30.,1e-6,1e6,1.),
+            [n("l1","第1リンク",40.,0.01,1e5,1.),n("l2","第2リンク",30.,0.01,1e5,1.),
              n("yaw","基部ヨー (度)",0.,-360.,360.,1.),n("q1","第1ピッチ (度)",30.,-360.,360.,1.),
              n("q2","第2ピッチ (度)",60.,-360.,360.,1.)]
         ),
         K::ScientificRobotYawIk => ext_spec!(
-            "3軸アーム逆運動学", "数値", "正の半径方向を選ぶヨー+平面2Rの解析解 [yaw,q1,q2] (度)。軸上はヨー不定でエラー。",
+            "3軸アーム逆運動学", "数値", "正の半径方向を選ぶヨー+平面2Rの解析解 [yaw,q1,q2] (度)。軸上・肘の特異姿勢はエラー。",
             "robot 3d yaw pitch inverse kinematics ロボット 逆運動学", Number,
-            [n("l1","第1リンク",40.,1e-6,1e6,1.),n("l2","第2リンク",30.,1e-6,1e6,1.),
+            [n("l1","第1リンク",40.,0.01,1e5,1.),n("l2","第2リンク",30.,0.01,1e5,1.),
              g("target","目標点",DataType::Point),i("branch","肘 0:正 1:負",0.,0.,1.)]
         ),
         K::ScientificRobotTrajectory => ext_spec!(
@@ -29,7 +29,7 @@ pub(super) fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::ScientificRobot2rClearance => ext_spec!(
             "平面2R・連続軌道クリアランス", "数値", "線形関節補間、円障害物、リンク円カプセル。出力 [判定(1安全/-1接触/0不明),保守下限,標本最小距離]。モデル単位。",
             "robot continuous collision clearance circle sweep 衝突検証", Number,
-            [n("l1","第1リンク",40.,1e-6,1e6,1.),n("l2","第2リンク",30.,1e-6,1e6,1.),
+            [n("l1","第1リンク",40.,0.01,1e5,1.),n("l2","第2リンク",30.,0.01,1e5,1.),
              g("start","開始角2個 (度)",DataType::Number),g("end","終了角2個 (度)",DataType::Number),
              g("obstacle","障害物中心 XY",DataType::Point),
              n("radius","障害物半径 + リンク半径",1.,0.,1e6,0.1),
@@ -50,6 +50,9 @@ fn arm(l1:f64,l2:f64,q1:f64,q2:f64,stop:&dyn Fn()->bool)->Result<Vec<[f64;3]>,St
 }
 
 fn yaw_fk(l1:f64,l2:f64,yaw:f64,q1:f64,q2:f64,stop:&dyn Fn()->bool)->Result<Vec<Value>,String>{
+    if !(-360. ..=360.).contains(&yaw) {
+        return Err("基部ヨーは -360〜360 度です。".into());
+    }
     let (s,c)=yaw.to_radians().sin_cos();
     arm(l1,l2,q1,q2,stop)?.into_iter().map(|p|{
         let p=[c*p[0],s*p[0],p[1]];
@@ -64,7 +67,25 @@ fn yaw_ik(l1:f64,l2:f64,target:[f64;3],branch:usize,stop:&dyn Fn()->bool)->Resul
     let v=[Value::Number(l1),Value::Number(l2),Value::Number(r),Value::Number(z),Value::Number(branch as f64)];
     let out=crate::mechanism_nodes::run(K::MechArm2rInverse,&v.iter().collect::<Vec<_>>(),stop)?;
     if out.len()!=2{return Err("既存2R逆運動学の出力が不正です。".into());}
-    Ok(vec![finite(y.atan2(x).to_degrees())?,out[0].number()?,out[1].number()?])
+    let yaw = finite(y.atan2(x).to_degrees())?;
+    let q1 = finite(out[0].number()?)?;
+    let q2 = finite(out[1].number()?)?;
+    // For the planar positional Jacobian det J = l1*l2*sin(q2).
+    // A dimensionless threshold avoids confusing units or link scale.
+    if q2.to_radians().sin().abs() <= 1e-8 {
+        return Err("肘が伸び切り又は折り畳みの特異姿勢です。".into());
+    }
+    // The reused planar IK tolerates a small reach-boundary error. Verify
+    // the actual three-dimensional endpoint before accepting its result.
+    let fk = yaw_fk(l1, l2, yaw, q1, q2, stop)?;
+    let Some(Value::Point(tip)) = fk.last() else {
+        return Err("逆運動学の検証用先端がありません。".into());
+    };
+    let residual = (tip[0] - x).hypot(tip[1] - y).hypot(tip[2] - z);
+    if finite(residual)? > 1e-9 * (l1 + l2) {
+        return Err("逆運動学の先端残差が許容範囲外です。".into());
+    }
+    Ok(vec![yaw, q1, q2])
 }
 
 fn trajectory(start:&[f64],end:&[f64],lo:&[f64],hi:&[f64],duration:f64,count:usize,stop:&dyn Fn()->bool)->Result<Vec<f64>,String>{
@@ -152,6 +173,14 @@ mod tests{
         for (a,b) in ik.iter().zip([90.,0.,90.]){assert!((a-b).abs()<1e-10);}
         assert!(yaw_ik(2.,1.,[0.,0.,1.],0,&||false).is_err());
         assert!(yaw_ik(2.,1.,[0.,10.,1.],0,&||false).is_err());
+        for target in [[3., 0., 0.], [1., 0., 0.]] {
+            let error = yaw_ik(2., 1., target, 0, &|| false).unwrap_err();
+            assert!(error.contains("特異姿勢"), "{error}");
+        }
+        let alternate = yaw_ik(2., 1., [0., 2., 1.], 1, &|| false).unwrap();
+        assert!(alternate[2] < 0.);
+        assert!(yaw_fk(2., 1., 361., 0., 0., &|| false).is_err());
+        assert!(yaw_ik(0.001, 1., [0., 1., 1.], 0, &|| false).is_err());
         assert_eq!(trajectory(&[0.],&[90.],&[-90.],&[90.],2.,3,&||false).unwrap(),vec![0.,0.,1.,45.,2.,90.]);
         assert!(trajectory(&[0.],&[91.],&[-90.],&[90.],2.,3,&||false).is_err());
     }
