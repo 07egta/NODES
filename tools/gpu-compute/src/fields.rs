@@ -3,7 +3,10 @@
 //! TPMS levels and bands are dimensionless, not metric signed distances.
 
 use super::{Failure, GpuEngine, MAX_COUNT, Packed, Tolerance, check_cancel};
-use std::{sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
 
 pub const MAX_GRID_SAMPLES: usize = 64 * 1024 * 1024;
 const MAX_AXIS: usize = 1024;
@@ -18,36 +21,96 @@ const GPU_MIN_NONZERO: f64 = 1e-15;
 
 #[derive(Clone, Copy, Debug)]
 #[repr(u32)]
-pub enum Primitive { Sphere, Box, Torus, Cylinder }
+pub enum Primitive {
+    Sphere,
+    Box,
+    Torus,
+    Cylinder,
+}
 #[derive(Clone, Copy, Debug)]
 #[repr(u32)]
-pub enum Blend { Union, Intersection, Difference, SmoothUnion, SmoothIntersection, SmoothDifference }
+pub enum Blend {
+    Union,
+    Intersection,
+    Difference,
+    SmoothUnion,
+    SmoothIntersection,
+    SmoothDifference,
+}
 #[derive(Clone, Copy, Debug)]
 #[repr(u32)]
-pub enum Tpms { Gyroid, SchwarzP, Diamond, Neovius, Iwp }
+pub enum Tpms {
+    Gyroid,
+    SchwarzP,
+    Diamond,
+    Neovius,
+    Iwp,
+}
 #[derive(Clone, Copy, Debug)]
 #[repr(u32)]
-pub enum Lattice { SimpleCubic, BodyCenteredCubic }
+pub enum Lattice {
+    SimpleCubic,
+    BodyCenteredCubic,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum Field {
-    Primitive { kind: Primitive, center: [f64; 3], size: f64 },
-    Plane { normal: [f64; 3], offset: f64 },
+    Primitive {
+        kind: Primitive,
+        center: [f64; 3],
+        size: f64,
+    },
+    Plane {
+        normal: [f64; 3],
+        offset: f64,
+    },
     // A is at the origin; B is translated by offset, as in implicit_fields.rs.
-    Blend { a: Primitive, b: Primitive, sizes: [f64; 2], offset: [f64; 3],
-            kind: Blend, smoothing: f64 },
-    TpmsLevel { kind: Tpms, cell: f64 },
+    Blend {
+        a: Primitive,
+        b: Primitive,
+        sizes: [f64; 2],
+        offset: [f64; 3],
+        kind: Blend,
+        smoothing: f64,
+    },
+    TpmsLevel {
+        kind: Tpms,
+        cell: f64,
+    },
     // Same normalized formulas, Z grading and box/cylinder clipping as implicit_fields.rs.
-    GradedTpms { kind: Tpms, cell: f64, band: [f64; 2], size: [f64; 3], cylinder: bool },
+    GradedTpms {
+        kind: Tpms,
+        cell: f64,
+        band: [f64; 2],
+        size: [f64; 3],
+        cylinder: bool,
+    },
     // Unclipped periodic struts; Z controls the radius in model units.
-    GradedLattice { kind: Lattice, cell: f64, radii: [f64; 2], z_range: [f64; 2] },
-    Metaballs { radius: f64, separation: f64, threshold: f64 },
+    GradedLattice {
+        kind: Lattice,
+        cell: f64,
+        radii: [f64; 2],
+        z_range: [f64; 2],
+    },
+    Metaballs {
+        radius: f64,
+        separation: f64,
+        threshold: f64,
+    },
 }
 
-fn norm(v: [f64; 3]) -> f64 { v[0].hypot(v[1]).hypot(v[2]) }
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] { std::array::from_fn(|i| a[i] - b[i]) }
-fn positive(v: f64) -> bool { v.is_finite() && v > 0. }
-fn finite(v: &[f64]) -> bool { v.iter().all(|x| x.is_finite()) }
+fn norm(v: [f64; 3]) -> f64 {
+    v[0].hypot(v[1]).hypot(v[2])
+}
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+fn positive(v: f64) -> bool {
+    v.is_finite() && v > 0.
+}
+fn finite(v: &[f64]) -> bool {
+    v.iter().all(|x| x.is_finite())
+}
 fn gpu_scalar(v: f64) -> bool {
     v.is_finite() && v.abs() <= GPU_MAX_MAGNITUDE && (v == 0. || v.abs() >= GPU_MIN_NONZERO)
 }
@@ -69,7 +132,9 @@ fn primitive(kind: Primitive, p: [f64; 3], s: f64) -> f64 {
 }
 
 fn smooth_min(a: f64, b: f64, k: f64) -> f64 {
-    if k == 0. { return a.min(b); }
+    if k == 0. {
+        return a.min(b);
+    }
     let h = (k - (a - b).abs()).max(0.) / k;
     a.min(b) - (h * h) * (k / 4.)
 }
@@ -95,8 +160,11 @@ fn tpms(kind: Tpms, p: [f64; 3], cell: f64) -> f64 {
         Tpms::SchwarzP => (cx + cy + cz) / 3.,
         Tpms::Diamond => (sx * sy * sz + sx * cy * cz + cx * sy * cz + cx * cy * sz) / 1.5,
         Tpms::Neovius => (3. * (cx + cy + cz) + 4. * cx * cy * cz) / 13.,
-        Tpms::Iwp => (2. * (cx * cy + cy * cz + cz * cx)
-            - ((2. * x).cos() + (2. * y).cos() + (2. * z).cos())) / 3.,
+        Tpms::Iwp => {
+            (2. * (cx * cy + cy * cz + cz * cx)
+                - ((2. * x).cos() + (2. * y).cos() + (2. * z).cos()))
+                / 3.
+        }
     }
 }
 
@@ -120,24 +188,62 @@ impl Field {
     fn validate(self) -> Result<(), Failure> {
         let valid = match self {
             Self::Primitive { center, size, .. } => finite(&center) && positive(size),
-            Self::Plane { normal, offset } => finite(&normal) && positive(norm(normal)) && offset.is_finite(),
-            Self::Blend { sizes, offset, smoothing, .. } =>
-                sizes.into_iter().all(positive) && finite(&offset) && smoothing.is_finite() && smoothing >= 0.,
+            Self::Plane { normal, offset } => {
+                finite(&normal) && positive(norm(normal)) && offset.is_finite()
+            }
+            Self::Blend {
+                sizes,
+                offset,
+                smoothing,
+                ..
+            } => {
+                sizes.into_iter().all(positive)
+                    && finite(&offset)
+                    && smoothing.is_finite()
+                    && smoothing >= 0.
+            }
             Self::TpmsLevel { cell, .. } => positive(cell),
-            Self::GradedTpms { cell, band, size, .. } =>
-                positive(cell) && size.into_iter().all(positive) && finite(&band) && band.iter().all(|&x| x >= 0.),
-            Self::GradedLattice { cell, radii, z_range, .. } =>
-                positive(cell) && radii.into_iter().all(|r| positive(r) && r < cell * 0.5)
-                && finite(&z_range) && positive(z_range[1] - z_range[0]),
-            Self::Metaballs { radius, separation, threshold } =>
-                positive(radius) && separation.is_finite() && separation >= 0. && positive(threshold),
+            Self::GradedTpms {
+                cell, band, size, ..
+            } => {
+                positive(cell)
+                    && size.into_iter().all(positive)
+                    && finite(&band)
+                    && band.iter().all(|&x| x >= 0.)
+            }
+            Self::GradedLattice {
+                cell,
+                radii,
+                z_range,
+                ..
+            } => {
+                positive(cell)
+                    && radii.into_iter().all(|r| positive(r) && r < cell * 0.5)
+                    && finite(&z_range)
+                    && positive(z_range[1] - z_range[0])
+            }
+            Self::Metaballs {
+                radius,
+                separation,
+                threshold,
+            } => {
+                positive(radius)
+                    && separation.is_finite()
+                    && separation >= 0.
+                    && positive(threshold)
+            }
         };
-        if valid { Ok(()) } else { Err(Failure::InvalidInput) }
+        if valid {
+            Ok(())
+        } else {
+            Err(Failure::InvalidInput)
+        }
     }
 
     fn cell(self) -> Option<f64> {
         match self {
-            Self::TpmsLevel { cell, .. } | Self::GradedTpms { cell, .. }
+            Self::TpmsLevel { cell, .. }
+            | Self::GradedTpms { cell, .. }
             | Self::GradedLattice { cell, .. } => Some(cell),
             _ => None,
         }
@@ -152,14 +258,29 @@ impl Field {
                 let n = norm(normal);
                 (0..3).map(|i| p[i] * (normal[i] / n)).sum::<f64>() - offset
             }
-            Self::Blend { a, b, sizes, offset, kind, smoothing } => {
+            Self::Blend {
+                a,
+                b,
+                sizes,
+                offset,
+                kind,
+                smoothing,
+            } => {
                 let da = primitive(a, p, sizes[0]);
                 let db = primitive(b, sub(p, offset), sizes[1]);
-                if !da.is_finite() || !db.is_finite() { return Err(Failure::InvalidOutput); }
+                if !da.is_finite() || !db.is_finite() {
+                    return Err(Failure::InvalidOutput);
+                }
                 combine(kind, da, db, smoothing)
             }
             Self::TpmsLevel { kind, cell } => tpms(kind, p, cell),
-            Self::GradedTpms { kind, cell, band, size, cylinder } => {
+            Self::GradedTpms {
+                kind,
+                cell,
+                band,
+                size,
+                cylinder,
+            } => {
                 let half = size.map(|v| v * 0.5);
                 let t = band[0] + (band[1] - band[0]) * (p[2] / size[2]).clamp(0., 1.);
                 let outside_xy = if cylinder {
@@ -169,14 +290,25 @@ impl Field {
                 };
                 let outside = outside_xy.max((p[2] - half[2]).abs() - half[2]);
                 let level = tpms(kind, p, cell);
-                if !level.is_finite() { return Err(Failure::InvalidOutput); }
+                if !level.is_finite() {
+                    return Err(Failure::InvalidOutput);
+                }
                 (level.abs() - t).max(outside)
             }
-            Self::GradedLattice { kind, cell, radii, z_range } => {
+            Self::GradedLattice {
+                kind,
+                cell,
+                radii,
+                z_range,
+            } => {
                 let t = ((p[2] - z_range[0]) / (z_range[1] - z_range[0])).clamp(0., 1.);
                 strut_distance(kind, p, cell) - (radii[0] + (radii[1] - radii[0]) * t)
             }
-            Self::Metaballs { radius, separation, threshold } => {
+            Self::Metaballs {
+                radius,
+                separation,
+                threshold,
+            } => {
                 let density = |x: f64| {
                     let d = norm(sub(p, [x, 0., 0.])) / radius;
                     1. / (1. + d * d)
@@ -184,13 +316,19 @@ impl Field {
                 threshold - density(-separation * 0.5) - density(separation * 0.5)
             }
         };
-        if v.is_finite() { Ok(v) } else { Err(Failure::InvalidOutput) }
+        if v.is_finite() {
+            Ok(v)
+        } else {
+            Err(Failure::InvalidOutput)
+        }
     }
 
     /// Independently evaluate a single point in model coordinates.
     pub fn evaluate(self, p: [f64; 3]) -> Result<f64, Failure> {
         self.validate()?;
-        if !finite(&p) { return Err(Failure::InvalidInput); }
+        if !finite(&p) {
+            return Err(Failure::InvalidInput);
+        }
         self.value(p)
     }
 
@@ -198,35 +336,89 @@ impl Field {
     // discriminant in padding.x, global grid offset in padding.y.
     fn words(self, count: usize, offset: usize) -> Option<[u32; 16]> {
         let (kind, rows) = match self {
-            Self::Primitive { kind, center: [x, y, z], size } =>
-                (0, [[x, y, z, size], [kind as u32 as f64, 0., 0., 0.], [0.; 4]]),
+            Self::Primitive {
+                kind,
+                center: [x, y, z],
+                size,
+            } => (
+                0,
+                [[x, y, z, size], [kind as u32 as f64, 0., 0., 0.], [0.; 4]],
+            ),
             Self::Plane { normal, offset } => {
                 let n = norm(normal);
-                (1, [[normal[0] / n, normal[1] / n, normal[2] / n, offset], [0.; 4], [0.; 4]])
+                (
+                    1,
+                    [
+                        [normal[0] / n, normal[1] / n, normal[2] / n, offset],
+                        [0.; 4],
+                        [0.; 4],
+                    ],
+                )
             }
-            Self::Blend { a, b, sizes, offset: [x, y, z], kind, smoothing } =>
-                (2, [[sizes[0], sizes[1], smoothing, 0.], [x, y, z, 0.],
-                      [a as u32 as f64, b as u32 as f64, kind as u32 as f64, 0.]]),
-            Self::TpmsLevel { kind, cell } =>
-                (3, [[cell, kind as u32 as f64, 0., 0.], [0.; 4], [0.; 4]]),
-            Self::GradedTpms { kind, cell, band, size: [x, y, z], cylinder } =>
-                (4, [[cell, kind as u32 as f64, band[0], band[1]],
-                     [x, y, z, if cylinder { 1. } else { 0. }], [0.; 4]]),
-            Self::GradedLattice { kind, cell, radii, z_range } =>
-                (5, [[cell, kind as u32 as f64, radii[0], radii[1]],
-                     [z_range[0], z_range[1], 0., 0.], [0.; 4]]),
-            Self::Metaballs { radius, separation, threshold } =>
-                (6, [[radius, separation, threshold, 0.], [0.; 4], [0.; 4]]),
+            Self::Blend {
+                a,
+                b,
+                sizes,
+                offset: [x, y, z],
+                kind,
+                smoothing,
+            } => (
+                2,
+                [
+                    [sizes[0], sizes[1], smoothing, 0.],
+                    [x, y, z, 0.],
+                    [a as u32 as f64, b as u32 as f64, kind as u32 as f64, 0.],
+                ],
+            ),
+            Self::TpmsLevel { kind, cell } => {
+                (3, [[cell, kind as u32 as f64, 0., 0.], [0.; 4], [0.; 4]])
+            }
+            Self::GradedTpms {
+                kind,
+                cell,
+                band,
+                size: [x, y, z],
+                cylinder,
+            } => (
+                4,
+                [
+                    [cell, kind as u32 as f64, band[0], band[1]],
+                    [x, y, z, if cylinder { 1. } else { 0. }],
+                    [0.; 4],
+                ],
+            ),
+            Self::GradedLattice {
+                kind,
+                cell,
+                radii,
+                z_range,
+            } => (
+                5,
+                [
+                    [cell, kind as u32 as f64, radii[0], radii[1]],
+                    [z_range[0], z_range[1], 0., 0.],
+                    [0.; 4],
+                ],
+            ),
+            Self::Metaballs {
+                radius,
+                separation,
+                threshold,
+            } => (6, [[radius, separation, threshold, 0.], [0.; 4], [0.; 4]]),
         };
         let mut words = [0; 16];
         words[..4].copy_from_slice(&[count as u32, 5, kind, offset as u32]);
         for (i, v) in rows.into_iter().flatten().enumerate() {
             let f = v as f32;
-            if !gpu_scalar(v) { return None; }
+            if !gpu_scalar(v) {
+                return None;
+            }
             words[i + 4] = f.to_bits();
         }
-        if let Self::GradedLattice { z_range, .. } = self {
-            if z_range[1] as f32 <= z_range[0] as f32 { return None; }
+        if let Self::GradedLattice { z_range, .. } = self
+            && z_range[1] as f32 <= z_range[0] as f32
+        {
+            return None;
         }
         Some(words)
     }
@@ -264,7 +456,11 @@ impl Grid {
                 return Err(Failure::ResourceLimit);
             }
         }
-        let grid = Self { origin: lo, step, dims };
+        let grid = Self {
+            origin: lo,
+            step,
+            dims,
+        };
         grid.sample_count()?;
         Ok(grid)
     }
@@ -278,22 +474,32 @@ impl Grid {
     }
 
     pub fn sample_count(self) -> Result<usize, Failure> {
-        if !finite(&self.origin) || !self.step.into_iter().all(positive)
-            || self.dims.iter().any(|&n| n == 0) {
+        if !finite(&self.origin)
+            || !self.step.into_iter().all(positive)
+            || self.dims.contains(&0)
+        {
             return Err(Failure::InvalidInput);
         }
-        if self.dims.iter().any(|&n| n > MAX_AXIS) { return Err(Failure::ResourceLimit); }
+        if self.dims.iter().any(|&n| n > MAX_AXIS) {
+            return Err(Failure::ResourceLimit);
+        }
         let mut total = 1usize;
         for i in 0..3 {
-            total = total.checked_mul(self.dims[i]).ok_or(Failure::ResourceLimit)?;
+            total = total
+                .checked_mul(self.dims[i])
+                .ok_or(Failure::ResourceLimit)?;
             let last = self.origin[i] + self.step[i] * (self.dims[i] - 1) as f64;
-            if !last.is_finite() || (self.dims[i] > 1 &&
-                (self.origin[i] + self.step[i] <= self.origin[i]
-                 || self.step[i] <= self.origin[i].abs().max(last.abs()) * f64::EPSILON)) {
+            if !last.is_finite()
+                || (self.dims[i] > 1
+                    && (self.origin[i] + self.step[i] <= self.origin[i]
+                        || self.step[i] <= self.origin[i].abs().max(last.abs()) * f64::EPSILON))
+            {
                 return Err(Failure::InvalidInput);
             }
         }
-        if total > MAX_GRID_SAMPLES { return Err(Failure::ResourceLimit); }
+        if total > MAX_GRID_SAMPLES {
+            return Err(Failure::ResourceLimit);
+        }
         Ok(total)
     }
 
@@ -310,16 +516,24 @@ impl Grid {
         let mut s = [0.; 4];
         for i in 0..3 {
             let end64 = self.origin[i] + self.step[i] * (self.dims[i] - 1) as f64;
-            if !gpu_scalar(self.origin[i]) || !gpu_scalar(self.step[i]) || !gpu_scalar(end64) { return None; }
+            if !gpu_scalar(self.origin[i]) || !gpu_scalar(self.step[i]) || !gpu_scalar(end64) {
+                return None;
+            }
             o[i] = self.origin[i] as f32;
             s[i] = self.step[i] as f32;
             let end = o[i] + s[i] * (self.dims[i] - 1) as f32;
-            if !o[i].is_finite() || !end.is_finite() || !s[i].is_finite() || s[i] <= 0.
-                || (self.dims[i] > 1 && s[i] <= o[i].abs().max(end.abs()) * f32::EPSILON) {
+            if !o[i].is_finite()
+                || !end.is_finite()
+                || !s[i].is_finite()
+                || s[i] <= 0.
+                || (self.dims[i] > 1 && s[i] <= o[i].abs().max(end.abs()) * f32::EPSILON)
+            {
                 return None;
             }
-            if let Some(cell) = field.cell() {
-                if self.origin[i].abs().max(end64.abs()) / cell > 256. { return None; }
+            if let Some(cell) = field.cell()
+                && self.origin[i].abs().max(end64.abs()) / cell > 256.
+            {
+                return None;
             }
         }
         o[3] = self.dims[0] as f32;
@@ -344,8 +558,14 @@ pub struct GridOptions {
 }
 impl Default for GridOptions {
     fn default() -> Self {
-        Self { tile_samples: MAX_COUNT, tolerance: Tolerance { absolute: 2e-4, relative: 1e-5 },
-               validation: Validation::Full }
+        Self {
+            tile_samples: MAX_COUNT,
+            tolerance: Tolerance {
+                absolute: 2e-4,
+                relative: 1e-5,
+            },
+            validation: Validation::Full,
+        }
     }
 }
 #[derive(Debug, Default)]
@@ -370,38 +590,74 @@ pub struct GridReport {
 }
 
 impl GpuEngine {
-    fn dispatch_field_grid(&mut self, field: Field, origin: Packed, step: Packed,
-                           offset: usize, count: usize, cancel: &AtomicBool) -> Result<Vec<Packed>, Failure> {
+    fn dispatch_field_grid(
+        &mut self,
+        field: Field,
+        origin: Packed,
+        step: Packed,
+        offset: usize,
+        count: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Packed>, Failure> {
         check_cancel(cancel)?;
-        if count == 0 || count > self.capacity { return Err(Failure::ResourceLimit); }
-        if self.retired.load(Ordering::Acquire) { return Err(Failure::DeviceError); }
+        if count == 0 || count > self.capacity {
+            return Err(Failure::ResourceLimit);
+        }
+        if self.retired.load(Ordering::Acquire) {
+            return Err(Failure::DeviceError);
+        }
         let words = field.words(count, offset).ok_or(Failure::InvalidInput)?;
         // Only 2 vec4 metadata records + the existing uniform, not N points.
-        self.queue.write_buffer(&self.lhs, 0, bytemuck::cast_slice(&[origin]));
-        self.queue.write_buffer(&self.rhs, 0, bytemuck::cast_slice(&[step]));
+        self.queue
+            .write_buffer(&self.lhs, 0, bytemuck::cast_slice(&[origin]));
+        self.queue
+            .write_buffer(&self.rhs, 0, bytemuck::cast_slice(&[step]));
         self.submit_batch(count, &words, cancel)
     }
 }
 
-fn verify_tile(grid: Grid, field: Field, start: usize, candidate: &[Packed],
-               options: GridOptions, report: &mut GridReport, cancel: &AtomicBool) -> Result<bool, Failure> {
+fn verify_tile(
+    grid: Grid,
+    field: Field,
+    start: usize,
+    candidate: &[Packed],
+    options: GridOptions,
+    report: &mut GridReport,
+    cancel: &AtomicBool,
+) -> Result<bool, Failure> {
     let mut accepted = true;
     for (i, v) in candidate.iter().enumerate() {
-        if i % 256 == 0 { check_cancel(cancel)?; }
+        if i % 256 == 0 {
+            check_cancel(cancel)?;
+        }
         let actual = f64::from(v[0]);
-        if !actual.is_finite() { return Err(Failure::InvalidOutput); }
+        if !actual.is_finite() {
+            return Err(Failure::InvalidOutput);
+        }
         let near = options.tolerance.absolute + options.tolerance.relative * actual.abs();
-        if options.validation == Validation::Preview && i != 0 && i + 1 != candidate.len()
-            && (start + i) % PREVIEW_STRIDE != 0 && near.is_finite() && actual.abs() > near {
+        if options.validation == Validation::Preview
+            && i != 0
+            && i + 1 != candidate.len()
+            && !(start + i).is_multiple_of(PREVIEW_STRIDE)
+            && near.is_finite()
+            && actual.abs() > near
+        {
             continue;
         }
         let expected = field.value(grid.point(start + i))?;
         let error = (actual - expected).abs();
         report.checked_samples += 1;
-        report.max_checked_abs_error = Some(report.max_checked_abs_error.map_or(error, |old| old.max(error)));
+        report.max_checked_abs_error = Some(
+            report
+                .max_checked_abs_error
+                .map_or(error, |old| old.max(error)),
+        );
         let bound = options.tolerance.absolute + options.tolerance.relative * expected.abs();
-        if !bound.is_finite() || error > bound || (actual < 0.) != (expected < 0.)
-            || (actual == 0.) != (expected == 0.) {
+        if !bound.is_finite()
+            || error > bound
+            || (actual < 0.) != (expected < 0.)
+            || (actual == 0.) != (expected == 0.)
+        {
             accepted = false;
         }
     }
@@ -415,18 +671,28 @@ fn verify_tile(grid: Grid, field: Field, start: usize, candidate: &[Packed],
 /// With no engine the original f64 CPU path is used. A failed GPU tile is
 /// recomputed completely on CPU, and remaining tiles stay on CPU.
 pub fn sample_grid(
-    grid: Grid, field: Field, options: GridOptions, mut gpu: Option<&mut GpuEngine>,
-    cancel: &AtomicBool, mut emit: impl FnMut(usize, &[f64]) -> Result<(), Failure>,
+    grid: Grid,
+    field: Field,
+    options: GridOptions,
+    mut gpu: Option<&mut GpuEngine>,
+    cancel: &AtomicBool,
+    mut emit: impl FnMut(usize, &[f64]) -> Result<(), Failure>,
 ) -> Result<GridReport, Failure> {
     check_cancel(cancel)?;
     field.validate()?;
     let total = grid.sample_count()?;
-    if options.tile_samples == 0 || options.tile_samples > MAX_COUNT
-        || !options.tolerance.absolute.is_finite() || options.tolerance.absolute < 0.
-        || !options.tolerance.relative.is_finite() || options.tolerance.relative < 0. {
+    if options.tile_samples == 0
+        || options.tile_samples > MAX_COUNT
+        || !options.tolerance.absolute.is_finite()
+        || options.tolerance.absolute < 0.
+        || !options.tolerance.relative.is_finite()
+        || options.tolerance.relative < 0.
+    {
         return Err(Failure::InvalidInput);
     }
-    let tile = options.tile_samples.min(gpu.as_ref().map_or(MAX_COUNT, |g| g.capacity));
+    let tile = options
+        .tile_samples
+        .min(gpu.as_ref().map_or(MAX_COUNT, |g| g.capacity));
     let mut report = GridReport {
         samples: total,
         logical_host_tile_bound: HOST_FIXED_BYTES + tile.min(total) * HOST_BYTES_PER_SAMPLE,
@@ -440,7 +706,9 @@ pub fn sample_grid(
         gpu = None;
     }
     let mut values = Vec::new();
-    values.try_reserve_exact(tile.min(total)).map_err(|_| Failure::ResourceLimit)?;
+    values
+        .try_reserve_exact(tile.min(total))
+        .map_err(|_| Failure::ResourceLimit)?;
     for start in (0..total).step_by(tile) {
         check_cancel(cancel)?;
         let count = tile.min(total - start);
@@ -460,7 +728,15 @@ pub fn sample_grid(
                         failed = Some(Failure::InvalidOutput);
                     } else {
                         let begin = Instant::now();
-                        let verification = verify_tile(grid, field, start, &candidate, options, &mut report, cancel);
+                        let verification = verify_tile(
+                            grid,
+                            field,
+                            start,
+                            &candidate,
+                            options,
+                            &mut report,
+                            cancel,
+                        );
                         report.validation_wall += begin.elapsed();
                         match verification {
                             Ok(true) => {
@@ -488,12 +764,16 @@ pub fn sample_grid(
         if !accepted {
             let begin = Instant::now();
             for i in 0..count {
-                if i % 256 == 0 { check_cancel(cancel)?; }
+                if i % 256 == 0 {
+                    check_cancel(cancel)?;
+                }
                 values.push(field.value(grid.point(start + i))?);
             }
             report.cpu_wall += begin.elapsed();
             report.cpu_tiles += 1;
-            if requested_gpu { report.fallback_tiles += 1; }
+            if requested_gpu {
+                report.fallback_tiles += 1;
+            }
         }
         check_cancel(cancel)?;
         emit(start, &values)?;
@@ -545,7 +825,13 @@ pub fn sample_closed_grid(
         return Err(Failure::InvalidInput);
     }
     let mut inside = false;
-    let report = sample_grid_bounded(grid, field, options, host_scratch_bytes, gpu, cancel,
+    let report = sample_grid_bounded(
+        grid,
+        field,
+        options,
+        host_scratch_bytes,
+        gpu,
+        cancel,
         |start, values| {
             for (i, &value) in values.iter().enumerate() {
                 if i % 256 == 0 {
@@ -557,7 +843,8 @@ pub fn sample_closed_grid(
                 inside |= value < 0.;
             }
             emit(start, values)
-        })?;
+        },
+    )?;
     if !inside {
         return Err(Failure::InvalidOutput);
     }
@@ -567,15 +854,33 @@ pub fn sample_closed_grid(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn grid() -> Grid { Grid { origin: [-1.1, -0.7, 0.15], step: [0.2, 0.3, 0.25], dims: [9, 7, 3] } }
-    fn sphere() -> Field { Field::Primitive { kind: Primitive::Sphere, center: [0.; 3], size: 1. } }
-    fn collect(g: Grid, f: Field, options: GridOptions, gpu: Option<&mut GpuEngine>) -> (Vec<f64>, GridReport) {
+    fn grid() -> Grid {
+        Grid {
+            origin: [-1.1, -0.7, 0.15],
+            step: [0.2, 0.3, 0.25],
+            dims: [9, 7, 3],
+        }
+    }
+    fn sphere() -> Field {
+        Field::Primitive {
+            kind: Primitive::Sphere,
+            center: [0.; 3],
+            size: 1.,
+        }
+    }
+    fn collect(
+        g: Grid,
+        f: Field,
+        options: GridOptions,
+        gpu: Option<&mut GpuEngine>,
+    ) -> (Vec<f64>, GridReport) {
         let mut out = Vec::new();
         let report = sample_grid(g, f, options, gpu, &AtomicBool::new(false), |start, xs| {
             assert_eq!(start, out.len());
             out.extend_from_slice(xs);
             Ok(())
-        }).unwrap();
+        })
+        .unwrap();
         (out, report)
     }
 
@@ -583,16 +888,39 @@ mod tests {
     fn analytic_fields_and_bcc_geometry() {
         assert_eq!(sphere().evaluate([0.; 3]), Ok(-1.));
         assert_eq!(sphere().evaluate([2., 0., 0.]), Ok(1.));
-        let plane = Field::Plane { normal: [0., 0., 2.], offset: 1. };
+        let plane = Field::Plane {
+            normal: [0., 0., 2.],
+            offset: 1.,
+        };
         assert_eq!(plane.evaluate([100., 0., 3.]), Ok(2.));
-        for (kind, expected) in [(Tpms::Gyroid, 0.), (Tpms::SchwarzP, 1.),
-            (Tpms::Diamond, 0.), (Tpms::Neovius, 1.), (Tpms::Iwp, 1.)] {
-            assert_eq!((Field::TpmsLevel { kind, cell: 2. }).evaluate([0.; 3]), Ok(expected));
+        for (kind, expected) in [
+            (Tpms::Gyroid, 0.),
+            (Tpms::SchwarzP, 1.),
+            (Tpms::Diamond, 0.),
+            (Tpms::Neovius, 1.),
+            (Tpms::Iwp, 1.),
+        ] {
+            assert_eq!(
+                (Field::TpmsLevel { kind, cell: 2. }).evaluate([0.; 3]),
+                Ok(expected)
+            );
         }
-        for kind in [Blend::Union, Blend::Intersection, Blend::Difference, Blend::SmoothUnion,
-                     Blend::SmoothIntersection, Blend::SmoothDifference] {
-            let f = Field::Blend { a: Primitive::Sphere, b: Primitive::Sphere, sizes: [1., 1.],
-                offset: [0.; 3], kind, smoothing: 0.4 };
+        for kind in [
+            Blend::Union,
+            Blend::Intersection,
+            Blend::Difference,
+            Blend::SmoothUnion,
+            Blend::SmoothIntersection,
+            Blend::SmoothDifference,
+        ] {
+            let f = Field::Blend {
+                a: Primitive::Sphere,
+                b: Primitive::Sphere,
+                sizes: [1., 1.],
+                offset: [0.; 3],
+                kind,
+                smoothing: 0.4,
+            };
             let expected = match kind {
                 Blend::Union | Blend::Intersection => -1.,
                 Blend::Difference | Blend::SmoothDifference => 1.,
@@ -611,13 +939,16 @@ mod tests {
                         for sy in [-0.5, 0.5] {
                             for sz in [-0.5, 0.5] {
                                 let d = [sx, sy, sz];
-                                let t = (q[0]*sx + q[1]*sy + q[2]*sz) / 0.75;
+                                let t = (q[0] * sx + q[1] * sy + q[2] * sz) / 0.75;
                                 let t = t.clamp(0., 1.);
-                                expected = expected.min(norm(sub(q, d.map(|v| t*v))));
+                                expected = expected.min(norm(sub(q, d.map(|v| t * v))));
                             }
                         }
                     }
-                    assert!((strut_distance(Lattice::BodyCenteredCubic, p, 1.) - expected).abs() < 1e-12);
+                    assert!(
+                        (strut_distance(Lattice::BodyCenteredCubic, p, 1.) - expected).abs()
+                            < 1e-12
+                    );
                 }
             }
         }
@@ -625,8 +956,24 @@ mod tests {
 
     #[test]
     fn tiles_are_ordered_and_independent_of_boundaries() {
-        let (a, ra) = collect(grid(), sphere(), GridOptions { tile_samples: 1, ..Default::default() }, None);
-        let (b, rb) = collect(grid(), sphere(), GridOptions { tile_samples: 65, ..Default::default() }, None);
+        let (a, ra) = collect(
+            grid(),
+            sphere(),
+            GridOptions {
+                tile_samples: 1,
+                ..Default::default()
+            },
+            None,
+        );
+        let (b, rb) = collect(
+            grid(),
+            sphere(),
+            GridOptions {
+                tile_samples: 65,
+                ..Default::default()
+            },
+            None,
+        );
         assert_eq!(a, b);
         assert_eq!(ra.cpu_tiles, a.len());
         assert_eq!(rb.cpu_tiles, a.len().div_ceil(65));
@@ -650,35 +997,97 @@ mod tests {
         assert_eq!(g.sample_count(), Err(Failure::InvalidInput));
         let cancel = AtomicBool::new(false);
         let mut calls = 0;
-        let result = sample_grid(grid(), sphere(), GridOptions { tile_samples: 7, ..Default::default() },
-            None, &cancel, |_, _| { calls += 1; cancel.store(true, Ordering::Relaxed); Ok(()) });
+        let result = sample_grid(
+            grid(),
+            sphere(),
+            GridOptions {
+                tile_samples: 7,
+                ..Default::default()
+            },
+            None,
+            &cancel,
+            |_, _| {
+                calls += 1;
+                cancel.store(true, Ordering::Relaxed);
+                Ok(())
+            },
+        );
         assert!(matches!(result, Err(Failure::Cancelled)));
         assert_eq!(calls, 1);
-        assert!(matches!(GpuEngine::new(wgpu::Backends::VULKAN, 65, 0), Err(Failure::ResourceLimit)));
+        assert!(matches!(
+            GpuEngine::new(wgpu::Backends::VULKAN, 65, 0),
+            Err(Failure::ResourceLimit)
+        ));
     }
 
     #[test]
     fn validation_detects_wrong_sign_even_within_tolerance_and_nan() {
-        let g = Grid { origin: [1.000001, 0., 0.], step: [1.; 3], dims: [1; 3] };
+        let g = Grid {
+            origin: [1.000001, 0., 0.],
+            step: [1.; 3],
+            dims: [1; 3],
+        };
         let cancel = AtomicBool::new(false);
         let mut report = GridReport::default();
-        assert!(!verify_tile(g, sphere(), 0, &[[-0.000001, 0., 0., 0.]], GridOptions::default(), &mut report, &cancel).unwrap());
+        assert!(
+            !verify_tile(
+                g,
+                sphere(),
+                0,
+                &[[-0.000001, 0., 0., 0.]],
+                GridOptions::default(),
+                &mut report,
+                &cancel
+            )
+            .unwrap()
+        );
         assert_eq!(report.checked_samples, 1);
-        assert!(matches!(verify_tile(g, sphere(), 0, &[[f32::NAN; 4]], GridOptions::default(), &mut report, &cancel), Err(Failure::InvalidOutput)));
+        assert!(matches!(
+            verify_tile(
+                g,
+                sphere(),
+                0,
+                &[[f32::NAN; 4]],
+                GridOptions::default(),
+                &mut report,
+                &cancel
+            ),
+            Err(Failure::InvalidOutput)
+        ));
     }
 
     #[test]
     fn preview_receipt_does_not_claim_full_validation() {
-        let g = Grid { origin: [2., 0., 0.], step: [0.01, 1., 1.], dims: [513, 1, 1] };
-        let candidate: Vec<Packed> = (0..513).map(|i| [sphere().evaluate(g.point(i)).unwrap() as f32, 0., 0., 0.]).collect();
+        let g = Grid {
+            origin: [2., 0., 0.],
+            step: [0.01, 1., 1.],
+            dims: [513, 1, 1],
+        };
+        let candidate: Vec<Packed> = (0..513)
+            .map(|i| [sphere().evaluate(g.point(i)).unwrap() as f32, 0., 0., 0.])
+            .collect();
         let cancel = AtomicBool::new(false);
-        let options = GridOptions { validation: Validation::Preview, ..Default::default() };
+        let options = GridOptions {
+            validation: Validation::Preview,
+            ..Default::default()
+        };
         let mut report = GridReport::default();
         assert!(verify_tile(g, sphere(), 0, &candidate, options, &mut report, &cancel).unwrap());
         assert_eq!(report.checked_samples, 3);
         let mut bad = candidate;
         bad[256][0] += 1.;
-        assert!(!verify_tile(g, sphere(), 0, &bad, options, &mut GridReport::default(), &cancel).unwrap());
+        assert!(
+            !verify_tile(
+                g,
+                sphere(),
+                0,
+                &bad,
+                options,
+                &mut GridReport::default(),
+                &cancel
+            )
+            .unwrap()
+        );
     }
 
     #[test]
@@ -687,96 +1096,238 @@ mod tests {
         assert_eq!(grid.dims, [9; 3]);
         let thin = Grid::from_bounds([0.; 3], [4., 2., 1.], 0.5).unwrap();
         assert_eq!(thin.dims, [9, 5, 3]);
-        assert!(matches!(Grid::from_bounds([0.; 3], [4.; 3], 1e-6),
-            Err(Failure::ResourceLimit)));
+        assert!(matches!(
+            Grid::from_bounds([0.; 3], [4.; 3], 1e-6),
+            Err(Failure::ResourceLimit)
+        ));
         let cancel = AtomicBool::new(false);
         let budget = HOST_FIXED_BYTES + 7 * HOST_BYTES_PER_SAMPLE;
         let mut output = Vec::new();
-        let report = sample_closed_grid(grid, sphere(), GridOptions::default(), budget,
-            None, &cancel, |start, values| {
+        let report = sample_closed_grid(
+            grid,
+            sphere(),
+            GridOptions::default(),
+            budget,
+            None,
+            &cancel,
+            |start, values| {
                 assert_eq!(start, output.len());
                 assert!(values.len() <= 7);
                 output.extend_from_slice(values);
                 Ok(())
-            }).unwrap();
+            },
+        )
+        .unwrap();
         assert_eq!(output.len(), 729);
         assert_eq!(output[364], -1.);
         assert_eq!(report.cpu_tiles, 729_usize.div_ceil(7));
         assert!(report.logical_host_tile_bound <= budget);
         let clipped = Grid::from_bounds([-0.5; 3], [0.5; 3], 0.25).unwrap();
-        let empty = Field::Primitive { kind: Primitive::Sphere, center: [10.; 3], size: 1. };
+        let empty = Field::Primitive {
+            kind: Primitive::Sphere,
+            center: [10.; 3],
+            size: 1.,
+        };
         for (g, field) in [(clipped, sphere()), (grid, empty)] {
-            assert!(matches!(sample_closed_grid(g, field, GridOptions::default(),
-                budget, None, &cancel, |_, _| Ok(())), Err(Failure::InvalidOutput)));
+            assert!(matches!(
+                sample_closed_grid(
+                    g,
+                    field,
+                    GridOptions::default(),
+                    budget,
+                    None,
+                    &cancel,
+                    |_, _| Ok(())
+                ),
+                Err(Failure::InvalidOutput)
+            ));
         }
-        assert!(matches!(sample_grid_bounded(grid, sphere(), GridOptions::default(),
-            HOST_FIXED_BYTES, None, &cancel, |_, _| Ok(())), Err(Failure::ResourceLimit)));
-        assert!(matches!(sample_closed_grid(grid, sphere(), GridOptions {
-            validation: Validation::Preview, ..Default::default()
-        }, budget, None, &cancel, |_, _| Ok(())), Err(Failure::InvalidInput)));
+        assert!(matches!(
+            sample_grid_bounded(
+                grid,
+                sphere(),
+                GridOptions::default(),
+                HOST_FIXED_BYTES,
+                None,
+                &cancel,
+                |_, _| Ok(())
+            ),
+            Err(Failure::ResourceLimit)
+        ));
+        assert!(matches!(
+            sample_closed_grid(
+                grid,
+                sphere(),
+                GridOptions {
+                    validation: Validation::Preview,
+                    ..Default::default()
+                },
+                budget,
+                None,
+                &cancel,
+                |_, _| Ok(())
+            ),
+            Err(Failure::InvalidInput)
+        ));
     }
 
     #[test]
     fn zero_boundary_is_not_interchangeable_with_positive_and_periodic_phase_is_finite() {
-        let g = Grid { origin: [1., 0., 0.], step: [1.; 3], dims: [1; 3] };
-        assert!(!verify_tile(g, sphere(), 0, &[[1e-8, 0., 0., 0.]],
-            GridOptions::default(), &mut GridReport::default(),
-            &AtomicBool::new(false)).unwrap());
+        let g = Grid {
+            origin: [1., 0., 0.],
+            step: [1.; 3],
+            dims: [1; 3],
+        };
+        assert!(
+            !verify_tile(
+                g,
+                sphere(),
+                0,
+                &[[1e-8, 0., 0., 0.]],
+                GridOptions::default(),
+                &mut GridReport::default(),
+                &AtomicBool::new(false)
+            )
+            .unwrap()
+        );
         // TAU / cell would overflow although the point is an exact quarter period.
-        let field = Field::TpmsLevel { kind: Tpms::Gyroid, cell: 1e-310 };
+        let field = Field::TpmsLevel {
+            kind: Tpms::Gyroid,
+            cell: 1e-310,
+        };
         let actual = field.evaluate([2.5e-311, 0., 0.]).unwrap();
         assert!((actual - 2. / 3.).abs() < 1e-12);
     }
 
     #[test]
     fn rejects_invalid_parameters_and_gpu_range_without_changing_cpu_values() {
-        let f = Field::Primitive { kind: Primitive::Sphere, center: [0.; 3], size: 1e-100 };
+        let f = Field::Primitive {
+            kind: Primitive::Sphere,
+            center: [0.; 3],
+            size: 1e-100,
+        };
         assert_eq!(f.evaluate([0.; 3]), Ok(-1e-100));
         assert!(f.words(1, 0).is_none());
-        assert_eq!((Field::TpmsLevel { kind: Tpms::Gyroid, cell: 0. }).evaluate([0.; 3]), Err(Failure::InvalidInput));
-        assert_eq!((Field::Plane { normal: [0.; 3], offset: 0. }).evaluate([0.; 3]), Err(Failure::InvalidInput));
-        let field = Field::TpmsLevel { kind: Tpms::Gyroid, cell: 0.001 };
+        assert_eq!(
+            (Field::TpmsLevel {
+                kind: Tpms::Gyroid,
+                cell: 0.
+            })
+            .evaluate([0.; 3]),
+            Err(Failure::InvalidInput)
+        );
+        assert_eq!(
+            (Field::Plane {
+                normal: [0.; 3],
+                offset: 0.
+            })
+            .evaluate([0.; 3]),
+            Err(Failure::InvalidInput)
+        );
+        let field = Field::TpmsLevel {
+            kind: Tpms::Gyroid,
+            cell: 0.001,
+        };
         assert!(grid().metadata(field).is_none());
     }
 
     #[test]
     #[ignore = "requires a physical Vulkan or DX12 adapter; run explicitly"]
     fn physical_gpu_fields_and_tile_boundary() {
-        let mut gpu = GpuEngine::new(wgpu::Backends::VULKAN | wgpu::Backends::DX12, 65, 64*65+64).unwrap();
+        let mut gpu = GpuEngine::new(
+            wgpu::Backends::VULKAN | wgpu::Backends::DX12,
+            65,
+            64 * 65 + 64,
+        )
+        .unwrap();
         let g = grid();
         let fields = [
             sphere(),
-            Field::Plane { normal: [1., 0., 0.], offset: 0.07 },
-            Field::Blend { a: Primitive::Box, b: Primitive::Torus, sizes: [0.8, 0.7],
-                offset: [0.2, 0.13, 0.1], kind: Blend::SmoothUnion, smoothing: 0.25 },
-            Field::TpmsLevel { kind: Tpms::Gyroid, cell: 2.3 },
-            Field::TpmsLevel { kind: Tpms::SchwarzP, cell: 2.3 },
-            Field::TpmsLevel { kind: Tpms::Diamond, cell: 2.3 },
-            Field::TpmsLevel { kind: Tpms::Neovius, cell: 2.3 },
-            Field::TpmsLevel { kind: Tpms::Iwp, cell: 2.3 },
-            Field::GradedTpms { kind: Tpms::Gyroid, cell: 2.3, band: [0.15, 0.37],
-                size: [3.7, 3.1, 2.9], cylinder: true },
-            Field::GradedLattice { kind: Lattice::BodyCenteredCubic, cell: 2.3,
-                radii: [0.11, 0.32], z_range: [-1., 2.] },
-            Field::Metaballs { radius: 1.2, separation: 1.7, threshold: 0.83 },
+            Field::Plane {
+                normal: [1., 0., 0.],
+                offset: 0.07,
+            },
+            Field::Blend {
+                a: Primitive::Box,
+                b: Primitive::Torus,
+                sizes: [0.8, 0.7],
+                offset: [0.2, 0.13, 0.1],
+                kind: Blend::SmoothUnion,
+                smoothing: 0.25,
+            },
+            Field::TpmsLevel {
+                kind: Tpms::Gyroid,
+                cell: 2.3,
+            },
+            Field::TpmsLevel {
+                kind: Tpms::SchwarzP,
+                cell: 2.3,
+            },
+            Field::TpmsLevel {
+                kind: Tpms::Diamond,
+                cell: 2.3,
+            },
+            Field::TpmsLevel {
+                kind: Tpms::Neovius,
+                cell: 2.3,
+            },
+            Field::TpmsLevel {
+                kind: Tpms::Iwp,
+                cell: 2.3,
+            },
+            Field::GradedTpms {
+                kind: Tpms::Gyroid,
+                cell: 2.3,
+                band: [0.15, 0.37],
+                size: [3.7, 3.1, 2.9],
+                cylinder: true,
+            },
+            Field::GradedLattice {
+                kind: Lattice::BodyCenteredCubic,
+                cell: 2.3,
+                radii: [0.11, 0.32],
+                z_range: [-1., 2.],
+            },
+            Field::Metaballs {
+                radius: 1.2,
+                separation: 1.7,
+                threshold: 0.83,
+            },
         ];
-        let options = GridOptions { tile_samples: 101, ..Default::default() };
+        let options = GridOptions {
+            tile_samples: 101,
+            ..Default::default()
+        };
         for f in fields {
             let (cpu, _) = collect(g, f, options, None);
             let (actual, report) = collect(g, f, options, Some(&mut gpu));
             assert_eq!(report.fallback_tiles, 0, "{f:?}: {report:?}");
             assert_eq!(report.verified_tiles, actual.len().div_ceil(65));
             assert_eq!(report.checked_samples, actual.len());
-            assert_eq!(report.completed_upload_bytes, 96 * report.verified_tiles as u64);
+            assert_eq!(
+                report.completed_upload_bytes,
+                96 * report.verified_tiles as u64
+            );
             for (a, b) in actual.iter().zip(cpu) {
-                assert!((a-b).abs() <= options.tolerance.absolute + options.tolerance.relative*b.abs());
+                assert!(
+                    (a - b).abs()
+                        <= options.tolerance.absolute + options.tolerance.relative * b.abs()
+                );
                 assert_eq!(*a < 0., b < 0.);
             }
         }
-        let collapsed = Grid { origin: [1e12, 0., 0.], step: [1.; 3], dims: [3,1,1] };
-        let f = Field::Primitive { kind: Primitive::Sphere, center: [1e12,0.,0.], size: 1.5 };
+        let collapsed = Grid {
+            origin: [1e12, 0., 0.],
+            step: [1.; 3],
+            dims: [3, 1, 1],
+        };
+        let f = Field::Primitive {
+            kind: Primitive::Sphere,
+            center: [1e12, 0., 0.],
+            size: 1.5,
+        };
         let (actual, report) = collect(collapsed, f, options, Some(&mut gpu));
-        assert_eq!(actual, vec![-1.5,-0.5,0.5]);
+        assert_eq!(actual, vec![-1.5, -0.5, 0.5]);
         assert_eq!(report.fallback_tiles, 1);
     }
 }
