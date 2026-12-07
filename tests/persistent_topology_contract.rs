@@ -108,6 +108,11 @@ fn dimension_edit_preserves_all_box_roles_and_stable_names() -> Result<()> {
     }
     assert_eq!(targets.len(), 26);
     assert!(edited.capture(START, expected_face).is_err());
+    assert!(edited.resolve_for_edit(START, face_name).is_err());
+    assert_eq!(
+        edited.resolve_for_edit(edited.snapshot(), face_name)?,
+        expected_face
+    );
     assert!(
         tracked
             .regenerate_box(1, certified_box(Vec3::new(55.0, 45.0, 35.0), 71)?)
@@ -301,7 +306,7 @@ fn native_save_reload_keeps_names_and_rejects_corrupt_order_or_revision() -> Res
     corrupt["records"][0]["name"]["birth"]["revision"] = serde_json::json!(99);
     assert!(TrackedBody::load(&encode(&corrupt)?).is_err());
     let mut corrupt = decode()?;
-    corrupt["version"] = serde_json::json!(2);
+    corrupt["version"] = serde_json::json!(1);
     assert!(TrackedBody::load(&encode(&corrupt)?).is_err());
     Ok(())
 }

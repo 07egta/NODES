@@ -18,7 +18,7 @@ pub const MAX_REFERENCES: usize = 100_000;
 const MAX_LINKS: usize = 500_000;
 const MAX_NATIVE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SAVE_BYTES: usize = 128 * 1024 * 1024;
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 fn invalid(message: &str) -> KernelError {
     KernelError::Invalid(format!("persistent topology: {message}"))
@@ -77,12 +77,15 @@ pub struct Reference {
     pub entity: Entity,
 }
 
-/// Only Resolved authorizes an operation. An ambiguity remains ambiguous even
-/// if a later edit reduces its candidate set to one; capture a new name after
-/// explicit user choice. Unverified never falls back to a positional match.
+/// Only Resolved authorizes an operation. A split or merge requires a new
+/// explicit pick, even if a later edit leaves just one candidate. Unverified
+/// never falls back to a positional match.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Resolution {
     Resolved(Entity),
+    /// A unique successor exists, but the selected region was merged with
+    /// another predecessor. Do not treat the larger region as the old pick.
+    Merged(Entity),
     Ambiguous(Vec<Entity>),
     Deleted,
     Unverified,
@@ -92,6 +95,7 @@ impl Resolution {
     pub fn require_unique(&self) -> Result<Entity> {
         match self {
             Self::Resolved(entity) => Ok(*entity),
+            Self::Merged(_) => Err(invalid("merged reference; select the successor explicitly")),
             Self::Ambiguous(_) => Err(invalid("ambiguous reference; select a successor explicitly")),
             Self::Deleted => Err(invalid("reference was deleted")),
             Self::Unverified => Err(invalid("no verified reference lineage")),
@@ -187,6 +191,7 @@ fn native_topology(body: &Body) -> Result<NativeTopology> {
 #[derive(Default)]
 struct Successors {
     links: BTreeMap<Entity, Vec<Entity>>,
+    merged: BTreeSet<Entity>,
     faces_known: bool,
     edges_known: bool,
     count: usize,
@@ -214,6 +219,7 @@ impl Successors {
             return Resolution::Resolved(Entity::Object);
         }
         match self.links.get(&from).map(Vec::as_slice) {
+            Some([one]) if self.merged.contains(one) => Resolution::Merged(*one),
             Some([one]) => Resolution::Resolved(*one),
             Some(many) if !many.is_empty() => Resolution::Ambiguous(many.to_vec()),
             _ if matches!(from, Entity::Face(_)) && self.faces_known => Resolution::Deleted,
@@ -225,13 +231,17 @@ impl Successors {
     fn carry(&self, previous: &Resolution) -> Resolution {
         match previous {
             Resolution::Resolved(entity) => self.resolve(*entity),
+            Resolution::Merged(entity) => match self.resolve(*entity) {
+                Resolution::Resolved(to) => Resolution::Merged(to),
+                other => other,
+            },
             Resolution::Deleted => Resolution::Deleted,
             Resolution::Unverified => Resolution::Unverified,
             Resolution::Ambiguous(entities) => {
                 let mut candidates = BTreeSet::new();
                 for entity in entities {
                     match self.resolve(*entity) {
-                        Resolution::Resolved(to) => {
+                        Resolution::Resolved(to) | Resolution::Merged(to) => {
                             candidates.insert(to);
                         }
                         Resolution::Ambiguous(to) => candidates.extend(to),
@@ -252,7 +262,7 @@ impl Successors {
 
 /// Map only same-kind predecessors of the primary operand. A generated blend
 /// face is not its originating edge; a generated intersection edge is not
-/// either of its originating faces. Merge aliases may resolve to one target.
+/// either of its originating faces. Merged regions require explicit selection.
 fn history_links(history: &History) -> Result<Successors> {
     let mut out = Successors {
         faces_known: history.faces.iter().all(|f| f.change == Change::Generated || !f.origins.is_empty()),
@@ -261,6 +271,9 @@ fn history_links(history: &History) -> Result<Successors> {
     };
     let mut inspected = 0usize;
     for (index, face) in history.faces.iter().enumerate() {
+        if face.change == Change::Merged {
+            out.merged.insert(Entity::Face(index));
+        }
         for origin in &face.origins {
             inspected += 1;
             if inspected > MAX_LINKS {
@@ -274,13 +287,20 @@ fn history_links(history: &History) -> Result<Successors> {
         }
     }
     for (index, edge) in history.edges.iter().enumerate() {
+        let mut predecessor = None;
         for origin in &edge.origins {
             inspected += 1;
             if inspected > MAX_LINKS {
                 return Err(budget("history origin count"));
             }
-            if let EdgeOrigin::Edge { operand: 0, edge } = *origin {
-                out.add(Entity::Edge(edge), Entity::Edge(index))?;
+            if let EdgeOrigin::Edge { operand, edge } = *origin {
+                if predecessor.is_some_and(|first| first != (operand, edge)) {
+                    out.merged.insert(Entity::Edge(index));
+                }
+                predecessor = Some((operand, edge));
+                if operand == 0 {
+                    out.add(Entity::Edge(edge), Entity::Edge(index))?;
+                }
             }
         }
     }
@@ -412,8 +432,8 @@ impl TrackedBody {
         &self.body
     }
 
-    /// Pick in the exact displayed revision. Existing names survive merges;
-    /// the canonical name for a new pick is the oldest available alias.
+    /// Pick in the exact displayed revision. Only resolved names are reused.
+    /// A merged or ambiguous name stays non-actionable after a fresh pick.
     pub fn capture(&mut self, displayed: SnapshotId, entity: Entity) -> Result<Reference> {
         if displayed != self.snapshot || !self.layout.contains(entity) {
             return Err(invalid("stale or invalid selection"));
@@ -445,6 +465,15 @@ impl TrackedBody {
 
     pub fn resolve(&self, name: Reference) -> Resolution {
         self.records.get(&name).cloned().unwrap_or(Resolution::Unverified)
+    }
+
+    /// Command-side lookup for the exact revision the caller will edit.
+    /// Reject stale views, split/merged regions, deletions and missing lineage.
+    pub fn resolve_for_edit(&self, displayed: SnapshotId, name: Reference) -> Result<Entity> {
+        if displayed != self.snapshot {
+            return Err(invalid("stale reference revision"));
+        }
+        self.resolve(name).require_unique()
     }
 
     fn next_snapshot(&self, revision: u64) -> Result<SnapshotId> {
@@ -500,10 +529,14 @@ impl TrackedBody {
             return self.carried(snapshot, body, new.layout, &links);
         }
 
-        let mut links = if let Some(history) = body.history() {
-            let mut operands = Vec::with_capacity(other_operands.len() + 1);
-            operands.push(&self.body);
-            operands.extend_from_slice(other_operands);
+        let mut operands = Vec::with_capacity(other_operands.len() + 1);
+        operands.push(&self.body);
+        operands.extend_from_slice(other_operands);
+        // A result that simply returns an operand may carry that operand's
+        // older history. It describes a different operation even if counts fit.
+        let fresh_history =
+            body.history().filter(|h| !operands.iter().filter_map(|b| b.history()).any(|old| std::ptr::eq(old, *h)));
+        let mut links = if let Some(history) = fresh_history {
             history.check(&body, &operands)?;
             history_links(history)?
         } else {
@@ -616,6 +649,7 @@ impl TrackedBody {
                 Resolution::Resolved(entity) if valid(*entity) => {
                     canonical.entry(*entity).or_insert(name);
                 }
+                Resolution::Merged(entity) if valid(*entity) => {}
                 Resolution::Ambiguous(entities)
                     if !entities.is_empty() && entities.windows(2).all(|pair| pair[0] < pair[1]) && entities.iter().copied().all(valid) =>
                 {
