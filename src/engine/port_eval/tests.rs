@@ -228,7 +228,9 @@ fn warm_cache_reuses_keys_and_detects_order_changes() {
         .map(|(&endpoint, entry)| (endpoint, Arc::clone(&entry.key)))
         .collect();
 
-    let warm = eval.evaluate(&plan, &roots[..1], &kernel, &|| false).unwrap();
+    let warm = eval
+        .evaluate(&plan, &roots[..1], &kernel, &|| false)
+        .unwrap();
     assert_eq!(warm.cache_hits, 2);
     assert_eq!(eval.cached_ports(), keys.len());
     for (endpoint, entry) in &eval.cache {
