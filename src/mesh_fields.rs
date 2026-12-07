@@ -89,7 +89,11 @@ pub(crate) fn run(
     let Some(Value::Point(seed)) = a.get(1) else {
         return Err("起点の点を接続してください。".into());
     };
-    check_mesh(mesh)?;
+    check_mesh(
+        mesh,
+        !matches!(kind, NodeKind::MeshGeodesicContours),
+        cancel,
+    )?;
     let graph = Graph::new(mesh)?;
     let start = graph.nearest(mesh, *seed)?;
     match kind {
@@ -135,16 +139,31 @@ pub(crate) fn run(
     }
 }
 
-fn check_mesh(mesh: &Mesh) -> Result<(), String> {
+fn check_mesh(
+    mesh: &Mesh,
+    require_orientation: bool,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), String> {
     if mesh.vertices.is_empty() || mesh.triangles.is_empty() {
         return Err("メッシュが空です。".into());
     }
     if mesh.vertices.len() > MAX_VERTICES {
         return Err("頂点が多すぎます（上限 10 万）。メッシュを粗くしてください。".into());
     }
-    let n = mesh.vertices.len() as u32;
-    if mesh.triangles.iter().any(|t| t.iter().any(|v| *v >= n)) {
-        return Err("メッシュの頂点番号が範囲外です。".into());
+    // Reuse the existing size, coordinate, index and topology checks before
+    // allocating the field graph. Distinct coincident indices and unused
+    // vertices are intentionally preserved; no implicit welding or repair.
+    let report = crate::mesh_fabrication::audit(mesh, cancel)?;
+    if report.degenerate_faces != 0 || report.duplicate_faces != 0 {
+        return Err("重複面または退化面があります。先にメッシュを修復してください。".into());
+    }
+    if report.non_manifold_edges != 0 || report.non_manifold_vertices != 0 {
+        return Err("非多様体のメッシュです。先にメッシュを修復してください。".into());
+    }
+    // Contours depend only on edge lengths; normal displacement also needs
+    // consistent local winding. A globally reversed surface remains valid.
+    if require_orientation && report.orientation_conflicts != 0 {
+        return Err("面の向きが一致していません。先に法線を統一してください。".into());
     }
     Ok(())
 }
