@@ -194,7 +194,9 @@ fn checksum_rejects_valid_json_corruption_and_keeps_fallback() {
     let fallback = path.with_file_name("previous.morph");
     let checksum = path.with_extension("morph.checksum");
     let metadata = fs::read(&checksum).unwrap();
-    let text = fs::read_to_string(&path).unwrap().replace("Second", "Seccnd");
+    let text = fs::read_to_string(&path)
+        .unwrap()
+        .replace("Second", "Seccnd");
     fs::write(&path, &text).unwrap();
     assert_eq!(persistence::load(&path).unwrap().name, "Seccnd");
     assert!(persistence::load_recovery(&path).is_err());
@@ -256,7 +258,11 @@ fn repeated_checkpoints_keep_two_generations_and_show_diff() {
     assert!(summary.contains("変更 1"));
     assert!(summary.contains("元作品との比較ではありません"));
     slot.clear().unwrap();
-    assert!(persistence::list_recovery_paths(&legacy).unwrap().is_empty());
+    assert!(
+        persistence::list_recovery_paths(&legacy)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -271,7 +277,9 @@ fn damaged_previous_generation_is_not_overwritten_by_next_checkpoint() {
     slot.save(&second).unwrap();
     let current = slot.path().to_path_buf();
     let fallback = current.with_file_name("previous.morph");
-    let altered = fs::read_to_string(&fallback).unwrap().replace("First", "F1rst");
+    let altered = fs::read_to_string(&fallback)
+        .unwrap()
+        .replace("First", "F1rst");
     fs::write(&fallback, &altered).unwrap();
     assert!(persistence::load_recovery(&fallback).is_err());
     let current_bytes = fs::read(&current).unwrap();
@@ -279,4 +287,76 @@ fn damaged_previous_generation_is_not_overwritten_by_next_checkpoint() {
     assert_eq!(persistence::load_recovery(slot.path()).unwrap(), third);
     assert_eq!(fs::read(&current).unwrap(), current_bytes);
     assert_eq!(fs::read_to_string(&fallback).unwrap(), altered);
+}
+
+#[test]
+fn unchanged_snapshot_does_not_conceal_damaged_fallback() {
+    let root = Scratch::new();
+    let legacy = root.0.join("recovery.morph");
+    let mut slot = RecoverySlot::new(&legacy).unwrap();
+    let first = project("First", 3.);
+    let second = project("Second", 5.);
+    slot.save(&first).unwrap();
+    slot.save(&second).unwrap();
+    let current = slot.path().to_path_buf();
+    let fallback = current.with_file_name("previous.morph");
+    let metadata = fallback.with_extension("morph.checksum");
+    let current_bytes = fs::read(&current).unwrap();
+    let metadata_bytes = fs::read(&metadata).unwrap();
+    fs::write(&fallback, b"broken backup").unwrap();
+
+    assert!(slot.save_or_rotate(&legacy, &second).unwrap());
+    assert_ne!(slot.path(), current.as_path());
+    assert_eq!(persistence::load_recovery(slot.path()).unwrap(), second);
+    assert_eq!(fs::read(&current).unwrap(), current_bytes);
+    assert_eq!(fs::read(&fallback).unwrap(), b"broken backup");
+    assert_eq!(fs::read(&metadata).unwrap(), metadata_bytes);
+}
+
+#[test]
+fn independent_sessions_save_rotate_and_clear_without_clobbering() {
+    let root = Scratch::new();
+    let legacy = root.0.join("recovery.morph");
+    let original = root.0.join("original.morph");
+    persistence::save(&original, &project("Original", 1.)).unwrap();
+    let original_bytes = fs::read(&original).unwrap();
+    let mut first = RecoverySlot::new(&legacy).unwrap();
+    let second = RecoverySlot::new(&legacy).unwrap();
+    assert_ne!(first.path(), second.path());
+    first.save(&project("A1", 2.)).unwrap();
+    second.save(&project("B1", 3.)).unwrap();
+    first.save(&project("A2", 4.)).unwrap();
+    second.save(&project("B2", 5.)).unwrap();
+
+    let second_path = second.path().to_path_buf();
+    let second_previous = second_path.with_file_name("previous.morph");
+    let second_files = [
+        second_path.clone(),
+        second_previous.clone(),
+        second_path.with_extension("morph.checksum"),
+        second_previous.with_extension("morph.checksum"),
+    ];
+    let before = second_files.each_ref().map(|path| fs::read(path).unwrap());
+    let damaged = first.path().to_path_buf();
+    fs::write(&damaged, b"interrupted payload").unwrap();
+    assert!(
+        first
+            .save_or_rotate(&legacy, &project("A3", 6.))
+            .unwrap()
+    );
+    first.clear().unwrap();
+
+    for (path, bytes) in second_files.iter().zip(before) {
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+    assert_eq!(
+        persistence::load_recovery(&second_path).unwrap(),
+        project("B2", 5.)
+    );
+    assert_eq!(
+        persistence::load_recovery(&second_previous).unwrap(),
+        project("B1", 3.)
+    );
+    assert_eq!(fs::read(&damaged).unwrap(), b"interrupted payload");
+    assert_eq!(fs::read(&original).unwrap(), original_bytes);
 }

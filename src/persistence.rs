@@ -525,6 +525,12 @@ impl RecoverySlot {
                 && previous.pan.map(f32::to_bits) == project.pan.map(f32::to_bits)
                 && previous.zoom.to_bits() == project.zoom.to_bits()
             {
+                // An unchanged latest snapshot must not conceal a damaged fallback.
+                // Rotate to a fresh slot without modifying either damaged generation.
+                let fallback = self.path.with_file_name("previous.morph");
+                if damaged_recovery_checkpoint(&fallback) {
+                    return Err("前の復旧ファイルが破損しています。候補を保持しました。".into());
+                }
                 return Ok(());
             }
             Some(bytes)
@@ -791,7 +797,10 @@ pub fn recovery_comparison_label(path: &Path) -> Result<String, String> {
     {
         return Ok(format!("{summary} · 比較対象なし"));
     }
-    let sibling = if path.file_name().is_some_and(|name| name == "previous.morph") {
+    let sibling = if path
+        .file_name()
+        .is_some_and(|name| name == "previous.morph")
+    {
         parent.join("recovery.morph")
     } else {
         parent.join("previous.morph")
@@ -1433,7 +1442,6 @@ mod atomic_save_regression {
         assert_eq!(list_recovery_paths(&snapshot).unwrap(), vec![snapshot]);
         fs::remove_dir_all(directory).unwrap();
     }
-
 
     #[test]
     fn recovery_checksum_matches_independent_reference_vector() {
