@@ -40,16 +40,18 @@ Refs #272 and #405 (partial; do not close either).
 Rust regression tests in `tests/planar_point_containment_dec07.rs`: legacy
 mode, vertical/oblique planes, direction reversal, self-crossing, double
 winding/retracing, translated narrow slot, absolute tolerance, active native
-geometry vs preview, bounded seam gap and invalid/cancelled inputs.
+geometry vs preview, bounded seam gap, invalid/cancelled inputs and a saved-graph
+round trip with absent legacy parameters.
 
 Local runtime: GitHub clone failed DNS; cargo/rustc unavailable in PATH.
 No Rust compilation, fmt, clippy or tests have been run locally.
-Keep draft until hosted Check succeeds on the exact head and inspect saved-graph
-integration with appended default input ports. Do not claim Rhino equivalence.
+Keep draft until hosted Check succeeds on the exact head and run the saved-graph
+regression with appended default input ports. Do not claim Rhino equivalence.
 
 ## Remaining region tasks
 
 PR #930 currently exposes Union/Difference/Intersection, but no XOR variant.
-Coordinate native Clipper64 XOR plus regression tests there; also certify
+The XOR implementation and test proposal is recorded in the #930 discussion
+(comment 7482272869). Coordinate native Clipper64 XOR plus regression tests there; also certify
 curved boundaries, near-contact output topology and tolerance error budgets.
 No changes to #930 or the 3D solid, intersection, hatch or offset kernels here.
