@@ -83,7 +83,7 @@ fn incidence(shell: &Shell) -> Vec<[usize; 2]> {
     let mut uses = vec![[0, 0]; shell.edges.len()];
     for edge in shell.faces.iter().flat_map(|f| f.loops.iter().flatten()) {
         // The checked portable adapter already applies face orientation to the wire.
-        uses[edge.edge as usize][usize::from(edge.forward)] += 1;
+        uses[edge.edge as usize][edge.forward as usize] += 1;
     }
     uses
 }
@@ -197,11 +197,7 @@ fn face_delta(
 /// Preview a conservative repair without mutating the source. Never increase tolerance
 /// automatically, close a missing face, or fall back to a mesh. A successful open result
 /// is a partial repair, not a valid solid. Reports can be used without adopting the result.
-pub fn preview_brep_heal(
-    b: &BrepValue,
-    tolerance: f64,
-    stop: Stop,
-) -> R<(BrepValue, HealReport)> {
+pub fn preview_brep_heal(b: &BrepValue, tolerance: f64, stop: Stop) -> R<(BrepValue, HealReport)> {
     stopped(stop)?;
     if b.body().is_mesh() {
         return Err("メッシュではなく厳密 B-rep を接続してください。".into());
@@ -241,10 +237,19 @@ pub fn preview_brep_heal(
         return Err(reject("閉殻の異常、非多様体、未使用辺または直線端点不整合の自動修復は未対応です。"));
     }
 
-    let body = kernel("開いた稜線の溶接", stop, || sk::stitch(&[b.body()], tolerance))
-        .map_err(|e| reject(&e))?;
-    let candidate = brep(body, stop).map_err(|e| reject(&e))?;
-    let repaired = snapshot(&candidate, stop).map_err(|e| reject(&e))?;
+    let explain = |error: String| {
+        if error == super::kb::STOPPED {
+            error
+        } else {
+            reject(&error)
+        }
+    };
+    let body = kernel("開いた稜線の溶接", stop, || {
+        sk::stitch(&[b.body()], tolerance)
+    })
+    .map_err(explain)?;
+    let candidate = brep(body, stop).map_err(explain)?;
+    let repaired = snapshot(&candidate, stop).map_err(explain)?;
     let after = state(&repaired, &candidate, tolerance);
     let reject_candidate = |reason: &str| {
         reject(&format!("{reason} 候補: {}。", after.summary()))
@@ -297,6 +302,16 @@ pub fn preview_brep_heal(
     }
     if seen.iter().any(|&v| !v) || changed_faces.is_empty() {
         return Err(reject_candidate("変更箇所を特定できません。"));
+    }
+    if after.native_closed {
+        let issues = kernel("修復後の閉殻検証", stop, || Ok(candidate.body().validity()))
+            .map_err(explain)?;
+        if !issues.is_empty() {
+            return Err(reject_candidate(&format!(
+                "閉殻の既存カーネル検証で異常: {}",
+                issues.join("; ")
+            )));
+        }
     }
     changed_faces.sort_unstable();
     stopped(stop)?;
@@ -364,7 +379,8 @@ mod tests {
             face_delta(&a, &a.faces[0], &uses, b, &b.faces[0], &incidence(b), 0.001)
         };
         let mut b = a.clone();
-        b.faces[0].loops.push(b.faces[0].loops[0].clone());
+        let loop_copy = b.faces[0].loops[0].clone();
+        b.faces[0].loops.push(loop_copy);
         assert!(compare(&b).is_err());
         let mut b = a.clone();
         b.faces[0].surface = Surface::Plane {
