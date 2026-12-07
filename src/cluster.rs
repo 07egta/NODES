@@ -8,6 +8,8 @@
 //!   definition and 4096 inner node evaluations per cluster node.
 //! * `.morphpart` files hold one definition plus the definitions it needs (JSON, validated,
 //!   1 MiB cap). Ids are renumbered on import so parts can move between works.
+pub mod boundary;
+
 use crate::engine;
 use crate::model::*;
 use crate::script::MAX_SCRIPT_BYTES;
@@ -373,6 +375,18 @@ fn eval_cluster_node(
     if stack.contains(&id) {
         return Err("まとめノードが自分自身を含んでいます（循環）。".into());
     }
+    let slots = resolve_slots(def, node, outputs)?;
+    stack.push(id);
+    let result = run_def(defs, def, slots, depth, stack, budget, cancel);
+    stack.pop();
+    result
+}
+
+fn resolve_slots(
+    def: &ClusterDef,
+    node: &Node,
+    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+) -> Result<Vec<Tree>, String> {
     let mut slots = Vec::with_capacity(def.inputs.len());
     for (k, port) in def.inputs.iter().enumerate() {
         let key = format!("in{k}");
@@ -396,10 +410,7 @@ fn eval_cluster_node(
         };
         slots.push(tree);
     }
-    stack.push(id);
-    let result = run_def(defs, def, slots, depth, stack, budget, cancel);
-    stack.pop();
-    result
+    Ok(slots)
 }
 
 fn run_def(
@@ -411,6 +422,21 @@ fn run_def(
     budget: &Cell<usize>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
+    let mut local = run_def_all(defs, def, slots, depth, stack, budget, cancel)?;
+    local
+        .remove(&def.output)
+        .ok_or_else(|| "まとめノードの出力ノードが見つかりません。".to_owned())?
+}
+
+fn run_def_all(
+    defs: &[ClusterDef],
+    def: &ClusterDef,
+    slots: Vec<Tree>,
+    depth: usize,
+    stack: &mut Vec<u64>,
+    budget: &Cell<usize>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<BTreeMap<NodeId, Result<Tree, String>>, String> {
     let order = def.graph.topological_nodes()?;
     // Exposed inputs are fed through "virtual" source ids so lists/trees keep working.
     let mut local: BTreeMap<NodeId, Result<Tree, String>> = BTreeMap::new();
@@ -469,10 +495,7 @@ fn run_def(
         }
         local.insert(id, Ok(tree));
     }
-    match local.remove(&def.output) {
-        Some(result) => result,
-        None => Err("まとめノードの出力ノードが見つかりません。".into()),
-    }
+    Ok(local)
 }
 
 // ---------------------------------------------------------------- UI helpers
