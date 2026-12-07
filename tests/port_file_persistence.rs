@@ -62,7 +62,10 @@ fn historical_v1_fixture_migrates_and_evaluates_without_overwrite() {
     save_legacy_copy(&legacy_copy, copy.document()).unwrap();
     let restored = persistence::load(&legacy_copy).unwrap();
     assert_eq!(restored, expected);
-    assert!(persistence::same_parameter_bits(&restored.graph, &expected.graph));
+    assert!(persistence::same_parameter_bits(
+        &restored.graph,
+        &expected.graph
+    ));
     let old = Evaluator::default().evaluate(&expected.graph, &|| false);
     let new = Evaluator::default().evaluate(&restored.graph, &|| false);
     assert!(old.outputs.values().all(Result::is_ok));
@@ -111,9 +114,7 @@ fn historical_v2_xyz_retains_order_names_types_and_independent_values() {
         .evaluate(file.document(), &[], &|| false)
         .unwrap();
     for (node, expected) in [(1, 102.), (2, 219.)] {
-        let actual = evaluated.outputs[&PortRef::primary(node)]
-            .as_ref()
-            .unwrap();
+        let actual = evaluated.outputs[&PortRef::primary(node)].as_ref().unwrap();
         assert_eq!(actual, &Tree::single(Value::Number(expected)));
     }
     let copy = dir.0.join("clone.morph");
@@ -258,4 +259,60 @@ fn invalid_reload_and_stale_save_leave_document_and_disk_unchanged() {
         PortFile::open(&path).unwrap().document().project.name,
         "authorized edit"
     );
+}
+
+#[test]
+fn duplicate_json_map_members_are_rejected_without_normalizing_source() {
+    let dir = Scratch::new();
+    let legacy = dir.0.join("duplicate-legacy.morph");
+    let tagged = dir.0.join("duplicate-tagged.morph");
+    let old = std::str::from_utf8(V1).unwrap();
+    let bad_legacy = old.replacen(
+        "\"height\": 104.0",
+        "\"height\": 104.0, \"height\": 105.0",
+        1,
+    );
+    assert_ne!(bad_legacy, old);
+    fs::write(&legacy, &bad_legacy).unwrap();
+    let error = PortFile::open(&legacy).unwrap_err();
+    assert!(error.contains("duplicate JSON object member"));
+    assert_eq!(fs::read(&legacy).unwrap(), bad_legacy.as_bytes());
+
+    fs::write(&tagged, V2).unwrap();
+    let mut opened = PortFile::open(&tagged).unwrap();
+    let original = opened.document().clone();
+    let valid = std::str::from_utf8(V2).unwrap();
+    // Escaped and literal spellings identify the same decoded member.
+    let bad_tagged = valid.replacen("\"x\":2.0", "\"x\":2.0,\"\\u0078\":2.0", 1);
+    assert_ne!(bad_tagged, valid);
+    fs::write(&tagged, &bad_tagged).unwrap();
+    assert!(
+        opened
+            .reload()
+            .unwrap_err()
+            .contains("duplicate JSON object member")
+    );
+    assert_eq!(opened.document(), &original);
+    assert!(opened.save().is_err());
+    assert_eq!(fs::read(&tagged).unwrap(), bad_tagged.as_bytes());
+    assert!(!dir.0.join(".nodes-backups").exists());
+}
+
+#[test]
+fn invalid_edits_cannot_publish_or_rotate_previous_backup() {
+    let dir = Scratch::new();
+    let path = dir.0.join("valid.morph");
+    let copy = dir.0.join("invalid-copy.morph");
+    fs::write(&path, V2).unwrap();
+    let mut opened = PortFile::open(&path).unwrap();
+    let original = opened.document().clone();
+    opened.document_mut().wires[0].from.port = u32::MAX;
+    assert!(opened.save().is_err());
+    assert!(save_copy(&copy, opened.document()).is_err());
+    assert!(!copy.exists());
+    assert_eq!(fs::read(&path).unwrap(), V2);
+    assert!(!dir.0.join(".nodes-backups").exists());
+
+    opened.reload().unwrap();
+    assert_eq!(opened.document(), &original);
 }
