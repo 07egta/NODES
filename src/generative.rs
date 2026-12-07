@@ -576,23 +576,44 @@ pub(crate) fn run_item(
             let v = shape(a)?;
             let c = point(a.get(1).ok_or("回転中心が必要です。")?)?;
             let axis = [num(a, 2)?, num(a, 3)?, num(a, 4)?];
-            let len = length(axis);
-            if len < 1e-12 {
+            // Normalize the direction, not its magnitude. Scaling before squaring
+            // avoids overflow and underflow even for very large or tiny inputs.
+            let scale = axis.into_iter().map(f64::abs).fold(0., f64::max);
+            if scale == 0. {
                 return Err("回転軸の長さがゼロです。".into());
             }
-            let u = mul(axis, 1. / len);
-            let (s, k) = num(a, 5)?.to_radians().sin_cos();
+            let scaled = axis.map(|component| component / scale);
+            let u = mul(scaled, 1. / length(scaled));
+
+            // Retain the legacy degree port. Reduce before converting to radians
+            // and make exact full/quarter/half turns independent of libm rounding.
+            let mut degrees = num(a, 5)? % 360.;
+            if degrees > 180. {
+                degrees -= 360.;
+            } else if degrees < -180. {
+                degrees += 360.;
+            }
+            let (sin, one_minus_cos) = match degrees {
+                0. => (0., 0.),
+                90. => (1., 1.),
+                -90. => (-1., 1.),
+                180. | -180. => (0., 2.),
+                _ => {
+                    let rad = degrees.to_radians();
+                    (rad.sin(), 2. * (rad * 0.5).sin().powi(2))
+                }
+            };
             Ok(vec![crate::engine::map_affine_shape(
                 v,
                 |p| {
-                    let d = sub(p, c);
-                    add(
-                        c,
-                        add(
-                            add(mul(d, k), mul(cross(u, d), s)),
-                            mul(u, dot(u, d) * (1. - k)),
-                        ),
-                    )
+                    if degrees == 0. {
+                        return p;
+                    }
+                    // Incremental Rodrigues formula: avoid subtracting and then
+                    // re-adding a distant center, and avoid 1 - cos cancellation.
+                    let perpendicular = cross(u, sub(p, c));
+                    let bend = cross(u, perpendicular);
+                    add(p, add(mul(perpendicular, sin), mul(bend, one_minus_cos)))
                 },
                 cancel,
             )?])
@@ -601,7 +622,7 @@ pub(crate) fn run_item(
             let (x, y) = (num(a, 1)?, num(a, 2)?);
             Ok(vec![crate::engine::map_affine_shape(
                 shape(a)?,
-                |p| [p[0] + x * p[2], p[1] + y * p[2], p[2]],
+                |p| [x.mul_add(p[2], p[0]), y.mul_add(p[2], p[1]), p[2]],
                 cancel,
             )?])
         }
