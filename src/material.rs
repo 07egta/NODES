@@ -93,17 +93,17 @@ impl TextureSlot {
     pub const fn color_space(self) -> TextureColorSpace {
         match self {
             Self::BaseColor | Self::Emission => TextureColorSpace::Srgb,
-            Self::Roughness | Self::Metallic | Self::Opacity | Self::Transmission | Self::Normal => {
-                TextureColorSpace::LinearData
-            }
+            Self::Roughness
+            | Self::Metallic
+            | Self::Opacity
+            | Self::Transmission
+            | Self::Normal => TextureColorSpace::LinearData,
         }
     }
 
     pub const fn accepts_channel(self, channel: TextureChannel) -> bool {
         match self {
-            Self::BaseColor | Self::Emission | Self::Normal => {
-                matches!(channel, TextureChannel::Rgb)
-            }
+            Self::BaseColor | Self::Emission | Self::Normal => matches!(channel, TextureChannel::Rgb),
             Self::Roughness | Self::Metallic | Self::Opacity | Self::Transmission => {
                 !matches!(channel, TextureChannel::Rgb)
             }
@@ -194,12 +194,7 @@ impl Default for MaterialParameters {
     }
 }
 
-fn check_range(
-    field: &'static str,
-    value: f64,
-    min: f64,
-    max: f64,
-) -> Result<(), MaterialError> {
+fn check_range(field: &'static str, value: f64, min: f64, max: f64) -> Result<(), MaterialError> {
     if value.is_finite() && (min..=max).contains(&value) {
         Ok(())
     } else {
@@ -403,7 +398,10 @@ impl MaterialLibrary {
         if self.definitions.len() >= MAX_MATERIALS {
             return Err(MaterialError::MaterialLimit);
         }
-        let next = self.last_id.checked_add(1).ok_or(MaterialError::IdExhausted)?;
+        let next = self
+            .last_id
+            .checked_add(1)
+            .ok_or(MaterialError::IdExhausted)?;
         let id = MaterialId(next);
         self.definitions.insert(id, definition);
         self.last_id = next;
@@ -553,9 +551,14 @@ mod tests {
 
     #[test]
     fn invalid_parameters_are_rejected_without_clamping() {
-        let mut p = MaterialParameters::default();
-        p.roughness = f64::NAN;
-        assert_eq!(p.validate(), Err(MaterialError::InvalidParameter("roughness")));
+        let mut p = MaterialParameters {
+            roughness: f64::NAN,
+            ..MaterialParameters::default()
+        };
+        assert_eq!(
+            p.validate(),
+            Err(MaterialError::InvalidParameter("roughness"))
+        );
         p.roughness = 0.5;
         p.metallic = 1.001;
         assert!(p.validate().is_err());
@@ -608,7 +611,10 @@ mod tests {
         rgb.validate(TextureSlot::BaseColor).unwrap();
         rgb.validate(TextureSlot::Normal).unwrap();
         assert_eq!(TextureSlot::BaseColor.color_space(), TextureColorSpace::Srgb);
-        assert_eq!(TextureSlot::Normal.color_space(), TextureColorSpace::LinearData);
+        assert_eq!(
+            TextureSlot::Normal.color_space(),
+            TextureColorSpace::LinearData
+        );
         assert_eq!(
             rgb.validate(TextureSlot::Roughness),
             Err(MaterialError::InvalidTextureChannel(TextureSlot::Roughness))
@@ -623,9 +629,18 @@ mod tests {
     #[test]
     fn invalid_asset_references_and_uv_sets_are_rejected() {
         for path in [
-            "", "/absolute.png", "../escape.png", "a/../b.png", "a/./b.png",
-            "C:/drive.png", r"\\server\file.png", "https://example.com/a.png",
-            "a//b.png", "a/\n.png", "a/b.png ", "a./b.png",
+            "",
+            "/absolute.png",
+            "../escape.png",
+            "a/../b.png",
+            "a/./b.png",
+            "C:/drive.png",
+            r"\\server\file.png",
+            "https://example.com/a.png",
+            "a//b.png",
+            "a/\n.png",
+            "a/b.png ",
+            "a./b.png",
         ] {
             assert_eq!(
                 reference(path, TextureChannel::Rgb).validate(TextureSlot::BaseColor),
@@ -634,7 +649,11 @@ mod tests {
             );
         }
         let long = "a".repeat(MAX_TEXTURE_REFERENCE_BYTES + 1);
-        assert!(reference(&long, TextureChannel::Rgb).validate(TextureSlot::BaseColor).is_err());
+        assert!(
+            reference(&long, TextureChannel::Rgb)
+                .validate(TextureSlot::BaseColor)
+                .is_err()
+        );
         let mut texture = reference("maps/normal.png", TextureChannel::Rgb);
         texture.uv_set = MAX_UV_SET + 1;
         assert_eq!(
@@ -674,7 +693,10 @@ mod tests {
         edited.parameters.roughness = 0.1;
         library.replace(id, edited).unwrap();
         for node in [a, b] {
-            assert_eq!(library.material_for_node(node).unwrap().parameters.roughness, 0.1);
+            assert_eq!(
+                library.material_for_node(node).unwrap().parameters.roughness,
+                0.1
+            );
         }
         assert_eq!(library.get(copy).unwrap().parameters.roughness, 0.28);
         assert_eq!(library.usage_count(copy), 0);
@@ -726,7 +748,10 @@ mod tests {
     fn bounded_names_definitions_bindings_and_id_exhaustion() {
         let mut library = MaterialLibrary::default();
         for name in ["", "  ", "名前\n", " name"] {
-            assert_eq!(library.insert(MaterialDefinition::new(name)), Err(MaterialError::InvalidName));
+            assert_eq!(
+                library.insert(MaterialDefinition::new(name)),
+                Err(MaterialError::InvalidName)
+            );
         }
         assert_eq!(
             library.insert(MaterialDefinition::new("a".repeat(MAX_MATERIAL_NAME_BYTES + 1))),
@@ -736,23 +761,35 @@ mod tests {
             library.insert(MaterialDefinition::new("同じ名前")).unwrap();
         }
         assert_eq!(library.iter().count(), MAX_MATERIALS);
-        assert_eq!(library.insert_preset(MaterialPreset::Glass), Err(MaterialError::MaterialLimit));
+        assert_eq!(
+            library.insert_preset(MaterialPreset::Glass),
+            Err(MaterialError::MaterialLimit)
+        );
         let (graph, a, _) = graph_with_two_nodes();
         let id = library.iter().next().unwrap().0;
         let too_many = vec![a; MAX_NODES + 1];
-        assert_eq!(library.assign_nodes(&graph, &too_many, id), Err(MaterialError::BindingLimit));
+        assert_eq!(
+            library.assign_nodes(&graph, &too_many, id),
+            Err(MaterialError::BindingLimit)
+        );
         assert_eq!(library.assignment(a), None);
         let mut exhausted = MaterialLibrary {
             last_id: u64::MAX,
             ..MaterialLibrary::default()
         };
-        assert_eq!(exhausted.insert_preset(MaterialPreset::Glass), Err(MaterialError::IdExhausted));
+        assert_eq!(
+            exhausted.insert_preset(MaterialPreset::Glass),
+            Err(MaterialError::IdExhausted)
+        );
     }
 
     #[test]
     fn viewport_capability_does_not_promise_unimplemented_rendering() {
         for feature in MaterialFeature::ALL {
-            assert_eq!(current_viewport_support(feature), ViewportSupport::DataOnly);
+            assert_eq!(
+                current_viewport_support(feature),
+                ViewportSupport::DataOnly
+            );
         }
     }
 }
