@@ -849,50 +849,68 @@ pub(crate) fn evaluate_node(
                 let mut matches =
                     dt::ItemMatches::new(&lists, item_mode, MAX_ITEMS.saturating_sub(total_items))?;
                 let mut values = Vec::new();
-                let mut args = Vec::with_capacity(lists.len());
-                let exact_kernel = crate::nurbs_nodes::is_kind(node.kind);
-                let mut processed = 0usize;
-                while matches.next_into(&mut args) {
-                    cancelled(cancel)?;
-                    // Exact B-rep operations cost milliseconds per item; a huge list
-                    // (for example a pattern with thousands of curves) would run for minutes.
-                    processed += 1;
-                    if exact_kernel && processed > MAX_EXACT_KERNEL_ITEMS {
-                        return Err(format!(
-                            "精密ノードで一度に処理できるのは {MAX_EXACT_KERNEL_ITEMS} 個までです。入力を減らしてください。"
-                        ));
-                    }
-                    preflight_run(
-                        node.kind,
-                        &args,
-                        (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight),
-                        MAX_ITEMS.saturating_sub(total_items.saturating_add(values.len())),
-                    )?;
-                    let made = match (&formula, &implicit_formula) {
-                        (_, Some(f)) => crate::implicit::run_formula(f, &args, cancel)?,
-                        (Some(f), None) => vec![Value::Number(f.eval([
-                            num(&args, 0)?,
-                            num(&args, 1)?,
-                            num(&args, 2)?,
-                            num(&args, 3)?,
-                        ])?)],
-                        (None, None) => run(node.kind, &args, cancel)?,
-                    };
-                    if values.len().saturating_add(made.len()) > MAX_ITEMS {
-                        return Err(
-                            "生成データが多すぎます。数列や配列の個数を減らしてください。".into(),
+                // The original matcher has already enforced cardinality and item
+                // limits. Only dense, weight-one Maths/Vector results can bypass
+                // item dispatch; every other operation uses the original path.
+                let count = matches.cardinality();
+                let batch = if item_mode != dt::MatchMode::Cross
+                    && formula.is_none()
+                    && implicit_formula.is_none()
+                    && count <= (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight)
+                {
+                    crate::math_nodes::batch::try_dense(node.kind, &lists, count, cancel)
+                } else {
+                    None
+                };
+                if let Some(batch) = batch {
+                    values = batch?;
+                    total_weight = total_weight.saturating_add(values.len());
+                } else {
+                    let mut args = Vec::with_capacity(lists.len());
+                    let exact_kernel = crate::nurbs_nodes::is_kind(node.kind);
+                    let mut processed = 0usize;
+                    while matches.next_into(&mut args) {
+                        cancelled(cancel)?;
+                        // Exact B-rep operations cost milliseconds per item; a huge list
+                        // (for example a pattern with thousands of curves) would run for minutes.
+                        processed += 1;
+                        if exact_kernel && processed > MAX_EXACT_KERNEL_ITEMS {
+                            return Err(format!(
+                                "精密ノードで一度に処理できるのは {MAX_EXACT_KERNEL_ITEMS} 個までです。入力を減らしてください。"
+                            ));
+                        }
+                        preflight_run(
+                            node.kind,
+                            &args,
+                            (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight),
+                            MAX_ITEMS.saturating_sub(total_items.saturating_add(values.len())),
+                        )?;
+                        let made = match (&formula, &implicit_formula) {
+                            (_, Some(f)) => crate::implicit::run_formula(f, &args, cancel)?,
+                            (Some(f), None) => vec![Value::Number(f.eval([
+                                num(&args, 0)?,
+                                num(&args, 1)?,
+                                num(&args, 2)?,
+                                num(&args, 3)?,
+                            ])?)],
+                            (None, None) => run(node.kind, &args, cancel)?,
+                        };
+                        if values.len().saturating_add(made.len()) > MAX_ITEMS {
+                            return Err(
+                                "生成データが多すぎます。数列や配列の個数を減らしてください。".into(),
+                            );
+                        }
+                        for value in &made {
+                            total_weight = total_weight.saturating_add(value.weight());
+                        }
+                        if total_weight > MAX_TOTAL_WEIGHT / 2 {
+                            return Err(
+                            "1 つのノードの形状が大きすぎます。分割数や配列の個数を減らしてください。"
+                                .into(),
                         );
+                        }
+                        values.extend(made);
                     }
-                    for value in &made {
-                        total_weight = total_weight.saturating_add(value.weight());
-                    }
-                    if total_weight > MAX_TOTAL_WEIGHT / 2 {
-                        return Err(
-                        "1 つのノードの形状が大きすぎます。分割数や配列の個数を減らしてください。"
-                            .into(),
-                    );
-                    }
-                    values.extend(made);
                 }
                 values
             };
