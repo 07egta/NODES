@@ -1,0 +1,29 @@
+name: Windows session telemetry contract
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/windows_session_perf.py'
+      - '.github/workflows/windows-session-perf-contract.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate accounting and comparison with synthetic inputs
+        run: python scripts/windows_session_perf.py self-test
+      - name: Exercise Win32 process counter ABI (not a NODES benchmark)
+        if: runner.os == 'Windows'
+        run: python -c "import sys, os; sys.path.insert(0, 'scripts'); from windows_session_perf import WindowsCounters; c = WindowsCounters(os.getpid()); r = c.read(); c.close(); assert r['peak_bytes'] >= r['working_bytes'] > 0; assert r['cpu_seconds'] >= 0"
