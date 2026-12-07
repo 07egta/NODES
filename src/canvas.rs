@@ -4489,7 +4489,11 @@ mod premium_tests {
     }
 
     // Drive a group label through the same RawInput path as the desktop canvas.
-    fn group_drag_positions(zoom: f32, moves: &[Vec2]) -> ([Vec2; 3], BTreeSet<NodeId>) {
+    fn group_drag_positions(
+        zoom: f32,
+        moves: &[Vec2],
+        folded: bool,
+    ) -> ([Vec2; 3], BTreeSet<NodeId>) {
         let ctx = egui::Context::default();
         let mut canvas = GraphCanvas::default();
         let mut graph = Graph::default();
@@ -4497,6 +4501,11 @@ mod premium_tests {
         let b = graph.add(NodeKind::Number, [330., 140.]).unwrap();
         let other = graph.add(NodeKind::Number, [100., 350.]).unwrap();
         annotations::add_group(&mut graph, &[a, b], "fixture group").unwrap();
+        graph.groups[0].collapsed = folded;
+        if folded {
+            // A legacy group with duplicate membership still moves each node once.
+            graph.groups[0].nodes.push(a);
+        }
         let mut project = Project::new("group drag test", graph);
         project.pan = [0., 0.];
         project.zoom = zoom;
@@ -4529,7 +4538,12 @@ mod premium_tests {
             let pos = project.graph.node(id).unwrap().position;
             egui::vec2(pos[0], pos[1]) - original
         };
-        assert_eq!(canvas.selected, BTreeSet::from([a, b]));
+        if folded {
+            assert!(canvas.selected.is_empty());
+        } else {
+            assert_eq!(canvas.selected, BTreeSet::from([a, b]));
+        }
+        assert_eq!(project.graph.groups[0].collapsed, folded);
         (
             [
                 delta(a, egui::vec2(100., 100.)),
@@ -4549,8 +4563,8 @@ mod premium_tests {
             egui::vec2(18., 6.),
         ];
         for zoom in [0.75, 1., 1.25] {
-            let (slow, _) = group_drag_positions(zoom, &slow);
-            let (fast, _) = group_drag_positions(zoom, &[egui::vec2(18., 6.)]);
+            let (slow, _) = group_drag_positions(zoom, &slow, false);
+            let (fast, _) = group_drag_positions(zoom, &[egui::vec2(18., 6.)], false);
             let expected = egui::vec2(18., 6.) / zoom;
             for result in [fast, slow] {
                 for member in &result[..2] {
@@ -4570,9 +4584,21 @@ mod premium_tests {
 
     #[test]
     fn clicking_group_label_with_small_pointer_jitter_only_selects_members() {
-        let (delta, selected) = group_drag_positions(1., &[egui::vec2(2., 1.)]);
+        let (delta, selected) = group_drag_positions(1., &[egui::vec2(2., 1.)], false);
         assert_eq!(delta, [Vec2::ZERO; 3]);
         assert_eq!(selected.len(), 2);
+    }
+
+    #[test]
+    fn folded_group_drag_moves_unique_members_without_selecting_hidden_cards() {
+        for zoom in [0.75, 1., 1.25] {
+            let (delta, selected) = group_drag_positions(zoom, &[egui::vec2(18., 6.)], true);
+            let expected = egui::vec2(18., 6.) / zoom;
+            assert!((delta[0] - expected).length() < 0.0001);
+            assert!((delta[1] - expected).length() < 0.0001);
+            assert_eq!(delta[2], Vec2::ZERO);
+            assert!(selected.is_empty());
+        }
     }
 
     #[test]
