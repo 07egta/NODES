@@ -119,8 +119,7 @@ fn nonuniform_rational_polyline_divides_by_length_not_parameter() {
 #[test]
 fn circular_arc_and_closed_circle_follow_analytic_angles() {
     let at = |theta: f64| [2. * theta.cos(), 2. * theta.sin(), 0.];
-    let arc = CurveGeometry::arc([0.; 3], [2., 0., 0.], [0., 2., 0.], 0., PI)
-        .unwrap();
+    let arc = CurveGeometry::arc([0.; 3], [2., 0., 0.], [0., 2., 0.], 0., PI).unwrap();
     let c = geometry_value(arc.clone());
     let expected = [at(0.), at(PI / 4.), at(FRAC_PI_2), at(3. * PI / 4.), at(PI)];
     expect(&marks(K::CurveDivide, &c, 4.), &expected);
@@ -128,8 +127,7 @@ fn circular_arc_and_closed_circle_follow_analytic_angles() {
         &marks(K::CurveDivideLength, &geometry_value(arc.reversed()), 2.),
         &[at(PI), at(PI - 1.), at(PI - 2.), at(PI - 3.), at(0.)],
     );
-    let circle =
-        CurveGeometry::arc([0.; 3], [2., 0., 0.], [0., 2., 0.], 0., TAU).unwrap();
+    let circle = CurveGeometry::arc([0.; 3], [2., 0., 0.], [0., 2., 0.], 0., TAU).unwrap();
     let expected = [at(0.), at(FRAC_PI_2), at(PI), at(3. * FRAC_PI_2)];
     expect(
         &marks(K::CurveDivide, &geometry_value(circle.clone()), 4.),
@@ -201,11 +199,7 @@ fn native_division_budget_invalid_inputs_and_cancellation() {
         curve_nodes::run_item(K::CurveDivide, &[&c, &Value::Number(513.)], &|| false).is_err()
     );
     assert!(
-        curve_nodes::run_item(
-            K::CurveDivideLength,
-            &[&c, &Value::Number(0.5)],
-            &|| false
-        )
-        .is_err()
+        curve_nodes::run_item(K::CurveDivideLength, &[&c, &Value::Number(0.5)], &|| false)
+            .is_err()
     );
 }
