@@ -275,7 +275,7 @@ fn deform(source:&Value,center:[f64;3],direction:[f64;3],radius:f64,strength:f64
         || !finite_point(center) || !finite_point(direction){
         return Err("局所変形の範囲・減衰・方向が不正です。".into());
     }
-    crate::mesh_tools::raw_check(mesh,stop)?;
+    crate::engine::validate_mesh(mesh, stop)?;
     cancelled(stop)?;
     if strength==0.{return Ok(vec![source.clone()]);}
     let direction=unit(direction).ok_or("方向ベクトルがゼロです。")?;
@@ -283,8 +283,11 @@ fn deform(source:&Value,center:[f64;3],direction:[f64;3],radius:f64,strength:f64
     for &p in &mesh.vertices{
         cancelled(stop)?;
         let v=sub(p,center);
-        let d=len(v);
-        if d>=radius{vertices.push(p);continue;}
+        let d = finite(len(v))?;
+        if d >= radius {
+            vertices.push(p);
+            continue;
+        }
         let t=1.-d/radius;
         let weight=match profile{0=>1.,1=>t,_=>t*t*(3.-2.*t)};
         let axis=if mode==1{direction}else{unit(v).unwrap_or(direction)};
@@ -466,5 +469,48 @@ mod tests{
         assert_eq!(result.vertices[0],[0.,0.,2.]);
         assert_eq!(result.vertices[1],[10.,0.,0.]);
         assert_eq!(deform(&m,[0.;3],[0.,0.,1.],5.,0.,0,0,&||false).unwrap(),vec![m]);
+    }
+
+    #[test]
+    fn local_falloff_and_radial_crossing() {
+        let mesh = Mesh {
+            vertices: vec![[0., 0., 0.], [2., 0., 0.], [0., 5., 0.]],
+            triangles: vec![[0, 1, 2]],
+        };
+        let source = Value::Mesh(Arc::new(mesh));
+        for (profile, expected) in [(0, 2.), (1, 1.2), (2, 1.296)] {
+            let result = deform(
+                &source, [0.; 3], [0., 0., 1.], 5., 2., profile, 1, &|| false,
+            )
+            .unwrap();
+            let Value::Mesh(result) = &result[0] else {
+                panic!("expected mesh");
+            };
+            assert_eq!(result.vertices[0], [0., 0., 2.]);
+            assert!((result.vertices[1][2] - expected).abs() < 1e-12);
+            assert_eq!(result.vertices[2], [0., 5., 0.]);
+            assert_eq!(result.triangles, vec![[0, 1, 2]]);
+        }
+        let radial = deform(
+            &source, [0.; 3], [0., 0., 1.], 5., 1., 0, 0, &|| false,
+        )
+        .unwrap();
+        let Value::Mesh(radial) = &radial[0] else {
+            panic!("expected mesh");
+        };
+        assert_eq!(radial.vertices[1], [3., 0., 0.]);
+        assert!(deform(
+            &source, [0.; 3], [0., 0., 1.], 5., -3., 0, 0, &|| false,
+        ).is_err());
+        assert!(deform(
+            &source, [0.; 3], [0., 0., 1.], 5., 2., 0, 1, &|| true,
+        ).is_err());
+        let invalid = Value::Mesh(Arc::new(Mesh {
+            vertices: vec![[0.; 3], [1., 0., 0.], [2., 0., 0.]],
+            triangles: vec![[0, 1, 2]],
+        }));
+        assert!(deform(
+            &invalid, [0.; 3], [0., 0., 1.], 5., 0., 0, 1, &|| false,
+        ).is_err());
     }
 }
