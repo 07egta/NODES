@@ -169,6 +169,48 @@ class BenchmarkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bench.summarize([records[0], records[0]])
 
+    def test_summary_reports_measured_zeros_and_missing_metrics(self):
+        base = {"mode": "real_opencode", "case": "block", "source_revision": "a"*40,
+                "os": "Windows-test", "client_sha256": "hash", "elapsed_s": 5,
+                "status": "needs_manual_review", "machine": "AMD64", "logical_cpu_count": 8}
+        records = []
+        for i, extra in enumerate((
+            {"metrics": {"tool_calls": 10, "tool_errors": 0,
+                         "recorded_tool_output_utf8_bytes": 100,
+                         "tokens_by_category": {"input": 40, "output": 10, "cache_read": 0}},
+             "geometry": {"final": {"boundary_edges": 0, "signed_volume_mm3": 3600}},
+             "commands": [{"name": "opencode", "elapsed_s": 2}]},
+            {"metrics": {"tool_calls": 14, "tool_errors": 2,
+                         "tokens_by_category": {"input": 60, "output": 20}},
+             "commands": [{"name": "opencode", "elapsed_s": 4}]},
+            {"status": "failed"},
+        )):
+            path = self.directory / f"metrics-{i}.json"
+            bench.write_json(path, dict(base, run_id=str(i), **extra))
+            records.append(path)
+        group, = bench.summarize(records)
+        metrics = group["measurements"]
+        self.assertEqual(group["attempts"], 3)
+        self.assertEqual(metrics["tool_calls"], {"measured": 2, "missing": 1, "median": 12,
+                                                 "min": 10, "max": 14})
+        self.assertEqual(metrics["tool_errors"]["median"], 1)
+        self.assertEqual(metrics["tokens_by_category"]["input"]["median"], 50)
+        self.assertEqual(metrics["tokens_by_category"]["cache_read"]["measured"], 1)
+        self.assertEqual(metrics["tokens_by_category"]["cache_read"]["median"], 0)
+        self.assertIsNone(metrics["tokens_by_category"]["reasoning"]["median"])
+        self.assertEqual(metrics["opencode_run_elapsed_s"]["median"], 3)
+        self.assertEqual(metrics["geometry_observed"]["final"]["boundary_edges"]["median"], 0)
+        self.assertEqual(metrics["geometry_observed"]["final"]["signed_volume_mm3"]["missing"], 2)
+        self.assertIsNone(group["verified_pass_rate"])
+
+    def test_summary_rejects_synthetic_mode_and_mismatched_status(self):
+        for i, (mode, status) in enumerate((("synthetic", "pass"), ("real_opencode", "pass"),
+                                            ("deterministic_cli", "reviewed_pass"))):
+            path = self.directory / f"invalid-{i}.json"
+            bench.write_json(path, {"mode": mode, "status": status})
+            with self.assertRaises(ValueError):
+                bench.summarize([path])
+
     def test_fixture_request_and_prompt(self):
         for case in bench.CASES:
             edits = bench.build_request(case)["edits"]

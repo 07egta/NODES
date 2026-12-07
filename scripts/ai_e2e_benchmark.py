@@ -7,6 +7,7 @@ from collections import Counter
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import platform
 import statistics
@@ -493,26 +494,80 @@ def review(report_path, audit_path, output):
     return record["status"]
 
 
+def measured_stats(values, attempts):
+    # Missing measurements remain missing, including partial or failed runs.
+    observed = []
+    for value in values:
+        if value is None:
+            continue
+        require(type(value) in (int, float) and math.isfinite(value), "invalid measurement")
+        observed.append(value)
+    return {"measured": len(observed), "missing": attempts - len(observed),
+            "median": statistics.median(observed) if observed else None,
+            "min": min(observed) if observed else None, "max": max(observed) if observed else None}
+
+
+def measurement_summary(mode, rows):
+    attempts = len(rows)
+    def stats(extract):
+        return measured_stats((extract(row) for row in rows), attempts)
+    result = {"attempt_elapsed_s": stats(lambda r: r.get("elapsed_s"))}
+    if mode == "deterministic_cli":
+        result["cli_process_invocations"] = stats(
+            lambda r: len(r["commands"]) if "commands" in r else None)
+    else:
+        def metric(row, key):
+            return (row.get("metrics") or {}).get(key)
+        def duration(row):
+            return next((c.get("elapsed_s") for c in row.get("commands", [])
+                         if c.get("name") == "opencode"), None)
+        result["opencode_run_elapsed_s"] = stats(duration)
+        for key in ("tool_calls", "tool_errors", "recorded_tool_output_utf8_bytes",
+                    "malformed_events", "client_errors"):
+            result[key] = stats(lambda r, k=key: metric(r, k))
+        result["tokens_by_category"] = {
+            key: stats(lambda r, k=key: (metric(r, "tokens_by_category") or {}).get(k))
+            for key in ("input", "output", "reasoning", "cache_read", "cache_write")}
+    # These observations are not certifications: a later check can still fail.
+    result["geometry_observed"] = {
+        phase: {
+            key: stats(lambda r, p=phase, k=key: ((r.get("geometry") or {}).get(p) or {}).get(k))
+            for key in ("triangles", "vertices_exact_weld", "area_mm2", "signed_volume_mm3",
+                        "boundary_edges", "nonmanifold_edges", "orientation_conflicts",
+                        "max_analytic_error_mm", "max_analytic_implicit_error")}
+        for phase in (("initial", "final") if mode == "deterministic_cli" else
+                      ("initial", "final", "3mf"))}
+    return result
+
+
 def summarize(paths):
     groups = {}
     seen = set()
     for path in paths:
         record = read_json(path)
+        allowed_status = {"deterministic_cli": {"pass", "failed"},
+                          "real_opencode": {"failed", "needs_manual_review", "reviewed_pass", "reviewed_fail"}}
+        require(record.get("mode") in allowed_status and
+                record.get("status") in allowed_status[record["mode"]],
+                "unsupported evidence mode/status; synthetic logs are not trials")
         require(record["run_id"] not in seen, "duplicate run; use raw OR reviewed report")
         seen.add(record["run_id"])
         key = (record["mode"], record["case"], record["source_revision"], record.get("model"),
                record["os"], record["client_sha256"], record.get("nodes_cli_sha256"),
-               record.get("client_version"), record.get("config_sha256"))
+               record.get("client_version"), record.get("config_sha256"),
+               record.get("machine"), record.get("processor"), record.get("logical_cpu_count"))
         groups.setdefault(key, []).append(record)
     return [{"mode": k[0], "case": k[1], "source_revision": k[2], "model": k[3], "os": k[4],
              "client_sha256": k[5], "nodes_cli_sha256": k[6], "client_version": k[7],
-             "config_sha256": k[8], "attempts": len(rows),
+             "config_sha256": k[8], "machine": k[9], "processor": k[10],
+             "logical_cpu_count": k[11], "attempts": len(rows),
              "statuses": dict(Counter(r["status"] for r in rows)),
              "verified_pass_rate": (sum(r["status"] == "pass" for r in rows) / len(rows)
                                     if k[0] == "deterministic_cli" else None),
              "operator_reviewed_passes_over_all_attempts": (sum(r["status"] == "reviewed_pass" for r in rows) / len(rows)
                                     if k[0] == "real_opencode" else None),
-             "median_elapsed_s": statistics.median(r["elapsed_s"] for r in rows)}
+             "median_elapsed_s": statistics.median(r["elapsed_s"] for r in rows),
+             "measurements": measurement_summary(k[0], rows)}
             for k, rows in groups.items()]
 
 
@@ -560,6 +615,8 @@ def main():
     report = {"schema_version": 1, "run_id": str(uuid.uuid4()), "mode": args.mode, "case": args.case,
               "source_revision": args.source_revision, "source_revision_verified": False,
               "client_sha256": client_hash, "os": platform.platform(),
+              "machine": platform.machine() or None, "processor": platform.processor() or None,
+              "logical_cpu_count": os.cpu_count(),
               "model": getattr(args, "model", None), "commands": [], "status": "failed"}
     start = time.monotonic()
     try:

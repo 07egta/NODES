@@ -2,7 +2,7 @@
 
 ## 対象と現状（2026-12-07 JST）
 
-基準main: `b6adb9e7688104acc1971ac87c617ca8b9fc0699`。
+初回基準main: `b6adb9e7688104acc1971ac87c617ca8b9fc0699`。再監査時のmain: `db4e2d07ffa13e790e50d19e52a29ba082d2fdcd`（23コミット先行、試験ファイルへの変更なし）。
 対象 [#1041](https://github.com/07egta/NODES/issues/1041)、親 [#1029](https://github.com/07egta/NODES/issues/1029)。
 [PR #809](https://github.com/07egta/NODES/pull/809) は読み取り専用、[#943](https://github.com/07egta/NODES/pull/943) は隔離グラフ編集・3MF hexのみ（保存/GUI/STLなし）、[#945](https://github.com/07egta/NODES/pull/945) は型付き計画。着手時点ではすべてopen/unmerged。各実差分の対象ファイルを確認し、既存CLI・Graph API・評価器・MCP・永続化・エクスポートの製品コードや依存を変更しない。
 現行mainのCLIは build/apply/evaluate/diagnose/validate/export-stl を持つ。既存の [CLI花器検証](../../scripts/validate_cli_vase.py) と [CLI統合テスト](../../tests/cli_workflows.rs) を補完する。花器作成要求は既存の `examples/interop/ai-vase.json` をそのまま利用し、エラー復旧試験のDivideのみ追加する。
@@ -72,12 +72,14 @@ python scripts/ai_e2e_benchmark.py summary C:/nodes-bench/vase-run01-reviewed.js
 ```
 exit 2 は人手レビュー待ち。reportを上書きせず別ファイルに出す。同じrun_idの元reportとレビュー済reportを二重計上しない。集計はmode/fixture/commit/model/OS/client SHA/CLI SHA/version/config SHA別、attempts/status/中央値を表示する。実AIのoperator_reviewed_passes_over_all_attemptsは未レビューを分母に含む下限で、決定的CLI成功率とは混ぜない。
 
+追加集計: `measurements` では全試行を分母に各計測値の measured / missing / median / min / max を出す。実OpenCodeのtool calls、tool errors、観測出力bytes、トークン5カテゴリ、モデル実行時間を個別集計し、欠測はnull、実測0は0として区別する。CLIのプロセス起動回数はMCPツール呼出数と混ぜない。形状は初期/変更後/3MF別に集計し、面積、体積、境界・非多様体・方向異常、利用可能な解析式誤差の観測値を表示する（後続検証失敗でも観測値は合格証拠ではない）。異なるOS/CPU情報の試行は分離するが、同型CPUでも実機や負荷が同一とは証明しない。合成テストのmodeや、実OpenCodeの未レビューpassなど不正なmode/statusは集計から拒否する。
+
 ## 評価レポート（初回・未測定）
 
 | 項目 | 状態 |
 |---|---|
 | 固定課題・独立oracle・ログ解析・レビューゲート | 実装、検証待ち |
-| synthetic harness | 9テストを追加、実行結果未取得 |
+| synthetic harness | 旧head `cfc206502ab02310a0e248f9a7f3435dba2efdda` の9テストは [Ubuntu/Windows CI成功](https://github.com/07egta/NODES/actions/runs/47824679431)。集計用2テスト追加後は新headで再検証が必要 |
 | CLI実行ベースライン | 未測定（この環境にはRust/Cargoなし、直接clone不可） |
 | Windows配布物・OpenCode実クライアント | 未測定（実機/クライアント/認証なし） |
 | GUI同期、保存/3MFの統合 | 未検証、関連PR依存 |
