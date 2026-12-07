@@ -28,6 +28,9 @@ pub struct Settings {
     pub clearance_mm: f64,
     pub drain_diameter_mm: f64,
     pub support_gap_mm: f64,
+    pub layer_height_mm: f64,
+    pub bridge_scan_spacing_mm: f64,
+    pub curved_slope_limit_deg: f64,
 }
 
 impl Default for Settings {
@@ -40,6 +43,9 @@ impl Default for Settings {
             clearance_mm: 2.,
             drain_diameter_mm: 3.,
             support_gap_mm: 0.2,
+            layer_height_mm: 0.2,
+            bridge_scan_spacing_mm: 0.5,
+            curved_slope_limit_deg: 30.,
         }
     }
 }
@@ -49,8 +55,11 @@ impl Settings {
         let dimensions = [
             self.bed_mm[0], self.bed_mm[1], self.bed_mm[2], self.min_wall_mm,
             self.bed_tolerance_mm, self.drain_diameter_mm,
+            self.layer_height_mm, self.bridge_scan_spacing_mm,
         ];
         if dimensions.iter().any(|x| !x.is_finite() || *x <= 0. || *x > 1e6)
+            || !self.curved_slope_limit_deg.is_finite()
+            || !(0.0..=90.0).contains(&self.curved_slope_limit_deg)
             || !self.overhang_deg.is_finite()
             || !(0.0..=90.0).contains(&self.overhang_deg)
             || [self.clearance_mm, self.support_gap_mm]
@@ -486,6 +495,171 @@ fn cavities(m: &Mesh, part: usize, cfg: Settings, stop: &dyn Fn() -> bool) -> Re
     Ok(row)
 }
 
+/// Even-odd section intervals on a scanline, in the requested horizontal axis.
+/// Half-open crossing convention avoids double counting vertices.
+fn scan_intervals(
+    loops: &[Vec<[f64; 2]>],
+    axis: usize,
+    line: f64,
+) -> Option<Vec<[f64; 2]>> {
+    let across = 1 - axis;
+    let mut hits = Vec::new();
+    for ring in loops {
+        for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            if (a[across] <= line && line < b[across])
+                || (b[across] <= line && line < a[across])
+            {
+                let t = (line - a[across]) / (b[across] - a[across]);
+                hits.push(a[axis] + t * (b[axis] - a[axis]));
+            }
+        }
+    }
+    if !hits.len().is_multiple_of(2) || hits.iter().any(|x| !x.is_finite()) {
+        return None;
+    }
+    hits.sort_by(f64::total_cmp);
+    Some(hits.chunks_exact(2).map(|p| [p[0], p[1]]).collect())
+}
+
+/// Screens horizontal underside levels, rather than actual generated toolpaths.
+/// Require material on both ends of the unsupported interval in the lower slice.
+fn bridges(m: &Mesh, part: usize, b: [Point; 2], cfg: Settings,
+    stop: &dyn Fn() -> bool) -> Result<Finding, String> {
+    const MAX_LEVELS: usize = 32;
+    const MAX_LINES: usize = 128;
+    let mut levels = Vec::new();
+    for i in 0..m.triangles.len() {
+        if i.is_multiple_of(512) {
+            cancelled(stop)?;
+        }
+        let t = triangle(m, i);
+        let p = centroid(t);
+        if p[2] > b[0][2] + cfg.layer_height_mm
+            && t.iter().all(|q| (q[2] - p[2]).abs() <= cfg.bed_tolerance_mm)
+            && normal(t)[2] < 0.
+        {
+            levels.push(p[2]);
+        }
+    }
+    levels.sort_by(f64::total_cmp);
+    levels.dedup_by(|a, b| (*a - *b).abs() <= cfg.bed_tolerance_mm);
+    if levels.len() > MAX_LEVELS {
+        return Ok(unknown("bridge", vec![part], "水平な張り出し高さの個数上限です。"));
+    }
+    let mut work = 0usize;
+    let mut spans = Vec::new();
+    let mut count = 0;
+    let mut longest: f64 = 0.;
+    let mut max_spacing: f64 = 0.;
+    let mut locations = Vec::new();
+    for z in levels.iter().copied() {
+        cancelled(stop)?;
+        work = work.saturating_add(2 * m.triangles.len());
+        if work > MAX_RAYS {
+            return Ok(unknown("bridge", vec![part], "断面計算の作業上限です。"));
+        }
+        let low = crate::gcode::slice_plane(&m.vertices, &m.triangles, z - cfg.layer_height_mm / 2.);
+        cancelled(stop)?;
+        let high = crate::gcode::slice_plane(&m.vertices, &m.triangles, z + cfg.layer_height_mm / 2.);
+        cancelled(stop)?;
+        if high.is_empty() {
+            continue;
+        }
+        let edges = low.iter().chain(&high).map(Vec::len).sum::<usize>();
+        for axis in 0..2 {
+            let across = 1 - axis;
+            let width = b[1][across] - b[0][across];
+            let lines = ((width / cfg.bridge_scan_spacing_mm).ceil() as usize).clamp(1, MAX_LINES);
+            let spacing = width / lines as f64;
+            max_spacing = max_spacing.max(spacing);
+            work = work.saturating_add(edges.saturating_mul(lines));
+            if work > MAX_RAYS {
+                return Ok(unknown("bridge", vec![part], "断面走査の作業上限です。"));
+            }
+            for k in 0..lines {
+                cancelled(stop)?;
+                let line = b[0][across] + spacing * (k as f64 + 0.5);
+                let Some(lower) = scan_intervals(&low, axis, line) else {
+                    return Ok(unknown("bridge", vec![part], "下側断面の偶奇判定が無効です。"));
+                };
+                let Some(upper) = scan_intervals(&high, axis, line) else {
+                    return Ok(unknown("bridge", vec![part], "上側断面の偶奇判定が無効です。"));
+                };
+                for pair in lower.windows(2) {
+                    let [left, right] = [pair[0], pair[1]];
+                    let gap = right[0] - left[1];
+                    if gap <= cfg.bed_tolerance_mm
+                        || !upper.iter().any(|u|
+                            u[0].max(left[0]) + cfg.bed_tolerance_mm < left[1]
+                            && right[0] + cfg.bed_tolerance_mm < u[1].min(right[1]))
+                    {
+                        continue;
+                    }
+                    let mut start = [0., 0., z];
+                    let mut end = start;
+                    start[axis] = left[1];
+                    end[axis] = right[0];
+                    start[across] = line;
+                    end[across] = line;
+                    count += 1;
+                    longest = longest.max(gap);
+                    if spans.len() < MAX_LOCATIONS {
+                        spans.push(json!({"start_mm": start, "end_mm": end, "length_mm": gap}));
+                        locations.push(Location { part, face: None,
+                            position_mm: std::array::from_fn(|j| 0.5 * start[j] + 0.5 * end[j]) });
+                    }
+                }
+            }
+        }
+    }
+    let mut row = finding("bridge", vec![part],
+        if count > 0 { Severity::Warning } else { Severity::Info }, Status::Approximate,
+        "水平下面の上下断面をXY走査した両端支持の候補区間。スライス経路・実際の橋渡しは未検証。",
+        "候補の長さと材料・冷却・印刷方向をスライサーで確認してください。",
+        json!({"spans": spans, "sampled_span_count": count, "longest_sample_mm": longest,
+            "levels": levels.len(), "layer_height_mm": cfg.layer_height_mm,
+            "max_scan_spacing_mm": max_spacing, "locations_truncated": count > locations.len()}));
+    row.locations = locations;
+    Ok(row)
+}
+
+fn curved_layer(m: &Mesh, part: usize, cfg: Settings, stop: &dyn Fn() -> bool)
+    -> Result<Finding, String> {
+    let mut upward_area = 0.;
+    let mut steep_area = 0.;
+    let mut steep_faces = 0;
+    let mut locations = Vec::new();
+    let limit = cfg.curved_slope_limit_deg.to_radians().cos();
+    for i in 0..m.triangles.len() {
+        if i.is_multiple_of(512) {
+            cancelled(stop)?;
+        }
+        let t = triangle(m, i);
+        let raw = normal(t);
+        let norm = length(raw);
+        let z = raw[2] / norm;
+        if z > 1e-12 {
+            upward_area += 0.5 * norm;
+            if z < limit {
+                steep_area += 0.5 * norm;
+                steep_faces += 1;
+                if locations.len() < MAX_LOCATIONS {
+                    locations.push(Location { part, face: Some(i), position_mm: centroid(t) });
+                }
+            }
+        }
+    }
+    let mut row = finding("curved_layer", vec![part],
+        if steep_faces > 0 { Severity::Warning } else { Severity::Info }, Status::Approximate,
+        "上向き面の傾斜だけを検査した曲面積層の予備指標。高さ場・経路・ノズル衝突・装置適性は未判定。",
+        "装置の角度限界と高さ場、ノズル・造形物の干渉を別途検証してください。",
+        json!({"upward_area_mm2": upward_area, "above_slope_limit_area_mm2": steep_area,
+            "slope_limit_deg": cfg.curved_slope_limit_deg, "steep_faces": steep_faces,
+            "locations_truncated": steep_faces > locations.len()}));
+    row.locations = locations;
+    Ok(row)
+}
+
 fn nesting(boxes: &[[Point; 2]], cfg: Settings) -> Finding {
     let mut x = 0.;
     let mut y = 0.;
@@ -571,6 +745,8 @@ pub fn inspect(parts: &[&Mesh], cfg: Settings, stop: &dyn Fn() -> bool) -> Resul
                     rows.push(wall(m, part, cfg, stop)?);
                     rows.extend(orientations(m, part, b, cfg, stop)?);
                     rows.push(supports(m, part, b[0][2], cfg, stop)?);
+                    rows.push(bridges(m, part, b, cfg, stop)?);
+                    rows.push(curved_layer(m, part, cfg, stop)?);
                     rows.push(match cavities(m, part, cfg, stop) {
                         Ok(row) => row,
                         Err(error) => unknown("cavity_candidates", vec![part], &error),
@@ -578,19 +754,17 @@ pub fn inspect(parts: &[&Mesh], cfg: Settings, stop: &dyn Fn() -> bool) -> Resul
                 }
                 _ => {
                     for code in ["volume", "wall_sample", "overhang", "orientation", "warp_hint",
-                        "support_candidates", "cavity_candidates"] {
+                        "support_candidates", "cavity_candidates", "bridge", "curved_layer"] {
                         rows.push(unknown(code, vec![part], "正の符号付き体積を確定できません。"));
                     }
                 }
             }
         } else {
             for code in ["volume", "wall_sample", "overhang", "orientation", "warp_hint",
-                "support_candidates", "cavity_candidates"] {
+                "support_candidates", "cavity_candidates", "bridge", "curved_layer"] {
                 rows.push(unknown(code, vec![part], "閉じた一貫したメッシュが必要です。"));
             }
         }
-        rows.push(unknown("bridge", vec![part], "層ごとの支持領域とブリッジ長は未検査です。"));
-        rows.push(unknown("curved_layer", vec![part], "曲面積層のノズル衝突・経路・装置適性は未検査です。"));
     }
     for i in 0..parts.len() {
         for j in i+1..parts.len() {
