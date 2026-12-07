@@ -71,3 +71,33 @@ fn indexed_and_direct_containment_preserve_three_ray_results() {
     assert!(!empty.contains(Vec3::ZERO));
     assert!(!empty.inside_index().contains(Vec3::ZERO));
 }
+
+#[test]
+fn containment_checks_third_ray_when_face_votes_disagree() {
+    let step = 1. / 16_777_216.;
+    for (center, scale) in [
+        (Vec3::ZERO, 1.),
+        (Vec3::new(65_536., -32_768., 16_384.), 0.125),
+    ] {
+        let mesh = closed_box(center, scale);
+        let index = mesh.inside_index();
+        for (face, expected) in [(-1., [true, false, true]), (1., [false, true, false])] {
+            // There is no general inside/outside convention for boundary points.
+            // Here both versions must use the same decision when two rays disagree.
+            let boundary = center + Vec3::new(face, 0., 0.) * scale;
+            let votes = RAYS.map(|ray| !mesh.ray_crossings(boundary, ray).is_multiple_of(2));
+            assert_eq!(votes, expected, "{boundary:?}");
+            assert_ne!(votes[0], votes[1], "{boundary:?}");
+            assert_eq!(mesh.contains(boundary), votes[2], "{boundary:?}");
+            assert_eq!(index.contains(boundary), votes[2], "{boundary:?}");
+
+            for (multiplier, inside) in [(1. - step, true), (1. + step, false)] {
+                let p = center + Vec3::new(face * multiplier, 0., 0.) * scale;
+                let votes = RAYS.map(|ray| !mesh.ray_crossings(p, ray).is_multiple_of(2));
+                assert_eq!(votes, [inside; 3], "{p:?}");
+                assert_eq!(mesh.contains(p), inside, "{p:?}");
+                assert_eq!(index.contains(p), inside, "{p:?}");
+            }
+        }
+    }
+}
