@@ -2098,9 +2098,12 @@ fn planar_face(face: &mt::Face, size: f64) -> Option<(Vec3, Vec3)> {
     let on_plane = |p: Vec3| p.is_finite() && ((p - origin).dot(n)).abs() <= tol;
     let verified = match face.oriented_surface() {
         mt::Surface::BSplineSurface(surface) => surface.control_points().iter().flatten().all(|p| on_plane(from_p3(*p))),
-        mt::Surface::NurbsSurface(surface) => surface.non_rationalized().control_points().iter().flatten().all(|p| {
-            p.w.is_finite() && p.w > 0.0 && on_plane(Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w))
-        }),
+        mt::Surface::NurbsSurface(surface) => surface
+            .non_rationalized()
+            .control_points()
+            .iter()
+            .flatten()
+            .all(|p| p.w.is_finite() && p.w > 0.0 && on_plane(Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w))),
         // Other analytic carriers retain their existing classification.
         _ => true,
     };
