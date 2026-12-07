@@ -462,3 +462,141 @@ fn grouped_surface_outputs_have_analytic_plane_expectations() {
     assert_eq!(curvature[0].1, n(0.));
     assert_eq!(curvature[1].1, n(0.));
 }
+
+#[test]
+fn grouped_sort_keys_values_stable_and_legacy_compatible() {
+    let values = tree(&[
+        (vec![2, 7], numbers(&[10., 20., 30., 40.])),
+        (vec![9], vec![]),
+    ]);
+    let keys = tree(&[
+        (vec![2, 7], numbers(&[3., -0., 0., -1.])),
+        (vec![9], vec![]),
+    ]);
+    let out = solve(
+        K::SetSortByKeys,
+        &[values.clone(), keys.clone()],
+        MatchMode::Longest,
+        None,
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(out[0].0.label, "Keys");
+    assert_eq!(out[0].0.kind, DataType::Number);
+    assert_eq!(out[1].0.label, "Values A");
+    assert_eq!(out[1].0.kind, DataType::Any);
+    assert_eq!(
+        out[0].1,
+        tree(&[(vec![2, 7], numbers(&[-1., -0., 0., 3.])), (vec![9], vec![])])
+    );
+    assert_eq!(
+        out[1].1,
+        tree(&[(vec![2, 7], numbers(&[40., 20., 30., 10.])), (vec![9], vec![])])
+    );
+    let path = vec![2, 7];
+    let sorted_keys = &out[0].1.branches[&path];
+    assert!(sorted_keys[1].number().unwrap().is_sign_negative());
+    assert!(sorted_keys[2].number().unwrap().is_sign_positive());
+    assert_eq!(
+        nodes::gh_gaps2::run_list(
+            K::SetSortByKeys,
+            &[&values.branches[&path], &keys.branches[&path]],
+            &|| false
+        )
+        .unwrap(),
+        out[1].1.branches[&path]
+    );
+    assert!(
+        solve(
+            K::SetSortByKeys,
+            &[values.clone(), n(2.)],
+            MatchMode::Longest,
+            None,
+            &|| false
+        )
+        .is_err()
+    );
+    assert!(
+        solve(
+            K::SetSortByKeys,
+            &[n(1.), n(f64::NAN)],
+            MatchMode::Longest,
+            None,
+            &|| false
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn surface_curvature_group_reuses_analytic_sphere_kernel() {
+    let sphere = nodes::surface_nodes::run(K::SphereSurface, &[&Value::Number(2.)], &|| false)
+        .unwrap()
+        .remove(0);
+    let inputs = [Tree::single(sphere), n(0.25), n(0.5)];
+    for kind in [K::SurfaceGaussianCurvature, K::SurfaceMeanCurvature] {
+        let out = solve(kind, &inputs, MatchMode::Longest, None, &|| false).unwrap();
+        assert_eq!((out[0].0.id, out[0].0.label), (2, "Gaussian"));
+        assert_eq!((out[1].0.id, out[1].0.label), (3, "Mean"));
+        for ((_, result), expected) in out.iter().zip([0.25, -0.5]) {
+            let actual = result.branches[&vec![0]][0].number().unwrap();
+            assert!((actual - expected).abs() < 1e-10);
+        }
+        assert!(
+            solve(
+                kind,
+                &[inputs[0].clone(), n(0.25), n(0.)],
+                MatchMode::Longest,
+                None,
+                &|| false
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn deconstruct_mesh_partial_preserves_vertex_normal_order() {
+    let vertices = vec![[0., 0., 0.], [2., 0., 0.], [0., 3., 0.], [4., 5., 6.]];
+    let mesh = Value::Mesh(Arc::new(nodes::model::Mesh {
+        vertices: vertices.clone(),
+        triangles: vec![[0, 1, 2]],
+    }));
+    let input = tree(&[(vec![3, 7], vec![mesh]), (vec![9], vec![])]);
+    for kind in [K::MeshVertices, K::MeshVertexNormals] {
+        let out = solve(
+            kind,
+            std::slice::from_ref(&input),
+            MatchMode::Longest,
+            None,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!((out[0].0.id, out[0].0.label), (4, "Vertices"));
+        assert_eq!((out[1].0.id, out[1].0.label), (7, "Normals"));
+        let expected = vertices.iter().copied().map(Value::Point).collect();
+        assert_eq!(out[0].1, tree(&[(vec![3, 7], expected), (vec![9], vec![])]));
+        let normals = vec![
+            Value::Point([0., 0., 1.]),
+            Value::Point([0., 0., 1.]),
+            Value::Point([0., 0., 1.]),
+            Value::Point([0., 0., 0.]),
+        ];
+        assert_eq!(out[1].1, tree(&[(vec![3, 7], normals), (vec![9], vec![])]));
+    }
+    let invalid = Tree::single(Value::Mesh(Arc::new(nodes::model::Mesh {
+        vertices,
+        triangles: vec![[0, 1, 99]],
+    })));
+    assert!(
+        solve(
+            K::MeshVertices,
+            &[invalid],
+            MatchMode::Longest,
+            None,
+            &|| false
+        )
+        .is_err()
+    );
+}

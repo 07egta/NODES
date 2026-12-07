@@ -24,6 +24,7 @@ pub fn ports(kind: K) -> Vec<OutputPort> {
         ],
         K::SetDispatch => &[(DISPATCH_A_PORT, "A", Any), (DISPATCH_B_PORT, "B", Any)],
         K::SetSplitHead | K::SetSplitTail => &[(1, "A", Any), (2, "B", Any)],
+        K::SetSortByKeys => &[(1, "Keys", Number), (2, "Values A", Any)],
         K::SplitTree => &[(1, "Positive", Any), (2, "Negative", Any)],
         // GH Paths is not a Value type yet; keep ID 1 reserved.
         K::TreeStatistics => &[(2, "Length", Number), (3, "Count", Number)],
@@ -58,7 +59,14 @@ pub fn ports(kind: K) -> Vec<OutputPort> {
             (6, "U direction", Point),
             (7, "V direction", Point),
         ],
+        // GH's Frame is not representable; reserve its ID.
+        K::SurfaceGaussianCurvature | K::SurfaceMeanCurvature => {
+            &[(2, "Gaussian", Number), (3, "Mean", Number)]
+        }
+        // NODES extension: signed ascending order, not GH absolute order.
         K::SurfacePrincipalCurvatures => &[(1, "Minimum", Number), (2, "Maximum", Number)],
+        // Reserve IDs 5 and 6 for the unrepresentable Face and Colour types.
+        K::MeshVertices | K::MeshVertexNormals => &[(4, "Vertices", Point), (7, "Normals", Point)],
         _ => &[],
     };
     spec.iter()
@@ -73,17 +81,24 @@ fn input_count(kind: K) -> usize {
         | K::CurveStart
         | K::CurveEnd
         | K::SplitTree
-        | K::TreeStatistics => 1,
+        | K::TreeStatistics
+        | K::MeshVertices
+        | K::MeshVertexNormals => 1,
         K::SetDispatch
         | K::SetSplitHead
         | K::SetSplitTail
+        | K::SetSortByKeys
         | K::CurveEvaluate
         | K::CurveEvaluateLength
         | K::CurveClosestPoint
         | K::CurveClosestParameter
         | K::SurfaceClosestPoint
         | K::SurfaceClosestUv => 2,
-        K::PlaneDeconstruct | K::EvaluateSurface | K::SurfacePrincipalCurvatures => 3,
+        K::PlaneDeconstruct
+        | K::EvaluateSurface
+        | K::SurfaceGaussianCurvature
+        | K::SurfaceMeanCurvature
+        | K::SurfacePrincipalCurvatures => 3,
         _ => 0,
     }
 }
@@ -194,6 +209,34 @@ fn item_values(
                 Value::Point(sample.dv),
             ]))
         }
+        K::SurfaceGaussianCurvature | K::SurfaceMeanCurvature => {
+            let Value::Surface(surface) = args[0] else {
+                return Err("曲面を接続してください。".into());
+            };
+            let curvature =
+                surface
+                    .geometry()
+                    .curvature(args[1].number()?, args[2].number()?, stop)?;
+            Ok(single([
+                Value::Number(curvature.gaussian),
+                Value::Number(curvature.mean),
+            ]))
+        }
+        K::MeshVertices | K::MeshVertexNormals => {
+            let Value::Mesh(mesh) = args[0] else {
+                return Err("メッシュを接続してください。".into());
+            };
+            // Use the existing checked normal computation, retaining vertex order.
+            if mesh.vertices.iter().flatten().any(|x| !x.is_finite()) {
+                return Err("頂点の座標が無効です。".into());
+            }
+            let normals = crate::gh_params_mesh::run_item(K::MeshVertexNormals, args, stop)?;
+            if normals.len() != mesh.vertices.len() {
+                return Err("頂点と法線の数が一致しません。".into());
+            }
+            let vertices = mesh.vertices.iter().copied().map(Value::Point).collect();
+            Ok(vec![vertices, normals])
+        }
         K::SurfacePrincipalCurvatures => {
             let values = crate::surface_nodes::run(kind, args, stop)?;
             if values.len() != 2 {
@@ -233,6 +276,26 @@ fn list_values(
             }
             let (a, b) = dt::split_list(list, index as usize);
             Ok(vec![a.to_vec(), b.to_vec()])
+        }
+        K::SetSortByKeys => {
+            if list.len() != other.len() {
+                return Err("キーの数と値の数が同じではありません。".into());
+            }
+            // Sort bounded ordinal values with the existing stable keyed sort.
+            // Both lanes use that single permutation, never two independent sorts.
+            let ordinals: Vec<_> = (0..list.len())
+                .map(|index| Value::Number(index as f64))
+                .collect();
+            let order = crate::gh_gaps2::run_list(kind, &[&ordinals, other], stop)?;
+            let mut keys = Vec::with_capacity(order.len());
+            let mut values = Vec::with_capacity(order.len());
+            for ordinal in order {
+                cancelled(stop)?;
+                let index = ordinal.number()? as usize;
+                keys.push(other.get(index).ok_or("キーの順序が無効です。")?.clone());
+                values.push(list.get(index).ok_or("値の順序が無効です。")?.clone());
+            }
+            Ok(vec![keys, values])
         }
         _ => Err("未対応の複数出力リストノードです。".into()),
     }
@@ -318,7 +381,10 @@ pub fn solve(
                         return Err("複数出力が容量の上限を超えました。".into());
                     }
                 }
-                if matches!(kind, K::SetDispatch | K::SetSplitHead | K::SetSplitTail) {
+                if matches!(
+                    kind,
+                    K::SetDispatch | K::SetSplitHead | K::SetSplitTail | K::SetSortByKeys
+                ) {
                     append(
                         &mut branch,
                         &mut counts,
@@ -346,7 +412,11 @@ pub fn solve(
         }
     };
     cancelled(stop)?;
+    if trees.len() != ports.len() {
+        return Err("出力数が一致しません。".into());
+    }
     for (port, tree) in ports.iter().zip(&trees) {
+        cancelled(stop)?;
         dt::validate_topology(tree)?;
         for value in tree.branches.values().flatten() {
             if port.kind != DataType::Any && port.kind != value.kind() {
