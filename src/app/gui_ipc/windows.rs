@@ -159,7 +159,10 @@ impl Listener {
     pub(super) fn accept(&mut self) -> io::Result<Option<Connection<'_>>> {
         // SAFETY: live pipe handle; synchronous nonblocking mode needs no OVERLAPPED.
         if unsafe { ConnectNamedPipe(self.pipe.0, null_mut()) } != 0 {
-            return Ok(Some(Connection(&self.pipe)));
+            // PIPE_NOWAIT: success can mean a disconnected instance has only
+            // entered the listening state. Only ERROR_PIPE_CONNECTED confirms
+            // a client; treating readiness as a connection can drop a new peer.
+            return Ok(None);
         }
         let error = io::Error::last_os_error();
         match error.raw_os_error() {
@@ -233,5 +236,32 @@ impl Drop for Connection<'_> {
     fn drop(&mut self) {
         // SAFETY: borrowed pipe is live and this is its only connection.
         unsafe { DisconnectNamedPipe(self.0.0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_listener_is_not_a_connection_and_reaccepts_clients() {
+        let (mut listener, endpoint) = Listener::bind(&super::super::random_hex().unwrap()).unwrap();
+        for byte in [1_u8, 2, 3] {
+            // Exercise initial listening and the transition after disconnect.
+            assert!(listener.accept().unwrap().is_none());
+            assert!(listener.accept().unwrap().is_none());
+            let mut client = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&endpoint)
+                .unwrap();
+            let mut server = listener.accept().unwrap().expect("connected peer");
+            client.write_all(&[byte]).unwrap();
+            let mut received = [0_u8; 1];
+            server.read_exact(&mut received).unwrap();
+            assert_eq!(received, [byte]);
+            drop(server);
+            drop(client);
+        }
     }
 }

@@ -56,11 +56,11 @@ kind の厳密な表記は既存 graph_api の catalog に従う。成功は rev
 - 現行 Graph API の許可範囲を保持。スクリプト、クラスタ、Bake を含む作品、512 ノード超、128 編集超、過大なメタデータは拒否（明示制限）。UI で作れる全作品の編集は保証しない。ユーザーの作品に含まれるノード名・メモ等は inspect に含まれるので機密に注意。外部 AI の操作権限ポリシーは別担当。
 - getrandom 0.2.17、windows-sys 0.61.2 は既に Cargo.lock に存在するパッケージの直接利用。新規 crate バージョンなし。依存グラフ/feature と notice 監査の再確認は必要。
 
-Win32 仕様: https://learn.microsoft.com/windows/win32/api/namedpipeapi/nf-namedpipeapi-createnamedpipew / https://learn.microsoft.com/windows/win32/ipc/named-pipe-security-and-access-rights 。PIPE_NOWAIT は独立ワーカー内の bounded polling に限定（GUI 非ブロッキング、将来 overlapped I/O への移行余地）。OS 側の切断を観測する直前に claim する競合は完全には排除できない。Unix クラッシュ後は古いソケットディレクトリが残り得るが再利用しない。
+Win32 仕様: https://learn.microsoft.com/windows/win32/api/namedpipeapi/nf-namedpipeapi-createnamedpipew / https://learn.microsoft.com/windows/win32/ipc/named-pipe-security-and-access-rights 。PIPE_NOWAIT は独立ワーカー内の bounded polling に限定（GUI 非ブロッキング、将来 overlapped I/O への移行余地）。[ConnectNamedPipe の公式仕様](https://learn.microsoft.com/windows/win32/api/namedpipeapi/nf-namedpipeapi-connectnamedpipe) に従い、非ゼロ戻り値は待受準備として扱い、ERROR_PIPE_CONNECTED のみ接続成立とみなす。OS 側の切断を観測する直前に claim する競合は完全には排除できない。Unix クラッシュ後は古いソケットディレクトリが残り得るが再利用しない。
 
 ## 検証
 
-実装したテスト: 認証・フレーム上限・切断/期限切れチケット・同 revision 競合・人間操作/gesture・評価中の状態・実 IPC での参照/編集、別 window の token/graph 分離、古い token の拒否。headless egui フレームで実 IPC 編集→Undo→保存→別作品を開く→接続失効を検証するテスト、クライアントの endpoint/トークン拒否テストも追加。
+実装したテスト: 認証・フレーム上限・切断/期限切れチケット・同 revision 競合・人間操作/gesture・実 IPC の snapshot と commit 間の人間編集・Windows の空待受と再接続・評価中の状態・実 IPC での参照/編集、別 window の token/graph 分離、古い token の拒否。headless egui フレームで実 IPC 編集→Undo→保存→別作品を開く→接続失効を検証するテスト、クライアントの endpoint/トークン拒否テストも追加。
 
 実機確認手順:
 - Windows で別 OS ユーザーから名前付きパイプを開けないこと、リモート接続拒否、同一ユーザーでも不正 token が拒否されること。

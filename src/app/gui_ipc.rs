@@ -671,12 +671,7 @@ mod tests {
         }
     }
 
-    fn request(
-        session: &mut Session,
-        graph: &mut Graph,
-        descriptor: &Value,
-        command: Value,
-    ) -> Value {
+    fn spawn_request(descriptor: &Value, command: Value) -> (JoinHandle<()>, Receiver<Value>) {
         let endpoint = descriptor["endpoint"].as_str().unwrap().to_owned();
         let payload = serde_json::to_vec(&json!({
             "protocol": 1,
@@ -701,6 +696,16 @@ mod tests {
             send.send(serde_json::from_slice::<Value>(&response).unwrap())
                 .unwrap();
         });
+        (client, receive)
+    }
+
+    fn request(
+        session: &mut Session,
+        graph: &mut Graph,
+        descriptor: &Value,
+        command: Value,
+    ) -> Value {
+        let (client, receive) = spawn_request(descriptor, command);
         let until = Instant::now() + DEADLINE + Duration::from_secs(1);
         loop {
             session.tick(graph, false, false, false).unwrap();
@@ -715,6 +720,53 @@ mod tests {
             assert!(Instant::now() < until, "IPC request timed out");
             thread::sleep(POLL);
         }
+    }
+
+    #[test]
+    fn live_ipc_rejects_human_edit_between_snapshot_and_commit() {
+        let mut session = Session::start(eframe::egui::Context::default()).unwrap();
+        let mut graph = candidate();
+        let id = graph.nodes[0].id;
+        let descriptor = ready(&mut session, &mut graph);
+        let (client, response) = spawn_request(
+            &descriptor,
+            json!({
+                "op": "edit",
+                "expected_revision": 0,
+                "request": {"api_version": 1, "edits": [{
+                    "op": "add", "alias": "remote", "kind": NodeKind::Number, "position": [0, 0]
+                }]}
+            }),
+        );
+
+        // Drive the real worker through snapshot and candidate validation, then
+        // deterministically insert a human edit before the queued commit.
+        let snapshot = session.commands.recv_timeout(DEADLINE).unwrap();
+        assert!(matches!(&snapshot, UiCommand::Snapshot { .. }));
+        assert!(!service(
+            snapshot,
+            &mut graph,
+            &mut session.revision,
+            false,
+            false,
+        ));
+        let commit = session.commands.recv_timeout(DEADLINE).unwrap();
+        assert!(matches!(&commit, UiCommand::Commit { .. }));
+        graph.node_mut(id).unwrap().position = [42., 7.];
+        assert!(!session.tick(&mut graph, true, false, false).unwrap());
+        assert!(!service(
+            commit,
+            &mut graph,
+            &mut session.revision,
+            false,
+            false,
+        ));
+        let response = response.recv_timeout(DEADLINE).unwrap();
+        client.join().unwrap();
+        assert_eq!(response["error"], "revision_conflict");
+        assert_eq!(session.revision, 1);
+        assert_eq!(graph.nodes.len(), 1);
+        assert_eq!(graph.nodes[0].position, [42., 7.]);
     }
 
     #[test]
