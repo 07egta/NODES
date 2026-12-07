@@ -200,13 +200,18 @@ fn inspect_graph(
                         hints.add(
                             DiagnosticKind::UnknownSourceNode,
                             location.clone(),
-                            format!("node {id}: input {:?} refers to missing node {source}", excerpt(key)),
+                            format!(
+                                "node {id}: input {:?} refers to missing node {source}",
+                                excerpt(key)
+                            ),
                         );
                     }
                     if let Some(kind) = index.get(&id).copied().flatten()
-                        && !kind.spec().inputs.iter().any(|port| {
-                            port.key == kind.canonical_input_key(key)
-                        })
+                        && !kind
+                            .spec()
+                            .inputs
+                            .iter()
+                            .any(|port| port.key == kind.canonical_input_key(key))
                     {
                         hints.add(
                             DiagnosticKind::UnknownInputPort,
@@ -239,7 +244,9 @@ fn inspect_wires(wires: &[Value], index: &NodeIndex, hints: &mut Hints) {
         let location = format!("/wires/{i}");
         let (Some(source), Some(port), Some(target), Some(key)) = (
             wire["from"]["node"].as_u64(),
-            wire["from"]["port"].as_u64().and_then(|p| PortId::try_from(p).ok()),
+            wire["from"]["port"]
+                .as_u64()
+                .and_then(|p| PortId::try_from(p).ok()),
             wire["to"].as_u64(),
             wire["input"].as_str(),
         ) else {

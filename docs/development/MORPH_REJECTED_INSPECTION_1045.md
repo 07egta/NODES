@@ -22,7 +22,7 @@ cluster graphs), missing nodes, unknown stable output IDs, unknown input
 keys, incompatible types, duplicate routes and unsupported same-input
 ordered fan-in. The hint scan is bounded to 128 reports and a bounded graph
 nesting depth. JSON Value is used only after strict rejection; duplicate
-object fields are never accepted by a fallback decoder. Hints can be
+structural fields are never accepted by a fallback decoder. Hints can be
 incomplete for malformed structure or future schemas, so they must not be
 used to authorize repair. The original byte sequence remains the recovery
 source. Copy/save policy remains with the existing manual writer and #1118.
@@ -35,7 +35,8 @@ registry-derived labels/types, not serialized descriptor records.
 A rejected future-node fixture exercises unknown data and ordered fan-in
 without pretending that either is supported by the current editable graph.
 Tests also cover nested legacy unknown kinds, duplicate fields, malformed
-JSON, future version, oversized source and diagnostic truncation.
+JSON, future version, oversized source, diagnostic truncation, fan-in with
+only known nodes, and actual file-open byte preservation.
 
 Native fan-in and declared extra output metadata still require #1117; its
 current OutputPort label is static and must gain a lossless owned-label

@@ -103,10 +103,17 @@ fn future_version_duplicate_fields_and_corruption_never_become_editable() {
     let inspection = MorphInspection::from_bytes(future).unwrap();
     assert!(inspection.document().is_err());
     assert_eq!(inspection.source_bytes(), future);
-    assert_eq!(inspection.diagnostics()[0].kind, DiagnosticKind::UnsupportedFormat);
+    assert_eq!(
+        inspection.diagnostics()[0].kind,
+        DiagnosticKind::UnsupportedFormat
+    );
     let duplicated = String::from_utf8(OLD.to_vec())
         .unwrap()
-        .replacen("\"schema_version\": 1", "\"schema_version\": 1, \"schema_version\": 1", 1);
+        .replacen(
+            "\"schema_version\": 1",
+            "\"schema_version\": 1, \"schema_version\": 1",
+            1,
+        );
     let inspection = MorphInspection::from_bytes(duplicated.as_bytes()).unwrap();
     assert!(inspection.document().is_err());
     assert_eq!(inspection.source_bytes(), duplicated.as_bytes());
@@ -128,4 +135,38 @@ fn diagnostics_are_bounded_and_original_source_is_not_truncated() {
     assert_eq!(inspection.diagnostics().len(), MAX_DIAGNOSTICS);
     assert!(inspection.diagnostics_truncated());
     assert_eq!(inspection.source_bytes(), bytes);
+}
+
+#[test]
+fn known_node_fan_in_is_rejected_without_flattening_or_reordering() {
+    let mut graph = Graph::default();
+    let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+    let sum = graph.add(NodeKind::Add, [300., 0.]).unwrap();
+    let project = PortProject::from_legacy(Project::new("fan-in", graph)).unwrap();
+    let mut root: Value = serde_json::from_slice(&project.encode().unwrap()).unwrap();
+    root["wires"] = json!([
+        {"from": {"node": point, "port": Z_PORT}, "to": sum, "input": "a"},
+        {"from": {"node": point, "port": X_PORT}, "to": sum, "input": "a"}
+    ]);
+    let bytes = serde_json::to_vec(&root).unwrap();
+    let inspection = MorphInspection::from_bytes(&bytes).unwrap();
+    assert!(inspection.document().is_err());
+    assert_eq!(inspection.source_bytes(), bytes);
+    assert_eq!(inspection.diagnostics().len(), 1);
+    assert_eq!(
+        inspection.diagnostics()[0].kind,
+        DiagnosticKind::OrderedFanInUnsupported
+    );
+    assert_eq!(inspection.diagnostics()[0].location, "/wires/1");
+}
+
+#[test]
+fn opening_rejected_file_leaves_original_unchanged() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/morph_1045_unknown_v2.morph");
+    let before = std::fs::read(&path).unwrap();
+    let inspection = MorphInspection::open(&path).unwrap();
+    assert!(inspection.document().is_err());
+    assert_eq!(inspection.source_bytes(), before);
+    assert_eq!(std::fs::read(path).unwrap(), before);
 }
