@@ -1,0 +1,640 @@
+use super::*;
+use crate::model::{Graph, Node, NodeKind, Value};
+use crate::multi_port::{
+    DISPATCH_A_PORT, DISPATCH_B_PORT, PRIMARY_PORT, PortEvaluator, PortProject, X_PORT, Y_PORT,
+    Z_PORT, declared_outputs,
+};
+use crate::persistence::Project;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
+
+fn port(node: NodeId, port: PortId) -> PortRef {
+    PortRef { node, port }
+}
+
+fn number(value: f64) -> Tree {
+    Tree::single(Value::Number(value))
+}
+
+fn scalar(out: &PortEvaluation, endpoint: PortRef) -> f64 {
+    out.outputs[&endpoint]
+        .as_ref()
+        .unwrap()
+        .branches
+        .values()
+        .flatten()
+        .next()
+        .unwrap()
+        .number()
+        .unwrap()
+}
+
+fn spec(bindings: Vec<Binding>) -> OutputSpec {
+    OutputSpec {
+        kind: DataType::Number,
+        bindings,
+    }
+}
+
+fn binding(source: PortRef) -> Binding {
+    Binding {
+        input: "value".into(),
+        source,
+        kind: DataType::Number,
+    }
+}
+
+fn node(outputs: impl IntoIterator<Item = (PortId, OutputSpec)>) -> NodePlan {
+    NodePlan {
+        revision: 0,
+        disabled: false,
+        outputs: outputs.into_iter().collect(),
+    }
+}
+
+#[derive(Default)]
+struct FixtureKernel {
+    bits: AtomicU64,
+    fail_b: AtomicBool,
+    cancel_at_sink: AtomicBool,
+    stopped: AtomicBool,
+    calls: Mutex<BTreeMap<NodeId, usize>>,
+}
+
+impl FixtureKernel {
+    fn calls(&self, id: NodeId) -> usize {
+        self.calls.lock().unwrap().get(&id).copied().unwrap_or(0)
+    }
+}
+
+impl Kernel for FixtureKernel {
+    fn run(
+        &self,
+        node: NodeId,
+        requests: &[&Request],
+        _stop: &(dyn Fn() -> bool + Sync),
+    ) -> BTreeMap<PortId, Result<Tree, String>> {
+        *self.calls.lock().unwrap().entry(node).or_default() += 1;
+        if node == 1 && self.cancel_at_sink.load(Ordering::Relaxed) {
+            self.stopped.store(true, Ordering::Relaxed);
+        }
+        requests
+            .iter()
+            .map(|request| {
+                let value = if node == 0 {
+                    match request.port {
+                        1 => Ok(number(f64::from_bits(self.bits.load(Ordering::Relaxed)))),
+                        2 if self.fail_b.load(Ordering::Relaxed) => Err("B failed".into()),
+                        2 => Ok(number(20.)),
+                        _ => Ok(number(30.)),
+                    }
+                } else if request.inputs.len() == 1 {
+                    Ok((*request.inputs[0].tree).clone())
+                } else {
+                    // Ordered fan-in: do not collapse two bindings sharing a name.
+                    Ok(Tree {
+                        branches: BTreeMap::from([(
+                            vec![0],
+                            request
+                                .inputs
+                                .iter()
+                                .flat_map(|input| input.tree.branches.values().flatten().cloned())
+                                .collect(),
+                        )]),
+                    })
+                };
+                (request.port, value)
+            })
+            .collect()
+    }
+
+    fn parallel_safe(&self, _node: NodeId) -> bool {
+        true
+    }
+}
+
+fn fixture_plan() -> Plan {
+    let a = port(0, 1);
+    let b = port(0, 2);
+    BTreeMap::from([
+        (0, node([(1, spec(vec![])), (2, spec(vec![])), (3, spec(vec![]))])),
+        (1, node([(0, spec(vec![binding(a)]))])),
+        (2, node([(0, spec(vec![binding(b)]))])),
+        (3, node([(0, spec(vec![binding(b), binding(a), binding(b)]))])),
+    ])
+}
+
+#[test]
+fn demand_cache_errors_order_and_exact_revisions() {
+    let mut plan = fixture_plan();
+    let kernel = FixtureKernel::default();
+    kernel.bits.store(1_f64.to_bits(), Ordering::Relaxed);
+    let [a, b, fan] = [1, 2, 3].map(PortRef::primary);
+    let roots = [a, b, fan];
+    let mut eval = NativePortEvaluator::default();
+    eval.set_max_threads(4);
+
+    let first = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    assert_eq!(first.computed_nodes, 4);
+    assert_eq!(first.computed_ports, 5);
+    assert_eq!(kernel.calls(0), 1);
+    assert!(!first.outputs.contains_key(&port(0, 3)));
+    assert_eq!(scalar(&first, a), 1.);
+    assert_eq!(scalar(&first, b), 20.);
+    assert_eq!(
+        first.outputs[&fan].as_ref().unwrap().branches[&vec![0]],
+        vec![Value::Number(20.), Value::Number(1.), Value::Number(20.)]
+    );
+
+    let hot = eval.evaluate(&plan, &[a], &kernel, &|| false).unwrap();
+    assert_eq!(hot.computed_nodes, 0);
+    assert_eq!(hot.cache_hits, 2);
+    assert!(!hot.outputs.contains_key(&b));
+    let back = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    assert_eq!(back.cache_hits, 5);
+
+    plan.get_mut(&0).unwrap().revision += 1;
+    kernel.bits.store((-0.0_f64).to_bits(), Ordering::Relaxed);
+    let changed = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    assert_eq!(scalar(&changed, a).to_bits(), (-0.0_f64).to_bits());
+    assert_eq!(kernel.calls(2), 1, "unchanged B stops propagation");
+    assert_eq!(kernel.calls(0), 2);
+    plan.get_mut(&0).unwrap().revision += 1;
+    kernel.bits.store(0_f64.to_bits(), Ordering::Relaxed);
+    let signed = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    assert_eq!(scalar(&signed, a).to_bits(), 0_f64.to_bits());
+
+    plan.get_mut(&0).unwrap().revision += 1;
+    kernel.fail_b.store(true, Ordering::Relaxed);
+    let failed = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    assert_eq!(scalar(&failed, a), 0.);
+    assert!(failed.outputs[&port(0, 2)].is_err());
+    assert!(failed.outputs[&b].is_err());
+    assert!(failed.outputs[&fan].is_err());
+    let cached_error = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    assert_eq!(cached_error.computed_nodes, 0);
+    assert_eq!(cached_error.cache_hits, 5);
+
+    plan.get_mut(&0).unwrap().revision += 1;
+    kernel.fail_b.store(false, Ordering::Relaxed);
+    let recovered = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    assert_eq!(scalar(&recovered, b), 20.);
+    eval.invalidate_node(0);
+    let invalidated = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    assert_eq!(invalidated.computed_nodes, 4);
+
+    plan.get_mut(&2).unwrap().disabled = true;
+    let disabled = eval.evaluate(&plan, &[b], &kernel, &|| false).unwrap();
+    assert_eq!(disabled.outputs.len(), 1);
+    assert!(disabled.outputs[&b].as_ref().unwrap().branches.is_empty());
+    plan.get_mut(&2).unwrap().disabled = false;
+    assert_eq!(
+        scalar(&eval.evaluate(&plan, &[b], &kernel, &|| false).unwrap(), b),
+        20.
+    );
+
+    let fan_spec = plan.get_mut(&3).unwrap().outputs.get_mut(&0).unwrap();
+    fan_spec.bindings.swap(0, 1);
+    let reordered = eval.evaluate(&plan, &[fan], &kernel, &|| false).unwrap();
+    assert_eq!(reordered.computed_nodes, 1);
+    assert_eq!(
+        reordered.outputs[&fan].as_ref().unwrap().branches[&vec![0]],
+        vec![Value::Number(0.), Value::Number(20.), Value::Number(20.)]
+    );
+}
+
+#[test]
+fn cancellation_is_latched_and_never_commits_partial_cache() {
+    let mut plan = fixture_plan();
+    let kernel = FixtureKernel::default();
+    let root = PortRef::primary(1);
+    let mut eval = NativePortEvaluator::default();
+    eval.set_max_threads(1);
+    let first = eval.evaluate(&plan, &[root], &kernel, &|| false).unwrap();
+    assert_eq!(scalar(&first, root), 0.);
+    let cache_size = eval.cached_ports();
+    plan.get_mut(&0).unwrap().revision += 1;
+    kernel.bits.store(5_f64.to_bits(), Ordering::Relaxed);
+    kernel.cancel_at_sink.store(true, Ordering::Relaxed);
+    let stopped = eval
+        .evaluate(&plan, &[root], &kernel, &|| {
+            kernel.stopped.swap(false, Ordering::Relaxed)
+        })
+        .unwrap();
+    assert!(stopped.cancelled);
+    assert!(stopped.outputs.is_empty());
+    assert_eq!(eval.cached_ports(), cache_size);
+    kernel.cancel_at_sink.store(false, Ordering::Relaxed);
+    let resumed = eval.evaluate(&plan, &[root], &kernel, &|| false).unwrap();
+    assert_eq!(resumed.computed_nodes, 2);
+    assert_eq!(scalar(&resumed, root), 5.);
+    let empty = eval.evaluate(&plan, &[], &kernel, &|| false).unwrap();
+    assert!(empty.outputs.is_empty());
+    assert_eq!(empty.computed_nodes, 0);
+}
+
+#[test]
+fn rejects_invalid_endpoint_type_and_demanded_cycle() {
+    let mut plan = fixture_plan();
+    let mut eval = NativePortEvaluator::default();
+    let kernel = FixtureKernel::default();
+    let a = PortRef::primary(1);
+    assert!(eval.evaluate(&plan, &[port(0, 99)], &kernel, &|| false).is_err());
+    plan.get_mut(&0).unwrap().outputs.get_mut(&1).unwrap().kind = DataType::Point;
+    assert!(eval.evaluate(&plan, &[a], &kernel, &|| false).is_err());
+    let output = plan.get_mut(&0).unwrap().outputs.get_mut(&1).unwrap();
+    output.kind = DataType::Number;
+    output.bindings.push(binding(a));
+    assert!(eval.evaluate(&plan, &[a], &kernel, &|| false).is_err());
+    assert_eq!(eval.cached_ports(), 0);
+}
+
+/// This adapter is deliberately test-only. It uses the existing tagged
+/// PortProject and its wire identities, then invokes legacy single-output
+/// kernels through the existing engine API. No authored graph is mutated.
+/// The generic evaluator above is ready for the #1042 adapter, not a
+/// replacement for the application/cluster/remote/safe evaluation entrypoints.
+struct LegacyAdapter<'a> {
+    project: &'a PortProject,
+    calls: Mutex<BTreeMap<NodeId, usize>>,
+}
+
+fn legacy_plan(project: &PortProject, revisions: &BTreeMap<NodeId, u64>) -> Plan {
+    project.validate().unwrap();
+    project
+        .project
+        .graph
+        .nodes
+        .iter()
+        .map(|node| {
+            let outputs = declared_outputs(node.kind)
+                .into_iter()
+                .map(|output| {
+                    let bindings = project
+                        .wires
+                        .iter()
+                        .filter(|wire| {
+                            wire.to == node.id
+                                && node.baked.is_none()
+                                && (node.kind != NodeKind::SetDispatch
+                                    || output.id == PRIMARY_PORT
+                                    || wire.input != "side")
+                        })
+                        .map(|wire| Binding {
+                            input: wire.input.clone(),
+                            source: wire.from,
+                            kind: node
+                                .kind
+                                .spec()
+                                .inputs
+                                .iter()
+                                .find(|spec| spec.key == wire.input)
+                                .unwrap()
+                                .kind,
+                        })
+                        .collect();
+                    (
+                        output.id,
+                        OutputSpec {
+                            kind: output.kind,
+                            bindings,
+                        },
+                    )
+                })
+                .collect();
+            (
+                node.id,
+                NodePlan {
+                    revision: revisions.get(&node.id).copied().unwrap_or(0),
+                    disabled: node.off,
+                    outputs,
+                },
+            )
+        })
+        .collect()
+}
+
+fn legacy_inputs(
+    node: &Node,
+    request: &Request,
+) -> (Node, BTreeMap<NodeId, Result<Tree, String>>) {
+    let mut local = node.clone();
+    local.inputs.clear();
+    let mut values = BTreeMap::new();
+    for (index, input) in request.inputs.iter().enumerate() {
+        let id = index as NodeId;
+        assert!(local.inputs.insert(input.input.clone(), id).is_none());
+        values.insert(id, Ok((*input.tree).clone()));
+    }
+    (local, values)
+}
+
+fn legacy_single(
+    node: &Node,
+    request: &Request,
+    stop: &dyn Fn() -> bool,
+) -> Result<Tree, String> {
+    let (local, values) = legacy_inputs(node, request);
+    super::super::evaluate_node(&local, &values, stop)
+}
+
+fn project_axis(tree: &Tree, axis: usize, stop: &dyn Fn() -> bool) -> Result<Tree, String> {
+    let mut result = Tree::default();
+    for (path, values) in &tree.branches {
+        super::super::cancelled(stop)?;
+        let output = values
+            .iter()
+            .map(|value| {
+                super::super::cancelled(stop)?;
+                match value {
+                    Value::Point(point) => Ok(Value::Number(point[axis])),
+                    _ => Err("expected point".into()),
+                }
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        result.branches.insert(path.clone(), output);
+    }
+    Ok(result)
+}
+
+fn dispatch_pair(
+    node: &Node,
+    request: &Request,
+    stop: &dyn Fn() -> bool,
+) -> Result<[Tree; 2], String> {
+    let (mut local, values) = legacy_inputs(node, request);
+    // Match merged #867: named A/B inherit list/pattern port transforms
+    // but deliberately disregard the legacy selector and matching override.
+    local.inputs.remove("side");
+    local.params.remove(&format!("{}side", data_tree::PORT_PREFIX));
+    local.params.remove(data_tree::MATCH_PARAM);
+    local.params.insert("side".into(), 0.);
+    let inputs = super::super::node_inputs(&local, &values, stop)?;
+    let borrowed: Vec<_> = inputs.iter().map(|tree| tree.as_ref()).collect();
+    let mut pair = [Tree::default(), Tree::default()];
+    for data_tree::BranchMatch { path, lists } in data_tree::branch_matches(&borrowed)? {
+        super::super::cancelled(stop)?;
+        let items = lists[0];
+        let pattern = lists[1];
+        if pattern.is_empty() && !items.is_empty() {
+            return Err("パターンが空です。".into());
+        }
+        let mask = pattern
+            .iter()
+            .map(|value| value.number().map(|number| number != 0.))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut split = [Vec::new(), Vec::new()];
+        for (index, value) in items.iter().enumerate() {
+            super::super::cancelled(stop)?;
+            let side = if mask[index % mask.len()] { 0 } else { 1 };
+            split[side].push(value.clone());
+        }
+        for (tree, branch) in pair.iter_mut().zip(split) {
+            tree.branches.insert(path.clone(), branch);
+        }
+    }
+    Ok(pair)
+}
+
+impl Kernel for LegacyAdapter<'_> {
+    fn run(
+        &self,
+        id: NodeId,
+        requests: &[&Request],
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> BTreeMap<PortId, Result<Tree, String>> {
+        *self.calls.lock().unwrap().entry(id).or_default() += 1;
+        let node = self.project.project.graph.node(id).unwrap();
+        if node.kind == NodeKind::Point {
+            // All XYZ projections share exactly one existing Point kernel call.
+            let point = legacy_single(node, requests[0], stop);
+            return requests
+                .iter()
+                .map(|request| {
+                    let result = match request.port {
+                        PRIMARY_PORT => point.clone(),
+                        X_PORT | Y_PORT | Z_PORT => match &point {
+                            Ok(tree) => project_axis(tree, (request.port - X_PORT) as usize, stop),
+                            Err(error) => Err(error.clone()),
+                        },
+                        _ => Err("unknown point port".into()),
+                    };
+                    (request.port, result)
+                })
+                .collect();
+        }
+        if node.kind == NodeKind::SetDispatch {
+            // A/B share one partition traversal. Primary remains a legacy
+            // compatibility view: a wired selector can have different paths.
+            let named = requests
+                .iter()
+                .find(|request| request.port != PRIMARY_PORT)
+                .map(|request| dispatch_pair(node, request, stop));
+            return requests
+                .iter()
+                .map(|request| {
+                    let result = match request.port {
+                        PRIMARY_PORT => legacy_single(node, request, stop),
+                        DISPATCH_A_PORT | DISPATCH_B_PORT => match named.as_ref().unwrap() {
+                            Ok(pair) => Ok(pair[(request.port - DISPATCH_A_PORT) as usize].clone()),
+                            Err(error) => Err(error.clone()),
+                        },
+                        _ => Err("unknown dispatch port".into()),
+                    };
+                    (request.port, result)
+                })
+                .collect();
+        }
+        assert!(matches!(node.kind, NodeKind::Number | NodeKind::Reroute));
+        requests
+            .iter()
+            .map(|request| (request.port, legacy_single(node, request, stop)))
+            .collect()
+    }
+}
+
+#[test]
+fn actual_xyz_and_sparse_dispatch_match_existing_endpoint_api() {
+    let mut graph = Graph::default();
+    let list = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let pattern = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let side = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let dispatch = graph.add(NodeKind::SetDispatch, [0., 0.]).unwrap();
+    let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+    let n = graph.node_mut(point).unwrap();
+    n.params.insert("x".into(), 3.);
+    n.params.insert("y".into(), 7.);
+    n.params.insert("z".into(), 11.);
+    graph
+        .bake_node(
+            list,
+            &Tree {
+                branches: BTreeMap::from([
+                    (vec![2, 3], vec![Value::Number(10.), Value::Number(20.)]),
+                    (vec![5], Vec::new()),
+                    (vec![9], vec![Value::Number(40.), Value::Number(50.)]),
+                ]),
+            },
+        )
+        .unwrap();
+    graph
+        .bake_node(
+            pattern,
+            &Tree {
+                branches: BTreeMap::from([(
+                    vec![0],
+                    vec![Value::Number(1.), Value::Number(0.)],
+                )]),
+            },
+        )
+        .unwrap();
+    // Runtime-invalid selector must affect only the primary compatibility port.
+    graph.node_mut(side).unwrap().params.insert("value".into(), 2.);
+    let mut sinks = Vec::new();
+    for _ in 0..5 {
+        sinks.push(graph.add(NodeKind::Reroute, [0., 0.]).unwrap());
+    }
+    let mut project = PortProject::from_legacy(Project::new("native port test", graph)).unwrap();
+    for (source, input) in [(list, "list"), (pattern, "pattern"), (side, "side")] {
+        project.connect(PortRef::primary(source), dispatch, input).unwrap();
+    }
+    let endpoints = [
+        port(point, X_PORT),
+        port(point, Y_PORT),
+        port(point, Z_PORT),
+        port(dispatch, DISPATCH_A_PORT),
+        port(dispatch, DISPATCH_B_PORT),
+    ];
+    for (&endpoint, &sink) in endpoints.iter().zip(&sinks) {
+        project.connect(endpoint, sink, "value").unwrap();
+    }
+    let mut roots: Vec<_> = sinks.iter().copied().map(PortRef::primary).collect();
+    roots.push(PortRef::primary(dispatch));
+    let legacy = PortEvaluator::default()
+        .evaluate(&project, &roots, &|| false)
+        .unwrap();
+    let plan = legacy_plan(&project, &BTreeMap::new());
+    let kernel = LegacyAdapter {
+        project: &project,
+        calls: Mutex::default(),
+    };
+    let mut eval = NativePortEvaluator::default();
+    let actual = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    for endpoint in endpoints.into_iter().chain(roots.iter().copied()) {
+        let expected = &legacy.outputs[&endpoint];
+        let output = &actual.outputs[&endpoint];
+        match (expected, output) {
+            (Ok(expected), Ok(actual)) => assert_eq!(expected, actual.as_ref()),
+            (Err(_), Err(_)) => {}
+            _ => panic!("output differs at {endpoint:?}"),
+        }
+    }
+    assert!(actual.outputs[&PortRef::primary(dispatch)].is_err());
+    assert_eq!(kernel.calls.lock().unwrap()[&point], 1);
+    assert_eq!(kernel.calls.lock().unwrap()[&dispatch], 1);
+    assert_eq!(
+        eval.evaluate(&plan, &roots, &kernel, &|| false)
+            .unwrap()
+            .computed_nodes,
+        0
+    );
+    let only_a = eval
+        .evaluate(&plan, &[PortRef::primary(sinks[3])], &kernel, &|| false)
+        .unwrap();
+    assert!(!only_a.outputs.contains_key(&PortRef::primary(side)));
+    assert!(!only_a.outputs.contains_key(&port(dispatch, DISPATCH_B_PORT)));
+}
+
+struct ScaleKernel {
+    calls: AtomicUsize,
+    delta: AtomicU64,
+}
+
+impl Kernel for ScaleKernel {
+    fn run(
+        &self,
+        node: NodeId,
+        requests: &[&Request],
+        _stop: &(dyn Fn() -> bool + Sync),
+    ) -> BTreeMap<PortId, Result<Tree, String>> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        requests
+            .iter()
+            .map(|request| {
+                let value = if node < 5_000 {
+                    let delta = if node == 17 && request.port == 1 {
+                        self.delta.load(Ordering::Relaxed) as f64
+                    } else {
+                        0.
+                    };
+                    node as f64 * f64::from(request.port) + delta
+                } else {
+                    request
+                        .inputs
+                        .iter()
+                        .flat_map(|input| input.tree.branches.values().flatten())
+                        .map(|value| value.number().unwrap())
+                        .sum()
+                };
+                (request.port, Ok(number(value)))
+            })
+            .collect()
+    }
+
+    fn parallel_safe(&self, _node: NodeId) -> bool {
+        true
+    }
+}
+
+#[test]
+fn ten_thousand_nodes_cold_warm_and_incremental_measurement() {
+    let mut plan = Plan::new();
+    let mut roots = Vec::new();
+    for id in 0..5_000 {
+        plan.insert(id, node([(1, spec(vec![])), (2, spec(vec![]))]));
+        let sink = id + 5_000;
+        plan.insert(
+            sink,
+            node([(0, spec(vec![binding(port(id, 1)), binding(port(id, 2))]))]),
+        );
+        roots.push(PortRef::primary(sink));
+    }
+    assert_eq!(plan.len(), 10_000);
+
+    for workers in [1, 4] {
+        let mut eval = NativePortEvaluator::default();
+        eval.set_max_threads(workers);
+        let kernel = ScaleKernel {
+            calls: AtomicUsize::new(0),
+            delta: AtomicU64::new(0),
+        };
+        let cold = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+        assert_eq!(cold.computed_nodes, 10_000);
+        assert_eq!(cold.computed_ports, 15_000);
+        assert_eq!(kernel.calls.load(Ordering::Relaxed), 10_000);
+        for (index, &root) in roots.iter().enumerate() {
+            assert_eq!(scalar(&cold, root), index as f64 * 3.);
+        }
+        let warm = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+        assert_eq!(warm.computed_nodes, 0);
+        assert_eq!(warm.cache_hits, 15_000);
+        plan.get_mut(&17).unwrap().revision += 1;
+        kernel.delta.store(9, Ordering::Relaxed);
+        let dirty = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+        assert_eq!(dirty.computed_nodes, 2);
+        assert_eq!(dirty.computed_ports, 3);
+        assert_eq!(dirty.cache_hits, 14_997);
+        for (index, &root) in roots.iter().enumerate() {
+            let expected = index as f64 * 3. + if index == 17 { 9. } else { 0. };
+            assert_eq!(scalar(&dirty, root), expected);
+        }
+        eprintln!(
+            "native_ports nodes=10000 ports=15000 workers={workers} cold_ms={:.3} warm_ms={:.3} dirty_ms={:.3}",
+            cold.elapsed.as_secs_f64() * 1000.,
+            warm.elapsed.as_secs_f64() * 1000.,
+            dirty.elapsed.as_secs_f64() * 1000.
+        );
+        // A new evaluator starts a distinct cache namespace in the next case.
+        plan.get_mut(&17).unwrap().revision += 1;
+    }
+}
