@@ -335,7 +335,7 @@ pub fn evaluate_any(
         NodeKind::RemoteSend | NodeKind::RemoteReceive if node.baked.is_none() => {
             crate::remote_nodes::evaluate(graph, node, outputs)
         }
-        NodeKind::Cluster => {
+        NodeKind::Cluster if node.baked.is_none() => {
             let budget = Cell::new(MAX_CLUSTER_EVAL_NODES);
             let mut stack = Vec::new();
             eval_cluster_node(
@@ -348,7 +348,7 @@ pub fn evaluate_any(
                 cancel,
             )
         }
-        NodeKind::ClusterLoop => {
+        NodeKind::ClusterLoop if node.baked.is_none() => {
             let budget = Cell::new(MAX_LOOP_EVAL_NODES);
             let mut stack = Vec::new();
             eval_loop_node(
@@ -434,6 +434,51 @@ impl Drop for DeadlineOwner {
     }
 }
 
+#[derive(Clone, Copy)]
+enum LoopStopReason {
+    Cancelled,
+    TimedOut,
+}
+
+/// Distinguish external cancellation from timeout even when an inner kernel
+/// reports both through its existing cooperative cancellation callback.
+struct LoopStop<'a> {
+    cancel: &'a dyn Fn() -> bool,
+    deadline: Option<Instant>,
+    reason: Cell<Option<LoopStopReason>>,
+}
+
+impl LoopStop<'_> {
+    fn poll_at(&self, now: Instant) -> bool {
+        if self.reason.get().is_none() {
+            if (self.cancel)() {
+                self.reason.set(Some(LoopStopReason::Cancelled));
+            } else if self.deadline.is_some_and(|limit| now >= limit) {
+                self.reason.set(Some(LoopStopReason::TimedOut));
+            }
+        }
+        self.reason.get().is_some()
+    }
+
+    fn poll(&self) -> bool {
+        self.poll_at(Instant::now())
+    }
+
+    fn error(&self, iteration: usize) -> Option<String> {
+        if !self.poll() {
+            return None;
+        }
+        match self.reason.get()? {
+            LoopStopReason::Cancelled => Some("計算を停止しました。".into()),
+            LoopStopReason::TimedOut => Some(format!(
+                "{} 反復 {iteration} 回目で止めました（上限 {} 秒）。",
+                crate::optimization_nodes::TIMEOUT_ERROR,
+                LOOP_TIME_LIMIT.as_secs()
+            )),
+        }
+    }
+}
+
 /// Repetition count of a loop node: an integer from 1 to `MAX_LOOP_COUNT`.
 pub fn loop_count(node: &Node) -> Result<usize, String> {
     check_loop_count(
@@ -477,14 +522,21 @@ fn eval_loop_node(
     if def.inputs.is_empty() {
         return Err("反復ノードには、回ごとに受け渡す「入力 1」が必要です。".into());
     }
-    let mut fixed = port_slots(def, node, outputs)?;
     // Only the outermost loop starts the clock; nested loops reuse its deadline.
     let owner = LOOP_DEADLINE.with(|d| d.get().is_none());
     if owner {
         LOOP_DEADLINE.with(|d| d.set(Some(Instant::now() + LOOP_TIME_LIMIT)));
     }
     let _guard = DeadlineOwner(owner);
-    let deadline = LOOP_DEADLINE.with(|d| d.get());
+    let stop = LoopStop {
+        cancel,
+        deadline: LOOP_DEADLINE.with(|d| d.get()),
+        reason: Cell::new(None),
+    };
+    if let Some(error) = stop.error(1) {
+        return Err(error);
+    }
+    let mut fixed = port_slots(def, node, outputs)?;
     let mut state = match fixed.first_mut() {
         Some(first) => std::mem::take(first),
         None => return Err("反復ノードには「入力 1」が必要です。".into()),
@@ -492,16 +544,8 @@ fn eval_loop_node(
     stack.push(id);
     let mut outcome = Ok(());
     for iteration in 1..=count {
-        if cancel() {
-            outcome = Err("計算を停止しました。".to_string());
-            break;
-        }
-        if deadline.is_some_and(|limit| Instant::now() >= limit) {
-            outcome = Err(format!(
-                "{} 反復 {iteration} 回目で止めました（上限 {} 秒）。",
-                crate::optimization_nodes::TIMEOUT_ERROR,
-                LOOP_TIME_LIMIT.as_secs()
-            ));
+        if let Some(error) = stop.error(iteration) {
+            outcome = Err(error);
             break;
         }
         let mut slots = fixed.clone();
@@ -510,7 +554,14 @@ fn eval_loop_node(
             break;
         };
         *first = std::mem::take(&mut state);
-        match run_def(defs, def, slots, depth, stack, budget, cancel) {
+        let result = run_def(defs, def, slots, depth, stack, budget, &|| stop.poll());
+        // An uninterruptible kernel may finish after the deadline. Never
+        // publish even the final iteration's late or cancelled result.
+        if let Some(error) = stop.error(iteration) {
+            outcome = Err(error);
+            break;
+        }
+        match result {
             Ok(next) if next.weight() <= MAX_TOTAL_WEIGHT => state = next,
             Ok(_) => {
                 outcome = Err(format!(
@@ -1110,6 +1161,9 @@ pub fn instantiate_loop(
     let def = find(&graph.clusters, def_id)
         .ok_or("部品の定義が見つかりません。")?
         .clone();
+    if def.inputs.is_empty() {
+        return Err("反復ノードには、回ごとに受け渡す「入力 1」が必要です。".into());
+    }
     let id = graph.add(NodeKind::ClusterLoop, position)?;
     if let Some(node) = graph.node_mut(id) {
         node.name = format!("{}（反復）", def.name);
@@ -1280,4 +1334,40 @@ pub fn load_part(path: &Path, graph: &mut Graph) -> Result<u64, String> {
         .read_to_end(&mut bytes)
         .map_err(|e| format!("部品を読み込めませんでした: {e}"))?;
     import_part(graph, &bytes)
+}
+
+#[cfg(test)]
+mod loop_stop_tests {
+    use super::*;
+
+    #[test]
+    fn deadline_observed_inside_iteration_stays_fatal() {
+        let start = Instant::now();
+        let deadline = start + LOOP_TIME_LIMIT;
+        let stop = LoopStop {
+            cancel: &|| false,
+            deadline: Some(deadline),
+            reason: Cell::new(None),
+        };
+        assert!(!stop.poll_at(start));
+        assert!(stop.poll_at(deadline));
+        assert!(stop.poll_at(start));
+        let error = stop.error(3).unwrap();
+        assert!(error.contains(crate::optimization_nodes::TIMEOUT_ERROR));
+        assert!(error.contains("3"));
+    }
+
+    #[test]
+    fn one_shot_user_cancel_is_not_reclassified_as_timeout() {
+        let called = Cell::new(false);
+        let stop = LoopStop {
+            cancel: &|| !called.replace(true),
+            deadline: None,
+            reason: Cell::new(None),
+        };
+        assert!(stop.poll());
+        assert!(stop.poll());
+        let error = stop.error(1).unwrap();
+        assert!(!error.contains(crate::optimization_nodes::TIMEOUT_ERROR));
+    }
 }

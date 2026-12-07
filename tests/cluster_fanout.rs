@@ -191,3 +191,62 @@ fn repetition_stops_when_cancelled() -> Result<(), String> {
     assert!(evaluation.cancelled);
     Ok(())
 }
+
+#[test]
+fn nested_feedback_and_independent_instances_survive_project_round_trip() -> Result<(), String> {
+    let (mut graph, inner) = counting_loop(3., 10.)?;
+    let outer = cluster::group_nodes(&mut graph, &[inner], "Nested step")?;
+    let node = graph.node(outer).ok_or("missing outer")?.clone();
+    let def_id = node.cluster.ok_or("missing outer definition")?;
+    let first = cluster::instantiate_loop(&mut graph, def_id, [600., 0.])?;
+    let second = cluster::instantiate_loop(&mut graph, def_id, [600., 100.])?;
+    for id in [first, second] {
+        for (key, source) in &node.inputs {
+            graph.connect(*source, id, key)?;
+        }
+    }
+    for (id, count) in [(first, 2.), (second, 4.)] {
+        graph
+            .node_mut(id)
+            .ok_or("missing loop")?
+            .params
+            .insert(cluster::LOOP_COUNT_KEY.into(), count);
+    }
+    graph.validate()?;
+    let project = nodes::persistence::Project::new("Nested repetition", graph.clone());
+    let bytes = serde_json::to_vec(&project).map_err(|e| e.to_string())?;
+    let loaded = nodes::persistence::decode_project(&bytes)?;
+    assert_eq!(loaded.graph, graph);
+    // Each outer repetition runs three inner repetitions.
+    for candidate in [&graph, &loaded.graph] {
+        assert_eq!(evaluate(candidate, outer)?, Tree::single(Value::Number(13.)));
+        assert_eq!(evaluate(candidate, first)?, Tree::single(Value::Number(16.)));
+        assert_eq!(
+            evaluate(candidate, second)?,
+            Tree::single(Value::Number(22.))
+        );
+        assert_eq!(evaluate(candidate, first)?, Tree::single(Value::Number(16.)));
+    }
+    Ok(())
+}
+
+#[test]
+fn creating_feedback_without_a_state_port_is_atomic() -> Result<(), String> {
+    let mut inner = Graph::default();
+    let output = inner.add(NodeKind::Number, [0., 0.])?;
+    let mut graph = Graph {
+        clusters: vec![cluster::ClusterDef {
+            id: 1,
+            name: "Constant".into(),
+            graph: inner,
+            inputs: Vec::new(),
+            output,
+        }],
+        ..Graph::default()
+    };
+    graph.validate()?;
+    let before = graph.clone();
+    assert!(cluster::instantiate_loop(&mut graph, 1, [0., 0.]).is_err());
+    assert_eq!(graph, before);
+    Ok(())
+}
