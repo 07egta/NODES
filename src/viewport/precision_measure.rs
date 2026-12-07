@@ -141,9 +141,14 @@ impl PrecisionMeasure {
         self.capture.is_some()
     }
 
-    fn begin_capture(&mut self) {
+    pub(super) fn begin_capture(&mut self) {
         self.clear();
         self.capture = Some(Capture::default());
+    }
+
+    #[cfg(test)]
+    pub(super) fn captured_value(&self) -> Option<f64> {
+        self.result.map(|result| result.value)
     }
 
     fn required(&self) -> usize {

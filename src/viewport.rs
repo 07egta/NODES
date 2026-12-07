@@ -3137,6 +3137,39 @@ mod box_select_gesture_tests {
         view: Viewport,
         items: Vec<PreviewItem>,
         point: Pos2,
+        picked: Option<u64>,
+    }
+
+    #[test]
+    fn measurement_clicks_use_snap_candidates_without_selecting_nodes() {
+        let mut fixture = BoxGestureFixture::new();
+        fixture.view.snap.enable_for_test();
+        fixture.view.precision_measure.begin_capture();
+        let first = fixture.point;
+        let second = fixture.view.test_project([60., 0., 0.]).unwrap();
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        fixture.press(second, ctrl);
+        fixture.release(second, ctrl);
+        assert!(fixture.view.precision_measure.capturing());
+        assert!(fixture.view.precision_measure.captured_value().is_none());
+        assert!(fixture.picked.is_none());
+        fixture.press(first, egui::Modifiers::NONE);
+        fixture.release(first, egui::Modifiers::NONE);
+        assert!(fixture.view.precision_measure.capturing());
+        assert!(fixture.picked.is_none());
+        fixture.press(second, egui::Modifiers::NONE);
+        fixture.release(second, egui::Modifiers::NONE);
+        assert_eq!(fixture.view.precision_measure.captured_value(), Some(60.0));
+        assert!(!fixture.view.precision_measure.capturing());
+        assert!(fixture.picked.is_none());
+        assert!(fixture.view.pending_box_selection.is_none());
+        fixture.press(first, egui::Modifiers::NONE);
+        fixture.release(first, egui::Modifiers::NONE);
+        assert_eq!(fixture.picked, Some(POINT_NODE));
     }
 
     impl BoxGestureFixture {
@@ -3166,6 +3199,7 @@ mod box_select_gesture_tests {
                 },
                 items,
                 point: Pos2::ZERO,
+                picked: None,
             };
             fixture.frame(egui::Modifiers::NONE, vec![]);
             fixture.point = fixture
@@ -3185,7 +3219,7 @@ mod box_select_gesture_tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        self.view.show(ui, &self.items);
+                        self.picked = self.view.show(ui, &self.items);
                     });
                 },
             );

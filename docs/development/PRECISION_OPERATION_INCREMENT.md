@@ -21,3 +21,9 @@ Base: b6adb9e7688104acc1971ac87c617ca8b9fc0699. Open PRs #933 (3D candidate engi
 
 ## Remaining integration
 Integrate #933's snap candidate results as measurement point sources after merge, preserving exact/approximate provenance and session/revision checks; no independent hit-test scan here. CPlane and typed command integration depend on #1094/#1106, bounding-box guides and precision formatting on #924/#969. Area/volume and multiple viewport acceptance still open. No Windows execution or screenshots available in this environment.
+
+## Object-snap integration (stacked on #933)
+
+The measurement PR intentionally carries the exact #933 head `e5b8fce0ffebc6efa52cd8ac36bbcd82b50db244` as a merge parent, not a second implementation. Integrate #933 first, then retest this PR at its actual merge candidate. No camera, selection algorithm, renderer, or geometry analysis is replaced.
+
+Windows native manual protocol (not executed): open a known 3-4-12 mm diagonal; enable 3D object-snap candidates, start **3D上の点を計測**, click the two endpoints, confirm 13 mm and no node-selection change. Repeat with a Ctrl-held release (must not capture), Esc (must cancel), and with a preview-only face candidate (must be refused unless approximate points are explicitly enabled, then result must say 近似). For angle/radius select the corresponding mode and verify 90 degrees / known radius. In a pending measurement, replace the scene or lose focus; the incomplete result must be cancelled. Confirm normal selection resumes after the measurement. Record exact commit, DPI, screenshots and timing; do not claim Windows native execution from headless egui tests.
