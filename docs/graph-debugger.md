@@ -56,3 +56,19 @@ Clippy and test CI on the PR head; validate the P key with an actual 3D viewport
 and the problems panel with a large graph. Numeric history stores at most
 1024 f64 values (8192 bytes of scalar payload), plus fixed container overhead;
 this is a design bound, not measured whole-process memory.
+
+### Bounded inspection follow-up
+
+The debugger now shows at most 32 branches, 100 total values, eight values per
+branch and 64 path components. Full geometry/G-code formatting and interactive
+B-rep inspection are excluded from this diagnostic view; use the existing
+Values viewer for full access. For more than 4096 branches the total item count
+is explicitly not collected. Input and downstream links are capped at 64.
+
+A failed selected node links to the existing report's upstream cause candidates.
+The explicit JSON copy action exports only selected-node diagnostic metadata,
+limited input links, bounded error text, timing and output counts. It does not
+serialize raw values, geometry or the entire graph, write a file, or send data.
+Error messages may include local details; review the clipboard before sharing.
+Two additional tests cover large branch counts/path truncation and export
+status/error bounds. These tests require same-head CI verification.

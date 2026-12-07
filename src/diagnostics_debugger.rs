@@ -5,9 +5,9 @@ use crate::{data_view, theme};
 use eframe::egui::{self, RichText};
 use nodes::{
     cluster,
-    diagnostics::{DiagnosticReport, NodeRef},
+    diagnostics::{DiagnosticReport, NodeFailure, NodeRef},
     engine::Evaluation,
-    model::{NodeId, Tree, Value},
+    model::{Node, NodeId, Tree, Value},
     visual_color,
 };
 use std::collections::VecDeque;
@@ -17,6 +17,129 @@ const MAX_NEIGHBOURS: usize = 64;
 const MAX_PREVIEW_BRANCHES: usize = 256;
 const MAX_PREVIEW_ITEMS: usize = 4096;
 const MAX_PREVIEW_PATH: usize = 64;
+const MAX_INSPECT_BRANCHES: usize = 32;
+const MAX_INSPECT_ITEMS: usize = 100;
+const MAX_INSPECT_ITEMS_PER_BRANCH: usize = 8;
+const MAX_COUNT_BRANCHES: usize = 4096;
+const MAX_ERROR_CHARS: usize = 512;
+
+// Counting every branch on every frame is avoidable for enormous trees.
+// None means the total was deliberately not counted, not zero.
+fn bounded_item_count(tree: &Tree) -> Option<usize> {
+    if tree.branches.len() > MAX_COUNT_BRANCHES {
+        return None;
+    }
+    Some(tree.item_count())
+}
+
+fn tree_summary(tree: &Tree) -> String {
+    match bounded_item_count(tree) {
+        Some(items) => format!("{} 枝 / {} 要素", tree.branches.len(), items),
+        None => format!("{} 枝 / 要素総数は未集計", tree.branches.len()),
+    }
+}
+
+fn bounded_path_text(path: &[u32]) -> String {
+    let shown = path.len().min(MAX_PREVIEW_PATH);
+    let mut text = data_view::path_text(&path[..shown]);
+    if shown < path.len() {
+        text.push_str(&format!(" … 残り {} 成分", path.len() - shown));
+    }
+    text
+}
+
+// Diagnostic-only view: never run B-rep inspection, format a whole G-code
+// job, or retain a geometry reference. The full Values viewer remains separate.
+fn show_bounded_tree(ui: &mut egui::Ui, tree: &Tree) {
+    ui.label(theme::small(tree_summary(tree)));
+    let mut remaining = MAX_INSPECT_ITEMS;
+    for (path, values) in tree.branches.iter().take(MAX_INSPECT_BRANCHES) {
+        ui.label(format!("{} · {} 件", bounded_path_text(path), values.len()));
+        let shown = values.len().min(remaining).min(MAX_INSPECT_ITEMS_PER_BRANCH);
+        for (index, value) in values.iter().take(shown).enumerate() {
+            let text = match value {
+                Value::Number(number) => format!("{number:e}"),
+                Value::Point(p) => format!("({:e}, {:e}, {:e})", p[0], p[1], p[2]),
+                _ => value.kind().label().to_string(),
+            };
+            ui.monospace(format!("[{index}] {text}"));
+        }
+        remaining -= shown;
+        if shown < values.len() {
+            ui.label(theme::small(format!("… 残り {} 件", values.len() - shown)));
+        }
+    }
+    if tree.branches.len() > MAX_INSPECT_BRANCHES {
+        ui.label(theme::small(format!(
+            "… 残り {} 枝",
+            tree.branches.len() - MAX_INSPECT_BRANCHES
+        )));
+    }
+    ui.label(theme::small("限定プレビューです。全件の確認は「値を見る」を使用してください。"));
+}
+
+fn reported_failure(report: &DiagnosticReport, id: NodeId) -> Option<&NodeFailure> {
+    report
+        .root_failures
+        .iter()
+        .chain(&report.blocked_nodes)
+        .find(|failure| failure.node.id == id)
+}
+
+/// Explicit user-triggered, bounded JSON export. No raw geometry, input values,
+/// whole graph, file writes, or network requests.
+fn diagnostic_json(
+    node: &Node,
+    report: &DiagnosticReport,
+    evaluation: &Evaluation,
+) -> serde_json::Value {
+    let output = match evaluation.outputs.get(&node.id) {
+        Some(Ok(tree)) => serde_json::json!({
+            "status": "ok",
+            "branches": tree.branches.len(),
+            "items": bounded_item_count(tree),
+        }),
+        Some(Err(message)) => serde_json::json!({
+            "status": "error",
+            "message": message.chars().take(MAX_ERROR_CHARS).collect::<String>(),
+        }),
+        None => serde_json::json!({"status": "not_evaluated"}),
+    };
+    let timing = evaluation.node_timings.get(&node.id).map(|timing| {
+        serde_json::json!({
+            "elapsed_ms": timing.elapsed_ms,
+            "cached": timing.cached,
+        })
+    });
+    let failure = reported_failure(report, node.id).map(|failure| {
+        serde_json::json!({
+            "upstream_root_count": failure.upstream_root_count,
+            "upstream_roots": failure.upstream_roots.iter().take(MAX_NEIGHBOURS).copied().collect::<Vec<_>>(),
+            "upstream_roots_truncated": failure.upstream_roots_truncated
+                || failure.upstream_roots.len() > MAX_NEIGHBOURS,
+        })
+    });
+    let sources: Vec<_> = node
+        .inputs
+        .iter()
+        .take(MAX_NEIGHBOURS)
+        .map(|(port, source)| serde_json::json!({
+            "port": port.chars().take(128).collect::<String>(),
+            "source_node": source,
+        }))
+        .collect();
+    serde_json::json!({
+        "schema_version": 1,
+        "node_id": node.id,
+        "disabled": node.off,
+        "output": output,
+        "timing": timing,
+        "failure": failure,
+        "direct_input_count": node.inputs.len(),
+        "direct_inputs": sources,
+        "direct_inputs_truncated": node.inputs.len() > MAX_NEIGHBOURS,
+    })
+}
 
 /// Temporary viewport previews reuse the adopted tree. Bound the structural
 /// clone (geometry values already share immutable Arc payloads).
@@ -209,27 +332,55 @@ impl GraphDebugger {
                     }
                 )));
             }
+            if ui.small_button("選択ノードの診断 JSON をコピー").clicked()
+                && let Ok(text) = serde_json::to_string_pretty(&diagnostic_json(node, report, evaluation))
+            {
+                ui.ctx().copy_text(text);
+            }
             ui.label(RichText::new("出力（採用済みの評価結果）").strong());
             match evaluation.outputs.get(&id) {
                 Some(Ok(tree)) => {
                     ui.label(theme::small(format!(
-                        "{} · {} 枝 / {} 要素",
+                        "{} · {}",
                         node.kind.spec().output.label(),
-                        tree.branches.len(),
-                        tree.item_count()
+                        tree_summary(tree)
                     )));
                     egui::CollapsingHeader::new("出力の Data Tree")
                         .id_salt("output_tree")
-                        .show(ui, |ui| data_view::show_tree(ui, tree, "debug_output", 180.));
+                        .show(ui, |ui| show_bounded_tree(ui, tree));
                     if let Some(value) = first_number(tree) {
                         self.show_gradient(ui, value);
                     }
                 }
                 Some(Err(message)) => {
-                    let short: String = message.chars().take(512).collect();
+                    let short: String = message.chars().take(MAX_ERROR_CHARS).collect();
                     ui.colored_label(theme::error(), &short);
                     if short.len() < message.len() {
                         ui.label(theme::small("残りは問題一覧で確認してください。"));
+                    }
+                    if let Some(failure) = reported_failure(report, id) {
+                        if failure.upstream_root_count == 0 {
+                            ui.label(theme::small("上流の失敗は報告されていません。"));
+                        } else {
+                            ui.label(theme::small(format!(
+                                "上流の原因候補 {} 件",
+                                failure.upstream_root_count
+                            )));
+                            for &root in failure.upstream_roots.iter().take(MAX_NEIGHBOURS) {
+                                if let Some(source) = nodes.node(root)
+                                    && node_link(ui, nodes, &NodeRef::from(source), false)
+                                {
+                                    selected = Some(root);
+                                }
+                            }
+                            if failure.upstream_roots_truncated
+                                || failure.upstream_roots.len() > MAX_NEIGHBOURS
+                            {
+                                ui.label(theme::small("原因候補一覧は上限により省略されています。"));
+                            }
+                        }
+                    } else {
+                        ui.label(theme::small("このノードの原因候補は診断一覧にありません。"));
                     }
                 }
                 None => {
@@ -248,7 +399,7 @@ impl GraphDebugger {
                         .inputs
                         .iter()
                         .enumerate()
-                        .take(cluster::real_input_count(nodes.graph, node))
+                        .take(cluster::real_input_count(nodes.graph, node).min(MAX_NEIGHBOURS))
                     {
                         ui.push_id(spec.key, |ui| {
                             ui.horizontal_wrapped(|ui| {
@@ -274,13 +425,9 @@ impl GraphDebugger {
                             if let Some(source) = node.inputs.get(spec.key) {
                                 match evaluation.outputs.get(source) {
                                     Some(Ok(tree)) => {
-                                        egui::CollapsingHeader::new(format!(
-                                            "{} 枝 / {} 要素",
-                                            tree.branches.len(),
-                                            tree.item_count()
-                                        ))
-                                        .id_salt("input_tree")
-                                        .show(ui, |ui| data_view::show_tree(ui, tree, "debug_input", 160.));
+                                        egui::CollapsingHeader::new(tree_summary(tree))
+                                            .id_salt("input_tree")
+                                            .show(ui, |ui| show_bounded_tree(ui, tree));
                                     }
                                     Some(Err(_)) => {
                                         ui.colored_label(theme::error(), "入力元の評価エラー");
@@ -293,6 +440,9 @@ impl GraphDebugger {
                         });
                     }
                 });
+            if cluster::real_input_count(nodes.graph, node) > MAX_NEIGHBOURS {
+                ui.label(theme::small("入力一覧は先頭64ポートに制限されています。"));
+            }
             egui::CollapsingHeader::new("下流の直接接続")
                 .id_salt("downstream")
                 .show(ui, |ui| {
@@ -446,6 +596,40 @@ mod tests {
         debugger.observe(None, Some(&evaluation), false, 3);
         assert!(debugger.recorder.samples.is_empty());
         assert!(!debugger.recorder.recording);
+    }
+
+    #[test]
+    fn bounded_tree_summary_does_not_count_giant_branch_sets() {
+        let mut tree = Tree::default();
+        for index in 0..=MAX_COUNT_BRANCHES {
+            tree.branches.insert(vec![index as u32], vec![]);
+        }
+        assert_eq!(bounded_item_count(&tree), None);
+        assert_eq!(bounded_item_count(&Tree::single(Value::Number(2.))), Some(1));
+        let path = vec![u32::MAX; MAX_PREVIEW_PATH + 9];
+        assert!(bounded_path_text(&path).ends_with("残り 9 成分"));
+        assert!(bounded_path_text(&path).len() < 800);
+    }
+
+    #[test]
+    fn diagnostic_export_distinguishes_missing_and_error_without_raw_values() {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let node = graph.node(id).unwrap();
+        let mut evaluation = Evaluation::default();
+        let report = nodes::diagnostics::diagnose(&graph, &evaluation);
+        let json = diagnostic_json(node, &report, &evaluation);
+        assert_eq!(json["output"]["status"], "not_evaluated");
+        evaluation.outputs.insert(id, Err("x".repeat(2048)));
+        let report = nodes::diagnostics::diagnose(&graph, &evaluation);
+        let json = diagnostic_json(node, &report, &evaluation);
+        assert_eq!(json["output"]["status"], "error");
+        assert_eq!(json["output"]["message"].as_str().unwrap().len(), MAX_ERROR_CHARS);
+        evaluation.outputs.insert(id, Ok(Tree::single(Value::Number(98765.))));
+        let report = nodes::diagnostics::diagnose(&graph, &evaluation);
+        let json = diagnostic_json(node, &report, &evaluation);
+        assert_eq!(json["output"]["items"], 1);
+        assert!(!json.to_string().contains("98765"));
     }
 
     #[test]
