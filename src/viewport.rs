@@ -919,7 +919,13 @@ impl Viewport {
         }
         if let Some(projection) = &self.projected {
             painter.extend(projection.under.iter().cloned());
-            if let Some(texture) = self.texture.as_ref().filter(|_| projection.raster) {
+            // Retain the texture allocation for future visible frames, but
+            // never paint an old surface after a fully culled frame.
+            if let Some(texture) = self
+                .texture
+                .as_ref()
+                .filter(|_| projection.raster && !projection.raster_nodes.is_empty())
+            {
                 painter.image(
                     texture.id(),
                     rect,
@@ -1824,11 +1830,16 @@ impl Viewport {
             projected.sort_unstable_by(|a, b| a.2.total_cmp(&b.2));
         }
 
-        let mut frame = raster_on.then(|| {
-            let [width, height] = raster_dimensions(rect, scale);
-            Frame::with_picking(width, height)
-        });
-        let raster_size = frame.as_ref().map_or([0, 0], Frame::size);
+        // An empty depth pass would produce only transparent pixels and
+        // background owners. Keep its logical dimensions, but skip allocation,
+        // clearing and uploading the texture until there is a visible face.
+        let raster_size = if raster_on {
+            raster_dimensions(rect, scale)
+        } else {
+            [0, 0]
+        };
+        let mut frame = (raster_on && !projected.is_empty())
+            .then(|| Frame::with_picking(raster_size[0], raster_size[1]));
         let mut surface = egui::Mesh::default();
         if !raster_on {
             surface.vertices.reserve(projected.len() * 3);
@@ -4168,6 +4179,34 @@ mod rendering_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn empty_depth_pass_keeps_background_unpickable_and_recovers() {
+        let mut view = block_culling_fixture(64);
+        view.scene.rebuild_triangle_blocks();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let mut camera = camera(false);
+        let empty = view.project(camera, rect, 1.0, true, 0);
+        assert!(empty.raster);
+        assert_eq!(empty.raster_size, [100, 100]);
+        assert!(empty.image.is_none());
+        assert!(empty.raster_owners.is_empty());
+        assert!(empty.raster_nodes.is_empty());
+        view.projected = Some(empty);
+        assert_eq!(view.pick(rect.center()), None);
+
+        camera.target[0] = 10_000.0;
+        let visible = view.project(camera, rect, 1.0, true, 1);
+        assert!(visible.image.is_some());
+        assert!(!visible.raster_nodes.is_empty());
+        assert!(visible.raster_owners.iter().any(|&owner| owner != 0));
+        view.projected = Some(visible);
+
+        camera.target[0] = 0.0;
+        view.projected = Some(view.project(camera, rect, 1.0, true, 2));
+        assert!(view.projected.as_ref().unwrap().image.is_none());
+        assert_eq!(view.pick(rect.center()), None);
     }
 
     #[test]
