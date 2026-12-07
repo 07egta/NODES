@@ -2,7 +2,7 @@
 //! Non-identity curve deformation is a sampled approximation, not exact NURBS.
 //! SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::engine::{cancelled, cross, dot, finite_point, length, sub, validate_mesh};
+use crate::engine::{cancelled, checked_size, cross, dot, finite_point, length, sub, validate_mesh};
 use crate::model::{Curve, Mesh, Value};
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -18,6 +18,10 @@ fn add(a: Point, b: Point) -> Point {
 
 fn scale(a: Point, s: f64) -> Point {
     [a[0] * s, a[1] * s, a[2] * s]
+}
+
+fn norm(a: Point) -> f64 {
+    a[0].hypot(a[1]).hypot(a[2])
 }
 
 fn finite(a: Point) -> bool {
@@ -115,7 +119,10 @@ pub enum AxialKind {
     /// Rotation around local +Z, measured from the start bound.
     Twist { radians: f64 },
     /// Uniform radial scale at the two bounds.
-    Taper { start_scale: f64, end_scale: f64 },
+    Taper {
+        start_scale: f64,
+        end_scale: f64,
+    },
     /// Axial scale averaged across the interval; outside the interval the
     /// near side is fixed and the far side translates without further strain.
     Stretch { factor: f64 },
@@ -211,7 +218,7 @@ impl AxialMap {
         })
     }
 
-    fn identity(self) -> bool {
+    fn identity(&self) -> bool {
         match self.kind {
             AxialKind::Bend { radians } | AxialKind::Twist { radians } => radians == 0.,
             AxialKind::Taper {
@@ -224,7 +231,7 @@ impl AxialMap {
 
     /// Evaluate an individual model-space point. Bend checks the signed
     /// local Jacobian throughout the bent portion at the sampled radial offset.
-    pub fn map_point(self, p: Point) -> Result<Point> {
+    pub fn map_point(&self, p: Point) -> Result<Point> {
         if !finite_point(p) {
             return Err("変形前の座標が無効です。".into());
         }
@@ -237,21 +244,32 @@ impl AxialMap {
         let u = self.profile.at(t);
         let d = match self.kind {
             AxialKind::Twist { radians } => {
-                let s = (radians * u).sin();
-                let cm1 = -2. * (radians * u / 2.).sin().powi(2);
-                // cos(theta)-1 uses a cancellation-resistant expression.
+                let (half_sin, half_cos) = (radians * u / 2.).sin_cos();
+                let s = 2. * half_sin * half_cos;
+                let cm1 = -2. * half_sin * half_sin;
                 [x * cm1 - y * s, x * s + y * cm1, 0.]
             }
             AxialKind::Taper {
                 start_scale,
                 end_scale,
             } => {
-                let s = start_scale * (1. - u) + end_scale * u - 1.;
+                let s = (start_scale - 1.) * (1. - u) + (end_scale - 1.) * u;
                 [x * s, y * s, 0.]
             }
-            AxialKind::Stretch { factor } => [0., 0., (factor - 1.) * self.span * u],
+            AxialKind::Stretch { factor } => [0., 0., (factor - 1.) * (self.span * u)],
             AxialKind::Bend { radians } => {
-                let kx = radians * (x / self.span);
+                if z < self.start {
+                    return Ok(p);
+                }
+                // Choose the finite intermediate when the region is very small.
+                let k = radians / self.span;
+                let kx = if x == 0. {
+                    0.
+                } else if k.is_finite() {
+                    k * x
+                } else {
+                    radians * (x / self.span)
+                };
                 if !kx.is_finite() || 1. - kx <= MIN_JACOBIAN {
                     return Err("曲げで内側が潰れるか折り返します。".into());
                 }
@@ -286,7 +304,7 @@ impl AxialMap {
 
     /// Preserve mesh connectivity and curve closure; clear stale precise curve
     /// geometry for nonidentity maps. No mutation or partial result on error.
-    pub fn apply(self, value: &Value, stop: &dyn Fn() -> bool) -> Result<Value> {
+    pub fn apply(&self, value: &Value, stop: &dyn Fn() -> bool) -> Result<Value> {
         map_value(value, self.identity(), |p| self.map_point(p), stop)
     }
 }
@@ -331,7 +349,7 @@ impl CageMap {
             return Err("ケージの変位または強さが無効です。".into());
         }
         let offsets = offsets.map(|p| scale(p, strength));
-        let max_offset = offsets.iter().map(|p| length(*p)).fold(0., f64::max);
+        let max_offset = offsets.iter().map(|p| norm(*p)).fold(0., f64::max);
         // Each partial derivative of the trilinear field is a convex
         // combination of opposing edge differences divided by axis length.
         // A Frobenius bound < 1 implies the displacement is globally
@@ -343,7 +361,7 @@ impl CageMap {
             let mut max_edge = 0_f64;
             for i in 0..8 {
                 if i & bit == 0 {
-                    max_edge = max_edge.max(length(sub(offsets[i | bit], offsets[i])));
+                    max_edge = max_edge.max(norm(sub(offsets[i | bit], offsets[i])));
                 }
             }
             let extra = if boundary == CageBoundary::Fixed {
@@ -366,11 +384,11 @@ impl CageMap {
         })
     }
 
-    fn identity(self) -> bool {
+    fn identity(&self) -> bool {
         self.offsets.iter().all(|p| *p == [0.; 3])
     }
 
-    pub fn map_point(self, p: Point) -> Result<Point> {
+    pub fn map_point(&self, p: Point) -> Result<Point> {
         if !finite_point(p) {
             return Err("変形前の座標が無効です。".into());
         }
@@ -395,7 +413,10 @@ impl CageMap {
             d = add(d, scale(offset, w));
         }
         if self.boundary == CageBoundary::Fixed {
-            let w = t.into_iter().map(|v| 16. * v * v * (1. - v).powi(2)).product();
+            let w = t
+                .into_iter()
+                .map(|v| 16. * v * v * (1. - v).powi(2))
+                .product();
             d = scale(d, w);
         }
         if d == [0.; 3] {
@@ -405,7 +426,7 @@ impl CageMap {
         }
     }
 
-    pub fn apply(self, value: &Value, stop: &dyn Fn() -> bool) -> Result<Value> {
+    pub fn apply(&self, value: &Value, stop: &dyn Fn() -> bool) -> Result<Value> {
         map_value(value, self.identity(), |p| self.map_point(p), stop)
     }
 }
@@ -430,6 +451,14 @@ fn map_value(
     if source.is_empty() {
         return Err("形状に頂点がありません。".into());
     }
+    checked_size(
+        source.len(),
+        if let Value::Mesh(m) = value {
+            m.triangles.len()
+        } else {
+            0
+        },
+    )?;
     if identity {
         for chunk in source.chunks(256) {
             cancelled(stop)?;
@@ -490,7 +519,10 @@ fn map_value(
                 };
                 let before = area2(source);
                 let after = area2(&result.vertices);
-                if before > 0. && after / before < 1e-10 {
+                if before < 1e-12 {
+                    return Err("変形前のメッシュに面積がゼロの面があります。".into());
+                }
+                if after / before < 1e-10 {
                     return Err("メッシュ面が変形で極端に潰れました。分割や強さを調整してください。".into());
                 }
             }
@@ -519,11 +551,7 @@ fn bounds(value: &Value, axis: usize, stop: &dyn Fn() -> bool) -> Result<(f64, f
     Ok((lo, hi))
 }
 
-pub(crate) fn legacy_twist(
-    value: &Value,
-    radians: f64,
-    stop: &dyn Fn() -> bool,
-) -> Result<Value> {
+pub(crate) fn legacy_twist(value: &Value, radians: f64, stop: &dyn Fn() -> bool) -> Result<Value> {
     if radians == 0. {
         return map_value(value, true, Ok, stop);
     }
