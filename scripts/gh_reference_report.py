@@ -134,6 +134,8 @@ def compare(fixture, nodes_report, capture_path=None):
         "gh_captured": sum(row["grasshopper"] is not None for row in rows),
         "gh_comparable": comparable, "gh_matches": matches,
         "gh_agreement_rate": matches / comparable if comparable else None,
+        "gh_captured_agreement_rate": (matches / sum(row["grasshopper"] is not None for row in rows)
+                                       if any(row["grasshopper"] is not None for row in rows) else None),
         "status_counts": {s: sum(row["status"] == s for row in rows) for s in (
             "MATCH", "MISMATCH", "NOT_RUN", "NOT_COMPARABLE", "FAILED", "NODES_FAILED"
         )},

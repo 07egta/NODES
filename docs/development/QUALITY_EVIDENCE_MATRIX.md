@@ -89,3 +89,62 @@ Run `python scripts/gh_reference_report.py --nodes gh-nodes-report.json --output
 - cases: entries with matrix id and status CAPTURED, NOT_COMPARABLE or FAILED. For CAPTURED specify component_guid, output_selection, input_access, normalization, observed (normalized finite numeric array), evidence_file (relative path below manifest directory), evidence_sha256. For NOT_COMPARABLE/FAILED provide reason.
 - Missing cases remain NOT_RUN. Preserve real raw exports, including full data tree and output metadata where applicable. The script validates hashes and compares numeric outputs, but cannot authenticate the operator's claim or verify normalization by itself.
 - Report includes actual NODES / GH values, cardinality differences, per-element absolute differences and separate denominators. Nonzero exit for mismatches or failed attempts. No existing report is overwritten. Python 3.10+ is a developer-only tool, not an app dependency.
+
+## Coverage snapshot audit (2026-12-07)
+
+The three tracked inventory files at the audit main SHA were parsed independently.
+The compiled registry artifact has source_revision=null; it is historical, not a
+count of the current executable. The curated catalog baseline is
+df77c542473a5c637f3353dec48e367dd67db027.
+
+| Scope | Count | Mapping / status claims |
+|---|---:|---|
+| Tracked picker registrations | 298 | 299 total IDs including definition-only Cluster |
+| Curated GH1 candidates | 101 | 42 distinct mapped IDs; 14 IMPLEMENTED, 24 PARTIAL, 4 APPROXIMATE, 36 MISSING, 23 BLOCKED |
+| Curated GH2 candidates | 35 | 14 distinct mapped IDs; 8 IMPLEMENTED, 5 PARTIAL, 1 APPROXIMATE, 10 MISSING, 11 BLOCKED |
+| Tracked official GH2 index (9.3.26329.6001) | 1419 | all UNKNOWN, zero mapped IDs; includes parameters |
+| Current public GH2 site (9.3.26340.6001; export 2026-12-06) | 1424 | newer index, not incorporated into the tracked mapping |
+
+Source for the latest index count: https://www.rhino3d.com/docs/grasshopper2/
+(accessed 2026-12-07). The 5-entry difference is a net count difference only;
+do not infer that precisely five components were added without an ID diff.
+Neither 42/101 nor 14/35 is a GH compatibility percentage.
+
+Reuse the compiled registry generator, then report independent denominators and
+input digests. On a clean checkout, PowerShell:
+
+```powershell
+$sha = (git rev-parse HEAD).Trim()
+cargo run --locked --release --example coverage_inventory -- --source-revision $sha > registry.json
+python scripts/quality_coverage_summary.py --registry registry.json --expected-sha $sha --output coverage.json
+python -m unittest discover -s scripts -p test_quality_coverage_summary.py -v
+```
+
+Use PowerShell 7+ or a UTF-8 redirect. The script accepts a historical registry
+without --expected-sha, but never infers the runtime-verified count, unique
+semantic implementation count, full GH1 inventory, or overall GH compatibility
+rate. It rejects duplicate IDs, mixed families, invalid index counts and SHA
+mismatches; dangling mappings are reported and cause a nonzero exit.
+The four synthetic Python tests passed locally in the authoring environment;
+this is not evidence of Rust or Rhino execution. The committed Python files
+should be checked again in the target checkout.
+
+### Data Tree / #1049 coordination
+
+The baseline already has explicit sparse/empty branch and three-port matching
+oracles in tests/data_tree_contracts.rs. Reuse these and the integrated E2E
+test in #1159, rather than duplicating the algorithm. The McNeel tutorial
+https://developer.rhino3d.com/guides/grasshopper/gh-algorithms-and-data-structures/data-structures/
+describes repeated last items for longest matching, truncation for shortest,
+and Cartesian product for cross reference. The GH1 developer note
+https://www.grasshopper3d.com/page/new-data-matching-in-0-9 also distinguishes
+legacy per-component flags from separate matching components and specifies
+master-path selection; preserve full paths and access modes in real captures.
+These are specification references, not versioned captured outputs.
+
+### Numeric agreement denominator
+
+The report now additionally emits a conservative agreement fraction across all
+successfully captured GH cases, including NODES_FAILED in the denominator.
+It is null when no GH cases have been captured. The existing comparable-only
+fraction remains for diagnosis and must never hide a NODES execution failure.
