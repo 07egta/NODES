@@ -386,12 +386,7 @@ pub(crate) fn shell_checked_result(what: &str, body: Body, stop: Stop) -> R<Brep
 
 /// Construct only the requested remaining sheet, then delegate both the offset and its
 /// boundary walls to Thicken. Do not reinterpret an index as a spatial face pick.
-fn shell_thickened_sheet(
-    b: &BrepValue,
-    faces: &[usize],
-    thickness: f64,
-    stop: Stop,
-) -> R<BrepValue> {
+fn shell_thickened_sheet(b: &BrepValue, faces: &[usize], thickness: f64, stop: Stop) -> R<BrepValue> {
     stopped(stop)?;
     if b.body().shell_count() != 1 {
         return Err("シェル: 曲面・外向き経路は単一の閉じたシェルが必要です。".into());
@@ -399,9 +394,10 @@ fn shell_thickened_sheet(
     let sheet = kernel("シェル（面を外す）", stop, || {
         sk::remove_faces(b.body(), faces)
     })?;
-    if sheet.face_count() != b.face_count() - faces.len()
-        || kb::has_closed_brep_topology(&sheet)
-    {
+    let sheet_is_closed = kernel("シェル（残した面の検証）", stop, || {
+        Ok(kb::has_closed_brep_topology(&sheet))
+    })?;
+    if sheet.face_count() != b.face_count() - faces.len() || sheet_is_closed {
         return Err("シェル: 指定した面を外した開いたシートを確認できません。".into());
     }
     let solid = kernel("シェル（厚みづけ）", stop, || {
@@ -2625,6 +2621,23 @@ mod shell_faces_tests {
             shell_faces(&b, -2., &openings, &|| true).unwrap_err(),
             kb::STOPPED
         );
+    }
+
+    #[test]
+    fn single_open_shell_preserves_the_requested_cap() {
+        let b = box_value(Vec3::ZERO, Vec3::new(20., 20., 20.));
+        let (bottom, top) = cap_indices(&b);
+        for face in [bottom, top, usize::MAX] {
+            let out = kb::shell(&b, 2., Some(face), &|| false).unwrap();
+            assert!(out.native_is_closed() && out.is_closed());
+            assert!((out.volume().unwrap() - 3392.).abs() < 1e-5);
+            // Away from the wall and the bottom/top, the cavity is empty.
+            assert!(!out.body().contains(Vec3::new(10., 10., 10.)));
+            let closed_cap_z = if face == bottom { 19. } else { 1. };
+            let open_cap_z = if face == bottom { 1. } else { 19. };
+            assert!(out.body().contains(Vec3::new(10., 10., closed_cap_z)));
+            assert!(!out.body().contains(Vec3::new(10., 10., open_cap_z)));
+        }
     }
 
     #[test]

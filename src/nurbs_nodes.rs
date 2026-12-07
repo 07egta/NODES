@@ -1080,13 +1080,18 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         }
         K::ExactShell => {
             let b = brep(a, 0)?;
-            let open = match num(a, 2)? {
+            let opening = num(a, 2).map_err(|e| format!("開ける面番号: {e}"))?;
+            let open = match opening {
                 -2.0 => None,
                 -1.0 => Some(usize::MAX),
                 v if v.is_finite() && v >= 0. && v.fract() == 0. && v < b.face_count() as f64 => {
                     Some(v as usize)
                 }
-                v => return Err(format!("開ける面番号 {v} は -2、-1、または存在する面の整数番号にしてください。")),
+                v => {
+                    return Err(format!(
+                        "開ける面番号 {v} は -2、-1、または存在する面の整数番号にしてください。"
+                    ));
+                }
             };
             out(kb::shell(b, num(a, 1)?, open, stop)?)
         }

@@ -1514,7 +1514,10 @@ pub fn shell(b: &BrepValue, thickness: f64, open: Option<usize>, stop: Stop) -> 
                 .index,
         ),
         Some(i) if i >= b.face_count() => {
-            return Err(format!("シェル: 面番号 {i} はありません。"));
+            return Err(format!(
+                "シェル: 面番号 {i} はありません（0〜{} を指定してください）。",
+                b.face_count().saturating_sub(1)
+            ));
         }
         other => other,
     };
@@ -1539,28 +1542,20 @@ pub fn shell(b: &BrepValue, thickness: f64, open: Option<usize>, stop: Stop) -> 
             Err(e) => return Err(e),
         }
     }
-    let open = selected;
-    let open_at: Vec<Vec3> = match open {
+    let open_at: Vec<Vec3> = match selected {
         None => Vec::new(),
-        Some(usize::MAX) => faces
-            .iter()
-            .max_by(|x, y| x.centroid.z.total_cmp(&y.centroid.z))
-            .map(|f| vec![f.centroid])
-            .unwrap_or_default(),
-        Some(i) => vec![faces.get(i).map(|f| f.centroid).ok_or_else(|| {
-            format!(
-                "面番号 {i} はありません（0〜{} を指定してください）。",
-                faces.len().saturating_sub(1)
-            )
-        })?],
+        Some(i) => vec![faces
+            .get(i)
+            .filter(|f| f.area.is_finite() && f.area > 0.0)
+            .map(|f| f.centroid)
+            .ok_or_else(|| format!("シェル: 面番号 {i} の位置を確認できません。"))?],
     };
     match kernel("シェル", stop, || sk::shell(b.body(), &open_at, t)) {
         Ok(body) => crate::kernel_ops::shell_checked_result("シェル", body, stop),
         Err(e) if e == STOPPED => Err(e),
         Err(planar) => {
             // Curved solids: take the open face away and thicken the rest inward.
-            let face = match open {
-                Some(usize::MAX) => crate::kernel_ops::top_face(b, stop)?,
+            let face = match selected {
                 Some(i) => i,
                 None => {
                     return Err(format!(
