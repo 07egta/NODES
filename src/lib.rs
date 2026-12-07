@@ -35,6 +35,7 @@ pub mod gh_tree_mask;
 pub mod gh_vector;
 pub mod ghx;
 pub mod graph_api;
+pub mod graph_clipboard;
 pub mod implicit;
 mod implicit_fields;
 pub mod import;
