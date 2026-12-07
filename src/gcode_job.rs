@@ -986,7 +986,7 @@ impl GcodeJob {
         if pf.speed_outer.max(pf.speed_inner).max(pf.speed_first) > max_print
             || pf.speed_travel > max_travel
         {
-            push(true, "機種の公表速度範囲を超えています。".into());
+            push(true, "設定された機種の速度上限を超えています。".into());
         }
         if pr.heated && pf.nozzle_c < 150.0 {
             push(true, "ノズル温度が 150 ℃ 未満では押し出せません。".into());

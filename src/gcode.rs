@@ -140,7 +140,9 @@ impl GcodeSettings {
         // for both Bambu presets rather than claiming firmware compatibility.
         let max_bed_c = if self.preset.is_bambu() { 80.0 } else { 120.0 };
         if !in_range(self.bed_c, 0.0, max_bed_c) {
-            return Err(format!("ベッド温度は 0〜{max_bed_c:.0} ℃ の範囲で指定してください。"));
+            return Err(format!(
+                "ベッド温度は 0〜{max_bed_c:.0} ℃ の範囲で指定してください。"
+            ));
         }
         if !in_range(self.layer_height_mm, 0.05, 0.6) {
             return Err("層の高さは 0.05〜0.6 mm の範囲で指定してください。".into());

@@ -46,9 +46,7 @@ fn expect<'a>(lines: &mut impl Iterator<Item = &'a str>, wanted: &str) -> Result
 }
 
 fn within(actual: f64, expected: f64, tolerance: f64) -> Result<(), String> {
-    if !actual.is_finite()
-        || !expected.is_finite()
-        || (actual - expected).abs() > tolerance + 1e-8
+    if !actual.is_finite() || !expected.is_finite() || (actual - expected).abs() > tolerance + 1e-8
     {
         return Err(fail("移動・押出・速度の数値が元の経路と一致しません。"));
     }
@@ -457,8 +455,7 @@ pub fn verify_vase(
         .chain(code_lines(body).map(|line| (true, line)))
     {
         if is_body && line.starts_with("M106 ") {
-            if fan_seen
-                || line != format!("M106 S{:.0}", (settings.fan_percent * 2.55).round())
+            if fan_seen || line != format!("M106 S{:.0}", (settings.fan_percent * 2.55).round())
             {
                 return Err(fail("ファン命令が不正です。"));
             }
@@ -475,6 +472,16 @@ pub fn verify_vase(
         let [x, y, z, e, f] = motion(line, if travel { "G0" } else { "G1" })?;
         let pos = [required(x)?, required(y)?, required(z)?];
         bounded(pos, settings.bed_mm)?;
+        if !is_body {
+            let purge_x = if purge_moves == 1 {
+                10.0
+            } else {
+                130.0_f64.min(settings.bed_mm[0] - 10.0)
+            };
+            within(pos[0], purge_x, 0.0005)?;
+            within(pos[1], 4.0, 0.0)?;
+            within(pos[2], settings.layer_height_mm, 0.00005)?;
+        }
         if let Some(f) = f {
             feed = Some(f);
         }
@@ -513,6 +520,9 @@ pub fn verify_vase(
     }
     if purge_moves != 2 || body_prints == 0 {
         return Err(fail("捨て打ち線または本体の押出がありません。"));
+    }
+    if fan_seen != (report.spiral_layers > 0) {
+        return Err(fail("螺旋層のファン命令が不足または余分です。"));
     }
     within(last_e, report.filament_mm, 0.000005)?;
 
@@ -607,6 +617,10 @@ mod tests {
             text.replacen("M82", "M83", 1),
             text.replacen(print, &format!("{print} E0"), 1),
             text.replacen(print, &print.replacen(e, "E999", 1), 1),
+            text.replacen(travel, &travel.replacen(f, "F-1", 1), 1),
+            text.replacen(travel, "G0 XNaN Y0 Z0 F9000", 1),
+            text.replacen("M104 S220", "M104 S301", 1),
+            text.replacen("M140 S0", "", 1),
             text.replacen(travel, &travel.replacen(f, "F1", 1), 1),
             text.replacen(print, "", 1),
             text.replacen(travel, "G0 X999 Y0 Z0 F9000", 1),
@@ -690,11 +704,16 @@ mod tests {
         use crate::gcode::{GcodeReport, GcodeSettings};
 
         let settings = GcodeSettings::default();
-        let e = extrusion_e(10.0, settings.line_width_mm, settings.layer_height_mm, 1.75);
-        let total = e * 2.0;
+        let e = extrusion_e(
+            120.0,
+            settings.line_width_mm,
+            settings.layer_height_mm,
+            1.75,
+        );
+        let total = e + e / 12.0;
         let retract = total - 0.8;
         let text = format!(
-            "M140 S60\nM104 S220\nG21\nG90\nM82\nM107\nG28\nM190 S60\nM109 S220\nG92 E0\nG0 X10 Y4 Z0.2 F9000\nG1 X20 Y4 Z0.2 E{e:.5} F2400\n;BODY-START\nG0 X20 Y20 Z0.2 F9000\nG1 X30 Y20 Z0.2 E{total:.5} F2400\n;BODY-END\nG1 E{retract:.5} F2400\nG0 Z10.200 F9000\nG0 X0.000 Y180.000 F9000\nM104 S0\nM140 S0\nM107\nM84\n"
+            "M140 S60\nM104 S220\nG21\nG90\nM82\nM107\nG28\nM190 S60\nM109 S220\nG92 E0\nG0 X10 Y4 Z0.2 F9000\nG1 X130 Y4 Z0.2 E{e:.5} F2400\n;BODY-START\nG0 X20 Y20 Z0.2 F9000\nG1 X30 Y20 Z0.2 E{total:.5} F2400\n;BODY-END\nG1 E{retract:.5} F2400\nG0 Z10.200 F9000\nG0 X0.000 Y180.000 F9000\nM104 S0\nM140 S0\nM107\nM84\n"
         );
         let report = GcodeReport {
             layers: 1,
@@ -732,6 +751,12 @@ mod tests {
         fs::write(&path, b"original").unwrap();
         let mut job = job(Preset::GenericMarlin, false);
         job.paths.swap(0, 1);
+        let failed = crate::gcode_nodes::write_job(&path, &job);
+        assert!(failed.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        job.paths.swap(0, 1);
+        job.end.mode = ScriptMode::Custom;
+        job.end.text = "M84".into();
         let failed = crate::gcode_nodes::write_job(&path, &job);
         let contents = fs::read(&path);
         fs::remove_dir_all(dir).unwrap();
