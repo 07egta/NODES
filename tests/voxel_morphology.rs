@@ -34,18 +34,20 @@ fn oracle(
 ) -> BTreeSet<Cell> {
     let mut ball = Vec::new();
     for p in cube(-radius, radius) {
-        if connectivity == Connectivity::Full26 || p.iter().map(|x| x.abs()).sum::<i64>() <= radius {
+        let distance = p.iter().map(|x| x.abs()).sum::<i64>();
+        if connectivity == Connectivity::Full26 || distance <= radius {
             ball.push(p);
         }
     }
     let mut result = BTreeSet::new();
     for p in cube(-8, 8) {
         let occupied = |q: &Cell| cells.contains(&[p[0] - q[0], p[1] - q[1], p[2] - q[2]]);
-        if if dilate {
+        let is_occupied = if dilate {
             ball.iter().any(occupied)
         } else {
             ball.iter().all(occupied)
-        } {
+        };
+        if is_occupied {
             result.insert(p);
         }
     }
@@ -64,10 +66,8 @@ fn single_cell_has_analytic_balls() {
         [0, 0, -1],
         [0, 0, 1],
     ]);
-    assert_eq!(
-        run(&cell, Operation::Dilate, 1, Connectivity::Faces6),
-        cross
-    );
+    let grown = run(&cell, Operation::Dilate, 1, Connectivity::Faces6);
+    assert_eq!(grown, cross);
     assert_eq!(
         run(&cell, Operation::Dilate, 2, Connectivity::Faces6).len(),
         25
@@ -92,14 +92,10 @@ fn opening_removes_spur_and_closing_fills_cavity() {
     assert_eq!(closed, solid);
     assert!(opened.is_subset(&spurred));
     assert!(closed.is_superset(&hollow));
-    assert_eq!(
-        run(&opened, Operation::Open, 1, Connectivity::Full26),
-        opened
-    );
-    assert_eq!(
-        run(&closed, Operation::Close, 1, Connectivity::Full26),
-        closed
-    );
+    let reopened = run(&opened, Operation::Open, 1, Connectivity::Full26);
+    let reclosed = run(&closed, Operation::Close, 1, Connectivity::Full26);
+    assert_eq!(reopened, opened);
+    assert_eq!(reclosed, closed);
     assert_eq!(spurred.len(), 28);
     assert_eq!(hollow.len(), 26);
 }
@@ -147,14 +143,12 @@ fn empty_identity_negative_coordinates_and_limits() {
         assert_eq!(run(&empty, op, 2, Connectivity::Full26), empty);
     }
     let shifted = BTreeSet::from([[0, 0, 0], [1, 0, 0]]);
-    let expected = run(&shifted, Operation::Dilate, 1, Connectivity::Faces6)
+    let expected: BTreeSet<_> = run(&shifted, Operation::Dilate, 1, Connectivity::Faces6)
         .into_iter()
         .map(|[x, y, z]| [x - 9, y - 2, z - 3])
         .collect();
-    assert_eq!(
-        run(&shape, Operation::Dilate, 1, Connectivity::Faces6),
-        expected
-    );
+    let grown = run(&shape, Operation::Dilate, 1, Connectivity::Faces6);
+    assert_eq!(grown, expected);
     let edge = BTreeSet::from([[MAX_CELL_INDEX, 0, 0]]);
     assert!(apply(&edge, Operation::Dilate, 1, Connectivity::Faces6, &|| false).is_err());
     assert!(run(&edge, Operation::Erode, 1, Connectivity::Faces6).is_empty());
