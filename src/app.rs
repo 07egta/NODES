@@ -3449,6 +3449,15 @@ impl NodesApp {
                                 ui.separator();
                                 let n = self.canvas.selected.len();
                                 if ui
+                                    .add_enabled(n >= 2, egui::Button::new("選択：自動整列"))
+                                    .clicked()
+                                {
+                                    if let Err(reason) = self.canvas.auto_arrange_selected(&mut self.project) {
+                                        self.notify(reason, true);
+                                    }
+                                    ui.close();
+                                }
+                                if ui
                                     .add_enabled(n >= 2, egui::Button::new("選択：左端を揃える"))
                                     .clicked()
                                 {

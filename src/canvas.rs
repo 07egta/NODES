@@ -701,19 +701,35 @@ impl GraphCanvas {
     }
 
     pub fn auto_arrange(&mut self, p: &mut Project) {
-        let Ok(order) = p.graph.topological_order() else {
-            return;
-        };
+        let _ = self.auto_arrange_impl(p, false);
+    }
+
+    /// Arrange only the selected induced subgraph, without editing any wires.
+    pub fn auto_arrange_selected(&mut self, p: &mut Project) -> Result<(), &'static str> {
+        self.auto_arrange_impl(p, true)
+    }
+
+    fn auto_arrange_impl(
+        &mut self,
+        p: &mut Project,
+        selected_only: bool,
+    ) -> Result<(), &'static str> {
+        let order = p.graph.topological_order().map_err(|_| "グラフを整列できません。")?;
         self.node_indices.update(&p.graph.nodes);
+        let included = |id: NodeId| !selected_only || self.selected.contains(&id);
         let mut depth = vec![0usize; p.graph.nodes.len()];
         let mut layers: Vec<Vec<usize>> = Vec::new();
         for id in order {
+            if !included(id) {
+                continue;
+            }
             let Some(index) = self.node_indices.get(id) else {
-                return;
+                return Err("ノードが見つかりません。");
             };
             let d = p.graph.nodes[index]
                 .inputs
                 .values()
+                .filter(|source| included(**source))
                 .filter_map(|source| self.node_indices.get(*source))
                 .map(|parent| depth[parent] + 1)
                 .max()
@@ -740,6 +756,7 @@ impl GraphCanvas {
                         let Some(parent) = node
                             .inputs
                             .get(input.key)
+                            .filter(|id| included(**id))
                             .and_then(|id| self.node_indices.get(*id))
                         else {
                             continue;
@@ -777,7 +794,12 @@ impl GraphCanvas {
         // clamping many cards to the same location.
         if !fits {
             let columns = 128;
-            let row_height = p.graph.nodes.iter().map(height).fold(0., f32::max) + 45.;
+            let row_height = layers
+                .iter()
+                .flatten()
+                .map(|&index| height(&p.graph.nodes[index]))
+                .fold(0., f32::max)
+                + 45.;
             for (i, index) in layers.iter().flatten().copied().enumerate() {
                 positions[index] = [
                     30. + (i % columns) as f32 * 285.,
@@ -785,17 +807,36 @@ impl GraphCanvas {
                 ];
             }
         }
+        if selected_only {
+            let selected_indices: Vec<_> = layers.iter().flatten().copied().collect();
+            if selected_indices.len() < 2 {
+                return Err("2つ以上のノードを選択してください。");
+            }
+            smart_edit::anchor_selected_layout(
+                &p.graph,
+                &self.selected,
+                &selected_indices,
+                &mut positions,
+            )?;
+        }
         if positions
             .iter()
             .flatten()
             .any(|v| !v.is_finite() || v.abs() > 1e6)
         {
-            return;
+            return Err("整列結果が座標の上限を超えています。");
         }
         for (node, position) in p.graph.nodes.iter_mut().zip(positions) {
-            node.position = position;
+            if included(node.id) {
+                node.position = position;
+            }
         }
-        self.fit_requested = true;
+        if selected_only {
+            self.fit_selection_requested = true;
+        } else {
+            self.fit_requested = true;
+        }
+        Ok(())
     }
     /// Align the selected cards along their left/top edge, without changing edges.
     pub fn align_selected(&self, p: &mut Project, axis: usize) {

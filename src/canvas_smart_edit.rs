@@ -14,6 +14,64 @@ pub(super) fn port_alignment_offset(source: &Node, target: &Node, input_index: u
         - input_pos(target, input_index, origin, target_pan, 1.).y
 }
 
+/// Keep a local layout at its previous top-left and reject collisions with
+/// stationary cards before applying anything. Each planned column has
+/// non-overlapping, vertically ordered cards, so collision queries need only
+/// examine nearby columns and one binary-search result in each column.
+pub(super) fn anchor_selected_layout(
+    graph: &Graph,
+    selected: &BTreeSet<NodeId>,
+    indices: &[usize],
+    positions: &mut [[f32; 2]],
+) -> Result<(), &'static str> {
+    let mut old_min = [f32::INFINITY; 2];
+    let mut new_min = [f32::INFINITY; 2];
+    for &index in indices {
+        for axis in 0..2 {
+            old_min[axis] = old_min[axis].min(graph.nodes[index].position[axis]);
+            new_min[axis] = new_min[axis].min(positions[index][axis]);
+        }
+    }
+    let offset = [old_min[0] - new_min[0], old_min[1] - new_min[1]];
+    let mut cards = Vec::with_capacity(indices.len());
+    for &index in indices {
+        let pos = &mut positions[index];
+        for axis in 0..2 {
+            pos[axis] += offset[axis];
+        }
+        if pos.iter().any(|v| !v.is_finite() || v.abs() > 1e6) {
+            return Err("整列結果が座標の上限を超えています。");
+        }
+        cards.push(Rect::from_min_size(
+            egui::pos2(pos[0], pos[1]),
+            node_size(&graph.nodes[index]),
+        ));
+    }
+    cards.sort_unstable_by(|a, b| {
+        a.left()
+            .total_cmp(&b.left())
+            .then(a.top().total_cmp(&b.top()))
+    });
+    let columns: Vec<_> = cards.chunk_by(|a, b| a.left() == b.left()).collect();
+    for node in graph.nodes.iter().filter(|n| !selected.contains(&n.id)) {
+        let bounds = Rect::from_min_size(
+            egui::pos2(node.position[0], node.position[1]),
+            node_size(node),
+        );
+        let first = columns.partition_point(|col| col[0].left() + WIDTH < bounds.left());
+        for col in columns[first..]
+            .iter()
+            .take_while(|col| col[0].left() <= bounds.right())
+        {
+            let i = col.partition_point(|card| card.bottom() < bounds.top());
+            if col.get(i).is_some_and(|card| card.intersects(bounds)) {
+                return Err("選択外のノードと重なるため、整列を中止しました。");
+            }
+        }
+    }
+    Ok(())
+}
+
 fn anchors(bounds: Rect, axis: usize) -> [f32; 3] {
     if axis == 0 {
         [bounds.left(), bounds.center().x, bounds.right()]
@@ -454,6 +512,32 @@ mod tests {
         for (a, b) in p.graph.nodes.iter().zip(before.nodes.iter()) {
             assert_eq!(a.inputs, b.inputs);
         }
+    }
+
+    #[test]
+    fn selection_layout_is_local_and_rejects_stationary_collision() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [100., 200.]).unwrap();
+        let target = graph.add(NodeKind::Add, [140., 400.]).unwrap();
+        let external = graph.add(NodeKind::Number, [-500., -500.]).unwrap();
+        graph.connect(source, target, "a").unwrap();
+        graph.connect(external, target, "b").unwrap();
+        let mut p = Project::new("local layout", graph);
+        let mut canvas = GraphCanvas::default();
+        canvas.selected.extend([source, target]);
+        let before = p.graph.clone();
+        canvas.auto_arrange_selected(&mut p).unwrap();
+        assert_eq!(p.graph.node(source).unwrap().position, [100., 200.]);
+        assert_eq!(p.graph.node(target).unwrap().position, [385., 228.]);
+        assert_eq!(p.graph.node(external), before.node(external));
+        assert_eq!(p.graph.node(target).unwrap().inputs, before.node(target).unwrap().inputs);
+        assert!(canvas.fit_selection_requested);
+
+        p.graph = before;
+        p.graph.node_mut(external).unwrap().position = [390., 230.];
+        let obstructed = p.graph.clone();
+        assert!(canvas.auto_arrange_selected(&mut p).is_err());
+        assert_eq!(p.graph, obstructed);
     }
 
     fn large_graph() -> (Project, NodeIndices, NodeId) {
