@@ -181,9 +181,7 @@ fn chart_cells(s: &NurbsSurface, loops: &[Vec<Uv>], periodic: [bool; 2], stop: &
                 return Err(invalid("collapsed or backtracking trim edge"));
             }
             // Also reject a collinear reversal whose third point passes the first.
-            if cross(na, nb, nc) == 0.0
-                && (na[0] - nb[0]) * (nc[0] - nb[0]) + (na[1] - nb[1]) * (nc[1] - nb[1]) > 0.0
-            {
+            if cross(na, nb, nc) == 0.0 && (na[0] - nb[0]) * (nc[0] - nb[0]) + (na[1] - nb[1]) * (nc[1] - nb[1]) > 0.0 {
                 return Err(invalid("overlapping adjacent trim edges"));
             }
             twice_area += cross(anchor, na, nb);
@@ -245,12 +243,7 @@ fn chart_cells(s: &NurbsSurface, loops: &[Vec<Uv>], periodic: [bool; 2], stop: &
         if work > MAX_PLAN_WORK {
             return Err(budget_exceeded());
         }
-        let mut active: Vec<_> = edges
-            .iter()
-            .copied()
-            .filter(|e| e.a[1].min(e.b[1]) < m && m < e.a[1].max(e.b[1]))
-            .map(|e| (e.at(m), e))
-            .collect();
+        let mut active: Vec<_> = edges.iter().copied().filter(|e| e.a[1].min(e.b[1]) < m && m < e.a[1].max(e.b[1])).map(|e| (e.at(m), e)).collect();
         active.sort_by(|a, b| a.0.total_cmp(&b.0));
         if active.len() % 2 != 0 || active.iter().any(|(u, _)| !u.is_finite()) || active.windows(2).any(|w| w[0].0 >= w[1].0) {
             return Err(invalid("ambiguous trim crossing order"));
@@ -397,7 +390,8 @@ impl Integrator<'_> {
                 let area = n.x.hypot(n.y).hypot(n.z);
                 let n = if self.forward { n } else { -n };
                 let flux = p.dot(n);
-                let value = [area, p.x * area, p.y * area, p.z * area, flux / 3.0, p.x * flux / 4.0, p.y * flux / 4.0, p.z * flux / 4.0, n.x, n.y, n.z];
+                let value =
+                    [area, p.x * area, p.y * area, p.z * area, flux / 3.0, p.x * flux / 4.0, p.y * flux / 4.0, p.z * flux / 4.0, n.x, n.y, n.z];
                 if value.iter().any(|v| !v.is_finite()) {
                     return Err(invalid("non-finite trimmed surface moment"));
                 }
@@ -467,7 +461,13 @@ impl Integrator<'_> {
 /// Unsupported trim curves, topology, extreme weights and nonconvergence
 /// must not be treated as exact success or silently replaced by a mesh.
 pub fn trimmed_surface_mass(
-    s: &NurbsSurface, loops: &[Vec<[f64; 2]>], periodic: [bool; 2], forward: bool, origin: Vec3, absolute_tol: f64, relative_tol: f64,
+    s: &NurbsSurface,
+    loops: &[Vec<[f64; 2]>],
+    periodic: [bool; 2],
+    forward: bool,
+    origin: Vec3,
+    absolute_tol: f64,
+    relative_tol: f64,
     stop: &dyn Fn() -> bool,
 ) -> SplineResult<TrimmedSurfaceMass> {
     if !absolute_tol.is_finite() || absolute_tol <= 0.0 || !relative_tol.is_finite() || !(0.0..=1.0).contains(&relative_tol) {
@@ -489,11 +489,27 @@ pub fn trimmed_surface_mass(
     let signed_volume_contribution = v[4] * scale.powi(3);
     let volume_moment = Vec3::new(v[5], v[6], v[7]) * scale.powi(4);
     let oriented_area = Vec3::new(v[8], v[9], v[10]) * scale.powi(2);
-    if !(area.is_finite() && area > 0.0 && area_centroid.is_finite() && area_moment.is_finite() && signed_volume_contribution.is_finite()
-        && volume_moment.is_finite() && oriented_area.is_finite()) {
+    if !(area.is_finite()
+        && area > 0.0
+        && area_centroid.is_finite()
+        && area_moment.is_finite()
+        && signed_volume_contribution.is_finite()
+        && volume_moment.is_finite()
+        && oriented_area.is_finite())
+    {
         return Err(invalid("trimmed surface moments outside representable range"));
     }
-    Ok(TrimmedSurfaceMass { area, area_centroid, area_moment, oriented_area, signed_volume_contribution, volume_moment, normalized_error, length_scale: scale, evaluations: integrator.evaluations })
+    Ok(TrimmedSurfaceMass {
+        area,
+        area_centroid,
+        area_moment,
+        oriented_area,
+        signed_volume_contribution,
+        volume_moment,
+        normalized_error,
+        length_scale: scale,
+        evaluations: integrator.evaluations,
+    })
 }
 
 #[cfg(test)]
@@ -524,7 +540,10 @@ mod tests {
         let outer = rect(0.0, 1.0, 0.0, 1.0);
         let mut hole = rect(0.25, 0.75, 0.25, 0.5);
         let want = o + Vec3::new(1.5, (24.0 - 2.25) / 10.5, 0.0);
-        for loops in [vec![outer.clone(), hole.clone()], { hole.reverse(); vec![hole, outer] }] {
+        for loops in [vec![outer.clone(), hole.clone()], {
+            hole.reverse();
+            vec![hole, outer]
+        }] {
             let m = measure(&s, &loops, o)?;
             assert!((m.area - 10.5).abs() < 1e-10);
             assert!(m.area_centroid.dist(want) < 1e-10);
@@ -549,7 +568,8 @@ mod tests {
     fn rational_cylinder_partial_area_and_centroid() -> SplineResult<()> {
         let (r, h) = (3.0, 5.0);
         let s = NurbsSurface::new(
-            [2, 1], [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], knots()],
+            [2, 1],
+            [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], knots()],
             &[Vec3::new(r, 0.0, 0.0), Vec3::new(r, r, 0.0), Vec3::new(0.0, r, 0.0), Vec3::new(r, 0.0, h), Vec3::new(r, r, h), Vec3::new(0.0, r, h)],
             &[1.0, FRAC_1_SQRT_2, 1.0, 1.0, FRAC_1_SQRT_2, 1.0],
         )?;
@@ -631,7 +651,8 @@ mod tests {
     fn sharply_curved_parabolic_patch_and_knot_refinement() -> SplineResult<()> {
         let k = 50.0;
         let s = NurbsSurface::new(
-            [2, 1], [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], knots()],
+            [2, 1],
+            [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], knots()],
             &[Vec3::ZERO, Vec3::X * 0.5, Vec3::new(1.0, 0.0, k), Vec3::Y, Vec3::new(0.5, 1.0, 0.0), Vec3::new(1.0, 1.0, k)],
             &[1.0; 6],
         )?;
