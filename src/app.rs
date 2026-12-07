@@ -5048,10 +5048,7 @@ impl EditTracker {
 }
 
 fn document_changed(a: &Project, b: &Project) -> bool {
-    a.name != b.name
-        || a.graph != b.graph
-        || a.controls != b.controls
-        || !persistence::same_parameter_bits(&a.graph, &b.graph)
+    !persistence::same_history_document(a, b)
 }
 fn same_calculation(a: &Graph, b: &Graph) -> bool {
     a.nodes.len() == b.nodes.len()

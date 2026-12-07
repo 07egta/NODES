@@ -3,7 +3,7 @@
 use eframe::egui;
 use nodes::{
     model::{Node, NodeId},
-    persistence::{HISTORY_LIMIT, History, Project, same_parameter_bits},
+    persistence::{HISTORY_LIMIT, History, Project, same_history_document, same_parameter_bits},
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -78,6 +78,11 @@ impl Summary {
                 .zip(&b.clusters)
                 .any(|(a, b)| !same_parameter_bits(&a.graph, &b.graph))
         {
+            summary.structure = true;
+        }
+        // Preserve a visible edit label even for bit-exact changes in
+        // baked payloads or annotations that structural equality hides.
+        if summary == Self::default() && !same_history_document(before, after) {
             summary.structure = true;
         }
         summary
@@ -206,11 +211,7 @@ fn short_key(key: &str) -> String {
 }
 
 fn same_document(a: &Project, b: &Project) -> bool {
-    a.name == b.name
-        && a.graph == b.graph
-        && a.controls == b.controls
-        && a.schema_version == b.schema_version
-        && same_parameter_bits(&a.graph, &b.graph)
+    same_history_document(a, b)
 }
 
 #[derive(Clone, Copy)]
@@ -319,7 +320,10 @@ impl Archive {
             created: Entry::new(None, Some("設計案記録")),
         };
         let restored = entry.decode()?;
-        if restored != *project || !same_parameter_bits(&restored.graph, &project.graph) {
+        if !same_document(&restored, project)
+            || restored.pan.map(f32::to_bits) != project.pan.map(f32::to_bits)
+            || restored.zoom.to_bits() != project.zoom.to_bits()
+        {
             return Err("設計案の完全な復元を確認できません。".into());
         }
         self.bytes += entry.bytes.len();
@@ -767,6 +771,27 @@ mod tests {
         assert!(preview.description().contains("ほか 96 件"));
         assert_eq!(short_key(&"あ".repeat(100)).chars().count(), 48);
         assert!(!short_key("a\nb").contains('\n'));
+    }
+
+    #[test]
+    fn bit_exact_position_change_is_undoable_with_compact_history() {
+        let mut project = base();
+        let id = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let before = project.clone();
+        project.graph.node_mut(id).unwrap().position[0] = -0.;
+        let mut history = SessionHistory::default();
+        history.record_edit(before, &project, None);
+        assert_eq!(history.undo_name(), "ノード移動");
+        assert!(history.undo(&mut project));
+        assert_eq!(
+            project.graph.node(id).unwrap().position[0].to_bits(),
+            0.0_f32.to_bits()
+        );
+        assert!(history.redo(&mut project));
+        assert_eq!(
+            project.graph.node(id).unwrap().position[0].to_bits(),
+            (-0.0_f32).to_bits()
+        );
     }
 
     #[test]
