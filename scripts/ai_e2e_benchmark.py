@@ -13,6 +13,7 @@ import statistics
 import struct
 import subprocess
 import time
+import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -417,36 +418,100 @@ def parse_opencode(path):
             "step_finish_events": finishes, "malformed_events": malformed, "client_errors": errors}
 
 
-def capture(case, opencode, model, directory, report, timeout):
+def triangle_signature(path):
+    data = read_bytes(path)
+    require(len(data) >= 84 and len(data) == 84 + 50*struct.unpack_from("<I", data, 80)[0],
+            "invalid STL")
+    result = Counter()
+    for offset in range(84, len(data), 50):
+        v = struct.unpack_from("<12fH", data, offset)
+        a, b, c = (tuple(v[i:i+3]) for i in (3, 6, 9))
+        result[min((a, b, c), (b, c, a), (c, a, b))] += 1
+    return result
+
+
+def verify_saved_projects(cli, directory, report):
+    # The AI cannot pass by producing unrelated meshes with plausible bounds.
+    for name in ("before", "after"):
+        for label, command in (
+            (name + "_verify", ["evaluate", name + ".morph"]),
+            (name + "_reexport", ["export-stl", name + ".morph", name + "-verified.stl"]),
+        ):
+            event = execute([str(cli), *command], directory, label, 60)
+            report["commands"].append(event)
+            require(event["exit_code"] == 0 and read_json(directory / (label + ".stdout")).get("ok") is True,
+                    "saved graph evaluation/export failed")
+        require(triangle_signature(directory / (name + ".stl")) ==
+                triangle_signature(directory / (name + "-verified.stl")), "saved graph / STL mismatch")
+
+
+def capture(case, opencode, cli, model, directory, report, timeout):
     # Operator must provision a disposable, reviewed configuration in the fresh
     # run directory before execution. No configuration mutation or shell fallback.
     report["status"] = "needs_manual_review"
     report["commands"].append(execute([str(opencode), "--version"], directory, "version", 30))
     report["commands"].append(execute([str(opencode), "mcp", "list"], directory, "connection", 60))
     require(all(x["exit_code"] == 0 for x in report["commands"]), "client/connection command failed")
+    report["client_version"] = read_bytes(directory / "version.stdout").decode("utf-8").strip()
     report["commands"].append(execute([str(opencode), "run", "--standalone", "--format", "json",
                                       "--model", model, prompt(case)], directory, "opencode", timeout))
     report["metrics"] = parse_opencode(directory / "opencode.stdout")
     require(report["commands"][-1]["exit_code"] == 0, "OpenCode failed or timed out")
     report["geometry"] = check_pair(case, directory, require_3mf=True)
+    verify_saved_projects(cli, directory, report)
     require(report["metrics"]["tool_calls"] is not None and report["metrics"]["tokens_by_category"] is not None
             and not report["metrics"]["client_errors"], "missing or unsuccessful client telemetry")
     # Even complete outputs cannot establish GUI/session synchronization,
     # actual MCP provenance, or absence of a shell fallback. Human audit required.
 
 
+REVIEW_CHECKS = (
+    "windows_packaged_exact_sha", "explicit_mcp_connection", "mcp_only_no_shell",
+    "node_generation_and_initial_evaluation", "dimension_edit", "intentional_error_observed",
+    "recovery_and_evaluation", "save_and_reload", "stl_and_3mf_exports",
+    "gui_selected_session_sync", "client_model_version_and_usage",
+)
+
+
+def review(report_path, audit_path, output):
+    record = read_json(report_path)
+    audit = read_json(audit_path)
+    require(record["mode"] == "real_opencode" and record["status"] == "needs_manual_review",
+            "only complete real-client candidates can be reviewed")
+    require(audit["report_sha256"] == digest(report_path), "review bound to wrong report")
+    require(isinstance(audit["reviewer"], str) and audit["reviewer"].strip(), "missing reviewer")
+    checks = audit["checks"]
+    require(set(checks) == set(REVIEW_CHECKS), "review checklist incomplete")
+    for name, check in checks.items():
+        require(type(check["passed"]) is bool and isinstance(check["evidence"], str)
+                and check["evidence"].strip(), f"missing review evidence: {name}")
+    require(record["os"].startswith("Windows"), "parent acceptance requires Windows")
+    record["status"] = "reviewed_pass" if all(c["passed"] for c in checks.values()) else "reviewed_fail"
+    record["operator_review"] = audit
+    # Operator attestations are not independently authenticated by this utility.
+    write_json(output, record)
+    return record["status"]
+
+
 def summarize(paths):
     groups = {}
+    seen = set()
     for path in paths:
         record = read_json(path)
+        require(record["run_id"] not in seen, "duplicate run; use raw OR reviewed report")
+        seen.add(record["run_id"])
         key = (record["mode"], record["case"], record["source_revision"], record.get("model"),
-               record["os"], record["client_sha256"])
+               record["os"], record["client_sha256"], record.get("nodes_cli_sha256"),
+               record.get("client_version"), record.get("config_sha256"))
         groups.setdefault(key, []).append(record)
     return [{"mode": k[0], "case": k[1], "source_revision": k[2], "model": k[3], "os": k[4],
-             "client_sha256": k[5], "attempts": len(rows),
+             "client_sha256": k[5], "nodes_cli_sha256": k[6], "client_version": k[7],
+             "config_sha256": k[8], "attempts": len(rows),
              "statuses": dict(Counter(r["status"] for r in rows)),
              "verified_pass_rate": (sum(r["status"] == "pass" for r in rows) / len(rows)
                                     if k[0] == "deterministic_cli" else None),
+             "operator_reviewed_passes_over_all_attempts": (sum(r["status"] == "reviewed_pass" for r in rows) / len(rows)
+                                    if k[0] == "real_opencode" else None),
              "median_elapsed_s": statistics.median(r["elapsed_s"] for r in rows)}
             for k, rows in groups.items()]
 
@@ -462,16 +527,24 @@ def main():
         p.add_argument("--source-revision", required=True, help="operator-supplied full NODES commit")
         if name == "real_opencode":
             p.add_argument("--model", required=True)
+            p.add_argument("--nodes-cli", type=Path, required=True, help="matching NODES CLI for independent verification")
             p.add_argument("--reviewed-config", type=Path, required=True,
                            help="operator-reviewed disposable OpenCode project JSON config")
             p.add_argument("--timeout", type=int, default=600)
     p = sub.add_parser("summary")
     p.add_argument("reports", type=Path, nargs="+")
+    p = sub.add_parser("review")
+    p.add_argument("--report", type=Path, required=True)
+    p.add_argument("--audit", type=Path, required=True)
+    p.add_argument("--output", type=Path, required=True)
     p = sub.add_parser("prompt")
     p.add_argument("--case", choices=CASES, required=True)
     args = parser.parse_args()
     if args.mode == "summary":
         print(json.dumps(summarize(args.reports), indent=2, ensure_ascii=False))
+        return 0
+    if args.mode == "review":
+        print(review(args.report, args.audit, args.output))
         return 0
     if args.mode == "prompt":
         print(prompt(args.case))
@@ -484,7 +557,7 @@ def main():
     with client.open("rb") as stream:
         client_hash = hashlib.file_digest(stream, "sha256").hexdigest()
     directory = new_directory(args.output_dir)
-    report = {"schema_version": 1, "mode": args.mode, "case": args.case,
+    report = {"schema_version": 1, "run_id": str(uuid.uuid4()), "mode": args.mode, "case": args.case,
               "source_revision": args.source_revision, "source_revision_verified": False,
               "client_sha256": client_hash, "os": platform.platform(),
               "model": getattr(args, "model", None), "commands": [], "status": "failed"}
@@ -494,10 +567,14 @@ def main():
             cli_case(args.case, client, directory, report)
         else:
             require(1 <= args.timeout <= 3600, "invalid timeout")
+            cli = args.nodes_cli.resolve(strict=True)
+            require(cli.is_file(), "nodes-cli executable not found")
+            with cli.open("rb") as stream:
+                report["nodes_cli_sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
             config = read_json(args.reviewed_config.resolve(strict=True))
             write_json(directory / "opencode.json", config)
             report["config_sha256"] = digest(directory / "opencode.json")
-            capture(args.case, client, args.model, directory, report, args.timeout)
+            capture(args.case, client, cli, args.model, directory, report, args.timeout)
     except (OSError, ValueError, KeyError, TypeError, IndexError, StopIteration, zipfile.BadZipFile,
             ET.ParseError, OverflowError) as exc:
         report["status"] = "failed"
