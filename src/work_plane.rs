@@ -62,9 +62,13 @@ impl WorkPlane {
         let origin = finite(vec(origin))?;
         let x = direction(vec(x))?;
         let y = direction(vec(y))?;
-        if x.cross(y).len() <= ANGLE_EPS {
+        let normal = x.cross(y);
+        if normal.len() <= ANGLE_EPS {
             return Err("作業平面の二方向が平行またはほぼ平行です。".into());
         }
+        // Supply already orthogonal unit axes to the shared Plane constructor;
+        // its generic direction-length tolerance must not become our angle tolerance.
+        let y = direction(normal)?.cross(x);
         Plane::new(origin, x, y)
             .map(Self)
             .ok_or_else(|| "作業平面を定義できません。".into())
@@ -84,6 +88,21 @@ impl WorkPlane {
         }
         let sample = surface.evaluate(u, v)?;
         Self::from_axes(sample.point, sample.du, sample.dv)
+    }
+
+    /// Exact oriented planar B-rep face by current zero-based face index.
+    /// Never infer a CAD face from tessellation or retain an unstable face ID.
+    pub fn from_brep_planar_face(
+        body: &solidcraft_kernel::Body,
+        index: usize,
+    ) -> Result<Self, String> {
+        if body.is_mesh() || index >= body.face_count() {
+            return Err("厳密B-repの有効な面番号を指定してください。".into());
+        }
+        let plane = body
+            .planar_face(index)
+            .ok_or("この面は厳密な平面ではありません。")?;
+        Self::from_axes(array(plane.origin), array(plane.x), array(plane.y))
     }
 
     pub fn local_vector_to_world(self, p: Point) -> Result<Point, String> {
@@ -284,6 +303,7 @@ mod tests {
             assert!(WorkPlane::from_axes([0.; 3], [1., 0., 0.], y).is_err());
         }
         assert!(WorkPlane::from_three_points([1.; 3], [1.; 3], [2.; 3]).is_err());
+        assert!(WorkPlane::from_axes([0.; 3], [1., 0., 0.], [1., 1e-10, 0.]).is_ok());
     }
 
     #[test]
@@ -304,6 +324,21 @@ mod tests {
         near(array(p.plane().normal()), [1., 0., 0.], 1e-12);
         assert!(WorkPlane::from_surface(&s, 0., 0.).is_err());
         assert!(WorkPlane::from_surface(&s, -0.1, 0.5).is_err());
+    }
+
+    #[test]
+    fn exact_brep_plane_uses_current_face_and_rejects_nonplanar_faces() {
+        let body = solidcraft_kernel::box_solid(Vec3::ZERO, Vec3::new(2., 3., 4.)).unwrap();
+        for index in 0..body.face_count() {
+            let source = body.planar_face(index).unwrap();
+            let frame = WorkPlane::from_brep_planar_face(&body, index).unwrap();
+            near(array(frame.plane().origin), array(source.origin), 1e-12);
+            near(array(frame.plane().normal()), array(source.normal()), 1e-12);
+        }
+        assert!(WorkPlane::from_brep_planar_face(&body, body.face_count()).is_err());
+        let cylinder = solidcraft_kernel::cylinder(Vec3::ZERO, Vec3::Z, 2., 3.).unwrap();
+        assert!((0..cylinder.face_count())
+            .any(|i| WorkPlane::from_brep_planar_face(&cylinder, i).is_err()));
     }
 
     #[test]

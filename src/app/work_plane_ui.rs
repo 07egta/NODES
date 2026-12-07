@@ -1,5 +1,6 @@
 //! Work-plane UI and the existing Point node command boundary.
 use super::*;
+use nodes::kernel_bridge::BrepValue;
 use nodes::model::Value;
 use nodes::surface_kernel::Surface;
 use nodes::work_plane::{CoordinateInput, Point, WorkPlane, WorkPlanes, parse_xyz};
@@ -13,6 +14,7 @@ pub(super) struct Panel {
     definition: [String; 3],
     directions: bool,
     uv: [f64; 2],
+    face_index: usize,
     name: String,
     selected_name: String,
     input: String,
@@ -28,6 +30,7 @@ impl Default for Panel {
             definition: ["0,0,0".into(), "1,0,0".into(), "0,1,0".into()],
             directions: false,
             uv: [0.5, 0.5],
+            face_index: 0,
             name: String::new(),
             selected_name: String::new(),
             input: "0,0,0".into(),
@@ -100,6 +103,7 @@ impl Panel {
         &mut self,
         ui: &mut egui::Ui,
         surface: Option<&Surface>,
+        brep: Option<&BrepValue>,
         point: Option<Point>,
         can_create: bool,
     ) {
@@ -156,6 +160,21 @@ impl Panel {
             }
             if surface.is_none() {
                 ui.label("最新評価の数学曲面1個を選択してください。");
+            }
+            ui.separator();
+            ui.label("選択した厳密B-repの平面（現在の面番号、0始まり）");
+            if let Some(body) = brep {
+                ui.label(format!("面数: {}", body.face_count()));
+                ui.add(egui::DragValue::new(&mut self.face_index)
+                    .range(0..=body.face_count().saturating_sub(1)));
+                if ui.button("指定面に合わせる").clicked() {
+                    self.accept_plane(WorkPlane::from_brep_planar_face(
+                        body.body(),
+                        self.face_index,
+                    ));
+                }
+            } else {
+                ui.label("最新評価の厳密B-rep1個を選択してください。");
             }
         });
 
@@ -256,6 +275,10 @@ impl NodesApp {
             Some(Value::Surface(s)) => Some(s.geometry()),
             _ => None,
         };
+        let brep = match single {
+            Some(Value::Brep(b)) => Some(b.as_ref()),
+            _ => None,
+        };
         let point = match single {
             Some(Value::Point(p)) if previewable(*p) => Some(*p),
             _ => None,
@@ -264,7 +287,7 @@ impl NodesApp {
             && !self.command_palette.open
             && self.canvas.connecting.is_none()
             && self.wire_source.is_none();
-        self.work_plane.show(ui, surface, point, can_create);
+        self.work_plane.show(ui, surface, brep, point, can_create);
     }
 
     pub(super) fn finish_work_plane_point(&mut self, ctx: &egui::Context, allowed: bool) {
@@ -303,8 +326,10 @@ mod tests {
 
     #[test]
     fn rotated_input_creates_real_unconnected_world_point() {
-        let mut panel = Panel::default();
-        panel.definition = ["10,20,30".into(), "10,21,30".into(), "10,20,31".into()];
+        let mut panel = Panel {
+            definition: ["10,20,30".into(), "10,21,30".into(), "10,20,31".into()],
+            ..Panel::default()
+        };
         let result = panel.define();
         panel.accept_plane(result);
         panel.input = "2,3,4".into();

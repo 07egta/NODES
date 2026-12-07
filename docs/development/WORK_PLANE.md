@@ -14,7 +14,11 @@ origin and two world directions / three absolute world points. Selected
 single evaluated point outputs can fill the point fields. For one selected
 mathematical Surface output, enter normalized UV and use 曲面に合わせる.
 The tangent frame uses U as +X and U × V as +Z. Singular UV fails. This is
-a snapshot, not a live dependency on a source shape.
+a snapshot, not a live dependency on a source shape. For a single selected
+exact B-rep, a zero-based current face index can select an exact oriented
+planar face via Body::planar_face. Mesh bodies and curved/non-planar faces
+are not accepted by this path; it does not use display triangles or
+retain the transient face index as a durable reference.
 
 Register/recall/remove named snapshots (128 names, 128 bytes per name).
 The active plane and names are editing-session state, reset on document
@@ -49,7 +53,8 @@ invalid graph edits and ambiguous outputs. These tests have been authored,
 not executed in a Rust environment. Required: fmt, check, strict clippy,
 workspace tests at the final SHA and Windows native UI testing.
 
-Not a complete Rhino CPlane replacement: no B-rep trimmed face picking,
+Not a complete Rhino CPlane replacement: no interactive B-rep face picking or
+curved trimmed B-rep tangent evaluation,
 on-screen CPlane grid/orientation, persistent named planes, multi-viewport
 state, polar coordinates, direct CAD-object creation, snap/constraint or
 Gumball integration. Those require existing or future separate subsystem
