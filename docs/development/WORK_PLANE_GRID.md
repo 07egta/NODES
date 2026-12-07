@@ -78,3 +78,9 @@ and persistent preferences remain unverified/unimplemented here.
 Local Rust toolchain and GitHub direct clone are unavailable. Tests are authored,
 not locally executed; Windows physical operation and screenshots not obtained.
 Draft only until exact head CI and native testing.
+
+## Shared active construction plane (integration with #1094)
+
+The existing #1094 head `123f3b41930dedd588a65d98c74afa32e0a419ed` is a merge parent, not a separate implementation. The work-plane panel now owns the active plane and the viewport follows it when explicitly selected or recalled. This supersedes the standalone XY/XZ/YZ grid selector described above. Grid spacing and snap enable remain in View Settings; the follow checkbox restores the legacy floor without changing local coordinate conversion. If an active plane is outside the preview coordinate range, preserve the coordinate system but disable following and warn instead of retaining a stale grid.
+
+Windows manual verification (not executed): choose XZ and YZ, then define a translated tilted frame and recall a named frame. Compare the grid marker world XYZ and local UV with the work-plane numeric conversion, including Ctrl bypass. Disable following and ensure the legacy floor returns without changing the coordinate frame. Replace the document and verify defaults; check a remote origin beyond 1e14 mm does not leave a stale plane. Save before/after and verify no .morph changes. Record exact SHA, screenshot, DPI and timing. No Windows GUI or CI result is claimed from these authored regressions.
