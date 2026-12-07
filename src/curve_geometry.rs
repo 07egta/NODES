@@ -1902,7 +1902,11 @@ mod closest_parameter_tests {
             let a = weight * (1.0 - t).powi(2);
             let b = 2.0 * (1.0 - t) * t;
             let c = t * t;
-            let target = [(12.0 * b + 24.0 * c) / (a + b + c), 5.0 * b / (a + b + c), 0.0];
+            let target = [
+                (12.0 * b + 24.0 * c) / (a + b + c),
+                5.0 * b / (a + b + c),
+                0.0,
+            ];
             let basis = NurbsCurve::new(
                 2,
                 vec![[0.0, 0.0, 0.0], [12.0, 5.0, 0.0], [24.0, 0.0, 0.0]],
