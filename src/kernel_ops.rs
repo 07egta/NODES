@@ -767,6 +767,7 @@ pub fn multi_sided_patch(
     })?;
     if let Some(limit) = max_sampled_curvature_mismatch
         && (!report.general
+            || report.curvature_samples == 0
             || !report.curvature_mismatch.is_finite()
             || report.curvature_mismatch > limit)
     {
