@@ -1820,4 +1820,68 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn hollow_prism_relative_gcode_matches_analytic_material_volume() {
+        let mut job = GcodeJob::new(Printer::from_preset(Preset::GenericMarlin));
+        job.profile.width = 0.5;
+        job.profile.layer_h = 0.2;
+        job.profile.relative_e = true;
+        let rings = vec![
+            vec![[20., 20.], [30., 20.], [30., 30.], [20., 30.]],
+            vec![[24., 24.], [26., 24.], [26., 26.], [24., 26.]],
+        ];
+        job.slices = (1..=10)
+            .map(|layer| Slice {
+                z_top: f64::from(layer) * 0.2,
+                loops: rings.clone(),
+            })
+            .collect();
+        let cfg = ContourConfig {
+            walls: 1,
+            inner_first: false,
+            bottom: 10,
+            spacing: 1.,
+            inset: true,
+        };
+        job.paths = contour_paths(&job, cfg, &never).unwrap();
+        let (text, _) = job.render(&never).unwrap();
+        // Independent restricted readback: only relative extrusion in body
+        // XYZ print moves. Startup purge and retract/unretract are excluded.
+        let body = text.split_once(";BODY-START").unwrap().1
+            .split_once(";BODY-END").unwrap().0;
+        let e: f64 = body.lines()
+            .filter(|line| line.starts_with("G1 X"))
+            .map(|line| {
+                line.split_whitespace()
+                    .find_map(|word| word.strip_prefix('E'))
+                    .unwrap()
+                    .parse::<f64>()
+                    .unwrap()
+            })
+            .sum();
+        let volume = e * std::f64::consts::PI * (job.printer.filament_d / 2.).powi(2);
+        let expected = (100. - 4.) * 2.;
+        assert!((volume - expected).abs() / expected < 0.02, "{volume} vs {expected}");
+    }
+
+    #[test]
+    fn old_contour_node_without_new_parameter_keys_uses_defaults() {
+        let mut graph = Graph::default();
+        let cube = graph.add(K::Box, [0., 0.]).unwrap();
+        let printer = graph.add(K::GcodePrinter, [0., 0.]).unwrap();
+        let slice = graph.add(K::GcodeSlice, [0., 0.]).unwrap();
+        graph.connect(cube, slice, "mesh").unwrap();
+        graph.connect(printer, slice, "job").unwrap();
+        let contour = graph.add(K::GcodeContour, [0., 0.]).unwrap();
+        graph.connect(slice, contour, "job").unwrap();
+        let original = eval(&graph, contour).unwrap();
+        let node = graph.node_mut(contour).unwrap();
+        for key in ["elephant_foot", "elephant_target", "brim_width", "brim_gap", "skirt_gap"] {
+            node.params.remove(key);
+        }
+        let loaded = eval(&graph, contour).unwrap();
+        assert_eq!(first_job(&original).unwrap().paths, first_job(&loaded).unwrap().paths);
+    }
+
 }
