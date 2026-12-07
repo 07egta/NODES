@@ -1,0 +1,48 @@
+# Issue #1055 — recovery durability and non-overwriting restore
+
+## Audit and coordination
+
+Base main: `db4e2d07ffa13e790e50d19e52a29ba082d2fdcd` (2026-12-07 22:42 JST). This change owns the recovery publication/selection boundary only. Relevant work:
+
+- #246: validated manual backups, separate recovery slots, fallback and crash injection.
+- #467: stage before rotating the backup; preserve both existing files when staging fails.
+- #927 (open draft): pending-action retry after a failed manual save; app.rs overlaps, but this change does not edit that state machine.
+- #266: persistent branching history; out of scope.
+- #1062/#403: separate CAD object document model/codec. Current Project has schema/name/graph/pan/zoom/controls, no independent CAD scene field. This PR does not invent one.
+- #1045: normal file format and multi-output round trip; out of scope.
+
+## Contract
+
+Existing dirty-document autosave runs at 20-second intervals, and creates distinct session directories. Recovery now retains a damaged latest file and its previous checkpoint and switches to a new slot only after a successful checkpoint. Ordinary storage errors leave the current slot in place. Incomplete staging files are not candidates.
+
+The startup dialog displays UTC modification times, indicates snapshots at least seven days old, and distinguishes previous checkpoints. No age-based deletion. A corrupt candidate is refused before replacing the active document. Successful recovery opens a dirty independent document with no original path, resets its preview cache and proposes a name ending in -復元. Until the first successful save, the destination must not exist. Ordinary .morph v1 bytes are produced by the existing encoder and written to an exclusive staging file next to the target, flushed and synced. Atomic hard-link publication cannot replace a destination that appeared during staging or a competing process's winner. No unsafe fallback to an overwriting rename; on FAT/exFAT or another filesystem that refuses hard links, choose an unused path on a supported filesystem. Existing original/snapshot files remain unchanged. After the first successful Save As, ordinary save semantics resume.
+
+The same full Project is used for manual and recovery serialization, including graph-embedded Bake values. Once #1062's independent scene is added to Project and its existing codec, the integration must verify recovery of the complete scene, not a separate undocumented sidecar.
+
+## Verification
+
+Added tests in persistence.rs, app.rs and tests/recovery_safety.rs:
+
+- Inject StorageFull after partial staging write; verify original and snapshot bytes and no partial destination.
+- Process exit after staging sync but before publication.
+- Destination created after staging; two independent subprocesses competing for one path.
+- Corrupt latest/fallback retention, failed replacement, valid replacement and subsequent unchanged save; ordinary storage failure does not rotate.
+- A baked point survives recovery and normal copy; fixed leap-day timestamp and stale-marker fixture.
+- Unix symlink destination/candidate rejection.
+- Editor recovery rejects corrupt source without mutation, opens valid source as a separate dirty document, rejects existing target and source, then saves a new copy.
+
+Existing tests from #246/#467 cover manual and autosave previous-generation retention, staging failure, symlink and read-only destinations, and legacy slots.
+
+Run from the exact PR head or merge-candidate SHA:
+
+```sh
+cargo fmt --all -- --check
+cargo check --all-targets --locked
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --all-targets --locked
+cargo test --locked --test recovery_safety
+```
+
+Local toolchain absent and git network unavailable; none of the Rust commands or real hardware tests were executed here. Draft PR until Check Linux/Windows is green. Existing ordinary save paths are not a cross-process compare-and-swap; concurrent ordinary manual updates to the same project remain a separate unresolved condition. Directory fsync is best effort on Unix and is not implemented for Windows; physical power-loss and filesystem durability are not proven by process-exit injection. The symlink check is not a security boundary against hostile concurrent filesystem substitution. Repeated recovery/old abandoned staging files remain on disk intentionally; no destructive cleanup policy. The original recovery candidate stays available after saving a recovered copy. The current startup policy for an explicit project argument is unchanged.
+
+#1055 remains open until independent CAD integration and the remaining acceptance tests are verified.
