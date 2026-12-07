@@ -94,9 +94,8 @@ pub(super) fn centroid_points(
     size: f64,
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<Point>, String> {
-    let mut result = Vec::new();
     let cells = cells(points, size, stop)?;
-    result.reserve(cells.len());
+    let mut result = Vec::with_capacity(cells.len());
     for (i, cell) in cells.into_values().enumerate() {
         tick(i, stop)?;
         result.push(cell.centroid());
