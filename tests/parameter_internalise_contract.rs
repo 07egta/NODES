@@ -4,6 +4,7 @@
 use nodes::{
     engine::Evaluator,
     model::{Curve, Graph, Mesh, NodeId, NodeKind as K, Tree, Value},
+    persistence::{Project, decode_project},
 };
 use std::sync::Arc;
 
@@ -30,13 +31,14 @@ fn output(evaluator: &mut Evaluator, graph: &Graph, id: NodeId) -> Result<Tree, 
 }
 
 fn numbers(values: &[f64]) -> Tree {
+    let items = values.iter().copied().map(Value::Number).collect();
     Tree {
-        branches: [(vec![0], values.iter().copied().map(Value::Number).collect())].into(),
+        branches: [(vec![0], items)].into(),
     }
 }
 
 #[test]
-fn integer_parameter_keeps_ordered_list_and_downstream_across_recalculation() -> Result<(), String> {
+fn integer_parameter_retains_list_and_downstream_across_recalculation() -> Result<(), String> {
     let mut graph = Graph::default();
     let source = add(&mut graph, K::Series)?;
     let parameter = add(&mut graph, K::ParamInteger)?;
@@ -65,22 +67,26 @@ fn integer_parameter_keeps_ordered_list_and_downstream_across_recalculation() ->
     graph.bake_node(parameter, &captured)?;
     let fixed = graph.node(parameter).ok_or("missing parameter")?;
     assert!(fixed.inputs.is_empty());
-    assert_eq!(
-        fixed.baked.as_ref().ok_or("missing snapshot")?.inputs.get("value"),
-        Some(&source)
-    );
-    assert_eq!(
-        graph.node(downstream).ok_or("missing downstream")?.inputs.get("value"),
-        Some(&parameter)
-    );
+    let snapshot = fixed.baked.as_ref().ok_or("missing snapshot")?;
+    assert_eq!(snapshot.inputs.get("value"), Some(&source));
+    let consumer = graph.node(downstream).ok_or("missing downstream")?;
+    assert_eq!(consumer.inputs.get("value"), Some(&parameter));
     set(&mut graph, source, "start", 30.)?;
     graph.validate()?;
     assert_eq!(output(&mut evaluator, &graph, parameter)?, expected);
     assert_eq!(output(&mut evaluator, &graph, downstream)?, expected);
-    assert_eq!(
-        output(&mut Evaluator::default(), &graph, downstream)?,
-        expected
-    );
+    let fresh = output(&mut Evaluator::default(), &graph, downstream)?;
+    assert_eq!(fresh, expected);
+
+    // Use the existing v1 reader/writer without changing the codec.
+    let project = Project::new("parameter snapshot", graph.clone());
+    let bytes = serde_json::to_vec(&project).map_err(|error| error.to_string())?;
+    let mut reopened = decode_project(&bytes)?.graph;
+    let restored = output(&mut Evaluator::default(), &reopened, downstream)?;
+    assert_eq!(restored, expected);
+    reopened.unbake_node(parameter)?;
+    let resumed = output(&mut Evaluator::default(), &reopened, downstream)?;
+    assert_eq!(resumed, numbers(&[30., 33., 36., 39.]));
 
     // Current NODES unfix restores the old wire; it is not GH persistent fallback.
     graph.unbake_node(parameter)?;
@@ -120,17 +126,15 @@ fn point_parameter_needs_explicit_capture_and_survives_source_deletion() -> Resu
     graph.remove(source);
     graph.validate()?;
     assert_eq!(output(&mut evaluator, &graph, downstream)?, expected);
-    assert_eq!(
-        output(&mut Evaluator::default(), &graph, downstream)?,
-        expected
-    );
+    let fresh = output(&mut Evaluator::default(), &graph, downstream)?;
+    assert_eq!(fresh, expected);
     graph.unbake_node(parameter)?;
     assert!(output(&mut evaluator, &graph, parameter).is_err());
     Ok(())
 }
 
 #[test]
-fn sparse_point_snapshot_keeps_duplicate_items_and_explicit_empty_branches() -> Result<(), String> {
+fn sparse_point_snapshot_keeps_duplicates_and_empty_branches() -> Result<(), String> {
     // Synthetic typed snapshot: isolates storage from upstream path matching.
     let expected = Tree {
         branches: [
@@ -163,10 +167,7 @@ fn sparse_point_snapshot_keeps_duplicate_items_and_explicit_empty_branches() -> 
         branches: [(vec![5], vec![])].into(),
     };
     graph.bake_node(parameter, &empty_branch)?;
-    assert_eq!(
-        output(&mut evaluator, &graph, parameter)?,
-        empty_branch
-    );
+    assert_eq!(output(&mut evaluator, &graph, parameter)?, empty_branch);
     assert_ne!(empty, empty_branch);
     Ok(())
 }
@@ -196,10 +197,8 @@ fn typed_mesh_and_polyline_snapshots_are_not_coerced_to_numbers() -> Result<(), 
         graph.bake_node(parameter, &captured)?;
         graph.remove(source);
         graph.validate()?;
-        assert_eq!(
-            output(&mut Evaluator::default(), &graph, parameter)?,
-            expected
-        );
+        let fresh = output(&mut Evaluator::default(), &graph, parameter)?;
+        assert_eq!(fresh, expected);
     }
     Ok(())
 }
