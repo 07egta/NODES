@@ -38,7 +38,7 @@ fn number(ui: &mut egui::Ui, label: &str, value: &mut f64, min: f64, max: f64, s
 }
 
 impl LightingPanel {
-    fn apply(&mut self, next: LightingSettings) -> Result<(), String> {
+    pub(super) fn apply(&mut self, next: LightingSettings) -> Result<(), String> {
         next.validate()?;
         if self.settings != next {
             self.settings = next;
@@ -96,8 +96,22 @@ impl LightingPanel {
                     number(ui, "半減距離 (mm)", &mut s.falloff_mm, 1.0e-6, 1.0e14, 1.0);
                 }
                 if s.mode == LightMode::Spot {
-                    number(ui, "内側半角 (°)", &mut s.spot_inner_deg, 0.0, s.spot_outer_deg, 0.5);
-                    number(ui, "外側半角 (°)", &mut s.spot_outer_deg, s.spot_inner_deg.max(0.1), 89.9, 0.5);
+                    number(
+                        ui,
+                        "内側半角 (°)",
+                        &mut s.spot_inner_deg,
+                        0.0,
+                        s.spot_outer_deg,
+                        0.5,
+                    );
+                    number(
+                        ui,
+                        "外側半角 (°)",
+                        &mut s.spot_outer_deg,
+                        s.spot_inner_deg.max(0.1),
+                        89.9,
+                        0.5,
+                    );
                 }
                 if s.mode == LightMode::Area {
                     number(ui, "幅 (mm)", &mut s.area_width_mm, 1.0e-6, 1.0e14, 1.0);
