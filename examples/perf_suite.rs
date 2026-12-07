@@ -113,7 +113,13 @@ fn check_area(result: &(f64, [f64; 3]), side: usize) {
     near(result.1[2], 0.);
 }
 
-fn run(case: &str, scale: usize, samples: usize, warmups: usize, dir: &Path) -> (Json, Vec<f64>) {
+fn run(
+    case: &str,
+    scale: usize,
+    samples: usize,
+    warmups: usize,
+    dir: &Path,
+) -> (Json, Vec<f64>) {
     let n = [100, 1_000, 10_000][scale];
     let side = [16, 128, 400][scale];
     let stop = &|| false;
@@ -388,6 +394,62 @@ fn run(case: &str, scale: usize, samples: usize, warmups: usize, dir: &Path) -> 
     }
 }
 
+// Process-local OS high-water mark. This includes setup and validation but not GPU VRAM.
+#[cfg(target_os = "linux")]
+fn peak_memory() -> Option<(u64, &'static str)> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
+    let mut fields = line.split_whitespace();
+    fields.next()?;
+    let kib: u64 = fields.next()?.parse().ok()?;
+    if fields.next()? != "kB" || kib == 0 {
+        return None;
+    }
+    Some((kib.checked_mul(1024)?, "Linux VmHWM (bytes)"))
+}
+
+#[cfg(target_os = "windows")]
+fn peak_memory() -> Option<(u64, &'static str)> {
+    use std::ffi::c_void;
+
+    // PROCESS_MEMORY_COUNTERS, as defined by the Windows SDK.
+    #[repr(C)]
+    struct Counters {
+        cb: u32,
+        page_fault_count: u32,
+        sizes: [usize; 8],
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        #[link_name = "GetCurrentProcess"]
+        fn get_current_process() -> *mut c_void;
+        #[link_name = "K32GetProcessMemoryInfo"]
+        fn get_process_memory_info(
+            process: *mut c_void,
+            counters: *mut Counters,
+            size: u32,
+        ) -> i32;
+    }
+
+    let size = std::mem::size_of::<Counters>() as u32;
+    let mut counters = Counters {
+        cb: size,
+        page_fault_count: 0,
+        sizes: [0; 8],
+    };
+    // SAFETY: the pseudo-handle is the current process; the writable buffer
+    // matches the documented C layout and is valid for exactly size bytes.
+    let ok = unsafe { get_process_memory_info(get_current_process(), &mut counters, size) };
+    (ok != 0 && counters.sizes[0] > 0)
+        .then_some((counters.sizes[0] as u64, "Windows PeakWorkingSetSize (bytes)"))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn peak_memory() -> Option<(u64, &'static str)> {
+    None
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().collect();
     assert_eq!(args.len(), 6, "case scale samples warmups new-empty-directory");
@@ -400,6 +462,7 @@ fn main() {
     let (fixture, times) = run(&args[1], scale, samples, warmups, dir);
     assert_eq!(times.len(), samples);
     assert!(times.iter().all(|t| t.is_finite() && *t > 0.));
+    let peak = peak_memory();
     println!(
         "{}",
         json!({
@@ -410,6 +473,8 @@ fn main() {
             "samples_ms": times,
             "warmups": warmups,
             "debug_assertions": cfg!(debug_assertions),
+            "peak_rss_bytes": peak.map(|value| value.0),
+            "memory_method": peak.map(|value| value.1),
             "status": "MEASURED"
         })
     );
