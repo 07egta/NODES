@@ -947,11 +947,11 @@ impl Viewport {
         painter.text(
             rect.min + Vec2::new(14.0, 12.0),
             Align2::LEFT_TOP,
-            if self.orthographic {
-                "正投影  ·  mm"
-            } else {
-                "透視  ·  mm"
-            },
+            format!(
+                "{}  ·  mm  ·  {}",
+                if self.orthographic { "正投影" } else { "透視" },
+                self.snap.status(ctrl)
+            ),
             FontId::proportional(10.0),
             muted,
         );
@@ -1057,13 +1057,6 @@ impl Viewport {
         // Snap hints are a separate opt-in query, never a replacement for
         // element_at/pick, or a source of graph edits. Do not advertise stale
         // geometry while an evaluation, a drag or camera motion is in flight.
-        painter.text(
-            rect.right_bottom() - Vec2::new(14.0, 12.0),
-            Align2::RIGHT_BOTTOM,
-            self.snap.status(ctrl),
-            FontId::proportional(10.0),
-            muted,
-        );
         if self.snap.enabled_for(ctrl)
             && focused
             && response.hovered()
