@@ -31,6 +31,12 @@ CASES = {
                        "u_segments=64, v_segments=32. 開いた面のまま保持",
         "triangles": 4096, "boundary": 128, "height": 57.6,
     },
+    "ellipsoid": {
+        "shape": "sphere", "parameter": "radius", "initial": 20, "final": 25,
+        "description": "自由曲面の閉じた楕円体メッシュ: sphere radius=20→25, segments=64, rings=32, "
+                       "scale_xyz sx=1.5, sy=0.75, sz=1.0",
+        "triangles": 3968, "boundary": 0, "height": 50,
+    },
     "block": {
         "shape": "box", "parameter": "width", "initial": 20, "final": 30,
         "description": "機械部品の角形ブランク: width=20→30, depth=10, height=12",
@@ -53,8 +59,16 @@ def read_bytes(path):
     return data
 
 
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, "duplicate JSON key")
+        result[key] = value
+    return result
+
+
 def read_json(path):
-    return json.loads(read_bytes(path), parse_constant=lambda value: fail(value))
+    return json.loads(read_bytes(path), parse_constant=fail, object_pairs_hook=unique_object)
 
 
 def fail(value):
@@ -86,7 +100,9 @@ def build_request(case):
     else:
         kind, params = (
             ("catenoid", {"radius": 20, "extent": 1.2, "u_segments": 64, "v_segments": 32})
-            if case == "catenoid" else ("box", {"width": 20, "depth": 10, "height": 12})
+            if case == "catenoid" else
+            ("sphere", {"radius": 20, "segments": 64, "rings": 32}) if case == "ellipsoid" else
+            ("box", {"width": 20, "depth": 10, "height": 12})
         )
         edits = [
             {"op": "add", "alias": "shape", "kind": kind, "position": [20, 30]},
@@ -94,6 +110,15 @@ def build_request(case):
             *({"op": "set", "node": "shape", "input": k, "value": v} for k, v in params.items()),
             {"op": "connect", "from": "shape", "to": "output", "input": "geometry"},
         ]
+    if case == "ellipsoid":
+        edits.pop()
+        edits.extend([
+            {"op": "add", "alias": "scale", "kind": "scale_xyz", "position": [170, 150]},
+            *({"op": "set", "node": "scale", "input": k, "value": v}
+              for k, v in {"sx": 1.5, "sy": 0.75, "sz": 1.0}.items()),
+            {"op": "connect", "from": "shape", "to": "scale", "input": "geometry"},
+            {"op": "connect", "from": "scale", "to": "output", "input": "geometry"},
+        ])
     return request(edits + [
         {"op": "add", "alias": "diagnostic", "kind": "divide", "position": [20, 400]},
         {"op": "set", "node": "diagnostic", "input": "a", "value": 8},
@@ -178,9 +203,10 @@ def inspect_3mf(path):
         models = [x for x in entries if x.filename.lower().endswith(".model")]
         require(len(models) == 1, "expected one 3MF model part")
         model = archive.read(models[0])
-    require(b"<!DOCTYPE" not in model.upper() and b"<!ENTITY" not in model.upper(),
+    model_text = model.decode("utf-8")
+    require("<!DOCTYPE" not in model_text.upper() and "<!ENTITY" not in model_text.upper(),
             "XML declarations forbidden")
-    root = ET.fromstring(model)
+    root = ET.fromstring(model_text)
     ns = "{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}"
     require(root.tag == ns + "model" and root.get("unit", "millimeter") == "millimeter",
             "expected millimeter 3MF")
@@ -212,7 +238,7 @@ def check_shape(case, phase, result, points):
     require(result["triangles"] == spec["triangles"], "unexpected triangle count")
     require(result["boundary_edges"] == spec["boundary"], "unexpected boundary count")
     require(result["nonmanifold_edges"] == result["orientation_conflicts"] == 0, "bad edge topology")
-    height = 2.4 * value if case == "catenoid" else spec["height"]
+    height = 2.4 * value if case == "catenoid" else 2 * value if case == "ellipsoid" else spec["height"]
     require(close(result["dimensions"][2], height), "unexpected height")
     if case == "block":
         require(all(close(a, b) for a, b in zip(result["dimensions"], [value, 10, 12])),
@@ -222,6 +248,14 @@ def check_shape(case, phase, result, points):
         error = max(abs(math.hypot(x, y) - value * math.cosh(z/value)) for x, y, z in points)
         require(error <= 2e-4, "catenoid analytic radius error")
         result["max_analytic_error_mm"] = error
+    if case == "ellipsoid":
+        axes = (1.5*value, 0.75*value, value)
+        error = max(abs(sum((p[i]/axes[i])**2 for i in range(3)) - 1) for p in points)
+        require(error < 1e-5, "ellipsoid vertex error")
+        result["max_analytic_implicit_error"] = error
+        expected = 4 * math.pi * math.prod(axes) / 3
+        volume = abs(result["signed_volume_mm3"])
+        require(abs(volume/expected - 1) < 0.02, "ellipsoid volume error exceeds 2%")
     if case == "vase":
         require(abs(result["signed_volume_mm3"]) > 0, "zero vase volume")
 
@@ -236,7 +270,18 @@ def check_pair(case, directory, require_3mf=False):
         divisions = [n for n in nodes if n["kind"] == "divide"]
         require(len(shapes) == len(divisions) == 1, "missing/ambiguous parametric nodes")
         require(shapes[0]["params"].get(spec["parameter"]) == spec[phase], "saved dimension mismatch")
-        require(divisions[0]["params"].get("b") == (1 if phase == "initial" else 2),
+        fixed = {
+            "vase": {"height": 104, "thickness": 2.4, "lobes": 7, "amplitude": 0.18,
+                     "segments": 72, "layers": 40},
+            "catenoid": {"extent": 1.2, "u_segments": 64, "v_segments": 32},
+            "ellipsoid": {"segments": 64, "rings": 32},
+            "block": {"depth": 10, "height": 12},
+        }[case]
+        require(all(shapes[0]["params"].get(k) == v for k, v in fixed.items()), "fixed parameter mismatch")
+        require(not shapes[0].get("inputs") and not divisions[0].get("inputs"),
+                "fixture requires explicit unconnected numeric inputs")
+        require(divisions[0]["params"].get("a") == 8
+                and divisions[0]["params"].get("b") == (1 if phase == "initial" else 2),
                 "saved diagnostic parameter mismatch")
         # Require the effective output path, not merely an unused matching node.
         output = [n for n in nodes if n["kind"] == "output"]
@@ -247,8 +292,17 @@ def check_pair(case, directory, require_3mf=False):
             require(len(twists) == 1 and twists[0]["id"] == upstream
                     and twists[0]["inputs"].get("geometry") == shapes[0]["id"]
                     and twists[0]["params"].get("angle") == 110, "wrong vase twist chain")
+        elif case == "ellipsoid":
+            scales = [n for n in nodes if n["kind"] == "scale_xyz"]
+            require(len(scales) == 1 and scales[0]["id"] == upstream
+                    and scales[0]["inputs"] == {"geometry": shapes[0]["id"]}
+                    and all(scales[0]["params"].get(k) == v
+                            for k, v in {"sx": 1.5, "sy": 0.75, "sz": 1.0}.items()),
+                    "wrong ellipsoid scale chain")
         else:
             require(upstream == shapes[0]["id"], "wrong output connection")
+        require(all(not n.get("off", False) for n in nodes), "disabled fixture node")
+        require(len(nodes) == (4 if case in {"vase", "ellipsoid"} else 3), "unexpected graph nodes")
         metrics, points = inspect_stl(directory / (filename + ".stl"))
         check_shape(case, phase, metrics, points)
         metrics["project_sha256"] = digest(directory / (filename + ".morph"))
