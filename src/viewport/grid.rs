@@ -202,27 +202,14 @@ impl GridSettings {
         // Snap and Ctrl affect only the uncached coordinate hint.
     }
 
-    // Returns a plane change for the viewport's single validated setter.
-    pub(super) fn controls(&mut self, ui: &mut egui::Ui) -> Option<Option<Plane>> {
-        let mut choice = self.plane;
+    // Plane selection lives in the work-plane panel, not in a second UI.
+    pub(super) fn controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.label("3Dグリッド");
-            let caption = match self.plane {
-                None => "従来の床",
-                Some(p) if p == Plane::XY => "XY",
-                Some(p) if p == Plane::XZ => "XZ",
-                Some(p) if p == Plane::YZ => "YZ",
-                Some(_) => "作業平面",
-            };
-            egui::ComboBox::from_id_salt("viewport-grid-plane")
-                .selected_text(caption)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut choice, None, "従来の床");
-                    for (label, plane) in [("XY", Plane::XY), ("XZ", Plane::XZ), ("YZ", Plane::YZ)]
-                    {
-                        ui.selectable_value(&mut choice, Some(plane), label);
-                    }
-                });
+            ui.label(if self.plane.is_some() {
+                "3Dグリッド: 作業平面"
+            } else {
+                "3Dグリッド: 従来の床"
+            });
             ui.checkbox(&mut self.fixed, "固定間隔");
             if self.fixed {
                 ui.add(
@@ -234,12 +221,12 @@ impl GridSettings {
                 );
             }
             ui.add_enabled(
-                choice.is_some(),
+                self.plane.is_some(),
                 egui::Checkbox::new(&mut self.snap, "格子スナップ"),
             )
             .on_hover_text("Ctrlで一時解除。現在は座標ヒント専用です。");
         });
-        (choice != self.plane).then_some(choice)
+        ui.small("格子の平面は「作業平面」パネルで設定します。");
     }
 
     fn effective(self, ctrl: bool) -> bool {

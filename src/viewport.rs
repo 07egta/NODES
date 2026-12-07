@@ -1195,12 +1195,7 @@ impl Viewport {
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
                 .on_hover_text("交差する面も前後を正しく描きます。ワイヤー表示中は従来の描画です");
         });
-        let plane_change = ui
-            .add_enabled_ui(self.printer == Printer::Off, |ui| self.grid.controls(ui))
-            .inner;
-        if let Some(plane) = plane_change {
-            let _ = self.set_grid_plane(plane);
-        }
+        ui.add_enabled_ui(self.printer == Printer::Off, |ui| self.grid.controls(ui));
         ui.horizontal_wrapped(|ui| {
             for (label, view) in [
                 ("上", "top"),
