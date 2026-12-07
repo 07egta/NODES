@@ -394,3 +394,80 @@ pub fn perspective_hidden_lines(
     }
     Ok(drawing)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity() -> Placement {
+        Placement { body: 0, rotation: [Vec3::X, Vec3::Y, Vec3::Z], translation: Vec3::ZERO }
+    }
+
+    #[test]
+    fn central_projection_agrees_with_the_pinhole_equation_and_depth_order() {
+        let camera = PerspectiveView::new(Vec3::new(1., -2., 3.), Vec3::Y, Vec3::Z, 12., 0.5).unwrap();
+        let p = Vec3::new(3., 4., 6.);
+        let q = camera.screen(p).unwrap();
+        assert!((q - Vec2::new(4., 6.)).len() < 1e-12);
+        let far = camera.eye + (p - camera.eye) * 2.;
+        assert!((camera.screen(far).unwrap() - q).len() < 1e-12);
+        assert!(camera.map(p).unwrap().0.z > camera.map(far).unwrap().0.z);
+        assert!(camera.screen(camera.eye).is_err());
+        assert!(camera.screen(camera.eye - Vec3::Y).is_err());
+    }
+
+    #[test]
+    fn tilted_elliptic_arc_stays_rational_quadratic_after_perspective_and_trimming() {
+        let view = PerspectiveView::new(Vec3::ZERO, Vec3::Y, Vec3::Z, 10., 1.).unwrap();
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let frame = Frame { origin: [0., 10., 0.], x_axis: [1., 0., 0.], y_axis: [0., s, s] };
+        let original = Curve::EllipseArc { frame, radii: [2., 3.], angle: [0., std::f64::consts::FRAC_PI_2] };
+        let mut budget = MAX_ITEMS;
+        let mapped = map_curve(&view, &identity(), &original, &mut budget, &|| false).unwrap();
+        let (curve, _) = C3::new(&mapped).unwrap();
+        // The rational quadratic's middle parameter corresponds to the
+        // ellipse at 45 degrees before the camera projection.
+        let expected = view.screen(Vec3::new(2. * s, 11.5, 1.5)).unwrap();
+        let p = curve.at(0.5);
+        assert!((Vec2::new(p.x, p.y) - expected).len() < 1e-10);
+
+        // Restrict in the rational chart, then check both endpoints against
+        // independent evaluation of the transformed source.
+        let g = exact_quadratics(&curve, [0.2, 0.8]).unwrap();
+        let [Seg2::Conic { a, apex, b, w }] = g.as_slice() else { panic!("one exact conic expected") };
+        let xy = |t| { let p = curve.at(t); Vec2::new(p.x, p.y) };
+        assert!((*a - xy(0.2)).len() < 1e-10);
+        assert!((*b - xy(0.8)).len() < 1e-10);
+        assert!(apex.is_finite() && *w > 0.);
+        // End-weight normalization changes parameterization. The locus is
+        // checked at its midpoint with the corresponding rational parameter.
+        let Curve::RationalSpline { homogeneous, .. } = mapped else { unreachable!() };
+        let weight_at = |t: f64| (1. - t).powi(2) * homogeneous[0][3]
+            + 2. * t * (1. - t) * homogeneous[1][3] + t.powi(2) * homogeneous[2][3];
+        let k = (weight_at(0.2) / weight_at(0.8)).sqrt();
+        let u = 1. / (1. + k);
+        let v = 1. - u;
+        let q = (*a * (v * v) + *apex * (2. * u * v * *w) + *b * (u * u))
+            / (v * v + 2. * u * v * *w + u * u);
+        assert!((q - expected).len() < 1e-10);
+    }
+
+    #[test]
+    fn projective_plane_chart_contains_its_projected_boundary() {
+        let view = PerspectiveView::new(Vec3::new(2., -4., 1.), Vec3::Y, Vec3::Z, 7., 1.).unwrap();
+        let o = Vec3::new(1., 10., 2.);
+        let u = Vec3::new(2., 1., 0.);
+        let v = Vec3::new(0., 1., 3.);
+        let plane = Surface::Plane { origin: o.into(), u_axis: u.into(), v_axis: v.into() };
+        let place = Placement { body: 0, rotation: [Vec3::Z, Vec3::Y, -Vec3::X], translation: Vec3::new(3., 1., 4.) };
+        let p = view.map(place.apply(o)).unwrap().0;
+        let result = map_plane(&view, &place, &plane, p).unwrap();
+        let Surface::Plane { origin, u_axis, v_axis } = result else { panic!("plane expected") };
+        let n = Vec3::from(u_axis).cross(Vec3::from(v_axis));
+        for (s, t) in [(0., 0.), (1., 0.), (0., 1.), (0.4, 0.6), (1., 1.)] {
+            let q = view.map(place.apply(o + u * s + v * t)).unwrap().0;
+            assert!(n.dot(q - Vec3::from(origin)).abs() < 1e-10);
+        }
+    }
+}
