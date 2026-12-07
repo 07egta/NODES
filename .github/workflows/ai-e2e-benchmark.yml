@@ -1,0 +1,25 @@
+name: AI E2E harness (synthetic only)
+on:
+  pull_request:
+    paths:
+      - scripts/ai_e2e_benchmark.py
+      - scripts/test_ai_e2e_benchmark.py
+      - .github/workflows/ai-e2e-benchmark.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Python version
+        run: python --version
+      - name: Synthetic harness unit tests (not real AI)
+        run: python scripts/test_ai_e2e_benchmark.py
