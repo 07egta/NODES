@@ -704,6 +704,31 @@ impl CurveGeometry {
         })
     }
     pub fn point(&self, t: f64) -> R<Point3> {
+        if t > 0.
+            && t < 1.
+            && let Basis::Nurbs(c) = self.basis.as_ref()
+            && c.degree == 1
+            && !c.periodic
+            && let [first, last] = c.h.as_slice()
+            && let [lo0, lo1, hi0, hi1] = c.knots.as_slice()
+            && lo0 == lo1
+            && hi0 == hi1
+        {
+            // For an entire clamped rational line, normalized time is the
+            // homogeneous blend weight even if the native interval has
+            // no representable interior numbers. Keep the stored clock.
+            let controls = if self.interval == [*lo0, *hi0] {
+                Some((*first, *last))
+            } else if self.interval == [*hi0, *lo0] {
+                Some((*last, *first))
+            } else {
+                None
+            };
+            if let Some((start, end)) = controls {
+                let h = mix(start, end, t);
+                return checked(xyz(h).map(|x| x / h[3]));
+            }
+        }
         let u = self.native(t)?;
         match self.basis.as_ref() {
             Basis::Nurbs(c) => c.point(u),
@@ -1857,6 +1882,50 @@ fn try_arc_inverse(
         };
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod line_clock_point_tests {
+    use super::*;
+
+    #[test]
+    fn full_rational_line_point_does_not_round_to_a_native_clock_endpoint() {
+        for start in [0., (1_u64 << 40) as f64, (1_u64 << 52) as f64] {
+            let end = if start == 0. { 1. } else { start.next_up() };
+            let knots = vec![start, start, end, end];
+            for (weights, expected) in [([1., 1.], [3., 9.]), ([1., 3.], [6., 10.8])] {
+                let curve = NurbsCurve::new(
+                    1,
+                    vec![[0., 0., 0.], [12., 0., 0.]],
+                    weights.to_vec(),
+                    knots.clone(),
+                )
+                .unwrap();
+                for (interval, x) in [([start, end], expected[0]), ([end, start], expected[1])] {
+                    let view = CurveGeometry::nurbs_on_interval(curve.clone(), interval).unwrap();
+                    assert_eq!(view.domain(), interval);
+                    let point = view.point(0.25).unwrap();
+                    assert!((point[0] - x).abs() <= 1e-12);
+                    assert_eq!([point[1], point[2]], [0., 0.]);
+                    assert!(view.point(-0.25).is_err());
+                    assert!(view.point(f64::NAN).is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cropped_line_point_keeps_its_parameter_subinterval() {
+        let curve = NurbsCurve::new(
+            1,
+            vec![[0., 0., 0.], [12., 0., 0.]],
+            vec![1., 1.],
+            vec![100., 100., 104., 104.],
+        )
+        .unwrap();
+        let view = CurveGeometry::nurbs_on_interval(curve, [101., 103.]).unwrap();
+        assert_eq!(view.point(0.25).unwrap(), [4.5, 0., 0.]);
+    }
 }
 
 #[cfg(test)]
