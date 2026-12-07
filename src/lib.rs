@@ -76,6 +76,7 @@ pub mod robust_geometry;
 pub mod scientific;
 pub mod script;
 pub mod sketch_nodes;
+pub mod standard_outputs;
 pub mod stl_export;
 pub mod subd;
 pub mod templates;

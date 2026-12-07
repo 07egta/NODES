@@ -1,0 +1,277 @@
+//! Node-local grouped output kernels for #1046.
+//!
+//! This is a consumer of the existing PortId/OutputPort and Data Tree contracts,
+//! not a graph evaluator. Inputs have already had their input transforms applied;
+//! legacy selector inputs are intentionally excluded from named outputs.
+//! The graph's currently declared/routable outputs are unchanged.
+use crate::data_tree::{self as dt, ItemMatches, MatchMode};
+use crate::engine::cancelled;
+use crate::model::{DataType, MAX_ITEMS, MAX_TOTAL_WEIGHT, NodeKind as K, Tree, Value};
+use crate::multi_port::{
+    DISPATCH_A_PORT, DISPATCH_B_PORT, OutputPort, PortId, X_PORT, Y_PORT, Z_PORT,
+};
+
+/// The new node-local port schema, in component output order. Not the graph
+/// registry: integration must explicitly consume this schema. Port zero and
+/// existing XYZ projections on point-producing nodes stay reserved.
+pub fn ports(kind: K) -> Vec<OutputPort> {
+    use DataType::{Any, Number, Point};
+    let spec: &[(PortId, &'static str, DataType)] = match kind {
+        K::PointComponent | K::VectorComponent => {
+            &[(X_PORT, "X", Number), (Y_PORT, "Y", Number), (Z_PORT, "Z", Number)]
+        }
+        K::SetDispatch => &[(DISPATCH_A_PORT, "A", Any), (DISPATCH_B_PORT, "B", Any)],
+        K::SetSplitHead | K::SetSplitTail => &[(1, "A", Any), (2, "B", Any)],
+        K::SplitTree => &[(1, "Positive", Any), (2, "Negative", Any)],
+        // GH Paths is not a Value type yet; keep ID 1 reserved.
+        K::TreeStatistics => &[(2, "Length", Number), (3, "Count", Number)],
+        K::PlaneDeconstruct => &[
+            (4, "Origin", Point),
+            (5, "X-Axis", Point),
+            (6, "Y-Axis", Point),
+            (7, "Z-Axis", Point),
+        ],
+        K::CurveStart | K::CurveEnd => &[(4, "Start", Point), (5, "End", Point)],
+        // GH's incoming/outgoing angle is not exposed by this kernel.
+        K::CurveEvaluate => &[(4, "Point", Point), (5, "Tangent", Point)],
+        K::CurveEvaluateLength => &[
+            (4, "Point", Point),
+            (5, "Tangent", Point),
+            (6, "Parameter", Number),
+        ],
+        // The frame is deliberately absent until there is a Plane value.
+        K::EvaluateSurface => &[
+            (4, "Point", Point),
+            (5, "Normal", Point),
+            (6, "U direction", Point),
+            (7, "V direction", Point),
+        ],
+        K::SurfacePrincipalCurvatures => &[(1, "Minimum", Number), (2, "Maximum", Number)],
+        _ => &[],
+    };
+    spec.iter()
+        .map(|&(id, label, kind)| OutputPort { id, label, kind })
+        .collect()
+}
+
+fn input_count(kind: K) -> usize {
+    match kind {
+        K::PointComponent | K::VectorComponent | K::CurveStart | K::CurveEnd
+        | K::SplitTree | K::TreeStatistics => 1,
+        K::SetDispatch | K::SetSplitHead | K::SetSplitTail | K::CurveEvaluate
+        | K::CurveEvaluateLength => 2,
+        K::PlaneDeconstruct | K::EvaluateSurface | K::SurfacePrincipalCurvatures => 3,
+        _ => 0,
+    }
+}
+
+fn single(values: impl IntoIterator<Item = Value>) -> Vec<Vec<Value>> {
+    values.into_iter().map(|value| vec![value]).collect()
+}
+
+fn item_values(kind: K, args: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Vec<Value>>, String> {
+    cancelled(stop)?;
+    match kind {
+        K::PointComponent | K::VectorComponent => {
+            let Value::Point(p) = args[0] else {
+                return Err("点またはベクトルを接続してください。".into());
+            };
+            if p.iter().any(|x| !x.is_finite()) {
+                return Err("座標は有限値にしてください。".into());
+            }
+            Ok(single(p.iter().copied().map(Value::Number)))
+        }
+        K::PlaneDeconstruct => Ok(single(crate::gh_vector::deconstruct_plane_parts(args)?)),
+        K::CurveStart | K::CurveEnd | K::CurveEvaluate | K::CurveEvaluateLength => {
+            let Value::Curve(curve) = args[0] else {
+                return Err("曲線を接続してください。".into());
+            };
+            let geometry = crate::curve_nodes::geometry(curve)?;
+            if matches!(kind, K::CurveStart | K::CurveEnd) {
+                return Ok(single([
+                    Value::Point(geometry.point(0.)?),
+                    Value::Point(geometry.point(1.)?),
+                ]));
+            }
+            let parameter = if kind == K::CurveEvaluateLength {
+                let table = geometry.length_table(stop)?;
+                table.parameter(&geometry, args[1].number()?, stop)?
+            } else {
+                args[1].number()?
+            };
+            // Preserve the kernel's right-hand tangent convention; share geometry
+            // and (for Evaluate Length) the one arc-length inversion.
+            let mut values = vec![
+                Value::Point(geometry.point(parameter)?),
+                Value::Point(geometry.tangent(parameter)?),
+            ];
+            if kind == K::CurveEvaluateLength {
+                values.push(Value::Number(parameter));
+            }
+            Ok(single(values))
+        }
+        K::EvaluateSurface => {
+            let Value::Surface(surface) = args[0] else {
+                return Err("曲面を接続してください。".into());
+            };
+            let sample = surface.geometry().evaluate(args[1].number()?, args[2].number()?)?;
+            Ok(single([
+                Value::Point(sample.point),
+                Value::Point(sample.normal()?),
+                Value::Point(sample.du),
+                Value::Point(sample.dv),
+            ]))
+        }
+        K::SurfacePrincipalCurvatures => {
+            let values = crate::surface_nodes::run(kind, args, stop)?;
+            if values.len() != 2 {
+                return Err("主曲率の出力数が一致しません。".into());
+            }
+            Ok(single(values))
+        }
+        _ => Err("未対応の複数出力アイテムノードです。".into()),
+    }
+}
+
+fn list_values(kind: K, lists: &[&[Value]], stop: &dyn Fn() -> bool) -> Result<Vec<Vec<Value>>, String> {
+    cancelled(stop)?;
+    let list = lists[0];
+    let other = lists[1];
+    match kind {
+        K::SetDispatch => {
+            if list.is_empty() && other.is_empty() {
+                return Ok(vec![Vec::new(), Vec::new()]);
+            }
+            let pattern = other
+                .iter()
+                .map(|v| v.number().map(|n| n != 0.))
+                .collect::<Result<Vec<_>, _>>()?;
+            let (a, b) = dt::dispatch(list, &pattern)?;
+            cancelled(stop)?;
+            Ok(vec![a, b])
+        }
+        K::SetSplitHead | K::SetSplitTail => {
+            let index = other.first().ok_or("分割位置がありません。")?.number()?;
+            if index.fract() != 0. || !(0. ..=MAX_ITEMS as f64).contains(&index) {
+                return Err("分割位置は範囲内の非負整数にしてください。".into());
+            }
+            let (a, b) = dt::split_list(list, index as usize);
+            Ok(vec![a.to_vec(), b.to_vec()])
+        }
+        _ => Err("未対応の複数出力リストノードです。".into()),
+    }
+}
+
+fn append(
+    branch: &mut [Vec<Value>],
+    counts: &mut [usize],
+    weights: &mut [usize],
+    values: Vec<Vec<Value>>,
+) -> Result<(), String> {
+    if values.len() != branch.len() {
+        return Err("出力数が一致しません。".into());
+    }
+    for (i, values) in values.into_iter().enumerate() {
+        counts[i] = counts[i].saturating_add(values.len());
+        weights[i] = values.iter().fold(weights[i], |n, v| n.saturating_add(v.weight()));
+        if counts[i] > MAX_ITEMS || weights[i] > MAX_TOTAL_WEIGHT / 2 {
+            return Err("複数出力が容量の上限を超えました。".into());
+        }
+        branch[i].extend(values);
+    }
+    Ok(())
+}
+
+/// Compute all supported named outputs once per matched item/branch. Returns
+/// ports in schema order; each Tree is independent. The function does not mutate
+/// the graph or input trees, and returns no partial output on error/cancellation.
+/// `mask` is the existing Split Tree script text (required only for Split Tree).
+/// Legacy side/axis/part selectors are not accepted as additional inputs.
+pub fn solve(
+    kind: K,
+    inputs: &[Tree],
+    mode: MatchMode,
+    mask: Option<&str>,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<(OutputPort, Tree)>, String> {
+    cancelled(stop)?;
+    let ports = ports(kind);
+    if ports.is_empty() || inputs.len() != input_count(kind) {
+        return Err("未対応のノード、または入力数が一致しません。".into());
+    }
+    for input in inputs {
+        dt::validate_topology(input)?;
+    }
+    let trees = match kind {
+        K::SplitTree => crate::gh_tree_mask::split_tree_pair(
+            &inputs[0],
+            mask.ok_or("分割マスクがありません。")?,
+            stop,
+        )?
+        .into_iter()
+        .collect(),
+        K::TreeStatistics => {
+            let stats = dt::statistics(&inputs[0]);
+            // GH exposes Length as an ordered list, not a list of path components.
+            let lengths = Tree {
+                branches: [(
+                    vec![0],
+                    stats.iter().map(|(_, n)| Value::Number(*n as f64)).collect(),
+                )]
+                .into(),
+            };
+            vec![lengths, Tree::single(Value::Number(stats.len() as f64))]
+        }
+        _ => {
+            let mut trees = vec![Tree::default(); ports.len()];
+            let mut counts = vec![0; ports.len()];
+            let mut weights = vec![0usize; ports.len()];
+            let mut matched = 0;
+            let mut args = Vec::new();
+            for entry in dt::match_branches(inputs)? {
+                cancelled(stop)?;
+                let mut branch = vec![Vec::new(); ports.len()];
+                for weight in &mut weights {
+                    *weight = weight.saturating_add(entry.path.len() + 1);
+                    if *weight > MAX_TOTAL_WEIGHT / 2 {
+                        return Err("複数出力が容量の上限を超えました。".into());
+                    }
+                }
+                if matches!(kind, K::SetDispatch | K::SetSplitHead | K::SetSplitTail) {
+                    append(
+                        &mut branch,
+                        &mut counts,
+                        &mut weights,
+                        list_values(kind, &entry.lists, stop)?,
+                    )?;
+                } else {
+                    let mut items = ItemMatches::new(&entry.lists, mode, MAX_ITEMS - matched)?;
+                    matched += items.cardinality();
+                    while items.next_into(&mut args) {
+                        append(
+                            &mut branch,
+                            &mut counts,
+                            &mut weights,
+                            item_values(kind, &args, stop)?,
+                        )?;
+                    }
+                    args.clear();
+                }
+                for (tree, values) in trees.iter_mut().zip(branch) {
+                    tree.branches.insert(entry.path.clone(), values);
+                }
+            }
+            trees
+        }
+    };
+    cancelled(stop)?;
+    for (port, tree) in ports.iter().zip(&trees) {
+        dt::validate_topology(tree)?;
+        for value in tree.branches.values().flatten() {
+            if port.kind != DataType::Any && port.kind != value.kind() {
+                return Err("出力の型が一致しません。".into());
+            }
+        }
+    }
+    Ok(ports.into_iter().zip(trees).collect())
+}

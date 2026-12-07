@@ -346,6 +346,16 @@ fn frame_args(a: &[&Value]) -> Result<Frame, String> {
     Frame::new(pt(a, 0)?, pt(a, 1)?, pt(a, 2)?)
 }
 
+/// All four parts of the existing plane representation, computed from one frame.
+pub(crate) fn deconstruct_plane_parts(a: &[&Value]) -> Result<[Value; 4], String> {
+    let f = frame_args(a)?;
+    let parts = [f.origin, f.x, f.y, f.z];
+    if parts.iter().any(|&p| !finite_point(p)) {
+        return Err("計算結果が大きすぎます。".into());
+    }
+    Ok(parts.map(Value::Point))
+}
+
 fn points_of(list: &[Value]) -> Result<Vec<V3>, String> {
     list.iter()
         .map(|v| match v {
