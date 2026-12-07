@@ -15,7 +15,7 @@ use crate::multi_port::{
 /// registry: integration must explicitly consume this schema. Port zero and
 /// existing XYZ projections on point-producing nodes stay reserved.
 pub fn ports(kind: K) -> Vec<OutputPort> {
-    use DataType::{Any, Number, Point};
+    use DataType::{Any, Mesh, Number, Point};
     let spec: &[(PortId, &'static str, DataType)] = match kind {
         K::PointComponent | K::VectorComponent => &[
             (X_PORT, "X", Number),
@@ -70,6 +70,8 @@ pub fn ports(kind: K) -> Vec<OutputPort> {
         K::SurfacePrincipalCurvatures => &[(1, "Minimum", Number), (2, "Maximum", Number)],
         // Reserve IDs 5 and 6 for the unrepresentable Face and Colour types.
         K::MeshVertices | K::MeshVertexNormals => &[(4, "Vertices", Point), (7, "Normals", Point)],
+        K::MeshArea | K::MeshCenter => &[(4, "Area", Number), (5, "Centroid", Point)],
+        K::MeshSplitPlane => &[(1, "Above", Mesh), (2, "Below", Mesh)],
         _ => &[],
     };
     spec.iter()
@@ -86,7 +88,9 @@ fn input_count(kind: K) -> usize {
         | K::SplitTree
         | K::TreeStatistics
         | K::MeshVertices
-        | K::MeshVertexNormals => 1,
+        | K::MeshVertexNormals
+        | K::MeshArea
+        | K::MeshCenter => 1,
         K::SetDispatch
         | K::SetSplitHead
         | K::SetSplitTail
@@ -102,6 +106,7 @@ fn input_count(kind: K) -> usize {
         | K::SurfaceGaussianCurvature
         | K::SurfaceMeanCurvature
         | K::SurfacePrincipalCurvatures => 3,
+        K::MeshSplitPlane => 4,
         _ => 0,
     }
 }
@@ -269,6 +274,40 @@ fn item_values(
             }
             let vertices = mesh.vertices.iter().copied().map(Value::Point).collect();
             Ok(vec![vertices, normals])
+        }
+        K::MeshArea | K::MeshCenter => {
+            let Value::Mesh(mesh) = args[0] else {
+                return Err("メッシュを接続してください。".into());
+            };
+            // The existing area integration already computes both area and centroid.
+            let (area, center) = crate::mesh_fabrication::area_center(mesh, stop)?;
+            if !area.is_finite() || area <= 0. || center.iter().any(|v| !v.is_finite()) {
+                return Err("有効な面積と面積重心がありません。".into());
+            }
+            Ok(single([Value::Number(area), Value::Point(center)]))
+        }
+        K::MeshSplitPlane => {
+            let (Value::Mesh(mesh), Value::Point(origin), Value::Point(normal)) =
+                (args[0], args[1], args[2])
+            else {
+                return Err("メッシュと平面上の点、法線を接続してください。".into());
+            };
+            let cap = match args[3].number()? {
+                0. => false,
+                1. => true,
+                _ => return Err("蓋は0または1です。".into()),
+            };
+            let (above, below) =
+                crate::mesh_geometry_checks::split_by_plane(mesh, *origin, *normal, cap, stop)?;
+            // Do not lose the side identity when one result is empty.
+            let lane = |mesh: crate::model::Mesh| {
+                if mesh.triangles.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Value::Mesh(std::sync::Arc::new(mesh))]
+                }
+            };
+            Ok(vec![lane(above), lane(below)])
         }
         K::SurfacePrincipalCurvatures => {
             let values = crate::surface_nodes::run(kind, args, stop)?;

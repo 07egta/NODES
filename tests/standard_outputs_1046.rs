@@ -711,3 +711,115 @@ fn evaluate_curve_closed_seam_and_branch_matching() {
         }
     }
 }
+
+#[test]
+fn mesh_area_and_centroid_share_one_surface_measurement() {
+    let mesh = Value::Mesh(Arc::new(nodes::model::Mesh {
+        vertices: vec![[0., 0., 0.], [6., 0., 0.], [0., 3., 0.]],
+        triangles: vec![[0, 1, 2]],
+    }));
+    let input = tree(&[(vec![2, 4], vec![mesh.clone()]), (vec![9], vec![])]);
+    for kind in [K::MeshArea, K::MeshCenter] {
+        let out = solve(
+            kind,
+            std::slice::from_ref(&input),
+            MatchMode::Longest,
+            None,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(
+            (out[0].0.id, out[0].0.label, out[0].0.kind),
+            (4, "Area", DataType::Number)
+        );
+        assert_eq!(
+            (out[1].0.id, out[1].0.label, out[1].0.kind),
+            (5, "Centroid", DataType::Point)
+        );
+        assert_eq!(
+            out[0].1,
+            tree(&[(vec![2, 4], numbers(&[9.])), (vec![9], vec![])])
+        );
+        assert_eq!(
+            out[1].1,
+            tree(&[
+                (vec![2, 4], vec![Value::Point([2., 1., 0.])]),
+                (vec![9], vec![])
+            ])
+        );
+        let legacy = nodes::mesh_fabrication::run_item(kind, &[&mesh], &|| false).unwrap();
+        let lane = usize::from(kind == K::MeshCenter);
+        assert_eq!(out[lane].1.branches[&vec![2, 4]], legacy);
+    }
+    let zero = Tree::single(Value::Mesh(Arc::new(nodes::model::Mesh {
+        vertices: vec![[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]],
+        triangles: vec![[0, 1, 2]],
+    })));
+    assert!(solve(K::MeshArea, &[zero], MatchMode::Longest, None, &|| false).is_err());
+}
+
+#[test]
+fn mesh_split_plane_retains_above_and_below_when_a_lane_is_empty() {
+    let mesh = Value::Mesh(Arc::new(nodes::model::Mesh {
+        vertices: vec![[-1., 0., 0.], [1., 0., 0.], [1., 2., 0.]],
+        triangles: vec![[0, 1, 2]],
+    }));
+    let above = Value::Mesh(Arc::new(nodes::model::Mesh {
+        vertices: vec![[1., 0., 0.], [2., 0., 0.], [1., 2., 0.]],
+        triangles: vec![[0, 1, 2]],
+    }));
+    let below = Value::Mesh(Arc::new(nodes::model::Mesh {
+        vertices: vec![[-2., 0., 0.], [-1., 0., 0.], [-2., 2., 0.]],
+        triangles: vec![[0, 1, 2]],
+    }));
+    let input = tree(&[
+        (vec![1], vec![mesh.clone()]),
+        (vec![3], vec![above]),
+        (vec![5], vec![below]),
+        (vec![9], vec![]),
+    ]);
+    let origin = Value::Point([0., 0., 0.]);
+    let normal = Value::Point([1., 0., 0.]);
+    let cap = Value::Number(0.);
+    let inputs = [
+        input,
+        Tree::single(origin.clone()),
+        Tree::single(normal.clone()),
+        Tree::single(cap.clone()),
+    ];
+    let out = solve(K::MeshSplitPlane, &inputs, MatchMode::Longest, None, &|| false).unwrap();
+    assert_eq!(
+        (out[0].0.id, out[0].0.label, out[0].0.kind),
+        (1, "Above", DataType::Mesh)
+    );
+    assert_eq!(
+        (out[1].0.id, out[1].0.label, out[1].0.kind),
+        (2, "Below", DataType::Mesh)
+    );
+    for (lane, expected) in [1.5, 0.5].into_iter().enumerate() {
+        let values = &out[lane].1.branches[&vec![1]];
+        let [Value::Mesh(part)] = values.as_slice() else {
+            panic!("one mesh expected");
+        };
+        let (area, _) = nodes::mesh_fabrication::area_center(part, &|| false).unwrap();
+        assert!((area - expected).abs() < 1e-12);
+        let sign = if lane == 0 { 1. } else { -1. };
+        assert!(part.vertices.iter().all(|p| sign * p[0] >= -1e-12));
+        let side = Value::Number((lane + 1) as f64);
+        let legacy = nodes::mesh_fabrication::run_item(
+            K::MeshSplitPlane,
+            &[&mesh, &origin, &normal, &cap, &side],
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(*values, legacy);
+        assert_eq!(out[lane].1.branches[&vec![9]], Vec::<Value>::new());
+    }
+    assert_eq!(out[0].1.branches[&vec![3]].len(), 1);
+    assert!(out[1].1.branches[&vec![3]].is_empty());
+    assert!(out[0].1.branches[&vec![5]].is_empty());
+    assert_eq!(out[1].1.branches[&vec![5]].len(), 1);
+    let mut invalid = inputs;
+    invalid[2] = point([0., 0., 0.]);
+    assert!(solve(K::MeshSplitPlane, &invalid, MatchMode::Longest, None, &|| false).is_err());
+}
