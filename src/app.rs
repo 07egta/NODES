@@ -6686,7 +6686,13 @@ mod tests {
             tracker.finish(p, down, false, history);
         };
         frame(
-            &mut canvas, &mut p, &mut tracker, &mut history, vec![], false, false,
+            &mut canvas,
+            &mut p,
+            &mut tracker,
+            &mut history,
+            vec![],
+            false,
+            false,
         );
         let origin = canvas.last_rect.unwrap().min;
         let start = origin + egui::vec2(317., 263.);
@@ -6704,7 +6710,13 @@ mod tests {
             (vec![button(end, false)], false, false),
         ] {
             frame(
-                &mut canvas, &mut p, &mut tracker, &mut history, events, press, down,
+                &mut canvas,
+                &mut p,
+                &mut tracker,
+                &mut history,
+                events,
+                press,
+                down,
             );
         }
         assert_eq!(p.graph.node(to).unwrap().inputs["a"], middle);

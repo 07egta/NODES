@@ -2297,7 +2297,14 @@ impl GraphCanvas {
             && (self.dragging.is_some() || group_dragged)
             && !ui.input(|i| i.modifiers.alt)
         {
-            smart_edit::draw_guides(&painter, p, rect, &self.node_indices, &self.selected, &cards);
+            smart_edit::draw_guides(
+                &painter,
+                p,
+                rect,
+                &self.node_indices,
+                &self.selected,
+                &cards,
+            );
         }
         // A lost pointer or focus is not a drop. Only the actual primary
         // release event inside the canvas can commit a splice.
@@ -2317,8 +2324,7 @@ impl GraphCanvas {
         });
         if smart_gesture
             && !group_dragged
-            && (released_inside
-                || (primary_down && pointer.is_some_and(|pos| rect.contains(pos))))
+            && (released_inside || (primary_down && pointer.is_some_and(|pos| rect.contains(pos))))
             && self.selected.len() == 1
             && let Some(id) = self.dragging.filter(|id| self.selected.contains(id))
             && let Some(hit) = smart_edit::nearest_insertion(p, &self.node_indices, rect, id)

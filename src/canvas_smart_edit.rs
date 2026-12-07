@@ -296,7 +296,10 @@ mod tests {
             [None, None]
         );
         let ties = [rect(18., 100., 40., 20.), rect(22., 100., 40., 20.)];
-        assert_eq!(alignment_guides(moving, ties.into_iter()), [Some(18.), None]);
+        assert_eq!(
+            alignment_guides(moving, ties.into_iter()),
+            [Some(18.), None]
+        );
         assert_eq!(
             alignment_guides(moving, ties.into_iter().rev()),
             [Some(18.), None]
@@ -395,25 +398,31 @@ mod tests {
         let a = output_pos(p.graph.node(from).unwrap(), viewport, p.pan, p.zoom);
         let b = input_pos(p.graph.node(to).unwrap(), 0, viewport, p.pan, p.zoom);
         let mid = a.lerp(b, 0.5);
-        p.graph.node_mut(dragged).unwrap().position =
-            [mid.x - DOT_W / 2., mid.y - DOT_H / 2.];
+        p.graph.node_mut(dragged).unwrap().position = [mid.x - DOT_W / 2., mid.y - DOT_H / 2.];
         indices.update(&p.graph.nodes);
         assert_eq!(
-            nearest_insertion(&p, &indices, viewport, dragged).unwrap().to,
+            nearest_insertion(&p, &indices, viewport, dragged)
+                .unwrap()
+                .to,
             to
         );
         p.graph.nodes.reverse();
         indices.update(&p.graph.nodes);
         assert_eq!(
-            nearest_insertion(&p, &indices, viewport, dragged).unwrap().to,
+            nearest_insertion(&p, &indices, viewport, dragged)
+                .unwrap()
+                .to,
             to
         );
-        p.graph.node_mut(to).unwrap().params.insert(
-            format!("{}value", nodes::data_tree::WIRE_PREFIX),
-            2.,
-        );
+        p.graph
+            .node_mut(to)
+            .unwrap()
+            .params
+            .insert(format!("{}value", nodes::data_tree::WIRE_PREFIX), 2.);
         assert_eq!(
-            nearest_insertion(&p, &indices, viewport, dragged).unwrap().to,
+            nearest_insertion(&p, &indices, viewport, dragged)
+                .unwrap()
+                .to,
             duplicate
         );
     }

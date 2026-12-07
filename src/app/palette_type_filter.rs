@@ -64,7 +64,9 @@ pub(super) fn rank(
         .copied()
         .filter(|kind| {
             let spec = kind.spec();
-            input.iter().all(|t| spec.inputs.iter().any(|s| s.kind == *t))
+            input
+                .iter()
+                .all(|t| spec.inputs.iter().any(|s| s.kind == *t))
                 && output.iter().all(|t| spec.output == *t)
         })
         .collect();
@@ -110,10 +112,7 @@ mod tests {
             })
             .collect();
         let recent = Recent::default();
-        assert_eq!(
-            rank(&base, "入力:曲線 出力:数値", &recent, None),
-            expected
-        );
+        assert_eq!(rank(&base, "入力:曲線 出力:数値", &recent, None), expected);
         assert_eq!(
             rank(&base, "in:curve out:number length", &recent, None),
             ui_polish::rank(&expected, "length", &recent, None)
