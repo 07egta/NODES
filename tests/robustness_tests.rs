@@ -238,10 +238,11 @@ fn randomise(g: &mut Graph, id: NodeId, rng: &mut Rng) {
 
 // FNV-1a over the variant name, not its ordinal or RandomState's process seed.
 fn stable_mix_seed(kind: NodeKind) -> u64 {
-    let hash = format!("{kind:?}").bytes().fold(
-        0xcbf2_9ce4_8422_2325u64,
-        |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3),
-    );
+    let hash = format!("{kind:?}")
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        });
     (hash ^ 0xD1B5_4A32_D192_ED03).max(1)
 }
 
