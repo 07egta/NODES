@@ -24,11 +24,11 @@ NODES はクライアントをインストールせず、API キー、サイン�
 
 | クライアント | 設定先・形式 | 登録/解除 | 接続確認 |
 | --- | --- | --- | --- |
-| OpenCode V2 | プロジェクト opencode.json(c)、グローバル ~/.config/opencode/opencode.json(c)。mcp.servers.nodes、type: local、command 配列 | JSON/JSONC の限定変更、手動コピー、PowerShell コマンド | opencode --version / opencode mcp list。nodes connected の明示行のみ成功報告として扱う |
+| OpenCode V2 | プロジェクト opencode.json(c)、グローバル ~/.config/opencode/opencode.json(c)。mcp.servers.nodes、type: local、command 配列 | JSON/JSONC の限定変更、手動コピー、PowerShell コマンド | opencode --version / opencode mcp list。公式例と同じ成功記号・nodes・connected の3トークンだけの行を接続報告として扱う |
 | OpenCode V1 | 同じファイル候補、mcp.nodes、type: local、command 配列 | V2 と混在する構造を拒否、手動設定コピー | opencode --version / mcp list。古い表示形式は手動確認 |
 | Claude Code | プロジェクト .mcp.json、mcpServers.nodes、type: stdio、command と args 配列 | プロジェクト JSON の限定変更、手動コピー、PowerShell コマンド。user/local は CLI で手動設定 | claude mcp get nodes / 対話画面の /mcp。project approval と workspace trust はクライアント側 |
 | Codex | プロジェクト .codex/config.toml（trusted project）、グローバル ~/.codex/config.toml、[mcp_servers.nodes] | 新規・長さ0・完全一致する生成設定のみ自動変更。一般の既存 TOML は自動編集しない。断片を手動統合、ユーザー設定用 CLI コマンドをコピー | codex mcp list、対話画面の /mcp。list の成功だけでは接続済みとしない |
-| Cursor / Grok Build | プロジェクト .cursor/mcp.json、グローバル ~/.cursor/mcp.json、mcpServers.nodes、command / args | JSON の限定変更、手動設定コピー | MCP 設定画面と Available Tools / MCP Logs。自動接続判定なし |
+| Cursor / Grok Build | プロジェクト .cursor/mcp.json、グローバル ~/.cursor/mcp.json、mcpServers.nodes、type: stdio、command / args | JSON の限定変更、手動設定コピー | MCP 設定画面と Available Tools / MCP Logs。自動接続判定なし |
 
 参照した公式資料（2026-12-07、文書仕様のみ確認。クライアントのビルド番号は実機未取得）:
 
@@ -82,7 +82,7 @@ Claude Code の .mcp.json:
 }
 ```
 
-Cursor の mcp.json は上の type を省略した command/args 形式。Codex:
+Cursor / Grok Build の現行資料の STDIO フィールド表は type: stdio を必須としているため、Claude の例と同じ明示型で生成する。旧形式の type なしエントリーは変更・解除せず手動確認に回す。旧 Cursor の実機互換は未確認。Codex:
 ```toml
 [mcp_servers.nodes]
 command = "C:/設計 データ/nodes-agent.exe"
@@ -133,3 +133,9 @@ cargo test --all-targets --locked
 受入試験では実際の client --version、OS、統合 MCP server SHA とバイナリ名、サーバー protocol、設定パス・変更前後のハッシュ（秘密情報を公開しない）、初回登録 / 解除 / 再登録、既存の他MCP・コメント保持、接続結果、catalog/status 等の読み取りツール実行を記録する。編集権限を明示的に許可した隔離された空グラフでのみ小さな edit と revision を確認する。既存作品への実編集や自動保存を受入試験として行わない。
 
 作業環境の直接 clone は DNS エラー、cargo/rustc/rustfmt と各クライアントは未導入。従ってコンパイル・fmt・strict Clippy・テスト・実機確認は未実施。Draft PR の対象 SHA に対する CI 結果と実機試験を別途確認し、成功まで Issue を完了扱いしない。配布 ZIP と NODES 本体メニューの統合、既存 TOML の一般編集、Cursor の自動接続確認は未実装。
+
+### 2026-12-07 追加監査
+
+PR #1112 の旧 SHA `56a29b0c0f132d7623aa3110f78671c245e94696` は Check [47824722478](https://github.com/07egta/NODES/actions/runs/47824722478) の rustfmt で失敗し、以降の check/Clippy/test と Windows ジョブは未実施。ログの45差分を元の行と照合して適用し、main `db4e2d07ffa13e790e50d19e52a29ba082d2fdcd` と統合したコミット `77db2b5594252a1cb7f3697d533d370fcd9879cb` を作成した。
+
+公式 [OpenCode MCP](https://opencode.ai/docs/mcp-servers/) の成功行と [Grok Build MCP STDIO](https://docs.grok.com/build/agents-window/mcp) のフィールド表を再確認し、接続誤判定防止と明示型の回帰テストを追加。旧 Cursor の type なし設定を無断移行しない。実行環境に Rust / 実クライアントがなく、再チェックは対象コミットの GitHub Actions に委ねる。Issue は引き続き未完了。

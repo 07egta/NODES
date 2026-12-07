@@ -103,10 +103,10 @@ impl Launch {
                     .collect();
                 json!({"type": "local", "command": command})
             }
-            Client::Claude => json!({
+            Client::Claude | Client::Cursor => json!({
                 "type": "stdio", "command": self.executable, "args": self.args
             }),
-            Client::Cursor | Client::Codex => json!({
+            Client::Codex => json!({
                 "command": self.executable, "args": self.args
             }),
         }
@@ -681,6 +681,27 @@ mod tests {
         let source = r#"{"mcpServers":{"nodes":{"command":"other","args":[]}}}"#;
         for action in [Action::Register, Action::Remove] {
             assert!(edit_config(source, Client::Claude, &launch(), action, false).is_err());
+        }
+    }
+
+    #[test]
+    fn cursor_explicit_stdio_and_legacy_entry_are_distinct() {
+        let launch = launch();
+        let value: Value =
+            serde_json::from_str(&snippet(Client::Cursor, &launch).unwrap()).unwrap();
+        assert_eq!(value["mcpServers"]["nodes"]["type"], "stdio");
+        assert_eq!(value["mcpServers"]["nodes"]["args"][1], "日本語 空白");
+
+        let mut legacy = value;
+        legacy["mcpServers"]["nodes"]
+            .as_object_mut()
+            .unwrap()
+            .remove("type");
+        for action in [Action::Register, Action::Remove] {
+            assert!(
+                edit_config(&legacy.to_string(), Client::Cursor, &launch, action, false)
+                    .is_err()
+            );
         }
     }
 

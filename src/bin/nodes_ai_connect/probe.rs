@@ -181,13 +181,14 @@ fn strip_csi(input: &str) -> String {
 }
 
 fn opencode_connected(output: &str) -> bool {
-    // Only accept the documented name + exact status, not a substring
-    // such as "disconnected", nor an unrelated server's success.
+    // Accept only the documented success row, not a diagnostic that
+    // happens to contain "nodes connected" or names a different server.
     strip_csi(output).lines().any(|line| {
-        let tokens = line.split_whitespace().collect::<Vec<_>>();
-        tokens
-            .windows(2)
-            .any(|pair| pair == [SERVER_NAME, "connected"])
+        let mut tokens = line.split_whitespace();
+        tokens.next() == Some("✓")
+            && tokens.next() == Some(SERVER_NAME)
+            && tokens.next() == Some("connected")
+            && tokens.next().is_none()
     })
 }
 
@@ -240,6 +241,10 @@ mod tests {
         ));
         assert!(!opencode_connected("✓ nodes-extra connected"));
         assert!(!opencode_connected("nodes not connected"));
+        assert!(!opencode_connected("✗ other nodes connected"));
+        assert!(!opencode_connected("warning: nodes connected"));
+        assert!(!opencode_connected("✓ nodes connected failed"));
+        assert!(!opencode_connected("✗ nodes connected"));
     }
 
     #[test]
