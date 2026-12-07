@@ -2,6 +2,7 @@ use nodes::engine::Evaluator;
 use nodes::model::{Graph, NodeId, NodeKind, Tree, Value};
 use nodes::persistence::{Project, decode_project, encode_normal_copy};
 use nodes::shape_history::{LineageEnd, capture, detach, fork_edit, lineage, regenerate};
+use std::sync::Arc;
 
 fn point_graph() -> (Graph, NodeId) {
     let mut graph = Graph::default();
@@ -151,4 +152,60 @@ fn malformed_or_cyclic_dormant_references_are_never_followed_for_refresh() {
     detach(&mut graph, a).unwrap();
     assert_eq!(value(&graph, a), point(0.));
     assert_eq!(value(&graph, b), point(8.));
+}
+
+#[test]
+fn mesh_edit_retains_tree_paths_and_does_not_change_original_mesh() {
+    let mut graph = Graph::default();
+    let source = graph.add(NodeKind::Box, [0., 0.]).unwrap();
+    let fixed = capture(&mut graph, source, [200., 0.], &|| false).unwrap();
+    let baseline = value(&graph, fixed);
+    assert_eq!(baseline, value(&graph, source));
+    let edited = fork_edit(&mut graph, fixed, [300., 0.], &|| false, |tree| {
+        let mut result = tree.clone();
+        for item in result.branches.values_mut().flatten() {
+            let Value::Mesh(mesh) = item else {
+                return Err("mesh expected".into());
+            };
+            for vertex in &mut Arc::make_mut(mesh).vertices {
+                vertex[2] += 25.;
+            }
+        }
+        result.branches.insert(vec![9, 2], Vec::new());
+        Ok(result)
+    })
+    .unwrap();
+    graph.node_mut(source).unwrap().params.insert("height".into(), 80.);
+    let refreshed = regenerate(&mut graph, edited, [400., 0.], &|| false).unwrap();
+    let output = value(&graph, edited);
+    assert_eq!(value(&graph, fixed), baseline);
+    assert_eq!(value(&graph, refreshed), value(&graph, source));
+    assert_eq!(output.branches.get(&vec![9, 2]), Some(&Vec::new()));
+    for (path, originals) in &baseline.branches {
+        let updates = &output.branches[path];
+        assert_eq!(originals.len(), updates.len());
+        for (original, updated) in originals.iter().zip(updates) {
+            let (Value::Mesh(original), Value::Mesh(updated)) = (original, updated) else {
+                panic!("expected meshes");
+            };
+            assert_eq!(original.triangles, updated.triangles);
+            assert_eq!(original.vertices.len(), updated.vertices.len());
+            for (a, b) in original.vertices.iter().zip(&updated.vertices) {
+                assert_eq!(*b, [a[0], a[1], a[2] + 25.]);
+            }
+        }
+    }
+}
+
+#[test]
+fn refresh_refuses_unavailable_live_source_without_losing_edits() {
+    let (mut graph, source) = point_graph();
+    let fixed = capture(&mut graph, source, [200., 0.], &|| false).unwrap();
+    let edited = fork_edit(&mut graph, fixed, [300., 0.], &|| false, |_| Ok(point(3.)))
+        .unwrap();
+    graph.node_mut(source).unwrap().off = true;
+    let before = graph.clone();
+    assert!(regenerate(&mut graph, edited, [400., 0.], &|| false).is_err());
+    assert_eq!(graph, before);
+    assert_eq!(value(&graph, edited), point(3.));
 }
