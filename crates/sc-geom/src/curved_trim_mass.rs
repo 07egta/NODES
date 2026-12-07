@@ -107,9 +107,12 @@ impl Sum {
 }
 
 fn check_options(o: CurvedMassOptions) -> SplineResult<()> {
-    if !(o.absolute_tol.is_finite() && o.absolute_tol > 0.0
-        && o.relative_tol.is_finite() && (0.0..=1.0).contains(&o.relative_tol)
-        && (34..=MAX_SAMPLES).contains(&o.max_samples) && o.max_depth <= 20)
+    if !(o.absolute_tol.is_finite()
+        && o.absolute_tol > 0.0
+        && o.relative_tol.is_finite()
+        && (0.0..=1.0).contains(&o.relative_tol)
+        && (34..=MAX_SAMPLES).contains(&o.max_samples)
+        && o.max_depth <= 20)
     {
         return Err(invalid("invalid curved mass quadrature options"));
     }
@@ -125,8 +128,7 @@ fn chart(surface: &NurbsSurface, loops: &[CurvedLoop], stop: &dyn Fn() -> bool) 
             return Err(invalid("curved mass quadrature cancelled"));
         }
         outer |= lp.role == LoopRole::Outer;
-        count = count.checked_add(lp.spans.len()).filter(|n| *n <= MAX_SEGMENTS)
-            .ok_or_else(|| limit("too many curved trim spans"))?;
+        count = count.checked_add(lp.spans.len()).filter(|n| *n <= MAX_SEGMENTS).ok_or_else(|| limit("too many curved trim spans"))?;
         if lp.spans.is_empty() {
             return Err(invalid("empty trim loop"));
         }
@@ -173,11 +175,8 @@ fn normalize_surface(s: &NurbsSurface, reference: Vec3, stop: &dyn Fn() -> bool)
         return Err(invalid("nonfinite moment reference"));
     }
     let max_w = s.homogeneous().iter().map(|h| h.w).fold(0.0_f64, f64::max);
-    let local = |h: HPoint| Vec3::new(
-        (-reference.x).mul_add(h.w, h.x) / h.w,
-        (-reference.y).mul_add(h.w, h.y) / h.w,
-        (-reference.z).mul_add(h.w, h.z) / h.w,
-    );
+    let local =
+        |h: HPoint| Vec3::new((-reference.x).mul_add(h.w, h.x) / h.w, (-reference.y).mul_add(h.w, h.y) / h.w, (-reference.z).mul_add(h.w, h.z) / h.w);
     let mut scale = 0.0_f64;
     for (i, &h) in s.homogeneous().iter().enumerate() {
         if i % 1024 == 0 && stop() {
@@ -263,9 +262,7 @@ impl Integrator<'_> {
         let n = (du * (b - a)).cross(dv * (d - c));
         let a = n.x.hypot(n.y).hypot(n.z) * j;
         let flux = p.dot(n) * j;
-        let result = [a, p.x * a, p.y * a, p.z * a, flux / 3.0,
-            p.x * flux / 4.0, p.y * flux / 4.0, p.z * flux / 4.0,
-            n.x * j, n.y * j, n.z * j, j];
+        let result = [a, p.x * a, p.y * a, p.z * a, flux / 3.0, p.x * flux / 4.0, p.y * flux / 4.0, p.z * flux / 4.0, n.x * j, n.y * j, n.z * j, j];
         if result.iter().any(|x| !x.is_finite()) {
             return Err(invalid("nonfinite curved trim mass density"));
         }
@@ -309,9 +306,7 @@ impl Integrator<'_> {
                 self.samples += 34;
                 let (low, low_mag) = self.rule(edge, anchor, rect, &X3, &W3)?;
                 let (high, high_mag) = self.rule(edge, anchor, rect, &X5, &W5)?;
-                let err: Values = std::array::from_fn(|i| {
-                    (high[i] - low[i]).abs() + 32.0 * f64::EPSILON * low_mag[i].max(high_mag[i])
-                });
+                let err: Values = std::array::from_fn(|i| (high[i] - low[i]).abs() + 32.0 * f64::EPSILON * low_mag[i].max(high_mag[i]));
                 if high.iter().chain(&err).any(|x| !x.is_finite()) {
                     return Err(invalid("nonfinite curved quadrature accumulation"));
                 }
@@ -413,7 +408,8 @@ pub fn integrate_curved_trim(
     let error = errors.finish();
     if m.iter().chain(&error).any(|x| !x.is_finite())
         || (0..N).any(|i| error[i] > options.absolute_tol + options.relative_tol * m[i].abs())
-        || m[0] <= error[0] || m[11] <= error[11]
+        || m[0] <= error[0]
+        || m[11] <= error[11]
     {
         return Err(limit("curved trim mass signed total or global error unresolved"));
     }
@@ -428,10 +424,15 @@ pub fn integrate_curved_trim(
         return Err(invalid("nonfinite surface centroid"));
     }
     Ok(CurvedMass {
-        area, area_centroid, area_moment: vector(&m[1..4], scale, 3)?,
+        area,
+        area_centroid,
+        area_moment: vector(&m[1..4], scale, 3)?,
         signed_volume_contribution: physical(m[4], scale, 3)?,
         volume_moment: vector(&m[5..8], scale, 4)?,
         oriented_area: vector(&m[8..11], scale, 2)?,
-        reference, length_scale: scale, normalized_error: error, samples: integrator.samples,
+        reference,
+        length_scale: scale,
+        normalized_error: error,
+        samples: integrator.samples,
     })
 }

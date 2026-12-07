@@ -13,13 +13,15 @@ fn circle(center: [f64; 2], r: f64, role: LoopRole) -> CurvedLoop {
     let [x, y] = center;
     let pts = [[x + r, y], [x, y + r], [x - r, y], [x, y - r]];
     let corners = [[x + r, y + r], [x - r, y + r], [x - r, y - r], [x + r, y - r]];
-    let spans = (0..4).map(|i| UvBezier {
-        control: vec![
-            [pts[i][0], pts[i][1], 1.0],
-            [corners[i][0], corners[i][1], FRAC_1_SQRT_2],
-            [pts[(i + 1) % 4][0], pts[(i + 1) % 4][1], 1.0],
-        ],
-    }).collect();
+    let spans = (0..4)
+        .map(|i| UvBezier {
+            control: vec![
+                [pts[i][0], pts[i][1], 1.0],
+                [corners[i][0], corners[i][1], FRAC_1_SQRT_2],
+                [pts[(i + 1) % 4][0], pts[(i + 1) % 4][1], 1.0],
+            ],
+        })
+        .collect();
     CurvedLoop { role, spans }
 }
 fn reverse(lp: &mut CurvedLoop) {
@@ -68,14 +70,20 @@ fn rational_annulus_translation_scale_orientation() -> SplineResult<()> {
 #[test]
 fn parabola_trim_on_nonplanar_nurbs_support() -> SplineResult<()> {
     // S(u,v)=(u,v,u^2); 0<=v<=u^2. No triangulation oracle.
-    let s = NurbsSurface::new([2, 1], [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], knots()], &[
-        Vec3::ZERO, Vec3::new(0.5, 0.0, 0.0), Vec3::new(1.0, 0.0, 1.0),
-        Vec3::Y, Vec3::new(0.5, 1.0, 0.0), Vec3::new(1.0, 1.0, 1.0),
-    ], &[1.0; 6])?;
-    let lp = CurvedLoop { role: LoopRole::Outer, spans: vec![
-        line([0.0, 0.0], [1.0, 0.0]), line([1.0, 0.0], [1.0, 1.0]),
-        UvBezier { control: vec![[1.0, 1.0, 1.0], [0.5, 0.0, 1.0], [0.0, 0.0, 1.0]] },
-    ] };
+    let s = NurbsSurface::new(
+        [2, 1],
+        [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], knots()],
+        &[Vec3::ZERO, Vec3::new(0.5, 0.0, 0.0), Vec3::new(1.0, 0.0, 1.0), Vec3::Y, Vec3::new(0.5, 1.0, 0.0), Vec3::new(1.0, 1.0, 1.0)],
+        &[1.0; 6],
+    )?;
+    let lp = CurvedLoop {
+        role: LoopRole::Outer,
+        spans: vec![
+            line([0.0, 0.0], [1.0, 0.0]),
+            line([1.0, 0.0], [1.0, 1.0]),
+            UvBezier { control: vec![[1.0, 1.0, 1.0], [0.5, 0.0, 1.0], [0.0, 0.0, 1.0]] },
+        ],
+    };
     let a = integrate_curved_trim(&s, &[lp], Vec3::ZERO, true, CurvedMassOptions::default(), &|| false)?;
     close(a.area, (18.0 * 5.0_f64.sqrt() - 2.0_f64.asinh()) / 64.0, 1e-9);
     close(a.signed_volume_contribution, -1.0 / 15.0, 1e-10);
@@ -101,7 +109,12 @@ fn closed_cylinder_with_curved_caps() -> SplineResult<()> {
         let a = ring[i];
         let b = ring[(i + 1) % 4];
         let z = Vec3::Z * 2.0;
-        let s = NurbsSurface::new([2, 1], [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], knots()], &[a, a + b, b, a + z, a + b + z, b + z], &[1.0, FRAC_1_SQRT_2, 1.0, 1.0, FRAC_1_SQRT_2, 1.0])?;
+        let s = NurbsSurface::new(
+            [2, 1],
+            [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], knots()],
+            &[a, a + b, b, a + z, a + b + z, b + z],
+            &[1.0, FRAC_1_SQRT_2, 1.0, 1.0, FRAC_1_SQRT_2, 1.0],
+        )?;
         let m = integrate_curved_trim(&s, &[rectangle()], Vec3::ZERO, true, options, &|| false)?;
         area += m.area;
         volume += m.signed_volume_contribution;
@@ -121,11 +134,7 @@ fn closed_cylinder_with_curved_caps() -> SplineResult<()> {
 #[test]
 fn disjoint_islands_and_off_center_hole() -> SplineResult<()> {
     let s = plane(Vec3::ZERO, 1.0)?;
-    let loops = [
-        circle([0.25, 0.5], 0.2, LoopRole::Outer),
-        circle([0.2, 0.5], 0.05, LoopRole::Hole),
-        circle([0.75, 0.5], 0.1, LoopRole::Outer),
-    ];
+    let loops = [circle([0.25, 0.5], 0.2, LoopRole::Outer), circle([0.2, 0.5], 0.05, LoopRole::Hole), circle([0.75, 0.5], 0.1, LoopRole::Outer)];
     let m = integrate_curved_trim(&s, &loops, Vec3::ZERO, true, CurvedMassOptions::default(), &|| false)?;
     let a = 0.2_f64.powi(2) - 0.05_f64.powi(2) + 0.1_f64.powi(2);
     close(m.area, PI * a, 1e-9);
@@ -161,12 +170,17 @@ fn cancellation_budget_open_loop_and_knot_crossing_refuse() -> SplineResult<()> 
     let lp = circle([0.5, 0.5], 0.25, LoopRole::Outer);
     let opts = CurvedMassOptions::default();
     assert!(integrate_curved_trim(&s, std::slice::from_ref(&lp), Vec3::ZERO, true, opts, &|| true).is_err());
-    assert!(integrate_curved_trim(&s, std::slice::from_ref(&lp), Vec3::ZERO, true, CurvedMassOptions { max_samples: 34, ..opts }, &|| false).is_err());
+    assert!(
+        integrate_curved_trim(&s, std::slice::from_ref(&lp), Vec3::ZERO, true, CurvedMassOptions { max_samples: 34, ..opts }, &|| false).is_err()
+    );
     let split = s.insert_knot(Dir::S, 0.5)?;
     assert!(integrate_curved_trim(&split, std::slice::from_ref(&lp), Vec3::ZERO, true, opts, &|| false).is_err());
     let seam_crossing = circle([0.95, 0.5], 0.1, LoopRole::Outer);
     assert!(integrate_curved_trim(&s, &[seam_crossing], Vec3::ZERO, true, opts, &|| false).is_err());
-    assert!(integrate_curved_trim(&s, std::slice::from_ref(&lp), Vec3::ZERO, true, CurvedMassOptions { absolute_tol: f64::NAN, ..opts }, &|| false).is_err());
+    assert!(
+        integrate_curved_trim(&s, std::slice::from_ref(&lp), Vec3::ZERO, true, CurvedMassOptions { absolute_tol: f64::NAN, ..opts }, &|| false)
+            .is_err()
+    );
     let mut open = lp;
     let _ = open.spans.pop();
     assert!(integrate_curved_trim(&s, &[open], Vec3::ZERO, true, opts, &|| false).is_err());
