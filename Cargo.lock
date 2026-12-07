@@ -1921,6 +1921,7 @@ dependencies = [
  "rhai",
  "serde",
  "serde_json",
+ "sha2",
  "solidcraft-geom",
  "solidcraft-kernel",
  "solidcraft-sketch",
