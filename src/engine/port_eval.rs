@@ -100,9 +100,51 @@ struct Key {
     bindings: Vec<(Binding, u64)>,
 }
 
+impl Key {
+    // Match borrowed bindings before allocating a new key. The exact order,
+    // runtime upstream revisions and transient-error policy all remain part
+    // of the identity; disabled nodes intentionally have no bindings.
+    fn matches(
+        &self,
+        node: &NodePlan,
+        spec: &OutputSpec,
+        current: &BTreeMap<PortRef, Entry>,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<bool, String> {
+        if self.local_revision != node.revision
+            || self.kind != spec.kind
+            || self.disabled != node.disabled
+            || !self.cacheable
+        {
+            return Ok(false);
+        }
+        if node.disabled {
+            return Ok(self.bindings.is_empty());
+        }
+        if self.bindings.len() != spec.bindings.len() {
+            return Ok(false);
+        }
+        for ((binding, revision), expected) in self.bindings.iter().zip(&spec.bindings) {
+            if stop() {
+                return Err("evaluation cancelled".into());
+            }
+            if binding != expected {
+                return Ok(false);
+            }
+            let upstream = current
+                .get(&expected.source)
+                .ok_or("upstream port was not scheduled")?;
+            if *revision != upstream.revision || !upstream.key.cacheable {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
 #[derive(Clone)]
 struct Entry {
-    key: Key,
+    key: Arc<Key>,
     revision: u64,
     value: PortValue,
     weight: usize,
@@ -420,6 +462,13 @@ impl RunState {
                 return Err("evaluation cancelled".into());
             }
             let spec = &node.outputs[&endpoint.port];
+            if let Some(entry) = old.get(&endpoint)
+                && entry.key.matches(node, spec, &self.current, stop)?
+            {
+                self.remember(endpoint, entry.clone())?;
+                self.cache_hits += 1;
+                continue;
+            }
             let mut key = Key {
                 local_revision: node.revision,
                 kind: spec.kind,
@@ -439,11 +488,6 @@ impl RunState {
                     key.cacheable &= upstream.key.cacheable;
                     key.bindings.push((binding.clone(), upstream.revision));
                 }
-            }
-            if let Some(entry) = old.get(&endpoint).filter(|entry| entry.key == key) {
-                self.remember(endpoint, entry.clone())?;
-                self.cache_hits += 1;
-                continue;
             }
             let work = if node.disabled {
                 Work::Disabled
@@ -531,7 +575,7 @@ impl RunState {
             };
             let entry = Entry {
                 weight: entry_weight(&result.key, &result.value),
-                key: result.key,
+                key: Arc::new(result.key),
                 revision,
                 value: result.value,
             };

@@ -56,6 +56,7 @@ fn node(outputs: impl IntoIterator<Item = (PortId, OutputSpec)>) -> NodePlan {
 struct FixtureKernel {
     bits: AtomicU64,
     fail_b: AtomicBool,
+    wrong_a: AtomicBool,
     timeout_b: AtomicBool,
     cancel_at_sink: AtomicBool,
     stopped: AtomicBool,
@@ -84,6 +85,9 @@ impl Kernel for FixtureKernel {
             .map(|request| {
                 let value = if node == 0 {
                     match request.port {
+                        1 if self.wrong_a.load(Ordering::Relaxed) => {
+                            Ok(Tree::single(Value::Point([1., 2., 3.])))
+                        }
                         1 => Ok(number(f64::from_bits(self.bits.load(Ordering::Relaxed)))),
                         2 if self.timeout_b.load(Ordering::Relaxed) => {
                             Err(crate::optimization_nodes::TIMEOUT_ERROR.into())
@@ -208,6 +212,87 @@ fn demand_cache_errors_order_and_exact_revisions() {
         reordered.outputs[&fan].as_ref().unwrap().branches[&vec![0]],
         vec![Value::Number(0.), Value::Number(20.)]
     );
+}
+
+#[test]
+fn warm_cache_reuses_keys_and_detects_order_changes() {
+    let mut plan = fixture_plan();
+    let kernel = FixtureKernel::default();
+    let roots = [1, 2, 3].map(PortRef::primary);
+    let mut eval = NativePortEvaluator::default();
+    eval.set_max_threads(1);
+    eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    let keys: BTreeMap<_, _> = eval
+        .cache
+        .iter()
+        .map(|(&endpoint, entry)| (endpoint, Arc::clone(&entry.key)))
+        .collect();
+
+    let warm = eval.evaluate(&plan, &roots[..1], &kernel, &|| false).unwrap();
+    assert_eq!(warm.cache_hits, 2);
+    assert_eq!(eval.cached_ports(), keys.len());
+    for (endpoint, entry) in &eval.cache {
+        assert!(Arc::ptr_eq(&keys[endpoint], &entry.key));
+    }
+
+    plan.get_mut(&3)
+        .unwrap()
+        .outputs
+        .get_mut(&0)
+        .unwrap()
+        .bindings
+        .swap(0, 1);
+    let reordered = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    assert_eq!(reordered.computed_nodes, 1);
+    assert_eq!(reordered.cache_hits, 4);
+    assert_eq!(
+        reordered.outputs[&roots[2]].as_ref().unwrap().branches[&vec![0]],
+        vec![Value::Number(0.), Value::Number(20.)]
+    );
+    for (endpoint, entry) in &eval.cache {
+        let shared = Arc::ptr_eq(&keys[endpoint], &entry.key);
+        assert_eq!(shared, *endpoint != roots[2]);
+    }
+}
+
+#[test]
+fn dynamic_input_and_declared_output_type_errors_are_isolated() {
+    let mut plan = fixture_plan();
+    let kernel = FixtureKernel::default();
+    kernel.wrong_a.store(true, Ordering::Relaxed);
+    let roots = [1, 2, 3].map(PortRef::primary);
+    let source = port(0, 1);
+    plan.get_mut(&0).unwrap().outputs.get_mut(&1).unwrap().kind = DataType::Any;
+
+    let mut eval = NativePortEvaluator::default();
+    eval.set_max_threads(1);
+    let dynamic = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    assert_eq!(
+        dynamic.outputs[&source].as_ref().unwrap().as_ref(),
+        &Tree::single(Value::Point([1., 2., 3.]))
+    );
+    assert!(dynamic.outputs[&roots[0]].is_err());
+    assert!(dynamic.outputs[&roots[2]].is_err());
+    assert_eq!(scalar(&dynamic, roots[1]), 20.);
+    assert_eq!(kernel.calls(1), 0);
+    assert_eq!(kernel.calls(2), 1);
+
+    // Changing a declaration invalidates that endpoint even at the same
+    // revision. The wrong runtime output must fail before its consumers run.
+    plan.get_mut(&0).unwrap().outputs.get_mut(&1).unwrap().kind = DataType::Number;
+    let typed = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    assert!(typed.outputs[&source].is_err());
+    assert!(typed.outputs[&roots[0]].is_err());
+    assert_eq!(scalar(&typed, roots[1]), 20.);
+    assert_eq!(kernel.calls(2), 1);
+
+    kernel.wrong_a.store(false, Ordering::Relaxed);
+    plan.get_mut(&0).unwrap().revision += 1;
+    let recovered = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    assert_eq!(scalar(&recovered, roots[0]), 0.);
+    assert_eq!(scalar(&recovered, roots[1]), 20.);
+    assert_eq!(kernel.calls(1), 1);
+    assert_eq!(kernel.calls(2), 1);
 }
 
 #[test]

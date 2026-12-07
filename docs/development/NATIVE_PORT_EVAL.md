@@ -136,3 +136,20 @@ cargo test --release --locked --lib engine::port_eval::tests::ten_thousand_autho
 
 A final-checkpoint cancellation test compares the old keys, revisions and
 values after cancellation, including retained non-demanded sibling ports.
+
+## Follow-up: allocation-free cache-key hit comparison
+
+The retained key is shared immutably with `Arc<Key>`. Before building a
+replacement key, a warm evaluation compares the existing ordered bindings,
+types, disabled state, local revision, and upstream endpoint revisions by
+reference. A hit does not allocate or copy its binding vector and names; the
+entry is shared across cache retention and the next transactional state.
+A mismatch builds the ordinary key and executes only the invalidated demand.
+The transient-error policy and final cancellation commit point remain unchanged.
+This reduces key allocations, not all allocations: demand scheduling and
+result maps are still rebuilt, and performance improvement requires measurement.
+
+Two added tests check actual key identity across narrow/widened demand and
+order edits, and independently isolate wrong runtime types from an Any output
+and a mismatched declared typed output, including recovery. No graph model,
+UI, individual kernel, compiler, legacy evaluator, or dependency changes.
