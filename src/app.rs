@@ -5547,6 +5547,57 @@ mod save_shortcut_ui_tests {
     }
 
     #[test]
+    fn custom_binding_dispatch_and_settings_window_focus() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(
+            &cc,
+            None,
+            Some(std::env::temp_dir().join("nodes-custom-binding-test.png")),
+        );
+        app.keyboard_bindings = Bindings::default();
+        app.keyboard_bindings
+            .assign(
+                KeyboardAction::SelectAll,
+                Some(Some(Chord::new(egui::Key::J, Mods::Command))),
+            )
+            .unwrap();
+        let mut viewport = eframe::Frame::_new_kittest();
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers: egui::Modifiers::COMMAND,
+            pressed: true,
+            repeat: false,
+        };
+        let mut run = |app: &mut NodesApp, events| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400., 800.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(app, ctx, &mut viewport),
+            );
+        };
+        run(&mut app, vec![]);
+        app.canvas.selected.clear();
+        assert!(!app.project.graph.nodes.is_empty());
+        run(&mut app, vec![key(egui::Key::A)]);
+        assert!(app.canvas.selected.is_empty(), "old binding must be inactive");
+        run(&mut app, vec![key(egui::Key::J)]);
+        assert_eq!(app.canvas.selected.len(), app.project.graph.nodes.len());
+        app.canvas.selected.clear();
+        app.shortcuts_open = true;
+        run(&mut app, vec![key(egui::Key::J)]);
+        assert!(app.canvas.selected.is_empty(), "settings owns keyboard input");
+    }
+
+    #[test]
     fn native_close_confirmation_takes_keys_away_from_open_command_palette() {
         struct Scratch(PathBuf);
         impl Drop for Scratch {

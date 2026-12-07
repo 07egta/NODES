@@ -195,39 +195,43 @@ impl Action {
 
     fn defaults(self) -> &'static [Chord] {
         match self {
-            Self::Save => &[Chord::new(Key::S, Mods::Command)],
-            Self::SaveAs => &[Chord::new(Key::S, Mods::CommandShift)],
-            Self::Open => &[Chord::new(Key::O, Mods::Command)],
-            Self::Find => &[Chord::new(Key::F, Mods::Command)],
-            Self::Undo => &[Chord::new(Key::Z, Mods::Command)],
-            Self::Redo => &[
-                Chord::new(Key::Z, Mods::CommandShift),
-                Chord::new(Key::Y, Mods::Command),
-            ],
-            Self::Duplicate => &[Chord::new(Key::D, Mods::Command)],
-            Self::RepeatAdd => &[Chord::new(Key::R, Mods::Command)],
-            Self::ToggleOff => &[Chord::new(Key::E, Mods::Command)],
-            Self::TogglePreview => &[Chord::new(Key::Q, Mods::Command)],
-            Self::Snap => &[Chord::new(Key::G, Mods::CommandShift)],
-            Self::Group => &[Chord::new(Key::G, Mods::Command)],
-            Self::Ungroup => &[Chord::new(Key::U, Mods::CommandShift)],
-            Self::Invert => &[Chord::new(Key::I, Mods::Command)],
-            Self::Upstream => &[Chord::new(Key::ArrowLeft, Mods::Command)],
-            Self::Downstream => &[Chord::new(Key::ArrowRight, Mods::Command)],
-            Self::FitCanvas => &[Chord::new(Key::Home, Mods::Plain)],
-            Self::Delete => &[
-                Chord::new(Key::Delete, Mods::Plain),
-                Chord::new(Key::Backspace, Mods::Plain),
-            ],
-            Self::SelectAll => &[Chord::new(Key::A, Mods::Command)],
-            Self::FitSelection => &[Chord::new(Key::F, Mods::Shift)],
-            Self::FitAll => &[Chord::new(Key::F, Mods::Plain)],
-            Self::ConnectedSearch => &[Chord::new(Key::K, Mods::CommandShift)],
-            Self::NodeSearch => &[Chord::new(Key::K, Mods::Command)],
-            Self::CommandSearch => &[Chord::new(Key::P, Mods::CommandShift)],
-            Self::NextNode => &[Chord::new(Key::PageDown, Mods::Command)],
-            Self::PreviousNode => &[Chord::new(Key::PageUp, Mods::Command)],
-            Self::Help => &[Chord::new(Key::F1, Mods::Plain)],
+            Self::Save => const { &[Chord::new(Key::S, Mods::Command)] },
+            Self::SaveAs => const { &[Chord::new(Key::S, Mods::CommandShift)] },
+            Self::Open => const { &[Chord::new(Key::O, Mods::Command)] },
+            Self::Find => const { &[Chord::new(Key::F, Mods::Command)] },
+            Self::Undo => const { &[Chord::new(Key::Z, Mods::Command)] },
+            Self::Redo => const {
+                &[
+                    Chord::new(Key::Z, Mods::CommandShift),
+                    Chord::new(Key::Y, Mods::Command),
+                ]
+            },
+            Self::Duplicate => const { &[Chord::new(Key::D, Mods::Command)] },
+            Self::RepeatAdd => const { &[Chord::new(Key::R, Mods::Command)] },
+            Self::ToggleOff => const { &[Chord::new(Key::E, Mods::Command)] },
+            Self::TogglePreview => const { &[Chord::new(Key::Q, Mods::Command)] },
+            Self::Snap => const { &[Chord::new(Key::G, Mods::CommandShift)] },
+            Self::Group => const { &[Chord::new(Key::G, Mods::Command)] },
+            Self::Ungroup => const { &[Chord::new(Key::U, Mods::CommandShift)] },
+            Self::Invert => const { &[Chord::new(Key::I, Mods::Command)] },
+            Self::Upstream => const { &[Chord::new(Key::ArrowLeft, Mods::Command)] },
+            Self::Downstream => const { &[Chord::new(Key::ArrowRight, Mods::Command)] },
+            Self::FitCanvas => const { &[Chord::new(Key::Home, Mods::Plain)] },
+            Self::Delete => const {
+                &[
+                    Chord::new(Key::Delete, Mods::Plain),
+                    Chord::new(Key::Backspace, Mods::Plain),
+                ]
+            },
+            Self::SelectAll => const { &[Chord::new(Key::A, Mods::Command)] },
+            Self::FitSelection => const { &[Chord::new(Key::F, Mods::Shift)] },
+            Self::FitAll => const { &[Chord::new(Key::F, Mods::Plain)] },
+            Self::ConnectedSearch => const { &[Chord::new(Key::K, Mods::CommandShift)] },
+            Self::NodeSearch => const { &[Chord::new(Key::K, Mods::Command)] },
+            Self::CommandSearch => const { &[Chord::new(Key::P, Mods::CommandShift)] },
+            Self::NextNode => const { &[Chord::new(Key::PageDown, Mods::Command)] },
+            Self::PreviousNode => const { &[Chord::new(Key::PageUp, Mods::Command)] },
+            Self::Help => const { &[Chord::new(Key::F1, Mods::Plain)] },
         }
     }
 
@@ -243,9 +247,9 @@ impl Action {
 // (Tab, Space, arrows, Escape, etc.) remain owned by the existing handlers.
 fn choices() -> Vec<Chord> {
     let keys = [
-        Key::A, Key::B, Key::D, Key::E, Key::F, Key::G, Key::H, Key::I,
-        Key::J, Key::K, Key::L, Key::M, Key::N, Key::O, Key::P, Key::Q,
-        Key::R, Key::S, Key::T, Key::U, Key::W, Key::Y, Key::Z,
+        Key::A, Key::B, Key::D, Key::E, Key::F, Key::G, Key::H, Key::I, Key::J, Key::K, Key::L,
+        Key::M, Key::N, Key::O, Key::P, Key::Q, Key::R, Key::S, Key::T, Key::U, Key::W, Key::Y,
+        Key::Z,
     ];
     keys.into_iter()
         .flat_map(|key| {
@@ -283,13 +287,21 @@ impl Bindings {
         let mut result = Self::default();
         let choices = choices();
         for (id, value) in saved {
-            let action = ALL.iter().copied().find(|action| action.id() == id)
+            let action = ALL
+                .iter()
+                .copied()
+                .find(|action| action.id() == id)
                 .ok_or_else(|| format!("不明な操作ID: {id}"))?;
             let chord = if value == "disabled" {
                 None
             } else {
-                Some(choices.iter().copied().find(|chord| chord.label() == value)
-                    .ok_or_else(|| format!("使用できないキー: {value}"))?)
+                Some(
+                    choices
+                        .iter()
+                        .copied()
+                        .find(|chord| chord.label() == value)
+                        .ok_or_else(|| format!("使用できないキー: {value}"))?,
+                )
             };
             result.overrides.insert(action, chord);
         }
@@ -298,9 +310,14 @@ impl Bindings {
     }
 
     fn encode(&self) -> Result<String, String> {
-        let values: BTreeMap<_, _> = self.overrides.iter()
+        let values: BTreeMap<_, _> = self
+            .overrides
+            .iter()
             .map(|(action, chord)| {
-                (action.id(), chord.map_or_else(|| "disabled".to_owned(), Chord::label))
+                (
+                    action.id(),
+                    chord.map_or_else(|| "disabled".to_owned(), Chord::label),
+                )
             })
             .collect();
         serde_json::to_string(&values).map_err(|error| error.to_string())
@@ -332,7 +349,11 @@ impl Bindings {
         Ok(())
     }
 
-    fn assign(&mut self, action: Action, choice: Option<Option<Chord>>) -> Result<(), String> {
+    pub(super) fn assign(
+        &mut self,
+        action: Action,
+        choice: Option<Option<Chord>>,
+    ) -> Result<(), String> {
         if let Some(Some(chord)) = choice
             && !choices().contains(&chord)
         {
@@ -367,7 +388,7 @@ impl Bindings {
                         egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled => {
                             self.composing = false;
                         }
-                        _ => {}
+                        egui::ImeEvent::Enabled => {}
                     }
                 }
             }
@@ -414,8 +435,12 @@ impl Bindings {
                     ui.label(action.label()).on_hover_text(action.id());
                     let original = self.overrides.get(&action).copied();
                     let mut choice = original;
-                    let default = action.defaults().iter().map(|chord| chord.label())
-                        .collect::<Vec<_>>().join(" / ");
+                    let default = action
+                        .defaults()
+                        .iter()
+                        .map(|chord| chord.label())
+                        .collect::<Vec<_>>()
+                        .join(" / ");
                     let label = match choice {
                         None => format!("既定: {default}"),
                         Some(None) => "未割り当て".to_owned(),
@@ -477,7 +502,9 @@ mod tests {
         assert!(bindings.assign(Action::Duplicate, Some(Some(occupied))).is_err());
         assert_eq!(bindings.encode().unwrap(), old);
         let custom = Chord::new(Key::J, Mods::Command);
-        bindings.assign(Action::Duplicate, Some(Some(custom))).unwrap();
+        bindings
+            .assign(Action::Duplicate, Some(Some(custom)))
+            .unwrap();
         bindings.assign(Action::Redo, Some(None)).unwrap();
         let restored = Bindings::decode(&bindings.encode().unwrap()).unwrap();
         assert_eq!(restored.effective(Action::Duplicate), &[custom]);
@@ -499,34 +526,68 @@ mod tests {
             key(Key::G, Modifiers::COMMAND | Modifiers::ALT),
             key(Key::Delete, Modifiers::SHIFT),
         ];
-        let _ = ctx.run(egui::RawInput { events, focused: true, ..Default::default() }, |ctx| {
-            bindings.observe_frame(ctx);
-            assert!(!bindings.take(ctx, Action::Group, false));
-            assert!(bindings.take(ctx, Action::Snap, false));
-            assert!(!bindings.take(ctx, Action::Snap, false));
-            assert!(!bindings.take(ctx, Action::Delete, false));
-            assert_eq!(ctx.input(|i| i.events.len()), 2);
-        });
+        let _ = ctx.run(
+            egui::RawInput {
+                events,
+                focused: true,
+                ..Default::default()
+            },
+            |ctx| {
+                bindings.observe_frame(ctx);
+                assert!(!bindings.take(ctx, Action::Group, false));
+                assert!(bindings.take(ctx, Action::Snap, false));
+                assert!(!bindings.take(ctx, Action::Snap, false));
+                assert!(!bindings.take(ctx, Action::Delete, false));
+                assert_eq!(ctx.input(|i| i.events.len()), 2);
+            },
+        );
     }
 
     #[test]
     fn text_focus_and_ime_protect_local_commands() {
         let ctx = egui::Context::default();
         let mut bindings = Bindings::default();
-        let events = vec![key(Key::D, Modifiers::COMMAND), key(Key::S, Modifiers::COMMAND)];
-        let _ = ctx.run(egui::RawInput { events, focused: true, ..Default::default() }, |ctx| {
-            bindings.observe_frame(ctx);
-            assert!(!bindings.take(ctx, Action::Duplicate, true));
-            assert!(bindings.take(ctx, Action::Save, true));
-        });
-        let events = vec![Event::Ime(egui::ImeEvent::Preedit("に".into())), key(Key::S, Modifiers::COMMAND)];
-        let _ = ctx.run(egui::RawInput { events, focused: true, ..Default::default() }, |ctx| {
-            bindings.observe_frame(ctx);
-            assert!(!bindings.take(ctx, Action::Save, false));
-        });
-        let _ = ctx.run(egui::RawInput { events: vec![key(Key::D, Modifiers::COMMAND)], focused: true, ..Default::default() }, |ctx| {
-            bindings.observe_frame(ctx);
-            assert!(!bindings.take(ctx, Action::Duplicate, false));
-        });
+        let events = vec![
+            key(Key::D, Modifiers::COMMAND),
+            key(Key::S, Modifiers::COMMAND),
+        ];
+        let _ = ctx.run(
+            egui::RawInput {
+                events,
+                focused: true,
+                ..Default::default()
+            },
+            |ctx| {
+                bindings.observe_frame(ctx);
+                assert!(!bindings.take(ctx, Action::Duplicate, true));
+                assert!(bindings.take(ctx, Action::Save, true));
+            },
+        );
+        let events = vec![
+            Event::Ime(egui::ImeEvent::Preedit("に".into())),
+            key(Key::S, Modifiers::COMMAND),
+        ];
+        let _ = ctx.run(
+            egui::RawInput {
+                events,
+                focused: true,
+                ..Default::default()
+            },
+            |ctx| {
+                bindings.observe_frame(ctx);
+                assert!(!bindings.take(ctx, Action::Save, false));
+            },
+        );
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![key(Key::D, Modifiers::COMMAND)],
+                focused: true,
+                ..Default::default()
+            },
+            |ctx| {
+                bindings.observe_frame(ctx);
+                assert!(!bindings.take(ctx, Action::Duplicate, false));
+            },
+        );
     }
 }
