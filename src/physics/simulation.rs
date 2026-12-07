@@ -131,7 +131,7 @@ pub fn automaton(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, String> {
     stop(cancel)?;
-    let radius = i32::from(grid.dims[2] > 1);
+    let radius = if grid.dims[2] > 1 { 1 } else { 0 };
     let neighbors = if radius == 0 { 8 } else { 26 };
     if initial.len() != grid.len()
         || initial.iter().any(|&v| v > 1)
@@ -295,8 +295,16 @@ pub fn physarum(
             if j % 128 == 0 {
                 stop(cancel)?;
             }
-            *dst = (trail[j] + cfg.diffusion * laplacian(grid, &trail, j, cfg.boundary))
+            let p = grid.coordinates(j);
+            let neighbors = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]];
+            let sum: f64 = neighbors.into_iter()
+                .map(|d| grid.offset(p, d, cfg.boundary).map_or(0., |k| trail[k]))
+                .sum();
+            *dst = ((1. - 4. * cfg.diffusion) * trail[j] + cfg.diffusion * sum)
                 * (1. - cfg.evaporation);
+            if !bounded(*dst, 0., 1e12) {
+                return Err("Physarum の濃度が上限を超えました。".into());
+            }
         }
         for (j, (index, direction)) in agents.iter_mut().enumerate() {
             if j % 128 == 0 {
@@ -308,9 +316,15 @@ pub fn physarum(
                 grid.offset(p, DIRECTIONS[d], cfg.boundary).map_or(0., |k| trail[k])
             });
             let best = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            let choices: Vec<_> = dirs.into_iter().zip(scores)
-                .filter_map(|(d, s)| (s == best).then_some(d)).collect();
-            *direction = choices[(rng.next() % choices.len() as u64) as usize];
+            let mut choices = [0; 3];
+            let mut count = 0;
+            for (d, score) in dirs.into_iter().zip(scores) {
+                if score == best {
+                    choices[count] = d;
+                    count += 1;
+                }
+            }
+            *direction = choices[(rng.next() % count as u64) as usize];
             let movement = if cfg.boundary == Boundary::Reflect {
                 Boundary::FixedZero
             } else {
@@ -341,16 +355,31 @@ pub struct Growth {
     pub boundary: Boundary,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Birth {
+    pub parent: usize,
+    pub child: usize,
+    /// One-based tick; all proposals read the preceding occupancy.
+    pub step: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct GrowthResult {
+    pub cells: Vec<u8>,
+    pub births: Vec<Birth>,
+}
+
 /// Synchronous lattice division: each parent proposes at most one empty
 /// neighboring site. First proposal in x-fastest order wins; no overlap.
 /// Nutrient is an explicit static [0,1] field, not a biological reaction model.
-pub fn cell_division(
+/// The birth forest can be used as a stylized hypha network, not a fungal model.
+pub fn cell_growth(
     grid: Grid,
     initial: &[u8],
     nutrient: &[f64],
     cfg: Growth,
     cancel: &dyn Fn() -> bool,
-) -> Result<Vec<u8>, String> {
+) -> Result<GrowthResult, String> {
     stop(cancel)?;
     if grid.dims[2] != 1 || initial.len() != grid.len()
         || nutrient.len() != grid.len() || initial.iter().any(|&x| x > 1)
@@ -368,7 +397,8 @@ pub fn cell_division(
     }
     let mut next = current.clone();
     let mut rng = Random(cfg.seed);
-    for _ in 0..cfg.steps {
+    let mut births = Vec::with_capacity(cfg.max_population - count);
+    for step in 1..=cfg.steps {
         stop(cancel)?;
         if count == cfg.max_population {
             break;
@@ -387,6 +417,7 @@ pub fn cell_division(
                 && next[k] == 0 && rng.unit() < cfg.probability * nutrient[k]
             {
                 next[k] = 1;
+                births.push(Birth { parent: j, child: k, step });
                 count += 1;
                 if count == cfg.max_population {
                     break;
@@ -396,7 +427,17 @@ pub fn cell_division(
         std::mem::swap(&mut current, &mut next);
     }
     stop(cancel)?;
-    Ok(current)
+    Ok(GrowthResult { cells: current, births })
+}
+
+pub fn cell_division(
+    grid: Grid,
+    initial: &[u8],
+    nutrient: &[f64],
+    cfg: Growth,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, String> {
+    Ok(cell_growth(grid, initial, nutrient, cfg, cancel)?.cells)
 }
 
 pub mod particles;
