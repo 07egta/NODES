@@ -3,9 +3,7 @@
 //! The legacy Graph is retained as node/annotation/cluster metadata, with its
 //! top-level Node::inputs empty. Only the ordered Wire list owns live edges.
 //! No evaluation adapters, serialization changes or shadow NodeId edges.
-use super::{
-    MAX_WIRES, OutputPort, PRIMARY_PORT, PortProject, PortRef, Wire, declared_outputs,
-};
+use super::{MAX_WIRES, OutputPort, PRIMARY_PORT, PortProject, PortRef, Wire, declared_outputs};
 use crate::model::{DataType, Graph, Node, NodeId, NodeKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -14,6 +12,8 @@ use std::fmt;
 /// IDs and types cannot be replaced. Labels are static like NodeSpec labels.
 pub type ExtraOutputs = BTreeMap<NodeId, Vec<OutputPort>>;
 pub const MAX_EXTRA_OUTPUTS: usize = 65_536;
+/// Maximum number of live top-level wires, shared with the staged graph.
+pub const MAX_PORT_WIRES: usize = MAX_WIRES;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PortGraphError {
@@ -110,6 +110,9 @@ impl PortGraph {
     }
 
     pub fn from_parts(parts: PortGraphParts) -> Result<Self, PortGraphError> {
+        if parts.wires.len() > MAX_WIRES {
+            return Err(PortGraphError::WireLimit);
+        }
         if parts.metadata.nodes.iter().any(|n| !n.inputs.is_empty()) {
             return Err(PortGraphError::EmbeddedWires);
         }
@@ -152,6 +155,20 @@ impl PortGraph {
         Ok(ports)
     }
 
+    /// Declared type of one stable output, regardless of connection count.
+    pub fn output_type(&self, source: PortRef) -> Result<DataType, PortGraphError> {
+        self.outputs(source.node)?
+            .into_iter()
+            .find(|port| port.id == source.port)
+            .map(|port| port.kind)
+            .ok_or(PortGraphError::UnknownOutput(source))
+    }
+
+    /// Return existing downstream wires without exposing mutable graph state.
+    pub fn outgoing(&self, source: PortRef) -> impl Iterator<Item = &Wire> {
+        self.wires().iter().filter(move |wire| wire.from == source)
+    }
+
     /// Append declarations atomically. No hard-coded count per node or dense
     /// ID indexing. Even unconnected extra declarations are retained on export
     /// through into_parts, and prevent a lossy legacy downgrade.
@@ -191,7 +208,12 @@ impl PortGraph {
 
     /// Append one source. Exact duplicate endpoints on the same input are
     /// rejected; different outputs of the same node remain distinct.
-    pub fn connect(&mut self, from: PortRef, to: NodeId, input: &str) -> Result<(), PortGraphError> {
+    pub fn connect(
+        &mut self,
+        from: PortRef,
+        to: NodeId,
+        input: &str,
+    ) -> Result<(), PortGraphError> {
         let old = self.incoming(to, input)?;
         let mut next = old.clone();
         next.push(from);
@@ -243,10 +265,10 @@ impl PortGraph {
     ) -> Result<bool, PortGraphError> {
         let key = canonical_input(self.metadata(), to, input)?;
         let current = self.incoming(to, &key)?;
-        if current != expected {
+        if current.as_slice() != expected {
             return Err(PortGraphError::StaleInput);
         }
-        if current == next {
+        if current.as_slice() == next {
             return Ok(false);
         }
         let remaining = self.wires().len() - current.len();
@@ -255,10 +277,7 @@ impl PortGraph {
         }
         let mut candidate = self.parts.wires.clone();
         let matches = |wire: &Wire| wire.to == to && wire.input == key;
-        let index = candidate
-            .iter()
-            .position(matches)
-            .unwrap_or(candidate.len());
+        let index = candidate.iter().position(matches).unwrap_or(candidate.len());
         candidate.retain(|wire| !matches(wire));
         drop(candidate.splice(
             index..index,
@@ -293,8 +312,11 @@ impl PortGraph {
             .map(|(index, node)| (node.id, index))
             .collect();
         for wire in self.wires() {
+            let index = *indices
+                .get(&wire.to)
+                .ok_or(PortGraphError::UnknownNode(wire.to))?;
             if wire.from.port != PRIMARY_PORT
-                || graph.nodes[indices[&wire.to]]
+                || graph.nodes[index]
                     .inputs
                     .insert(wire.input.clone(), wire.from.node)
                     .is_some()
@@ -364,9 +386,11 @@ fn connection_order(
 
     let mut indegree: BTreeMap<_, usize> = nodes.keys().map(|&id| (id, 0)).collect();
     let mut children = BTreeMap::<NodeId, Vec<NodeId>>::new();
-    let mut edge = |from: NodeId, to: NodeId| {
+    let mut edge = |from: NodeId, to: NodeId| -> Result<(), PortGraphError> {
+        let degree = indegree.get_mut(&to).ok_or(PortGraphError::UnknownNode(to))?;
+        *degree += 1;
         children.entry(from).or_default().push(to);
-        *indegree.get_mut(&to).expect("validated node ID") += 1;
+        Ok(())
     };
     let mut seen = BTreeSet::new();
     let mut live_senders = BTreeSet::new();
@@ -413,7 +437,7 @@ fn connection_order(
         if target.kind == NodeKind::RemoteSend && wire.input == crate::remote_nodes::VALUE_KEY {
             live_senders.insert(wire.to);
         }
-        edge(wire.from.node, wire.to);
+        edge(wire.from.node, wire.to)?;
     }
 
     // A named receiver depends on every source of its unique sender's value.
@@ -440,7 +464,7 @@ fn connection_order(
         if let Some(sender) = senders.get(node.script.as_str()).copied().flatten()
             && (sender.baked.is_some() || live_senders.contains(&sender.id))
         {
-            edge(sender.id, node.id);
+            edge(sender.id, node.id)?;
         }
     }
 
@@ -453,7 +477,9 @@ fn connection_order(
         order.push(id);
         if let Some(next) = children.get(&id) {
             for child in next {
-                let degree = indegree.get_mut(child).expect("validated node ID");
+                let degree = indegree
+                    .get_mut(child)
+                    .ok_or(PortGraphError::UnknownNode(*child))?;
                 *degree -= 1;
                 if *degree == 0 {
                     ready.insert(*child);

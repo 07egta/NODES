@@ -27,7 +27,8 @@ merged. The staged evaluator and tagged document are unchanged.
   categories), not an assertion about runtime values.
 - `connect` appends; same source endpoint and same target input is an error.
   Different output endpoints from one node may feed the same input; the same
-  endpoint may feed different inputs or nodes. `incoming` returns authored order.
+  endpoint may feed different inputs or nodes. `incoming` returns authored order;
+  `outgoing` and `output_type` expose read-only downstream and declared types.
 - `replace_inputs` compares the entire previous sequence before atomic replace,
   reorder, or clear. `disconnect` removes one exact endpoint, with absence as
   a no-op. `reconnect` replaces one exact old endpoint in place; missing old
@@ -66,3 +67,10 @@ parallel editable legacy graph. No existing output kernels are added here.
 Focused: `cargo test --locked --test native_port_graph`.
 Local Rust binaries and direct Git network were unavailable during authoring;
 CI is required. Keep #1042 open until integration and verification are complete.
+
+## Parallel coordination
+
+#746 touches the same parent module on an older base; reconcile its actual
+remaining changes before integration rather than reverting the current main.
+#1118 (codec), #1115 (canvas), #1119 (standard outputs) and #1114 (clusters)
+are separate integration boundaries. No changes to their files are included.
