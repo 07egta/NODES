@@ -111,6 +111,51 @@ impl LayerBook {
         Ok(())
     }
 
+    fn is_under(&self, id: LayerId, ancestor: LayerId) -> bool {
+        let mut current = Some(id);
+        while let Some(id) = current {
+            if id == ancestor {
+                return true;
+            }
+            current = self.layers.get(&id).and_then(|layer| layer.parent);
+        }
+        false
+    }
+
+    fn move_to(
+        &mut self,
+        id: LayerId,
+        parent: Option<LayerId>,
+    ) -> Result<bool, &'static str> {
+        let layer = self.layers.get(&id).ok_or("レイヤーがありません。")?;
+        if id == DEFAULT_LAYER {
+            return Err("既定レイヤーは移動できません。");
+        }
+        if layer.parent == parent {
+            return Ok(false);
+        }
+        if let Some(parent) = parent
+            && (!self.layers.contains_key(&parent) || self.is_under(parent, id))
+        {
+            return Err("自分自身または子孫を親にできません。");
+        }
+        let old_depth = self.depth(id);
+        let new_depth = parent.map_or(0, |parent| self.depth(parent) + 1);
+        let subtree_depth = self
+            .layers
+            .keys()
+            .filter(|&&child| self.is_under(child, id))
+            .map(|&child| self.depth(child) - old_depth)
+            .max()
+            .unwrap_or(0);
+        if new_depth + subtree_depth > MAX_DEPTH {
+            return Err("移動先の階層が深すぎます。");
+        }
+        self.valid_name(&layer.name, parent, Some(id))?;
+        self.layers.get_mut(&id).expect("validated id").parent = parent;
+        Ok(true)
+    }
+
     fn layer_of(&self, node: NodeId) -> LayerId {
         self.membership.get(&node).copied().unwrap_or(DEFAULT_LAYER)
     }
@@ -232,6 +277,7 @@ pub(super) struct Layers {
     name: String,
     color: [u8; 3],
     message: String,
+    move_source: Option<LayerId>,
 }
 
 impl Default for Layers {
@@ -244,6 +290,7 @@ impl Default for Layers {
             name: String::new(),
             color: [112, 173, 202],
             message: String::new(),
+            move_source: None,
         }
     }
 }
@@ -355,16 +402,30 @@ impl Layers {
                                         self.color = layer.color;
                                     }
                                     ui.label(format!("{}/{}/{}", count[0], count[1], count[2]));
-                                    ui.label(if flags.visible { "表示" } else { "非表示" });
+                                    ui.label(if flags.visible {
+                                        "表示"
+                                    } else if layer.visible {
+                                        "非表示 (親)"
+                                    } else {
+                                        "非表示"
+                                    });
                                     if flags.locked {
-                                        ui.label("ロック");
+                                        ui.label(if layer.locked { "ロック" } else { "ロック (親)" });
                                     }
                                 });
                             });
                         }
                     });
                 ui.separator();
-                ui.label(format!("{} レイヤーを選択", self.chosen.len()));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("{} レイヤーを選択", self.chosen.len()));
+                    if ui.small_button("検索結果を選択").clicked() {
+                        self.chosen = rows.iter().map(|row| row.0).collect();
+                    }
+                    if ui.small_button("選択解除").clicked() {
+                        self.chosen.clear();
+                    }
+                });
                 ui.horizontal(|ui| {
                     for (label, visible, locked) in [
                         ("表示", Some(true), None),
@@ -413,6 +474,41 @@ impl Layers {
                             .into();
                     }
                 });
+                if let Some(source) = self.move_source {
+                    ui.label(format!(
+                        "移動元: {} · 移動先レイヤーを1つ選択",
+                        self.book.layers[&source].name
+                    ));
+                    ui.horizontal_wrapped(|ui| {
+                        let target = self.one_chosen();
+                        let to_parent = ui
+                            .add_enabled(target.is_some(), egui::Button::new("選択先の子へ"))
+                            .clicked();
+                        let to_root = ui.button("最上位へ").clicked();
+                        if to_parent || to_root {
+                            match self.book.move_to(source, if to_root { None } else { target }) {
+                                Ok(did_change) => {
+                                    changed |= did_change;
+                                    self.move_source = None;
+                                    self.chosen = BTreeSet::from([source]);
+                                    self.message.clear();
+                                }
+                                Err(error) => self.message = error.into(),
+                            }
+                        }
+                        if ui.button("移動を取消").clicked() {
+                            self.move_source = None;
+                        }
+                    });
+                } else if ui
+                    .add_enabled(
+                        self.one_chosen().is_some_and(|id| id != DEFAULT_LAYER),
+                        egui::Button::new("親を変更…"),
+                    )
+                    .clicked()
+                {
+                    self.move_source = self.one_chosen();
+                }
                 ui.horizontal(|ui| {
                     ui.color_edit_button_srgb(&mut self.color);
                     if ui
@@ -541,6 +637,26 @@ mod tests {
         assert_eq!(layers.book.membership.len(), 1);
         layers.graph_restored();
         assert!(layers.selectable(a));
+    }
+
+    #[test]
+    fn reparent_keeps_identity_and_rejects_cycles_and_sibling_conflicts() {
+        let mut book = LayerBook::default();
+        let a = book.add("A", None).unwrap();
+        let b = book.add("B", None).unwrap();
+        let child = book.add("child", Some(a)).unwrap();
+        let grandchild = book.add("grandchild", Some(child)).unwrap();
+        assert!(book.move_to(a, Some(grandchild)).is_err());
+        assert!(book.move_to(DEFAULT_LAYER, Some(b)).is_err());
+        let _duplicate = book.add("child", Some(b)).unwrap();
+        assert!(book.move_to(child, Some(b)).is_err());
+        assert_eq!(book.layers[&child].parent, Some(a));
+        assert!(book.move_to(child, None).unwrap());
+        assert_eq!(book.layers[&grandchild].parent, Some(child));
+        assert_eq!(book.depth(grandchild), 1);
+        book.set_flags(&BTreeSet::from([b]), Some(false), None);
+        assert!(book.move_to(grandchild, Some(b)).unwrap());
+        assert!(!book.flags(grandchild).visible);
     }
 
     #[test]
