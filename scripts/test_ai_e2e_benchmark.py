@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Synthetic-only harness tests; never evidence of real MCP, CLI or model success."""
+import json
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+import zipfile
+
+import ai_e2e_benchmark as bench
+
+
+FACES = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4),
+         (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)]
+
+
+def vertices(width):
+    return [(0, 0, 0), (width, 0, 0), (width, 10, 0), (0, 10, 0),
+            (0, 0, 12), (width, 0, 12), (width, 10, 12), (0, 10, 12)]
+
+
+def stl(path, width):
+    vs = vertices(width)
+    data = bytearray(80) + struct.pack("<I", len(FACES))
+    for face in FACES:
+        xyz = [coord for i in face for coord in vs[i]]
+        data.extend(struct.pack("<12fH", 0, 0, 0, *xyz, 0))
+    path.write_bytes(data)
+
+
+def model(path, width, transform=""):
+    vs = "".join(f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in vertices(width))
+    fs = "".join(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in FACES)
+    xml = (f'<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" unit="millimeter">'
+           f'<resources><object id="1" type="model"><mesh><vertices>{vs}</vertices>'
+           f'<triangles>{fs}</triangles></mesh></object></resources>'
+           f'<build><item objectid="1" {transform}/></build></model>')
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("3D/3dmodel.model", xml)
+
+
+def project(path, width, denominator):
+    bench.write_json(path, {"schema_version": 1, "graph": {"nodes": [
+        {"kind": "box", "id": 0, "params": {"width": width, "depth": 10, "height": 12},
+         "inputs": {}},
+        {"kind": "output", "id": 1, "params": {}, "inputs": {"geometry": 0}},
+        {"kind": "divide", "id": 2, "params": {"a": 8, "b": denominator}, "inputs": {}},
+    ]}})
+
+
+class BenchmarkTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)
+
+    def test_box_oracle_and_3mf_pair(self):
+        for phase, width, denominator in (("before", 20, 1), ("after", 30, 2)):
+            project(self.directory / f"{phase}.morph", width, denominator)
+            stl(self.directory / f"{phase}.stl", width)
+        model(self.directory / "after.3mf", 30)
+        report = bench.check_pair("block", self.directory, require_3mf=True)
+        self.assertAlmostEqual(report["initial"]["signed_volume_mm3"], 2400)
+        self.assertAlmostEqual(report["final"]["signed_volume_mm3"], 3600)
+        self.assertEqual(report["3mf"]["boundary_edges"], 0)
+        self.assertEqual(report["final"]["dimensions"], [30, 10, 12])
+        self.assertNotEqual(bench.triangle_signature(self.directory / "before.stl"),
+                            bench.triangle_signature(self.directory / "after.stl"))
+
+    def test_malformed_stl_and_nonfinite(self):
+        p = self.directory / "bad.stl"
+        stl(p, 30)
+        p.write_bytes(p.read_bytes()[:-1])
+        with self.assertRaises(ValueError):
+            bench.inspect_stl(p)
+        stl(p, float("nan"))
+        with self.assertRaises(ValueError):
+            bench.inspect_stl(p)
+
+    def test_wrong_dimensions_and_transformed_3mf(self):
+        p = self.directory / "box.stl"
+        stl(p, 21)
+        metrics, points = bench.inspect_stl(p)
+        with self.assertRaises(ValueError):
+            bench.check_shape("block", "initial", metrics, points)
+        p = self.directory / "bad.3mf"
+        model(p, 30, 'transform="1 0 0 0 1 0 0 0 1 0 0 0"')
+        with self.assertRaises(ValueError):
+            bench.inspect_3mf(p)
+
+    def test_fixed_graph_parameters_and_output(self):
+        for phase, width, denominator in (("before", 20, 1), ("after", 30, 2)):
+            project(self.directory / f"{phase}.morph", width, denominator)
+            stl(self.directory / f"{phase}.stl", width)
+        p = self.directory / "after.morph"
+        value = bench.read_json(p)
+        value["graph"]["nodes"][0]["params"]["depth"] = 11
+        p.write_text(json.dumps(value), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            bench.check_pair("block", self.directory)
+
+    def test_mock_jsonl_counts_and_unknown_usage(self):
+        p = self.directory / "mock.jsonl"
+        events = [
+            {"type": "tool_use", "part": {"callID": "1", "tool": "nodes_edit",
+                                         "state": {"status": "completed", "output": "日本"}}},
+            {"type": "tool_use", "part": {"callID": "2", "tool": "nodes_evaluate",
+                                         "state": {"status": "error", "output": "bad"}}},
+            {"type": "step_finish", "part": {"tokens": {"input": 10, "output": 4, "reasoning": 2,
+                                                        "cache": {"read": 3, "write": 0}}}},
+        ]
+        p.write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
+        metrics = bench.parse_opencode(p)
+        self.assertEqual(metrics["tool_calls"], 2)
+        self.assertEqual(metrics["tool_errors"], 1)
+        self.assertEqual(metrics["recorded_tool_output_utf8_bytes"], 9)
+        self.assertEqual(metrics["tokens_by_category"]["input"], 10)
+        p.write_text('{"type":"step_finish","part":{}}\n', encoding="utf-8")
+        metrics = bench.parse_opencode(p)
+        self.assertIsNone(metrics["tokens_by_category"])
+        self.assertIsNone(metrics["tool_calls"])
+
+    def test_duplicate_json_and_no_overwrite(self):
+        p = self.directory / "bad.json"
+        p.write_text('{"x":1,"x":2}', encoding="utf-8")
+        with self.assertRaises(ValueError):
+            bench.read_json(p)
+        with self.assertRaises(FileExistsError):
+            bench.write_json(p, {})
+        with self.assertRaises(FileExistsError):
+            bench.new_directory(self.directory)
+
+    def test_mock_review_needs_all_evidence_and_windows(self):
+        p = self.directory / "report.json"
+        a = self.directory / "audit.json"
+        o = self.directory / "reviewed.json"
+        record = {"mode": "real_opencode", "status": "needs_manual_review", "os": "Windows-test"}
+        bench.write_json(p, record)
+        audit = {"report_sha256": bench.digest(p), "reviewer": "synthetic test",
+                 "checks": {key: {"passed": True, "evidence": "synthetic-only"} for key in bench.REVIEW_CHECKS}}
+        missing = audit["checks"].pop("gui_selected_session_sync")
+        bench.write_json(a, audit)
+        with self.assertRaises(ValueError):
+            bench.review(p, a, o)
+        audit["checks"]["gui_selected_session_sync"] = missing
+        a.write_text(json.dumps(audit), encoding="utf-8")
+        self.assertEqual(bench.review(p, a, o), "reviewed_pass")
+        self.assertEqual(bench.read_json(p)["status"], "needs_manual_review")
+        record["os"] = "Linux-test"
+        p.write_text(json.dumps(record), encoding="utf-8")
+        audit["report_sha256"] = bench.digest(p)
+        a.write_text(json.dumps(audit), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            bench.review(p, a, self.directory / "linux-reviewed.json")
+
+    def test_summary_disjoint_modes_and_duplicate_run(self):
+        records = []
+        for i, mode in enumerate(("deterministic_cli", "real_opencode")):
+            p = self.directory / f"{i}.json"
+            bench.write_json(p, {"run_id": str(i), "mode": mode, "case": "block", "source_revision": "a"*40,
+                                 "os": "test", "client_sha256": "hash", "elapsed_s": 1,
+                                 "status": "pass" if i == 0 else "needs_manual_review"})
+            records.append(p)
+        summary = bench.summarize(records)
+        self.assertEqual(len(summary), 2)
+        self.assertEqual(summary[0]["verified_pass_rate"], 1)
+        self.assertIsNone(summary[1]["verified_pass_rate"])
+        self.assertEqual(summary[1]["operator_reviewed_passes_over_all_attempts"], 0)
+        with self.assertRaises(ValueError):
+            bench.summarize([records[0], records[0]])
+
+    def test_fixture_request_and_prompt(self):
+        for case in bench.CASES:
+            edits = bench.build_request(case)["edits"]
+            self.assertTrue(any(e.get("kind") == "divide" for e in edits))
+            self.assertIn("after.3mf", bench.prompt(case))
+            self.assertTrue(any(e.get("kind") == "output" for e in edits))
+
+
+if __name__ == "__main__":
+    unittest.main()
