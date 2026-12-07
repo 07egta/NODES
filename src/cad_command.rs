@@ -24,10 +24,45 @@ pub enum ArgType {
     BrepNode,
 }
 
+/// Canonical physical unit of numeric command arguments, independent of UI text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommandUnit {
+    Millimeter,
+}
+
+/// Native selection needed by a step. The evaluated value is checked again
+/// before preview; this describes the required selection, not a geometry cache.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SelectionRequirement {
+    SingleBrepNode,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Step {
     pub label: &'static str,
     pub arg_type: ArgType,
+}
+
+impl Step {
+    pub const fn unit(self) -> Option<CommandUnit> {
+        match self.arg_type {
+            ArgType::Point | ArgType::Length => Some(CommandUnit::Millimeter),
+            ArgType::BrepNode => None,
+        }
+    }
+
+    pub const fn selection_requirement(self) -> Option<SelectionRequirement> {
+        match self.arg_type {
+            ArgType::BrepNode => Some(SelectionRequirement::SingleBrepNode),
+            ArgType::Point | ArgType::Length => None,
+        }
+    }
+
+    /// Check the argument type, numeric range and referenced node kind/state.
+    /// A successful check does not replace the runner's cross-step or preview checks.
+    pub fn validate_arg(self, arg: Arg, graph: &Graph) -> Result<(), String> {
+        arg.validate(self.arg_type, graph)
+    }
 }
 
 impl CommandKind {
@@ -62,8 +97,47 @@ impl CommandKind {
         let name = name.trim();
         Self::ALL.into_iter().find(|kind| {
             kind.id().eq_ignore_ascii_case(name)
-                || kind.aliases().iter().any(|alias| alias.eq_ignore_ascii_case(name))
+                || kind
+                    .aliases()
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(name))
         })
+    }
+
+    /// Search is advisory: exact resolution remains the only text execution path.
+    /// Exact, prefix and substring matches are ranked in that order; ties keep
+    /// the registry order. All aliases are drawn from the same typed registry.
+    pub fn search(query: &str) -> Vec<Self> {
+        let query = query.trim().to_ascii_lowercase();
+        if query.is_empty() {
+            return Self::ALL.to_vec();
+        }
+        let mut matches: Vec<_> = Self::ALL
+            .into_iter()
+            .filter_map(|kind| {
+                let rank = kind
+                    .aliases()
+                    .iter()
+                    .copied()
+                    .chain([kind.id(), kind.label()])
+                    .filter_map(|name| {
+                        let name = name.to_ascii_lowercase();
+                        if name == query {
+                            Some(0)
+                        } else if name.starts_with(&query) {
+                            Some(1)
+                        } else if name.contains(&query) {
+                            Some(2)
+                        } else {
+                            None
+                        }
+                    })
+                    .min()?;
+                Some((rank, kind))
+            })
+            .collect();
+        matches.sort_by_key(|(rank, _)| *rank);
+        matches.into_iter().map(|(_, kind)| kind).collect()
     }
 
     pub fn steps(self) -> &'static [Step] {
@@ -104,7 +178,21 @@ impl Arg {
             return Err("入力が長すぎます。".into());
         }
         fn number(text: &str) -> Result<f64, String> {
-            let value: f64 = text.trim().parse().map_err(|_| "数値を入力してください。")?;
+            // Text input is converted to canonical millimetres; typed JSON
+            // arguments retain their existing numeric millimetre contract.
+            let text = text.trim().to_ascii_lowercase();
+            let (numeric, scale) = [
+                ("mm", 1.),
+                ("cm", 10.),
+                ("in", 25.4),
+                ("ft", 304.8),
+                ("m", 1000.),
+            ]
+            .into_iter()
+            .find_map(|(suffix, scale)| text.strip_suffix(suffix).map(|n| (n.trim(), scale)))
+            .unwrap_or((text.as_str(), 1.));
+            let value: f64 = numeric.parse().map_err(|_| "数値と単位を確認してください。")?;
+            let value = value * scale;
             if !value.is_finite() {
                 return Err("有限の数値を入力してください。".into());
             }
@@ -130,7 +218,9 @@ impl Arg {
     fn validate(self, expected: ArgType, base: &Graph) -> Result<(), String> {
         match (expected, self) {
             (ArgType::Point, Self::Point(point))
-                if point.iter().all(|v| v.is_finite() && v.abs() <= COORD_LIMIT) =>
+                if point
+                    .iter()
+                    .all(|v| v.is_finite() && v.abs() <= COORD_LIMIT) =>
             {
                 Ok(())
             }
@@ -222,7 +312,9 @@ impl CommandRunner {
     /// Fast invalidation check for interactive hosts; request/confirm still
     /// compare the entire graph snapshot before running or changing anything.
     pub fn is_revision_current(&self, revision: u64) -> bool {
-        self.active.as_ref().is_none_or(|session| session.revision == revision)
+        self.active
+            .as_ref()
+            .is_none_or(|session| session.revision == revision)
     }
 
     pub fn check_document(&self, graph: &Graph, revision: u64) -> Result<(), String> {
@@ -263,13 +355,16 @@ impl CommandRunner {
     }
 
     pub fn submit(&mut self, arg: Arg) -> Result<(), String> {
-        let session = self.active.as_mut().ok_or("コマンドが開始されていません。")?;
+        let session = self
+            .active
+            .as_mut()
+            .ok_or("コマンドが開始されていません。")?;
         let step = session
             .kind
             .steps()
             .get(session.args.len())
             .ok_or("すべての引数が指定されています。")?;
-        arg.validate(step.arg_type, &session.base)?;
+        step.validate_arg(arg, &session.base)?;
         if let (CommandKind::Line, [Arg::Point(a)], Arg::Point(b)) =
             (session.kind, session.args.as_slice(), arg)
             && a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f64>() < 1e-12
@@ -306,7 +401,10 @@ impl CommandRunner {
         revision: u64,
         evaluation: Option<&Evaluation>,
     ) -> Result<PreviewRequest, String> {
-        let session = self.active.as_mut().ok_or("コマンドが開始されていません。")?;
+        let session = self
+            .active
+            .as_mut()
+            .ok_or("コマンドが開始されていません。")?;
         session.check(graph, revision)?;
         if session.pending.is_some() || session.args.len() != session.kind.steps().len() {
             return Err("プレビューを開始できない状態です。".into());
@@ -324,7 +422,12 @@ impl CommandRunner {
             if tree.branches.len() != 1 || tree.item_count() != 1 {
                 return Err("単一の B-rep だけを選択してください。".into());
             }
-            let value = tree.branches.values().flatten().next().ok_or("出力が空です。")?;
+            let value = tree
+                .branches
+                .values()
+                .flatten()
+                .next()
+                .ok_or("出力が空です。")?;
             if !matches!(value, Value::Brep(_)) || tree.weight() > MAX_PREVIEW_WEIGHT {
                 return Err("B-rep の型またはプレビュー上限を確認してください。".into());
             }
@@ -332,7 +435,10 @@ impl CommandRunner {
         } else {
             None
         };
-        self.serial = self.serial.checked_add(1).ok_or("プレビュー ID の上限です。")?;
+        self.serial = self
+            .serial
+            .checked_add(1)
+            .ok_or("プレビュー ID の上限です。")?;
         session.pending = Some(self.serial);
         session.ready = None;
         Ok(PreviewRequest {
@@ -371,7 +477,10 @@ impl CommandRunner {
 
     /// A single atomic replacement. The caller's normal edit tracker owns Undo/Redo.
     pub fn confirm(&mut self, graph: &mut Graph, revision: u64) -> Result<NodeId, String> {
-        let session = self.active.as_ref().ok_or("コマンドが開始されていません。")?;
+        let session = self
+            .active
+            .as_ref()
+            .ok_or("コマンドが開始されていません。")?;
         session.check(graph, revision)?;
         if session.ready.is_none() {
             return Err("有効なプレビューを確定してください。".into());
@@ -485,7 +594,10 @@ impl PreviewRequest {
             if evaluation.cancelled {
                 return Err("取消されました。".into());
             }
-            evaluation.outputs.remove(&id).ok_or("出力がありません。")??
+            evaluation
+                .outputs
+                .remove(&id)
+                .ok_or("出力がありません。")??
         };
         if stop() || tree.item_count() == 0 || tree.weight() > MAX_PREVIEW_WEIGHT {
             return Err("取消、空の出力、またはプレビュー上限です。".into());
@@ -510,7 +622,10 @@ fn add(
     let id = graph.add(kind, position)?;
     let node = graph.node_mut(id).ok_or("新規ノードがありません。")?;
     for &(key, value) in params {
-        let slot = node.params.get_mut(key).ok_or("コマンド引数が未登録です。")?;
+        let slot = node
+            .params
+            .get_mut(key)
+            .ok_or("コマンド引数が未登録です。")?;
         *slot = value;
     }
     node.preview = visible;
@@ -532,13 +647,27 @@ fn append(
     match (kind, args) {
         (CommandKind::Line, [Arg::Point(a), Arg::Point(b)]) => {
             let a = add(graph, NodeKind::Point, at, &xyz(*a), false)?;
-            let b = add(graph, NodeKind::Point, [at[0], at[1] + 180.], &xyz(*b), false)?;
+            let b = add(
+                graph,
+                NodeKind::Point,
+                [at[0], at[1] + 180.],
+                &xyz(*b),
+                false,
+            )?;
             let line = add(graph, NodeKind::CurveLine, right, &[], true)?;
             graph.connect(a, line, "a")?;
             graph.connect(b, line, "b")?;
             Ok(line)
         }
-        (CommandKind::Box, [Arg::Point(center), Arg::Length(w), Arg::Length(d), Arg::Length(h)]) => {
+        (
+            CommandKind::Box,
+            [
+                Arg::Point(center),
+                Arg::Length(w),
+                Arg::Length(d),
+                Arg::Length(h),
+            ],
+        ) => {
             let moved = center.iter().any(|v| *v != 0.);
             let b = add(
                 graph,
@@ -575,7 +704,87 @@ mod tests {
     }
 
     fn prepare(runner: &mut CommandRunner, graph: &Graph) -> Prepared {
-        runner.request_preview(graph, 1, None).unwrap().run(&|| false).unwrap()
+        runner
+            .request_preview(graph, 1, None)
+            .unwrap()
+            .run(&|| false)
+            .unwrap()
+    }
+
+    #[test]
+    fn registry_units_and_selection_validation_are_shared() {
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let brep = graph.add(NodeKind::ExactBox, [0., 0.]).unwrap();
+        for kind in CommandKind::ALL {
+            for step in kind.steps() {
+                if step.arg_type == ArgType::BrepNode {
+                    assert_eq!(step.unit(), None);
+                    assert_eq!(
+                        step.selection_requirement(),
+                        Some(SelectionRequirement::SingleBrepNode)
+                    );
+                    assert!(step.validate_arg(Arg::BrepNode(point), &graph).is_err());
+                    assert!(step.validate_arg(Arg::BrepNode(brep), &graph).is_ok());
+                    assert!(step.validate_arg(Arg::Point([0.; 3]), &graph).is_err());
+                } else {
+                    assert_eq!(step.unit(), Some(CommandUnit::Millimeter));
+                    assert_eq!(step.selection_requirement(), None);
+                }
+            }
+        }
+
+        let step = CommandKind::MoveBrep.steps()[0];
+        graph.node_mut(brep).unwrap().off = true;
+        assert!(step.validate_arg(Arg::BrepNode(brep), &graph).is_err());
+        let mut runner = CommandRunner::default();
+        runner
+            .start(CommandKind::MoveBrep, &graph, 0, [0.; 2])
+            .unwrap();
+        assert!(runner.submit(Arg::BrepNode(brep)).is_err());
+        assert!(runner.args().is_empty());
+    }
+
+    #[test]
+    fn command_search_is_ranked_and_never_executes_partial_names() {
+        assert_eq!(CommandKind::search(""), CommandKind::ALL.to_vec());
+        assert_eq!(CommandKind::search(" LIN "), vec![CommandKind::Line]);
+        assert_eq!(CommandKind::search("ちょく"), vec![CommandKind::Line, CommandKind::Box]);
+        assert_eq!(CommandKind::search("cad.move"), vec![CommandKind::MoveBrep]);
+        assert!(CommandKind::search("not-a-command").is_empty());
+        assert_eq!(CommandKind::from_name("lin"), None);
+        assert_eq!(CommandKind::from_name("ちょく"), None);
+    }
+
+    #[test]
+    fn text_units_convert_to_canonical_mm_without_relaxing_validation() {
+        for (text, mm) in [
+            ("10", 10.),
+            ("10mm", 10.),
+            ("1 CM", 10.),
+            ("0.01m", 10.),
+            ("1in", 25.4),
+            ("1ft", 304.8),
+        ] {
+            assert_eq!(Arg::parse_numeric(ArgType::Length, text), Ok(Arg::Length(mm)));
+        }
+        assert_eq!(
+            Arg::parse_numeric(ArgType::Point, "1 cm, 0.02m, 30mm"),
+            Ok(Arg::Point([10., 20., 30.]))
+        );
+        assert_eq!(
+            Arg::parse_numeric(ArgType::Point, "1cm 2cm 3cm"),
+            Ok(Arg::Point([10., 20., 30.]))
+        );
+        for text in ["1km", "1m2", "1cm mm", "mm", "NaNmm", "1e308m"] {
+            assert!(Arg::parse_numeric(ArgType::Length, text).is_err());
+        }
+        let graph = Graph::default();
+        let mut runner = CommandRunner::default();
+        runner.start(CommandKind::Line, &graph, 0, [0.; 2]).unwrap();
+        let out_of_range = Arg::parse_numeric(ArgType::Point, "101m, 0, 0").unwrap();
+        assert!(runner.submit(out_of_range).is_err());
+        assert!(runner.args().is_empty());
     }
 
     #[test]
@@ -589,7 +798,8 @@ mod tests {
         assert!(r.args().is_empty());
         assert!(Arg::parse_numeric(ArgType::Point, "1,,2,3").is_err());
         assert!(Arg::parse_numeric(ArgType::Length, "inf").is_err());
-        r.submit(Arg::parse_numeric(ArgType::Point, "1, 2, 3").unwrap()).unwrap();
+        r.submit(Arg::parse_numeric(ArgType::Point, "1, 2, 3").unwrap())
+            .unwrap();
         assert!(r.submit(Arg::Point([1., 2., 3.])).is_err());
         assert_eq!(r.args().len(), 1);
         assert_eq!(r.back(), Some(Arg::Point([1., 2., 3.])));
@@ -717,10 +927,24 @@ mod tests {
         let id = r.confirm(&mut g, 2).unwrap();
         assert_eq!(&g.nodes[..before.nodes.len()], before.nodes.as_slice());
         let e = Evaluator::default().evaluate(&g, &|| false);
-        let value = e.outputs[&id].as_ref().unwrap().branches.values().flatten().next().unwrap();
-        let Value::Brep(brep) = value else { panic!("expected B-rep") };
+        let value = e.outputs[&id]
+            .as_ref()
+            .unwrap()
+            .branches
+            .values()
+            .flatten()
+            .next()
+            .unwrap();
+        let Value::Brep(brep) = value else {
+            panic!("expected B-rep")
+        };
         assert!((brep.volume().unwrap() - 24.).abs() < 1e-6);
-        let min_x = brep.preview().vertices.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+        let min_x = brep
+            .preview()
+            .vertices
+            .iter()
+            .map(|p| p[0])
+            .fold(f64::INFINITY, f64::min);
         assert!((min_x - 11.).abs() < 1e-6);
     }
 
@@ -745,14 +969,24 @@ mod tests {
         line(&mut runner, &graph);
         let prepared = prepare(&mut runner, &graph);
         assert!(runner.accept_preview(prepared));
-        graph.node_mut(point).unwrap().params.insert("x".into(), -0.);
+        graph
+            .node_mut(point)
+            .unwrap()
+            .params
+            .insert("x".into(), -0.);
         assert!(runner.confirm(&mut graph, 1).is_err());
-        assert_eq!(graph.node(point).unwrap().params["x"].to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(
+            graph.node(point).unwrap().params["x"].to_bits(),
+            (-0.0_f64).to_bits()
+        );
     }
 
     #[test]
     fn full_id_space_failure_is_atomic() {
-        let mut g = Graph { next_id: NodeId::MAX, ..Graph::default() };
+        let mut g = Graph {
+            next_id: NodeId::MAX,
+            ..Graph::default()
+        };
         let before = g.clone();
         let mut r = CommandRunner::default();
         line(&mut r, &g);

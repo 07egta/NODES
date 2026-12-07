@@ -2076,7 +2076,7 @@ impl NodesApp {
                         });
                         ui.menu_button("編集", |ui| {
                             if ui.button("直接モデリング…").clicked() {
-                                self.cad_commands.open();
+                                self.execute_command(CommandAction::DirectCad, ctx);
                                 ui.close();
                             }
                             ui.separator();
@@ -2310,6 +2310,15 @@ impl NodesApp {
                         .clicked()
                         {
                             self.stl_export.open_dialog();
+                        }
+                        // Compact windows keep the same launcher in Edit / command search.
+                        if full.width() >= 1500.
+                            && ui
+                                .button("CAD")
+                                .on_hover_text("直接モデリング：CAD コマンド入力")
+                                .clicked()
+                        {
+                            self.execute_command(CommandAction::DirectCad, ctx);
                         }
                         let name_width = (full.width() * 0.5 - ui.cursor().left() + full.left()
                             - 150.)
