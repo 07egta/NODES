@@ -35,8 +35,11 @@ pub fn ports(kind: K) -> Vec<OutputPort> {
             (7, "Z-Axis", Point),
         ],
         K::CurveStart | K::CurveEnd => &[(4, "Start", Point), (5, "End", Point)],
-        // GH's incoming/outgoing angle is not exposed by this kernel.
-        K::CurveEvaluate => &[(4, "Point", Point), (5, "Tangent", Point)],
+        K::CurveEvaluate => &[
+            (4, "Point", Point),
+            (5, "Tangent", Point),
+            (6, "Angle", Number),
+        ],
         K::CurveEvaluateLength => &[
             (4, "Point", Point),
             (5, "Tangent", Point),
@@ -116,6 +119,43 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> Result<f64, String> {
     Ok(value)
 }
 
+/// Point, oriented tangent and unsigned kink angle from existing derivative jets.
+/// Open endpoints have one inward side; a closed seam compares both ends.
+fn curve_evaluation(
+    geometry: &crate::curve_geometry::CurveGeometry,
+    parameter: f64,
+) -> Result<Vec<Vec<Value>>, String> {
+    use crate::curve_geometry::{KnotSide, cross, dot, norm, unit};
+    let current = geometry.derivative_jet(parameter, 1, KnotSide::Right)?;
+    let [point, derivative] = current.as_slice() else {
+        return Err("曲線の微分結果が不足しています。".into());
+    };
+    let tangent = unit(*derivative)?;
+    let endpoint = parameter == 0. || parameter == 1.;
+    let angle = if endpoint && !geometry.closed()? {
+        0.
+    } else {
+        let (other_t, side) = if parameter == 1. {
+            (0., KnotSide::Right)
+        } else if parameter == 0. {
+            (1., KnotSide::Left)
+        } else {
+            (parameter, KnotSide::Left)
+        };
+        let other = geometry.derivative_jet(other_t, 1, side)?;
+        let [_, derivative] = other.as_slice() else {
+            return Err("曲線の微分結果が不足しています。".into());
+        };
+        let other = unit(*derivative)?;
+        norm(cross(tangent, other)).atan2(dot(tangent, other))
+    };
+    Ok(single([
+        Value::Point(*point),
+        Value::Point(tangent),
+        Value::Number(angle),
+    ]))
+}
+
 fn item_values(
     kind: K,
     args: &[&Value],
@@ -144,22 +184,17 @@ fn item_values(
                     Value::Point(geometry.point(1.)?),
                 ]));
             }
-            let parameter = if kind == K::CurveEvaluateLength {
-                let table = geometry.length_table(stop)?;
-                table.parameter(&geometry, args[1].number()?, stop)?
-            } else {
-                args[1].number()?
-            };
-            // Preserve the kernel's right-hand tangent convention; share geometry
-            // and (for Evaluate Length) the one arc-length inversion.
-            let mut values = vec![
+            if kind == K::CurveEvaluate {
+                return curve_evaluation(&geometry, args[1].number()?);
+            }
+            // Preserve the legacy arc-length inversion and tangent convention.
+            let table = geometry.length_table(stop)?;
+            let parameter = table.parameter(&geometry, args[1].number()?, stop)?;
+            Ok(single([
                 Value::Point(geometry.point(parameter)?),
                 Value::Point(geometry.tangent(parameter)?),
-            ];
-            if kind == K::CurveEvaluateLength {
-                values.push(Value::Number(parameter));
-            }
-            Ok(single(values))
+                Value::Number(parameter),
+            ]))
         }
         K::CurveClosestPoint | K::CurveClosestParameter => {
             let (Value::Curve(curve), Value::Point(query)) = (args[0], args[1]) else {
@@ -213,10 +248,8 @@ fn item_values(
             let Value::Surface(surface) = args[0] else {
                 return Err("曲面を接続してください。".into());
             };
-            let curvature =
-                surface
-                    .geometry()
-                    .curvature(args[1].number()?, args[2].number()?, stop)?;
+            let (u, v) = (args[1].number()?, args[2].number()?);
+            let curvature = surface.geometry().curvature(u, v, stop)?;
             Ok(single([
                 Value::Number(curvature.gaussian),
                 Value::Number(curvature.mean),

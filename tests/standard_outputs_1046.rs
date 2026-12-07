@@ -600,3 +600,108 @@ fn deconstruct_mesh_partial_preserves_vertex_normal_order() {
         .is_err()
     );
 }
+
+#[test]
+fn evaluate_curve_reports_one_sided_kink_angles() {
+    let curve = Tree::single(Value::Curve(Arc::new(Curve {
+        points: vec![[0., 0., 0.], [2., 0., 0.], [2., 2., 0.]],
+        closed: false,
+        geometry: None,
+    })));
+    let parameters = tree(&[(vec![0], numbers(&[0., 0.25, 0.5, 0.75, 1.]))]);
+    let out = solve(
+        K::CurveEvaluate,
+        &[curve, parameters],
+        MatchMode::Longest,
+        None,
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(out.len(), 3);
+    assert_eq!((out[2].0.id, out[2].0.label), (6, "Angle"));
+    assert_eq!(out[2].0.kind, DataType::Number);
+    let path = vec![0];
+    let expected_points = [
+        [0., 0., 0.],
+        [1., 0., 0.],
+        [2., 0., 0.],
+        [2., 1., 0.],
+        [2., 2., 0.],
+    ];
+    let expected_tangents = [
+        [1., 0., 0.],
+        [1., 0., 0.],
+        [0., 1., 0.],
+        [0., 1., 0.],
+        [0., 1., 0.],
+    ];
+    for (value, p) in out[0].1.branches[&path].iter().zip(expected_points) {
+        assert_eq!(*value, Value::Point(p));
+    }
+    for (value, t) in out[1].1.branches[&path].iter().zip(expected_tangents) {
+        assert_eq!(*value, Value::Point(t));
+    }
+    let expected_angles = [0., 0., std::f64::consts::FRAC_PI_2, 0., 0.];
+    for (value, angle) in out[2].1.branches[&path].iter().zip(expected_angles) {
+        assert!((value.number().unwrap() - angle).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn evaluate_curve_closed_seam_and_branch_matching() {
+    let square = Tree::single(Value::Curve(Arc::new(Curve {
+        points: vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
+        closed: true,
+        geometry: None,
+    })));
+    for t in [0., 1.] {
+        let out = solve(
+            K::CurveEvaluate,
+            &[square.clone(), n(t)],
+            MatchMode::Longest,
+            None,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(out[0].1, point([0., 0., 0.]));
+        let angle = out[2].1.branches[&vec![0]][0].number().unwrap();
+        assert!((angle - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+    }
+    let line = |length| {
+        Value::Curve(Arc::new(Curve {
+            points: vec![[0., 0., 0.], [length, 0., 0.]],
+            closed: false,
+            geometry: None,
+        }))
+    };
+    let curves = tree(&[(vec![2, 7], vec![line(2.), line(4.)]), (vec![9], vec![])]);
+    let parameters = tree(&[(vec![0], numbers(&[0., 0.5, 1.]))]);
+    for (mode, expected) in [
+        (MatchMode::Shortest, vec![0., 2.]),
+        (MatchMode::Longest, vec![0., 2., 4.]),
+        (MatchMode::Cross, vec![0., 1., 2., 0., 2., 4.]),
+    ] {
+        let out = solve(
+            K::CurveEvaluate,
+            &[curves.clone(), parameters.clone()],
+            mode,
+            None,
+            &|| false,
+        )
+        .unwrap();
+        let path = vec![2, 7];
+        for (_, output) in &out {
+            assert_eq!(output.branches[&path].len(), expected.len());
+            assert!(output.branches[&vec![9]].is_empty());
+        }
+        for (value, x) in out[0].1.branches[&path].iter().zip(expected) {
+            assert_eq!(*value, Value::Point([x, 0., 0.]));
+        }
+        for value in &out[1].1.branches[&path] {
+            assert_eq!(*value, Value::Point([1., 0., 0.]));
+        }
+        for value in &out[2].1.branches[&path] {
+            assert_eq!(value.number().unwrap(), 0.);
+        }
+    }
+}
