@@ -1,6 +1,6 @@
 //! Native item adapters for the simulation references. Inputs are numeric
 //! parameters so the existing matching, serialization and preflight apply.
-use super::point;
+use super::{curve, point};
 use crate::engine::{cancelled, num};
 use crate::model::{DataType as D, NodeKind as K, NodeSpec, Value, i, n};
 use crate::physics::simulation::{self as sim, Boundary, Grid, particles as p};
@@ -53,6 +53,32 @@ pub(super) fn spec(kind: K) -> Option<&'static NodeSpec> {
              n("deposit", "堆積量", 1., 0., 10., 0.1), n("threshold", "濃度閾値", 0.2, 0., 100., 0.01),
              BOUNDARY, SEED]
         ),
+        K::SimPhysarumField => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "Physarum 軌跡濃度（近似）", category: "生成デザイン",
+                description: "粘菌風軌跡の最終濃度をx→y順の数値列で出力。点ノードと同じ設定。点間隔・閾値は濃度列に影響しません。",
+                keywords: "physarum trail concentration 粘菌 濃度",
+                inputs: &[
+                    i("side", "格子の一辺", 48., 4., 128.), SPACING,
+                    i("agents", "エージェント", 300., 1., 4096.), i("steps", "反復", 100., 0., 1000.),
+                    n("diffusion", "拡散率", 0.15, 0., 0.25, 0.01), n("evaporation", "蒸発率", 0.05, 0., 1., 0.01),
+                    n("deposit", "堆積量", 1., 0., 10., 0.1), n("threshold", "濃度閾値（未使用）", 0.2, 0., 100., 0.01),
+                    BOUNDARY, SEED,
+                ],
+                output: D::Number,
+            };
+            &SPEC
+        }
+        K::SimMyceliumNetwork => spec!(
+            "生成デザイン", "菌糸風分岐ネットワーク",
+            "格子成長の親子履歴を線分にします。中央1セルから成長する造形近似。菌糸の生理モデルではありません。周期境界は非対応。",
+            "mycelium branching growth hyphae 菌糸 分岐 成長", Curve,
+            [i("side", "格子の一辺", 48., 3., 128.), SPACING,
+             i("steps", "反復", 80., 0., 1000.), n("probability", "分裂確率", 0.7, 0., 1., 0.01),
+             i("population", "細胞数上限", 1000., 1., 16_384.),
+             n("gradient", "栄養勾配", 0.5, 0., 1., 0.01),
+             i("boundary", "境界 (1反射/2固定0)", 2., 1., 2.), SEED]
+        ),
         K::SimCellDivision => spec!(
             "生成デザイン", "細胞分裂・栄養勾配",
             "中央の1セルから同期分裂し、X方向の固定栄養勾配と空きセル競合を適用。生物学的予測ではありません。",
@@ -89,7 +115,7 @@ pub(super) fn spec(kind: K) -> Option<&'static NodeSpec> {
              n("alignment", "整列", 1., 0., 100., 0.1), n("cohesion", "凝集", 0.1, 0., 100., 0.1),
              n("separation", "分離", 2., 0., 100., 0.1), SEED]
         ),
-        K::SimSphParticles | K::SimSphDensity | K::SimSphPressure => {
+        K::SimSphParticles | K::SimSphDensity | K::SimSphPressure | K::SimSphVelocity => {
             const INPUTS: &[crate::model::InputSpec] = &[
                 i("side_count", "初期正方格子の一辺", 8., 1., 16.),
                 n("side", "箱の一辺", 20., 0.1, 1000., 0.1),
@@ -118,7 +144,13 @@ pub(super) fn spec(kind: K) -> Option<&'static NodeSpec> {
                 description: "同じ設定のSPH粒子と対応する最終圧力列。人工音速の状態方程式を使用。",
                 keywords: "sph fluid pressure 流体 圧力", inputs: INPUTS, output: D::Number,
             };
+            static VELOCITY: NodeSpec = NodeSpec {
+                label: "2D SPH 速度（近似）", category: "物理",
+                description: "同じ設定のSPH粒子と対応する最終速度列。既存点型をベクトルとして使用。",
+                keywords: "sph fluid velocity 流体 速度 ベクトル", inputs: INPUTS, output: D::Point,
+            };
             match kind {
+                K::SimSphVelocity => &VELOCITY,
                 K::SimSphParticles => &POSITION,
                 K::SimSphDensity => &DENSITY,
                 _ => &PRESSURE,
@@ -144,11 +176,15 @@ pub(super) fn estimate(kind: K, a: &[&Value]) -> Result<(usize, usize), String> 
     let count = match kind {
         K::SimGrayScottField => int(a, 0)?.pow(2) * int(a, 1)?,
         K::SimLife3d => int(a, 0)?.pow(3),
-        K::SimPhysarumPoints | K::SimCellDivision => int(a, 0)?.pow(2),
+        K::SimPhysarumPoints | K::SimPhysarumField | K::SimCellDivision => int(a, 0)?.pow(2),
+        K::SimMyceliumNetwork => {
+            let count = int(a, 4)?.min(int(a, 0)?.pow(2)).saturating_sub(1);
+            return Ok((2 * count, count));
+        }
         K::SimBallistic => int(a, 4)? + 1,
         K::SimMagneticTrajectory => int(a, 5)? + 1,
         K::SimFlock => int(a, 0)?,
-        K::SimSphParticles | K::SimSphDensity | K::SimSphPressure => int(a, 0)?.pow(2),
+        K::SimSphParticles | K::SimSphDensity | K::SimSphPressure | K::SimSphVelocity => int(a, 0)?.pow(2),
         _ => return Err("未対応のシミュレーションです。".into()),
     };
     Ok((count, count))
@@ -206,27 +242,41 @@ pub(super) fn run(kind: K, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Ve
             let cells = sim::automaton(grid, &initial, u(4)? as u32, u(5)? as u32, boundary(a, 6)?, u(3)?, cancel)?;
             points(grid, cells.into_iter().map(|v| v != 0), f(1)?, cancel)
         }
-        K::SimPhysarumPoints => {
+        K::SimPhysarumPoints | K::SimPhysarumField => {
             let grid = Grid::new([u(0)?, u(0)?, 1])?;
             let trail = sim::physarum(grid, &vec![0.; grid.len()], sim::Physarum {
                 agents: u(2)?, steps: u(3)?, seed: u(9)? as u64,
                 diffusion: f(4)?, evaporation: f(5)?, deposit: f(6)?, boundary: boundary(a, 8)?,
             }, cancel)?;
+            if kind == K::SimPhysarumField {
+                return Ok(trail.into_iter().map(Value::Number).collect());
+            }
             let threshold = f(7)?;
             points(grid, trail.into_iter().map(|v| v >= threshold), f(1)?, cancel)
         }
-        K::SimCellDivision => {
+        K::SimCellDivision | K::SimMyceliumNetwork => {
             let side = u(0)?;
             let grid = Grid::new([side, side, 1])?;
             let mut initial = vec![0; grid.len()];
             initial[(side / 2) * side + side / 2] = 1;
             let gradient = f(5)?;
             let nutrient: Vec<_> = (0..grid.len()).map(|j| 1. - gradient + gradient * (j % side) as f64 / (side - 1) as f64).collect();
-            let cells = sim::cell_division(grid, &initial, &nutrient, sim::Growth {
+            let growth = sim::cell_growth(grid, &initial, &nutrient, sim::Growth {
                 steps: u(2)?, seed: u(7)? as u64, probability: f(3)?,
                 max_population: u(4)?.min(grid.len()), boundary: boundary(a, 6)?,
             }, cancel)?;
-            points(grid, cells.into_iter().map(|v| v != 0), f(1)?, cancel)
+            let spacing = f(1)?;
+            if kind == K::SimMyceliumNetwork {
+                let mut out = Vec::with_capacity(growth.births.len());
+                for birth in growth.births {
+                    cancelled(cancel)?;
+                    let a = grid.coordinates(birth.parent).map(|v| v as f64 * spacing);
+                    let b = grid.coordinates(birth.child).map(|v| v as f64 * spacing);
+                    out.push(curve(vec![a, b], false)?);
+                }
+                return Ok(out);
+            }
+            points(grid, growth.cells.into_iter().map(|v| v != 0), spacing, cancel)
         }
         K::SimBallistic | K::SimMagneticTrajectory => {
             let initial = p::Particle { position: [0.; 3], velocity: [f(0)?, 0., f(1)?] };
@@ -257,7 +307,7 @@ pub(super) fn run(kind: K, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Ve
             }, cancel)?;
             particles.into_iter().map(|p| point(p.position)).collect()
         }
-        K::SimSphParticles | K::SimSphDensity | K::SimSphPressure => {
+        K::SimSphParticles | K::SimSphDensity | K::SimSphPressure | K::SimSphVelocity => {
             let count = u(0)?;
             let side = f(1)?;
             let mut initial = Vec::with_capacity(count * count);
@@ -278,6 +328,7 @@ pub(super) fn run(kind: K, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Ve
             }, cancel)?;
             match kind {
                 K::SimSphParticles => result.particles.into_iter().map(|p| point(p.position)).collect(),
+                K::SimSphVelocity => result.particles.into_iter().map(|p| point(p.velocity)).collect(),
                 K::SimSphDensity => Ok(result.density.into_iter().map(Value::Number).collect()),
                 _ => Ok(result.pressure.into_iter().map(Value::Number).collect()),
             }
