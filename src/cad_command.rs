@@ -24,10 +24,45 @@ pub enum ArgType {
     BrepNode,
 }
 
+/// Canonical physical unit of numeric command arguments, independent of UI text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommandUnit {
+    Millimeter,
+}
+
+/// Native selection needed by a step. The evaluated value is checked again
+/// before preview; this describes the required selection, not a geometry cache.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SelectionRequirement {
+    SingleBrepNode,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Step {
     pub label: &'static str,
     pub arg_type: ArgType,
+}
+
+impl Step {
+    pub const fn unit(self) -> Option<CommandUnit> {
+        match self.arg_type {
+            ArgType::Point | ArgType::Length => Some(CommandUnit::Millimeter),
+            ArgType::BrepNode => None,
+        }
+    }
+
+    pub const fn selection_requirement(self) -> Option<SelectionRequirement> {
+        match self.arg_type {
+            ArgType::BrepNode => Some(SelectionRequirement::SingleBrepNode),
+            ArgType::Point | ArgType::Length => None,
+        }
+    }
+
+    /// Check the argument type, numeric range and referenced node kind/state.
+    /// A successful check does not replace the runner's cross-step or preview checks.
+    pub fn validate_arg(self, arg: Arg, graph: &Graph) -> Result<(), String> {
+        arg.validate(self.arg_type, graph)
+    }
 }
 
 impl CommandKind {
@@ -282,7 +317,7 @@ impl CommandRunner {
             .steps()
             .get(session.args.len())
             .ok_or("すべての引数が指定されています。")?;
-        arg.validate(step.arg_type, &session.base)?;
+        step.validate_arg(arg, &session.base)?;
         if let (CommandKind::Line, [Arg::Point(a)], Arg::Point(b)) =
             (session.kind, session.args.as_slice(), arg)
             && a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f64>() < 1e-12
@@ -627,6 +662,40 @@ mod tests {
             .unwrap()
             .run(&|| false)
             .unwrap()
+    }
+
+    #[test]
+    fn registry_units_and_selection_validation_are_shared() {
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let brep = graph.add(NodeKind::ExactBox, [0., 0.]).unwrap();
+        for kind in CommandKind::ALL {
+            for step in kind.steps() {
+                if step.arg_type == ArgType::BrepNode {
+                    assert_eq!(step.unit(), None);
+                    assert_eq!(
+                        step.selection_requirement(),
+                        Some(SelectionRequirement::SingleBrepNode)
+                    );
+                    assert!(step.validate_arg(Arg::BrepNode(point), &graph).is_err());
+                    assert!(step.validate_arg(Arg::BrepNode(brep), &graph).is_ok());
+                    assert!(step.validate_arg(Arg::Point([0.; 3]), &graph).is_err());
+                } else {
+                    assert_eq!(step.unit(), Some(CommandUnit::Millimeter));
+                    assert_eq!(step.selection_requirement(), None);
+                }
+            }
+        }
+
+        let step = CommandKind::MoveBrep.steps()[0];
+        graph.node_mut(brep).unwrap().off = true;
+        assert!(step.validate_arg(Arg::BrepNode(brep), &graph).is_err());
+        let mut runner = CommandRunner::default();
+        runner
+            .start(CommandKind::MoveBrep, &graph, 0, [0.; 2])
+            .unwrap();
+        assert!(runner.submit(Arg::BrepNode(brep)).is_err());
+        assert!(runner.args().is_empty());
     }
 
     #[test]

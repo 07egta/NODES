@@ -26,3 +26,10 @@ Preview never writes. Apply requires a distinct explicit .morph destination; an 
 - Added exact Box/Move cross-host regression for volume and position; existing #1106 tests cover stale preview, selection, and geometry. Added a headless egui IME/Escape regression. Real Windows IME, screenshots, terminology audit and toolbar/shortcut integration beyond launcher remain to verify.
 - No new geometry algorithm, persistence format, shortcut mapping, AI catalog or MCP transport.
 - No local cargo/rustc/rustfmt available, git clone DNS failed; compilation, formatting, strict clippy, test execution and desktop screenshot are not claimed. Draft pending target-SHA CI.
+
+## Follow-up: explicit step contract and keyboard stages
+- `Step::unit` exposes canonical millimetres for numeric inputs; `Step::selection_requirement` exposes a single B-rep node requirement. `Step::validate_arg` is used by both the runner and GUI selection gate. Evaluation still verifies exactly one B-rep value. No unit suffix parsing or document unit conversion is claimed; JSON v1 stays unchanged.
+- On a wide toolbar (at least 1500 logical pixels), CAD opens the same DirectCad action as Edit and the command palette. Compact windows keep the existing launchers. No shortcut bindings or node-search behavior changed.
+- A fresh unmodified Enter can accept an eligible preselection, request a preview, and separately confirm after an earlier rendered preview frame. Pending jobs, key repeat and IME composition/commit cannot advance these stages. Esc remains cancel. A keyboard confirmation cannot happen on the worker's first preview frame.
+- Additional regression tests check unit/selection metadata, rejection of disabled/non-B-rep nodes, pending and unpresented preview gates, and repeated/modified Enter. Existing host parity tests remain in place.
+- The prerequisite #1124 CI job 146646184589 failed at formatting (Windows skipped). Applied all 42 rustfmt hunks from that exact job to the four affected files in a separate commit. Follow-up source and tests are not locally compiled or executed; exact-head CI and real desktop screenshots remain required.
