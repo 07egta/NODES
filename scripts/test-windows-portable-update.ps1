@@ -1,0 +1,93 @@
+#Requires -Version 5.1
+# Disposable Windows CI only. Two archive encodings of identical source, not a real upgrade.
+param([Parameter(Mandatory)][string]$Archive, [Parameter(Mandatory)][string]$Source,
+      [Parameter(Mandatory)][string]$Evidence)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') { throw 'CI only' }
+$updater = Join-Path $PSScriptRoot 'windows-portable-update.ps1'
+$root = Join-Path $env:RUNNER_TEMP ('NODES update smoke ' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $root | Out-Null
+New-Item -ItemType Directory -Path $Evidence | Out-Null
+$sentinel = Join-Path $root 'project.morph'
+Set-Content -LiteralPath $sentinel -Value 'must survive' -Encoding UTF8
+$sentinelHash = (Get-FileHash -LiteralPath $sentinel).Hash
+$sourceZip = (Resolve-Path -LiteralPath $Archive).Path
+$initialHash = (Get-FileHash -LiteralPath $sourceZip).Hash
+function Expect-Failure([scriptblock]$Call) {
+    $failed = $false
+    try { & $Call | Out-Null } catch { $failed = $true }
+    if (-not $failed) { throw 'Expected rejection did not happen' }
+}
+function Repack([string]$Destination, [bool]$Tamper, [bool]$Traversal) {
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $input = [IO.Compression.ZipFile]::OpenRead($sourceZip)
+    try {
+        $out = [IO.Compression.ZipFile]::Open($Destination, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($entry in $input.Entries) {
+                $new = $out.CreateEntry($entry.FullName, [IO.Compression.CompressionLevel]::NoCompression)
+                $new.ExternalAttributes = $entry.ExternalAttributes
+                $write = $new.Open()
+                try {
+                    if ($Tamper -and $entry.FullName -eq 'BUILD-INFO.txt') {
+                        $data = [Text.Encoding]::UTF8.GetBytes('tampered')
+                        $write.Write($data,0,$data.Length)
+                    } else {
+                        $read = $entry.Open()
+                        try { $read.CopyTo($write) } finally { $read.Dispose() }
+                    }
+                } finally { $write.Dispose() }
+            }
+            if ($Traversal) {
+                $bad = $out.CreateEntry('../escape.txt')
+                $bad.ExternalAttributes = -2119958528 # 0100644 << 16
+                $bad.Open().Dispose()
+            }
+        } finally { $out.Dispose() }
+    } finally { $input.Dispose() }
+}
+$common = @{Channel='development'; TestRoot=$root}
+$first = & $updater @common -Action Install -Archive $sourceZip -ExpectedSource $Source -ExpectedSha256 $initialHash
+$state = Join-Path $root 'development\current.json'
+$firstStateHash = (Get-FileHash -LiteralPath $state).Hash
+Expect-Failure { & $updater @common -Action Install -Archive $sourceZip -ExpectedSource $Source -ExpectedSha256 ('0'*64) }
+Expect-Failure { & $updater @common -Action Install -Archive $sourceZip -ExpectedSource $Source -ExpectedSha256 $initialHash }
+Expect-Failure { & $updater -Channel stable -TestRoot $root -Action Install -Archive $sourceZip -ExpectedSource $Source -ExpectedSha256 $initialHash }
+Expect-Failure { & $updater -Channel stable -TestRoot $root -Action Install -Archive $sourceZip -ExpectedSource $Source -ExpectedSha256 $initialHash -SignerThumbprint ('0'*40) }
+$truncated = Join-Path $root 'truncated.zip'
+[IO.File]::WriteAllBytes($truncated, [byte[]]@(80,75,3,4))
+Expect-Failure { & $updater @common -Action Install -Archive $truncated -ExpectedSource $Source -ExpectedSha256 (Get-FileHash -LiteralPath $truncated).Hash }
+$bad = Join-Path $root 'tampered.zip'
+Repack $bad $true $false
+Expect-Failure { & $updater @common -Action Install -Archive $bad -ExpectedSource $Source -ExpectedSha256 (Get-FileHash -LiteralPath $bad).Hash }
+$traversal = Join-Path $root 'traversal.zip'
+Repack $traversal $false $true
+Expect-Failure { & $updater @common -Action Install -Archive $traversal -ExpectedSource $Source -ExpectedSha256 (Get-FileHash -LiteralPath $traversal).Hash }
+if ((Get-FileHash -LiteralPath $state).Hash -cne $firstStateHash) { throw 'Failed update changed current pointer' }
+if (Test-Path -LiteralPath (Join-Path $root 'development\escape.txt')) { throw 'Traversal escaped staging' }
+if (Test-Path -LiteralPath (Join-Path $root 'stable\current.json')) { throw 'Stable channel was activated' }
+$secondZip = Join-Path $root 'second-encoding.zip'
+Repack $secondZip $false $false
+$secondHash = (Get-FileHash -LiteralPath $secondZip).Hash
+if ($secondHash -eq $initialHash) { throw 'Test needs two distinct archive hashes' }
+Expect-Failure { & $updater @common -Action Install -Archive $secondZip -ExpectedSource $Source -ExpectedSha256 $secondHash -SignerThumbprint ('0'*40) }
+$second = & $updater @common -Action Install -Archive $secondZip -ExpectedSource $Source -ExpectedSha256 $secondHash
+if ($first.directory -eq $second.directory -or -not (Test-Path -LiteralPath $first.gui)) { throw 'Old slot not retained' }
+$rolled = & $updater @common -Action Rollback
+if ($rolled.directory -cne $first.directory) { throw 'Rollback did not restore first slot' }
+$current = & $updater @common -Action Status
+if ($current.directory -cne $first.directory) { throw 'Status disagrees with rollback' }
+if ((Get-FileHash -LiteralPath $sentinel).Hash -cne $sentinelHash) { throw 'User project changed' }
+# Modify the inactive slot and verify rollback fails closed.
+Set-Content -LiteralPath (Join-Path $second.directory 'BUILD-INFO.txt') -Value 'modified after installation'
+Expect-Failure { & $updater @common -Action Rollback }
+$current = & $updater @common -Action Status
+if ($current.directory -cne $first.directory) { throw 'Invalid rollback changed current pointer' }
+@{passed=$true; source=$Source; first=$initialHash.ToLowerInvariant();
+  second=$secondHash.ToLowerInvariant(); real_version_upgrade=$false;
+  stable_signature_positive_verified=$false; user_project_preserved=$true;
+  rollback=$true; negative_cases=@('wrong hash','duplicate slot','missing signer','channel mismatch',
+  'truncated zip','manifest tamper','path traversal','wrong signer','tampered rollback')} |
+    ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $Evidence 'portable-update.json') -Encoding UTF8
