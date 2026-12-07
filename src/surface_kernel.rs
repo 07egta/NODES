@@ -753,14 +753,14 @@ impl NurbsSurface {
         let u = SurfaceAxis::second(u, self.nu, self.pu)?;
         let v = SurfaceAxis::second(v, self.nv, self.pv)?;
         let max_weight = self.weights.iter().copied().fold(0., f64::max);
-        self.derivatives2_prepared(&u, &v, max_weight, stop)
+        self.derivatives2_prepared(&u, &v, |k| self.weights[k] / max_weight, stop)
     }
 
     fn derivatives2_prepared(
         &self,
         u: &SurfaceAxis<3>,
         v: &SurfaceAxis<3>,
-        max_weight: f64,
+        scaled_weight: impl Fn(usize) -> f64,
         stop: &dyn Fn() -> bool,
     ) -> R<SurfaceJet2> {
         let [bu, du, duu] = &u.basis;
@@ -780,7 +780,7 @@ impl NurbsSurface {
             }
             for j in vs.clone() {
                 let k = i * self.nv + j;
-                let w = self.weights[k] / max_weight;
+                let w = scaled_weight(k);
                 let p = sub(self.points[k], origin);
                 let q = [p[0] * w, p[1] * w, p[2] * w, w];
                 let coeff = [
@@ -829,12 +829,7 @@ impl NurbsSurface {
     /// Reuse the existing first-derivative basis once per axis value, with no
     /// per-sample heap allocation. Empty axes produce an empty result.
     /// Both axes are limited to 4096 values and the grid to 1,048,576 samples.
-    pub fn evaluate_grid(
-        &self,
-        us: &[f64],
-        vs: &[f64],
-        stop: &dyn Fn() -> bool,
-    ) -> R<Vec<Sample>> {
+    pub fn evaluate_grid(&self, us: &[f64], vs: &[f64], stop: &dyn Fn() -> bool) -> R<Vec<Sample>> {
         check_cancel(stop)?;
         let count = surface_grid_count(us, vs)?;
         let mut result = Vec::new();
@@ -867,8 +862,11 @@ impl NurbsSurface {
             return Ok(result);
         }
         let max_weight = self.weights.iter().copied().fold(0., f64::max);
+        // One division per control point, not per active control per sample.
+        // This is the identical scaling used in the scalar path.
+        let scaled_weights: Vec<_> = self.weights.iter().map(|w| w / max_weight).collect();
         self.visit_grid(us, vs, stop, SurfaceAxis::second, |u, v| {
-            result.push(self.derivatives2_prepared(u, v, max_weight, stop)?);
+            result.push(self.derivatives2_prepared(u, v, |k| scaled_weights[k], stop)?);
             Ok(())
         })?;
         Ok(result)
@@ -2600,6 +2598,311 @@ mod basis_scratch_tests {
                         assert_eq!(&actual[..n], expected.as_slice(), "p={p} n={n} t={t}");
                     }
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod grid_evaluation_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::hint::black_box;
+    use std::time::{Duration, Instant};
+
+    fn plane() -> NurbsSurface {
+        NurbsSurface::bilinear(
+            [2., 3., 5.],
+            [2., 11., 5.],
+            [14., 3., 5.],
+            [14., 11., 5.],
+        )
+        .unwrap()
+    }
+
+    // Exact rational quadrant of a sphere, not an analytic Surface::sphere
+    // (whose angle-linear parameterization is different).
+    fn sphere() -> NurbsSurface {
+        let arc = [[1., 0.], [1., 1.], [0., 1.]];
+        let w = [1., 0.5_f64.sqrt(), 1.];
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for (i, [x, y]) in arc.into_iter().enumerate() {
+            for (j, [r, z]) in arc.into_iter().enumerate() {
+                points.push([7. * x * r, 7. * y * r, 7. * z]);
+                weights.push(w[i] * w[j]);
+            }
+        }
+        NurbsSurface::new(
+            3,
+            3,
+            2,
+            2,
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![0., 0., 0., 1., 1., 1.],
+            points,
+            weights,
+        )
+        .unwrap()
+    }
+
+    fn freeform(n: usize, degree: usize, translated: bool) -> NurbsSurface {
+        let knots = |start: f64, width: f64| {
+            let mut k = vec![start; degree + 1];
+            for i in 1..n - degree {
+                let t = i as f64 / (n - degree) as f64;
+                k.push(start + width * t * t);
+            }
+            k.extend(vec![start + width; degree + 1]);
+            k
+        };
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        let origin = if translated { 100_000_000. } else { 0. };
+        for i in 0..n {
+            for j in 0..n {
+                let x = i as f64;
+                let y = j as f64;
+                points.push([
+                    origin + x,
+                    -origin + y,
+                    0.5 * origin + (x * 0.2).sin() * (y * 0.3).cos(),
+                ]);
+                weights.push(10_f64.powi(((i * 7 + j * 11) % 13) as i32 - 6));
+            }
+        }
+        NurbsSurface::new(
+            n,
+            n,
+            degree,
+            degree,
+            knots(3., 7.),
+            knots(-8., 5.),
+            points,
+            weights,
+        )
+        .unwrap()
+    }
+
+    fn close(actual: Point3, expected: Point3, tolerance: f64) {
+        for (a, b) in actual.into_iter().zip(expected) {
+            assert!((a - b).abs() <= tolerance, "{a} != {b}");
+        }
+    }
+
+    fn scalar_samples(s: &NurbsSurface, us: &[f64], vs: &[f64]) -> Vec<Sample> {
+        let mut result = Vec::with_capacity(us.len() * vs.len());
+        for &v in vs {
+            for &u in us {
+                result.push(s.evaluate(u, v).unwrap());
+            }
+        }
+        result
+    }
+
+    fn scalar_jets(s: &NurbsSurface, us: &[f64], vs: &[f64]) -> Vec<SurfaceJet2> {
+        let mut result = Vec::with_capacity(us.len() * vs.len());
+        for &v in vs {
+            for &u in us {
+                result.push(s.derivatives2(u, v, &|| false).unwrap());
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn planar_grid_keeps_order_duplicates_and_analytic_derivatives() {
+        let s = plane();
+        let us = [1., 0., 0.3, 0.3, 0.7];
+        let vs = [0.6, 0., 1.];
+        let first = s.evaluate_grid(&us, &vs, &|| false).unwrap();
+        let jets = s.derivatives2_grid(&us, &vs, &|| false).unwrap();
+        assert_eq!(first, scalar_samples(&s, &us, &vs));
+        assert_eq!(jets, scalar_jets(&s, &us, &vs));
+        for (j, &v) in vs.iter().enumerate() {
+            for (i, &u) in us.iter().enumerate() {
+                let sample = first[j * us.len() + i];
+                let jet = jets[j * us.len() + i];
+                close(sample.point, [2. + 12. * u, 3. + 8. * v, 5.], 1e-12);
+                close(sample.du, [12., 0., 0.], 1e-12);
+                close(sample.dv, [0., 8., 0.], 1e-12);
+                close(sample.normal().unwrap(), [0., 0., 1.], 1e-12);
+                close(jet.duu, [0.; 3], 1e-12);
+                close(jet.duv, [0.; 3], 1e-12);
+                close(jet.dvv, [0.; 3], 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn rational_sphere_grid_keeps_locus_tangents_normals_and_jets() {
+        let s = sphere();
+        let us = [0., 0.1, 0.37, 0.5, 0.91, 1.];
+        let vs = [0., 0.2, 0.65, 0.99];
+        let first = s.evaluate_grid(&us, &vs, &|| false).unwrap();
+        let jets = s.derivatives2_grid(&us, &vs, &|| false).unwrap();
+        assert_eq!(first, scalar_samples(&s, &us, &vs));
+        assert_eq!(jets, scalar_jets(&s, &us, &vs));
+        for (sample, jet) in first.into_iter().zip(jets) {
+            assert!((norm(sample.point) - 7.).abs() <= 2e-12);
+            assert!(dot(sample.point, sample.du).abs() <= 2e-11);
+            assert!(dot(sample.point, sample.dv).abs() <= 2e-11);
+            close(sample.normal().unwrap(), mul(sample.point, 1. / 7.), 2e-11);
+            assert!((dot(jet.first.point, jet.duu) + dot(jet.first.du, jet.first.du)).abs()
+                <= 2e-10);
+            assert!((dot(jet.first.point, jet.duv) + dot(jet.first.du, jet.first.dv)).abs()
+                <= 2e-10);
+            assert!((dot(jet.first.point, jet.dvv) + dot(jet.first.dv, jet.first.dv)).abs()
+                <= 2e-10);
+        }
+        for sample in s.evaluate_grid(&us, &[1.], &|| false).unwrap() {
+            close(sample.point, [0., 0., 7.], 2e-12);
+            assert!(sample.normal().is_err());
+        }
+    }
+
+    #[test]
+    fn high_degree_and_extreme_weights_match_scalar_at_endpoints_and_knots() {
+        let us = [0., 0.003, 0.0625, 0.3, 0.77, 1.];
+        let vs = [1., 0., 0.01, 0.25, 0.9];
+        for s in [freeform(6, 3, false), freeform(32, 8, true)] {
+            assert_eq!(
+                s.evaluate_grid(&us, &vs, &|| false).unwrap(),
+                scalar_samples(&s, &us, &vs)
+            );
+            assert_eq!(
+                s.derivatives2_grid(&us, &vs, &|| false).unwrap(),
+                scalar_jets(&s, &us, &vs)
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_knots_and_periodic_seam_keep_scalar_mesh_samples() {
+        let n = NurbsSurface::vase(2., 4., 3., 8.).unwrap();
+        let us = [0., 0.25, 0.5, 0.75, 1.];
+        let vs = [0., 0.5, 1.];
+        assert_eq!(
+            n.evaluate_grid(&us, &vs, &|| false).unwrap(),
+            scalar_samples(&n, &us, &vs)
+        );
+        assert!(n.derivatives2_grid(&us, &vs, &|| false).is_err());
+        let mut us = adaptive::seed(12, &n.ku, n.pu, n.nu);
+        let vs = adaptive::seed(10, &n.kv, n.pv, n.nv);
+        us.pop();
+        let expected: Vec<_> = scalar_samples(&n, &us, &vs)
+            .into_iter()
+            .map(|s| s.point)
+            .collect();
+        let mesh = Surface::nurbs(n).tessellate(12, 10, &|| false).unwrap();
+        assert_eq!(mesh.vertices, expected);
+        assert_eq!(mesh.triangles.len(), 2 * us.len() * (vs.len() - 1));
+    }
+
+    #[test]
+    fn bounded_grids_reject_invalid_input_and_cancel_without_partial_result() {
+        let s = plane();
+        let stop = || false;
+        assert!(s.evaluate_grid(&[], &[0.], &stop).unwrap().is_empty());
+        assert!(s.derivatives2_grid(&[0.], &[], &stop).unwrap().is_empty());
+        for invalid in [f64::NAN, f64::INFINITY, -0.1, 1.1] {
+            assert!(s.evaluate_grid(&[invalid], &[0.], &stop).is_err());
+            assert!(s.derivatives2_grid(&[0.], &[invalid], &stop).is_err());
+        }
+        assert!(s.evaluate_grid(&vec![0.; 4097], &[0.], &stop).is_err());
+        assert!(s.derivatives2_grid(&[0.; 1025], &[0.; 1025], &stop).is_err());
+        let axis: Vec<_> = (0..129).map(|i| i as f64 / 128.).collect();
+        let calls = Cell::new(0);
+        let stop = || {
+            calls.set(calls.get() + 1);
+            calls.get() >= 140
+        };
+        assert!(s.evaluate_grid(&axis, &axis, &stop).is_err());
+        calls.set(0);
+        assert!(s.derivatives2_grid(&axis, &axis, &stop).is_err());
+    }
+
+    fn median_run<T>(mut f: impl FnMut() -> Vec<T>) -> (Duration, Vec<T>) {
+        black_box(f());
+        let mut times = [Duration::ZERO; 5];
+        let mut last = Vec::new();
+        for elapsed in &mut times {
+            let start = Instant::now();
+            let result = f();
+            black_box(&result);
+            *elapsed = start.elapsed();
+            last = result;
+        }
+        times.sort_unstable();
+        (times[2], last)
+    }
+
+    fn max_sample_error(a: Sample, b: Sample) -> f64 {
+        [a.point, a.du, a.dv]
+            .into_iter()
+            .flatten()
+            .zip([b.point, b.du, b.dv].into_iter().flatten())
+            .map(|(x, y)| (x - y).abs())
+            .fold(0., f64::max)
+    }
+
+    fn max_jet_error(a: SurfaceJet2, b: SurfaceJet2) -> f64 {
+        [a.duu, a.duv, a.dvv]
+            .into_iter()
+            .flatten()
+            .zip([b.duu, b.duv, b.dvv].into_iter().flatten())
+            .map(|(x, y)| (x - y).abs())
+            .fold(max_sample_error(a.first, b.first), f64::max)
+    }
+
+    /// cargo test --release --locked --lib benchmark_surface_grid -- --ignored --nocapture
+    #[test]
+    #[ignore = "release-mode timing; not a CI wall-clock assertion"]
+    fn benchmark_surface_grid() {
+        for (name, surface) in [
+            ("bilinear plane", plane()),
+            ("rational sphere", sphere()),
+            ("rational freeform", freeform(6, 3, false)),
+            ("degree 8, 32x32 controls", freeform(32, 8, true)),
+        ] {
+            for n in [16, 128, 256] {
+                // Interior UVs avoid the sphere pole's singular normal.
+                let axis: Vec<_> = (0..n).map(|i| (i as f64 + 0.5) / n as f64).collect();
+                let (scalar, a) = median_run(|| scalar_samples(&surface, &axis, &axis));
+                let (batch, b) =
+                    median_run(|| surface.evaluate_grid(&axis, &axis, &|| false).unwrap());
+                assert_eq!(a.len(), b.len());
+                let error = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(&a, &b)| max_sample_error(a, b))
+                    .fold(0., f64::max);
+                let normal_error = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(&a, &b)| match (a.normal(), b.normal()) {
+                        (Ok(a), Ok(b)) => norm(sub(a, b)),
+                        (Err(_), Err(_)) => 0.,
+                        _ => f64::INFINITY,
+                    })
+                    .fold(0., f64::max);
+                assert_eq!(error, 0.);
+                assert_eq!(normal_error, 0.);
+                let (scalar2, a) = median_run(|| scalar_jets(&surface, &axis, &axis));
+                let (batch2, b) =
+                    median_run(|| surface.derivatives2_grid(&axis, &axis, &|| false).unwrap());
+                assert_eq!(a.len(), b.len());
+                let error2 = a
+                    .iter()
+                    .zip(&b)
+                    .map(|(&a, &b)| max_jet_error(a, b))
+                    .fold(0., f64::max);
+                assert_eq!(error2, 0.);
+                println!(
+                    "{name} {n}x{n}: samples scalar={scalar:?} grid={batch:?} {:.2}x max_error={error:e} normal_error={normal_error:e}; jets scalar={scalar2:?} grid={batch2:?} {:.2}x max_error={error2:e}",
+                    scalar.as_secs_f64() / batch.as_secs_f64(),
+                    scalar2.as_secs_f64() / batch2.as_secs_f64(),
+                );
             }
         }
     }
