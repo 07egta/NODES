@@ -39,6 +39,7 @@ struct LayerBook {
     layers: BTreeMap<LayerId, Layer>,
     membership: BTreeMap<NodeId, LayerId>,
     next_id: LayerId,
+    graph_stamp: Option<(usize, NodeId)>,
 }
 
 impl Default for LayerBook {
@@ -47,6 +48,7 @@ impl Default for LayerBook {
             layers: BTreeMap::from([(DEFAULT_LAYER, Layer::new("既定".into(), None))]),
             membership: BTreeMap::new(),
             next_id: 1,
+            graph_stamp: None,
         }
     }
 }
@@ -99,7 +101,11 @@ impl LayerBook {
     }
 
     fn rename(&mut self, id: LayerId, name: &str) -> Result<(), &'static str> {
-        let parent = self.layers.get(&id).ok_or("レイヤーがありません。")?.parent;
+        let parent = self
+            .layers
+            .get(&id)
+            .ok_or("レイヤーがありません。")?
+            .parent;
         let name = self.valid_name(name, parent, Some(id))?;
         self.layers.get_mut(&id).expect("validated id").name = name;
         Ok(())
@@ -146,7 +152,12 @@ impl LayerBook {
         flags
     }
 
-    fn set_flags(&mut self, ids: &BTreeSet<LayerId>, visible: Option<bool>, locked: Option<bool>) -> bool {
+    fn set_flags(
+        &mut self,
+        ids: &BTreeSet<LayerId>,
+        visible: Option<bool>,
+        locked: Option<bool>,
+    ) -> bool {
         let mut changed = false;
         for id in ids {
             if let Some(layer) = self.layers.get_mut(id) {
@@ -164,6 +175,14 @@ impl LayerBook {
     }
 
     fn prune(&mut self, graph: &Graph) {
+        // Normal edits never reuse IDs and add/remove changes either the count
+        // or next_id. Document replacement and history restoration invalidate
+        // the stamp explicitly. Avoid allocating an ID set on idle frames.
+        let stamp = (graph.nodes.len(), graph.next_id);
+        if self.graph_stamp == Some(stamp) {
+            return;
+        }
+        self.graph_stamp = Some(stamp);
         if !self.membership.is_empty() {
             let live: BTreeSet<_> = graph.nodes.iter().map(|node| node.id).collect();
             self.membership.retain(|id, _| live.contains(id));
@@ -192,7 +211,11 @@ impl LayerBook {
                 rows.push((id, depth, path.clone()));
             }
             if let Some(ids) = children.get(&Some(id)) {
-                stack.extend(ids.iter().rev().map(|&child| (child, depth + 1, path.clone())));
+                stack.extend(
+                    ids.iter()
+                        .rev()
+                        .map(|&child| (child, depth + 1, path.clone())),
+                );
             }
         }
         rows
@@ -243,12 +266,15 @@ impl Layers {
     /// persistent object identity, never keep those assignments on restore.
     pub(super) fn graph_restored(&mut self) {
         self.book.membership.clear();
+        self.book.graph_stamp = None;
     }
 
     fn one_chosen(&self) -> Option<LayerId> {
-        (self.chosen.len() == 1)
-            .then(|| self.chosen.iter().next().copied())
-            .flatten()
+        if self.chosen.len() == 1 {
+            self.chosen.iter().next().copied()
+        } else {
+            None
+        }
     }
 
     /// Returns whether visibility, locking, or membership changed, so an
@@ -312,10 +338,15 @@ impl Layers {
                                         }
                                     }
                                     ui.add_space((*depth).min(8) as f32 * 10.);
-                                    let color = Color32::from_rgb(layer.color[0], layer.color[1], layer.color[2]);
+                                    let color = Color32::from_rgb(
+                                        layer.color[0],
+                                        layer.color[1],
+                                        layer.color[2],
+                                    );
                                     let label = RichText::new("■").color(color);
                                     ui.label(label);
-                                    if ui.selectable_label(self.chosen.contains(&id), &layer.name)
+                                    if ui
+                                        .selectable_label(self.chosen.contains(&id), &layer.name)
                                         .on_hover_text(path)
                                         .clicked()
                                     {
@@ -341,7 +372,10 @@ impl Layers {
                         ("ロック", None, Some(true)),
                         ("解除", None, Some(false)),
                     ] {
-                        if ui.add_enabled(!self.chosen.is_empty(), egui::Button::new(label)).clicked() {
+                        if ui
+                            .add_enabled(!self.chosen.is_empty(), egui::Button::new(label))
+                            .clicked()
+                        {
                             changed |= self.book.set_flags(&self.chosen, visible, locked);
                         }
                     }
@@ -353,7 +387,9 @@ impl Layers {
                 ui.horizontal_wrapped(|ui| {
                     let parent = self.one_chosen();
                     let root = ui.button("新規レイヤー").clicked();
-                    let child = ui.add_enabled(parent.is_some(), egui::Button::new("子レイヤー")).clicked();
+                    let child = ui
+                        .add_enabled(parent.is_some(), egui::Button::new("子レイヤー"))
+                        .clicked();
                     if root || child {
                         match self.book.add(&self.name, if child { parent } else { None }) {
                             Ok(id) => {
@@ -364,15 +400,28 @@ impl Layers {
                             Err(error) => self.message = error.into(),
                         }
                     }
-                    if ui.add_enabled(parent.is_some(), egui::Button::new("名称変更")).clicked()
+                    if ui
+                        .add_enabled(parent.is_some(), egui::Button::new("名称変更"))
+                        .clicked()
                         && let Some(id) = parent
                     {
-                        self.message = self.book.rename(id, &self.name).err().unwrap_or_default().into();
+                        self.message = self
+                            .book
+                            .rename(id, &self.name)
+                            .err()
+                            .unwrap_or_default()
+                            .into();
                     }
                 });
                 ui.horizontal(|ui| {
                     ui.color_edit_button_srgb(&mut self.color);
-                    if ui.add_enabled(!self.chosen.is_empty(), egui::Button::new("選択レイヤーに色を設定")).clicked() {
+                    if ui
+                        .add_enabled(
+                            !self.chosen.is_empty(),
+                            egui::Button::new("選択レイヤーに色を設定"),
+                        )
+                        .clicked()
+                    {
                         for id in &self.chosen {
                             if let Some(layer) = self.book.layers.get_mut(id) {
                                 layer.color = self.color;
@@ -382,19 +431,41 @@ impl Layers {
                 });
                 ui.separator();
                 ui.label(format!("キャンバスで {} ノードを選択中", selection.len()));
-                if ui.add_enabled(
-                    self.one_chosen().is_some() && !selection.is_empty(),
-                    egui::Button::new("選択ノードをこのレイヤーへ"),
-                ).clicked() && let Some(id) = self.one_chosen() {
+                if ui
+                    .add_enabled(
+                        self.one_chosen().is_some() && !selection.is_empty(),
+                        egui::Button::new("選択ノードをこのレイヤーへ"),
+                    )
+                    .clicked()
+                    && let Some(id) = self.one_chosen()
+                {
                     changed |= self.book.assign(graph, selection, id);
                 }
-                if ui.add_enabled(!selection.is_empty(), egui::Button::new("選択ノードを既定に戻す")).clicked() {
+                if ui
+                    .add_enabled(
+                        !selection.is_empty(),
+                        egui::Button::new("選択ノードを既定に戻す"),
+                    )
+                    .clicked()
+                {
                     changed |= self.book.assign(graph, selection, DEFAULT_LAYER);
                 }
-                if ui.add_enabled(!self.chosen.is_empty(), egui::Button::new("選択レイヤー内の表示・非ロックノードを選択")).clicked() {
-                    *selection = graph.nodes.iter().filter(|node| {
-                        self.chosen.contains(&self.book.layer_of(node.id)) && self.selectable(node.id)
-                    }).map(|node| node.id).collect();
+                if ui
+                    .add_enabled(
+                        !self.chosen.is_empty(),
+                        egui::Button::new("選択レイヤー内の表示・非ロックノードを選択"),
+                    )
+                    .clicked()
+                {
+                    *selection = graph
+                        .nodes
+                        .iter()
+                        .filter(|node| {
+                            self.chosen.contains(&self.book.layer_of(node.id))
+                                && self.selectable(node.id)
+                        })
+                        .map(|node| node.id)
+                        .collect();
                 }
                 if !self.message.is_empty() {
                     ui.label(&self.message);
@@ -416,10 +487,22 @@ mod tests {
         let child = book.add("外装", Some(parent)).unwrap();
         let ids = BTreeSet::from([parent]);
         book.set_flags(&ids, Some(false), Some(true));
-        assert_eq!(book.flags(child), Flags { visible: false, locked: true });
+        assert_eq!(
+            book.flags(child),
+            Flags {
+                visible: false,
+                locked: true
+            }
+        );
         book.set_flags(&BTreeSet::from([child]), Some(false), None);
         book.set_flags(&ids, Some(true), Some(false));
-        assert_eq!(book.flags(child), Flags { visible: false, locked: false });
+        assert_eq!(
+            book.flags(child),
+            Flags {
+                visible: false,
+                locked: false
+            }
+        );
     }
 
     #[test]
@@ -431,7 +514,10 @@ mod tests {
         let child = book.add("外装", Some(a)).unwrap();
         assert!(book.add("外装", Some(b)).is_ok());
         assert!(book.rename(child, "bad/name").is_err());
-        assert_eq!(book.rows("BUILDING/外装"), vec![(child, 1, "Building/外装".into())]);
+        assert_eq!(
+            book.rows("BUILDING/外装"),
+            vec![(child, 1, "Building/外装".into())]
+        );
         assert!(book.rename(a, "別棟").is_err());
     }
 
@@ -468,6 +554,10 @@ mod tests {
         let ids = book.layers.keys().copied().collect();
         assert!(book.set_flags(&ids, Some(false), Some(true)));
         assert!(!book.set_flags(&ids, Some(false), Some(true)));
-        assert!(book.layers.keys().all(|&id| !book.flags(id).visible && book.flags(id).locked));
+        assert!(
+            book.layers
+                .keys()
+                .all(|&id| !book.flags(id).visible && book.flags(id).locked)
+        );
     }
 }
