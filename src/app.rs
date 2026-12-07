@@ -2014,7 +2014,7 @@ impl NodesApp {
                 let labels = width >= 1200.;
                 // One flow layout: the second group must never cover the first
                 // when native DPI, user zoom or a window resize reduces width.
-                ui.horizontal_wrapped(|ui| {
+                let content = ui.horizontal_wrapped(|ui| {
                     let (r, _) = ui.allocate_exact_size(egui::vec2(22., 22.), Sense::hover());
                     let a = r.left_bottom() + egui::vec2(3., -4.);
                     let b = r.center_top() + egui::vec2(0., 4.);
@@ -2420,6 +2420,11 @@ impl NodesApp {
                         ui.label(theme::small("未保存"));
                     }
                 });
+                // egui clips the first pass to the previous panel height.
+                // Ensure a second frame when wrapping needs more space.
+                if content.response.rect.bottom() > ui.clip_rect().bottom() + 0.5 {
+                    ctx.request_repaint();
+                }
             });
     }
     fn library(&mut self, ctx: &egui::Context) {
@@ -6552,6 +6557,9 @@ mod tests {
                     .entry(egui::ViewportId::ROOT)
                     .or_default()
                     .native_pixels_per_point = Some(dpi);
+                // The first pass measures a new wrapped panel height;
+                // the second must paint inside the updated clip rectangle.
+                let _ = ctx.run(raw.clone(), |ctx| app.topbar(ctx));
                 let output = ctx.run(raw, |ctx| {
                     assert!((ctx.pixels_per_point() - dpi).abs() < 0.001);
                     app.topbar(ctx);
@@ -6566,6 +6574,10 @@ mod tests {
                                 && rect.stroke.width == 1.
                                 && rect.rect.width() >= 28. =>
                         {
+                            assert!(
+                                shape.clip_rect.expand(0.5).contains_rect(rect.rect),
+                                "clipped toolbar button at {width} px and {dpi} DPI"
+                            );
                             Some(rect.rect)
                         }
                         _ => None,
