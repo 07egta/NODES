@@ -6,6 +6,7 @@ use nodes::model::{MAX_ITEMS, MAX_TOTAL_WEIGHT, Tree, Value};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::fmt::Debug;
 use std::hint::black_box;
+use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
@@ -246,11 +247,15 @@ fn paired<T: PartialEq + Debug>(
         ("baseline", old, old_stats),
         ("current", new, new_stats),
     ] {
-        println!(
+        // Direct stdout keeps comparison rows visible under cargo test's
+        // output capture. The standalone release run is the primary measure.
+        writeln!(
+            io::stdout().lock(),
             "{operation},{items},{variant},{},{},{allocs},{reallocs},{bytes}",
             samples[SAMPLES / 2].as_nanos(),
             samples[SAMPLES - 1].as_nanos(),
-        );
+        )
+        .unwrap();
     }
 }
 
@@ -270,9 +275,11 @@ fn fixture(items: usize) -> Tree {
 }
 
 fn main() {
-    println!(
+    writeln!(
+        io::stdout().lock(),
         "operation,items,variant,p50_ns,max_ns,alloc_calls,realloc_calls,requested_heap_bytes"
-    );
+    )
+    .unwrap();
     for items in [100, 1_000, 10_000, MAX_ITEMS] {
         let tree = fixture(items);
         let trees = std::slice::from_ref(&tree);
@@ -303,4 +310,10 @@ fn main() {
             || data_tree::dispatch(black_box(&list), black_box(&pattern)).unwrap(),
         );
     }
+}
+
+#[test]
+fn compare_in_all_targets_test() {
+    // Informational test-profile timings; no timing-dependent assertion.
+    main();
 }
