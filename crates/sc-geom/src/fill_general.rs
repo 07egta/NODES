@@ -1220,7 +1220,7 @@ fn check_folds(surface: &NurbsSurface, d: &[[f64; 2]], lo: [f64; 2], hi: [f64; 2
         for i in 0..=nx {
             let x = lo[0] + (hi[0] - lo[0]) * i as f64 / nx as f64;
             let right = crossings.len() - crossings.partition_point(|c| *c <= x);
-            if right % 2 == 0 {
+            if right.is_multiple_of(2) {
                 cells.push(None);
                 continue;
             }
