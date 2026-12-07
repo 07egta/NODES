@@ -12,7 +12,10 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let dir = std::env::temp_dir().join(format!("nodes-cad-{}-{nonce}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         Self(dir)
@@ -37,12 +40,25 @@ fn staged_gui_cli_and_mock_mcp_agree_for_line_and_preserve_source() {
 
     let mut gui = source.clone();
     let mut runner = CommandRunner::default();
-    runner.start(CommandKind::from_name("ちょくせん").unwrap(), &gui.graph, 7, [0., 0.]).unwrap();
+    runner
+        .start(
+            CommandKind::from_name("ちょくせん").unwrap(),
+            &gui.graph,
+            7,
+            [0., 0.],
+        )
+        .unwrap();
     for text in ["1,2,3", "4,5,6"] {
         let step = runner.next_step().unwrap();
-        runner.submit(Arg::parse_numeric(step.arg_type, text).unwrap()).unwrap();
+        runner
+            .submit(Arg::parse_numeric(step.arg_type, text).unwrap())
+            .unwrap();
     }
-    let preview = runner.request_preview(&gui.graph, 7, None).unwrap().run(&|| false).unwrap();
+    let preview = runner
+        .request_preview(&gui.graph, 7, None)
+        .unwrap()
+        .run(&|| false)
+        .unwrap();
     assert!(runner.accept_preview(preview));
     let expected_tree = runner.preview().unwrap().clone();
     let mut history = History::default();
@@ -65,16 +81,36 @@ fn staged_gui_cli_and_mock_mcp_agree_for_line_and_preserve_source() {
     assert_eq!(mock_graph, gui.graph);
 
     let preview = Command::new(env!("CARGO_BIN_EXE_nodes-cli"))
-        .arg("cad-preview").arg(&input).arg(&request).output().unwrap();
-    assert!(preview.status.success(), "{}", String::from_utf8_lossy(&preview.stdout));
+        .arg("cad-preview")
+        .arg(&input)
+        .arg(&request)
+        .output()
+        .unwrap();
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stdout)
+    );
     let preview: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
     assert_eq!(preview["result"]["confirmed"], false);
     assert_eq!(std::fs::read(&input).unwrap(), bytes);
     let applied = Command::new(env!("CARGO_BIN_EXE_nodes-cli"))
-        .arg("cad-apply").arg(&input).arg(&request).arg(&output).output().unwrap();
-    assert!(applied.status.success(), "{}", String::from_utf8_lossy(&applied.stdout));
+        .arg("cad-apply")
+        .arg(&input)
+        .arg(&request)
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(
+        applied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&applied.stdout)
+    );
     let applied: serde_json::Value = serde_json::from_slice(&applied.stdout).unwrap();
-    assert_eq!(applied["result"]["output_node_id"], serde_json::json!(gui_id));
+    assert_eq!(
+        applied["result"]["output_node_id"],
+        serde_json::json!(gui_id)
+    );
     assert_eq!(applied["result"]["preview"], preview["result"]["preview"]);
     let saved = persistence::load(&output).unwrap();
     assert_eq!(saved.graph, gui.graph);
@@ -94,7 +130,12 @@ fn staged_gui_cli_and_mock_mcp_agree_for_line_and_preserve_source() {
     let output_bytes = std::fs::read(&output).unwrap();
     std::fs::write(&request, br#"{"version":1,"command":"Line","args":[]}"#).unwrap();
     let invalid = Command::new(env!("CARGO_BIN_EXE_nodes-cli"))
-        .arg("cad-apply").arg(&input).arg(&request).arg(&output).output().unwrap();
+        .arg("cad-apply")
+        .arg(&input)
+        .arg(&request)
+        .arg(&output)
+        .output()
+        .unwrap();
     assert!(!invalid.status.success());
     assert_eq!(std::fs::read(&output).unwrap(), output_bytes);
 }
@@ -168,7 +209,11 @@ fn exact_box_and_move_match_across_hosts() {
         let id = staged.confirm(&mut project.graph, 1).unwrap();
         source_id = id;
 
-        let invocation = Invocation { version: 1, command: name.into(), args };
+        let invocation = Invocation {
+            version: 1,
+            command: name.into(),
+            args,
+        };
         let encoded = serde_json::to_vec(&invocation).unwrap();
         let parsed: Invocation = serde_json::from_slice(&encoded).unwrap();
         let mut mock = before.clone();
@@ -184,10 +229,17 @@ fn exact_box_and_move_match_across_hosts() {
             .arg(output)
             .output()
             .unwrap();
-        assert!(applied.status.success(), "{}", String::from_utf8_lossy(&applied.stdout));
+        assert!(
+            applied.status.success(),
+            "{}",
+            String::from_utf8_lossy(&applied.stdout)
+        );
         let saved = persistence::load(output).unwrap();
         assert_eq!(saved.graph, project.graph);
-        assert_eq!(&saved.graph.nodes[..before.nodes.len()], before.nodes.as_slice());
+        assert_eq!(
+            &saved.graph.nodes[..before.nodes.len()],
+            before.nodes.as_slice()
+        );
         for graph in [&saved.graph, &mock, &project.graph] {
             let result = Evaluator::default().evaluate(graph, &|| false);
             let tree = result.outputs[&id].as_ref().unwrap();
@@ -195,7 +247,10 @@ fn exact_box_and_move_match_across_hosts() {
                 panic!("expected exact B-rep");
             };
             assert!((brep.volume().unwrap() - 24.).abs() < 1e-6);
-            let min_x = brep.preview().vertices.iter()
+            let min_x = brep
+                .preview()
+                .vertices
+                .iter()
                 .map(|p| p[0])
                 .fold(f64::INFINITY, f64::min);
             assert!((min_x - expected_min_x).abs() < 1e-6);

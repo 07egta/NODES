@@ -518,7 +518,11 @@ fn cad_command(
 ) -> Result<Json, CliError> {
     if let Some(destination) = destination {
         protect_request(request, destination)?;
-        protect_input(input, destination, "CAD output must differ from the source project.")?;
+        protect_input(
+            input,
+            destination,
+            "CAD output must differ from the source project.",
+        )?;
         if !destination
             .extension()
             .and_then(OsStr::to_str)
@@ -541,9 +545,13 @@ fn cad_command(
                 problem("cad_command_failed", message)
             }
         })?;
-    let kind = runner.kind().ok_or_else(|| problem("cad_command_failed", "Missing command."))?;
+    let kind = runner
+        .kind()
+        .ok_or_else(|| problem("cad_command_failed", "Missing command."))?;
     let preview = tree_summary(
-        runner.preview().ok_or_else(|| problem("cad_command_failed", "Missing preview."))?,
+        runner
+            .preview()
+            .ok_or_else(|| problem("cad_command_failed", "Missing preview."))?,
     );
     if expired() {
         return Err(problem("evaluation_timeout", "CAD command timed out."));
@@ -575,8 +583,14 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     };
     let supports_budget = matches!(
         command,
-        "evaluate" | "diagnose" | "build" | "apply" | "export-stl" | "convert-ghx"
-            | "cad-preview" | "cad-apply"
+        "evaluate"
+            | "diagnose"
+            | "build"
+            | "apply"
+            | "export-stl"
+            | "convert-ghx"
+            | "cad-preview"
+            | "cad-apply"
     );
     let (arguments, budget) = if supports_budget && arguments.len() == expected + 2 {
         if arguments[expected].to_str() != Some("--timeout-ms") {
