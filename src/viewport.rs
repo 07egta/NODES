@@ -1137,13 +1137,8 @@ impl Viewport {
         } else {
             selection::first_filtered(projection, point, self.selection_mode)
         };
-        self.selection_cycle.remember(
-            hit,
-            self.geometry_hash,
-            camera,
-            self.selection_mode,
-            point,
-        );
+        self.selection_cycle
+            .remember(hit, self.geometry_hash, camera, self.selection_mode, point);
         self.pending_click_selection = selection::click_edit(hit, modifiers);
         hit
     }

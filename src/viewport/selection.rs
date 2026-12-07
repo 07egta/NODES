@@ -199,15 +199,19 @@ fn nearest_feature(point: Pos2, triangle: [Pos2; 3], mode: SelectionMode) -> Pos
 /// Sample a bounded cursor neighborhood in actual texture pixels, not logical
 /// pixels. A winner must have a visible pixel near the candidate feature.
 fn mesh_hits(projection: &Projection, point: Pos2, mode: SelectionMode) -> Vec<u64> {
-    let tolerance = if mode == SelectionMode::Vertex { 8.0 } else { 6.0 };
+    let tolerance = if mode == SelectionMode::Vertex {
+        8.0
+    } else {
+        6.0
+    };
     let mut hits = Vec::<(f32, u64)>::new();
     if projection.raster {
         let [width, height] = projection.raster_size;
         if width == 0 || height == 0 || projection.feature_triangles.is_empty() {
             return Vec::new();
         }
-        let region = Rect::from_center_size(point, Vec2::splat(2.0 * tolerance))
-            .intersect(projection.rect);
+        let region =
+            Rect::from_center_size(point, Vec2::splat(2.0 * tolerance)).intersect(projection.rect);
         let lo = raster_position(projection.rect, projection.raster_size, region.min);
         let hi = raster_position(projection.rect, projection.raster_size, region.max);
         let step = Vec2::new(
@@ -309,7 +313,11 @@ pub(super) fn candidates(projection: &Projection, point: Pos2, mode: SelectionMo
 
 /// First filtered hit; do not allocate a candidate list on the normal object
 /// path (the parent calls the existing picker for that path).
-pub(super) fn first_filtered(projection: &Projection, point: Pos2, mode: SelectionMode) -> Option<u64> {
+pub(super) fn first_filtered(
+    projection: &Projection,
+    point: Pos2,
+    mode: SelectionMode,
+) -> Option<u64> {
     if !valid_point(projection, point) {
         return None;
     }
@@ -505,9 +513,15 @@ mod tests {
         };
         let alt = egui::Modifiers { alt: true, ..plain };
         assert_eq!(click_edit(None, plain).unwrap().nodes, BTreeSet::new());
-        assert_eq!(click_edit(Some(0), plain).unwrap().nodes, BTreeSet::from([0]));
+        assert_eq!(
+            click_edit(Some(0), plain).unwrap().nodes,
+            BTreeSet::from([0])
+        );
         assert_eq!(click_edit(Some(4), shift).unwrap().mode, BoxSelectMode::Add);
-        assert_eq!(click_edit(Some(4), ctrl).unwrap().mode, BoxSelectMode::Subtract);
+        assert_eq!(
+            click_edit(Some(4), ctrl).unwrap().mode,
+            BoxSelectMode::Subtract
+        );
         assert!(click_edit(None, shift).is_none());
         assert!(click_edit(None, ctrl).is_none());
         assert!(click_edit(None, alt).is_none());
@@ -556,11 +570,8 @@ mod tests {
         let mut samples = Vec::new();
         for i in 0..110 {
             let start = std::time::Instant::now();
-            let hits = std::hint::black_box(candidates(
-                &p,
-                Pos2::new(30.0, 30.0),
-                SelectionMode::Object,
-            ));
+            let hits =
+                std::hint::black_box(candidates(&p, Pos2::new(30.0, 30.0), SelectionMode::Object));
             let elapsed = start.elapsed().as_micros();
             assert_eq!(hits.len(), 18_000);
             if i >= 10 {
