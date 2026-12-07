@@ -14,6 +14,7 @@ use std::{
 const CHECKPOINT_LIMIT: usize = 8;
 const CHECKPOINT_BYTES: usize = 8 * 1024 * 1024;
 const ARCHIVE_BYTES: usize = 16 * 1024 * 1024;
+const CHANGE_PREVIEW_LIMIT: usize = 32;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Summary {
@@ -70,12 +71,12 @@ impl Summary {
             || (a.nodes.len() == b.nodes.len()
                 && a.nodes.iter().zip(&b.nodes).any(|(x, y)| x.id != y.id))
             || (summary.added == 0 && summary.removed == 0 && a.next_id != b.next_id);
-        // Nested cluster signed zeros may compare equal structurally.
+        // Nested signed-zero changes can occur alongside top-level edits.
         if !summary.structure
-            && summary.parameters == 0
-            && summary.added == 0
-            && summary.removed == 0
-            && !same_parameter_bits(a, b)
+            && a.clusters
+                .iter()
+                .zip(&b.clusters)
+                .any(|(a, b)| !same_parameter_bits(&a.graph, &b.graph))
         {
             summary.structure = true;
         }
@@ -112,6 +113,96 @@ impl Summary {
             if self.structure { "変更" } else { "—" }
         )
     }
+}
+
+/// A bounded, on-demand comparison. Only the displayed rows own strings;
+/// the remaining changes are counted without copying node or geometry data.
+#[derive(Default)]
+struct ChangePreview {
+    total: usize,
+    rows: Vec<String>,
+}
+
+impl ChangePreview {
+    fn record(&mut self, row: impl FnOnce() -> String) {
+        self.total += 1;
+        if self.rows.len() < CHANGE_PREVIEW_LIMIT {
+            self.rows.push(row());
+        }
+    }
+
+    fn between(before: &Project, after: &Project) -> Self {
+        let mut preview = Self::default();
+        let mut old: BTreeMap<NodeId, &Node> = before
+            .graph
+            .nodes
+            .iter()
+            .map(|node| (node.id, node))
+            .collect();
+        for node in &after.graph.nodes {
+            let id = node.id;
+            let Some(previous) = old.remove(&id) else {
+                preview.record(|| format!("#{id}: ノード追加"));
+                continue;
+            };
+            for key in previous
+                .params
+                .keys()
+                .chain(
+                    node.params
+                        .keys()
+                        .filter(|key| !previous.params.contains_key(*key)),
+                )
+            {
+                let a = previous.params.get(key).copied();
+                let b = node.params.get(key).copied();
+                if a.map(f64::to_bits) != b.map(f64::to_bits) {
+                    preview.record(|| format!("#{id} 数値 {}: {a:?} → {b:?}", short_key(key)));
+                }
+            }
+            for key in previous
+                .inputs
+                .keys()
+                .chain(
+                    node.inputs
+                        .keys()
+                        .filter(|key| !previous.inputs.contains_key(*key)),
+                )
+            {
+                let a = previous.inputs.get(key);
+                let b = node.inputs.get(key);
+                if a != b {
+                    preview.record(|| format!("#{id} 配線 {}: {a:?} → {b:?}", short_key(key)));
+                }
+            }
+        }
+        for id in old.keys() {
+            preview.record(|| format!("#{id}: ノード削除"));
+        }
+        preview
+    }
+
+    fn description(&self) -> String {
+        let mut result = format!("追加・削除・数値・配線の詳細: {} 件", self.total);
+        for row in &self.rows {
+            result.push('\n');
+            result.push_str(row);
+        }
+        if self.total > self.rows.len() {
+            result.push_str(&format!(
+                "\nほか {} 件（表示は最大 {CHANGE_PREVIEW_LIMIT} 件）",
+                self.total - self.rows.len()
+            ));
+        }
+        result
+    }
+}
+
+fn short_key(key: &str) -> String {
+    key.chars()
+        .take(48)
+        .map(|c| if c.is_control() { '�' } else { c })
+        .collect()
 }
 
 fn same_document(a: &Project, b: &Project) -> bool {
@@ -460,7 +551,11 @@ impl SessionHistory {
                 });
                 if let Some(index) = compare {
                     self.message = match self.archive.get(index).and_then(Checkpoint::decode) {
-                        Ok(before) => format!("記録案 → 現在: {}", Summary::between(&before, project).description()),
+                        Ok(before) => format!(
+                            "記録案 → 現在: {}\n{}",
+                            Summary::between(&before, project).description(),
+                            ChangePreview::between(&before, project).description()
+                        ),
                         Err(error) => error,
                     };
                 }
@@ -471,7 +566,12 @@ impl SessionHistory {
                     self.message = "設計案を削除しました。".into();
                 }
                 if !self.message.is_empty() {
-                    ui.label(&self.message);
+                    egui::ScrollArea::vertical()
+                        .id_salt("session_history_message")
+                        .max_height(180.)
+                        .show(ui, |ui| {
+                            ui.label(&self.message);
+                        });
                 }
                 ui.label("設計案はこの編集セッションのみ。作品ファイルには書き込みません。");
             });
@@ -632,6 +732,41 @@ mod tests {
         assert_eq!(p, saved);
         assert_eq!(h.cursor(), 1);
         assert_eq!(h.archive.entries.len(), 1);
+    }
+
+    #[test]
+    fn comparison_counts_exact_parameter_and_wire_changes_with_bounded_rows() {
+        let mut before = base();
+        let source = before.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let target = before.graph.add(NodeKind::Add, [1., 0.]).unwrap();
+        let mut after = before.clone();
+        after.graph.connect(source, target, "a").unwrap();
+        after
+            .graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), -0.);
+        let preview = ChangePreview::between(&before, &after);
+        assert_eq!(preview.total, 2);
+        assert!(preview.rows.iter().any(|row| row.contains("-0.0")));
+        assert!(preview.rows.iter().any(|row| row.contains("配線 a")));
+        assert_eq!(ChangePreview::between(&after, &before).total, 2);
+
+        let mut large = base();
+        for i in 0..128 {
+            large.graph.add(NodeKind::Number, [i as f32, 0.]).unwrap();
+        }
+        let mut changed = large.clone();
+        for node in &mut changed.graph.nodes {
+            node.params.insert("value".into(), 1.);
+        }
+        let preview = ChangePreview::between(&large, &changed);
+        assert_eq!(preview.total, 128);
+        assert_eq!(preview.rows.len(), CHANGE_PREVIEW_LIMIT);
+        assert!(preview.description().contains("ほか 96 件"));
+        assert_eq!(short_key(&"あ".repeat(100)).chars().count(), 48);
+        assert!(!short_key("a\nb").contains('\n'));
     }
 
     #[test]
