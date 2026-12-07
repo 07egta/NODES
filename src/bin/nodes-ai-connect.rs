@@ -122,9 +122,13 @@ impl Setup {
             .iter()
             .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()))
         {
-            return Err("OpenCode の設定先を変更する環境変数が存在します。手動設定を利用してください。".into());
+            return Err(
+                "OpenCode の設定先を変更する環境変数が存在します。手動設定を利用してください。"
+                    .into(),
+            );
         }
-        if self.client == Client::Codex && self.global
+        if self.client == Client::Codex
+            && self.global
             && std::env::var_os("CODEX_HOME").is_some_and(|v| !v.is_empty())
         {
             return Err("CODEX_HOME が設定されています。手動設定を利用してください。".into());
@@ -203,8 +207,7 @@ impl Setup {
                 let result = probe::check(client, &exe, &project);
                 let _ = sender.send(result);
                 ctx.request_repaint();
-            })
-        {
+            }) {
             Ok(_) => {
                 self.checking = Some(receiver);
                 self.status = "クライアント確認中。最大約 50 秒。".into();
@@ -248,7 +251,10 @@ impl Setup {
         if ui
             .add_enabled(
                 self.client != Client::Claude,
-                egui::Checkbox::new(&mut self.global, "グローバル設定に変更（既定はプロジェクト）"),
+                egui::Checkbox::new(
+                    &mut self.global,
+                    "グローバル設定に変更（既定はプロジェクト）",
+                ),
             )
             .changed()
         {
@@ -297,8 +303,12 @@ impl Setup {
             }
         }
 
-        if let Ok(Some(command)) = config::powershell_add(self.client, &self.launch(), self.global) {
-            if ui.button("手動登録コマンドをコピー（PowerShell）").clicked() {
+        if let Ok(Some(command)) = config::powershell_add(self.client, &self.launch(), self.global)
+        {
+            if ui
+                .button("手動登録コマンドをコピー（PowerShell）")
+                .clicked()
+            {
                 ctx.copy_text(command);
                 self.status = "コマンドをコピーしました。既存の nodes 登録がないことを確認してから実行してください。".into();
             }
@@ -325,7 +335,10 @@ impl Setup {
                 "差分と保存先を確認しました。バックアップを作成し、設定を変更してよい。",
             );
             let enabled = self.approved && plan.changed();
-            if ui.add_enabled(enabled, egui::Button::new("確認した変更を適用")).clicked() {
+            if ui
+                .add_enabled(enabled, egui::Button::new("確認した変更を適用"))
+                .clicked()
+            {
                 self.apply();
             }
         }
@@ -368,7 +381,9 @@ impl Setup {
         }
         let instructions = match self.client {
             Client::OpenCodeV2 | Client::OpenCodeV1 => "opencode mcp list / opencode 内の /mcps",
-            Client::Claude => "claude mcp get nodes / claude 内の /mcp（workspace trust と project approval が必要な場合あり）",
+            Client::Claude => {
+                "claude mcp get nodes / claude 内の /mcp（workspace trust と project approval が必要な場合あり）"
+            }
             Client::Codex => "codex mcp list / Codex 内の /mcp（一覧の成功だけでは実接続未確認）",
             Client::Cursor => "Cursor / Grok Build の MCP 設定画面・利用可能ツール・MCP Logs",
         };
@@ -412,7 +427,11 @@ fn main() -> eframe::Result<()> {
                 egui::FontData::from_static(include_bytes!("../../assets/MorphletJP.ttf")).into(),
             );
             for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                fonts.families.entry(family).or_default().push("nodes-jp".into());
+                fonts
+                    .families
+                    .entry(family)
+                    .or_default()
+                    .push("nodes-jp".into());
             }
             cc.egui_ctx.set_fonts(fonts);
             Ok(Box::new(Setup::default()))

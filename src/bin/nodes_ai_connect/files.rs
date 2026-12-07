@@ -138,7 +138,10 @@ impl Plan {
             return Err("プレビュー後に設定が変化しました。再確認してください。".into());
         }
         if !self.changed {
-            return Ok(Applied { backup: None, changed: false });
+            return Ok(Applied {
+                backup: None,
+                changed: false,
+            });
         }
         let parent = self.path.parent().ok_or("親フォルダーがありません。")?;
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -148,7 +151,11 @@ impl Plan {
         }
         // Serialize our own writers; external clients can still race.
         let lock_path = parent.join(".nodes-ai-config.lock");
-        let _lock = match OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+        let _lock = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
             Ok(file) => {
                 drop(file);
                 Staged(lock_path, false)
@@ -190,7 +197,10 @@ impl Plan {
         if let Ok(directory) = File::open(parent) {
             let _ = directory.sync_all();
         }
-        Ok(Applied { backup, changed: true })
+        Ok(Applied {
+            backup,
+            changed: true,
+        })
     }
 }
 
@@ -205,7 +215,13 @@ pub fn prepare(
     let edit = if client == Client::Codex {
         config::edit_codex(before.as_deref().unwrap_or(""), launch, action)?
     } else {
-        config::edit_config(before.as_deref().unwrap_or("{}\n"), client, launch, action, jsonc)?
+        config::edit_config(
+            before.as_deref().unwrap_or("{}\n"),
+            client,
+            launch,
+            action,
+            jsonc,
+        )?
     };
     Ok(Plan {
         path,
@@ -250,12 +266,21 @@ mod tests {
         let path = dir.0.join("opencode.jsonc");
         let original = "{\r\n// 日本語\r\n\"model\":\"test\",\r\n}";
         fs::write(&path, original).unwrap();
-        let plan = prepare(path.clone(), Client::OpenCodeV2, &dir.launch(), Action::Register).unwrap();
+        let plan = prepare(
+            path.clone(),
+            Client::OpenCodeV2,
+            &dir.launch(),
+            Action::Register,
+        )
+        .unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         assert!(plan.changed());
         let result = plan.apply().unwrap();
         assert!(result.changed);
-        assert_eq!(fs::read_to_string(result.backup.unwrap()).unwrap(), original);
+        assert_eq!(
+            fs::read_to_string(result.backup.unwrap()).unwrap(),
+            original
+        );
         assert!(fs::read_to_string(path).unwrap().contains("// 日本語"));
     }
 
@@ -267,7 +292,13 @@ mod tests {
             if existing {
                 fs::write(&path, "{}").unwrap();
             }
-            let plan = prepare(path.clone(), Client::OpenCodeV2, &dir.launch(), Action::Register).unwrap();
+            let plan = prepare(
+                path.clone(),
+                Client::OpenCodeV2,
+                &dir.launch(),
+                Action::Register,
+            )
+            .unwrap();
             fs::write(&path, "{\"other\":1}").unwrap();
             assert!(plan.apply().is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), "{\"other\":1}");
@@ -281,7 +312,13 @@ mod tests {
         let path = dir.0.join(".cursor").join("mcp.json");
         let other = dir.0.join("unrelated");
         fs::write(&other, "keep").unwrap();
-        let add = prepare(path.clone(), Client::Cursor, &dir.launch(), Action::Register).unwrap();
+        let add = prepare(
+            path.clone(),
+            Client::Cursor,
+            &dir.launch(),
+            Action::Register,
+        )
+        .unwrap();
         assert!(!path.exists());
         let result = add.apply().unwrap();
         assert!(result.backup.is_none());

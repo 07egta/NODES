@@ -71,12 +71,16 @@ impl Launch {
             || self.args.iter().any(|a| a.chars().any(char::is_control))
             || self.executable.len() + self.args.iter().map(String::len).sum::<usize>() > 16_384
         {
-            return Err("絶対パスと引数を確認してください（制御文字・長すぎる入力は禁止）。".into());
+            return Err(
+                "絶対パスと引数を確認してください（制御文字・長すぎる入力は禁止）。".into(),
+            );
         }
         if Path::new(&self.executable)
             .file_stem()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.eq_ignore_ascii_case("nodes-cli") || name.eq_ignore_ascii_case("NODES"))
+            .is_some_and(|name| {
+                name.eq_ignore_ascii_case("nodes-cli") || name.eq_ignore_ascii_case("NODES")
+            })
         {
             return Err("nodes-cli / NODES GUI は MCP サーバーではありません。".into());
         }
@@ -137,7 +141,11 @@ pub fn snippet(client: Client, launch: &Launch) -> Result<String, String> {
 
 /// A manual PowerShell command, never executed by this adapter.
 /// V1 and Cursor have no verified non-interactive add command here.
-pub fn powershell_add(client: Client, launch: &Launch, global: bool) -> Result<Option<String>, String> {
+pub fn powershell_add(
+    client: Client,
+    launch: &Launch,
+    global: bool,
+) -> Result<Option<String>, String> {
     launch.validate()?;
     let mut args = match client {
         Client::OpenCodeV2 => {
@@ -147,7 +155,15 @@ pub fn powershell_add(client: Client, launch: &Launch, global: bool) -> Result<O
             }
             args
         }
-        Client::Claude if !global => vec!["mcp", "add", "--transport", "stdio", "--scope", "project", SERVER_NAME],
+        Client::Claude if !global => vec![
+            "mcp",
+            "add",
+            "--transport",
+            "stdio",
+            "--scope",
+            "project",
+            SERVER_NAME,
+        ],
         // Codex CLI add is user-level. Use the config snippet for project scope.
         Client::Codex if global => vec!["mcp", "add", SERVER_NAME],
         _ => return Ok(None),
@@ -172,8 +188,8 @@ pub fn edit_codex(source: &str, launch: &Launch, action: Action) -> Result<Edit,
     if !empty && !same {
         return Err("既存 TOML を保持します。Codex の設定断片を手動で統合してください。".into());
     }
-    let changed = matches!(action, Action::Register) && empty
-        || matches!(action, Action::Remove) && same;
+    let changed =
+        matches!(action, Action::Register) && empty || matches!(action, Action::Remove) && same;
     let after = match (action, changed) {
         (Action::Register, true) => format!("{source}{expected}"),
         (Action::Remove, true) => String::new(),
@@ -187,7 +203,14 @@ pub fn edit_codex(source: &str, launch: &Launch, action: Action) -> Result<Edit,
     Ok(Edit {
         after,
         summary: if changed {
-            format!("{}: {expected}", if action == Action::Register { "追加" } else { "削除" })
+            format!(
+                "{}: {expected}",
+                if action == Action::Register {
+                    "追加"
+                } else {
+                    "削除"
+                }
+            )
         } else {
             "変更なし。".into()
         },
@@ -228,13 +251,17 @@ pub fn config_path(
                 }
             };
             match (exists(&json)?, exists(&jsonc)?) {
-                (true, true) => Err("JSON と JSONC の両方があります。手動で対象を選択してください。".into()),
+                (true, true) => {
+                    Err("JSON と JSONC の両方があります。手動で対象を選択してください。".into())
+                }
                 (true, false) => Ok(json),
                 _ => Ok(jsonc),
             }
         }
         Client::Claude if !global => Ok(base.join(".mcp.json")),
-        Client::Claude => Err("Claude の user/local スコープは CLI で手動設定してください。".into()),
+        Client::Claude => {
+            Err("Claude の user/local スコープは CLI で手動設定してください。".into())
+        }
         Client::Cursor => Ok(base.join(".cursor").join("mcp.json")),
         Client::Codex => Ok(base.join(".codex").join("config.toml")),
     }
@@ -400,11 +427,13 @@ impl Parser<'_> {
             }
             Some(b'"') => Value::String(self.string()?),
             Some(b'-' | b'0'..=b'9' | b't' | b'f' | b'n') => {
-                while matches!(self.byte(), Some(b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'.' | b'+' | b'-')) {
+                while matches!(
+                    self.byte(),
+                    Some(b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'.' | b'+' | b'-')
+                ) {
                     self.i += 1;
                 }
-                serde_json::from_str(&self.s[start..self.i])
-                    .map_err(|_| "JSON の値が不正です。")?
+                serde_json::from_str(&self.s[start..self.i]).map_err(|_| "JSON の値が不正です。")?
             }
             _ => return Err("JSON の値が不正です。".into()),
         };
@@ -421,7 +450,11 @@ fn parse(source: &str, jsonc: bool) -> Result<Node, String> {
     if source.len() > LIMIT {
         return Err("設定ファイルが 512 KiB を超えています。".into());
     }
-    let mut p = Parser { s: source, i: 0, jsonc };
+    let mut p = Parser {
+        s: source,
+        i: 0,
+        jsonc,
+    };
     // Preserve a UTF-8 BOM, if present, for JSONC only.
     if jsonc && source.starts_with('\u{feff}') {
         p.i = 3;
@@ -455,7 +488,10 @@ fn patch_at(
     entry: &Value,
     action: Action,
 ) -> Result<Edit, String> {
-    let members = object.members.as_ref().ok_or("MCP 設定がオブジェクトではありません。")?;
+    let members = object
+        .members
+        .as_ref()
+        .ok_or("MCP 設定がオブジェクトではありません。")?;
     let key = keys[0];
     let found = members.iter().position(|m| m.key == key);
     let Some(index) = found else {
@@ -469,7 +505,11 @@ fn patch_at(
         let inserted = nested(&keys[1..], entry.clone());
         // Insert at the opening brace, not after existing comments or commas.
         // All pre-existing bytes are retained, including line endings.
-        let eol = if source.contains("\r\n") { "\r\n" } else { "\n" };
+        let eol = if source.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
         let text = format!(
             "{eol}  {}: {}{}{eol}",
             quoted(key),
@@ -539,14 +579,19 @@ pub fn edit_config(
     let root = parse(source, jsonc)?;
     if client.supports_jsonc() {
         if let Some(mcp) = root.value.get("mcp") {
-            let mcp = mcp.as_object().ok_or("mcp がオブジェクトではありません。")?;
+            let mcp = mcp
+                .as_object()
+                .ok_or("mcp がオブジェクトではありません。")?;
             let mismatch = match client {
                 Client::OpenCodeV2 => mcp.keys().any(|k| k != "servers" && k != "timeout"),
                 Client::OpenCodeV1 => mcp.contains_key("servers") || mcp.contains_key("timeout"),
                 _ => false,
             };
             if mismatch {
-                return Err("OpenCode の V1/V2 設定が混在する可能性があります。版を確認してください。".into());
+                return Err(
+                    "OpenCode の V1/V2 設定が混在する可能性があります。版を確認してください。"
+                        .into(),
+                );
             }
         }
     }
@@ -572,25 +617,62 @@ mod tests {
 
     #[test]
     fn v2_and_v1_are_distinct() {
-        let v2: Value = serde_json::from_str(&snippet(Client::OpenCodeV2, &launch()).unwrap()).unwrap();
-        let v1: Value = serde_json::from_str(&snippet(Client::OpenCodeV1, &launch()).unwrap()).unwrap();
+        let v2: Value =
+            serde_json::from_str(&snippet(Client::OpenCodeV2, &launch()).unwrap()).unwrap();
+        let v1: Value =
+            serde_json::from_str(&snippet(Client::OpenCodeV1, &launch()).unwrap()).unwrap();
         assert_eq!(v2["mcp"]["servers"]["nodes"]["command"][2], "日本語 空白");
         assert_eq!(v1["mcp"]["nodes"]["command"][1], "--empty");
         assert!(v1["mcp"].get("servers").is_none());
-        assert!(edit_config(&v1.to_string(), Client::OpenCodeV2, &launch(), Action::Register, false).is_err());
-        assert!(edit_config(&v2.to_string(), Client::OpenCodeV1, &launch(), Action::Register, false).is_err());
+        assert!(
+            edit_config(
+                &v1.to_string(),
+                Client::OpenCodeV2,
+                &launch(),
+                Action::Register,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            edit_config(
+                &v2.to_string(),
+                Client::OpenCodeV1,
+                &launch(),
+                Action::Register,
+                false
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn jsonc_keeps_comments_and_other_servers() {
         let before = "{\r\n// 設定\r\n\"mcp\": {\"servers\": {/* other */\"other\": {\"url\":\"https://example.org//x\"},},},\r\n\"model\":\"test\",\r\n}";
-        let edit = edit_config(before, Client::OpenCodeV2, &launch(), Action::Register, true).unwrap();
+        let edit = edit_config(
+            before,
+            Client::OpenCodeV2,
+            &launch(),
+            Action::Register,
+            true,
+        )
+        .unwrap();
         assert!(edit.changed);
         assert!(edit.after.contains("/* other */\"other\""));
         assert!(edit.after.contains("\"url\":\"https://example.org//x\""));
         assert!(edit.after.contains("// 設定\r\n"));
-        let removed = edit_config(&edit.after, Client::OpenCodeV2, &launch(), Action::Remove, true).unwrap();
-        assert_eq!(parse(before, true).unwrap().value, parse(&removed.after, true).unwrap().value);
+        let removed = edit_config(
+            &edit.after,
+            Client::OpenCodeV2,
+            &launch(),
+            Action::Remove,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            parse(before, true).unwrap().value,
+            parse(&removed.after, true).unwrap().value
+        );
         assert!(removed.after.contains("/* other */"));
     }
 
@@ -605,12 +687,36 @@ mod tests {
     #[test]
     fn idempotence_and_remove_readd() {
         let first = edit_config("{}", Client::Cursor, &launch(), Action::Register, false).unwrap();
-        let second = edit_config(&first.after, Client::Cursor, &launch(), Action::Register, false).unwrap();
+        let second = edit_config(
+            &first.after,
+            Client::Cursor,
+            &launch(),
+            Action::Register,
+            false,
+        )
+        .unwrap();
         assert!(!second.changed);
-        let removed = edit_config(&second.after, Client::Cursor, &launch(), Action::Remove, false).unwrap();
+        let removed = edit_config(
+            &second.after,
+            Client::Cursor,
+            &launch(),
+            Action::Remove,
+            false,
+        )
+        .unwrap();
         assert!(removed.changed);
-        let readded = edit_config(&removed.after, Client::Cursor, &launch(), Action::Register, false).unwrap();
-        assert_eq!(parse(&readded.after, false).unwrap().value, parse(&first.after, false).unwrap().value);
+        let readded = edit_config(
+            &removed.after,
+            Client::Cursor,
+            &launch(),
+            Action::Register,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            parse(&readded.after, false).unwrap().value,
+            parse(&first.after, false).unwrap().value
+        );
     }
 
     #[test]
@@ -639,8 +745,17 @@ mod tests {
     fn codex_edits_only_owned_or_empty_toml() {
         let added = edit_codex("", &launch(), Action::Register).unwrap();
         assert!(added.changed);
-        assert!(!edit_codex(&added.after, &launch(), Action::Register).unwrap().changed);
-        assert_eq!(edit_codex(&added.after, &launch(), Action::Remove).unwrap().after, "");
+        assert!(
+            !edit_codex(&added.after, &launch(), Action::Register)
+                .unwrap()
+                .changed
+        );
+        assert_eq!(
+            edit_codex(&added.after, &launch(), Action::Remove)
+                .unwrap()
+                .after,
+            ""
+        );
         assert!(edit_codex("model = \"test\"\n", &launch(), Action::Register).is_err());
         assert!(edit_codex("# keep\n", &launch(), Action::Remove).is_err());
     }
@@ -649,20 +764,39 @@ mod tests {
     fn powershell_quotes_each_argument() {
         let mut launch = launch();
         launch.args.push("it's a path".into());
-        let command = powershell_add(Client::OpenCodeV2, &launch, false).unwrap().unwrap();
+        let command = powershell_add(Client::OpenCodeV2, &launch, false)
+            .unwrap()
+            .unwrap();
         assert!(command.contains("'it''s a path'"));
         assert!(command.contains("'日本語 空白'"));
-        assert!(powershell_add(Client::Codex, &launch, false).unwrap().is_none());
+        assert!(
+            powershell_add(Client::Codex, &launch, false)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
     fn malformed_duplicates_and_interpolation_are_refused() {
-        for source in ["[]", r#"{"mcpServers":[]}"#, r#"{"a":1,"a":2}"#, r#"{"x":01}"#, r#"{"x":1,}"#] {
-            assert!(edit_config(source, Client::Claude, &launch(), Action::Register, false).is_err(), "{source}");
+        for source in [
+            "[]",
+            r#"{"mcpServers":[]}"#,
+            r#"{"a":1,"a":2}"#,
+            r#"{"x":01}"#,
+            r#"{"x":1,}"#,
+        ] {
+            assert!(
+                edit_config(source, Client::Claude, &launch(), Action::Register, false).is_err(),
+                "{source}"
+            );
         }
         let mut invalid = launch();
         invalid.args.push("$HOME".into());
         assert!(snippet(Client::OpenCodeV2, &invalid).is_err());
-        assert!(snippet(Client::Codex, &launch()).unwrap().contains("[mcp_servers.nodes]"));
+        assert!(
+            snippet(Client::Codex, &launch())
+                .unwrap()
+                .contains("[mcp_servers.nodes]")
+        );
     }
 }

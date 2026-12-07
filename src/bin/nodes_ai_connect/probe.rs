@@ -53,7 +53,11 @@ pub fn detect(client: Client, home: Option<&Path>) -> Vec<PathBuf> {
         }
         let name = client.executable();
         let filenames = if cfg!(windows) {
-            vec![format!("{name}.exe"), format!("{name}.cmd"), format!("{name}.bat")]
+            vec![
+                format!("{name}.exe"),
+                format!("{name}.cmd"),
+                format!("{name}.bat"),
+            ]
         } else {
             vec![name.to_owned()]
         };
@@ -101,10 +105,7 @@ fn run(
         .name("nodes-ai-probe-output".into())
         .spawn(move || {
             let mut bytes = Vec::new();
-            let result = stdout
-                .take(65_537)
-                .read_to_end(&mut bytes)
-                .map(|_| bytes);
+            let result = stdout.take(65_537).read_to_end(&mut bytes).map(|_| bytes);
             let _ = sender.send(result);
         });
     if reader.is_err() {
@@ -116,7 +117,11 @@ fn run(
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
-            Ok(Some(status)) => return Err(format!("クライアントが失敗しました: {status}。詳細はクライアント側で確認してください。")),
+            Ok(Some(status)) => {
+                return Err(format!(
+                    "クライアントが失敗しました: {status}。詳細はクライアント側で確認してください。"
+                ));
+            }
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -124,7 +129,10 @@ fn run(
                 if child.kill().is_ok() {
                     let _ = child.wait();
                 }
-                return Err("クライアントの待機時間を超過しました。子孫プロセスは手動で確認してください。".into());
+                return Err(
+                    "クライアントの待機時間を超過しました。子孫プロセスは手動で確認してください。"
+                        .into(),
+                );
             }
             Err(e) => {
                 if child.kill().is_ok() {
@@ -177,7 +185,9 @@ fn opencode_connected(output: &str) -> bool {
     // such as "disconnected", nor an unrelated server's success.
     strip_csi(output).lines().any(|line| {
         let tokens = line.split_whitespace().collect::<Vec<_>>();
-        tokens.windows(2).any(|pair| pair == [SERVER_NAME, "connected"])
+        tokens
+            .windows(2)
+            .any(|pair| pair == [SERVER_NAME, "connected"])
     })
 }
 
@@ -189,10 +199,16 @@ pub fn check(client: Client, executable: &Path, project: &Path) -> Result<String
     let version = version_token(&version).unwrap_or("不明");
     let version_note = format!("バージョン: {version}。");
     if matches!(client, Client::OpenCodeV1 | Client::OpenCodeV2) {
-        let expected = if client == Client::OpenCodeV2 { "2" } else { "1" };
+        let expected = if client == Client::OpenCodeV2 {
+            "2"
+        } else {
+            "1"
+        };
         let major = version.trim_start_matches('v').split('.').next();
         if major != Some(expected) {
-            return Err(format!("{version_note} 選択した OpenCode の版を確認してください。"));
+            return Err(format!(
+                "{version_note} 選択した OpenCode の版を確認してください。"
+            ));
         }
     }
     let args: &[&str] = match client {
@@ -219,7 +235,9 @@ mod tests {
     fn only_exact_connected_status_counts() {
         assert!(opencode_connected("✓ nodes connected"));
         assert!(opencode_connected("\u{1b}[32m✓ nodes connected\u{1b}[0m"));
-        assert!(!opencode_connected("✗ nodes disconnected\n✓ other connected"));
+        assert!(!opencode_connected(
+            "✗ nodes disconnected\n✓ other connected"
+        ));
         assert!(!opencode_connected("✓ nodes-extra connected"));
         assert!(!opencode_connected("nodes not connected"));
     }
