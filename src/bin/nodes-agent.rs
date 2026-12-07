@@ -1,4 +1,4 @@
-//! Local MCP 2026-07-28 transaction endpoint for an isolated CAD workspace.
+//! Unified local MCP endpoint for modern and legacy clients.
 //! The operator, not the model, selects the project and launch permissions.
 use nodes::engine::Evaluation;
 use nodes::graph_api;
@@ -16,6 +16,22 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const VERSION: &str = "2026-07-28";
+const LEGACY_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const SUPPORTED_VERSIONS: &[&str] = &[
+    VERSION,
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+];
+
+#[derive(Clone, Copy, Default)]
+enum LegacySession {
+    #[default]
+    Uninitialized,
+    Pending(&'static str),
+    Ready(&'static str),
+}
 const RUNNING: u8 = 0;
 const CANCELLED: u8 = 1;
 const COMPLETED: u8 = 2;
@@ -147,6 +163,7 @@ struct Workspace {
     revision: u64,
     permissions: Permissions,
     evaluated: Option<Evaluation>,
+    legacy: LegacySession,
 }
 
 impl Workspace {
@@ -162,6 +179,7 @@ impl Workspace {
             revision: 0,
             permissions,
             evaluated: None,
+            legacy: LegacySession::default(),
         })
     }
 
@@ -712,6 +730,10 @@ fn valid_id(id: &Value) -> bool {
     id.is_i64() || id.is_u64() || id.as_str().is_some_and(|text| text.len() <= 128)
 }
 
+fn client_info_valid(info: &Value) -> bool {
+    info["name"].as_str().is_some() && info["version"].as_str().is_some()
+}
+
 fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Value {
     let id = message.get("id").cloned().unwrap_or(Value::Null);
     if message["jsonrpc"] != "2.0" || !valid_id(&id) || !message["method"].is_string() {
@@ -719,24 +741,98 @@ fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Valu
     }
     let method = message["method"].as_str().unwrap_or_default();
     let params = &message["params"];
+    if message.get("params").is_some() && !params.is_object() {
+        return rpc_error(id, -32602, "params must be an object");
+    }
     let meta = &params["_meta"];
-    let Some(version) = meta["io.modelcontextprotocol/protocolVersion"].as_str() else {
+    if params.get("_meta").is_some() && !meta.is_object() {
+        return rpc_error(id, -32602, "_meta must be an object");
+    }
+    if let Some(version_value) = meta.get("io.modelcontextprotocol/protocolVersion") {
+        let Some(version) = version_value.as_str() else {
+            return rpc_error(id, -32602, "protocolVersion must be a string");
+        };
+        if version != VERSION {
+            return json!({"jsonrpc":"2.0","id":id,"error":{
+                "code":-32022,"message":"Unsupported protocol version",
+                "data":{"supported":SUPPORTED_VERSIONS,"requested":version}
+            }});
+        }
+        if !meta["io.modelcontextprotocol/clientCapabilities"].is_object() {
+            return rpc_error(id, -32602, "clientCapabilities object required");
+        }
+        if let Some(info) = meta.get("io.modelcontextprotocol/clientInfo")
+            && !client_info_valid(info)
+        {
+            return rpc_error(id, -32602, "invalid clientInfo");
+        }
+        // Modern requests do not depend on legacy handshake state.
+        return dispatch_call(workspace, id, method, params, budget);
+    }
+    if method == "server/discover" {
         return rpc_error(id, -32602, "MCP 2026-07-28 per-request metadata required");
-    };
-    if version != VERSION {
-        return json!({"jsonrpc":"2.0","id":id,"error":{
-            "code":-32022,"message":"Unsupported protocol version",
-            "data":{"supported":[VERSION],"requested":version}
+    }
+    if method == "initialize" {
+        if !matches!(workspace.legacy, LegacySession::Uninitialized) {
+            return rpc_error(id, -32600, "legacy session already initialized");
+        }
+        let Some(requested) = params["protocolVersion"].as_str() else {
+            return rpc_error(id, -32602, "protocolVersion required");
+        };
+        if !params["capabilities"].is_object() || !client_info_valid(&params["clientInfo"]) {
+            return rpc_error(id, -32602, "capabilities and clientInfo required");
+        }
+        let version = LEGACY_VERSIONS
+            .iter()
+            .copied()
+            .find(|version| *version == requested)
+            .unwrap_or(LEGACY_VERSIONS[0]);
+        workspace.legacy = LegacySession::Pending(version);
+        return json!({"jsonrpc":"2.0","id":id,"result":{
+            "protocolVersion":version,
+            "capabilities":{"tools":{}},
+            "serverInfo":{"name":"nodes-agent","version":env!("CARGO_PKG_VERSION")},
+            "instructions":"Use agent_status to obtain a workspace handle and revision."
         }});
     }
-    if !meta["io.modelcontextprotocol/clientCapabilities"].is_object() {
-        return rpc_error(id, -32602, "clientCapabilities object required");
+    let version = match workspace.legacy {
+        LegacySession::Ready(version) => version,
+        _ if method == "ping" => LEGACY_VERSIONS[0],
+        _ => return rpc_error(id, -32602, "initialize and notifications/initialized required"),
+    };
+    let mut response = dispatch_call(workspace, id, method, params, budget);
+    if let Some(result) = response.get_mut("result").and_then(Value::as_object_mut) {
+        result.remove("resultType");
+        result.remove("_meta");
+        if matches!(version, "2024-11-05" | "2025-03-26") {
+            result.remove("structuredContent");
+            if let Some(list) = result.get_mut("tools").and_then(Value::as_array_mut) {
+                for tool in list {
+                    if let Some(tool) = tool.as_object_mut() {
+                        tool.remove("outputSchema");
+                        if version == "2024-11-05" {
+                            tool.remove("annotations");
+                        }
+                    }
+                }
+            }
+        }
     }
+    response
+}
+
+fn dispatch_call(
+    workspace: &mut Workspace,
+    id: Value,
+    method: &str,
+    params: &Value,
+    budget: &Budget,
+) -> Value {
     match method {
         "server/discover" => rpc_result(
             id,
             json!({
-                "supportedVersions":[VERSION],"capabilities":{"tools":{}},
+                "supportedVersions":SUPPORTED_VERSIONS,"capabilities":{"tools":{}},
                 "instructions":"Call agent_status for an explicit workspace handle. Edits are process-local and never save the source."
             }),
         ),
@@ -763,6 +859,9 @@ fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Valu
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
+            if !args.is_object() {
+                return rpc_error(id, -32602, "tool arguments must be an object");
+            }
             let outcome = workspace.call(name, args, budget).and_then(|value| {
                 if budget.cancelled.load(Ordering::Acquire) != COMPLETED {
                     budget.check()?;
@@ -837,12 +936,29 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
             .take((MAX_LINE + 1) as u64)
             .read_until(b'\n', &mut line)?;
         if count == 0 {
+            let slot = active
+                .lock()
+                .map_err(|_| io::Error::other("active request poisoned"))?;
+            if let Some(current) = slot.as_ref() {
+                let _ = current.cancelled.compare_exchange(
+                    RUNNING,
+                    CANCELLED,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+            }
             return Ok(());
         }
         if count > MAX_LINE {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "request too large",
+            ));
+        }
+        if line.last() != Some(&b'\n') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unterminated request",
             ));
         }
         let message: Value = match serde_json::from_slice(&line) {
@@ -871,6 +987,17 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
                     Ordering::AcqRel,
                     Ordering::Acquire,
                 );
+            } else if message["method"] == "notifications/initialized"
+                && slot.is_none()
+                && (message.get("params").is_none() || message["params"].is_object())
+            {
+                // Queue ahead of the next request without writing a response.
+                sender
+                    .send(Job {
+                        message,
+                        budget: Budget::new(),
+                    })
+                    .map_err(|_| io::Error::other("workspace stopped"))?;
             }
             // Notifications never receive a response.
             continue;
@@ -881,7 +1008,7 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
         }
         if let Some(current) = slot.as_ref() {
             let reply = if current.id == id {
-                rpc_error(Value::Null, -32600, "Duplicate in-flight ID")
+                rpc_error(id, -32600, "Duplicate in-flight ID")
             } else {
                 // Application-defined code outside the reserved JSON-RPC range.
                 rpc_error(id, 1001, "Workspace busy; retry after the active request")
@@ -906,6 +1033,14 @@ fn serve(mut workspace: Workspace) -> io::Result<()> {
     let (sender, receiver) = mpsc::sync_channel::<Job>(1);
     let reader = std::thread::spawn(move || read_requests(&reader_active, sender));
     for job in receiver {
+        if job.message["method"] == "notifications/initialized"
+            && job.message.get("id").is_none()
+        {
+            if let LegacySession::Pending(version) = workspace.legacy {
+                workspace.legacy = LegacySession::Ready(version);
+            }
+            continue;
+        }
         let response = dispatch(&mut workspace, &job.message, &job.budget);
         // Finish the reply and release the active slot under the same lock so
         // sequential clients do not observe a false busy result.
