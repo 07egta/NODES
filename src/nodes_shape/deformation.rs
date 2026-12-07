@@ -359,9 +359,9 @@ impl CageMap {
         for (axis, width) in span.into_iter().enumerate() {
             let bit = 1 << axis;
             let mut max_edge = 0_f64;
-            for i in 0..8 {
+            for (i, &offset) in offsets.iter().enumerate() {
                 if i & bit == 0 {
-                    max_edge = max_edge.max(norm(sub(offsets[i | bit], offsets[i])));
+                    max_edge = max_edge.max(norm(sub(offsets[i | bit], offset)));
                 }
             }
             let extra = if boundary == CageBoundary::Fixed {
