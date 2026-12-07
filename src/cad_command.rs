@@ -581,7 +581,7 @@ mod tests {
         let mut r = CommandRunner::default();
         line(&mut r, &g);
         let old = r.request_preview(&g, 1, None).unwrap();
-        r.back();
+        let _ = r.back();
         r.submit(Arg::Point([8., 9., 10.])).unwrap();
         let new = prepare(&mut r, &g);
         assert!(!r.accept_preview(old.run(&|| false).unwrap()));
