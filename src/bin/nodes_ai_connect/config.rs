@@ -73,6 +73,13 @@ impl Launch {
         {
             return Err("絶対パスと引数を確認してください（制御文字・長すぎる入力は禁止）。".into());
         }
+        if Path::new(&self.executable)
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("nodes-cli") || name.eq_ignore_ascii_case("NODES"))
+        {
+            return Err("nodes-cli / NODES GUI は MCP サーバーではありません。".into());
+        }
         // All clients interpret at least some interpolation patterns. Reject
         // them rather than silently changing a literal path or argument.
         if std::iter::once(&self.executable)
@@ -128,6 +135,66 @@ pub fn snippet(client: Client, launch: &Launch) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+/// A manual PowerShell command, never executed by this adapter.
+/// V1 and Cursor have no verified non-interactive add command here.
+pub fn powershell_add(client: Client, launch: &Launch, global: bool) -> Result<Option<String>, String> {
+    launch.validate()?;
+    let mut args = match client {
+        Client::OpenCodeV2 => {
+            let mut args = vec!["mcp", "add", SERVER_NAME];
+            if global {
+                args.push("--global");
+            }
+            args
+        }
+        Client::Claude if !global => vec!["mcp", "add", "--transport", "stdio", "--scope", "project", SERVER_NAME],
+        // Codex CLI add is user-level. Use the config snippet for project scope.
+        Client::Codex if global => vec!["mcp", "add", SERVER_NAME],
+        _ => return Ok(None),
+    };
+    args.push("--");
+    args.push(&launch.executable);
+    args.extend(launch.args.iter().map(String::as_str));
+    let quoted = args
+        .into_iter()
+        .map(|arg| format!("'{}'", arg.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Ok(Some(format!("& {} {quoted}", client.executable())))
+}
+
+/// Only a blank TOML file or the exact generated stanza may be edited.
+/// No parsing or rewriting of user-authored TOML, comments or other tables.
+pub fn edit_codex(source: &str, launch: &Launch, action: Action) -> Result<Edit, String> {
+    let expected = snippet(Client::Codex, launch)?;
+    let empty = source.trim().is_empty();
+    let same = source == expected;
+    if !empty && !same {
+        return Err("既存 TOML を保持します。Codex の設定断片を手動で統合してください。".into());
+    }
+    let changed = matches!(action, Action::Register) && empty
+        || matches!(action, Action::Remove) && same;
+    let after = match (action, changed) {
+        (Action::Register, true) => format!("{source}{expected}"),
+        (Action::Remove, true) => String::new(),
+        _ => source.to_owned(),
+    };
+    // A whitespace-only existing file is left byte-for-byte intact unless
+    // it is entirely empty; otherwise removal could not prove ownership.
+    if changed && action == Action::Register && !source.is_empty() {
+        return Err("空白のみの既存 TOML も手動で変更してください。".into());
+    }
+    Ok(Edit {
+        after,
+        summary: if changed {
+            format!("{}: {expected}", if action == Action::Register { "追加" } else { "削除" })
+        } else {
+            "変更なし。".into()
+        },
+        changed,
+    })
+}
+
 /// The caller chooses the scope. Refuse ambiguous OpenCode sibling files;
 /// never guess which of two existing configurations should be overwritten.
 pub fn config_path(
@@ -169,7 +236,7 @@ pub fn config_path(
         Client::Claude if !global => Ok(base.join(".mcp.json")),
         Client::Claude => Err("Claude の user/local スコープは CLI で手動設定してください。".into()),
         Client::Cursor => Ok(base.join(".cursor").join("mcp.json")),
-        Client::Codex => Err("Codex TOML は手動で統合してください。".into()),
+        Client::Codex => Ok(base.join(".codex").join("config.toml")),
     }
 }
 
@@ -566,6 +633,26 @@ mod tests {
                 assert!(edited["mcpServers"].get("nodes").is_none());
             }
         }
+    }
+
+    #[test]
+    fn codex_edits_only_owned_or_empty_toml() {
+        let added = edit_codex("", &launch(), Action::Register).unwrap();
+        assert!(added.changed);
+        assert!(!edit_codex(&added.after, &launch(), Action::Register).unwrap().changed);
+        assert_eq!(edit_codex(&added.after, &launch(), Action::Remove).unwrap().after, "");
+        assert!(edit_codex("model = \"test\"\n", &launch(), Action::Register).is_err());
+        assert!(edit_codex("# keep\n", &launch(), Action::Remove).is_err());
+    }
+
+    #[test]
+    fn powershell_quotes_each_argument() {
+        let mut launch = launch();
+        launch.args.push("it's a path".into());
+        let command = powershell_add(Client::OpenCodeV2, &launch, false).unwrap().unwrap();
+        assert!(command.contains("'it''s a path'"));
+        assert!(command.contains("'日本語 空白'"));
+        assert!(powershell_add(Client::Codex, &launch, false).unwrap().is_none());
     }
 
     #[test]
