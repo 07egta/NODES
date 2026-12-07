@@ -541,6 +541,20 @@ impl SnapIndex {
         reference: Option<Point3>,
         grid: Option<GridSnap>,
     ) -> Option<SnapHit> {
+        self.query_with_grid_candidates(view, settings, cursor, reference, grid, &[])
+    }
+
+    /// Rank precomputed work-plane lattice points with the same aperture,
+    /// priority and occlusion rules as the legacy XY grid and object features.
+    pub fn query_with_grid_candidates(
+        &self,
+        view: SnapView,
+        settings: &SnapSettings,
+        cursor: Point2,
+        reference: Option<Point3>,
+        grid: Option<GridSnap>,
+        grid_points: &[Point3],
+    ) -> Option<SnapHit> {
         if !settings.enabled
             || !view.valid()
             || !finite(cursor)
@@ -721,6 +735,9 @@ impl SnapIndex {
                     }
                 }
             }
+        }
+        for &point in grid_points.iter().take(9) {
+            candidates.push(SnapKind::Grid, None, point, true);
         }
         // Standalone points/curves are overlays. If the occlusion work
         // budget is exhausted, fail closed for mesh-derived candidates.

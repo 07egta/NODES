@@ -975,13 +975,19 @@ impl Viewport {
             }
             self.precision_measure.paint(&painter, rect, camera, ink);
         }
+        let ground = self.scene.bounds.map_or(0.0, |b| b.min[2].min(0.0));
+        let ranked_grid = self.snap.grid_mode();
         let grid_status = if !self.show_grid {
             "格子 非表示 · スナップ OFF".into()
         } else if self.printer == Printer::Off {
-            let ground = self.scene.bounds.map_or(0.0, |b| b.min[2].min(0.0));
-            self.grid.status(camera, self.span, ground, ctrl)
+            self.grid.status(camera, self.span, ground, ctrl, ranked_grid)
         } else {
-            format!("造形台グリッド {BED_GRID_MM} mm · 格子スナップ OFF")
+            let state = match (ranked_grid, ctrl) {
+                (Some(true), true) => "Ctrl OFF",
+                (Some(true), false) => "ON",
+                _ => "OFF",
+            };
+            format!("造形台グリッド {BED_GRID_MM} mm · 格子スナップ {state}")
         };
         painter.text(
             rect.min + Vec2::new(14.0, 26.0),
@@ -990,19 +996,6 @@ impl Viewport {
             FontId::proportional(10.0),
             muted,
         );
-        if self.show_grid
-            && self.printer == Printer::Off
-            && focused
-            && response.hovered()
-            && !ui.input(|i| i.pointer.any_down())
-            && !self.auto_rotate
-            && self.cage_overlay.is_none()
-            && let Some(p) = pointer
-        {
-            self.grid
-                .paint_probe(&painter, camera, p, self.span, ctrl, ink);
-        }
-
         if self.scene.bounds.is_none() {
             let center = rect.center();
             painter.circle_stroke(
@@ -1136,7 +1129,12 @@ impl Viewport {
             && let Some(items) = items
             && let Some(cursor) = snap_cursor
         {
-            let grid = snap_adapter::grid_for(self, camera);
+            let grid = snap_adapter::printer_grid_for(self);
+            let grid_points = if self.show_grid && self.printer == Printer::Off {
+                self.grid.candidates(camera, cursor, self.span, ground, snap_ctrl)
+            } else {
+                Vec::new()
+            };
             if let Some(hit) = self.snap.resolve(snap_adapter::SnapFrame {
                 scene: &self.scene,
                 items,
@@ -1144,6 +1142,7 @@ impl Viewport {
                 camera,
                 cursor,
                 grid,
+                grid_points,
             }) {
                 let pos = Pos2::new(hit.screen[0] as f32, hit.screen[1] as f32);
                 if rect.contains(pos) {
@@ -1154,16 +1153,40 @@ impl Viewport {
                         &painter,
                         pos,
                         &format!(
-                            "{}{}  [{}, {}, {}] mm",
+                            "{}{}  [{}, {}, {}] mm{}",
                             if hit.approximate { "近似 " } else { "" },
                             hit.kind.label(),
                             hit.position[0],
                             hit.position[1],
-                            hit.position[2]
+                            hit.position[2],
+                            self.grid.local_label(hit.position).unwrap_or_default()
                         ),
                     );
                 }
             }
+        }
+
+        // Do not display a second grid winner next to a ranked object hit.
+        // When ranked snapping is on but no candidate won, show only raw coordinates.
+        if measurement_hit.is_none()
+            && self.show_grid
+            && self.printer == Printer::Off
+            && focused
+            && response.hovered()
+            && !blocked
+            && !response.dragged()
+            && !self.auto_rotate
+            && self.cage_overlay.is_none()
+            && let Some(p) = pointer
+        {
+            self.grid.paint_probe(
+                &painter,
+                camera,
+                p,
+                self.span,
+                ctrl || ranked_grid.is_some(),
+                ink,
+            );
         }
 
         if let Some(message) = self.scene.preview_warning() {

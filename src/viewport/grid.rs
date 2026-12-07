@@ -86,7 +86,7 @@ fn nearest(value: f64, spacing: f64) -> Option<f64> {
     coordinate.is_finite().then_some(coordinate)
 }
 
-fn grid_point(plane: Plane, world: World, step: f64) -> Option<World> {
+fn lattice_center(plane: Plane, world: World, step: f64) -> Option<Local> {
     let uv = plane.to_local(world);
     if !world_valid(world)
         || !(MIN_STEP..=MAX_STEP).contains(&step)
@@ -94,7 +94,11 @@ fn grid_point(plane: Plane, world: World, step: f64) -> Option<World> {
     {
         return None;
     }
-    let point = plane.to_world(Local::new(nearest(uv.x, step)?, nearest(uv.y, step)?));
+    Some(Local::new(nearest(uv.x, step)?, nearest(uv.y, step)?))
+}
+
+fn grid_point(plane: Plane, world: World, step: f64) -> Option<World> {
+    let point = plane.to_world(lattice_center(plane, world, step)?);
     world_valid(point).then_some(point)
 }
 
@@ -224,7 +228,7 @@ impl GridSettings {
                 self.plane.is_some(),
                 egui::Checkbox::new(&mut self.snap, "格子スナップ"),
             )
-            .on_hover_text("Ctrlで一時解除。現在は座標ヒント専用です。");
+            .on_hover_text("Ctrlで一時解除。3D候補ON時は同じ順位付けで計測にも使います。");
         });
         ui.small("格子の平面は「作業平面」パネルで設定します。");
     }
@@ -244,14 +248,84 @@ impl GridSettings {
         Some(Probe { raw, snapped })
     }
 
-    pub(super) fn status(self, camera: Camera, span: f64, ground: f64, ctrl: bool) -> String {
+    /// At most nine nearby lattice points in the actual displayed plane.
+    /// The candidate engine applies screen aperture and feature priority.
+    pub(super) fn candidates(
+        self,
+        camera: Camera,
+        screen: Pos2,
+        span: f64,
+        ground: f64,
+        ctrl: bool,
+    ) -> Vec<V3> {
+        if ctrl || (self.plane.is_some() && !self.snap) {
+            return Vec::new();
+        }
+        let Some(layout) = self.layout(camera.target.into(), span, ground) else {
+            return Vec::new();
+        };
+        let Some(raw) = camera_plane_point(camera, screen, layout.plane) else {
+            return Vec::new();
+        };
+        let Some(center) = lattice_center(layout.plane, raw, layout.requested) else {
+            return Vec::new();
+        };
+        let radius = f64::from(HALF_LINES) * layout.drawn;
+        let mut points = Vec::with_capacity(9);
+        for i in -1..=1 {
+            for j in -1..=1 {
+                let uv = Local::new(
+                    center.x + f64::from(i) * layout.requested,
+                    center.y + f64::from(j) * layout.requested,
+                );
+                if (uv.x - layout.center.x).abs() > radius
+                    || (uv.y - layout.center.y).abs() > radius
+                {
+                    continue;
+                }
+                let point = layout.plane.to_world(uv);
+                if world_valid(point) {
+                    points.push(point.into());
+                }
+            }
+        }
+        points
+    }
+
+    pub(super) fn local_label(self, point: V3) -> Option<String> {
+        let plane = self.plane?;
+        let point = World::from(point);
+        let uv = plane.to_local(point);
+        let height = plane.height(point);
+        if !uv.is_finite() || !height.is_finite() {
+            return None;
+        }
+        Some(format!(
+            "\nローカル U,V,H {}, {}, {} mm",
+            number(uv.x),
+            number(uv.y),
+            number(height)
+        ))
+    }
+
+    pub(super) fn status(
+        self,
+        camera: Camera,
+        span: f64,
+        ground: f64,
+        ctrl: bool,
+        ranked_grid: Option<bool>,
+    ) -> String {
         let Some(layout) = self.layout(camera.target.into(), span, ground) else {
             return "格子: 表示範囲外".into();
         };
-        let state = if self.effective(ctrl) {
-            "ON"
-        } else if self.plane.is_some() && self.snap && ctrl {
+        let enabled = ranked_grid.map_or(self.plane.is_some() && self.snap, |mode| {
+            mode && (self.plane.is_none() || self.snap)
+        });
+        let state = if enabled && ctrl {
             "Ctrl OFF"
+        } else if enabled {
+            "ON"
         } else {
             "OFF"
         };
@@ -481,8 +555,41 @@ mod tests {
         let mut shapes = Vec::new();
         grid.paint(&mut shapes, camera(false), 1000.0, 0.0, false);
         assert_eq!(shapes.len(), 108);
-        let status = grid.status(camera(false), 1000.0, 0.0, false);
+        let status = grid.status(camera(false), 1000.0, 0.0, false, None);
         assert!(status.contains(&format!("表示 {} / 格子 0.01 mm", number(layout.drawn))));
+    }
+
+    #[test]
+    fn ranked_candidates_use_rotated_lattice_and_ctrl_bypass() {
+        let plane = Plane::new(
+            World::new(0., 0., 5.),
+            World::X,
+            World::new(0., 1., 1.),
+        )
+        .unwrap();
+        let grid = GridSettings {
+            plane: Some(plane),
+            fixed: true,
+            spacing: 1.0,
+            snap: true,
+        };
+        let camera = camera(false);
+        let cursor = camera.project(plane.to_world(Local::new(2.4, 3.6)).into());
+        let expected = plane.to_world(Local::new(2., 4.));
+        let points = grid.candidates(camera, cursor, 140.0, 0.0, false);
+        assert_eq!(points.len(), 9);
+        assert!(
+            points
+                .iter()
+                .any(|p| World::from(*p).dist(expected) < 1e-10)
+        );
+        assert!(grid.candidates(camera, cursor, 140.0, 0.0, true).is_empty());
+        let disabled = GridSettings { snap: false, ..grid };
+        assert!(
+            disabled
+                .candidates(camera, cursor, 140.0, 0.0, false)
+                .is_empty()
+        );
     }
 
     #[test]
