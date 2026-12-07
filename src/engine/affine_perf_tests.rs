@@ -110,7 +110,10 @@ fn affine_mesh_matches_old_path_and_preserves_errors() {
         |_| [f64::INFINITY, 0., 0.],
         |_| [1e9 + 1., 0., 0.],
     ] {
-        assert_eq!(map_affine_shape(&source, f, &stop), legacy_map(&source, f, &stop));
+        assert_eq!(
+            map_affine_shape(&source, f, &stop),
+            legacy_map(&source, f, &stop)
+        );
     }
     for invalid in [
         Mesh {
@@ -167,10 +170,25 @@ fn exact_curve_is_not_downgraded_and_non_affine_stays_unchanged() {
         panic!("expected curves");
     };
     assert_eq!(after.closed, before.closed);
-    assert_eq!(after.points, before.points.iter().copied().map(&rotation).collect::<Vec<_>>());
+    assert_eq!(
+        after.points,
+        before
+            .points
+            .iter()
+            .copied()
+            .map(&rotation)
+            .collect::<Vec<_>>()
+    );
     assert_eq!(
         after.geometry,
-        Some(before.geometry.as_ref().unwrap().affine(|p| legacy_rotation(p, 0.37, 2)).unwrap())
+        Some(
+            before
+                .geometry
+                .as_ref()
+                .unwrap()
+                .affine(|p| legacy_rotation(p, 0.37, 2))
+                .unwrap()
+        )
     );
     let Value::Curve(nonlinear) = map_shape(&curve, |p| p, &|| false).unwrap() else {
         panic!("expected curve");
@@ -188,7 +206,8 @@ fn mirror_preserves_winding_order_keep_and_limit() {
             let Value::Mesh(m) = &got[0] else {
                 panic!("expected mesh");
             };
-            assert_eq!(m.triangles.last(), Some(&(if keep { [3, 5, 4] } else { [0, 2, 1] })));
+            let expected = if keep { [3, 5, 4] } else { [0, 2, 1] };
+            assert_eq!(m.triangles.last(), Some(&expected));
         }
     }
     let too_large_to_duplicate = mesh_value(Mesh {
@@ -196,6 +215,33 @@ fn mirror_preserves_winding_order_keep_and_limit() {
         triangles: vec![],
     });
     assert!(mirror(&too_large_to_duplicate, 0, true, &|| false).is_err());
+}
+
+#[test]
+fn rotate_and_radial_array_dispatch_match_legacy_results() {
+    let source = triangle();
+    let angle = Value::Number(37.);
+    let axis = Value::Number(2.);
+    let stop = || false;
+    let rotated = run(NodeKind::Rotate, &[&source, &angle, &axis], &stop).unwrap();
+    let expected = legacy_map(
+        &source,
+        |p| legacy_rotation(p, 37_f64.to_radians(), 2),
+        &stop,
+    )
+    .unwrap();
+    assert_eq!(rotated, vec![expected]);
+
+    let count = Value::Number(3.);
+    let total = Value::Number(360.);
+    let copies = run(NodeKind::RadialArray, &[&source, &count, &total], &stop).unwrap();
+    assert_eq!(copies.len(), 3);
+    assert_eq!(copies[0], source);
+    for (i, copy) in copies.iter().enumerate().skip(1) {
+        let rad = 360_f64.to_radians() * i as f64 / 3.;
+        let expected = legacy_map(&source, |p| legacy_rotation(p, rad, 2), &stop).unwrap();
+        assert_eq!(copy, &expected);
+    }
 }
 
 fn measure(
@@ -254,11 +300,26 @@ fn bench_affine_million_vertices() {
     }
     let stop = || false;
     let translate = |p: [f64; 3]| [p[0] + 5., p[1] - 2., p[2] + 3.];
-    measure("Move", &sources, |v| legacy_map(v, translate, &stop), |v| map_affine_shape(v, translate, &stop));
+    measure(
+        "Move",
+        &sources,
+        |v| legacy_map(v, translate, &stop),
+        |v| map_affine_shape(v, translate, &stop),
+    );
     let angle = 37_f64.to_radians();
-    measure("Rotate", &sources, |v| legacy_map(v, |p| legacy_rotation(p, angle, 2), &stop), |v| map_affine_shape(v, axis_rotation(angle, 2), &stop));
+    measure(
+        "Rotate",
+        &sources,
+        |v| legacy_map(v, |p| legacy_rotation(p, angle, 2), &stop),
+        |v| map_affine_shape(v, axis_rotation(angle, 2), &stop),
+    );
     let scale = |p: [f64; 3]| [p[0] * 1.5, p[1] * 1.5, p[2] * 1.5];
-    measure("Scale", &sources, |v| legacy_map(v, scale, &stop), |v| map_affine_shape(v, scale, &stop));
+    measure(
+        "Scale",
+        &sources,
+        |v| legacy_map(v, scale, &stop),
+        |v| map_affine_shape(v, scale, &stop),
+    );
     // An orthonormal source/target frame mapping with the same operation order
     // as OrientFrames; frame setup is excluded in both arms.
     let from = [7., 8., 9.];
@@ -270,6 +331,16 @@ fn bench_affine_million_vertices() {
         let q = src.map(|axis| dot(local, axis));
         std::array::from_fn(|j| to[j] + q[0] * dst[0][j] + q[1] * dst[1][j] + q[2] * dst[2][j])
     };
-    measure("OrientFrames", &sources, |v| legacy_map(v, orient, &stop), |v| map_affine_shape(v, orient, &stop));
-    measure("Mirror", &sources, |v| legacy_mirror(v, 0, false), |v| Ok(mirror(v, 0, false, &stop)?.remove(0)));
+    measure(
+        "OrientFrames",
+        &sources,
+        |v| legacy_map(v, orient, &stop),
+        |v| map_affine_shape(v, orient, &stop),
+    );
+    measure(
+        "Mirror",
+        &sources,
+        |v| legacy_mirror(v, 0, false),
+        |v| Ok(mirror(v, 0, false, &stop)?.remove(0)),
+    );
 }
