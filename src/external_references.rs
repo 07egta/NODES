@@ -52,7 +52,11 @@ impl fmt::Display for ReferenceError {
             Self::Cycle(path) => write!(f, "外部参照が循環しています: {}", path.display()),
             Self::Missing(path) => write!(f, "参照ファイルがありません: {}", path.display()),
             Self::Unavailable(path, message) => {
-                write!(f, "参照ファイルを確認できません: {} ({message})", path.display())
+                write!(
+                    f,
+                    "参照ファイルを確認できません: {} ({message})",
+                    path.display()
+                )
             }
             Self::UnsupportedFormat => write!(f, "選択した参照形式には対応していません。"),
             Self::Load(message) => write!(f, "外部参照を読み込めません: {message}"),
@@ -177,14 +181,21 @@ impl ReferenceStore {
     /// The host must have an absolute document path (not a directory). It may
     /// not exist yet, but its parent directory must exist when links resolve.
     pub fn new(host: PathBuf) -> Result<Self, ReferenceError> {
-        if !host.is_absolute() || host.file_name().is_none() {
-            return Err(ReferenceError::InvalidPath);
-        }
+        validate_host(&host)?;
         Ok(Self {
             host,
             next_id: 1,
             links: BTreeMap::new(),
         })
+    }
+
+    /// Update the host location after Save As or a directory move. Relative
+    /// links keep their original text; no old snapshots are discarded.
+    pub fn rebase_host(&mut self, host: PathBuf) -> Result<(), ReferenceError> {
+        validate_host(&host)?;
+        self.host = host;
+        self.poll_all();
+        Ok(())
     }
 
     pub fn get(&self, id: ReferenceId) -> Option<&ExternalReference> {
@@ -277,16 +288,11 @@ impl ReferenceStore {
         let link = self.links.get(&id).ok_or(ReferenceError::UnknownReference)?;
         let state = match self.resolve(link.parent, &link.path) {
             Err(error) => ReferenceState::Failed(error),
-            Ok(stamp) => match &link.snapshot {
-                Some(snapshot) if snapshot.stamp != stamp => ReferenceState::Changed,
-                _ if link.last_reload_error.is_some() => {
-                    match &link.last_reload_error {
-                        Some(error) => ReferenceState::Failed(error.clone()),
-                        None => ReferenceState::Unloaded,
-                    }
-                }
-                Some(_) => ReferenceState::Current,
-                None => ReferenceState::Unloaded,
+            Ok(stamp) => match (&link.snapshot, &link.last_reload_error) {
+                (Some(snapshot), _) if snapshot.stamp != stamp => ReferenceState::Changed,
+                (_, Some(error)) => ReferenceState::Failed(error.clone()),
+                (Some(_), None) => ReferenceState::Current,
+                (None, None) => ReferenceState::Unloaded,
             },
         };
         self.links
@@ -307,11 +313,7 @@ impl ReferenceStore {
     /// Explicitly reload one reference, even when metadata has not changed.
     /// Commit only after a complete, uncancelled import and a second source
     /// check. The caller may retain old snapshots through Arc for previews.
-    pub fn reload(
-        &mut self,
-        id: ReferenceId,
-        cancel: &dyn Fn() -> bool,
-    ) -> Result<(), ReferenceError> {
+    pub fn reload(&mut self, id: ReferenceId, cancel: &dyn Fn() -> bool) -> Result<(), ReferenceError> {
         let result = self.prepare_reload(id, cancel);
         let link = self
             .links
@@ -397,8 +399,21 @@ impl ReferenceStore {
             if seen.contains(&candidate) {
                 return Err(ReferenceError::Cycle(candidate));
             }
-            let canonical = fs::canonicalize(&candidate)
-                .map_err(|error| io_error(&candidate, error))?;
+            let canonical = match fs::canonicalize(&candidate) {
+                Ok(canonical) => canonical,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    // A not-yet-saved host can still be the target of a cycle.
+                    if let (Some(parent), Some(name)) =
+                        (candidate.parent(), candidate.file_name())
+                        && let Ok(parent) = fs::canonicalize(parent)
+                        && seen.contains(&parent.join(name))
+                    {
+                        return Err(ReferenceError::Cycle(parent.join(name)));
+                    }
+                    return Err(io_error(&candidate, error));
+                }
+                Err(error) => return Err(io_error(&candidate, error)),
+            };
             if !seen.insert(canonical.clone()) {
                 return Err(ReferenceError::Cycle(canonical));
             }
@@ -422,6 +437,13 @@ impl ReferenceStore {
         }
         stamp.ok_or(ReferenceError::InvalidPath)
     }
+}
+
+fn validate_host(host: &Path) -> Result<(), ReferenceError> {
+    if !host.is_absolute() || host.file_name().is_none() || host.is_dir() {
+        return Err(ReferenceError::InvalidPath);
+    }
+    Ok(())
 }
 
 fn validate_link_path(path: &Path) -> Result<(), ReferenceError> {
