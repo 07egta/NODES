@@ -87,6 +87,7 @@ mod weave;
 pub mod curve_geometry;
 pub mod curve_nodes;
 pub mod math_nodes;
+mod set_ops;
 pub mod surface_curvature;
 pub mod surface_kernel;
 pub mod surface_nodes;
