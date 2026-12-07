@@ -80,7 +80,7 @@ fn observe(graph: &Graph, evaluation: &Evaluation) -> MeshRefs {
     refs
 }
 
-fn retained(refs: &MeshRefs) -> (usize, usize) {
+fn retained(refs: &[(NodeId, Weak<Mesh>)]) -> (usize, usize) {
     refs.iter()
         .filter_map(|(_, weak)| weak.upgrade())
         .fold((0, 0), |(count, bytes), payload| {
@@ -93,7 +93,7 @@ fn retained(refs: &MeshRefs) -> (usize, usize) {
         })
 }
 
-fn record(phase: &str, evaluation: Evaluation, refs: &MeshRefs) {
+fn record(phase: &str, evaluation: Evaluation, refs: &[(NodeId, Weak<Mesh>)]) {
     let (hits, misses, ms) = (
         evaluation.cached,
         evaluation.computed,
@@ -207,5 +207,5 @@ fn mixed_ten_thousand_nodes_release_superseded_meshes_and_reuse_live_payloads() 
     assert!(empty.outputs.is_empty());
     assert_eq!((empty.computed, empty.cached), (0, 0));
     assert_eq!(retained(&restored_refs), (0, 0));
-    record("empty", empty, &Vec::new());
+    record("empty", empty, &[]);
 }
