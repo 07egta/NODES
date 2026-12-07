@@ -585,11 +585,7 @@ fn native_node_lifecycle_cleans_edges_and_declarations_without_reusing_ids() {
         .connect(PortRef::primary(source), target, "b")
         .unwrap();
     let before = native.clone();
-    assert!(
-        native
-            .add_node(NodeKind::Number, [f32::NAN, 0.])
-            .is_err()
-    );
+    assert!(native.add_node(NodeKind::Number, [f32::NAN, 0.]).is_err());
     assert_eq!(native, before);
     assert_eq!(
         native.remove_nodes(&[source, u64::MAX].into_iter().collect()),
@@ -675,10 +671,7 @@ fn tagged_snapshot_checks_wire_bound_before_migration() {
         };
         MAX_PORT_WIRES + 1
     ];
-    assert_eq!(
-        PortGraph::try_from(&tagged),
-        Err(PortGraphError::WireLimit)
-    );
+    assert_eq!(PortGraph::try_from(&tagged), Err(PortGraphError::WireLimit));
 }
 
 #[test]
@@ -718,10 +711,7 @@ fn borrowed_connection_index_keeps_exact_fan_in_and_aliases() {
             index.incoming(sum, "missing"),
             Err(PortGraphError::UnknownInput { .. })
         ));
-        assert_eq!(
-            index.incoming(0, "a"),
-            Err(PortGraphError::UnknownNode(0))
-        );
+        assert_eq!(index.incoming(0, "a"), Err(PortGraphError::UnknownNode(0)));
     }
 
     native.disconnect(x, sum, "a").unwrap();
