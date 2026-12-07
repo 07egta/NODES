@@ -38,7 +38,7 @@ security policy, persistent snapshot store, background evaluation, or MCP tool.
 | branches / items | exact branch paths, empty branches, item counts and typed item references |
 | selected_items | explicitly selected items; node selection uses the nodes filter |
 | shape | one addressed item, bounds and lightweight topology counts; opt-in measurements |
-| topology | paged face/edge indices and bounded incidence or existing geometric samples |
+| topology / topology_filtered | paged face/edge indices, bounded incidence or existing geometric samples; optional metadata predicates |
 | errors | bounded original evaluation messages and optional legacy root/blocked classification |
 | delta | added, removed and changed node IDs, with separate definition, connection, output, selection and diagnostic flags |
 
@@ -107,6 +107,15 @@ Number/Point has physical length units. Unknown is never a numeric zero.
   topology. Native B-rep edge and face APIs may internally build an entire
   tessellation; only compact rows are serialized. Surface and G-code topology
   queries explicitly return UnsupportedTopology.
+
+Use `topology_filtered` for inclusive index bounds (`min_index`, `max_index`),
+face area or edge length bounds (`min_measure`, `max_measure`) and reported
+center bounds (`center_bounds`: two xyz corners). Filtered offsets count
+matching rows, while indices remain those of the original revision. Unknown
+area, length or center cannot match a predicate on that value. A center
+filter is not an intersection or containment query; approximate samples
+retain their quality label. Inverted or nonfinite bounds and negative
+measurements return InvalidQuery. Use the same predicates for continuation.
 
 Expensive explicit measurement/topology reads use existing synchronous
 algorithms; cooperative cancellation is checked before/after calls and passed

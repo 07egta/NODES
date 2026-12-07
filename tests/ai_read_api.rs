@@ -293,6 +293,74 @@ fn exact_box_and_open_mesh_measurements_and_selection() {
 }
 
 #[test]
+fn topology_search_preserves_indices_and_unknown_measurements() {
+    let graph = graph_of_numbers(1);
+    let mut evaluation = Evaluation::default();
+    let mesh = Mesh {
+        vertices: vec![[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [0.0, 4.0, 0.0]],
+        triangles: vec![[0, 1, 2]],
+    };
+    evaluation
+        .outputs
+        .insert(0, Ok(Tree::single(Value::Mesh(Arc::new(mesh)))));
+    let snapshot =
+        Snapshot::legacy(revision(1), &graph, &evaluation, Selection::default()).unwrap();
+    let reference = ShapeRef {
+        revision: revision(1),
+        address: address(0, 0),
+    };
+    let filter = TopologyFilter {
+        min_index: Some(1),
+        max_index: Some(2),
+        ..TopologyFilter::default()
+    };
+    let mut req = request(1);
+    req.limit = 1;
+    let first = snapshot
+        .topology_filtered(&req, &reference, TopologyKind::Edge, &filter, &|| false)
+        .unwrap();
+    assert_eq!(first.items[0].index, 1);
+    assert_eq!(first.next_offset, Some(1));
+    req.offset = first.next_offset.unwrap();
+    let second = snapshot
+        .topology_filtered(&req, &reference, TopologyKind::Edge, &filter, &|| false)
+        .unwrap();
+    assert_eq!(second.items[0].index, 2);
+    assert!(!second.truncated);
+    let filter = TopologyFilter {
+        min_measure: Some(0.0),
+        ..TopologyFilter::default()
+    };
+    let unknown = snapshot
+        .topology_filtered(
+            &request(1),
+            &reference,
+            TopologyKind::Edge,
+            &filter,
+            &|| false,
+        )
+        .unwrap();
+    assert!(unknown.items.is_empty());
+    let invalid = TopologyFilter {
+        min_index: Some(2),
+        max_index: Some(1),
+        ..TopologyFilter::default()
+    };
+    assert_eq!(
+        snapshot
+            .topology_filtered(
+                &request(1),
+                &reference,
+                TopologyKind::Edge,
+                &invalid,
+                &|| false,
+            )
+            .unwrap_err(),
+        ReadError::InvalidQuery
+    );
+}
+
+#[test]
 fn delta_includes_edits_connections_selections_errors_and_removals() {
     let mut graph = graph_of_numbers(3);
     let add = graph.add(NodeKind::Add, [0.0; 2]).unwrap();

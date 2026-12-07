@@ -893,12 +893,26 @@ impl<'a> Snapshot<'a> {
         kind: TopologyKind,
         stop: &dyn Fn() -> bool,
     ) -> ReadResult<Page<TopologyEntry>> {
+        self.topology_filtered(request, reference, kind, &TopologyFilter::default(), stop)
+    }
+
+    /// Search the existing revision-local topology rows without returning geometry arrays.
+    /// Offsets refer to matching rows, and each row retains its original index.
+    pub fn topology_filtered(
+        &self,
+        request: &PageRequest,
+        reference: &ShapeRef,
+        kind: TopologyKind,
+        filter: &TopologyFilter,
+        stop: &dyn Fn() -> bool,
+    ) -> ReadResult<Page<TopologyEntry>> {
         validate_request(&self.revision, request)?;
         let value = self.resolve(reference)?;
+        filter.validate()?;
         if stop() {
             return Err(ReadError::Cancelled);
         }
-        let result = topology_page(&self.revision, request, value, kind, stop);
+        let result = topology_page(&self.revision, request, value, kind, filter, stop);
         if stop() {
             Err(ReadError::Cancelled)
         } else {
@@ -1401,6 +1415,73 @@ pub enum TopologyKind {
     Edge,
 }
 
+/// Inclusive bounds on existing topology metadata. Missing measurements or
+/// centers never match a corresponding predicate; they are not numeric zeroes.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TopologyFilter {
+    pub min_index: Option<usize>,
+    pub max_index: Option<usize>,
+    /// Face area (mm2) or edge length (mm).
+    pub min_measure: Option<f64>,
+    pub max_measure: Option<f64>,
+    /// Inclusive bounds on the reported center, not on the entire face or edge.
+    pub center_bounds: Option<[[f64; 3]; 2]>,
+}
+
+impl TopologyFilter {
+    fn validate(&self) -> ReadResult<()> {
+        if self
+            .min_index
+            .zip(self.max_index)
+            .is_some_and(|(lo, hi)| lo > hi)
+            || [self.min_measure, self.max_measure]
+                .into_iter()
+                .flatten()
+                .any(|value| !value.is_finite() || value < 0.0)
+            || self
+                .min_measure
+                .zip(self.max_measure)
+                .is_some_and(|(lo, hi)| lo > hi)
+            || self.center_bounds.is_some_and(|[lo, hi]| {
+                (0..3).any(|i| !lo[i].is_finite() || !hi[i].is_finite() || lo[i] > hi[i])
+            })
+        {
+            return Err(ReadError::InvalidQuery);
+        }
+        Ok(())
+    }
+
+    fn matches(&self, kind: TopologyKind, row: &TopologyEntry) -> bool {
+        if self.min_index.is_some_and(|lo| row.index < lo)
+            || self.max_index.is_some_and(|hi| row.index > hi)
+        {
+            return false;
+        }
+        if self.min_measure.is_some() || self.max_measure.is_some() {
+            let measurement = match kind {
+                TopologyKind::Face => &row.area,
+                TopologyKind::Edge => &row.length,
+            };
+            let Some(value) = measurement.value else {
+                return false;
+            };
+            if self.min_measure.is_some_and(|lo| value < lo)
+                || self.max_measure.is_some_and(|hi| value > hi)
+            {
+                return false;
+            }
+        }
+        if let Some([lo, hi]) = self.center_bounds {
+            return row
+                .center
+                .value
+                .is_some_and(|center| (0..3).all(|i| lo[i] <= center[i] && center[i] <= hi[i]));
+        }
+        true
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct TopologyEntry {
     pub index: usize,
@@ -1438,11 +1519,22 @@ impl TopologyEntry {
     }
 }
 
+fn topology_rows(
+    revision: &Revision,
+    request: &PageRequest,
+    kind: TopologyKind,
+    filter: &TopologyFilter,
+    rows: impl Iterator<Item = TopologyEntry>,
+) -> ReadResult<Page<TopologyEntry>> {
+    page(revision, request, rows.filter(|row| filter.matches(kind, row)))
+}
+
 fn topology_page(
     revision: &Revision,
     request: &PageRequest,
     value: &Value,
     kind: TopologyKind,
+    filter: &TopologyFilter,
     stop: &dyn Fn() -> bool,
 ) -> ReadResult<Page<TopologyEntry>> {
     use Quality::Approximate;
@@ -1450,9 +1542,11 @@ fn topology_page(
         Value::Mesh(mesh) => {
             crate::mesh_tools::raw_check(mesh, stop).map_err(|_| ReadError::AnalysisFailed)?;
             match kind {
-                TopologyKind::Face => page(
+                TopologyKind::Face => topology_rows(
                     revision,
                     request,
+                    kind,
+                    filter,
                     mesh.triangles.iter().enumerate().map(|(i, tri)| {
                         TopologyEntry::new(i, "indexed_mesh_face", tri.iter().map(|&v| v as usize))
                     }),
@@ -1460,9 +1554,11 @@ fn topology_page(
                 TopologyKind::Edge => {
                     let edges = crate::mesh_tools::edge_map(&mesh.triangles, stop)
                         .map_err(|_| ReadError::AnalysisFailed)?;
-                    page(
+                    topology_rows(
                         revision,
                         request,
+                        kind,
+                        filter,
                         edges.into_iter().enumerate().map(|(i, ((a, b), uses))| {
                             let mut row = TopologyEntry::new(
                                 i,
@@ -1479,9 +1575,11 @@ fn topology_page(
             }
         }
         Value::Solid(solid) => match kind {
-            TopologyKind::Face => page(
+            TopologyKind::Face => topology_rows(
                 revision,
                 request,
+                kind,
+                filter,
                 solid
                     .brep()
                     .shell()
@@ -1492,25 +1590,31 @@ fn topology_page(
                         TopologyEntry::new(i, "legacy_box_face", face.vertices.into_iter())
                     }),
             ),
-            TopologyKind::Edge => page(
+            TopologyKind::Edge => topology_rows(
                 revision,
                 request,
+                kind,
+                filter,
                 solid.brep().edges().iter().enumerate().map(|(i, edge)| {
                     TopologyEntry::new(i, "legacy_box_edge", edge.vertices.into_iter())
                 }),
             ),
         },
         Value::Cage(cage) => match kind {
-            TopologyKind::Face => page(
+            TopologyKind::Face => topology_rows(
                 revision,
                 request,
+                kind,
+                filter,
                 cage.faces().iter().enumerate().map(|(i, face)| {
                     TopologyEntry::new(i, "control_cage_face", face.iter().map(|&v| v as usize))
                 }),
             ),
-            TopologyKind::Edge => page(
+            TopologyKind::Edge => topology_rows(
                 revision,
                 request,
+                kind,
+                filter,
                 cage.edges().into_iter().enumerate().map(|(i, (a, b))| {
                     TopologyEntry::new(i, "control_cage_edge", [a as usize, b as usize].into_iter())
                 }),
@@ -1520,9 +1624,11 @@ fn topology_page(
             TopologyKind::Face => {
                 let faces = solidcraft_kernel::guard("AI faces", || brep.body().faces(0.01))
                     .map_err(|_| ReadError::AnalysisFailed)?;
-                page(
+                topology_rows(
                     revision,
                     request,
+                    kind,
+                    filter,
                     faces.into_iter().map(|face| {
                         let mut row = TopologyEntry::new(
                             face.index,
@@ -1544,9 +1650,11 @@ fn topology_page(
             TopologyKind::Edge => {
                 let edges = solidcraft_kernel::guard("AI edges", || brep.body().edges(0.01))
                     .map_err(|_| ReadError::AnalysisFailed)?;
-                page(
+                topology_rows(
                     revision,
                     request,
+                    kind,
+                    filter,
                     edges.into_iter().map(|edge| {
                         let mut row = TopologyEntry::new(
                             edge.index,
