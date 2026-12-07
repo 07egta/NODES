@@ -1,3 +1,4 @@
+pub mod ai_session;
 pub mod annotations;
 pub mod baked;
 mod bio_patterns;
