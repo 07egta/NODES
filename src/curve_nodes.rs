@@ -24,6 +24,8 @@ macro_rules! spec {
         &S
     }}
 }
+mod primitive_generation;
+
 pub fn is_curve_kind(k: NodeKind) -> bool {
     use NodeKind::*;
     matches!(
@@ -69,7 +71,7 @@ pub fn is_curve_kind(k: NodeKind) -> bool {
             | CurveFrameY
             | CurveLineLine
             | CurveLinePlane
-    )
+    ) || primitive_generation::is_kind(k)
 }
 pub fn is_list_kind(k: NodeKind) -> bool {
     use NodeKind::*;
@@ -85,6 +87,9 @@ pub fn is_list_kind(k: NodeKind) -> bool {
 }
 pub fn spec(k: NodeKind) -> &'static NodeSpec {
     use NodeKind::*;
+    if primitive_generation::is_kind(k) {
+        return primitive_generation::spec(k);
+    }
     match k {
         CurveLine => spec!(
             "直線",
@@ -504,16 +509,20 @@ pub fn run_list(k: NodeKind, l: &[&[Value]], cancel: &dyn Fn() -> bool) -> R<Vec
     use NodeKind::*;
     cancelled(cancel)?;
     let first = l.first().copied().ok_or("リスト入力がありません。")?;
+    // Empty point branches are valid tree data, not failed curve constructions.
+    if first.is_empty()
+        && matches!(
+            k,
+            CurvePolyline | CurveBezier | CurveNurbs | CurveWeightedNurbs | CurveInterpolate
+        )
+    {
+        return Ok(Vec::new());
+    }
     let out = match k {
         CurvePolyline => {
             let points = pts(first)?;
             let closed = setting(l, 1)? != 0.;
-            if points.is_empty() {
-                // A filtered-out branch should not fail its populated siblings.
-                Vec::new()
-            } else {
-                vec![polyline(points, closed)?]
-            }
+            vec![polyline(points, closed)?]
         }
         CurveBezier => vec![preview(
             CurveGeometry::nurbs(NurbsCurve::bezier(pts(first)?)?),
@@ -533,8 +542,8 @@ pub fn run_list(k: NodeKind, l: &[&[Value]], cancel: &dyn Fn() -> bool) -> R<Vec
             CurveGeometry::nurbs(NurbsCurve::new(
                 setting(l, 3)? as usize,
                 pts(first)?,
-                numbers(l[1])?,
-                numbers(l[2])?,
+                numbers(l.get(1).ok_or("重みのリストがありません。")?)?,
+                numbers(l.get(2).ok_or("ノットのリストがありません。")?)?,
             )?),
             setting(l, 4)? as usize,
             cancel,
@@ -704,6 +713,9 @@ fn fixed_length_interval_count(length: f64, step: f64) -> usize {
 pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<Value>> {
     use NodeKind::*;
     cancelled(cancel)?;
+    if primitive_generation::is_kind(k) {
+        return primitive_generation::run(k, a, cancel);
+    }
     let one = match k {
         CurveLine => polyline(vec![arg(a, 0)?, arg(a, 1)?], false)?,
         CurveLineSdl => {
