@@ -329,3 +329,16 @@ fn benchmark_existing_gpu_velocity_kick() {
         println!("count={count} adapter={:?} cpu={:?} gpu_with_validation={:?}", accelerator.adapter_info(), cpu_times[2], gpu_times[2]);
     }
 }
+
+#[test]
+fn simulation_examples_load_and_produce_geometry() {
+    for name in ["01-life3d.morph", "02-mycelium.morph"] {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("examples/simulation")
+            .join(name);
+        let project = nodes::persistence::load(&path).unwrap();
+        let evaluation = Evaluator::default().evaluate(&project.graph, &|| false);
+        let output = evaluation.outputs[&1].as_ref().unwrap();
+        assert!(output.item_count() > 0, "{name}");
+    }
+}
