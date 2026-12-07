@@ -115,7 +115,7 @@ def collect_checks(api, max_pages):
     changed = False
     try:
         for page in range(1, max_pages + 1):
-            response = api.get(f"actions/runs?event=pull_request&per_page=100&page={page}")
+            response = api.get(f"actions/workflows/windows.yml/runs?event=pull_request&per_page=100&page={page}")
             runs, total = response["workflow_runs"], response["total_count"]
             if not isinstance(runs, list) or len(runs) > 100 or type(total) is not int or total < 0:
                 raise RuntimeError("Invalid CI run page")
@@ -149,6 +149,81 @@ def collect_checks(api, max_pages):
     return index, info
 
 
+def targeted_check(api, number, head, base_ref):
+    """Read all exact-head Check pages or fail closed on changing/truncated results."""
+    if not sha(head):
+        raise RuntimeError("Invalid head for targeted Check")
+    seen, matching, total = set(), [], None
+    for page in range(1, 11):
+        response = api.get(
+            f"actions/workflows/windows.yml/runs?event=pull_request&head_sha={head}&per_page=100&page={page}")
+        items, count = response["workflow_runs"], response["total_count"]
+        if (not isinstance(items, list) or len(items) > 100
+                or type(count) is not int or not 0 <= count <= 1000
+                or (total is not None and count != total)):
+            raise RuntimeError("Targeted Check result truncated or changed")
+        total = count
+        for run in items:
+            if run["id"] in seen:
+                raise RuntimeError("Duplicate targeted Check run")
+            seen.add(run["id"])
+            if (run.get("head_sha") == head and run.get("event") == "pull_request"
+                    and (run.get("path") or "").split("@")[0] == ".github/workflows/windows.yml"
+                    and any(p["number"] == number and p["head"]["sha"] == head
+                            and p["base"]["ref"] == base_ref
+                            for p in run.get("pull_requests") or [])):
+                matching.append(run)
+        if len(seen) == total:
+            return max(matching, key=lambda r: (r["id"], r["run_attempt"]), default=None)
+        if len(items) < 100 or len(seen) > total:
+            raise RuntimeError("Incomplete targeted Check result")
+    raise RuntimeError("Targeted Check pagination limit exceeded")
+
+
+def ci_record(run):
+    if run is None:
+        return None
+    return {k: run.get(k) for k in ("id", "run_attempt", "status", "conclusion", "head_sha")}
+
+
+def add_missing_ci(api, rows, reserve):
+    """After file coverage, spend remaining budget on unknown heads (never authorize)."""
+    stats = {"attempted": 0, "observed": 0, "not_found": 0, "errors": 0,
+             "not_attempted": 0}
+    missing = sorted((r for r in rows if r.get("ci") is None),
+                     key=lambda r: (r["draft"], r["number"]))
+    for r in missing:
+        if api.calls >= api.budget - reserve - 10:
+            stats["not_attempted"] += 1
+            r["targeted_ci"] = "budget_hold"
+            continue
+        stats["attempted"] += 1
+        try:
+            run = targeted_check(api, r["number"], r["head"], r["base"])
+            if run is None:
+                stats["not_found"] += 1
+                r["targeted_ci"] = "no_matching_run"
+                continue
+            stats["observed"] += 1
+            r["ci"] = ci_record(run)
+            r["ci_source"] = "targeted_head_lookup"
+            r["targeted_ci"] = "observed"
+            # A later observation does not establish candidate proof or repair other holds.
+            if "check_unknown" in r["holds"]:
+                r["holds"].remove("check_unknown")
+            if run["status"] != "completed":
+                r["holds"].append("check_pending")
+            elif run["conclusion"] != "success":
+                r["holds"].append("check_failed_or_incomplete")
+            else:
+                r["holds"].append("targeted_success_needs_candidate_reinspection")
+        except (RuntimeError, KeyError, TypeError, ValueError) as exc:
+            stats["errors"] += 1
+            r["targeted_ci"] = "lookup_error"
+            r["targeted_ci_error"] = str(exc)
+    return stats
+
+
 def inspect(api, p, base, run_index):
     n, head = p["number"], p["head"]["sha"]
     if not sha(head):
@@ -173,6 +248,8 @@ def inspect(api, p, base, run_index):
     else:
         if d["state"] != "review":
             reasons.append("declaration_not_review")
+        if d.get("verified_sha") != head:
+            reasons.append("declaration_head_not_verified")
         if any(not covered(path, d["scope"]) for path in paths):
             reasons.append("scope_mismatch")
         try:
@@ -192,9 +269,14 @@ def inspect(api, p, base, run_index):
            or path == "build.rs" for path in paths):
         reasons.append("manual_infrastructure_review")
     run = run_index.get((n, head, p["base"]["ref"]))
-    ci = None if run is None else {k: run.get(k) for k in
-                                  ("id", "run_attempt", "status", "conclusion", "head_sha")}
+    ci_source = "workflow_window" if run is not None else None
     candidate = detail.get("merge_commit_sha")
+    # A bounded inventory window is not sufficient for a candidate proof.
+    # Requery the exact head before inspecting any apparently eligible success.
+    if not reasons and run and run.get("status") == "completed" and run.get("conclusion") == "success":
+        run = targeted_check(api, n, head, p["base"]["ref"])
+        ci_source = "targeted_head_lookup" if run is not None else None
+    ci = ci_record(run)
     exact = False
     # Draft, stale, out-of-scope and other already-held entries do not consume
     # additional exact-candidate proof requests. Their CI observation is still recorded.
@@ -236,7 +318,7 @@ def inspect(api, p, base, run_index):
     # This inventory deliberately does not authorize merge, even with successful checks.
     return {"number": n, "title": p["title"], "head": head, "base": p["base"]["ref"],
             "draft": p["draft"], "declaration": d, "paths": paths,
-            "file_signature": file_signature(files), "ci": ci, "candidate": candidate,
+            "file_signature": file_signature(files), "ci": ci, "ci_source": ci_source, "candidate": candidate,
             "exact_regular_check": exact, "exact_proof_attempted": proof_attempted,
             "mergeable": detail.get("mergeable"),
             "mergeable_state": detail.get("mergeable_state"), "holds": reasons,
@@ -245,13 +327,15 @@ def inspect(api, p, base, run_index):
 
 def classify(rows, merged_dependencies):
     by_number = {r["number"]: r for r in rows}
-    by_path, by_signature = defaultdict(list), defaultdict(list)
+    by_path, by_signature, by_issue = defaultdict(list), defaultdict(list), defaultdict(list)
     graph = {}
     for r in rows:
         n = r["number"]
         d = r.get("declaration") or {}
         deps = d.get("depends_on", [])
         graph[n] = set(dep for dep in deps if dep in by_number)
+        for issue in d.get("issues", []):
+            by_issue[issue].append(n)
         for dep in deps:
             if dep not in merged_dependencies:
                 r["holds"].append(f"dependency_not_integrated:{dep}")
@@ -272,11 +356,21 @@ def classify(rows, merged_dependencies):
         remaining.remove(n)
     for n in sorted(remaining):
         by_number[n]["holds"].append("cycle_or_blocked_by_cycle")
+    shared = {k: v for k, v in sorted(by_path.items()) if len(v) > 1}
+    signatures = [v for v in by_signature.values() if len(v) > 1]
+    for paths in shared.values():
+        for n in paths:
+            if "shared_path_review_required" not in by_number[n]["holds"]:
+                by_number[n]["holds"].append("shared_path_review_required")
+    for group in signatures:
+        for n in group:
+            by_number[n]["holds"].append("possible_duplicate_review_required")
     for r in rows:
         r["classification"] = "hold" if r["holds"] else "review_candidate_only"
     return {"dependency_order": ordered, "cycle_or_blocked": sorted(remaining),
-            "path_overlap": {k: v for k, v in sorted(by_path.items()) if len(v) > 1},
-            "possible_duplicate_file_signatures": [v for v in by_signature.values() if len(v) > 1]}
+            "path_overlap": shared,
+            "declared_issue_overlap": {k: v for k, v in sorted(by_issue.items()) if len(v) > 1},
+            "possible_duplicate_file_signatures": signatures}
 
 
 def audit(api, baseline, start, count, ci_pages):
@@ -288,12 +382,14 @@ def audit(api, baseline, start, count, ci_pages):
     selected = set(sorted(unique)[start:start + count])
     run_index, ci_window = collect_checks(api, ci_pages)
     rows = []
+    # Leave room for the ending PR enumeration, even when the inventory grows.
+    reserve = max(12, (len(initial) // 100) + 8)
     for n, p in sorted(unique.items()):
         try:
             if n not in selected:
                 raise RuntimeError("Not selected in this detail batch")
             # Reserve GETs for ending snapshot and dependency resolution.
-            if api.calls >= api.budget - 12:
+            if api.calls >= api.budget - reserve:
                 raise RuntimeError("Budget reserve reached")
             rows.append(inspect(api, p, base, run_index))
         except (RuntimeError, KeyError, TypeError, ValueError) as exc:
@@ -301,12 +397,14 @@ def audit(api, baseline, start, count, ci_pages):
                          "base": p["base"]["ref"], "draft": p["draft"],
                          "declaration": declaration(p.get("body")), "paths": [],
                          "holds": ["detail_unknown"], "error": str(exc),
+                         "ci": ci_record(run_index.get((n, p["head"]["sha"], p["base"]["ref"]))),
+                         "ci_source": "workflow_window" if (n, p["head"]["sha"], p["base"]["ref"]) in run_index else None,
                          "acceptance": "not_verified"})
     integrated = set()
     dependencies = {dep for r in rows for dep in (r.get("declaration") or {}).get("depends_on", [])
                     if dep not in unique}
     for dep in sorted(dependencies):
-        if api.calls >= api.budget - 12:
+        if api.calls >= api.budget - reserve:
             break
         try:
             p = api.get(f"pulls/{dep}")
@@ -317,6 +415,7 @@ def audit(api, baseline, start, count, ci_pages):
                     integrated.add(dep)
         except (RuntimeError, KeyError, TypeError, ValueError):
             pass
+    targeted = add_missing_ci(api, rows, reserve)
     try:
         final = list(api.pages("pulls?state=open&sort=created&direction=asc"))
         end = main_sha(api)
@@ -335,7 +434,7 @@ def audit(api, baseline, start, count, ci_pages):
             "snapshot_stable": stable, "issue_baseline": baseline, "open_issues": issues,
             "issue_count_delta": len(issues) - baseline, "open_pr_count": len(unique),
             "api_calls": api.calls, "complete_details": all("detail_unknown" not in r["holds"] for r in rows),
-            "ci_window": ci_window,
+            "ci_window": ci_window, "targeted_ci": targeted,
             "ci_observed_for_all_heads": not ci_window["error"] and all(r.get("ci") is not None for r in rows),
             "integrated_dependencies": sorted(integrated), **result, "prs": rows}
 
@@ -355,6 +454,8 @@ def self_test():
     assert result["cycle_or_blocked"] == [4, 5, 6]
     assert result["path_overlap"] == {"a": [1, 2]}
     assert result["possible_duplicate_file_signatures"] == [[1, 2]]
+    assert "shared_path_review_required" in a["holds"]
+    assert "possible_duplicate_review_required" in b["holds"]
     assert "dependency_not_integrated:3" in a["holds"]
     assert b["classification"] == "hold" and c["classification"] == "review_candidate_only"
     assert declaration("malformed") is None
@@ -390,7 +491,7 @@ def self_test():
 
         def get(self, path):
             self.calls += 1
-            assert path == f"actions/runs?event=pull_request&per_page=100&page={self.calls}"
+            assert path == f"actions/workflows/windows.yml/runs?event=pull_request&per_page=100&page={self.calls}"
             return {"workflow_runs": self.items, "total_count": self.total}
 
     a_sha, b_sha = "a" * 40, "b" * 40
@@ -408,6 +509,30 @@ def self_test():
     assert window["truncated_or_changed"] and limited.calls == 1
     index, window = collect_checks(FailedApi(), 1)
     assert not index and window["error"] and window["truncated_or_changed"]
+    class TargetApi:
+        def __init__(self, items, total):
+            self.items, self.total, self.calls, self.budget = items, total, 0, 100
+        def get(self, path):
+            self.calls += 1
+            assert f"head_sha={a_sha}" in path
+            assert path.startswith("actions/workflows/windows.yml/runs?")
+            return {"workflow_runs": self.items, "total_count": self.total}
+
+    assert targeted_check(TargetApi(sample, len(sample)), 42, a_sha, "main")["id"] == 3
+    assert targeted_check(TargetApi([], 0), 42, a_sha, "main") is None
+    try:
+        targeted_check(TargetApi([sample[0]], 2), 42, a_sha, "main")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("Incomplete targeted CI response was accepted")
+    success = dict(sample[0], status="completed", conclusion="success")
+    held = row(42, holds=("check_unknown", "exact_candidate_check_missing"))
+    held.update(head=a_sha, base="main", draft=False, ci=None)
+    assert add_missing_ci(TargetApi([success], 1), [held], 12)["observed"] == 1
+    assert "targeted_success_needs_candidate_reinspection" in held["holds"]
+    assert "exact_candidate_check_missing" in held["holds"]
+    assert "check_unknown" not in held["holds"]
     print("merge audit self-test passed")
 
 

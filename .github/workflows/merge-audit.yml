@@ -51,7 +51,13 @@ jobs:
           PY
 
   live-audit:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    # Temporary trusted same-repository coordination PR run; no write permissions.
+    # This permits observing the full live audit before adopting the workflow on main.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.event.pull_request.number == 1103 &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.head.ref == 'develop/1051-integration-audit-20261207')
     needs: self-test
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -62,8 +68,8 @@ jobs:
       - name: Collect read-only report
         env:
           GH_TOKEN: ${{ github.token }}
-          START: ${{ inputs.start }}
-          COUNT: ${{ inputs.count }}
+          START: ${{ inputs.start || '0' }}
+          COUNT: ${{ inputs.count || '10000' }}
         run: |
           python3 scripts/audit_merge_queue.py --repo "$GITHUB_REPOSITORY" --start "$START" --count "$COUNT" --output "$RUNNER_TEMP/merge-audit.json"
       - name: Preserve report even when incomplete
