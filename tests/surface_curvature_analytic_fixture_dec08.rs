@@ -10,10 +10,7 @@ use std::{f64::consts::TAU, sync::Arc};
 type P = [f64; 3];
 
 fn near(actual: f64, expected: f64) {
-    assert!(
-        (actual - expected).abs() <= 2e-9,
-        "{actual} != {expected}"
-    );
+    assert!((actual - expected).abs() <= 2e-9, "{actual} != {expected}");
 }
 
 fn dot(a: P, b: P) -> f64 {
@@ -55,10 +52,8 @@ fn line_axes(surface: &Value, u: f64, v: f64, center: P, half: f64) -> [P; 2] {
             panic!("expected two endpoints");
         };
         assert!(!line.closed && line.geometry.is_some());
-        for (mid, expected) in std::array::from_fn::<_, 3, _>(|j| (a[j] + b[j]) / 2.)
-            .into_iter()
-            .zip(center)
-        {
+        let midpoint: P = std::array::from_fn(|j| (a[j] + b[j]) / 2.);
+        for (mid, expected) in midpoint.into_iter().zip(center) {
             near((mid - expected) / half, 0.);
         }
         let axis = std::array::from_fn(|j| (b[j] - a[j]) / (2. * half));
