@@ -8,11 +8,7 @@ const MAX_SECTIONS: usize = 64;
 const MAX_PAIRS: usize = 2_000_000;
 const PLANAR_TOL: f64 = 1e-6;
 
-pub(super) fn project(a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
-    let source = geometry(curve_at(a, 0)?)?;
-    let origin = point_at_arg(a, 1)?;
-    let x = point_at_arg(a, 2)?;
-    let y = point_at_arg(a, 3)?;
+fn plane_normal(origin: P, x: P, y: P) -> R<P> {
     if ![origin, x, y].into_iter().all(finite_point) {
         return Err("平面の座標が無効です。".into());
     }
@@ -22,7 +18,13 @@ pub(super) fn project(a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
     if length(normal) <= 1e-10 {
         return Err("平面上の3点が一直線上にあります。".into());
     }
-    let normal = unit(normal).ok_or("平面の法線が無効です。")?;
+    unit(normal).ok_or_else(|| "平面の法線が無効です。".to_string())
+}
+
+pub(super) fn project(a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
+    let source = geometry(curve_at(a, 0)?)?;
+    let origin = point_at_arg(a, 1)?;
+    let normal = plane_normal(origin, point_at_arg(a, 2)?, point_at_arg(a, 3)?)?;
     cancelled(stop)?;
     let projected = source.affine(|p| sub(p, scale(normal, dot(sub(p, origin), normal))))?;
     let result = geometry_curve(projected, 96, stop)?;
@@ -108,7 +110,7 @@ pub(super) fn split(a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
                 continue;
             }
             let u = local.closest_parameter(p, stop)?;
-            let t = lerp([sa.t[0], 0., 0.], [sa.t[1], 0., 0.], u)[0];
+            let t = sa.t[0] + (sa.t[1] - sa.t[0]) * u;
             if dist(g.point(t)?, p) > tol {
                 return Err("交点のパラメータを精度内で復元できません。".into());
             }
@@ -326,4 +328,136 @@ pub(super) fn boundary(list: &[Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         result.push(Value::Brep(Arc::new(kb::brep(body, stop)?)));
     }
     Ok(result)
+}
+
+pub(super) fn side(a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
+    let g = geometry(curve_at(a, 0)?)?;
+    let p = point_at_arg(a, 1)?;
+    let origin = point_at_arg(a, 2)?;
+    let normal = plane_normal(origin, point_at_arg(a, 3)?, point_at_arg(a, 4)?)?;
+    let height = |q: P| dot(sub(q, origin), normal).abs();
+    if !finite_point(p) || height(p) > PLANAR_TOL {
+        return Err("測る点が指定平面上にありません。".into());
+    }
+    let spans = linear_spans(&g, stop)?;
+    let mut candidates = Vec::with_capacity(spans.len());
+    let mut best = f64::INFINITY;
+    for span in spans {
+        cancelled(stop)?;
+        let [start, end] = span.p;
+        if height(start) > PLANAR_TOL || height(end) > PLANAR_TOL {
+            return Err("曲線が指定平面上にありません。".into());
+        }
+        let d = sub(end, start);
+        let axis = unit(d).ok_or("退化した曲線区間です。")?;
+        let q = add(start, scale(axis, dot(sub(p, start), axis).clamp(0., length(d))));
+        let offset = sub(p, q);
+        let distance = length(offset);
+        let signed = dot(cross(axis, offset), normal);
+        best = best.min(distance);
+        candidates.push((distance, signed));
+    }
+    if best <= PLANAR_TOL {
+        return number(0.);
+    }
+    let mut result = None;
+    for (distance, signed) in candidates {
+        if distance > best + PLANAR_TOL {
+            continue;
+        }
+        if signed.abs() <= PLANAR_TOL {
+            return Err("点が区間の延長方向にあり、左右を決められません。".into());
+        }
+        let s = -signed.signum();
+        if result.is_some_and(|old| old != s) {
+            return Err("複数の最近区間が異なる左右を示しています。".into());
+        }
+        result = Some(s);
+    }
+    number(result.ok_or("曲線の左右を決められません。")?)
+}
+
+// Roots of the derivative numerator of a rational quadratic directional
+// coordinate. N and W are the power-basis coefficients of its homogeneous
+// numerator and positive denominator: (N'W - NW') is only quadratic.
+fn quadratic_roots(n: [f64; 3], w: [f64; 3]) -> Vec<f64> {
+    let c = n[1] * w[0] - n[0] * w[1];
+    let b = 2. * (n[2] * w[0] - n[0] * w[2]);
+    let a = n[2] * w[1] - n[1] * w[2];
+    let m = a.abs().max(b.abs()).max(c.abs());
+    if m == 0. || !m.is_finite() {
+        return Vec::new();
+    }
+    let (a, b, c) = (a / m, b / m, c / m);
+    if a == 0. {
+        return if b == 0. { Vec::new() } else { vec![-c / b] };
+    }
+    let d = b.mul_add(b, -4. * a * c);
+    if d < 0. {
+        return Vec::new();
+    }
+    let q = -0.5 * (b + d.sqrt().copysign(b));
+    if q == 0. {
+        vec![-b / (2. * a)]
+    } else {
+        vec![q / a, c / q]
+    }
+}
+
+pub(super) fn extreme(a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
+    let c = curve_at(a, 0)?;
+    let g = geometry(c)?;
+    let direction = point_at_arg(a, 1)?;
+    if !finite_point(direction) {
+        return Err("極値方向が無効です。".into());
+    }
+    let d = unit(direction).ok_or("極値方向がゼロです。")?;
+    let mode = num(a, 2)?;
+    if mode != 0. && mode != 1. {
+        return Err("最高点または最低点を選んでください。".into());
+    }
+    let d = if mode == 0. { d } else { scale(d, -1.) };
+    let origin = g.point(0.)?;
+    let mut best = (origin, 0.);
+    let mut consider = |p: P| -> R<()> {
+        if !finite_point(p) {
+            return Err("曲線の極値が無効です。".into());
+        }
+        let score = dot(sub(p, origin), d);
+        if score > best.1 {
+            best = (p, score);
+        }
+        Ok(())
+    };
+    let degree = g.as_nurbs().map(NurbsCurve::degree).ok_or("現在は一次・二次NURBSのみ対応しています。")?;
+    if degree == 1 {
+        for span in linear_spans(&g, stop)? {
+            consider(span.p[0])?;
+            consider(span.p[1])?;
+        }
+    } else if degree == 2 {
+        let (pieces, _) = kb::curve_pieces(c, stop)?;
+        for piece in pieces {
+            cancelled(stop)?;
+            let [h0, h1, h2] = piece.h.as_slice() else {
+                return Err("二次曲線を精密に分解できません。".into());
+            };
+            let scalar = |h: &[f64; 4]| {
+                dot(sub([h[0], h[1], h[2]], scale(origin, h[3])), d)
+            };
+            let power = |a: f64, b: f64, c: f64| [a, 2. * (b - a), (c - b) - (b - a)];
+            let n = power(scalar(h0), scalar(h1), scalar(h2));
+            let w = power(h0[3], h1[3], h2[3]);
+            consider(piece.point_at(0.))?;
+            for t in quadratic_roots(n, w) {
+                if t.is_finite() && t > 0. && t < 1. {
+                    consider(piece.point_at(t))?;
+                }
+            }
+            consider(piece.point_at(1.))?;
+        }
+    } else {
+        return Err("現在は一次・二次NURBSのみ対応しています。".into());
+    }
+    Ok(vec![point_value(best.0)?])
 }

@@ -57,6 +57,8 @@ const ITEM_KINDS: &[K] = &[
     K::CurveTween,
     K::CurveProjectToPlane,
     K::CurveSplitAtCurve,
+    K::CurveExtremeInDirection,
+    K::CurveSideInPlane,
     K::CurveCatenary,
     K::RectangleTwoPoint,
     K::PolygonByEdge,
@@ -347,6 +349,32 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
                 g("b", "曲線 B", DataType::Curve),
                 n("factor", "割合 (0〜1)", 0.5, 0., 1., 0.05),
                 i("samples", "分割数", 48., 4., 512.)
+            ]
+        ),
+        K::CurveExtremeInDirection => node_spec!(
+            "曲線の最高点・最低点",
+            "曲線",
+            "指定方向に沿う最大・最小点を求めます。直線・折れ線・二次有理曲線に対応し、最大と最小を選択して個別に出力します。",
+            "curve extremes highest lowest direction 最高点 最低点 極値",
+            Point,
+            [
+                CURVE,
+                g("direction", "極値方向", DataType::Point),
+                i("mode", "0:最高点 1:最低点", 0., 0., 1.)
+            ]
+        ),
+        K::CurveSideInPlane => node_spec!(
+            "平面内の曲線の左右",
+            "曲線",
+            "平面上の直線・折れ線に対し -1:左、0:一致、1:右を返します。最近区間の側が不定の場合はエラーになります。",
+            "curve side plane left right 左右 向き",
+            Number,
+            [
+                CURVE,
+                g("point", "測る点", DataType::Point),
+                g("origin", "平面の原点", DataType::Point),
+                g("point_x", "平面上の点 X", DataType::Point),
+                g("point_y", "平面上の点 Y", DataType::Point)
             ]
         ),
         K::CurveProjectToPlane => node_spec!(
@@ -1743,6 +1771,8 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             }
             Ok(vec![poly_value(out, ca.closed)?])
         }
+        K::CurveExtremeInDirection => compat::extreme(a, stop),
+        K::CurveSideInPlane => compat::side(a, stop),
         K::CurveProjectToPlane => compat::project(a, stop),
         K::CurveSplitAtCurve => compat::split(a, stop),
         K::CurveCatenary => {

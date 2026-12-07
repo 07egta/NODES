@@ -763,3 +763,39 @@ fn arbitrary_plane_projection_keeps_exact_curve_parameter_and_orientation() {
     assert!(run(&source, &x).is_err());
     assert!(run(&line([0., 0., 0.], [1., 0., -1.]), &y).is_err());
 }
+
+#[test]
+fn curve_extreme_rational_circle_and_reversed_direction() {
+    let g = CurveGeometry::circle([10., -3., 2.], [0., 0., 1.], 4.).unwrap();
+    let direction = Value::Point([1., 2., 0.]);
+    let expected = [10. + 4. / 5_f64.sqrt(), -3. + 8. / 5_f64.sqrt(), 2.];
+    for g in [g.clone(), g.reversed()] {
+        let source = val(g);
+        let max = nodes::gh_curve_surface::run_item(
+            NodeKind::CurveExtremeInDirection, &[&source, &direction, &Value::Number(0.)], &|| false,
+        ).unwrap();
+        near(points(&max)[0], expected, 1e-9);
+        let min = nodes::gh_curve_surface::run_item(
+            NodeKind::CurveExtremeInDirection, &[&source, &direction, &Value::Number(1.)], &|| false,
+        ).unwrap();
+        near(points(&min)[0], [20.-expected[0], -6.-expected[1], 2.], 1e-9);
+    }
+}
+
+#[test]
+fn curve_side_sign_follows_curve_and_plane_orientation() {
+    let a = line([0., 0., 0.], [10., 0., 10.]);
+    let b = line([10., 0., 10.], [0., 0., 0.]);
+    let origin = Value::Point([0., 0., 0.]);
+    let x = Value::Point([1., 0., 1.]);
+    let y = Value::Point([0., 1., 0.]);
+    let run = |curve: &Value, p, x: &Value, y: &Value| nodes::gh_curve_surface::run_item(
+        NodeKind::CurveSideInPlane, &[curve, &Value::Point(p), &origin, x, y], &|| false,
+    );
+    assert_eq!(number(&run(&a, [5., 2., 5.], &x, &y).unwrap()[0]), -1.);
+    assert_eq!(number(&run(&b, [5., 2., 5.], &x, &y).unwrap()[0]), 1.);
+    assert_eq!(number(&run(&a, [5., 2., 5.], &y, &x).unwrap()[0]), 1.);
+    assert_eq!(number(&run(&a, [5., 0., 5.], &x, &y).unwrap()[0]), 0.);
+    assert!(run(&a, [5., 2., 6.], &x, &y).is_err());
+    assert!(run(&a, [-1., 0., -1.], &x, &y).is_err());
+}
