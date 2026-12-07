@@ -71,6 +71,40 @@ mod avx {
         }
         super::binary_scalar(op, left.into_remainder(), right.remainder());
     }
+
+    #[target_feature(enable = "avx")]
+    pub(super) unsafe fn remap(
+        data: &mut [f64],
+        source: [f64; 2],
+        target: [f64; 2],
+        clamp: bool,
+    ) {
+        let origin = _mm256_set1_pd(source[0]);
+        let span = _mm256_set1_pd(source[1] - source[0]);
+        let low = _mm256_set1_pd(target[0]);
+        let width = _mm256_set1_pd(target[1] - target[0]);
+        let zero = _mm256_setzero_pd();
+        let one = _mm256_set1_pd(1.);
+        let mut chunks = data.chunks_exact_mut(4);
+        for x in chunks.by_ref() {
+            // SAFETY: every chunk has exactly four elements.
+            unsafe {
+                let v = _mm256_loadu_pd(x.as_ptr());
+                let mut t = _mm256_div_pd(_mm256_sub_pd(v, origin), span);
+                if clamp {
+                    // Comparisons, not min/max: preserve signed zero at the
+                    // boundary, exactly like the scalar f64::clamp.
+                    t = _mm256_blendv_pd(t, zero, _mm256_cmp_pd::<_CMP_LT_OQ>(t, zero));
+                    t = _mm256_blendv_pd(t, one, _mm256_cmp_pd::<_CMP_GT_OQ>(t, one));
+                }
+                let result = _mm256_add_pd(low, _mm256_mul_pd(width, t));
+                _mm256_storeu_pd(x.as_mut_ptr(), result);
+            }
+        }
+        for v in chunks.into_remainder() {
+            *v = super::remap_one(*v, source, target, clamp);
+        }
+    }
 }
 
 /// The ordinary Remap expression, including its overflow-safe source ratio.
@@ -103,33 +137,25 @@ pub(crate) fn remap(
     clamp: bool,
     stop: &dyn Fn() -> bool,
 ) -> Result<(), String> {
+    #[cfg(target_arch = "x86_64")]
     let span = source[1] - source[0];
     for chunk in data.chunks_mut(BLOCK) {
         cancelled(stop)?;
-        // Only use the simple arithmetic sequence when every source subtraction
-        // is finite. For clamped, zero-span and extreme ranges preserve the
-        // reference path (including negative zero and overflow recovery).
-        if !clamp
-            && span.is_finite()
+        // Exceptional source ranges retain the overflow-recovery expression.
+        #[cfg(target_arch = "x86_64")]
+        if span.is_finite()
             && span != 0.
             && chunk.len() >= MIN_BATCH
+            && std::arch::is_x86_feature_detected!("avx")
             && chunk.iter().all(|&v| (v - source[0]).is_finite())
         {
-            let mut rhs = [source[0]; BLOCK];
-            let n = chunk.len();
-            binary(Op::Sub, chunk, &rhs[..n]);
-            rhs[..n].fill(span);
-            binary(Op::Div, chunk, &rhs[..n]);
-            rhs[..n].fill(target[1] - target[0]);
-            binary(Op::Mul, chunk, &rhs[..n]);
-            // Preserve operand order for the final addition, including zero.
-            rhs[..n].fill(target[0]);
-            binary(Op::Add, &mut rhs[..n], chunk);
-            chunk.copy_from_slice(&rhs[..n]);
-        } else {
-            for v in chunk {
-                *v = remap_one(*v, source, target, clamp);
-            }
+            // SAFETY: AVX detected, each lane has a finite source delta and
+            // a finite, nonzero span. The kernel only touches this slice.
+            unsafe { avx::remap(chunk, source, target, clamp) };
+            continue;
+        }
+        for v in chunk {
+            *v = remap_one(*v, source, target, clamp);
         }
     }
     cancelled(stop)
