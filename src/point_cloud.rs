@@ -992,29 +992,61 @@ mod tests {
                 &mut scratch,
             )
             .unwrap();
-        assert_eq!(recovered, tree.nearest_k(points[0], 8, None, &|| false).unwrap());
+        assert_eq!(
+            recovered,
+            tree.nearest_k(points[0], 8, None, &|| false).unwrap()
+        );
     }
 
     #[test]
     #[ignore = "explicit same-input performance measurement"]
     fn bench_reused_neighbor_buffers() {
+        bench_neighbor_buffers(10_000);
+    }
+
+    #[test]
+    #[ignore = "explicit million-point batch performance measurement"]
+    fn bench_large_point_cloud_knn_scratch() {
+        bench_neighbor_buffers(MAX_POINTS);
+    }
+
+    fn bench_neighbor_buffers(point_count: usize) {
         use std::hint::black_box;
         use std::time::Instant;
 
-        let points: Vec<_> = (0..10_000)
-            .map(|i| [(i % 100) as f64, (i / 100) as f64, (i % 7) as f64 * 0.01])
+        let points: Vec<_> = (0..point_count)
+            .map(|i| {
+                [
+                    (i % 100) as f64,
+                    ((i / 100) % 100) as f64,
+                    (i / 10_000) as f64 + (i % 7) as f64 * 0.01,
+                ]
+            })
             .collect();
+        let build_start = Instant::now();
         let tree = KdTree::new(&points, &|| false).unwrap();
+        let build_ms = build_start.elapsed().as_secs_f64() * 1000.;
+        let input_bytes = points.capacity() * std::mem::size_of::<Point>();
+        let index_bytes = tree.points.capacity() * std::mem::size_of::<(Point, usize)>()
+            + tree.axes.capacity() * std::mem::size_of::<u8>();
+        let stride = (point_count / 10_000).saturating_sub(3).max(1);
         let run = |reuse: bool| {
             let mut scratch = NeighborScratch::default();
             let mut visits = 0;
             let mut checksum = 0_u64;
             let start = Instant::now();
-            for (index, &point) in points.iter().enumerate() {
+            for (index, &point) in points.iter().enumerate().step_by(stride).take(10_000) {
                 let owned;
                 let neighbors = if reuse {
-                    tree.nearest_k_reuse(point, 16, Some(index), &mut visits, &|| false, &mut scratch)
-                        .unwrap()
+                    tree.nearest_k_reuse(
+                        point,
+                        16,
+                        Some(index),
+                        &mut visits,
+                        &|| false,
+                        &mut scratch,
+                    )
+                    .unwrap()
                 } else {
                     owned = tree
                         .nearest_k_budgeted(point, 16, Some(index), &mut visits, &|| false)
@@ -1025,7 +1057,10 @@ mod tests {
                     checksum = checksum.rotate_left(7) ^ (i as u64) ^ d.to_bits();
                 }
             }
-            (start.elapsed().as_secs_f64() * 1000., visits, checksum)
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
+            let scratch_bytes = scratch.heap.capacity() * std::mem::size_of::<Neighbor>()
+                + scratch.sorted.capacity() * std::mem::size_of::<(usize, f64)>();
+            (elapsed_ms, visits, checksum, scratch_bytes)
         };
         // Warm both paths before collecting alternating-order samples.
         let _ = run(false);
@@ -1044,6 +1079,11 @@ mod tests {
                     "benchmark": "point_cloud_knn_scratch",
                     "repeat": repeat,
                     "points": points.len(),
+                    "queries": 10_000,
+                    "build_ms": build_ms,
+                    "input_buffer_bytes": input_bytes,
+                    "index_buffer_bytes": index_bytes,
+                    "retained_reused_scratch_bytes": reused.3,
                     "k": 16,
                     "fresh_ms": fresh.0,
                     "reused_ms": reused.0,
@@ -1119,7 +1159,8 @@ mod tests {
         }
         let query = start.elapsed();
         let lower_bound = points.capacity() * std::mem::size_of::<Point>()
-            + tree.points.capacity() * std::mem::size_of::<(Point, usize)>();
+            + tree.points.capacity() * std::mem::size_of::<(Point, usize)>()
+            + tree.axes.capacity() * std::mem::size_of::<u8>();
         println!(
             "points={} build={build:?} query={query:?} visits={visits} buffer_bytes={lower_bound} (not peak RSS)",
             points.len()
