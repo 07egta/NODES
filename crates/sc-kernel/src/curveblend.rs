@@ -2383,11 +2383,7 @@ mod endpoint_radius_extension_tests {
 
     #[test]
     fn cubic_law_uses_the_terminal_knot_span_and_preserves_the_radius_floor() {
-        let law = RadiusSpline {
-            degree: 3,
-            knots: vec![0.0, 0.0, 0.0, 0.0, 0.75, 1.0, 1.0, 1.0, 1.0],
-            radii: vec![3.0, 3.5, 4.0, 3.0, 2.0],
-        };
+        let law = RadiusSpline { degree: 3, knots: vec![0.0, 0.0, 0.0, 0.0, 0.75, 1.0, 1.0, 1.0, 1.0], radii: vec![3.0, 3.5, 4.0, 3.0, 2.0] };
         // Right derivative = 3*(2-3)/(1-.75) = -12.
         assert!((law_beyond(&law, 1.05).unwrap() - 1.4).abs() < 1e-12);
         // Left derivative = 3*(3.5-3)/.75 = 2.
