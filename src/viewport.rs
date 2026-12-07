@@ -439,6 +439,8 @@ struct PickPoint {
     node_id: u64,
 }
 
+type PickResult = Option<(u64, ElementKind)>;
+
 struct Projection {
     hash: u64,
     /// `true` when the solid surfaces are in `image`, not in `under`.
@@ -459,7 +461,7 @@ struct Projection {
     points: Arc<Vec<PickPoint>>,
     pick_indices: Arc<OnceLock<pick_index::PickIndices>>,
     // Exact-position memo, including misses, scoped to this immutable projection.
-    last_pick: Cell<Option<(Pos2, Option<(u64, ElementKind)>)>>,
+    last_pick: Cell<Option<(Pos2, PickResult)>>,
 }
 
 /// Which colour a surface triangle gets.
@@ -1975,7 +1977,7 @@ impl Viewport {
         result
     }
 
-    fn element_at_projection(projection: &Projection, point: Pos2) -> Option<(u64, ElementKind)> {
+    fn element_at_projection(projection: &Projection, point: Pos2) -> PickResult {
         let indices = projection.pick_indices.get();
         // Points and curves are deliberately drawn on top of solid surfaces.
         // Both paths keep the exact predicates and reverse paint priority.
@@ -4127,6 +4129,37 @@ mod rendering_tests {
         assert_eq!(viewport.pick(Pos2::new(20.0, 20.0)), Some(0));
         assert_eq!(viewport.pick(Pos2::new(95.0, 95.0)), None);
         assert_eq!(viewport.pick(Pos2::new(101.0, 20.0)), None);
+    }
+
+    #[test]
+    fn pick_memo_is_discarded_with_the_projection() {
+        let camera = camera(false);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let at = Pos2::new(50.0, 50.0);
+        let mut viewport = Viewport::default();
+        viewport.scene.points.push(WorldPoint {
+            p: [0.0; 3],
+            node_id: 11,
+            selected: false,
+        });
+        viewport.projected = Some(viewport.project(camera, rect, 1.0, true, 1));
+        assert_eq!(viewport.pick(at), Some(11));
+        assert_eq!(viewport.pick(at), Some(11));
+        assert_eq!(
+            viewport.projected.as_ref().unwrap().last_pick.get(),
+            Some((at, Some((11, ElementKind::Point))))
+        );
+        viewport.scene.points[0].node_id = 22;
+        viewport.projected = Some(viewport.project(camera, rect, 1.0, true, 2));
+        assert_eq!(viewport.projected.as_ref().unwrap().last_pick.get(), None);
+        assert_eq!(viewport.pick(at), Some(22));
+        viewport.scene.points.clear();
+        viewport.projected = Some(viewport.project(camera, rect, 1.0, true, 3));
+        assert_eq!(viewport.pick(at), None);
+        assert_eq!(
+            viewport.projected.as_ref().unwrap().last_pick.get(),
+            Some((at, None))
+        );
     }
 
     #[test]
