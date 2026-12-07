@@ -8,6 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod voxel;
+
 const SHADER: &str = include_str!("nearest.wgsl");
 const MAX_SEEDS: usize = 4096;
 const MAX_SAMPLES: usize = 16 * 1024 * 1024;
