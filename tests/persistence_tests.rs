@@ -2581,11 +2581,41 @@ mod read_boundary_regressions {
         assert!(decode_project(&at_limit).is_err());
     }
 
+    // A second literal seed exercises the nested fixed-value reader as well.
+    const FIXED: &str = r#"{"schema_version":1,"name":"fixed","graph":{"nodes":[{"id":0,"kind":"number","name":"number","position":[0,0],"params":{"value":1.0},"inputs":{},"preview":false,"baked":{"data":{"branches":[{"path":[0],"items":[{"type":"number","value":2.0}]}]}}}],"next_id":1}}"#;
+
+    #[test]
+    fn corrupt_fixed_values_are_rejected_without_rewriting_source() {
+        let temp = TempDir::new();
+        let path = temp.file("corrupt.morph");
+        assert!(decode_project(FIXED.as_bytes()).is_ok());
+        let invalid = [
+            FIXED.replace("\"value\":2.0", "\"value\":null"),
+            FIXED.replace("\"value\":2.0", "\"unexpected\":2.0"),
+            FIXED.replace("[0]", "[-1]"),
+            FIXED.replace("[0]", "[4294967296]"),
+            FIXED.replace(
+                "{\"type\":\"number\",\"value\":2.0}",
+                "{\"type\":\"mesh\",\"vertices\":[[0,0,0]],\"triangles\":[[0,1,4294967295]]}",
+            ),
+        ];
+        for (index, text) in invalid.iter().enumerate() {
+            fs::write(&path, text).unwrap();
+            assert!(persistence::load(&path).is_err(), "case {index}");
+            assert_eq!(fs::read(&path).unwrap(), text.as_bytes());
+        }
+    }
+
     // Reproducible byte mutation fuzz smoke test, with no additional runtime or
     // Cargo dependency. Any panic fails the normal all-targets CI gate.
     #[test]
     fn deterministic_project_read_mutation_fuzz() {
-        let seed = LEGACY.as_bytes();
+        for fixture in [LEGACY, FIXED] {
+            fuzz_seed(fixture.as_bytes());
+        }
+    }
+
+    fn fuzz_seed(seed: &[u8]) {
         for end in 0..seed.len() {
             assert!(decode_project(&seed[..end]).is_err(), "prefix {end}");
         }
