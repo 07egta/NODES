@@ -34,7 +34,7 @@ impl SceneWorker {
         let (outgoing, results) = latest_channel::channel::<ResultScene>();
         let latest = Arc::new(AtomicU64::new(0));
         let revision = Arc::clone(&latest);
-        std::thread::Builder::new()
+        let _ = std::thread::Builder::new()
             .name("nodes-preview-scene".into())
             .spawn(move || {
                 while let Ok(request) = incoming.recv() {
@@ -128,14 +128,16 @@ mod tests {
         assert!(!view.prepare_shared(&first));
         let first_request = incoming.try_recv().unwrap();
         let first_scene = Viewport::build_scene(&first_request.items, &|| false).unwrap();
-        assert!(outgoing
-            .send(ResultScene {
-                ticket: first_request.ticket,
-                scene: first_scene,
-                hash: first_request.hash,
-                selection_hash: first_request.selection_hash,
-            })
-            .is_ok());
+        assert!(
+            outgoing
+                .send(ResultScene {
+                    ticket: first_request.ticket,
+                    scene: first_scene,
+                    hash: first_request.hash,
+                    selection_hash: first_request.selection_hash,
+                })
+                .is_ok()
+        );
 
         // The old result remains queued even after 1000 further submissions.
         for id in 2..1002 {
@@ -150,14 +152,16 @@ mod tests {
         assert!(view.scene.points.is_empty(), "stale completion was installed");
 
         let final_scene = Viewport::build_scene(&final_request.items, &|| false).unwrap();
-        assert!(outgoing
-            .send(ResultScene {
-                ticket: final_request.ticket,
-                scene: final_scene,
-                hash: final_request.hash,
-                selection_hash: final_request.selection_hash,
-            })
-            .is_ok());
+        assert!(
+            outgoing
+                .send(ResultScene {
+                    ticket: final_request.ticket,
+                    scene: final_scene,
+                    hash: final_request.hash,
+                    selection_hash: final_request.selection_hash,
+                })
+                .is_ok()
+        );
         assert!(view.prepare_shared(&final_items));
         assert_eq!(view.scene.points[0].node_id, 1002);
         assert!(!view.scene_pending());
@@ -166,14 +170,16 @@ mod tests {
         assert!(!view.prepare_shared(&old_document));
         let old_request = incoming.try_recv().unwrap();
         view.reset();
-        assert!(outgoing
-            .send(ResultScene {
-                ticket: old_request.ticket,
-                scene: Viewport::build_scene(&old_request.items, &|| false).unwrap(),
-                hash: old_request.hash,
-                selection_hash: old_request.selection_hash,
-            })
-            .is_ok());
+        assert!(
+            outgoing
+                .send(ResultScene {
+                    ticket: old_request.ticket,
+                    scene: Viewport::build_scene(&old_request.items, &|| false).unwrap(),
+                    hash: old_request.hash,
+                    selection_hash: old_request.selection_hash,
+                })
+                .is_ok()
+        );
         let new_document = point(3000);
         assert!(!view.prepare_shared(&new_document));
         assert!(!view.prepare_shared(&new_document));
@@ -190,11 +196,13 @@ mod tests {
             selected: false,
         }];
         let calls = Cell::new(0);
-        assert!(Viewport::build_scene(&items, &|| {
-            calls.set(calls.get() + 1);
-            calls.get() >= 2
-        })
-        .is_none());
+        assert!(
+            Viewport::build_scene(&items, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() >= 2
+            })
+            .is_none()
+        );
     }
 
     fn grid(n: u32) -> Arc<Vec<PreviewItem>> {
@@ -216,6 +224,21 @@ mod tests {
             tree: Tree::single(Value::Mesh(Arc::new(mesh))),
             selected: true,
         }])
+    }
+
+    #[test]
+    fn single_large_mesh_checks_cancellation_during_expansion() {
+        use std::cell::Cell;
+        let items = grid(64);
+        let calls = Cell::new(0);
+        assert!(
+            Viewport::build_scene(&items, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() >= 8
+            })
+            .is_none()
+        );
+        assert_eq!(calls.get(), 8);
     }
 
     #[test]

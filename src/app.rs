@@ -3362,6 +3362,9 @@ impl NodesApp {
                         && scene_ready
                     {
                         let picked = self.viewport.show_shared(ui, items);
+                        if self.preview_revision != Some(self.result_revision) {
+                            ctx.request_repaint();
+                        }
                         self.preview_revision = Some(self.result_revision);
                         picked
                     } else {
