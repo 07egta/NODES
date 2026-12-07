@@ -189,13 +189,7 @@ fn translated_knot_side(t: f64, width: f64, offset: f64) -> f64 {
     (width * s).mul_add(t, -(offset * s))
 }
 
-fn normalized_axis_chart<'a>(
-    k: &'a [f64],
-    n: usize,
-    p: usize,
-    t: f64,
-    buffer: &'a mut Option<BasisBuffer>,
-) -> R<AxisChart<'a>> {
+fn borrowed_axis_chart(k: &[f64], n: usize, p: usize, t: f64) -> Option<AxisChart<'_>> {
     // The clamped full linear and quadratic spans have Bernstein bases
     // in normalized coordinates. Do not round t through a distant native knot.
     let bezier_knots: Option<&[f64]> = match (n, p) {
@@ -204,7 +198,7 @@ fn normalized_axis_chart<'a>(
         _ => None,
     };
     if let Some(knots) = bezier_knots {
-        return Ok(AxisChart {
+        return Some(AxisChart {
             knots,
             t,
             scale: 1.,
@@ -225,39 +219,54 @@ fn normalized_axis_chart<'a>(
             .is_some_and(|&knot| knot == native)
         && translated_knot_side(t, width, native - a) != 0.;
     if width <= a.abs() / 1_048_576. || rounded_to_inner_knot {
-        let buffer = buffer.insert([0.; MAX_CONTROL + MAX_DEGREE + 1]);
-        let local = &mut buffer[..k.len()];
-        for (dst, &src) in local.iter_mut().zip(k) {
-            *dst = (src - a) / width;
-        }
-        if local
-            .windows(2)
-            .zip(k.windows(2))
-            .any(|(local, native)| native[0] < native[1] && local[0] >= local[1])
-        {
-            return fail("U/V の正規化で異なる節点を区別できません。");
-        }
-        let mut span = knot_span(local, n, p, t);
-        if span > p && local[span] == t {
-            let first = local.partition_point(|&knot| knot < t);
-            // A rounded local knot is not necessarily the same parameter as t.
-            // Choose the exact side without moving the evaluation coordinate.
-            if first > p && translated_knot_side(t, width, k[first] - a) < 0. {
-                span = first - 1;
-            }
-        }
-        return Ok(AxisChart {
-            knots: local,
-            t,
-            scale: 1.,
-            selected_span: Some(span),
-        });
+        return None;
     }
-    Ok(AxisChart {
+    Some(AxisChart {
         knots: k,
         t: native,
         scale: width,
         selected_span: None,
+    })
+}
+
+fn normalized_axis_chart<'a>(
+    k: &'a [f64],
+    n: usize,
+    p: usize,
+    t: f64,
+    buffer: &'a mut Option<BasisBuffer>,
+) -> R<AxisChart<'a>> {
+    if let Some(chart) = borrowed_axis_chart(k, n, p, t) {
+        return Ok(chart);
+    }
+    let a = k[p];
+    let width = k[n] - a;
+    let buffer = buffer.insert([0.; MAX_CONTROL + MAX_DEGREE + 1]);
+    let local = &mut buffer[..k.len()];
+    for (dst, &src) in local.iter_mut().zip(k) {
+        *dst = (src - a) / width;
+    }
+    if local
+        .windows(2)
+        .zip(k.windows(2))
+        .any(|(local, native)| native[0] < native[1] && local[0] >= local[1])
+    {
+        return fail("U/V の正規化で異なる節点を区別できません。");
+    }
+    let mut span = knot_span(local, n, p, t);
+    if span > p && local[span] == t {
+        let first = local.partition_point(|&knot| knot < t);
+        // A rounded local knot is not necessarily the same parameter as t.
+        // Choose the exact side without moving the evaluation coordinate.
+        if first > p && translated_knot_side(t, width, k[first] - a) < 0. {
+            span = first - 1;
+        }
+    }
+    Ok(AxisChart {
+        knots: local,
+        t,
+        scale: 1.,
+        selected_span: Some(span),
     })
 }
 
@@ -850,6 +859,19 @@ impl NurbsSurface {
     }
     pub fn evaluate(&self, u: f64, v: f64) -> R<Sample> {
         let (u, v) = (uv(u)?, uv(v)?);
+        if let (Some(cu), Some(cv)) = (
+            borrowed_axis_chart(&self.ku, self.nu, self.pu, u),
+            borrowed_axis_chart(&self.kv, self.nv, self.pv, v),
+        ) {
+            return self.evaluate_in_charts(cu, cv);
+        }
+        self.evaluate_with_translated_chart(u, v)
+    }
+
+    // Only calls that actually need a recentered axis carry the scratch buffers.
+    #[cold]
+    #[inline(never)]
+    fn evaluate_with_translated_chart(&self, u: f64, v: f64) -> R<Sample> {
         let mut ku = None;
         let mut kv = None;
         self.evaluate_in_charts(
@@ -1061,6 +1083,47 @@ mod linear_uv_chart_tests {
         assert_eq!(chart.knots, &ordinary);
         assert_eq!(chart.t, 0.375);
         assert!(scratch.is_some());
+    }
+
+    #[test]
+    fn borrowed_evaluation_matches_the_scratch_path_bit_for_bit() {
+        let points = [
+            [0., 0., 0.],
+            [0., 8., 0.],
+            [1., 0., 1.],
+            [1., 8., 2.],
+            [17., 0., 4.],
+            [17., 8., 6.],
+        ];
+        let origin = 2_f64.powi(29);
+        let tick = origin.next_up() - origin;
+        for (a, width, borrowed) in [(0., 1., true), (origin, 64. * tick, false)] {
+            let split = a + width / 8.;
+            let b = a + width;
+            let knots = vec![a, a, split, b, b];
+            let surface = NurbsSurface::new(
+                3,
+                2,
+                1,
+                1,
+                knots.clone(),
+                vec![0., 0., 1., 1.],
+                points.to_vec(),
+                vec![1., 0.75, 0.5, 0.875, 1.25, 1.],
+            )
+            .unwrap();
+            let transpose = surface.transposed().unwrap();
+            for t in [0., 0.125_f64.next_down(), 0.125, 0.125_f64.next_up(), 1.] {
+                assert_eq!(borrowed_axis_chart(&knots, 3, 1, t).is_some(), borrowed);
+                for (s, u, v) in [(&surface, t, 0.375), (&transpose, 0.375, t)] {
+                    let a = s.evaluate(u, v).unwrap();
+                    let b = s.evaluate_with_translated_chart(u, v).unwrap();
+                    assert_eq!(a.point.map(f64::to_bits), b.point.map(f64::to_bits));
+                    assert_eq!(a.du.map(f64::to_bits), b.du.map(f64::to_bits));
+                    assert_eq!(a.dv.map(f64::to_bits), b.dv.map(f64::to_bits));
+                }
+            }
+        }
     }
 
     #[test]
