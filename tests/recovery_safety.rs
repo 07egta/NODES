@@ -85,10 +85,7 @@ fn storage_error_does_not_abandon_a_valid_slot() {
     let path = slot.path().to_path_buf();
     let bytes = fs::read(&path).unwrap();
     fs::create_dir(path.with_file_name("previous.morph")).unwrap();
-    assert!(
-        slot.save_or_rotate(&legacy, &project("Next", 4.))
-            .is_err()
-    );
+    assert!(slot.save_or_rotate(&legacy, &project("Next", 4.)).is_err());
     assert_eq!(slot.path(), path.as_path());
     assert_eq!(fs::read(&path).unwrap(), bytes);
     assert_eq!(persistence::list_recovery_paths(&legacy).unwrap(), vec![path]);
@@ -126,10 +123,7 @@ fn competing_recovery_copy_child() {
         return;
     };
     let name = std::env::var("NODES_TEST_RECOVERY_COPY_NAME").unwrap();
-    let result = persistence::save_recovered_copy(
-        &PathBuf::from(path),
-        &project(&name, 3.),
-    );
+    let result = persistence::save_recovered_copy(&PathBuf::from(path), &project(&name, 3.));
     std::process::exit(if result.is_ok() { 73 } else { 74 });
 }
 
@@ -153,19 +147,13 @@ fn two_processes_cannot_overwrite_a_recovery_destination() {
     };
     let mut first = spawn("First");
     let mut second = spawn("Second");
-    let codes = [
-        first.wait().unwrap().code(),
-        second.wait().unwrap().code(),
-    ];
+    let codes = [first.wait().unwrap().code(), second.wait().unwrap().code()];
     let winner = match codes {
         [Some(73), Some(74)] => "First",
         [Some(74), Some(73)] => "Second",
         _ => panic!("expected exactly one winner, got {codes:?}"),
     };
-    assert_eq!(
-        persistence::load(&destination).unwrap(),
-        project(winner, 3.)
-    );
+    assert_eq!(persistence::load(&destination).unwrap(), project(winner, 3.));
     assert_eq!(fs::read(&original).unwrap(), original_bytes);
     assert_eq!(fs::read(&snapshot).unwrap(), recovery_bytes);
     assert!(persistence::save_recovered_copy(&original, &project("Third", 4.)).is_err());
