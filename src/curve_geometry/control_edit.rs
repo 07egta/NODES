@@ -1,6 +1,7 @@
 //! Transactional NURBS handle editing. No picking, display approximation,
 //! graph mutation or history is performed here. Handle IDs are zero-based.
-use super::{CurveGeometry, NurbsCurve, Point3, R, check_t, span};
+use super::{CurveGeometry, NurbsCurve, Point3, R, check_t, span, stopped};
+use crate::model::Curve;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,11 +47,7 @@ impl ControlEdit {
 }
 
 impl ControlNet {
-    pub(crate) fn new(
-        points: Vec<ControlPoint>,
-        dimensions: [usize; 2],
-        wraps_u: bool,
-    ) -> Self {
+    pub(crate) fn new(points: Vec<ControlPoint>, dimensions: [usize; 2], wraps_u: bool) -> Self {
         let [nu, nv] = dimensions;
         let mut edges = Vec::new();
         for u in 0..nu {
@@ -74,9 +71,17 @@ impl ControlNet {
         }
     }
 
+    fn checked_dimensions(&self) -> R<[usize; 2]> {
+        let [nu, nv] = self.dimensions;
+        if nu == 0 || nv == 0 || nu.checked_mul(nv) != Some(self.points.len()) {
+            return Err("制御格子の次元が無効です。".into());
+        }
+        Ok(self.dimensions)
+    }
+
     /// Fixed U, varying V.
     pub fn at_u(&self, u: usize) -> R<Vec<usize>> {
-        let [nu, nv] = self.dimensions;
+        let [nu, nv] = self.checked_dimensions()?;
         if u >= nu {
             return Err("U 制御点列が範囲外です。".into());
         }
@@ -85,7 +90,7 @@ impl ControlNet {
 
     /// Fixed V, varying U.
     pub fn at_v(&self, v: usize) -> R<Vec<usize>> {
-        let [nu, nv] = self.dimensions;
+        let [nu, nv] = self.checked_dimensions()?;
         if v >= nv {
             return Err("V 制御点列が範囲外です。".into());
         }
@@ -144,9 +149,14 @@ pub(crate) fn translated(p: Point3, delta: Point3) -> R<Point3> {
 /// Greville abscissa (a display/edit handle, not an interpolation constraint).
 pub(crate) fn greville(knots: &[f64], degree: usize, i: usize) -> R<f64> {
     let mut mean = knots[i + 1];
-    for (j, &k) in knots[i + 2..=i + degree].iter().enumerate() {
+    for (j, &k) in knots[i + 1..=i + degree].iter().skip(1).enumerate() {
         let t = 1. / (j + 2) as f64;
-        mean = (1. - t) * mean + t * k;
+        let difference = k - mean;
+        mean = if difference.is_finite() {
+            mean + t * difference
+        } else {
+            (1. - t) * mean + t * k
+        };
     }
     if mean.is_finite() {
         Ok(mean)
@@ -262,6 +272,7 @@ impl NurbsCurve {
             return Err("NURBS の重みの比が大きすぎます。".into());
         }
         let divisor = if reweight { max } else { 1. };
+        let fixed: BTreeSet<_> = fixed.iter().copied().collect();
         let mut out = self.clone();
         let n = points.len();
         for (raw, h) in out.h.iter_mut().enumerate() {
@@ -287,6 +298,7 @@ impl NurbsCurve {
                 if !value.is_finite()
                     || !projected.is_finite()
                     || (target != 0. && *value == 0.)
+                    || (fixed.contains(&i) && projected != target)
                     || (projected - target).abs() > 8. * f64::EPSILON * target.abs()
                 {
                     return Err("制御点の同次座標を精度内で表現できません。".into());
@@ -344,7 +356,7 @@ impl NurbsCurve {
                 indicator.h[i + n][0] = indicator.h[i + n][3];
             }
             let coefficient = indicator.point(t)?[0];
-            if !(0. ..=1. + 8. * f64::EPSILON).contains(&coefficient) {
+            if !(0.0..=1.0 + 8. * f64::EPSILON).contains(&coefficient) {
                 return Err("編集点の基底係数が無効です。".into());
             }
             coefficients.push((i, coefficient));
@@ -395,5 +407,63 @@ impl CurveGeometry {
             .as_nurbs()
             .ok_or("NURBS 曲線のみ制御点編集に対応しています。")?;
         Self::nurbs_on_interval(n.move_edit_point(t, delta, fixed)?, self.domain())
+    }
+}
+
+impl Curve {
+    fn edited_nurbs_value(
+        &self,
+        geometry: CurveGeometry,
+        segments: usize,
+        stop: &dyn Fn() -> bool,
+    ) -> R<Self> {
+        stopped(stop)?;
+        if self.geometry.as_ref() == Some(&geometry) {
+            return Ok(self.clone());
+        }
+        let closed = geometry.closed()?;
+        let points = geometry.preview(segments, stop)?;
+        if points.len() < 2 {
+            return Err("曲線の表示点が不足しています。".into());
+        }
+        stopped(stop)?;
+        Ok(Self {
+            points,
+            closed,
+            geometry: Some(geometry),
+        })
+    }
+
+    /// Regenerate the existing display cache only after an exact edit succeeds.
+    /// Never reinterpret a legacy display polyline as an editable smooth spline.
+    pub fn edit_nurbs_controls(
+        &self,
+        edits: &[ControlEdit],
+        fixed: &[usize],
+        segments: usize,
+        stop: &dyn Fn() -> bool,
+    ) -> R<Self> {
+        stopped(stop)?;
+        let geometry = self
+            .geometry
+            .as_ref()
+            .ok_or("厳密なNURBS曲線が必要です。")?;
+        self.edited_nurbs_value(geometry.edit_controls(edits, fixed)?, segments, stop)
+    }
+
+    pub fn move_nurbs_edit_point(
+        &self,
+        t: f64,
+        delta: Point3,
+        fixed: &[usize],
+        segments: usize,
+        stop: &dyn Fn() -> bool,
+    ) -> R<Self> {
+        stopped(stop)?;
+        let geometry = self
+            .geometry
+            .as_ref()
+            .ok_or("厳密なNURBS曲線が必要です。")?;
+        self.edited_nurbs_value(geometry.move_edit_point(t, delta, fixed)?, segments, stop)
     }
 }

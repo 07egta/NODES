@@ -48,12 +48,11 @@ impl NurbsSurface {
         self.closed_u && (u <= self.pu || u >= self.nu - 1 - self.pu)
     }
 
-    fn check_seam(
-        &self,
-        net: &ControlNet,
-        map: &BTreeMap<usize, ControlEdit>,
-    ) -> R<()> {
-        let Some(first) = map.values().find(|e| self.seam_support(e.index / self.nv)) else {
+    fn check_seam(&self, net: &ControlNet, map: &BTreeMap<usize, ControlEdit>) -> R<()> {
+        let Some(first) = map
+            .values()
+            .find(|e| self.seam_support(e.index / self.nv))
+        else {
             return Ok(());
         };
         // A single common translation of all endpoint support controls
@@ -167,7 +166,7 @@ impl NurbsSurface {
         }
         let coefficients: Vec<_> = coefficients.into_iter().map(|(i, a)| (i, a / sum)).collect();
         let mut locked = fixed.to_vec();
-        locked.extend((0..net.points.len()).filter(|i| self.seam_support(i / self.nv)));
+        locked.extend((0..net.points.len()).filter(|&i| self.seam_support(i / self.nv)));
         let edits = point_displacements(&coefficients, delta, &locked)?;
         let edited = self.edit_controls(&edits, &locked)?;
         verify_point(before, edited.evaluate(u, v)?.point, delta)?;

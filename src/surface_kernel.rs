@@ -12,6 +12,8 @@ pub mod certified_intersection;
 #[path = "surface_projection.rs"]
 mod projection;
 pub use adaptive::AdaptiveMesh;
+mod control_edit;
+pub use control_edit::SurfaceEditPoint;
 
 pub type Point3 = [f64; 3];
 type R<T> = Result<T, String>;
@@ -2503,6 +2505,3 @@ mod basis_scratch_tests {
         }
     }
 }
-
-mod control_edit;
-pub use control_edit::SurfaceEditPoint;

@@ -20,6 +20,8 @@ pub const MAX_PREVIEW: usize = 4096;
 const MAX_QUAD_WORK: usize = 200_000;
 const ARC_NONCONVERGENCE: &str = "弧長計算が収束しません。曲線を分割してください。";
 
+pub mod control_edit;
+
 pub fn add(a: Point3, b: Point3) -> Point3 {
     std::array::from_fn(|i| a[i] + b[i])
 }
@@ -2259,5 +2261,3 @@ mod exact_reparam_divisor_tests {
         assert_eq!(half.quotient(-0.).unwrap().to_bits(), (-0_f64).to_bits());
     }
 }
-
-pub mod control_edit;
