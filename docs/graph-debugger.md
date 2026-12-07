@@ -72,3 +72,12 @@ serialize raw values, geometry or the entire graph, write a file, or send data.
 Error messages may include local details; review the clipboard before sharing.
 Two additional tests cover large branch counts/path truncation and export
 status/error bounds. These tests require same-head CI verification.
+
+Direct downstream links are now scanned once per adopted evaluation and selected
+node, not on every visible frame. The cache keeps at most 64 node IDs and an
+exact count, invalidates on stale/new evaluation or selection changes, and never
+owns geometry. Closing the 3D workspace also discards its transient preview
+cache. Two further tests cover 1000 downstream nodes (including duplicate input
+wires), cache invalidation and selected-node upstream-root export. The JSON
+error record now explicitly identifies truncated text. These are authored tests,
+not measured runtime or verified CI results.

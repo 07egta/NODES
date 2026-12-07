@@ -4488,6 +4488,8 @@ impl eframe::App for NodesApp {
         }
         if workspace {
             self.right_panel(ctx);
+        } else {
+            self.temporary_preview_cache = None;
         }
         let coordinate_intent = self.center_panel(ctx);
         self.palette(ctx);

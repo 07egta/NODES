@@ -7,7 +7,7 @@ use nodes::{
     cluster,
     diagnostics::{DiagnosticReport, NodeFailure, NodeRef},
     engine::Evaluation,
-    model::{Node, NodeId, Tree, Value},
+    model::{Graph, Node, NodeId, Tree, Value},
     visual_color,
 };
 use std::collections::VecDeque;
@@ -99,10 +99,14 @@ fn diagnostic_json(
             "branches": tree.branches.len(),
             "items": bounded_item_count(tree),
         }),
-        Some(Err(message)) => serde_json::json!({
-            "status": "error",
-            "message": message.chars().take(MAX_ERROR_CHARS).collect::<String>(),
-        }),
+        Some(Err(message)) => {
+            let short: String = message.chars().take(MAX_ERROR_CHARS).collect();
+            serde_json::json!({
+                "status": "error",
+                "message_truncated": short.len() < message.len(),
+                "message": short,
+            })
+        }
         None => serde_json::json!({"status": "not_evaluated"}),
     };
     let timing = evaluation.node_timings.get(&node.id).map(|timing| {
@@ -202,7 +206,11 @@ impl Recorder {
         let Some(value) = tree.and_then(first_number) else {
             return;
         };
-        if self.samples.back().is_some_and(|last| last.to_bits() == value.to_bits()) {
+        if self
+            .samples
+            .back()
+            .is_some_and(|last| last.to_bits() == value.to_bits())
+        {
             return;
         }
         // Evict before pushing, so even the largest configured capacity never
@@ -240,8 +248,32 @@ fn gradient(value: f64, low: f64, high: f64) -> Option<[u8; 3]> {
         .map(|channel| (channel * 255.).round() as u8))
 }
 
+struct DirectDownstream {
+    ids: Vec<NodeId>,
+    count: usize,
+}
+
+impl DirectDownstream {
+    fn collect(graph: &Graph, id: NodeId) -> Self {
+        let mut ids = Vec::new();
+        let mut count = 0;
+        for downstream in &graph.nodes {
+            if downstream.id == id || !downstream.inputs.values().any(|&source| source == id) {
+                continue;
+            }
+            count += 1;
+            if ids.len() < MAX_NEIGHBOURS {
+                ids.push(downstream.id);
+            }
+        }
+        Self { ids, count }
+    }
+}
+
 pub(super) struct GraphDebugger {
     target: Option<NodeId>,
+    current_serial: Option<u64>,
+    downstream: Option<DirectDownstream>,
     recorder: Recorder,
     low: f64,
     high: f64,
@@ -251,6 +283,8 @@ impl Default for GraphDebugger {
     fn default() -> Self {
         Self {
             target: None,
+            current_serial: None,
+            downstream: None,
             recorder: Recorder::default(),
             low: 0.,
             high: 1.,
@@ -273,9 +307,16 @@ impl GraphDebugger {
         if self.target != selection {
             self.target = selection;
             self.recorder = Recorder::default();
+            self.downstream = None;
         }
         if stale {
+            self.current_serial = None;
+            self.downstream = None;
             return;
+        }
+        if self.current_serial != Some(serial) {
+            self.current_serial = Some(serial);
+            self.downstream = None;
         }
         if let (Some(id), Some(evaluation)) = (selection, evaluation)
             && !evaluation.cancelled
@@ -446,21 +487,24 @@ impl GraphDebugger {
             egui::CollapsingHeader::new("下流の直接接続")
                 .id_salt("downstream")
                 .show(ui, |ui| {
-                    let mut count = 0usize;
-                    for downstream in &nodes.graph.nodes {
-                        if downstream.id == id || !downstream.inputs.values().any(|&source| source == id) {
-                            continue;
-                        }
-                        count += 1;
-                        if count <= MAX_NEIGHBOURS
-                            && node_link(ui, nodes, &NodeRef::from(downstream), false)
+                    // Rebuild only on a new adopted evaluation or selection.
+                    let downstream = self
+                        .downstream
+                        .get_or_insert_with(|| DirectDownstream::collect(nodes.graph, id));
+                    for &next in &downstream.ids {
+                        if let Some(next_node) = nodes.node(next)
+                            && node_link(ui, nodes, &NodeRef::from(next_node), false)
                         {
-                            selected = Some(downstream.id);
+                            selected = Some(next);
                         }
                     }
+                    let count = downstream.count;
                     ui.label(theme::small(format!("直接接続 {count} ノード")));
                     if count > MAX_NEIGHBOURS {
-                        ui.label(theme::small(format!("ほか {} ノード（一覧を制限）", count - MAX_NEIGHBOURS)));
+                        ui.label(theme::small(format!(
+                            "ほか {} ノード（一覧を制限）",
+                            count - MAX_NEIGHBOURS
+                        )));
                     }
                     ui.label(theme::small("リモート接続・クラスタ内部はこの直接配線一覧に含みません。"));
                 });
@@ -502,7 +546,10 @@ impl GraphDebugger {
             }
             ui.label("上限");
             for capacity in [64, 256, MAX_SAMPLES] {
-                if ui.selectable_value(&mut self.recorder.capacity, capacity, capacity.to_string()).changed() {
+                if ui
+                    .selectable_value(&mut self.recorder.capacity, capacity, capacity.to_string())
+                    .changed()
+                {
                     self.recorder.trim();
                 }
             }
@@ -522,7 +569,7 @@ impl GraphDebugger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nodes::model::{Graph, NodeKind};
+    use nodes::model::NodeKind;
     use std::collections::BTreeMap;
 
     #[test]
@@ -545,7 +592,10 @@ mod tests {
 
     #[test]
     fn large_tree_records_one_scalar_and_empty_branch_is_not_skipped() {
-        let mut recorder = Recorder { recording: true, ..Default::default() };
+        let mut recorder = Recorder {
+            recording: true,
+            ..Default::default()
+        };
         let mut tree = Tree {
             branches: BTreeMap::from([(vec![0], vec![Value::Number(7.); 100_000])]),
         };
@@ -576,7 +626,10 @@ mod tests {
         let mut tree = Tree::default();
         tree.branches.insert(vec![0; MAX_PREVIEW_PATH + 1], vec![Value::Point([0.; 3])]);
         assert!(!temporary_preview_tree_fits(&tree));
-        tree.branches = BTreeMap::from([(vec![0], vec![Value::Point([0.; 3]); MAX_PREVIEW_ITEMS + 1])]);
+        tree.branches = BTreeMap::from([(
+            vec![0],
+            vec![Value::Point([0.; 3]); MAX_PREVIEW_ITEMS + 1],
+        )]);
         assert!(!temporary_preview_tree_fits(&tree));
     }
 
@@ -596,6 +649,51 @@ mod tests {
         debugger.observe(None, Some(&evaluation), false, 3);
         assert!(debugger.recorder.samples.is_empty());
         assert!(!debugger.recorder.recording);
+    }
+
+    #[test]
+    fn downstream_summary_caps_storage_and_invalidates_on_adoption() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        for _ in 0..1000 {
+            let id = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+            let node = graph.node_mut(id).unwrap();
+            node.inputs.insert("a".into(), source);
+            node.inputs.insert("b".into(), source);
+        }
+        let other = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let dependencies = DirectDownstream::collect(&graph, source);
+        assert_eq!(dependencies.count, 1000);
+        assert_eq!(dependencies.ids.len(), MAX_NEIGHBOURS);
+        assert!(!dependencies.ids.contains(&other));
+        let mut debugger = GraphDebugger::default();
+        debugger.observe(Some(source), None, false, 1);
+        debugger.downstream = Some(dependencies);
+        debugger.observe(Some(source), None, false, 1);
+        assert!(debugger.downstream.is_some());
+        debugger.observe(Some(source), None, true, 1);
+        assert!(debugger.downstream.is_none());
+        debugger.observe(Some(source), None, false, 2);
+        debugger.downstream = Some(DirectDownstream::collect(&graph, source));
+        debugger.observe(Some(other), None, false, 2);
+        assert!(debugger.downstream.is_none());
+    }
+
+    #[test]
+    fn selected_failure_export_uses_reported_upstream_root() {
+        let mut graph = Graph::default();
+        let root = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let blocked = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        graph.connect(root, blocked, "a").unwrap();
+        let mut evaluation = Evaluation::default();
+        evaluation.outputs.insert(root, Err("root failure".into()));
+        evaluation.outputs.insert(blocked, Err("upstream failed".into()));
+        let report = nodes::diagnostics::diagnose(&graph, &evaluation);
+        let failure = reported_failure(&report, blocked).unwrap();
+        assert_eq!(failure.upstream_roots, vec![root]);
+        let export = diagnostic_json(graph.node(blocked).unwrap(), &report, &evaluation);
+        assert_eq!(export["failure"]["upstream_roots"], serde_json::json!([root]));
+        assert_eq!(export["failure"]["upstream_root_count"], 1);
     }
 
     #[test]
@@ -624,7 +722,11 @@ mod tests {
         let report = nodes::diagnostics::diagnose(&graph, &evaluation);
         let json = diagnostic_json(node, &report, &evaluation);
         assert_eq!(json["output"]["status"], "error");
-        assert_eq!(json["output"]["message"].as_str().unwrap().len(), MAX_ERROR_CHARS);
+        assert_eq!(
+            json["output"]["message"].as_str().unwrap().len(),
+            MAX_ERROR_CHARS
+        );
+        assert_eq!(json["output"]["message_truncated"], true);
         evaluation.outputs.insert(id, Ok(Tree::single(Value::Number(98765.))));
         let report = nodes::diagnostics::diagnose(&graph, &evaluation);
         let json = diagnostic_json(node, &report, &evaluation);
@@ -640,7 +742,10 @@ mod tests {
         let evaluation = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
         let report = nodes::diagnostics::diagnose(&graph, &evaluation);
         let indices = BTreeMap::from([(id, 0)]);
-        let indexed = IndexedNodes { graph: &graph, indices: &indices };
+        let indexed = IndexedNodes {
+            graph: &graph,
+            indices: &indices,
+        };
         let mut debugger = GraphDebugger::default();
         debugger.observe(Some(id), Some(&evaluation), false, 1);
         let ctx = egui::Context::default();
