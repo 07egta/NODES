@@ -144,10 +144,9 @@ fn typed_geometry_orthogonality_angle_and_equal_length() {
 
 #[test]
 fn underconstraint_redundancy_and_conflict_are_not_the_same() {
-    let mut session = SketchSession::from_text(
-        "point b 10 0\nline l origin b\nlength l 10\nlength l 10",
-    )
-    .unwrap();
+    let mut session =
+        SketchSession::from_text("point b 10 0\nline l origin b\nlength l 10\nlength l 10")
+            .unwrap();
     let result = session.solve();
     assert_eq!(result.state(), SketchSolveState::UnderConstrained);
     assert_eq!(result.dof(), Some(1));
@@ -162,7 +161,10 @@ fn underconstraint_redundancy_and_conflict_are_not_the_same() {
     assert_eq!(failed.conflicts[0].first_id, before.constraints[0].id);
     assert_eq!(failed.conflicts[0].second_id, id);
     assert_eq!(session.sketch(), &before);
-    assert!(session.failure_message(&failed).contains("矛盾"));
+    let message = session.failure_message(&failed);
+    assert!(message.contains("矛盾"));
+    assert!(message.contains("3 行目"));
+    assert!(message.contains("4 行目"));
 }
 
 #[test]
@@ -182,8 +184,7 @@ fn reversed_point_pairs_and_reference_dimensions() {
     assert!(conflicting_dimensions(&sk).is_empty());
 
     // A different, numerically unresolved problem is not a certified duplicate target.
-    let mut session =
-        SketchSession::from_text("point p 3 4\nfix p\ndistance origin p 10").unwrap();
+    let mut session = SketchSession::from_text("point p 3 4\nfix p\ndistance origin p 10").unwrap();
     assert_eq!(session.solve().state(), SketchSolveState::Unresolved);
 }
 
@@ -206,12 +207,73 @@ fn existing_project_codec_and_history_preserve_sketch_source_and_geometry() {
     let edited = PLATE.replace("radius bore 4", "radius bore 5");
     project.graph.node_mut(id).unwrap().script = edited;
     let changed = decode_project(&encode_normal_copy(&project).unwrap()).unwrap();
-    let mut session =
-        SketchSession::from_text(&changed.graph.node(id).unwrap().script).unwrap();
+    let mut session = SketchSession::from_text(&changed.graph.node(id).unwrap().script).unwrap();
     assert!(session.solve().committed);
     check_plate(session.sketch(), 5.0);
     assert!(history.undo(&mut project));
     assert_eq!(project, loaded);
     assert!(history.redo(&mut project));
     assert_eq!(project, changed);
+}
+
+#[test]
+fn drag_preserves_distance_and_rejects_invalid_or_fixed_motion() {
+    let mut session = SketchSession::from_text("point p 3 4\ndistance origin p 5").unwrap();
+    assert_eq!(session.solve().state(), SketchSolveState::UnderConstrained);
+    let target = Vec2::new(0.0, 5.0);
+    let initial_error = point(session.sketch(), "p").dist(target);
+    let mut previous_error = initial_error;
+    for _ in 0..12 {
+        let before = session.sketch().clone();
+        if session.drag_point("p", target, 0.5).unwrap() {
+            let p = point(session.sketch(), "p");
+            assert!((p.dist(Vec2::ZERO) - 5.0).abs() <= solidcraft_sketch::CONSISTENT);
+            assert!(p.dist(target) <= previous_error + 1e-9);
+            previous_error = p.dist(target);
+        } else {
+            assert_eq!(session.sketch(), &before);
+        }
+        assert_eq!(point(session.sketch(), "origin"), Vec2::ZERO);
+    }
+    assert!(previous_error < initial_error);
+    let before = session.sketch().clone();
+    assert!(
+        !session
+            .drag_point("p", Vec2::new(f64::NAN, 0.0), 0.5)
+            .unwrap()
+    );
+    assert!(!session.drag_point("p", target, 0.0).unwrap());
+    assert!(!session.drag_point("origin", target, 0.5).unwrap());
+    assert!(session.drag_point("missing", target, 0.5).is_err());
+    assert_eq!(session.sketch(), &before);
+}
+
+#[test]
+fn invalid_dimension_batches_leave_the_accepted_model_intact() {
+    let mut session = SketchSession::from_text(RECT).unwrap();
+    assert!(session.solve().committed);
+    let before = session.sketch().clone();
+    let ids: Vec<_> = before
+        .constraints
+        .iter()
+        .filter(|c| matches!(c.kind, ConstraintKind::Length { .. }))
+        .map(|c| c.id.as_str())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    for bad in [f64::NAN, f64::INFINITY, -1.0] {
+        assert!(
+            session
+                .edit_dimensions(&[(ids[0], 20.0), (ids[1], bad)])
+                .is_err()
+        );
+        assert_eq!(session.sketch(), &before);
+    }
+    assert!(
+        session
+            .edit_dimensions(&[(ids[0], 20.0), (ids[0], 21.0)])
+            .is_err()
+    );
+    assert_eq!(session.sketch(), &before);
+    assert!(session.edit_dimensions(&[(ids[0], 20.0)]).unwrap().committed);
+    near(point(session.sketch(), "r.p2").x, 20.0);
 }

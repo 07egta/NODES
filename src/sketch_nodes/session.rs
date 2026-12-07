@@ -243,6 +243,12 @@ impl SketchSession {
             .failing
             .iter()
             .chain(&report.folded)
+            .chain(
+                attempt
+                    .conflicts
+                    .iter()
+                    .flat_map(|conflict| [&conflict.first_id, &conflict.second_id]),
+            )
             .filter(|id| seen.insert(id.as_str()))
             .filter_map(|id| {
                 self.source_line(id)

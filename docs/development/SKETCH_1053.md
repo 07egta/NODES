@@ -48,8 +48,11 @@ cargo run --release --locked --example constraint_benchmark
 The three fixtures test an anchored rectangle, concentric hole plate and
 semicircular-ended mechanical slot against independent coordinate/radius
 expectations. Additional tests cover angle, equal-length, redundancy,
-contradiction, reference dimensions, failed-edit rollback and existing
-normal project encode/decode + history. The benchmark emits per-fixture
+contradiction, reference dimensions, failed-edit rollback, rejected invalid
+dimension batches, feasible bounded cursor motion, invalid/fixed cursor
+requests and existing normal project encode/decode + history. Conflict
+messages include both certified dimension source lines, even if the numerical
+report lists only one. The benchmark emits per-fixture
 mean parse/solve times, maximum residual and iterations; it does not claim
 an unmeasured speedup.
 

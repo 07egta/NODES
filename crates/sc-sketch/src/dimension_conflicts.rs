@@ -66,11 +66,6 @@ pub fn conflicting_dimensions(sk: &Sketch) -> Vec<DimensionConflict> {
     groups
         .into_values()
         .filter(|e| e.high.1 - e.low.1 > 4.0 * CONSISTENT)
-        .map(|e| DimensionConflict {
-            first_id: e.low.0.to_owned(),
-            first_value: e.low.1,
-            second_id: e.high.0.to_owned(),
-            second_value: e.high.1,
-        })
+        .map(|e| DimensionConflict { first_id: e.low.0.to_owned(), first_value: e.low.1, second_id: e.high.0.to_owned(), second_value: e.high.1 })
         .collect()
 }
