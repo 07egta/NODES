@@ -319,7 +319,7 @@ impl CommandRunner {
         let Some(session) = self.active.as_mut() else {
             return false;
         };
-        if session.pending != Some(prepared.ticket) {
+        if session.pending != Some(prepared.ticket) || !Arc::ptr_eq(&session.base, &prepared.base) {
             return false;
         }
         session.pending = None;
@@ -365,6 +365,7 @@ pub struct PreviewRequest {
 /// Cannot be constructed by a frontend or altered after computation.
 pub struct Prepared {
     ticket: u64,
+    base: Arc<Graph>,
     graph: Graph,
     output: NodeId,
     tree: Tree,
@@ -409,6 +410,7 @@ impl PreviewRequest {
         }
         Ok(Prepared {
             ticket: self.ticket,
+            base: self.base,
             graph,
             output,
             tree,
@@ -638,6 +640,19 @@ mod tests {
         assert!((brep.volume().unwrap() - 24.).abs() < 1e-6);
         let min_x = brep.preview().vertices.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
         assert!((min_x - 11.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn prepared_results_are_bound_to_the_originating_session() {
+        let g = Graph::default();
+        let mut a = CommandRunner::default();
+        let mut b = CommandRunner::default();
+        line(&mut a, &g);
+        line(&mut b, &g);
+        let a_preview = prepare(&mut a, &g);
+        let b_preview = prepare(&mut b, &g);
+        assert!(!b.accept_preview(a_preview));
+        assert!(b.accept_preview(b_preview));
     }
 
     #[test]
