@@ -2,9 +2,9 @@
 //! This module never loads code, verifies a signature, or mutates a project.
 
 use super::{
-    ErrorCode, MAX_MANIFEST_BYTES, MAX_MESSAGE_BYTES, Manifest, NamedValue, Outcome,
-    PortSpec, ProtocolVersion, Release, SdkError, bounded_json, decode, error, key, namespace,
-    port_specs, protocol, text, valid_failure, values,
+    ErrorCode, MAX_MANIFEST_BYTES, MAX_MESSAGE_BYTES, Manifest, NamedValue, Outcome, PortSpec,
+    ProtocolVersion, Release, SdkError, bounded_json, decode, error, key, namespace, port_specs,
+    protocol, signature_equal, text, valid_failure, values,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -148,6 +148,51 @@ impl ExtensionManifest {
         bounded_json(self, MAX_MANIFEST_BYTES)?;
         Ok(())
     }
+
+    /// Conservative compatibility: no implicit permission, license or dependency changes.
+    /// The host must still verify bytes and explicitly approve the selected release.
+    pub fn check_upgrade_from(&self, old: &Self) -> Result<(), SdkError> {
+        self.validate()?;
+        old.validate()?;
+        let incompatible = || {
+            error(
+                ErrorCode::IncompatibleUpgrade,
+                "extension release requires explicit migration or approval",
+            )
+        };
+        if self.plugin_id != old.plugin_id
+            || self.release.major != old.release.major
+            || self.release < old.release
+            || (self.release == old.release && self != old)
+            || self.license != old.license
+            || self.permissions.iter().copied().collect::<BTreeSet<_>>()
+                != old.permissions.iter().copied().collect::<BTreeSet<_>>()
+            || self.dependencies != old.dependencies
+            || (self.release.minor == old.release.minor
+                && self.commands.len() != old.commands.len())
+        {
+            return Err(incompatible());
+        }
+        match (&self.nodes, &old.nodes) {
+            (Some(after), Some(before)) => after.check_upgrade_from(before)?,
+            (None, None) => {}
+            _ => return Err(incompatible()),
+        }
+        for before in &old.commands {
+            let after = self
+                .commands
+                .iter()
+                .find(|command| command.id == before.id)
+                .ok_or_else(incompatible)?;
+            if after.effect != before.effect
+                || !signature_equal(&after.inputs, &before.inputs)
+                || !signature_equal(&after.outputs, &before.outputs)
+            {
+                return Err(incompatible());
+            }
+        }
+        Ok(())
+    }
 }
 
 pub fn decode_extension(bytes: &[u8]) -> Result<ExtensionManifest, SdkError> {
@@ -208,9 +253,9 @@ impl Resolver<'_> {
 /// Resolve only the given local catalog; dependencies precede their dependents.
 /// Does not install, download, upgrade, grant permissions, or execute anything.
 /// A single plugin identity cannot resolve to two releases in one closure.
-pub fn resolve_dependencies<'a>(
+pub fn resolve_dependencies(
     root: &ExtensionManifest,
-    installed: &'a [InstalledExtension<'a>],
+    installed: &[InstalledExtension<'_>],
 ) -> Result<Vec<Dependency>, SdkError> {
     root.validate()?;
     if installed.len() > MAX_INSTALLED_RELEASES {
@@ -341,6 +386,25 @@ pub fn decode_command_response(
     let response = decode(bytes, MAX_MESSAGE_BYTES)?;
     validate_command_response(manifest, request, approved, &response)?;
     Ok(response)
+}
+
+pub fn encode_command(
+    manifest: &ExtensionManifest,
+    request: &CommandRequest,
+    approved: Option<Permission>,
+) -> Result<Vec<u8>, SdkError> {
+    validate_command(manifest, request, approved)?;
+    bounded_json(request, MAX_MESSAGE_BYTES)
+}
+
+pub fn encode_command_response(
+    manifest: &ExtensionManifest,
+    request: &CommandRequest,
+    approved: Option<Permission>,
+    response: &CommandResponse,
+) -> Result<Vec<u8>, SdkError> {
+    validate_command_response(manifest, request, approved, response)?;
+    bounded_json(response, MAX_MESSAGE_BYTES)
 }
 
 #[cfg(test)]

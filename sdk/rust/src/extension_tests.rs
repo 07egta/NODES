@@ -1,5 +1,5 @@
-use super::*;
 use super::super::{Access, Atom, AtomType, PROTOCOL, Payload};
+use super::*;
 
 const DIGEST_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const DIGEST_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -97,7 +97,7 @@ fn command_validation_rejects_wrong_type_release_and_response() {
     let m = manifest("example.cad");
     let req = request();
     let approval = Some(Permission::EditProject);
-    let bytes = serde_json::to_vec(&req).unwrap();
+    let bytes = encode_command(&m, &req, approval).unwrap();
     assert_eq!(decode_command(&m, &bytes, approval).unwrap(), req);
     let mut wrong = req.clone();
     wrong.inputs[0].value = Payload::Item(Atom::Number(1.0));
@@ -112,7 +112,7 @@ fn command_validation_rejects_wrong_type_release_and_response() {
             value: Payload::Item(Atom::Number(1.0)),
         }]),
     };
-    let bytes = serde_json::to_vec(&reply).unwrap();
+    let bytes = encode_command_response(&m, &req, approval, &reply).unwrap();
     assert_eq!(
         decode_command_response(&m, &req, approval, &bytes).unwrap(),
         reply
@@ -211,4 +211,40 @@ fn duplicate_declarations_and_unbounded_catalog_are_rejected() {
         })
         .collect();
     assert!(resolve_dependencies(&root, &catalog).is_err());
+}
+
+#[test]
+fn compatibility_preserves_command_ports_and_review_boundary() {
+    let before = manifest("example.cad");
+    let mut after = before.clone();
+    after.release.patch = 1;
+    after.commands[0].title = "Place a point".into();
+    assert!(after.check_upgrade_from(&before).is_ok());
+
+    let mut changed = after.clone();
+    changed.commands[0].inputs[0].kind = AtomType::Number;
+    assert!(changed.check_upgrade_from(&before).is_err());
+    changed = after.clone();
+    changed.license = "Apache-2.0".into();
+    assert!(changed.check_upgrade_from(&before).is_err());
+    changed = after.clone();
+    changed.dependencies.push(pin("example.a", DIGEST_A));
+    assert!(changed.check_upgrade_from(&before).is_err());
+
+    let mut added = after.commands[0].clone();
+    added.id = "another_point".into();
+    after.commands.push(added);
+    assert!(after.check_upgrade_from(&before).is_err());
+    after.release.minor = 1;
+    assert!(after.check_upgrade_from(&before).is_ok());
+    assert!(before.check_upgrade_from(&after).is_err());
+}
+
+#[test]
+fn documented_command_fixture_validates_without_execution() {
+    let bytes = include_bytes!("../fixtures/cad_extension.json");
+    let m = decode_extension(bytes).unwrap();
+    assert_eq!(m.plugin_id, "example.cad");
+    assert!(validate_command(&m, &request(), None).is_err());
+    assert!(validate_command(&m, &request(), Some(Permission::EditProject)).is_ok());
 }

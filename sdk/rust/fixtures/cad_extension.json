@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "plugin_id": "example.cad",
+  "release": {
+    "major": 1,
+    "minor": 0,
+    "patch": 0
+  },
+  "title": "CAD extension example",
+  "license": "MIT",
+  "permissions": [
+    "edit_project"
+  ],
+  "dependencies": [],
+  "nodes": null,
+  "commands": [
+    {
+      "id": "place_point",
+      "title": "Place point",
+      "description": "Declare a typed point command; do not execute it.",
+      "effect": "edit_project",
+      "inputs": [
+        {
+          "key": "point",
+          "label": "Point",
+          "kind": "point",
+          "access": "item"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "Count",
+          "kind": "number",
+          "access": "item"
+        }
+      ]
+    }
+  ]
+}

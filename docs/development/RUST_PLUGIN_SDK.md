@@ -138,3 +138,10 @@ approved_sha256 は呼出側が信頼経路で実 bytes を検証した結果で
 `sdk/rust/src/extension_tests.rs` に厳密 schema、型付き command、権限、
 推移依存の順序・不足・digest・循環・版競合・上限の独立テストを追加。
 CI で root と独立 SDK 両方の確認が必要。実行前の開発プレビューであり、安定版の保証ではない。
+
+互換チェック `ExtensionManifest::check_upgrade_from` は command の固定 ID、effect、順序付き
+ポートと node 署名を維持する。patch で command を追加できない。権限、ライセンス、
+依存ピンの変更は新たな明示審査が必要な変更として拒否する。
+`sdk/rust/fixtures/cad_extension.json` は command-only 宣言のサンプルであり、
+`decode_extension` で検証できる。encode/decode_command と encode/decode_command_response
+は型・相関 ID・承認・バイト上限を検証する。fixture の読み込みだけではコマンドは実行されない。
