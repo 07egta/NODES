@@ -444,12 +444,11 @@ fn grouped_surface_outputs_have_analytic_plane_expectations() {
         &|| false,
     )
     .unwrap();
-    for ((_, result), expected) in evaluated.iter().zip([
-        [2., 1., 0.],
-        [0., 0., 1.],
-        [8., 0., 0.],
-        [0., 4., 0.],
-    ]) {
+    for ((_, result), expected) in
+        evaluated
+            .iter()
+            .zip([[2., 1., 0.], [0., 0., 1.], [8., 0., 0.], [0., 4., 0.]])
+    {
         assert_eq!(*result, point(expected));
     }
     let curvature = solve(
