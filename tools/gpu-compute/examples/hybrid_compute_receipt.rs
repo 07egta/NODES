@@ -13,7 +13,10 @@ use preset::Preset;
 use std::{
     io::{self, Write},
     process::{Child, Command, ExitStatus},
-    sync::atomic::AtomicBool,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -22,11 +25,12 @@ const COUNTS: [usize; 6] = [1, 63, 64, 65, 4096, 65536];
 const WARM_SAMPLES: usize = 5;
 const BUDGET: u64 = 8 * 1024 * 1024;
 const WORKER_LIMIT: Duration = Duration::from_secs(45);
+const COOPERATIVE_LIMIT: Duration = Duration::from_secs(35);
 const TOLERANCE: Tolerance = Tolerance {
     absolute: 2e-4,
     relative: 1e-5,
 };
-const HEADER: &str = "mode,adapter,device_type,backend,driver,driver_info,vendor_id,device_id,init_status,preset,count,phase,pair,cpu_only_wall_ns,cpu_reference_ns,gpu_dispatch_readback_ns,validation_ns,verified_end_to_end_ns,init_ns,cold_init_plus_verified_ns,actual_backend,independent_max_abs_error,logical_buffer_bytes,budget_bytes,successful_upload_payload_bytes,successful_download_payload_bytes,auto_route";
+const HEADER: &str = "mode,adapter,device_type,backend,driver,driver_info,vendor_id,device_id,init_status,preset,count,phase,pair,cpu_only_wall_ns,cpu_reference_ns,gpu_dispatch_readback_ns,validation_ns,gpu_attempt_end_to_end_ns,init_ns,cold_init_plus_attempt_ns,actual_backend,independent_max_abs_error,logical_buffer_bytes,budget_bytes,successful_upload_payload_bytes,successful_download_payload_bytes,auto_route";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
@@ -134,6 +138,9 @@ fn sample(
     let wall = start.elapsed();
     // The independent scalar audit is intentionally outside measured wall time.
     let error = preset.audit(a, &report.values).map_err(str::to_owned)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled before publishing sample".into());
+    }
     Ok(Sample {
         backend: report.backend,
         wall,
@@ -270,12 +277,42 @@ fn receipt(
     output.flush()
 }
 
+/// A cooperative deadline first, then the parent watchdog as a separate
+/// containment layer. Neither can promise to preempt a submitted GPU command.
+fn with_deadline<T>(
+    limit: Duration,
+    work: impl FnOnce(&AtomicBool) -> Result<T, String>,
+) -> Result<T, String> {
+    let cancel = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let flag = &cancel;
+        let monitor = thread::Builder::new()
+            .spawn_scoped(scope, move || {
+                if let Err(mpsc::RecvTimeoutError::Timeout) = done_rx.recv_timeout(limit) {
+                    flag.store(true, Ordering::Relaxed);
+                }
+            })
+            .map_err(|e| format!("deadline monitor spawn failed: {e}"))?;
+        let result = work(&cancel);
+        drop(done_tx);
+        monitor.join().map_err(|_| "deadline monitor panicked")?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cooperative worker deadline exceeded".into());
+        }
+        result
+    })
+}
+
 fn run_worker(options: &Options, count: usize) -> Result<(), String> {
     validate_count(count)?;
+    with_deadline(COOPERATIVE_LIMIT, |cancel| run_worker_inner(options, count, cancel))
+}
+
+fn run_worker_inner(options: &Options, count: usize, cancel: &AtomicBool) -> Result<(), String> {
     let (a, b) = fixture(count);
-    let cancel = AtomicBool::new(false);
     // Cold CPU baseline precedes GPU initialization.
-    let cold_cpu = sample(options.preset, &a, &b, None, &cancel)?;
+    let cold_cpu = sample(options.preset, &a, &b, None, cancel)?;
     let mut init_status = String::from("cpu_requested");
     let mut init = None;
     let mut info = None;
@@ -303,7 +340,7 @@ fn run_worker(options: &Options, count: usize) -> Result<(), String> {
     }
     let cold_gpu = gpu
         .as_mut()
-        .map(|g| sample(options.preset, &a, &b, Some(g), &cancel))
+        .map(|g| sample(options.preset, &a, &b, Some(g), cancel))
         .transpose()?;
     if gpu_failed(cold_gpu) {
         gpu = None; // Do not retry a failed/possibly retired device.
@@ -315,15 +352,15 @@ fn run_worker(options: &Options, count: usize) -> Result<(), String> {
         let (cpu, accelerated) = if index % 2 == 0 {
             let accelerated = gpu
                 .as_mut()
-                .map(|g| sample(options.preset, &a, &b, Some(g), &cancel))
+                .map(|g| sample(options.preset, &a, &b, Some(g), cancel))
                 .transpose()?;
-            let cpu = sample(options.preset, &a, &b, None, &cancel)?;
+            let cpu = sample(options.preset, &a, &b, None, cancel)?;
             (cpu, accelerated)
         } else {
-            let cpu = sample(options.preset, &a, &b, None, &cancel)?;
+            let cpu = sample(options.preset, &a, &b, None, cancel)?;
             let accelerated = gpu
                 .as_mut()
-                .map(|g| sample(options.preset, &a, &b, Some(g), &cancel))
+                .map(|g| sample(options.preset, &a, &b, Some(g), cancel))
                 .transpose()?;
             (cpu, accelerated)
         };
@@ -331,6 +368,9 @@ fn run_worker(options: &Options, count: usize) -> Result<(), String> {
             gpu = None;
         }
         pairs.push(Pair { cpu, gpu: accelerated });
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled before publishing receipt".into());
     }
     let route = measured_route(options.target, count, gpu.is_some(), &pairs[1..]);
     receipt(options, count, info.as_ref(), &init_status, init, &pairs, route)
@@ -470,6 +510,20 @@ mod tests {
         assert_eq!(result.bytes, 0);
         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(sample(Preset::default(), &a, &b, None, &cancel).is_err());
+    }
+
+    #[test]
+    fn cooperative_deadline_cancels_work() {
+        let result = with_deadline(Duration::from_millis(10), |cancel| {
+            let start = Instant::now();
+            while !cancel.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(2) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert!(cancel.load(Ordering::Relaxed));
+            Ok(())
+        });
+        assert_eq!(result.unwrap_err(), "cooperative worker deadline exceeded");
+        assert_eq!(with_deadline(Duration::from_secs(1), |_| Ok(42)).unwrap(), 42);
     }
 
     #[test]
