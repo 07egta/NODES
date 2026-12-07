@@ -6,6 +6,26 @@ use nodes::print_info;
 
 const AXIS_NAMES: [&str; 3] = ["X", "Y", "Z"];
 
+// Keep the familiar one-decimal CAD readout for ordinary dimensions.
+// Small nonzero extents must not look like a flat axis.
+fn format_mm(size: f64) -> String {
+    if size == 0. {
+        "0.0".into()
+    } else if size >= 1. {
+        format!("{size:.1}")
+    } else if size >= 0.001 {
+        let label = format!("{size:.4}");
+        let trimmed = label.trim_end_matches('0');
+        if trimmed.ends_with('.') {
+            label[..trimmed.len() + 1].into()
+        } else {
+            trimmed.into()
+        }
+    } else {
+        format!("{size:.2e}")
+    }
+}
+
 fn labels(min: V3, max: V3) -> Option<[String; 3]> {
     if (0..3).any(|i| !min[i].is_finite() || !max[i].is_finite() || min[i] > max[i]) {
         return None;
@@ -14,7 +34,7 @@ fn labels(min: V3, max: V3) -> Option<[String; 3]> {
     sizes
         .iter()
         .all(|size| size.is_finite())
-        .then(|| std::array::from_fn(|i| format!("{} {:.1} mm", AXIS_NAMES[i], sizes[i])))
+        .then(|| std::array::from_fn(|i| format!("{} {} mm", AXIS_NAMES[i], format_mm(sizes[i]))))
 }
 
 fn box_corners(min: V3, max: V3) -> [V3; 8] {
@@ -184,6 +204,17 @@ mod tests {
         );
         assert!(labels([0.; 3], [1., f64::NAN, 1.]).is_none());
         assert!(labels([0.; 3], [-1., 1., 1.]).is_none());
+    }
+
+    #[test]
+    fn submillimeter_labels_do_not_round_to_a_flat_axis() {
+        assert_eq!(
+            labels([0.; 3], [0.001, 0.025, 0.]),
+            Some(["X 0.001 mm".into(), "Y 0.025 mm".into(), "Z 0.0 mm".into()])
+        );
+        assert_eq!(format_mm(0.99999), "1.0");
+        assert_eq!(format_mm(1e-8), "1.00e-8");
+        assert_eq!(format_mm(-0.), "0.0");
     }
 
     #[test]
