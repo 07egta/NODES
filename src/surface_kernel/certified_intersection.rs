@@ -244,7 +244,12 @@ fn sample_at(
             point_b: pb.point,
             residual,
         },
-        [pa.du, pa.dv, super::mul(pb.du, -1.0), super::mul(pb.dv, -1.0)],
+        [
+            pa.du,
+            pa.dv,
+            super::mul(pb.du, -1.0),
+            super::mul(pb.dv, -1.0),
+        ],
     ))
 }
 
@@ -255,14 +260,21 @@ fn record_sample(
     report: &mut SearchReport,
 ) {
     if let Some((sample, _)) = sample_at(a, b, cell.midpoint())
-        && report.best_sample.is_none_or(|p| sample.residual < p.residual)
+        && report
+            .best_sample
+            .is_none_or(|p| sample.residual < p.residual)
     {
         report.best_sample = Some(sample);
     }
 }
 
 fn parameters(sample: NumericalSample) -> [f64; 4] {
-    [sample.uv_a[0], sample.uv_a[1], sample.uv_b[0], sample.uv_b[1]]
+    [
+        sample.uv_a[0],
+        sample.uv_a[1],
+        sample.uv_b[0],
+        sample.uv_b[1],
+    ]
 }
 
 fn max_abs(v: Point3) -> f64 {
@@ -816,13 +828,8 @@ mod tests {
         let o = 268_435_456.0;
         let s = 0.0625;
         let p = |x: f64, y: f64, z: f64| [o + s * x, o + s * y, o + s * z];
-        let a = NurbsSurface::bilinear(
-            p(0., 0., 0.),
-            p(0., 1., 0.),
-            p(1., 0., 0.),
-            p(1., 1., 0.),
-        )
-        .unwrap();
+        let a = NurbsSurface::bilinear(p(0., 0., 0.), p(0., 1., 0.), p(1., 0., 0.), p(1., 1., 0.))
+            .unwrap();
         let b = NurbsSurface::bilinear(
             p(0.25, 0., -0.75),
             p(0.25, 0., 0.25),
@@ -855,7 +862,10 @@ mod tests {
         assert_eq!(report.visited, 1);
         assert_eq!(report.unresolved.len(), 2);
         assert!(
-            report.unresolved.iter().all(|b| b.reason == UnresolvedReason::Cancelled)
+            report
+                .unresolved
+                .iter()
+                .all(|b| b.reason == UnresolvedReason::Cancelled)
         );
         assert_eq!(report.best_sample.unwrap().uv_a, [0.5; 2]);
     }
@@ -883,7 +893,9 @@ mod tests {
             let report = refine_sample(
                 a,
                 b,
-                ParameterBox { axes: [[0., 1.]; 4] },
+                ParameterBox {
+                    axes: [[0., 1.]; 4],
+                },
                 seed,
                 &|| false,
             );
