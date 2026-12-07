@@ -1,14 +1,22 @@
-use std::collections::BTreeSet;
-use solidcraft_kernel::persistent_topology::{Entity, MAX_ENTITIES, Reference, Resolution, RetiredObject, SnapshotId, TrackedBody};
 use solidcraft_kernel::history::FaceOrigin;
-use solidcraft_kernel::{Body, BoolOp, FaceSource, KernelError, Result, SplitTool, boolean, box_solid, fillet, split_faces_with_map};
+use solidcraft_kernel::persistent_topology::{
+    Entity, MAX_ENTITIES, Reference, Resolution, RetiredObject, SnapshotId, TrackedBody,
+};
+use solidcraft_kernel::{
+    Body, BoolOp, FaceSource, KernelError, Result, SplitTool, boolean, box_solid, fillet,
+    split_faces_with_map,
+};
+use std::collections::BTreeSet;
 
 fn invalid(message: &str) -> KernelError {
     KernelError::Invalid(message.into())
 }
 use solidcraft_geom::{Plane, Vec3};
 
-const START: SnapshotId = SnapshotId { object: 19, revision: 1 };
+const START: SnapshotId = SnapshotId {
+    object: 19,
+    revision: 1,
+};
 
 fn cube() -> Result<Body> {
     box_solid(Vec3::ZERO, Vec3::new(40.0, 30.0, 20.0))
@@ -21,7 +29,16 @@ fn certified_box(size: Vec3, producer: u64) -> Result<Body> {
 fn top(body: &Body) -> Result<usize> {
     body.face_sources()
         .and_then(|sources| {
-            sources.iter().position(|source| matches!(source, Some(FaceSource::Box { axis: 2, high: true, .. })))
+            sources.iter().position(|source| {
+                matches!(
+                    source,
+                    Some(FaceSource::Box {
+                        axis: 2,
+                        high: true,
+                        ..
+                    })
+                )
+            })
         })
         .ok_or_else(|| invalid("test box top absent"))
 }
@@ -53,7 +70,11 @@ fn dimension_edit_preserves_all_box_roles_and_stable_names() -> Result<()> {
 
     // Capture every entity, not just the example pick.
     let mut all = Vec::new();
-    for (count, kind) in [(6, Entity::Face as fn(usize) -> Entity), (12, Entity::Edge), (8, Entity::Vertex)] {
+    for (count, kind) in [
+        (6, Entity::Face as fn(usize) -> Entity),
+        (12, Entity::Edge),
+        (8, Entity::Vertex),
+    ] {
         for index in 0..count {
             all.push(tracked.capture(START, kind(index))?);
         }
@@ -63,10 +84,22 @@ fn dimension_edit_preserves_all_box_roles_and_stable_names() -> Result<()> {
     let expected_edge = Entity::Edge(edge_at(&rebuilt, Vec3::new(27.5, 45.0, 35.0))?);
     let expected_vertex = Entity::Vertex(vertex_at(&rebuilt, Vec3::new(55.0, 45.0, 35.0))?);
     let mut edited = tracked.regenerate_box(2, rebuilt)?;
-    assert_eq!(edited.resolve(face_name), Resolution::Resolved(expected_face));
-    assert_eq!(edited.resolve(edge_name), Resolution::Resolved(expected_edge));
-    assert_eq!(edited.resolve(vertex_name), Resolution::Resolved(expected_vertex));
-    assert_eq!(edited.resolve(object_name), Resolution::Resolved(Entity::Object));
+    assert_eq!(
+        edited.resolve(face_name),
+        Resolution::Resolved(expected_face)
+    );
+    assert_eq!(
+        edited.resolve(edge_name),
+        Resolution::Resolved(expected_edge)
+    );
+    assert_eq!(
+        edited.resolve(vertex_name),
+        Resolution::Resolved(expected_vertex)
+    );
+    assert_eq!(
+        edited.resolve(object_name),
+        Resolution::Resolved(Entity::Object)
+    );
     let mut targets = BTreeSet::new();
     for name in all {
         let entity = edited.resolve(name).require_unique()?;
@@ -75,9 +108,20 @@ fn dimension_edit_preserves_all_box_roles_and_stable_names() -> Result<()> {
     }
     assert_eq!(targets.len(), 26);
     assert!(edited.capture(START, expected_face).is_err());
-    assert!(tracked.regenerate_box(1, certified_box(Vec3::new(55.0, 45.0, 35.0), 71)?).is_err());
-    assert!(tracked.regenerate_box(2, certified_box(Vec3::new(55.0, 45.0, 35.0), 72)?).is_err());
-    assert_eq!(tracked.resolve(face_name), Resolution::Resolved(Entity::Face(face)));
+    assert!(
+        tracked
+            .regenerate_box(1, certified_box(Vec3::new(55.0, 45.0, 35.0), 71)?)
+            .is_err()
+    );
+    assert!(
+        tracked
+            .regenerate_box(2, certified_box(Vec3::new(55.0, 45.0, 35.0), 72)?)
+            .is_err()
+    );
+    assert_eq!(
+        tracked.resolve(face_name),
+        Resolution::Resolved(Entity::Face(face))
+    );
     Ok(())
 }
 
@@ -114,15 +158,24 @@ fn split_face_candidates_match_the_existing_exact_split_map() -> Result<()> {
     let index = top(&old)?;
     let mut tracked = TrackedBody::new(START, old)?;
     let name = tracked.capture(START, Entity::Face(index))?;
-    let plane = Plane::new(Vec3::new(10.0, 0.0, 0.0), Vec3::Y, Vec3::Z).ok_or_else(|| invalid("test split plane"))?;
+    let plane = Plane::new(Vec3::new(10.0, 0.0, 0.0), Vec3::Y, Vec3::Z)
+        .ok_or_else(|| invalid("test split plane"))?;
     let mut expected = Vec::new();
     let mut edited = tracked.edit(2, &[], |body, _| {
         let (result, map) = split_faces_with_map(body, &[index], &SplitTool::Plane(plane))?;
-        expected = map.iter().enumerate().filter(|(_, source)| **source == index).map(|(i, _)| Entity::Face(i)).collect();
+        expected = map
+            .iter()
+            .enumerate()
+            .filter(|(_, source)| **source == index)
+            .map(|(i, _)| Entity::Face(i))
+            .collect();
         Ok(result)
     })?;
     assert_eq!(expected.len(), 2);
-    assert_eq!(edited.resolve(name), Resolution::Ambiguous(expected.clone()));
+    assert_eq!(
+        edited.resolve(name),
+        Resolution::Ambiguous(expected.clone())
+    );
     // An explicit choice creates a new name, leaving the old pick ambiguous.
     let chosen = edited.capture(edited.snapshot(), expected[0])?;
     assert_ne!(chosen, name);
@@ -141,15 +194,27 @@ fn fillet_does_not_retarget_removed_edge_to_new_blend_face() -> Result<()> {
     let edge_name = tracked.capture(START, Entity::Edge(edge))?;
     let face_name = tracked.capture(START, Entity::Face(face))?;
     let edited = tracked.edit(2, &[], |body, _| fillet(body, &[at], 5.0))?;
-    let history = edited.body().history().ok_or_else(|| invalid("test fillet history absent"))?;
-    assert!(history.faces.iter().any(|f| f.origins.contains(&FaceOrigin::Edge { operand: 0, edge })));
+    let history = edited
+        .body()
+        .history()
+        .ok_or_else(|| invalid("test fillet history absent"))?;
+    assert!(
+        history
+            .faces
+            .iter()
+            .any(|f| f.origins.contains(&FaceOrigin::Edge { operand: 0, edge }))
+    );
     assert_eq!(edited.resolve(edge_name), Resolution::Deleted);
     assert!(edited.resolve(edge_name).require_unique().is_err());
     let target = edited.resolve(face_name).require_unique()?;
     let Entity::Face(i) = target else {
         return Err(invalid("face changed kind"));
     };
-    assert!(history.faces[i].origins.contains(&FaceOrigin::Face { operand: 0, face }));
+    assert!(
+        history.faces[i]
+            .origins
+            .contains(&FaceOrigin::Face { operand: 0, face })
+    );
     Ok(())
 }
 
@@ -161,19 +226,41 @@ fn legacy_snapshot_mismatch_and_replacement_fail_closed() -> Result<()> {
     let name = tracked.migrate_legacy(START, &original, face)?;
     let regenerated = cube()?;
     assert!(tracked.migrate_legacy(START, &regenerated, face).is_err());
-    assert!(tracked.migrate_legacy(SnapshotId { object: 20, revision: 1 }, &original, face).is_err());
-    assert!(tracked.capture(START, Entity::Vertex(MAX_ENTITIES)).is_err());
+    assert!(
+        tracked
+            .migrate_legacy(
+                SnapshotId {
+                    object: 20,
+                    revision: 1
+                },
+                &original,
+                face
+            )
+            .is_err()
+    );
+    assert!(
+        tracked
+            .capture(START, Entity::Vertex(MAX_ENTITIES))
+            .is_err()
+    );
     let replaced = tracked.replace_unverified(2, regenerated)?;
     assert_eq!(replaced.resolve(name), Resolution::Unverified);
     let next = replaced.edit(3, &[], |body, _| Ok(body.clone()))?;
     assert_eq!(next.resolve(name), Resolution::Unverified);
-    let unrelated = Reference { birth: SnapshotId { object: 20, revision: 1 }, entity: face };
+    let unrelated = Reference {
+        birth: SnapshotId {
+            object: 20,
+            revision: 1,
+        },
+        entity: face,
+    };
     assert_eq!(next.resolve(unrelated), Resolution::Unverified);
     let tombstone = next.retire(4)?;
     assert_eq!(tombstone.resolve(name), Resolution::Deleted);
     assert_eq!(tombstone.resolve(unrelated), Resolution::Unverified);
     let encoded = serde_json::to_vec(&tombstone).map_err(|_| invalid("test tombstone encode"))?;
-    let restored: RetiredObject = serde_json::from_slice(&encoded).map_err(|_| invalid("test tombstone decode"))?;
+    let restored: RetiredObject =
+        serde_json::from_slice(&encoded).map_err(|_| invalid("test tombstone decode"))?;
     assert_eq!(restored, tombstone);
     Ok(())
 }
@@ -197,10 +284,17 @@ fn native_save_reload_keeps_names_and_rejects_corrupt_order_or_revision() -> Res
     assert_eq!(restored.capture(restored.snapshot(), target)?, name);
     assert_eq!(restored.save()?, saved);
 
-    let decode = || serde_json::from_slice::<serde_json::Value>(&saved).map_err(|_| invalid("test payload decode"));
-    let encode = |value: &serde_json::Value| serde_json::to_vec(value).map_err(|_| invalid("test payload encode"));
+    let decode = || {
+        serde_json::from_slice::<serde_json::Value>(&saved)
+            .map_err(|_| invalid("test payload decode"))
+    };
+    let encode = |value: &serde_json::Value| {
+        serde_json::to_vec(value).map_err(|_| invalid("test payload encode"))
+    };
     let mut corrupt = decode()?;
-    let vertices = corrupt["layout"]["vertices"].as_array_mut().ok_or_else(|| invalid("test vertex layout"))?;
+    let vertices = corrupt["layout"]["vertices"]
+        .as_array_mut()
+        .ok_or_else(|| invalid("test vertex layout"))?;
     vertices.swap(0, 1);
     assert!(TrackedBody::load(&encode(&corrupt)?).is_err());
     let mut corrupt = decode()?;
@@ -216,10 +310,15 @@ fn native_save_reload_keeps_names_and_rejects_corrupt_order_or_revision() -> Res
 fn same_native_snapshot_preserves_every_kind_without_using_history() -> Result<()> {
     let body = cube()?;
     let mut tracked = TrackedBody::new(START, body)?;
-    let names = [Entity::Object, Entity::Face(0), Entity::Edge(0), Entity::Vertex(0)]
-        .into_iter()
-        .map(|entity| tracked.capture(START, entity))
-        .collect::<Result<Vec<_>>>()?;
+    let names = [
+        Entity::Object,
+        Entity::Face(0),
+        Entity::Edge(0),
+        Entity::Vertex(0),
+    ]
+    .into_iter()
+    .map(|entity| tracked.capture(START, entity))
+    .collect::<Result<Vec<_>>>()?;
     let edited = tracked.edit(2, &[], |body, _| Ok(body.clone()))?;
     for name in names {
         assert_eq!(edited.resolve(name), Resolution::Resolved(name.entity));

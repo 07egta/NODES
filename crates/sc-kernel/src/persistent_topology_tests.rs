@@ -20,4 +20,3 @@ fn exact_merge_aliases_and_sticky_split_ambiguity() -> Result<()> {
     assert_eq!(links.carry(&Resolution::Unverified), Resolution::Unverified);
     Ok(())
 }
-

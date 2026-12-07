@@ -337,9 +337,7 @@ fn box_roles(body: &Body, layout: &Layout) -> Result<(u64, BTreeMap<(u8, u8), En
             }
         }
     }
-    let valid_mask = |mask: u8, count: u32| {
-        mask.count_ones() == count && [0b11, 0b1100, 0b110000].into_iter().all(|pair| mask & pair != pair)
-    };
+    let valid_mask = |mask: u8, count: u32| mask.count_ones() == count && [0b11, 0b1100, 0b110000].into_iter().all(|pair| mask & pair != pair);
     for (i, mask) in edge_roles.into_iter().enumerate() {
         if !valid_mask(mask, 2) || roles.insert((1, mask), Entity::Edge(i)).is_some() {
             return Err(invalid("ambiguous box edge role"));
@@ -401,13 +399,7 @@ impl TrackedBody {
     pub fn new(snapshot: SnapshotId, body: Body) -> Result<Self> {
         snapshot.validate()?;
         let layout = native_topology(&body)?.layout;
-        let mut tracked = Self {
-            snapshot,
-            body,
-            layout,
-            records: BTreeMap::new(),
-            canonical: BTreeMap::new(),
-        };
+        let mut tracked = Self { snapshot, body, layout, records: BTreeMap::new(), canonical: BTreeMap::new() };
         tracked.capture(snapshot, Entity::Object)?;
         Ok(tracked)
     }
@@ -493,12 +485,7 @@ impl TrackedBody {
     ///
     /// Other objects' references are not silently reassigned to this object.
     /// A scene owner decides whether to retain or retire each tool object.
-    pub fn edit(
-        &self,
-        revision: u64,
-        other_operands: &[&Body],
-        operation: impl FnOnce(&Body, &[&Body]) -> Result<Body>,
-    ) -> Result<Self> {
+    pub fn edit(&self, revision: u64, other_operands: &[&Body], operation: impl FnOnce(&Body, &[&Body]) -> Result<Body>) -> Result<Self> {
         let snapshot = self.next_snapshot(revision)?;
         if other_operands.len() > 31 {
             return Err(budget("operand count"));
@@ -549,11 +536,7 @@ impl TrackedBody {
     pub fn replace_unverified(&self, revision: u64, body: Body) -> Result<Self> {
         let snapshot = self.next_snapshot(revision)?;
         let layout = native_topology(&body)?.layout;
-        let links = if self.body.same_shape(&body) {
-            identity_links(&self.layout)?
-        } else {
-            Successors::default()
-        };
+        let links = if self.body.same_shape(&body) { identity_links(&self.layout)? } else { Successors::default() };
         self.carried(snapshot, body, layout, &links)
     }
 
@@ -584,11 +567,7 @@ impl TrackedBody {
             snapshot: self.snapshot,
             native_body,
             layout: self.layout.clone(),
-            records: self
-                .records
-                .iter()
-                .map(|(&name, resolution)| Record { name, resolution: resolution.clone() })
-                .collect(),
+            records: self.records.iter().map(|(&name, resolution)| Record { name, resolution: resolution.clone() }).collect(),
         };
         let bytes = serde_json::to_vec(&saved).map_err(|_| invalid("cannot encode reference payload"))?;
         if bytes.len() > MAX_SAVE_BYTES {
