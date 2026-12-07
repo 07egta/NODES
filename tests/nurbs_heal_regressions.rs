@@ -192,3 +192,74 @@ fn report_missing_face_refuses_instead_of_claiming_closed_and_preserves_input() 
     assert_eq!(sheet.body().inspection_topology().unwrap().0, original);
     assert!(!sheet.native_is_closed());
 }
+
+fn separated_planar_sheets(gap: f64) -> kb::BrepValue {
+    use solidcraft_geom::Vec3;
+    use solidcraft_kernel::{PlanarBodyCoedge, PlanarBodyEdge, PlanarBodyFace, PlanarBodyInput};
+
+    let vertices = [
+        [0., 0., 0.],
+        [1., 0., 0.],
+        [1., 1., 0.],
+        [0., 1., 0.],
+        [1. + gap, 0., 0.],
+        [2. + gap, 0., 0.],
+        [2. + gap, 1., 0.],
+        [1. + gap, 1., 0.],
+    ]
+    .map(|p| Vec3::new(p[0], p[1], p[2]))
+    .to_vec();
+    let edges = (0..8)
+        .map(|i| PlanarBodyEdge {
+            start: i,
+            end: i / 4 * 4 + (i + 1) % 4,
+        })
+        .collect();
+    let faces = (0..2)
+        .map(|i| PlanarBodyFace {
+            origin: vertices[i * 4],
+            normal: Vec3::new(0., 0., 1.),
+            loops: vec![
+                (i * 4..i * 4 + 4)
+                    .map(|edge| PlanarBodyCoedge {
+                        edge,
+                        forward: true,
+                    })
+                    .collect(),
+            ],
+        })
+        .collect();
+    let body = PlanarBodyInput {
+        vertices,
+        edges,
+        faces,
+        closed: false,
+    }
+    .into_body()
+    .unwrap();
+    kb::BrepValue::new(body, &go).unwrap()
+}
+
+#[test]
+fn native_micro_gap_repair_is_partial_and_does_not_modify_input() {
+    let source = separated_planar_sheets(5e-5);
+    let original = source.body().inspection_topology().unwrap().0;
+    let (candidate, report) = ko::preview_brep_heal(&source, 1e-4, &go).unwrap();
+    assert_eq!(report.before.boundary, 8);
+    assert_eq!(report.after.boundary, 6);
+    assert_eq!(report.before.vertices, 8);
+    assert_eq!(report.after.vertices, 6);
+    assert_eq!(report.changed_faces, vec![0, 1]);
+    assert!(report.max_boundary_displacement <= 1e-4);
+    assert!(!candidate.native_is_closed());
+    assert_eq!(candidate.face_count(), 2);
+    assert_eq!(source.body().inspection_topology().unwrap().0, original);
+}
+
+#[test]
+fn native_gap_outside_tolerance_is_not_healed() {
+    let source = separated_planar_sheets(5e-4);
+    let original = source.body().inspection_topology().unwrap().0;
+    assert!(ko::preview_brep_heal(&source, 1e-4, &go).is_err());
+    assert_eq!(source.body().inspection_topology().unwrap().0, original);
+}
