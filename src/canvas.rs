@@ -244,11 +244,11 @@ fn group_rect(p: &Project, indices: &NodeIndices, members: &[NodeId], rect: Rect
 }
 // Keep the folded label at the expanded group's header origin; no node moves.
 fn annotation_group_rect(mut bounds: Rect, group: &annotations::Group, zoom: f32) -> Rect {
-    if group.collapsed {
-        return Rect::from_min_size(bounds.min, egui::vec2(260. * zoom, 24. * zoom));
-    }
     if !group.description.is_empty() {
         bounds.min.y -= 22. * zoom;
+    }
+    if group.collapsed {
+        return Rect::from_min_size(bounds.min, egui::vec2(260. * zoom, 24. * zoom));
     }
     bounds
 }
@@ -2636,7 +2636,7 @@ impl GraphCanvas {
                 .filter(|id| self.node_indices.get(*id).is_some())
                 .collect();
             let label = if group.collapsed {
-                format!("▸ {name}（{} ノード非表示）", members.len())
+                format!("▸ {} ノード非表示 · {name}", members.len())
             } else {
                 format!("▾ {name}")
             };
@@ -2671,7 +2671,8 @@ impl GraphCanvas {
                 if group.collapsed {
                     self.selected.clear();
                 } else {
-                    self.selected.clone_from(&members);
+                    let hidden = annotations::collapsed_members(&p.graph);
+                    self.selected = members.difference(&hidden).copied().collect();
                 }
             }
             if !pan_active && lr.dragged_by(egui::PointerButton::Primary) {
@@ -2695,8 +2696,8 @@ impl GraphCanvas {
                 for id in &members {
                     if let Some(index) = self.node_indices.get(*id) {
                         let m = &mut p.graph.nodes[index];
-                        m.position[0] += d.x;
-                        m.position[1] += d.y;
+                        m.position[0] = (m.position[0] + d.x).clamp(-1e6, 1e6);
+                        m.position[1] = (m.position[1] + d.y).clamp(-1e6, 1e6);
                     }
                 }
             }
