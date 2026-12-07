@@ -201,7 +201,10 @@ fn adaptive_mock_repairs_lattice_using_read_only_feedback_then_publishes() {
     assert!(!ok, "{failed}");
     assert_eq!(failed["status"], "not_achieved");
     assert_eq!(failed["attempts"][0]["status"], "evaluation_failed");
-    let repair = failed["attempts"][0]["root_failures"][0]["repairable_numeric_inputs"]
+    let root = &failed["attempts"][0]["root_failures"][0];
+    assert_eq!(root["alias"], "lattice");
+    assert_eq!(root["node_kind"], "implicit_lattice");
+    let repair = root["repairable_numeric_inputs"]
         .as_array()
         .unwrap()
         .iter()
@@ -213,7 +216,7 @@ fn adaptive_mock_repairs_lattice_using_read_only_feedback_then_publishes() {
     let edits = plan["candidates"][0]["edits"].as_array_mut().unwrap();
     let edit = edits
         .iter_mut()
-        .find(|edit| edit["input"] == repair["key"])
+        .find(|edit| edit["node"] == root["alias"] && edit["input"] == repair["key"])
         .unwrap();
     edit["value"] = json!(3.0);
     ws.plan(&plan.to_string());

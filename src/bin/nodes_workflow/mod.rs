@@ -3,11 +3,11 @@
 use nodes::diagnostics;
 use nodes::engine::Evaluation;
 use nodes::graph_api::{self, Request};
-use nodes::model::{NodeKind, Tree, Value};
+use nodes::model::{Graph, NodeId, NodeKind, Tree, Value};
 use nodes::persistence::{self, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
@@ -19,8 +19,7 @@ const MAX_PLAN: usize = 1024 * 1024;
 const MAX_NODES: usize = 512;
 const MAX_ATTEMPTS: usize = 32;
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
-const USAGE: &str =
-    "usage: nodes-cli workflow WORKSPACE PLAN.json [--validate|--evaluate-only]";
+const USAGE: &str = "usage: nodes-cli workflow WORKSPACE PLAN.json [--validate|--evaluate-only]";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -269,19 +268,28 @@ fn preflight(root: &Path, plan_name: &str, plan: &Plan) -> Result<(), String> {
     Ok(())
 }
 
-fn candidate(base: Option<&Project>, request: &Request) -> Result<Project, String> {
-    let project = if let Some(base) = base {
-        let mut project = base.clone();
-        graph_api::apply(&mut project.graph, request)?;
-        project
-    } else {
-        graph_api::build(request)?
-    };
+fn candidate(
+    base: Option<&Project>,
+    request: &Request,
+) -> Result<(Project, BTreeMap<String, NodeId>), String> {
+    let mut project = base
+        .cloned()
+        .unwrap_or_else(|| Project::new("API graph", Graph::default()));
+    let aliases = graph_api::apply(&mut project.graph, request)?;
     project.validate()?;
     if project.graph.nodes.len() > MAX_NODES {
         return Err("workflow node limit exceeded".into());
     }
-    Ok(project)
+    Ok((project, aliases))
+}
+
+// Graph API includes existing decimal IDs in this mapping. Return an alias
+// only for a newly named node; an existing node is addressed by its native ID.
+fn plan_alias(aliases: &BTreeMap<String, NodeId>, id: NodeId) -> Option<&str> {
+    aliases.iter().find_map(|(alias, node_id)| {
+        (*node_id == id && !alias.bytes().all(|byte| byte.is_ascii_digit()))
+            .then_some(alias.as_str())
+    })
 }
 
 fn output_trees(project: &Project, evaluation: &Evaluation) -> Result<Vec<Tree>, String> {
@@ -645,8 +653,8 @@ fn run(args: &[OsString], mode: Mode, report: &mut Report) -> Result<&'static st
             report.message = reason.into();
             return Ok("stopped");
         }
-        let project = match candidate(base.as_ref(), request) {
-            Ok(project) => project,
+        let (project, aliases) = match candidate(base.as_ref(), request) {
+            Ok(pair) => pair,
             Err(message) => {
                 invalid = true;
                 report.attempts.push(
@@ -656,7 +664,9 @@ fn run(args: &[OsString], mode: Mode, report: &mut Report) -> Result<&'static st
             }
         };
         if let Some(reason) = stop_reason() {
-            report.attempts.push(json!({"index": index, "status": "stopped"}));
+            report
+                .attempts
+                .push(json!({"index": index, "status": "stopped"}));
             report.message = reason.into();
             return Ok("stopped");
         }
@@ -703,7 +713,8 @@ fn run(args: &[OsString], mode: Mode, report: &mut Report) -> Result<&'static st
                             "min": input.min, "max": input.max, "integer": input.integer}))
                     })
                 }).take(32).collect();
-                json!({"node_id": failure.node.id.to_string(), "message": short(&failure.message),
+                json!({"node_id": failure.node.id.to_string(), "node_kind": failure.node.kind,
+                    "alias": plan_alias(&aliases, failure.node.id), "message": short(&failure.message),
                     "repairable_numeric_inputs": inputs})
             }).collect();
             report
@@ -724,7 +735,9 @@ fn run(args: &[OsString], mode: Mode, report: &mut Report) -> Result<&'static st
             }
         };
         if let Some(reason) = stop_reason() {
-            report.attempts.push(json!({"index": index, "status": "stopped"}));
+            report
+                .attempts
+                .push(json!({"index": index, "status": "stopped"}));
             report.message = reason.into();
             return Ok("stopped");
         }
@@ -740,6 +753,13 @@ fn run(args: &[OsString], mode: Mode, report: &mut Report) -> Result<&'static st
                 "weight": weight, "metrics": stats, "goals": goals, "manufacturing_verified": false}),
             );
             continue;
+        }
+        if let Some(reason) = stop_reason() {
+            report
+                .attempts
+                .push(json!({"index": index, "status": "stopped"}));
+            report.message = reason.into();
+            return Ok("stopped");
         }
         report.attempts.push(
             json!({"index": index, "status": if achieved { "goals_met" } else { "goals_unmet" },
