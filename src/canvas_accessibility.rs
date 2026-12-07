@@ -688,7 +688,6 @@ mod tests {
         key_frame(&ctx, &mut canvas, &mut project, Key::Enter, Modifiers::NONE);
         assert_eq!(project.graph.node(to).unwrap().inputs.get("a"), Some(&from));
         let rect = canvas.last_rect.unwrap();
-        let node = project.graph.node(to).unwrap();
         let anchor = Socket::Input(to, "a")
             .anchor(&project, rect, &canvas.folded)
             .unwrap();
