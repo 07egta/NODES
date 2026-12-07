@@ -17,6 +17,8 @@ const MAX_VERTICES: usize = 300_000;
 const MAX_RAYS: usize = 4_000_000;
 const MAX_LOCATIONS: usize = 128;
 const MAX_SUPPORTS: usize = 128;
+const MAX_ORIENTATIONS: usize = 384;
+const MAX_ORIENTATION_FACE_TESTS: usize = 8_000_000;
 const CONTACT_TOL_MM: f64 = 1e-8;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -31,6 +33,12 @@ pub struct Settings {
     pub layer_height_mm: f64,
     pub bridge_scan_spacing_mm: f64,
     pub curved_slope_limit_deg: f64,
+    #[serde(default = "default_orientation_step_deg")]
+    pub orientation_step_deg: u32,
+}
+
+fn default_orientation_step_deg() -> u32 {
+    15
 }
 
 impl Default for Settings {
@@ -46,6 +54,7 @@ impl Default for Settings {
             layer_height_mm: 0.2,
             bridge_scan_spacing_mm: 0.5,
             curved_slope_limit_deg: 30.,
+            orientation_step_deg: default_orientation_step_deg(),
         }
     }
 }
@@ -65,6 +74,7 @@ impl Settings {
         if dimensions
             .iter()
             .any(|x| !x.is_finite() || *x <= 0. || *x > 1e6)
+            || !(5..=90).contains(&self.orientation_step_deg)
             || !self.curved_slope_limit_deg.is_finite()
             || !(0.0..=90.0).contains(&self.curved_slope_limit_deg)
             || !self.overhang_deg.is_finite()
@@ -378,6 +388,7 @@ fn wall(m: &Mesh, part: usize, cfg: Settings, stop: &dyn Fn() -> bool) -> Result
     }
     let mut minimum = f64::INFINITY;
     let mut thin = 0;
+    let mut samples = Vec::with_capacity(n);
     let mut locations = Vec::new();
     for i in 0..n {
         cancelled(stop)?;
@@ -389,6 +400,7 @@ fn wall(m: &Mesh, part: usize, cfg: Settings, stop: &dyn Fn() -> bool) -> Result
             }
         };
         minimum = minimum.min(nearest);
+        samples.push(nearest);
         if nearest < cfg.min_wall_mm {
             thin += 1;
             if locations.len() < MAX_LOCATIONS {
@@ -412,7 +424,8 @@ fn wall(m: &Mesh, part: usize, cfg: Settings, stop: &dyn Fn() -> bool) -> Result
         "全三角形の中心から内向きに測定。真の最小肉厚ではありません。",
         "薄い領域を精密CADで確認し、必要な肉厚を確保してください。",
         json!({"minimum_sample_mm": minimum, "threshold_mm": cfg.min_wall_mm,
-            "sample_count": n, "thin_faces": thin, "locations_truncated": thin > locations.len()}),
+            "sample_count": n, "thin_faces": thin, "sample_mm_by_face": samples,
+            "locations_truncated": thin > locations.len()}),
     );
     row.locations = locations;
     Ok(row)
@@ -517,6 +530,40 @@ fn bed_boundary(
     Ok((Some(corners.len()), Some(longest), Some(longest_run)))
 }
 
+/// Include the six axis directions and a bounded azimuth/elevation grid.
+/// Coarsen the requested step until all directions fit the face-work budget.
+fn orientation_directions(face_count: usize, requested: u32) -> (Vec<Point>, u32) {
+    let max_count = (MAX_ORIENTATION_FACE_TESTS / (2 * face_count))
+        .clamp(6, MAX_ORIENTATIONS);
+    let mut step = requested;
+    while step < 90 {
+        let estimate = 6 + (179 / step) * (359 / step + 1);
+        if estimate as usize <= max_count {
+            break;
+        }
+        step += 1;
+    }
+    let mut directions = Vec::new();
+    for axis in 0..3 {
+        for sign in [1., -1.] {
+            let mut up = [0.; 3];
+            up[axis] = sign;
+            directions.push(up);
+        }
+    }
+    for elevation in ((-90 + step as i32)..90).step_by(step as usize) {
+        let e = f64::from(elevation).to_radians();
+        for azimuth in (0..360).step_by(step as usize) {
+            let a = f64::from(azimuth).to_radians();
+            let up = [e.cos() * a.cos(), e.cos() * a.sin(), e.sin()];
+            if directions.iter().all(|&p| dot(p, up) < 1. - 1e-12) {
+                directions.push(up);
+            }
+        }
+    }
+    (directions, step)
+}
+
 fn orientations(
     m: &Mesh,
     part: usize,
@@ -527,46 +574,56 @@ fn orientations(
     let mut ranks = Vec::new();
     let mut locations = Vec::new();
     let mut overhang_faces = 0;
-    for axis in 0..3 {
-        for sign in [1., -1.] {
-            let mut up = [0.; 3];
-            up[axis] = sign;
-            let floor = if sign > 0. { b[0][axis] } else { -b[1][axis] };
-            let mut bed_area = 0.;
-            let mut overhang_area = 0.;
-            for i in 0..m.triangles.len() {
-                if i.is_multiple_of(512) {
-                    cancelled(stop)?;
-                }
-                let t = triangle(m, i);
-                let raw = normal(t);
-                let norm = length(raw);
-                let z = dot(raw, up) / norm;
-                if t.iter()
-                    .all(|p| dot(*p, up) - floor <= cfg.bed_tolerance_mm)
-                {
-                    bed_area += 0.5 * norm * z.abs();
-                } else if is_overhang_face([0., 0., z], cfg.overhang_deg) {
-                    overhang_area += 0.5 * norm;
-                    if axis == 2 && sign > 0. {
-                        overhang_faces += 1;
-                        if locations.len() < MAX_LOCATIONS {
-                            locations.push(Location {
-                                part,
-                                face: Some(i),
-                                position_mm: centroid(t),
-                            });
-                        }
+    let (directions, step) =
+        orientation_directions(m.triangles.len(), cfg.orientation_step_deg);
+    for (direction, up) in directions.into_iter().enumerate() {
+        cancelled(stop)?;
+        let mut floor = f64::INFINITY;
+        let mut ceiling = f64::NEG_INFINITY;
+        for (i, face) in m.triangles.iter().enumerate() {
+            if i.is_multiple_of(512) {
+                cancelled(stop)?;
+            }
+            for &v in face {
+                let z = dot(m.vertices[v as usize], up);
+                floor = floor.min(z);
+                ceiling = ceiling.max(z);
+            }
+        }
+        let mut bed_area = 0.;
+        let mut overhang_area = 0.;
+        for i in 0..m.triangles.len() {
+            if i.is_multiple_of(512) {
+                cancelled(stop)?;
+            }
+            let t = triangle(m, i);
+            let raw = normal(t);
+            let norm = length(raw);
+            let z = dot(raw, up) / norm;
+            if t.iter()
+                .all(|p| dot(*p, up) - floor <= cfg.bed_tolerance_mm)
+            {
+                bed_area += 0.5 * norm * z.abs();
+            } else if is_overhang_face([0., 0., z], cfg.overhang_deg) {
+                overhang_area += 0.5 * norm;
+                if direction == 4 {
+                    overhang_faces += 1;
+                    if locations.len() < MAX_LOCATIONS {
+                        locations.push(Location {
+                            part,
+                            face: Some(i),
+                            position_mm: centroid(t),
+                        });
                     }
                 }
             }
-            ranks.push(Orientation {
-                up,
-                overhang_area_mm2: overhang_area,
-                bed_area_mm2: bed_area,
-                height_mm: b[1][axis] - b[0][axis],
-            });
         }
+        ranks.push(Orientation {
+            up,
+            overhang_area_mm2: overhang_area,
+            bed_area_mm2: bed_area,
+            height_mm: ceiling - floor,
+        });
     }
     let current = ranks[4];
     let (corners, longest_edge, longest_run) =
@@ -597,11 +654,16 @@ fn orientations(
         finding(
             "orientation",
             vec![part],
-            Severity::Info,
+            if step > cfg.orientation_step_deg {
+                Severity::Warning
+            } else {
+                Severity::Info
+            },
             Status::Approximate,
-            "6軸候補を張り出し面積、高さ、接地面積の順に比較。任意角度の最適解ではありません。",
+            "6軸と角度格子の候補を張り出し面積、高さ、接地面積の順に比較。大域最適解ではありません。",
             "造形範囲、強度方向、材料も確認してください。",
-            json!({"ranked": ranks}),
+            json!({"ranked": ranks, "requested_step_deg": cfg.orientation_step_deg,
+                "effective_step_deg": step, "coarsened": step > cfg.orientation_step_deg}),
         ),
         finding(
             "warp_hint",

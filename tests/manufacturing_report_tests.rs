@@ -65,6 +65,7 @@ fn analytic_wall_bed_and_volume() {
         assert!((wall.metrics["minimum_sample_mm"].as_f64().unwrap() - height).abs() < 0.01);
         assert_eq!(wall.severity == Severity::Warning, thin);
         assert_eq!(wall.metrics["sample_count"], 12);
+        assert_eq!(wall.metrics["sample_mm_by_face"].as_array().unwrap().len(), 12);
         assert_eq!(wall.metrics["thin_faces"], if thin { 4 } else { 0 });
         assert!(
             (get(&report, "warp_hint").metrics["projected_bed_area_mm2"]
@@ -88,7 +89,7 @@ fn analytic_wall_bed_and_volume() {
                 .as_array()
                 .unwrap()
                 .len(),
-            6
+            266
         );
         assert!(!report.printability_verified);
     }
@@ -305,4 +306,30 @@ fn warp_hint_merges_collinear_boundary_segments() {
     assert!(
         (warp.metrics["longest_boundary_segment_mm"].as_f64().unwrap() - 20.).abs() < 1e-9
     );
+}
+
+#[test]
+fn orientation_grid_recovers_inclined_plate_and_reports_coarsening() {
+    let mut mesh = block([20., 10., 2.], [0.; 3]);
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    for p in &mut mesh.vertices {
+        *p = [s * (p[0] + p[2]), p[1], s * (p[2] - p[0])];
+    }
+    let report = run(&[&mesh]);
+    let row = get(&report, "orientation");
+    let best = &row.metrics["ranked"][0];
+    assert!(best["overhang_area_mm2"].as_f64().unwrap().abs() < 1e-8);
+    assert!((best["height_mm"].as_f64().unwrap() - 2.).abs() < 1e-8);
+    let coarse = inspect(
+        &[&mesh],
+        Settings {
+            orientation_step_deg: 5,
+            ..Settings::default()
+        },
+        &|| false,
+    )
+    .unwrap();
+    let row = get(&coarse, "orientation");
+    assert_eq!(row.metrics["coarsened"], true);
+    assert!(row.metrics["ranked"].as_array().unwrap().len() <= 384);
 }

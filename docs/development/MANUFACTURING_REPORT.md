@@ -16,11 +16,11 @@ Findings sort errors, warnings, then information. Status distinguishes checked i
 
 | Issue | Implemented | Remaining |
 | --- | --- | --- |
-| #640 | Per-face centroid inward ray sample, minimum sample and thin-face locations; shares legacy ray helper | Global true minimum, sphere and locally thin wall oracle, dedicated node and per-face colors |
+| #640 | Per-face centroid inward ray sample, minimum sample, indexed face sample array and thin-face locations; shares legacy ray helper | Global true minimum, sphere and locally thin wall oracle, dedicated node and rendered per-face colors |
 | #641 | Existing bounded BVH contact counts, one witness pair, point/edge contact warned; separate approximate solid-angle containment screening when no surface contacts are observed | Exact containment/overlap, exporter warning/gate/UI and 100k-face performance measurements |
 | #645 | Bounded support centerline candidates from horizontal/steep overhangs to nearest lower surface or bed, endpoint witnesses and warning on truncation | Radius, mesh construction and full collision validation |
 | #646 | Two nearby sections at horizontal underside, two-axis scanlines, both-end-supported gap samples | Arbitrary layer path detection, real slicer comparison; G-code speed/fan is intentionally untouched |
-| #652 | Six axis-aligned directions ranked by overhang area, height, then bed area | Arbitrary angle sampling, inclined board regression, UI |
+| #652 | Six axes and a configurable azimuth/elevation grid, adaptively coarsened to face-work budget; inclined board fixture | Continuous optimum, build-volume-aware ranking and GUI |
 | #655 | Negative oriented island volume and bounded shortest sampled drain centerline candidate | Exact containment, hole clearance, connectivity and hole-volume validation; no hole operation |
 | #658 | One structured report and text, warning/error first, location and suggested action fields | GUI integration, color counts and graphical overlay |
 | #661 | Projected bed area, XY span, count of non-collinear indexed boundary vertices, longest tessellated segment and merged straight boundary run | Nonplanar bed-contact interpretation and material-specific validation |
@@ -48,3 +48,7 @@ The new integration fixtures use analytic blocks (2 mm / 0.6 mm wall), overlap/s
 ### Containment and bed-boundary regression additions
 
 `part_contact` remains a surface-contact count. `part_containment` separately screens representative vertices of each edge-connected shell in both directions, using compensated solid-angle winding over the other closed mesh; it requires positive net volume and no detected self/surface contacts. A winding near +1 is a witness candidate; near zero is outside material (including a correctly oriented empty cavity). Ambiguous winding, invalid conditions, or exhausted work are not evaluated, not negative passes. Maximum 16 shells and 4 million triangle evaluations per direction. This is not certified volume overlap or shell validity. The nested-solid versus empty-cavity fixture independently tests this distinction. `warp_hint` retains `longest_boundary_segment_mm` and adds `longest_straight_boundary_run_mm`, merging collinear indexed boundary edges; invalid boundary graphs are unknown. A rotated arch fixture expects a 30 mm merged boundary versus 20 mm longest segment. Support endpoints now use the same location contract as other findings. These new fixtures are authored, not measured until exact-head CI completes.
+
+### Orientation grid and indexed wall samples
+
+`Settings.orientation_step_deg` accepts 5–90 degrees (default 15; older settings JSON defaults to 15). Directions include the six axes and deduplicated spherical grid samples. Requested/effective angular steps and coarsening are reported; at most 384 directions and 8 million two-pass face visits per part. Height uses actual projected vertices, not rotated AABB corners. The ranking is a finite heuristic and does not certify bed fit at each orientation. A 45-degree rotated 20 × 10 × 2 mm plate fixture expects a zero-overhang, 2 mm-high best direction. `wall_sample.metrics.sample_mm_by_face` preserves original triangle order for coloring consumers, in addition to capped locations; this is still a centroid ray estimate, not a true minimum. All these expectations require execution; they are not observed measurements.
