@@ -19,21 +19,27 @@ pub type TextResult<T> = Result<T, String>;
 
 fn check_text(text: &str) -> TextResult<()> {
     if text.len() > MAX_TEXT_BYTES {
-        return Err(format!("文字列が長すぎます（{MAX_TEXT_BYTES} バイトまで）。"));
+        return Err(format!(
+            "文字列が長すぎます（{MAX_TEXT_BYTES} バイトまで）。"
+        ));
     }
     Ok(())
 }
 
 fn check_count(count: usize) -> TextResult<()> {
     if count > MAX_PARTS {
-        return Err(format!("文字列の項目数が多すぎます（{MAX_PARTS} 件まで）。"));
+        return Err(format!(
+            "文字列の項目数が多すぎます（{MAX_PARTS} 件まで）。"
+        ));
     }
     Ok(())
 }
 
 fn push(out: &mut String, text: &str) -> TextResult<()> {
     if text.len() > MAX_TEXT_BYTES - out.len() {
-        return Err(format!("文字列の結果が長すぎます（{MAX_TEXT_BYTES} バイトまで）。"));
+        return Err(format!(
+            "文字列の結果が長すぎます（{MAX_TEXT_BYTES} バイトまで）。"
+        ));
     }
     out.push_str(text);
     Ok(())
@@ -55,7 +61,9 @@ pub fn join(parts: &[&str], separator: &str) -> TextResult<String> {
         .ok_or("文字列の長さが上限を超えました。")?;
     for part in parts {
         check_text(part)?;
-        bytes = bytes.checked_add(part.len()).ok_or("文字列の長さが上限を超えました。")?;
+        bytes = bytes
+            .checked_add(part.len())
+            .ok_or("文字列の長さが上限を超えました。")?;
         if bytes > MAX_TEXT_BYTES {
             return Err("結合した文字列が長すぎます。".into());
         }
@@ -140,11 +148,16 @@ pub fn substring(text: &str, start: i64, count: usize) -> TextResult<String> {
     } else {
         usize::try_from(start).map_err(|_| "開始位置が範囲外です。")?
     };
-    let end = start.checked_add(count).ok_or("文字列の範囲が大きすぎます。")?;
+    let end = start
+        .checked_add(count)
+        .ok_or("文字列の範囲が大きすぎます。")?;
     if end > total {
         return Err("文字列の範囲が長さを超えています。".into());
     }
-    let mut offsets = text.char_indices().map(|(offset, _)| offset).chain([text.len()]);
+    let mut offsets = text
+        .char_indices()
+        .map(|(offset, _)| offset)
+        .chain([text.len()]);
     let first = offsets.nth(start).ok_or("開始位置が範囲外です。")?;
     let last = if count == 0 {
         first
@@ -296,9 +309,14 @@ pub fn format_text(
             if !index.bytes().all(|b| b.is_ascii_digit()) {
                 return Err("書式の項目番号が無効です。".into());
             }
-            index.parse::<usize>().map_err(|_| "書式の項目番号が大きすぎます。")?
+            index
+                .parse::<usize>()
+                .map_err(|_| "書式の項目番号が大きすぎます。")?
         };
-        match values.get(index).ok_or("書式の項目に対応する入力がありません。")? {
+        match values
+            .get(index)
+            .ok_or("書式の項目に対応する入力がありません。")?
+        {
             FormatValue::Text(s) if tag.is_empty() => push(&mut out, s)?,
             FormatValue::Text(_) => return Err("文字列に数値書式は指定できません。".into()),
             FormatValue::Number(n) => push(&mut out, &format_number(*n, tag, default_precision)?)?,
@@ -311,7 +329,9 @@ pub fn format_text(
 
 fn check_pattern(pattern: &str) -> TextResult<()> {
     if pattern.len() > MAX_PATTERN_BYTES {
-        return Err(format!("検索パターンが長すぎます（{MAX_PATTERN_BYTES} バイトまで）。"));
+        return Err(format!(
+            "検索パターンが長すぎます（{MAX_PATTERN_BYTES} バイトまで）。"
+        ));
     }
     Ok(())
 }
@@ -336,7 +356,9 @@ fn wildcard_regex(pattern: &str) -> TextResult<String> {
             out.push_str("(?s:.)");
         } else {
             let literal = if ch == '\\' {
-                chars.next().ok_or("ワイルドカード末尾のエスケープが不完全です。")?
+                chars
+                    .next()
+                    .ok_or("ワイルドカード末尾のエスケープが不完全です。")?
             } else {
                 ch
             };
@@ -375,10 +397,10 @@ pub fn match_text(
     check_pattern(regex_pattern)?;
     // Evaluate both patterns, even if the first does not match, so an invalid
     // second input is never silently hidden by a short circuit.
-    let wildcard_ok = wildcard.is_empty()
-        || pattern_matches(text, &wildcard_regex(wildcard)?, case_sensitive)?;
-    let regex_ok = regex_pattern.is_empty()
-        || pattern_matches(text, regex_pattern, case_sensitive)?;
+    let wildcard_ok =
+        wildcard.is_empty() || pattern_matches(text, &wildcard_regex(wildcard)?, case_sensitive)?;
+    let regex_ok =
+        regex_pattern.is_empty() || pattern_matches(text, regex_pattern, case_sensitive)?;
     Ok(wildcard_ok && regex_ok)
 }
 
@@ -389,7 +411,10 @@ mod tests {
     #[test]
     fn concatenate_and_join_keep_order_and_empty_values() {
         assert_eq!(concatenate(&["前", "", "後"]).unwrap(), "前後");
-        assert_eq!(join(&["", "東京", "", "佐賀", ""], "・").unwrap(), "・東京・・佐賀・");
+        assert_eq!(
+            join(&["", "東京", "", "佐賀", ""], "・").unwrap(),
+            "・東京・・佐賀・"
+        );
         assert_eq!(join(&[], " ").unwrap(), "");
         assert!(join(&["a", "b"], &"x".repeat(MAX_TEXT_BYTES)).is_err());
         assert!(join(&vec![""; MAX_PARTS + 1], "").is_err());
@@ -397,13 +422,28 @@ mod tests {
 
     #[test]
     fn split_modes_and_newlines_are_explicit() {
-        assert_eq!(split("a::b:", "::", SplitMode::Literal).unwrap(), ["a", "b:"]);
-        assert_eq!(split("a::b:", ":", SplitMode::Characters).unwrap(), ["a", "", "b", ""]);
-        assert_eq!(split("a、b。c", "、。", SplitMode::Characters).unwrap(), ["a", "b", "c"]);
-        assert_eq!(split("あ🙂\n", "", SplitMode::Literal).unwrap(), ["あ", "🙂", "\n"]);
+        assert_eq!(
+            split("a::b:", "::", SplitMode::Literal).unwrap(),
+            ["a", "b:"]
+        );
+        assert_eq!(
+            split("a::b:", ":", SplitMode::Characters).unwrap(),
+            ["a", "", "b", ""]
+        );
+        assert_eq!(
+            split("a、b。c", "、。", SplitMode::Characters).unwrap(),
+            ["a", "b", "c"]
+        );
+        assert_eq!(
+            split("あ🙂\n", "", SplitMode::Literal).unwrap(),
+            ["あ", "🙂", "\n"]
+        );
         assert_eq!(split("", ",", SplitMode::Literal).unwrap(), [""]);
         assert!(split("", "", SplitMode::Literal).unwrap().is_empty());
-        assert_eq!(split("a\r\nb\r\n", "\r\n", SplitMode::Literal).unwrap(), ["a", "b", ""]);
+        assert_eq!(
+            split("a\r\nb\r\n", "\r\n", SplitMode::Literal).unwrap(),
+            ["a", "b", ""]
+        );
         assert!(split(&"a".repeat(MAX_PARTS + 1), "", SplitMode::Literal).is_err());
         assert!(split(&",".repeat(MAX_PARTS), ",", SplitMode::Literal).is_err());
     }
@@ -431,12 +471,20 @@ mod tests {
         assert_eq!(replace("a", "a", "aa").unwrap(), "aa");
         assert!(replace("abc", "", "x").is_err());
         assert!(replace(&"a".repeat(MAX_TEXT_BYTES), "a", "zz").is_err());
-        assert_eq!(replace("a", "a", &"x".repeat(MAX_TEXT_BYTES)).unwrap().len(), MAX_TEXT_BYTES);
+        assert_eq!(
+            replace("a", "a", &"x".repeat(MAX_TEXT_BYTES))
+                .unwrap()
+                .len(),
+            MAX_TEXT_BYTES
+        );
     }
 
     #[test]
     fn casing_and_trimming_handle_unicode_without_normalization() {
-        assert_eq!(change_case("straße・日本", CaseMode::Upper).unwrap(), "STRASSE・日本");
+        assert_eq!(
+            change_case("straße・日本", CaseMode::Upper).unwrap(),
+            "STRASSE・日本"
+        );
         assert_eq!(change_case("ßabc", CaseMode::FirstUpper).unwrap(), "SSabc");
         assert_eq!(change_case("İ", CaseMode::Lower).unwrap(), "i\u{307}");
         assert_eq!(trim("\u{3000}日本\n", true, true).unwrap(), "日本");
@@ -447,9 +495,18 @@ mod tests {
     #[test]
     fn formatting_supports_japanese_indices_escapes_and_precision() {
         use FormatValue::{Number, Text};
-        assert_eq!(format_text("部品{0}：{1:F2}mm", &[Text("A"), Number(1.25)], 2).unwrap(), "部品A：1.25mm");
-        assert_eq!(format_text("{{{0}}} {}", &[Number(2.0)], 1).unwrap(), "{2.0} 2.0");
-        assert_eq!(format_text("{}-{}", &[Text("日"), Text("本")], 2).unwrap(), "日-本");
+        assert_eq!(
+            format_text("部品{0}：{1:F2}mm", &[Text("A"), Number(1.25)], 2).unwrap(),
+            "部品A：1.25mm"
+        );
+        assert_eq!(
+            format_text("{{{0}}} {}", &[Number(2.0)], 1).unwrap(),
+            "{2.0} 2.0"
+        );
+        assert_eq!(
+            format_text("{}-{}", &[Text("日"), Text("本")], 2).unwrap(),
+            "日-本"
+        );
         assert_eq!(format_text("固定", &[], 0).unwrap(), "固定");
         assert!(format_text("{0:F999999}", &[Number(1.0)], 2).is_err());
         assert!(format_text("{0:F2}", &[Text("x")], 2).is_err());
