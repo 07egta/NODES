@@ -316,8 +316,8 @@ fn box_roles(body: &Body, layout: &Layout) -> Result<(u64, BTreeMap<(u8, u8), En
     }
     let mut producer = None;
     let mut roles = BTreeMap::new();
-    let mut edge_roles = vec![0u8; 12];
-    let mut vertex_roles = vec![0u8; 8];
+    let mut edge_roles = [0u8; 12];
+    let mut vertex_roles = [0u8; 8];
     for (i, source) in sources.iter().enumerate() {
         let Some(FaceSource::Box { producer: Some(owner), axis, high, .. }) = source else {
             return Err(invalid("not a certified box face"));
@@ -571,6 +571,13 @@ impl TrackedBody {
         let native_body = encode_native_body(&self.body)?;
         if native_body.len() > MAX_NATIVE_BYTES {
             return Err(budget("native saved body"));
+        }
+        // Do not publish a payload that the same native codec cannot restore
+        // with identical local addressing. In particular, do not overwrite a
+        // previously valid document on a lossy codec round trip.
+        let decoded = decode_native_body(&native_body)?;
+        if native_topology(&decoded)?.layout != self.layout || encode_native_body(&decoded)? != native_body {
+            return Err(invalid("native body or local index order changed on save"));
         }
         let saved = Saved {
             version: VERSION,
