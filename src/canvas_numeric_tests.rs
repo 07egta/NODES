@@ -593,7 +593,6 @@ fn canvas_numeric_conflicting_downstream_contracts_keep_the_wide_range() {
     );
 }
 
-
 // RawInput drives the actual node-header gesture used by the desktop UI.
 #[test]
 fn grid_snap_respects_ctrl_at_release_and_configured_spacing() {

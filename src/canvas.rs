@@ -623,9 +623,10 @@ impl GraphCanvas {
         self.snap
             && ui.input(|i| {
                 i.focused
-                    && !i.events.iter().any(|event| {
-                        matches!(event, egui::Event::WindowFocused(false))
-                    })
+                    && !i
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, egui::Event::WindowFocused(false)))
                     && i.events.iter().find_map(|event| match event {
                         egui::Event::PointerButton {
                             button: egui::PointerButton::Primary,
