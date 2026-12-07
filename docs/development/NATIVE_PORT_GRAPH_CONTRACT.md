@@ -34,6 +34,14 @@ merged. The staged evaluator and tagged document are unchanged.
   a no-op. `reconnect` replaces one exact old endpoint in place; missing old
   endpoint is an error. Failed validation leaves every existing wire unchanged.
   The relative global positions of wires for different inputs are not semantic.
+- `replace_inputs_batch(&[InputReplacement { to, input, expected, next }, ...])`
+  compares all input sequences against the same pre-edit snapshot. It rejects
+  repeated canonical input identities (including aliases) and caps the number
+  of edits at 65,536. It validates only the complete candidate, so atomic
+  edge reversals can succeed even when an intermediate edit would form a
+  cycle. Stale, invalid, over-limit or cyclic transactions leave every wire
+  unchanged. No-op inputs retain their global positions; previously empty
+  input sequences append in request order. No evaluator or codec is invoked.
 - Every edit validates endpoint declaration, type, duplicate policy, baked
   restrictions, total wire count (65,536), and node-level cycles, including
   hidden remote dependencies. Kahn traversal uses compact maps keyed by actual
@@ -66,7 +74,7 @@ parallel editable legacy graph. No existing output kernels are added here.
 
 Focused: `cargo test --locked --test native_port_graph`.
 Local Rust binaries and direct Git network were unavailable during authoring;
-CI is required. Keep #1042 open until integration and verification are complete.
+CI is required. The follow-up merges pinned main `db4e2d07ffa13e790e50d19e52a29ba082d2fdcd` and adds four batch-edit regression cases; they are not locally executed. Keep #1042 open until integration and verification are complete.
 
 ## Parallel coordination
 

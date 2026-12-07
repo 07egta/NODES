@@ -35,6 +35,8 @@ pub enum PortGraphError {
     DuplicateWire(Wire),
     Cycle,
     StaleInput,
+    DuplicateInputEdit { node: NodeId, key: String },
+    EditLimit,
     MissingWire,
     NotLegacyRepresentable,
 }
@@ -56,6 +58,18 @@ pub struct PortGraphParts {
     pub wires: Vec<Wire>,
     pub extra_outputs: ExtraOutputs,
 }
+
+/// One compare-and-replace operation within an atomic connection edit.
+#[derive(Clone, Copy, Debug)]
+pub struct InputReplacement<'a> {
+    pub to: NodeId,
+    pub input: &'a str,
+    pub expected: &'a [PortRef],
+    pub next: &'a [PortRef],
+}
+
+/// Maximum number of distinct input replacements in a single transaction.
+pub const MAX_INPUT_EDITS: usize = MAX_WIRES;
 
 /// Validated graph with stable output identities and ordered fan-in.
 /// This type does not implement Serialize; consumers must opt into migration.
@@ -263,30 +277,107 @@ impl PortGraph {
         expected: &[PortRef],
         next: &[PortRef],
     ) -> Result<bool, PortGraphError> {
-        let key = canonical_input(self.metadata(), to, input)?;
-        let current = self.incoming(to, &key)?;
-        if current.as_slice() != expected {
-            return Err(PortGraphError::StaleInput);
+        self.replace_inputs_batch(&[InputReplacement {
+            to,
+            input,
+            expected,
+            next,
+        }])
+    }
+
+    /// Compare every input against the same pre-edit snapshot, then validate
+    /// the final graph once. An intermediate cycle during a multi-input
+    /// rewire is irrelevant; a cycle in the final graph is always rejected.
+    /// Duplicate target inputs (including aliases) are invalid. Unchanged
+    /// inputs keep their exact global wire positions. On failure, no edges
+    /// are changed. New input sequences appear at the first old wire, or
+    /// at the end in request order if previously empty.
+    pub fn replace_inputs_batch(
+        &mut self,
+        edits: &[InputReplacement<'_>],
+    ) -> Result<bool, PortGraphError> {
+        if edits.len() > MAX_INPUT_EDITS {
+            return Err(PortGraphError::EditLimit);
         }
-        if current.as_slice() == next {
-            return Ok(false);
+        let mut indices = BTreeMap::<NodeId, BTreeMap<String, usize>>::new();
+        let mut keys = Vec::with_capacity(edits.len());
+        for (index, edit) in edits.iter().enumerate() {
+            let key = canonical_input(self.metadata(), edit.to, edit.input)?;
+            if indices
+                .entry(edit.to)
+                .or_default()
+                .insert(key.clone(), index)
+                .is_some()
+            {
+                return Err(PortGraphError::DuplicateInputEdit {
+                    node: edit.to,
+                    key,
+                });
+            }
+            keys.push(key);
         }
-        let remaining = self.wires().len() - current.len();
-        if next.len() > MAX_WIRES - remaining {
+        let lookup = |wire: &Wire| {
+            indices
+                .get(&wire.to)
+                .and_then(|inputs| inputs.get(wire.input.as_str()))
+                .copied()
+        };
+        let mut current = vec![Vec::new(); edits.len()];
+        for wire in self.wires() {
+            if let Some(index) = lookup(wire) {
+                current[index].push(wire.from);
+            }
+        }
+
+        let mut remaining = self.wires().len();
+        let mut added = 0usize;
+        let mut changed = vec![false; edits.len()];
+        for (index, edit) in edits.iter().enumerate() {
+            let old = current[index].as_slice();
+            if old != edit.expected {
+                return Err(PortGraphError::StaleInput);
+            }
+            if old != edit.next {
+                changed[index] = true;
+                remaining -= old.len();
+                added = added.saturating_add(edit.next.len());
+            }
+        }
+        if added > MAX_WIRES - remaining {
             return Err(PortGraphError::WireLimit);
         }
-        let mut candidate = self.parts.wires.clone();
-        let matches = |wire: &Wire| wire.to == to && wire.input == key;
-        let index = candidate.iter().position(matches).unwrap_or(candidate.len());
-        candidate.retain(|wire| !matches(wire));
-        drop(candidate.splice(
-            index..index,
-            next.iter().map(|&from| Wire {
+        if !changed.iter().any(|&value| value) {
+            return Ok(false);
+        }
+
+        let emit = |candidate: &mut Vec<Wire>, index: usize| {
+            let edit = &edits[index];
+            candidate.extend(edit.next.iter().map(|&from| Wire {
                 from,
-                to,
-                input: key.clone(),
-            }),
-        ));
+                to: edit.to,
+                input: keys[index].clone(),
+            }));
+        };
+        let mut candidate = Vec::with_capacity(remaining + added);
+        let mut emitted = vec![false; edits.len()];
+        for wire in self.wires() {
+            if let Some(index) = lookup(wire)
+                && changed[index]
+            {
+                if !emitted[index] {
+                    emit(&mut candidate, index);
+                    emitted[index] = true;
+                }
+            } else {
+                candidate.push(wire.clone());
+            }
+        }
+        for (index, &was_changed) in changed.iter().enumerate() {
+            if was_changed && !emitted[index] {
+                emit(&mut candidate, index);
+            }
+        }
+
         connection_order(self.metadata(), &candidate, self.extra_outputs())?;
         self.parts.wires = candidate;
         Ok(true)

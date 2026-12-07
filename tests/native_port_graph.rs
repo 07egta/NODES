@@ -1,6 +1,7 @@
 use nodes::model::{DataType, Graph, NodeId, NodeKind, Tree, Value};
 use nodes::multi_port::graph::{
-    ExtraOutputs, MAX_EXTRA_OUTPUTS, MAX_PORT_WIRES, PortGraph, PortGraphError, PortGraphParts,
+    ExtraOutputs, InputReplacement, MAX_EXTRA_OUTPUTS, MAX_INPUT_EDITS, MAX_PORT_WIRES,
+    PortGraph, PortGraphError, PortGraphParts,
 };
 use nodes::multi_port::{
     DISPATCH_A_PORT, DISPATCH_B_PORT, OutputPort, PortProject, PortRef, Wire, X_PORT, Y_PORT,
@@ -398,4 +399,171 @@ fn duplicate_remote_senders_remain_diagnostic_not_a_false_cycle() {
     let mut parts = native.into_parts();
     parts.metadata.node_mut(duplicate).unwrap().script = "different".into();
     assert_eq!(PortGraph::from_parts(parts), Err(PortGraphError::Cycle));
+}
+
+#[test]
+fn batch_rewire_validates_only_the_final_graph() {
+    let mut legacy = Graph::default();
+    let a = add(&mut legacy, NodeKind::Add);
+    let b = add(&mut legacy, NodeKind::Add);
+    let mut native = legacy.into_port_graph().unwrap();
+    let a_port = PortRef::primary(a);
+    let b_port = PortRef::primary(b);
+    native.connect(a_port, b, "a").unwrap();
+    let before = native.clone();
+    assert_eq!(native.connect(b_port, a, "a"), Err(PortGraphError::Cycle));
+    assert_eq!(native, before);
+    assert!(
+        native
+            .replace_inputs_batch(&[
+                InputReplacement {
+                    to: a,
+                    input: "a",
+                    expected: &[],
+                    next: &[b_port],
+                },
+                InputReplacement {
+                    to: b,
+                    input: "a",
+                    expected: &[a_port],
+                    next: &[],
+                },
+            ])
+            .unwrap()
+    );
+    assert_eq!(native.incoming(a, "a").unwrap(), [b_port]);
+    assert!(native.incoming(b, "a").unwrap().is_empty());
+    assert_eq!(native.topological_order().unwrap(), [b, a]);
+}
+
+#[test]
+fn batch_stale_or_invalid_edit_rolls_back_every_input() {
+    let mut legacy = Graph::default();
+    let point = add(&mut legacy, NodeKind::Point);
+    let a = add(&mut legacy, NodeKind::Add);
+    let b = add(&mut legacy, NodeKind::Add);
+    let mut native = legacy.into_port_graph().unwrap();
+    let x = endpoint(point, X_PORT);
+    let y = endpoint(point, Y_PORT);
+    native.connect(x, a, "a").unwrap();
+    native.connect(y, b, "b").unwrap();
+    let before = native.clone();
+    let first = InputReplacement {
+        to: a,
+        input: "a",
+        expected: &[x],
+        next: &[y],
+    };
+    assert_eq!(
+        native.replace_inputs_batch(&[
+            first,
+            InputReplacement {
+                to: b,
+                input: "b",
+                expected: &[x],
+                next: &[],
+            },
+        ]),
+        Err(PortGraphError::StaleInput)
+    );
+    assert!(matches!(
+        native.replace_inputs_batch(&[
+            first,
+            InputReplacement {
+                to: b,
+                input: "b",
+                expected: &[y],
+                next: &[PortRef::primary(point)],
+            },
+        ]),
+        Err(PortGraphError::TypeMismatch { .. })
+    ));
+    assert_eq!(native, before);
+    assert!(!native.replace_inputs_batch(&[]).unwrap());
+    assert_eq!(native, before);
+}
+
+#[test]
+fn batch_rejects_alias_duplicates_and_bounds_edit_count() {
+    let mut legacy = Graph::default();
+    let point = add(&mut legacy, NodeKind::Point);
+    let target = add(&mut legacy, NodeKind::ClosestPoint);
+    let mut native = legacy.into_port_graph().unwrap();
+    let source = PortRef::primary(point);
+    let before = native.clone();
+    let edit = InputReplacement {
+        to: target,
+        input: "points",
+        expected: &[],
+        next: &[source],
+    };
+    assert_eq!(
+        native.replace_inputs_batch(&[
+            edit,
+            InputReplacement {
+                input: "candidates",
+                ..edit
+            },
+        ]),
+        Err(PortGraphError::DuplicateInputEdit {
+            node: target,
+            key: "candidates".into(),
+        })
+    );
+    assert_eq!(
+        native.replace_inputs_batch(&vec![edit; MAX_INPUT_EDITS + 1]),
+        Err(PortGraphError::EditLimit)
+    );
+    assert_eq!(native, before);
+}
+
+#[test]
+fn batch_preserves_unchanged_wire_order_and_appends_new_inputs_in_request_order() {
+    let mut legacy = Graph::default();
+    let p = add(&mut legacy, NodeKind::Point);
+    let a = add(&mut legacy, NodeKind::Add);
+    let b = add(&mut legacy, NodeKind::Add);
+    let c = add(&mut legacy, NodeKind::Add);
+    let mut native = legacy.into_port_graph().unwrap();
+    let x = endpoint(p, X_PORT);
+    let y = endpoint(p, Y_PORT);
+    let z = endpoint(p, Z_PORT);
+    native.connect(x, a, "a").unwrap();
+    native.connect(y, b, "a").unwrap();
+    native.connect(z, b, "a").unwrap();
+    let original = native.wires().to_vec();
+    assert!(
+        native
+            .replace_inputs_batch(&[
+                InputReplacement {
+                    to: b,
+                    input: "a",
+                    expected: &[y, z],
+                    next: &[y, z],
+                },
+                InputReplacement {
+                    to: c,
+                    input: "b",
+                    expected: &[],
+                    next: &[z, x],
+                },
+                InputReplacement {
+                    to: a,
+                    input: "b",
+                    expected: &[],
+                    next: &[y],
+                },
+            ])
+            .unwrap()
+    );
+    assert_eq!(&native.wires()[..original.len()], original.as_slice());
+    assert_eq!(native.incoming(c, "b").unwrap(), [z, x]);
+    assert_eq!(native.incoming(a, "b").unwrap(), [y]);
+    assert_eq!(
+        native.wires()[original.len()..]
+            .iter()
+            .map(|wire| wire.to)
+            .collect::<Vec<_>>(),
+        [c, c, a]
+    );
 }
