@@ -3452,7 +3452,9 @@ impl NodesApp {
                                     .add_enabled(n >= 2, egui::Button::new("選択：自動整列"))
                                     .clicked()
                                 {
-                                    if let Err(reason) = self.canvas.auto_arrange_selected(&mut self.project) {
+                                    if let Err(reason) =
+                                        self.canvas.auto_arrange_selected(&mut self.project)
+                                    {
                                         self.notify(reason, true);
                                     }
                                     ui.close();

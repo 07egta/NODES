@@ -714,7 +714,10 @@ impl GraphCanvas {
         p: &mut Project,
         selected_only: bool,
     ) -> Result<(), &'static str> {
-        let order = p.graph.topological_order().map_err(|_| "グラフを整列できません。")?;
+        let order = p
+            .graph
+            .topological_order()
+            .map_err(|_| "グラフを整列できません。")?;
         self.node_indices.update(&p.graph.nodes);
         let included = |id: NodeId| !selected_only || self.selected.contains(&id);
         let mut depth = vec![0usize; p.graph.nodes.len()];

@@ -27,18 +27,17 @@ pub(super) fn anchor_selected_layout(
     let mut old_min = [f32::INFINITY; 2];
     let mut new_min = [f32::INFINITY; 2];
     for &index in indices {
-        for axis in 0..2 {
-            old_min[axis] = old_min[axis].min(graph.nodes[index].position[axis]);
-            new_min[axis] = new_min[axis].min(positions[index][axis]);
-        }
+        old_min[0] = old_min[0].min(graph.nodes[index].position[0]);
+        old_min[1] = old_min[1].min(graph.nodes[index].position[1]);
+        new_min[0] = new_min[0].min(positions[index][0]);
+        new_min[1] = new_min[1].min(positions[index][1]);
     }
     let offset = [old_min[0] - new_min[0], old_min[1] - new_min[1]];
     let mut cards = Vec::with_capacity(indices.len());
     for &index in indices {
         let pos = &mut positions[index];
-        for axis in 0..2 {
-            pos[axis] += offset[axis];
-        }
+        pos[0] += offset[0];
+        pos[1] += offset[1];
         if pos.iter().any(|v| !v.is_finite() || v.abs() > 1e6) {
             return Err("整列結果が座標の上限を超えています。");
         }
@@ -64,7 +63,11 @@ pub(super) fn anchor_selected_layout(
             .take_while(|col| col[0].left() <= bounds.right())
         {
             let i = col.partition_point(|card| card.bottom() < bounds.top());
-            if col.get(i).is_some_and(|card| card.intersects(bounds)) {
+            if col[i..]
+                .iter()
+                .take_while(|card| card.top() <= bounds.bottom())
+                .any(|card| card.intersects(bounds))
+            {
                 return Err("選択外のノードと重なるため、整列を中止しました。");
             }
         }
@@ -530,7 +533,10 @@ mod tests {
         assert_eq!(p.graph.node(source).unwrap().position, [100., 200.]);
         assert_eq!(p.graph.node(target).unwrap().position, [385., 228.]);
         assert_eq!(p.graph.node(external), before.node(external));
-        assert_eq!(p.graph.node(target).unwrap().inputs, before.node(target).unwrap().inputs);
+        assert_eq!(
+            p.graph.node(target).unwrap().inputs,
+            before.node(target).unwrap().inputs
+        );
         assert!(canvas.fit_selection_requested);
 
         p.graph = before;
@@ -538,6 +544,17 @@ mod tests {
         let obstructed = p.graph.clone();
         assert!(canvas.auto_arrange_selected(&mut p).is_err());
         assert_eq!(p.graph, obstructed);
+    }
+
+    #[test]
+    fn local_layout_collision_search_checks_later_wider_card_in_column() {
+        let mut graph = Graph::default();
+        let narrow = graph.add(NodeKind::Reroute, [0., 0.]).unwrap();
+        let wide = graph.add(NodeKind::Number, [0., 100.]).unwrap();
+        graph.add(NodeKind::Add, [100., 10.]).unwrap();
+        let selected = BTreeSet::from([narrow, wide]);
+        let mut positions = vec![[0., 0.], [0., 100.], [0., 0.]];
+        assert!(anchor_selected_layout(&graph, &selected, &[0, 1], &mut positions).is_err());
     }
 
     fn large_graph() -> (Project, NodeIndices, NodeId) {
