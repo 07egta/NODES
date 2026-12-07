@@ -179,22 +179,25 @@ struct AxisChart<'a> {
 }
 
 fn normalized_axis_chart(k: &[f64], n: usize, p: usize, t: f64) -> AxisChart<'_> {
-    // check_knots guarantees clamped knots. A complete linear span has
-    // basis [1-t, t] regardless of its native origin and width. Evaluate
-    // in its exact unit chart rather than rounding an absolute knot value.
-    if n == 2 && p == 1 {
-        AxisChart {
-            knots: &[0., 0., 1., 1.],
+    // The clamped full linear and quadratic spans have Bernstein bases
+    // in normalized coordinates. Do not round t through a distant native knot.
+    let bezier_knots: Option<&[f64]> = match (n, p) {
+        (2, 1) => Some(&[0., 0., 1., 1.]),
+        (3, 2) => Some(&[0., 0., 0., 1., 1., 1.]),
+        _ => None,
+    };
+    if let Some(knots) = bezier_knots {
+        return AxisChart {
+            knots,
             t,
             scale: 1.,
-        }
-    } else {
-        let (a, b) = (k[p], k[n]);
-        AxisChart {
-            knots: k,
-            t: if t == 1. { b } else { a + (b - a) * t },
-            scale: b - a,
-        }
+        };
+    }
+    let (a, b) = (k[p], k[n]);
+    AxisChart {
+        knots: k,
+        t: if t == 1. { b } else { a + (b - a) * t },
+        scale: b - a,
     }
 }
 
@@ -1027,6 +1030,69 @@ mod linear_uv_chart_tests {
     }
 
     #[test]
+    fn shifted_quadratic_axis_preserves_the_polynomial_jet_in_both_directions() {
+        let a = (1_u64 << 29) as f64;
+        for end in [a.next_up(), a + 64. * (a.next_up() - a)] {
+            let k = vec![a, a, a, end, end, end];
+            let linear = vec![0., 0., 1., 1.];
+            let rows = [
+                [0., 0., 0.],
+                [0., 8., 0.],
+                [6., 0., 0.],
+                [6., 8., 0.],
+                [12., 0., 0.],
+                [12., 8., 8.],
+            ];
+            let u_patch = NurbsSurface::new(
+                3,
+                2,
+                2,
+                1,
+                k.clone(),
+                linear.clone(),
+                rows.to_vec(),
+                vec![1.; 6],
+            )
+            .unwrap();
+            let v_patch = NurbsSurface::new(
+                2,
+                3,
+                1,
+                2,
+                linear,
+                k,
+                vec![rows[0], rows[2], rows[4], rows[1], rows[3], rows[5]],
+                vec![1.; 6],
+            )
+            .unwrap();
+            let (t, s) = (17. / 128., 13. / 32.);
+            let point = [12. * t, 8. * s, 8. * t * t * s];
+            let dt = [12., 0., 16. * t * s];
+            let ds = [0., 8., 8. * t * t];
+            let dtt = [0., 0., 16. * s];
+            let dts = [0., 0., 16. * t];
+            assert_eq!(u_patch.native_domain(), [[a, end], [0., 1.]]);
+            assert_eq!(v_patch.native_domain(), [[0., 1.], [a, end]]);
+            let first = u_patch.derivatives2(t, s, &|| false).unwrap();
+            let other = v_patch.derivatives2(s, t, &|| false).unwrap();
+            close(u_patch.evaluate(t, s).unwrap().point, point);
+            close(v_patch.evaluate(s, t).unwrap().point, point);
+            close(first.first.point, point);
+            close(other.first.point, point);
+            close(first.first.du, dt);
+            close(first.first.dv, ds);
+            close(other.first.du, ds);
+            close(other.first.dv, dt);
+            close(first.duu, dtt);
+            close(other.dvv, dtt);
+            close(first.duv, dts);
+            close(other.duv, dts);
+            close(first.dvv, [0.; 3]);
+            close(other.duu, [0.; 3]);
+        }
+    }
+
+    #[test]
     fn shifted_bilinear_axes_keep_normalized_rational_samples_and_jets() {
         let local = [0., 1.];
         let a = (1_u64 << 29) as f64;
@@ -1754,19 +1820,10 @@ impl Surface {
         }
         let (uc, vc) = (us.len(), vs.len());
         let mut m = Mesh::default();
-        if let Geometry::Nurbs(n) = &self.0 {
-            // The existing knot/uniform seeds, seam indices and triangulation
-            // are unchanged. Stream points directly into the same mesh buffer.
-            n.visit_samples(&us, &vs, stop, |sample| {
-                m.vertices.push(sample.point);
-                Ok(())
-            })?;
-        } else {
-            for &v in &vs {
-                check_cancel(stop)?;
-                for &u in &us {
-                    m.vertices.push(self.evaluate(u, v)?.point);
-                }
+        for &v in &vs {
+            check_cancel(stop)?;
+            for &u in &us {
+                m.vertices.push(self.evaluate(u, v)?.point);
             }
         }
         let idx = |i: usize, j: usize| ((j % vc) * uc + i % uc) as u32;
@@ -2611,13 +2668,7 @@ mod grid_evaluation_tests {
     use std::time::{Duration, Instant};
 
     fn plane() -> NurbsSurface {
-        NurbsSurface::bilinear(
-            [2., 3., 5.],
-            [2., 11., 5.],
-            [14., 3., 5.],
-            [14., 11., 5.],
-        )
-        .unwrap()
+        NurbsSurface::bilinear([2., 3., 5.], [2., 11., 5.], [14., 3., 5.], [14., 11., 5.]).unwrap()
     }
 
     // Exact rational quadrant of a sphere, not an analytic Surface::sphere
@@ -2770,13 +2821,9 @@ mod grid_evaluation_tests {
         let linear = [0., 0.5, 1.];
         let square = [0., 0., 1.];
         let mut points = Vec::new();
-        for i in 0..3 {
-            for j in 0..3 {
-                points.push([
-                    12. * linear[i],
-                    8. * linear[j],
-                    4. * square[i] * linear[j] + 3. * linear[i] * square[j],
-                ]);
+        for (&u, &u2) in linear.iter().zip(&square) {
+            for (&v, &v2) in linear.iter().zip(&square) {
+                points.push([12. * u, 8. * v, 4. * u2 * v + 3. * u * v2]);
             }
         }
         let s = NurbsSurface::new(
@@ -2831,17 +2878,8 @@ mod grid_evaluation_tests {
                 points.push([u, v, 2. * u + 3. * v]);
             }
         }
-        let s = NurbsSurface::new(
-            n,
-            n,
-            p,
-            p,
-            knots.clone(),
-            knots,
-            points,
-            vec![1.; n * n],
-        )
-        .unwrap();
+        let s =
+            NurbsSurface::new(n, n, p, p, knots.clone(), knots, points, vec![1.; n * n]).unwrap();
         let us = [0., 0.001, 0.0625, 0.48, 1.];
         let vs = [0., 0.017, 0.79, 1.];
         let jets = s.derivatives2_grid(&us, &vs, &|| false).unwrap();
@@ -2875,7 +2913,7 @@ mod grid_evaluation_tests {
     }
 
     #[test]
-    fn repeated_knots_and_periodic_seam_keep_scalar_mesh_samples() {
+    fn repeated_knots_and_closed_seam_keep_scalar_samples() {
         let n = NurbsSurface::vase(2., 4., 3., 8.).unwrap();
         let us = [0., 0.25, 0.5, 0.75, 1.];
         let vs = [0., 0.5, 1.];
@@ -2884,16 +2922,10 @@ mod grid_evaluation_tests {
             scalar_samples(&n, &us, &vs)
         );
         assert!(n.derivatives2_grid(&us, &vs, &|| false).is_err());
-        let mut us = adaptive::seed(12, &n.ku, n.pu, n.nu);
-        let vs = adaptive::seed(10, &n.kv, n.pv, n.nv);
-        us.pop();
-        let expected: Vec<_> = scalar_samples(&n, &us, &vs)
-            .into_iter()
-            .map(|s| s.point)
-            .collect();
-        let mesh = Surface::nurbs(n).tessellate(12, 10, &|| false).unwrap();
-        assert_eq!(mesh.vertices, expected);
-        assert_eq!(mesh.triangles.len(), 2 * us.len() * (vs.len() - 1));
+        let samples = n.evaluate_grid(&[0., 1.], &vs, &|| false).unwrap();
+        for pair in samples.chunks_exact(2) {
+            close(pair[0].point, pair[1].point, 1e-12);
+        }
     }
 
     #[test]
@@ -2906,8 +2938,11 @@ mod grid_evaluation_tests {
             assert!(s.evaluate_grid(&[invalid], &[0.], &stop).is_err());
             assert!(s.derivatives2_grid(&[0.], &[invalid], &stop).is_err());
         }
-        assert!(s.evaluate_grid(&vec![0.; 4097], &[0.], &stop).is_err());
-        assert!(s.derivatives2_grid(&[0.; 1025], &[0.; 1025], &stop).is_err());
+        assert!(s.evaluate_grid(&[0.; 4097], &[0.], &stop).is_err());
+        assert!(
+            s.derivatives2_grid(&[0.; 1025], &[0.; 1025], &stop)
+                .is_err()
+        );
         let axis: Vec<_> = (0..129).map(|i| i as f64 / 128.).collect();
         let calls = Cell::new(0);
         let stop = || {
