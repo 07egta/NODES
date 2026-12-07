@@ -1725,6 +1725,10 @@ impl CurveGeometry {
         if !finite(p) {
             return Err("点の座標が無効です。".into());
         }
+        if self.has_resolution_limited_quadratic_clock() {
+            stopped(cancel)?;
+            return Err("ノット区間が狭すぎて最近点の精度を確認できません。".into());
+        }
         if let Some(curve) = self.as_nurbs().filter(|curve| curve.degree() == 1) {
             return self.closest_linear_parameter(curve, p, cancel);
         }
@@ -2189,6 +2193,48 @@ fn accepted_short_clock_uses_scalar_certificate_but_honors_optional_cancellation
         ordinary.length_value(&|| false).unwrap().to_bits(),
         ordinary.length_table(&|| false).unwrap().total().to_bits()
     );
+}
+
+#[cfg(test)]
+mod narrow_quadratic_closest_tests {
+    use super::*;
+
+    #[test]
+    fn closest_query_refuses_unresolvable_quadratic_knot_clocks() {
+        let make = |lo, hi| {
+            NurbsCurve::new(
+                2,
+                vec![[0., 0., 0.], [4., 3., 0.], [12., 0., 0.]],
+                vec![1., 3., 1.],
+                vec![lo, lo, lo, hi, hi, hi],
+            )
+            .unwrap()
+        };
+        let query = [3., 27. / 14., 0.];
+        let normal = CurveGeometry::nurbs(make(0., 1.));
+        for (curve, expected) in [(normal.clone(), 0.25), (normal.reversed(), 0.75)] {
+            let t = curve.closest_parameter(query, &|| false).unwrap();
+            assert!((t - expected).abs() <= 1e-9);
+            assert!(norm(sub(curve.point(t).unwrap(), query)) <= 1e-8);
+        }
+
+        let lo = 2_f64.powi(52);
+        let hi = lo.next_up();
+        let narrow = CurveGeometry::nurbs(make(lo, hi));
+        let trimmed =
+            CurveGeometry::nurbs_on_interval(make(lo, lo + 128.), [hi, hi.next_up()]).unwrap();
+        for curve in [
+            narrow.clone(),
+            narrow.reversed(),
+            trimmed.clone(),
+            trimmed.reversed(),
+        ] {
+            assert_eq!(
+                curve.closest_parameter(query, &|| false).unwrap_err(),
+                "ノット区間が狭すぎて最近点の精度を確認できません。"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
