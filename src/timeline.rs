@@ -178,8 +178,7 @@ impl Timeline {
         let index = match self.mode {
             PlaybackMode::RealTime => {
                 u128::from(origin - self.range.start)
-                    + now.saturating_duration_since(anchor).as_nanos()
-                        * u128::from(self.range.fps)
+                    + now.saturating_duration_since(anchor).as_nanos() * u128::from(self.range.fps)
                         / 1_000_000_000
             }
             PlaybackMode::FixedStep => u128::from(previous - self.range.start) + 1,
@@ -386,7 +385,10 @@ mod tests {
             timeline.auto_wait(true, Duration::from_millis(99)),
             Some(Duration::from_millis(1))
         );
-        assert_eq!(timeline.auto_wait(true, Duration::MAX), Some(Duration::ZERO));
+        assert_eq!(
+            timeline.auto_wait(true, Duration::MAX),
+            Some(Duration::ZERO)
+        );
         timeline.advance(t + Duration::from_secs(100));
         assert_eq!(timeline.frame(), Some(11));
         timeline.seek(20).unwrap();
@@ -488,10 +490,7 @@ mod tests {
         assert_eq!(snapshot.node(pulse), graph.node(pulse));
         graph.connect(source, frame_time, "frame").unwrap();
         assert!(!has_live_targets(&graph));
-        assert_eq!(
-            frame_snapshot(&graph, range(0, 60, 60), 30).unwrap(),
-            graph
-        );
+        assert_eq!(frame_snapshot(&graph, range(0, 60, 60), 30).unwrap(), graph);
     }
 
     #[test]
@@ -537,12 +536,14 @@ mod tests {
         assert_eq!(a.outputs, b.outputs);
         assert!(evaluate_frame(&graph, r, 3, &|| false).is_err());
         assert!(evaluate_frame(&graph, r, 0, &|| true).is_err());
-        assert!(evaluate_range(
-            &graph,
-            range(0, MAX_OFFLINE_FRAMES, 30),
-            &|| false,
-            |_, _| panic!("oversized range must not evaluate")
-        )
-        .is_err());
+        assert!(
+            evaluate_range(
+                &graph,
+                range(0, MAX_OFFLINE_FRAMES, 30),
+                &|| false,
+                |_, _| panic!("oversized range must not evaluate")
+            )
+            .is_err()
+        );
     }
 }
