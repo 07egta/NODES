@@ -658,7 +658,7 @@ impl Viewport {
     }
 
     /// Keep the completed scene while another evaluation is pending. Camera
-    /// controls and picking remain live; the caller labels this as a previous result.
+    /// controls remain live, but selection edits require a current snapshot.
     pub fn show_previous(&mut self, ui: &mut egui::Ui) -> Option<u64> {
         self.show_snapshot(ui, None, false, false)
     }
@@ -3303,6 +3303,28 @@ mod box_select_gesture_tests {
         let edit = fixture.view.take_click_selection().expect("blank click");
         assert!(edit.nodes.is_empty());
         assert_eq!(edit.mode, BoxSelectMode::Replace);
+    }
+
+    #[test]
+    fn stale_click_does_not_select_or_clear() {
+        let mut fixture = BoxGestureFixture::new();
+        let at = fixture.point;
+        fixture.press(at, egui::Modifiers::NONE);
+        fixture.view.box_select_enabled = false;
+        fixture.release(at, egui::Modifiers::NONE);
+        assert!(fixture.view.take_click_selection().is_none());
+    }
+
+    #[test]
+    fn removed_preview_point_is_not_selectable() {
+        let mut fixture = BoxGestureFixture::new();
+        let at = fixture.point;
+        fixture.view.selection_mode = SelectionMode::Vertex;
+        fixture.items.retain(|item| item.node_id != POINT_NODE);
+        fixture.frame(egui::Modifiers::NONE, vec![]);
+        fixture.press(at, egui::Modifiers::SHIFT);
+        fixture.release(at, egui::Modifiers::SHIFT);
+        assert!(fixture.view.take_click_selection().is_none());
     }
 
     #[test]
