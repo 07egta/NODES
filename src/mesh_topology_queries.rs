@@ -1,8 +1,8 @@
-//! Local indexed-triangle incidence queries; no coordinate welding or geometric validity claim.
+//! Indexed-triangle topology queries; no coordinate welding or geometric validity claim.
 use crate::engine::{cancelled, num};
+use crate::mesh_fabrication::{boundary_loops, face_component_ids};
 use crate::mesh_tools::raw_check;
 use crate::model::{DataType, InputSpec, MAX_ITEMS, Mesh, NodeKind, NodeSpec, Value, g, i};
-use crate::mesh_fabrication::{boundary_loops, face_component_ids};
 
 const M: InputSpec = g("mesh", "メッシュ", DataType::Mesh);
 const V: InputSpec = i("vertex", "頂点番号", 0., 0., 249999.);
@@ -168,7 +168,6 @@ pub fn run(kind: NodeKind, args: &[&Value], stop: &dyn Fn() -> bool) -> Result<V
         return Err("メッシュを接続してください。".into());
     };
     cancelled(stop)?;
-    raw_check(mesh, stop)?;
     let mesh: &Mesh = mesh;
     if kind == NodeKind::MeshFaceComponentIds {
         let range = page(num(args, 1)?, num(args, 2)?, mesh.triangles.len())?;
@@ -189,6 +188,7 @@ pub fn run(kind: NodeKind, args: &[&Value], stop: &dyn Fn() -> bool) -> Result<V
             .map(|&v| Value::Number(v as f64))
             .collect());
     }
+    raw_check(mesh, stop)?;
     let is_facet = kind == NodeKind::MeshFacetNeighbours;
     let limit = if is_facet {
         mesh.triangles.len()
@@ -431,15 +431,15 @@ mod tests {
     #[test]
     fn dense_neighbours_are_unique_sorted_and_cancelable() {
         let triangles: Vec<_> = (1..100).rev().map(|v| [0, v, v + 1]).collect();
-        let (seen, count) = scan_vertex_neighbors(&triangles, 101, 0, MAX_ITEMS, &|| false)
-            .unwrap();
+        let (seen, count) =
+            scan_vertex_neighbors(&triangles, 101, 0, MAX_ITEMS, &|| false).unwrap();
         assert_eq!(count, 100);
         assert_eq!(
             seen.sorted(count, &|| false).unwrap(),
             (1..=100).collect::<Vec<_>>()
         );
-        let (seen, count) = scan_vertex_neighbors(&triangles, 101, 0, MAX_ITEMS, &|| false)
-            .unwrap();
+        let (seen, count) =
+            scan_vertex_neighbors(&triangles, 101, 0, MAX_ITEMS, &|| false).unwrap();
         assert!(seen.sorted(count, &|| true).is_err());
     }
 
@@ -518,7 +518,32 @@ mod tests {
             query(NodeKind::MeshVertexValenceAt, &v, mid, 0.).unwrap(),
             numbers(&[6])
         );
-        let large = Value::Mesh(Arc::new(grid(1000, 500)));
+        let large = grid(1000, 500);
+        assert_eq!(large.triangles.len(), 1_000_000);
+        // Test only the private scan on a known-valid generated grid. The public
+        // graph path below still refuses this oversized input.
+        let selected = 250 * 1001 + 500;
+        let (seen, count) = scan_vertex_neighbors(
+            &large.triangles,
+            large.vertices.len(),
+            selected,
+            MAX_ITEMS,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(count, 6);
+        assert_eq!(
+            seen.sorted(count, &|| false).unwrap(),
+            vec![
+                selected - 1002,
+                selected - 1001,
+                selected - 1,
+                selected + 1,
+                selected + 1001,
+                selected + 1002,
+            ]
+        );
+        let large = Value::Mesh(Arc::new(large));
         assert!(query(NodeKind::MeshVertexValenceAt, &large, 0., 0.).is_err());
     }
 
@@ -627,6 +652,54 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "opt-in end-to-end node benchmark within production size limits"]
+    fn benchmark_topology_node_outputs() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        for (w, h) in [(100, 100), (499, 499)] {
+            let m = Value::Mesh(Arc::new(grid(w, h)));
+            let selected = Value::Number(((h / 2) * (w + 1) + w / 2) as f64);
+            let zero = Value::Number(0.);
+            let page_size = Value::Number(MAX_ITEMS as f64);
+            let cases: [(NodeKind, &[&Value], usize); 5] = [
+                (NodeKind::MeshVertexNeighbours, &[&m, &selected], 6),
+                (NodeKind::MeshVertexValenceAt, &[&m, &selected], 1),
+                (NodeKind::MeshFacetNeighbours, &[&m, &zero], 2),
+                (
+                    NodeKind::MeshFaceComponentIds,
+                    &[&m, &zero, &page_size],
+                    MAX_ITEMS,
+                ),
+                (
+                    NodeKind::MeshBoundaryLoopIndices,
+                    &[&m, &zero, &zero, &page_size],
+                    2 * (w + h),
+                ),
+            ];
+            for (kind, args, expected) in cases {
+                let mut times = Vec::new();
+                for iteration in 0..6 {
+                    let start = Instant::now();
+                    let out = run(kind, black_box(args), &|| false).unwrap();
+                    let elapsed = start.elapsed().as_secs_f64() * 1000.;
+                    assert_eq!(out.len(), expected);
+                    black_box(out);
+                    if iteration != 0 {
+                        times.push(elapsed);
+                    }
+                }
+                times.sort_by(f64::total_cmp);
+                println!(
+                    "{kind:?} faces={} ms_p50={:.3} ms_p95={:.3}",
+                    2 * w * h,
+                    times[2],
+                    times[4]
+                );
+            }
+        }
+    }
+
+    #[test]
     fn catalog_registration() {
         for kind in [
             NodeKind::MeshVertexNeighbours,
@@ -640,6 +713,8 @@ mod tests {
             assert!(NodeKind::all().contains(&kind));
             assert!(crate::graph_api::permitted(kind));
             assert_eq!(kind.spec().output, DataType::Number);
+            let encoded = serde_json::to_string(&kind).unwrap();
+            assert_eq!(serde_json::from_str::<NodeKind>(&encoded).unwrap(), kind);
         }
     }
 }
