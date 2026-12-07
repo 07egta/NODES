@@ -58,25 +58,33 @@ pub struct Fillet {
 }
 
 /// No partial successful geometry is returned on cancellation or failure.
-#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum FilletError {
-    #[error("invalid fillet options")]
     InvalidOptions,
-    #[error("fillet cancelled")]
     Cancelled,
-    #[error("support evaluation: {0}")]
     Evaluation(String),
-    #[error("offset intersection is singular or tangent")]
     Singular,
-    #[error("no convergent contact in the bounded support/selected branch")]
     ContactNotFound,
-    #[error("selected contact branch could not be tracked without a parameter jump")]
     BranchJump,
-    #[error("contact normals do not define an unambiguous minor circular arc")]
     DegenerateArc,
-    #[error("rational fillet fit exceeded its work budget or geometric tolerance")]
     FitTolerance,
 }
+
+impl std::fmt::Display for FilletError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidOptions => f.write_str("invalid fillet options"),
+            Self::Cancelled => f.write_str("fillet cancelled"),
+            Self::Evaluation(reason) => write!(f, "support/patch evaluation: {reason}"),
+            Self::Singular => f.write_str("offset intersection is singular or tangent"),
+            Self::ContactNotFound => f.write_str("no convergent contact in the bounded support/selected branch"),
+            Self::BranchJump => f.write_str("selected contact branch could not be tracked without a parameter or orientation jump"),
+            Self::DegenerateArc => f.write_str("contact normals do not define an unambiguous minor circular arc"),
+            Self::FitTolerance => f.write_str("rational fillet fit exceeded its work budget or geometric tolerance"),
+        }
+    }
+}
+impl std::error::Error for FilletError {}
 
 type Result<T> = std::result::Result<T, FilletError>;
 
@@ -142,6 +150,7 @@ struct Solver<'a> {
 struct Section {
     contact: Contact,
     radial: [Point3; 2],
+    branch_orientation: bool,
 }
 
 impl Solver<'_> {
@@ -184,7 +193,7 @@ impl Solver<'_> {
             // arbitrary section when there are infinitely many local roots.
             let dx = solve(jac, f.map(|v| -v)).ok_or(FilletError::Singular)?;
             if err <= tol {
-                if uv_distance(seed, x) > 0.25 {
+                if uv_distance(seed, x) > 0.25 + 16.0 * f64::EPSILON {
                     return Err(FilletError::BranchJump);
                 }
                 let center = add(a.point, a.delta);
@@ -192,9 +201,18 @@ impl Solver<'_> {
                 if !finite(center) || !offset_error.is_finite() {
                     return Err(FilletError::Singular);
                 }
+                // A jump across a fold reverses the orientation of the
+                // offset intersection relative to the guide plane.
+                let na = unit(cross(a.tangents[0], a.tangents[1]))?;
+                let nb = unit(cross(b.tangents[0], b.tangents[1]))?;
+                let direction = dot(cross(na, nb), self.axis);
+                if !direction.is_finite() || direction.abs() <= 1e-12 {
+                    return Err(FilletError::Singular);
+                }
                 return Ok(Section {
                     contact: Contact { uv: x, center, points: [a.point, b.point], offset_error },
                     radial: [a.radial, b.radial],
+                    branch_orientation: direction > 0.0,
                 });
             }
             let scale = (0.125 / max_abs(dx)).min(1.0);
@@ -335,11 +353,14 @@ fn arc_point(row: Row, t: f64, origin: Point3) -> Point3 {
 
 fn attempt(solver: &Solver<'_>, n: usize) -> Result<Fillet> {
     let opt = solver.options;
-    let mut sections = Vec::with_capacity(n + 1);
+    let mut sections: Vec<Section> = Vec::with_capacity(n + 1);
     let mut rows = Vec::with_capacity(n + 1);
     let mut seed = opt.seed;
     for i in 0..=n {
         let s = solver.section(i as f64 / n as f64, seed)?;
+        if sections.last().is_some_and(|previous| previous.branch_orientation != s.branch_orientation) {
+            return Err(FilletError::BranchJump);
+        }
         seed = s.contact.uv;
         rows.push(arc_row(s, opt.start, opt.radius)?);
         sections.push(s);
@@ -366,6 +387,9 @@ fn attempt(solver: &Solver<'_>, n: usize) -> Result<Fillet> {
                     solver.section((i as f64 + u) / n as f64, guess)?
                 }
             };
+            if s.branch_orientation != sections[i].branch_orientation {
+                return Err(FilletError::BranchJump);
+            }
             let row = arc_row(s, opt.start, opt.radius)?;
             out.max_offset_error = out.max_offset_error.max(s.contact.offset_error);
             for l in 0..=8 {
@@ -378,7 +402,7 @@ fn attempt(solver: &Solver<'_>, n: usize) -> Result<Fillet> {
                 // Compare boundary points to the actual input support, not just
                 // the circular arc reconstructed from the offset intersection.
                 if l == 0 || l == 8 {
-                    position_error = position_error.max(norm(sub(sample.point, s.contact.points[usize::from(l == 8)])));
+                    position_error = position_error.max(norm(sub(sample.point, s.contact.points[if l == 8 { 1 } else { 0 }])));
                 }
                 let normal = sample.normal().map_err(FilletError::Evaluation)?;
                 let target = if l == 0 { s.radial[0] } else if l == 8 { s.radial[1] } else { unit(sub(expected, s.contact.center))? };
@@ -473,6 +497,35 @@ mod tests {
                     assert!((0.0..=8.0 + 1e-7).contains(&q.point[1]));
                 }
             }
+        }
+        assert!(f.max_radius_error < 1e-7 && f.max_angle_error_radians < 1e-6);
+    }
+
+    #[test]
+    fn independent_curved_nurbs_supports_have_analytic_contact_lines() {
+        // A: z = 0.1*(x-1)^2, B: x = 0.1*(z-1)^2, both extruded
+        // along Y. At x=1 or z=1 their normals are +Z or +X.
+        let a = Surface::nurbs(NurbsSurface::new(
+            3, 2, 2, 1,
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![0., 0., 1., 1.],
+            vec![[0., 0., 0.1], [0., 8., 0.1], [1., 0., -0.1], [1., 8., -0.1], [2., 0., 0.1], [2., 8., 0.1]],
+            vec![1.; 6],
+        ).unwrap());
+        let b = Surface::nurbs(NurbsSurface::new(
+            2, 3, 1, 2,
+            vec![0., 0., 1., 1.],
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![[0.1, 0., 0.], [-0.1, 0., 1.], [0.1, 0., 2.], [0.1, 8., 0.], [-0.1, 8., 1.], [0.1, 8., 2.]],
+            vec![1.; 6],
+        ).unwrap());
+        let mut o = options();
+        o.seed = [0.5, 0., 0., 0.5];
+        let f = fillet_surfaces(&a, &b, o, &|| false).unwrap();
+        for c in &f.contacts {
+            assert!(norm(sub(c.center, [1., c.center[1], 1.])) < 1e-7);
+            assert!(norm(sub(c.points[0], [1., c.center[1], 0.])) < 1e-7);
+            assert!(norm(sub(c.points[1], [0., c.center[1], 1.])) < 1e-7);
         }
         assert!(f.max_radius_error < 1e-7 && f.max_angle_error_radians < 1e-6);
     }
