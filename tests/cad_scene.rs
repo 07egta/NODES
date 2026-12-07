@@ -288,3 +288,32 @@ fn source_refresh_preserves_object_identity_placement_and_metadata() {
     assert!(p.cad_refresh_source(id, &|| false).is_err());
     assert_eq!(p, before);
 }
+
+#[test]
+fn manually_rebaked_reference_is_diagnosed_and_never_overwritten() {
+    let mut p = project();
+    let id = p
+        .cad_insert(&mesh(0.), CadMetadata::default(), &|| false)
+        .unwrap();
+    let reference = p.cad_reference(id, [100., 0.], &|| false).unwrap();
+    p.graph.unbake_node(reference).unwrap();
+    p.graph
+        .bake_node(reference, &Tree::single(mesh(99.)))
+        .unwrap();
+    p.cad_replace_geometry(id, &mesh(8.), &|| false).unwrap();
+    let mut p = persistence::decode_project(&persistence::encode_normal_copy(&p).unwrap()).unwrap();
+    assert!(
+        p.cad_scene
+            .diagnostics(&p.graph)
+            .contains(&CadDiagnostic::ChangedReferenceNode {
+                object: id,
+                node: reference,
+            })
+    );
+    let before = p.clone();
+    assert!(p.cad_refresh_reference(reference, &|| false).is_err());
+    assert_eq!(p, before);
+    p.cad_detach_reference(reference).unwrap();
+    let evaluation = Evaluator::default().evaluate(&p.graph, &|| false);
+    assert_eq!(evaluation.outputs[&reference], Ok(Tree::single(mesh(99.))));
+}

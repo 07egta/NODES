@@ -146,6 +146,9 @@ pub struct CadReference {
     pub node: NodeId,
     pub object: ObjectId,
     pub snapshot_revision: u64,
+    /// Stable checksum of the exact stored snapshot, not an authentication token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snapshot_fingerprint: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,7 +214,7 @@ impl CadScene {
             let node = reference.node;
             if graph.node(node).is_none() {
                 diagnostics.push(CadDiagnostic::MissingReferenceNode { object, node });
-            } else if !is_reference_node(graph, node) {
+            } else if !reference_matches(graph, reference) {
                 diagnostics.push(CadDiagnostic::ChangedReferenceNode { object, node });
             } else if self
                 .get(object)
@@ -332,6 +335,28 @@ fn is_reference_node(graph: &Graph, id: NodeId) -> bool {
         n.kind == NodeKind::Reroute
             && n.inputs.is_empty()
             && n.baked.as_ref().is_some_and(|b| b.inputs.is_empty())
+    })
+}
+
+// FNV-1a over the bounded Bake JSON. This detects accidental replacement
+// without a second stored shape, and is stable across save/reload and processes.
+fn reference_fingerprint(graph: &Graph, id: NodeId) -> Option<u64> {
+    if !is_reference_node(graph, id) {
+        return None;
+    }
+    let data = &graph.node(id)?.baked.as_ref()?.data;
+    let bytes = serde_json::to_vec(data).ok()?;
+    if bytes.len() > baked::MAX_BAKED_BYTES {
+        return None;
+    }
+    Some(bytes.iter().fold(0xcbf29ce484222325_u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+    }))
+}
+
+fn reference_matches(graph: &Graph, reference: &CadReference) -> bool {
+    reference.snapshot_fingerprint.is_some_and(|expected| {
+        reference_fingerprint(graph, reference.node) == Some(expected)
     })
 }
 
@@ -667,10 +692,13 @@ impl Project {
             .node_mut(node)
             .ok_or("CAD 参照ノードがありません。")?
             .name = format!("CAD {}", id.0);
+        let fingerprint = reference_fingerprint(&candidate.graph, node)
+            .ok_or("CAD 参照の固定値を確認できません。")?;
         candidate.cad_scene.references.push(CadReference {
             node,
             object: id,
             snapshot_revision: revision,
+            snapshot_fingerprint: Some(fingerprint),
         });
         commit(self, candidate, cancel)?;
         Ok(node)
@@ -690,7 +718,7 @@ impl Project {
             .iter()
             .position(|r| r.node == node)
             .ok_or("CAD 参照が見つかりません。")?;
-        if !is_reference_node(&candidate.graph, node) {
+        if !reference_matches(&candidate.graph, &candidate.cad_scene.references[index]) {
             return Err("CAD 参照ノードが削除または変更されています。".into());
         }
         let object = candidate
@@ -705,7 +733,10 @@ impl Project {
             .ok_or("CAD 参照ノードがありません。")?
             .baked = None;
         candidate.graph.bake_node(node, &Tree::single(world))?;
+        let fingerprint = reference_fingerprint(&candidate.graph, node)
+            .ok_or("CAD 参照の固定値を確認できません。")?;
         candidate.cad_scene.references[index].snapshot_revision = revision;
+        candidate.cad_scene.references[index].snapshot_fingerprint = Some(fingerprint);
         commit(self, candidate, cancel)
     }
 
