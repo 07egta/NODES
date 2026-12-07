@@ -11,7 +11,10 @@ fn point(x: f64) -> BlockMember {
 }
 
 fn nested(definition: DefinitionId, transform: BlockTransform) -> BlockMember {
-    BlockMember::Instance { definition, transform }
+    BlockMember::Instance {
+        definition,
+        transform,
+    }
 }
 
 fn translation(x: f64, y: f64, z: f64) -> BlockTransform {
@@ -19,23 +22,37 @@ fn translation(x: f64, y: f64, z: f64) -> BlockTransform {
 }
 
 fn world_point(value: &PlacedGeometry) -> [f64; 3] {
-    let Value::Point(p) = value.value else {
+    let Value::Point(p) = &value.value else {
         panic!("expected point");
     };
-    value.transform.apply_point(p).unwrap()
+    value.transform.apply_point(*p).unwrap()
 }
 
 #[test]
 fn nested_transforms_are_composed_in_parent_child_order() {
     let mut store = BlockStore::default();
     let part = store.define("part", vec![point(2.)], &never).unwrap();
-    let parent = store.define("assembly", vec![nested(part, translation(3., 0., 0.))], &never).unwrap();
-    let rotate = BlockTransform::new([[0., -1., 0., 10.], [1., 0., 0., 20.], [0., 0., 2., 30.]]).unwrap();
+    let parent = store
+        .define(
+            "assembly",
+            vec![nested(part, translation(3., 0., 0.))],
+            &never,
+        )
+        .unwrap();
+    let rotate =
+        BlockTransform::new([[0., -1., 0., 10.], [1., 0., 0., 20.], [0., 0., 2., 30.]])
+            .unwrap();
     let root = store.insert_instance(parent, rotate).unwrap();
     let exploded = store.explode(root, 1, &never).unwrap();
     assert_eq!(world_point(&exploded[0]), [10., 25., 30.]);
     let one = store.explode_one(root, &never).unwrap();
-    assert_eq!(one, vec![nested(part, rotate.compose(translation(3., 0., 0.)).unwrap())]);
+    assert_eq!(
+        one,
+        vec![nested(
+            part,
+            rotate.compose(translation(3., 0., 0.)).unwrap()
+        )]
+    );
     assert_eq!(store.instance(root).unwrap().transform, rotate);
 }
 
@@ -43,7 +60,13 @@ fn nested_transforms_are_composed_in_parent_child_order() {
 fn definition_update_reaches_all_instances_but_transform_edit_is_local() {
     let mut store = BlockStore::default();
     let part = store.define("part", vec![point(1.)], &never).unwrap();
-    let parent = store.define("parent", vec![nested(part, translation(2., 0., 0.))], &never).unwrap();
+    let parent = store
+        .define(
+            "parent",
+            vec![nested(part, translation(2., 0., 0.))],
+            &never,
+        )
+        .unwrap();
     let a = store.insert_instance(part, translation(10., 0., 0.)).unwrap();
     let b = store.insert_instance(parent, translation(20., 0., 0.)).unwrap();
     store.replace_members(part, vec![point(4.)], &never).unwrap();
@@ -86,17 +109,47 @@ fn cycles_missing_targets_and_cancelled_edits_are_atomic() {
 fn usage_counts_nested_occurrences_and_deduplicates_affected_roots() {
     let mut store = BlockStore::default();
     let a = store.define("a", vec![point(0.)], &never).unwrap();
-    let b = store.define("b", vec![nested(a, BlockTransform::IDENTITY), nested(a, BlockTransform::IDENTITY)], &never).unwrap();
-    let c = store.define("c", vec![nested(b, BlockTransform::IDENTITY), nested(a, BlockTransform::IDENTITY)], &never).unwrap();
+    let b = store
+        .define(
+            "b",
+            vec![
+                nested(a, BlockTransform::IDENTITY),
+                nested(a, BlockTransform::IDENTITY),
+            ],
+            &never,
+        )
+        .unwrap();
+    let c = store
+        .define(
+            "c",
+            vec![
+                nested(b, BlockTransform::IDENTITY),
+                nested(a, BlockTransform::IDENTITY),
+            ],
+            &never,
+        )
+        .unwrap();
     let direct = store.insert_instance(a, BlockTransform::IDENTITY).unwrap();
     let indirect = store.insert_instance(c, BlockTransform::IDENTITY).unwrap();
     let usage = store.usage(a, &never).unwrap();
     assert_eq!(usage.direct_instances, vec![direct]);
-    assert_eq!(usage.nested_uses, vec![
-        NestedUse { parent: b, member_index: 0 },
-        NestedUse { parent: b, member_index: 1 },
-        NestedUse { parent: c, member_index: 1 },
-    ]);
+    assert_eq!(
+        usage.nested_uses,
+        vec![
+            NestedUse {
+                parent: b,
+                member_index: 0,
+            },
+            NestedUse {
+                parent: b,
+                member_index: 1,
+            },
+            NestedUse {
+                parent: c,
+                member_index: 1,
+            },
+        ]
+    );
     assert_eq!(usage.affected_instances, vec![direct, indirect]);
     assert_eq!(store.explode(indirect, 3, &never).unwrap().len(), 3);
     assert_eq!(store.remove_definition(a, &never), Err(BlockError::DefinitionInUse(a)));
@@ -120,7 +173,9 @@ fn ten_thousand_instances_share_one_mesh_allocation() {
         triangles: vec![[0, 1, 2]],
     });
     let mut store = BlockStore::default();
-    let definition = store.define("mesh", vec![BlockMember::geometry(Value::Mesh(Arc::clone(&mesh)))], &never).unwrap();
+    let tree = Tree::single(Value::Mesh(Arc::clone(&mesh)));
+    let definition = store.define_from_tree("mesh", &tree, &never).unwrap();
+    drop(tree);
     for i in 0..10_000 {
         store.insert_instance(definition, translation(f64::from(i), 0., 0.)).unwrap();
     }
@@ -150,8 +205,15 @@ fn exact_nurbs_is_shared_not_converted_to_preview_mesh() {
         geometry: Some(CurveGeometry::nurbs(nurbs)),
     });
     let mut store = BlockStore::default();
-    let id = store.define("curve", vec![BlockMember::geometry(Value::Curve(Arc::clone(&curve)))], &never).unwrap();
-    let transform = BlockTransform::new([[-2., 0., 0., 5.], [0., 3., 0., 0.], [0., 0., 1., 0.]]).unwrap();
+    let id = store
+        .define(
+            "curve",
+            vec![BlockMember::geometry(Value::Curve(Arc::clone(&curve)))],
+            &never,
+        )
+        .unwrap();
+    let transform =
+        BlockTransform::new([[-2., 0., 0., 5.], [0., 3., 0., 0.], [0., 0., 1., 0.]]).unwrap();
     let instance = store.insert_instance(id, transform).unwrap();
     let leaves = store.explode(instance, 1, &never).unwrap();
     let Value::Curve(shared) = &leaves[0].value else {
@@ -167,7 +229,13 @@ fn expansion_is_bounded_and_never_removes_the_original() {
     let mut store = BlockStore::default();
     let mut child = store.define("leaf", vec![point(1.)], &never).unwrap();
     for i in 0..20 {
-        child = store.define(&format!("level {i}"), vec![nested(child, BlockTransform::IDENTITY); 2], &never).unwrap();
+        child = store
+            .define(
+                &format!("level {i}"),
+                vec![nested(child, BlockTransform::IDENTITY); 2],
+                &never,
+            )
+            .unwrap();
     }
     let root = store.insert_instance(child, BlockTransform::IDENTITY).unwrap();
     assert_eq!(store.explode(root, 128, &never), Err(BlockError::ExpansionLimit));
@@ -187,7 +255,13 @@ fn deep_nesting_and_nonfinite_composition_fail_without_recursion() {
     let leaf = store.define("leaf", vec![point(1.)], &never).unwrap();
     let mut child = leaf;
     for i in 0..MAX_EXPANSION_DEPTH {
-        child = store.define(&format!("deep {i}"), vec![nested(child, BlockTransform::IDENTITY)], &never).unwrap();
+        child = store
+            .define(
+                &format!("deep {i}"),
+                vec![nested(child, BlockTransform::IDENTITY)],
+                &never,
+            )
+            .unwrap();
     }
     let root = store.insert_instance(child, BlockTransform::IDENTITY).unwrap();
     assert_eq!(store.explode(root, 1, &never), Err(BlockError::ExpansionLimit));
@@ -197,7 +271,10 @@ fn deep_nesting_and_nonfinite_composition_fail_without_recursion() {
     assert_eq!(store.explode(instance, 1, &never), Err(BlockError::NonFiniteTransform));
     assert_eq!(store.explode_one(instance, &never), Err(BlockError::NonFiniteTransform));
     assert!(store.instance(instance).is_some());
-    assert_eq!(BlockTransform::translation([f64::NAN, 0., 0.]), Err(BlockError::NonFiniteTransform));
+    assert_eq!(
+        BlockTransform::translation([f64::NAN, 0., 0.]),
+        Err(BlockError::NonFiniteTransform)
+    );
 }
 
 #[test]
@@ -216,10 +293,77 @@ fn names_invalid_values_and_member_limits_are_checked() {
         store.replace_members(a, vec![BlockMember::geometry(Value::Number(2.))], &never),
         Err(BlockError::UnsupportedGeometry)
     );
-    assert_eq!(store.replace_members(a, vec![point(f64::INFINITY)], &never), Err(BlockError::NonFinitePoint));
+    assert_eq!(
+        store.replace_members(a, vec![point(f64::INFINITY)], &never),
+        Err(BlockError::NonFinitePoint)
+    );
     assert_eq!(
         store.replace_members(a, vec![point(0.); MAX_DEFINITION_MEMBERS + 1], &never),
         Err(BlockError::Capacity("members"))
     );
     assert_eq!(store.total_members(), 2);
+}
+
+#[test]
+fn graph_snapshot_order_and_old_explosion_survive_definition_update() {
+    let mut store = BlockStore::default();
+    let source = Tree {
+        branches: BTreeMap::from([
+            (vec![2], vec![Value::Point([3., 0., 0.])]),
+            (
+                vec![0, 1],
+                vec![Value::Point([1., 0., 0.]), Value::Point([2., 0., 0.])],
+            ),
+        ]),
+    };
+    let definition = store.define_from_tree("snapshot", &source, &never).unwrap();
+    let instance = store
+        .insert_instance(definition, BlockTransform::IDENTITY)
+        .unwrap();
+    let old = store.explode(instance, 3, &never).unwrap();
+    assert_eq!(
+        old.iter().map(world_point).collect::<Vec<_>>(),
+        vec![[1., 0., 0.], [2., 0., 0.], [3., 0., 0.]]
+    );
+    store
+        .replace_members(definition, vec![point(7.)], &never)
+        .unwrap();
+    assert_eq!(world_point(&old[0]), [1., 0., 0.]);
+    assert_eq!(
+        world_point(&store.explode(instance, 1, &never).unwrap()[0]),
+        [7., 0., 0.]
+    );
+    assert_eq!(
+        store.define_from_tree("cancelled", &source, &|| true),
+        Err(BlockError::Cancelled)
+    );
+    assert!(store.find_definition("cancelled").is_none());
+}
+
+#[test]
+fn exact_brep_placements_retain_the_original_kernel_value() {
+    let brep = Arc::new(crate::kernel_bridge::box_solid(2., 3., 4., &never).unwrap());
+    let mut store = BlockStore::default();
+    let definition = store
+        .define(
+            "box",
+            vec![BlockMember::geometry(Value::Brep(Arc::clone(&brep)))],
+            &never,
+        )
+        .unwrap();
+    for offset in [1., 5.] {
+        let instance = store
+            .insert_instance(definition, translation(offset, 0., 0.))
+            .unwrap();
+        let expanded = store.explode(instance, 1, &never).unwrap();
+        let Value::Brep(shared) = &expanded[0].value else {
+            panic!("expected exact B-rep");
+        };
+        assert!(Arc::ptr_eq(&brep, shared));
+        assert_eq!(
+            expanded[0].transform.apply_point([0., 0., 0.]).unwrap(),
+            [offset, 0., 0.]
+        );
+    }
+    assert_eq!(Arc::strong_count(&brep), 2);
 }
