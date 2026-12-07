@@ -4572,6 +4572,16 @@ impl eframe::App for NodesApp {
                 Err(error) => self.notify(error, true),
             }
         }
+        // The script editor defers changes while it has focus. Commit valid
+        // keyboard-save drafts before taking the edit/history snapshot.
+        let save_shortcut = save_shortcut.filter(|_| {
+            !self.replaced_document_this_frame
+                && self.confirm_action.is_none()
+                && self.file_picker.is_none()
+        });
+        if save_shortcut.is_some() {
+            crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph);
+        }
         let (edited, recalculate) = self.edits.finish(
             &self.project,
             ctx.input(|i| i.pointer.any_down()),
@@ -4585,11 +4595,7 @@ impl eframe::App for NodesApp {
         // Text widgets receive this frame's remaining input after keyboard().
         // Save their edits, not the previous frame. If another action opened
         // a modal or replaced the document, leave that action in control.
-        if let Some(save_as) = save_shortcut
-            && !self.replaced_document_this_frame
-            && self.confirm_action.is_none()
-            && self.file_picker.is_none()
-        {
+        if let Some(save_as) = save_shortcut {
             self.save(save_as);
             ctx.request_repaint();
         }
@@ -5396,6 +5402,84 @@ mod save_shortcut_ui_tests {
         assert_eq!(app.project.name, "同じフレームの変更");
         assert_eq!(persistence::load(&path).unwrap().name, app.project.name);
         assert!(!app.dirty, "the saved edit should not remain dirty");
+    }
+
+    #[test]
+    fn save_shortcut_writes_the_still_focused_gcode_script() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-gcode-draft-save-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let path = root.0.join("draft.morph");
+        const BEFORE: &str = "; before save";
+        const AFTER: &str = "; save the focused edit";
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::GcodeStart, [0., 0.]).unwrap();
+        graph.node_mut(id).unwrap().script = BEFORE.into();
+        persistence::save(&path, &Project::new("Script draft", graph)).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(path.clone()), Some(root.0.join("unused.png")));
+        app.show_workspace = true;
+        app.show_inspector = true;
+        app.canvas.select_only(id);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(2200., 1400.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(app, ctx, &mut frame),
+            )
+        };
+        run(&mut app, vec![]);
+        let widget = crate::gcode_ui::rendered_script_widget_id(&ctx, id)
+            .expect("the G-code script editor must be rendered");
+        ctx.memory_mut(|memory| memory.request_focus(widget));
+        run(&mut app, vec![]);
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(widget));
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers,
+            pressed: true,
+            repeat: false,
+        };
+        run(
+            &mut app,
+            vec![
+                key(
+                    egui::Key::A,
+                    egui::Modifiers::COMMAND | egui::Modifiers::CTRL,
+                ),
+                egui::Event::Paste(AFTER.into()),
+            ],
+        );
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(widget));
+        assert_eq!(app.project.graph.node(id).unwrap().script, BEFORE);
+        run(&mut app, vec![key(egui::Key::S, egui::Modifiers::COMMAND)]);
+        assert_eq!(app.project.graph.node(id).unwrap().script, AFTER);
+        let saved = persistence::load(&path).unwrap();
+        assert_eq!(saved.graph.node(id).unwrap().script, AFTER);
+        assert!(app.history.can_undo());
+        assert!(!app.dirty);
     }
 
     #[test]

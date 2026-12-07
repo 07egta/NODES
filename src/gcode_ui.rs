@@ -303,6 +303,20 @@ fn script_widget_id(revision: u64, id: nodes::model::NodeId) -> egui::Id {
     egui::Id::new(("gcode_script_widget", revision, id))
 }
 
+#[cfg(test)]
+pub(crate) fn rendered_script_widget_id(
+    ctx: &egui::Context,
+    id: nodes::model::NodeId,
+) -> Option<egui::Id> {
+    ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        edits
+            .widgets
+            .contains_key(&id)
+            .then(|| script_widget_id(edits.revision, id))
+    })
+}
+
 /// A successful history step can retire one node and make its numeric ID
 /// reusable. Keep drafts for editor nodes still present with the same kind.
 pub(crate) fn script_graph_restored(
