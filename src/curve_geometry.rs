@@ -1643,8 +1643,11 @@ impl CurveGeometry {
         let left = self.gauss(a, m, work)?;
         let right = self.gauss(m, b, work)?;
         let sum = left + right;
+        if !sum.is_finite() {
+            return Err("弧長が大きすぎます。".into());
+        }
         let tolerance = table.tolerance.absolute * (b - a) + table.tolerance.relative * sum;
-        if sum.is_finite() && (sum - whole).abs() <= tolerance {
+        if (sum - whole).abs() <= tolerance {
             for (lo, hi, len) in [(a, m, left), (m, b, right)] {
                 table.push_leaf(lo, hi, len, None)?;
             }
@@ -1857,13 +1860,7 @@ impl LengthTable {
         }
     }
 
-    fn push_leaf(
-        &mut self,
-        lo: f64,
-        hi: f64,
-        len: f64,
-        linear_weights: Option<[f64; 2]>,
-    ) -> R<()> {
+    fn push_leaf(&mut self, lo: f64, hi: f64, len: f64, linear_weights: Option<[f64; 2]>) -> R<()> {
         // Neumaier compensation: small positive spans are not repeatedly lost
         // when the cumulative length has already become much larger than them.
         let sum = self.sum + len;
@@ -1969,19 +1966,20 @@ fn bisect_arc_inverse(
     target: f64,
     cancel: &dyn Fn() -> bool,
     work: &mut usize,
-    mut midpoints: Option<&mut ArcMidpoints>,
+    midpoints: Option<&mut ArcMidpoints>,
 ) -> R<f64> {
     let mut lo = leaf.lo;
     let mut hi = leaf.hi;
-    for depth in 0..ARC_INVERSE_STEPS {
+    let mut samples = midpoints.map(|values| values.iter_mut());
+    for _ in 0..ARC_INVERSE_STEPS {
         stopped(cancel)?;
         let mid = (lo + hi) / 2.;
-        let length = if let Some(samples) = midpoints.as_deref_mut() {
-            match samples[depth] {
+        let length = if let Some(sample) = samples.as_mut().and_then(Iterator::next) {
+            match *sample {
                 Some((bits, length)) if bits == mid.to_bits() => length,
                 _ => {
                     let length = curve.gauss(leaf.lo, mid, work)?;
-                    samples[depth] = Some((mid.to_bits(), length));
+                    *sample = Some((mid.to_bits(), length));
                     length
                 }
             }
@@ -2505,14 +2503,8 @@ mod arc_length_batch_tests {
         }
 
         let radius = 24.;
-        let arc = CurveGeometry::arc(
-            [0.; 3],
-            [radius, 0., 0.],
-            [0., radius, 0.],
-            0.,
-            PI / 2.,
-        )
-        .unwrap();
+        let arc = CurveGeometry::arc([0.; 3], [radius, 0., 0.], [0., radius, 0.], 0., PI / 2.)
+            .unwrap();
         let table = arc.length_table(&|| false).unwrap();
         assert!((table.total() - radius * PI / 2.).abs() < 1e-8);
         let mut cursor = table.cursor(&arc);
@@ -2522,6 +2514,89 @@ mod arc_length_batch_tests {
             let angle = f * PI / 2.;
             let expected = [radius * angle.cos(), radius * angle.sin(), 0.];
             assert!(norm(sub(arc.point(t).unwrap(), expected)) < 1e-7);
+        }
+    }
+
+    #[test]
+    fn multi_span_rational_curve_respects_knot_boundaries() {
+        // Two rational cubic Bezier spans with distinct clocks and a repeated
+        // interior knot. The curve is continuous but its tangent has a kink.
+        let a = 1.;
+        let b = 16.;
+        let k = 4.;
+        let q = 0.5;
+        let join = 0.2;
+        let offset = (a - b) / 4.;
+        let w = k * k * k;
+        let curve = CurveGeometry::nurbs(
+            NurbsCurve::new(
+                3,
+                vec![
+                    [0., a / 4., 0.],
+                    [1. / 3., -a / 12., 0.],
+                    [2. / 3., -a / 12., 0.],
+                    [1., a / 4., 0.],
+                    [1. + 1. / 3., offset - b / 12., 0.],
+                    [1. + 2. / 3., offset - b / 12., 0.],
+                    [2., a / 4., 0.],
+                ],
+                vec![1., k, k * k, w, w * q, w * q * q, w * q * q * q],
+                vec![0., 0., 0., 0., join, join, join, 1., 1., 1., 1.],
+            )
+            .unwrap(),
+        );
+        let first = primitive(a, k, 1.) - primitive(a, k, 0.);
+        let second = primitive(b, q, 1.) - primitive(b, q, 0.);
+        let table = curve.length_table(&|| false).unwrap();
+        assert!((table.total() - (first + second)).abs() < 1e-7);
+        let at_join = table.leaves.iter().find(|leaf| leaf.hi == join).unwrap();
+        assert!((at_join.end - first).abs() < 1e-8);
+        assert_eq!(
+            table.parameter(&curve, at_join.end, &|| false).unwrap(),
+            join
+        );
+        let mut cursor = table.cursor(&curve);
+        let mut previous = 0.;
+        for i in 0..=512 {
+            let fraction = i as f64 / 512.;
+            let t = cursor
+                .parameter(table.total() * fraction, &|| false)
+                .unwrap();
+            assert!(previous <= t);
+            previous = t;
+            let length = if t <= join {
+                primitive(a, k, t / join) - primitive(a, k, 0.)
+            } else {
+                first + primitive(b, q, (t - join) / (1. - join)) - primitive(b, q, 0.)
+            };
+            assert!((length - (first + second) * fraction).abs() < 1e-7);
+        }
+    }
+
+    #[test]
+    fn analytic_helix_has_constant_speed_in_both_directions() {
+        let radius = 3.;
+        let turns = 4.;
+        let rise = 5.;
+        let curve = CurveGeometry::helix(
+            [0.; 3],
+            [radius, 0., 0.],
+            [0., radius, 0.],
+            [0., 0., rise],
+            turns,
+            0.,
+        )
+        .unwrap();
+        let exact = (radius * TAU * turns).hypot(rise);
+        for g in [curve.clone(), curve.reversed()] {
+            let table = g.length_table(&|| false).unwrap();
+            assert!((table.total() - exact).abs() < 1e-10);
+            let mut cursor = table.cursor(&g);
+            for i in 0..=512 {
+                let f = i as f64 / 512.;
+                let t = cursor.parameter(table.total() * f, &|| false).unwrap();
+                assert!((t - f).abs() < 1e-11);
+            }
         }
     }
 
@@ -2640,7 +2715,11 @@ mod arc_length_batch_tests {
         let curve = parabola(32., 4.);
         let start = Instant::now();
         let table = curve.length_table(&|| false).unwrap();
-        eprintln!("arc table: {:?}, {} leaves", start.elapsed(), table.leaves.len());
+        eprintln!(
+            "arc table: {:?}, {} leaves",
+            start.elapsed(),
+            table.leaves.len()
+        );
 
         let start = Instant::now();
         for i in 1..4096 {
@@ -2664,6 +2743,9 @@ mod arc_length_batch_tests {
                     .unwrap(),
             );
         }
-        eprintln!("fixed bisection: {baseline:?}; checked batch: {:?}", start.elapsed());
+        eprintln!(
+            "fixed bisection: {baseline:?}; checked batch: {:?}",
+            start.elapsed()
+        );
     }
 }
