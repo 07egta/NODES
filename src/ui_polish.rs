@@ -1317,7 +1317,11 @@ mod tests {
         let index = search_index();
         assert_eq!(index.len(), NodeKind::all().len());
         for kind in NodeKind::all() {
-            assert!(index.get(kind).is_some_and(|entry| !entry.english.is_empty()));
+            assert!(
+                index
+                    .get(kind)
+                    .is_some_and(|entry| !entry.english.is_empty())
+            );
         }
     }
 
@@ -1426,8 +1430,7 @@ mod tests {
                     .collect();
                 expected.sort_by_key(|(score, index, _)| (std::cmp::Reverse(*score), *index));
                 let mut actual = rank(&base, &query, &recent, wire);
-                let mut expected: Vec<_> =
-                    expected.into_iter().map(|(_, _, kind)| kind).collect();
+                let mut expected: Vec<_> = expected.into_iter().map(|(_, _, kind)| kind).collect();
                 // #884 may independently change typed-wire ranking. Its
                 // ordering belongs to that PR; membership must remain exact.
                 if wire.is_some() {
