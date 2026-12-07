@@ -158,13 +158,6 @@ fn knot_span(k: &[f64], n: usize, p: usize, t: f64) -> usize {
     }
 }
 
-fn support_window(k: &[f64], n: usize, p: usize, t: f64) -> std::ops::Range<usize> {
-    let span = knot_span(k, n, p, t);
-    // Keep the whole p+1 window: at endpoints and repeated knots a zero basis
-    // value can still have nonzero first or second derivatives.
-    span - p..span + 1
-}
-
 /// Cox-de Boor basis and analytical first derivative. At the right endpoint use
 /// the interval on its left. At an interior knot choose the right-hand derivative.
 // Bounded by check_knots. The extra slot is the degree-zero right neighbor.
@@ -176,6 +169,24 @@ struct AxisChart<'a> {
     knots: &'a [f64],
     t: f64,
     scale: f64,
+    selected_span: Option<usize>,
+}
+
+impl AxisChart<'_> {
+    fn span(&self, n: usize, p: usize) -> usize {
+        match self.selected_span {
+            Some(span) => span,
+            None => knot_span(self.knots, n, p, self.t),
+        }
+    }
+}
+
+/// Compare t*width with the exact native offset in a same-sign chart.
+/// A power-of-two scale makes even the smallest input width safe for FMA.
+fn translated_knot_side(t: f64, width: f64, offset: f64) -> f64 {
+    const SCALE: f64 = f64::from_bits((1023_u64 + 512) << 52);
+    let s = if width < 1. { SCALE } else { 1. };
+    (width * s).mul_add(t, -(offset * s))
 }
 
 fn normalized_axis_chart<'a>(
@@ -197,6 +208,7 @@ fn normalized_axis_chart<'a>(
             knots,
             t,
             scale: 1.,
+            selected_span: None,
         });
     }
     let (a, b) = (k[p], k[n]);
@@ -206,8 +218,12 @@ fn normalized_axis_chart<'a>(
     // t rounded onto an interior knot from either side, keep the requested side.
     // Restrict the translated chart to offsets where subtracting a is exact:
     // the knots have the same sign, and lie within a factor of two of a.
-    let rounded_to_inner_knot =
-        width <= a.abs() * 0.5 && (native - a) / width != t && k[p + 1..n].contains(&native);
+    let inner = &k[p + 1..n];
+    let rounded_to_inner_knot = width <= a.abs() * 0.5
+        && inner
+            .get(inner.partition_point(|&knot| knot < native))
+            .is_some_and(|&knot| knot == native)
+        && translated_knot_side(t, width, native - a) != 0.;
     if width <= a.abs() / 1_048_576. || rounded_to_inner_knot {
         let buffer = buffer.insert([0.; MAX_CONTROL + MAX_DEGREE + 1]);
         let local = &mut buffer[..k.len()];
@@ -221,22 +237,32 @@ fn normalized_axis_chart<'a>(
         {
             return fail("U/V の正規化で異なる節点を区別できません。");
         }
+        let mut span = knot_span(local, n, p, t);
+        if span > p && local[span] == t {
+            let first = local.partition_point(|&knot| knot < t);
+            // A rounded local knot is not necessarily the same parameter as t.
+            // Choose the exact side without moving the evaluation coordinate.
+            if first > p && translated_knot_side(t, width, k[first] - a) < 0. {
+                span = first - 1;
+            }
+        }
         return Ok(AxisChart {
             knots: local,
             t,
             scale: 1.,
+            selected_span: Some(span),
         });
     }
     Ok(AxisChart {
         knots: k,
         t: native,
         scale: width,
+        selected_span: None,
     })
 }
 
-fn basis(k: &[f64], n: usize, p: usize, t: f64) -> (BasisBuffer, BasisBuffer) {
+fn basis(k: &[f64], p: usize, t: f64, span: usize) -> (BasisBuffer, BasisBuffer) {
     let mut b = [0.; MAX_CONTROL + MAX_DEGREE + 1];
-    let span = knot_span(k, n, p, t);
     b[span] = 1.;
     let mut lower = [0.; MAX_CONTROL + MAX_DEGREE + 1];
     for d in 1..=p {
@@ -275,9 +301,8 @@ fn basis(k: &[f64], n: usize, p: usize, t: f64) -> (BasisBuffer, BasisBuffer) {
 /// Values and exact first/second derivatives of the B-spline basis.
 /// Recurrence: N'_(i,p)=p*N_(i,p-1)/(k[i+p]-k[i]) -
 /// p*N_(i+1,p-1)/(k[i+p+1]-k[i+1]); differentiate once more for N''.
-fn basis_second(k: &[f64], n: usize, p: usize, t: f64) -> [BasisBuffer; 3] {
+fn basis_second(k: &[f64], p: usize, t: f64, span: usize) -> [BasisBuffer; 3] {
     let mut b = [0.; MAX_CONTROL + MAX_DEGREE + 1];
-    let span = knot_span(k, n, p, t);
     b[span] = 1.;
     let mut d = [0.; MAX_CONTROL + MAX_DEGREE + 1];
     let mut dd = d;
@@ -686,7 +711,8 @@ impl NurbsSurface {
         };
         let mut buffer = None;
         let chart = normalized_axis_chart(fixed_knots, fixed_count, fixed_degree, t, &mut buffer)?;
-        let (coefficients, _) = basis(chart.knots, fixed_count, fixed_degree, chart.t);
+        let span = chart.span(fixed_count, fixed_degree);
+        let (coefficients, _) = basis(chart.knots, fixed_degree, chart.t, span);
         let mut points = Vec::with_capacity(count);
         let mut weights = Vec::with_capacity(count);
         for varying in 0..count {
@@ -751,10 +777,12 @@ impl NurbsSurface {
         let v = normalized_axis_chart(&self.kv, self.nv, self.pv, v, &mut kv)?;
         require_second_order_continuity(u.knots, self.nu, self.pu, u.t)?;
         require_second_order_continuity(v.knots, self.nv, self.pv, v.t)?;
-        let [bu, du, duu] = basis_second(u.knots, self.nu, self.pu, u.t);
-        let [bv, dv, dvv] = basis_second(v.knots, self.nv, self.pv, v.t);
-        let us = support_window(u.knots, self.nu, self.pu, u.t);
-        let vs = support_window(v.knots, self.nv, self.pv, v.t);
+        let su = u.span(self.nu, self.pu);
+        let sv = v.span(self.nv, self.pv);
+        let [bu, du, duu] = basis_second(u.knots, self.pu, u.t, su);
+        let [bv, dv, dvv] = basis_second(v.knots, self.pv, v.t, sv);
+        let us = su - self.pu..su + 1;
+        let vs = sv - self.pv..sv + 1;
         let origin = self.evaluation_origin(&bu, &bv, us.clone(), vs.clone());
         let su = u.scale;
         let sv = v.scale;
@@ -837,20 +865,24 @@ impl NurbsSurface {
                 knots: &self.ku,
                 t: tu,
                 scale: 1.,
+                selected_span: None,
             },
             AxisChart {
                 knots: &self.kv,
                 t: tv,
                 scale: 1.,
+                selected_span: None,
             },
         )
     }
 
     fn evaluate_in_charts(&self, u: AxisChart<'_>, v: AxisChart<'_>) -> R<Sample> {
-        let (bu, du) = basis(u.knots, self.nu, self.pu, u.t);
-        let (bv, dv) = basis(v.knots, self.nv, self.pv, v.t);
-        let us = support_window(u.knots, self.nu, self.pu, u.t);
-        let vs = support_window(v.knots, self.nv, self.pv, v.t);
+        let su = u.span(self.nu, self.pu);
+        let sv = v.span(self.nv, self.pv);
+        let (bu, du) = basis(u.knots, self.pu, u.t, su);
+        let (bv, dv) = basis(v.knots, self.pv, v.t, sv);
+        let us = su - self.pu..su + 1;
+        let vs = sv - self.pv..sv + 1;
         let origin = self.evaluation_origin(&bu, &bv, us.clone(), vs.clone());
         let (mut h, mut hu, mut hv) = ([0.; 4], [0.; 4], [0.; 4]);
         for i in us {
@@ -1029,6 +1061,64 @@ mod linear_uv_chart_tests {
         assert_eq!(chart.knots, &ordinary);
         assert_eq!(chart.t, 0.375);
         assert!(scratch.is_some());
+    }
+
+    #[test]
+    fn a_rounded_non_dyadic_knot_preserves_the_exact_first_derivative_side() {
+        for (origin, step) in [2_f64.powi(29), -2_f64.powi(29)]
+            .into_iter()
+            .flat_map(|origin| [(origin, origin.next_up() - origin), (origin, 1024.)])
+        {
+            for (width, split, mid, at_mid_left) in [
+                (10., 3., 0.3_f64, true),
+                (10., 7., 0.7_f64, true),
+                (8., 5., 0.625_f64, false),
+            ] {
+                let knot = origin + split * step;
+                let end = origin + width * step;
+                for (degree, controls) in
+                    [(1, &[0., 1., 17.][..]), (2, &[0., 0.5, 1., 9., 17.][..])]
+                {
+                    let mut native = vec![origin; degree + 1];
+                    native.extend(std::iter::repeat_n(knot, degree));
+                    native.extend(std::iter::repeat_n(end, degree + 1));
+                    let points = controls
+                        .iter()
+                        .flat_map(|&x| [[x, 0., 0.], [x, 8., 0.]])
+                        .collect();
+                    let surface = NurbsSurface::new(
+                        controls.len(),
+                        2,
+                        degree,
+                        1,
+                        native,
+                        vec![0., 0., 1., 1.],
+                        points,
+                        vec![1.; controls.len() * 2],
+                    )
+                    .unwrap();
+                    let transposed = surface.transposed().unwrap();
+                    let left = width / split;
+                    let right = 16. * width / (width - split);
+                    for (t, expected) in [
+                        (0., left),
+                        (mid.next_down(), left),
+                        (mid, if at_mid_left { left } else { right }),
+                        (mid.next_up(), right),
+                        (1., right),
+                    ] {
+                        let point = surface.evaluate(t, 0.5).unwrap();
+                        let other = transposed.evaluate(0.5, t).unwrap();
+                        close(point.du, [expected, 0., 0.]);
+                        close(other.dv, point.du);
+                        close(
+                            surface.iso_curve(true, t).unwrap().point(0.5).unwrap(),
+                            point.point,
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -2644,11 +2734,12 @@ mod basis_scratch_tests {
                 let mut ts: Vec<f64> = (0..=128).map(|i| i as f64 / 128.).collect();
                 ts.extend_from_slice(&k[p..=n]);
                 for t in ts {
-                    let (b, d) = basis(&k, n, p, t);
+                    let span = knot_span(&k, n, p, t);
+                    let (b, d) = basis(&k, p, t, span);
                     let (rb, rd) = heap_basis(&k, n, p, t);
                     assert_eq!(&b[..n], rb.as_slice(), "p={p} n={n} t={t}");
                     assert_eq!(&d[..n], rd.as_slice(), "p={p} n={n} t={t}");
-                    for (actual, expected) in basis_second(&k, n, p, t)
+                    for (actual, expected) in basis_second(&k, p, t, span)
                         .iter()
                         .zip(heap_basis_second(&k, n, p, t))
                     {
