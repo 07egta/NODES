@@ -50,9 +50,13 @@ fn helix_pipe_reuse_matches_ungrouped_geometry_and_roundtrip() -> Result<(), Str
         .extend([("radius".into(), 2.), ("sides".into(), 8.)]);
     graph.connect(helix, pipe, "curve")?;
     let expected = output(&graph, pipe)?;
-    assert!(expected.branches.values().flatten().any(|value| {
-        matches!(value, Value::Mesh(mesh) if !mesh.triangles.is_empty())
-    }));
+    assert!(
+        expected
+            .branches
+            .values()
+            .flatten()
+            .any(|value| { matches!(value, Value::Mesh(mesh) if !mesh.triangles.is_empty()) })
+    );
 
     let grouped = cluster::group_nodes(&mut graph, &[helix, pipe], "Spiral tube")?;
     let original_def = definition_id(&graph, grouped);
@@ -104,7 +108,10 @@ fn revision_defaults_and_names_are_independent_and_persist() -> Result<(), Strin
     assert_eq!(ports[0].label, "Offset");
     assert_eq!(ports[0].default, Some(9.));
     let imported_node = instantiate_bound(&mut other, imported, [0., 0.], &BTreeMap::new())?;
-    assert_eq!(output(&other, imported_node)?, Tree::single(Value::Number(12.)));
+    assert_eq!(
+        output(&other, imported_node)?,
+        Tree::single(Value::Number(12.))
+    );
     Ok(())
 }
 
@@ -200,7 +207,11 @@ fn recursive_definition_cannot_be_reused() -> Result<(), String> {
     let inner = cluster::group_nodes(&mut graph, &[add], "Inner")?;
     let outer = cluster::group_nodes(&mut graph, &[inner], "Outer")?;
     let root = definition_id(&graph, outer);
-    let def = graph.clusters.iter_mut().find(|def| def.id == root).unwrap();
+    let def = graph
+        .clusters
+        .iter_mut()
+        .find(|def| def.id == root)
+        .unwrap();
     def.graph.nodes[0].cluster = Some(root);
     let before = graph.clone();
     assert!(public_inputs(&graph, root).is_err());
@@ -229,7 +240,10 @@ fn shared_numeric_default_and_existing_wire_are_independent() -> Result<(), Stri
 
     set_numeric_default(&mut graph, def, "in0", 7.)?;
     let standalone = instantiate_bound(&mut graph, def, [200., 0.], &BTreeMap::new())?;
-    assert_eq!(output(&graph, standalone)?, Tree::single(Value::Number(14.)));
+    assert_eq!(
+        output(&graph, standalone)?,
+        Tree::single(Value::Number(14.))
+    );
     assert_eq!(output(&graph, grouped)?, Tree::single(Value::Number(8.)));
     Ok(())
 }

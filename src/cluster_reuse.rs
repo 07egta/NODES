@@ -52,10 +52,7 @@ fn target_default(
 ) -> Result<Option<f64>, String> {
     let node = def.graph.node(id).ok_or("部品の内部ノードがありません。")?;
     let default = if node.kind == NodeKind::Cluster {
-        let child = definition(
-            graph,
-            node.cluster.ok_or("内部の部品の定義がありません。")?,
-        )?;
+        let child = definition(graph, node.cluster.ok_or("内部の部品の定義がありません。")?)?;
         effective_default(graph, child, slot_index(key)?, depth + 1, memo)?
     } else {
         let spec = node
@@ -244,7 +241,9 @@ pub fn duplicate_instance(
     let new_id = next.add(NodeKind::Cluster, position)?;
     original.id = new_id;
     original.position = position;
-    *next.node_mut(new_id).ok_or("部品の配置が見つかりません。")? = original;
+    *next
+        .node_mut(new_id)
+        .ok_or("部品の配置が見つかりません。")? = original;
     next.validate()?;
     *graph = next;
     Ok(new_id)
