@@ -2523,3 +2523,41 @@ fn control_list_length_is_bounded_without_requiring_live_nodes() {
     project.controls.pop();
     assert!(project.validate().is_ok());
 }
+
+#[test]
+fn control_move_extreme_offsets_clamp_without_overflow() {
+    let mut project = Project::new("Extreme control offsets", Graph::default());
+    let first = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let second = project.graph.add(NodeKind::Number, [0., 60.]).unwrap();
+    let third = project.graph.add(NodeKind::Number, [0., 120.]).unwrap();
+    project.controls = vec![first, second, third];
+
+    assert!(project.move_control(second, isize::MIN));
+    assert_eq!(project.controls, vec![second, first, third]);
+    project.controls = vec![first, second, third];
+
+    // The documented clamping contract must hold before signed addition overflows.
+    assert!(project.move_control(second, isize::MAX));
+    assert_eq!(project.controls, vec![first, third, second]);
+}
+
+#[test]
+fn ghx_extreme_indices_fail_without_panicking() {
+    let original = include_str!("../examples/interop/scalar-point.ghx");
+    assert!(inspect(original.as_bytes()).is_ok());
+    let needle = r#"<chunk name="Object" index="1">"#;
+    assert!(original.contains(needle));
+
+    for index in [
+        "0",
+        "2",
+        "-1",
+        "18446744073709551615",
+        "18446744073709551616",
+    ] {
+        let replacement = format!(r#"<chunk name="Object" index="{index}">"#);
+        let malformed = original.replacen(needle, &replacement, 1);
+        assert!(inspect(malformed.as_bytes()).is_err(), "index {index}");
+        assert!(convert(malformed.as_bytes()).is_err(), "index {index}");
+    }
+}
