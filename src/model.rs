@@ -1036,6 +1036,9 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // Branch-local sample quantiles, appended to preserve serialized identities.
+    Quartiles,
+    Percentile,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1892,6 +1895,8 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::ExactTrimByCurve,
+            Self::Quartiles,
+            Self::Percentile,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
