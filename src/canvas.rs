@@ -233,12 +233,77 @@ fn group_rect(p: &Project, indices: &NodeIndices, members: &[NodeId], rect: Rect
     if !bounds.is_positive() {
         return None;
     }
-    let pad = 14. * p.zoom;
-    Some(Rect::from_min_max(
-        bounds.min - egui::vec2(pad, pad + 24. * p.zoom),
-        bounds.max + egui::vec2(pad, pad),
-    ))
+    Some(pad_group_rect(bounds, p.zoom))
 }
+
+fn pad_group_rect(bounds: Rect, zoom: f32) -> Rect {
+    let pad = 14. * zoom;
+    Rect::from_min_max(
+        bounds.min - egui::vec2(pad, pad + 24. * zoom),
+        bounds.max + egui::vec2(pad, pad),
+    )
+}
+
+struct GroupLayout {
+    index: usize,
+    members: Vec<NodeId>,
+    mask: Vec<u64>,
+    bounds: Rect,
+}
+
+/// A strict subset of live node IDs is a nested group. Equal or partially
+/// overlapping sets are peers, not parent/child. Use dense masks indexed by
+/// the current graph, never by the potentially sparse serialized NodeId.
+/// The existing annotation membership is the only persisted source of truth.
+fn group_layouts(p: &Project, indices: &NodeIndices, rect: Rect) -> Vec<GroupLayout> {
+    let mut layouts = Vec::new();
+    for (index, group) in p.graph.groups.iter().enumerate() {
+        let mut mask = vec![0u64; p.graph.nodes.len().div_ceil(64)];
+        let mut members = Vec::new();
+        for &id in &group.nodes {
+            if let Some(node_index) = indices.get(id) {
+                let word = &mut mask[node_index / 64];
+                let bit = 1u64 << (node_index % 64);
+                if *word & bit == 0 {
+                    *word |= bit;
+                    members.push(id);
+                }
+            }
+        }
+        if let Some(bounds) = group_rect(p, indices, &members, rect) {
+            layouts.push(GroupLayout {
+                index,
+                members,
+                mask,
+                bounds,
+            });
+        }
+    }
+    // Every child has fewer live members than its parent. Expand from the
+    // inside out so a parent contains the child's entire label and border,
+    // even when their underlying card bounds coincide on one edge.
+    layouts.sort_by_key(|g| (g.members.len(), g.index));
+    for outer in 0..layouts.len() {
+        let (children, rest) = layouts.split_at_mut(outer);
+        let parent = &mut rest[0];
+        for child in children {
+            if child.members.len() < parent.members.len()
+                && child
+                    .mask
+                    .iter()
+                    .zip(&parent.mask)
+                    .all(|(&a, &b)| a & !b == 0)
+            {
+                parent.bounds = parent.bounds.union(pad_group_rect(child.bounds, p.zoom));
+            }
+        }
+    }
+    // Draw outer groups first; inner group bands remain independently
+    // clickable. Peer groups with equal cardinality keep their saved order.
+    layouts.sort_by_key(|g| (std::cmp::Reverse(g.members.len()), g.index));
+    layouts
+}
+
 const NOTE_WIDTH: f32 = 210.0;
 fn note_fill() -> Color32 {
     theme::note_fill()
@@ -2564,13 +2629,12 @@ impl GraphCanvas {
         pan_active: bool,
     ) {
         let mut remove = None;
-        for gi in 0..p.graph.groups.len() {
-            let Some(group) = p.graph.groups.get(gi).cloned() else {
+        for layout in group_layouts(p, &self.node_indices, rect) {
+            let gi = layout.index;
+            let Some(group) = p.graph.groups.get(gi) else {
                 continue;
             };
-            let Some(gr) = group_rect(p, &self.node_indices, &group.nodes, rect) else {
-                continue;
-            };
+            let gr = layout.bounds;
             if !rect.intersects(gr) {
                 continue;
             }
@@ -2601,12 +2665,7 @@ impl GraphCanvas {
                     "クリックで中のノードを選択 · ドラッグで移動 · 右クリックで名前・色・解除",
                 );
             if !pan_active && (lr.clicked() || lr.drag_started_by(egui::PointerButton::Primary)) {
-                self.selected = group
-                    .nodes
-                    .iter()
-                    .copied()
-                    .filter(|id| self.node_indices.get(*id).is_some())
-                    .collect();
+                self.selected = layout.members.iter().copied().collect();
             }
             if !pan_active && lr.dragged_by(egui::PointerButton::Primary) {
                 // On threshold crossing, include movement since pointer-down.
@@ -2617,7 +2676,9 @@ impl GraphCanvas {
                     lr.drag_delta()
                 };
                 let d = delta / p.zoom;
-                for id in &group.nodes {
+                // Legacy files may contain repeated member IDs. Move each
+                // live node once, even when several nested groups share it.
+                for id in &layout.members {
                     if let Some(index) = self.node_indices.get(*id) {
                         let m = &mut p.graph.nodes[index];
                         m.position[0] = (m.position[0] + d.x).clamp(-1e6, 1e6);
@@ -4411,6 +4472,128 @@ mod premium_tests {
             ],
             canvas.selected,
         )
+    }
+
+    #[test]
+    fn nested_groups_reserve_separate_label_bands_and_preserve_saved_order() {
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Number, [100., 200.]).unwrap();
+        let b = graph.add(NodeKind::Number, [340., 200.]).unwrap();
+        let c = graph.add(NodeKind::Number, [580., 200.]).unwrap();
+        let d = graph.add(NodeKind::Number, [820., 200.]).unwrap();
+        // Deliberately save the inner and middle before the outer.
+        annotations::add_group(&mut graph, &[a], "inner").unwrap();
+        annotations::add_group(&mut graph, &[a, b, c], "outer").unwrap();
+        annotations::add_group(&mut graph, &[a, b], "middle").unwrap();
+        annotations::add_group(&mut graph, &[a, d], "overlap").unwrap();
+        annotations::add_group(&mut graph, &[a, b], "equal").unwrap();
+        graph.groups[0].nodes.extend([a, u64::MAX]);
+        let mut p = Project::new("nested", graph);
+        p.pan = [0., 0.];
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1800., 1000.));
+        let mut indices = NodeIndices::default();
+        indices.update(&p.graph.nodes);
+        for zoom in [0.3, 1., 2.] {
+            p.zoom = zoom;
+            let layout = group_layouts(&p, &indices, rect);
+            let get = |index| layout.iter().find(|g| g.index == index).unwrap();
+            assert_eq!(
+                layout.iter().map(|g| g.index).collect::<Vec<_>>(),
+                vec![1, 2, 3, 4, 0]
+            );
+            let inner = get(0);
+            let middle = get(2);
+            let outer = get(1);
+            assert_eq!(inner.members, vec![a]);
+            assert_eq!(middle.bounds, get(4).bounds);
+            for (parent, child) in [(outer, middle), (middle, inner), (get(3), inner)] {
+                assert!(parent.bounds.contains(child.bounds.min));
+                assert!(parent.bounds.contains(child.bounds.max));
+                assert!(parent.bounds.top() + 24. * zoom < child.bounds.top());
+            }
+            // Overlap alone does not make the outer absorb the other peer.
+            assert!(outer.bounds.right() < get(3).bounds.right());
+        }
+        let bytes = serde_json::to_vec(&p).unwrap();
+        let reloaded: Project = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(p, reloaded);
+        let before = group_layouts(&p, &indices, rect);
+        let after = group_layouts(&reloaded, &indices, rect);
+        assert_eq!(
+            before
+                .iter()
+                .map(|g| (g.index, g.bounds))
+                .collect::<Vec<_>>(),
+            after
+                .iter()
+                .map(|g| (g.index, g.bounds))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn nested_group_drag_moves_shared_members_once_and_keeps_history() {
+        for zoom in [0.75, 1., 1.25] {
+            for target in [0, 1] {
+                let ctx = egui::Context::default();
+                let mut canvas = GraphCanvas::default();
+                let mut graph = Graph::default();
+                let a = graph.add(NodeKind::Number, [100., 200.]).unwrap();
+                let b = graph.add(NodeKind::Number, [340., 200.]).unwrap();
+                let outside = graph.add(NodeKind::Number, [100., 420.]).unwrap();
+                annotations::add_group(&mut graph, &[a], "inner").unwrap();
+                annotations::add_group(&mut graph, &[a, b], "outer").unwrap();
+                graph.groups[1].nodes.push(a);
+                let mut p = Project::new("group history", graph);
+                p.pan = [0., 0.];
+                p.zoom = zoom;
+                let original = p.clone();
+                let mut history = nodes::persistence::History::default();
+                history.checkpoint(&p);
+                wire_frame(&ctx, &mut canvas, &mut p, false, vec![]);
+                let layouts = group_layouts(&p, &canvas.node_indices, canvas.last_rect.unwrap());
+                let gr = layouts.iter().find(|g| g.index == target).unwrap().bounds;
+                let start = gr.min + egui::vec2(44. * zoom, 12. * zoom);
+                let delta = egui::vec2(18., 6.);
+                let button = |pos, pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                for events in [
+                    vec![egui::Event::PointerMoved(start)],
+                    vec![button(start, true)],
+                    vec![egui::Event::PointerMoved(start + delta)],
+                    vec![button(start + delta, false)],
+                ] {
+                    wire_frame(&ctx, &mut canvas, &mut p, false, events);
+                }
+                let selected = if target == 0 {
+                    BTreeSet::from([a])
+                } else {
+                    BTreeSet::from([a, b])
+                };
+                assert_eq!(canvas.selected, selected);
+                for id in [a, b, outside] {
+                    let was = original.graph.node(id).unwrap().position;
+                    let now = p.graph.node(id).unwrap().position;
+                    let expected = if selected.contains(&id) {
+                        delta / zoom
+                    } else {
+                        Vec2::ZERO
+                    };
+                    assert!(
+                        (egui::vec2(now[0] - was[0], now[1] - was[1]) - expected).length() < 0.0001
+                    );
+                }
+                let edited = p.clone();
+                assert!(history.undo(&mut p));
+                assert_eq!(p, original);
+                assert!(history.redo(&mut p));
+                assert_eq!(p, edited);
+            }
+        }
     }
 
     #[test]
