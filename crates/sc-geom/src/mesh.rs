@@ -329,13 +329,89 @@ pub struct MassProperties {
     pub inertia: [[f64; 3]; 3],
 }
 
+// Fixed-size blocks keep the hot loop allocation-free and make reductions independent of
+// scheduling. Compensate between blocks; the uncommon boundary correction below compensates
+// every edge, because opposing edges can be separated by millions of triangles.
+const MOMENT_BLOCK: usize = 64;
+
+struct Compensated<const N: usize> {
+    sum: [f64; N],
+    correction: [f64; N],
+}
+
+impl<const N: usize> Compensated<N> {
+    fn new() -> Self {
+        Self { sum: [0.0; N], correction: [0.0; N] }
+    }
+
+    fn add(&mut self, values: [f64; N]) {
+        for (i, x) in values.into_iter().enumerate() {
+            let s = self.sum[i];
+            let t = s + x;
+            if t.is_finite() {
+                self.correction[i] += if s.abs() >= x.abs() { (s - t) + x } else { (x - t) + s };
+            } else {
+                // Preserve non-finite propagation rather than inventing a finite answer.
+                self.correction[i] = 0.0;
+            }
+            self.sum[i] = t;
+        }
+    }
+
+    fn finish(self) -> [f64; N] {
+        std::array::from_fn(|i| self.sum[i] + self.correction[i])
+    }
+}
+
+fn add_moment_block<const N: usize>(block: &mut [f64; N], values: [f64; N]) {
+    for (dst, x) in block.iter_mut().zip(values) {
+        *dst += x;
+    }
+}
+
+fn max_component(v: Vec3) -> f64 {
+    v.x.abs().max(v.y.abs()).max(v.z.abs())
+}
+
+// Six independent entries of the symmetric tetrahedral second-moment tensor.
+// Computing the off-diagonal entries once also makes the returned tensor exactly symmetric.
+fn tetra_moments<const AREA: bool>([a, b, c]: [Vec3; 3], normal: Vec3) -> [f64; 11] {
+    let d = a.dot(normal);
+    let s = a + b + c;
+    let k = d / 120.0;
+    [
+        d,
+        d * s.x,
+        d * s.y,
+        d * s.z,
+        k * (a.x * a.x + b.x * b.x + c.x * c.x + s.x * s.x),
+        k * (a.y * a.y + b.y * b.y + c.y * c.y + s.y * s.y),
+        k * (a.z * a.z + b.z * b.z + c.z * c.z + s.z * s.z),
+        k * (a.x * a.y + b.x * b.y + c.x * c.y + s.x * s.y),
+        k * (a.x * a.z + b.x * b.z + c.x * c.z + s.x * s.z),
+        k * (a.y * a.z + b.y * b.z + c.y * c.z + s.y * s.z),
+        if AREA { normal.len() * 0.5 } else { 0.0 },
+    ]
+}
+
 impl Mesh {
     /// [`MassProperties`] of a closed mesh, by the divergence theorem over the tetrahedra its
     /// triangles make with a referenced vertex. `None` unless every edge (by vertex index: weld first) is
     /// shared by exactly two triangles that cross it in opposite directions (closed, consistently
     /// oriented), or for a mesh without volume or with non-finite values.
     pub fn mass_properties(&self) -> Option<MassProperties> {
-        // Closed and consistently oriented: each edge is crossed once in each direction.
+        self.closed_moments::<false>().map(|(props, _)| props)
+    }
+
+    /// Closed-mesh volume, centroid, centroidal inertia and unsigned surface area in a single
+    /// integration pass after the same closure/orientation validation as [`Self::mass_properties`].
+    /// Signed cavities subtract volume and moments, but their surface area is included.
+    pub fn mass_properties_with_area(&self) -> Option<(MassProperties, f64)> {
+        self.closed_moments::<true>()
+    }
+
+    fn closed_moments<const AREA: bool>(&self) -> Option<(MassProperties, f64)> {
+        // Keep the existing indexed-edge validation; this is not an adjacency/repair change.
         let mut edges: std::collections::HashMap<(u32, u32), u32> = std::collections::HashMap::new();
         for t in &self.triangles {
             for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
@@ -345,49 +421,38 @@ impl Mesh {
         if edges.is_empty() || edges.iter().any(|(&(a, b), n)| *n != 1 || edges.get(&(b, a)) != Some(&1)) {
             return None;
         }
-        // Only a closed mesh may be recentered without changing its signed
-        // volume. Keep moments local until the inertia tensor is assembled;
-        // subtracting world-space second moments erases small distant bodies.
+        // Release the validation table before numerical integration.
+        drop(edges);
         let origin = self.tri(self.triangles.first()?)?[0];
-        let xyz = |v: Vec3| [v.x, v.y, v.z];
-        let (mut v6, mut first, mut second) = (0.0, Vec3::ZERO, [[0.0f64; 3]; 3]);
-        for t in &self.triangles {
-            let [a, b, c] = self.tri(t)?.map(|p| p - origin);
-            let det = a.dot(b.cross(c));
-            v6 += det;
-            first += (a + b + c) * det;
-            // ∫ x xᵀ over the tetrahedron (0, a, b, c) = det/120 · (Σ p pᵀ + s sᵀ), s = a + b + c.
-            let (p, s) = ([xyz(a), xyz(b), xyz(c)], xyz(a + b + c));
-            for (i, row) in second.iter_mut().enumerate() {
-                for (j, cell) in row.iter_mut().enumerate() {
-                    *cell += det / 120.0 * (p.iter().map(|q| q[i] * q[j]).sum::<f64>() + s[i] * s[j]);
-                }
+        let mut total = Compensated::<11>::new();
+        for triangles in self.triangles.chunks(MOMENT_BLOCK) {
+            let mut block = [0.0; 11];
+            for t in triangles {
+                let [a, b, c] = self.tri(t)?;
+                let normal = (b - a).cross(c - a);
+                add_moment_block(&mut block, tetra_moments::<AREA>([a - origin, b - origin, c - origin], normal));
             }
+            total.add(block);
         }
+        let [v6, fx, fy, fz, xx, yy, zz, xy, xz, yz, area] = total.finish();
+        // Retain the existing absolute minimum-volume policy for compatibility.
         if !(v6.abs() / 6.0 > 1e-12) {
             return None;
         }
-        // Inward-facing: every sum changes sign together.
         let sign = v6.signum();
         let volume = v6.abs() / 6.0;
-        let centroid = first / (4.0 * v6);
-        let c = xyz(centroid);
-        let mut about = [[0.0f64; 3]; 3];
-        for i in 0..3 {
-            for j in 0..3 {
-                about[i][j] = sign * second[i][j] - volume * c[i] * c[j];
-            }
-        }
-        let trace = about[0][0] + about[1][1] + about[2][2];
-        let mut inertia = [[0.0f64; 3]; 3];
-        for i in 0..3 {
-            for j in 0..3 {
-                inertia[i][j] = if i == j { trace } else { 0.0 } - about[i][j];
-            }
-        }
-        let centroid = origin + centroid;
-        let finite = volume.is_finite() && centroid.is_finite() && inertia.iter().flatten().all(|x| x.is_finite());
-        finite.then_some(MassProperties { volume, centroid, inertia })
+        let c = Vec3::new(fx, fy, fz) / v6 / 4.0;
+        let xx = sign * xx - volume * c.x * c.x;
+        let yy = sign * yy - volume * c.y * c.y;
+        let zz = sign * zz - volume * c.z * c.z;
+        let xy = volume * c.x * c.y - sign * xy;
+        let xz = volume * c.x * c.z - sign * xz;
+        let yz = volume * c.y * c.z - sign * yz;
+        // Sum the other two diagonal moments directly (trace - diagonal loses small terms).
+        let inertia = [[yy + zz, xy, xz], [xy, xx + zz, yz], [xz, yz, xx + yy]];
+        let centroid = origin + c;
+        let finite = volume.is_finite() && centroid.is_finite() && inertia.iter().flatten().all(|x| x.is_finite()) && area.is_finite();
+        finite.then_some((MassProperties { volume, centroid, inertia }, area))
     }
 }
 
@@ -597,18 +662,70 @@ impl Mesh {
     }
 
     /// Signed volume (divergence theorem), surface area and volume centroid.
+    /// Open meshes retain their world-origin tetrahedral interpretation; invalid indices are skipped.
     pub fn measure(&self) -> MeshMeasure {
-        let (mut v6, mut area, mut c) = (0.0, 0.0, Vec3::ZERO);
-        for t in &self.triangles {
-            let Some([a, b, cc]) = self.tri(t) else { continue };
-            let d = a.dot(b.cross(cc));
-            v6 += d;
-            c += (a + b + cc) * d;
-            area += (b - a).cross(cc - a).len() * 0.5;
+        // For far-translated compact meshes, world-origin determinants cancel large terms.
+        // Use a local reference plus an exact algebraic boundary correction, not a closure
+        // assumption (measure is also called for open meshes). The cheap common path needs
+        // neither a vertex scan nor an edge table.
+        if let Some([a, b, c]) = self.triangles.iter().find_map(|t| self.tri(t)) {
+            let extent = max_component(b - a).max(max_component(c - a));
+            let offset = max_component(a);
+            if a.is_finite() && b.is_finite() && c.is_finite() && offset > 1024.0 * extent {
+                return self.measure_translated(a, offset);
+            }
         }
-        let volume = v6 / 6.0;
-        let centroid = if v6.abs() > 1e-12 { c / (4.0 * v6) } else { self.bounds().center() };
-        MeshMeasure { volume, area, centroid }
+        let mut total = Compensated::<5>::new();
+        for triangles in self.triangles.chunks(MOMENT_BLOCK) {
+            let mut block = [0.0; 5];
+            for t in triangles {
+                let Some([a, b, c]) = self.tri(t) else { continue };
+                let normal = (b - a).cross(c - a);
+                let d = a.dot(normal);
+                let s = (a + b + c) * d;
+                add_moment_block(&mut block, [d, s.x, s.y, s.z, normal.len() * 0.5]);
+            }
+            total.add(block);
+        }
+        let [v6, x, y, z, area] = total.finish();
+        let centroid = if v6.abs() > 1e-12 { Vec3::new(x, y, z) / v6 / 4.0 } else { self.bounds().center() };
+        MeshMeasure { volume: v6 / 6.0, area, centroid }
+    }
+
+    fn measure_translated(&self, origin: Vec3, offset: f64) -> MeshMeasure {
+        let direction = origin / offset;
+        let mut total = Compensated::<5>::new();
+        let mut boundary = Compensated::<4>::new();
+        for t in &self.triangles {
+            let Some([a, b, c]) = self.tri(t) else { continue };
+            let normal = (b - a).cross(c - a);
+            let (a, b, c) = (a - origin, b - origin, c - origin);
+            let d = a.dot(normal);
+            let s = (a + b + c) * d;
+            total.add([d, s.x, s.y, s.z, normal.len() * 0.5]);
+            // For a local triangle, n = a×b + b×c + c×a and
+            // (a+b+c)(origin·n) - origin*d = sum_edges((p+q)(origin·(p×q))).
+            // On closed oriented meshes opposite edges contribute exact opposites; on
+            // open meshes keep these boundary terms to preserve the original definition.
+            // Normalize the projection direction so large translations are applied only
+            // after cancellation, not to each edge contribution.
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                let flux = direction.dot(p.cross(q));
+                let e = (p + q) * flux;
+                boundary.add([flux, e.x, e.y, e.z]);
+            }
+        }
+        let [local_v6, x, y, z, area] = total.finish();
+        let [flux, ex, ey, ez] = boundary.finish();
+        let correction = offset * flux;
+        let v6 = local_v6 + correction;
+        let centroid = if v6.abs() > 1e-12 {
+            let first = Vec3::new(x, y, z) + Vec3::new(ex, ey, ez) * offset - origin * correction;
+            origin + first / v6 / 4.0
+        } else {
+            self.bounds().center()
+        };
+        MeshMeasure { volume: v6 / 6.0, area, centroid }
     }
 
     /// Append another mesh (face ids offset by `face_offset`).
