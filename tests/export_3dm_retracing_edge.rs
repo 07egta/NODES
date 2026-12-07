@@ -1,6 +1,6 @@
 use nodes::export_3dm::encode_scene;
 use nodes::import::parse_3dm_breps;
-use nodes::kernel_bridge::{step_import, BrepValue};
+use nodes::kernel_bridge::{BrepValue, step_import};
 use std::sync::Arc;
 
 const RETRACING: &str = include_str!("fixtures/step/retracing-planar-edge.step");
