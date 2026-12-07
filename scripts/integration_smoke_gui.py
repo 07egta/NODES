@@ -13,7 +13,7 @@ import subprocess
 import time
 
 
-def capture(executable: Path, project: Path, output: Path) -> None:
+def capture(executable: Path, project: Path, output: Path, software: bool) -> None:
     executable = executable.resolve(strict=True)
     project = project.resolve(strict=True)
     output = output.resolve()
@@ -25,10 +25,13 @@ def capture(executable: Path, project: Path, output: Path) -> None:
     env = dict(os.environ, XDG_DATA_HOME=str(profile),
                XDG_CONFIG_HOME=str(profile), XDG_CACHE_HOME=str(profile),
                LOCALAPPDATA=str(profile))
+    command = [str(executable), "--compact-window", str(project),
+               "--screenshot", str(screenshot)]
+    if software:
+        command.append("--software-rendering")
     with log.open("xb") as stream:
         process = subprocess.Popen(
-            [str(executable), "--software-rendering", "--compact-window",
-             str(project), "--screenshot", str(screenshot)],
+            command,
             cwd=output, env=env, stdin=subprocess.DEVNULL,
             stdout=stream, stderr=subprocess.STDOUT,
         )
@@ -68,8 +71,14 @@ def main() -> None:
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--project", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--startup-summary", type=Path, required=True)
     args = parser.parse_args()
-    capture(args.app, args.project, args.output_dir)
+    modes = [line for line in args.startup_summary.read_text(encoding="utf-8").splitlines()
+             if line.startswith("recommended mode: ")]
+    if modes not in (["recommended mode: preferred"], ["recommended mode: software"]):
+        raise RuntimeError("Startup probe has no unique successful graphics mode")
+    software = modes == ["recommended mode: software"]
+    capture(args.app, args.project, args.output_dir, software)
 
 
 if __name__ == "__main__":
