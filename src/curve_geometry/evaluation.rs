@@ -2,7 +2,7 @@
 //! is retained; the optimization removes repeated span searches and derivative
 //! control construction, not numerical checks or rational projection.
 use super::{
-    H, MAX_DEGREE, NurbsCurve, Point3, R, check_t, checked, deboor_in_span, scale, span, stopped,
+    H, MAX_DEGREE, NurbsCurve, Point3, R, check_t, checked, deboor_in_span, mix, scale, span, stopped,
     sub, xyz,
 };
 
@@ -73,19 +73,33 @@ impl DerivativeSpan {
         let k = &curve.knots;
         let s = self.span;
         let first_index = s - p;
-        let h = curve.homogeneous_in_span(t, s);
-        // Removing r knots from each end and r controls leaves the same
-        // active span at index s-r, including the inward final endpoint.
-        let dh = deboor_in_span(p - 1, s - 1, &k[1..k.len() - 1], t, |j| {
-            self.first[j - first_index]
-        });
-        let ddh = if p >= 2 {
-            deboor_in_span(p - 2, s - 2, &k[2..k.len() - 2], t, |j| {
-                self.second[j - first_index]
-            })
-        } else {
-            [0.; 4]
-        };
+        let mut h = [[0.; 4]; MAX_DEGREE + 1];
+        h[..=p].copy_from_slice(&curve.h[first_index..=s]);
+        let mut dh = self.first;
+        let mut ddh = self.second;
+
+        // For a derivative of order m, the reduced degree is p-m and the
+        // knot slice begins at m. Its (level, j) interpolation coefficient
+        // is exactly the original coefficient at (level+m, j+m).
+        // Apply it to all active nets without repeating knot subtraction or
+        // division. Every individual net retains the original update order.
+        for level in 1..=p {
+            for j in (level..=p).rev() {
+                let i = first_index + j;
+                let den = k[i + p - level + 1] - k[i];
+                let alpha = if den == 0. { 0. } else { (t - k[i]) / den };
+                h[j] = mix(h[j - 1], h[j], alpha);
+                if level >= 2 {
+                    dh[j - 1] = mix(dh[j - 2], dh[j - 1], alpha);
+                }
+                if level >= 3 {
+                    ddh[j - 2] = mix(ddh[j - 3], ddh[j - 2], alpha);
+                }
+            }
+        }
+        let h = h[p];
+        let dh = dh[p - 1];
+        let ddh = if p >= 2 { ddh[p - 2] } else { [0.; 4] };
         let c = checked(xyz(h).map(|x| x / h[3]))?;
         let d = checked(sub(xyz(dh), scale(c, dh[3])).map(|x| x / h[3]))?;
         let dd =
