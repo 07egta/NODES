@@ -52,6 +52,7 @@ pub struct GraphCanvas {
     dragging: Option<NodeId>,
     /// A wire was pulled out of an output port and the mouse button is still held.
     wire_drag: bool,
+    rewire: Option<InputWireMove>,
     box_start: Option<Pos2>,
     box_base: BTreeSet<NodeId>,
     /// Note being edited in place, and whether its text box still needs focus.
@@ -431,6 +432,44 @@ fn disconnect_output(graph: &mut Graph, source: NodeId) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct InputWireMove {
+    from: NodeId,
+    old_to: NodeId,
+    old_key: &'static str,
+}
+
+impl InputWireMove {
+    fn is_origin(self, to: NodeId, key: &str) -> bool {
+        self.old_to == to && self.old_key == key
+    }
+
+    /// Never detach the old edge until the existing graph API has validated
+    /// the new one. An occupied destination is not silently overwritten.
+    fn commit(self, graph: &mut Graph, to: NodeId, key: &str) -> Result<(), String> {
+        if graph
+            .node(self.old_to)
+            .and_then(|node| node.inputs.get(self.old_key))
+            .copied()
+            != Some(self.from)
+        {
+            return Err("元の配線が変更されました。".into());
+        }
+        if self.is_origin(to, key) {
+            return Ok(());
+        }
+        if graph
+            .node(to)
+            .is_some_and(|node| node.inputs.contains_key(key))
+        {
+            return Err("接続済みの入力へは移動できません。".into());
+        }
+        graph.connect(self.from, to, key)?;
+        graph.disconnect(self.old_to, self.old_key);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WireStatus {
     Compatible,
     TypeMismatch,
@@ -636,6 +675,7 @@ impl GraphCanvas {
         self.connecting = None;
         self.dragging = None;
         self.wire_drag = false;
+        self.rewire = None;
         self.box_start = None;
         self.box_base.clear();
         self.editing_note = None;
@@ -644,6 +684,29 @@ impl GraphCanvas {
         self.probe_source = None;
         self.wire_menu = None;
         self.wire_menu_epoch = self.wire_menu_epoch.wrapping_add(1);
+    }
+
+    fn begin_input_rewire(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        node: &Node,
+        key: &'static str,
+    ) {
+        if self.connecting.is_none()
+            && !self.wire_drag
+            && response.drag_started_by(egui::PointerButton::Primary)
+            && ui.input(|i| i.raw.focused && i.modifiers.ctrl && !i.modifiers.shift)
+            && let Some(&from) = node.inputs.get(key)
+        {
+            self.rewire = Some(InputWireMove {
+                from,
+                old_to: node.id,
+                old_key: key,
+            });
+            self.connecting = Some(from);
+            self.wire_drag = true;
+        }
     }
 
     pub fn center_for_add(&self, p: &Project) -> [f32; 2] {
@@ -1046,10 +1109,13 @@ impl GraphCanvas {
         }
         let pointer = ui.input(|i| i.pointer.hover_pos());
         // Cancel before processing any release in the same frame.
-        let cancel_wire = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let cancel_wire = ui.input(|i| {
+            i.key_pressed(egui::Key::Escape) || (self.rewire.is_some() && !i.raw.focused)
+        });
         if cancel_wire {
             self.connecting = None;
             self.wire_drag = false;
+            self.rewire = None;
             self.box_start = None;
             self.box_base.clear();
         }
@@ -1657,6 +1723,9 @@ impl GraphCanvas {
                 if !over_map && !self.wire_drag && pr.clicked() && active_source.is_some() {
                     to_connect = self.connecting.take().map(|from| (from, n.id, "value"));
                 }
+                if !over_map && !pan_active && !cancel_wire {
+                    self.begin_input_rewire(ui, &pr, n, "value");
+                }
                 if pr.secondary_clicked() && linked && !over_map {
                     to_disconnect = Some((n.id, "value"));
                 }
@@ -1992,6 +2061,9 @@ impl GraphCanvas {
                         self.connecting = None;
                         out.error = Some(status.message().into());
                     }
+                }
+                if !over_map && !pan_active && !cancel_wire {
+                    self.begin_input_rewire(ui, &pr, n, spec.key);
                 }
                 if !over_map {
                     // Right-click menu, like Grasshopper's parameter menu.
@@ -2344,14 +2416,23 @@ impl GraphCanvas {
             {
                 if let Some(target) = wire_target {
                     if target.status == WireStatus::Compatible {
-                        to_connect = Some((from, target.node, target.key));
+                        if let Some(rewire) = self.rewire {
+                            if from == rewire.from
+                                && let Err(e) = rewire.commit(&mut p.graph, target.node, target.key)
+                            {
+                                out.error = Some(e);
+                            }
+                        } else {
+                            to_connect = Some((from, target.node, target.key));
+                        }
                     } else {
                         out.error = Some(target.status.message().into());
                     }
-                } else if !card_under && rect.contains(at) {
+                } else if self.rewire.is_none() && !card_under && rect.contains(at) {
                     out.drop_wire = Some((from, to_world(at, rect, p.pan, p.zoom)));
                 }
             }
+            self.rewire = None;
         }
         if let Some((from, to, key)) = to_connect
             && let Err(e) = p.graph.connect(from, to, key)
@@ -2381,8 +2462,14 @@ impl GraphCanvas {
             let n = &p.graph.nodes[index];
             let target = wire_target.filter(|_| active_source.is_some_and(|(from, _)| from == id));
             let end = target.map_or(pointer, |target| target.position);
+            let occupied = target.is_some_and(|target| {
+                target.linked
+                    && self
+                        .rewire
+                        .is_some_and(|rewire| !rewire.is_origin(target.node, target.key))
+            });
             let color = target.map_or_else(theme::teal, |target| {
-                if target.status == WireStatus::Compatible {
+                if target.status == WireStatus::Compatible && !occupied {
                     theme::teal()
                 } else {
                     theme::error()
@@ -2396,8 +2483,20 @@ impl GraphCanvas {
             );
             if let Some(target) = target {
                 painter.circle_stroke(end, 10., Stroke::new(2_f32, color));
-                let hint = if target.status == WireStatus::Compatible && target.linked {
-                    "接続を置き換えます"
+                let hint = if occupied {
+                    "接続済みの入力へは移動できません"
+                } else if target.status == WireStatus::Compatible {
+                    if let Some(rewire) = self.rewire {
+                        if rewire.is_origin(target.node, target.key) {
+                            "元の配線を保持します"
+                        } else {
+                            "配線を移動します"
+                        }
+                    } else if target.linked {
+                        "接続を置き換えます"
+                    } else {
+                        target.status.message()
+                    }
                 } else {
                     target.status.message()
                 };
@@ -2478,7 +2577,9 @@ impl GraphCanvas {
                 );
             }
         }
-        let hint = if self.connecting.is_some() {
+        let hint = if self.rewire.is_some() {
+            "未接続の入力へドラッグして配線を移動 · Esc または空白で中止"
+        } else if self.connecting.is_some() {
             "入力へドラッグして接続  ·  Esc で中止  ·  空いた所で離すと検索して追加"
         } else {
             "ドラッグで移動  ·  ホイールで拡大  ·  中ボタンでパン  ·  線: 細=1個  二重=リスト  点線=ツリー  ·  ? でノード検索"
@@ -5281,10 +5382,19 @@ mod premium_tests {
         }
 
         fn frame(&mut self, events: Vec<egui::Event>) -> CanvasOutcome {
+            self.frame_with_modifiers(events, egui::Modifiers::NONE)
+        }
+
+        fn frame_with_modifiers(
+            &mut self,
+            events: Vec<egui::Event>,
+            modifiers: egui::Modifiers,
+        ) -> CanvasOutcome {
             let mut out = CanvasOutcome::default();
             let _ = self.ctx.run(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.))),
+                    modifiers,
                     events,
                     ..Default::default()
                 },
@@ -5295,6 +5405,80 @@ mod premium_tests {
                 },
             );
             out
+        }
+    }
+
+    #[test]
+    fn input_rewire_is_atomic_on_occupied_cycle_invalid_and_stale_origin() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Add, [0., 0.]).unwrap();
+        let original = graph.add(NodeKind::Add, [300., 0.]).unwrap();
+        let target = graph.add(NodeKind::Add, [600., 0.]).unwrap();
+        let other = graph.add(NodeKind::Number, [0., 200.]).unwrap();
+        graph.connect(source, original, "a").unwrap();
+        graph.connect(other, target, "a").unwrap();
+        let rewire = InputWireMove {
+            from: source,
+            old_to: original,
+            old_key: "a",
+        };
+        let before = graph.clone();
+        for (to, key) in [(target, "a"), (source, "a"), (target, "invalid")] {
+            assert!(rewire.commit(&mut graph, to, key).is_err());
+            assert_eq!(graph, before);
+        }
+        rewire.commit(&mut graph, original, "a").unwrap();
+        assert_eq!(graph, before);
+        rewire.commit(&mut graph, target, "b").unwrap();
+        assert!(!graph.node(original).unwrap().inputs.contains_key("a"));
+        assert_eq!(graph.node(target).unwrap().inputs.get("b"), Some(&source));
+        assert_eq!(graph.node(target).unwrap().inputs.get("a"), Some(&other));
+        let moved = graph.clone();
+        assert!(rewire.commit(&mut graph, original, "b").is_err());
+        assert_eq!(graph, moved);
+    }
+
+    #[test]
+    fn ctrl_input_drag_moves_only_on_valid_release() {
+        for valid in [true, false] {
+            let mut graph = Graph::default();
+            let source = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+            let a = graph.add(NodeKind::Add, [560., 40.]).unwrap();
+            let b = graph.add(NodeKind::Add, [560., 280.]).unwrap();
+            graph.connect(source, a, "a").unwrap();
+            let mut test = WireDragTest::with_graph(graph, source, [a, b]);
+            let start = test.input(0);
+            let ctrl = egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            };
+            test.frame_with_modifiers(vec![egui::Event::PointerMoved(start)], ctrl);
+            test.frame_with_modifiers(
+                vec![egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: ctrl,
+                }],
+                ctrl,
+            );
+            test.frame_with_modifiers(
+                vec![egui::Event::PointerMoved(start - egui::vec2(60., 0.))],
+                ctrl,
+            );
+            assert!(test.canvas.rewire.is_some());
+            assert_eq!(test.source_of(0), Some(source));
+            let at = if valid {
+                test.input(1)
+            } else {
+                egui::pos2(430., 250.)
+            };
+            let result = test.release(at, egui::Event::PointerMoved(test.input(0)));
+            assert!(test.canvas.rewire.is_none());
+            assert!(result.drop_wire.is_none() && result.error.is_none());
+            assert_eq!(test.source_of(0), if valid { None } else { Some(source) });
+            assert_eq!(test.source_of(1), if valid { Some(source) } else { None });
         }
     }
 
