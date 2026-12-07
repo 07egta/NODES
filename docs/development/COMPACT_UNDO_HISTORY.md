@@ -42,3 +42,7 @@ NODES_HISTORY_BASELINE=1 cargo test --lib --locked history_long_session_benchmar
 Windows PowerShellでは旧方式の実行前に `$env:NODES_HISTORY_BASELINE = "1"`、新方式の実行前に `Remove-Item Env:NODES_HISTORY_BASELINE -ErrorAction SilentlyContinue` を使用する。出力はチェックポイントとUndo/Redoの経過時間、保持ノード数、Nodeのインライン領域のバイト数 (ヒープを含まない)、Linuxでは /proc/self/status の VmRSS と VmHWM。Windowsのプロセス実メモリは別途計測する。
 
 作成環境にはRustツールチェーンと直接cloneのネットワークがないため、ビルド・fmt・Clippy・実テスト・ベンチマークは未実行。CIおよびWindows実操作で確認するまで性能向上を実測結果として扱わない。
+
+## Session timeline integration
+
+Merged latest main `db4e2d07ffa13e790e50d19e52a29ba082d2fdcd` using the unchanged original History block and exact gesture-tracker context; applied formatting corrections from the failed Check run. `checkpoint_owned_recorded` now returns actual slot insertion even at eviction, so #1149 can synchronize metadata without duplicating snapshots. Integration still requires resolving the shared persistence/app hunks and verifying the combined SHA. The new insertion/duplicate/eviction regression does not claim heap or latency measurements.

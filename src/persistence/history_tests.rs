@@ -112,7 +112,11 @@ fn random_edit(project: &mut Project, seed: &mut u64) {
         }
         6 => {
             // One logical edit with changes to multiple nodes and metadata.
-            for node in graph.nodes.iter_mut().filter(|n| n.kind == NodeKind::Number) {
+            for node in graph
+                .nodes
+                .iter_mut()
+                .filter(|n| n.kind == NodeKind::Number)
+            {
                 node.params.insert("value".into(), (choice % 100) as f64);
             }
             project.name = format!("edit {}", choice % 100);
@@ -256,7 +260,11 @@ fn transactions_preserve_redo_on_noop_or_error_and_group_success() {
         let source = p.graph.nodes[0].id;
         let add = p.graph.add(NodeKind::Add, [1., 2.])?;
         p.graph.connect(source, add, "a")?;
-        p.graph.node_mut(source).unwrap().params.insert("value".into(), 3.);
+        p.graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), 3.);
         Ok(())
     });
     assert_eq!(result, Ok(true));
@@ -444,9 +452,7 @@ fn history_long_session_benchmark() {
             assert!(history.redo(&mut project));
         }
     }
-    println!(
-        "baseline={baseline} edits={EDITS} nodes={NODES} checkpoint_time={checkpoint_time:?}"
-    );
+    println!("baseline={baseline} edits={EDITS} nodes={NODES} checkpoint_time={checkpoint_time:?}");
     println!(
         "undo_redo_time={:?} retained_node_payloads={payloads} inline_node_bytes={}",
         start.elapsed(),
@@ -460,4 +466,22 @@ fn history_long_session_benchmark() {
             println!("{line}");
         }
     }
+}
+
+#[test]
+fn insertion_result_distinguishes_duplicates_and_eviction() {
+    let mut history = History::default();
+    let mut project = Project::new("initial", Graph::default());
+    assert!(history.checkpoint_owned_recorded(project.clone()));
+    assert!(!history.checkpoint_owned_recorded(project.clone()));
+    for i in 0..HISTORY_LIMIT {
+        project.name = format!("step {i}");
+        assert!(history.checkpoint_owned_recorded(project.clone()));
+    }
+    assert!(!history.checkpoint_owned_recorded(project.clone()));
+    let mut count = 0;
+    while history.undo(&mut project) {
+        count += 1;
+    }
+    assert_eq!(count, HISTORY_LIMIT);
 }

@@ -24,19 +24,25 @@ impl History {
     }
 
     pub fn checkpoint_owned(&mut self, project: Project) {
-        self.store_checkpoint(Cow::Owned(project));
+        self.checkpoint_owned_recorded(project);
     }
 
-    fn store_checkpoint(&mut self, project: Cow<'_, Project>) {
-        if self
+    /// Report insertion even at the count limit, for session timeline metadata.
+    pub fn checkpoint_owned_recorded(&mut self, project: Project) -> bool {
+        self.store_checkpoint(Cow::Owned(project))
+    }
+
+    fn store_checkpoint(&mut self, project: Cow<'_, Project>) -> bool {
+        let inserted = self
             .undo
             .tip
             .as_ref()
-            .is_none_or(|previous| !same_project(previous, &project))
-        {
+            .is_none_or(|previous| !same_project(previous, &project));
+        if inserted {
             self.undo.push(project.into_owned());
         }
         self.redo.clear();
+        inserted
     }
 
     /// Commit a completed edit (possibly a whole gesture or batch) as one
@@ -240,9 +246,7 @@ impl<T> KeyedPatch<T> {
         id: impl Fn(&T) -> u64,
         equal: impl Fn(&T, &T) -> bool,
     ) -> Self {
-        if older.len() == newer.len()
-            && older.iter().zip(newer).all(|(a, b)| id(a) == id(b))
-        {
+        if older.len() == newer.len() && older.iter().zip(newer).all(|(a, b)| id(a) == id(b)) {
             let changes = older
                 .into_iter()
                 .zip(newer)
