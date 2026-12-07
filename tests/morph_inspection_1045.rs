@@ -54,7 +54,10 @@ fn unknown_fixture_is_inert_and_preserves_every_original_byte() {
     assert!(inspection.document().is_err());
     assert_eq!(inspection.source_bytes(), UNKNOWN);
     let expected = [
-        (DiagnosticKind::UnknownNodeKind, "/project/graph/nodes/2/kind"),
+        (
+            DiagnosticKind::UnknownNodeKind,
+            "/project/graph/nodes/2/kind",
+        ),
         (DiagnosticKind::OrderedFanInUnsupported, "/wires/1"),
         (DiagnosticKind::UnknownOutputPort, "/wires/2/from/port"),
         (DiagnosticKind::UnknownInputPort, "/wires/3/input"),
@@ -107,13 +110,11 @@ fn future_version_duplicate_fields_and_corruption_never_become_editable() {
         inspection.diagnostics()[0].kind,
         DiagnosticKind::UnsupportedFormat
     );
-    let duplicated = String::from_utf8(OLD.to_vec())
-        .unwrap()
-        .replacen(
-            "\"schema_version\": 1",
-            "\"schema_version\": 1, \"schema_version\": 1",
-            1,
-        );
+    let duplicated = String::from_utf8(OLD.to_vec()).unwrap().replacen(
+        "\"schema_version\": 1",
+        "\"schema_version\": 1, \"schema_version\": 1",
+        1,
+    );
     let inspection = MorphInspection::from_bytes(duplicated.as_bytes()).unwrap();
     assert!(inspection.document().is_err());
     assert_eq!(inspection.source_bytes(), duplicated.as_bytes());
