@@ -179,3 +179,40 @@ Python の独立 Schema 検証スクリプトは jsonschema（Draft202012Validat
 残件: 全ノード単位の正式メタデータ、全ての本来の多出力と native #1042、
 #1063 共通 CAD レジストリ・独立オブジェクト操作、#1049/#1068 統合試験。
 #1033 を完了扱いにしない。
+
+## 複数出力カタログの追加契約（#1033）
+
+現行の `multi_port::declared_outputs` が宣言する全種類を対象とする。
+通常 v1 の Result（ID 0）を維持し、Point 型の結果を持つ全ノードでは
+X/Y/Z（ID 1/2/3）、SetDispatch では A/B（ID 1/2）を列挙する。
+`index` は現行宣言順のゼロ始まり位置であり、ID とは別の属性。
+各出力の `description`、`role`、`experimental_delivery` と、
+ノードの `output_count`、`dynamic_outputs=false`、
+`output_declaration=fixed_by_node_kind` を追加する。出力数は種類で固定。
+secondary は試験形式で接続または要求された場合に既存アダプターで評価される。
+A/B は legacy side の入力とは独立するが、baked Dispatch の単一結果から
+復元できない（experimental_requires_unbaked_source=true）。
+通常 v1 の出力許可は従来の policy を保持する。
+Point の mm は維持し、ベクトルの成分や他の未確認単位を mm と推測しない。
+
+公開 GH1 資料との出力シグネチャ差は `grasshopper_outputs` に記録する。
+- [Construct Point](https://grasshopperdocs.com/components/grasshoppervector/constructPoint.html)
+  は Point のみ。NODES の XYZ は
+  [Deconstruct](https://grasshopperdocs.com/components/grasshoppervector/deconstruct.html)
+  に相当する追加投影であり、同一コンポーネントではない。
+- [Vector XYZ](https://grasshopperdocs.com/components/grasshoppervector/vectorXYZ.html)
+  は Vector/Length。NODES は Point 型の tuple と XYZ を持つが Length ポートはない。
+  [Deconstruct Vector](https://grasshopperdocs.com/components/grasshoppervector/deconstructVector.html)
+  の XYZ と構造上関連するに留まる。
+- [Dispatch](https://grasshopperdocs.com/components/grasshoppersets/dispatch.html)
+  は List A/B。NODES は追加の legacy Result と tagged 専用 A/B を持つ。
+- その他の Point 型結果のノードは投影の存在と GH 同等性を区別する。
+  unreviewed_projection は個別 GH 対応未確認。not_reviewed も未確認を意味する。
+  GH1 実機、GH2、Data Tree 完全互換を主張しない。
+
+#1042/#1043/#1046/#1047 の未統合ポート（例えば grouped Sort List、
+曲線・曲面評価、動的 Cluster）は宣言に追加しない。統合後に同じ
+実レジストリを使って公開する。追加テストは全登録 kind の宣言順・ID・型・
+ラベル、単位状態、固定出力数、実 CLI JSON と既存 PortEvaluator の
+Point/ConstructVector/Dispatch の独立数値 fixture を照合する。
+既存 Check の全ターゲット Rust テストで実行される。

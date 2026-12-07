@@ -69,7 +69,27 @@ def main():
         assert operations["add"] == node["native_v1_addable"]
         assert all(operations[key] == permitted for key in ("move", "remove", "group", "ungroup"))
         assert len({p["id"] for p in node["inputs"]}) == len(node["inputs"])
-        assert len({p["id"] for p in node["outputs"]}) == len(node["outputs"])
+        outputs = node["outputs"]
+        assert len({p["id"] for p in outputs}) == len(outputs)
+        assert node["output_count"] == len(outputs)
+        assert node["dynamic_outputs"] is False
+        assert node["output_declaration"] == "fixed_by_node_kind"
+        assert outputs[0]["id"] == 0 and outputs[0]["role"] == "legacy_primary"
+        assert [p["index"] for p in outputs] == list(range(len(outputs)))
+        assert all(p["description"] for p in outputs)
+        assert all((p["unit_status"] == "reviewed") == (p["unit"] is not None) for p in outputs)
+        assert all(not p["native_v1"] and p["experimental_delivery"] == "on_demand"
+                   for p in outputs[1:])
+        assert node["grasshopper_outputs"]["runtime_verified"] is False
+        if outputs[0]["type"] == "Point":
+            assert [(p["id"], p["label"], p["type"]) for p in outputs[1:]] == [
+                (1, "X", "Number"), (2, "Y", "Number"), (3, "Z", "Number")]
+        elif node["kind"] == "set_dispatch":
+            assert [(p["id"], p["label"], p["type"]) for p in outputs[1:]] == [
+                (1, "A", "Any"), (2, "B", "Any")]
+            assert all(p["experimental_requires_unbaked_source"] for p in outputs[1:])
+        else:
+            assert len(outputs) == 1
         for port in node["inputs"]:
             ops = port["native_v1_operations"]
             assert ops["connect"] == ops["disconnect"] == permitted
@@ -88,6 +108,10 @@ def main():
     assert add_settings["__wire:a"]["scope"] == "presentation"
     point_x = next(p for p in nodes["point"]["outputs"] if p["label"] == "X")
     assert point_x["native_v1"] is False
+    assert point_x["unit"] == "mm"
+    assert nodes["construct_vector"]["outputs"][1]["unit"] is None
+    assert [p["id"] for p in nodes["construct_vector"]["grasshopper_outputs"]["outputs"]] == ["V", "L"]
+    assert [p["id"] for p in nodes["set_dispatch"]["grasshopper_outputs"]["outputs"]] == ["A", "B"]
 
     with tempfile.TemporaryDirectory(prefix="nodes-capability-") as temp:
         root = pathlib.Path(temp)

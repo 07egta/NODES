@@ -108,6 +108,77 @@ fn settings(kind: NodeKind) -> Vec<Json> {
     result
 }
 
+// Describe the existing tagged graph adapters, not the staged native graph API.
+fn output_description(kind: NodeKind, id: PortId) -> &'static str {
+    if id == PRIMARY_PORT {
+        return if kind == NodeKind::SetDispatch {
+            "Legacy partition selected by the side input; not both lists."
+        } else {
+            "Original node result, with the existing declared type."
+        };
+    }
+    if kind == NodeKind::SetDispatch {
+        return match id {
+            multi_port::DISPATCH_A_PORT => "Items selected by the true pattern.",
+            multi_port::DISPATCH_B_PORT => "Items selected by the false pattern.",
+            _ => "Unreviewed secondary output.",
+        };
+    }
+    match id {
+        multi_port::X_PORT => "X component of each point or vector tuple.",
+        multi_port::Y_PORT => "Y component of each point or vector tuple.",
+        multi_port::Z_PORT => "Z component of each point or vector tuple.",
+        _ => "Unreviewed secondary output.",
+    }
+}
+
+fn grasshopper_outputs(kind: NodeKind, count: usize) -> Json {
+    // Public GH1 signatures are reference metadata only, not runtime verification.
+    let (reference, expected, difference) = match kind {
+        NodeKind::Point => (
+            "https://grasshopperdocs.com/components/grasshoppervector/constructPoint.html",
+            json!([{"name": "Point", "id": "Pt", "type": "Point"}]),
+            "NODES additionally exposes XYZ projections; GH1 separates point deconstruction.",
+        ),
+        NodeKind::ConstructVector => (
+            "https://grasshopperdocs.com/components/grasshoppervector/vectorXYZ.html",
+            json!([
+                {"name": "Vector", "id": "V", "type": "Vector"},
+                {"name": "Length", "id": "L", "type": "Number"}
+            ]),
+            "NODES uses Point tuples and XYZ projections; GH1 Length is not a declared port.",
+        ),
+        NodeKind::SetDispatch => (
+            "https://grasshopperdocs.com/components/grasshoppersets/dispatch.html",
+            json!([
+                {"name": "List A", "id": "A", "type": "Generic Data"},
+                {"name": "List B", "id": "B", "type": "Generic Data"}
+            ]),
+            "NODES keeps an extra side-selected primary; named A/B require the tagged graph.",
+        ),
+        _ => {
+            return json!({
+                "status": if count > 1 { "unreviewed_projection" } else { "not_reviewed" },
+                "reference": null,
+                "outputs": null,
+                "difference": if count > 1 {
+                    "XYZ tuple projections do not establish GH1 component output parity."
+                } else {
+                    "No component-level output comparison recorded."
+                },
+                "runtime_verified": false
+            });
+        }
+    };
+    json!({
+        "status": "signature_differs",
+        "reference": reference,
+        "outputs": expected,
+        "difference": difference,
+        "runtime_verified": false
+    })
+}
+
 /// Complete registry, including unavailable kinds. Discovery is not authorization.
 pub fn catalog() -> Json {
     // Discover connection compatibility from the same type predicate as Graph::connect.
@@ -163,7 +234,10 @@ pub fn catalog() -> Json {
                 .collect();
             let outputs: Vec<_> = multi_port::declared_outputs(kind)
                 .iter()
-                .map(|output| {
+                .enumerate()
+                .map(|(index, output)| {
+                    let primary = output.id == PRIMARY_PORT;
+                    let dispatch = kind == NodeKind::SetDispatch && !primary;
                     let unit = match kind {
                         NodeKind::Point
                         | NodeKind::Circle
@@ -176,12 +250,23 @@ pub fn catalog() -> Json {
                     json!({
                         "id": output.id,
                         "label": output.label,
+                        "index": index,
                         "type": output.kind,
+                        "description": output_description(kind, output.id),
                         "unit": unit,
                         "unit_status": if unit.is_some() { "reviewed" } else { "not_declared" },
-                        "native_v1": permitted && output.id == PRIMARY_PORT,
+                        "role": if primary {
+                            "legacy_primary"
+                        } else if dispatch {
+                            "dispatch_partition"
+                        } else {
+                            "coordinate_projection"
+                        },
+                        "native_v1": permitted && primary,
                         "experimental_declared": true,
-                        "experimental_requires_validation": true
+                        "experimental_requires_validation": true,
+                        "experimental_delivery": if primary { "primary" } else { "on_demand" },
+                        "experimental_requires_unbaked_source": dispatch
                     })
                 })
                 .collect();
@@ -215,6 +300,10 @@ pub fn catalog() -> Json {
                     "legacy_paths_unless_explicit"
                 },
                 "inputs": inputs,
+                "output_count": outputs.len(),
+                "dynamic_outputs": false,
+                "output_declaration": "fixed_by_node_kind",
+                "grasshopper_outputs": grasshopper_outputs(kind, outputs.len()),
                 "outputs": outputs,
                 "item_matching_configurable": crate::node_access::supports_item_matching(kind),
                 "tree_matching_configurable": crate::data_tree_nodes::supports_matching(kind),
@@ -626,10 +715,44 @@ mod tests {
                 node["inputs"].as_array().unwrap().len(),
                 kind.spec().inputs.len()
             );
-            assert_eq!(
-                node["outputs"].as_array().unwrap().len(),
-                multi_port::declared_outputs(*kind).len()
-            );
+            let declared = multi_port::declared_outputs(*kind);
+            let outputs = node["outputs"].as_array().unwrap();
+            assert_eq!(outputs.len(), declared.len());
+            assert_eq!(node["output_count"], json!(declared.len()));
+            assert_eq!(node["dynamic_outputs"], false);
+            let mut ids = BTreeSet::new();
+            for (index, (port, actual)) in outputs.iter().zip(&declared).enumerate() {
+                assert!(ids.insert(actual.id));
+                assert_eq!(port["id"], json!(actual.id));
+                assert_eq!(port["label"], actual.label);
+                assert_eq!(port["type"], json!(actual.kind));
+                assert_eq!(port["index"], json!(index));
+                assert!(!port["description"].as_str().unwrap().is_empty());
+                assert_eq!(
+                    port["native_v1"],
+                    super::super::permitted(*kind) && actual.id == PRIMARY_PORT
+                );
+                assert_eq!(
+                    port["unit_status"] == "reviewed",
+                    !port["unit"].is_null()
+                );
+            }
+            assert_eq!(outputs[0]["id"], json!(PRIMARY_PORT));
+            if kind.spec().output == crate::model::DataType::Point {
+                assert_eq!(outputs.len(), 4);
+                for (index, label) in ["X", "Y", "Z"].into_iter().enumerate() {
+                    let port = &outputs[index + 1];
+                    assert_eq!(port["label"], label);
+                    assert_eq!(port["type"], "Number");
+                    assert_eq!(port["role"], "coordinate_projection");
+                }
+            } else if *kind == NodeKind::SetDispatch {
+                assert_eq!(outputs.len(), 3);
+                assert_eq!(outputs[1]["label"], "A");
+                assert_eq!(outputs[2]["label"], "B");
+            } else {
+                assert_eq!(outputs.len(), 1);
+            }
         }
         let point = nodes.iter().find(|node| node["kind"] == "point").unwrap();
         assert_eq!(point["outputs"][1]["id"], json!(multi_port::X_PORT));
