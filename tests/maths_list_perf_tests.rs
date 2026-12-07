@@ -76,7 +76,7 @@ fn reference(
     if out.iter().any(|v| !v.is_finite()) {
         return Err("計算結果が大きすぎます。".into());
     }
-    Ok(numbers(&out))
+    Ok(out.into_iter().map(Value::Number).collect())
 }
 
 fn actual(
