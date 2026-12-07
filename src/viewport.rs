@@ -848,8 +848,11 @@ impl Viewport {
                 i.pointer.primary_down(),
             )
         });
+        // The cage is suspended while a section is active; its mere presence
+        // must not disable ordinary preview selection or camera navigation.
+        let cage_active = self.cage_interactive();
         let box_available =
-            focused && self.box_select_enabled && items.is_some() && self.cage_overlay.is_none();
+            focused && self.box_select_enabled && items.is_some() && !cage_active;
         // Click-and-drag waits for movement. Confirm the press against the
         // projection that was already drawn, not a rebuilt or missing cache
         // on the later frame when the drag threshold is crossed.
@@ -931,7 +934,7 @@ impl Viewport {
             drag.current = current;
         }
         let box_drag_active = self.box_drag.is_some();
-        let cage_drag = self.cage_overlay.is_some() && ctrl;
+        let cage_drag = cage_active && ctrl;
         // The drag's meaning comes from the navigation preset (see `ui_polish::drag_action`).
         let drag = ui_polish::drag_action(
             ui_polish::nav_preset(),
@@ -1064,14 +1067,23 @@ impl Viewport {
         } else {
             Color32::from_rgb(47, 68, 78)
         };
+        let projection_label = if self.orthographic {
+            "正投影  ·  mm"
+        } else {
+            "透視  ·  mm"
+        };
+        let status = self.section.map_or_else(
+            || projection_label.to_owned(),
+            |plane| {
+                let axis = ["X", "Y", "Z"][plane.axis];
+                let side = if plane.keep_lower { "≤" } else { "≥" };
+                format!("{projection_label}  ·  断面 {axis} {side} {} mm", plane.position)
+            },
+        );
         painter.text(
             rect.min + Vec2::new(14.0, 12.0),
             Align2::LEFT_TOP,
-            if self.orthographic {
-                "正投影  ·  mm"
-            } else {
-                "透視  ·  mm"
-            },
+            status,
             FontId::proportional(10.0),
             muted,
         );
@@ -1150,7 +1162,7 @@ impl Viewport {
                     && !response.dragged()
                     && !blocked
                     && !self.auto_rotate
-                    && self.cage_overlay.is_none()
+                    && !cage_active
             })
             .map(|p| ([p.x, p.y], projection_hash));
         match self
@@ -1256,7 +1268,27 @@ impl Viewport {
         };
     }
 
+    fn cage_interactive(&self) -> bool {
+        self.section.is_none() && self.cage_overlay.is_some()
+    }
+
+    fn cage_drag_in_progress(&self) -> bool {
+        self.cage_overlay
+            .as_ref()
+            .is_some_and(|overlay| !overlay.moving.is_empty())
+    }
+
     fn set_section(&mut self, section: Option<SectionPlane>) {
+        // Preserve the last valid display state on invalid numeric input.
+        // Do not suspend a cage gesture before it has received its release.
+        if section.is_some_and(|plane| {
+            plane.axis >= 3
+                || !plane.position.is_finite()
+                || plane.position.abs() > MAX_COORDINATE
+        }) || (section.is_some() && self.section.is_none() && self.cage_drag_in_progress())
+        {
+            return;
+        }
         if self.section != section {
             self.section = section;
             self.projected = None;
@@ -1272,12 +1304,22 @@ impl Viewport {
         let bounds = self.scene.bounds;
         let mut section = self.section;
         let mut enabled = section.is_some();
-        if ui.checkbox(&mut enabled, "断面表示（表示専用）").changed() {
+        let can_toggle = enabled || !self.cage_drag_in_progress();
+        if ui
+            .add_enabled(
+                can_toggle,
+                egui::Checkbox::new(&mut enabled, "断面表示（表示専用）"),
+            )
+            .changed()
+        {
             section = enabled.then(|| SectionPlane {
                 axis: 2,
                 position: bounds.map_or(0.0, |b| b.center()[2]),
                 keep_lower: true,
             });
+        }
+        if !can_toggle {
+            ui.label("ケージ操作を終了してから断面表示に切り替えてください。");
         }
         if let Some(plane) = &mut section {
             ui.horizontal_wrapped(|ui| {
@@ -1316,7 +1358,7 @@ impl Viewport {
                 ui.label("断面表示中はケージ操作を休止します。");
             }
         }
-        self.set_section(section.filter(|plane| plane.position.is_finite()));
+        self.set_section(section);
     }
 
     /// Toolbar for the parent panel: display toggles, view presets, print options.
@@ -1930,7 +1972,11 @@ impl Viewport {
             None if self.show_grid => paint_grid(&mut under, camera, self.span, ground, dark),
             None => {}
         }
-        if let Some(bounds) = self.scene.bounds {
+        // The approximate shadow is based on the original full bounding box,
+        // so it would imply geometry on the removed side of the section.
+        if self.section.is_none()
+            && let Some(bounds) = self.scene.bounds
+        {
             paint_shadow(&mut under, camera, bounds, ground, dark);
         }
 
@@ -2005,6 +2051,8 @@ impl Viewport {
             triangles.reserve(projected.len());
         }
         let mut wires = Vec::new();
+        // Keep the cut-edge budget independent of the ordinary wire overlay.
+        let mut section_edges = Vec::new();
         for (triangle, p, _) in projected {
             let kind = if overhang_on
                 && !triangle.plate
@@ -2087,14 +2135,18 @@ impl Viewport {
                 }
             }
             if let Some(plane) = self.section
-                && wires.len() < 24_000
+                && section_edges.len() < 24_000
                 && !triangle.p.iter().all(|v| v[plane.axis] == plane.position)
             {
                 for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                    if section_edges.len() == 24_000 {
+                        break;
+                    }
                     if triangle.p[i][plane.axis] == plane.position
                         && triangle.p[j][plane.axis] == plane.position
+                        && p[i] != p[j]
                     {
-                        wires.push(Shape::line_segment(
+                        section_edges.push(Shape::line_segment(
                             [p[i], p[j]],
                             Stroke::new(1.3, Color32::from_rgb(232, 138, 52)),
                         ));
@@ -2113,6 +2165,7 @@ impl Viewport {
             under.push(Shape::mesh(surface));
         }
         over.extend(wires);
+        over.extend(section_edges);
 
         let mut segments = Vec::with_capacity(self.scene.segments.len());
         for original in &self.scene.segments {
@@ -4407,6 +4460,77 @@ mod rendering_tests {
         assert_eq!(result.2, original_bounds);
         assert_eq!(result.3.to_bits(), original_volume.to_bits());
         assert_eq!(result.4, original_triangles);
+    }
+
+    #[test]
+    fn section_switch_preserves_valid_state_and_suspends_cage_interaction() {
+        let mut view = Viewport::default();
+        let plane = SectionPlane {
+            axis: 0,
+            position: 0.25,
+            keep_lower: true,
+        };
+        view.cage_overlay = Some(crate::cage_edit::CageOverlay {
+            points: vec![[0.0; 3]],
+            edges: Vec::new(),
+            faces: Vec::new(),
+            mode: crate::cage_edit::Mode::Vertex,
+            selected: [0].into_iter().collect(),
+            moving: [0].into_iter().collect(),
+            offset: [0.0; 3],
+        });
+        assert!(view.cage_interactive());
+        view.set_section(Some(plane));
+        assert!(view.section.is_none(), "do not interrupt a cage drag");
+
+        view.cage_overlay.as_mut().unwrap().moving.clear();
+        view.set_section(Some(plane));
+        assert_eq!(view.section, Some(plane));
+        assert!(!view.cage_interactive());
+
+        for invalid in [
+            SectionPlane { axis: 3, ..plane },
+            SectionPlane {
+                position: f64::NAN,
+                ..plane
+            },
+            SectionPlane {
+                position: f64::INFINITY,
+                ..plane
+            },
+            SectionPlane {
+                position: MAX_COORDINATE * 2.0,
+                ..plane
+            },
+        ] {
+            view.set_section(Some(invalid));
+            assert_eq!(view.section, Some(plane));
+        }
+
+        view.set_section(None);
+        assert!(view.cage_interactive());
+        assert_eq!(view.cage_overlay.as_ref().unwrap().selected.len(), 1);
+    }
+
+    #[test]
+    fn section_does_not_show_shadow_of_removed_geometry() {
+        let camera = camera(false);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let mut view = Viewport::default();
+        view.show_grid = false;
+        view.scene.bounds = Some(Bounds {
+            min: [-20.0; 3],
+            max: [20.0; 3],
+        });
+        let full = view.project(camera, rect, 1.0, false, 0);
+        view.set_section(Some(SectionPlane {
+            axis: 0,
+            position: -30.0,
+            keep_lower: true,
+        }));
+        let clipped = view.project(camera, rect, 1.0, false, 0);
+        assert_eq!(full.under.len(), clipped.under.len() + 7);
+        assert_eq!(view.scene.bounds.unwrap().max, [20.0; 3]);
     }
 
     #[test]
