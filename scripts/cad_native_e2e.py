@@ -19,6 +19,25 @@ SHA = re.compile(r"[a-f0-9]{40}")
 SHA256 = re.compile(r"[a-f0-9]{64}")
 MODES = ("physical_windows", "hosted_windows", "linux_desktop", "synthetic")
 STATUSES = ("pass", "fail", "unverified")
+GUI_PHASES = ("direct", "mixed", "legacy_ui")
+# Local evidence index, not a new #1049 benchmark or upstream schema.
+NATIVE_1049_GATES = (
+    "independent_outputs", "ordered_fanin", "error_repair_cancel", "undo_redo_cluster",
+    "native_save_reload", "real_ghx", "real_cli_mcp", "native_load_measurement",
+)
+# #1113 reviewed report v1; intentionally reject unknown versions until audited.
+AI_REVIEW_CHECKS = (
+    "windows_packaged_exact_sha", "explicit_mcp_connection", "mcp_only_no_shell",
+    "node_generation_and_initial_evaluation", "dimension_edit", "intentional_error_observed",
+    "recovery_and_evaluation", "save_and_reload", "stl_and_3mf_exports",
+    "gui_selected_session_sync", "client_model_version_and_usage",
+)
+QUALITY_COMMANDS = (
+    "cargo fmt --all -- --check",
+    "cargo check --all-targets --locked",
+    "cargo clippy --all-targets --locked -- -D warnings",
+    "cargo test --all-targets --locked",
+)
 EXTENSIONS = {"video": {".mp4", ".mkv", ".webm", ".mov"},
               "screenshot": {".png", ".jpg", ".jpeg"},
               "project": {".morph"}, "box_step": {".step", ".stp"},
@@ -195,7 +214,7 @@ def record(root, gate_id, status, reason, observations, names, duration=None, pe
     row = {"status": status, "reason": reason, "observations": observations,
            "artifacts": {role: artifact(root, role, name) for role, name in names.items()},
            "recorded_utc": now(), "source_sha": manifest["source_sha"]}
-    if spec["phase"] in ("direct", "legacy_ui"):
+    if spec["phase"] in GUI_PHASES:
         row["duration_s"] = duration
         row["process_peak_working_set_bytes"] = peak
     # Keep failed attempts; claiming pass with bad evidence is rejected by check.
@@ -233,8 +252,69 @@ def check_upstream_ai(root, row, target):
     require(result["source_revision"] == target and result["mode"] == "real_opencode"
             and result["status"] == "reviewed_pass" and result["os"].startswith("Windows"),
             "#1041 report is not a same-SHA reviewed Windows real-client result")
-    require(nonempty(result["operator_review"]["reviewer"]), "#1041 reviewer missing")
-    # Actual same-session linkage, source report authenticity and completeness are human-reviewed.
+    require(result["schema_version"] == 1, "unknown #1041 report schema")
+    require(all(nonempty(result[k]) for k in ("run_id", "case", "model", "client_version")),
+            "#1041 run/client/model identity missing")
+    audit = result["operator_review"]
+    require(nonempty(audit["reviewer"]) and bool(SHA256.fullmatch(audit["report_sha256"])),
+            "#1041 reviewer or original report hash missing")
+    reviewed_checks(audit["checks"], AI_REVIEW_CHECKS, "#1041")
+    metrics = result["metrics"]
+    require(type(metrics["tool_calls"]) is int and metrics["tool_calls"] > 0
+            and metrics["client_errors"] == 0 and metrics["malformed_events"] == 0,
+            "#1041 real client telemetry incomplete")
+    tokens = metrics["tokens_by_category"]
+    require(set(tokens) == {"input", "output", "reasoning", "cache_read", "cache_write"}
+            and all(type(v) is int and v >= 0 for v in tokens.values()),
+            "#1041 token categories incomplete")
+    require(finite(result["elapsed_s"]) and result["elapsed_s"] > 0,
+            "#1041 elapsed time missing")
+    # Actual same-session linkage and provenance still require review of the
+    # native CAD MCP log and video. A generic #1041 case is not sufficient.
+
+
+def reviewed_checks(checks, keys, label):
+    require(isinstance(checks, dict) and set(checks) == set(keys),
+            f"{label} checklist incomplete")
+    for key, item in checks.items():
+        require(item["passed"] is True and nonempty(item["evidence"]),
+                f"{label}: failed or missing evidence for {key}")
+
+
+def check_upstream_native(root, row, target):
+    # #1159 has a documented native gate list but no stable machine report
+    # format. Index its existing reviewed evidence, never fabricate results.
+    result = read_json(safe(root, row["artifacts"]["upstream_report"]["path"]))
+    require(result["schema"] == 1 and result["issue"] == 1049
+            and result["source_sha"] == target and result["mode"] == "physical_windows",
+            "#1049 index is not same-SHA physical Windows evidence")
+    require(nonempty(result["reviewer"]) and nonempty(result["report_reference"]),
+            "#1049 reviewed report reference missing")
+    reviewed_checks(result["checks"], NATIVE_1049_GATES, "#1049")
+
+
+def check_quality(root, row, target):
+    files = row["artifacts"]
+    quality = read_json(safe(root, files["quality_log"]["path"]))
+    ci = read_json(safe(root, files["ci_reference"]["path"]))
+    require(quality["schema"] == 1 and quality["source_sha"] == target,
+            "quality command log index target SHA mismatch")
+    commands = quality["commands"]
+    require(set(commands) == set(QUALITY_COMMANDS), "quality command list incomplete")
+    for command, item in commands.items():
+        require(item["tested_sha"] == target and type(item["exit_code"]) is int
+                and item["exit_code"] == 0 and nonempty(item["evidence"]),
+                f"quality command not successful on target: {command}")
+    require(ci["schema"] == 1 and ci["source_sha"] == target, "CI index SHA mismatch")
+    jobs = ci["jobs"]
+    require(set(jobs) == {"linux", "windows"}, "both Check jobs required")
+    for os_name, item in jobs.items():
+        require(item["workflow"] == "Check" and item["conclusion"] == "success"
+                and type(item["run_id"]) is int and item["run_id"] > 0
+                and item["tested_sha"] == target and nonempty(item["evidence"]),
+                f"CI {os_name}: missing successful exact-checkout evidence")
+    # PR-head metadata is not checkout evidence. The reviewer must inspect
+    # the checkout log and artifact BUILD-INFO, including synthetic merge SHA.
 
 
 def check(root, review_path=None):
@@ -255,23 +335,41 @@ def check(root, review_path=None):
             require(set(files) <= set(spec["roles"]), "unknown artifact role")
             for role, item in files.items():
                 require(artifact(root, role, item["path"]) == item, f"artifact changed: {role}")
+            if spec["phase"] in GUI_PHASES:
+                duration = row.get("duration_s")
+                peak = row.get("process_peak_working_set_bytes")
+                require(duration is None or (finite(duration) and duration > 0),
+                        "invalid duration")
+                require(peak is None or (type(peak) is int and peak > 0),
+                        "invalid process peak bytes")
+                if status == "pass":
+                    require(duration is not None and peak is not None,
+                            "missing GUI duration or process peak bytes")
             if status == "pass":
                 require(set(files) == set(spec["roles"]), "required artifact missing")
                 require(len({item["sha256"] for item in files.values()}) == len(files),
                         "same bytes reused for distinct roles within a gate")
                 errors.extend(expected_errors(spec["expected"], row["observations"]))
-                if spec["phase"] in ("direct", "legacy_ui"):
-                    require(finite(row["duration_s"]) and row["duration_s"] > 0, "missing duration")
-                    peak = row["process_peak_working_set_bytes"]
-                    require(type(peak) is int and peak > 0, "missing process peak bytes")
                 if not errors and gate_id == "export":
                     check_stl(root, row, manifest["source_sha"])
                 if not errors and gate_id == "shared_1041":
                     check_upstream_ai(root, row, manifest["source_sha"])
-        except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+                if not errors and gate_id == "shared_1049":
+                    check_upstream_native(root, row, manifest["source_sha"])
+                if not errors and gate_id == "quality_ci":
+                    check_quality(root, row, manifest["source_sha"])
+        except (OSError, ValueError, KeyError, TypeError, OverflowError, AttributeError, IndexError) as exc:
             errors.append(str(exc))
         results[gate_id] = {"recorded": status, "status": "invalid" if errors else status,
-                            "reason": row.get("reason"), "errors": errors}
+                            "reason": row.get("reason"), "errors": errors,
+                            "duration_s": row.get("duration_s") if not errors else None,
+                            "process_peak_working_set_bytes": (
+                                row.get("process_peak_working_set_bytes") if not errors else None)}
+    # If the linked same-session action has no valid result, the shared AI
+    # report cannot independently count as acceptance of the native CAD task.
+    if results["shared_1041"]["status"] == "pass" and results["ai_same_session"]["status"] != "pass":
+        results["shared_1041"]["status"] = "invalid"
+        results["shared_1041"]["errors"].append("native same-session gate not passed")
     complete = all(row["status"] == "pass" for row in results.values())
     review_errors = []
     reviewed = False
@@ -292,12 +390,30 @@ def check(root, review_path=None):
     eligible = complete and reviewed and manifest["mode"] == "physical_windows"
     return {"source_sha": manifest["source_sha"], "mode": manifest["mode"],
             "manifest_sha256": digest(manifest_path)["sha256"], "results": results,
+            "gui_metrics": gui_metrics(results),
             "review_errors": review_errors,
             "status": ("operator_reviewed_candidate" if eligible else
                        "synthetic_only" if manifest["mode"] == "synthetic" else "incomplete"),
             "parent_close_authorized": False,
             "limits": "Evidence structure and manual attestations only; no independent GUI/video "
                       "or package provenance authentication. All child issues must be checked separately."}
+
+
+def gui_metrics(results):
+    """Report observed GUI gate timing and peak working set; never impute missing."""
+    summary = {}
+    for phase in GUI_PHASES:
+        rows = [results[key] for key, spec in gates().items() if spec["phase"] == phase]
+        group = {}
+        for field in ("duration_s", "process_peak_working_set_bytes"):
+            values = [row[field] for row in rows if row[field] is not None]
+            group[field] = {"measured": len(values), "missing": len(rows) - len(values),
+                            "min": min(values) if values else None,
+                            "max": max(values) if values else None}
+        group["status_counts"] = {status: sum(row["status"] == status for row in rows)
+                                  for status in (*STATUSES, "invalid")}
+        summary[phase] = group
+    return summary
 
 
 def stl_oracle(root, box, part, out):

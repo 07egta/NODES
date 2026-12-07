@@ -51,9 +51,33 @@ class EvidenceTests(unittest.TestCase):
                                            "meshes": meshes})
         if gate == "shared_1041":
             self.put(roles["upstream_report"], {"source_revision": TARGET,
+                     "schema_version": 1, "run_id": "synthetic-run", "case": "synthetic",
+                     "model": "fake-model", "client_version": "test-only",
                      "mode": "real_opencode", "status": "reviewed_pass", "os": "Windows FAKE",
-                     "operator_review": {"reviewer": "synthetic"}})
+                     "elapsed_s": 1.0, "metrics": {"tool_calls": 1, "client_errors": 0,
+                     "malformed_events": 0, "tokens_by_category": {
+                         k: 0 for k in ("input", "output", "reasoning", "cache_read", "cache_write")}},
+                     "operator_review": {"reviewer": "synthetic", "report_sha256": "e"*64,
+                         "checks": self.reviewed(harness.AI_REVIEW_CHECKS)}})
+        if gate == "shared_1049":
+            self.put(roles["upstream_report"], {"schema": 1, "issue": 1049,
+                     "source_sha": TARGET, "mode": "physical_windows",
+                     "reviewer": "synthetic", "report_reference": "synthetic report",
+                     "checks": self.reviewed(harness.NATIVE_1049_GATES)})
+        if gate == "quality_ci":
+            self.put(roles["quality_log"], {"schema": 1, "source_sha": TARGET,
+                     "commands": {key: {"tested_sha": TARGET, "exit_code": 0,
+                                         "evidence": "synthetic log"}
+                                  for key in harness.QUALITY_COMMANDS}})
+            self.put(roles["ci_reference"], {"schema": 1, "source_sha": TARGET,
+                     "jobs": {key: {"workflow": "Check", "run_id": 1, "conclusion": "success",
+                                    "tested_sha": TARGET, "evidence": "synthetic checkout log"}
+                              for key in ("linux", "windows")}})
         return roles
+
+    @staticmethod
+    def reviewed(keys):
+        return {key: {"passed": True, "evidence": "synthetic"} for key in keys}
 
     def pass_gate(self, gate, obs=None, names=None):
         harness.record(self.root, gate, "pass", "synthetic evidence",
@@ -162,6 +186,68 @@ class EvidenceTests(unittest.TestCase):
         path.write_text('{"x":NaN}', encoding="utf-8")
         with self.assertRaises(ValueError):
             harness.read_json(path)
+
+    def test_shared_native_wrong_revision_rejected(self):
+        names = self.artifacts("shared_1049")
+        report = harness.read_json(self.root / names["upstream_report"])
+        report["source_sha"] = "f"*40
+        self.put(names["upstream_report"], report)
+        self.pass_gate("shared_1049", names=names)
+        self.assertEqual(self.result("shared_1049"), "invalid")
+
+    def test_shared_native_incomplete_review_rejected(self):
+        names = self.artifacts("shared_1049")
+        report = harness.read_json(self.root / names["upstream_report"])
+        del report["checks"]["real_ghx"]
+        self.put(names["upstream_report"], report)
+        self.pass_gate("shared_1049", names=names)
+        self.assertEqual(self.result("shared_1049"), "invalid")
+
+    def test_ai_generic_report_does_not_prove_native_session(self):
+        self.pass_gate("shared_1041")
+        self.assertEqual(self.result("shared_1041"), "invalid")
+        self.pass_gate("ai_same_session")
+        self.assertEqual(self.result("shared_1041"), "pass")
+
+    def test_ai_incomplete_review_rejected(self):
+        self.pass_gate("ai_same_session")
+        names = self.artifacts("shared_1041")
+        report = harness.read_json(self.root / names["upstream_report"])
+        del report["operator_review"]["checks"]["gui_selected_session_sync"]
+        self.put(names["upstream_report"], report)
+        self.pass_gate("shared_1041", names=names)
+        self.assertEqual(self.result("shared_1041"), "invalid")
+
+    def test_quality_merge_checkout_mismatch_rejected(self):
+        names = self.artifacts("quality_ci")
+        report = harness.read_json(self.root / names["ci_reference"])
+        report["jobs"]["windows"]["tested_sha"] = "f"*40
+        self.put(names["ci_reference"], report)
+        self.pass_gate("quality_ci", names=names)
+        self.assertEqual(self.result("quality_ci"), "invalid")
+
+    def test_quality_failed_command_rejected(self):
+        names = self.artifacts("quality_ci")
+        report = harness.read_json(self.root / names["quality_log"])
+        report["commands"][harness.QUALITY_COMMANDS[2]]["exit_code"] = 1
+        self.put(names["quality_log"], report)
+        self.pass_gate("quality_ci", names=names)
+        self.assertEqual(self.result("quality_ci"), "invalid")
+
+    def test_gui_metrics_no_imputed_values(self):
+        self.pass_gate("node_reference")
+        harness.record(self.root, "bake", "fail", "failed after operation", {}, {}, 2.0, 8192)
+        report = harness.check(self.root)
+        self.assertEqual(report["results"]["bake"]["status"], "fail")
+        self.assertEqual(report["gui_metrics"]["mixed"]["duration_s"],
+                         {"measured": 2, "missing": 1, "min": 1.0, "max": 2.0})
+        self.assertEqual(report["gui_metrics"]["mixed"]["process_peak_working_set_bytes"]["max"], 8192)
+        self.assertIsNone(report["gui_metrics"]["direct"]["duration_s"]["max"])
+
+    def test_mixed_gate_requires_gui_metrics(self):
+        harness.record(self.root, "node_reference", "pass", "missing measurements",
+                       self.observations("node_reference"), self.artifacts("node_reference"))
+        self.assertEqual(self.result("node_reference"), "invalid")
 
     def test_package_sha_mismatch_rejected(self):
         binary = self.root / self.put("NODES.exe", "fake binary")

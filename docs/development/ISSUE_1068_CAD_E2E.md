@@ -118,3 +118,15 @@ cargo test --all-targets --locked
 ```
 
 合成テストは証拠検査のロジックのみで、実GUI、カーネル、外部AI、ファイルcodecの合格にはならない。
+
+## 再監査: 上流・CI の証拠構造と GUI 計測
+
+既存 Draft PR #1174 を継続する。基準 main は上記 SHA のまま（再取得時一致）。合成テストだけでは実機の成果を証明できないため、次の検査を追加した。
+
+- `shared_1049`: #1159 の文書の8 native integration gatesを再利用する。上流の安定したJSON schemaがまだないため、**既存レポートの手動索引**のみ定義する。報告値を生成したり再計測したりしない。upstream_report の JSON: schema=1, issue=1049, source_sha=対象SHA, mode=physical_windows, reviewer, report_reference, checks。checks は `independent_outputs`, `ordered_fanin`, `error_repair_cancel`, `undo_redo_cluster`, `native_save_reload`, `real_ghx`, `real_cli_mcp`, `native_load_measurement` の8キーで、各値は `{"passed":true,"evidence":"実際のログ/レポート/動画の参照"}`。欠落・異なるSHA・不合格は invalid とする。上流が機械可読な形式を公開したら担当者と調整する。
+- `shared_1041`: #1113 の review済み real_opencode report v1 をそのまま利用する。元reportのハッシュ、11レビュー項目、クライアント/モデル/run ID、ツール呼出・トークン5分類・経過時間を検査する。さらに `ai_same_session` が合格していない場合は invalid。#1041 の既存4課題は通常CAD同一セッションの証明ではないので、レビュアーは同じ作品/セッションのログと動画の対応を必ず確認する。
+- `quality_ci`: quality_log と ci_reference はログ本文を置き換える新しい CI ではなく、同一対象SHAでの実ログへの索引JSON（両方 schema=1, source_sha=対象SHA）。quality_log の commands は上記4つの完全な cargo コマンド文字列をキーにし、各値は tested_sha, exit_code=0, evidence。ci_reference の jobs は linux/windows の2キー、各値は workflow="Check", run_id（正整数）, conclusion="success", tested_sha, evidence（checkout ログへの参照）。PRのhead_shaではなく**実際のcheckout SHA**を記録する。現行 Check は pull_request で merge SHA を使うため、head と異なる結果を流用してはならない。対象と一致する merge commit で検証するか、対象headで別途明示実行する。
+- direct/mixed/legacy_ui の各GUIゲートに operator wall time と process peak working set を記録する。check結果には各ゲートの値とphase別の measured/missing/min/max、status_counts を出す。失敗時に測れた値も残す。未測定は null（0と区別）で、累積プロセスピークを操作ごとの増分として合算しない。#1041 のAI時間と#1049のグラフ負荷時間は別レポートの値を参照する。
+- いずれの索引も人手レビューのための構造検査であり、GitHub上の証拠や物理機種・動画・MCP通信を自動認証するものではない。shared_1041 も同一セッションの暗号学的認証ではない。新しい厳格な条件を満たさない旧記録は合格にしない。
+
+追加の合成回帰8件: 上流のSHA/チェックリスト不一致、AI汎用報告と同一セッションの区別、AIレビュー欠落、CI checkoutの不一致、strict Clippy失敗、GUI計測欠測と失敗時値、mixedの計測必須。実機は引き続き 0/23、#208 は 0/6、Rhino実測なし。親Issueは自動クローズしない。
