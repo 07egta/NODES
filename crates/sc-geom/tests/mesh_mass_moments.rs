@@ -245,10 +245,40 @@ fn benchmark_mesh_mass_properties() {
     for a in [old_measure.area, new_measure.area, old_area, new_area] {
         close(a, volume * 6.0, volume * 1e-9);
     }
-    vec_close(new.centroid, old.centroid, 1e-6);
-    for (a, b) in new.inertia.iter().flatten().zip(old.inertia.iter().flatten()) {
-        close(*a, *b, b.abs() * 1e-7 + 1e-4);
+    // Independent analytic reference: each unit cube has inertia 1/6 on its diagonal;
+    // add the parallel-axis contribution of its center, using exact half-integer coordinates.
+    let (mut first, mut second) = ([0.0; 3], [[0.0; 3]; 3]);
+    for i in 0..boxes {
+        let c = [(i % 128) as f64 * 2.0 + 0.5, ((i / 128) % 128) as f64 * 2.0 + 0.5, (i / (128 * 128)) as f64 * 2.0 + 0.5];
+        for j in 0..3 {
+            first[j] += c[j];
+            for k in 0..3 {
+                second[j][k] += c[j] * c[k];
+            }
+        }
     }
+    let center = Vec3::new(first[0], first[1], first[2]) / volume;
+    vec_close(new.centroid, center, 1e-6);
+    let mut covariance = [[0.0; 3]; 3];
+    for j in 0..3 {
+        for k in 0..3 {
+            covariance[j][k] = second[j][k] - first[j] * first[k] / volume;
+        }
+    }
+    let expected = [
+        [volume / 6.0 + covariance[1][1] + covariance[2][2], -covariance[0][1], -covariance[0][2]],
+        [-covariance[0][1], volume / 6.0 + covariance[0][0] + covariance[2][2], -covariance[1][2]],
+        [-covariance[0][2], -covariance[1][2], volume / 6.0 + covariance[0][0] + covariance[1][1]],
+    ];
+    let scale = expected[0][0].max(expected[1][1]).max(expected[2][2]);
+    let mut old_error: f64 = 0.0;
+    let mut new_error: f64 = 0.0;
+    for ((a, b), reference) in new.inertia.iter().flatten().zip(old.inertia.iter().flatten()).zip(expected.iter().flatten()) {
+        close(*a, *reference, scale * 1e-9);
+        old_error = old_error.max((b - reference).abs());
+        new_error = new_error.max((a - reference).abs());
+    }
+    eprintln!("max absolute inertia error: legacy={old_error:e}, fused={new_error:e}");
     eprintln!(
         "triangles={} vertices={} legacy_measure={old_measure_time:?} new_measure={new_measure_time:?} legacy_mass_plus_area={old_combined_time:?} fused={new_combined_time:?}",
         mesh.triangles.len(), mesh.positions.len()
