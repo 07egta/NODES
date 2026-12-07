@@ -743,7 +743,8 @@ pub fn run_list(
         K::MathMassAddition | K::MathMassMultiplication => {
             let mut total = if kind == K::MathMassAddition { 0. } else { 1. };
             let mut out = Vec::with_capacity(list.len());
-            for v in numbers(list)? {
+            for value in list {
+                let v = value.number()?;
                 total = if kind == K::MathMassAddition {
                     total + v
                 } else {
@@ -754,16 +755,29 @@ pub fn run_list(
             many(out)
         }
         K::MathRelativeDifferences => {
-            let v = numbers(list)?;
-            many(v.windows(2).map(|w| w[1] - w[0]).collect())
+            let Some((first, rest)) = list.split_first() else {
+                return Ok(Vec::new());
+            };
+            let mut previous = first.number()?;
+            let mut out = Vec::with_capacity(rest.len());
+            for value in rest {
+                let current = value.number()?;
+                out.push(current - previous);
+                previous = current;
+            }
+            many(out)
         }
         K::MathBounds => {
-            let v = numbers(list)?;
-            if v.is_empty() {
+            if list.is_empty() {
                 return Ok(Vec::new());
             }
-            let lo = v.iter().copied().fold(f64::INFINITY, f64::min);
-            let hi = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let mut lo = f64::INFINITY;
+            let mut hi = f64::NEG_INFINITY;
+            for value in list {
+                let v = value.number()?;
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
             many(vec![lo, hi])
         }
         K::MathTruncate => {
@@ -822,27 +836,31 @@ pub fn run_list(
                 return Err("強さは 0〜1 にしてください。".into());
             }
             let count = v.len();
+            let retain = 1. - strength;
+            // Reuse one scratch buffer instead of allocating and copying every
+            // round. Both buffers retain the original locked endpoints.
+            let mut next = Vec::new();
             for _ in 0..rounds {
                 cancelled(stop)?;
-                let old = v.clone();
-                for (k, slot) in v.iter_mut().enumerate() {
-                    if lock && (k == 0 || k + 1 == count) {
-                        continue;
-                    }
-                    let mut sum = 0.;
-                    let mut neighbours = 0.;
-                    if k > 0 {
-                        sum += old[k - 1];
-                        neighbours += 1.;
-                    }
-                    if k + 1 < count {
-                        sum += old[k + 1];
-                        neighbours += 1.;
-                    }
-                    if neighbours > 0. {
-                        *slot = old[k] * (1. - strength) + strength * sum / neighbours;
-                    }
+                if count < 2 {
+                    continue;
                 }
+                if next.is_empty() {
+                    next = v.clone();
+                }
+                if !lock {
+                    let left_sum = 0. + v[1];
+                    let right_sum = 0. + v[count - 2];
+                    next[0] = v[0] * retain + strength * left_sum;
+                    next[count - 1] = v[count - 1] * retain + strength * right_sum;
+                }
+                for (slot, window) in next[1..count - 1].iter_mut().zip(v.windows(3)) {
+                    // Preserve the original addition order, including +0.0,
+                    // and do not reassociate the floating-point operations.
+                    let sum = (0. + window[0]) + window[2];
+                    *slot = window[1] * retain + strength * sum / 2.;
+                }
+                std::mem::swap(&mut v, &mut next);
             }
             many(v)
         }
