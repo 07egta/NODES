@@ -25,6 +25,8 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 
 use crate::{theme, ui_polish};
 
+mod section_display;
+
 type V3 = [f64; 3];
 
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
@@ -242,6 +244,9 @@ pub struct Viewport {
     /// keeps the allocation alive, so pointer equality cannot be a reused address.
     last_items: Option<Arc<Vec<PreviewItem>>>,
     scene: Scene,
+    section: section_display::Settings,
+    // Derived display primitives only; the original scene owns metrics and source geometry.
+    section_scene: Option<(u64, section_display::Plane, Scene)>,
     generation: u64,
     projected: Option<Projection>,
     first_fit: bool,
@@ -285,6 +290,8 @@ impl Default for Viewport {
             selection_hash: None,
             last_items: None,
             scene: Scene::default(),
+            section: section_display::Settings::default(),
+            section_scene: None,
             generation: 0,
             projected: None,
             first_fit: true,
@@ -590,20 +597,21 @@ impl Viewport {
             let point = Rect::from_min_max(p, p);
             bounds = Some(bounds.map_or(point, |b| b.union(point)));
         };
-        for triangle in &self.scene.triangles {
+        let scene = self.display_scene();
+        for triangle in &scene.triangles {
             if triangle.node_id == node_id {
                 for p in triangle.p {
                     include(camera.project(p));
                 }
             }
         }
-        for segment in &self.scene.segments {
+        for segment in &scene.segments {
             if segment.node_id == node_id {
                 include(camera.project(segment.a));
                 include(camera.project(segment.b));
             }
         }
-        for point in &self.scene.points {
+        for point in &scene.points {
             if point.node_id == node_id {
                 include(camera.project(point.p));
             }
@@ -660,6 +668,7 @@ impl Viewport {
         {
             self.ensure_scene(items);
         }
+        self.refresh_section();
         let rect = ui.available_rect_before_wrap();
         if rect.width() < 2.0 || rect.height() < 2.0 {
             self.hover.0 = None;
@@ -796,7 +805,7 @@ impl Viewport {
             self.box_drag = Some(BoxDrag {
                 start: press.position,
                 current,
-                geometry: screen_geometry(&self.scene, camera),
+                geometry: screen_geometry(self.display_scene(), camera),
                 geometry_hash: self.geometry_hash,
                 camera,
                 cancelled: false,
@@ -940,14 +949,15 @@ impl Viewport {
         } else {
             Color32::from_rgb(47, 68, 78)
         };
+        let projection_label = if self.orthographic { "正投影  ·  mm" } else { "透視  ·  mm" };
+        let caption = self.section.plane().map_or_else(
+            || projection_label.to_owned(),
+            |plane| format!("{projection_label}  ·  {}", plane.caption()),
+        );
         painter.text(
             rect.min + Vec2::new(14.0, 12.0),
             Align2::LEFT_TOP,
-            if self.orthographic {
-                "正投影  ·  mm"
-            } else {
-                "透視  ·  mm"
-            },
+            caption,
             FontId::proportional(10.0),
             muted,
         );
@@ -986,6 +996,19 @@ impl Viewport {
                 Align2::CENTER_CENTER,
                 "形状ノードを追加し、出力をつないでみましょう",
                 FontId::proportional(11.5),
+                muted,
+            );
+        }
+
+        if self.section.plane().is_some()
+            && self.scene.bounds.is_some()
+            && self.display_scene().bounds.is_none()
+        {
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "断面に残る表示形状がありません",
+                FontId::proportional(14.0),
                 muted,
             );
         }
@@ -1050,7 +1073,7 @@ impl Viewport {
             HoverStep::Hidden => {}
         }
 
-        if let Some(message) = self.scene.preview_warning() {
+        if let Some(message) = self.display_scene().preview_warning() {
             painter.text(
                 Pos2::new(rect.min.x + 17.0, rect.max.y - 36.0),
                 Align2::LEFT_BOTTOM,
@@ -1158,6 +1181,7 @@ impl Viewport {
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
                 .on_hover_text("交差する面も前後を正しく描きます。ワイヤー表示中は従来の描画です");
         });
+        self.section.controls(ui, self.scene.bounds);
         ui.horizontal_wrapped(|ui| {
             for (label, view) in [
                 ("上", "top"),
@@ -1652,9 +1676,50 @@ impl Viewport {
         self.projected = None;
     }
 
+    fn refresh_section(&mut self) {
+        let plane = self.section.plane();
+        match plane {
+            Some(plane) => {
+                if self.section_scene.as_ref().is_some_and(|(generation, cached, _)| {
+                    *generation == self.generation && *cached == plane
+                }) {
+                    return;
+                }
+                let clipped = section_display::clipped_scene(&self.scene, plane);
+                self.section_scene = Some((self.generation, plane, clipped));
+            }
+            None => {
+                if self.section_scene.take().is_none() {
+                    return;
+                }
+            }
+        }
+        // A press made on an older section must never complete against a new one.
+        self.projected = None;
+        self.empty_box_press = None;
+        self.pending_box_selection = None;
+        if let Some(drag) = &mut self.box_drag {
+            drag.cancelled = true;
+        }
+    }
+
+    fn display_scene(&self) -> &Scene {
+        self.section_scene
+            .as_ref()
+            .filter(|(generation, plane, _)| {
+                *generation == self.generation && Some(*plane) == self.section.plane()
+            })
+            .map_or(&self.scene, |(_, _, scene)| scene)
+    }
+
     fn projection_hash(&self, rect: Rect, dark: bool, scale: f32) -> u64 {
         let mut h = DefaultHasher::new();
         self.generation.hash(&mut h);
+        let section = self.section.plane();
+        section.is_some().hash(&mut h);
+        if let Some(plane) = section {
+            plane.hash_into(&mut h);
+        }
         self.yaw.to_bits().hash(&mut h);
         self.pitch.to_bits().hash(&mut h);
         self.span.to_bits().hash(&mut h);
@@ -1680,6 +1745,7 @@ impl Viewport {
     }
 
     fn project(&self, camera: Camera, rect: Rect, scale: f32, dark: bool, hash: u64) -> Projection {
+        let scene = self.display_scene();
         let mut under = Vec::new();
         let mut over = Vec::new();
         let bed = self.bed_plan();
@@ -1692,7 +1758,7 @@ impl Viewport {
             None if self.show_grid => paint_grid(&mut under, camera, self.span, ground, dark),
             None => {}
         }
-        if let Some(bounds) = self.scene.bounds {
+        if let Some(bounds) = scene.bounds {
             paint_shadow(&mut under, camera, bounds, ground, dark);
         }
 
@@ -1706,9 +1772,8 @@ impl Viewport {
             mul(camera.right, -0.65),
         ));
         let specular_direction = normalize(add(light, camera.eye));
-        let lod = self.scene.triangles.len() > LOD_MIN_TRIANGLES;
-        let mut projected: Vec<_> = self
-            .scene
+        let lod = scene.triangles.len() > LOD_MIN_TRIANGLES;
+        let mut projected: Vec<_> = scene
             .triangles
             .iter()
             .enumerate()
@@ -1844,8 +1909,8 @@ impl Viewport {
         }
         over.extend(wires);
 
-        let mut segments = Vec::with_capacity(self.scene.segments.len());
-        for segment in &self.scene.segments {
+        let mut segments = Vec::with_capacity(scene.segments.len());
+        for segment in &scene.segments {
             let a = camera.project(segment.a);
             let b = camera.project(segment.b);
             if !Rect::from_two_pos(a, b).expand(3.0).intersects(rect) {
@@ -1870,8 +1935,8 @@ impl Viewport {
                 node_id: segment.node_id,
             });
         }
-        let mut points = Vec::with_capacity(self.scene.points.len());
-        for point in &self.scene.points {
+        let mut points = Vec::with_capacity(scene.points.len());
+        for point in &scene.points {
             let p = camera.project(point.p);
             if !rect.expand(5.0).contains(p) {
                 continue;
