@@ -40,7 +40,7 @@ pub(super) fn input_is_list(kind: K, index: usize) -> bool {
         K::ScientificTapeGradient | K::ScientificTapeHessian | K::ScientificTensorAxisSum
         | K::ScientificOdeLinear | K::ScientificThermalResistance => index < 2,
         K::ScientificTapeJacobian => index < 3,
-        K::ScientificTruss2d | K::ScientificRobotTrajectory => index < 4,
+        K::ScientificTruss2d | K::ScientificTruss2dForces | K::ScientificRobotTrajectory => index < 4,
         K::ScientificRobot2rClearance => matches!(index, 2 | 3),
         K::ScientificHeat1d | K::ScientificImageLuminance | K::ScientificImageContours
         | K::ScientificImageHeightMesh | K::ScientificImageResample => index == 0,
@@ -94,6 +94,7 @@ mod tests {
             K::ScientificHeat1d,
             K::ScientificCantilever,
             K::ScientificTruss2d,
+            K::ScientificTruss2dForces,
             K::ScientificThermalResistance,
             K::ScientificRobotYawFk,
             K::ScientificRobotYawIk,

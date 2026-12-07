@@ -24,6 +24,19 @@ pub(super) fn spec(kind: K) -> Option<&'static NodeSpec> {
              g("loads","節点荷重 XY (N)",DataType::Number),
              g("fixed","固定自由度 (0始まり)",DataType::Number)]
         ),
+        K::ScientificTruss2dForces => ext_spec!(
+            "2D トラス・反力と軸力",
+            "数値",
+            "線形ピン接合トラス。各節点の拘束反力 [Rx,Ry] (N)、次に入力部材順の軸力 (N、引張正) を返す。自由自由度の反力は0。設計認証用ではない。",
+            "truss structural reaction axial force トラス 支点反力 軸力",
+            Number,
+            [
+                g("nodes", "節点 XY (m)", DataType::Number),
+                g("members", "部材 i,j,E(Pa),A(m²)", DataType::Number),
+                g("loads", "節点荷重 XY (N)", DataType::Number),
+                g("fixed", "固定自由度 (0始まり)", DataType::Number)
+            ]
+        ),
         K::ScientificThermalResistance => ext_spec!(
             "壁の定常熱流束", "数値", "均質層の厚さ(m)と熱伝導率(W/(m K))の直列熱抵抗。表面温度差 K から W/m²。表面熱伝達は含まない。",
             "thermal resistance wall conduction 建築環境 熱貫流", Number,
@@ -45,7 +58,13 @@ fn cantilever(l: f64, e: f64, inertia: f64, load: f64, x: f64) -> Result<Vec<f64
             finite(load*x*(2.*l-x)/(2.*ei))?,finite(load*(l-x))?])
 }
 
-fn truss(coords:&[f64], members:&[f64], loads:&[f64], fixed:&[f64], stop:&dyn Fn()->bool)->Result<Vec<f64>,String>{
+fn truss_solution(
+    coords: &[f64],
+    members: &[f64],
+    loads: &[f64],
+    fixed: &[f64],
+    stop: &dyn Fn() -> bool,
+) -> Result<(Vec<f64>, Mat), String> {
     let nd=coords.len();
     if nd<4 || nd>64 || !nd.is_multiple_of(2) || loads.len()!=nd || members.is_empty()
         || !members.len().is_multiple_of(4) || members.len()>1024 || fixed.is_empty() || fixed.len()>nd {
@@ -74,7 +93,7 @@ fn truss(coords:&[f64], members:&[f64], loads:&[f64], fixed:&[f64], stop:&dyn Fn
         }
     }
     let mut out=vec![0.;nd];
-    if free.is_empty(){return Ok(out);}
+    if free.is_empty(){return Ok((out,k));}
     let n=free.len();
     let mut reduced=Mat::zeros(n,n);
     let mut rhs=Vec::with_capacity(n);
@@ -90,12 +109,67 @@ fn truss(coords:&[f64], members:&[f64], loads:&[f64], fixed:&[f64], stop:&dyn Fn
     cancelled(stop)?;
     for (j,&d) in free.iter().enumerate(){out[d]=finite(u[j])?;}
     // Check equilibrium of every unrestrained degree, not the QR objective alone.
-    let load_scale=loads.iter().map(|v|v.abs()).fold(0.,f64::max).max(1e-12);
     for &i in &free {
-        let residual=finite(out.iter().enumerate().map(|(j,&v)|k.get(i,j)*v).sum::<f64>()-loads[i])?;
-        if residual.abs()>1e-7*load_scale {return Err("トラスの釣合い残差が許容値を超えました。".into());}
+        let mut internal = 0.;
+        let mut scale = loads[i].abs().max(1e-12);
+        for (j, &v) in out.iter().enumerate() {
+            let term = finite(k.get(i, j) * v)?;
+            internal = finite(internal + term)?;
+            scale = finite(scale + term.abs())?;
+        }
+        // A large force on a locked DOF must not mask a free-DOF residual.
+        if finite(internal - loads[i])?.abs() > 1e-7 * scale {
+            return Err("トラスの釣合い残差が許容値を超えました。".into());
+        }
     }
-    Ok(out)
+    Ok((out, k))
+}
+
+fn truss(
+    coords: &[f64],
+    members: &[f64],
+    loads: &[f64],
+    fixed: &[f64],
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<f64>, String> {
+    truss_solution(coords, members, loads, fixed, stop).map(|(u, _)| u)
+}
+
+fn truss_forces(
+    coords: &[f64],
+    members: &[f64],
+    loads: &[f64],
+    fixed: &[f64],
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<f64>, String> {
+    let (u, k) = truss_solution(coords, members, loads, fixed, stop)?;
+    let mut result = vec![0.; u.len()];
+    // K*u - F is the support force on a locked degree of freedom.
+    // The same stiffness assembly/solver is used for the displacement node.
+    for &d in fixed {
+        cancelled(stop)?;
+        let i = integer(d, 0, u.len() - 1)?;
+        result[i] = finite(
+            u.iter()
+                .enumerate()
+                .map(|(j, &v)| k.get(i, j) * v)
+                .sum::<f64>()
+                - loads[i],
+        )?;
+    }
+    // Member axial force = EA/L times projected relative displacement.
+    for member in members.chunks_exact(4) {
+        cancelled(stop)?;
+        let a = integer(member[0], 0, u.len() / 2 - 1)?;
+        let b = integer(member[1], 0, u.len() / 2 - 1)?;
+        let dx = coords[2 * b] - coords[2 * a];
+        let dy = coords[2 * b + 1] - coords[2 * a + 1];
+        let length = dx.hypot(dy);
+        let extension = (dx / length) * (u[2 * b] - u[2 * a])
+            + (dy / length) * (u[2 * b + 1] - u[2 * a + 1]);
+        result.push(finite((member[2] * member[3] / length) * extension)?);
+    }
+    Ok(result)
 }
 
 fn wall(thickness:&[f64], conductivity:&[f64], delta:f64, stop:&dyn Fn()->bool)->Result<f64,String>{
@@ -116,6 +190,13 @@ pub(super) fn run(kind:K,lists:&[&[Value]],stop:&dyn Fn()->bool)->Result<Vec<Val
     let result=match kind{
         K::ScientificCantilever=>cantilever(scalar(lists,0)?,scalar(lists,1)?,scalar(lists,2)?,scalar(lists,3)?,scalar(lists,4)?)?,
         K::ScientificTruss2d=>truss(&list(lists,0,64)?,&list(lists,1,1024)?,&list(lists,2,64)?,&list(lists,3,64)?,stop)?,
+        K::ScientificTruss2dForces => truss_forces(
+            &list(lists, 0, 64)?,
+            &list(lists, 1, 1024)?,
+            &list(lists, 2, 64)?,
+            &list(lists, 3, 64)?,
+            stop,
+        )?,
         K::ScientificThermalResistance=>vec![wall(&list(lists,0,128)?,&list(lists,1,128)?,scalar(lists,2)?,stop)?],
         _=>return Err("未知の建築解析ノードです。".into()),
     };
@@ -134,6 +215,32 @@ mod tests{
         assert!((wall(&[0.2,0.1],&[0.4,0.1],15.,&||false).unwrap()-10.).abs()<1e-12);
         assert!(cantilever(2.,0.,1.,1.,1.).is_err());
     }
+    #[test]
+    fn axial_reactions_tension_and_compression() {
+        let coords = [0., 0., 2., 0.];
+        let members = [0., 1., 2e11, 0.01];
+        let fixed = [0., 1., 3.];
+        for force in [-1000., 1000.] {
+            let result = truss_forces(
+                &coords, &members, &[0., 0., force, 0.], &fixed, &|| false,
+            )
+            .unwrap();
+            let expected = [-force, 0., 0., 0., force];
+            for (actual, expected) in result.iter().zip(expected) {
+                assert!((actual - expected).abs() < 1e-8);
+            }
+        }
+        assert_eq!(
+            truss_forces(
+                &coords, &members, &[0., 7., 0., 0.], &[0., 1., 2., 3.], &|| false,
+            )
+            .unwrap(),
+            vec![0., -7., 0., 0., 0.]
+        );
+        assert!(truss_forces(&coords, &members, &[0.; 4], &[0., 1.], &|| false).is_err());
+        assert!(truss_forces(&coords, &members, &[0.; 4], &fixed, &|| true).is_err());
+    }
+
     #[test]
     fn axial_member_and_mechanism(){
         let coords=[0.,0.,2.,0.];
