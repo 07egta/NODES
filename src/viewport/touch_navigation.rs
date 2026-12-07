@@ -49,6 +49,8 @@ pub(super) struct TouchNavigation {
     // Suppress emulated single-finger events until all contacts and the
     // emulated primary button are up, including the final release frame.
     suppress_pointer: bool,
+    // A repeated UI pass must not reinterpret the same final release as a click.
+    last_blocked_time: Option<f64>,
 }
 
 impl TouchNavigation {
@@ -62,6 +64,7 @@ impl TouchNavigation {
         let previously_suppressed = self.suppress_pointer;
         if let Some(sample) = frame.sample {
             self.suppress_pointer = true;
+            self.last_blocked_time = Some(frame.now);
             let mut outcome = TouchOutcome {
                 block_pointer: true,
                 motion: None,
@@ -117,8 +120,13 @@ impl TouchNavigation {
             outcome
         } else {
             self.capture = None;
-            let block_pointer = previously_suppressed || frame.coalesced;
+            let block_pointer = previously_suppressed
+                || frame.coalesced
+                || self.last_blocked_time == Some(frame.now);
             self.suppress_pointer = block_pointer && (frame.any_touches || frame.primary_down);
+            if block_pointer {
+                self.last_blocked_time = Some(frame.now);
+            }
             TouchOutcome {
                 block_pointer,
                 motion: None,
@@ -188,8 +196,20 @@ mod tests {
     fn outside_or_already_running_gesture_is_not_adopted() {
         let area = rect();
         for (now, first) in [
-            (1.0, TouchSample { start: Pos2::new(-1.0, 20.0), ..sample() }),
-            (1.0, TouchSample { center: Pos2::new(801.0, 300.0), ..sample() }),
+            (
+                1.0,
+                TouchSample {
+                    start: Pos2::new(-1.0, 20.0),
+                    ..sample()
+                },
+            ),
+            (
+                1.0,
+                TouchSample {
+                    center: Pos2::new(801.0, 300.0),
+                    ..sample()
+                },
+            ),
             (2.0, sample()),
         ] {
             let mut nav = TouchNavigation::default();
@@ -219,10 +239,12 @@ mod tests {
         late_release.primary_down = true;
         assert!(nav.step(area, late_release).block_pointer);
         assert!(nav.step(area, frame(6.0, None)).block_pointer);
+        assert!(nav.step(area, frame(6.0, None)).block_pointer);
         assert!(!nav.step(area, frame(7.0, None)).block_pointer);
         let mut coalesced = frame(8.0, None);
         coalesced.coalesced = true;
         assert!(nav.step(area, coalesced).block_pointer);
+        assert!(nav.step(area, frame(8.0, None)).block_pointer);
         assert!(!nav.step(area, frame(9.0, None)).block_pointer);
     }
 
@@ -254,12 +276,30 @@ mod tests {
         let mut nav = TouchNavigation::default();
         nav.step(area, frame(1.0, Some(sample())));
         for (index, invalid) in [
-            TouchSample { zoom: f32::NAN, ..sample() },
-            TouchSample { zoom: 0.0, ..sample() },
-            TouchSample { zoom: 100.0, ..sample() },
-            TouchSample { translation: Vec2::new(f32::INFINITY, 0.0), ..sample() },
-            TouchSample { center: Pos2::new(f32::NAN, 0.0), ..sample() },
-        ].into_iter().enumerate() {
+            TouchSample {
+                zoom: f32::NAN,
+                ..sample()
+            },
+            TouchSample {
+                zoom: 0.0,
+                ..sample()
+            },
+            TouchSample {
+                zoom: 100.0,
+                ..sample()
+            },
+            TouchSample {
+                translation: Vec2::new(f32::INFINITY, 0.0),
+                ..sample()
+            },
+            TouchSample {
+                center: Pos2::new(f32::NAN, 0.0),
+                ..sample()
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
             assert!(
                 nav.step(area, frame(2.0 + index as f64, Some(invalid)))
                     .motion
