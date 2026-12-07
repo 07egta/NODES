@@ -44,6 +44,7 @@ pub mod latest_channel;
 mod mathematical_surfaces;
 pub mod matter;
 pub mod mechanism_nodes;
+pub mod mesh_attributes;
 pub mod mesh_fabrication;
 mod mesh_fields;
 pub mod mesh_geometry_checks;
