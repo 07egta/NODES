@@ -186,6 +186,13 @@ fn point(p: Point3) -> R<()> {
     }
 }
 
+fn curve_controls(p: &[Point3]) -> R<()> {
+    if !(2..=crate::curve_geometry::MAX_CONTROLS).contains(&p.len()) {
+        return Err("制御点数が対応範囲外です。".into());
+    }
+    points(p)
+}
+
 fn points(p: &[Point3]) -> R<()> {
     for &p in p {
         point(p)?;
@@ -263,6 +270,9 @@ fn curve(g: CurveGeometry, stop: Stop) -> R<Value> {
 
 fn surface(s: Surface, stop: Stop) -> R<Value> {
     let s = SurfaceValue::new(s, stop)?;
+    if s.preview().triangles.is_empty() {
+        return Err("表示可能な曲面を生成できませんでした。".into());
+    }
     points(&s.preview().vertices)?;
     Ok(Value::Surface(Arc::new(s)))
 }
@@ -271,6 +281,9 @@ fn body(b: BrepValue, solid: bool, stop: Stop) -> R<Value> {
     kb::stopped(stop)?;
     if b.body().is_mesh() || (solid && !b.native_is_closed()) {
         return Err("結果は要求された精密 B-rep ではありません。".into());
+    }
+    if b.preview().triangles.is_empty() {
+        return Err("表示可能な B-rep を生成できませんでした。".into());
     }
     points(&b.preview().vertices)?;
     Ok(Value::Brep(Arc::new(b)))
@@ -370,13 +383,19 @@ impl CreateRequest {
                 curve(CurveGeometry::through_three(p[0], p[1], p[2], false)?, stop)
             }
             Self::Spline { points: p, degree } => {
-                points(p)?;
+                curve_controls(p)?;
                 curve(CurveGeometry::nurbs(NurbsCurve::uniform(
                     p.clone(), *degree, false,
                 )?), stop)
             }
             Self::NurbsCurve { points: p, degree, knots, weights } => {
-                points(p)?;
+                curve_controls(p)?;
+                if !(1..=crate::curve_geometry::MAX_DEGREE).contains(degree)
+                    || weights.len() != p.len()
+                    || knots.len() != p.len() + *degree + 1
+                {
+                    return Err("次数・重み・ノット数が無効です。".into());
+                }
                 curve(CurveGeometry::nurbs(NurbsCurve::new(
                     *degree, p.clone(), weights.clone(), knots.clone(),
                 )?), stop)
@@ -434,7 +453,12 @@ impl CreateRequest {
             }
             Self::NurbsSurface(n) => {
                 // Bound the product before the native constructor multiplies.
-                if n.counts[0].checked_mul(n.counts[1]) != Some(n.points.len()) {
+                if n.counts.iter().any(|&count| !(2..=32).contains(&count))
+                    || n.degrees.iter().any(|&degree| !(1..=8).contains(&degree))
+                    || n.counts[0].checked_mul(n.counts[1]) != Some(n.points.len())
+                    || n.weights.len() != n.points.len()
+                    || (0..2).any(|i| n.knots[i].len() != n.counts[i] + n.degrees[i] + 1)
+                {
                     return Err("制御格子のサイズが無効です。".into());
                 }
                 points(&n.points)?;
@@ -471,6 +495,12 @@ impl CreateRequest {
                 point(*axis_point)?;
                 let axis = direction(*axis)?;
                 planar_curve(profile, !close_open_profile, stop)?;
+                let plane = kb::fit_plane(&kb::sample_curve(profile, 4, stop)?, None)?;
+                if plane.height(kb::v3(*axis_point)).abs() > tol::PLANAR
+                    || plane.normal().dot(kb::v3(axis)).abs() > tol::ANGLE
+                {
+                    return Err("回転軸は断面曲線と同じ平面上に置いてください。".into());
+                }
                 body(kb::revolve(profile, *axis_point, axis, *angle_deg, stop)?, true, stop)
             }
             Self::Loft { sections, mode } => {
@@ -496,6 +526,11 @@ impl CreateRequest {
                     .ok_or("数学レールが必要です。")?;
                 if g.degree() != 1 || rail.closed {
                     return Err("現在の直接スイープは開いた直線・ポリラインレールのみ対応します。".into());
+                }
+                let plane = kb::profile(profile, None, stop)?.0;
+                let start = rail.geometry.as_ref().ok_or("数学レールが必要です。")?.point(0.)?;
+                if plane.height(kb::v3(start)).abs() > tol::PLANAR {
+                    return Err("レールの始点は断面平面上に置いてください。".into());
                 }
                 body(kb::sweep1(profile, rail, stop)?, true, stop)
             }
