@@ -1076,10 +1076,9 @@ mod linear_uv_chart_tests {
             ] {
                 let knot = origin + split * step;
                 let end = origin + width * step;
-                for (degree, controls) in [
-                    (1, &[0., 1., 17.][..]),
-                    (2, &[0., 0.5, 1., 9., 17.][..]),
-                ] {
+                for (degree, controls) in
+                    [(1, &[0., 1., 17.][..]), (2, &[0., 0.5, 1., 9., 17.][..])]
+                {
                     let mut native = vec![origin; degree + 1];
                     native.extend(std::iter::repeat_n(knot, degree));
                     native.extend(std::iter::repeat_n(end, degree + 1));
