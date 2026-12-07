@@ -216,7 +216,7 @@ function quadQualityOracle(input) {
     eq(r.output.faces,36);eq(r.output.vertices,38);eq(r.output.euler,2);
     eq(r.output.boundaryEdges,0);eq(r.output.sharpEdges,24);near(r.features.sampledMax,0);
     near(r.shape.sampledMax,0);near(r.targetRelativeError,5);
-    // 12 centroid vertices have degree 3; 4 original corners have degree 6.
+    // 12 centroid vertices have degree 3; 4 original corners have degree 5.
     eq(r.output.extraordinaryInteriorVertices,16);
   });
   run("filled_hole",tri(ring),square,1,r=>{
