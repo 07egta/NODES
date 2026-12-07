@@ -99,10 +99,7 @@ fn verify(result: &PortEvaluation, fixture: &Fixture, delta: f64) {
     }
 }
 
-fn measure(
-    evaluator: &mut PortEvaluator,
-    document: &PortProject,
-) -> (PortEvaluation, Duration) {
+fn measure(evaluator: &mut PortEvaluator, document: &PortProject) -> (PortEvaluation, Duration) {
     let start = Instant::now();
     let result = evaluator.evaluate(document, &[], &|| false).unwrap();
     (result, start.elapsed())
