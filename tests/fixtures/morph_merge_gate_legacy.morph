@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "name": "互換監査・旧作品",
+  "graph": {
+    "nodes": [
+      {"id": 42, "kind": "number", "name": "符号付きゼロ", "position": [20.5, 30.25], "params": {"value": -0.0}, "inputs": {}, "preview": false},
+      {"id": 11, "kind": "number", "name": "精度保持", "position": [-10.5, 20.0], "params": {"value": 6.250000000000001}, "inputs": {}, "preview": true},
+      {"id": 70, "kind": "add", "name": "既存配線", "position": [140.0, 25.0], "params": {"a": 0.0, "b": 0.0}, "inputs": {"a": 11, "b": 42}, "preview": true},
+      {"id": 88, "kind": "add", "name": "固定値と復元線", "position": [230.0, 40.0], "params": {"a": 0.0, "b": 0.0}, "inputs": {}, "preview": false, "baked": {"inputs": {"a": 70}, "data": {"branches": [{"path": [2, 7], "items": [{"type": "number", "value": 13.125}]}, {"path": [9], "items": []}]}}},
+      {"id": 91, "kind": "add", "name": "無効ノード", "position": [250.0, 90.0], "params": {"a": 0.0, "b": 4.0}, "inputs": {"a": 70}, "preview": true, "off": true}
+    ],
+    "next_id": 100,
+    "groups": [{"name": "保存対象", "color": [92, 160, 140], "nodes": [70, 11, 42, 88, 91]}],
+    "notes": [{"text": "旧作品の注釈\n改行も保持", "position": [-15.25, 45.5]}]
+  },
+  "pan": [-12.5, 40.25],
+  "zoom": 0.75,
+  "controls": [42, 11, 999]
+}
