@@ -1,4 +1,4 @@
-# Planar slicer quality — independent adhesion lane
+# Planar slicer quality — consolidated contour planner
 
 Baseline: `db4e2d07ffa13e790e50d19e52a29ba082d2fdcd` (main at task start).
 Draft PR #1158. No change to G-code serialization, printer firmware profiles, manufacturing diagnosis, 3MF packages or standalone vase exporter.
@@ -62,3 +62,13 @@ cargo test --all-targets --locked
 ```
 
 The current chat environment had no rustc/cargo/rustfmt and could not resolve GitHub for a shell clone. Source was inspected and committed through GitHub's API. No local compilation, fmt, test, timing result, actual printer run, or independent proof of general offset robustness. GitHub Actions is the verification path; do not close issues or merge until the target SHA is green and earlier draft conflicts and remaining acceptance criteria are resolved.
+
+## Consolidation follow-up (six-issue lane)
+
+The existing #1158 branch is the integration candidate for #642, #643, #644, #648, #653, #659. The previous Linux Check run 47838574639 failed at rustfmt, so its check, strict Clippy and tests never ran. This follow-up applies the reported rustfmt hunks to both files and reconciles the #705/#706/#709 functionality in the same existing planner. It does not merge or close those drafts or issues. Do not merge those three older overlapping PRs verbatim.
+
+- The existing adhesion inputs keep their positions. New keys `top_layers`, `density`, `pattern`, `angle`, `alternate` are appended and read by key. Defaults are 0/0/0/0/0. Top and bottom counts are global layers, not local exposed-skin detection.
+- Solid layers, including density 100%, use single-family fill at bead-width pitch, with optional angle/alternation; grid and triangle are sparse-fill options. Families share nominal density by multiplying pitch by family count; crossing overlap and finite-boundary effects are not a physical density guarantee.
+- Pattern rotation reuses the same bounded parity scanner. Added analytic axis-aligned length, sparse pitch, top/bottom, alternation, invalid density, hole clipping, cancellation and a corrected torus middle-section fixture. The earlier hollow box/tiny-hole, vase, adhesion, wall order, relative-E volume and timing tests are retained.
+- No changes to standalone vase export, printer-specific writer, manufacturing diagnostics or 3MF package. Arbitrary-angle bead clearance, local roof/floor skins, topology-changing offsets, thin-wall gap fill, true pattern volumetric accuracy and exact default-byte parity remain unverified or unsupported. The triangular pattern's independent length oracle, release benchmark and actual printer tests are still outstanding.
+- The shell in this chat cannot resolve GitHub and has no Rust toolchain. New exact-SHA gates must be checked via GitHub Actions; do not label this a validated implementation until those gates succeed.

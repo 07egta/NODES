@@ -25,7 +25,10 @@ impl<'a> Budget<'a> {
     }
 
     fn tick(&mut self) -> Result<(), String> {
-        self.left = self.left.checked_sub(1).ok_or("輪郭検証の計算量が上限を超えました。")?;
+        self.left = self
+            .left
+            .checked_sub(1)
+            .ok_or("輪郭検証の計算量が上限を超えました。")?;
         if self.left.is_multiple_of(1024) {
             super::cancelled(self.cancel)?;
         }
@@ -162,11 +165,7 @@ fn apart(a: &[Point], b: &[Point], min: f64, budget: &mut Budget<'_>) -> Result<
     Ok(())
 }
 
-fn classify(
-    rings: &[Ring],
-    clearance: f64,
-    budget: &mut Budget<'_>,
-) -> Result<Vec<usize>, String> {
+fn classify(rings: &[Ring], clearance: f64, budget: &mut Budget<'_>) -> Result<Vec<usize>, String> {
     for (i, r) in rings.iter().enumerate() {
         simple(r, budget)?;
         for other in &rings[..i] {
@@ -248,7 +247,11 @@ pub(super) fn offset_set(
 }
 
 // Preserve corners while limiting maximum straight segment length.
-pub(super) fn sample(ring: &[Point], spacing: f64, budget: &mut Budget<'_>) -> Result<Ring, String> {
+pub(super) fn sample(
+    ring: &[Point],
+    spacing: f64,
+    budget: &mut Budget<'_>,
+) -> Result<Ring, String> {
     if !(0.2..=10.).contains(&spacing) {
         return Err("サンプル間隔は 0.2〜10 mm で指定してください。".into());
     }
@@ -290,8 +293,7 @@ pub(super) fn scan_lines(
     if !lo.is_finite() || hi - lo + EPS < 2. * width {
         return Ok(Vec::new());
     }
-    let rows = (((hi - lo - 2. * width + EPS) / pitch).floor().max(0.) as usize)
-        .saturating_add(1);
+    let rows = (((hi - lo - 2. * width + EPS) / pitch).floor().max(0.) as usize).saturating_add(1);
     let edge_count = rings.iter().map(Vec::len).sum::<usize>();
     if rows.saturating_mul(edge_count) > budget.left {
         return Err("充填の計算量が上限を超えます。".into());
@@ -333,6 +335,83 @@ pub(super) fn scan_lines(
                 result.push((b, a));
             }
         }
+    }
+    Ok(result)
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) enum FillPattern {
+    #[default]
+    Zigzag,
+    Grid,
+    Triangle,
+}
+
+impl FillPattern {
+    pub(super) fn from_index(index: i64) -> Option<Self> {
+        match index {
+            0 => Some(Self::Zigzag),
+            1 => Some(Self::Grid),
+            2 => Some(Self::Triangle),
+            _ => None,
+        }
+    }
+
+    fn directions(self) -> &'static [f64] {
+        match self {
+            Self::Zigzag => &[0.],
+            Self::Grid => &[0., 90.],
+            Self::Triangle => &[0., 60., 120.],
+        }
+    }
+}
+
+// Reuse the bounded parity scanner. Divide the nominal material budget among
+// direction families while keeping bead width independent of row pitch.
+pub(super) fn scan_pattern(
+    rings: &[Ring],
+    pitch: f64,
+    width: f64,
+    pattern: FillPattern,
+    angle: f64,
+    budget: &mut Budget<'_>,
+) -> Result<Vec<Segment>, String> {
+    if !angle.is_finite() {
+        return Err("充填角が無効です。".into());
+    }
+    let directions = pattern.directions();
+    let family_pitch = pitch * directions.len() as f64;
+    let mut result = Vec::new();
+    for direction in directions {
+        super::cancelled(budget.cancel)?;
+        let angle = (angle + direction).rem_euclid(180.);
+        let segments = if angle == 0. {
+            scan_lines(rings, family_pitch, width, budget)?
+        } else {
+            let (sin, cos) = angle.to_radians().sin_cos();
+            let turn = |p: Point| [p[0] * cos + p[1] * sin, -p[0] * sin + p[1] * cos];
+            let back = |p: Point| [p[0] * cos - p[1] * sin, p[0] * sin + p[1] * cos];
+            let mut rotated = Vec::with_capacity(rings.len());
+            for ring in rings {
+                let mut points = Vec::with_capacity(ring.len());
+                for &p in ring {
+                    budget.tick()?;
+                    points.push(turn(p));
+                }
+                rotated.push(points);
+            }
+            let mut segments = scan_lines(&rotated, family_pitch, width, budget)?;
+            for (a, b) in &mut segments {
+                budget.tick()?;
+                *a = back(*a);
+                *b = back(*b);
+            }
+            segments
+        };
+        if segments.len() > crate::gcode_job::MAX_PATHS.saturating_sub(result.len()) {
+            return Err("充填経路が上限を超えました。".into());
+        }
+        result.extend(segments);
     }
     Ok(result)
 }
@@ -379,7 +458,8 @@ pub(super) fn first_layer(
         &rings,
         &depth,
         |d| {
-            if cfg.target == 2 || (cfg.target == 0 && d.is_multiple_of(2))
+            if cfg.target == 2
+                || (cfg.target == 0 && d.is_multiple_of(2))
                 || (cfg.target == 1 && !d.is_multiple_of(2))
             {
                 cfg.compensation
@@ -389,7 +469,8 @@ pub(super) fn first_layer(
         },
         0.,
         budget,
-    ).map_err(|e| format!("初層補正: {e}"))?;
+    )
+    .map_err(|e| format!("初層補正: {e}"))?;
     let outside: Vec<Ring> = corrected
         .iter()
         .zip(&depth)
@@ -440,12 +521,15 @@ pub(super) fn first_layer(
             }
         }
         let d = cfg.skirt_gap + width / 2.;
-        result.push((0, vec![
-            [lo[0] - d, lo[1] - d],
-            [hi[0] + d, lo[1] - d],
-            [hi[0] + d, hi[1] + d],
-            [lo[0] - d, hi[1] + d],
-        ]));
+        result.push((
+            0,
+            vec![
+                [lo[0] - d, lo[1] - d],
+                [hi[0] + d, lo[1] - d],
+                [hi[0] + d, hi[1] + d],
+                [lo[0] - d, hi[1] + d],
+            ],
+        ));
     }
     result.extend(brim);
     Ok((corrected, result))
@@ -485,8 +569,13 @@ mod tests {
     fn compensation_targets_outer_and_hole_independently() {
         let rings = [square(0., 0., 10.), square(4., 4., 2.)];
         for (target, expected) in [(0, [92.16, -4.]), (1, [100., -5.76]), (2, [92.16, -5.76])] {
-            let cfg = Adhesion { compensation: 0.2, target, ..Adhesion::default() };
-            let (fixed, paths) = first_layer(&rings, 0.5, cfg, &mut Budget::new(&|| false)).unwrap();
+            let cfg = Adhesion {
+                compensation: 0.2,
+                target,
+                ..Adhesion::default()
+            };
+            let (fixed, paths) =
+                first_layer(&rings, 0.5, cfg, &mut Budget::new(&|| false)).unwrap();
             assert!(paths.is_empty());
             for (r, a) in fixed.iter().zip(expected) {
                 assert!((area(r) - a).abs() < 1e-8);
@@ -496,8 +585,19 @@ mod tests {
 
     #[test]
     fn brim_and_skirt_have_independent_analytic_lengths_and_gap() {
-        let cfg = Adhesion { brim_width: 5., brim_gap: 0.2, skirt_gap: 1., ..Adhesion::default() };
-        let (fixed, paths) = first_layer(&[square(0., 0., 10.)], 0.5, cfg, &mut Budget::new(&|| false)).unwrap();
+        let cfg = Adhesion {
+            brim_width: 5.,
+            brim_gap: 0.2,
+            skirt_gap: 1.,
+            ..Adhesion::default()
+        };
+        let (fixed, paths) = first_layer(
+            &[square(0., 0., 10.)],
+            0.5,
+            cfg,
+            &mut Budget::new(&|| false),
+        )
+        .unwrap();
         assert_eq!(fixed, [square(0., 0., 10.)]);
         assert_eq!(paths.len(), 11);
         assert_eq!(paths[0].0, 0);
@@ -508,7 +608,15 @@ mod tests {
             let distance = 0.2 + (i as f64 + 0.5) * 0.5;
             assert!((length(ring) - 4. * (10. + 2. * distance)).abs() < 1e-8);
         }
-        assert!(first_layer(&[square(0., 0., 10.), square(12., 0., 10.)], 0.5, cfg, &mut Budget::new(&|| false)).is_err());
+        assert!(
+            first_layer(
+                &[square(0., 0., 10.), square(12., 0., 10.)],
+                0.5,
+                cfg,
+                &mut Budget::new(&|| false)
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -517,6 +625,40 @@ mod tests {
         let sampled = sample(&ring, 1.3, &mut Budget::new(&|| false)).unwrap();
         assert!(ring.iter().all(|p| sampled.contains(p)));
         assert!((area(&sampled) - area(&ring)).abs() < 1e-8);
+    }
+
+    #[test]
+    fn pattern_families_are_bounded_and_clipped_to_material() {
+        let rings = [square(0., 0., 10.), square(3., 3., 4.)];
+        for pattern in [FillPattern::Zigzag, FillPattern::Grid, FillPattern::Triangle] {
+            for angle in [0., 30., 90., 150.] {
+                let mut budget = Budget::new(&|| false);
+                let lines = scan_pattern(&rings, 1., 0.5, pattern, angle, &mut budget).unwrap();
+                assert!(!lines.is_empty());
+                for (a, b) in lines {
+                    for k in 0..=20 {
+                        let t = f64::from(k) / 20.;
+                        let p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+                        assert!(super::super::point_in(&rings[0], p));
+                        assert!(!super::super::point_in(&rings[1], p));
+                    }
+                }
+            }
+        }
+        let mut budget = Budget::new(&|| true);
+        assert!(scan_pattern(&rings, 1., 0.5, FillPattern::Grid, 0., &mut budget).is_err());
+    }
+
+    #[test]
+    fn axis_aligned_patterns_match_analytic_length_and_default_scan() {
+        let rings = [square(0., 0., 10.)];
+        let mut budget = Budget::new(&|| false);
+        let zigzag = scan_pattern(&rings, 0.5, 0.5, FillPattern::Zigzag, 0., &mut budget).unwrap();
+        assert_eq!(zigzag, scan_lines(&rings, 0.5, 0.5, &mut budget).unwrap());
+        let length = |lines: &[Segment]| lines.iter().map(|(a, b)| norm(sub(*a, *b))).sum::<f64>();
+        assert!((length(&zigzag) - 19. * 9.5).abs() < 1e-8);
+        let grid = scan_pattern(&rings, 0.5, 0.5, FillPattern::Grid, 0., &mut budget).unwrap();
+        assert!((length(&grid) - 2. * 10. * 9.5).abs() < 1e-8);
     }
 
     #[test]
@@ -539,5 +681,4 @@ mod tests {
             }
         }
     }
-
 }
