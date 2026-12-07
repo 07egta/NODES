@@ -234,7 +234,7 @@ pub struct PreviewLighting {
 }
 
 impl PreviewLighting {
-    fn sample(self, point: V3) -> Option<(V3, Option<V3>, f64)> {
+    fn sample(&self, point: V3) -> Option<(V3, Option<V3>, f64)> {
         match self.source {
             Source::Fixed { toward, half } => Some((toward, half, 1.0)),
             Source::Local {
@@ -291,17 +291,23 @@ mod tests {
             .unwrap()
     }
 
+    fn legacy(s: &LightingSettings) -> bool {
+        s.compile([0.0, 0.0, 1.0], [0.0, 0.0, 1.0])
+            .unwrap()
+            .is_none()
+    }
+
     #[test]
     fn default_and_area_preserve_legacy_and_hdri_is_metadata_only() {
         let mut s = LightingSettings::default();
-        assert!(s.compile([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]).unwrap().is_none());
+        assert!(legacy(&s));
         s.hdri_reference = "../studio.exr".into();
         s.hdri_intensity = 5.0;
-        assert!(s.compile([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]).unwrap().is_none());
+        assert!(legacy(&s));
         s.mode = LightMode::Area;
         s.intensity = 10.0;
         s.color_srgb = [255, 0, 0];
-        assert!(s.compile([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]).unwrap().is_none());
+        assert!(legacy(&s));
     }
 
     #[test]
@@ -356,7 +362,9 @@ mod tests {
         let light = prepared(&s);
         close(light.sample([0.0; 3]).unwrap().2, 0.5);
         assert!(light.sample(s.position_mm).is_none());
-        assert!(light.brightness([0.0, 0.0, 1.0], s.position_mm).iter().all(|v| v.is_finite()));
+        let at_source = light.brightness([0.0, 0.0, 1.0], s.position_mm);
+        assert!(at_source.iter().all(|v| v.is_finite()));
+        close(at_source[0], 0.42);
         s.mode = LightMode::Spot;
         let light = prepared(&s);
         close(light.sample([0.0; 3]).unwrap().2, 0.5);
@@ -367,13 +375,38 @@ mod tests {
     #[test]
     fn validation_rejects_invalid_hidden_fields_and_untrusted_json() {
         let invalid = [
-            LightingSettings { intensity: f64::NAN, ..Default::default() },
-            LightingSettings { exposure_ev: f64::INFINITY, ..Default::default() },
-            LightingSettings { falloff_mm: 0.0, ..Default::default() },
-            LightingSettings { spot_inner_deg: 60.0, ..Default::default() },
-            LightingSettings { area_height_mm: -1.0, ..Default::default() },
-            LightingSettings { hdri_reference: "x\ny".into(), ..Default::default() },
-            LightingSettings { version: 2, ..Default::default() },
+            LightingSettings {
+                intensity: f64::NAN,
+                ..Default::default()
+            },
+            LightingSettings {
+                exposure_ev: f64::INFINITY,
+                ..Default::default()
+            },
+            LightingSettings {
+                falloff_mm: 0.0,
+                ..Default::default()
+            },
+            LightingSettings {
+                spot_inner_deg: 60.0,
+                ..Default::default()
+            },
+            LightingSettings {
+                area_height_mm: -1.0,
+                ..Default::default()
+            },
+            LightingSettings {
+                hdri_reference: "x\ny".into(),
+                ..Default::default()
+            },
+            LightingSettings {
+                hdri_reference: "a".repeat(MAX_HDRI_REFERENCE_BYTES + 1),
+                ..Default::default()
+            },
+            LightingSettings {
+                version: 2,
+                ..Default::default()
+            },
         ];
         for settings in invalid {
             assert!(settings.validate().is_err());
@@ -382,12 +415,44 @@ mod tests {
         assert!(LightingSettings::from_json("{}").is_err());
         assert!(LightingSettings::from_json(&" ".repeat(MAX_LIGHTING_JSON_BYTES + 1)).is_err());
         let json = LightingSettings::default().to_json().unwrap();
-        assert!(LightingSettings::from_json(&json.replace("\"version\": 1", "\"version\": 2")).is_err());
+        let unknown_version = json.replace("\"version\": 1", "\"version\": 2");
+        assert!(LightingSettings::from_json(&unknown_version).is_err());
+        let unknown_field = json.replace("\"version\": 1", "\"extra\": 3, \"version\": 1");
+        assert!(LightingSettings::from_json(&unknown_field).is_err());
+        let invalid_number = json.replace("\"intensity\": 1.0", "\"intensity\": null");
+        assert!(LightingSettings::from_json(&invalid_number).is_err());
+    }
+
+    #[test]
+    fn far_origin_and_hard_spot_boundary_remain_finite() {
+        let mut s = LightingSettings {
+            mode: LightMode::Spot,
+            position_mm: [1.0e14, 1.0e14, 10.0],
+            falloff_mm: 10.0,
+            elevation_deg: -90.0,
+            spot_inner_deg: 30.0,
+            spot_outer_deg: 30.0,
+            ..Default::default()
+        };
+        let light = prepared(&s);
+        close(light.sample([1.0e14, 1.0e14, 0.0]).unwrap().2, 0.5);
+        close(light.sample([1.0e14 - 100.0, 1.0e14, 0.0]).unwrap().2, 0.0);
+        s.exposure_ev = 8.0;
+        s.intensity = 16.0;
+        let b = prepared(&s).brightness([0.0, 0.0, 1.0], [1.0e14, 1.0e14, 0.0]);
+        assert!(b.iter().all(|v| v.is_finite()));
     }
 
     #[test]
     fn all_modes_preserve_exact_settings_across_json() {
-        for mode in [LightMode::Camera, LightMode::Directional, LightMode::Point, LightMode::Spot, LightMode::Area, LightMode::Sun] {
+        for mode in [
+            LightMode::Camera,
+            LightMode::Directional,
+            LightMode::Point,
+            LightMode::Spot,
+            LightMode::Area,
+            LightMode::Sun,
+        ] {
             let s = LightingSettings {
                 mode,
                 position_mm: [1.234_567_890_123_45, -1.0e14, 1.0e-8],
