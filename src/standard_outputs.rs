@@ -343,8 +343,10 @@ fn list_values(
         }
         K::SetSplitHead | K::SetSplitTail => {
             let index = other.first().ok_or("分割位置がありません。")?.number()?;
-            if index.fract() != 0. || !(0. ..=MAX_ITEMS as f64).contains(&index) {
-                return Err("分割位置は範囲内の非負整数にしてください。".into());
+            // GH1's Index input is Int32; a split does not allocate by index.
+            // Negative indices are not tail-relative in GH1 Split List.
+            if index.fract() != 0. || !(0. ..=f64::from(i32::MAX)).contains(&index) {
+                return Err("分割位置は 0 以上の32ビット整数にしてください。".into());
             }
             let (a, b) = dt::split_list(list, index as usize);
             Ok(vec![a.to_vec(), b.to_vec()])
