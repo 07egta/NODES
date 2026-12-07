@@ -16,7 +16,9 @@ fn input_unit(kind: NodeKind, key: &str) -> Option<&'static str> {
     // internally after converting the user-facing degrees.
     match (kind, key) {
         (NodeKind::Point | NodeKind::Move, "x" | "y" | "z")
-        | (NodeKind::Circle, "radius") => Some("mm"),
+        | (NodeKind::Circle | NodeKind::Sphere | NodeKind::Cylinder | NodeKind::Cone, "radius")
+        | (NodeKind::Box, "width" | "depth" | "height")
+        | (NodeKind::Cylinder | NodeKind::Cone, "height") => Some("mm"),
         (NodeKind::Rotate | NodeKind::Twist | NodeKind::Revolve | NodeKind::RadialArray, "angle") => {
             Some("deg")
         }
@@ -61,12 +63,17 @@ pub fn catalog() -> Json {
                 })
             }).collect();
             let outputs: Vec<_> = multi_port::declared_outputs(kind).iter().map(|output| {
+                let unit = match kind {
+                    NodeKind::Point | NodeKind::Circle | NodeKind::Box | NodeKind::Sphere
+                    | NodeKind::Cylinder | NodeKind::Cone => Some("mm"),
+                    _ => None,
+                };
                 json!({
                     "id": output.id,
                     "label": output.label,
                     "type": output.kind,
-                    "unit": null,
-                    "unit_status": "not_declared",
+                    "unit": unit,
+                    "unit_status": if unit.is_some() { "reviewed" } else { "not_declared" },
                     "native_v1": permitted && output.id == PRIMARY_PORT,
                     "experimental_declared": true,
                     "experimental_requires_validation": true
@@ -238,10 +245,18 @@ impl Endpoint {
 pub struct PortEdit {
     pub to: String,
     pub input: String,
-    /// Null/omitted means that the input must be unconnected.
+    /// Explicit null means that the input must be unconnected.
+    #[serde(deserialize_with = "required_endpoint")]
     pub expected: Option<Endpoint>,
-    /// Null/omitted disconnects; never silently maps an output to primary.
+    /// Explicit null disconnects; never silently maps an output to primary.
+    #[serde(deserialize_with = "required_endpoint")]
     pub next: Option<Endpoint>,
+}
+
+fn required_endpoint<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Endpoint>, D::Error> {
+    Option::<Endpoint>::deserialize(deserializer)
 }
 
 #[derive(Debug, Deserialize)]
@@ -385,7 +400,7 @@ pub fn schemas() -> Json {
         "to": node, "input": string,
         "expected": {"oneOf": [endpoint, {"type": "null"}]},
         "next": {"oneOf": [endpoint, {"type": "null"}]}
-    }), &["to", "input"]);
+    }), &["to", "input", "expected", "next"]);
     let ports = document_schema(object(json!({
         "capability_version": {"const": VERSION},
         "edits": {"type": "array", "maxItems": super::MAX_EDITS, "items": wire}
@@ -483,5 +498,6 @@ mod tests {
         assert!(parse_cad_request(br#"{"capability_version":2,"command":"unknown"}"#).is_err());
         assert!(parse_graph_request(br#"{"capability_version":2,"graph":{"api_version":1,"edits":[{"op":"connect","from":"a","to":"b","input":"value","port":1}]},"groups":[]}"#).is_err());
         assert!(parse_port_request(br#"{"capability_version":3,"edits":[]}"#).is_err());
+        assert!(parse_port_request(br#"{"capability_version":2,"edits":[{"to":"1","input":"a","expected":null}]}"#).is_err());
     }
 }
