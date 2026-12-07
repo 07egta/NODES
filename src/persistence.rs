@@ -506,6 +506,15 @@ impl RecoverySlot {
     /// latest snapshot is not copied over the known-good fallback. Unchanged
     /// snapshots need no rewrite, which also avoids rotating the fallback.
     pub fn save(&self, project: &Project) -> Result<(), String> {
+        self.save_with_fault_boundaries(project, |file, bytes| file.write_all(bytes), || Ok(()))
+    }
+
+    fn save_with_fault_boundaries(
+        &self,
+        project: &Project,
+        write_payload: impl FnOnce(&mut BufWriter<File>, &[u8]) -> std::io::Result<()>,
+        before_publish: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
         project.validate()?;
         let previous = if writable_target(&self.path)? {
             let bytes = read_verified_recovery_bytes(&self.path)?;
@@ -528,7 +537,7 @@ impl RecoverySlot {
         // metadata/payload publication still recognizes the old checkpoint.
         atomic_write_after_staging(
             &self.path,
-            |file| file.write_all(&next),
+            |file| write_payload(file, &next),
             || {
                 let fallback = self.path.with_file_name("previous.morph");
                 let older = if previous.is_some() && writable_target(&fallback)? {
@@ -546,7 +555,7 @@ impl RecoverySlot {
                         || write_recovery_checksum(&fallback, older.as_deref(), bytes),
                     )?;
                 }
-                Ok(())
+                before_publish()
             },
         )
     }
@@ -760,7 +769,8 @@ pub fn load_recovery(path: &Path) -> Result<Project, String> {
 /// Inspect a candidate only on request. Comparison is with another checkpoint
 /// of the same session, never a guessed original document.
 pub fn recovery_comparison_label(path: &Path) -> Result<String, String> {
-    let project = load_recovery(path)?;
+    let bytes = read_verified_recovery_bytes(path)?;
+    let project = decode_project(&bytes)?;
     let integrity = if requires_recovery_checksum(path) {
         "チェックサム確認済み"
     } else {
@@ -786,36 +796,43 @@ pub fn recovery_comparison_label(path: &Path) -> Result<String, String> {
     } else {
         parent.join("previous.morph")
     };
-    let baseline = match load_recovery(&sibling) {
-        Ok(baseline) => baseline,
+    let other = read_verified_recovery_bytes(&sibling).and_then(|raw| {
+        let baseline = decode_project(&raw)?;
+        Ok((raw, baseline))
+    });
+    let (baseline_bytes, baseline) = match other {
+        Ok(other) => other,
         Err(error) => return Ok(format!("{summary} · 別世代との比較不可: {error}")),
     };
-    let old: HashMap<_, _> = baseline.graph.nodes.iter().map(|node| (node.id, node)).collect();
+    let old_nodes = &baseline.graph.nodes;
+    let old: HashMap<_, _> = old_nodes.iter().map(|node| (node.id, node)).collect();
     let mut added = 0;
     let mut changed = 0;
     for node in &project.graph.nodes {
-        match old.get(&node.id) {
-            None => added += 1,
-            Some(previous)
-                if *previous != node
-                    || previous.position.map(f32::to_bits) != node.position.map(f32::to_bits)
-                    || previous.params.iter().zip(&node.params).any(|((ak, av), (bk, bv))| {
-                        ak != bk || av.to_bits() != bv.to_bits()
-                    }) =>
-            {
-                changed += 1;
-            }
-            _ => {}
+        let Some(previous) = old.get(&node.id) else {
+            added += 1;
+            continue;
+        };
+        let parameters_changed = previous
+            .params
+            .iter()
+            .zip(&node.params)
+            .any(|((ak, av), (bk, bv))| ak != bk || av.to_bits() != bv.to_bits());
+        if *previous != node
+            || previous.position.map(f32::to_bits) != node.position.map(f32::to_bits)
+            || parameters_changed
+        {
+            changed += 1;
         }
     }
-    let removed = baseline.graph.nodes.len() - (project.graph.nodes.len() - added);
-    let identical = baseline == project
-        && same_parameter_bits(&baseline.graph, &project.graph)
-        && baseline.pan.map(f32::to_bits) == project.pan.map(f32::to_bits)
-        && baseline.zoom.to_bits() == project.zoom.to_bits();
-    let status = if identical { "一致" } else { "差あり" };
+    let removed = old_nodes.len() - (project.graph.nodes.len() - added);
+    let status = if baseline_bytes == bytes {
+        "一致"
+    } else {
+        "差あり"
+    };
     Ok(format!(
-        "{summary}\n同一セッションの別世代比: 追加 {added} / 削除 {removed} / 変更 {changed}（トップレベルノード） · 全体 {status}。元作品との比較ではありません。"
+        "{summary}\n同一セッションの別世代比: 追加 {added} / 削除 {removed} / 変更 {changed}（トップレベルノード） · ファイル全体 {status}。元作品との比較ではありません。"
     ))
 }
 
@@ -1414,6 +1431,127 @@ mod atomic_save_regression {
         assert_eq!(fs::read(&original).unwrap(), original_bytes);
         assert_eq!(fs::read(&snapshot).unwrap(), recovery_bytes);
         assert_eq!(list_recovery_paths(&snapshot).unwrap(), vec![snapshot]);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+
+    #[test]
+    fn recovery_checksum_matches_independent_reference_vector() {
+        assert_eq!(recovery_checksum(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(recovery_checksum(b"hello"), 0xa430_d846_80aa_bd0b);
+    }
+
+    #[test]
+    fn disk_full_during_autosave_preserves_both_payloads_and_checksums() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-autosave-full-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let slot = RecoverySlot::new(&directory.join("recovery.morph")).unwrap();
+        let first = Project::new("First", Graph::default());
+        let second = Project::new("Second", Graph::default());
+        let third = Project::new("Third", Graph::default());
+        slot.save(&first).unwrap();
+        slot.save(&second).unwrap();
+        let fallback = slot.path.with_file_name("previous.morph");
+        let paths = [
+            slot.path.clone(),
+            fallback.clone(),
+            recovery_checksum_path(&slot.path),
+            recovery_checksum_path(&fallback),
+        ];
+        let old_bytes = paths.each_ref().map(|path| fs::read(path).unwrap());
+        let result = slot.save_with_fault_boundaries(
+            &third,
+            |file, bytes| {
+                file.write_all(&bytes[..bytes.len() / 2])?;
+                file.flush()?;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "injected autosave disk full",
+                ))
+            },
+            || panic!("failed staging must not publish metadata"),
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            paths.each_ref().map(|path| fs::read(path).unwrap()),
+            old_bytes
+        );
+        assert_eq!(load_recovery(&slot.path).unwrap(), second);
+        assert_eq!(load_recovery(&fallback).unwrap(), first);
+        assert_eq!(
+            fs::read_dir(slot.path.parent().unwrap()).unwrap().count(),
+            4
+        );
+        slot.save(&third).unwrap();
+        assert_eq!(load_recovery(&slot.path).unwrap(), third);
+        assert_eq!(load_recovery(&fallback).unwrap(), second);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn interrupted_autosave_after_checksum_child() {
+        let Some(path) = std::env::var_os("NODES_TEST_AUTOSAVE_CHECKSUM_EXIT") else {
+            return;
+        };
+        let slot = RecoverySlot {
+            path: PathBuf::from(path),
+        };
+        let third = Project::new("Third", Graph::default());
+        let result = slot.save_with_fault_boundaries(
+            &third,
+            |file, bytes| file.write_all(bytes),
+            || std::process::exit(73),
+        );
+        panic!("child did not reach autosave publication boundary: {result:?}");
+    }
+
+    #[test]
+    fn process_exit_after_checksum_publication_keeps_last_good_autosave() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-autosave-checksum-exit-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let original = directory.join("original.morph");
+        let legacy = directory.join("recovery.morph");
+        let slot = RecoverySlot::new(&legacy).unwrap();
+        let first = Project::new("First", Graph::default());
+        let second = Project::new("Second", Graph::default());
+        let third = Project::new("Third", Graph::default());
+        save(&original, &first).unwrap();
+        let original_bytes = fs::read(&original).unwrap();
+        slot.save(&first).unwrap();
+        slot.save(&second).unwrap();
+        let latest_bytes = fs::read(&slot.path).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "persistence::atomic_save_regression::interrupted_autosave_after_checksum_child",
+            ])
+            .env("NODES_TEST_AUTOSAVE_CHECKSUM_EXIT", &slot.path)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(73));
+        assert_eq!(fs::read(&original).unwrap(), original_bytes);
+        assert_eq!(fs::read(&slot.path).unwrap(), latest_bytes);
+        assert_eq!(load_recovery(&slot.path).unwrap(), second);
+        let fallback = slot.path.with_file_name("previous.morph");
+        // The earlier backup rotation may already have succeeded. The last
+        // good autosave is still intact, even if both generations now match.
+        assert_eq!(load_recovery(&fallback).unwrap(), second);
+        let candidates = list_recovery_paths(&legacy).unwrap();
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates.contains(&slot.path));
+        assert!(candidates.contains(&fallback));
+        slot.save(&third).unwrap();
+        assert_eq!(load_recovery(&slot.path).unwrap(), third);
+        assert_eq!(load_recovery(&fallback).unwrap(), second);
+        assert_eq!(fs::read(&original).unwrap(), original_bytes);
         fs::remove_dir_all(directory).unwrap();
     }
 

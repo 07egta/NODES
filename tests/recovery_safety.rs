@@ -258,3 +258,25 @@ fn repeated_checkpoints_keep_two_generations_and_show_diff() {
     slot.clear().unwrap();
     assert!(persistence::list_recovery_paths(&legacy).unwrap().is_empty());
 }
+
+#[test]
+fn damaged_previous_generation_is_not_overwritten_by_next_checkpoint() {
+    let root = Scratch::new();
+    let legacy = root.0.join("recovery.morph");
+    let mut slot = RecoverySlot::new(&legacy).unwrap();
+    let first = project("First", 3.);
+    let second = project("Second", 5.);
+    let third = project("Third", 9.);
+    slot.save(&first).unwrap();
+    slot.save(&second).unwrap();
+    let current = slot.path().to_path_buf();
+    let fallback = current.with_file_name("previous.morph");
+    let altered = fs::read_to_string(&fallback).unwrap().replace("First", "F1rst");
+    fs::write(&fallback, &altered).unwrap();
+    assert!(persistence::load_recovery(&fallback).is_err());
+    let current_bytes = fs::read(&current).unwrap();
+    assert!(slot.save_or_rotate(&legacy, &third).unwrap());
+    assert_eq!(persistence::load_recovery(slot.path()).unwrap(), third);
+    assert_eq!(fs::read(&current).unwrap(), current_bytes);
+    assert_eq!(fs::read_to_string(&fallback).unwrap(), altered);
+}
