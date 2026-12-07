@@ -57,8 +57,7 @@ pub(super) fn run<T: Send>(
     let next = AtomicUsize::new(0);
     let first_failed = AtomicUsize::new(count);
     let cancelled = AtomicBool::new(false);
-    let mut slots: Vec<Option<R<T>>> =
-        std::iter::repeat_with(|| None).take(count).collect();
+    let mut slots: Vec<Option<R<T>>> = std::iter::repeat_with(|| None).take(count).collect();
 
     std::thread::scope(|scope| {
         let (sender, receiver) = mpsc::sync_channel(workers);
@@ -105,8 +104,11 @@ pub(super) fn run<T: Send>(
         }
 
         loop {
-            if stop() {
+            if !cancelled.load(Ordering::Acquire) && stop() {
                 cancelled.store(true, Ordering::Release);
+                // Release previously completed obsolete meshes on this worker,
+                // rather than retaining them until the last native call returns.
+                slots.iter_mut().for_each(|slot| *slot = None);
             }
             match receiver.recv_timeout(CANCEL_POLL) {
                 Ok((index, result)) => {
@@ -126,9 +128,7 @@ pub(super) fn run<T: Send>(
         // order preserves the first error and never emits a partial batch.
         slots
             .into_iter()
-            .map(|slot| {
-                slot.unwrap_or_else(|| Err(format!("{what}: 計算結果がありません。")))
-            })
+            .map(|slot| slot.unwrap_or_else(|| Err(format!("{what}: 計算結果がありません。"))))
             .collect()
     })
 }
@@ -137,7 +137,6 @@ pub(super) fn run<T: Send>(
 mod tests {
     use super::*;
     use std::cell::Cell;
-    use std::sync::atomic::AtomicUsize;
     use std::time::Instant;
 
     #[test]
@@ -178,6 +177,26 @@ mod tests {
         let n = started.load(Ordering::Relaxed);
         assert!((1..=4).contains(&n), "cancelled batch began {n} jobs");
         assert_eq!(stopped_jobs.load(Ordering::Relaxed), n);
+    }
+
+    #[test]
+    fn a_slow_shape_does_not_block_the_next_chunk() {
+        let later = AtomicBool::new(false);
+        let out = run(6, 2, "test", &|| false, |index, _| {
+            if index == 0 {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !later.load(Ordering::Acquire) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert!(later.load(Ordering::Acquire), "fixed batch barrier");
+            }
+            if index == 4 {
+                later.store(true, Ordering::Release);
+            }
+            Ok(index)
+        })
+        .unwrap();
+        assert_eq!(out, vec![0, 1, 2, 3, 4, 5]);
     }
 
     #[test]
@@ -269,6 +288,94 @@ mod tests {
             assert_eq!(a.native_is_closed(), b.native_is_closed());
         }
         assert_eq!(actual.len(), expected.len());
+    }
+
+    // The dispatcher can also run an existing NURBS preview API without
+    // changing the sampled geometry. This exercises the helper only; the
+    // general NURBS evaluator is deliberately not rewired by this PR.
+    #[test]
+    fn nurbs_preview_job_keeps_the_existing_mesh() {
+        use crate::surface_kernel::{NurbsSurface, Surface, SurfaceValue};
+        let points = (0..3)
+            .flat_map(|u| {
+                (0..3).map(move |v| {
+                    let (u, v) = (f64::from(u), f64::from(v));
+                    [u, v, u * v * 0.25]
+                })
+            })
+            .collect();
+        let knots = vec![0., 0., 0., 1., 1., 1.];
+        let geometry = Surface::nurbs(
+            NurbsSurface::new(3, 3, 2, 2, knots.clone(), knots, points, vec![1.; 9])
+                .unwrap(),
+        );
+        let expected = SurfaceValue::new(geometry.clone(), &|| false).unwrap();
+        let actual = run(8, 4, "test", &|| false, |_, stop| {
+            SurfaceValue::new(geometry.clone(), stop)
+        })
+        .unwrap();
+        assert!(actual.iter().all(|s| s.preview() == expected.preview()));
+    }
+
+    /// Real smooth-loft B-rep batch; retain all canonical meshes and compare
+    /// their exact output against the old fixed-chunk dispatcher. No timing
+    /// thresholds: record the environment and compare multiple runs manually.
+    #[test]
+    #[ignore = "manual release geometry benchmark"]
+    fn benchmark_preview_brep_loft_batch() {
+        use crate::curve_geometry::CurveGeometry;
+        use crate::kernel_bridge as kb;
+        use crate::kernel_ops::{matrix, transformed_copies, workers};
+        use solidcraft_kernel as sk;
+
+        let circle = |z, r| {
+            let geometry = CurveGeometry::circle([0., 0., z], [0., 0., 1.], r).unwrap();
+            kb::curve_value(geometry, &|| false).unwrap()
+        };
+        let (a, b, c) = (circle(0., 20.), circle(40., 30.), circle(80., 15.));
+        let base = kb::loft(&[&a, &b, &c], true, &|| false).unwrap();
+        let mats: Vec<_> = (1..=64)
+            .map(|i| {
+                matrix(
+                    [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                    [80. * f64::from(i), 0., 0.],
+                )
+            })
+            .collect();
+        let start = Instant::now();
+        let mut old = Vec::new();
+        for batch in mats.chunks(workers()) {
+            old.extend(std::thread::scope(|scope| {
+                batch
+                    .iter()
+                    .map(|m| {
+                        let base = &base;
+                        scope.spawn(move || {
+                            let body = sk::transform_matrix(base.body(), *m).unwrap();
+                            kb::BrepValue::new(body, &|| false).unwrap()
+                        })
+                    })
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .map(|handle| handle.join().unwrap())
+                    .collect::<Vec<_>>()
+            }));
+        }
+        let fixed_ms = start.elapsed().as_secs_f64() * 1000.;
+        let start = Instant::now();
+        let new = transformed_copies(&base, &mats, "bench", &|| false).unwrap();
+        let dynamic_ms = start.elapsed().as_secs_f64() * 1000.;
+        assert_eq!(old.len(), new.len());
+        for (a, b) in old.iter().zip(&new) {
+            assert_eq!(a.preview(), b.preview());
+            assert_eq!(a.is_closed(), b.is_closed());
+        }
+        let triangles: usize = new.iter().map(|b| b.preview().triangles.len()).sum();
+        eprintln!(
+            "shapes={}, workers={}, triangles={triangles}, fixed_ms={fixed_ms:.3}, dynamic_ms={dynamic_ms:.3}",
+            new.len(),
+            workers(),
+        );
     }
 
     /// Manual measurement on the same hardware/build. This isolates dispatch

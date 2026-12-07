@@ -15,7 +15,7 @@ Use a bounded shape dispatcher for this existing array path. At most eight worke
 
 ## Validation
 
-Local environment lacks Rust/Cargo and direct GitHub networking. No native tests, CI results, GUI timing, measured speedup or large-model claim yet. Tests added for input order, exactly-once claims, caller-only cancellation, deterministic errors, panic isolation, empty/serial paths, and canonical sphere-array mesh/closure equivalence.
+Local environment lacks Rust/Cargo and direct GitHub networking. No native tests, CI results, GUI timing, measured speedup or large-model claim yet. Tests added for input order, exactly-once claims, caller-only cancellation, deterministic errors, panic isolation, empty/serial paths, removal of the fixed-chunk barrier, canonical sphere-array mesh/closure equivalence, and an isolated existing NURBS surface preview job. The latter does not change production NURBS evaluation.
 
 Run:
 ```sh
@@ -23,8 +23,9 @@ cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --lib kernel_ops::preview_batch
 cargo test --release --locked --lib benchmark_preview_dispatch -- --ignored --nocapture
+cargo test --release --locked --lib benchmark_preview_brep_loft_batch -- --ignored --nocapture
 ```
 
-The ignored dispatch benchmark uses deliberately skewed synthetic work to measure the old chunk barrier versus dynamic dispatch. It is not a NURBS/B-rep geometry or UI benchmark. Compare real production graph edit-to-first-preview and final-preview timings using the existing stock preview benchmark; measure obsolete work and UI frame times on Windows, including document switches and continuous drag.
+The ignored dispatch benchmark uses deliberately skewed synthetic work to measure the old chunk barrier versus dynamic dispatch. It is not a NURBS/B-rep geometry or UI benchmark. The second benchmark compares the old and new dispatchers using 64 copies of the existing three-section loft fixture, records total mesh generation time and triangle count, and checks matching canonical meshes. Compare real production graph edit-to-first-preview and final-preview timings using the existing stock preview benchmark; measure obsolete work and UI frame times on Windows, including document switches and continuous drag.
 
 Remaining: isolate a viewport-only representation from canonical Surface/B-rep meshes before implementing coarse/fine preview, per-revision visible-shape prioritization and progress. Do not reuse coarse display meshes for export or native validation. Keep draft until CI and review.
