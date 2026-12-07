@@ -25,6 +25,9 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 
 use crate::{theme, ui_polish};
 
+mod scene_worker;
+use scene_worker::SceneWorker;
+
 type V3 = [f64; 3];
 
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
@@ -244,6 +247,12 @@ pub struct Viewport {
     /// same allocation, the per-frame fingerprint of every value is skipped. Holding the Arc
     /// keeps the allocation alive, so pointer equality cannot be a reused address.
     last_items: Option<Arc<Vec<PreviewItem>>>,
+    // The active job and the undelivered request are both bounded to one.
+    async_ctx: Option<egui::Context>,
+    scene_worker: Option<SceneWorker>,
+    pending_scene: Option<(u64, Arc<Vec<PreviewItem>>)>,
+    scene_failed: bool,
+    fit_when_prepared: bool,
     scene: Scene,
     generation: u64,
     projected: Option<Projection>,
@@ -287,6 +296,11 @@ impl Default for Viewport {
             geometry_hash: None,
             selection_hash: None,
             last_items: None,
+            async_ctx: None,
+            scene_worker: None,
+            pending_scene: None,
+            scene_failed: false,
+            fit_when_prepared: false,
             scene: Scene::default(),
             generation: 0,
             projected: None,
@@ -529,6 +543,143 @@ impl Camera {
 }
 
 impl Viewport {
+    /// Desktop mode. Start the worker lazily, not on the startup critical path.
+    pub fn new_async(ctx: egui::Context) -> Self {
+        Self {
+            async_ctx: Some(ctx),
+            ..Self::default()
+        }
+    }
+
+    /// Supersede work for an adopted evaluation without invalidating the scene
+    /// currently on screen. The worker may finish an indivisible mesh operation,
+    /// but its result can no longer be installed.
+    pub fn cancel_scene(&mut self) {
+        if self.pending_scene.take().is_some()
+            && let Some(worker) = &self.scene_worker
+        {
+            worker.cancel();
+        }
+    }
+
+    /// Reset document-local state, retaining the single worker even when an old
+    /// document's non-interruptible mesh/diagnostic operation is still running.
+    pub fn reset(&mut self) {
+        self.cancel_scene();
+        let async_ctx = self.async_ctx.take();
+        let scene_worker = if self.scene_failed {
+            None
+        } else {
+            self.scene_worker.take()
+        };
+        *self = Self {
+            async_ctx,
+            scene_worker,
+            ..Self::default()
+        };
+    }
+
+    pub fn scene_pending(&self) -> bool {
+        self.pending_scene.is_some()
+    }
+
+    pub fn scene_failed(&self) -> bool {
+        self.scene_failed
+    }
+
+    /// Only a scene for this exact immutable item list may be interactive.
+    /// Fingerprinting and selection-only reuse retain the existing cache
+    /// semantics; mesh expansion, normals and diagnostics run on the worker.
+    pub fn prepare_shared(&mut self, items: &Arc<Vec<PreviewItem>>) -> bool {
+        let ready = self.prepare_shared_inner(items);
+        if ready && self.fit_when_prepared {
+            self.fit_when_prepared = false;
+            self.fit_previous();
+        }
+        ready
+    }
+
+    fn prepare_shared_inner(&mut self, items: &Arc<Vec<PreviewItem>>) -> bool {
+        if self
+            .last_items
+            .as_ref()
+            .is_some_and(|last| Arc::ptr_eq(last, items))
+        {
+            self.cancel_scene();
+            return true;
+        }
+        let Some(ctx) = self.async_ctx.clone() else {
+            // Plain-slice/legacy synchronous fixtures use the same builder.
+            self.ensure_scene(items);
+            self.last_items = Some(Arc::clone(items));
+            return true;
+        };
+        if let Some((ticket, pending)) = &self.pending_scene
+            && Arc::ptr_eq(pending, items)
+        {
+            let ticket = *ticket;
+            loop {
+                let result = self
+                    .scene_worker
+                    .as_ref()
+                    .expect("pending scene has a worker")
+                    .results
+                    .try_recv();
+                match result {
+                    Ok(result) if result.ticket == ticket => {
+                        self.pending_scene = None;
+                        self.install_scene(result.scene, result.hash, result.selection_hash);
+                        self.last_items = Some(Arc::clone(items));
+                        return true;
+                    }
+                    Ok(_) => continue,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        // Also notice a worker panic/disconnect without relying
+                        // on a completion repaint.
+                        ctx.request_repaint_after(std::time::Duration::from_millis(40));
+                        return false;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.pending_scene = None;
+                        self.scene_failed = true;
+                        return false;
+                    }
+                }
+            }
+        }
+
+        self.cancel_scene();
+        let (hash, selection_hash) = Self::scene_fingerprint(items);
+        if self.reuse_scene(items, hash, selection_hash) {
+            self.last_items = Some(Arc::clone(items));
+            return true;
+        }
+        // A completed empty/error evaluation must clear stale geometry, even
+        // if the workspace was hidden at completion. This tiny scene needs no job.
+        if items.iter().all(|item| item.tree.branches.values().all(Vec::is_empty)) {
+            self.ensure_scene(items);
+            self.last_items = Some(Arc::clone(items));
+            return true;
+        }
+        if self.scene_failed {
+            return false;
+        }
+        if self.scene_worker.is_none() {
+            self.scene_worker = SceneWorker::new(ctx.clone());
+        }
+        let Some(ticket) = self
+            .scene_worker
+            .as_ref()
+            .and_then(|worker| worker.submit(Arc::clone(items), hash, selection_hash))
+        else {
+            self.scene_failed = true;
+            return false;
+        };
+        self.pending_scene = Some((ticket, Arc::clone(items)));
+        ctx.request_repaint_after(std::time::Duration::from_millis(40));
+        false
+    }
+
     #[cfg(test)]
     pub(crate) fn test_cache_state(&self) -> CacheState {
         CacheState {
@@ -1079,9 +1230,14 @@ impl Viewport {
         None
     }
 
-    pub fn fit(&mut self, items: &[PreviewItem]) {
-        self.ensure_scene(items);
-        self.fit_previous();
+    pub fn fit_shared(&mut self, items: &Arc<Vec<PreviewItem>>) -> bool {
+        if self.prepare_shared(items) {
+            self.fit_previous();
+            true
+        } else {
+            self.fit_when_prepared = true;
+            false
+        }
     }
 
     pub fn fit_previous(&mut self) {
@@ -1091,6 +1247,8 @@ impl Viewport {
 
     /// Invalidate a result superseded while the viewport was not being shown.
     pub fn clear(&mut self) {
+        self.cancel_scene();
+        self.fit_when_prepared = false;
         self.empty_box_press = None;
         self.ensure_scene(&[]);
     }
@@ -1493,8 +1651,15 @@ impl Viewport {
     }
 
     fn ensure_scene(&mut self, items: &[PreviewItem]) {
-        // The scene may stop matching the shared list `show_shared` remembered.
         self.last_items = None;
+        let (hash, selection_hash) = Self::scene_fingerprint(items);
+        if !self.reuse_scene(items, hash, selection_hash) {
+            let scene = Self::build_scene(items, &|| false).expect("uncancelled scene");
+            self.install_scene(scene, hash, selection_hash);
+        }
+    }
+
+    fn scene_fingerprint(items: &[PreviewItem]) -> (u64, u64) {
         let mut hasher = DefaultHasher::new();
         let mut selection_hasher = DefaultHasher::new();
         let mut hashed_values = 0usize;
@@ -1558,8 +1723,10 @@ impl Viewport {
                 }
             }
         }
-        let hash = hasher.finish();
-        let selection_hash = selection_hasher.finish();
+        (hasher.finish(), selection_hasher.finish())
+    }
+
+    fn reuse_scene(&mut self, items: &[PreviewItem], hash: u64, selection_hash: u64) -> bool {
         if self.geometry_hash == Some(hash) {
             if self.selection_hash != Some(selection_hash) {
                 let selected: std::collections::HashSet<_> = items
@@ -1580,18 +1747,23 @@ impl Viewport {
                 self.generation = self.generation.wrapping_add(1);
                 self.projected = None;
             }
-            return;
+            return true;
         }
+        false
+    }
 
-        #[cfg(test)]
-        {
-            self.cache_work.scene_builds += 1;
+    fn build_scene(items: &[PreviewItem], cancelled: &dyn Fn() -> bool) -> Option<Scene> {
+        if cancelled() {
+            return None;
         }
         let mut scene = Scene::default();
         let mut value_count = 0;
         'items: for item in items {
             for values in item.tree.branches.values() {
                 for value in values {
+                    if cancelled() {
+                        return None;
+                    }
                     value_count += 1;
                     if value_count > MAX_VALUES {
                         scene.reduced = true;
@@ -1648,9 +1820,19 @@ impl Viewport {
             scene.points = thin_evenly(std::mem::take(&mut scene.points), MAX_POINTS);
             scene.reduced = true;
         }
+        if cancelled() {
+            return None;
+        }
+        // The existing manufacturing diagnostic is not interruptible internally.
+        // Never publish its result if a newer snapshot arrived during the call.
         scene.report = persistence::mesh_stats_refs(items.iter().map(|item| &item.tree)).ok();
+        (!cancelled()).then_some(scene)
+    }
+
+    fn install_scene(&mut self, scene: Scene, hash: u64, selection_hash: u64) {
         #[cfg(test)]
         {
+            self.cache_work.scene_builds += 1;
             self.cache_work.diagnostic_attempts += 1;
             self.cache_work.completed_diagnostics += usize::from(scene.report.is_some());
         }

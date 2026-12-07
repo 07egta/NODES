@@ -45,6 +45,9 @@ impl PreviewTest {
         // A screenshot argument only suppresses recovery-file loading. We call
         // right_panel, never App::update, so no screenshots or autosaves run.
         let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused-preview-test.png")));
+        // Existing cache/camera tests measure one completed frame. The separate
+        // async fixture below exercises the production worker and adoption gate.
+        app.viewport = Viewport::default();
         let (sender, requests) = latest_channel::channel();
         let (results, receiver) = latest_channel::channel();
         // Feed actual completion mailboxes deterministically, without sleeps or
@@ -617,4 +620,40 @@ fn benchmark_pending_preview() {
             })
         );
     }
+}
+
+#[test]
+fn async_viewport_installs_only_the_current_adopted_revision() {
+    let mut test = PreviewTest::new(32);
+    test.app.viewport = Viewport::new_async(test.context.clone());
+    test.frame(vec![]);
+    assert!(test.app.viewport.scene_pending());
+    assert_eq!(test.app.preview_revision, None);
+
+    // Replace the evaluation before the first completion can be adopted.
+    test.app.project.graph.node_mut(test.output).unwrap().off = true;
+    test.begin_unrelated_edit();
+    let empty = test.evaluate();
+    test.complete(empty);
+    test.frame(vec![]);
+    assert_eq!(test.app.preview_revision, Some(test.app.result_revision));
+    assert!(!test.app.viewport.test_cache_state().has_bounds);
+    assert!(!test.app.viewport.scene_pending());
+
+    // Re-enable the output and verify a real worker result, not a sync fixture.
+    test.app.project.graph.node_mut(test.output).unwrap().off = false;
+    test.begin_unrelated_edit();
+    let full = test.evaluate();
+    test.complete(full);
+    test.frame(vec![]);
+    assert!(test.app.viewport.scene_pending());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while test.app.viewport.scene_pending() {
+        assert!(Instant::now() < deadline, "scene worker timed out");
+        std::thread::sleep(Duration::from_millis(1));
+        test.frame(vec![]);
+    }
+    assert_eq!(test.app.preview_revision, Some(test.app.result_revision));
+    assert!(test.app.viewport.test_cache_state().triangles > 0);
+    assert!(!test.app.viewport.scene_failed());
 }

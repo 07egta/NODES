@@ -478,7 +478,7 @@ impl NodesApp {
             project,
             history: History::default(),
             canvas,
-            viewport: Viewport::default(),
+            viewport: Viewport::new_async(cc.egui_ctx.clone()),
             worker: Worker::new(cc.egui_ctx.clone()),
             evaluation: None,
             evaluation_serial: 0,
@@ -620,6 +620,7 @@ impl NodesApp {
                             &result.evaluation,
                             primary_busy,
                         );
+                        self.viewport.cancel_scene();
                         self.evaluation = Some(result.evaluation);
                         self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
                         self.diagnostics = Some(result.diagnostics);
@@ -777,8 +778,9 @@ impl NodesApp {
     }
     fn fit_preview(&mut self) {
         if let Some(items) = self.previews() {
-            self.viewport.fit(&items);
-            self.preview_revision = Some(self.result_revision);
+            if self.viewport.fit_shared(&items) {
+                self.preview_revision = Some(self.result_revision);
+            }
         } else {
             self.discard_outdated_preview();
             self.viewport.fit_previous();
@@ -874,7 +876,7 @@ impl NodesApp {
             self.canvas.restore_graph(&self.project.graph);
             self.cage_edit = Default::default();
             self.canvas.fit_requested = self.file_path.is_none();
-            self.viewport = Viewport::default();
+            self.viewport.reset();
             self.preview_revision = None;
             self.evaluation = None;
             // The next queue_compute must publish the new revision even though
@@ -3306,7 +3308,12 @@ impl NodesApp {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("3D プレビュー").strong().size(13.));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(theme::small(if self.stale() {
+                                ui.label(theme::small(if self.viewport.scene_failed() {
+                                    "表示更新失敗"
+                                } else if self.stale()
+                                    || self.viewport.scene_pending()
+                                    || self.preview_revision != Some(self.result_revision)
+                                {
                                     "更新中"
                                 } else {
                                     "更新済み"
@@ -3332,7 +3339,10 @@ impl NodesApp {
                 // Rendering follows the last adopted result even while a newer
                 // revision is pending; interaction and picking stay on the
                 // latest revision only.
-                let current = interactions_are_current(self.stale());
+                let scene_ready = items
+                    .as_ref()
+                    .is_some_and(|items| self.viewport.prepare_shared(items));
+                let current = interactions_are_current(self.stale()) && scene_ready;
                 if items.is_none() {
                     self.discard_outdated_preview();
                 }
@@ -3348,7 +3358,9 @@ impl NodesApp {
                         None
                     };
                     self.viewport.box_select_enabled = current;
-                    let picked = if let Some(items) = &items {
+                    let picked = if let Some(items) = &items
+                        && scene_ready
+                    {
                         let picked = self.viewport.show_shared(ui, items);
                         self.preview_revision = Some(self.result_revision);
                         picked
@@ -3375,11 +3387,13 @@ impl NodesApp {
                     {
                         self.canvas.select_only(id);
                     }
-                    if items.is_none() {
+                    if !scene_ready {
                         ui.painter().text(
                             rect.center(),
                             egui::Align2::CENTER_CENTER,
-                            if self.preview_revision.is_some() {
+                            if self.viewport.scene_failed() {
+                                "表示処理が停止しました"
+                            } else if self.preview_revision.is_some() {
                                 "更新中\n前回の形状を表示"
                             } else {
                                 "形を更新しています…"
@@ -4367,7 +4381,7 @@ impl NodesApp {
                     self.palette_open = false;
                     self.cage_edit = Default::default();
                     self.history = History::default();
-                    self.viewport = Viewport::default();
+                    self.viewport.reset();
                     self.preview_revision = None;
                     self.evaluation = None;
                     // Do not let the previous document's in-flight revision
@@ -4721,6 +4735,7 @@ impl eframe::App for NodesApp {
             }
             if !self.screenshot_requested
                 && !self.stale()
+                && !self.viewport.scene_pending()
                 && self.started.elapsed() > Duration::from_secs(3)
             {
                 self.screenshot_requested = true;
