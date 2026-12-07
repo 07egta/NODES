@@ -374,6 +374,21 @@ fn modern_parameter_class_ids_are_not_wire_instance_ids() {
     assert_eq!(report.wires[4].source_evidence, SourceEvidence::Missing);
     assert_eq!(report.wires[4].source_port_index, None);
     assert_eq!(report.wires[4].source_parameter_type_guid, None);
+
+    // An input instance has class metadata but is not a valid source.
+    let ordered_xml = include_str!("fixtures/ghx/ordered.ghx");
+    let input_as_source = ordered_xml.replace(
+        "name=\"Source\" index=\"0\">11111111-1111-1111-1111-111111111110</item>",
+        "name=\"Source\" index=\"0\">33333333-3333-3333-3333-333333333333</item>",
+    );
+    assert_ne!(input_as_source, ordered_xml);
+    let invalid = inspect_endpoints(input_as_source.as_bytes()).unwrap();
+    assert_eq!(invalid.wires[0].source_evidence, SourceEvidence::Missing);
+    assert_eq!(invalid.wires[0].source_parameter_type_guid, None);
+    assert_eq!(
+        invalid.wires[0].target_parameter_type_guid.as_deref(),
+        Some(number_type)
+    );
 }
 
 #[test]

@@ -126,7 +126,11 @@ pub fn inspect_endpoints(bytes: &[u8]) -> Result<EndpointArchive, String> {
             source_guid: connection.source_guid.clone(),
             source_object_guid: source.map(|o| o.instance_guid.clone()),
             source_port_index: connection.source_port,
-            source_parameter_type_guid: parameter_type_guids.get(&connection.source_guid).cloned(),
+            source_parameter_type_guid: if evidence == SourceEvidence::ArchivedPort {
+                parameter_type_guids.get(&connection.source_guid).cloned()
+            } else {
+                None
+            },
             source_evidence: evidence,
             target_object_guid: target.instance_guid.clone(),
             target_port_guid: input.instance_guid.clone(),
