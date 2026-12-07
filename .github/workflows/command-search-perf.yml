@@ -74,6 +74,8 @@ jobs:
           cargo test --release --locked --bin NODES command_search_benchmark -- --ignored --nocapture --test-threads=1 2>&1 | tee -a command-search-timings.txt
           grep -q 'desktop changed query: samples=' command-search-timings.txt
           grep -q 'prefixed index: samples=' command-search-timings.txt
+          cargo test --release --locked --bin NODES discovery_search_benchmark -- --ignored --nocapture --test-threads=1 2>&1 | tee -a command-search-timings.txt
+          grep -q 'catalog=.*p95_us=' command-search-timings.txt
       - name: Upload timings
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
