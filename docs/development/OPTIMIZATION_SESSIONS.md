@@ -23,6 +23,7 @@
 
 - `optimization_nodes::evolution_session::EvolutionRequest`: 最新ノード入力を既存の入力準備APIから取得、1〜8 workers と AtomicBool、進捗 callback。評価 revision の一致は呼び出し側の責任。
 - `apply_genes`: 明示ID順で値だけ反映。Undo と revision はアプリ側責任。
+- `optimization_nodes::candidate_targets::score_point_targets_exact`: f64 のみで順位を確定する純CPU基準経路。f32 packing、近似診断、GPU呼出しは行わない。GPU比較の基準にする。
 - `optimization_nodes::candidate_targets::score_point_targets`: 3D点目標への距離。最大262144候補。既存 compute API で f32 残差をバッチ計算して診断値・誤差・backendを返す。精密順位は入力の f64 座標のCPU距離から決め、GPU近似で誤採用しない。f32範囲外なら近似なし。GPU実行は既存検証モードのため全件CPU検証を行い、高速化を保証しない。任意式GAへのGPU接続ではない。
 - `optimization_nodes::density_network::optimize_density`: 2〜32四方の格子辺の密度 [0,1]、体積率等式制約、SIMP型正の伝導率、固定左右ポテンシャル、CG、解析感度、capped-simplex射影、単調なbacktracking。停滞・反復上限・射影停留を区別する。結果は辺IDと密度、ポテンシャル、伝導度、履歴。これは限定スカラー伝導モデルで、実構造FEM、応力、製造性、強度保証、メッシュCAD変換ではない。APIのみ（ノード登録なし）。
 
@@ -51,8 +52,13 @@ cargo test --release --lib target_batch_benchmark --locked -- --ignored --nocapt
 cargo test --release --lib density_grid_benchmark --locked -- --ignored --nocapture
 ```
 
-性能テストは入力数、評価数、worker数、wall timeを記録。GPUテストは転送と検証込みでbackend、最大誤差、実adapterを表示し、GPU検証成功ゼロなら失敗。初期化と繰り返しは区別する。実測値を捏造しない。
+性能テストは入力数、評価数、worker数、wall timeを記録。GPUテストは純f64 CPU基準と転送・CPU再検証込みのGPU経路を比較し、backend、最大誤差、実adapterを表示する。GPU検証成功ゼロなら失敗。初期化と繰り返しは区別する。実測値を捏造しない。
 
 ## 残件
 
 #1093 の統合・検証、任意グラフのGPUバッチ・CPU精密評価による再選別、GUIからの一般グラフ多目的/制約探索、実行中の通常評価の中断、一般構造密度法、Windows操作・Undo検証、実機GPU性能比較。3 Issue とも完了扱いにしない。エンジン、Cluster、物理ソルバー、共有GPU基盤、保存codecは変更しない。
+
+## 継続監査（2026-12-07）
+
+- 旧head `bc0f5dec6896e3cdd1b8830f6593a9d5b2ae8857`: [Check](https://github.com/07egta/NODES/actions/runs/47837782359) はLinuxの整形で失敗、check/Clippy/testおよびWindowsはskip。CIの差分32箇所を既存ソースと照合して整形コミット `d498292bafc30fb722e30d7b0eaa2590b5ed9402` に反映。
+- 純f64 CPU基準経路を分離し、ベンチマークから不要なf32診断処理を除外。巨大座標、同順位、空集合、f64オーバーフロー、GPU dispatch中の取消、固定境界での最大化履歴の回帰テストを追加。新SHAのRust/CI/実機検証は別途必要。

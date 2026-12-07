@@ -264,6 +264,26 @@ mod tests {
     }
 
     #[test]
+    fn fixed_bounds_maximization_reports_original_objective_and_ordered_history() {
+        let mut req = request(24.);
+        req.inputs[0] = Tree::single(Value::Number(3.));
+        req.inputs[1] = Tree::single(Value::Number(3.));
+        req.inputs[5] = Tree::single(Value::Number(1.));
+        req.script = "7 - (x - 3)^2".into();
+        let stop = AtomicBool::new(false);
+        let mut history = Vec::new();
+        let genes = req.run(4, &stop, |p| history.push(p)).unwrap();
+        assert_eq!(genes, vec![3.]);
+        assert_eq!(history.len(), 41);
+        for (generation, progress) in history.iter().enumerate() {
+            assert_eq!(progress.generation, generation);
+            assert_eq!(progress.evaluations, (generation + 1) * 24);
+            assert_eq!(progress.best_score, 7.);
+            assert_eq!(progress.genes, genes);
+        }
+    }
+
+    #[test]
     fn cancellation_during_observation_never_returns_adoptable_genes() {
         let req = request(24.);
         let stop = AtomicBool::new(false);

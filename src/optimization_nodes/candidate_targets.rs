@@ -29,15 +29,12 @@ fn norm(v: [f64; 3]) -> f64 {
     v[0].hypot(v[1]).hypot(v[2])
 }
 
-/// Compute distance to a target in candidate input order. Only the optional
-/// approximate subtraction batch is delegated to the existing compute API.
-/// Invalid f32 conversion/overflow suppresses the approximation, not the exact
-/// scores. An invalid f64 input or cancelled run never publishes any scores.
-pub fn score_point_targets(
+/// Authoritative CPU-only ranking, without f32 packing, diagnostics or GPU
+/// allocation. Also the baseline for transfer-inclusive accelerator benchmarks.
+/// A missing backend means no approximate batch was requested.
+pub fn score_point_targets_exact(
     candidates: &[[f64; 3]],
     target: [f64; 3],
-    mode: ComputeMode,
-    accelerator: Option<&mut dyn VectorAccelerator>,
     stop: &AtomicBool,
 ) -> Result<TargetScores, ComputeError> {
     cancelled(stop)?;
@@ -50,10 +47,6 @@ pub fn score_point_targets(
     let mut distances = Vec::with_capacity(candidates.len());
     let mut best_index = None;
     let mut best = f64::INFINITY;
-    let mut lhs = Vec::<Vector>::with_capacity(candidates.len());
-    let mut approximate_valid = true;
-    let target_f32 = target.map(|v| (-v) as f32);
-    approximate_valid &= target_f32.iter().all(|v| v.is_finite());
     for (index, point) in candidates.iter().enumerate() {
         if index % 256 == 0 {
             cancelled(stop)?;
@@ -70,21 +63,42 @@ pub fn score_point_targets(
             best = distance;
             best_index = Some(index);
         }
-        if approximate_valid {
-            let packed = point.map(|v| v as f32);
-            approximate_valid = packed.iter().all(|v| v.is_finite());
-            lhs.push(packed);
-        }
     }
-    let mut report = TargetScores {
+    cancelled(stop)?;
+    Ok(TargetScores {
         distances,
         best_index,
         approximate_distances: None,
         backend: None,
         max_absolute_error: None,
-    };
-    cancelled(stop)?;
-    if approximate_valid && !candidates.is_empty() {
+    })
+}
+
+/// Compute exact ranking plus optional f32 diagnostics using the existing
+/// compute API. Invalid f32 conversion/overflow suppresses the approximation,
+/// not the exact scores. Cancellation never publishes partial results.
+pub fn score_point_targets(
+    candidates: &[[f64; 3]],
+    target: [f64; 3],
+    mode: ComputeMode,
+    accelerator: Option<&mut dyn VectorAccelerator>,
+    stop: &AtomicBool,
+) -> Result<TargetScores, ComputeError> {
+    let mut report = score_point_targets_exact(candidates, target, stop)?;
+    let target_f32 = target.map(|v| (-v) as f32);
+    if !candidates.is_empty() && target_f32.iter().all(|v| v.is_finite()) {
+        let mut lhs = Vec::<Vector>::with_capacity(candidates.len());
+        for (index, point) in candidates.iter().enumerate() {
+            if index % 256 == 0 {
+                cancelled(stop)?;
+            }
+            let packed = point.map(|v| v as f32);
+            if packed.iter().any(|v| !v.is_finite()) {
+                cancelled(stop)?;
+                return Ok(report);
+            }
+            lhs.push(packed);
+        }
         let rhs = vec![target_f32; lhs.len()];
         match add_vectors(&lhs, &rhs, mode, accelerator, stop) {
             Ok(batch) => {
@@ -208,6 +222,59 @@ mod tests {
     }
 
     #[test]
+    fn pure_cpu_baseline_preserves_order_and_handles_extreme_ranges() {
+        let stop = AtomicBool::new(false);
+        let points = [[1e100, 0., 0.], [0., 3., 4.], [0., -3., -4.]];
+        let exact = score_point_targets_exact(&points, [0.; 3], &stop).unwrap();
+        assert_eq!(exact.distances, vec![1e100, 5., 5.]);
+        assert_eq!(exact.best_index, Some(1));
+        assert!(exact.approximate_distances.is_none());
+        assert!(exact.backend.is_none());
+        let empty = score_point_targets_exact(&[], [0.; 3], &stop).unwrap();
+        assert!(empty.distances.is_empty());
+        assert_eq!(empty.best_index, None);
+        assert_eq!(
+            score_point_targets_exact(&[[f64::MAX, 0., 0.]], [-f64::MAX, 0., 0.], &stop)
+                .unwrap_err(),
+            ComputeError::NonFiniteResult
+        );
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(
+            score_point_targets_exact(&points, [0.; 3], &stop).unwrap_err(),
+            ComputeError::Cancelled
+        );
+    }
+
+    struct CancelOnDispatch;
+    impl VectorAccelerator for CancelOnDispatch {
+        fn add(
+            &mut self,
+            lhs: &[Vector],
+            _: &[Vector],
+            stop: &AtomicBool,
+        ) -> Result<Vec<Vector>, AcceleratorFailure> {
+            stop.store(true, Ordering::Relaxed);
+            Ok(lhs.to_vec())
+        }
+    }
+
+    #[test]
+    fn cancellation_during_accelerator_dispatch_discards_exact_and_approximate_results() {
+        let stop = AtomicBool::new(false);
+        assert_eq!(
+            score_point_targets(
+                &[[1., 2., 3.]],
+                [0.; 3],
+                ComputeMode::PreferAccelerator,
+                Some(&mut CancelOnDispatch),
+                &stop
+            )
+            .unwrap_err(),
+            ComputeError::Cancelled
+        );
+    }
+
+    #[test]
     #[ignore = "requires manual GPU test; records transfer-inclusive wall time"]
     fn target_batch_benchmark() {
         use crate::compute_wgpu::WgpuVectorAccelerator;
@@ -222,8 +289,7 @@ mod tests {
             let target = [4., 3., 0.];
             for sample in 0..6 {
                 let start = Instant::now();
-                let cpu = score_point_targets(&points, target, ComputeMode::CpuOnly, None, &stop)
-                    .unwrap();
+                let cpu = score_point_targets_exact(&points, target, &stop).unwrap();
                 let cpu_time = start.elapsed();
                 let start = Instant::now();
                 let gpu = score_point_targets(
@@ -241,7 +307,7 @@ mod tests {
                     verified += 1;
                 }
                 eprintln!(
-                    "n={count} sample={sample} cold_or_warm={} cpu_us={} gpu_path_us={} backend={:?} max_error={:?} adapter={:?}",
+                    "n={count} sample={sample} cold_or_warm={} exact_cpu_us={} verified_gpu_path_us={} backend={:?} max_error={:?} adapter={:?}",
                     if sample == 0 { "first" } else { "repeat" },
                     cpu_time.as_micros(),
                     gpu_time.as_micros(),
