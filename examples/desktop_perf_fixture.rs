@@ -8,10 +8,7 @@ fn fixture(count: usize) -> Result<Project, String> {
     let mut graph = Graph::default();
     let mut previous = None;
     for index in 0..count {
-        let position = [
-            (index % 20) as f32 * 220.0,
-            (index / 20) as f32 * 140.0,
-        ];
+        let position = [(index % 20) as f32 * 220.0, (index / 20) as f32 * 140.0];
         let kind = if index == 0 {
             NodeKind::Number
         } else {
@@ -28,7 +25,7 @@ fn fixture(count: usize) -> Result<Project, String> {
         previous = Some(id);
     }
     graph.validate()?;
-    let mut project = Project::new(&format!("Desktop performance {count}"), graph);
+    let mut project = Project::new(format!("Desktop performance {count}"), graph);
     project.pan = [0.0, 0.0];
     project.zoom = 1.0;
     Ok(project)
