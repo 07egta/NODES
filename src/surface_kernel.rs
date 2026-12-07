@@ -2503,3 +2503,6 @@ mod basis_scratch_tests {
         }
     }
 }
+
+mod control_edit;
+pub use control_edit::SurfaceEditPoint;
