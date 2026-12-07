@@ -92,7 +92,7 @@ pub(crate) fn cull_pattern(
     for (i, value) in pattern.iter().enumerate() {
         tick(i, cancel)?;
         let keep = value.number()? != 0.;
-        kept += usize::from(keep);
+        kept += keep as usize;
         mask.push(keep);
     }
     if kept == 0 {
@@ -198,7 +198,10 @@ pub(crate) fn insert_items(
         .len()
         .checked_add(indices.len())
         .ok_or("挿入件数が多すぎます。")?;
-    let gaps = list.len().checked_add(1).ok_or("挿入位置が多すぎます。")?;
+    let gaps = list
+        .len()
+        .checked_add(1)
+        .ok_or("挿入位置が多すぎます。")?;
     // An insertion index is a gap in the original list, including its end.
     // Keep the original ordinal in the key, so an unstable sort still preserves
     // input order for duplicate positions. Already ordered edits skip sorting.
@@ -236,7 +239,11 @@ pub(crate) fn shift(
     }
     if wrap {
         let start = normalize(offset, list.len(), true)?;
-        copy_items(list[start..].iter().chain(&list[..start]), list.len(), cancel)
+        copy_items(
+            list[start..].iter().chain(&list[..start]),
+            list.len(),
+            cancel,
+        )
     } else {
         let cut = usize::try_from(offset.unsigned_abs())
             .unwrap_or(usize::MAX)
@@ -282,10 +289,7 @@ fn compare(a: f64, b: f64) -> Ordering {
     a.partial_cmp(&b).unwrap_or(Ordering::Equal)
 }
 
-pub(crate) fn sort_numbers(
-    list: &[Value],
-    cancel: &dyn Fn() -> bool,
-) -> Result<Vec<Value>, String> {
+pub(crate) fn sort_numbers(list: &[Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
     cancelled(cancel)?;
     let mut values = Vec::with_capacity(list.len());
     for (i, value) in list.iter().enumerate() {
@@ -413,7 +417,12 @@ mod tests {
         let sorted = sort_by_keys(&points, &nums(&[0., -0., -2., 0.]), &stop).unwrap();
         assert_eq!(
             sorted,
-            vec![points[2].clone(), points[0].clone(), points[1].clone(), points[3].clone()]
+            vec![
+                points[2].clone(),
+                points[0].clone(),
+                points[1].clone(),
+                points[3].clone()
+            ]
         );
         let sorted = sort_numbers(&nums(&[0., -0., 1., -1., 0.]), &stop).unwrap();
         assert_eq!(sorted, nums(&[-1., 0., -0., 0., 1.]));
@@ -439,13 +448,13 @@ mod tests {
     #[test]
     fn small_cull_and_insert_match_reference() {
         let stop = || false;
-        for n in 1..=8 {
+        for n in 1..=8i32 {
             let list = (0..n).map(|i| Value::Number(i as f64)).collect::<Vec<_>>();
-            for a in -12..=12 {
-                for b in -12..=12 {
+            for a in -12i32..=12 {
+                for b in -12i32..=12 {
                     let indices = nums(&[a as f64, b as f64, a as f64]);
                     let payload = nums(&[101., 102.]);
-                    let removed = [a, b].map(|i| i.rem_euclid(n as i32) as usize);
+                    let removed = [a, b].map(|i| i.rem_euclid(n) as usize);
                     let expected: Vec<_> = list
                         .iter()
                         .enumerate()
@@ -455,7 +464,7 @@ mod tests {
                     assert_eq!(cull_indices(&list, &indices, true, &stop).unwrap(), expected);
                     let mut old = BTreeMap::<usize, Vec<Value>>::new();
                     for (i, raw) in [a, b, a].into_iter().enumerate() {
-                        old.entry(raw.rem_euclid(n as i32 + 1) as usize)
+                        old.entry(raw.rem_euclid(n + 1) as usize)
                             .or_default()
                             .push(payload[i.min(1)].clone());
                     }
@@ -468,9 +477,80 @@ mod tests {
                             expected.push(value.clone());
                         }
                     }
-                    assert_eq!(insert_items(&list, &indices, &payload, true, &stop).unwrap(), expected);
+                    assert_eq!(
+                        insert_items(&list, &indices, &payload, true, &stop).unwrap(),
+                        expected
+                    );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn graph_wrap_ports_and_legacy_defaults_survive_reload() {
+        use crate::engine::Evaluator;
+        use crate::model::{Graph, NodeId, NodeKind, Tree};
+        use crate::persistence::{Project, decode_project};
+
+        fn bake(graph: &mut Graph, values: &[f64]) -> NodeId {
+            let id = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+            let tree = Tree {
+                branches: [(vec![2, 3], nums(values)), (vec![8], vec![])].into(),
+            };
+            graph.bake_node(id, &tree).unwrap();
+            id
+        }
+
+        let mut graph = Graph::default();
+        let source = bake(&mut graph, &[10., 20., 30.]);
+        let negative_index = bake(&mut graph, &[-1.]);
+        let normal_index = bake(&mut graph, &[1.]);
+        let payload = bake(&mut graph, &[99.]);
+        let insert = graph.add(NodeKind::InsertItems, [0.; 2]).unwrap();
+        let legacy_insert = graph.add(NodeKind::InsertItems, [0.; 2]).unwrap();
+        for (node, index) in [(insert, negative_index), (legacy_insert, normal_index)] {
+            graph.connect(source, node, "list").unwrap();
+            graph.connect(index, node, "index").unwrap();
+            graph.connect(payload, node, "value").unwrap();
+        }
+        graph
+            .node_mut(insert)
+            .unwrap()
+            .params
+            .insert("wrap".into(), 1.);
+        graph
+            .node_mut(legacy_insert)
+            .unwrap()
+            .params
+            .remove("wrap");
+
+        let sub = graph.add(NodeKind::SubList, [0.; 2]).unwrap();
+        let legacy_sub = graph.add(NodeKind::SubList, [0.; 2]).unwrap();
+        for (node, start, count) in [(sub, -1., 5.), (legacy_sub, 1., 5.)] {
+            graph.connect(source, node, "list").unwrap();
+            let params = &mut graph.node_mut(node).unwrap().params;
+            params.insert("start".into(), start);
+            params.insert("count".into(), count);
+        }
+        graph
+            .node_mut(sub)
+            .unwrap()
+            .params
+            .insert("wrap".into(), 1.);
+        graph.node_mut(legacy_sub).unwrap().params.remove("wrap");
+
+        let bytes = serde_json::to_vec(&Project::new("sets wrap ports", graph)).unwrap();
+        let graph = decode_project(&bytes).unwrap().graph;
+        let result = Evaluator::default().evaluate(&graph, &|| false);
+        for (node, expected) in [
+            (insert, &[10., 20., 30., 99.][..]),
+            (legacy_insert, &[10., 99., 20., 30.][..]),
+            (sub, &[30., 10., 20., 30., 10.][..]),
+            (legacy_sub, &[20., 30.][..]),
+        ] {
+            let output = result.outputs[&node].as_ref().unwrap();
+            assert_eq!(output.branches[&vec![2, 3]], nums(expected));
+            assert!(output.branches[&vec![8]].is_empty());
         }
     }
 
@@ -481,7 +561,11 @@ mod tests {
         let n = 1_000_000usize;
         let stop = || false;
         let list: Vec<_> = (0..n).map(|i| Value::Number(i as f64)).collect();
-        let indices: Vec<_> = (0..n).step_by(2).rev().map(|i| Value::Number(i as f64)).collect();
+        let indices: Vec<_> = (0..n)
+            .step_by(2)
+            .rev()
+            .map(|i| Value::Number(i as f64))
+            .collect();
         let now = Instant::now();
         let removed: BTreeSet<_> = (0..n).step_by(2).rev().collect();
         let old: Vec<_> = list
@@ -520,6 +604,18 @@ mod tests {
         drop((old, new, buckets));
 
         let now = Instant::now();
+        assert_eq!(
+            crate::gh_nodes::run_list(crate::model::NodeKind::ListLength, &[&list], &stop).unwrap(),
+            nums(&[n as f64])
+        );
+        let split_at = nums(&[(n / 2) as f64]);
+        for (kind, expected) in [
+            (crate::model::NodeKind::SetSplitHead, &list[..n / 2]),
+            (crate::model::NodeKind::SetSplitTail, &list[n / 2..]),
+        ] {
+            let result = crate::gh_gaps2::run_list(kind, &[&list, &split_at], &stop).unwrap();
+            assert_eq!(result, expected);
+        }
         let selected = select_items(&list, &indices, false, &stop).unwrap();
         assert_eq!(selected, indices);
         let masked = cull_pattern(&list, &nums(&[1., 0.]), &stop).unwrap();
