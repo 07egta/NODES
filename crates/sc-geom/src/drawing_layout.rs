@@ -64,6 +64,14 @@ impl Detail {
                 && window.size().y > 0.0,
             "detail model window exceeds precision or coordinate limits",
         )?;
+        // Large translated model coordinates at high magnification can lose the paper offset.
+        // Refuse such a frame rather than presenting a nominal scale with misplaced geometry.
+        let tolerance = 1e-8_f64.min(clip_mm.size().x.min(clip_mm.size().y) * 1e-3);
+        let map = frame.paper_map();
+        require(
+            map.apply(window.min).dist(clip_mm.min) <= tolerance && map.apply(window.max).dist(clip_mm.max) <= tolerance,
+            "detail mapping loses paper-coordinate precision",
+        )?;
         Ok(detail)
     }
 
@@ -107,7 +115,10 @@ impl Detail {
         )?;
         let map = self.frame.paper_map();
         let (a, b) = (map.apply(a), map.apply(b));
-        require(a.is_finite() && b.is_finite(), "non-finite paper line")?;
+        require(
+            [a, b].into_iter().all(|p| p.is_finite() && p.x.abs() <= paper::MAX_COORDINATE_MM && p.y.abs() <= paper::MAX_COORDINATE_MM),
+            "paper line exceeds scene coordinate limits",
+        )?;
         let delta = b - a;
         let mut enter: f64 = 0.0;
         let mut leave: f64 = 1.0;
@@ -157,6 +168,13 @@ impl Detail {
         }
         Ok(paper::Item::Stroke { path: mapped, closed, width_mm })
     }
+}
+
+/// Convert an already validated rectangle into an exact paper-space outline.
+fn outline(rect: Aabb2, width_mm: f64) -> paper::Item {
+    let corners = [rect.min, Vec2::new(rect.max.x, rect.min.y), rect.max, Vec2::new(rect.min.x, rect.max.y), rect.min];
+    let path = corners.windows(2).map(|w| Seg2::Line { a: w[0], b: w[1] }).collect();
+    paper::Item::Stroke { path, closed: true, width_mm }
 }
 
 /// Print only the selected area, keeping the full sheet's media dimensions and 1:1 paper units.
@@ -212,6 +230,17 @@ impl SheetPage {
 
     pub fn title(&self) -> Option<&TitleBlockLayout> {
         self.title.as_ref()
+    }
+
+    /// Actual closed border stroke in the existing paper scene's native item type.
+    /// The other marks/labels remain available through layout(); this is just the outline.
+    pub fn drawing_border_stroke(&self) -> paper::Item {
+        outline(self.layout.drawing_border, self.layout.drawing_border_line_mm)
+    }
+
+    /// Title block outline only; cells, labels and value boxes remain in title().
+    pub fn title_outline_stroke(&self) -> Option<paper::Item> {
+        self.title.as_ref().map(|t| outline(t.outline, t.outline_line_mm))
     }
 
     pub fn details(&self) -> &[Detail] {
@@ -423,9 +452,13 @@ mod tests {
             (PaperSize::ArchE, 1219.2, 914.4),
         ] {
             let mut p = page(1, size);
-            let scene = Scene { size_mm: p.layout().sheet_border.size(), groups: Vec::new() };
+            let scene = Scene {
+                size_mm: p.layout().sheet_border.size(),
+                groups: vec![paper::Group { object: 1, kind: paper::ObjectKind::DrawingBorder, items: vec![p.drawing_border_stroke()] }],
+            };
             p.set_print_range(PrintRange::DrawingArea).unwrap();
             let out = p.prepare_output(&scene).unwrap();
+            assert_eq!(out.scene().groups().len(), 1);
             near(out.size_mm().x, w);
             near(out.size_mm().y, h);
             near(out.size_pt().x, w * 72.0 / 25.4);
@@ -460,6 +493,23 @@ mod tests {
         assert!(Detail::new(3, rect(f64::NAN, 10.0, 10.0, 10.0), NamedView::Top.basis(), d.frame().scale(), Vec2::ZERO).is_err());
         assert!(d.project_point(Vec3::new(f64::INFINITY, 0.0, 0.0)).is_err());
         assert!(d.project_stroke(&[], false, 0.35).is_err());
+    }
+
+    #[test]
+    fn title_block_and_border_use_existing_layout_and_physical_strokes() {
+        let title = TitleBlock { size_mm: Vec2::new(80.0, 25.0), outline_line_mm: 0.5, cell_line_mm: 0.25, cells: Vec::new() };
+        let mut p = SheetPage::new(1, sheet(PaperSize::A4), &DrawingBorderProfile::iso(), Some(&title)).unwrap();
+        assert_eq!(p.title().unwrap().outline, rect(207.0, 10.0, 80.0, 25.0));
+        assert!(p.add_detail(detail(1, rect(200.0, 20.0, 50.0, 50.0), 10.0)).is_err());
+        p.add_detail(detail(2, rect(30.0, 30.0, 80.0, 80.0), 10.0)).unwrap();
+        let scene = Scene {
+            size_mm: p.layout().sheet_border.size(),
+            groups: vec![
+                paper::Group { object: 1, kind: paper::ObjectKind::DrawingBorder, items: vec![p.drawing_border_stroke()] },
+                paper::Group { object: 2, kind: paper::ObjectKind::TitleBlock, items: vec![p.title_outline_stroke().unwrap()] },
+            ],
+        };
+        assert_eq!(p.prepare_output(&scene).unwrap().scene().groups().len(), 2);
     }
 
     #[test]
