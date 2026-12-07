@@ -163,7 +163,6 @@ fn main() {
         Some("--full") | None => false,
         _ => panic!("use --quick or --full"),
     };
-    let sizes: &[usize] = if quick { &[100] } else { &[100, 1_000, 10_000] };
     let repeats = if quick { 1 } else { 3 };
     let sha = std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
@@ -180,6 +179,12 @@ fn main() {
             "debug_assertions": cfg!(debug_assertions), "repeats": repeats
         })
     );
+    run_matrix(quick, true);
+}
+
+fn run_matrix(quick: bool, emit_samples: bool) {
+    let sizes: &[usize] = if quick { &[100] } else { &[100, 1_000, 10_000] };
+    let repeats = if quick { 1 } else { 3 };
     for &count in sizes {
         for shape in [Shape::Chain, Shape::Trees] {
             for threads in [1, 4] {
@@ -188,15 +193,31 @@ fn main() {
                     let mut graph = fixture(shape, count);
                     let mut evaluator = Evaluator::default();
                     evaluator.set_max_threads(threads);
-                    let emit = repeat > 0;
+                    let emit = emit_samples && repeat > 0;
                     sample(&mut evaluator, &graph, shape, threads, repeat, "cold", emit);
                     sample(&mut evaluator, &graph, shape, threads, repeat, "warm", emit);
-                    graph.nodes.last_mut().unwrap().params.insert("b".into(), 2.);
+                    graph
+                        .nodes
+                        .last_mut()
+                        .unwrap()
+                        .params
+                        .insert("b".into(), 2.);
                     sample(
-                        &mut evaluator, &graph, shape, threads, repeat, "dirty_tail", emit,
+                        &mut evaluator,
+                        &graph,
+                        shape,
+                        threads,
+                        repeat,
+                        "dirty_tail",
+                        emit,
                     );
                 }
             }
         }
     }
+}
+
+#[test]
+fn evaluator_measurement_quick_oracle() {
+    run_matrix(true, false);
 }

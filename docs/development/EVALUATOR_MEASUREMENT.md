@@ -6,7 +6,7 @@ Refs #1043, #262, #265; no issue closure. Base inspected: 1daf5712ac431d53aad5bd
 
 - Main already has per-node inclusive timing and cache counts in src/engine.rs, three-scale cutoff tests in tests/engine_perf_tests.rs, dependency/hotspot reporting in src/diagnostics.rs, and the opt-in paired regression workflow (#257).
 - #1130 native port evaluator, #1165 tagged endpoint reference, #838 demand planning, #937 cache budget, #934 dependency indexing and #976 scheduler are independent product work. Do not merge or duplicate those implementations here. This harness observes the **current legacy main evaluator**, not native port-level performance.
-- No shipped code, Cargo dependency, existing tests, workflow configuration, evaluation algorithm or UI changes. Detailed probes are generated only in an explicitly requested disposable detached checkout. Anchor mismatch fails before creating it; update anchors after reviewing any changed upstream implementation.
+- No shipped code, Cargo dependency, existing tests, evaluation algorithm or UI changes. A separate measurement-only workflow runs the full matrix in the dev profile; existing workflows remain untouched. Detailed probes are generated only in an explicitly requested disposable detached checkout. Anchor mismatch fails before creating it; update anchors after reviewing any changed upstream implementation.
 
 ## Reproduce
 
@@ -43,6 +43,10 @@ Temporary source probes use monotonic Instant and relaxed atomic sums/counts; no
 
 A zero call count means no observed invocation (e.g. serial or warm lock path), not proof that lock contention is absent. Copies internal to kernels, allocator overhead, other locks, cluster internals and scheduler wait are not separately attributed. Probe overhead can be significant for tiny operations; no regression threshold or speedup claim from probed totals. The uninstrumented wall time is the performance baseline.
 
+## Automated evidence
+
+The dedicated `Evaluator measurement` workflow checks out the exact PR head, runs the full uninstrumented and disposable-probed matrix in the dev profile (not release), then saves both JSONL files, the Markdown report and environment details as an artifact. It deliberately does not enforce a speed threshold. The quick independent oracle also runs as an example unit test in the existing all-targets Check. Release results still require the commands above; compare matching profiles and machines only.
+
 ## Verification status
 
-Source-anchor counts checked against pinned main. Rust compilation, actual benchmark runs, fmt/Clippy and Windows execution require CI/local Rust and are not yet verified. This is a draft measurement-only contribution; do not treat it as a completed performance result or close #1043. The existing engine-perf workflow is opt-in and skipped for draft PRs; normal Check does not itself run this full release matrix.
+Source-anchor counts checked against pinned main. The first Check on a5ad771dca7c7b46a63eb7d9193a2ae304eb962d failed at rustfmt; this revision applies the exact reported formatting changes. Rust compilation, actual benchmark runs, fmt/Clippy and Windows execution remain unverified until the corresponding new-head jobs report results. This is a draft measurement-only contribution; do not treat it as a completed performance result or close #1043. The existing engine-perf workflow is opt-in and skipped for draft PRs; normal Check does not itself run this full release matrix.
