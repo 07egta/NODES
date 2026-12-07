@@ -162,6 +162,17 @@ impl CommandUi {
             return Some(Err("作品が変更されました。コマンドを開始し直してください。".into()));
         }
         let idle = self.runner.kind().is_none();
+        // Capture Escape before the focused TextEdit can consume it.
+        let escape_requested = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(event, egui::Event::Key {
+                    key: egui::Key::Escape,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if *modifiers == egui::Modifiers::NONE)
+            })
+        });
         let modal = egui::Modal::new(egui::Id::new("direct_cad_command")).show(ctx, |ui| {
             ui.set_width(420.);
             ui.heading("直接モデリング");
@@ -257,9 +268,10 @@ impl CommandUi {
             }
             action
         });
-        let escape = modal.is_top_modal
-            && !modal.any_popup_open
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let escape = modal.is_top_modal && !modal.any_popup_open && escape_requested;
+        if escape {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        }
         let action = if escape {
             Action::Cancel
         } else if idle
@@ -373,6 +385,7 @@ mod tests {
         modal.open();
         modal.runner.start(CommandKind::Line, &graph, 1, [0., 0.]).unwrap();
         modal.runner.submit(Arg::Point([0., 0., 0.])).unwrap();
+        modal.focus_entry = true;
         assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![]).is_none());
         assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![escape()]).is_none());
         assert!(!modal.is_open());
