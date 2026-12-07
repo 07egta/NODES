@@ -1818,7 +1818,8 @@ impl NodesApp {
                 &self.project.graph,
             );
             self.suppress_history = true;
-            self.edits.finish(&self.project, false, true, &mut self.history);
+            self.edits
+                .finish(&self.project, false, true, &mut self.history);
             self.dirty = true;
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);

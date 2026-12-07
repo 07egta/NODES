@@ -28,9 +28,10 @@ struct Summary {
 
 fn parameter_bits_equal(a: &Node, b: &Node) -> bool {
     a.params.len() == b.params.len()
-        && a.params.iter().zip(&b.params).all(|((ak, av), (bk, bv))| {
-            ak == bk && av.to_bits() == bv.to_bits()
-        })
+        && a.params
+            .iter()
+            .zip(&b.params)
+            .all(|((ak, av), (bk, bv))| ak == bk && av.to_bits() == bv.to_bits())
 }
 
 impl Summary {
@@ -70,8 +71,10 @@ impl Summary {
                 && a.nodes.iter().zip(&b.nodes).any(|(x, y)| x.id != y.id))
             || (summary.added == 0 && summary.removed == 0 && a.next_id != b.next_id);
         // Nested cluster signed zeros may compare equal structurally.
-        if !summary.structure && summary.parameters == 0
-            && summary.added == 0 && summary.removed == 0
+        if !summary.structure
+            && summary.parameters == 0
+            && summary.added == 0
+            && summary.removed == 0
             && !same_parameter_bits(a, b)
         {
             summary.structure = true;
@@ -100,15 +103,23 @@ impl Summary {
     fn description(self) -> String {
         format!(
             "追加 {} / 削除 {} / 移動 {} / 数値 {} / 配線 {} / その他ノード {} / 構成 {}",
-            self.added, self.removed, self.moved, self.parameters, self.wires,
-            self.other_nodes, if self.structure { "変更" } else { "—" }
+            self.added,
+            self.removed,
+            self.moved,
+            self.parameters,
+            self.wires,
+            self.other_nodes,
+            if self.structure { "変更" } else { "—" }
         )
     }
 }
 
 fn same_document(a: &Project, b: &Project) -> bool {
-    a.name == b.name && a.graph == b.graph && a.controls == b.controls
-        && a.schema_version == b.schema_version && same_parameter_bits(&a.graph, &b.graph)
+    a.name == b.name
+        && a.graph == b.graph
+        && a.controls == b.controls
+        && a.schema_version == b.schema_version
+        && same_parameter_bits(&a.graph, &b.graph)
 }
 
 #[derive(Clone, Copy)]
@@ -122,7 +133,8 @@ impl Entry {
     fn new(summary: Option<Summary>, name: Option<&'static str>) -> Self {
         Self {
             name: name.unwrap_or_else(|| summary.map_or("作品編集", Summary::name)),
-            timestamp: SystemTime::now().duration_since(UNIX_EPOCH)
+            timestamp: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
                 .map_or(0, |duration| duration.as_secs()),
             summary,
         }
@@ -130,7 +142,12 @@ impl Entry {
 
     fn time(self) -> String {
         let seconds = self.timestamp % 86_400;
-        format!("UTC {:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
+        format!(
+            "UTC {:02}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
     }
 }
 
@@ -226,7 +243,9 @@ impl Archive {
     }
 
     fn get(&self, index: usize) -> Result<&Checkpoint, String> {
-        self.entries.get(index).ok_or_else(|| "設計案がありません。".into())
+        self.entries
+            .get(index)
+            .ok_or_else(|| "設計案がありません。".into())
     }
 }
 
@@ -248,7 +267,12 @@ pub(super) struct SessionHistory {
 }
 
 impl SessionHistory {
-    pub(super) fn record_edit(&mut self, before: Project, after: &Project, name: Option<&'static str>) {
+    pub(super) fn record_edit(
+        &mut self,
+        before: Project,
+        after: &Project,
+        name: Option<&'static str>,
+    ) {
         if same_document(&before, after) {
             return;
         }
@@ -474,7 +498,11 @@ mod tests {
         h.record_edit(original.clone(), &p, None);
         assert_eq!(h.undo_name(), "ノード追加");
         let first = p.clone();
-        p.graph.node_mut(id).unwrap().params.insert("value".into(), -0.);
+        p.graph
+            .node_mut(id)
+            .unwrap()
+            .params
+            .insert("value".into(), -0.);
         h.record_edit(first.clone(), &p, None);
         assert_eq!(h.undo_name(), "数値変更");
         let tip = p.clone();
@@ -559,12 +587,21 @@ mod tests {
         a.remove(0);
         assert!(a.bytes < bytes);
         a.save("extra", &p).unwrap();
-        assert_eq!(a.bytes, a.entries.iter().map(|e| e.bytes.len()).sum::<usize>());
-        let mut writer = LimitedBytes { bytes: vec![], limit: 4 };
+        assert_eq!(
+            a.bytes,
+            a.entries.iter().map(|e| e.bytes.len()).sum::<usize>()
+        );
+        let mut writer = LimitedBytes {
+            bytes: vec![],
+            limit: 4,
+        };
         assert!(writer.write_all(b"1234").is_ok());
         assert!(writer.write_all(b"5").is_err());
         assert_eq!(writer.bytes, b"1234");
-        let mut bounded = Archive { entries: Vec::new(), bytes: ARCHIVE_BYTES - 1 };
+        let mut bounded = Archive {
+            entries: Vec::new(),
+            bytes: ARCHIVE_BYTES - 1,
+        };
         assert!(bounded.save("too large", &p).is_err());
         assert!(bounded.entries.is_empty());
         assert_eq!(bounded.bytes, ARCHIVE_BYTES - 1);
