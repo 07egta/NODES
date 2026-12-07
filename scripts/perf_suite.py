@@ -8,7 +8,6 @@ import json
 import math
 import os
 import platform
-import shutil
 import statistics
 import subprocess
 import sys
@@ -136,40 +135,13 @@ def build(checkout, target, source, gui):
             target / "release" / ("NODES" + suffix))
 
 
-def windows_peak(handle):
-    # PeakWorkingSetSize is an OS high-water mark (not sampled current RSS).
-    import ctypes
-    from ctypes import wintypes
-
-    class Counters(ctypes.Structure):
-        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
-            (name, ctypes.c_size_t) for name in (
-                "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
-                "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
-                "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage",
-            )
-        ]
-
-    info = Counters()
-    info.cb = ctypes.sizeof(info)
-    fn = ctypes.WinDLL("psapi", use_last_error=True).GetProcessMemoryInfo
-    fn.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
-    fn.restype = wintypes.BOOL
-    return int(info.PeakWorkingSetSize) if fn(handle, ctypes.byref(info), info.cb) else None
-
-
 def invoke(exe, case, scale, samples, warmups, timeout):
     with tempfile.TemporaryDirectory(prefix="nodes-case-") as temp:
-        d = Path(temp)
-        fixture = d / "fixture"
+        fixture = Path(temp) / "fixture"
         fixture.mkdir()
         args = [str(exe), case, str(scale), str(samples), str(warmups), str(fixture)]
-        peak = None
-        method = None
-        peak_file = d / "rss.txt"
-        if platform.system() == "Linux" and Path("/usr/bin/time").is_file():
-            args = ["/usr/bin/time", "-f", "%M", "-o", str(peak_file), *args]
-            method = "linux GNU time max RSS (KiB converted to bytes)"
+        # The native example reads its own OS high-water mark before exiting.
+        # No wrapper process or sampling interval can hide the child's peak.
         with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, encoding="utf-8", errors="replace") as p:
             try:
@@ -178,14 +150,8 @@ def invoke(exe, case, scale, samples, warmups, timeout):
                 p.kill()
                 p.communicate()
                 raise
-            if os.name == "nt":
-                # CPython keeps its process handle until Popen is destroyed.
-                peak = windows_peak(int(p._handle))
-                method = "Windows PeakWorkingSetSize (bytes)" if peak else None
             if p.returncode:
                 raise RuntimeError(f"case failed ({p.returncode}): {stderr[-4000:]}")
-        if peak_file.exists():
-            peak = int(peak_file.read_text().strip()) * 1024
         row = json.loads(stdout)
         if (row["schema"], row["case"], row["scale"], row["warmups"],
                 row["status"], row["debug_assertions"]) != (
@@ -194,8 +160,18 @@ def invoke(exe, case, scale, samples, warmups, timeout):
         if len(row["samples_ms"]) != samples:
             raise ValueError("sample count mismatch")
         percentiles(row["samples_ms"])
-        row["peak_rss_bytes"] = peak if peak and peak > 0 else None
-        row["memory_method"] = method if row["peak_rss_bytes"] else None
+        peak, method = row["peak_rss_bytes"], row["memory_method"]
+        if peak is None:
+            if method is not None:
+                raise ValueError("memory method without measurement")
+        elif (type(peak) is not int or peak <= 0 or not isinstance(method, str)
+              or not method):
+            raise ValueError("invalid peak memory measurement")
+        # For read benchmarks demand byte-identical inputs across revisions.
+        # A serializer change with the same byte count must not silently compare.
+        if case in ("project_load", "stl_read"):
+            name = "fixture.morph" if case == "project_load" else "fixture.stl"
+            row["fixture"]["input_sha256"] = sha256(fixture / name)
         return row
 
 
@@ -264,36 +240,37 @@ def isolated_gui_env(directory):
     return env
 
 
-def startup(exe, repeats, software):
-    values = []
-    for _ in range(repeats):
-        with tempfile.TemporaryDirectory(prefix="nodes-start-") as tmp:
-            directory = Path(tmp)
-            report = directory / "probe.txt"
-            env = isolated_gui_env(directory)
-            args = [str(exe), "--startup-probe", str(report)]
-            if software:
-                args += ["--software-rendering"]
-            start = time.perf_counter()
-            marker_ms = None
-            with subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL) as process:
-                try:
-                    while time.perf_counter() - start < 30:
-                        if report.exists() and "frame-rendered" in report.read_text(
-                                encoding="utf-8", errors="replace").splitlines():
-                            marker_ms = (time.perf_counter() - start) * 1000
-                            break
-                        if process.poll() is not None:
-                            break
-                        time.sleep(0.005)
-                    if marker_ms is None or process.wait(timeout=10) != 0:
-                        raise RuntimeError("startup probe failed or no rendered frame")
-                finally:
-                    if process.poll() is None:
-                        process.kill()
-                        process.wait()
-            values.append(marker_ms)
+def startup_once(exe, software):
+    with tempfile.TemporaryDirectory(prefix="nodes-start-") as tmp:
+        directory = Path(tmp)
+        report = directory / "probe.txt"
+        env = isolated_gui_env(directory)
+        args = [str(exe), "--startup-probe", str(report)]
+        if software:
+            args += ["--software-rendering"]
+        start = time.perf_counter()
+        marker_ms = None
+        with subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL) as process:
+            try:
+                while time.perf_counter() - start < 30:
+                    if report.exists() and "frame-rendered" in report.read_text(
+                            encoding="utf-8", errors="replace").splitlines():
+                        marker_ms = (time.perf_counter() - start) * 1000
+                        break
+                    if process.poll() is not None:
+                        break
+                    time.sleep(0.005)
+                if marker_ms is None or process.wait(timeout=10) != 0:
+                    raise RuntimeError("startup probe failed or no rendered frame")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+    return marker_ms
+
+
+def startup_summary(values, software):
     return {
         "status": "MEASURED", "scope": "external launch to screenshot-verified probe marker",
         "cache": "new process/profile; OS file cache not flushed",
@@ -315,13 +292,13 @@ def markdown(report):
         f"Candidate: {report['candidate_sha']}  ",
         f"Fixture SHA-256: {report['fixture_sha256']}  ",
         f"Status: **{report['status']}**", "",
-        "| Case / scale | Candidate p50 / p95 / p99 (ms) | Peak RSS p50 (MiB) | Speedup vs base | Gate |",
-        "|---|---:|---:|---:|---|",
+        "| Case / scale | Base p50 / p95 / p99 (ms) | Candidate p50 / p95 / p99 (ms) | Peak RSS p50 (MiB) | Speedup vs base | 10x target | Gate |",
+        "|---|---:|---:|---:|---:|---|---|",
     ]
     for row in report["cases"]:
         label = f"{row['case']} / {SCALES[row['scale']]}"
         if row["status"] == "FAILED":
-            lines.append(f"| {label} | — | — | — | FAILED |")
+            lines.append(f"| {label} | — | — | — | — | — | FAILED |")
             continue
         c = row["candidate"]
         m = c["ms"]
@@ -330,8 +307,12 @@ def markdown(report):
         comp = row.get("comparison")
         gain = f"{comp['speedup_p50']:.3f}x" if comp else "—"
         gate = comp["status"] if comp else "NO BASELINE"
-        lines.append(f"| {label} | {m['p50']:.3f} / {m['p95']:.3f} / {m['p99']:.3f} "
-                     f"| {memory} | {gain} | {gate} |")
+        base_ms = row.get("base", {}).get("ms")
+        base_text = (" / ".join(f"{base_ms[k]:.3f}" for k in ("p50", "p95", "p99"))
+                     if base_ms else "—")
+        target = ("YES" if comp["ten_x_vs_selected_base"] else "NO") if comp else "—"
+        lines.append(f"| {label} | {base_text} | {m['p50']:.3f} / {m['p95']:.3f} / "
+                     f"{m['p99']:.3f} | {memory} | {gain} | {target} | {gate} |")
     lines += ["", "## Product targets", "",
               "- Startup <= 1 second: see startup probe evidence, if requested.",
               "- 60 FPS: UNMEASURED by this headless run; use Windows display trace import.",
@@ -355,8 +336,8 @@ def run(args):
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     repo = args.repo.resolve()
-    candidate_sha = command(["git", "-C", repo, "rev-parse", args.candidate + "^{commit}"])
-    base_sha = (command(["git", "-C", repo, "rev-parse", args.base + "^{commit}"])
+    candidate_sha = command(["git", "-C", repo, "rev-parse", "--verify", "--end-of-options", args.candidate + "^{commit}"])
+    base_sha = (command(["git", "-C", repo, "rev-parse", "--end-of-options", args.base + "^{commit}"])
                 if args.base else None)
     source = (ROOT / EXAMPLE).read_bytes()
     report = {
@@ -419,14 +400,23 @@ def run(args):
                     report["cases"].append(row)
                     checkpoint()
             if args.startup:
-                # Alternate startup sides too; each launch gets isolated settings.
-                for key in refs:
-                    try:
-                        report["startup"][key] = startup(executables[key][1], args.startup,
-                                                         args.software)
-                    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
-                        report["startup"][key] = {"status": "FAILED", "error": str(exc)}
+                raw_startup = {key: [] for key in refs}
+                for index in range(args.startup):
+                    order = list(refs) if index % 2 == 0 else list(reversed(refs))
+                    for key in order:
+                        if key in report["startup"]:
+                            continue
+                        try:
+                            raw_startup[key].append(startup_once(executables[key][1],
+                                                                 args.software))
+                        except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
+                            report["startup"][key] = {"status": "FAILED", "error": str(exc),
+                                                       "partial_ms": raw_startup[key]}
                     checkpoint()
+                for key in refs:
+                    if key not in report["startup"]:
+                        report["startup"][key] = startup_summary(raw_startup[key], args.software)
+                checkpoint()
         failed = any(row["status"] != "MEASURED" for row in report["cases"])
         failed |= any(row["status"] != "MEASURED" for row in report["startup"].values())
         regressed = any(row.get("comparison", {}).get("status") == "REGRESSION"
