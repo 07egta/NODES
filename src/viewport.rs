@@ -30,6 +30,8 @@ type V3 = [f64; 3];
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
 /// preview is decimated and drawn with the same cap.
 const MAX_TRIANGLES: usize = 200_000;
+/// The existing wire overlay budget, three segments per displayed triangle.
+const MAX_WIRE_TRIANGLES: usize = 8_000;
 const MAX_SEGMENTS: usize = 18_000;
 const MAX_POINTS: usize = 6_000;
 const MAX_VALUES: usize = 50_000;
@@ -1237,9 +1239,6 @@ impl Viewport {
                 egui::Checkbox::new(&mut self.normal_colors, "表示面の法線方向を色で確認"),
             )
             .on_hover_text("表示三角形の向き（世界座標）をRGBに対応させます。");
-            if self.normal_colors && style.supports_normal_colors() {
-                ui.small("赤=X、緑=Y、青=Z。各成分 -1→0、0→128、+1→255。選択・張り出しの色が優先されます。");
-            }
             if ui
                 .small_button("曲率帯確認用に設定")
                 .on_hover_text("既存の曲率帯メッシュを見るため通常シェードに戻します。解析は実行しません。")
@@ -1250,6 +1249,9 @@ impl Viewport {
             ui.small("「曲率の表示（ガウス曲率）」の出力だけをプレビューすると帯を確認できます。数値の曲率ヒートマップは未対応です。");
             ui.small("メッシュ辺は精密稜線ではなく、表示上限があります。点・曲線・選択は従来どおりです。");
         });
+        if self.normal_colors && self.effective_display_style().supports_normal_colors() {
+            ui.small("赤=X、緑=Y、青=Z。各成分 -1→0、0→128、+1→255。選択・張り出しの色が優先されます。");
+        }
     }
 
     /// Toolbar for the parent panel: display toggles, view presets, print options.
@@ -1900,7 +1902,8 @@ impl Viewport {
             triangles.reserve(projected.len());
         }
         let mut wires = Vec::new();
-        for (triangle, p, _) in projected {
+        let projected_count = projected.len();
+        for (index, (triangle, p, _)) in projected.into_iter().enumerate() {
             let kind = if overhang_on
                 && !triangle.plate
                 && print_info::is_overhang_face(triangle.face, limit)
@@ -1973,8 +1976,8 @@ impl Viewport {
                     node_id: triangle.node_id,
                 });
             }
-            if edges_on && wires.len() < 24_000 {
-                let legacy = style == DisplayStyle::LegacyWire;
+            let legacy = style == DisplayStyle::LegacyWire;
+            if edges_on && review_edge_sample(index, projected_count, legacy) {
                 let alpha = if legacy { 85 } else { 185 };
                 let color = if triangle.selected {
                     Color32::from_rgba_unmultiplied(36, 137, 117, if legacy { 115 } else { 230 })
@@ -2791,6 +2794,16 @@ fn surface_color(kind: SurfaceKind, dark: bool, brightness: f64, wireframe: bool
     Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], if wireframe { 100 } else { 255 })
 }
 
+/// Keep the legacy edge prefix exactly. New styles spread the same bounded
+/// budget across the visible triangle list instead of dropping its whole tail.
+fn review_edge_sample(index: usize, count: usize, legacy: bool) -> bool {
+    if legacy || count <= MAX_WIRE_TRIANGLES {
+        return index < MAX_WIRE_TRIANGLES;
+    }
+    // count is bounded by MAX_TRIANGLES, and index is strictly below count.
+    (index + 1) * MAX_WIRE_TRIANGLES / count != index * MAX_WIRE_TRIANGLES / count
+}
+
 /// Use the cached, oriented display face normal without recalculating any
 /// analysis. The RGB mapping is world-relative and deliberately unlit.
 fn display_surface_color(
@@ -2805,10 +2818,8 @@ fn display_surface_color(
     if style == DisplayStyle::LegacyWire {
         return surface_color(kind, dark, brightness, true);
     }
-    let base = if normal_colors
-        && style.supports_normal_colors()
-        && matches!(kind, SurfaceKind::Normal)
-    {
+    let color_normal = normal_colors && style.supports_normal_colors();
+    let base = if color_normal && matches!(kind, SurfaceKind::Normal) {
         let [r, g, b] = face.map(|n| ((n.clamp(-1.0, 1.0) + 1.0) * 127.5).round() as u8);
         Color32::from_rgb(r, g, b)
     } else if style == DisplayStyle::Arctic && matches!(kind, SurfaceKind::Normal) {
@@ -4175,8 +4186,10 @@ mod rendering_tests {
         for dark in [false, true] {
             for perspective in [false, true] {
                 let camera = camera(perspective);
-                let mut view = Viewport::default();
-                view.show_grid = false;
+                let mut view = Viewport {
+                    show_grid: false,
+                    ..Viewport::default()
+                };
                 view.scene.triangles = vec![
                     triangle(camera, [60.0, 0.0, 0.0], 1),
                     triangle(camera, [25.0; 3], 2),
@@ -4208,8 +4221,10 @@ mod rendering_tests {
     fn review_styles_wire_ghost_and_legacy_use_existing_painter() {
         let camera = camera(false);
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
-        let mut view = Viewport::default();
-        view.show_grid = false;
+        let mut view = Viewport {
+            show_grid: false,
+            ..Viewport::default()
+        };
         view.scene.triangles.push(triangle(camera, [0.0; 3], 2));
         view.set_display_style(DisplayStyle::Wireframe);
         let wire = view.project(camera, rect, 1.0, false, 0);
@@ -4292,6 +4307,83 @@ mod rendering_tests {
         assert!(!view.show_mesh_edges && !view.normal_colors);
         assert!(!view.show_grid && !view.accurate_depth);
         assert_eq!(view.ghost_opacity, 75);
+    }
+
+    #[test]
+    fn review_styles_edge_sampling_stays_bounded_and_reaches_the_tail() {
+        for count in [1, 7999, 8000, 8001, MAX_TRIANGLES] {
+            for legacy in [false, true] {
+                let selected: Vec<_> = (0..count)
+                    .filter(|&i| review_edge_sample(i, count, legacy))
+                    .collect();
+                assert_eq!(selected.len(), count.min(MAX_WIRE_TRIANGLES));
+                if legacy || count <= MAX_WIRE_TRIANGLES {
+                    assert_eq!(selected[0], 0);
+                    assert_eq!(selected[selected.len() - 1], selected.len() - 1);
+                } else {
+                    assert_eq!(selected[selected.len() - 1], count - 1);
+                    assert!(selected[0] <= count / MAX_WIRE_TRIANGLES);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn review_styles_ui_menu_and_legacy_toggle_are_coherent() {
+        let mut fixture = BedGridFixture::new();
+        fixture.click(DisplayStyle::Shaded.label());
+        fixture.click(DisplayStyle::Ghosted.label());
+        assert_eq!(
+            fixture.viewport.effective_display_style(),
+            DisplayStyle::Ghosted
+        );
+        assert!(!fixture.viewport.projected.as_ref().unwrap().raster);
+        fixture.click("ワイヤー");
+        assert_eq!(
+            fixture.viewport.effective_display_style(),
+            DisplayStyle::LegacyWire
+        );
+        fixture.click("ワイヤー");
+        assert_eq!(
+            fixture.viewport.effective_display_style(),
+            DisplayStyle::Ghosted
+        );
+        fixture.click(DisplayStyle::Ghosted.label());
+        fixture.click(DisplayStyle::Shaded.label());
+        assert!(fixture.viewport.projected.as_ref().unwrap().raster);
+    }
+
+    #[test]
+    fn review_styles_curvature_preset_displays_existing_band_mesh() {
+        let body = nodes::kernel_bridge::box_solid(20.0, 30.0, 40.0, &|| false).unwrap();
+        let bands = nodes::kernel_ops::curvature_map(&body, 0.01, &|| false).unwrap();
+        assert!(!bands.triangles.is_empty());
+        let items = [PreviewItem {
+            node_id: 42,
+            tree: Tree::single(Value::Mesh(Arc::new(bands))),
+            selected: false,
+        }];
+        let mut view = Viewport::default();
+        view.fit(&items);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(160.0, 160.0));
+        let camera = view.camera(rect);
+        let original = view.project(camera, rect, 1.0, true, 0);
+        let original_image = original.image.as_ref().unwrap();
+        assert!(original_image.pixels.iter().any(|p| p.a() == 255));
+        assert!(original_image.pixels.iter().any(|p| p.a() == 0));
+        let generation = view.generation;
+
+        view.set_display_style(DisplayStyle::Technical);
+        view.normal_colors = true;
+        view.show_mesh_edges = true;
+        view.prepare_curvature_review();
+        let review = view.project(camera, rect, 1.0, true, 0);
+        assert_eq!(
+            review.image.as_ref().unwrap().pixels,
+            original_image.pixels
+        );
+        assert_eq!(view.generation, generation);
+        assert_eq!(review.raster_owners, original.raster_owners);
     }
 
     #[test]
