@@ -23,7 +23,10 @@ impl Bounds {
         let mut min = [f64::INFINITY; 2];
         let mut max = [f64::NEG_INFINITY; 2];
         for point in points {
-            for (axis, value) in [f64::from(point.x), f64::from(point.y)].into_iter().enumerate() {
+            for (axis, value) in [f64::from(point.x), f64::from(point.y)]
+                .into_iter()
+                .enumerate()
+            {
                 if !value.is_finite() {
                     return None;
                 }
@@ -50,7 +53,11 @@ impl Bounds {
     }
 
     fn magnitude(self) -> f64 {
-        self.min.into_iter().chain(self.max).map(f64::abs).fold(0.0, f64::max)
+        self.min
+            .into_iter()
+            .chain(self.max)
+            .map(f64::abs)
+            .fold(0.0, f64::max)
     }
 
     fn max_distance(self, other: Self) -> f64 {
@@ -103,8 +110,7 @@ fn triangle_bounds(points: [Pos2; 3], view: Bounds) -> Bounds {
     // cancellation using the maximum edge and point displacements over the
     // viewport, then convert that slack to a conservative barycentric margin.
     // Ill-conditioned triangles use the entire viewport, never a false miss.
-    let slack = 0.01000001
-        + 32.0 * f64::from(f32::EPSILON) * edge * bounds.max_distance(view);
+    let slack = 0.01000001 + 32.0 * f64::from(f32::EPSILON) * edge * bounds.max_distance(view);
     if area <= 3.0 * slack {
         return view;
     }
@@ -138,7 +144,7 @@ impl Index {
                 Vec3::new(0.0, 0.0, -1.0),
                 |i| {
                     let index = i as usize;
-                    hit(index).then(|| 1.0 - index as f64 / self.count as f64)
+                    hit(index).then_some(1.0 - index as f64 / self.count as f64)
                 },
             )
             .map(|(_, index)| index as usize)
@@ -152,23 +158,39 @@ pub(super) struct PickIndices {
 }
 
 impl PickIndices {
-    fn build(rect: Rect, points: &[PickPoint], segments: &[PickSegment], triangles: &[PickTriangle]) -> Option<Self> {
+    fn build(
+        rect: Rect,
+        points: &[PickPoint],
+        segments: &[PickSegment],
+        triangles: &[PickTriangle],
+    ) -> Option<Self> {
         let view = Bounds::viewport(rect)?;
         Some(Self {
             points: (points.len() >= MIN_INDEX_ITEMS).then(|| {
-                Index::new(points.len(), points.iter().map(|p| overlay_bounds(&[p.p], view, 8.0)))
+                Index::new(
+                    points.len(),
+                    points.iter().map(|p| overlay_bounds(&[p.p], view, 8.0)),
+                )
             }),
             segments: (segments.len() >= MIN_INDEX_ITEMS).then(|| {
-                Index::new(segments.len(), segments.iter().map(|s| overlay_bounds(&[s.a, s.b], view, 6.0)))
+                Index::new(
+                    segments.len(),
+                    segments.iter().map(|s| overlay_bounds(&[s.a, s.b], view, 6.0)),
+                )
             }),
             triangles: (triangles.len() >= MIN_INDEX_ITEMS).then(|| {
-                Index::new(triangles.len(), triangles.iter().map(|t| triangle_bounds(t.p, view)))
+                Index::new(
+                    triangles.len(),
+                    triangles.iter().map(|t| triangle_bounds(t.p, view)),
+                )
             }),
         })
     }
 
     pub(super) fn point(&self, at: Pos2, items: &[PickPoint]) -> Option<usize> {
-        last_hit(self.points.as_ref(), at, items.len(), |i| items[i].p.distance(at) < 8.0)
+        last_hit(self.points.as_ref(), at, items.len(), |i| {
+            items[i].p.distance(at) < 8.0
+        })
     }
 
     pub(super) fn segment(&self, at: Pos2, items: &[PickSegment]) -> Option<usize> {
@@ -178,11 +200,18 @@ impl PickIndices {
     }
 
     pub(super) fn triangle(&self, at: Pos2, items: &[PickTriangle]) -> Option<usize> {
-        last_hit(self.triangles.as_ref(), at, items.len(), |i| super::in_triangle(at, items[i].p))
+        last_hit(self.triangles.as_ref(), at, items.len(), |i| {
+            super::in_triangle(at, items[i].p)
+        })
     }
 }
 
-fn last_hit(index: Option<&Index>, at: Pos2, count: usize, mut hit: impl FnMut(usize) -> bool) -> Option<usize> {
+fn last_hit(
+    index: Option<&Index>,
+    at: Pos2,
+    count: usize,
+    mut hit: impl FnMut(usize) -> bool,
+) -> Option<usize> {
     if let Some(index) = index {
         index.last_hit(at, hit)
     } else {
@@ -211,7 +240,9 @@ pub(super) fn request(
 ) {
     if result.get().is_some()
         || points.len().max(segments.len()).max(triangles.len()) < MIN_INDEX_ITEMS
-        || busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err()
+        || busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
     {
         return;
     }
@@ -266,7 +297,10 @@ mod tests {
     fn sparse_100k_distinct_objects_match_linear_with_fewer_exact_tests() {
         let triangles = triangles_100k();
         let view = Bounds::viewport(viewport()).unwrap();
-        let index = Index::new(triangles.len(), triangles.iter().map(|t| triangle_bounds(t.p, view)));
+        let index = Index::new(
+            triangles.len(),
+            triangles.iter().map(|t| triangle_bounds(t.p, view)),
+        );
         let mut exact_tests = 0;
         for i in 0..128 {
             let at = probe(i);
@@ -277,7 +311,10 @@ mod tests {
                 hit(n)
             });
             assert_eq!(new, old, "probe {i}: {at:?}");
-            assert_eq!(new.map(|n| triangles[n].node_id), (i % 2 == 0).then_some(((i * 7919) % 100_000) as u64));
+            assert_eq!(
+                new.map(|n| triangles[n].node_id),
+                (i % 2 == 0).then_some(((i * 7919) % 100_000) as u64)
+            );
         }
         assert!(exact_tests < 128 * 128, "{exact_tests} narrow-phase tests");
     }
@@ -285,43 +322,89 @@ mod tests {
     #[test]
     fn paint_order_overlay_tolerances_and_triangle_slack_match_linear() {
         let rect = viewport();
-        let points: Vec<_> = (0..300).map(|i| PickPoint {
-            p: Pos2::new(100.0, 100.0), node_id: i,
-        }).collect();
-        let segments: Vec<_> = (0..300).map(|i| PickSegment {
-            a: Pos2::new(-10000.0, 150.0), b: Pos2::new(10000.0, 150.0), node_id: i,
-        }).collect();
+        let points: Vec<_> = (0..300)
+            .map(|i| PickPoint {
+                p: Pos2::new(100.0, 100.0),
+                node_id: i,
+            })
+            .collect();
+        let segments: Vec<_> = (0..300)
+            .map(|i| PickSegment {
+                a: Pos2::new(-10000.0, 150.0),
+                b: Pos2::new(10000.0, 150.0),
+                node_id: i,
+            })
+            .collect();
         let mut triangles = triangles_100k();
         triangles.truncate(300);
         triangles.push(PickTriangle {
-            p: [Pos2::new(100.0, 100.0), Pos2::new(101.0, 100.0), Pos2::new(100.0, 101.0)],
+            p: [
+                Pos2::new(100.0, 100.0),
+                Pos2::new(101.0, 100.0),
+                Pos2::new(100.0, 101.0),
+            ],
             node_id: 300,
         });
         // Nearly degenerate, plus very large finite coordinates.
         triangles.push(PickTriangle {
-            p: [Pos2::new(100.0, 100.0), Pos2::new(100.01, 100.0), Pos2::new(101.0, 100.01)],
+            p: [
+                Pos2::new(100.0, 100.0),
+                Pos2::new(100.01, 100.0),
+                Pos2::new(101.0, 100.01),
+            ],
             node_id: 301,
         });
         triangles.push(PickTriangle {
-            p: [Pos2::new(-1.0e17, -1.0e17), Pos2::new(1.0e17, -1.0e17), Pos2::new(0.0, 1.0e17)],
+            p: [
+                Pos2::new(-1.0e17, -1.0e17),
+                Pos2::new(1.0e17, -1.0e17),
+                Pos2::new(0.0, 1.0e17),
+            ],
             node_id: 302,
         });
         let index = PickIndices::build(rect, &points, &segments, &triangles).unwrap();
-        for at in [Pos2::new(107.999, 100.0), Pos2::new(108.0, 100.0), Pos2::new(100.0, 155.999), Pos2::new(100.0, 156.0), Pos2::new(99.995, 100.2), Pos2::new(2000.0, 1000.0)] {
-            assert_eq!(index.point(at, &points), points.iter().rposition(|p| p.p.distance(at) < 8.0));
-            assert_eq!(index.segment(at, &segments), segments.iter().rposition(|s| super::super::segment_distance(at, s.a, s.b) < 6.0));
-            assert_eq!(index.triangle(at, &triangles), triangles.iter().rposition(|t| super::super::in_triangle(at, t.p)));
+        for at in [
+            Pos2::new(107.999, 100.0),
+            Pos2::new(108.0, 100.0),
+            Pos2::new(100.0, 155.999),
+            Pos2::new(100.0, 156.0),
+            Pos2::new(99.995, 100.2),
+            Pos2::new(2000.0, 1000.0),
+        ] {
+            assert_eq!(
+                index.point(at, &points),
+                points.iter().rposition(|p| p.p.distance(at) < 8.0)
+            );
+            assert_eq!(
+                index.segment(at, &segments),
+                segments
+                    .iter()
+                    .rposition(|s| super::super::segment_distance(at, s.a, s.b) < 6.0)
+            );
+            assert_eq!(
+                index.triangle(at, &triangles),
+                triangles
+                    .iter()
+                    .rposition(|t| super::super::in_triangle(at, t.p))
+            );
         }
         assert_eq!(index.point(Pos2::new(100.0, 100.0), &points), Some(299));
         assert_eq!(index.segment(Pos2::new(100.0, 150.0), &segments), Some(299));
         // Test a non-overlapping regular triangle's epsilon-expanded edge
         // separately, so the huge triangle cannot mask a broad-phase miss.
         let v = Bounds::viewport(rect).unwrap();
-        let p = [Pos2::new(100.0, 100.0), Pos2::new(101.0, 100.0), Pos2::new(100.0, 101.0)];
+        let p = [
+            Pos2::new(100.0, 100.0),
+            Pos2::new(101.0, 100.0),
+            Pos2::new(100.0, 101.0),
+        ];
         let single = Index::new(1, std::iter::once(triangle_bounds(p, v)));
         let at = Pos2::new(99.995, 100.2);
         assert!(super::super::in_triangle(at, p));
-        assert_eq!(single.last_hit(at, |_| super::super::in_triangle(at, p)), Some(0));
+        assert_eq!(
+            single.last_hit(at, |_| super::super::in_triangle(at, p)),
+            Some(0)
+        );
     }
 
     #[test]
@@ -350,7 +433,10 @@ mod tests {
         let triangles = triangles_100k();
         let view = Bounds::viewport(viewport()).unwrap();
         let start = Instant::now();
-        let index = Index::new(triangles.len(), triangles.iter().map(|t| triangle_bounds(t.p, view)));
+        let index = Index::new(
+            triangles.len(),
+            triangles.iter().map(|t| triangle_bounds(t.p, view)),
+        );
         let build = start.elapsed();
         let mut baseline = Vec::new();
         let mut indexed = Vec::new();
@@ -368,9 +454,18 @@ mod tests {
         }
         fn stats(mut values: Vec<Duration>) -> [Duration; 4] {
             values.sort_unstable();
-            [values[values.len() / 2], values[values.len() * 95 / 100], values[values.len() * 99 / 100], values[values.len() - 1]]
+            [
+                values[values.len() / 2],
+                values[values.len() * 95 / 100],
+                values[values.len() * 99 / 100],
+                values[values.len() - 1],
+            ]
         }
-        eprintln!("100k objects, 1000 probes, CPU index build={build:?}, baseline p50/p95/p99/max={:?}, indexed p50/p95/p99/max={:?}, mismatches={mismatches}", stats(baseline), stats(indexed));
+        eprintln!(
+            "100k objects, 1000 probes, CPU index build={build:?}, baseline p50/p95/p99/max={:?}, indexed p50/p95/p99/max={:?}, mismatches={mismatches}",
+            stats(baseline),
+            stats(indexed)
+        );
         assert_eq!(mismatches, 0);
     }
 }
