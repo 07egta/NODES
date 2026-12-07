@@ -11,7 +11,8 @@ Base main: db4e2d07ffa13e790e50d19e52a29ba082d2fdcd. This is an incremental libr
 | Any | Same representation | Lossless identity, shared payload; prior approximation retained |
 | Surface, Solid, B-rep, SubD | Mesh | Approximate existing preview, shared allocation; not a certified chord error |
 | Triangle mesh | SubD | Validated triangle control cage, not automatic quad retopology; limit surface changes |
-| SubD grid / T-spline | NURBS patches | Exact mathematical re-expression through existing grid/extraction APIs; control/trim/topology semantics not preserved |
+| SubD grid / T-spline | NURBS patches | Exact mathematical re-expression through existing grid/tensor/extraction APIs; regular T-spline retains a single tensor surface, T-junctions yield multiple patches; trim/topology semantics not preserved |
+| Single supported NURBS patch | SubD | Exact mathematical T-spline re-expression via existing odd-degree backend (not a Catmull-Clark fit); 4096 control-point budget before/after clamping, no automatic joining or trim inference |
 | General SubD | NURBS patches | Existing ACC fitting, approximate; unsupported creases/open cases rejected by backend |
 | SubD | B-rep | Existing fitting/sewing/capping, conservatively approximate; refuse mesh-only body |
 | SDF / Implicit | Mesh | Existing CPU field extraction, approximate; centered clipping cube, resolution 8–64 |
@@ -31,7 +32,7 @@ Existing Forms nodes in main: Box/Cylinder, subdivision, crease, extrusion, conv
 
 ## Verification
 
-Integration tests in `tests/hybrid_shape.rs` cover analytic box volume and shared storage, triangle cage roundtrip vs smoothed preview, metadata and cumulative provenance, non-manifold/cancel/invalid input, cylinder seam and height, ACC cube patch count, planar T-spline endpoint/centre fixture, SDF sphere radial error and clipped implicit diagnostics. Additional tests cover vertex-only cloud sampling and shared identity (96 bytes for four points), a one-cell backend adapter, both sampled/error-certification gate failures, and declared SDF residual rejection for implicit/clipped fields. Tests are authored, not executed in the current environment (no Rust toolchain and direct git clone DNS unavailable). Run:
+Integration tests in `tests/hybrid_shape.rs` cover analytic box volume and shared storage, triangle cage roundtrip vs smoothed preview, metadata and cumulative provenance, non-manifold/cancel/invalid input, cylinder seam and height, ACC cube patch count, planar T-spline endpoint/centre fixture, SDF sphere radial error and clipped implicit diagnostics. Additional tests cover vertex-only cloud sampling and shared identity (96 bytes for four points), a one-cell backend adapter, both sampled/error-certification gate failures, declared SDF residual rejection for implicit/clipped fields, and a nonunit-weight bicubic NURBS/T-spline roundtrip with independent Bernstein midpoint expectation (105/73, 114/73, 72/73 mm), homogeneous controls and sampled positions. The roundtrip requires a single supported tensor patch; general multi-patch reconstruction is unsupported. Tests are authored, not executed in the current environment (no Rust toolchain and direct git clone DNS unavailable). Run:
 
 ```sh
 cargo fmt --all -- --check

@@ -7,11 +7,14 @@ use crate::model::{Curve, Mesh, Value};
 use crate::point_cloud::{MAX_POINTS, Point};
 use crate::subd::{Cage, MAX_CAGE_VERTICES};
 use crate::surface_kernel::{ClosedSolid, SurfaceValue};
-use solidcraft_geom::{Vec3, bspline::NurbsSurface};
+use solidcraft_geom::{Vec3, bspline::NurbsSurface, tspline::TSpline};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 type R<T> = Result<T, String>;
+
+// Match the existing editable T-spline primitive's 64 × 64 control-net budget.
+const MAX_TENSOR_CAGE_POINTS: usize = 64 * 64;
 
 /// Caller-allocated reference in a document/session namespace. Not a face/edge ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -470,10 +473,11 @@ impl Shape {
                 }
                 (Geometry::Mesh(m), Kind::PointCloud) => {
                     // A vertex sample discards faces and is not a surface reconstruction.
-                    Geometry::PointCloud(PointCloud::new(
-                        Arc::from(m.vertices.as_slice()),
-                        stop,
-                    )?)
+                    if m.vertices.len() > MAX_POINTS {
+                        return Err("点群の点数が上限を超えています。".into());
+                    }
+                    kb::stopped(stop)?;
+                    Geometry::PointCloud(PointCloud::new(Arc::from(m.vertices.as_slice()), stop)?)
                 }
                 (Geometry::Voxel(voxel), Kind::Mesh) => {
                     Geometry::Mesh(Arc::new(voxel.backend.boundary_mesh(stop)?))
@@ -487,6 +491,9 @@ impl Shape {
                 }
                 (Geometry::Subd(c), Kind::NurbsPatches) => {
                     Geometry::NurbsPatches(Arc::new(nurbs_patches(c, stop)?))
+                }
+                (Geometry::NurbsPatches(patches), Kind::Subd) => {
+                    Geometry::Subd(Arc::new(tensor_cage(patches, stop)?))
                 }
                 (Geometry::Subd(c), Kind::Brep) => {
                     if options.refinement_levels > 3 {
@@ -541,7 +548,9 @@ impl Shape {
         }
         kb::stopped(stop)?;
         let origin = match (self.origin, fidelity) {
-            (Origin::DerivedApproximate, _) | (_, Fidelity::Approximate) => Origin::DerivedApproximate,
+            (Origin::DerivedApproximate, _) | (_, Fidelity::Approximate) => {
+                Origin::DerivedApproximate
+            }
             (_, Fidelity::ExactGeometry) => Origin::DerivedExact,
             (previous, Fidelity::Lossless) => previous,
         };
@@ -618,6 +627,7 @@ fn route(g: &Geometry, target: Kind) -> Option<Fidelity> {
         )
         | (Geometry::Mesh(_), Kind::Subd | Kind::PointCloud)
         | (Geometry::Subd(_), Kind::Brep) => Some(Fidelity::Approximate),
+        (Geometry::NurbsPatches(_), Kind::Subd) => Some(Fidelity::ExactGeometry),
         (Geometry::Subd(c), Kind::NurbsPatches) => {
             Some(if c.grid().is_some() || c.tspline().is_some() {
                 Fidelity::ExactGeometry
@@ -870,6 +880,11 @@ fn nurbs_patches(cage: &Cage, stop: Stop) -> R<Vec<NurbsSurface>> {
         return Ok(vec![cage.grid_surface()?]);
     }
     if let Some(ts) = cage.tspline() {
+        // Retain one native tensor surface for regular T-meshes, including rational
+        // weights and multiple knot spans. Extract elements only for T-junctions.
+        if ts.mesh().is_regular() {
+            return Ok(vec![ts.to_nurbs().map_err(|e| e.to_string())?]);
+        }
         let mut patches = Vec::new();
         for p in ts.bezier_elements().map_err(|e| e.to_string())? {
             kb::stopped(stop)?;
@@ -907,4 +922,23 @@ fn nurbs_patches(cage: &Cage, stop: Stop) -> R<Vec<NurbsSurface>> {
         );
     }
     Ok(patches)
+}
+
+fn tensor_cage(patches: &[NurbsSurface], stop: Stop) -> R<Cage> {
+    kb::stopped(stop)?;
+    let [surface] = patches else {
+        return Err("単一 NURBS 曲面のみ T-spline ケージに変換できます。".into());
+    };
+    if surface.homogeneous().len() > MAX_TENSOR_CAGE_POINTS {
+        return Err("NURBS 制御点数がケージ変換の上限を超えています。".into());
+    }
+    // The existing conversion preserves the rational tensor-product locus and
+    // rejects unsupported degrees. It may clamp knots; it does not infer trims,
+    // weld disconnected patch arrays, or produce a Catmull-Clark cage.
+    let ts = TSpline::from_nurbs(surface).map_err(|e| e.to_string())?;
+    kb::stopped(stop)?;
+    if ts.mesh().vertices().len() > MAX_TENSOR_CAGE_POINTS {
+        return Err("T-spline 制御点数がケージ変換の上限を超えています。".into());
+    }
+    Cage::from_tspline(ts, stop)
 }

@@ -1,12 +1,15 @@
 use nodes::{
-    hybrid_shape::{Attributes, DisplayUnit, Fidelity, Field, Geometry, Kind, Metadata, Options, Origin, Shape, ShapeRef, Tolerance},
+    hybrid_shape::{
+        Attributes, DisplayUnit, ErrorGate, Fidelity, Field, Geometry, Kind, Metadata, Options,
+        Origin, PointCloud, Shape, ShapeRef, Tolerance, Voxel, VoxelBackend,
+    },
     implicit::sphere_sdf,
     kernel_bridge,
     model::{Mesh, Value},
     subd::Cage,
 };
+use solidcraft_geom::{Vec3, bspline::NurbsSurface};
 use std::sync::Arc;
-use nodes::hybrid_shape::{ErrorGate, PointCloud, Voxel, VoxelBackend};
 
 const STOP: &dyn Fn() -> bool = &|| false;
 
@@ -15,13 +18,25 @@ fn reference(object: u64) -> ShapeRef {
 }
 
 fn approximate() -> Options {
-    Options { allow_approximate: true, ..Options::default() }
+    Options {
+        allow_approximate: true,
+        ..Options::default()
+    }
 }
 
 fn metadata() -> Metadata {
-    let mut attrs = Attributes { name: "part".into(), layer: "manufacturing".into(), rgba: Some([1, 2, 3, 255]), ..Attributes::default() };
+    let mut attrs = Attributes {
+        name: "part".into(),
+        layer: "manufacturing".into(),
+        rgba: Some([1, 2, 3, 255]),
+        ..Attributes::default()
+    };
     attrs.user.insert("material".into(), "Al".into());
-    Metadata { unit: DisplayUnit::Inch, attributes: attrs, tolerance: Tolerance::default() }
+    Metadata {
+        unit: DisplayUnit::Inch,
+        attributes: attrs,
+        tolerance: Tolerance::default(),
+    }
 }
 
 fn tetrahedron() -> Arc<Mesh> {
@@ -36,14 +51,26 @@ fn brep_box_mesh_is_shared_and_has_independent_volume_oracle() {
     let b = Arc::new(kernel_bridge::box_solid(10., 20., 30., STOP).unwrap());
     let shape = Shape::from_value(reference(1), &Value::Brep(Arc::clone(&b)), metadata()).unwrap();
     assert!(shape.convert(reference(2), Kind::Mesh, Options::default(), STOP).is_err());
-    let result = shape.convert(reference(2), Kind::Mesh, Options { require_closed_mesh: true, ..approximate() }, STOP).unwrap();
+    let result = shape
+        .convert(
+            reference(2),
+            Kind::Mesh,
+            Options {
+                require_closed_mesh: true,
+                ..approximate()
+            },
+            STOP,
+        )
+        .unwrap();
     assert_eq!(result.report.fidelity, Fidelity::Approximate);
     assert_eq!(result.shape.origin(), Origin::DerivedApproximate);
     assert_eq!(result.shape.derived_from(), Some(reference(1)));
     assert_eq!(result.shape.metadata(), shape.metadata());
     assert_eq!(result.report.source_native_closed, Some(true));
     assert!(result.report.certified_max_deviation_mm.is_none());
-    let Value::Mesh(mesh) = result.shape.to_value().unwrap() else { panic!("mesh expected") };
+    let Value::Mesh(mesh) = result.shape.to_value().unwrap() else {
+        panic!("mesh expected");
+    };
     assert!(Arc::ptr_eq(&mesh, b.preview()));
     assert!((kernel_bridge::mesh_volume(&mesh).abs() - 6000.).abs() < 1e-5);
     let audit = result.report.target_mesh.unwrap();
@@ -53,7 +80,9 @@ fn brep_box_mesh_is_shared_and_has_independent_volume_oracle() {
     let identity = result.shape.convert(reference(3), Kind::Mesh, Options::default(), STOP).unwrap();
     assert_eq!(identity.report.fidelity, Fidelity::Lossless);
     assert_eq!(identity.shape.origin(), Origin::DerivedApproximate);
-    let Value::Mesh(same) = identity.shape.to_value().unwrap() else { panic!("mesh expected") };
+    let Value::Mesh(same) = identity.shape.to_value().unwrap() else {
+        panic!("mesh expected");
+    };
     assert!(Arc::ptr_eq(&mesh, &same));
 }
 
@@ -71,7 +100,9 @@ fn triangular_control_roundtrip_is_distinct_from_limit_surface() {
     assert_eq!(subd.shape.triangular_control_mesh(STOP).unwrap(), *mesh);
     assert_eq!(subd.shape.metadata(), s.metadata());
     let limit = subd.shape.convert(reference(3), Kind::Mesh, approximate(), STOP).unwrap();
-    let Value::Mesh(m) = limit.shape.to_value().unwrap() else { panic!("mesh expected") };
+    let Value::Mesh(m) = limit.shape.to_value().unwrap() else {
+        panic!("mesh expected");
+    };
     assert_ne!(m.as_ref(), mesh.as_ref());
     assert!(limit.report.target_mesh.unwrap().closed_oriented());
 }
@@ -86,7 +117,13 @@ fn rejects_non_manifold_and_invalid_references_or_cancelled_work() {
     assert!(s.convert(reference(2), Kind::Subd, approximate(), STOP).is_err());
     assert!(s.convert(reference(1), Kind::Mesh, Options::default(), STOP).is_err());
     assert!(s.convert(reference(2), Kind::Mesh, Options::default(), &|| true).is_err());
-    let invalid = Metadata { tolerance: Tolerance { absolute_mm: f64::NAN, angle_rad: 1e-9 }, ..Metadata::default() };
+    let invalid = Metadata {
+        tolerance: Tolerance {
+            absolute_mm: f64::NAN,
+            angle_rad: 1e-9,
+        },
+        ..Metadata::default()
+    };
     assert!(Shape::new(reference(2), Geometry::Mesh(tetrahedron()), invalid).is_err());
 }
 
@@ -97,7 +134,9 @@ fn grid_cage_extracts_native_periodic_nurbs_without_claiming_id_equivalence() {
     let c = s.convert(reference(2), Kind::NurbsPatches, Options::default(), STOP).unwrap();
     assert_eq!(c.report.fidelity, Fidelity::ExactGeometry);
     assert_eq!(c.shape.origin(), Origin::DerivedExact);
-    let Geometry::NurbsPatches(patches) = c.shape.geometry() else { panic!("patches expected") };
+    let Geometry::NurbsPatches(patches) = c.shape.geometry() else {
+        panic!("patches expected");
+    };
     assert_eq!(patches.len(), 1);
     let p = &patches[0];
     let [[u0, u1], [v0, v1]] = p.domain();
@@ -116,7 +155,9 @@ fn acc_cube_is_approximate_and_retains_six_finite_patches() {
     let s = Shape::new(reference(1), Geometry::Subd(cage), Metadata::default()).unwrap();
     assert!(s.convert(reference(2), Kind::NurbsPatches, Options::default(), STOP).is_err());
     let c = s.convert(reference(2), Kind::NurbsPatches, approximate(), STOP).unwrap();
-    let Geometry::NurbsPatches(patches) = c.shape.geometry() else { panic!("patches expected") };
+    let Geometry::NurbsPatches(patches) = c.shape.geometry() else {
+        panic!("patches expected");
+    };
     assert_eq!(patches.len(), 6);
     for p in patches.iter() {
         let v = p.eval(0.5, 0.5).unwrap();
@@ -132,13 +173,25 @@ fn acc_cube_is_approximate_and_retains_six_finite_patches() {
 fn sdf_sphere_reports_sampled_residual_not_certified_error() {
     let f = Field::new(3., |p| Ok(sphere_sdf(p, 1.1))).unwrap();
     let s = Shape::new(reference(1), Geometry::Sdf(f), metadata()).unwrap();
-    let c = s.convert(reference(2), Kind::Mesh, Options { require_closed_mesh: true, ..approximate() }, STOP).unwrap();
+    let c = s
+        .convert(
+            reference(2),
+            Kind::Mesh,
+            Options {
+                require_closed_mesh: true,
+                ..approximate()
+            },
+            STOP,
+        )
+        .unwrap();
     let r = c.report.field.unwrap();
     assert!(r.distance_units_declared);
     assert_eq!(r.cell_size_mm, 0.25);
     assert_eq!(r.vertices_near_clip_box, 0);
     assert!(r.max_abs_original_field_at_vertices < 0.07);
-    let Value::Mesh(m) = c.shape.to_value().unwrap() else { panic!("mesh expected") };
+    let Value::Mesh(m) = c.shape.to_value().unwrap() else {
+        panic!("mesh expected");
+    };
     for p in &m.vertices {
         let radius = p[0].hypot(p[1]).hypot(p[2]);
         assert!((radius - 1.1).abs() < 0.07);
@@ -160,7 +213,18 @@ fn implicit_fields_do_not_claim_distance_or_unclipped_surface() {
     let bad = Field::new(2., |_| Ok(f64::NAN)).unwrap();
     let bad = Shape::new(reference(3), Geometry::Implicit(bad), Metadata::default()).unwrap();
     assert!(bad.convert(reference(4), Kind::Mesh, approximate(), STOP).is_err());
-    assert!(s.convert(reference(5), Kind::Mesh, Options { field_resolution: 65, ..approximate() }, STOP).is_err());
+    assert!(
+        s.convert(
+            reference(5),
+            Kind::Mesh,
+            Options {
+                field_resolution: 65,
+                ..approximate()
+            },
+            STOP,
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -408,6 +472,68 @@ fn sdf_residual_gate_is_one_way_and_rejects_implicit_or_clipped_fields() {
                 ErrorGate::DeclaredSdfResidual,
                 STOP,
             )
+            .is_err()
+    );
+}
+
+#[test]
+fn rational_tensor_cage_roundtrip_has_independent_bernstein_oracle() {
+    let knots = vec![0., 0., 0., 0., 1., 1., 1., 1.];
+    let mut points = Vec::new();
+    let mut weights = Vec::new();
+    for j in 0..4 {
+        for i in 0..4 {
+            let raised = i == 1 && j == 2;
+            points.push(Vec3::new(i as f64, j as f64, if raised { 4. } else { 0. }));
+            weights.push(if raised { 2. } else { 1. });
+        }
+    }
+    let patch = NurbsSurface::new([3, 3], [knots.clone(), knots], &points, &weights).unwrap();
+    let source = Shape::new(
+        reference(1),
+        Geometry::NurbsPatches(Arc::new(vec![patch.clone()])),
+        metadata(),
+    )
+    .unwrap();
+    let cage = source
+        .convert(reference(2), Kind::Subd, Options::default(), STOP)
+        .unwrap();
+    assert_eq!(cage.report.fidelity, Fidelity::ExactGeometry);
+    let Geometry::Subd(native) = cage.shape.geometry() else {
+        panic!("T-spline cage expected");
+    };
+    let ts = native.tspline().unwrap();
+    let center = ts.eval(0.5, 0.5).unwrap();
+    // At the midpoint, the raised control has Bernstein weight 9/64.
+    // Doubling its rational weight gives denominator 73/64.
+    assert!((center.x - 105. / 73.).abs() < 1e-10);
+    assert!((center.y - 114. / 73.).abs() < 1e-10);
+    assert!((center.z - 72. / 73.).abs() < 1e-10);
+    let roundtrip = cage
+        .shape
+        .convert(reference(3), Kind::NurbsPatches, Options::default(), STOP)
+        .unwrap();
+    assert_eq!(roundtrip.report.fidelity, Fidelity::ExactGeometry);
+    assert_eq!(roundtrip.shape.metadata(), source.metadata());
+    let Geometry::NurbsPatches(patches) = roundtrip.shape.geometry() else {
+        panic!("NURBS expected");
+    };
+    assert_eq!(patches.len(), 1);
+    assert_eq!(patches[0].homogeneous(), patch.homogeneous());
+    for (u, v) in [(0., 0.), (0.17, 0.83), (0.5, 0.5), (1., 1.)] {
+        let a = patch.eval(u, v).unwrap();
+        let b = patches[0].eval(u, v).unwrap();
+        assert!((a.x - b.x).hypot(a.y - b.y).hypot(a.z - b.z) < 1e-10);
+    }
+    let multiple = Shape::new(
+        reference(4),
+        Geometry::NurbsPatches(Arc::new(vec![patch.clone(), patch])),
+        metadata(),
+    )
+    .unwrap();
+    assert!(
+        multiple
+            .convert(reference(5), Kind::Subd, approximate(), STOP)
             .is_err()
     );
 }
