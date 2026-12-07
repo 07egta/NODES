@@ -1,0 +1,481 @@
+//! Bounded planar contour validation and first-layer adhesion planning.
+//! Topology-changing offsets are rejected, not silently turned into invalid toolpaths.
+
+use super::{MAX_LOOPS_PER_LAYER, MAX_POINTS, depths, offset_left};
+
+pub(super) type Ring = Vec<[f64; 2]>;
+type Point = [f64; 2];
+type RankedRing = (u8, Ring);
+type FirstLayer = (Vec<Ring>, Vec<RankedRing>);
+
+const EPS: f64 = 1e-7; // mm, absolute planar tolerance
+const MAX_CHECKS: usize = 32_000_000;
+
+pub(super) struct Budget<'a> {
+    left: usize,
+    cancel: &'a dyn Fn() -> bool,
+}
+
+impl<'a> Budget<'a> {
+    pub(super) fn new(cancel: &'a dyn Fn() -> bool) -> Self {
+        Self {
+            left: MAX_CHECKS,
+            cancel,
+        }
+    }
+
+    fn tick(&mut self) -> Result<(), String> {
+        self.left = self.left.checked_sub(1).ok_or("輪郭検証の計算量が上限を超えました。")?;
+        if self.left.is_multiple_of(1024) {
+            super::cancelled(self.cancel)?;
+        }
+        Ok(())
+    }
+}
+
+fn sub(a: Point, b: Point) -> Point {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn cross(a: Point, b: Point) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
+}
+
+fn dot(a: Point, b: Point) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+fn norm(a: Point) -> f64 {
+    a[0].hypot(a[1])
+}
+
+fn area(r: &[Point]) -> f64 {
+    let Some(&o) = r.first() else {
+        return 0.;
+    };
+    r.iter()
+        .zip(r.iter().cycle().skip(1))
+        .map(|(&a, &b)| cross(sub(a, o), sub(b, o)))
+        .sum::<f64>()
+        * 0.5
+}
+
+fn edges(r: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
+    r.iter().copied().zip(r.iter().copied().cycle().skip(1))
+}
+
+fn point_segment(p: Point, a: Point, b: Point) -> f64 {
+    let v = sub(b, a);
+    let l2 = dot(v, v);
+    if l2 <= EPS * EPS {
+        return norm(sub(p, a));
+    }
+    let t = (dot(sub(p, a), v) / l2).clamp(0., 1.);
+    norm(sub(sub(p, a), [t * v[0], t * v[1]]))
+}
+
+fn opposite(a: f64, b: f64) -> bool {
+    (a < 0. && b > 0.) || (a > 0. && b < 0.)
+}
+
+// Minimum Euclidean segment separation: zero for proper crossings and touches.
+fn separation(a: Point, b: Point, c: Point, d: Point) -> f64 {
+    let ab = sub(b, a);
+    let cd = sub(d, c);
+    if opposite(cross(ab, sub(c, a)), cross(ab, sub(d, a)))
+        && opposite(cross(cd, sub(a, c)), cross(cd, sub(b, c)))
+    {
+        return 0.;
+    }
+    point_segment(a, c, d)
+        .min(point_segment(b, c, d))
+        .min(point_segment(c, a, b))
+        .min(point_segment(d, a, b))
+}
+
+// Remove only duplicate points and straight-through triangulation vertices.
+// Keep real corners; uniform arclength resampling can cut across a concave corner.
+fn clean(r: &[Point], budget: &mut Budget<'_>) -> Result<Ring, String> {
+    let mut points = Vec::with_capacity(r.len());
+    for &p in r {
+        budget.tick()?;
+        if p.iter().any(|v| !v.is_finite() || v.abs() > 1e7) {
+            return Err("輪郭座標が無効、または公差を保証できる範囲外です。".into());
+        }
+        if points.last().is_none_or(|&q| norm(sub(p, q)) > EPS) {
+            points.push(p);
+        }
+    }
+    if points.len() > 1 && norm(sub(points[0], points[points.len() - 1])) <= EPS {
+        points.pop();
+    }
+    if points.len() < 3 {
+        return Err("輪郭が退化しています。".into());
+    }
+    let mut result = Vec::with_capacity(points.len());
+    for k in 0..points.len() {
+        budget.tick()?;
+        let a = points[(k + points.len() - 1) % points.len()];
+        let p = points[k];
+        let b = points[(k + 1) % points.len()];
+        let u = sub(p, a);
+        let v = sub(b, p);
+        if cross(u, v).abs() <= EPS * norm(u).min(norm(v)) {
+            if dot(u, v) <= 0. {
+                return Err("輪郭に折り返しがあります。".into());
+            }
+        } else {
+            result.push(p);
+        }
+    }
+    if result.len() < 3 || area(&result).abs() <= EPS * EPS {
+        return Err("輪郭の面積が公差以下です。".into());
+    }
+    Ok(result)
+}
+
+fn simple(r: &[Point], budget: &mut Budget<'_>) -> Result<(), String> {
+    for (i, (a, b)) in edges(r).enumerate() {
+        for (j, (c, d)) in edges(r).enumerate().skip(i + 2) {
+            if i == 0 && j + 1 == r.len() {
+                continue;
+            }
+            budget.tick()?;
+            if separation(a, b, c, d) <= EPS {
+                return Err("輪郭が自己交差または自己接触しています。".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apart(a: &[Point], b: &[Point], min: f64, budget: &mut Budget<'_>) -> Result<(), String> {
+    for (p, q) in edges(a) {
+        for (r, s) in edges(b) {
+            budget.tick()?;
+            let distance = separation(p, q, r, s);
+            if distance <= EPS || distance + EPS < min {
+                return Err("輪郭同士が交差・接触、または必要な間隔を確保できません。".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn classify(
+    rings: &[Ring],
+    clearance: f64,
+    budget: &mut Budget<'_>,
+) -> Result<Vec<usize>, String> {
+    for (i, r) in rings.iter().enumerate() {
+        simple(r, budget)?;
+        for other in &rings[..i] {
+            apart(r, other, clearance, budget)?;
+        }
+    }
+    // All boundaries are simple and disjoint, so one vertex determines containment.
+    Ok(depths(rings))
+}
+
+pub(super) fn prepare(
+    loops: &[Ring],
+    budget: &mut Budget<'_>,
+) -> Result<(Vec<Ring>, Vec<usize>), String> {
+    super::cancelled(budget.cancel)?;
+    if loops.is_empty() || loops.len() > MAX_LOOPS_PER_LAYER {
+        return Err("輪郭の数が範囲外です。".into());
+    }
+    let mut rings = Vec::with_capacity(loops.len());
+    for ring in loops {
+        rings.push(clean(ring, budget)?);
+    }
+    let depth = classify(&rings, 0., budget)?;
+    for (ring, &d) in rings.iter_mut().zip(&depth) {
+        if (area(ring) > 0.) != d.is_multiple_of(2) {
+            ring.reverse();
+        }
+    }
+    Ok((rings, depth))
+}
+
+// Positive distance moves the boundary to the material side (outer shrinks, hole expands).
+// Require the old and new boundaries to be separated by the requested distance. In
+// particular, a square offset past its centre must not reappear as a smaller square.
+fn offset_one(ring: &[Point], d: f64, budget: &mut Budget<'_>) -> Result<Ring, String> {
+    if d == 0. {
+        return Ok(ring.to_vec());
+    }
+    let candidate = offset_left(ring, d).ok_or("輪郭のオフセットに失敗しました。")?;
+    let candidate = clean(&candidate, budget)?;
+    let old = area(ring);
+    let new = area(&candidate);
+    let expands = (old > 0.) != (d > 0.);
+    if old.signum() != new.signum()
+        || (expands && new.abs() <= old.abs())
+        || (!expands && new.abs() >= old.abs())
+    {
+        return Err("オフセットで輪郭が消滅、または反転しました。".into());
+    }
+    simple(&candidate, budget)?;
+    apart(ring, &candidate, d.abs(), budget)?;
+    // A nonintersecting smaller ring must be inside its parent (and vice versa).
+    let contained = if expands {
+        super::point_in(&candidate, ring[0])
+    } else {
+        super::point_in(ring, candidate[0])
+    };
+    if !contained {
+        return Err("オフセットで輪郭の包含関係が変わりました。".into());
+    }
+    Ok(candidate)
+}
+
+pub(super) fn offset_set(
+    rings: &[Ring],
+    depth: &[usize],
+    distance: impl Fn(usize) -> f64,
+    clearance: f64,
+    budget: &mut Budget<'_>,
+) -> Result<Vec<Ring>, String> {
+    let mut result = Vec::with_capacity(rings.len());
+    for (ring, &d) in rings.iter().zip(depth) {
+        result.push(offset_one(ring, distance(d), budget)?);
+    }
+    if classify(&result, clearance, budget)? != depth {
+        return Err("オフセットで輪郭の穴・島の関係が変わりました。".into());
+    }
+    Ok(result)
+}
+
+// Preserve corners while limiting maximum straight segment length.
+pub(super) fn sample(ring: &[Point], spacing: f64, budget: &mut Budget<'_>) -> Result<Ring, String> {
+    if !(0.2..=10.).contains(&spacing) {
+        return Err("サンプル間隔は 0.2〜10 mm で指定してください。".into());
+    }
+    let mut result = Vec::new();
+    for (a, b) in edges(ring) {
+        let count = (norm(sub(b, a)) / spacing).ceil().max(1.) as usize;
+        if count > MAX_POINTS.saturating_sub(result.len()) {
+            return Err("サンプル点数が上限を超えました。".into());
+        }
+        for k in 0..count {
+            budget.tick()?;
+            let t = k as f64 / count as f64;
+            result.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+        }
+    }
+    Ok(result)
+}
+
+// Preflight the legacy scanline routine before it allocates its result.
+pub(super) fn check_scan(
+    rings: &[Ring],
+    pitch: f64,
+    budget: &mut Budget<'_>,
+) -> Result<(), String> {
+    if !pitch.is_finite() || pitch <= 0. {
+        return Err("充填間隔が無効です。".into());
+    }
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut edges = 0usize;
+    for ring in rings {
+        edges = edges.saturating_add(ring.len());
+        for p in ring {
+            lo = lo.min(p[1]);
+            hi = hi.max(p[1]);
+        }
+    }
+    if edges == 0 {
+        return Ok(());
+    }
+    let rows = ((hi - lo) / pitch).ceil() as usize;
+    let checks = rows.saturating_mul(edges);
+    if checks > budget.left || checks > crate::gcode_job::MAX_PATHS.saturating_mul(2) {
+        return Err("充填の計算量または経路数が上限を超えます。".into());
+    }
+    budget.left -= checks;
+    super::cancelled(budget.cancel)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Adhesion {
+    pub compensation: f64,
+    pub target: i64, // 0 outer, 1 holes, 2 both
+    pub brim_width: f64,
+    pub brim_gap: f64,
+    pub skirt_gap: f64, // zero = disabled; measured from brim or body envelope
+}
+
+impl Adhesion {
+    pub(super) fn enabled(self) -> bool {
+        self.compensation != 0. || self.brim_width != 0. || self.skirt_gap != 0.
+    }
+
+    pub(super) fn validate(self) -> Result<(), String> {
+        if !(0.0..=5.).contains(&self.compensation)
+            || !(0..=2).contains(&self.target)
+            || !(0.0..=30.).contains(&self.brim_width)
+            || !(0.0..=10.).contains(&self.brim_gap)
+            || !(0.0..=30.).contains(&self.skirt_gap)
+        {
+            return Err("初層補正・ブリム・スカートの設定が範囲外です。".into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn first_layer(
+    source: &[Ring],
+    width: f64,
+    cfg: Adhesion,
+    budget: &mut Budget<'_>,
+) -> Result<FirstLayer, String> {
+    cfg.validate()?;
+    if !(0.1..=20.).contains(&width) {
+        return Err("線幅が範囲外です。".into());
+    }
+    let (rings, depth) = prepare(source, budget)?;
+    let corrected = offset_set(
+        &rings,
+        &depth,
+        |d| {
+            if cfg.target == 2 || (cfg.target == 0 && d.is_multiple_of(2))
+                || (cfg.target == 1 && !d.is_multiple_of(2))
+            {
+                cfg.compensation
+            } else {
+                0.
+            }
+        },
+        0.,
+        budget,
+    ).map_err(|e| format!("初層補正: {e}"))?;
+    let outside: Vec<Ring> = corrected
+        .iter()
+        .zip(&depth)
+        .filter(|(_, d)| **d == 0)
+        .map(|(r, _)| r.clone())
+        .collect();
+    let exterior_depth = vec![0; outside.len()];
+    let count = (cfg.brim_width / width + 1e-9).floor() as usize;
+    if cfg.brim_width > 0. && count == 0 {
+        return Err("ブリム幅が線幅未満です。".into());
+    }
+
+    let mut brim = Vec::new();
+    let mut points = 0usize;
+    let envelope = if count > 0 {
+        // Validate the bead envelope (not only its centre lines), including
+        // collision of neighbouring brims. Refuse topology changes explicitly.
+        let envelope = offset_set(
+            &outside,
+            &exterior_depth,
+            |_| -(cfg.brim_gap + count as f64 * width),
+            0.,
+            budget,
+        )?;
+        for index in 0..count {
+            let d = cfg.brim_gap + (index as f64 + 0.5) * width;
+            for ring in offset_set(&outside, &exterior_depth, |_| -d, 0., budget)? {
+                points = points.saturating_add(ring.len());
+                if points > MAX_POINTS || brim.len() >= crate::gcode_job::MAX_PATHS {
+                    return Err("接地経路が上限を超えました。".into());
+                }
+                brim.push((1, ring));
+            }
+        }
+        envelope
+    } else {
+        outside
+    };
+
+    let mut result = Vec::new();
+    if cfg.skirt_gap > 0. {
+        // One conservative rectangular skirt enclosing every exterior and brim.
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for p in envelope.iter().flatten() {
+            for axis in 0..2 {
+                lo[axis] = lo[axis].min(p[axis]);
+                hi[axis] = hi[axis].max(p[axis]);
+            }
+        }
+        let d = cfg.skirt_gap + width / 2.;
+        result.push((0, vec![
+            [lo[0] - d, lo[1] - d],
+            [hi[0] + d, lo[1] - d],
+            [hi[0] + d, hi[1] + d],
+            [lo[0] - d, hi[1] + d],
+        ]));
+    }
+    result.extend(brim);
+    Ok((corrected, result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn square(x: f64, y: f64, s: f64) -> Ring {
+        vec![[x, y], [x + s, y], [x + s, y + s], [x, y + s]]
+    }
+
+    #[test]
+    fn arbitrary_winding_is_normalized_and_a_tiny_hole_survives() {
+        let mut outer = square(0., 0., 10.);
+        outer.reverse();
+        let hole = square(4., 4., 0.5);
+        let (rings, depth) = prepare(&[hole, outer], &mut Budget::new(&|| false)).unwrap();
+        assert_eq!(depth, [1, 0]);
+        assert!((area(&rings[0]) + 0.25).abs() < 1e-9);
+        assert!((area(&rings[1]) - 100.).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rejects_crossing_touching_and_collapsed_contours() {
+        let mut b = Budget::new(&|| false);
+        let bow = vec![[0., 0.], [4., 4.], [0., 4.], [4., 0.]];
+        assert!(prepare(&[bow], &mut b).is_err());
+        assert!(prepare(&[square(0., 0., 4.), square(4., 0., 4.)], &mut b).is_err());
+        let (rings, depth) = prepare(&[square(0., 0., 1.)], &mut b).unwrap();
+        assert!(offset_set(&rings, &depth, |_| 0.6, 0., &mut b).is_err());
+        assert!(prepare(&[square(0., 0., 1.)], &mut Budget::new(&|| true)).is_err());
+    }
+
+    #[test]
+    fn compensation_targets_outer_and_hole_independently() {
+        let rings = [square(0., 0., 10.), square(4., 4., 2.)];
+        for (target, expected) in [(0, [92.16, -4.]), (1, [100., -5.76]), (2, [92.16, -5.76])] {
+            let cfg = Adhesion { compensation: 0.2, target, ..Adhesion::default() };
+            let (fixed, paths) = first_layer(&rings, 0.5, cfg, &mut Budget::new(&|| false)).unwrap();
+            assert!(paths.is_empty());
+            for (r, a) in fixed.iter().zip(expected) {
+                assert!((area(r) - a).abs() < 1e-8);
+            }
+        }
+    }
+
+    #[test]
+    fn brim_and_skirt_have_independent_analytic_lengths_and_gap() {
+        let cfg = Adhesion { brim_width: 5., brim_gap: 0.2, skirt_gap: 1., ..Adhesion::default() };
+        let (fixed, paths) = first_layer(&[square(0., 0., 10.)], 0.5, cfg, &mut Budget::new(&|| false)).unwrap();
+        assert_eq!(fixed, [square(0., 0., 10.)]);
+        assert_eq!(paths.len(), 11);
+        assert_eq!(paths[0].0, 0);
+        let length = |r: &Ring| edges(r).map(|(a, b)| norm(sub(b, a))).sum::<f64>();
+        assert!((length(&paths[0].1) - 91.6).abs() < 1e-8);
+        for (i, (rank, ring)) in paths[1..].iter().enumerate() {
+            assert_eq!(*rank, 1);
+            let distance = 0.2 + (i as f64 + 0.5) * 0.5;
+            assert!((length(ring) - 4. * (10. + 2. * distance)).abs() < 1e-8);
+        }
+        assert!(first_layer(&[square(0., 0., 10.), square(12., 0., 10.)], 0.5, cfg, &mut Budget::new(&|| false)).is_err());
+    }
+
+    #[test]
+    fn sampling_keeps_concave_vertices() {
+        let ring = vec![[0., 0.], [4., 0.], [4., 4.], [2., 1.], [0., 4.]];
+        let sampled = sample(&ring, 1.3, &mut Budget::new(&|| false)).unwrap();
+        assert!(ring.iter().all(|p| sampled.contains(p)));
+        assert!((area(&sampled) - area(&ring)).abs() < 1e-8);
+    }
+}
