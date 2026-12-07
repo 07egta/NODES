@@ -370,9 +370,15 @@ def classify(rows, merged_dependencies):
     for group in signatures:
         for n in group:
             by_number[n]["holds"].append("possible_duplicate_review_required")
+    # No complete cross-PR overlap review is possible if even one open PR has
+    # unknown actual scope. A partial batch is useful for diagnostics only.
+    unknown_scope = sorted(r["number"] for r in rows if "detail_unknown" in r["holds"])
     for r in rows:
+        if unknown_scope and "inventory_scope_incomplete" not in r["holds"]:
+            r["holds"].append("inventory_scope_incomplete")
         r["classification"] = "hold" if r["holds"] else "review_candidate_only"
     return {"dependency_order": ordered, "cycle_or_blocked": sorted(remaining),
+            "unknown_scope_prs": unknown_scope,
             "path_overlap": shared,
             "declared_issue_overlap": {k: v for k, v in sorted(by_issue.items()) if len(v) > 1},
             "possible_duplicate_file_signatures": signatures}
@@ -481,8 +487,15 @@ def self_test():
     else:
         raise AssertionError("API failure was accepted")
     unknown = row(7, holds=("detail_unknown", "snapshot_changed_or_unverified"))
-    classify([unknown], set())
+    otherwise_ready = row(8, paths=("src/independent.rs",))
+    partial = classify([unknown, otherwise_ready], set())
+    assert partial["unknown_scope_prs"] == [7]
     assert unknown["classification"] == "hold"
+    assert otherwise_ready["classification"] == "hold"
+    assert "inventory_scope_incomplete" in otherwise_ready["holds"]
+    complete = row(8, paths=("src/independent.rs",))
+    assert classify([complete], set())["unknown_scope_prs"] == []
+    assert complete["classification"] == "review_candidate_only"
     assert covered("src/a.rs", ["src/"]) and not covered("src2/a.rs", ["src/"])
     assert file_paths([{"filename": "new", "previous_filename": "old"}]) == ["new", "old"]
     def run(run_id, head, pr_head, path=".github/workflows/windows.yml", base="main", attempt=1):
