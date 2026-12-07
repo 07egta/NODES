@@ -81,6 +81,7 @@ pub mod subd;
 pub mod templates;
 mod threemf_import;
 pub mod time_view_nodes;
+pub mod timeline;
 pub mod visual_color;
 mod weave;
 
