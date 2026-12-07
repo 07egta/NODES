@@ -396,11 +396,7 @@ pub(crate) fn convex_hpoint(a: HPoint, b: HPoint, wa: f64, wb: f64) -> HPoint {
         if wb == 0.0 || x == y {
             return x;
         }
-        if x.abs().max(y.abs()) < f64::MIN_POSITIVE * SCALE {
-            ((x * SCALE) * wa + (y * SCALE) * wb) / SCALE
-        } else {
-            x * wa + y * wb
-        }
+        if x.abs().max(y.abs()) < f64::MIN_POSITIVE * SCALE { ((x * SCALE) * wa + (y * SCALE) * wb) / SCALE } else { x * wa + y * wb }
     };
     HPoint { x: blend(a.x, b.x), y: blend(a.y, b.y), z: blend(a.z, b.z), w: blend(a.w, b.w) }
 }
@@ -701,11 +697,12 @@ fn rational_jet(samples: &[RationalSample], order: usize) -> SplineResult<[[Vec3
             let h = sample.point;
             let factor = a * b;
             let term = h * factor;
-            normal &= factor.is_normal()
-                && [h.x, h.y, h.z, h.w].into_iter().zip([term.x, term.y, term.z, term.w]).all(|(x, y)| x == 0.0 || y.is_normal());
+            normal &=
+                factor.is_normal() && [h.x, h.y, h.z, h.w].into_iter().zip([term.x, term.y, term.z, term.w]).all(|(x, y)| x == 0.0 || y.is_normal());
             acc += term;
         }
-        if normal && acc.w.is_normal()
+        if normal
+            && acc.w.is_normal()
             && let Some(p) = acc.project()
         {
             out[0][0] = p;
@@ -728,12 +725,7 @@ fn rational_jet(samples: &[RationalSample], order: usize) -> SplineResult<[[Vec3
     let mut local = true;
     for sample in &mut shifted {
         let h = sample.point;
-        let q = HPoint {
-            x: (-point.x).mul_add(h.w, h.x),
-            y: (-point.y).mul_add(h.w, h.y),
-            z: (-point.z).mul_add(h.w, h.z),
-            w: h.w,
-        };
+        let q = HPoint { x: (-point.x).mul_add(h.w, h.x), y: (-point.y).mul_add(h.w, h.y), z: (-point.z).mul_add(h.w, h.z), w: h.w };
         local &= h.w.is_normal() && q.is_finite() && ![h.x, h.y, h.z, q.x, q.y, q.z].into_iter().any(f64::is_subnormal);
         sample.point = q;
     }
@@ -786,7 +778,8 @@ pub fn rational_curve_derivatives(p: usize, knots: &[f64], ctrl: &[HPoint], u: f
         return invalid("control points must be finite with positive weights");
     }
     let (first, basis) = jet_basis(knots, p, ctrl.len(), u, order)?;
-    let samples: Vec<_> = basis.into_iter().zip(&ctrl[first..=first + p]).map(|(u, h)| RationalSample { point: *h, u, v: [1.0, 0.0, 0.0, 0.0] }).collect();
+    let samples: Vec<_> =
+        basis.into_iter().zip(&ctrl[first..=first + p]).map(|(u, h)| RationalSample { point: *h, u, v: [1.0, 0.0, 0.0, 0.0] }).collect();
     let jet = rational_jet(&samples, order)?;
     Ok(std::array::from_fn(|i| jet[i][0]))
 }
@@ -1024,13 +1017,9 @@ pub(crate) mod tests {
         ];
         let mut cases = 0;
         for (length, weight) in scales {
-            let pts = [
-                Vec3::ZERO,
-                Vec3::new(length, 0.0, 0.0),
-                Vec3::new(0.0, length, 0.0),
-                Vec3::new(length, length, length),
-            ];
-            let surface = NurbsSurface::new([1, 1], [knots.clone(), knots.clone()], &pts, &[weight, 2.0 * weight, 3.0 * weight, 6.0 * weight]).unwrap();
+            let pts = [Vec3::ZERO, Vec3::new(length, 0.0, 0.0), Vec3::new(0.0, length, 0.0), Vec3::new(length, length, length)];
+            let surface =
+                NurbsSurface::new([1, 1], [knots.clone(), knots.clone()], &pts, &[weight, 2.0 * weight, 3.0 * weight, 6.0 * weight]).unwrap();
             let curve = weighted_points(&pts[..2], &[weight, 2.0 * weight]).unwrap();
             for k in 0..2048 {
                 let u = k as f64 / 2047.0;
@@ -1084,7 +1073,8 @@ pub(crate) mod tests {
             [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
             &[Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, Vec3::new(1.0, 2.0, 3.0)],
             &[1e-300, 1e-300, 1e-300, 1e100],
-        ).unwrap();
+        )
+        .unwrap();
         // The (1,1) basis product underflows on its own but contributes
         // half of the total weighted sum, so it must not be discarded.
         let p = s.eval(1e-200, 1e-200).unwrap();
@@ -1101,7 +1091,8 @@ pub(crate) mod tests {
         let ctrl = weighted_points(
             &[Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(0.0, 1.0, 0.0)],
             &[1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0],
-        ).unwrap();
+        )
+        .unwrap();
         let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
         let dot = |a: Vec3, b: Vec3| a.x * b.x + a.y * b.y + a.z * b.z;
         for k in 0..=1024 {
@@ -1421,7 +1412,12 @@ impl<const N: usize> CurveN<N> {
     /// Malformed public curve fields and non-finite results are refused.
     pub fn eval_derivatives(&self, t: f64, order: usize) -> Option<[[f64; N]; JET_WIDTH]> {
         let (p, n) = (self.degree, self.ctrl.len());
-        if p > MAX_SPLINE_DEGREE || order > MAX_RATIONAL_DERIVATIVE_ORDER || n <= p || !t.is_finite() || self.knots.len() != n.checked_add(p)?.checked_add(1)? {
+        if p > MAX_SPLINE_DEGREE
+            || order > MAX_RATIONAL_DERIVATIVE_ORDER
+            || n <= p
+            || !t.is_finite()
+            || self.knots.len() != n.checked_add(p)?.checked_add(1)?
+        {
             return None;
         }
         check_knots(&self.knots).ok()?;

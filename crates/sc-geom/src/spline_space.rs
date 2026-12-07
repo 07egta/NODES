@@ -611,10 +611,9 @@ mod tests {
         use crate::bspline::{rational_curve_derivatives, weighted_points};
         let from = Space::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap();
         let to = Space::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap();
-        let ctrl = weighted_points(
-            &[Vec3::ZERO, Vec3::new(1.0, 2.0, 0.0), Vec3::new(2.0, -1.0, 1.0), Vec3::new(4.0, 3.0, 2.0)],
-            &[1.0, 0.5, 4.0, 2.0],
-        ).unwrap();
+        let ctrl =
+            weighted_points(&[Vec3::ZERO, Vec3::new(1.0, 2.0, 0.0), Vec3::new(2.0, -1.0, 1.0), Vec3::new(4.0, 3.0, 2.0)], &[1.0, 0.5, 4.0, 2.0])
+                .unwrap();
         let raised = embed(&from, &ctrl, &to).unwrap();
         assert_eq!(raised.len(), to.count());
         for at in [0.4, 0.5, 0.75] {
