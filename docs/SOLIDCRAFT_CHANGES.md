@@ -83,3 +83,19 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 | 日付 | ファイル | 変更 | 理由 |
 |---|---|---|---|
 | 2026-11-29 | `crates/sc-kernel/src/tess/uv.rs` | 平面投影の3D残差判定、上限付き探索候補選別、回帰テスト | 許容誤差を超える境界点の拒否と曲面探索の改善。詳細は [移植記録](development/NVIDIA_KERNEL_OMEGA10.md) |
+
+## 2026-12-07: Forms 段階2の直接編集（独立実装）
+
+Issue [#724](https://github.com/07egta/NODES/issues/724) に対し、Forms の
+[公開説明](https://github.com/tangency-labs/solidcraft/blob/main/docs/forms.md) と
+[上流 Cargo.toml](https://github.com/tangency-labs/solidcraft/blob/main/Cargo.toml)
+（MIT OR Apache-2.0、参照時 version 0.57.0）を確認。
+[MIT](https://github.com/tangency-labs/solidcraft/blob/main/LICENSE-MIT) と
+[Apache-2.0](https://github.com/tangency-labs/solidcraft/blob/main/LICENSE-APACHE) の本文も確認した。
+今回は挙動だけを参考に NODES の既存 Cage/EditOp API で独立実装した。
+SolidCraft のソース・文言・UI・依存は追加していない。既存の #726 の MIT 表示は維持する。
+
+- 辺リングの中点挿入、連結面領域の一体押し出し、境界固定移動。
+- 既存の JSON 編集履歴を拡張（既存タグはそのまま）。
+- 編集時だけの位相検査。Subdivision / ACC / NURBS / GPU 基盤は変更しない。
+- 詳細・限界・検証記録: [SUBD_DIRECT_EDIT.md](development/SUBD_DIRECT_EDIT.md)。
