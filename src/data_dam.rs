@@ -31,7 +31,9 @@ pub(crate) fn resolve(
             .and_then(|r| r.as_ref().ok())
             .ok_or("データダムの切替入力にエラーがあります。")?;
         let mut values = input.branches.values().flatten();
-        let value = values.next().ok_or("切替入力には 0 または 1 を一つ接続してください。")?;
+        let value = values
+            .next()
+            .ok_or("切替入力には 0 または 1 を一つ接続してください。")?;
         if values.next().is_some() {
             return Err("切替入力には 0 または 1 を一つ接続してください。".into());
         }
@@ -42,7 +44,10 @@ pub(crate) fn resolve(
     match pass {
         0. => Ok((held.cloned().unwrap_or_default(), false)),
         1. => {
-            let source = node.inputs.get("data").ok_or("データを接続してください。")?;
+            let source = node
+                .inputs
+                .get("data")
+                .ok_or("データを接続してください。")?;
             let data = outputs
                 .get(source)
                 .and_then(|r| r.as_ref().ok())
@@ -72,11 +77,20 @@ mod tests {
             ]),
         };
         let output = BTreeMap::from([(source, Ok(held.clone()))]);
-        assert_eq!(resolve(node, &output, None, &|| false).unwrap(), (held.clone(), true));
+        assert_eq!(
+            resolve(node, &output, None, &|| false).unwrap(),
+            (held.clone(), true)
+        );
         node.params.insert("pass".into(), 0.);
         let error = BTreeMap::from([(source, Err("bad upstream".into()))]);
-        assert_eq!(resolve(node, &error, Some(&held), &|| false).unwrap(), (held, false));
-        assert_eq!(resolve(node, &error, None, &|| false).unwrap(), (Tree::default(), false));
+        assert_eq!(
+            resolve(node, &error, Some(&held), &|| false).unwrap(),
+            (held, false)
+        );
+        assert_eq!(
+            resolve(node, &error, None, &|| false).unwrap(),
+            (Tree::default(), false)
+        );
         assert!(resolve(node, &error, None, &|| true).is_err());
     }
 

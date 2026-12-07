@@ -10,9 +10,11 @@ pub const INVERT_PREFIX: &str = "__input_invert:";
 
 pub fn supports_invert(kind: NodeKind, key: &str) -> bool {
     supports_transform(kind)
-        && kind.spec().inputs.iter().any(|spec| {
-            spec.key == key && spec.kind == DataType::Number
-        })
+        && kind
+            .spec()
+            .inputs
+            .iter()
+            .any(|spec| spec.key == key && spec.kind == DataType::Number)
 }
 
 /// Validate the reserved, non-executable tree settings shared by native graphs
@@ -337,7 +339,10 @@ pub fn is_list_kind(kind: NodeKind) -> bool {
 /// The legacy Script/Cluster evaluator is separate. Tree and list nodes have
 /// their own access rules; only ordinary item nodes expose item matching modes.
 pub fn supports_transform(kind: NodeKind) -> bool {
-    !matches!(kind, NodeKind::Script | NodeKind::Cluster | NodeKind::DataDam)
+    !matches!(
+        kind,
+        NodeKind::Script | NodeKind::Cluster | NodeKind::DataDam
+    )
 }
 pub fn supports_matching(kind: NodeKind) -> bool {
     crate::node_access::supports_item_matching(kind)

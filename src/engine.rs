@@ -276,7 +276,12 @@ impl Evaluator {
                 let extra = self.cluster_keys.key_for(graph, node);
                 let remote = hidden.get(&id).copied();
                 let (dam_fresh, dam_release) = if live_dams.contains(&id) {
-                    match crate::data_dam::resolve(node, &out.outputs, self.dam_holds.get(&id), &stop) {
+                    match crate::data_dam::resolve(
+                        node,
+                        &out.outputs,
+                        self.dam_holds.get(&id),
+                        &stop,
+                    ) {
                         Ok((tree, release)) => (Some(Ok(tree)), release),
                         Err(error) => (Some(Err(error)), false),
                     }
@@ -382,10 +387,14 @@ impl Evaluator {
                 let previous_hold = self.dam_holds.get(&id).map_or(0, Tree::weight);
                 if slot.dam_release
                     && let Some(Ok(tree)) = &slot.fresh
-                    && held_weight.saturating_sub(previous_hold).saturating_add(tree.weight())
+                    && held_weight
+                        .saturating_sub(previous_hold)
+                        .saturating_add(tree.weight())
                         > crate::data_dam::HOLD_WEIGHT_LIMIT
                 {
-                    slot.fresh = Some(Err("データダムの保持容量が上限を超えました。入力を減らしてください。".into()));
+                    slot.fresh = Some(Err(
+                        "データダムの保持容量が上限を超えました。入力を減らしてください。".into(),
+                    ));
                     slot.dam_release = false;
                 }
                 let (result, revision, is_cached, weight) = match (slot.hit, slot.fresh) {
@@ -439,8 +448,12 @@ impl Evaluator {
                     continue;
                 }
                 retained = retained.saturating_add(weight);
-                if slot.dam_release && let Ok(tree) = &result {
-                    held_weight = held_weight.saturating_sub(previous_hold).saturating_add(weight);
+                if slot.dam_release
+                    && let Ok(tree) = &result
+                {
+                    held_weight = held_weight
+                        .saturating_sub(previous_hold)
+                        .saturating_add(weight);
                     staged_dams.insert(id, tree.clone());
                 }
                 if result
@@ -581,7 +594,12 @@ pub(crate) fn node_inputs<'a>(
         } else {
             tree
         };
-        let tree = if node.params.get(&format!("{}{}", crate::data_tree_nodes::INVERT_PREFIX, spec.key)) == Some(&1.) {
+        let tree = if node.params.get(&format!(
+            "{}{}",
+            crate::data_tree_nodes::INVERT_PREFIX,
+            spec.key
+        )) == Some(&1.)
+        {
             if !crate::data_tree_nodes::supports_invert(node.kind, spec.key) {
                 return Err("入力反転のポートが無効です。".into());
             }
@@ -2452,24 +2470,46 @@ mod tests {
         let sink = add(&mut graph, NodeKind::Add);
         graph.connect(source, dam, "data").unwrap();
         graph.connect(dam, sink, "a").unwrap();
-        graph.node_mut(source).unwrap().params.insert("value".into(), 2.);
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), 2.);
         let mut evaluator = Evaluator::default();
         let eval = evaluator.evaluate(&graph, &|| false);
         let initial = eval.outputs[&sink].as_ref().unwrap().clone();
-        graph.node_mut(dam).unwrap().params.insert("pass".into(), 0.);
-        graph.node_mut(source).unwrap().params.insert("value".into(), 7.);
+        graph
+            .node_mut(dam)
+            .unwrap()
+            .params
+            .insert("pass".into(), 0.);
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), 7.);
         let held = evaluator.evaluate(&graph, &|| false);
         assert_eq!(held.outputs[&sink].as_ref().unwrap(), &initial);
         assert!(held.node_timings[&sink].cached);
         // An evicted cache entry does not erase the session-local held tree.
         evaluator.remove_cached(dam);
         let held = evaluator.evaluate(&graph, &|| false);
-        assert_eq!(held.outputs[&dam].as_ref().unwrap(), &Tree::single(Value::Number(2.)));
+        assert_eq!(
+            held.outputs[&dam].as_ref().unwrap(),
+            &Tree::single(Value::Number(2.))
+        );
         let reset = Evaluator::default().evaluate(&graph, &|| false);
         assert_eq!(reset.outputs[&dam].as_ref().unwrap(), &Tree::default());
-        graph.node_mut(dam).unwrap().params.insert("pass".into(), 1.);
+        graph
+            .node_mut(dam)
+            .unwrap()
+            .params
+            .insert("pass".into(), 1.);
         let released = evaluator.evaluate(&graph, &|| false);
-        assert_eq!(released.outputs[&dam].as_ref().unwrap(), &Tree::single(Value::Number(7.)));
+        assert_eq!(
+            released.outputs[&dam].as_ref().unwrap(),
+            &Tree::single(Value::Number(7.))
+        );
         assert!(!released.node_timings[&sink].cached);
         graph.validate().unwrap();
         let serialized = serde_json::to_string(&graph).unwrap();
@@ -2483,21 +2523,42 @@ mod tests {
         let source = add(&mut graph, NodeKind::Number);
         let target = add(&mut graph, NodeKind::Add);
         graph.connect(source, target, "a").unwrap();
-        graph.node_mut(source).unwrap().params.insert("value".into(), -2.);
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), -2.);
         let key = format!("{}a", crate::data_tree_nodes::INVERT_PREFIX);
-        graph.node_mut(target).unwrap().params.insert(key.clone(), 1.);
+        graph
+            .node_mut(target)
+            .unwrap()
+            .params
+            .insert(key.clone(), 1.);
         graph.validate().unwrap();
         let json = serde_json::to_string(&graph).unwrap();
         let restored: Graph = serde_json::from_str(&json).unwrap();
         let mut evaluator = Evaluator::default();
         let inverted = evaluator.evaluate(&restored, &|| false);
-        assert_eq!(inverted.outputs[&target].as_ref().unwrap(), &Tree::single(Value::Number(10.)));
-        graph.node_mut(source).unwrap().params.insert("value".into(), 0.);
+        assert_eq!(
+            inverted.outputs[&target].as_ref().unwrap(),
+            &Tree::single(Value::Number(10.))
+        );
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), 0.);
         let inverted = evaluator.evaluate(&graph, &|| false);
-        assert_eq!(inverted.outputs[&target].as_ref().unwrap(), &Tree::single(Value::Number(11.)));
+        assert_eq!(
+            inverted.outputs[&target].as_ref().unwrap(),
+            &Tree::single(Value::Number(11.))
+        );
         graph.node_mut(target).unwrap().params.remove(&key);
         let normal = evaluator.evaluate(&graph, &|| false);
-        assert_eq!(normal.outputs[&target].as_ref().unwrap(), &Tree::single(Value::Number(10.)));
+        assert_eq!(
+            normal.outputs[&target].as_ref().unwrap(),
+            &Tree::single(Value::Number(10.))
+        );
         graph.node_mut(target).unwrap().params.insert(key, 2.);
         assert!(graph.validate().is_err());
     }
