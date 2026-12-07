@@ -4,6 +4,7 @@
 use crate::point_cloud::{KdTree, MAX_POINTS, Point};
 use std::cell::Cell;
 
+const CANCELLED: &str = "点群位置合わせを中断しました。";
 const MAX_SCANS: usize = 32;
 const MAX_BATCH_POINTS: usize = 4_000_000;
 // The current KD API polls at entry and every 256 visited nodes. Count all
@@ -42,7 +43,7 @@ fn valid_point(p: Point) -> bool {
 }
 fn check_stop(stop: &dyn Fn() -> bool) -> Result<(), String> {
     if stop() {
-        Err("点群位置合わせを中断しました。".into())
+        Err(CANCELLED.into())
     } else {
         Ok(())
     }
@@ -52,7 +53,7 @@ fn validate_cloud(points: &[Point], stop: &dyn Fn() -> bool) -> Result<(), Strin
         return Err("位置合わせには3〜100万点が必要です。".into());
     }
     for (i, &p) in points.iter().enumerate() {
-        if i % 256 == 0 {
+        if i.is_multiple_of(256) {
             check_stop(stop)?;
         }
         if !valid_point(p) {
@@ -171,7 +172,7 @@ fn fit_pairs(pairs: &[(Point, Point)], stop: &dyn Fn() -> bool) -> Result<ScanPo
     let n = pairs.len() as f64;
     let (mut a, mut b) = ([0.; 3], [0.; 3]);
     for (i, &(p, q)) in pairs.iter().enumerate() {
-        if i % 256 == 0 {
+        if i.is_multiple_of(256) {
             check_stop(stop)?;
         }
         a = add(a, mul(sub(p, a0), 1. / n));
@@ -179,7 +180,7 @@ fn fit_pairs(pairs: &[(Point, Point)], stop: &dyn Fn() -> bool) -> Result<ScanPo
     }
     let mut h = [[0.; 3]; 3];
     for (i, &(p, q)) in pairs.iter().enumerate() {
-        if i % 256 == 0 {
+        if i.is_multiple_of(256) {
             check_stop(stop)?;
         }
         let x = sub(sub(p, a0), a);
@@ -214,7 +215,7 @@ pub fn fit_landmarks(
     validate_cloud(reference, stop)?;
     let mut pairs = Vec::with_capacity(source.len());
     for (i, (&p, &q)) in source.iter().zip(reference).enumerate() {
-        if i % 256 == 0 {
+        if i.is_multiple_of(256) {
             check_stop(stop)?;
         }
         pairs.push((p, q));
@@ -223,7 +224,7 @@ pub fn fit_landmarks(
     let mut sum = 0.;
     let mut max_error: f64 = 0.;
     for (i, &(p, q)) in pairs.iter().enumerate() {
-        if i % 256 == 0 {
+        if i.is_multiple_of(256) {
             check_stop(stop)?;
         }
         let d = norm(sub(pose.apply(p), q));
@@ -442,7 +443,7 @@ impl Work<'_, '_> {
         matches.clear();
         let gate = self.options.max_distance;
         for (i, &p) in source.iter().enumerate() {
-            if i % 256 == 0 {
+            if i.is_multiple_of(256) {
                 check_stop(self.stop)?;
             }
             let q = pose.apply(p);
@@ -451,14 +452,14 @@ impl Work<'_, '_> {
             if !valid_point(q) {
                 continue;
             }
-            if let Some((j, d)) = self.budget.nearest(&self.reference.tree, q, self.stop)? {
-                if d <= gate {
-                    matches.push(Match {
-                        source: i,
-                        target: j,
-                        distance: d,
-                    });
-                }
+            if let Some((j, d)) = self.budget.nearest(&self.reference.tree, q, self.stop)?
+                && d <= gate
+            {
+                matches.push(Match {
+                    source: i,
+                    target: j,
+                    distance: d,
+                });
             }
         }
         let gated = matches.len();
@@ -510,10 +511,8 @@ impl Work<'_, '_> {
             // A rank-deficient hypothesis cannot establish a unique rotation.
             let next = match fit_pairs(&pairs, self.stop) {
                 Ok(next) => next,
-                Err(_) => {
-                    check_stop(self.stop)?;
-                    return Ok(None);
-                }
+                Err(err) if err == CANCELLED => return Err(err),
+                Err(_) => return Ok(None),
             };
             let matrix_delta = pose.rotation.iter().flatten().zip(next.rotation.iter().flatten())
                 .map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
@@ -567,13 +566,18 @@ fn register_one(
     shortlist.sort_by(compare);
     // Only refine the three best coarse hypotheses; avoid multiplying fine
     // scans by all orientations. Skip bit-identical converged poses.
-    shortlist.dedup_by(|a, b| a.pose == b.pose);
+    let mut distinct = Vec::<Refinement>::with_capacity(shortlist.len());
+    for candidate in shortlist {
+        if !distinct.iter().any(|prior| prior.pose == candidate.pose) {
+            distinct.push(candidate);
+        }
+    }
     let mut best: Option<Refinement> = None;
-    for candidate in shortlist.into_iter().take(3) {
-        if let Some(result) = work.refine(&fine, candidate.pose, work.options.fine_iterations)? {
-            if best.is_none_or(|prior| compare(&result, &prior).is_lt()) {
-                best = Some(result);
-            }
+    for candidate in distinct.into_iter().take(3) {
+        if let Some(result) = work.refine(&fine, candidate.pose, work.options.fine_iterations)?
+            && best.is_none_or(|prior| compare(&result, &prior).is_lt())
+        {
+            best = Some(result);
         }
     }
     let best = best.ok_or("位置合わせに必要な重複または非退化な対応点がありません。対応点・初期姿勢・閾値を確認してください。")?;
