@@ -2091,20 +2091,14 @@ fn chamfer_picks(body: &Body, points: &[Vec3]) -> Result<Vec<(usize, Vec3)>> {
         let size = body.size();
         let polys = body.edges((size * 2e-3).max(1e-3))?;
         let all = Body::unique_edges(&body.solid);
-        let planar: std::collections::HashSet<_> = body
-            .solid
-            .face_iter()
-            .filter(|f| plane_normal(f).is_some())
-            .flat_map(|f| f.edge_iter().map(|e| e.id()).collect::<Vec<_>>())
-            .collect();
+        let planar: std::collections::HashSet<_> =
+            body.solid.face_iter().filter(|f| plane_normal(f).is_some()).flat_map(|f| f.edge_iter().map(|e| e.id()).collect::<Vec<_>>()).collect();
         let tie = (size * 1e-7).max(1e-9);
         let mut selected = Vec::with_capacity(points.len());
         let mut seen = std::collections::HashSet::new();
         for p in points {
-            let distances: Vec<_> = polys
-                .iter()
-                .map(|e| (e.index, e.points.windows(2).map(|w| p.dist_to_segment(w[0], w[1])).fold(f64::INFINITY, f64::min)))
-                .collect();
+            let distances: Vec<_> =
+                polys.iter().map(|e| (e.index, e.points.windows(2).map(|w| p.dist_to_segment(w[0], w[1])).fold(f64::INFINITY, f64::min))).collect();
             let best = distances.iter().map(|(_, d)| *d).fold(f64::INFINITY, f64::min);
             if !best.is_finite() || best > size * 0.05 + 1e-3 {
                 return Err(KernelError::Invalid(format!("no chamfer edge near {:?}", [p.x, p.y, p.z])));
@@ -3063,10 +3057,7 @@ mod tests {
         assert!(chamfer(&body, &[a], 4.0).is_err());
         assert!(chamfer_sides(&body, &[a], 4.0, ChamferSide::Distance(1.0), false).is_err());
         assert!(chamfer_sides(&body, &[a, b], 2.0, ChamferSide::Distance(1.0), false).is_err());
-        assert!(matches!(
-            chamfer_sides(&body, &[a], 900_000.0, ChamferSide::Angle(80f64.to_radians()), false),
-            Err(KernelError::TooLarge(_))
-        ));
+        assert!(matches!(chamfer_sides(&body, &[a], 900_000.0, ChamferSide::Angle(80f64.to_radians()), false), Err(KernelError::TooLarge(_))));
         // A valid unequal cut still has the exact requested setbacks and volume.
         let out = chamfer_sides(&body, &[a, b], 0.5, ChamferSide::Distance(1.0), false).unwrap();
         assert!((crate::measure(&out).unwrap().volume - 145.0).abs() < 1e-6);
