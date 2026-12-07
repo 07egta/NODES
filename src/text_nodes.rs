@@ -6,11 +6,12 @@
 //! 長さは `MAX_TEXT_BYTES` までで、それを超える結果はエラーにします。
 
 use crate::engine::cancelled;
-use crate::model::{DataType, MAX_ITEMS, NodeKind as K, NodeSpec, Value, g, i, n};
+use crate::model::{DataType, NodeKind as K, NodeSpec, Value, g, i, n};
+use crate::text_ops::{self, CaseMode, FormatValue, LengthUnit, SplitMode};
 use std::sync::Arc;
 
 /// Longest text (UTF-8 bytes) of a text panel, a text value or a result.
-pub const MAX_TEXT_BYTES: usize = 20_000;
+pub const MAX_TEXT_BYTES: usize = text_ops::MAX_TEXT_BYTES;
 /// Characters shown in the value view before it is cut.
 const SUMMARY_CHARS: usize = 40;
 const CATEGORY: &str = "文字列";
@@ -23,11 +24,21 @@ const KINDS: &[K] = &[
     K::TextCase,
     K::TextReplace,
     K::TextFormat,
+    K::TextJoinList,
+    K::TextSubstring,
+    K::TextMatch,
+    K::TextTrim,
+    K::TextFormatList,
 ];
 
 /// Nodes that handle text values (the text panel is evaluated separately).
 pub fn is_kind(kind: K) -> bool {
     KINDS.contains(&kind)
+}
+
+/// Branch-list adapters for the existing evaluator.
+pub fn is_list_kind(kind: K) -> bool {
+    matches!(kind, K::TextJoinList | K::TextFormatList)
 }
 
 pub fn too_long_message() -> String {
@@ -91,7 +102,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         K::TextJoin => spec!(
             "文字列の結合",
             "前の文字列と後の文字列を、この順につなげて 1 つの文字列にします。間に区切りを入れたいときは、空白や記号だけの文字列パネルを間に置きます。",
-            "join concat combine text string 結合 連結 文字列 つなぐ",
+            "concatenate concat combine text string 結合 連結 文字列 つなぐ",
             Text,
             [
                 g("a", "前の文字列", DataType::Text),
@@ -100,24 +111,28 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::TextSplit => spec!(
             "文字列の分割",
-            "区切りの文字列で文字列を分け、分けた文字列をそれぞれ 1 つの項目として出します。区切りが空のときは 1 文字ずつに分けます。",
+            "区切り文字列または各区切り文字で分割します。空の項目は保持し、区切りが空なら Unicode スカラー値に分けます。",
             "split separate divide text string 分割 区切り 文字列",
             Text,
             [
                 g("text", "文字列", DataType::Text),
-                g("separator", "区切り", DataType::Text)
+                g("separator", "区切り", DataType::Text),
+                i("mode", "区切り（0=文字列 1=各文字）", 0., 0., 1.)
             ]
         ),
         K::TextLength => spec!(
             "文字列の長さ",
-            "文字列の文字数を数えます。改行も 1 文字として数えます。",
+            "Unicode スカラー値、UTF-16 コード単位、UTF-8 バイト数を選択して数えます。",
             "length count characters text 長さ 文字数 文字列",
             Number,
-            [g("text", "文字列", DataType::Text)]
+            [
+                g("text", "文字列", DataType::Text),
+                i("unit", "単位（0=文字 1=UTF-16 2=バイト）", 0., 0., 2.)
+            ]
         ),
         K::TextCase => spec!(
             "大文字・小文字",
-            "英字を変換します。変換 0 は大文字、1 は小文字、2 は先頭の 1 字だけを大文字にして残りはそのままです。英字以外の文字は変わりません。",
+            "Unicode の既定規則で大文字、小文字、または先頭だけ大文字に変換します。",
             "case upper lower capitalize 大文字 小文字 変換 文字列",
             Text,
             [
@@ -144,12 +159,67 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::TextFormat => spec!(
             "文字列のフォーマット",
-            "書式の「{}」を数値に置き換えます。小数点以下の桁数を指定できます。「{}」がない書式は、そのまま出ます。",
+            "数値を {} または {0} に埋め込みます。F/E/G 書式、括弧のエスケープ、小数桁数に対応します。",
             "format template number text フォーマット 書式 数値 文字列",
             Text,
             [
                 g("template", "書式（{} を使う）", DataType::Text),
                 n("value", "値", 0., -1e12, 1e12, 0.1),
+                i("decimals", "小数点以下の桁数", 2., 0., 12.)
+            ]
+        ),
+        K::TextJoinList => spec!(
+            "文字列リストの結合",
+            "枝の文字列を指定した区切りで結合します。空の項目も保持します。",
+            "text join list separator 文字列 リスト 結合 区切り",
+            Text,
+            [
+                g("texts", "文字列リスト", DataType::Text),
+                g("separator", "区切り", DataType::Text)
+            ]
+        ),
+        K::TextSubstring => spec!(
+            "文字列の部分抽出",
+            "Unicode スカラー値を単位として部分文字列を抽出します。開始位置は0から、負の位置は末尾から数えます。",
+            "substring text fragment extract 文字列 部分 抽出",
+            Text,
+            [
+                g("text", "文字列", DataType::Text),
+                i("start", "開始位置", 0., -20_000., 20_000.),
+                i("count", "文字数", 1., 0., 20_000.)
+            ]
+        ),
+        K::TextMatch => spec!(
+            "文字列の一致",
+            "ワイルドカードと正規表現の両方を満たす場合は1、その他は0。空のパターンは制約なし。",
+            "match text wildcard regex pattern 文字列 一致 正規表現",
+            Number,
+            [
+                g("text", "文字列", DataType::Text),
+                g("wildcard", "ワイルドカード（空で無効）", DataType::Text),
+                g("regex", "正規表現（空で無効）", DataType::Text),
+                i("case", "大文字・小文字を区別", 1., 0., 1.)
+            ]
+        ),
+        K::TextTrim => spec!(
+            "文字列の空白除去",
+            "指定した側の Unicode 空白を除去します。",
+            "trim text whitespace 文字列 空白 除去",
+            Text,
+            [
+                g("text", "文字列", DataType::Text),
+                i("start", "先頭を除去", 1., 0., 1.),
+                i("end", "末尾を除去", 1., 0., 1.)
+            ]
+        ),
+        K::TextFormatList => spec!(
+            "文字列の複数値フォーマット",
+            "枝の数値・文字列を {0}、{1:F2} などの書式で組み合わせます。",
+            "text format list indexed template 文字列 書式 複数値",
+            Text,
+            [
+                g("values", "値のリスト", DataType::Any),
+                g("template", "書式", DataType::Text),
                 i("decimals", "小数点以下の桁数", 2., 0., 12.)
             ]
         ),
@@ -174,13 +244,60 @@ fn number_arg(a: &[&Value], index: usize) -> Result<f64, String> {
     a.get(index).ok_or("数値を接続してください。")?.number()
 }
 
-/// Largest number of pieces a split may produce (one item per piece).
-fn check_pieces(count: usize) -> Result<(), String> {
-    if count > MAX_ITEMS {
-        Err("分割した数が多すぎます。区切りを増やさず、文字列を短くしてください。".into())
-    } else {
-        Ok(())
+fn integer(value: f64, min: i64, max: i64) -> Result<i64, String> {
+    if !value.is_finite() || value.fract() != 0. || value < min as f64 || value > max as f64 {
+        return Err("範囲内の整数を指定してください。".into());
     }
+    Ok(value as i64)
+}
+
+fn text_of(value: &Value) -> Result<&str, String> {
+    match value {
+        Value::Text(text) => Ok(text),
+        _ => Err("文字列を接続してください。".into()),
+    }
+}
+
+fn first<'a>(lists: &[&'a [Value]], index: usize) -> Result<&'a Value, String> {
+    lists
+        .get(index)
+        .and_then(|list| list.first())
+        .ok_or_else(|| "設定の入力がありません。".into())
+}
+
+/// Runs a list-access text adapter using the existing matched branch lists.
+pub fn run_list(
+    kind: K,
+    lists: &[&[Value]],
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
+    cancelled(cancel)?;
+    let values = lists.first().copied().unwrap_or(&[]);
+    if values.len() > text_ops::MAX_PARTS {
+        return Err("文字列の項目数が上限を超えています。".into());
+    }
+    let out = match kind {
+        K::TextJoinList => {
+            let parts = values.iter().map(text_of).collect::<Result<Vec<_>, _>>()?;
+            text_ops::join(&parts, text_of(first(lists, 1)?)?)?
+        }
+        K::TextFormatList => {
+            let args = values
+                .iter()
+                .map(|value| match value {
+                    Value::Text(text) => Ok(FormatValue::Text(text)),
+                    Value::Number(n) => Ok(FormatValue::Number(*n)),
+                    _ => Err("書式には数値または文字列を接続してください。".to_owned()),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let template = text_of(first(lists, 1)?)?;
+            let decimals = integer(first(lists, 2)?.number()?, 0, 12)? as usize;
+            text_ops::format_text(template, &args, decimals)?
+        }
+        _ => return Err("この節は文字列リストを扱いません。".into()),
+    };
+    cancelled(cancel)?;
+    Ok(vec![text_value(out)?])
 }
 
 /// Runs one text node on one matched set of items.
@@ -190,72 +307,68 @@ pub fn run_item(kind: K, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<
         K::TextPanel => {
             return Err("テキストパネルは計算の入力にはなりません。".into());
         }
-        K::TextJoin => {
-            let front = text_arg(a, 0)?;
-            let back = text_arg(a, 1)?;
-            text_value(format!("{front}{back}"))?
-        }
+        K::TextJoin => text_value(text_ops::concatenate(&[text_arg(a, 0)?, text_arg(a, 1)?])?)?,
         K::TextSplit => {
-            let text = text_arg(a, 0)?;
-            let separator = text_arg(a, 1)?;
-            let pieces: Vec<String> = if separator.is_empty() {
-                check_pieces(text.chars().count())?;
-                text.chars().map(String::from).collect()
-            } else {
-                let parts: Vec<&str> = text.split(separator).collect();
-                check_pieces(parts.len())?;
-                parts.into_iter().map(String::from).collect()
+            let mode = match integer(number_arg(a, 2)?, 0, 1)? {
+                0 => SplitMode::Literal,
+                _ => SplitMode::Characters,
             };
+            let pieces = text_ops::split(text_arg(a, 0)?, text_arg(a, 1)?, mode)?;
+            cancelled(cancel)?;
             return pieces.into_iter().map(text_value).collect();
         }
         K::TextLength => {
-            let count = text_arg(a, 0)?.chars().count();
-            Value::Number(count as f64)
+            let unit = match integer(number_arg(a, 1)?, 0, 2)? {
+                0 => LengthUnit::Scalars,
+                1 => LengthUnit::Utf16,
+                _ => LengthUnit::Bytes,
+            };
+            Value::Number(text_ops::length(text_arg(a, 0)?, unit)? as f64)
         }
         K::TextCase => {
-            let text = text_arg(a, 0)?;
-            let converted = match number_arg(a, 1)?.round() as i64 {
-                0 => text.to_uppercase(),
-                1 => text.to_lowercase(),
-                2 => {
-                    let mut chars = text.chars();
-                    let mut out = String::with_capacity(text.len());
-                    if let Some(first) = chars.next() {
-                        out.extend(first.to_uppercase());
-                    }
-                    out.extend(chars);
-                    out
-                }
-                _ => {
-                    return Err(
-                        "変換は 0（大文字）・1（小文字）・2（先頭だけ大文字）にしてください。"
-                            .into(),
-                    );
-                }
+            let mode = match integer(number_arg(a, 1)?, 0, 2)? {
+                0 => CaseMode::Upper,
+                1 => CaseMode::Lower,
+                _ => CaseMode::FirstUpper,
             };
-            text_value(converted)?
+            text_value(text_ops::change_case(text_arg(a, 0)?, mode)?)?
         }
-        K::TextReplace => {
-            let text = text_arg(a, 0)?;
-            let from = text_arg(a, 1)?;
-            let to = text_arg(a, 2)?;
-            if from.is_empty() {
-                return Err("置換前の文字列を入れてください。".into());
-            }
-            text_value(text.replace(from, to))?
-        }
+        K::TextReplace => text_value(text_ops::replace(
+            text_arg(a, 0)?,
+            text_arg(a, 1)?,
+            text_arg(a, 2)?,
+        )?)?,
         K::TextFormat => {
-            let template = text_arg(a, 0)?;
-            let value = number_arg(a, 1)?;
-            if !value.is_finite() {
-                return Err("値が有限の数ではありません。".into());
-            }
-            let decimals = number_arg(a, 2)?.round().clamp(0., 12.) as usize;
-            let shown = format!("{value:.decimals$}");
-            text_value(template.replace("{}", &shown))?
+            let decimals = integer(number_arg(a, 2)?, 0, 12)? as usize;
+            text_value(text_ops::format_text(
+                text_arg(a, 0)?,
+                &[FormatValue::Number(number_arg(a, 1)?)],
+                decimals,
+            )?)?
         }
+        K::TextSubstring => {
+            let start = integer(number_arg(a, 1)?, -20_000, 20_000)?;
+            let count = integer(number_arg(a, 2)?, 0, 20_000)? as usize;
+            text_value(text_ops::substring(text_arg(a, 0)?, start, count)?)?
+        }
+        K::TextMatch => {
+            let sensitive = integer(number_arg(a, 3)?, 0, 1)? == 1;
+            let found = text_ops::match_text(
+                text_arg(a, 0)?,
+                text_arg(a, 1)?,
+                text_arg(a, 2)?,
+                sensitive,
+            )?;
+            Value::Number(if found { 1. } else { 0. })
+        }
+        K::TextTrim => text_value(text_ops::trim(
+            text_arg(a, 0)?,
+            integer(number_arg(a, 1)?, 0, 1)? == 1,
+            integer(number_arg(a, 2)?, 0, 1)? == 1,
+        )?)?,
         _ => return Err("この節は文字列を扱いません。".into()),
     };
+    cancelled(cancel)?;
     Ok(vec![value])
 }
 
