@@ -21,8 +21,8 @@ use windows_sys::Win32::{
     Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile},
     System::{
         Pipes::{
-            ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PeekNamedPipe, PIPE_NOWAIT,
-            PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+            ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_NOWAIT,
+            PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PeekNamedPipe,
         },
         Threading::{GetCurrentProcess, OpenProcessToken},
     },
@@ -71,7 +71,13 @@ fn user_sid() -> io::Result<String> {
     let mut storage = vec![0_usize; (length as usize).div_ceil(size_of::<usize>())];
     // SAFETY: storage is aligned, initialized, and at least length bytes.
     if unsafe {
-        GetTokenInformation(token.0, TokenUser, storage.as_mut_ptr().cast(), length, &mut length)
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            storage.as_mut_ptr().cast(),
+            length,
+            &mut length,
+        )
     } == 0
     {
         return Err(io::Error::last_os_error());
@@ -80,7 +86,10 @@ fn user_sid() -> io::Result<String> {
     // SAFETY: successful GetTokenInformation initialized TOKEN_USER and its SID
     // within the live storage buffer. ConvertSidToStringSidW allocates its result.
     if unsafe {
-        ConvertSidToStringSidW((*storage.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut string)
+        ConvertSidToStringSidW(
+            (*storage.as_ptr().cast::<TOKEN_USER>()).User.Sid,
+            &mut string,
+        )
     } == 0
     {
         return Err(io::Error::last_os_error());
@@ -93,8 +102,7 @@ fn user_sid() -> io::Result<String> {
         len += 1;
     }
     // SAFETY: len counts the initialized characters before the terminator.
-    String::from_utf16(unsafe { std::slice::from_raw_parts(string, len) })
-        .map_err(io::Error::other)
+    String::from_utf16(unsafe { std::slice::from_raw_parts(string, len) }).map_err(io::Error::other)
 }
 
 pub(super) struct Listener {
@@ -111,7 +119,10 @@ impl Listener {
         // SAFETY: input is NUL-terminated; descriptor is a valid out pointer.
         if unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(), SDDL_REVISION_1, &mut descriptor, null_mut(),
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                null_mut(),
             )
         } == 0
         {
@@ -181,14 +192,7 @@ impl Read for Connection<'_> {
                 // closing pipe. Verify the connection before treating it as idle.
                 // SAFETY: zero-sized probe with optional output pointers omitted.
                 if unsafe {
-                    PeekNamedPipe(
-                        self.0.0,
-                        null_mut(),
-                        0,
-                        null_mut(),
-                        null_mut(),
-                        null_mut(),
-                    )
+                    PeekNamedPipe(self.0.0, null_mut(), 0, null_mut(), null_mut(), null_mut())
                 } != 0
                 {
                     return Err(io::ErrorKind::WouldBlock.into());

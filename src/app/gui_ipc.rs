@@ -132,7 +132,10 @@ fn bounded(graph: &Graph) -> bool {
                 && n.name.len() <= 1024
                 && n.params.len() <= 128
                 && n.inputs.len() <= 128
-                && n.params.keys().chain(n.inputs.keys()).all(|k| k.len() <= 128)
+                && n.params
+                    .keys()
+                    .chain(n.inputs.keys())
+                    .all(|k| k.len() <= 128)
         })
         && graph
             .nodes
@@ -346,17 +349,18 @@ fn worker(
                 let deadline = Instant::now() + DEADLINE;
                 if let Ok(payload) = read_frame(&mut stream, stop, deadline) {
                     let reply = process(
-                        &mut stream, &payload, &token, &commands, stop, deadline, ctx,
+                        &mut stream,
+                        &payload,
+                        &token,
+                        &commands,
+                        stop,
+                        deadline,
+                        ctx,
                     );
                     if write_frame(&mut stream, &reply, stop, deadline).is_ok() {
                         // Windows DisconnectNamedPipe discards unread bytes.
                         // Wait for the client's one-byte ACK or disconnect.
-                        let _ = read_exact_until(
-                            &mut stream,
-                            &mut [0_u8; 1],
-                            stop,
-                            deadline,
-                        );
+                        let _ = read_exact_until(&mut stream, &mut [0_u8; 1], stop, deadline);
                     }
                 }
             }
@@ -509,11 +513,7 @@ fn read_exact_until(
     Ok(())
 }
 
-fn read_frame(
-    stream: &mut impl Read,
-    stop: &AtomicBool,
-    deadline: Instant,
-) -> io::Result<Vec<u8>> {
+fn read_frame(stream: &mut impl Read, stop: &AtomicBool, deadline: Instant) -> io::Result<Vec<u8>> {
     let mut header = [0_u8; 4];
     read_exact_until(stream, &mut header, stop, deadline)?;
     let length = u32::from_be_bytes(header) as usize;
@@ -856,7 +856,9 @@ mod tests {
         let (send, receive) = mpsc::sync_channel(1);
         let client = thread::spawn(move || {
             let mut stream = connect(&endpoint);
-            stream.write_all(&(payload.len() as u32).to_be_bytes()).unwrap();
+            stream
+                .write_all(&(payload.len() as u32).to_be_bytes())
+                .unwrap();
             stream.write_all(&payload).unwrap();
             let mut header = [0; 4];
             stream.read_exact(&mut header).unwrap();
@@ -865,7 +867,8 @@ mod tests {
             let mut response = vec![0; size];
             stream.read_exact(&mut response).unwrap();
             stream.write_all(&[0]).unwrap();
-            send.send(serde_json::from_slice::<Value>(&response).unwrap()).unwrap();
+            send.send(serde_json::from_slice::<Value>(&response).unwrap())
+                .unwrap();
         });
         let until = Instant::now() + DEADLINE + Duration::from_secs(1);
         let result = loop {
@@ -892,7 +895,10 @@ mod tests {
             repeat: false,
         };
         frame(&mut app, vec![key(egui::Key::Z)], vec![]);
-        assert!(app.project.graph.nodes.is_empty(), "remote edit must be undoable");
+        assert!(
+            app.project.graph.nodes.is_empty(),
+            "remote edit must be undoable"
+        );
         frame(&mut app, vec![], vec![]);
         // Save the undo result so the next actual file-drop can open directly.
         frame(&mut app, vec![key(egui::Key::S)], vec![]);
@@ -906,7 +912,10 @@ mod tests {
             }],
         );
         assert_eq!(app.project.name, "second");
-        assert!(app.gui_ipc.is_none(), "old document session must be revoked");
+        assert!(
+            app.gui_ipc.is_none(),
+            "old document session must be revoked"
+        );
     }
 
     #[test]

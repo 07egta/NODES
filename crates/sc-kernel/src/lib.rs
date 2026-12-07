@@ -120,6 +120,7 @@ mod prism_local;
 mod prism_measure;
 pub mod profile;
 pub mod provenance;
+mod radial_bound;
 mod record;
 mod seam_faces;
 mod sew;

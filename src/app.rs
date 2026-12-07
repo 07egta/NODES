@@ -2679,7 +2679,9 @@ impl NodesApp {
             ui.label("このウィンドウのグラフを外部AIが参照・編集できます。");
             if let Some(session) = &self.gui_ipc {
                 if let Some(connection) = session.connection_json() {
-                    ui.label("接続情報は秘密です。信頼するローカルクライアントだけに渡してください。");
+                    ui.label(
+                        "接続情報は秘密です。信頼するローカルクライアントだけに渡してください。",
+                    );
                     if ui.button("接続情報をコピー（秘密）").clicked() {
                         ctx.copy_text(connection);
                         ui.close();
@@ -2736,7 +2738,8 @@ impl NodesApp {
                 self.wire_source = None;
                 self.cage_edit = Default::default();
                 let (edited, recalculate) =
-                    self.edits.finish(&self.project, false, false, &mut self.history);
+                    self.edits
+                        .finish(&self.project, false, false, &mut self.history);
                 self.dirty |= edited;
                 if recalculate {
                     self.queue_compute();
@@ -4684,7 +4687,11 @@ impl eframe::App for NodesApp {
         if recalculate {
             self.queue_compute();
         }
-        self.gui_ipc_tick(ctx, edited || self.suppress_history, save_shortcut.is_some());
+        self.gui_ipc_tick(
+            ctx,
+            edited || self.suppress_history,
+            save_shortcut.is_some(),
+        );
         // Text widgets receive this frame's remaining input after keyboard().
         // Save their edits, not the previous frame. If another action opened
         // a modal or replaced the document, leave that action in control.

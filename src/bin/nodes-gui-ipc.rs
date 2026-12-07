@@ -67,7 +67,10 @@ fn connect(endpoint: &str) -> io::Result<impl Read + Write> {
 fn connect(endpoint: &str) -> io::Result<impl Read + Write> {
     use std::{
         fs,
-        os::unix::{fs::{FileTypeExt, MetadataExt}, net::UnixStream},
+        os::unix::{
+            fs::{FileTypeExt, MetadataExt},
+            net::UnixStream,
+        },
         path::Path,
     };
     let path = Path::new(endpoint);
@@ -149,7 +152,9 @@ fn run() -> Result<Value, &'static str> {
         .map_err(|_| "client_start_failed")?;
     // Bound even a blocking OS connect/read. On timeout the process exits;
     // no automatic replay because the edit may have committed before loss.
-    receive.recv_timeout(TIMEOUT).map_err(|_| "timeout_or_disconnected")?
+    receive
+        .recv_timeout(TIMEOUT)
+        .map_err(|_| "timeout_or_disconnected")?
 }
 
 fn main() -> ExitCode {
