@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 import re
 import struct
 import tempfile
+import tomllib
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -127,10 +128,23 @@ def icon_bytes():
             struct.pack("<BBBBHHII", 64, 64, 0, 0, 1, 32, len(dib), 22) + dib)
 
 
-def prepare(binaries, output, build_id, source):
+def prepare(binaries, output, build_id, source, channel="development", require_agent=False):
     require(BUILD_ID.fullmatch(build_id) is not None, "invalid build ID")
     require(re.fullmatch(r"[0-9a-f]{40}", source) is not None
             and build_id.startswith(source[:12]), "invalid source SHA")
+    require(channel in {"development", "stable"}, "invalid release channel")
+    require(channel != "stable" or build_id == source[:12], "test builds cannot be stable")
+    with (ROOT / "Cargo.toml").open("rb") as stream:
+        version = tomllib.load(stream)["package"]["version"]
+    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?", version)
+            is not None, "invalid Cargo version")
+    require(channel != "stable" or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+            is not None, "stable requires a non-prerelease version")
+    # Never silently take a cached executable from another revision.
+    agent = require_agent or channel == "stable" or (ROOT / "src/bin/nodes-agent.rs").is_file()
+    executable_names = ("NODES.exe", "nodes-cli.exe") + (("nodes-agent.exe",) if agent else ())
+    for name in executable_names:
+        require((binaries / name).is_file(), f"missing required build output: {name}")
     output.mkdir(parents=False, exist_ok=False)
     payload = output / "payload"
     payload.mkdir()
@@ -145,7 +159,7 @@ def prepare(binaries, output, build_id, source):
         dest.write_bytes(data)
 
     imports = {}
-    for name in ("NODES.exe", "nodes-cli.exe"):
+    for name in executable_names:
         raw = read_file(binaries / name)
         imports[name] = pe_imports(raw)
         external = [dll for kind in imports[name].values() for dll in kind if CRT.match(dll)]
@@ -153,7 +167,9 @@ def prepare(binaries, output, build_id, source):
         add(name, raw)
     for name in ("README.md", "LICENSE-MIT", "LICENSE-APACHE", "Cargo.lock",
                  "docs/USER_GUIDE_JA.md", "docs/DEPENDENCIES.md",
-                 "docs/WINDOWS_RUNTIME.md", "examples/interop/ai-vase.json"):
+                 "docs/WINDOWS_RUNTIME.md", "examples/interop/ai-vase.json",
+                 "scripts/windows-portable-update.ps1",
+                 "docs/development/DISTRIBUTION_CHANNELS_1039_1057_1058.md"):
         add(name, read_file(ROOT / name))
     for folder in ("licenses", "examples"):
         for path in sorted((ROOT / folder).rglob("*")):
@@ -162,7 +178,8 @@ def prepare(binaries, output, build_id, source):
                 add(path.relative_to(ROOT).as_posix(), read_file(path))
     add("NODES.ico", icon_bytes())
     add("BUILD-INFO.txt", (
-        f"NODES Windows x64 development candidate\nSource: {source}\nBuild: {build_id}\n"
+        f"NODES Windows x64 {channel} candidate\nSource: {source}\nBuild: {build_id}\n"
+        f"Version: {version}\nAgent: {'included' if agent else 'not integrated'}\n"
         "Expected: static MSVC CRT; PE imports inspected. Dynamic loading not proven.\n"
         "Unsigned unless verified independently. Clean Windows GUI and hardware unverified.\n"
         "User data is outside the installed build directory. Do not extract over projects.\n"
@@ -171,7 +188,9 @@ def prepare(binaries, output, build_id, source):
     records = [{"path": p.relative_to(payload).as_posix(),
                 "bytes": p.stat().st_size, "sha256": hashlib.sha256(read_file(p)).hexdigest()}
                for p in sorted(payload.rglob("*")) if p.is_file()]
-    add("MANIFEST.json", (json.dumps({"source": source, "build_id": build_id,
+    add("MANIFEST.json", (json.dumps({"schema": 2, "source": source, "build_id": build_id,
+                                     "version": version, "channel": channel,
+                                     "target": "x86_64-pc-windows-msvc", "agent_available": agent,
                                      "pe_imports": imports, "files": records},
                                     indent=2, ensure_ascii=False) + "\n").encode())
 
@@ -245,11 +264,14 @@ def packaging_fixture():
             files = ("README.md", "LICENSE-MIT", "LICENSE-APACHE", "Cargo.lock",
                      "docs/USER_GUIDE_JA.md", "docs/DEPENDENCIES.md",
                      "docs/WINDOWS_RUNTIME.md", "examples/interop/ai-vase.json",
+                     "scripts/windows-portable-update.ps1",
+                     "docs/development/DISTRIBUTION_CHANNELS_1039_1057_1058.md",
                      "licenses/example.txt", "examples/日本語.morph")
             for name in files:
                 path = ROOT / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(name.encode())
+            (ROOT / "Cargo.toml").write_text('[package]\nversion = "0.1.0"\n')
             bins = root / "binaries"
             bins.mkdir()
             for name in ("NODES.exe", "nodes-cli.exe"):
@@ -269,6 +291,28 @@ def packaging_fixture():
             assert 'File "${PAYLOAD}\\examples\\日本語.morph"' in include
             assert 'Delete "$INSTDIR\\examples\\日本語.morph"' in include
             assert "RMDir /r" not in include
+            # Missing integrated agent must fail, stale binaries must not be included.
+            (bins / "nodes-agent.exe").write_bytes(synthetic_pe())
+            prepare(bins, root / "stale", source[:12], source)
+            assert not (root / "stale/payload/nodes-agent.exe").exists()
+            try:
+                (bins / "nodes-agent.exe").unlink()
+                prepare(bins, root / "missing", source[:12], source, "stable")
+            except ValueError as error:
+                assert "missing required build output: nodes-agent.exe" in str(error)
+            else:
+                raise AssertionError("stable accepted missing agent")
+            agent_source = ROOT / "src/bin/nodes-agent.rs"
+            agent_source.parent.mkdir(parents=True)
+            agent_source.write_text("// fixture")
+            (bins / "nodes-agent.exe").write_bytes(synthetic_pe())
+            prepare(bins, root / "agent", source[:12], source)
+            manifest = json.loads((root / "agent/payload/MANIFEST.json").read_bytes())
+            assert manifest["agent_available"] is True
+            assert "nodes-agent.exe" in {x["path"] for x in manifest["files"]}
+            assert "nodes-agent.exe" in (root / "agent/payload.nsh").read_text(encoding="utf-8-sig")
+            prepare(bins, root / "stable", source[:12], source, "stable")
+            assert json.loads((root / "stable/payload/MANIFEST.json").read_bytes())["channel"] == "stable"
             # Both direct and delay imports must cause rejection before archive output.
             for i, raw in enumerate((synthetic_pe(direct=b"VCRUNTIME140.dll"),
                                      synthetic_pe(delayed=b"MSVCP140.dll"))):
@@ -325,13 +369,16 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--build-id")
     parser.add_argument("--source")
+    parser.add_argument("--channel", choices=("development", "stable"), default="development")
+    parser.add_argument("--require-agent", action="store_true")
     args = parser.parse_args()
     if args.self_test:
         self_test()
     else:
         if not all((args.binaries, args.output, args.build_id, args.source)):
             parser.error("packaging requires --binaries --output --build-id --source")
-        prepare(args.binaries, args.output, args.build_id, args.source)
+        prepare(args.binaries, args.output, args.build_id, args.source,
+                args.channel, args.require_agent)
 
 
 if __name__ == "__main__":
