@@ -14,6 +14,10 @@ struct Server {
 
 impl Server {
     fn start(edit: bool) -> Self {
+        Self::start_with_stderr(edit, Stdio::null())
+    }
+
+    fn start_with_stderr(edit: bool, stderr: Stdio) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_nodes-agent"));
         command.arg("--empty");
         if edit {
@@ -22,7 +26,7 @@ impl Server {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(stderr)
             .spawn()
             .unwrap();
         let input = child.stdin.take().unwrap();
@@ -189,10 +193,7 @@ fn legacy_initialization_and_structured_results() {
     assert_eq!(reply["id"], "call");
     assert_eq!(reply["result"]["structuredContent"]["revision"], 0);
     assert!(reply["result"].get("resultType").is_none());
-    assert_eq!(
-        server.request("ping", json!({}))["error"]["code"],
-        -32600
-    );
+    assert_eq!(server.request("ping", json!({}))["error"]["code"], -32600);
     server.send(json!({"jsonrpc":"2.0","id":"legacy-ping","method":"ping"}));
     let ping = server.receive();
     assert_eq!(ping["id"], "legacy-ping");
@@ -402,8 +403,7 @@ fn modern_direct_request_and_version_errors() {
     let response = server.tool("agent_status", json!({}));
     assert_eq!(response["result"]["resultType"], "complete");
     let result = &response["result"];
-    let text: Value =
-        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(text, result["structuredContent"]);
 
     server.send(json!({"jsonrpc":"2.0","id":"missing","method":"tools/list"}));
@@ -529,4 +529,92 @@ fn unterminated_frame_is_rejected_on_eof() {
     assert!(!result.status.success());
     assert!(result.stdout.is_empty());
     assert!(String::from_utf8_lossy(&result.stderr).contains("unterminated request"));
+}
+
+#[test]
+fn discovery_probe_allows_legacy_fallback() {
+    let mut server = Server::start(false);
+    let discovery = server.request("server/discover", json!({}));
+    assert_eq!(discovery["result"]["resultType"], "complete");
+    server.send(json!({
+        "jsonrpc":"2.0","id":"invalid-init","method":"initialize",
+        "params":{"protocolVersion":"2025-11-25","capabilities":[]}
+    }));
+    let invalid = server.receive();
+    assert_eq!(invalid["id"], "invalid-init");
+    assert_eq!(invalid["error"]["code"], -32602);
+    server.send(json!({
+        "jsonrpc":"2.0","id":"fallback","method":"initialize",
+        "params":{"protocolVersion":"2025-11-25","capabilities":{},
+                  "clientInfo":{"name":"fixture","version":"1"}}
+    }));
+    assert_eq!(server.receive()["result"]["protocolVersion"], "2025-11-25");
+    server.send(json!({
+        "jsonrpc":"2.0","method":"notifications/initialized",
+        "params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}
+    }));
+    server.send(json!({"jsonrpc":"2.0","id":"pending","method":"tools/list"}));
+    assert_eq!(server.receive()["error"]["code"], -32602);
+    server.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    server.send(json!({"jsonrpc":"2.0","id":"ready","method":"tools/list"}));
+    let reply = server.receive();
+    assert_eq!(reply["id"], "ready");
+    assert!(reply["result"]["tools"].is_array());
+    assert!(reply["result"].get("resultType").is_none());
+}
+
+#[test]
+fn malformed_frames_preserve_correlation_and_recover() {
+    let mut server = Server::start(false);
+    server.input.write_all(b"\xff\n").unwrap();
+    server.input.flush().unwrap();
+    assert_eq!(server.receive()["error"]["code"], -32700);
+    server.send(json!({"jsonrpc":"2.0","id":"readable","method":false}));
+    let response = server.receive();
+    assert_eq!(response["id"], "readable");
+    assert_eq!(response["error"]["code"], -32600);
+    server.send(json!({"jsonrpc":"1.0","method":"notifications/cancelled",
+                      "params":{"requestId":"readable"}}));
+    server.send(json!({"jsonrpc":"2.0","method":"notifications/cancelled",
+                      "params":{"requestId":"readable","reason":false}}));
+    let response = server.request("ping", json!({}));
+    assert_eq!(response["result"]["resultType"], "complete");
+}
+
+#[test]
+fn audit_logs_use_stderr_and_closed_stderr_is_nonfatal() {
+    let mut server = Server::start_with_stderr(false, Stdio::piped());
+    let stderr = server.child.stderr.take().unwrap();
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let mut reader = BufReader::new(stderr);
+        reader.read_line(&mut line).unwrap();
+        tx.send(line).unwrap();
+    });
+    let response = server.tool("agent_status", json!({}));
+    assert_eq!(response["result"]["isError"], false);
+    let log = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    let log: Value = serde_json::from_str(&log).unwrap();
+    assert_eq!(log["event"], "agent_tool");
+    assert_eq!(log["tool"], "agent_status");
+
+    let mut server = Server::start_with_stderr(false, Stdio::piped());
+    drop(server.child.stderr.take());
+    let response = server.tool("agent_status", json!({}));
+    assert_eq!(response["result"]["isError"], false);
+    assert_eq!(
+        server.request("ping", json!({}))["result"]["resultType"],
+        "complete"
+    );
+}
+
+#[test]
+fn startup_failure_does_not_pollute_stdout() {
+    let output = Command::new(env!("CARGO_BIN_EXE_nodes-agent"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("usage: nodes-agent"));
 }

@@ -77,6 +77,16 @@ impl Budget {
             .map_err(|_| "cancelled before commit".into())
     }
 
+    fn finish(&self, outcome: Result<Value, String>) -> Result<Value, String> {
+        if self.cancelled.load(Ordering::Acquire) == COMPLETED {
+            outcome
+        } else {
+            // An evaluator may report cancellation when the deadline, rather
+            // than a client notification, triggered its cooperative stop.
+            self.check().and(outcome)
+        }
+    }
+
     fn check(&self) -> Result<(), String> {
         if self.cancelled.load(Ordering::Acquire) == CANCELLED {
             Err("cancelled".into())
@@ -822,9 +832,9 @@ fn valid_id(id: &Value) -> bool {
 // Cancellation is a notification, not an RPC. Ignore malformed notifications
 // instead of allowing an invalid request to change the active job's state.
 fn notification_params_valid(message: &Value) -> bool {
-    message.get("params").is_none_or(|params| {
-        params.is_object() && params.get("_meta").is_none_or(Value::is_object)
-    })
+    message
+        .get("params")
+        .is_none_or(|params| params.is_object() && params.get("_meta").is_none_or(Value::is_object))
 }
 
 fn cancellation_id(message: &Value) -> Option<&Value> {
@@ -888,7 +898,11 @@ fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Valu
         if method == "initialize" {
             return rpc_error(id, -32601, "Initialize is a legacy MCP method");
         }
-        workspace.legacy = LegacySession::Modern;
+        // A discovery probe is not a handshake. If the client times out
+        // waiting for its reply, allow legacy initialize on the same pipe.
+        if method != "server/discover" {
+            workspace.legacy = LegacySession::Modern;
+        }
         return dispatch_call(workspace, id, method, params, budget);
     }
     if matches!(workspace.legacy, LegacySession::Modern) {
@@ -979,7 +993,8 @@ fn dispatch_call(
                 return rpc_error(id, -32602, "tool name required");
             };
             if !available(name, workspace.permissions) {
-                eprintln!(
+                let _ = writeln!(
+                    io::stderr().lock(),
                     "{}",
                     json!({"event":"agent_tool_denied","revision":workspace.revision})
                 );
@@ -993,14 +1008,10 @@ fn dispatch_call(
             if !args.is_object() {
                 return rpc_error(id, -32602, "tool arguments must be an object");
             }
-            let outcome = workspace.call(name, args, budget).and_then(|value| {
-                if budget.cancelled.load(Ordering::Acquire) != COMPLETED {
-                    budget.check()?;
-                }
-                Ok(value)
-            });
+            let outcome = budget.finish(workspace.call(name, args, budget));
             // Do not log project paths, node values, request IDs or arguments.
-            eprintln!(
+            let _ = writeln!(
+                io::stderr().lock(),
                 "{}",
                 json!({"event":"agent_tool","tool":name,
                 "revision_before":before,"revision_after":workspace.revision,
@@ -1062,7 +1073,7 @@ fn write_response(response: &Value) -> io::Result<()> {
     out.flush()
 }
 
-fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) -> io::Result<()> {
+fn read_requests(active: &Mutex<Option<Active>>, sender: &mpsc::SyncSender<Job>) -> io::Result<()> {
     let mut input = io::stdin().lock();
     loop {
         let mut line = Vec::new();
@@ -1091,13 +1102,30 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
                 continue;
             }
         };
-        if message["jsonrpc"] != "2.0" || !message["method"].is_string() {
-            write_response(&rpc_error(Value::Null, -32600, "Invalid Request"))?;
-            continue;
-        }
         let mut slot = active
             .lock()
             .map_err(|_| io::Error::other("active request poisoned"))?;
+        if message["jsonrpc"] != "2.0" || !message["method"].is_string() {
+            // Invalid cancellation/initialized notifications have no reply.
+            if message.get("id").is_none()
+                && matches!(
+                    message["method"].as_str(),
+                    Some("notifications/cancelled" | "notifications/initialized")
+                )
+            {
+                continue;
+            }
+            // Preserve a readable request ID, but never produce a second
+            // response for an active request using the same ID.
+            let id = message
+                .get("id")
+                .filter(|id| valid_id(id))
+                .filter(|id| slot.as_ref().is_none_or(|current| &current.id != *id))
+                .cloned()
+                .unwrap_or(Value::Null);
+            write_response(&rpc_error(id, -32600, "Invalid Request"))?;
+            continue;
+        }
         let Some(id) = message.get("id").cloned() else {
             if let Some(request_id) = cancellation_id(&message)
                 && let Some(current) = slot.as_ref()
@@ -1114,6 +1142,9 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
             } else if message["method"] == "notifications/initialized"
                 && slot.is_none()
                 && notification_params_valid(&message)
+                && message["params"]["_meta"]
+                    .get("io.modelcontextprotocol/protocolVersion")
+                    .is_none()
             {
                 // Queue ahead of the next request without writing a response.
                 sender
@@ -1158,8 +1189,9 @@ fn serve(mut workspace: Workspace) -> io::Result<()> {
     let reader_active = Arc::clone(&active);
     let (sender, receiver) = mpsc::sync_channel::<Job>(1);
     let reader = std::thread::spawn(move || {
-        let result = read_requests(&reader_active, sender);
+        let result = read_requests(&reader_active, &sender);
         // EOF and malformed framing both abandon any in-flight cooperative work.
+        // Keep the sender alive until cancellation has been signaled.
         if let Ok(slot) = reader_active.lock()
             && let Some(current) = slot.as_ref()
         {
@@ -1223,7 +1255,7 @@ fn main() -> ExitCode {
     match launch().and_then(|workspace| serve(workspace).map_err(|error| error.to_string())) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("nodes-agent: {error}");
+            let _ = writeln!(io::stderr().lock(), "nodes-agent: {error}");
             ExitCode::FAILURE
         }
     }
@@ -1349,8 +1381,15 @@ mod tests {
                 .is_err()
         );
         assert_eq!(ws.revision, 0);
+        assert_eq!(
+            expired.finish(Err("evaluation cancelled".into())).unwrap_err(),
+            "cooperative timeout"
+        );
         let budget = Budget::new();
         assert!(budget.commit().is_ok());
+        let mut budget = budget;
+        budget.start = Instant::now() - TIMEOUT;
+        assert_eq!(budget.finish(Ok(json!(true))).unwrap(), true);
         assert!(
             budget
                 .cancelled
