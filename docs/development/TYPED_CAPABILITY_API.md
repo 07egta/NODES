@@ -33,6 +33,14 @@ NodeKind::all / spec / node_access / multi_port::declared_outputs から毎回�
 - unit_status=not_declared / unit=null は **単位不明**。無次元と同一ではない。
   InputSpec に単位フィールドがないため確認済みの基本形状・角度のみ記載。
   他ノードの単位を推測で補わない。
+- accepted_source_types は実登録された出力型を DataType::accepts で絞った
+  型互換候補。権限、ノード状態、型変換後の値、循環、実評価の成功は別途検証する。
+  native_v1_operations はノード（add/move/remove/group/ungroup）と入力
+  （connect/disconnect/set/reset）ごとの静的な適格性を表す。既存の許可ポリシー、
+  数値既定値の有無、既定ノードの構造検証を使用し、ホストの認可を代替しない。
+  limits にはリクエストバイト数、合計編集数、ポート編集数、ノード数、
+  グループ名バイト数を公開する。CAD の Schema enum とコマンド ID は
+  同じシリアライズ済み CadCommand を利用する。
 - native_max_connections と experimental_max_connections は現行の 1。
   #1042 後に実グラフの PortRef/順序付き fan-in 契約を利用する。
 - schemas.graph / schemas.ports / schemas.cad は JSON Schema Draft 2020-12。
@@ -149,6 +157,24 @@ Python の独立 Schema 検証スクリプトは jsonschema（Draft202012Validat
 数値境界・失敗時 rollback、XYZ の明示配線、未知ポート、古い expected、
 未知 JSON キー、全登録 kind の実際の追加可否と schema enum の一致、予約設定の
 有効・無効値および rollback を検証する。CI/ローカル Rust 検証は未実行の状態で引き渡す。
+
+## 未統合依存の契約テスト（2026-12-07）
+
+- #1042 / #1117: `PortGraph::replace_inputs_batch` は canonical input key
+  と既存 PortRef の順序付き expected/next 配列を同じ変更前状態で照合し、
+  完成候補全体を検証する。単一 endpoint の試験形式に配列を混ぜない。
+  native_multi_port.available=false を維持し、独立 Schema/CLI fixture で
+  配列を拒否し、未知 u32 出力 ID の拒否と入力ファイルの不変性も確認する。
+  統合後は実 PortGraph の型・順序・原子性を使用する。
+- #1063 / #1106 / #1124 / #1169: CommandKind::ALL/id/steps と
+  Step::unit/selection_requirement/validate_arg が共通レジストリの契約候補。
+  現時点では direct_object_registry.available=false。cad.line、cad.box、
+  cad.move_brep を STL アダプターで誤実行しないことを独立 Schema/CLI
+  fixture で検証する。正式統合後はレジストリから自動生成し、ホスト側の
+  revision/preview/confirm と選択条件を尊重する。
+- 独立 CLI fixture で disconnect/reset/move/remove/ungroup の保存結果も
+  検証する。これらは既存 Graph API/annotations の呼び出しであり、
+  ネイティブ PortGraph や直接 CAD 実装の重複ではない。
 
 残件: 全ノード単位の正式メタデータ、全ての本来の多出力と native #1042、
 #1063 共通 CAD レジストリ・独立オブジェクト操作、#1049/#1068 統合試験。

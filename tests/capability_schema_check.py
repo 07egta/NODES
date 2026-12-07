@@ -52,6 +52,29 @@ def main():
     Draft202012Validator.check_schema(value_spec["numeric_schema"])
     assert numeric.is_valid(25) and not numeric.is_valid(1000001)
     assert all(nodes[name]["untrusted_graph_allowed"] for name in allowed)
+    assert catalog["operation_eligibility"] == "requires_runtime_validation_and_host_authorization"
+    assert catalog["limits"]["request_bytes"] == 1024 * 1024
+    assert catalog["graph_modes"]["native_multi_port"]["available"] is False
+    assert catalog["graph_modes"]["native_multi_port"]["dependency_issue"] == 1042
+    assert catalog["cad"]["direct_object_registry"]["available"] is False
+    assert catalog["cad"]["direct_object_registry"]["dependency_issue"] == 1063
+    assert {command["id"] for command in catalog["cad"]["commands"] if command["available"]} == set(
+        schemas["cad"]["properties"]["command"]["enum"]
+    )
+    assert value_spec["type"] in value_spec["accepted_source_types"]
+    assert nodes["point"]["outputs"][0]["type"] not in value_spec["accepted_source_types"]
+    for node in nodes.values():
+        permitted = node["untrusted_graph_allowed"]
+        operations = node["native_v1_operations"]
+        assert operations["add"] == node["native_v1_addable"]
+        assert all(operations[key] == permitted for key in ("move", "remove", "group", "ungroup"))
+        assert len({p["id"] for p in node["inputs"]}) == len(node["inputs"])
+        assert len({p["id"] for p in node["outputs"]}) == len(node["outputs"])
+        for port in node["inputs"]:
+            ops = port["native_v1_operations"]
+            assert ops["connect"] == ops["disconnect"] == permitted
+            assert ops["set"] == ops["reset"] == (permitted and port["numeric_schema"] is not None)
+            assert len(set(port["accepted_source_types"])) == len(port["accepted_source_types"])
     add_settings = {s["id"]: s for s in nodes["add"]["settings"]}
     for node in nodes.values():
         for setting in node["settings"]:
@@ -123,6 +146,39 @@ def main():
         cli("cad", edited, write(root / "bad_cad.json", cad), root / "bad.stl", success=False)
         assert not (root / "bad.stl").exists()
 
+        # The #1063 registry is not on main: never advertise or dispatch draft
+        # direct-CAD commands through the unrelated graph-based STL adapter.
+        for command in ("cad.line", "cad.box", "cad.move_brep"):
+            unsupported = {"capability_version": 2, "command": command}
+            assert not validators["cad"].is_valid(unsupported)
+            cli("cad", edited, write(root / "future_cad.json", unsupported),
+                root / "bad.stl", success=False)
+            assert not (root / "bad.stl").exists()
+
+        # Exercise the rest of the v1 operations through the real CLI.
+        size_id = result["node_ids"]["size"]
+        followup = {
+            "capability_version": 2,
+            "graph": {"api_version": 1, "edits": [
+                {"op": "disconnect", "to": solid, "input": "width"},
+                {"op": "reset", "node": solid, "input": "width"},
+                {"op": "move", "node": solid, "position": [250, 50]},
+                {"op": "remove", "node": size_id},
+            ]},
+            "groups": [{"op": "ungroup", "nodes": [solid]}],
+        }
+        validators["graph"].validate(followup)
+        restored = root / "restored.morph"
+        cli("capability-apply", edited, write(root / "followup.json", followup), restored)
+        restored_graph = json.loads(restored.read_bytes())["graph"]
+        restored_solid = next(n for n in restored_graph["nodes"] if str(n["id"]) == solid)
+        assert not restored_graph["groups"]
+        assert all(str(n["id"]) != size_id for n in restored_graph["nodes"])
+        assert "width" not in restored_solid["inputs"]
+        assert restored_solid["position"] == [250, 50]
+        width = next(p for p in nodes["box"]["inputs"] if p["id"] == "width")
+        assert restored_solid["params"]["width"] == width["numeric_schema"]["default"]
+
         # Independent tagged fixture, with no legacy wires to lower.
         port_setup = {
             "api_version": 1,
@@ -184,6 +240,22 @@ def main():
         assert tagged.read_bytes() == tagged_bytes
         cli("port-edit", destination, root / "wires.json", rejected, success=False)
         assert not rejected.exists()
+
+        # #1042's ordered sequences have a different contract from the
+        # existing single-endpoint CAS. Reject arrays until native integration.
+        ordered = copy.deepcopy(wires)
+        ordered["edits"][0]["expected"] = []
+        ordered["edits"][0]["next"] = [wires["edits"][0]["next"]]
+        assert not validators["ports"].is_valid(ordered)
+        cli("port-edit", tagged, write(root / "ordered.json", ordered), rejected, success=False)
+        assert not rejected.exists() and tagged.read_bytes() == tagged_bytes
+
+        unknown = copy.deepcopy(wires)
+        unknown["edits"][0]["next"]["port"] = 4294967295
+        assert validators["ports"].is_valid(unknown)  # u32, but undeclared on Point
+        cli("port-edit", tagged, write(root / "unknown_port.json", unknown), rejected, success=False)
+        assert not rejected.exists() and tagged.read_bytes() == tagged_bytes
+
         del wires["edits"][0]["next"]
         assert not validators["ports"].is_valid(wires)
         cli("port-edit", tagged, write(root / "bad_wires.json", wires), rejected, success=False)

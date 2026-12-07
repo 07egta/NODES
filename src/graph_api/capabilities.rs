@@ -5,7 +5,7 @@ use crate::annotations;
 use crate::data_tree::{MATCH_PARAM, PORT_PREFIX, WIRE_PREFIX};
 use crate::model::{Graph, MAX_NODES, NodeId, NodeKind};
 use crate::multi_port::{self, PRIMARY_PORT, PortId, PortProject, PortRef};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -110,6 +110,16 @@ fn settings(kind: NodeKind) -> Vec<Json> {
 
 /// Complete registry, including unavailable kinds. Discovery is not authorization.
 pub fn catalog() -> Json {
+    // Discover connection compatibility from the same type predicate as Graph::connect.
+    // Include declared secondary types without implying they are native v1 sockets.
+    let mut source_types = Vec::new();
+    for kind in NodeKind::all() {
+        for output in multi_port::declared_outputs(*kind) {
+            if !source_types.contains(&output.kind) {
+                source_types.push(output.kind);
+            }
+        }
+    }
     let nodes: Vec<_> = NodeKind::all()
         .iter()
         .copied()
@@ -124,6 +134,11 @@ pub fn catalog() -> Json {
                 .map(|(index, input)| {
                     let access = crate::node_access::for_input(kind, index);
                     let unit = input_unit(kind, input.key);
+                    let accepted_source_types: Vec<_> = source_types
+                        .iter()
+                        .copied()
+                        .filter(|source| input.kind.accepts(*source))
+                        .collect();
                     json!({
                         "id": input.key,
                         "label": input.label,
@@ -134,6 +149,13 @@ pub fn catalog() -> Json {
                         "access_description": access.map_or("", |a| a.description()),
                         "numeric_schema": number_schema(input),
                         "step": input.default.map(|_| input.step),
+                        "accepted_source_types": accepted_source_types,
+                        "native_v1_operations": {
+                            "connect": permitted,
+                            "disconnect": permitted,
+                            "set": permitted && input.default.is_some(),
+                            "reset": permitted && input.default.is_some()
+                        },
                         "native_max_connections": 1,
                         "experimental_max_connections": 1
                     })
@@ -179,6 +201,13 @@ pub fn catalog() -> Json {
                 } else {
                     Some("graph_api_policy")
                 },
+                "native_v1_operations": {
+                    "add": addable,
+                    "move": permitted,
+                    "remove": permitted,
+                    "group": permitted,
+                    "ungroup": permitted
+                },
                 "settings": settings(kind),
                 "default_branch_matching": if crate::node_access::uses_ordinal_matching(kind) {
                     "ordinal"
@@ -198,6 +227,14 @@ pub fn catalog() -> Json {
         "legacy_graph_api_version": super::API_VERSION,
         "port_schema_version": multi_port::PORT_SCHEMA_VERSION,
         "nodes": nodes,
+        "operation_eligibility": "requires_runtime_validation_and_host_authorization",
+        "limits": {
+            "request_bytes": super::MAX_REQUEST_BYTES,
+            "graph_and_group_edits_combined": super::MAX_EDITS,
+            "port_edits": super::MAX_EDITS,
+            "nodes": MAX_NODES,
+            "group_name_bytes": annotations::MAX_GROUP_NAME_BYTES
+        },
         "graph_modes": {
             "native_v1": {"primary_port_id": PRIMARY_PORT, "ordered_fan_in": false},
             "experimental_port_project": {"explicit_port_ref": true, "ordered_fan_in": false},
@@ -206,7 +243,7 @@ pub fn catalog() -> Json {
         "cad": {
             "direct_object_registry": {"available": false, "dependency_issue": 1063},
             "commands": [{
-                "id": "export_stl",
+                "id": CadCommand::ExportStl,
                 "existing_command": "nodes-cli export-stl",
                 "available": true,
                 "execution_scope": "explicit_local_cli_paths",
@@ -410,10 +447,14 @@ pub fn apply_port_wires(project: &mut PortProject, request: &PortRequest) -> Res
 
 /// Currently only the existing local export command is dispatchable. Paths
 /// are explicit CLI arguments, never supplied by untrusted JSON.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CadCommand {
     ExportStl,
+}
+
+impl CadCommand {
+    pub const ALL: [Self; 1] = [Self::ExportStl];
 }
 
 #[derive(Debug, Deserialize)]
@@ -556,7 +597,7 @@ pub fn schemas() -> Json {
     let cad = document_schema(object(
         json!({
             "capability_version": {"const": VERSION},
-            "command": {"enum": ["export_stl"]}
+            "command": {"enum": CadCommand::ALL}
         }),
         &["capability_version", "command"],
     ));
@@ -596,6 +637,12 @@ mod tests {
         let number = nodes.iter().find(|node| node["kind"] == "number").unwrap();
         assert_eq!(number["inputs"][0]["numeric_schema"]["minimum"], -1e6);
         assert_eq!(number["inputs"][0]["numeric_schema"]["maximum"], 1e6);
+        let input = &number["inputs"][0];
+        let source_types = input["accepted_source_types"].as_array().unwrap();
+        assert!(source_types.contains(&json!(crate::model::DataType::Number)));
+        assert!(!source_types.contains(&json!(crate::model::DataType::Point)));
+        assert_eq!(input["native_v1_operations"]["set"], true);
+        assert_eq!(number["native_v1_operations"]["add"], true);
     }
 
     #[test]
