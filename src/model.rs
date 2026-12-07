@@ -1036,6 +1036,12 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // Structured mesh generation (triangle-backed, legacy primitives unchanged).
+    MeshPlaneGrid,
+    MeshBoxGrid,
+    MeshCylinderGrid,
+    MeshFromGrid,
+    MeshConstructQuads,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1892,6 +1898,11 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::ExactTrimByCurve,
+            Self::MeshPlaneGrid,
+            Self::MeshBoxGrid,
+            Self::MeshCylinderGrid,
+            Self::MeshFromGrid,
+            Self::MeshConstructQuads,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2589,6 +2600,7 @@ impl NodeKind {
             | Self::MeshVertexFacets
             | Self::MeshEdgeFacets
             | Self::MeshFacetNeighbours => crate::mesh_topology_queries::spec(self),
+            other if crate::mesh_generation::is_kind(other) => crate::mesh_generation::spec(other),
             other if crate::mesh_fields::is_kind(other) => crate::mesh_fields::spec(other),
             other if crate::mathematical_surfaces::is_kind(other) => {
                 crate::mathematical_surfaces::spec(other)

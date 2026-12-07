@@ -819,6 +819,8 @@ pub(crate) fn evaluate_node(
                 crate::generative::run_list(node.kind, &lists, cancel)?
             } else if node.kind == NodeKind::MeshConstruct {
                 crate::mesh_fabrication::run_list(&lists, cancel)?
+            } else if crate::mesh_generation::is_list_kind(node.kind) {
+                crate::mesh_generation::run_list(node.kind, &lists, cancel)?
             } else if crate::physics_nodes::is_list_kind(node.kind) {
                 crate::physics_nodes::run_list(node.kind, &lists, cancel)?
             } else if crate::nurbs_nodes::is_list_kind(node.kind) {
@@ -1009,6 +1011,7 @@ fn preflight_run(
         }
         // Outer and inner copies plus the stitched rim.
         NodeKind::Shell => (shape(args)?.weight().saturating_mul(3), 1),
+        k if crate::mesh_generation::is_item_kind(k) => crate::mesh_generation::estimate(k, args)?,
         k if crate::implicit_fields::is_kind(k) => crate::implicit_fields::estimate(k, args)?,
         k if crate::implicit::is_kind(k) => crate::implicit::estimate(k, args)?,
         k if crate::mathematical_surfaces::is_kind(k) => {
@@ -1084,6 +1087,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
     match kind {
         k if crate::implicit_fields::is_kind(k) => crate::implicit_fields::run(k, a, cancel),
         k if crate::implicit::is_kind(k) => crate::implicit::run(k, a, cancel),
+        k if crate::mesh_generation::is_item_kind(k) => crate::mesh_generation::run_item(k, a, cancel),
         k if crate::mesh_fields::is_kind(k) => crate::mesh_fields::run(k, a, cancel),
         k if crate::mathematical_surfaces::is_kind(k) => {
             crate::mathematical_surfaces::run(k, a, cancel)
@@ -1909,21 +1913,37 @@ fn sphere(
     rings: usize,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Mesh, String> {
-    checked_size(segments * (rings - 1) + 2, segments * (rings - 1) * 2)?;
+    if segments < 3 || rings < 2 || !radius.is_finite() || radius <= 0. {
+        return Err("球には正の半径、周3以上、縦2以上の分割が必要です。".into());
+    }
+    let count = segments.saturating_mul(rings - 1);
+    let vertices = count.saturating_add(2);
+    let triangles = count.saturating_mul(2);
+    checked_size(vertices, triangles)?;
+    cancelled(cancel)?;
     let mut m = Mesh {
-        vertices: vec![[0., 0., radius]],
-        triangles: Vec::new(),
+        vertices: Vec::with_capacity(vertices),
+        triangles: Vec::with_capacity(triangles),
     };
+    m.vertices.push([0., 0., radius]);
+    let mut angles = Vec::with_capacity(segments);
+    for j in 0..segments {
+        if j % 512 == 0 {
+            cancelled(cancel)?;
+        }
+        let a = TAU * j as f64 / segments as f64;
+        angles.push((a.cos(), a.sin()));
+    }
     for row in 1..rings {
         cancelled(cancel)?;
         let p = PI * row as f64 / rings as f64;
-        for j in 0..segments {
-            let a = TAU * j as f64 / segments as f64;
-            m.vertices.push([
-                radius * p.sin() * a.cos(),
-                radius * p.sin() * a.sin(),
-                radius * p.cos(),
-            ]);
+        let r = radius * p.sin();
+        let z = radius * p.cos();
+        for (j, &(cos, sin)) in angles.iter().enumerate() {
+            if j % 512 == 0 {
+                cancelled(cancel)?;
+            }
+            m.vertices.push([r * cos, r * sin, z]);
         }
     }
     let south = m.vertices.len() as u32;
@@ -1933,7 +1953,11 @@ fn sphere(
             .push([0, (1 + j) as u32, (1 + (j + 1) % segments) as u32]);
     }
     for row in 0..rings - 2 {
+        cancelled(cancel)?;
         for j in 0..segments {
+            if j % 512 == 0 {
+                cancelled(cancel)?;
+            }
             let a = (1 + row * segments + j) as u32;
             let b = (1 + row * segments + (j + 1) % segments) as u32;
             let c = a + segments as u32;
@@ -2418,6 +2442,21 @@ mod tests {
             })
             .sum::<f64>();
         assert!(v > 0., "negative volume {v}");
+    }
+
+    #[test]
+    fn sphere_generation_preserves_closed_poles_and_rejects_invalid_counts() {
+        for (u, v) in [(3, 2), (16, 8), (192, 96)] {
+            let m = sphere(2., u, v, &|| false).unwrap();
+            assert_eq!(m.vertices.len(), u * (v - 1) + 2);
+            assert_eq!(m.triangles.len(), 2 * u * (v - 1));
+            closed_positive(&m);
+            assert!(m.vertices.iter().all(|p| (length(*p) - 2.).abs() < 1e-12));
+        }
+        assert!(sphere(2., 3, 0, &|| false).is_err());
+        assert!(sphere(2., usize::MAX, 2, &|| false).is_err());
+        assert!(sphere(0., 8, 4, &|| false).is_err());
+        assert!(sphere(2., 8, 4, &|| true).is_err());
     }
 
     #[test]
