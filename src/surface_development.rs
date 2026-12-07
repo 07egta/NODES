@@ -54,7 +54,7 @@ fn length(a: Point2) -> f64 {
 fn orient(a: Point2, b: Point2, c: Point2) -> f64 {
     let ab = sub(b, a);
     let ac = sub(c, a);
-    ab[0] * ac[1] - ab[1] * ac[0]
+    difference_of_products(ab[0], ac[1], ab[1], ac[0])
 }
 
 /// Rectangular normalized surface parameter patch. A periodic seam is cut,
@@ -182,11 +182,7 @@ impl AnalyticDevelopment {
 
 /// Strict analytic mode: unsupported surfaces return an error, not a silent
 /// approximation. Positive-radius frusta include cylinders and cut cones.
-pub fn unroll(
-    surface: &Surface,
-    patch: Patch,
-    stop: &dyn Fn() -> bool,
-) -> R<AnalyticDevelopment> {
+pub fn unroll(surface: &Surface, patch: Patch, stop: &dyn Fn() -> bool) -> R<AnalyticDevelopment> {
     cancel(stop)?;
     let [du, dv] = patch.span();
     let (map, area) = match surface.exact_form()? {
@@ -255,11 +251,7 @@ pub fn unroll_frustum(
     })
 }
 
-fn transfer(
-    uv: &[Uv],
-    stop: &dyn Fn() -> bool,
-    map: impl Fn(Uv) -> R<Point2>,
-) -> R<Vec<Point2>> {
+fn transfer(uv: &[Uv], stop: &dyn Fn() -> bool, map: impl Fn(Uv) -> R<Point2>) -> R<Vec<Point2>> {
     if uv.len() > 100_000 {
         return Err("転写点は100000点までです。".into());
     }
@@ -605,7 +597,8 @@ fn optimize(
         let mut accepted = None;
         for _ in 0..24 {
             cancel(stop)?;
-            for (((next, p), g), s) in trial.iter_mut().zip(points.iter()).zip(&gradient).zip(&scale) {
+            for (((next, p), g), s) in trial.iter_mut().zip(points.iter()).zip(&gradient).zip(&scale)
+            {
                 *next = std::array::from_fn(|k| p[k] - step * g[k] / s);
             }
             if let Some(candidate) = objective(&trial, edges, triangles, options.area_weight, None)
@@ -898,7 +891,11 @@ mod tests {
         let d = approximate(&s, patch, options, &|| false).unwrap();
         let r = d.distortion();
         assert!(r.rms_edge_strain > 1e-3);
-        assert!(r.final_energy < r.initial_energy);
+        assert!(r.final_energy < 0.5 * r.initial_energy);
+        let continuous_area = TAU * 0.7 * 9. * 2. * (0.3 * PI).sin();
+        assert!((r.source_mesh_area / continuous_area - 1.).abs() < 0.03);
+        assert!(r.relative_area_change.abs() < 0.15);
+        assert_eq!(r.edge_strains.len(), 3 * 12 * 12 + 24);
         assert!(r.triangle_area_strains.iter().all(|x| *x > -1.));
         let b = d.boundary(&|| false).unwrap();
         assert_eq!(b.first(), b.last());
@@ -907,6 +904,83 @@ mod tests {
         let grid_mark = d.vertices()[6 * 13 + 6];
         close(length(sub(mark, grid_mark)), 0., 1e-12);
         assert!(approximate(&s, Patch::full(), options, &|| false).is_err());
+    }
+
+    #[test]
+    fn torus_patch_and_nurbs_saddle_are_not_exact() {
+        let torus = Surface::torus(5., 2.).unwrap();
+        let patch = Patch::new([0.1, 0.1], [0.7, 0.8]).unwrap();
+        let options = ApproximationOptions {
+            divisions: [12, 12],
+            iterations: 30,
+            ..Default::default()
+        };
+        let saddle = Surface::nurbs(
+            crate::surface_kernel::NurbsSurface::bilinear(
+                [0., 0., 1.],
+                [0., 4., -1.],
+                [4., 0., -1.],
+                [4., 4., 1.],
+            )
+            .unwrap(),
+        );
+        for surface in [torus, saddle] {
+            assert!(unroll(&surface, patch, &|| false).is_err());
+            let d = approximate(&surface, patch, options, &|| false).unwrap();
+            let r = d.distortion();
+            assert!(r.final_energy <= r.initial_energy);
+            assert!(r.rms_edge_strain > 1e-5);
+            assert!(r.triangle_area_strains.iter().all(|x| *x > -1.));
+            assert!(simple_boundary(d.vertices(), 12, 12));
+        }
+    }
+
+    #[test]
+    fn objective_gradient_matches_independent_finite_differences() {
+        let points = [[0., 0.], [2., 0.2], [0.3, 1.5]];
+        let edges = [
+            Edge {
+                a: 0,
+                b: 1,
+                rest: 1.8,
+                weight: 3.,
+                boundary: true,
+            },
+            Edge {
+                a: 1,
+                b: 2,
+                rest: 2.,
+                weight: 1.,
+                boundary: false,
+            },
+            Edge {
+                a: 2,
+                b: 0,
+                rest: 1.2,
+                weight: 1.,
+                boundary: false,
+            },
+        ];
+        let triangles = [Triangle {
+            indices: [0, 1, 2],
+            double_area: 2.1,
+        }];
+        let mut gradient = [[0.; 2]; 3];
+        objective(&points, &edges, &triangles, 1.3, Some(&mut gradient)).unwrap();
+        let h = 1e-6;
+        for i in 0..3 {
+            for k in 0..2 {
+                let mut plus = points;
+                let mut minus = points;
+                plus[i][k] += h;
+                minus[i][k] -= h;
+                let a = objective(&plus, &edges, &triangles, 1.3, None).unwrap();
+                let b = objective(&minus, &edges, &triangles, 1.3, None).unwrap();
+                close(gradient[i][k], (a - b) / (2. * h), 1e-7);
+            }
+        }
+        let inverted = [points[0], points[2], points[1]];
+        assert!(objective(&inverted, &edges, &triangles, 0., None).is_none());
     }
 
     #[test]
