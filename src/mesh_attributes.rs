@@ -74,7 +74,8 @@ impl std::fmt::Display for AttributeError {
 
 impl std::error::Error for AttributeError {}
 
-type Result<T> = std::result::Result<T, AttributeError>;
+pub type AttributeResult<T> = std::result::Result<T, AttributeError>;
+type Result<T> = AttributeResult<T>;
 type Column<T> = Option<Arc<Vec<T>>>;
 
 fn tick(index: usize, stop: &dyn Fn() -> bool) -> Result<()> {
@@ -226,7 +227,7 @@ pub struct AttributedMesh {
 // All setters validate before replacing a column, so errors/cancellation never
 // change the previous value. A moved Vec is normalized in place, not copied.
 macro_rules! column_methods {
-    ($get:ident, $set:ident, $clear:ident, $field:ident, $ty:ty, $count:ident, $validate:ident) => {
+    ($get:ident, $set:ident, $clear:ident, $field:ident, $ty:ty, $count:ident, $validate:ident $(,)?) => {
         pub fn $get(&self) -> Option<&[$ty]> {
             self.$field.as_deref().map(Vec::as_slice)
         }
