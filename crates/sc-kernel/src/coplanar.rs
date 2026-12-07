@@ -1302,7 +1302,9 @@ fn seam_span(a: &mt::Edge, b: &mt::Edge, normal: Vec3, tol: f64, work: &mut usiz
                 && x.knot_vec().iter().eq(y.knot_vec().iter())
                 && x.control_points().len() == y.control_points().len()
                 && x.control_points().iter().zip(y.control_points()).all(|(p, q)| {
-                    p.w.is_finite() && p.w > 0.0 && p.w == q.w
+                    p.w.is_finite()
+                        && p.w > 0.0
+                        && p.w == q.w
                         && seam_close(Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w), Vec3::new(q.x / q.w, q.y / q.w, q.z / q.w), bound)
                 })
         }
@@ -1316,10 +1318,9 @@ fn seam_span(a: &mt::Edge, b: &mt::Edge, normal: Vec3, tol: f64, work: &mut usiz
     // caps. Only the whole-span reader may identify these as lines or arcs.
     let Some(plane) = Plane::from_normal(ap[0], normal) else { return false };
     let cert = tol * 0.125;
-    let (Some(x), Some(y)) = (
-        crate::prism_curve::segment(a, &plane, cert, work),
-        crate::prism_curve::segment(b, &plane, cert, work),
-    ) else { return false };
+    let (Some(x), Some(y)) = (crate::prism_curve::segment(a, &plane, cert, work), crate::prism_curve::segment(b, &plane, cert, work)) else {
+        return false;
+    };
     match (x.as_slice(), y.as_slice()) {
         ([Seg2::Line { a: a0, b: a1 }], [Seg2::Line { a: b0, b: b1 }]) => a0.dist(*b0).max(a1.dist(*b1)) <= bound,
         ([Seg2::Arc { center: x, radius: r, start: s, sweep: u }], [Seg2::Arc { center: y, radius: q, start: t, sweep: v }]) => {
@@ -1403,8 +1404,12 @@ fn glue_impl(a: &Body, b: &Body, all_caps: bool) -> Option<Result<Body>> {
             }
             let tol = if all_caps { (a.size().max(*tool_sizes.get(&fb_list.get(*ib)?.id())?) * 1e-7).max(1e-9) * 10.0 } else { tol };
             let delta = y.origin - x.origin;
-            if glued_a.contains(ia) || glued_b.contains(ib) || x.n.dot(y.n) > -1.0 + 1e-9
-                || !delta.is_finite() || x.n.dot(delta).abs() > tol || y.n.dot(delta).abs() > tol
+            if glued_a.contains(ia)
+                || glued_b.contains(ib)
+                || x.n.dot(y.n) > -1.0 + 1e-9
+                || !delta.is_finite()
+                || x.n.dot(delta).abs() > tol
+                || y.n.dot(delta).abs() > tol
             {
                 continue;
             }
@@ -1939,7 +1944,6 @@ fn grown_boss_union(
         _ => None,
     }
 }
-
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
