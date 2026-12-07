@@ -68,6 +68,7 @@ pub mod physics;
 pub mod physics_nodes;
 pub mod point_cloud;
 pub mod polygon_triangulation;
+pub mod polynomial_roots;
 pub mod print_info;
 pub mod project_diff;
 pub mod raster;
