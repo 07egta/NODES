@@ -46,7 +46,7 @@ uses millimetres; supply mm before requesting B-reps).
   improving geometric least-squares steps on a provisional 2.5x tolerance gate.
   Final support and residuals use the requested strict threshold against the returned world-space model. Small
   pivoted systems are specific to analytic recognition; no shared solver edits.
-- Penalize parameter count with log(sample population) in truncated squared
+- Penalize parameter count with log(active population) in truncated squared
   residual scoring. Reject under-supported models, degenerate plane/axial spans,
   poorly observed curved angular supports and ring-like sphere direction sets.
   This is a heuristic classifier, not a globally optimal segmentation.
