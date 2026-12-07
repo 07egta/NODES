@@ -191,3 +191,7 @@ Undo/Redo は最大 64 回分の作品スナップショット。新たな編集
 - [Creator 5公式仕様](https://www.flashforge.com/collections/3d-printers/products/flashforge-creator-5) の256×256×256 mmを再照合。造形範囲と機械の動作許可は別である。
 - M600検出ではLF・CRLFに加えてCR単独を行境界として扱う。コメント行の後にあるCR区切りのM600も確認ゲートを回避できないよう回帰テストを追加した。
 - PR #1156 の旧head `116ccafcca53b8bef7664e6011a438183748438f` の [Linux Check](https://github.com/07egta/NODES/actions/runs/47838587436) はfmtで失敗したため、CIが生成した67個の整形差分を元ファイルと照合して適用した。修正後SHAのCIは別途確認が必要。実機・Studio・Orcaの動作は未検証のまま。
+
+- TRONXY Moore 1 の180×180×180 mmも[メーカー製品ページ](https://www.tronxy3d.com/products/tronxy-moore-1-mini-clay-3d-printer)と一致。Marlin汎用の値は例示値。
+- #657: 下穴寸法ノードの方式0は従来の切削タップ／明示指定径、方式1は [CNC Kitchen Dimensions & Design Guidelines](https://cnckitchen.com/s/CNCKitchen_Heat-Set-Insert-Dimensions-and-Design-Guidelines.pdf#page=2) の標準長（M2×3、M2.5×4、M3×5.7、M4×8.1、M5×9.5、M6×12.7）に限定。止まり穴では L+1 mm を下限とする。短尺・VORON・他社品は方式0でメーカー指定径を入力。方式2は [OSG技術資料14-3 p.72](https://www.osg.co.jp/media_dl/technical/file/t_6.pdf#page=73) のインサートねじ用切削タップ適用ドリル径（熱圧入ではない）。方式2の穴深さは工具の食付き・インサート長・底部余裕を別途確認する。表値は樹脂造形後の精度、肉厚、強度を保証しない。独立期待値テストを追加したが実機確認はしていない。
+- 試験的Bambuアーカイブは空白のみ、許可されない制御文字、CR区切りのM600も拒否する。フィクスチャを追加。

@@ -239,10 +239,14 @@ pub fn validate_archive(
     }
     let code = zip_part(bytes, "Metadata/plate_1.gcode", LIMIT, stop)?;
     let code_text = std::str::from_utf8(&code).map_err(|_| "G-codeがUTF-8ではありません。")?;
-    if code.is_empty() || code.contains(&0) {
+    if code_text.trim().is_empty()
+        || code_text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
+    {
         return Err("G-codeが不正です。".into());
     }
-    for (i, line) in code_text.lines().enumerate() {
+    for (i, line) in code_text.split(['\r', '\n']).enumerate() {
         if i % 1024 == 0 {
             stop_check(stop)?;
         }
@@ -507,6 +511,11 @@ mod tests {
             )
             .is_err()
         );
+        for invalid in [b"; comment\rM600\r".as_slice(), b"G90\x0c", b" \r\n"] {
+            let digest = md5(invalid, &|| false).unwrap();
+            let archive = fixture(invalid, &digest, "test-model", "false");
+            assert!(validate_archive(&archive, "test-model", &|| false).is_err());
+        }
         assert!(validate_archive(&bytes, "test-model", &|| true).is_err());
         assert!(validate_archive(&bytes[..bytes.len() - 1], "test-model", &|| false).is_err());
     }

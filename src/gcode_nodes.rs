@@ -446,13 +446,14 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::PrintScrewHole => spec!(
             "ねじ・インサート下穴寸法",
-            "M2〜M6の並目切削タップ下穴（呼び径−ピッチ）。熱圧入インサートはメーカー指定の穴径を入力（0=切削タップ）。出力は径・深さの順。実機で確かめてください。",
+            "M2〜M6。方式0=切削タップ（呼び径−ピッチ）またはメーカー指定径、1=CNC Kitchen標準長の熱圧入止まり穴（L+1 mm以上）、2=OSG 14-3のインサートねじ用切削タップ下穴（コイル式）。方式1/2は指定径0。径・深さを出力。適合製品・工具・肉厚・実測寸法を確認してください。実機未確認。",
             "tap drill heat set insert screw ねじ 下穴 インサート ヘリサート",
             Number,
             [
                 n("nominal", "呼び径 mm", 3., 2., 6., 0.5),
                 n("depth", "深さ mm", 8., 0.01, 1000., 0.1),
-                n("insert", "インサート指定径（0=タップ）", 0., 0., 1000., 0.1)
+                n("insert", "指定径（0=表またはタップ）", 0., 0., 1000., 0.1),
+                i("mode", "方式 0〜2", 0., 0., 2.)
             ]
         ),
         K::GcodeSafety => spec!(
@@ -849,11 +850,28 @@ fn preparation_node(kind: K, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
     }
     if kind == K::PrintScrewHole {
         let insert = s(2)?;
-        let v = prep::screw_hole(
-            s(0)?,
-            s(1)?,
-            if insert == 0.0 { None } else { Some(insert) },
-        )?;
+        let mode = if inputs.get(3).is_some() {
+            index_of(inputs, 3)?
+        } else {
+            0
+        };
+        if mode != 0 && insert != 0.0 {
+            return Err("表の方式では指定径を0にしてください。".into());
+        }
+        let v = match mode {
+            0 => prep::screw_hole(
+                s(0)?,
+                s(1)?,
+                if insert == 0.0 { None } else { Some(insert) },
+            )?,
+            1 => prep::reference_insert_hole(
+                s(0)?,
+                s(1)?,
+                prep::InsertReference::CncKitchenStandardBlind,
+            )?,
+            2 => prep::reference_insert_hole(s(0)?, s(1)?, prep::InsertReference::OsgWireInsert)?,
+            _ => return Err("下穴の方式が不正です。".into()),
+        };
         return Ok(Tree {
             branches: BTreeMap::from([(vec![0], v.into_iter().map(Value::Number).collect())]),
         });

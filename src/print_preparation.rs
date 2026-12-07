@@ -498,6 +498,46 @@ pub fn screw_hole(nominal: f64, depth: f64, insert_pilot: Option<f64>) -> Result
     Ok([d, depth])
 }
 
+/** Manufacturer-specific reference holes, not universal fit or strength guarantees.
+ * Heat-set: CNC Kitchen Dimensions & Design Guidelines, metric standard-length
+ * products. Wire: OSG Technical Data 14-3, cutting tap pilot diameter.
+ * The specified depth is the hole depth, not the effective thread engagement.
+ */
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsertReference {
+    CncKitchenStandardBlind,
+    OsgWireInsert,
+}
+
+pub fn reference_insert_hole(
+    nominal: f64,
+    depth: f64,
+    reference: InsertReference,
+) -> Result<[f64; 2], String> {
+    let (heat_diameter, length, wire_diameter) = match nominal {
+        2.0 => (3.2, 3.0, 2.15),
+        2.5 => (4.0, 4.0, 2.65),
+        3.0 => (4.0, 5.7, 3.15),
+        4.0 => (5.7, 8.1, 4.25),
+        5.0 => (6.5, 9.5, 5.25),
+        6.0 => (8.1, 12.7, 6.3),
+        _ => return Err("M2、M2.5、M3、M4、M5、M6 を選択してください。".into()),
+    };
+    if !positive(depth) {
+        return Err("下穴深さが不正です。".into());
+    }
+    match reference {
+        InsertReference::CncKitchenStandardBlind => {
+            let minimum = length + 1.0;
+            if depth < minimum {
+                return Err(format!("止まり穴には少なくとも {minimum:.1} mm の深さが必要です。"));
+            }
+            Ok([heat_diameter, depth])
+        }
+        InsertReference::OsgWireInsert => Ok([wire_diameter, depth]),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -558,6 +598,34 @@ mod tests {
         assert_eq!(b.print[2], Usage::default());
         assert!(breakdown(&job, &|| true).is_err());
     }
+    #[test]
+    fn reference_insert_sizes_and_minimum_blind_depth() {
+        use InsertReference::{CncKitchenStandardBlind, OsgWireInsert};
+        for (nominal, heat, minimum, wire) in [
+            (2.0, 3.2, 4.0, 2.15),
+            (2.5, 4.0, 5.0, 2.65),
+            (3.0, 4.0, 6.7, 3.15),
+            (4.0, 5.7, 9.1, 4.25),
+            (5.0, 6.5, 10.5, 5.25),
+            (6.0, 8.1, 13.7, 6.3),
+        ] {
+            assert_eq!(
+                reference_insert_hole(nominal, minimum, CncKitchenStandardBlind).unwrap(),
+                [heat, minimum]
+            );
+            assert!(
+                reference_insert_hole(nominal, minimum - 0.01, CncKitchenStandardBlind).is_err()
+            );
+            assert_eq!(
+                reference_insert_hole(nominal, 20.0, OsgWireInsert).unwrap(),
+                [wire, 20.0]
+            );
+        }
+        assert!(reference_insert_hole(7.0, 20.0, OsgWireInsert).is_err());
+        assert!(reference_insert_hole(3.0, f64::NAN, CncKitchenStandardBlind).is_err());
+        assert_eq!(screw_hole(3.0, 8.0, None).unwrap(), [2.5, 8.0]);
+    }
+
     #[test]
     fn coupons_are_watertight_and_dimensioned() {
         let stop = || false;
