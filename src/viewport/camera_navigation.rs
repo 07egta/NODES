@@ -212,7 +212,10 @@ mod tests {
                 let anchor = cam.center + Vec2::new(71.0, -85.0);
                 let world = add(
                     cam.target,
-                    add(mul(cam.right, 71.0 / cam.scale), mul(cam.up, 85.0 / cam.scale)),
+                    add(
+                        mul(cam.right, 71.0 / cam.scale),
+                        mul(cam.up, 85.0 / cam.scale),
+                    ),
                 );
                 v.zoom_by(r, 2.0, Some(anchor));
                 assert!((v.span / span - 0.5).abs() < 1.0e-12);
@@ -259,12 +262,7 @@ mod tests {
             let delta = Vec2::new(-24.0, 63.0);
             v.pan_by_screen(r, delta);
             let after = v.camera(r);
-            assert!(
-                after
-                    .project(pivot)
-                    .distance(before.project(pivot) + delta)
-                    < 0.001
-            );
+            assert!(after.project(pivot).distance(before.project(pivot) + delta) < 0.001);
             assert!(after.depth(pivot).abs() < 1.0e-10);
         }
     }
