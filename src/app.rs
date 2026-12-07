@@ -2827,7 +2827,7 @@ impl NodesApp {
             });
         });
         ui.add_space(3.);
-        ui.label(RichText::new(&node.name).strong());
+        ui.label(RichText::new(node.name.as_str()).strong());
         ui.label(theme::small(format!(
             "型: {} · 出力型: {}",
             spec.label,
@@ -5826,7 +5826,8 @@ fn inspector_numeric_parameter(
     let mut value = node.params.get(input.key).copied().unwrap_or(default);
     let before = value.to_bits();
     let response =
-        parameter_editor(ui, &mut value, input).on_hover_text("数式入力: pi/4, 20*3, sin(30deg)");
+        inspector_parameter_editor(ui, &mut value, input)
+            .on_hover_text("数式入力: pi/4, 20*3, sin(30deg) · Enter で確定");
     if ui.small_button("↺").on_hover_text("既定値に戻す").clicked() {
         // Inherit the metadata default again, including when the explicit
         // override already had the same numeric value.
@@ -5841,7 +5842,7 @@ fn inspector_numeric_parameter(
 fn inspector_unit(kind: NodeKind, input: &InputSpec) -> &'static str {
     match (kind, input.key) {
         (NodeKind::Rotate | NodeKind::Twist, "angle") => "°",
-        (NodeKind::Scale, "factor") => "倍率",
+        (NodeKind::Scale, "factor") => "無次元（倍率）",
         _ => "未定義",
     }
 }
@@ -6131,16 +6132,19 @@ pub(crate) fn parameter_drag_value<'a>(
 }
 
 /// Inspector text commits on focus loss or Enter, not on every partial digit.
-fn inspector_drag_value(
-    ui: &mut egui::Ui,
-    value: &mut f64,
-    spec: &InputSpec,
-) -> egui::Response {
+fn inspector_drag_value(ui: &mut egui::Ui, value: &mut f64, spec: &InputSpec) -> egui::Response {
     let invalid = std::cell::Cell::new(None);
+    let original_text = value.to_string();
     let response = ui.add(
         parameter_drag_value(value, spec)
             .update_while_editing(false)
             .custom_parser(|text| {
+                // DragValue also parses on an unchanged focus loss. Do not
+                // clamp loaded out-of-range values or stamp omitted defaults.
+                if text == original_text {
+                    invalid.set(Some(false));
+                    return None;
+                }
                 let parsed = parse_parameter_number(text);
                 invalid.set(Some(parsed.is_none()));
                 parsed
@@ -6159,6 +6163,25 @@ fn inspector_drag_value(
     response
 }
 
+fn inspector_parameter_editor(
+    ui: &mut egui::Ui,
+    value: &mut f64,
+    spec: &InputSpec,
+) -> egui::Response {
+    let before = value.to_bits();
+    let mut response = ui
+        .horizontal(|ui| {
+            let track = ui.add(parameter_track(value, spec, false));
+            let number = inspector_drag_value(ui, value, spec);
+            track.union(number)
+        })
+        .inner;
+    if value.to_bits() != before {
+        response.mark_changed();
+    }
+    response
+}
+
 /// Keep the text field bound directly to the parameter. Slider's built-in value
 /// editor copies through ordinary f64 equality, which discards a +0 -> -0 edit.
 pub(crate) fn parameter_editor(
@@ -6170,7 +6193,7 @@ pub(crate) fn parameter_editor(
     let mut response = ui
         .horizontal(|ui| {
             let track = ui.add(parameter_track(value, spec, false));
-            let number = inspector_drag_value(ui, value, spec);
+            let number = ui.add(parameter_drag_value(value, spec));
             track.union(number)
         })
         .inner;
@@ -6542,6 +6565,70 @@ mod tests {
         assert_eq!(graph.node(a).unwrap().params["b"], 42.);
         assert_eq!(graph.node(b).unwrap().params["b"], 42.);
         assert_eq!(graph.node(b).unwrap().inputs["a"], source);
+    }
+
+    #[test]
+    fn inspector_bulk_number_contracts_are_applied_atomically() {
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let b = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let rotate_a = graph.add(NodeKind::Rotate, [0., 0.]).unwrap();
+        let rotate_b = graph.add(NodeKind::Rotate, [0., 0.]).unwrap();
+        graph.connect(a, rotate_a, "angle").unwrap();
+        graph.connect(b, rotate_b, "angle").unwrap();
+        let selected = BTreeSet::from([a, b]);
+        let (spec, _, _) =
+            batch_parameter_state(&graph, &selected, NodeKind::Number, "value").unwrap();
+        assert_eq!((spec.min, spec.max), (-3600., 3600.));
+        assert!(!apply_batch_parameter(
+            &mut graph,
+            &selected,
+            NodeKind::Number,
+            "value",
+            3601.,
+        ));
+        assert!(apply_batch_parameter(
+            &mut graph,
+            &selected,
+            NodeKind::Number,
+            "value",
+            45.,
+        ));
+        let scale = graph.add(NodeKind::Scale, [0., 0.]).unwrap();
+        graph.connect(a, scale, "factor").unwrap();
+        let before = graph.clone();
+        assert!(batch_parameter_state(&graph, &selected, NodeKind::Number, "value").is_none());
+        assert!(!apply_batch_parameter(
+            &mut graph,
+            &selected,
+            NodeKind::Number,
+            "value",
+            2.,
+        ));
+        assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn inspector_units_and_numeric_validity_are_conservative() {
+        let angle = NodeKind::Rotate
+            .spec()
+            .inputs
+            .iter()
+            .find(|input| input.key == "angle")
+            .unwrap();
+        let axis = NodeKind::Rotate
+            .spec()
+            .inputs
+            .iter()
+            .find(|input| input.key == "axis")
+            .unwrap();
+        assert_eq!(inspector_unit(NodeKind::Rotate, angle), "°");
+        assert_eq!(inspector_unit(NodeKind::Number, angle), "未定義");
+        assert!(inspector_number_valid(45., angle));
+        assert!(!inspector_number_valid(f64::NAN, angle));
+        assert!(!inspector_number_valid(3601., angle));
+        assert!(inspector_number_valid(1., axis));
+        assert!(!inspector_number_valid(1.5, axis));
     }
 
     #[test]
