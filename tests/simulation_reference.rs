@@ -332,7 +332,12 @@ fn benchmark_existing_gpu_velocity_kick() {
 
 #[test]
 fn simulation_examples_load_and_produce_geometry() {
-    for name in ["01-life3d.morph", "02-mycelium.morph"] {
+    for name in [
+        "01-life3d.morph",
+        "02-mycelium.morph",
+        "03-mycelium3d.morph",
+        "04-physarum3d.morph",
+    ] {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("examples/simulation")
             .join(name);
@@ -340,5 +345,144 @@ fn simulation_examples_load_and_produce_geometry() {
         let evaluation = Evaluator::default().evaluate(&project.graph, &|| false);
         let output = evaluation.outputs[&1].as_ref().unwrap();
         assert!(output.item_count() > 0, "{name}");
+    }
+}
+
+#[test]
+fn volumetric_physarum_six_neighbor_diffusion_and_replay() {
+    let grid = Grid::new([3; 3]).unwrap();
+    let mut initial = vec![0.; grid.len()];
+    initial[13] = 1.;
+    let cfg = sim::Physarum {
+        agents: 8,
+        steps: 1,
+        seed: 7,
+        diffusion: 0.1,
+        evaporation: 0.,
+        deposit: 0.,
+        boundary: Boundary::FixedZero,
+    };
+    let out = sim::physarum(grid, &initial, cfg, &|| false).unwrap();
+    for (j, &v) in out.iter().enumerate() {
+        let expected = if j == 13 {
+            0.4
+        } else if [4, 10, 12, 14, 16, 22].contains(&j) {
+            0.1
+        } else {
+            0.
+        };
+        close(v, expected, 1e-14);
+    }
+    let mut corner = vec![0.; grid.len()];
+    corner[0] = 1.;
+    let absorbed = sim::physarum(grid, &corner, cfg, &|| false).unwrap();
+    close(absorbed.iter().sum(), 0.7, 1e-14);
+    for boundary in [Boundary::Periodic, Boundary::Reflect] {
+        let conserved = sim::physarum(
+            grid,
+            &corner,
+            sim::Physarum { boundary, ..cfg },
+            &|| false,
+        )
+        .unwrap();
+        close(conserved.iter().sum(), 1., 1e-14);
+        let seeded = sim::Physarum {
+            steps: 12,
+            deposit: 0.5,
+            evaporation: 0.25,
+            boundary,
+            ..cfg
+        };
+        let zero = vec![0.; grid.len()];
+        let a = sim::physarum(grid, &zero, seeded, &|| false).unwrap();
+        close(a.iter().sum(), 4. * (1. - 0.75_f64.powi(12)) / 0.25, 1e-12);
+        assert_eq!(a, sim::physarum(grid, &zero, seeded, &|| false).unwrap());
+    }
+    assert!(
+        sim::physarum(
+            grid,
+            &initial,
+            sim::Physarum {
+                diffusion: 0.2,
+                ..cfg
+            },
+            &|| false,
+        )
+        .is_err()
+    );
+    assert!(sim::physarum(grid, &initial, cfg, &|| true).is_err());
+}
+
+#[test]
+fn volumetric_growth_population_and_birth_adjacency() {
+    let grid = Grid::new([5; 3]).unwrap();
+    let center = 62;
+    let mut initial = vec![0; grid.len()];
+    initial[center] = 1;
+    let cfg = sim::Growth {
+        steps: 100,
+        seed: 7,
+        probability: 1.,
+        max_population: 80,
+        boundary: Boundary::FixedZero,
+    };
+    let nutrients = vec![1.; grid.len()];
+    let grown = sim::cell_growth(grid, &initial, &nutrients, cfg, &|| false).unwrap();
+    assert_eq!(grown.births.len(), 79);
+    assert_eq!(grown.cells.iter().filter(|&&v| v != 0).count(), 80);
+    assert_eq!(
+        grown,
+        sim::cell_growth(grid, &initial, &nutrients, cfg, &|| false).unwrap()
+    );
+    let mut born = vec![None; grid.len()];
+    born[center] = Some(0);
+    let mut z_edge = false;
+    for birth in &grown.births {
+        assert!(born[birth.parent].unwrap() < birth.step);
+        assert!(born[birth.child].is_none());
+        born[birth.child] = Some(birth.step);
+        let a = grid.coordinates(birth.parent);
+        let b = grid.coordinates(birth.child);
+        assert_ne!(a, b);
+        assert!(a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1));
+        z_edge |= a[2] != b[2];
+    }
+    assert!(z_edge);
+    assert!(sim::cell_growth(grid, &initial, &nutrients, cfg, &|| true).is_err());
+}
+
+#[test]
+fn depth_parameters_preserve_2d_defaults_and_produce_3d_geometry() {
+    for kind in [
+        NodeKind::SimPhysarumPoints,
+        NodeKind::SimPhysarumField,
+        NodeKind::SimCellDivision,
+        NodeKind::SimMyceliumNetwork,
+    ] {
+        let mut graph = Graph::default();
+        let id = graph.add(kind, [0., 0.]).unwrap();
+        let params = &mut graph.node_mut(id).unwrap().params;
+        params.insert("side".into(), 8.);
+        params.insert("steps".into(), 20.);
+        params.remove("depth");
+        let old = Evaluator::default().evaluate(&graph, &|| false);
+        graph.node_mut(id).unwrap().params.insert("depth".into(), 1.);
+        let explicit = Evaluator::default().evaluate(&graph, &|| false);
+        let old_tree = old.outputs[&id].as_ref().unwrap();
+        let explicit_tree = explicit.outputs[&id].as_ref().unwrap();
+        assert_eq!(old_tree.branches, explicit_tree.branches);
+        graph.node_mut(id).unwrap().params.insert("depth".into(), 4.);
+        let volumetric = Evaluator::default().evaluate(&graph, &|| false);
+        let tree = volumetric.outputs[&id].as_ref().unwrap();
+        if kind == NodeKind::SimPhysarumField {
+            assert_eq!(tree.item_count(), 8 * 8 * 4);
+        } else {
+            assert!(tree.item_count() > 0);
+            assert!(tree.branches.values().flatten().any(|value| match value {
+                Value::Point(p) => p[2] > 0.,
+                Value::Curve(c) => c.points.iter().any(|p| p[2] > 0.),
+                _ => false,
+            }));
+        }
     }
 }

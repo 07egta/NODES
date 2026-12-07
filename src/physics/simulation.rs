@@ -252,6 +252,45 @@ const DIRECTIONS: [[i32; 3]; 8] = [
     [-1, 0, 0], [-1, -1, 0], [0, -1, 0], [1, -1, 0],
 ];
 
+/// Preserve the historical 2D heading order and append the 18 out-of-plane
+/// Moore directions for volumetric simulations.
+fn directions(grid: Grid) -> Vec<[i32; 3]> {
+    let mut dirs = DIRECTIONS.to_vec();
+    if grid.dims[2] > 1 {
+        for z in [-1, 1] {
+            for y in -1..=1 {
+                for x in -1..=1 {
+                    dirs.push([x, y, z]);
+                }
+            }
+        }
+    }
+    dirs
+}
+
+fn direction_dot(a: [i32; 3], b: [i32; 3]) -> i32 {
+    a.into_iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// 3D heading candidates are within a 45-degree cone, using exact integer
+/// comparisons. In 2D keep the previous straight/left/right tie order.
+fn sensor_directions(dirs: &[[i32; 3]], heading: usize) -> Vec<usize> {
+    if dirs.len() == 8 {
+        return vec![heading, (heading + 7) % 8, (heading + 1) % 8];
+    }
+    let forward = dirs[heading];
+    dirs.iter()
+        .enumerate()
+        .filter_map(|(index, &candidate)| {
+            let dot = direction_dot(forward, candidate);
+            (dot > 0
+                && 2 * dot * dot
+                    >= direction_dot(forward, forward) * direction_dot(candidate, candidate))
+            .then_some(index)
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Physarum {
     pub agents: usize,
@@ -263,10 +302,11 @@ pub struct Physarum {
     pub boundary: Boundary,
 }
 
-/// Grid-agent design model, not a biological prediction. One cell per tick
-/// (diagonal steps are longer). Sensors read the previous field; deposits
-/// accumulate after all moves. Reflect rejects an outside move and turns back;
-/// FixedZero absorbs trail and agents stay at the edge.
+/// Grid-agent design model, not a biological prediction. One lattice offset
+/// per tick (diagonal steps are longer). 2D uses eight headings; 3D uses 26.
+/// Sensors read the previous field; deposits accumulate after all moves.
+/// Reflect rejects an outside move and turns back; FixedZero absorbs trail
+/// and agents stay at the edge. Diffusion has four or six axial neighbors.
 pub fn physarum(
     grid: Grid,
     initial_trail: &[f64],
@@ -274,20 +314,56 @@ pub fn physarum(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<f64>, String> {
     stop(cancel)?;
-    if grid.dims[2] != 1 || initial_trail.len() != grid.len()
+    let degree = if grid.dims[2] == 1 { 4 } else { 6 };
+    if initial_trail.len() != grid.len()
         || initial_trail.iter().any(|&x| !bounded(x, 0., 1e9))
         || !(1..=16_384).contains(&cfg.agents)
-        || !bounded(cfg.diffusion, 0., 0.25)
+        || !bounded(cfg.diffusion, 0., 1. / degree as f64)
         || !bounded(cfg.evaporation, 0., 1.)
         || !bounded(cfg.deposit, 0., 100.)
     {
         return Err("Physarum の初期条件が無効です。".into());
     }
-    budget(grid.len().saturating_mul(6).saturating_add(cfg.agents * 6), cfg.steps, 1)?;
-    let mut rng = Random(cfg.seed);
-    let mut agents: Vec<(usize, usize)> = (0..cfg.agents)
-        .map(|_| ((rng.next() % grid.len() as u64) as usize, (rng.next() % 8) as usize))
+    let directions = directions(grid);
+    let sensors: Vec<_> = (0..directions.len())
+        .map(|heading| sensor_directions(&directions, heading))
         .collect();
+    let opposite: Vec<_> = directions
+        .iter()
+        .map(|d| {
+            directions
+                .iter()
+                .position(|candidate| *candidate == d.map(|x| -x))
+                .expect("every Moore direction has an opposite")
+        })
+        .collect();
+    let max_sensors = sensors.iter().map(Vec::len).max().unwrap_or(0);
+    budget(
+        grid.len()
+            .saturating_mul(degree + 2)
+            .saturating_add(cfg.agents * (max_sensors + 3)),
+        cfg.steps,
+        1,
+    )?;
+    let mut rng = Random(cfg.seed);
+    let mut agents = Vec::with_capacity(cfg.agents);
+    for j in 0..cfg.agents {
+        if j % 128 == 0 {
+            stop(cancel)?;
+        }
+        agents.push((
+            (rng.next() % grid.len() as u64) as usize,
+            (rng.next() % directions.len() as u64) as usize,
+        ));
+    }
+    let neighbors = [
+        [-1, 0, 0],
+        [1, 0, 0],
+        [0, -1, 0],
+        [0, 1, 0],
+        [0, 0, -1],
+        [0, 0, 1],
+    ];
     let mut trail = initial_trail.to_vec();
     let mut next = vec![0.; grid.len()];
     for _ in 0..cfg.steps {
@@ -296,11 +372,11 @@ pub fn physarum(
                 stop(cancel)?;
             }
             let p = grid.coordinates(j);
-            let neighbors = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0]];
-            let sum: f64 = neighbors.into_iter()
-                .map(|d| grid.offset(p, d, cfg.boundary).map_or(0., |k| trail[k]))
+            let sum: f64 = neighbors[..degree]
+                .iter()
+                .map(|&d| grid.offset(p, d, cfg.boundary).map_or(0., |k| trail[k]))
                 .sum();
-            *dst = ((1. - 4. * cfg.diffusion) * trail[j] + cfg.diffusion * sum)
+            *dst = ((1. - degree as f64 * cfg.diffusion) * trail[j] + cfg.diffusion * sum)
                 * (1. - cfg.evaporation);
             if !bounded(*dst, 0., 1e12) {
                 return Err("Physarum の濃度が上限を超えました。".into());
@@ -311,14 +387,17 @@ pub fn physarum(
                 stop(cancel)?;
             }
             let p = grid.coordinates(*index);
-            let dirs = [*direction, (*direction + 7) % 8, (*direction + 1) % 8];
-            let scores = dirs.map(|d| {
-                grid.offset(p, DIRECTIONS[d], cfg.boundary).map_or(0., |k| trail[k])
-            });
-            let best = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            let mut choices = [0; 3];
+            let mut best = f64::NEG_INFINITY;
+            let mut choices = [0; 26];
             let mut count = 0;
-            for (d, score) in dirs.into_iter().zip(scores) {
+            for &d in &sensors[*direction] {
+                let score = grid
+                    .offset(p, directions[d], cfg.boundary)
+                    .map_or(0., |k| trail[k]);
+                if score > best {
+                    best = score;
+                    count = 0;
+                }
                 if score == best {
                     choices[count] = d;
                     count += 1;
@@ -330,10 +409,10 @@ pub fn physarum(
             } else {
                 cfg.boundary
             };
-            if let Some(k) = grid.offset(p, DIRECTIONS[*direction], movement) {
+            if let Some(k) = grid.offset(p, directions[*direction], movement) {
                 *index = k;
             } else {
-                *direction = (*direction + 4) % 8;
+                *direction = opposite[*direction];
             }
             next[*index] += cfg.deposit;
             if !bounded(next[*index], 0., 1e12) {
@@ -369,8 +448,8 @@ pub struct GrowthResult {
     pub births: Vec<Birth>,
 }
 
-/// Synchronous lattice division: each parent proposes at most one empty
-/// neighboring site. First proposal in x-fastest order wins; no overlap.
+/// Synchronous 2D/3D lattice division: each parent proposes at most one empty
+/// Moore-neighbor site. First proposal in x-fastest order wins; no overlap.
 /// Nutrient is an explicit static [0,1] field, not a biological reaction model.
 /// The birth forest can be used as a stylized hypha network, not a fungal model.
 pub fn cell_growth(
@@ -381,7 +460,7 @@ pub fn cell_growth(
     cancel: &dyn Fn() -> bool,
 ) -> Result<GrowthResult, String> {
     stop(cancel)?;
-    if grid.dims[2] != 1 || initial.len() != grid.len()
+    if initial.len() != grid.len()
         || nutrient.len() != grid.len() || initial.iter().any(|&x| x > 1)
         || nutrient.iter().any(|&x| !bounded(x, 0., 1.))
         || !bounded(cfg.probability, 0., 1.)
@@ -398,6 +477,7 @@ pub fn cell_growth(
     let mut next = current.clone();
     let mut rng = Random(cfg.seed);
     let mut births = Vec::with_capacity(cfg.max_population - count);
+    let directions = directions(grid);
     for step in 1..=cfg.steps {
         stop(cancel)?;
         if count == cfg.max_population {
@@ -412,7 +492,7 @@ pub fn cell_growth(
                 continue;
             }
             let p = grid.coordinates(j);
-            let d = DIRECTIONS[(rng.next() % 8) as usize];
+            let d = directions[(rng.next() % directions.len() as u64) as usize];
             if let Some(k) = grid.offset(p, d, cfg.boundary)
                 && next[k] == 0 && rng.unit() < cfg.probability * nutrient[k]
             {

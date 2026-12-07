@@ -8,6 +8,8 @@ use crate::physics::simulation::{self as sim, Boundary, Grid, particles as p};
 const SEED: crate::model::InputSpec = i("seed", "シード", 1., 0., 1_000_000.);
 const BOUNDARY: crate::model::InputSpec = i("boundary", "境界 (0周期/1反射/2固定0)", 0., 0., 2.);
 const SPACING: crate::model::InputSpec = n("spacing", "点間隔", 1., 0.01, 100., 0.1);
+// Appended optional input: old projects without this parameter evaluate in 2D.
+const DEPTH: crate::model::InputSpec = i("depth", "Z格子（1=2D）", 1., 1., 16.);
 
 macro_rules! spec {
     ($cat:literal, $label:literal, $description:literal, $keywords:literal, $out:ident, [$($input:expr),* $(,)?]) => {{
@@ -45,25 +47,25 @@ pub(super) fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::SimPhysarumPoints => spec!(
             "生成デザイン", "Physarum 粘菌模様（近似）",
-            "方向センサー、軌跡の拡散・蒸発・堆積を離散格子で計算。生物学的予測ではなく、閾値以上の点を出力。",
+            "2D/3D方向センサー、拡散・蒸発・堆積。拡散率上限は2Dで1/4、3Dで1/6。生物学的予測ではなく、閾値以上の点を出力。",
             "physarum slime mold trail agents 粘菌 生成 生物", Point,
             [i("side", "格子の一辺", 48., 4., 128.), SPACING,
              i("agents", "エージェント", 300., 1., 4096.), i("steps", "反復", 100., 0., 1000.),
              n("diffusion", "拡散率", 0.15, 0., 0.25, 0.01), n("evaporation", "蒸発率", 0.05, 0., 1., 0.01),
              n("deposit", "堆積量", 1., 0., 10., 0.1), n("threshold", "濃度閾値", 0.2, 0., 100., 0.01),
-             BOUNDARY, SEED]
+             BOUNDARY, SEED, DEPTH]
         ),
         K::SimPhysarumField => {
             static SPEC: NodeSpec = NodeSpec {
                 label: "Physarum 軌跡濃度（近似）", category: "生成デザイン",
-                description: "粘菌風軌跡の最終濃度をx→y順の数値列で出力。点ノードと同じ設定。点間隔・閾値は濃度列に影響しません。",
+                description: "2D/3D粘菌風軌跡の最終濃度をx→y→z順の数値列で出力。拡散率上限は2Dで1/4、3Dで1/6。点間隔・閾値は濃度列に影響しません。",
                 keywords: "physarum trail concentration 粘菌 濃度",
                 inputs: &[
                     i("side", "格子の一辺", 48., 4., 128.), SPACING,
                     i("agents", "エージェント", 300., 1., 4096.), i("steps", "反復", 100., 0., 1000.),
                     n("diffusion", "拡散率", 0.15, 0., 0.25, 0.01), n("evaporation", "蒸発率", 0.05, 0., 1., 0.01),
                     n("deposit", "堆積量", 1., 0., 10., 0.1), n("threshold", "濃度閾値（未使用）", 0.2, 0., 100., 0.01),
-                    BOUNDARY, SEED,
+                    BOUNDARY, SEED, DEPTH,
                 ],
                 output: D::Number,
             };
@@ -71,22 +73,22 @@ pub(super) fn spec(kind: K) -> Option<&'static NodeSpec> {
         }
         K::SimMyceliumNetwork => spec!(
             "生成デザイン", "菌糸風分岐ネットワーク",
-            "格子成長の親子履歴を線分にします。中央1セルから成長する造形近似。菌糸の生理モデルではありません。周期境界は非対応。",
+            "2D/3D格子成長の親子履歴を線分にします。中央1セルから成長する造形近似。菌糸の生理モデルではありません。周期境界は非対応。",
             "mycelium branching growth hyphae 菌糸 分岐 成長", Curve,
             [i("side", "格子の一辺", 48., 3., 128.), SPACING,
              i("steps", "反復", 80., 0., 1000.), n("probability", "分裂確率", 0.7, 0., 1., 0.01),
              i("population", "細胞数上限", 1000., 1., 16_384.),
              n("gradient", "栄養勾配", 0.5, 0., 1., 0.01),
-             i("boundary", "境界 (1反射/2固定0)", 2., 1., 2.), SEED]
+             i("boundary", "境界 (1反射/2固定0)", 2., 1., 2.), SEED, DEPTH]
         ),
         K::SimCellDivision => spec!(
             "生成デザイン", "細胞分裂・栄養勾配",
-            "中央の1セルから同期分裂し、X方向の固定栄養勾配と空きセル競合を適用。生物学的予測ではありません。",
+            "2D/3D中央の1セルから同期分裂し、X方向の固定栄養勾配と空きセル競合を適用。生物学的予測ではありません。",
             "cell division growth nutrient lattice 細胞分裂 栄養 成長", Point,
             [i("side", "格子の一辺", 48., 3., 128.), SPACING,
              i("steps", "反復", 80., 0., 1000.), n("probability", "分裂確率", 0.7, 0., 1., 0.01),
              i("population", "細胞数上限", 1000., 1., 16_384.),
-             n("gradient", "栄養勾配", 0.5, 0., 1., 0.01), BOUNDARY, SEED]
+             n("gradient", "栄養勾配", 0.5, 0., 1., 0.01), BOUNDARY, SEED, DEPTH]
         ),
         K::SimBallistic => spec!(
             "物理", "粒子軌跡（一定加速度）",
@@ -176,9 +178,12 @@ pub(super) fn estimate(kind: K, a: &[&Value]) -> Result<(usize, usize), String> 
     let count = match kind {
         K::SimGrayScottField => int(a, 0)?.pow(2) * int(a, 1)?,
         K::SimLife3d => int(a, 0)?.pow(3),
-        K::SimPhysarumPoints | K::SimPhysarumField | K::SimCellDivision => int(a, 0)?.pow(2),
+        K::SimPhysarumPoints | K::SimPhysarumField => int(a, 0)?.pow(2) * int(a, 10)?,
+        K::SimCellDivision => int(a, 4)?.min(int(a, 0)?.pow(2) * int(a, 8)?),
         K::SimMyceliumNetwork => {
-            let count = int(a, 4)?.min(int(a, 0)?.pow(2)).saturating_sub(1);
+            let count = int(a, 4)?
+                .min(int(a, 0)?.pow(2) * int(a, 8)?)
+                .saturating_sub(1);
             return Ok((2 * count, count));
         }
         K::SimBallistic => int(a, 4)? + 1,
@@ -243,7 +248,7 @@ pub(super) fn run(kind: K, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Ve
             points(grid, cells.into_iter().map(|v| v != 0), f(1)?, cancel)
         }
         K::SimPhysarumPoints | K::SimPhysarumField => {
-            let grid = Grid::new([u(0)?, u(0)?, 1])?;
+            let grid = Grid::new([u(0)?, u(0)?, u(10)?])?;
             let trail = sim::physarum(grid, &vec![0.; grid.len()], sim::Physarum {
                 agents: u(2)?, steps: u(3)?, seed: u(9)? as u64,
                 diffusion: f(4)?, evaporation: f(5)?, deposit: f(6)?, boundary: boundary(a, 8)?,
@@ -256,11 +261,18 @@ pub(super) fn run(kind: K, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Ve
         }
         K::SimCellDivision | K::SimMyceliumNetwork => {
             let side = u(0)?;
-            let grid = Grid::new([side, side, 1])?;
+            let depth = u(8)?;
+            let grid = Grid::new([side, side, depth])?;
             let mut initial = vec![0; grid.len()];
-            initial[(side / 2) * side + side / 2] = 1;
+            initial[(depth / 2 * side + side / 2) * side + side / 2] = 1;
             let gradient = f(5)?;
-            let nutrient: Vec<_> = (0..grid.len()).map(|j| 1. - gradient + gradient * (j % side) as f64 / (side - 1) as f64).collect();
+            let mut nutrient = Vec::with_capacity(grid.len());
+            for j in 0..grid.len() {
+                if j % 128 == 0 {
+                    cancelled(cancel)?;
+                }
+                nutrient.push(1. - gradient + gradient * (j % side) as f64 / (side - 1) as f64);
+            }
             let growth = sim::cell_growth(grid, &initial, &nutrient, sim::Growth {
                 steps: u(2)?, seed: u(7)? as u64, probability: f(3)?,
                 max_population: u(4)?.min(grid.len()), boundary: boundary(a, 6)?,
