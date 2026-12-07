@@ -346,6 +346,8 @@ pub struct NodesApp {
     step_export: Option<(NodeId, u64)>,
     /// Selected geometry waiting for the 3DM write, after the status toast paints.
     pending_3dm_export: Option<(PathBuf, nodes::export_3dm::SceneSelection)>,
+    partial_3dm_notice: Option<(PathBuf, String)>,
+    partial_3dm_notice_open: bool,
     stl_export: StlExportUi,
     toast: Option<(String, bool, Instant)>,
     confirm_action: Option<PendingAction>,
@@ -524,6 +526,8 @@ impl NodesApp {
             cage_edit: Default::default(),
             step_export: None,
             pending_3dm_export: None,
+            partial_3dm_notice: None,
+            partial_3dm_notice_open: false,
             stl_export: StlExportUi::new(),
             toast: None,
             confirm_action: None,
@@ -1074,7 +1078,30 @@ impl NodesApp {
                     message.push(' ');
                     message.push_str(warning);
                 }
-                self.notify(message, false);
+                let partial = summary.meshes_skipped > 0
+                    || summary.breps_skipped > 0
+                    || !summary.warnings.is_empty();
+                if partial {
+                    self.partial_3dm_notice = Some((path, message));
+                    self.partial_3dm_notice_open = true;
+                    if self
+                        .toast
+                        .as_ref()
+                        .is_some_and(|(text, _, _)| text == "3DM を書き出しています…")
+                    {
+                        self.toast = None;
+                    }
+                } else {
+                    if self
+                        .partial_3dm_notice
+                        .as_ref()
+                        .is_some_and(|(reported, _)| reported == &path)
+                    {
+                        self.partial_3dm_notice = None;
+                        self.partial_3dm_notice_open = false;
+                    }
+                    self.notify(message, false);
+                }
             }
             Err(error) => self.notify(error, true),
         }
@@ -2575,6 +2602,33 @@ impl NodesApp {
                 }
             });
     }
+    fn show_partial_3dm_notice(&mut self, ctx: &egui::Context) {
+        let Some((path, details)) = &self.partial_3dm_notice else {
+            return;
+        };
+        if !self.partial_3dm_notice_open {
+            return;
+        }
+        let mut open = true;
+        let mut acknowledged = false;
+        egui::Window::new("3DM は一部のみ書き出しました")
+            .id(egui::Id::new("partial-3dm-export"))
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(480.)
+            .show(ctx, |ui| {
+                ui.label(path.to_string_lossy().into_owned());
+                egui::ScrollArea::vertical()
+                    .max_height(240.)
+                    .show(ui, |ui| ui.label(details));
+                ui.label("省略された形状は、書き出したファイルには含まれません。");
+                acknowledged = ui.button("確認しました").clicked();
+            });
+        self.partial_3dm_notice_open = open && !acknowledged;
+        if acknowledged {
+            self.partial_3dm_notice = None;
+        }
+    }
     fn statusbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::bottom("status")
             .exact_height(30.)
@@ -2627,6 +2681,14 @@ impl NodesApp {
                             .clicked()
                         {
                             self.diagnostics_window.open = true;
+                        }
+                        if self.partial_3dm_notice.is_some()
+                            && ui
+                                .small_button("3DM 一部省略")
+                                .on_hover_text("書き出したファイルと省略された形状を確認")
+                                .clicked()
+                        {
+                            self.partial_3dm_notice_open = true;
                         }
                         if ui.available_width() > 260. {
                             ui.label(theme::small("mm / °"));
@@ -4420,6 +4482,7 @@ impl eframe::App for NodesApp {
             self.shelf_panel(ctx);
         }
         self.statusbar(ctx);
+        self.show_partial_3dm_notice(ctx);
         let (library, workspace) = visible_panels(
             self.focus_mode,
             self.show_library,
@@ -5123,6 +5186,111 @@ mod export_3dm_ui_tests {
         assert_eq!(export_3dm_file_name("作品"), "作品.3dm");
         assert!(export_3dm_file_name("a/b:c").ends_with(".3dm"));
         assert_eq!(export_3dm_file_name(""), "NODES.3dm");
+    }
+
+    #[test]
+    fn partial_3dm_export_details_outlive_the_toast_without_changing_the_file() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-export-notice-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let partial = root.0.join("partial.3dm");
+        let complete = root.0.join("complete.3dm");
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, None, Some(root.0.join("unused.png")));
+        let mesh = nodes::model::Value::Mesh(std::sync::Arc::new(nodes::model::Mesh {
+            vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            triangles: vec![[0, 1, 2]],
+        }));
+        let source = nodes::export_3dm::SceneSelection::from_trees(&[
+            Tree::single(mesh.clone()),
+            Tree::single(nodes::model::Value::Point([0., 0., 1.])),
+        ])
+        .unwrap();
+        app.notify("3DM を書き出しています…", false);
+        app.pending_3dm_export = Some((partial.clone(), source));
+        app.finish_pending_3dm_export();
+
+        let (path, info) = app.partial_3dm_notice.as_ref().unwrap();
+        assert_eq!(path, &partial);
+        assert!(info.contains("未対応の形状 1 件"), "{info}");
+        assert!(app.partial_3dm_notice_open);
+        assert!(app.toast.is_none());
+        app.notify("別の操作", false);
+        assert!(app.partial_3dm_notice_open);
+        assert!(app.partial_3dm_notice.is_some());
+
+        // Closing details without acknowledgment leaves a usable status badge.
+        app.partial_3dm_notice_open = false;
+        let status = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200., 600.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.statusbar(ctx),
+            )
+        };
+        fn badge(shape: &egui::Shape) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == "3DM 一部省略" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(badge),
+                _ => None,
+            }
+        }
+        let target = status(&mut app, vec![])
+            .shapes
+            .iter()
+            .find_map(|shape| badge(&shape.shape))
+            .expect("a partial export remains visible in the status bar");
+        status(&mut app, vec![egui::Event::PointerMoved(target)]);
+        for pressed in [true, false] {
+            status(
+                &mut app,
+                vec![egui::Event::PointerButton {
+                    pos: target,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        assert!(app.partial_3dm_notice_open);
+
+        let next =
+            nodes::export_3dm::SceneSelection::from_trees(&[Tree::single(mesh.clone())]).unwrap();
+        app.pending_3dm_export = Some((complete.clone(), next));
+        app.finish_pending_3dm_export();
+        assert!(app.partial_3dm_notice.is_some());
+        assert_eq!(
+            std::fs::read(&partial).unwrap(),
+            std::fs::read(&complete).unwrap()
+        );
+
+        let replacement =
+            nodes::export_3dm::SceneSelection::from_trees(&[Tree::single(mesh)]).unwrap();
+        app.pending_3dm_export = Some((partial, replacement));
+        app.finish_pending_3dm_export();
+        assert!(!app.partial_3dm_notice_open);
+        assert!(app.partial_3dm_notice.is_none());
     }
 }
 
