@@ -118,7 +118,7 @@ fn encode_item(value: &Value) -> Result<ItemRef<'_>, String> {
             if t.len() > crate::text_nodes::MAX_TEXT_BYTES {
                 return Err(crate::text_nodes::too_long_message());
             }
-            Ok(ItemRef::Text { text: &**t })
+            Ok(ItemRef::Text { text: t })
         }
         other => Err(format!(
             "「{}」は値として固定できません。固定できるのは数値・点・メッシュ・文字列です。",
