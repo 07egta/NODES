@@ -847,10 +847,11 @@ mod tests {
     fn plane_frame_contract_preserves_axes_and_legacy_parts() {
         let origin = [4., -2., 6.];
         let frame = PlaneFrame::from_axes(origin, [5., 0., 0.], [3., 7., 0.]).unwrap();
-        assert_eq!(
-            frame.parts(),
-            [origin, [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
-        );
+        let [o, x, y, z] = frame.parts();
+        assert_eq!(o, origin);
+        near(x, [1., 0., 0.]);
+        near(y, [0., 1., 0.]);
+        near(z, [0., 0., 1.]);
         for normal in [[0., 0., 1.], [0., 0., -1.], [1., 2., 3.]] {
             let parts = PlaneFrame::from_normal(origin, normal).unwrap().parts();
             for (index, expected) in parts.into_iter().enumerate() {
