@@ -589,10 +589,14 @@ fn curve_boundary_adapters_register_append_only_ids_and_access_modes() {
         (K::CurveSplitAtCurve, "curve_split_at_curve"),
         (K::CurveTweenThrough, "curve_tween_through"),
         (K::BoundarySurfaces, "boundary_surfaces"),
+        (K::CurveExtremeInDirection, "curve_extreme_in_direction"),
+        (K::CurveSideInPlane, "curve_side_in_plane"),
+        (K::CurveFilletAtParameter, "curve_fillet_at_parameter"),
     ] {
         assert!(K::all().contains(&kind));
         assert_eq!(serde_json::to_string(&kind).unwrap(), format!("\"{id}\""));
         assert!(!kind.spec().inputs.is_empty());
+        assert_eq!(serde_json::from_str::<K>(&format!("\"{id}\"")).unwrap(), kind);
     }
     assert_eq!(for_input(K::CurveTweenThrough, 0), Some(InputAccess::List));
     assert_eq!(for_input(K::CurveTweenThrough, 1), Some(InputAccess::List));
