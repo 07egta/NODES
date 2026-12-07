@@ -708,33 +708,45 @@ pub fn sampled_thickness(
     for k in 0..samples {
         cancelled(stop)?;
         let i = k * n / samples;
-        let t = tri(m, i);
-        let origin = mul(add(add(t[0], t[1]), t[2]), 1. / 3.);
-        let normal = cross(sub(t[1], t[0]), sub(t[2], t[0]));
-        let dir = mul(normal, -1. / length(normal));
-        let mut nearest = f64::INFINITY;
-        let mut exit = false;
-        for j in 0..n {
-            if j % 512 == 0 {
-                cancelled(stop)?;
-            }
-            if j == i {
-                continue;
-            }
-            let u = tri(m, j);
-            if let Some(d) = ray_triangle(origin, dir, u)
-                && d < nearest
-            {
-                nearest = d;
-                exit = dot(cross(sub(u[1], u[0]), sub(u[2], u[0])), dir) > 0.;
-            }
-        }
-        if !nearest.is_finite() || !exit {
-            return Err("肉厚の出口を確定できません。法線や形状を確認してください。".into());
-        }
+        let (nearest, _) = inward_face_sample(m, i, stop)?;
         minimum = minimum.min(nearest);
     }
     Ok((minimum, samples))
+}
+
+/// Shared centroid-ray implementation. Caller must validate the closed mesh
+/// and enforce an aggregate ray/triangle work limit before invoking it.
+pub(crate) fn inward_face_sample(
+    m: &Mesh,
+    i: usize,
+    stop: &dyn Fn() -> bool,
+) -> Result<(f64, P), String> {
+    let n = m.triangles.len();
+    let t = tri(m, i);
+    let origin = mul(add(add(t[0], t[1]), t[2]), 1. / 3.);
+    let normal = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+    let dir = mul(normal, -1. / length(normal));
+    let mut nearest = f64::INFINITY;
+    let mut exit = false;
+    for j in 0..n {
+        if j % 512 == 0 {
+            cancelled(stop)?;
+        }
+        if j == i {
+            continue;
+        }
+        let u = tri(m, j);
+        if let Some(d) = ray_triangle(origin, dir, u)
+            && d < nearest
+        {
+            nearest = d;
+            exit = dot(cross(sub(u[1], u[0]), sub(u[2], u[0])), dir) > 0.;
+        }
+    }
+    if !nearest.is_finite() || !exit {
+        return Err("肉厚の出口を確定できません。法線や形状を確認してください。".into());
+    }
+    Ok((nearest, origin))
 }
 
 #[cfg(test)]
