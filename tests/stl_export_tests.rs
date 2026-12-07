@@ -13,14 +13,27 @@ use std::time::UNIX_EPOCH;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
 
+// Atomically claim an empty directory. A killed earlier test process may have
+// left files under a reused PID; never adopt or delete that directory.
+fn claim_directory(root: &Path, prefix: &str, serial: &AtomicU64) -> std::io::Result<PathBuf> {
+    loop {
+        let number = serial.fetch_add(1, Ordering::Relaxed);
+        let path = root.join(format!("{prefix}-{}-{number}", std::process::id()));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Self {
-        let number = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("morphlet-stl-test-{}-{number}", std::process::id()));
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
+        Self(
+            claim_directory(&std::env::temp_dir(), "morphlet-stl-test", &NEXT_DIR)
+                .expect("claim an empty test directory"),
+        )
     }
     fn file(&self, name: &str) -> PathBuf {
         self.0.join(name)
@@ -30,6 +43,43 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn temporary_directory_claim_skips_stale_data_and_is_safe_under_contention() {
+    let parent = TempDir::new();
+    let stale = parent.0.join(format!("collision-{}-0", std::process::id()));
+    fs::create_dir(&stale).unwrap();
+    fs::write(stale.join("sentinel"), b"keep").unwrap();
+
+    // Separate counters emulate independent allocators trying the same names.
+    let gate = std::sync::Barrier::new(8);
+    let claimed = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                let root = &parent.0;
+                let gate = &gate;
+                scope.spawn(move || {
+                    let serial = AtomicU64::new(0);
+                    gate.wait();
+                    TempDir(claim_directory(root, "collision", &serial).unwrap())
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let paths: std::collections::BTreeSet<_> = claimed.iter().map(|dir| dir.0.clone()).collect();
+    assert_eq!(paths.len(), 8);
+    assert!(!paths.contains(&stale));
+    for dir in &claimed {
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+    drop(claimed);
+    assert_eq!(fs::read(stale.join("sentinel")).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(&parent.0).unwrap().count(), 1);
 }
 
 /// Unit cube with outward-facing counter-clockwise triangles (closed, volume 1).
@@ -369,21 +419,16 @@ fn ply_rejects_non_finite_coordinates() {
 mod ply_indexed_precision {
     use nodes::model::Mesh;
     use nodes::stl_export::{OutputFormat, encode_ply, numbered_path, write_bodies_colored};
-    use std::{
-        fs,
-        path::PathBuf,
-        sync::atomic::{AtomicU64, Ordering},
-    };
+    use std::{fs, path::PathBuf, sync::atomic::AtomicU64};
 
     static SERIAL: AtomicU64 = AtomicU64::new(0);
     struct Temporary(PathBuf);
     impl Temporary {
         fn new() -> Self {
-            let n = SERIAL.fetch_add(1, Ordering::Relaxed);
-            let path =
-                std::env::temp_dir().join(format!("nodes-indexed-ply-{}-{n}", std::process::id()));
-            fs::create_dir(&path).unwrap();
-            Self(path)
+            Self(
+                super::claim_directory(&std::env::temp_dir(), "nodes-indexed-ply", &SERIAL)
+                    .expect("claim an empty PLY test directory"),
+            )
         }
     }
     impl Drop for Temporary {
