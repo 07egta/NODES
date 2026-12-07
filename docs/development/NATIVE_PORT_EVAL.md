@@ -1,0 +1,91 @@
+# Native endpoint evaluator — #1043
+
+## Integration boundary
+
+This independent change introduces `nodes::engine::port_eval` using the existing
+`multi_port::{PortRef, PortId}` and `model::{DataType, Tree}` types. It does not
+change the authoritative graph or wire format, the legacy Evaluator, the tagged
+PortEvaluator, the editor, persistence, individual geometry kernels, or
+dependencies. The one-line engine module export is the sole edit to an existing
+Rust source file. The existing transient bridge (#312/#867) remains intact.
+
+The owner of #1042 supplies the read-only Plan, including stable node/port IDs,
+declared types, ordered bindings, disabled state and evaluation-local revision.
+The plan is an ephemeral projection, not a second serialized graph. A revision
+must change whenever a node's evaluation-affecting local state changes; it must
+not be reused for different state in a cache namespace. Switch documents or
+kernel implementations by clearing the evaluator. Changes to bindings (including
+their order), expected types, disabled state and upstream endpoint revisions
+are also checked explicitly. The canonical model owns fan-in validation and
+rejection of node cycles. Hidden dependencies (e.g. remote send/receive) must
+be supplied by the future graph adapter, and clusters, safe/untrusted execution
+and native thread-affine kernels must keep their existing policy boundaries.
+
+## Evaluation semantics
+
+- Explicit requested ports select the reachable subgraph. An empty request
+  executes nothing. Demand traversal is iterative, uses typed endpoints, and
+  groups the reachable node DAG into deterministic levels.
+- Each node is called at most once in one successful evaluation, with the
+  union of its uncached executable requested ports; the kernel returns
+  independent typed trees or port errors. A request can contain ordered
+  fan-in bindings sharing an input name. A failed upstream endpoint suppresses
+  only the ports that depend on it. Disabled nodes emit empty trees without
+  visiting their dependencies.
+- Cache keys and revisions are per endpoint. Unchanged results preserve
+  their prior revisions, using the existing exact signed-zero-sensitive
+  comparison and conservative immutable geometry pointer comparison.
+  A node invalidation drops its entries; downstream entries are checked
+  against the newly produced revisions on demand. Demand changes alone do
+  not evict non-demanded entries when they fit.
+- Cancellation is cooperative, latched across threads and checked before
+  transactional publication. A cancelled run returns no partial outputs
+  and commits no cache entries. Graph/contract/budget failures likewise do
+  not publish. A blocking kernel cannot be forcibly interrupted.
+- Worker dispatch is bounded, deterministic on publication, and explicitly
+  opt-in per node; unknown/thread-affine kernels stay on the caller thread.
+  The cache and aggregate published output have conservative logical weight
+  limits; these are not exact heap/RSS limits. Batch intermediates and
+  kernel-internal allocations remain subject to their kernel limits.
+  This is not a replacement for the separate LRU/scheduling work.
+
+## Existing bridge test adapter
+
+The test-only adapter reads an actual tagged PortProject (no new graph format).
+It uses existing node_inputs/evaluate_node APIs for Number, Point, Reroute and
+legacy Dispatch primary. It evaluates the Point kernel once for multiple XYZ
+projections and partitions named Dispatch A/B in one pass after existing input
+validation/transforms and branch matching. The legacy primary selector can
+have distinct branch matching or an error, and is intentionally evaluated as
+a separate compatibility view inside the same node invocation. This test
+adapter is not the production kernel registry, and is not a claim that all
+components, clusters, remote dependencies or the desktop now use native ports.
+
+## Verification
+
+```sh
+cargo fmt --all -- --check
+cargo check --all-targets --locked
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --all-targets --locked
+cargo test --locked --lib engine::port_eval::tests::ten_thousand_nodes_cold_warm_and_incremental_measurement -- --nocapture --test-threads=1
+```
+
+The tests cover actual XYZ/Dispatch A/B downstream routing with sparse paths
+and primary-side errors, ordered fan-in, cache reuse across demand changes,
+exact signed zero, error isolation and recovery, disable/re-enable, invalidation,
+one-shot cancellation with transactional cache rollback, invalid endpoints,
+type rejection and cycles. The 10,000-node test has 5,000 two-output producers
+and 5,000 consumers (15,000 demanded endpoints). It checks every consumer's
+value for one and four worker configurations, cold/warm/single-edit kernel
+counts (10,000/0/2 respectively), and emits wall-clock timings to CI stderr.
+These are assertions and a measurement harness, not measured results until
+executed. No speedup claim or full #1043 closure is made before exact-SHA
+CI and the canonical #1042 integration are verified.
+
+## Coordination
+
+Base at authoring: b6adb9e7688104acc1971ac87c617ca8b9fc0699.
+Merged #312, #867 and #855 were audited; #838 (demand_eval), #934 (legacy
+engine dependency indexing) and #937 (legacy cache policy) are independent.
+The new module deliberately does not modify their evaluator implementations.

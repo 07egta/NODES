@@ -314,7 +314,7 @@ fn execute_job(
             Work::Ready(_) => check_output(
                 values
                     .remove(&pending.endpoint.port)
-                    .unwrap_or_else(|| Err("kernel omitted requested port".into())),
+                    .ok_or("kernel omitted requested port")?,
                 pending.key.kind,
                 stop,
             ),
@@ -492,7 +492,9 @@ impl RunState {
         completed: JobResult,
         old: &BTreeMap<PortRef, Entry>,
     ) -> Result<(), String> {
-        self.computed_nodes += usize::from(completed.called);
+        if completed.called {
+            self.computed_nodes += 1;
+        }
         for result in completed.outputs {
             let revision = if let Some(entry) = old
                 .get(&result.endpoint)
@@ -633,6 +635,9 @@ impl NativePortEvaluator {
             .iter()
             .map(|(&endpoint, entry)| (endpoint, entry.value.clone()))
             .collect();
+        if stop() {
+            return Err("evaluation cancelled".into());
+        }
         let mut next_cache = state.current;
         let mut weight = state.weight;
         for (endpoint, entry) in std::mem::take(&mut self.cache) {

@@ -628,12 +628,18 @@ fn ten_thousand_nodes_cold_warm_and_incremental_measurement() {
             let expected = index as f64 * 3. + if index == 17 { 9. } else { 0. };
             assert_eq!(scalar(&dirty, root), expected);
         }
-        eprintln!(
-            "native_ports nodes=10000 ports=15000 workers={workers} cold_ms={:.3} warm_ms={:.3} dirty_ms={:.3}",
+        // Direct stderr keeps timings visible in the existing CI's ordinary
+        // cargo test run, even when libtest captures print macros.
+        use std::io::Write as _;
+        writeln!(
+            std::io::stderr(),
+            "native_ports nodes=10000 ports=15000 workers={workers} \
+cold_ms={:.3} warm_ms={:.3} dirty_ms={:.3}",
             cold.elapsed.as_secs_f64() * 1000.,
             warm.elapsed.as_secs_f64() * 1000.,
             dirty.elapsed.as_secs_f64() * 1000.
-        );
+        )
+        .unwrap();
         // A new evaluator starts a distinct cache namespace in the next case.
         plan.get_mut(&17).unwrap().revision += 1;
     }

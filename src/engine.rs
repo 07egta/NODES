@@ -1,5 +1,7 @@
 //! Deterministic, bounded graph evaluation and procedural mesh construction.
 //! Cache keys deliberately exclude presentation-only state (name, position, preview).
+pub mod port_eval;
+
 use crate::data_tree as dt;
 use crate::model::*;
 use std::borrow::Cow;
