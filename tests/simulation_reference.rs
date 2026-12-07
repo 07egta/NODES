@@ -486,3 +486,126 @@ fn depth_parameters_preserve_2d_defaults_and_produce_3d_geometry() {
         }
     }
 }
+
+/// Independent all-pairs density reference; no spatial buckets.
+fn direct_sph_density(particles: &[p::Particle], cfg: p::Sph) -> Vec<f64> {
+    let normalization = 4. / (std::f64::consts::PI * cfg.smoothing.powi(2));
+    particles
+        .iter()
+        .map(|a| {
+            particles
+                .iter()
+                .map(|b| {
+                    let mut dx = a.position[0] - b.position[0];
+                    let mut dy = a.position[1] - b.position[1];
+                    if cfg.boundary == p::BoxMode::Periodic {
+                        dx -= cfg.side * (dx / cfg.side).round();
+                        dy -= cfg.side * (dy / cfg.side).round();
+                    }
+                    let q = dx.hypot(dy) / cfg.smoothing;
+                    cfg.particle_mass * normalization * (1. - q * q).max(0.).powi(3)
+                })
+                .sum()
+        })
+        .collect()
+}
+
+#[test]
+fn sph_sparse_buckets_match_direct_density_across_boundaries() {
+    for side in [4., 8., 32.] {
+        let mut initial: Vec<_> = [
+            [0.05, 1.5, 0.],
+            [side - 0.05, 1.5, 0.],
+            [0.1, side - 0.1, 0.],
+            [side - 0.1, 0.1, 0.],
+            [side / 2., side / 2., 0.],
+            [side / 2. + 0.7, side / 2., 0.],
+            [side / 2. + 0.7, side / 2., 0.],
+        ]
+        .into_iter()
+        .map(|position| p::Particle {
+            position,
+            velocity: [0.; 3],
+        })
+        .collect();
+        for i in 0..20 {
+            initial.push(p::Particle {
+                position: [
+                    side * (f64::from(i % 5) + 0.25) / 5.,
+                    side * (f64::from(i / 5) + 0.75) / 4.,
+                    0.,
+                ],
+                velocity: [0.; 3],
+            });
+        }
+        for boundary in [p::BoxMode::Periodic, p::BoxMode::Reflect] {
+            let cfg = p::Sph {
+                side,
+                smoothing: 1.5,
+                rest_density: 0.5,
+                boundary,
+                steps: 0,
+                ..fluid_config()
+            };
+            let before = p::sph(&initial, cfg, &|| false).unwrap();
+            let expected = direct_sph_density(&before.particles, cfg);
+            for (&actual, expected) in before.density.iter().zip(expected) {
+                close(actual, expected, 1e-11);
+            }
+            let after = p::sph(
+                &initial,
+                p::Sph {
+                    steps: 5,
+                    ..cfg
+                },
+                &|| false,
+            )
+            .unwrap();
+            let expected = direct_sph_density(&after.particles, cfg);
+            for (&actual, expected) in after.density.iter().zip(expected) {
+                close(actual, expected, 1e-11);
+            }
+            // No gravity. No wall is reached at this tiny step size.
+            for axis in 0..2 {
+                close(
+                    after.particles.iter().map(|p| p.velocity[axis]).sum(),
+                    0.,
+                    1e-11,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "manual CPU SPH timing; use --release -- --ignored --nocapture"]
+fn benchmark_sph_neighbor_scales() {
+    for n in [4, 8, 16, 32] {
+        let initial: Vec<_> = (0..n * n)
+            .map(|i| p::Particle {
+                position: [2. + f64::from(i % n), 2. + f64::from(i / n), 0.],
+                velocity: [0.; 3],
+            })
+            .collect();
+        let cfg = p::Sph {
+            side: f64::from(n) + 4.,
+            smoothing: 1.5,
+            rest_density: 0.5,
+            steps: 4,
+            ..fluid_config()
+        };
+        let mut times = Vec::new();
+        for _ in 0..5 {
+            let start = Instant::now();
+            std::hint::black_box(p::sph(&initial, cfg, &|| false).unwrap());
+            times.push(start.elapsed());
+        }
+        times.sort_unstable();
+        println!(
+            "SPH particles={} steps={} median={:?}",
+            initial.len(),
+            cfg.steps,
+            times[2]
+        );
+    }
+}

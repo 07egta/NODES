@@ -322,17 +322,120 @@ fn separation(a: Vec3, b: Vec3, cfg: Sph) -> Vec3 {
     }
 }
 
-fn density(particles: &[Particle], cfg: Sph, cancel: &dyn Fn() -> bool) -> Result<Vec<f64>, String> {
+
+/// Sparse deterministic broad phase for the finite-support 2D kernel.
+/// Buckets are roughly twice the kernel radius to leave ample rounding
+/// margin. No dense allocation proportional to the domain size.
+struct SphNeighbors {
+    bins: i32,
+    width: f64,
+    periodic: bool,
+    count: usize,
+    buckets: BTreeMap<[i32; 2], Vec<usize>>,
+}
+
+impl SphNeighbors {
+    fn new(
+        particles: &[Particle],
+        cfg: Sph,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Self, String> {
+        let bins = (cfg.side / (2. * cfg.smoothing)).floor().max(1.) as i32;
+        let mut result = Self {
+            bins,
+            width: cfg.side / f64::from(bins),
+            periodic: cfg.boundary == BoxMode::Periodic,
+            count: particles.len(),
+            buckets: BTreeMap::new(),
+        };
+        for (i, p) in particles.iter().enumerate() {
+            if i % 128 == 0 {
+                stop(cancel)?;
+            }
+            let key = result.key(p.position);
+            result.buckets.entry(key).or_default().push(i);
+        }
+        stop(cancel)?;
+        Ok(result)
+    }
+
+    fn key(&self, position: Vec3) -> [i32; 2] {
+        std::array::from_fn(|k| {
+            let i = (position[k] / self.width).floor() as i32;
+            if self.periodic {
+                i.rem_euclid(self.bins)
+            } else {
+                i.clamp(0, self.bins - 1)
+            }
+        })
+    }
+
+    /// Each possible pair is visited once in ascending (i,j) order, as
+    /// in the original all-pairs reference. Periodic duplicate buckets
+    /// (one or two bins per axis) are eliminated. Dense neighborhoods
+    /// use the original full scan instead of sorting a long candidate list.
+    fn candidates(
+        &self,
+        i: usize,
+        position: Vec3,
+        out: &mut Vec<usize>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        out.clear();
+        let center = self.key(position);
+        let mut keys = [[0; 2]; 9];
+        let mut len = 0;
+        for y in -1..=1 {
+            for x in -1..=1 {
+                let mut key = [center[0] + x, center[1] + y];
+                if self.periodic {
+                    key = key.map(|v| v.rem_euclid(self.bins));
+                } else if key.iter().any(|&v| v < 0 || v >= self.bins) {
+                    continue;
+                }
+                keys[len] = key;
+                len += 1;
+            }
+        }
+        keys[..len].sort_unstable();
+        for (k, key) in keys[..len].iter().enumerate() {
+            stop(cancel)?;
+            if k > 0 && keys[k - 1] == *key {
+                continue;
+            }
+            if let Some(indices) = self.buckets.get(key) {
+                out.extend(indices.iter().copied().filter(|&j| j > i));
+            }
+        }
+        // Dense inputs still have the original O(N²) cost and budget.
+        if out.len() > (self.count - i - 1) / 2 {
+            out.clear();
+            out.extend(i + 1..self.count);
+        } else {
+            out.sort_unstable();
+        }
+        Ok(())
+    }
+}
+
+fn density(
+    particles: &[Particle],
+    neighbors: &SphNeighbors,
+    cfg: Sph,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<f64>, String> {
     let h = cfg.smoothing;
     let w0 = 4. / (PI * h * h);
     let mut rho = vec![cfg.particle_mass * w0; particles.len()];
+    let mut candidates = Vec::with_capacity(particles.len());
     for (i, a) in particles.iter().enumerate() {
         stop(cancel)?;
-        for (j, b) in particles.iter().enumerate().skip(i + 1) {
+        neighbors.candidates(i, a.position, &mut candidates, cancel)?;
+        for &j in &candidates {
             if j % 128 == 0 {
                 stop(cancel)?;
             }
-            let q = length(separation(a.position, b.position, cfg)) / h;
+            let q = length(separation(a.position, particles[j].position, cfg)) / h;
             if q < 1. {
                 let contribution = cfg.particle_mass * w0 * (1. - q * q).powi(3);
                 rho[i] += contribution;
@@ -351,7 +454,8 @@ fn pressure(rho: &[f64], cfg: Sph) -> Vec<f64> {
 }
 
 /// Limited equal-mass, weakly-compressible 2D SPH; normalized poly6 kernel,
-/// symmetric pressure and viscosity forces, semi-implicit Euler. The density
+/// symmetric pressure and viscosity forces, semi-implicit Euler and a
+/// deterministic sparse broad phase. The density
 /// near reflecting walls is uncorrected; no incompressibility, free-surface
 /// reconstruction, turbulence, or engineering accuracy claim.
 pub fn sph(
@@ -383,15 +487,19 @@ pub fn sph(
         if cfg.dt * (cfg.sound_speed + vmax) / h > 0.2 {
             return Err("SPH の CFL 制限を超えました。時間刻みを小さくしてください。".into());
         }
-        let rho = density(&current, cfg, cancel)?;
+        let neighbors = SphNeighbors::new(&current, cfg, cancel)?;
+        let rho = density(&current, &neighbors, cfg, cancel)?;
         let pressure = pressure(&rho, cfg);
         let mut acceleration = vec![[cfg.gravity[0], cfg.gravity[1], 0.]; current.len()];
+        let mut candidates = Vec::with_capacity(current.len());
         for (i, a) in current.iter().enumerate() {
             stop(cancel)?;
-            for (j, b) in current.iter().enumerate().skip(i + 1) {
+            neighbors.candidates(i, a.position, &mut candidates, cancel)?;
+            for &j in &candidates {
                 if j % 128 == 0 {
                     stop(cancel)?;
                 }
+                let b = &current[j];
                 let d = separation(a.position, b.position, cfg);
                 let q = length(d) / h;
                 if q >= 1. {
@@ -424,8 +532,61 @@ pub fn sph(
             *p = box_step(*p, cfg.side, cfg.boundary, 2);
         }
     }
-    let rho = density(&current, cfg, cancel)?;
+    let neighbors = SphNeighbors::new(&current, cfg, cancel)?;
+    let rho = density(&current, &neighbors, cfg, cancel)?;
     let pressure = pressure(&rho, cfg);
     stop(cancel)?;
     Ok(FluidResult { particles: current, density: rho, pressure })
+}
+
+#[cfg(test)]
+mod neighbor_tests {
+    use super::*;
+
+    #[test]
+    fn sparse_sph_candidate_count_and_dense_fallback() {
+        let particles: Vec<_> = (0..1024)
+            .map(|i| Particle {
+                position: [2. + 3. * f64::from(i % 32), 2. + 3. * f64::from(i / 32), 0.],
+                velocity: [0.; 3],
+            })
+            .collect();
+        let cfg = Sph {
+            side: 100.,
+            smoothing: 1.,
+            particle_mass: 1.,
+            rest_density: 1.,
+            sound_speed: 1.,
+            viscosity: 0.,
+            gravity: [0.; 2],
+            dt: 0.01,
+            steps: 0,
+            boundary: BoxMode::Periodic,
+        };
+        let neighbors = SphNeighbors::new(&particles, cfg, &|| false).unwrap();
+        let mut candidates = Vec::new();
+        let mut visits = 0;
+        for (i, p) in particles.iter().enumerate() {
+            neighbors
+                .candidates(i, p.position, &mut candidates, &|| false)
+                .unwrap();
+            assert!(candidates.windows(2).all(|w| w[0] < w[1]));
+            assert!(candidates.iter().all(|&j| j > i));
+            visits += candidates.len();
+        }
+        let all_pairs = particles.len() * (particles.len() - 1) / 2;
+        assert!(visits < all_pairs / 8, "{visits} of {all_pairs}");
+
+        let dense = vec![particles[0]; 32];
+        let neighbors = SphNeighbors::new(&dense, cfg, &|| false).unwrap();
+        neighbors
+            .candidates(0, dense[0].position, &mut candidates, &|| false)
+            .unwrap();
+        assert_eq!(candidates, (1..32).collect::<Vec<_>>());
+        assert!(
+            neighbors
+                .candidates(0, dense[0].position, &mut candidates, &|| true)
+                .is_err()
+        );
+    }
 }

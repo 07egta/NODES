@@ -22,7 +22,7 @@ Refs #166, #168, #269, #270 (partial). 基準 main: `db4e2d07ffa13e790e50d19e52a
 - Physarum: 前ステップの場を参照し、2Dは従来の3方向、3Dは26方向から整数内積で45度以内のセンサー候補を選ぶ。最大値・seed付き同点選択、全移動後の堆積。反射端では移動拒否・反転。軸近傍は2Dで4、3Dで6、拡散率上限はそれぞれ1/4・1/6、蒸発0〜1。斜め移動は長い。生物学的精度は未検証。
 - 分裂: 2D/3D Moore近傍から親ごとに1提案、同期読取、X最速順の競合解決。栄養場は固定値0〜1。生存セルと誕生時刻・親子履歴。菌糸風ネットワークは誕生辺のみで、養分輸送、融合、菌糸径などをモデル化しない。周期境界の菌糸表示は非対応。
 - 粒子: 一定加速度の解析式と一様静磁場（電場なし）の解析軌跡、初期位置・速度はCPU APIで明示。Boidsは周期箱、空間バケットと最小像、速度上限、同期更新、近傍訪問上限。動物行動の予測ではない。
-- SPH: 最大1,024粒子、等質量2D、poly6正規化密度、人工音速の非負圧力、対称圧力・粘性、半陰的Euler、CFL/粘性/加速度制限。周期または反射箱、境界密度補正なし。圧力・密度・位置・速度は同順序。O(N²)の参照実装であり、大規模GPU CFDや非圧縮性・工学精度を保証しない。
+- SPH: 最大1,024粒子、等質量2D、poly6正規化密度、人工音速の非負圧力、対称圧力・粘性、半陰的Euler、CFL/粘性/加速度制限。周期または反射箱、境界密度補正なし。圧力・密度・位置・速度は同順序。有限支持核は疎な2D空間バケットで候補を抽出し、昇順のペア順序と周期最小像を維持。1〜2ビンの周期重複を除去し、密集時は全ペア探索へ戻る。最悪O(N²)の予算と最大粒子数を維持し、大規模GPU CFDや非圧縮性・工学精度を保証しない。
 - CPU APIはf64（セルはu8）で入力と出力を分離。同seed・同環境・同順序の再現性を対象とする。異なるCPU・OS間の浮動小数点ビット一致は保証しない。キャンセル時に部分状態を返さない。
 - GPUは `preview_velocity_kick` のみ: f32の加速度×dtと速度加算を既存 `compute::add_vectors` に渡す。呼出側が既存アダプターを所有。完全CPU検証と明示フォールバックを継承するため、性能向上は未証明。GPUを自動初期化せず、ノードの権威あるCPU結果を置換しない。CA/RD/Physarum/Boids/SPH/XPBD専用GPUカーネル、GPU常駐、実機比較は未完。
 
@@ -39,7 +39,7 @@ Physarum（点・場）と成長（点・菌糸線分）にオプションの `d
 
 ## 検証
 
-`tests/simulation_reference.rs`: 2Dブリンカー、3D近傍、seed、キャンセル、拡散質量・固定境界、堆積蒸発量、成長履歴、自由落下・磁場の解析解、周期箱Boids、SPH密度・運動量・壁・粘性、GPUエラー時のCPU値、全新規ノードの登録とGraph JSON往復、4作例、3D軸近傍拡散・質量、3D成長履歴・競合、旧depth省略と明示1の同値性、3Dノード出力。手動性能計測2件はignore、CI成功や実測値と混同しない。
+`tests/simulation_reference.rs`: 2Dブリンカー、3D近傍、seed、キャンセル、拡散質量・固定境界、堆積蒸発量、成長履歴、自由落下・磁場の解析解、周期箱Boids、SPH密度・運動量・壁・粘性、GPUエラー時のCPU値、全新規ノードの登録とGraph JSON往復、4作例、3D軸近傍拡散・質量、3D成長履歴・競合、旧depth省略と明示1の同値性、3Dノード出力。SPHバケットの直接密度比較・疎な候補数・密集時フォールバックを追加。手動性能計測3件はignore、CI成功や実測値と混同しない。
 
 ```sh
 cargo fmt --all -- --check
@@ -47,6 +47,7 @@ cargo check --all-targets --locked
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --all-targets --locked
 cargo test --release --test simulation_reference benchmark_cpu_simulation_scales -- --ignored --nocapture
+cargo test --release --test simulation_reference benchmark_sph_neighbor_scales -- --ignored --nocapture
 cargo test --release --test simulation_reference benchmark_existing_gpu_velocity_kick -- --ignored --nocapture
 ```
 
