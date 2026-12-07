@@ -23,14 +23,14 @@ acceptance criteria and final-SHA CI are satisfied).
   semantics. No new dependency, global evaluator, codec, GPU, physics or
   optimization changes. Existing NodeKind identities and schema version remain.
 
-## New registered nodes (20)
+## New registered nodes (23)
 
 | Issue | Node identifiers and scope |
 |---|---|
-| #268 | scientific_tape_gradient, scientific_tape_hessian, scientific_tensor_axis_sum, scientific_ode_linear, scientific_heat1d |
-| #273 | scientific_cantilever, scientific_truss2d, scientific_thermal_resistance |
+| #268 | scientific_tape_gradient, scientific_tape_hessian, scientific_tape_jacobian, scientific_tensor_axis_sum, scientific_ode_linear, scientific_heat1d |
+| #273 | scientific_cantilever, scientific_truss2d, scientific_truss2d_forces, scientific_thermal_resistance |
 | #274 | scientific_robot_yaw_fk, scientific_robot_yaw_ik, scientific_robot_trajectory, scientific_robot2r_clearance |
-| #275 | scientific_image_luminance, scientific_image_contours, scientific_image_height_mesh |
+| #275 | scientific_image_luminance, scientific_image_contours, scientific_image_height_mesh, scientific_image_resample |
 | #663 | scientific_assembly_connections, scientific_assembly_blocks |
 | #664 | scientific_circle_packing |
 | #665 | scientific_mesh_frame_rods |
@@ -55,8 +55,10 @@ the result. Unary instructions ignore b. 0 add, 1 subtract, 2 multiply,
 3 divide, 4 sin, 5 cos, 6 exp, 7 ln, 8 negate. 512 instructions, 16 variables.
 Gradient returns [f,df/dx...]; Hessian returns [f,gradient...,row-major H].
 The tape does not differentiate arbitrary graph geometry or existing script
-nodes. A scalar output gives a 1-row Jacobian; vector Jacobians and general
-matrix factorization nodes are pending. Tensor axis sum supports rank 1–4,
+nodes. The vector Jacobian node takes a list of 1–16 zero-based output slot
+indices (including initial slots; duplicates preserve their order) and reuses
+one built tape for reverse differentiation. Output is all selected values,
+then the m×n row-major Jacobian. General matrix factorization nodes are pending. Tensor axis sum supports rank 1–4,
 4096 values, 0-based axes. Existing analytic mathematical surface examples
 (e.g. examples/mathematical/catenoid.morph) remain unchanged.
 ODE y'=Ay, n<=16, adaptive RK4 step doubling with absolute local error
@@ -70,7 +72,11 @@ Cantilever: Euler–Bernoulli, end point load, output displacement m, slope rad,
 moment N m; constant E,I; small-deflection, static elastic model.
 Truss: [x,y] m, each member [i,j,E Pa,A m²], loads [Fx,Fy] N,
 fixed DOF indices [2*i,2*i+1]; up to 32 nodes and 256 members. Uses normalized
-rank-aware QR and free-DOF residual check. No buckling, yielding, frame
+rank-aware QR and a locally scaled free-DOF equilibrium residual check.
+The reaction/axial-force node shares this stiffness assembly and solve:
+[Rx,Ry for each node, then axial force for each member in input order] in N,
+with tension positive, compression negative, zero reactions on free DOFs.
+No buckling, yielding, frame
 bending, seismic, dynamic or code-compliance verification; no structural
 certification. Thermal resistance is steady 1D conduction without convection,
 radiation, weather data or wind flow. Solar reference tests already exist in
@@ -79,7 +85,10 @@ and broader structural result visualization remain pending.
 
 ### Robotics
 Yaw/pitch/pitch (positive radial plane; yaw ambiguous on the vertical axis).
-Reuses existing planar two-link solver. Trajectory cubic smoothstep preserves
+Reuses existing planar two-link solver (links 0.01–100000 model units).
+Inverse additionally rejects elbow singularities where |sin(q2)| <= 1e-8
+and verifies the 3D tip residual <= 1e-9 times the total link length.
+Trajectory cubic smoothstep preserves
 joint limits between endpoints, but does not check speed/acceleration limits.
 Sweep checks *linear* interpolation of planar 2R against one circular obstacle;
 positive conservative clearance lower bound => clear, sampled contact => -1,
@@ -94,10 +103,14 @@ at bottom row (flip top-down image sources first). At most 4096 pixels.
 Mask contours use exposed cell edges with outer CCW / hole CW orientation;
 diagonal touching is rejected rather than guessed. Height field is a
 closed piecewise-linear mesh above a planar base with positive thickness.
-No PNG file-picker/decode node, texture sampling/resampling, calibrated
-camera reconstruction or arbitrary 3D recovery in this slice. Use numeric
+The numeric bilinear resampler maps pixel centers with clamped edges,
+bounded input/output to 4096 samples each (dimensions 1–128); singleton
+output samples the source center. Use linear-light samples when needed.
+Downsampling does not perform anti-alias filtering. No PNG file-picker/decode,
+calibrated camera reconstruction or arbitrary 3D recovery. Use numeric
 sample lists; example image-heightfield.morph demonstrates sample-to-mesh.
-STL writer is unchanged; the Rust test checks topology and analytic volume.
+The unchanged STL writer/reader are exercised by an integration test with
+the example's independent 450 model-unit³ volume and closed topology.
 
 ### Discrete design and geometry
 Connections: 1-based ID = 1+(z*ny+y)*nx+x, triples [A,B,axis],
@@ -108,25 +121,36 @@ Ordered output matches 1-based STL numbered_path when exported in this
 order with separate files; actual UI split/export may reorder bodies.
 Only square tenons on cubic blocks, not arbitrary connection rules or
 physical assembly order. Sample assembly-tenons.morph and volume/adjacency
-tests included. No automatic export or real printer fit verification.
+tests included. Added real binary STL separate-file export/reimport tests
+that assert the returned filenames and post-quantization closed topology
+and volumes. No automatic export or real printer fit verification.
 
 Packing: closed sampled XY polygon with <=256 distinct points, no curved
 boundaries/holes. Deterministic hex grid, max 8192 candidates/512 circles,
 verify point containment, edge distance and all pairwise distances. Does not
 claim global optimum; radius remains the input, output centers are points.
-No wall-clock timeout; fixed work budget and cancellation.
+A fixed two-second cooperative wall-clock deadline is composed with
+the existing cancellation callback (checked in curve validation and candidate
+iteration). A timeout returns an error, not a clock-dependent partial layout.
+This is not a hard preemptive guarantee for a backend call.
 
 Frame: unique mesh edges or boundary edges, <=256 capped Pipe rods
 (3–32 sides; 4 is a square section with circumradius r). Optional exact-mesh
 Boolean fusion <=64 rods, existing 8192-triangle operand limit. Validate
 closed/oriented topology, not an arbitrary polygon inset; a triangulated
 square uses boundary mode to omit diagonal. Disconnected components may
-remain; no guarantee all arbitrary configurations fuse or print.
+remain; no guarantee all arbitrary configurations fuse or print. Tests now
+exercise separate rods and the optional fused square via the actual STL writer
+and parser, checking topology, positive bounded volume and an open center.
+Non-manifold input edges and degenerate triangles are rejected.
 
 Local deformation: constant/linear/smoothstep weight within radius; outside
 unchanged. Radial or directional, explicit direction at center. Reject
 radial crossing through center and degenerate mesh; no global
-self-intersection guarantee, no precise NURBS/B-rep deformation.
+self-intersection guarantee, no precise NURBS/B-rep deformation. Even
+zero-strength identity requires a valid nondegenerate input mesh. Tests
+cover constant/linear/smoothstep displacement, the exact radius boundary,
+radial crossing, cancellation and identity.
 
 ## Independent expectations and validation
 
@@ -146,7 +170,13 @@ listed AD, tensor, ODE analytic value, heat, beam/truss/wall, sRGB and volume
 expectations; the 2×2 height fixture also had opposite directed edge uses
 and signed volume 10 within rounding. These are **not execution of Rust**.
 
-No Rust toolchain or repository network was available in the authoring
+Follow-up independent SymPy/NumPy calculations confirmed the 3-output
+Jacobian [3,2,1,1,1,0], 2×2-to-3×3 bilinear sample values, axial force/reaction
+equilibrium for both tension and compression, planar 2R singular determinant,
+smoothstep displacement 1.296, heightfield example volume 450, and socket
+volume 994.676. These seven reference checks are not execution of Rust.
+
+No Rust toolchain or direct repository network was available in the authoring
 container. Rustfmt, compilation, strict clippy, actual unit/integration
 tests and Windows/Linux CI are unverified; formatting has not been run
 and may fail the required fmt gate. No performance or Rhino parity claims.
