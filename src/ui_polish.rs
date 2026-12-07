@@ -830,7 +830,7 @@ mod prefixed_command_search_tests {
             ">zzz",
         ];
         let init = Instant::now();
-        black_box(rank_commands(">save"));
+        let _ = black_box(rank_commands(">save"));
         println!("prefixed first lookup: {}ns", init.elapsed().as_nanos());
         let mut old = Vec::new();
         let mut indexed = Vec::new();

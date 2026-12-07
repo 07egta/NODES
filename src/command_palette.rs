@@ -7,9 +7,9 @@
 
 use crate::theme;
 use crate::ui_polish::{CommandSearchIndex, normalize};
+use eframe::egui::{self, Align2, Color32, FontId, Sense};
 use std::cell::RefCell;
 use std::sync::OnceLock;
-use eframe::egui::{self, Align2, Color32, FontId, Sense};
 
 /// State of the application that decides which operations are available.
 ///
@@ -898,7 +898,7 @@ mod tests {
             ..CommandPalette::default()
         };
         let init = Instant::now();
-        black_box(palette.results(&context));
+        let _ = black_box(palette.results(&context));
         println!("desktop first lookup: {}ns", init.elapsed().as_nanos());
         let mut old = Vec::new();
         let mut indexed = Vec::new();
