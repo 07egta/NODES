@@ -105,3 +105,40 @@ The follow-up graph-only migration guard and borrowed connection index add
 three focused tests: rejection of foreign envelope identity, wire limit
 rejection, and exact indexed fan-in/outgoing order with sparse node IDs and
 canonical aliases. They require exact-head compilation and CI verification.
+
+## Public typed port handoff and dynamic declarations
+
+- `input_spec(node, key)` returns the ordinary static InputSpec including
+  its canonical key and declared type; use (NodeId, key) as the receiving
+  endpoint. Aliases resolve to that same identity. Existing Wire fields and
+  OutputPort/PortId are unchanged.
+- `PortTrees = BTreeMap<PortRef, Tree>` is a model-only successful-payload
+  handoff, not an evaluation cache. Each endpoint has an independent tree
+  with its original path keys, sparse and empty branches, item order and
+  values. A missing endpoint is not a present empty tree. No implicit
+  projection, merge, fallback or flattening occurs.
+- `validate_output_tree` checks the declared output exists and each item
+  satisfies the existing DataType::accepts rule; `validate_output_trees`
+  accepts a partial map and validates each present endpoint. An unknown
+  output is rejected even if its tree is empty. Declared types alone are
+  not a promise of kernel support or baked-port connectability. Runtime
+  errors, finite values, resource limits, revisions and cancellation remain
+  the evaluator's responsibility (#1130).
+- `replace_extra_outputs(node, expected, next)` atomically compares the
+  complete old extra-output sequence and replaces its display order. It
+  permits new sparse IDs and static label changes, but existing ID/type
+  pairs must remain unchanged; built-in declarations cannot be overridden.
+  Wires remain exact and ordered. Stale schemas, duplicate IDs, exceeded
+  limits and changes to existing types are rejected without mutation.
+- Removal (even of unwired extras) is deliberately rejected until durable
+  retired-ID ownership is agreed with codec and dynamic-node owners. This
+  avoids recycled IDs giving stale references a different meaning. Input
+  declarations remain the existing static NodeSpec keys; variable cluster
+  and script inputs and runtime-owned labels are not implemented in this
+  model increment. Deleting the owning node still removes its declarations
+  and incident edges via the existing lifecycle operation.
+- Two additional regression tests exercise independent per-port sparse/empty
+  trees, wrong and unknown output types, canonical input metadata, schema
+  growth/reordering, stale/type/removal/duplicate rollback and exact wires.
+  These tests require CI on the new head; prior-head success is not evidence
+  for this change.

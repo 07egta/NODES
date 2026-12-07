@@ -7,13 +7,18 @@ use super::{
     FORMAT, MAX_WIRES, OutputPort, PORT_SCHEMA_VERSION, PRIMARY_PORT, PortProject, PortRef, Wire,
     declared_outputs,
 };
-use crate::model::{DataType, Graph, Node, NodeId, NodeKind};
+use crate::model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind, Tree};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// Additional declared outputs, keyed by authored node ID. Built-in output
 /// IDs and types cannot be replaced. Labels are static like NodeSpec labels.
 pub type ExtraOutputs = BTreeMap<NodeId, Vec<OutputPort>>;
+
+/// Successful output data keyed by the complete endpoint, not a node or slot.
+/// Missing entries are not equivalent to a present empty tree. Evaluation state,
+/// errors, revision ownership and resource accounting belong to the evaluator.
+pub type PortTrees = BTreeMap<PortRef, Tree>;
 pub const MAX_EXTRA_OUTPUTS: usize = 65_536;
 /// Maximum number of live top-level wires, shared with the staged graph.
 pub const MAX_PORT_WIRES: usize = MAX_WIRES;
@@ -32,6 +37,14 @@ pub enum PortGraphError {
     },
     UnknownOutput(PortRef),
     DuplicateOutput(PortRef),
+    StaleOutputs,
+    OutputRemoval(PortRef),
+    OutputTypeChanged(PortRef),
+    OutputValueTypeMismatch {
+        source: PortRef,
+        actual: DataType,
+        expected: DataType,
+    },
     BakedTarget(NodeId),
     BakedOutput(PortRef),
     TypeMismatch {
@@ -289,6 +302,43 @@ impl PortGraph {
             .ok_or(PortGraphError::UnknownOutput(source))
     }
 
+    /// Resolve a receiving input to its existing canonical key and declared
+    /// type. The identity is (node ID, spec.key), never the display label.
+    pub fn input_spec(&self, to: NodeId, input: &str) -> Result<&'static InputSpec, PortGraphError> {
+        let node = self
+            .metadata()
+            .node(to)
+            .ok_or(PortGraphError::UnknownNode(to))?;
+        input_spec_for_node(node, input)
+    }
+
+    /// Check one successful output payload without changing its paths, branch
+    /// lengths or items. Empty trees/branches are valid for any declared type.
+    /// This is only a declared-type check, not an evaluator or a value budget.
+    pub fn validate_output_tree(&self, source: PortRef, tree: &Tree) -> Result<(), PortGraphError> {
+        let expected = self.output_type(source)?;
+        for value in tree.branches.values().flatten() {
+            let actual = value.kind();
+            if !expected.accepts(actual) {
+                return Err(PortGraphError::OutputValueTypeMismatch {
+                    source,
+                    actual,
+                    expected,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate a partial set of independent output payloads. An absent port
+    /// is left absent; no primary fallback, grafting or merging is performed.
+    pub fn validate_output_trees(&self, trees: &PortTrees) -> Result<(), PortGraphError> {
+        for (&source, tree) in trees {
+            self.validate_output_tree(source, tree)?;
+        }
+        Ok(())
+    }
+
     /// Index authored nodes and both directions of wiring for repeated reads.
     /// The snapshot holds references/copyable endpoints, not editable edges.
     /// Memory is proportional to authored nodes and wires, not ID magnitude.
@@ -339,6 +389,56 @@ impl PortGraph {
         connection_order(self.metadata(), self.wires(), &candidate)?;
         self.parts.extra_outputs = candidate;
         Ok(())
+    }
+
+    /// Compare and replace the additional output declarations in display order.
+    /// Built-ins cannot be changed. Existing IDs and their types must remain;
+    /// names and ordering may change, and new sparse IDs may be appended or
+    /// inserted. Until durable retirement is available, removal is rejected
+    /// even for an unwired output, so no stale endpoint can acquire new meaning.
+    /// Declarations and all live wires remain unchanged on rejection.
+    pub fn replace_extra_outputs(
+        &mut self,
+        node: NodeId,
+        expected: &[OutputPort],
+        next: &[OutputPort],
+    ) -> Result<bool, PortGraphError> {
+        if self.metadata().node(node).is_none() {
+            return Err(PortGraphError::UnknownNode(node));
+        }
+        let old = self
+            .extra_outputs()
+            .get(&node)
+            .map_or(&[][..], Vec::as_slice);
+        if old != expected {
+            return Err(PortGraphError::StaleOutputs);
+        }
+        if old == next {
+            return Ok(false);
+        }
+        let count: usize = self.extra_outputs().values().map(Vec::len).sum();
+        if next.len() > MAX_EXTRA_OUTPUTS - (count - old.len()) {
+            return Err(PortGraphError::OutputLimit);
+        }
+        let next_types: BTreeMap<_, _> = next.iter().map(|port| (port.id, port.kind)).collect();
+        for port in old {
+            let source = PortRef {
+                node,
+                port: port.id,
+            };
+            match next_types.get(&port.id) {
+                None => return Err(PortGraphError::OutputRemoval(source)),
+                Some(&kind) if kind != port.kind => {
+                    return Err(PortGraphError::OutputTypeChanged(source));
+                }
+                Some(_) => {}
+            }
+        }
+        let mut candidate = self.parts.extra_outputs.clone();
+        candidate.insert(node, next.to_vec());
+        connection_order(self.metadata(), self.wires(), &candidate)?;
+        self.parts.extra_outputs = candidate;
+        Ok(true)
     }
 
     /// Ordered sources for one declared input. API calls accept the existing
@@ -566,13 +666,16 @@ fn canonical_input(graph: &Graph, to: NodeId, input: &str) -> Result<&'static st
 }
 
 fn canonical_input_for_node(node: &Node, input: &str) -> Result<&'static str, PortGraphError> {
+    input_spec_for_node(node, input).map(|spec| spec.key)
+}
+
+fn input_spec_for_node(node: &Node, input: &str) -> Result<&'static InputSpec, PortGraphError> {
     let key = node.kind.canonical_input_key(input);
     node.kind
         .spec()
         .inputs
         .iter()
         .find(|spec| spec.key == key)
-        .map(|spec| spec.key)
         .ok_or_else(|| PortGraphError::UnknownInput {
             node: node.id,
             key: input.to_owned(),

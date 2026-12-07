@@ -1,7 +1,7 @@
 use nodes::model::{DataType, Graph, NodeId, NodeKind, Tree, Value};
 use nodes::multi_port::graph::{
     ExtraOutputs, InputReplacement, MAX_EXTRA_OUTPUTS, MAX_INPUT_EDITS, MAX_PORT_WIRES, PortGraph,
-    PortGraphError, PortGraphParts,
+    PortGraphError, PortGraphParts, PortTrees,
 };
 use nodes::multi_port::{
     DISPATCH_A_PORT, DISPATCH_B_PORT, OutputPort, PortProject, PortRef, Wire, X_PORT, Y_PORT,
@@ -719,4 +719,137 @@ fn borrowed_connection_index_keeps_exact_fan_in_and_aliases() {
     assert_eq!(index.incoming(sum, "a").unwrap(), &[y]);
     assert_eq!(index.outgoing(x).len(), 1);
     assert_eq!(index.outgoing(x)[0].input, "b");
+}
+
+#[test]
+fn typed_port_tree_payloads_preserve_independent_sparse_and_empty_branches() {
+    let mut legacy = Graph::default();
+    let p = add(&mut legacy, NodeKind::Point);
+    let dispatch = add(&mut legacy, NodeKind::SetDispatch);
+    let target = add(&mut legacy, NodeKind::Add);
+    let closest = add(&mut legacy, NodeKind::ClosestPoint);
+    let native = legacy.into_port_graph().unwrap();
+    assert_eq!(
+        native.input_spec(target, "a").unwrap().kind,
+        DataType::Number
+    );
+    assert_eq!(
+        native.input_spec(closest, "candidates").unwrap().key,
+        native.input_spec(closest, "points").unwrap().key
+    );
+    assert!(matches!(
+        native.input_spec(target, "not-an-input"),
+        Err(PortGraphError::UnknownInput { .. })
+    ));
+    let x = endpoint(p, X_PORT);
+    let y = endpoint(p, Y_PORT);
+    let a = endpoint(dispatch, DISPATCH_A_PORT);
+    let b = endpoint(dispatch, DISPATCH_B_PORT);
+    let sparse = Tree {
+        branches: [
+            (vec![2, 7], vec![Value::Number(3.), Value::Number(1.)]),
+            (vec![9], Vec::new()),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let mut trees = PortTrees::from([
+        (x, sparse.clone()),
+        (y, Tree::single(Value::Number(-4.))),
+        (a, Tree::default()),
+        (b, Tree::single(Value::Point([1., 2., 3.]))),
+    ]);
+    let before = trees.clone();
+    native.validate_output_trees(&trees).unwrap();
+    assert_eq!(trees, before);
+    assert_eq!(trees[&x], sparse);
+    assert!(trees[&a].branches.is_empty());
+    assert!(!trees.contains_key(&endpoint(p, Z_PORT)));
+    trees.insert(x, Tree::single(Value::Point([1., 2., 3.])));
+    assert_eq!(
+        native.validate_output_trees(&trees),
+        Err(PortGraphError::OutputValueTypeMismatch {
+            source: x,
+            actual: DataType::Point,
+            expected: DataType::Number,
+        })
+    );
+    let unknown = endpoint(p, 999);
+    assert_eq!(
+        native.validate_output_tree(unknown, &Tree::default()),
+        Err(PortGraphError::UnknownOutput(unknown))
+    );
+}
+
+#[test]
+fn dynamic_output_reordering_and_growth_preserve_identity_and_connections() {
+    let mut legacy = Graph::default();
+    let source = add(&mut legacy, NodeKind::Number);
+    let target = add(&mut legacy, NodeKind::Add);
+    let mut native = legacy.into_port_graph().unwrap();
+    let a = OutputPort {
+        id: 42,
+        label: "A",
+        kind: DataType::Number,
+    };
+    let b = OutputPort {
+        id: u32::MAX,
+        label: "B",
+        kind: DataType::Number,
+    };
+    let c = OutputPort {
+        id: 99,
+        label: "C",
+        kind: DataType::Point,
+    };
+    let renamed = OutputPort {
+        label: "Renamed",
+        ..a
+    };
+    native.declare_outputs(source, &[a, b]).unwrap();
+    native.connect(endpoint(source, b.id), target, "a").unwrap();
+    native.connect(endpoint(source, a.id), target, "a").unwrap();
+    let wires = native.wires().to_vec();
+    assert!(
+        native
+            .replace_extra_outputs(source, &[a, b], &[b, c, renamed])
+            .unwrap()
+    );
+    assert_eq!(native.wires(), wires.as_slice());
+    assert_eq!(
+        native.incoming(target, "a").unwrap(),
+        [endpoint(source, b.id), endpoint(source, a.id)]
+    );
+    assert_eq!(&native.outputs(source).unwrap()[1..], &[b, c, renamed]);
+    let before = native.clone();
+    assert_eq!(
+        native.replace_extra_outputs(source, &[a, b], &[a, b]),
+        Err(PortGraphError::StaleOutputs)
+    );
+    assert_eq!(
+        native.replace_extra_outputs(source, &[b, c, renamed], &[b, renamed]),
+        Err(PortGraphError::OutputRemoval(endpoint(source, c.id)))
+    );
+    let changed = OutputPort {
+        kind: DataType::Point,
+        ..renamed
+    };
+    assert_eq!(
+        native.replace_extra_outputs(source, &[b, c, renamed], &[b, c, changed]),
+        Err(PortGraphError::OutputTypeChanged(endpoint(source, a.id)))
+    );
+    assert_eq!(
+        native.replace_extra_outputs(source, &[b, c, renamed], &[b, c, renamed, b]),
+        Err(PortGraphError::DuplicateOutput(endpoint(source, b.id)))
+    );
+    assert_eq!(native, before);
+    assert!(
+        !native
+            .replace_extra_outputs(source, &[b, c, renamed], &[b, c, renamed])
+            .unwrap()
+    );
+    assert_eq!(
+        PortGraph::from_parts(native.clone().into_parts()).unwrap(),
+        native
+    );
 }
