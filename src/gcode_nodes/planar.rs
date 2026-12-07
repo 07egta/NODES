@@ -267,34 +267,74 @@ pub(super) fn sample(ring: &[Point], spacing: f64, budget: &mut Budget<'_>) -> R
     Ok(result)
 }
 
-// Preflight the legacy scanline routine before it allocates its result.
-pub(super) fn check_scan(
+// Even-odd scan conversion of the innermost wall centreline contours.
+// Pitch controls density; width controls endpoint clearance, independently.
+// Parallel rows begin one full bead width inside the wall centreline so a
+// solid rectangular layer does not over-extrude by overlapping the walls.
+type Segment = (Point, Point);
+
+pub(super) fn scan_lines(
     rings: &[Ring],
     pitch: f64,
+    width: f64,
     budget: &mut Budget<'_>,
-) -> Result<(), String> {
-    if !pitch.is_finite() || pitch <= 0. {
-        return Err("充填間隔が無効です。".into());
+) -> Result<Vec<Segment>, String> {
+    if !pitch.is_finite() || !width.is_finite() || pitch < width || width <= 0. {
+        return Err("充填間隔または線幅が無効です。".into());
     }
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    let mut edges = 0usize;
-    for ring in rings {
-        edges = edges.saturating_add(ring.len());
-        for p in ring {
-            lo = lo.min(p[1]);
-            hi = hi.max(p[1]);
+    for p in rings.iter().flatten() {
+        lo = lo.min(p[1]);
+        hi = hi.max(p[1]);
+    }
+    if !lo.is_finite() || hi - lo + EPS < 2. * width {
+        return Ok(Vec::new());
+    }
+    let rows = (((hi - lo - 2. * width + EPS) / pitch).floor().max(0.) as usize)
+        .saturating_add(1);
+    let edge_count = rings.iter().map(Vec::len).sum::<usize>();
+    if rows.saturating_mul(edge_count) > budget.left {
+        return Err("充填の計算量が上限を超えます。".into());
+    }
+    let mut result = Vec::new();
+    for row in 0..rows {
+        super::cancelled(budget.cancel)?;
+        let y = lo + width + row as f64 * pitch;
+        let mut crossings = Vec::new();
+        for ring in rings {
+            for (a, b) in edges(ring) {
+                budget.tick()?;
+                if (a[1] <= y && y < b[1]) || (b[1] <= y && y < a[1]) {
+                    crossings.push(a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]));
+                }
+            }
+        }
+        crossings.sort_by(f64::total_cmp);
+        if !crossings.len().is_multiple_of(2) {
+            return Err("充填走査で輪郭の交点が対になりません。".into());
+        }
+        let inset = width / 2.;
+        let spans = crossings.chunks_exact(2).filter_map(|c| {
+            let (a, b) = (c[0] + inset, c[1] - inset);
+            (b - a > EPS).then_some(([a, y], [b, y]))
+        });
+        if row.is_multiple_of(2) {
+            for span in spans {
+                if result.len() >= crate::gcode_job::MAX_PATHS {
+                    return Err("充填経路が上限を超えました。".into());
+                }
+                result.push(span);
+            }
+        } else {
+            for (a, b) in spans.rev() {
+                if result.len() >= crate::gcode_job::MAX_PATHS {
+                    return Err("充填経路が上限を超えました。".into());
+                }
+                result.push((b, a));
+            }
         }
     }
-    if edges == 0 {
-        return Ok(());
-    }
-    let rows = ((hi - lo) / pitch).ceil() as usize;
-    let checks = rows.saturating_mul(edges);
-    if checks > budget.left || checks > crate::gcode_job::MAX_PATHS.saturating_mul(2) {
-        return Err("充填の計算量または経路数が上限を超えます。".into());
-    }
-    budget.left -= checks;
-    super::cancelled(budget.cancel)
+    Ok(result)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -478,4 +518,26 @@ mod tests {
         assert!(ring.iter().all(|p| sampled.contains(p)));
         assert!((area(&sampled) - area(&ring)).abs() < 1e-8);
     }
+
+    #[test]
+    fn scan_pitch_is_independent_of_bead_width_and_clips_holes() {
+        let mut budget = Budget::new(&|| false);
+        let outer = square(0., 0., 10.);
+        let lines = scan_lines(std::slice::from_ref(&outer), 2.5, 0.5, &mut budget).unwrap();
+        // Four rows, each 9.5 mm, from y=0.5 to y=8.0.
+        assert_eq!(lines.len(), 4);
+        let length = lines.iter().map(|(a, b)| norm(sub(*a, *b))).sum::<f64>();
+        assert!((length - 38.).abs() < 1e-8);
+        for pair in lines.windows(2) {
+            assert!((pair[1].0[1] - pair[0].0[1] - 2.5).abs() < 1e-8);
+        }
+        let hole = square(3., 3., 4.);
+        let lines = scan_lines(&[outer, hole], 0.5, 0.5, &mut budget).unwrap();
+        for (a, b) in lines {
+            if (3. ..7.).contains(&a[1]) {
+                assert!((a[0].max(b[0]) <= 3.) || (a[0].min(b[0]) >= 7.));
+            }
+        }
+    }
+
 }
