@@ -382,11 +382,13 @@ impl WireStatus {
     }
 }
 
-/// All ancestors of the output, including itself. Connecting its output to any
-/// of these nodes would create a cycle. Walk once per active frame, not once per port.
+/// All ancestors of the output, including itself, and live remote senders whose
+/// publication would feed back into these ancestors after a new connection.
+/// Walk once per active frame, not once per port.
 fn wire_ancestors(graph: &Graph, indices: &NodeIndices, source: NodeId) -> BTreeSet<NodeId> {
     let mut blocked = BTreeSet::new();
     let mut pending = vec![source];
+    let mut publication_targets = Vec::new();
     while let Some(id) = pending.pop() {
         if blocked.insert(id)
             && let Some(index) = indices.get(id)
@@ -402,12 +404,19 @@ fn wire_ancestors(graph: &Graph, indices: &NodeIndices, source: NodeId) -> BTree
             {
                 if sender.baked.is_some() {
                     pending.push(sender.id);
-                } else if let Some(&source) = sender.inputs.get(nodes::remote_nodes::VALUE_KEY) {
-                    pending.push(source);
+                } else {
+                    // Connecting to the sender's value port creates a new hidden
+                    // edge to this receiver, even if the sender has no input yet.
+                    publication_targets.push(sender.id);
+                    if let Some(&source) = sender.inputs.get(nodes::remote_nodes::VALUE_KEY) {
+                        pending.push(source);
+                    }
                 }
             }
         }
     }
+    // Hypothetical targets must not act as the traversal's visited set.
+    blocked.extend(publication_targets);
     blocked
 }
 
@@ -3759,7 +3768,7 @@ mod premium_tests {
         indices.update(&graph.nodes);
 
         let blocked = wire_ancestors(&graph, &indices, end);
-        assert_eq!(blocked, BTreeSet::from([upstream, receiver, end]));
+        assert_eq!(blocked, BTreeSet::from([upstream, sender, receiver, end]));
         let input = &NodeKind::Add.spec().inputs[0];
         assert_eq!(
             wire_status(DataType::Number, &blocked, upstream, input),
@@ -3768,6 +3777,23 @@ mod premium_tests {
         let before = graph.clone();
         assert!(graph.connect(end, upstream, "a").is_err());
         assert_eq!(graph, before);
+
+        let sender_input = &NodeKind::RemoteSend.spec().inputs[0];
+        assert_eq!(
+            wire_status(DataType::Number, &blocked, sender, sender_input),
+            WireStatus::Cycle
+        );
+        graph.disconnect(sender, "value");
+        let blocked = wire_ancestors(&graph, &indices, end);
+        assert_eq!(blocked, BTreeSet::from([sender, receiver, end]));
+        let before = graph.clone();
+        assert_eq!(
+            wire_status(DataType::Number, &blocked, sender, sender_input),
+            WireStatus::Cycle
+        );
+        assert!(graph.connect(end, sender, "value").is_err());
+        assert_eq!(graph, before);
+        graph.connect(upstream, sender, "value").unwrap();
 
         let duplicate = graph.add(NodeKind::RemoteSend, [260., 100.]).unwrap();
         nodes::remote_nodes::set_channel(&mut graph, duplicate, "channel").unwrap();
