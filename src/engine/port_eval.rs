@@ -96,6 +96,7 @@ struct Key {
     local_revision: u64,
     kind: DataType,
     disabled: bool,
+    cacheable: bool,
     bindings: Vec<(Binding, u64)>,
 }
 
@@ -120,9 +121,11 @@ fn entry_weight(key: &Key, value: &PortValue) -> usize {
         Ok(tree) => tree.weight(),
         Err(message) => message.len(),
     };
-    key.bindings.iter().fold(payload.max(1), |sum, (binding, _)| {
-        sum.saturating_add(binding.input.len()).saturating_add(1)
-    })
+    key.bindings
+        .iter()
+        .fold(payload.max(1), |sum, (binding, _)| {
+            sum.saturating_add(binding.input.len()).saturating_add(1)
+        })
 }
 
 struct Schedule {
@@ -163,6 +166,9 @@ fn schedule(
                 return Err("demanded binding limit exceeded".into());
             }
             for binding in &spec.bindings {
+                if stop() {
+                    return Err("evaluation cancelled".into());
+                }
                 let source = plan
                     .get(&binding.source.node)
                     .and_then(|n| n.outputs.get(&binding.source.port))
@@ -190,6 +196,9 @@ fn schedule(
         if !node.disabled {
             for endpoint in endpoints {
                 for binding in &node.outputs[&endpoint.port].bindings {
+                    if stop() {
+                        return Err("evaluation cancelled".into());
+                    }
                     parents.insert(binding.source.node);
                 }
             }
@@ -216,6 +225,9 @@ fn schedule(
         for id in &level {
             if let Some(next) = children.get(id) {
                 for child in next {
+                    if stop() {
+                        return Err("evaluation cancelled".into());
+                    }
                     let degree = indegree.get_mut(child).ok_or("missing child")?;
                     *degree -= 1;
                     if *degree == 0 {
@@ -261,11 +273,7 @@ struct JobResult {
     outputs: Vec<Completed>,
 }
 
-fn check_output(
-    value: Result<Tree, String>,
-    kind: DataType,
-    stop: &dyn Fn() -> bool,
-) -> PortValue {
+fn check_output(value: Result<Tree, String>, kind: DataType, stop: &dyn Fn() -> bool) -> PortValue {
     let tree = value?;
     data_tree::validate_topology(&tree)?;
     let tree = checked_tree(tree, stop)?;
@@ -339,10 +347,7 @@ fn execute_batch(
 ) -> Result<Vec<JobResult>, String> {
     // Thread-affine kernels never leave the evaluation thread. Bound both
     // worker count and the unpublished output batch, and publish in plan order.
-    if workers == 1
-        || jobs.len() <= 1
-        || jobs.iter().any(|job| !kernel.parallel_safe(job.node))
-    {
+    if workers == 1 || jobs.len() <= 1 || jobs.iter().any(|job| !kernel.parallel_safe(job.node)) {
         return jobs
             .iter()
             .map(|job| execute_job(job, kernel, stop))
@@ -350,20 +355,24 @@ fn execute_batch(
     }
     let size = jobs.len().div_ceil(workers);
     std::thread::scope(|scope| {
-        let handles: Vec<_> = jobs
-            .chunks(size)
-            .map(|chunk| {
-                scope.spawn(move || {
-                    chunk
-                        .iter()
-                        .map(|job| execute_job(job, kernel, stop))
-                        .collect::<Result<Vec<_>, _>>()
-                })
-            })
-            .collect();
-        let mut results = Vec::new();
-        // Join every lane even if another reports an error.
+        let mut handles = Vec::new();
         let mut failure = None;
+        for chunk in jobs.chunks(size) {
+            match std::thread::Builder::new().spawn_scoped(scope, move || {
+                chunk
+                    .iter()
+                    .map(|job| execute_job(job, kernel, stop))
+                    .collect::<Result<Vec<_>, _>>()
+            }) {
+                Ok(handle) => handles.push(handle),
+                Err(error) => {
+                    failure = Some(format!("port evaluation worker creation failed: {error}"));
+                    break;
+                }
+            }
+        }
+        let mut results = Vec::new();
+        // Join every started lane even if creation or another lane failed.
         for handle in handles {
             match handle.join() {
                 Ok(Ok(batch)) => results.extend(batch),
@@ -415,14 +424,19 @@ impl RunState {
                 local_revision: node.revision,
                 kind: spec.kind,
                 disabled: node.disabled,
+                cacheable: true,
                 bindings: Vec::new(),
             };
             if !node.disabled {
                 for binding in &spec.bindings {
+                    if stop() {
+                        return Err("evaluation cancelled".into());
+                    }
                     let upstream = self
                         .current
                         .get(&binding.source)
                         .ok_or("upstream port was not scheduled")?;
+                    key.cacheable &= upstream.key.cacheable;
                     key.bindings.push((binding.clone(), upstream.revision));
                 }
             }
@@ -495,10 +509,17 @@ impl RunState {
         if completed.called {
             self.computed_nodes += 1;
         }
-        for result in completed.outputs {
+        for mut result in completed.outputs {
+            // Deadline errors and every affected downstream endpoint must be
+            // recomputed on the next demand, even at the same local revision.
+            result.key.cacheable &= !result
+                .value
+                .as_ref()
+                .err()
+                .is_some_and(|error| error.contains(crate::optimization_nodes::TIMEOUT_ERROR));
             let revision = if let Some(entry) = old
                 .get(&result.endpoint)
-                .filter(|entry| same_value(&entry.value, &result.value))
+                .filter(|entry| result.key.cacheable && same_value(&entry.value, &result.value))
             {
                 entry.revision
             } else {
@@ -542,6 +563,11 @@ impl NativePortEvaluator {
         self.cache.retain(|endpoint, _| endpoint.node != node);
     }
 
+    /// Drop one endpoint without discarding independently cached sibling ports.
+    pub fn invalidate_port(&mut self, endpoint: PortRef) {
+        self.cache.remove(&endpoint);
+    }
+
     pub fn clear(&mut self) {
         self.cache.clear();
     }
@@ -550,9 +576,16 @@ impl NativePortEvaluator {
         self.cache.len()
     }
 
+    /// Conservative logical cache units, including binding keys and payloads.
+    /// This is not an allocator or process RSS measurement.
+    pub fn cached_weight(&self) -> usize {
+        self.cache.values().map(|entry| entry.weight).sum()
+    }
+
     /// An empty request does no work; use explicit root endpoints. Errors from
     /// the graph/kernel contract or budget fail the run without cache writes.
-    /// Ordinary output errors are independent, cacheable port results.
+    /// Deterministic output errors are independent, cacheable port results.
+    /// Deadline failures and their affected dependents are not retained.
     pub fn evaluate(
         &mut self,
         plan: &Plan,
@@ -606,12 +639,8 @@ impl NativePortEvaluator {
             for chunk in level.chunks(BATCH_SIZE) {
                 let mut jobs = Vec::new();
                 for &id in chunk {
-                    let job = state.prepare(
-                        &plan[&id],
-                        &schedule.demanded[&id],
-                        &self.cache,
-                        stop,
-                    )?;
+                    let job =
+                        state.prepare(&plan[&id], &schedule.demanded[&id], &self.cache, stop)?;
                     if !job.pending.is_empty() {
                         jobs.push(job);
                     }
@@ -640,7 +669,12 @@ impl NativePortEvaluator {
         }
         let mut next_cache = state.current;
         let mut weight = state.weight;
-        for (endpoint, entry) in std::mem::take(&mut self.cache) {
+        // Do not resurrect an old entry for an endpoint that failed transiently.
+        // Keep those entries until retention finishes, then remove them.
+        for (&endpoint, entry) in &self.cache {
+            if stop() {
+                return Err("evaluation cancelled".into());
+            }
             if next_cache.len() >= MAX_PORTS {
                 break;
             }
@@ -651,8 +685,12 @@ impl NativePortEvaluator {
                 && weight.saturating_add(entry.weight) <= MAX_TOTAL_WEIGHT
             {
                 weight += entry.weight;
-                next_cache.insert(endpoint, entry);
+                next_cache.insert(endpoint, entry.clone());
             }
+        }
+        next_cache.retain(|_, entry| entry.key.cacheable);
+        if stop() {
+            return Err("evaluation cancelled".into());
         }
         self.cache = next_cache;
         self.revision = state.revision;

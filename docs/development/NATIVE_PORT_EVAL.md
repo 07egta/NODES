@@ -89,3 +89,26 @@ Base at authoring: b6adb9e7688104acc1971ac87c617ca8b9fc0699.
 Merged #312, #867 and #855 were audited; #838 (demand_eval), #934 (legacy
 engine dependency indexing) and #937 (legacy cache policy) are independent.
 The new module deliberately does not modify their evaluator implementations.
+
+## Follow-up: cache validity and measurements
+
+- Align with #1117: input binding order is authored order; distinct source
+  endpoints can share an input. The test fixture no longer uses a duplicate
+  connection forbidden by the canonical graph. Additional output IDs are
+  stable declarations, not evidence of implemented kernels.
+- Match the legacy evaluator's deadline policy: TIMEOUT_ERROR and every
+  transitively affected endpoint are excluded from the retained cache.
+  Deterministic independent errors are still cacheable. A successful sibling
+  remains valid; explicit single-port invalidation is available.
+- Check cancellation inside binding traversal and during cache retention.
+  Keep the previous cache intact until the final cancellation checkpoint;
+  worker creation failures return a transactional error after joining started
+  workers, rather than panicking from scope.spawn.
+- The 10k fixture now reports logical cache weight and Linux process-wide
+  VmHWM (KiB, before/after; None where unavailable). Run the focused test in an
+  isolated process for memory interpretation. VmHWM is cumulative, not a
+  per-evaluation allocation count; no speedup or RSS measurement is claimed
+  until observed. The actual tagged 10k-node reference remains #1165.
+- Native production graph and grouped kernel integration are still separate:
+  #1117 and #1119 remain unmerged, hidden dependency projection and real
+  canonical graph adaptation must be verified before closing #1043.

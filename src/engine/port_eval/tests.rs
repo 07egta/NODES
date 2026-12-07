@@ -56,6 +56,7 @@ fn node(outputs: impl IntoIterator<Item = (PortId, OutputSpec)>) -> NodePlan {
 struct FixtureKernel {
     bits: AtomicU64,
     fail_b: AtomicBool,
+    timeout_b: AtomicBool,
     cancel_at_sink: AtomicBool,
     stopped: AtomicBool,
     calls: Mutex<BTreeMap<NodeId, usize>>,
@@ -84,6 +85,9 @@ impl Kernel for FixtureKernel {
                 let value = if node == 0 {
                     match request.port {
                         1 => Ok(number(f64::from_bits(self.bits.load(Ordering::Relaxed)))),
+                        2 if self.timeout_b.load(Ordering::Relaxed) => {
+                            Err(crate::optimization_nodes::TIMEOUT_ERROR.into())
+                        }
                         2 if self.fail_b.load(Ordering::Relaxed) => Err("B failed".into()),
                         2 => Ok(number(20.)),
                         _ => Ok(number(30.)),
@@ -117,10 +121,16 @@ fn fixture_plan() -> Plan {
     let a = port(0, 1);
     let b = port(0, 2);
     BTreeMap::from([
-        (0, node([(1, spec(vec![])), (2, spec(vec![])), (3, spec(vec![]))])),
+        (
+            0,
+            node([(1, spec(vec![])), (2, spec(vec![])), (3, spec(vec![]))]),
+        ),
         (1, node([(0, spec(vec![binding(a)]))])),
         (2, node([(0, spec(vec![binding(b)]))])),
-        (3, node([(0, spec(vec![binding(b), binding(a), binding(b)]))])),
+        (
+            3,
+            node([(0, spec(vec![binding(b), binding(a)]))]),
+        ),
     ])
 }
 
@@ -143,7 +153,7 @@ fn demand_cache_errors_order_and_exact_revisions() {
     assert_eq!(scalar(&first, b), 20.);
     assert_eq!(
         first.outputs[&fan].as_ref().unwrap().branches[&vec![0]],
-        vec![Value::Number(20.), Value::Number(1.), Value::Number(20.)]
+        vec![Value::Number(20.), Value::Number(1.)]
     );
 
     let hot = eval.evaluate(&plan, &[a], &kernel, &|| false).unwrap();
@@ -199,7 +209,7 @@ fn demand_cache_errors_order_and_exact_revisions() {
     assert_eq!(reordered.computed_nodes, 1);
     assert_eq!(
         reordered.outputs[&fan].as_ref().unwrap().branches[&vec![0]],
-        vec![Value::Number(0.), Value::Number(20.), Value::Number(20.)]
+        vec![Value::Number(0.), Value::Number(20.)]
     );
 }
 
@@ -234,12 +244,60 @@ fn cancellation_is_latched_and_never_commits_partial_cache() {
 }
 
 #[test]
+fn transient_error_retries_only_affected_endpoints_without_revision_change() {
+    let mut plan = fixture_plan();
+    let kernel = FixtureKernel::default();
+    let roots = [1, 2, 3].map(PortRef::primary);
+    let [a, b, fan] = roots;
+    let mut eval = NativePortEvaluator::default();
+    eval.set_max_threads(1);
+    let initial = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    assert_eq!(initial.computed_nodes, 4);
+    assert_eq!(eval.cached_ports(), 5);
+
+    // Explicit invalidation of B leaves its sibling A and unrelated consumers
+    // cached. A temporary deadline error must never poison its dependents.
+    eval.invalidate_port(port(0, 2));
+    kernel.timeout_b.store(true, Ordering::Relaxed);
+    let expired = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    assert_eq!(scalar(&expired, a), 0.);
+    assert!(expired.outputs[&b].is_err());
+    assert!(expired.outputs[&fan].is_err());
+    assert_eq!(eval.cached_ports(), 2);
+    assert_eq!(kernel.calls(1), 1);
+
+    kernel.timeout_b.store(false, Ordering::Relaxed);
+    let retry = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    assert_eq!(retry.computed_nodes, 3);
+    assert_eq!(scalar(&retry, b), 20.);
+    assert_eq!(kernel.calls(1), 1);
+    assert_eq!(eval.cached_ports(), 5);
+    assert!(eval.cached_weight() > 0);
+    assert!(eval.cached_weight() <= MAX_TOTAL_WEIGHT);
+
+    // A changed local revision with a deadline failure must also evict the old
+    // successful B value rather than silently retaining or returning it.
+    plan.get_mut(&0).unwrap().revision += 1;
+    kernel.timeout_b.store(true, Ordering::Relaxed);
+    let expired = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    assert!(expired.outputs[&b].is_err());
+    assert_eq!(eval.cached_ports(), 2);
+    kernel.timeout_b.store(false, Ordering::Relaxed);
+    let retry = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    assert_eq!(scalar(&retry, b), 20.);
+    assert_eq!(retry.computed_nodes, 3);
+}
+
+#[test]
 fn rejects_invalid_endpoint_type_and_demanded_cycle() {
     let mut plan = fixture_plan();
     let mut eval = NativePortEvaluator::default();
     let kernel = FixtureKernel::default();
     let a = PortRef::primary(1);
-    assert!(eval.evaluate(&plan, &[port(0, 99)], &kernel, &|| false).is_err());
+    assert!(
+        eval.evaluate(&plan, &[port(0, 99)], &kernel, &|| false)
+            .is_err()
+    );
     plan.get_mut(&0).unwrap().outputs.get_mut(&1).unwrap().kind = DataType::Point;
     assert!(eval.evaluate(&plan, &[a], &kernel, &|| false).is_err());
     let output = plan.get_mut(&0).unwrap().outputs.get_mut(&1).unwrap();
@@ -314,10 +372,7 @@ fn legacy_plan(project: &PortProject, revisions: &BTreeMap<NodeId, u64>) -> Plan
         .collect()
 }
 
-fn legacy_inputs(
-    node: &Node,
-    request: &Request,
-) -> (Node, BTreeMap<NodeId, Result<Tree, String>>) {
+fn legacy_inputs(node: &Node, request: &Request) -> (Node, BTreeMap<NodeId, Result<Tree, String>>) {
     let mut local = node.clone();
     local.inputs.clear();
     let mut values = BTreeMap::new();
@@ -329,11 +384,7 @@ fn legacy_inputs(
     (local, values)
 }
 
-fn legacy_single(
-    node: &Node,
-    request: &Request,
-    stop: &dyn Fn() -> bool,
-) -> Result<Tree, String> {
+fn legacy_single(node: &Node, request: &Request, stop: &dyn Fn() -> bool) -> Result<Tree, String> {
     let (local, values) = legacy_inputs(node, request);
     super::super::evaluate_node(&local, &values, stop)
 }
@@ -366,7 +417,9 @@ fn dispatch_pair(
     // Match merged #867: named A/B inherit list/pattern port transforms
     // but deliberately disregard the legacy selector and matching override.
     local.inputs.remove("side");
-    local.params.remove(&format!("{}side", data_tree::PORT_PREFIX));
+    local
+        .params
+        .remove(&format!("{}side", data_tree::PORT_PREFIX));
     local.params.remove(data_tree::MATCH_PARAM);
     local.params.insert("side".into(), 0.);
     let inputs = super::super::node_inputs(&local, &values, stop)?;
@@ -481,22 +534,25 @@ fn actual_xyz_and_sparse_dispatch_match_existing_endpoint_api() {
         .bake_node(
             pattern,
             &Tree {
-                branches: BTreeMap::from([(
-                    vec![0],
-                    vec![Value::Number(1.), Value::Number(0.)],
-                )]),
+                branches: BTreeMap::from([(vec![0], vec![Value::Number(1.), Value::Number(0.)])]),
             },
         )
         .unwrap();
     // Runtime-invalid selector must affect only the primary compatibility port.
-    graph.node_mut(side).unwrap().params.insert("value".into(), 2.);
+    graph
+        .node_mut(side)
+        .unwrap()
+        .params
+        .insert("value".into(), 2.);
     let mut sinks = Vec::new();
     for _ in 0..5 {
         sinks.push(graph.add(NodeKind::Reroute, [0., 0.]).unwrap());
     }
     let mut project = PortProject::from_legacy(Project::new("native port test", graph)).unwrap();
     for (source, input) in [(list, "list"), (pattern, "pattern"), (side, "side")] {
-        project.connect(PortRef::primary(source), dispatch, input).unwrap();
+        project
+            .connect(PortRef::primary(source), dispatch, input)
+            .unwrap();
     }
     let endpoints = [
         port(point, X_PORT),
@@ -542,7 +598,11 @@ fn actual_xyz_and_sparse_dispatch_match_existing_endpoint_api() {
         .evaluate(&plan, &[PortRef::primary(sinks[3])], &kernel, &|| false)
         .unwrap();
     assert!(!only_a.outputs.contains_key(&PortRef::primary(side)));
-    assert!(!only_a.outputs.contains_key(&port(dispatch, DISPATCH_B_PORT)));
+    assert!(
+        !only_a
+            .outputs
+            .contains_key(&port(dispatch, DISPATCH_B_PORT))
+    );
 }
 
 struct ScaleKernel {
@@ -586,6 +646,19 @@ impl Kernel for ScaleKernel {
     }
 }
 
+// Linux process-wide resident-set high water mark. For meaningful memory
+// comparison run this test alone; the logical cache units are portable.
+fn peak_rss_kib() -> Option<u64> {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
 #[test]
 fn ten_thousand_nodes_cold_warm_and_incremental_measurement() {
     let mut plan = Plan::new();
@@ -608,7 +681,9 @@ fn ten_thousand_nodes_cold_warm_and_incremental_measurement() {
             calls: AtomicUsize::new(0),
             delta: AtomicU64::new(0),
         };
+        let rss_before = peak_rss_kib();
         let cold = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+        let cold_weight = eval.cached_weight();
         assert_eq!(cold.computed_nodes, 10_000);
         assert_eq!(cold.computed_ports, 15_000);
         assert_eq!(kernel.calls.load(Ordering::Relaxed), 10_000);
@@ -618,6 +693,7 @@ fn ten_thousand_nodes_cold_warm_and_incremental_measurement() {
         let warm = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
         assert_eq!(warm.computed_nodes, 0);
         assert_eq!(warm.cache_hits, 15_000);
+        assert_eq!(eval.cached_weight(), cold_weight);
         plan.get_mut(&17).unwrap().revision += 1;
         kernel.delta.store(9, Ordering::Relaxed);
         let dirty = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
@@ -628,13 +704,18 @@ fn ten_thousand_nodes_cold_warm_and_incremental_measurement() {
             let expected = index as f64 * 3. + if index == 17 { 9. } else { 0. };
             assert_eq!(scalar(&dirty, root), expected);
         }
+        assert_eq!(eval.cached_ports(), 15_000);
+        assert_eq!(eval.cached_weight(), cold_weight);
+        assert!(cold_weight <= MAX_TOTAL_WEIGHT);
+        let rss_after = peak_rss_kib();
         // Direct stderr keeps timings visible in the existing CI's ordinary
         // cargo test run, even when libtest captures print macros.
         use std::io::Write as _;
         writeln!(
             std::io::stderr(),
             "native_ports nodes=10000 ports=15000 workers={workers} \
-cold_ms={:.3} warm_ms={:.3} dirty_ms={:.3}",
+cold_ms={:.3} warm_ms={:.3} dirty_ms={:.3} \
+cache_weight={cold_weight} rss_hwm_before_kib={rss_before:?} rss_hwm_after_kib={rss_after:?}",
             cold.elapsed.as_secs_f64() * 1000.,
             warm.elapsed.as_secs_f64() * 1000.,
             dirty.elapsed.as_secs_f64() * 1000.
