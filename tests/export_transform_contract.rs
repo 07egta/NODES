@@ -15,7 +15,8 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Self {
         let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("nodes-export-frame-{}-{id}", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("nodes-export-frame-{}-{id}", std::process::id()));
         fs::create_dir_all(&path).unwrap();
         Self(path)
     }
@@ -89,9 +90,8 @@ fn binary_stl_vertices(bytes: &[u8]) -> Vec<[f64; 3]> {
             (0..3).map(move |vertex| {
                 std::array::from_fn(|axis| {
                     let start = 12 + vertex * 12 + axis * 4;
-                    f64::from(f32::from_le_bytes(
-                        facet[start..start + 4].try_into().unwrap(),
-                    ))
+                    let raw = facet[start..start + 4].try_into().unwrap();
+                    f64::from(f32::from_le_bytes(raw))
                 })
             })
         })
@@ -264,7 +264,10 @@ fn step_rejects_transforms_that_cannot_be_written_as_a_rigid_placement() {
 }
 
 fn step_references(line: &str) -> Vec<&str> {
-    line.split('#')
+    line.split_once('(')
+        .unwrap()
+        .1
+        .split('#')
         .skip(1)
         .map(|tail| tail.trim_end_matches(|c: char| !c.is_ascii_digit()))
         .collect()
@@ -273,7 +276,7 @@ fn step_references(line: &str) -> Vec<&str> {
 fn step_entity<'a>(text: &'a str, id: &str) -> &'a str {
     let prefix = format!("#{id}=");
     text.lines()
-        .find_map(|line| line.strip_prefix(&prefix))
+        .find_map(|line| line.strip_prefix(prefix.as_str()))
         .unwrap()
 }
 
