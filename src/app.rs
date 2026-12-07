@@ -1789,7 +1789,11 @@ impl NodesApp {
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
             || self.file_picker.is_some()
-            || self.edits.gesture.is_some()
+            || self
+                .edits
+                .gesture
+                .as_ref()
+                .is_some_and(|gesture| gesture.before.is_some())
             || ctx.input(|input| input.viewport().close_requested())
         {
             return;

@@ -146,6 +146,13 @@ impl Write for LimitedBytes {
         if bytes.len() > self.limit.saturating_sub(self.bytes.len()) {
             return Err(io::Error::other("checkpoint byte limit exceeded"));
         }
+        let required = self.bytes.len() + bytes.len();
+        if required > self.bytes.capacity() {
+            let target = required.next_power_of_two().min(self.limit);
+            self.bytes
+                .try_reserve_exact(target - self.bytes.len())
+                .map_err(io::Error::other)?;
+        }
         self.bytes.extend_from_slice(bytes);
         Ok(bytes.len())
     }
@@ -263,7 +270,12 @@ impl SessionHistory {
 
     #[cfg(test)]
     pub(super) fn checkpoint(&mut self, before: &Project) {
-        self.record(before.clone(), Entry::new(None, None));
+        self.checkpoint_owned(before.clone());
+    }
+
+    #[cfg(test)]
+    pub(super) fn checkpoint_owned(&mut self, before: Project) {
+        self.record(before, Entry::new(None, None));
     }
 
     pub(super) fn undo_name(&self) -> &'static str {
@@ -556,6 +568,33 @@ mod tests {
         assert!(bounded.save("too large", &p).is_err());
         assert!(bounded.entries.is_empty());
         assert_eq!(bounded.bytes, ARCHIVE_BYTES - 1);
+    }
+
+    #[test]
+    fn timeline_window_renders_without_mutating_the_document() {
+        let mut p = base();
+        let mut h = SessionHistory::default();
+        let before = p.clone();
+        p.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        h.record_edit(before, &p, None);
+        h.archive.save("alternative", &p).unwrap();
+        h.open = true;
+        let saved = p.clone();
+        let ctx = egui::Context::default();
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 800.),
+                )),
+                ..Default::default()
+            },
+            |ctx| assert_eq!(h.show(ctx, &p), None),
+        );
+        assert!(!output.shapes.is_empty());
+        assert_eq!(p, saved);
+        assert_eq!(h.cursor(), 1);
+        assert_eq!(h.archive.entries.len(), 1);
     }
 
     #[test]
