@@ -112,6 +112,7 @@ pub(super) struct ClusterEditor {
     pan: [f32; 2],
     zoom: f32,
     add_at: Option<[f32; 2]>,
+    ime_composing: bool,
 }
 
 impl Default for ClusterEditor {
@@ -122,6 +123,7 @@ impl Default for ClusterEditor {
             pan: [32., 100.],
             zoom: 1.,
             add_at: None,
+            ime_composing: false,
         }
     }
 }
@@ -137,6 +139,7 @@ impl ClusterEditor {
         self.pan = [32., 100.];
         self.zoom = 1.;
         self.add_at = None;
+        self.ime_composing = false;
     }
 
     pub(super) fn clear(&mut self) {
@@ -163,6 +166,7 @@ impl ClusterEditor {
         allowed: bool,
     ) -> Result<(), String> {
         if !allowed {
+            self.ime_composing = false;
             // Canvas key handlers inspect input directly. Do not invoke them
             // behind a save picker or other modal, even in a disabled Ui.
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -199,16 +203,34 @@ impl ClusterEditor {
                 })
             })
             .collect();
+        // Keep composition state across frames, not only frames containing
+        // an IME event. Match the root find dialog's keyboard precedence.
+        let mut ime_event = false;
+        ctx.input(|input| {
+            if !input.raw.focused {
+                self.ime_composing = false;
+            }
+            for event in &input.events {
+                if let egui::Event::Ime(event) = event {
+                    ime_event = true;
+                    match event {
+                        egui::ImeEvent::Preedit(text) => self.ime_composing = !text.is_empty(),
+                        egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled => {
+                            self.ime_composing = false;
+                        }
+                        egui::ImeEvent::Enabled => {}
+                    }
+                }
+            }
+        });
         // Esc belongs first to text input, IME, popups and active wiring.
         let mut back = None;
         let escape_allowed = !ctx.wants_keyboard_input()
+            && !ime_event
+            && !self.ime_composing
             && !egui::Popup::is_any_open(ctx)
             && self.canvas.connecting.is_none()
-            && ctx.input(|i| {
-                i.raw.focused
-                    && !i.pointer.any_down()
-                    && !i.events.iter().any(|event| matches!(event, egui::Event::Ime(_)))
-            });
+            && ctx.input(|i| i.raw.focused && !i.pointer.any_down());
         if escape_allowed
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
@@ -504,11 +526,12 @@ mod tests {
         assert!(resolve(&root, &editor.path).is_err());
     }
 
-    fn escape_frame(
+    fn input_frame(
         ctx: &egui::Context,
         root: &mut Graph,
         editor: &mut ClusterEditor,
-        pressed: bool,
+        events: Vec<egui::Event>,
+        allowed: bool,
     ) {
         let _ = ctx.run(
             egui::RawInput {
@@ -517,17 +540,30 @@ mod tests {
                     egui::Pos2::ZERO,
                     egui::vec2(1000., 700.),
                 )),
-                events: vec![egui::Event::Key {
-                    key: egui::Key::Escape,
-                    physical_key: None,
-                    pressed,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                }],
+                events,
                 ..Default::default()
             },
-            |ctx| editor.show(ctx, root, true).unwrap(),
+            |ctx| editor.show(ctx, root, allowed).unwrap(),
         );
+    }
+
+    fn escape_event(pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn escape_frame(
+        ctx: &egui::Context,
+        root: &mut Graph,
+        editor: &mut ClusterEditor,
+        pressed: bool,
+    ) {
+        input_frame(ctx, root, editor, vec![escape_event(pressed)], true);
     }
 
     #[test]
@@ -547,6 +583,45 @@ mod tests {
         escape_frame(&ctx, &mut root, &mut editor, false);
         escape_frame(&ctx, &mut root, &mut editor, true);
         assert!(!editor.is_open());
+    }
+
+    #[test]
+    fn escape_during_composition_and_modal_does_not_change_hierarchy() {
+        let (mut root, instance, _) = fixture();
+        let mut editor = ClusterEditor::default();
+        editor.enter(&root, instance).unwrap();
+        editor.enter(&root, 0).unwrap();
+        let ctx = egui::Context::default();
+        input_frame(
+            &ctx,
+            &mut root,
+            &mut editor,
+            vec![egui::Event::Ime(egui::ImeEvent::Preedit("部品".into()))],
+            true,
+        );
+        assert!(editor.ime_composing);
+        escape_frame(&ctx, &mut root, &mut editor, true);
+        assert_eq!(editor.path.len(), 2);
+        escape_frame(&ctx, &mut root, &mut editor, false);
+        input_frame(
+            &ctx,
+            &mut root,
+            &mut editor,
+            vec![egui::Event::Ime(egui::ImeEvent::Disabled)],
+            true,
+        );
+        assert!(!editor.ime_composing);
+        input_frame(
+            &ctx,
+            &mut root,
+            &mut editor,
+            vec![escape_event(true)],
+            false,
+        );
+        assert_eq!(editor.path.len(), 2);
+        escape_frame(&ctx, &mut root, &mut editor, false);
+        escape_frame(&ctx, &mut root, &mut editor, true);
+        assert_eq!(editor.path.len(), 1);
     }
 
     #[test]
