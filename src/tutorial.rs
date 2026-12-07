@@ -91,7 +91,10 @@ const GEOMETRY_STEPS_EN: [(&str, &str); 7] = [
         "Create a point",
         "Add Point, change X, Y or Z, then inspect the 3D view.",
     ),
-    ("Create a curve", "Add Circle, change the radius and inspect the curve."),
+    (
+        "Create a curve",
+        "Add Circle, change the radius and inspect the curve.",
+    ),
     (
         "Create a surface",
         "Add Plane Surface, change its width or depth and inspect it.",
@@ -557,11 +560,8 @@ mod tests {
     }
 
     fn edit(graph: &mut Graph, id: NodeId, key: &str, value: f64) {
-        graph
-            .node_mut(id)
-            .unwrap()
-            .params
-            .insert(key.into(), value);
+        let node = graph.node_mut(id).unwrap();
+        node.params.insert(key.into(), value);
     }
 
     #[test]
