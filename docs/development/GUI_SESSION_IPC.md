@@ -30,7 +30,7 @@ Windows/Unix の専用ローカル endpoint 形式以外を拒否。任意ファ
 
 ## ローカル IPC プロトコル v1（MCP ではない）
 
-1 接続に 1 要求・1 応答。4 byte big-endian unsigned length + UTF-8 JSON（要求/応答各 1 MiB 以内、空不可）。応答を読み終えたクライアントは 1 byte ACK (0x00) を書いて閉じる。半閉じ・応答前の追加データは禁止。Windows の DisconnectNamedPipe は未読応答を破棄するため ACK が必要。5 秒の I/O/配送予算。1 ワーカー・1 処理中の接続、UI キュー容量 1。
+1 接続に 1 要求・1 応答。4 byte big-endian unsigned length + UTF-8 JSON（要求/応答各 1 MiB 以内、空不可）。応答を読み終えたクライアントは 1 byte ACK (0x00) を書いて閉じる。半閉じ・応答前の追加データは禁止。Windows の DisconnectNamedPipe は未読応答を破棄するため ACK が必要。5 秒の I/O/配送予算のうち最後の 1 秒を応答と ACK に予約する。GUI 配送は受理から最大 4 秒。1 ワーカー・1 処理中の接続、UI キュー容量 1。
 
 例（token はダミー、実際の値は GUI から安全に渡す）:
 
@@ -46,7 +46,7 @@ Windows/Unix の専用ローカル endpoint 形式以外を拒否。任意ファ
 
 kind の厳密な表記は既存 graph_api の catalog に従う。成功は revision と aliases を返す。編集成功直後の evaluation_pending は保守的に true（最新状態は inspect で取得）。評価中でも現在のグラフを返し、古い評価結果を現行形状と見せない。
 
-エラー: authentication_failed, invalid_request, too_many_edits, revision_conflict, busy, busy_or_disconnected, disconnected_or_timeout, unsupported_or_large_graph, unsupported_or_unsafe_graph, graph_edit_rejected, response_too_large 等。接続エラー後は自動再試行せず inspect で状態を確認。コミットが確定した直後に応答が失われた場合、変更が既に行われた可能性がある。
+エラー: authentication_failed, invalid_request, too_many_edits, revision_conflict, busy, busy_or_disconnected, disconnected_or_timeout, unsupported_or_large_graph, unsupported_or_unsafe_graph, graph_edit_rejected, response_too_large 等。gui_timeout は GUI 配送期限切れで未 claim の操作を取消できたことを表す。outcome_unknown は GUI の claim 後に応答を確定できなかったことを表す。接続エラー後は自動再試行せず inspect で状態を確認。コミットが確定した直後に応答が失われた場合、変更が既に行われた可能性がある。
 
 ## スレッド・安全性
 
@@ -70,3 +70,11 @@ Win32 仕様: https://learn.microsoft.com/windows/win32/api/namedpipeapi/nf-name
 - MCP #1031 の担当はこのプロトコルを既存 MCP ツールの backend として接続し、操作権限 #1033 を適用する。現時点では MCP のツール呼出しから GUI へ自動配送するアダプターは含まない。
 
 この作業環境には Rust toolchain がなく、直接 clone も DNS 不通。テストは作成したが未実行。対象 SHA の cargo fmt --check、cargo check --all-targets --locked、cargo clippy --all-targets --locked -- -D warnings、cargo test --all-targets --locked、Windows 実機・外部 MCP クライアントの成功を確認するまで Issue を閉じない。共有 app.rs/Cargo.toml/Cargo.lock は他 PR との統合時に競合を再検証する。
+
+## IPC 境界の追加監査（2026-12-08）
+
+Refs #1032 / #1036. #1111 の head `33a3cfa17b1f9900c56d2c36a4c63641739ba4a0` を基準にした後続差分。main は `1daf5712ac431d53aad5bdc8fa8db1e64cde10f5`（IPC 未統合、app.rs に競合）。#1129 の権限契約・#1162 の MCP transport・評価器は変更しない。
+
+従来の同一期限では、GUI が停止して配送が時間切れになるとエラー送信も期限切れになり、クライアントは応答フレームを受け取れない。既存5秒予算内で応答時間を予約し、claim 済みと未 claim の取消を区別する。claim の直前と直後で期限を確認する。並行する実 IPC クライアント、GUI 停止中の commit、配送直後の切断、claim 後の取消結果について4件の回帰テストを追加。旧 Check 47842205806 の windows.rs 整形差分も適用。
+
+ローカル Rust toolchain 不在・GitHub DNS 解決不可。新規テスト未実行。CI と実機検証、#1111 の最新 main との統合、#1129 との単一 document owner 統合は未完。応答喪失後は inspect で確認し、自動再試行しない。

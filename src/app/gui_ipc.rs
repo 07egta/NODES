@@ -31,6 +31,8 @@ const MAX_FRAME: usize = 1024 * 1024;
 const MAX_NODES: usize = 512;
 const MAX_EDITS: usize = 128;
 const DEADLINE: Duration = Duration::from_secs(5);
+// Reserve part of the existing I/O budget for the response and ACK.
+const RESPONSE_BUDGET: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_millis(10);
 
 #[derive(Serialize)]
@@ -88,15 +90,36 @@ impl Ticket {
             self.cancel();
             return false;
         }
-        self.0
+        if self
+            .0
             .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+            .is_err()
+        {
+            return false;
+        }
+        // A suspended GUI thread can resume after the pre-CAS deadline check.
+        // No graph mutation has happened yet, so fail closed in that case.
+        if Instant::now() >= self.1 {
+            self.0.store(2, Ordering::Release);
+            return false;
+        }
+        true
     }
 
-    fn cancel(&self) {
-        let _ = self
-            .0
-            .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire);
+    fn cancel(&self) -> bool {
+        matches!(
+            self.0
+                .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire),
+            Ok(_) | Err(2)
+        )
+    }
+
+    fn cancel_or_unknown(&self, code: &'static str) -> &'static str {
+        if self.cancel() {
+            code
+        } else {
+            "outcome_unknown"
+        }
     }
 }
 
@@ -354,7 +377,7 @@ fn worker(
                         &token,
                         &commands,
                         stop,
-                        deadline,
+                        deadline - RESPONSE_BUDGET,
                         ctx,
                     );
                     if write_frame(&mut stream, &reply, stop, deadline).is_ok() {
@@ -454,7 +477,10 @@ fn dispatch<T>(
 ) -> Reply<T> {
     let ticket = Ticket::new(deadline);
     let (reply, receive) = mpsc::sync_channel(1);
-    if !live(stop, deadline) || !peer_waiting(stream) {
+    if Instant::now() >= deadline {
+        return Err("gui_timeout");
+    }
+    if stop.load(Ordering::Acquire) || !peer_waiting(stream) {
         return Err("disconnected_or_timeout");
     }
     commands
@@ -465,14 +491,20 @@ fn dispatch<T>(
         match receive.try_recv() {
             Ok(result) => return result,
             Err(TryRecvError::Disconnected) => {
-                ticket.cancel();
-                return Err("disconnected");
+                let code = if Instant::now() >= deadline {
+                    "gui_timeout"
+                } else {
+                    "disconnected"
+                };
+                return Err(ticket.cancel_or_unknown(code));
             }
             Err(TryRecvError::Empty) => {}
         }
-        if !live(stop, deadline) || !peer_waiting(stream) {
-            ticket.cancel();
-            return Err("disconnected_or_timeout");
+        if stop.load(Ordering::Acquire) || !peer_waiting(stream) {
+            return Err(ticket.cancel_or_unknown("disconnected_or_timeout"));
+        }
+        if Instant::now() >= deadline {
+            return Err(ticket.cancel_or_unknown("gui_timeout"));
         }
         thread::sleep(POLL);
     }
@@ -978,6 +1010,143 @@ mod tests {
         assert!(!service(command, &mut graph, &mut revision, false, false));
         assert!(reply.recv().is_err());
         assert!(graph.nodes.is_empty());
+    }
+
+    #[test]
+    fn cancellation_reports_unknown_after_claim() {
+        let ticket = Ticket::default();
+        assert!(ticket.claim());
+        assert_eq!(ticket.cancel_or_unknown("gui_timeout"), "outcome_unknown");
+        assert!(!ticket.claim());
+    }
+
+    #[test]
+    fn disconnect_after_enqueue_cancels_commit_before_gui_resumes() {
+        struct DisconnectAfterQueue(bool);
+        impl Read for DisconnectAfterQueue {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                if self.0 {
+                    Ok(0)
+                } else {
+                    self.0 = true;
+                    Err(io::ErrorKind::WouldBlock.into())
+                }
+            }
+        }
+
+        let (send, commands) = mpsc::sync_channel(1);
+        let mut peer = DisconnectAfterQueue(false);
+        let stop = AtomicBool::new(false);
+        let ctx = eframe::egui::Context::default();
+        let result = dispatch(
+            &mut peer,
+            &send,
+            &stop,
+            Instant::now() + DEADLINE,
+            &ctx,
+            |ticket, reply| UiCommand::Commit {
+                ticket,
+                expected: 0,
+                candidate: candidate(),
+                reply,
+            },
+        );
+        assert_eq!(result, Err("disconnected_or_timeout"));
+        let mut graph = Graph::default();
+        let mut revision = 0;
+        assert!(!service(
+            commands.try_recv().unwrap(),
+            &mut graph,
+            &mut revision,
+            false,
+            false,
+        ));
+        assert_eq!(revision, 0);
+        assert!(graph.nodes.is_empty());
+    }
+
+    fn add_at(x: u32) -> Value {
+        json!({
+            "op": "edit",
+            "expected_revision": 0,
+            "request": {"api_version": 1, "edits": [{
+                "op": "add", "alias": "remote", "kind": NodeKind::Number, "position": [x, 0]
+            }]}
+        })
+    }
+
+    #[test]
+    fn gui_stall_returns_timeout_and_rejects_late_commit() {
+        let mut session = Session::start(eframe::egui::Context::default()).unwrap();
+        let mut graph = Graph::default();
+        let descriptor = ready(&mut session, &mut graph);
+        let (client, response) = spawn_request(&descriptor, add_at(1));
+        let snapshot = session.commands.recv_timeout(DEADLINE).unwrap();
+        assert!(matches!(&snapshot, UiCommand::Snapshot { .. }));
+        assert!(!service(
+            snapshot,
+            &mut graph,
+            &mut session.revision,
+            false,
+            false,
+        ));
+        let commit = session.commands.recv_timeout(DEADLINE).unwrap();
+        assert!(matches!(&commit, UiCommand::Commit { .. }));
+        // Deliberately stop servicing the GUI until the client gets an error.
+        let result = response
+            .recv_timeout(DEADLINE + Duration::from_secs(1))
+            .unwrap();
+        client.join().unwrap();
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["error"], "gui_timeout");
+        assert!(!service(
+            commit,
+            &mut graph,
+            &mut session.revision,
+            false,
+            false,
+        ));
+        assert_eq!(session.revision, 0);
+        assert!(graph.nodes.is_empty());
+    }
+
+    #[test]
+    fn concurrent_live_clients_cannot_both_commit_same_revision() {
+        let mut session = Session::start(eframe::egui::Context::default()).unwrap();
+        let mut graph = Graph::default();
+        let descriptor = ready(&mut session, &mut graph);
+        let (first, first_reply) = spawn_request(&descriptor, add_at(1));
+        let (second, second_reply) = spawn_request(&descriptor, add_at(2));
+        let mut responses = [None, None];
+        let until = Instant::now() + DEADLINE + Duration::from_secs(1);
+        while responses.iter().any(Option::is_none) {
+            session.tick(&mut graph, false, false, false).unwrap();
+            for (slot, reply) in responses.iter_mut().zip([&first_reply, &second_reply]) {
+                if slot.is_none() {
+                    match reply.try_recv() {
+                        Ok(value) => *slot = Some(value),
+                        Err(TryRecvError::Disconnected) => panic!("client failed"),
+                        Err(TryRecvError::Empty) => {}
+                    }
+                }
+            }
+            assert!(Instant::now() < until, "concurrent IPC requests timed out");
+            thread::sleep(POLL);
+        }
+        first.join().unwrap();
+        second.join().unwrap();
+        let [first, second] = responses.map(Option::unwrap);
+        let (winner, loser, position) = if first["ok"] == true {
+            (first, second, [1., 0.])
+        } else {
+            (second, first, [2., 0.])
+        };
+        assert_eq!(winner["ok"], true, "{winner}");
+        assert_eq!(winner["revision"], 1);
+        assert_eq!(loser["error"], "revision_conflict", "{loser}");
+        assert_eq!(session.revision, 1);
+        assert_eq!(graph.nodes.len(), 1);
+        assert_eq!(graph.nodes[0].position, position);
     }
 
     #[test]
