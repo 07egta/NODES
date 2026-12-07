@@ -119,9 +119,11 @@ fn name_input(kind: NodeKind, port: &Port) -> Option<&'static str> {
     if name.is_empty() {
         return None;
     }
-    let mut matches = kind.spec().inputs.iter().filter(|p| {
-        name == normalized(p.key) || name == normalized(p.label)
-    });
+    let mut matches = kind
+        .spec()
+        .inputs
+        .iter()
+        .filter(|p| name == normalized(p.key) || name == normalized(p.label));
     let key = matches.next()?.key;
     matches.next().is_none().then_some(key)
 }
@@ -136,7 +138,8 @@ fn port_mapping(
         source_index: port.index,
         native_port,
         confirmed_in_conversion: native.is_some() && native_port.is_some(),
-        native_upstream: native.and_then(|n| native_port.and_then(|key| n.inputs.get(key).copied())),
+        native_upstream: native
+            .and_then(|n| native_port.and_then(|key| n.inputs.get(key).copied())),
     }
 }
 
@@ -156,6 +159,7 @@ fn mapping_verified(source: &Report, project: &Project) -> bool {
                     &o.nickname
                 };
                 o.index == i
+                    && NodeId::try_from(i).ok() == Some(n.id)
                     && Some(n.kind) == o.candidate_node
                     && Some(n.position) == o.position
                     && &n.name == name
@@ -198,13 +202,20 @@ fn node_migration(
     if candidate_basis == "name_only_unverified" {
         warnings.push("name_match_does_not_establish_behavior_or_port_compatibility");
     }
-    if object.library_guid.as_deref().is_some_and(|g| g != NIL_GUID) {
+    if object
+        .library_guid
+        .as_deref()
+        .is_some_and(|g| g != NIL_GUID)
+    {
         warnings.push("library_dependency_unverified");
     }
     if object.slider_value.is_some() {
         warnings.push("slider_range_step_and_display_settings_not_migrated");
     }
-    if object.toggle_value.is_some() || object.panel_text.is_some() || !object.group_members.is_empty() {
+    if object.toggle_value.is_some()
+        || object.panel_text.is_some()
+        || !object.group_members.is_empty()
+    {
         warnings.push("toggle_panel_or_group_data_retained_in_archive_only");
     }
     if object.inputs.iter().any(|p| p.sources.len() > 1) {
@@ -231,9 +242,9 @@ fn node_migration(
             let key = (object.outputs.len() == 1
                 && match object.candidate_node {
                     Some(NodeKind::Number) => p.index.is_none(),
-                    Some(NodeKind::Point | NodeKind::Add | NodeKind::Subtract | NodeKind::Multiply) => {
-                        p.index == Some(0)
-                    }
+                    Some(
+                        NodeKind::Point | NodeKind::Add | NodeKind::Subtract | NodeKind::Multiply,
+                    ) => p.index == Some(0),
                     _ => false,
                 })
             .then_some("primary");
@@ -282,7 +293,10 @@ fn build(source: Report, conversion: Result<Project, String>) -> MigrationReport
     let mut libraries = BTreeMap::<String, Vec<usize>>::new();
     for object in &source.objects {
         if let Some(guid) = object.library_guid.as_deref().filter(|g| *g != NIL_GUID) {
-            libraries.entry(guid.to_owned()).or_default().push(object.index);
+            libraries
+                .entry(guid.to_owned())
+                .or_default()
+                .push(object.index);
         }
     }
     let library_dependencies = libraries
@@ -351,7 +365,11 @@ impl<W: Write> Write for LimitedWriter<W> {
 /// Atomically save an inert, bounded JSON sidecar. Existing destinations survive
 /// parsing/serialization errors. The report is not a .morph project.
 pub fn write_report(input: &Path, output: &Path) -> Result<(), String> {
-    if !output.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("json")) {
+    if !output
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("json"))
+    {
         return Err("migration report destination must be .json".into());
     }
     if input == output
@@ -379,7 +397,10 @@ mod tests {
     const ORDERED: &str = include_str!("../tests/fixtures/ghx/ordered.ghx");
 
     fn report(xml: &str) -> MigrationReport {
-        build(ghx::inspect(xml.as_bytes()).unwrap(), ghx::convert(xml.as_bytes()))
+        build(
+            ghx::inspect(xml.as_bytes()).unwrap(),
+            ghx::convert(xml.as_bytes()),
+        )
     }
 
     #[test]
@@ -407,7 +428,10 @@ mod tests {
         assert_eq!(helper.kind, NodeKind::MergeTree);
         assert_eq!(helper.inputs["a"], 0);
         assert_eq!(helper.inputs["b"], 1);
-        assert_eq!(r.nodes[3].inputs[0].native_upstream, Some(helper.native_node_id));
+        assert_eq!(
+            r.nodes[3].inputs[0].native_upstream,
+            Some(helper.native_node_id)
+        );
         assert_eq!(r.source.connections[0].source_order, 0);
         assert_eq!(r.source.connections[1].source_order, 1);
     }
@@ -415,22 +439,39 @@ mod tests {
     #[test]
     fn unknown_component_and_library_are_inert_and_not_dropped() {
         let xml = ADD
-            .replace("a0d62394-a118-422d-abb3-6af115c75b25", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
-            .replace("<item name=\"Name\">Addition</item>", "<item name=\"Name\">Add</item>")
-            .replace("<item name=\"GUID\">aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa</item>",
-                "<item name=\"GUID\">aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa</item><item name=\"Lib\">bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb</item>");
+            .replace(
+                "a0d62394-a118-422d-abb3-6af115c75b25",
+                "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            )
+            .replace(
+                "<item name=\"Name\">Addition</item>",
+                "<item name=\"Name\">Add</item>",
+            )
+            .replace(
+                "<item name=\"GUID\">aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa</item>",
+                concat!(
+                    "<item name=\"GUID\">aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa</item>",
+                    "<item name=\"Lib\">bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb</item>"
+                ),
+            );
         let r = report(&xml);
         assert!(!r.structural_conversion_succeeded);
         assert_eq!(r.source.source_xml, xml);
         assert_eq!(r.source.connections.len(), 2);
-        assert!(matches!(r.nodes[0].disposition, Disposition::CandidateOnly));
+        assert!(matches!(
+            r.nodes[0].disposition,
+            Disposition::CandidateOnly
+        ));
         assert!(matches!(r.nodes[1].disposition, Disposition::Placeholder));
         assert!(r.nodes.iter().all(|n| n.native_node_id.is_none()));
         assert_eq!(r.nodes[1].candidate_basis, "name_only_unverified");
         assert!(r.nodes[1].candidates.contains(&NodeKind::Add));
         assert!(!r.nodes[1].inputs[0].confirmed_in_conversion);
         assert_eq!(r.library_dependencies[0].source_indices, vec![1]);
-        assert_eq!(r.library_dependencies[0].status, "availability_unknown_not_loaded");
+        assert_eq!(
+            r.library_dependencies[0].status,
+            "availability_unknown_not_loaded"
+        );
         assert!(r.conversion_error.is_some());
     }
 
@@ -459,6 +500,37 @@ mod tests {
     }
 
     #[test]
+    fn file_report_is_atomic_and_preserves_source() {
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-ghx-migration-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let input = directory.join("work.ghx");
+        let output = directory.join("report.json");
+        std::fs::write(&input, ADD).unwrap();
+        write_report(&input, &output).unwrap();
+        let saved = std::fs::read(&output).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(json["format"], "nodes-ghx-migration-v1");
+        assert_eq!(json["source"]["source_xml"], ADD);
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), ADD);
+        std::fs::write(&input, "<invalid/>").unwrap();
+        assert!(write_report(&input, &output).is_err());
+        assert_eq!(std::fs::read(&output).unwrap(), saved);
+        assert!(write_report(&input, &input).is_err());
+        let binary = directory.join("work.gh");
+        std::fs::write(&binary, ADD).unwrap();
+        assert!(write_report(&binary, &output).is_err());
+        assert_eq!(std::fs::read(&output).unwrap(), saved);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn report_writer_limit_is_enforced() {
         let mut writer = LimitedWriter {
             inner: Vec::new(),
@@ -466,6 +538,6 @@ mod tests {
         };
         writer.write_all(b"abc").unwrap();
         assert!(writer.write_all(b"d").is_err());
-        assert_eq!(writer.inner, b"abc");
+        assert_eq!(writer.inner.as_slice(), b"abc");
     }
 }
