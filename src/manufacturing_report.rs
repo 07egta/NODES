@@ -52,7 +52,7 @@ impl Settings {
         ];
         if dimensions.iter().any(|x| !x.is_finite() || *x <= 0. || *x > 1e6)
             || !self.overhang_deg.is_finite()
-            || !(0. ..=90.).contains(&self.overhang_deg)
+            || !(0.0..=90.0).contains(&self.overhang_deg)
             || [self.clearance_mm, self.support_gap_mm]
                 .iter().any(|x| !x.is_finite() || *x < 0. || *x > 1e6)
         {
@@ -240,6 +240,63 @@ struct Orientation {
     height_mm: f64,
 }
 
+fn bed_boundary(
+    m: &Mesh,
+    floor: f64,
+    tolerance: f64,
+    stop: &dyn Fn() -> bool,
+) -> Result<(Option<usize>, Option<f64>), String> {
+    use std::collections::BTreeMap;
+    let mut edges = BTreeMap::<(u32, u32), usize>::new();
+    for (i, face) in m.triangles.iter().enumerate() {
+        if i.is_multiple_of(512) {
+            cancelled(stop)?;
+        }
+        if face.iter().all(|&v| m.vertices[v as usize][2] - floor <= tolerance) {
+            for k in 0..3 {
+                let (a, b) = (face[k], face[(k + 1) % 3]);
+                *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+            }
+        }
+    }
+    let mut neighbors = BTreeMap::<u32, Vec<u32>>::new();
+    let mut longest: f64 = 0.;
+    for (i, ((a, b), count)) in edges.into_iter().enumerate() {
+        if i.is_multiple_of(512) {
+            cancelled(stop)?;
+        }
+        if count == 1 {
+            neighbors.entry(a).or_default().push(b);
+            neighbors.entry(b).or_default().push(a);
+            let d = sub(m.vertices[a as usize], m.vertices[b as usize]);
+            longest = longest.max(d[0].hypot(d[1]));
+        } else if count > 2 {
+            return Ok((None, None));
+        }
+    }
+    if neighbors.is_empty() || neighbors.values().any(|n| n.len() != 2) {
+        return Ok((None, None));
+    }
+    let mut corners = 0;
+    for (i, (&v, n)) in neighbors.iter().enumerate() {
+        if i.is_multiple_of(512) {
+            cancelled(stop)?;
+        }
+        let a = sub(m.vertices[n[0] as usize], m.vertices[v as usize]);
+        let b = sub(m.vertices[n[1] as usize], m.vertices[v as usize]);
+        let scale = a[0].hypot(a[1]) * b[0].hypot(b[1]);
+        if scale <= 0. {
+            return Ok((None, None));
+        }
+        if (a[0] * b[1] - a[1] * b[0]).abs() > 1e-8 * scale
+            || a[0] * b[0] + a[1] * b[1] > 0.
+        {
+            corners += 1;
+        }
+    }
+    Ok((Some(corners), Some(longest)))
+}
+
 fn orientations(m: &Mesh, part: usize, b: [Point; 2], cfg: Settings,
     stop: &dyn Fn() -> bool) -> Result<Vec<Finding>, String> {
     let mut ranks = Vec::new();
@@ -277,6 +334,7 @@ fn orientations(m: &Mesh, part: usize, b: [Point; 2], cfg: Settings,
         }
     }
     let current = ranks[4];
+    let (corners, longest_edge) = bed_boundary(m, b[0][2], cfg.bed_tolerance_mm, stop)?;
     ranks.sort_by(|a, b| a.overhang_area_mm2.total_cmp(&b.overhang_area_mm2)
         .then(a.height_mm.total_cmp(&b.height_mm))
         .then(b.bed_area_mm2.total_cmp(&a.bed_area_mm2)));
@@ -297,7 +355,7 @@ fn orientations(m: &Mesh, part: usize, b: [Point; 2], cfg: Settings,
             "底面寸法、角、ベッド温度、ブリムを確認してください。",
             json!({"projected_bed_area_mm2": current.bed_area_mm2,
                 "xy_bounding_span_mm": (b[1][0]-b[0][0]).max(b[1][1]-b[0][1]),
-                "corner_count": null})),
+                "corner_count": corners, "longest_boundary_segment_mm": longest_edge})),
     ])
 }
 
@@ -390,7 +448,7 @@ fn nesting(boxes: &[[Point; 2]], cfg: Settings) -> Finding {
     let mut skipped = Vec::new();
     for (part, b) in boxes.iter().enumerate() {
         let size = sub(b[1], b[0]);
-        if !fits_in_volume(size, cfg.bed_mm) {
+        if (0..3).any(|axis| size[axis] > cfg.bed_mm[axis]) {
             skipped.push(part);
             continue;
         }
