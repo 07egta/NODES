@@ -3,6 +3,7 @@
 use crate::import::{self, MAX_IMPORT_BYTES};
 use crate::kernel_bridge::{self, BrepValue};
 use crate::model::{MAX_TOTAL_WEIGHT, Mesh};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File};
@@ -13,12 +14,15 @@ use std::time::SystemTime;
 
 pub const MAX_REFERENCES: usize = 512;
 pub const MAX_REFERENCE_DEPTH: usize = 32;
+pub const MAX_REFERENCE_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
+const MAX_REFERENCE_PATH_BYTES: usize = 4096;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ReferenceId(u64);
 
 /// Exact import is explicit: never fall back to a mesh if a B-rep cannot be read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ReferenceMode {
     Mesh,
     ExactBrep,
@@ -27,6 +31,7 @@ pub enum ReferenceMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReferenceError {
     InvalidPath,
+    InvalidManifest(String),
     UnknownReference,
     TooManyReferences,
     TooDeep,
@@ -45,6 +50,7 @@ impl fmt::Display for ReferenceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidPath => write!(f, "外部参照のパスが正しくありません。"),
+            Self::InvalidManifest(message) => write!(f, "外部参照の設定が無効です: {message}"),
             Self::UnknownReference => write!(f, "外部参照が見つかりません。"),
             Self::TooManyReferences => write!(f, "外部参照の数が上限を超えています。"),
             Self::TooDeep => write!(f, "外部参照の階層が深すぎます。"),
@@ -169,6 +175,23 @@ impl ExternalReference {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReferenceDeclaration {
+    id: ReferenceId,
+    parent: Option<ReferenceId>,
+    path: PathBuf,
+    mode: ReferenceMode,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReferenceManifest {
+    version: u32,
+    next_id: u64,
+    links: Vec<ReferenceDeclaration>,
+}
+
 /// One runtime reference tree. The caller owns the host document and supplies
 /// nested link declarations explicitly; foreign graphs are never executed.
 pub struct ReferenceStore {
@@ -186,6 +209,93 @@ impl ReferenceStore {
             host,
             next_id: 1,
             links: BTreeMap::new(),
+        })
+    }
+
+    /// Serialize link declarations only, not geometry or absolute host location.
+    /// The caller may explicitly save these bytes in a separate auxiliary file.
+    pub fn manifest_json(&self) -> Result<Vec<u8>, ReferenceError> {
+        let manifest = ReferenceManifest {
+            version: 1,
+            next_id: self.next_id,
+            links: self
+                .links
+                .iter()
+                .map(|(&id, link)| ReferenceDeclaration {
+                    id,
+                    parent: link.parent,
+                    path: link.path.clone(),
+                    mode: link.mode,
+                })
+                .collect(),
+        };
+        let bytes = serde_json::to_vec_pretty(&manifest)
+            .map_err(|error| ReferenceError::InvalidManifest(error.to_string()))?;
+        if bytes.len() > MAX_REFERENCE_MANIFEST_BYTES {
+            return Err(ReferenceError::InvalidManifest("size limit".into()));
+        }
+        Ok(bytes)
+    }
+
+    /// Restore declared links without probing or importing reference files.
+    /// All links start unloaded. The user must explicitly poll/reload them.
+    /// The selected host may be in a relocated project directory.
+    pub fn from_manifest(host: PathBuf, bytes: &[u8]) -> Result<Self, ReferenceError> {
+        if bytes.len() > MAX_REFERENCE_MANIFEST_BYTES {
+            return Err(ReferenceError::InvalidManifest("size limit".into()));
+        }
+        if !host.is_absolute() || host.file_name().is_none() {
+            return Err(ReferenceError::InvalidPath);
+        }
+        let manifest: ReferenceManifest = serde_json::from_slice(bytes)
+            .map_err(|error| ReferenceError::InvalidManifest(error.to_string()))?;
+        if manifest.version != 1 || manifest.next_id == 0 {
+            return Err(ReferenceError::InvalidManifest("version or ID".into()));
+        }
+        if manifest.links.len() > MAX_REFERENCES {
+            return Err(ReferenceError::TooManyReferences);
+        }
+        let mut links = BTreeMap::new();
+        for declaration in manifest.links {
+            validate_link_path(&declaration.path)?;
+            if declaration.id.0 == 0 || declaration.id.0 >= manifest.next_id {
+                return Err(ReferenceError::InvalidManifest("invalid link ID".into()));
+            }
+            let previous = links.insert(
+                declaration.id,
+                ExternalReference {
+                    parent: declaration.parent,
+                    path: declaration.path,
+                    mode: declaration.mode,
+                    state: ReferenceState::Unloaded,
+                    last_reload_error: None,
+                    snapshot: None,
+                },
+            );
+            if previous.is_some() {
+                return Err(ReferenceError::InvalidManifest("duplicate link ID".into()));
+            }
+        }
+        for &id in links.keys() {
+            let mut seen = BTreeSet::new();
+            let mut cursor = Some(id);
+            while let Some(current) = cursor {
+                if !seen.insert(current) {
+                    return Err(ReferenceError::InvalidManifest("parent cycle".into()));
+                }
+                if seen.len() > MAX_REFERENCE_DEPTH {
+                    return Err(ReferenceError::TooDeep);
+                }
+                cursor = links
+                    .get(&current)
+                    .ok_or_else(|| ReferenceError::InvalidManifest("missing parent".into()))?
+                    .parent;
+            }
+        }
+        Ok(Self {
+            host,
+            next_id: manifest.next_id,
+            links,
         })
     }
 
@@ -485,6 +595,7 @@ fn validate_host(host: &Path) -> Result<(), ReferenceError> {
 
 fn validate_link_path(path: &Path) -> Result<(), ReferenceError> {
     if path.as_os_str().is_empty()
+        || path.as_os_str().len() > MAX_REFERENCE_PATH_BYTES
         || path.file_name().is_none()
         || (!path.is_absolute()
             && path

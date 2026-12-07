@@ -791,6 +791,72 @@ mod external_references {
     }
 
     #[test]
+    fn declaration_manifest_round_trip_is_lazy_and_portable() {
+        let dir = Scratch::new();
+        dir.write("old/parent.obj", TRIANGLE);
+        dir.write("old/child.obj", UPDATED);
+        let mut store = ReferenceStore::new(dir.path("old/host.morph")).unwrap();
+        let parent = attach(&mut store, "parent.obj");
+        let child = store
+            .attach(Some(parent), "child.obj".into(), ReferenceMode::Mesh)
+            .unwrap();
+        store.reload(child, &|| false).unwrap();
+        let removed = attach(&mut store, "unused.obj");
+        store.detach(removed).unwrap();
+        let bytes = store.manifest_json().unwrap();
+        fs::rename(dir.path("old"), dir.path("moved")).unwrap();
+        fs::remove_file(dir.path("moved/child.obj")).unwrap();
+        let mut restored =
+            ReferenceStore::from_manifest(dir.path("moved/host.morph"), &bytes).unwrap();
+        assert_eq!(restored.manifest_json().unwrap(), bytes);
+        assert_eq!(restored.get(child).unwrap().parent(), Some(parent));
+        assert_eq!(restored.get(child).unwrap().mode(), ReferenceMode::Mesh);
+        assert_eq!(restored.get(child).unwrap().state(), &ReferenceState::Unloaded);
+        assert!(restored.get(child).unwrap().last_good().is_none());
+        assert!(matches!(
+            restored.reload(child, &|| false),
+            Err(ReferenceError::Missing(_))
+        ));
+        dir.write("moved/child.obj", UPDATED);
+        restored.reload(child, &|| false).unwrap();
+        assert_eq!(
+            last_good(&restored, child).source(),
+            dir.path("moved/child.obj")
+        );
+        assert_ne!(attach(&mut restored, "unused.obj"), removed);
+    }
+
+    #[test]
+    fn manifest_rejects_invalid_parent_graph_without_opening_sources() {
+        let dir = Scratch::new();
+        let host = dir.path("host.morph");
+        let mut store = dir.store();
+        let parent = attach(&mut store, "parent.obj");
+        store
+            .attach(Some(parent), "child.obj".into(), ReferenceMode::Mesh)
+            .unwrap();
+        let original = store.manifest_json().unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        for (field, value) in [
+            ("parent", serde_json::json!(2)),
+            ("parent", serde_json::json!(99)),
+            ("id", serde_json::json!(2)),
+            ("id", serde_json::json!(0)),
+        ] {
+            let mut broken = manifest.clone();
+            broken["links"][0][field] = value;
+            let bytes = serde_json::to_vec(&broken).unwrap();
+            assert!(ReferenceStore::from_manifest(host.clone(), &bytes).is_err());
+        }
+        let mut future = manifest;
+        future["version"] = serde_json::json!(2);
+        assert!(
+            ReferenceStore::from_manifest(host, &serde_json::to_vec(&future).unwrap()).is_err()
+        );
+        assert_eq!(store.manifest_json().unwrap(), original);
+    }
+
+    #[test]
     fn reference_depth_is_bounded_even_for_missing_sources() {
         let dir = Scratch::new();
         let mut store = dir.store();
