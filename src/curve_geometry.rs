@@ -2259,3 +2259,5 @@ mod exact_reparam_divisor_tests {
         assert_eq!(half.quotient(-0.).unwrap().to_bits(), (-0_f64).to_bits());
     }
 }
+
+pub mod control_edit;
