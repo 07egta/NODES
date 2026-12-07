@@ -3,7 +3,7 @@
 //! create grants, approve destructive plans, or drive native document history.
 
 use crate::graph_api::{self, Edit};
-use crate::model::{NodeId, NodeKind};
+use crate::model::{Node, NodeId, NodeKind};
 use crate::persistence::{History, MAX_PROJECT_BYTES, Project};
 use crate::project_diff::{self, Report};
 use serde::Serialize;
@@ -30,6 +30,7 @@ pub struct Grant {
     epoch: Arc<()>,
     id: u64,
     permissions: Permissions,
+    revoked: AtomicBool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -91,6 +92,20 @@ pub struct NodeSummary {
     pub disabled: bool,
 }
 
+impl From<&Node> for NodeSummary {
+    fn from(node: &Node) -> Self {
+        Self {
+            id: node.id,
+            kind: node.kind,
+            position: node.position,
+            params: node.params.clone(),
+            inputs: node.inputs.clone(),
+            fixed: node.baked.is_some(),
+            disabled: node.off,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct ReadView {
     pub revision: u64,
@@ -99,7 +114,6 @@ pub struct ReadView {
 
 /// Immutable reviewed plan. The candidate cannot be modified or submitted by
 /// the client independently of this token. Consumed by commit or discard.
-#[derive(Debug)]
 pub struct Prepared {
     epoch: Arc<()>,
     token: Arc<()>,
@@ -108,12 +122,36 @@ pub struct Prepared {
     candidate: Project,
     report: Report,
     aliases: BTreeMap<String, NodeId>,
+    added_nodes: Vec<NodeSummary>,
+    removed_nodes: Vec<NodeSummary>,
     destructive: bool,
     changed: bool,
     operations: usize,
 }
 
+// Keep the full candidate, request aliases and diff values out of Debug logs.
+impl std::fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prepared")
+            .field("revision", &self.revision)
+            .field("operations", &self.operations)
+            .field("destructive", &self.destructive)
+            .field("changed", &self.changed)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Prepared {
+    /// The native diff records only the kind for newly added/deleted nodes.
+    /// These summaries expose their exact parameters and connections for review.
+    pub fn added_nodes(&self) -> &[NodeSummary] {
+        &self.added_nodes
+    }
+
+    pub fn removed_nodes(&self) -> &[NodeSummary] {
+        &self.removed_nodes
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -204,7 +242,10 @@ impl Session {
 
     /// Host only. Explicitly scoped to this document instance.
     pub fn grant(&mut self, permissions: Permissions) -> Result<Grant, Error> {
-        let result = self.next_grant.checked_add(1).ok_or(Error::RevisionExhausted);
+        let result = self
+            .next_grant
+            .checked_add(1)
+            .ok_or(Error::RevisionExhausted);
         self.record(None, Action::Grant, None, &result);
         let id = result?;
         self.next_grant = id;
@@ -216,7 +257,19 @@ impl Session {
             epoch: Arc::clone(&self.epoch),
             id,
             permissions,
+            revoked: AtomicBool::new(false),
         })
+    }
+
+    /// Host only. Revoke one client without affecting other grants.
+    /// A revoked grant cannot be renewed or used to publish a prepared plan.
+    pub fn revoke(&mut self, grant: &Grant) -> Result<(), Error> {
+        let actor = self.actor(grant);
+        let result = actor.ok_or(Error::WrongSession).map(|_| {
+            grant.revoked.store(true, Ordering::Release);
+        });
+        self.record(actor, Action::Revoke, None, &result);
+        result
     }
 
     /// Host only. Revokes all outstanding grants and previews, including those
@@ -274,6 +327,9 @@ impl Session {
         if self.actor(grant).is_none() {
             return Err(Error::WrongSession);
         }
+        if grant.revoked.load(Ordering::Acquire) {
+            return Err(Error::Forbidden);
+        }
         let rights = grant.permissions;
         if !rights.read || (edit && !rights.edit) || (export && !rights.export) {
             return Err(Error::Forbidden);
@@ -305,15 +361,7 @@ impl Session {
                     .graph
                     .nodes
                     .iter()
-                    .map(|node| NodeSummary {
-                        id: node.id,
-                        kind: node.kind,
-                        position: node.position,
-                        params: node.params.clone(),
-                        inputs: node.inputs.clone(),
-                        fixed: node.baked.is_some(),
-                        disabled: node.off,
-                    })
+                    .map(NodeSummary::from)
                     .collect(),
             })
         });
@@ -404,12 +452,14 @@ impl Session {
             .edits
             .iter()
             .any(|edit| matches!(edit, Edit::Remove { .. } | Edit::Disconnect { .. }))
-            || report.changes.iter().any(|change| {
-                change.field.starts_with("inputs.") && change.before.is_some()
-            });
+            || report
+                .changes
+                .iter()
+                .any(|change| change.field.starts_with("inputs.") && change.before.is_some());
         check_cancel(&stop)?;
-        let evaluation = graph_api::evaluate(&candidate.graph, &stop)
-            .map_err(|_| Error::EvaluationFailed)?;
+        let evaluation = graph_api::evaluate(&candidate.graph, &stop);
+        check_cancel(&stop)?;
+        let evaluation = evaluation.map_err(|_| Error::EvaluationFailed)?;
         if evaluation.cancelled || stop() {
             return Err(Error::Cancelled);
         }
@@ -423,6 +473,21 @@ impl Session {
         {
             return Err(Error::EvaluationFailed);
         }
+        let added_nodes = candidate
+            .graph
+            .nodes
+            .iter()
+            .filter(|node| self.project.graph.node(node.id).is_none())
+            .map(NodeSummary::from)
+            .collect();
+        let removed_nodes = self
+            .project
+            .graph
+            .nodes
+            .iter()
+            .filter(|node| candidate.graph.node(node.id).is_none())
+            .map(NodeSummary::from)
+            .collect();
         check_cancel(&stop)?;
         Ok(Prepared {
             epoch: Arc::clone(&self.epoch),
@@ -432,6 +497,8 @@ impl Session {
             candidate,
             report,
             aliases,
+            added_nodes,
+            removed_nodes,
             destructive,
             changed,
             operations: request.edits.len(),
@@ -451,11 +518,7 @@ impl Session {
 
     /// Trusted host only, following actual user approval of this exact diff.
     /// Never expose this function as an AI-callable tool.
-    pub fn approve(
-        &mut self,
-        grant: &Grant,
-        plan: &Prepared,
-    ) -> Result<Approval, Error> {
+    pub fn approve(&mut self, grant: &Grant, plan: &Prepared) -> Result<Approval, Error> {
         let actor = self.actor(grant);
         let result = self.check_plan(grant, plan).map(|()| Approval {
             token: Arc::clone(&plan.token),
@@ -525,11 +588,7 @@ impl Session {
     /// Authorization for a host-selected export destination or in-memory
     /// encoder. No file path is accepted and no file is opened by this API.
     /// The host must separately approve the destination and perform the export.
-    pub fn export_snapshot(
-        &mut self,
-        grant: &Grant,
-        revision: u64,
-    ) -> Result<&Project, Error> {
+    pub fn export_snapshot(&mut self, grant: &Grant, revision: u64) -> Result<&Project, Error> {
         let actor = self.actor(grant);
         let result = self
             .authorize(grant, false, true)

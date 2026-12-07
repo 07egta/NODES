@@ -15,8 +15,8 @@ const DELETE: &[u8] = br#"{"api_version":1,"edits":[{"op":"remove","node":"0"}]}
 const EMPTY: &[u8] = br#"{"api_version":1,"edits":[]}"#;
 
 fn session() -> Session {
-    let request = graph_api::parse_request(include_bytes!("../examples/interop/ai-add.json"))
-        .unwrap();
+    let request =
+        graph_api::parse_request(include_bytes!("../examples/interop/ai-add.json")).unwrap();
     Session::new(graph_api::build(&request).unwrap(), History::default()).unwrap()
 }
 
@@ -130,7 +130,8 @@ fn destructive_cascade_requires_exact_preview_approval() {
     let other = doc.preview(&grant, 0, DELETE, &|| false).unwrap();
     let approval = doc.approve(&grant, &other).unwrap();
     assert_eq!(
-        doc.commit(&grant, plan, Some(approval), &|| false).unwrap_err(),
+        doc.commit(&grant, plan, Some(approval), &|| false)
+            .unwrap_err(),
         Error::WrongApproval
     );
     assert_eq!(bytes(&doc), original);
@@ -141,7 +142,14 @@ fn destructive_cascade_requires_exact_preview_approval() {
     assert!(result.changed);
     assert_eq!(result.revision, 1);
     assert!(doc.host_project().graph.node(0).is_none());
-    assert!(!doc.host_project().graph.node(2).unwrap().inputs.contains_key("a"));
+    assert!(
+        !doc.host_project()
+            .graph
+            .node(2)
+            .unwrap()
+            .inputs
+            .contains_key("a")
+    );
     assert!(doc.host_undo().unwrap());
     assert_eq!(bytes(&doc), original);
     assert!(!doc.host_undo().unwrap());
@@ -274,8 +282,11 @@ fn atomic_batch_undo_redo_and_noop_preserve_native_history() {
 
 #[test]
 fn audit_is_bounded_and_does_not_echo_untrusted_payloads() {
-    let mut doc = Session::new(Project::new("private name", Graph::default()), History::default())
-        .unwrap();
+    let mut doc = Session::new(
+        Project::new("private name", Graph::default()),
+        History::default(),
+    )
+    .unwrap();
     let grant = doc.grant(EDIT).unwrap();
     let invalid = br#"{"api_version":1,"edits":[],"private":"SECRET"}"#;
     assert!(doc.preview(&grant, 0, invalid, &|| false).is_err());
@@ -306,11 +317,67 @@ fn oversized_and_unsafe_graphs_fail_closed() {
     );
     let mut graph = Graph::default();
     graph.add(nodes::model::NodeKind::Script, [0., 0.]).unwrap();
-    let mut unsafe_doc =
-        Session::new(Project::new("script", graph), History::default()).unwrap();
+    let mut unsafe_doc = Session::new(Project::new("script", graph), History::default()).unwrap();
     let grant = unsafe_doc.grant(EDIT).unwrap();
     assert_eq!(
         unsafe_doc.preview(&grant, 0, EMPTY, &|| false).unwrap_err(),
         Error::UnsafeProject
     );
+}
+
+#[test]
+fn revoking_one_grant_invalidates_its_preview_without_revoking_other_clients() {
+    let mut doc = session();
+    let editor = doc.grant(EDIT).unwrap();
+    let other = doc.grant(EDIT).unwrap();
+    let original = bytes(&doc);
+    let revoked_plan = doc.preview(&editor, 0, SET, &|| false).unwrap();
+    let other_plan = doc.preview(&other, 0, SET, &|| false).unwrap();
+    let mut foreign = session();
+    let unrelated = foreign.grant(EDIT).unwrap();
+    assert_eq!(doc.revoke(&unrelated), Err(Error::WrongSession));
+    doc.revoke(&editor).unwrap();
+    assert_eq!(doc.inspect(&editor).unwrap_err(), Error::Forbidden);
+    assert_eq!(
+        doc.commit(&editor, revoked_plan, None, &|| false)
+            .unwrap_err(),
+        Error::Forbidden
+    );
+    assert_eq!(bytes(&doc), original);
+    assert_eq!(doc.revision(), 0);
+    assert!(!doc.host_undo().unwrap());
+    assert!(
+        doc.commit(&other, other_plan, None, &|| false)
+            .unwrap()
+            .changed
+    );
+    assert!(foreign.inspect(&unrelated).is_ok());
+}
+
+#[test]
+fn preview_discloses_added_node_values_and_redacts_private_debug() {
+    let mut doc = session();
+    let grant = doc.grant(EDIT).unwrap();
+    let mut project = doc.host_project().clone();
+    project.name = "PRIVATE_DOCUMENT_NAME".into();
+    assert!(doc.host_edit(project).unwrap());
+    let request = br#"{"api_version":1,"edits":[
+        {"op":"add","alias":"PRIVATE_ALIAS","kind":"number","position":[32,64]},
+        {"op":"set","node":"PRIVATE_ALIAS","input":"value","value":7}]}"#;
+    let plan = doc.preview(&grant, 1, request, &|| false).unwrap();
+    assert_eq!(plan.added_nodes().len(), 1);
+    let added = &plan.added_nodes()[0];
+    assert_eq!(added.id, plan.aliases()["PRIVATE_ALIAS"]);
+    assert_eq!(added.params["value"], 7.0);
+    assert_eq!(added.position, [32.0, 64.0]);
+    assert!(plan.removed_nodes().is_empty());
+    let debug = format!("{plan:?}");
+    assert!(!debug.contains("PRIVATE_DOCUMENT_NAME"));
+    assert!(!debug.contains("PRIVATE_ALIAS"));
+    doc.discard(&grant, plan).unwrap();
+
+    let plan = doc.preview(&grant, 1, DELETE, &|| false).unwrap();
+    assert_eq!(plan.removed_nodes().len(), 1);
+    assert_eq!(plan.removed_nodes()[0].id, 0);
+    assert!(plan.requires_approval());
 }

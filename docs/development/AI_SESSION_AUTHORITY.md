@@ -24,8 +24,9 @@ preview; the preview includes native project_diff and conservative downstream
 impact. The host must display the relevant diff and cascading effects before
 calling approve. Approval is bound to the private preview identity. Request
 parameters cannot elevate grants, select a filesystem destination, or approve
-themselves. revoke_all invalidates every issued grant and preview. It cannot
-retract information previously released under a valid grant.
+themselves. revoke_all invalidates every issued grant and preview. Host-only revoke
+invalidates one client grant and its prepared plans without revoking other
+clients. Neither can retract information already released under a valid grant.
 
 ## Atomicity
 
@@ -34,7 +35,12 @@ retract information previously released under a valid grant.
    validates the whole candidate using the existing graph API and evaluates
    every node before it returns a private, immutable prepared candidate.
 3. Show the native project_diff report, including affected downstream nodes.
-   Obtain explicit host approval when required.
+   Render added_nodes() and removed_nodes() alongside the native diff: the
+   native report only includes the kind for added/deleted nodes, while these
+   safe summaries include numeric inputs, coordinates and wiring.
+   Obtain explicit host approval when required. Do not log Prepared debug data
+   as an operation record; its Debug implementation intentionally omits the
+   candidate, alias strings and report values.
 4. Commit the exact prepared candidate. All operations on a Session require
    exclusive mutable access; all other same-document UI edits must use
    host_edit and native undo/redo must use host_undo/host_redo. Revision
@@ -109,3 +115,7 @@ no-op redo preservation, audit retention/redaction and limits.
 Local Rust toolchain and direct GitHub clone were unavailable in the authoring
 environment. Hosted CI and live GUI/MCP integration must be verified before
 claiming #1036 complete.
+
+## Follow-up audit
+
+Updated against main `db4e2d07ffa13e790e50d19e52a29ba082d2fdcd` after the initial draft; applied the exact formatting changes reported by Check run 47824183635, which stopped at formatting before compilation. Added individual grant revocation, detailed safe node summaries for additions/removals, redacted Prepared Debug and cancellation classification. No transport, GUI history, geometry or history-core changes. Re-run all checks at the new head; live integration and durable audit remain unverified.
