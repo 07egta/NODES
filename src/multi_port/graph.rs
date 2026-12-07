@@ -22,7 +22,10 @@ pub enum PortGraphError {
     WireLimit,
     OutputLimit,
     UnknownNode(NodeId),
-    UnknownInput { node: NodeId, key: String },
+    UnknownInput {
+        node: NodeId,
+        key: String,
+    },
     UnknownOutput(PortRef),
     DuplicateOutput(PortRef),
     BakedTarget(NodeId),
@@ -35,7 +38,10 @@ pub enum PortGraphError {
     DuplicateWire(Wire),
     Cycle,
     StaleInput,
-    DuplicateInputEdit { node: NodeId, key: String },
+    DuplicateInputEdit {
+        node: NodeId,
+        key: String,
+    },
     EditLimit,
     MissingWire,
     NotLegacyRepresentable,
@@ -153,6 +159,69 @@ impl PortGraph {
 
     pub fn extra_outputs(&self) -> &ExtraOutputs {
         &self.parts.extra_outputs
+    }
+
+    /// Allocate an authored node using the existing ID allocator and defaults.
+    /// The native wire list remains authoritative. Validation is atomic.
+    pub fn add_node(
+        &mut self,
+        kind: NodeKind,
+        position: [f32; 2],
+    ) -> Result<NodeId, PortGraphError> {
+        let mut candidate = self.parts.clone();
+        let id = candidate
+            .metadata
+            .add(kind, position)
+            .map_err(PortGraphError::InvalidLegacy)?;
+        *self = Self::from_parts(candidate)?;
+        Ok(id)
+    }
+
+    /// Remove authored nodes and their incident native edges/declarations.
+    /// Retain the existing allocator, prune group membership and baked
+    /// restoration links, and reject a newly activated remote cycle atomically.
+    pub fn remove_nodes(&mut self, ids: &BTreeSet<NodeId>) -> Result<bool, PortGraphError> {
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        let existing: BTreeSet<_> = self.metadata().nodes.iter().map(|node| node.id).collect();
+        if let Some(&id) = ids.difference(&existing).next() {
+            return Err(PortGraphError::UnknownNode(id));
+        }
+        let mut candidate = self.parts.clone();
+        candidate
+            .metadata
+            .remove_nodes_checked(ids)
+            .map_err(PortGraphError::InvalidLegacy)?;
+        crate::annotations::prune(&mut candidate.metadata);
+        candidate
+            .wires
+            .retain(|wire| !ids.contains(&wire.from.node) && !ids.contains(&wire.to));
+        candidate.extra_outputs.retain(|id, _| !ids.contains(id));
+        *self = Self::from_parts(candidate)?;
+        Ok(true)
+    }
+
+    /// Rename one remote endpoint without activating an invalid hidden edge.
+    /// The existing remote-name rules are reused; validation then includes
+    /// every native fan-in source rather than only the legacy metadata graph.
+    pub fn set_remote_channel(
+        &mut self,
+        node: NodeId,
+        channel: &str,
+    ) -> Result<bool, PortGraphError> {
+        let current = self
+            .metadata()
+            .node(node)
+            .ok_or(PortGraphError::UnknownNode(node))?;
+        if crate::remote_nodes::is_kind(current.kind) && current.script == channel {
+            return Ok(false);
+        }
+        let mut candidate = self.parts.clone();
+        crate::remote_nodes::set_channel(&mut candidate.metadata, node, channel)
+            .map_err(PortGraphError::InvalidLegacy)?;
+        *self = Self::from_parts(candidate)?;
+        Ok(true)
     }
 
     /// Built-ins first, then explicitly declared additional outputs in order.
@@ -289,7 +358,7 @@ impl PortGraph {
     /// the final graph once. An intermediate cycle during a multi-input
     /// rewire is irrelevant; a cycle in the final graph is always rejected.
     /// Duplicate target inputs (including aliases) are invalid. Unchanged
-    /// inputs keep their exact global wire positions. On failure, no edges
+    /// inputs keep their relative wire order. On failure, no edges
     /// are changed. New input sequences appear at the first old wire, or
     /// at the end in request order if previously empty.
     pub fn replace_inputs_batch(
@@ -309,10 +378,7 @@ impl PortGraph {
                 .insert(key.clone(), index)
                 .is_some()
             {
-                return Err(PortGraphError::DuplicateInputEdit {
-                    node: edit.to,
-                    key,
-                });
+                return Err(PortGraphError::DuplicateInputEdit { node: edit.to, key });
             }
             keys.push(key);
         }
@@ -478,7 +544,9 @@ fn connection_order(
     let mut indegree: BTreeMap<_, usize> = nodes.keys().map(|&id| (id, 0)).collect();
     let mut children = BTreeMap::<NodeId, Vec<NodeId>>::new();
     let mut edge = |from: NodeId, to: NodeId| -> Result<(), PortGraphError> {
-        let degree = indegree.get_mut(&to).ok_or(PortGraphError::UnknownNode(to))?;
+        let degree = indegree
+            .get_mut(&to)
+            .ok_or(PortGraphError::UnknownNode(to))?;
         *degree += 1;
         children.entry(from).or_default().push(to);
         Ok(())

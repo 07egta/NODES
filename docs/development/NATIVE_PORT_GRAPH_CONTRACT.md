@@ -16,6 +16,13 @@ merged. The staged evaluator and tagged document are unchanged.
   live edges are rejected. `into_parts` returns all data, including declarations.
   `TryFrom<&PortProject>` imports a graph snapshot using the same existing
   Wire, PortRef and PortId types; document-level metadata stays with its owner.
+- `add_node` uses the ordinary allocator and defaults. `remove_nodes` removes
+  the selected node IDs, their incident native wires and extra declarations,
+  and prunes legacy group membership and baked restoration references. Unknown
+  IDs are rejected, IDs are never recycled, and a rejected deletion changes
+  nothing. `set_remote_channel` reuses the legacy name rules, then validates
+  the native graph (including fan-in). These operations validate a complete
+  candidate snapshot before publication; they are not incremental edit paths.
 - `PortId` is a u32 scoped to a node, not a position or label. Existing
   primary=0, XYZ=1/2/3 and Dispatch A/B=1/2 stay unchanged. Native callers
   can append extra typed `OutputPort` declarations (up to 65,536 in total)
@@ -40,7 +47,7 @@ merged. The staged evaluator and tagged document are unchanged.
   of edits at 65,536. It validates only the complete candidate, so atomic
   edge reversals can succeed even when an intermediate edit would form a
   cycle. Stale, invalid, over-limit or cyclic transactions leave every wire
-  unchanged. No-op inputs retain their global positions; previously empty
+  unchanged. Unchanged wires retain their relative order; previously empty
   input sequences append in request order. No evaluator or codec is invoked.
 - Every edit validates endpoint declaration, type, duplicate policy, baked
   restrictions, total wire count (65,536), and node-level cycles, including
@@ -74,7 +81,7 @@ parallel editable legacy graph. No existing output kernels are added here.
 
 Focused: `cargo test --locked --test native_port_graph`.
 Local Rust binaries and direct Git network were unavailable during authoring;
-CI is required. The follow-up merges pinned main `db4e2d07ffa13e790e50d19e52a29ba082d2fdcd` and adds four batch-edit regression cases; they are not locally executed. Keep #1042 open until integration and verification are complete.
+CI is required. The earlier follow-up merges pinned main `db4e2d07ffa13e790e50d19e52a29ba082d2fdcd` and adds four batch-edit regression cases. The next follow-up applies the exact reported formatting corrections from Check run 47837177198 and adds two model lifecycle/remote-cycle tests. All require exact-head CI. Keep #1042 open until integration and verification are complete.
 
 ## Parallel coordination
 

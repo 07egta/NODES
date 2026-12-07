@@ -1,7 +1,7 @@
 use nodes::model::{DataType, Graph, NodeId, NodeKind, Tree, Value};
 use nodes::multi_port::graph::{
-    ExtraOutputs, InputReplacement, MAX_EXTRA_OUTPUTS, MAX_INPUT_EDITS, MAX_PORT_WIRES,
-    PortGraph, PortGraphError, PortGraphParts,
+    ExtraOutputs, InputReplacement, MAX_EXTRA_OUTPUTS, MAX_INPUT_EDITS, MAX_PORT_WIRES, PortGraph,
+    PortGraphError, PortGraphParts,
 };
 use nodes::multi_port::{
     DISPATCH_A_PORT, DISPATCH_B_PORT, OutputPort, PortProject, PortRef, Wire, X_PORT, Y_PORT,
@@ -203,9 +203,7 @@ fn hidden_remote_fan_in_dependencies_reject_cycles() {
     native
         .connect(PortRef::primary(number), sender, "value")
         .unwrap();
-    native
-        .connect(PortRef::primary(receiver), a, "a")
-        .unwrap();
+    native.connect(PortRef::primary(receiver), a, "a").unwrap();
     let before = native.clone();
     assert_eq!(
         native.connect(PortRef::primary(a), sender, "value"),
@@ -259,10 +257,7 @@ fn primary_only_fan_in_cannot_be_silently_downgraded() {
         Err(PortGraphError::NotLegacyRepresentable)
     );
     native.disconnect(PortRef::primary(a), c, "a").unwrap();
-    assert_eq!(
-        native.to_legacy().unwrap().node(c).unwrap().inputs["a"],
-        b
-    );
+    assert_eq!(native.to_legacy().unwrap().node(c).unwrap().inputs["a"], b);
 }
 
 #[test]
@@ -271,7 +266,9 @@ fn tagged_graph_uses_the_same_wire_contract() {
     let point = add(&mut legacy, NodeKind::Point);
     let target = add(&mut legacy, NodeKind::Add);
     let mut tagged = PortProject::from_legacy(Project::new("tagged", legacy)).unwrap();
-    tagged.connect(endpoint(point, Z_PORT), target, "a").unwrap();
+    tagged
+        .connect(endpoint(point, Z_PORT), target, "a")
+        .unwrap();
     let native = PortGraph::try_from(&tagged).unwrap();
     assert_eq!(native.wires(), tagged.wires.as_slice());
     assert_eq!(native.metadata(), &tagged.project.graph);
@@ -565,5 +562,84 @@ fn batch_preserves_unchanged_wire_order_and_appends_new_inputs_in_request_order(
             .map(|wire| wire.to)
             .collect::<Vec<_>>(),
         [c, c, a]
+    );
+}
+
+#[test]
+fn native_node_lifecycle_cleans_edges_and_declarations_without_reusing_ids() {
+    let mut native = Graph::default().into_port_graph().unwrap();
+    let source = native.add_node(NodeKind::Number, [0., 0.]).unwrap();
+    let point = native.add_node(NodeKind::Point, [0., 0.]).unwrap();
+    let target = native.add_node(NodeKind::Add, [0., 0.]).unwrap();
+    let extra = OutputPort {
+        id: 77,
+        label: "extra",
+        kind: DataType::Number,
+    };
+    native.declare_outputs(source, &[extra]).unwrap();
+    native.connect(endpoint(source, 77), target, "a").unwrap();
+    native
+        .connect(endpoint(point, X_PORT), target, "a")
+        .unwrap();
+    native
+        .connect(PortRef::primary(source), target, "b")
+        .unwrap();
+    let before = native.clone();
+    assert!(
+        native
+            .add_node(NodeKind::Number, [f32::NAN, 0.])
+            .is_err()
+    );
+    assert_eq!(native, before);
+    assert_eq!(
+        native.remove_nodes(&[source, u64::MAX].into_iter().collect()),
+        Err(PortGraphError::UnknownNode(u64::MAX))
+    );
+    assert_eq!(native, before);
+    assert!(
+        native
+            .remove_nodes(&[source].into_iter().collect())
+            .unwrap()
+    );
+    assert!(native.metadata().node(source).is_none());
+    assert!(!native.extra_outputs().contains_key(&source));
+    assert_eq!(
+        native.incoming(target, "a").unwrap(),
+        [endpoint(point, X_PORT)]
+    );
+    assert!(native.incoming(target, "b").unwrap().is_empty());
+    assert!(native.add_node(NodeKind::Number, [0., 0.]).unwrap() > target);
+}
+
+#[test]
+fn native_removal_and_rename_reject_newly_active_remote_cycles() {
+    let mut legacy = Graph::default();
+    let sender = add(&mut legacy, NodeKind::RemoteSend);
+    let duplicate = add(&mut legacy, NodeKind::RemoteSend);
+    let receiver = add(&mut legacy, NodeKind::RemoteReceive);
+    for id in [sender, duplicate, receiver] {
+        legacy.node_mut(id).unwrap().script = "channel".into();
+    }
+    let mut native = legacy.into_port_graph().unwrap();
+    let source = PortRef::primary(receiver);
+    native.connect(source, sender, "value").unwrap();
+    let before = native.clone();
+    assert_eq!(
+        native.remove_nodes(&[duplicate].into_iter().collect()),
+        Err(PortGraphError::Cycle)
+    );
+    assert_eq!(native, before);
+    assert_eq!(
+        native.set_remote_channel(duplicate, "different"),
+        Err(PortGraphError::Cycle)
+    );
+    assert_eq!(native, before);
+    assert!(!native.set_remote_channel(duplicate, "channel").unwrap());
+    assert!(native.disconnect(source, sender, "value").unwrap());
+    assert!(native.set_remote_channel(duplicate, "different").unwrap());
+    assert!(
+        native
+            .remove_nodes(&[duplicate].into_iter().collect())
+            .unwrap()
     );
 }
