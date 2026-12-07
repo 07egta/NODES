@@ -37,6 +37,7 @@ mod cold_open;
 
 struct ComputeRequest {
     revision: u64,
+    document_epoch: u64,
     graph: Graph,
 }
 struct ComputeResult {
@@ -61,9 +62,14 @@ impl Worker {
             .name("nodes-evaluator".into())
             .spawn(move || {
                 let mut evaluator = Evaluator::default();
+                let mut document_epoch = None;
                 while let Ok(request) = requests.recv() {
                     if revision.load(Ordering::Relaxed) != request.revision {
                         continue;
+                    }
+                    if document_epoch != Some(request.document_epoch) {
+                        evaluator = Evaluator::default();
+                        document_epoch = Some(request.document_epoch);
                     }
                     let result = evaluator.evaluate(&request.graph, &|| {
                         revision.load(Ordering::Relaxed) != request.revision
@@ -299,6 +305,7 @@ pub struct NodesApp {
     diagnostics: Option<DiagnosticReport>,
     diagnostics_window: DiagnosticsWindow,
     control_panel: ControlPanelWindow,
+    document_epoch: u64,
     revision: u64,
     result_revision: u64,
     in_flight: Option<u64>,
@@ -489,6 +496,7 @@ impl NodesApp {
             diagnostics: None,
             diagnostics_window: DiagnosticsWindow::default(),
             control_panel: ControlPanelWindow::default(),
+            document_epoch: 0,
             revision: 0,
             result_revision: u64::MAX,
             in_flight: None,
@@ -647,6 +655,7 @@ impl NodesApp {
                 .sender
                 .send(ComputeRequest {
                     revision: self.revision,
+                    document_epoch: self.document_epoch,
                     graph: self.project.graph.clone(),
                 })
                 .is_ok()
@@ -856,6 +865,7 @@ impl NodesApp {
             crate::gcode_ui::script_project_changed(ctx);
             self.replaced_document_this_frame = true;
             self.project = project;
+            self.document_epoch = self.document_epoch.wrapping_add(1);
             self.stl_export.project_changed();
             self.tutorial.project_changed();
             self.clipboard.clear();
@@ -4291,6 +4301,7 @@ impl NodesApp {
                     crate::gcode_ui::script_project_changed(ctx);
                     self.replaced_document_this_frame = true;
                     self.project = recovery;
+                    self.document_epoch = self.document_epoch.wrapping_add(1);
                     self.file_path = None;
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();

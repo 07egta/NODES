@@ -1036,6 +1036,8 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // Stateful data barrier, appended for stable legacy registry order.
+    DataDam,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1892,10 +1894,12 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::ExactTrimByCurve,
+            Self::DataDam,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
         match self {
+            Self::DataDam => &crate::data_dam::SPEC,
             Self::Number => {
                 static SPEC: NodeSpec = NodeSpec {
                     label: "数値",

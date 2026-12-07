@@ -8,6 +8,16 @@ type Glyph = &'static [Part];
 const TRI: &[[f32; 2]] = &[[0.5, 0.12], [0.88, 0.82], [0.12, 0.82], [0.5, 0.12]];
 
 pub(crate) const GLYPHS: &[(K, Glyph)] = &[
+    // Data Dam: flow stops against a movable barrier.
+    (
+        K::DataDam,
+        &[
+            Part::Line(&[[0.12, 0.5], [0.48, 0.5]]),
+            Part::Line(&[[0.35, 0.37], [0.48, 0.5], [0.35, 0.63]]),
+            Part::Line(&[[0.55, 0.18], [0.55, 0.82]]),
+            Part::Line(&[[0.72, 0.5], [0.88, 0.5]]),
+        ],
+    ),
     // Whole-number slider: track with a knob and tick marks.
     (
         K::ParamInteger,
