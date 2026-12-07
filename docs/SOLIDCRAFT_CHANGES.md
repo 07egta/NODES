@@ -37,6 +37,7 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 
 | 2026-11-29 | `Cargo.toml`, `crates/sc-geom/src/bspline.rs`, `crates/sc-kernel/src/fuzz.rs` | 通常の依存と geom/sketch の debug assertions を復帰し、Truck 系と kernel のみに暫定例外を限定。同次座標・添字・体積オラクルの検証を強化 | 無限大の重み、整数オーバーフロー、体積和のオーバーフローを正常値として扱わない。CI 検証が必要 |
 | 2026-12-07 | `crates/sc-kernel/src/ops.rs` | 同じブーリアン演算の再試行で入力メッシュの Halton 点の内外判定を再利用。サンプル順・判定閾値・依存・ライセンスは変更なし | 候補ごとの重複判定を削減 |
+| 2026-12-07 | `crates/sc-kernel/src/ops.rs` | 既定の不一致率に達した候補は、全サンプル数を分母にして検査を早期終了 | 棄却が確定した後のレイ判定を省く。判定閾値・依存・ライセンスは変更なし |
 
 ## 2026-11-28 の取り込み: `crates/sc-sketch`
 
