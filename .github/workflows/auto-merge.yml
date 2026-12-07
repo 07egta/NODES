@@ -90,10 +90,31 @@ jobs:
                          and jobs[name]["conclusion"] == "success" for name in names)
 
           def runs(workflow, **params):
-              return list(pages(f"actions/workflows/{workflow}/runs", "workflow_runs", **params))
+              # Filtered Actions results are capped at 1000; a truncated or moving
+              # result must not be used to claim that a Check is the latest.
+              seen, rows, total = set(), [], None
+              for page in range(1, 11):
+                  query = urllib.parse.urlencode({**params, "per_page": 100, "page": page})
+                  result = api(f"actions/workflows/{workflow}/runs?{query}")
+                  items, count = result["workflow_runs"], result["total_count"]
+                  if (not isinstance(items, list) or len(items) > 100
+                          or type(count) is not int or not 0 <= count <= 1000
+                          or (total is not None and count != total)):
+                      raise RuntimeError("Actions result changed or exceeded exact lookup limit")
+                  total = count
+                  for run in items:
+                      if run["id"] in seen:
+                          raise RuntimeError("Duplicate Actions run across pages")
+                      seen.add(run["id"])
+                      rows.append(run)
+                  if len(rows) == total:
+                      return rows
+                  if len(items) < 100 or len(rows) > total:
+                      raise RuntimeError("Incomplete Actions result")
+              raise RuntimeError("Actions result pagination limit exceeded")
 
           def latest(items):
-              return max(items, key=lambda r: r["id"], default=None)
+              return max(items, key=lambda r: (r["id"], r["run_attempt"]), default=None)
 
           def passed(run, names):
               return (run is not None and run["status"] == "completed"
@@ -110,15 +131,21 @@ jobs:
           def coordination_clear(p, base):
               # Missing, malformed, stale or ambiguous declarations never authorize progress.
               blocks = re.findall(r"(?m)^```nodes-coordination[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$", p.get("body") or "")
-              if len(blocks) != 1:
+              if (len(blocks) != 1 or len(re.findall(r"(?m)^```nodes-coordination(?:[ \t]*$|[ \t]*\r$)", p.get("body") or "")) != 1):
                   return False
               try:
                   d = json.loads(blocks[0])
                   deps = d["depends_on"]
+                  issues = d["issues"]
                   scope = d["scope"]
                   checked = datetime.fromisoformat(d["checked_at"].replace("Z", "+00:00"))
                   if (type(d["version"]) is not int or d["version"] != 1
-                          or d["state"] != "review" or not isinstance(deps, list)
+                          or d["state"] != "review" or d.get("priority") not in ("P0", "P1", "P2", "P3")
+                          or not isinstance(d.get("base_sha"), str) or not sha_re.fullmatch(d["base_sha"])
+                          or d.get("verified_sha") != p["head"]["sha"]
+                          or not isinstance(issues, list) or not all(type(n) is int and n > 0 for n in issues)
+                          or len(set(issues)) != len(issues)
+                          or not isinstance(deps, list)
                           or not all(type(n) is int and n > 0 for n in deps)
                           or len(set(deps)) != len(deps) or p["number"] in deps
                           or not isinstance(scope, list) or not scope

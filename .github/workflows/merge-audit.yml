@@ -22,10 +22,12 @@ permissions:
   pull-requests: read
   issues: read
   actions: read
+  checks: read
+  statuses: read
 
 concurrency:
   group: nodes-integration-audit-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   self-test:
@@ -47,7 +49,41 @@ jobs:
           marker = "          python3 - <<'PY'\n"
           assert text.count(marker) == 1
           source = text.split(marker, 1)[1].split("\n          PY", 1)[0]
-          compile(textwrap.dedent(source), "auto-merge.yml inline Python", "exec")
+          source = textwrap.dedent(source)
+          compile(source, "auto-merge.yml inline Python", "exec")
+          import ast
+          import json
+          import re
+          from datetime import datetime, timezone
+          tree = ast.parse(source)
+          functions = [node for node in tree.body
+                       if isinstance(node, ast.FunctionDef) and node.name in {"coordination_clear", "latest"}]
+          assert len(functions) == 2
+          head = "a" * 40
+          base = "b" * 40
+          ns = {
+              "json": json, "re": re, "datetime": datetime, "timezone": timezone,
+              "sha_re": re.compile(r"^[0-9a-f]{40}$"),
+              "pages": lambda path: [{"filename": "src/allowed.rs"}],
+          }
+          exec(compile(ast.Module(body=functions, type_ignores=[]), "queue-fixture", "exec"), ns)
+          declaration = {"version": 1, "priority": "P0", "state": "review",
+                         "base_sha": base, "verified_sha": head, "issues": [1051],
+                         "depends_on": [], "scope": ["src/allowed.rs"],
+                         "checked_at": datetime.now(timezone.utc).isoformat()}
+          def pr(d):
+              return {"number": 999, "head": {"sha": head}, "changed_files": 1,
+                      "body": "```nodes-coordination\n" + json.dumps(d) + "\n```"}
+          assert ns["coordination_clear"](pr(declaration), base)
+          assert not ns["coordination_clear"](pr(dict(declaration, verified_sha=None)), base)
+          assert not ns["coordination_clear"](pr(dict(declaration, verified_sha=base)), base)
+          duplicate = pr(declaration)
+          duplicate["body"] += "\n```nodes-coordination"
+          assert not ns["coordination_clear"](duplicate, base)
+          ns["pages"] = lambda path: [{"filename": "src/allowed.rs", "previous_filename": "src/outside.rs"}]
+          assert not ns["coordination_clear"](pr(declaration), base)
+          assert ns["latest"]([{"id": 1, "run_attempt": 1}, {"id": 1, "run_attempt": 2}])["run_attempt"] == 2
+          print("queue coordination fixture passed")
           PY
 
   live-audit:

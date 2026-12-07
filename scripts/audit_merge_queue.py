@@ -274,8 +274,13 @@ def inspect(api, p, base, run_index):
     # A bounded inventory window is not sufficient for a candidate proof.
     # Requery the exact head before inspecting any apparently eligible success.
     if not reasons and run and run.get("status") == "completed" and run.get("conclusion") == "success":
-        run = targeted_check(api, n, head, p["base"]["ref"])
-        ci_source = "targeted_head_lookup" if run is not None else None
+        try:
+            run = targeted_check(api, n, head, p["base"]["ref"])
+            ci_source = "targeted_head_lookup" if run is not None else None
+        except (RuntimeError, KeyError, TypeError, ValueError):
+            # Preserve actual file evidence even if CI lookup fails.
+            reasons.append("targeted_ci_lookup_failed")
+            run, ci_source = None, None
     ci = ci_record(run)
     exact = False
     # Draft, stale, out-of-scope and other already-held entries do not consume
