@@ -282,3 +282,98 @@ fn oversized_frame_terminates_without_stdout_garbage() {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+#[test]
+fn cancellation_is_silent_and_transaction_commit_is_atomic() {
+    let mut server = Server::start(true);
+    let status = server.tool("agent_status", json!({}));
+    let project = &status["result"]["structuredContent"]["project"];
+    let edits: Vec<_> = (0..128)
+        .map(|n| json!({"op":"add","alias":format!("n{n}"),"kind":"number","position":[0,0]}))
+        .collect();
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities":{}
+    });
+    server.send(json!({
+        "jsonrpc":"2.0","id":"cancel-edit","method":"tools/call","params":{
+            "_meta":meta,"name":"agent_edit","arguments":{
+                "project":project,"revision":0,
+                "request":{"api_version":1,"edits":edits}
+            }
+        }
+    }));
+    server.send(json!({
+        "jsonrpc":"2.0","method":"notifications/cancelled",
+        "params":{"requestId":"cancel-edit"}
+    }));
+
+    // Cancellation may race the atomic commit. Either outcome is permitted,
+    // but a silent cancellation must never leave a partially committed graph.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut committed = false;
+    let mut saw_edit_reply = false;
+    let mut attempt = 0;
+    loop {
+        let id = format!("barrier-{attempt}");
+        server.send(json!({
+            "jsonrpc":"2.0","id":id,"method":"ping","params":{"_meta":meta}
+        }));
+        let ready = loop {
+            let reply = server.receive();
+            if reply["id"] == "cancel-edit" {
+                assert!(!saw_edit_reply, "duplicate edit response");
+                saw_edit_reply = true;
+                committed = reply["result"]["structuredContent"]["committed"] == true;
+                continue;
+            }
+            assert_eq!(reply["id"], id, "unexpected notification response");
+            if reply.get("error").is_some() {
+                assert_eq!(reply["error"]["code"], 1001);
+                break false;
+            }
+            assert_eq!(reply["result"]["resultType"], "complete");
+            break true;
+        };
+        if ready {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "workspace did not become ready");
+        attempt += 1;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let status = server.tool("agent_status", json!({}));
+    let data = &status["result"]["structuredContent"];
+    if committed {
+        assert_eq!(data["revision"], 1);
+        assert_eq!(data["node_count"], 128);
+    } else {
+        assert_eq!(data["revision"], 0);
+        assert_eq!(data["node_count"], 0);
+    }
+}
+
+#[test]
+fn stdin_eof_shuts_down_idle_process() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nodes-agent"))
+        .arg("--empty")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    drop(child.stdin.take());
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success());
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("server did not exit on EOF");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
