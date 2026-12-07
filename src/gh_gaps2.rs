@@ -591,8 +591,7 @@ fn join_endpoint_links(
     for (i, &p) in endpoints.iter().enumerate() {
         cancelled(stop)?;
         for (j, &q) in endpoints.iter().enumerate().skip(i + 1) {
-            // A standalone near-loop needs at least three vertex
-            // slots in its legacy closed representation (four samples).
+            // Closing removes one sample; retain at least three vertex slots.
             if i / 2 == j / 2 && pieces[i / 2].points.len() < 4 {
                 continue;
             }
@@ -698,10 +697,8 @@ fn join_curves(
         }
 
         let first = members.iter().copied().min().unwrap_or(start / 2);
-        let value = if members.len() == 1
-            && !closed
-            && chain.iter().all(|&p| finite_point(p))
-        {
+        let untouched = members.len() == 1 && !closed && chain.iter().all(|&p| finite_point(p));
+        let value = if untouched {
             // Preserve the exact geometry and original direction of inputs
             // that could not be joined.
             Value::Curve(Arc::clone(pieces[first]))
