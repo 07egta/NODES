@@ -394,3 +394,133 @@ fn subd_placement_and_reference_round_trip_keep_control_cage_and_sharpness() {
     };
     assert_eq!(local.vertices(), base.vertices());
 }
+
+#[test]
+fn duplicate_retains_exact_shape_metadata_and_placement_without_links() {
+    let mut p = project();
+    let source = p.graph.add(NodeKind::Reroute, [0., 0.]).unwrap();
+    let form = ExactSurface::Nurbs {
+        nu: 2,
+        nv: 2,
+        pu: 1,
+        pv: 1,
+        ku: vec![0., 0., 1., 1.],
+        kv: vec![0., 0., 1., 1.],
+        points: vec![[0., 0., 0.], [0., 2., 0.], [3., 0., 0.], [3., 2., 1.]],
+        weights: vec![1.; 4],
+    };
+    let surface = Surface::from_exact_form(form.clone()).unwrap();
+    let value = Value::Surface(Arc::new(SurfaceValue::new(surface, &|| false).unwrap()));
+    p.graph.bake_node(source, &Tree::single(value)).unwrap();
+    let metadata = CadMetadata {
+        name: "曲面".into(),
+        layer: "製品/外装".into(),
+        color: [1, 2, 3, 128],
+        attributes: BTreeMap::from([("part".into(), "001".into())]),
+    };
+    let id = p
+        .cad_bake(slot(source), metadata.clone(), &|| false)
+        .unwrap();
+    let mut transform = IDENTITY_TRANSFORM;
+    transform[0][3] = 12.;
+    p.cad_set_transform(id, transform, &|| false).unwrap();
+    let reference = p.cad_reference(id, [100., 0.], &|| false).unwrap();
+    let before = p.clone();
+    assert!(p.cad_duplicate(id, &|| true).is_err());
+    assert_eq!(p, before);
+    let copy = p.cad_duplicate(id, &|| false).unwrap();
+    assert!(copy > id);
+    assert_eq!(p.graph, before.graph);
+    assert_eq!(p.cad_scene.references(), before.cad_scene.references());
+    let original = p.cad_scene.get(id).unwrap();
+    let duplicate = p.cad_scene.get(copy).unwrap();
+    assert!(original.source().is_some());
+    assert!(duplicate.source().is_none());
+    assert_eq!(duplicate.revision(), 0);
+    assert_eq!(duplicate.metadata(), &metadata);
+    assert_eq!(duplicate.transform(), transform);
+    p.cad_set_metadata(id, CadMetadata::default()).unwrap();
+    p.cad_set_transform(id, IDENTITY_TRANSFORM, &|| false)
+        .unwrap();
+    p.graph.remove(source);
+    p.cad_detach_reference(reference).unwrap();
+    p.cad_remove(id).unwrap();
+    let before = p.clone();
+    assert!(p.cad_duplicate(id, &|| false).is_err());
+    assert_eq!(p, before);
+    let p = persistence::decode_project(&persistence::encode_normal_copy(&p).unwrap()).unwrap();
+    assert!(p.cad_scene.get(id).is_none());
+    let duplicate = p.cad_scene.get(copy).unwrap();
+    assert_eq!(duplicate.metadata(), &metadata);
+    assert_eq!(duplicate.transform(), transform);
+    assert!(duplicate.source().is_none());
+    assert!(p.cad_scene.references().is_empty());
+    let Value::Surface(local) = duplicate.local_value(&|| false).unwrap() else {
+        panic!("expected exact local NURBS surface");
+    };
+    assert_eq!(local.geometry().exact_form().unwrap(), form);
+    let Value::Surface(world) = duplicate.world_value(&|| false).unwrap() else {
+        panic!("expected exact placed NURBS surface");
+    };
+    let ExactSurface::Nurbs { points, .. } = world.geometry().exact_form().unwrap() else {
+        panic!("expected NURBS parameters, not a preview mesh");
+    };
+    assert_eq!(
+        points,
+        vec![[12., 0., 0.], [12., 2., 0.], [15., 0., 0.], [15., 2., 1.]]
+    );
+    let evaluation = Evaluator::default().evaluate(&p.graph, &|| false);
+    let snapshot = &evaluation.outputs[&reference].as_ref().unwrap().branches[&vec![0]][0];
+    let Value::Surface(snapshot) = snapshot else {
+        panic!("detached reference lost its precise snapshot");
+    };
+    assert_eq!(
+        snapshot.geometry().exact_form().unwrap(),
+        world.geometry().exact_form().unwrap()
+    );
+}
+
+#[test]
+fn manually_changed_reference_has_no_impossible_refresh_dependency() {
+    let mut p = project();
+    let upstream = p.graph.add(NodeKind::Reroute, [0., 0.]).unwrap();
+    p.graph.bake_node(upstream, &Tree::single(mesh(0.))).unwrap();
+    let source = p.graph.add(NodeKind::Reroute, [50., 0.]).unwrap();
+    p.graph.connect(upstream, source, "value").unwrap();
+    let id = p
+        .cad_bake(slot(source), CadMetadata::default(), &|| false)
+        .unwrap();
+    let reference = p.cad_reference(id, [100., 0.], &|| false).unwrap();
+    let before = p.clone();
+    assert!(p.cad_connect(reference, source, "value").is_err());
+    assert_eq!(p, before);
+
+    p.graph.unbake_node(reference).unwrap();
+    p.graph
+        .bake_node(reference, &Tree::single(mesh(9.)))
+        .unwrap();
+    // This node cannot refresh from the CAD object anymore. Its retained
+    // diagnostic link must not be mistaken for an executable dependency.
+    p.cad_connect(reference, source, "value").unwrap();
+    p.cad_refresh_source(id, &|| false).unwrap();
+    let mut p = persistence::decode_project(&persistence::encode_normal_copy(&p).unwrap()).unwrap();
+    assert!(
+        p.cad_scene
+            .diagnostics(&p.graph)
+            .contains(&CadDiagnostic::ChangedReferenceNode {
+                object: id,
+                node: reference,
+            })
+    );
+    let before = p.clone();
+    assert!(p.cad_refresh_reference(reference, &|| false).is_err());
+    assert_eq!(p, before);
+    assert_eq!(
+        p.cad_scene.get(id).unwrap().local_value(&|| false).unwrap(),
+        mesh(9.)
+    );
+    p.cad_detach_reference(reference).unwrap();
+    p.cad_remove(id).unwrap();
+    let evaluation = Evaluator::default().evaluate(&p.graph, &|| false);
+    assert_eq!(evaluation.outputs[&source], Ok(Tree::single(mesh(9.))));
+}

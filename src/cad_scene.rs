@@ -295,7 +295,7 @@ impl CadScene {
                 .map(|(target, source)| (source, target)),
         );
         for reference in &self.references {
-            if is_reference_node(graph, reference.node)
+            if reference_matches(graph, reference)
                 && let Some(source) = self.get(reference.object).and_then(CadObject::source)
                 && indegree.contains_key(&source.node)
             {
@@ -361,9 +361,9 @@ fn reference_fingerprint(graph: &Graph, id: NodeId) -> Option<u64> {
 }
 
 fn reference_matches(graph: &Graph, reference: &CadReference) -> bool {
-    reference.snapshot_fingerprint.is_some_and(|expected| {
-        reference_fingerprint(graph, reference.node) == Some(expected)
-    })
+    reference
+        .snapshot_fingerprint
+        .is_some_and(|expected| reference_fingerprint(graph, reference.node) == Some(expected))
 }
 
 fn geometry_kind(value: &Value) -> Result<(), String> {
@@ -606,6 +606,34 @@ impl Project {
         });
         commit(self, candidate, cancel)?;
         Ok(id)
+    }
+
+    /// Copy the exact stored local shape, placement and metadata into a new
+    /// independent object. Source and downstream reference links are not copied.
+    /// The original immutable geometry payload is shared until either is edited.
+    pub fn cad_duplicate(
+        &mut self,
+        id: ObjectId,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<ObjectId, String> {
+        engine::cancelled(cancel)?;
+        if self.cad_scene.objects.len() >= MAX_CAD_OBJECTS {
+            return Err("CAD オブジェクト数が上限です。".into());
+        }
+        let mut object = self
+            .cad_scene
+            .get(id)
+            .ok_or("CAD オブジェクトが見つかりません。")?
+            .clone();
+        let mut candidate = self.clone();
+        let new_id = ObjectId(candidate.cad_scene.next_id);
+        candidate.cad_scene.next_id = new_id.0.checked_add(1).ok_or("CAD ID が上限です。")?;
+        object.id = new_id;
+        object.source = None;
+        object.revision = 0;
+        candidate.cad_scene.objects.push(object);
+        commit(self, candidate, cancel)?;
+        Ok(new_id)
     }
 
     /// Replace only the independent local shape. Source and downstream
