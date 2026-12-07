@@ -461,3 +461,86 @@ pub(super) fn extreme(a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
     }
     Ok(vec![point_value(best.0)?])
 }
+
+// This is a node operation on an existing curve, not a new geometry kernel
+// or the rounded rectangle/polygon generators. The conic itself is built by
+// the existing exact arc API; line spans are degree-elevated geometrically.
+pub(super) fn fillet(a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
+    let g = geometry(curve_at(a, 0)?)?;
+    let t = num(a, 1)?;
+    let r = num(a, 2)?;
+    if !(0. ..=1.).contains(&t) || !(1e-6..=BIG).contains(&r) {
+        return Err("位置または半径が範囲外です。".into());
+    }
+    if g.closed()? {
+        return Err("閉じた曲線の指定位置フィレットは未対応です。".into());
+    }
+    let spans = linear_spans(&g, stop)?;
+    let mut corners = Vec::new();
+    for (index, pair) in spans.windows(2).enumerate() {
+        cancelled(stop)?;
+        let u = unit(sub(pair[0].p[0], pair[0].p[1])).ok_or("退化した区間です。")?;
+        let v = unit(sub(pair[1].p[1], pair[1].p[0])).ok_or("退化した区間です。")?;
+        let theta = dot(u, v).clamp(-1., 1.).acos();
+        if (1e-6..=PI - 1e-6).contains(&theta) {
+            corners.push(((pair[0].t[1] - t).abs(), index, u, v, theta));
+        }
+    }
+    corners.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let &(_, index, u, v, theta) = corners.first().ok_or("丸められる角がありません。")?;
+    if corners.get(1).is_some_and(|other| (other.0 - corners[0].0).abs() <= 1e-12) {
+        return Err("同じ距離に複数の角があります。位置を指定し直してください。".into());
+    }
+    let vertex = spans[index].p[1];
+    let half = theta * 0.5;
+    let setback = r / half.tan();
+    let before = dist(spans[index].p[0], vertex);
+    let after = dist(spans[index + 1].p[1], vertex);
+    if !setback.is_finite() || setback <= 1e-9 || setback >= before.min(after) - 1e-9 {
+        return Err("指定半径では隣の区間にフィレットを収められません。".into());
+    }
+    let bisector = unit(add(u, v)).ok_or("角の二等分方向が無効です。")?;
+    let center = add(vertex, scale(bisector, r / half.sin()));
+    let start = add(vertex, scale(u, setback));
+    let end = add(vertex, scale(v, setback));
+    let radial = sub(start, center);
+    let tangent = scale(u, -r);
+    let arc = CurveGeometry::arc(center, radial, tangent, 0., PI - theta)?;
+    let actual_start = arc.point(0.)?;
+    let actual_end = arc.point(1.)?;
+    let error = 1e-8 * r.max(1.);
+    if dist(actual_start, start) > error || dist(actual_end, end) > error
+        || (length(radial) - r).abs() > error
+        || dot(radial, u).abs() > error
+    {
+        return Err("指定半径の接円弧を精度内で作成できません。".into());
+    }
+    let arc_nurbs = arc.as_nurbs().ok_or("精密な円弧を取得できません。")?;
+    let arc_points = arc_nurbs.control_points();
+    let arc_weights = arc_nurbs.weights();
+    let mut controls = vec![spans[0].p[0]];
+    let mut weights = vec![1.];
+    for (i, span) in spans.iter().enumerate() {
+        cancelled(stop)?;
+        let target = if i == index { actual_start } else { span.p[1] };
+        let last = *controls.last().ok_or("曲線の点がありません。")?;
+        if dist(last, target) <= 1e-9 {
+            return Err("フィレット後に退化した区間があります。".into());
+        }
+        controls.extend([lerp(last, target, 0.5), target]);
+        weights.extend([1., 1.]);
+        if i == index {
+            // The arc endpoints are unit-weight and are shared with the lines.
+            controls.extend(arc_points.iter().skip(1).copied());
+            weights.extend(arc_weights.iter().skip(1).copied());
+        }
+    }
+    let count = (controls.len() - 1) / 2;
+    let mut knots = vec![0.; 3];
+    for j in 1..count {
+        knots.extend([j as f64 / count as f64; 2]);
+    }
+    knots.extend([1.; 3]);
+    let result = CurveGeometry::nurbs(NurbsCurve::new(2, controls, weights, knots)?);
+    Ok(vec![geometry_curve(result, 96, stop)?])
+}

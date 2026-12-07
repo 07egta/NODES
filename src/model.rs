@@ -1043,6 +1043,7 @@ pub enum NodeKind {
     BoundarySurfaces,
     CurveExtremeInDirection,
     CurveSideInPlane,
+    CurveFilletAtParameter,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1905,6 +1906,7 @@ impl NodeKind {
             Self::BoundarySurfaces,
             Self::CurveExtremeInDirection,
             Self::CurveSideInPlane,
+            Self::CurveFilletAtParameter,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {

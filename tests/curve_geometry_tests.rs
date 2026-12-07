@@ -799,3 +799,36 @@ fn curve_side_sign_follows_curve_and_plane_orientation() {
     assert!(run(&a, [5., 2., 6.], &x, &y).is_err());
     assert!(run(&a, [-1., 0., -1.], &x, &y).is_err());
 }
+
+#[test]
+fn parameter_fillet_has_exact_radius_and_keeps_other_line_segments() {
+    let g = CurveGeometry::nurbs(NurbsCurve::polyline(
+        vec![[0., 0., 0.], [10., 0., 0.], [10., 10., 0.]], false,
+    ).unwrap());
+    let run = |source: &Value, r| nodes::gh_curve_surface::run_item(
+        NodeKind::CurveFilletAtParameter, &[source, &Value::Number(0.5), &Value::Number(r)], &|| false,
+    );
+    let out = run(&val(g.clone()), 2.).unwrap();
+    let Value::Curve(c) = &out[0] else { panic!("expected curve") };
+    let rounded = c.geometry.as_ref().unwrap();
+    assert_eq!(rounded.as_nurbs().unwrap().degree(), 2);
+    near(rounded.point(0.).unwrap(), [0., 0., 0.], 1e-10);
+    near(rounded.point(1.).unwrap(), [10., 10., 0.], 1e-10);
+    near(rounded.point(1./3.).unwrap(), [8., 0., 0.], 1e-9);
+    near(rounded.point(2./3.).unwrap(), [10., 2., 0.], 1e-9);
+    for i in 1..20 {
+        let t = 1./3. + f64::from(i)/60.;
+        close(cg::norm(cg::sub(rounded.point(t).unwrap(), [8., 2., 0.])), 2., 1e-9);
+        close(rounded.curvature(t).unwrap(), 0.5, 1e-8);
+    }
+    close(rounded.length_value(&|| false).unwrap(), 16. + PI, 1e-8);
+    let rev = run(&val(g.reversed()), 2.).unwrap();
+    let Value::Curve(c) = &rev[0] else { panic!("expected curve") };
+    let reversed = c.geometry.as_ref().unwrap();
+    for i in 0..=20 {
+        let t = f64::from(i) / 20.;
+        near(rounded.point(t).unwrap(), reversed.point(1.-t).unwrap(), 1e-9);
+    }
+    assert!(run(&val(g), 10.).is_err());
+    assert!(run(&line([0., 0., 0.], [10., 0., 0.]), 2.).is_err());
+}

@@ -59,6 +59,7 @@ const ITEM_KINDS: &[K] = &[
     K::CurveSplitAtCurve,
     K::CurveExtremeInDirection,
     K::CurveSideInPlane,
+    K::CurveFilletAtParameter,
     K::CurveCatenary,
     K::RectangleTwoPoint,
     K::PolygonByEdge,
@@ -349,6 +350,18 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
                 g("b", "曲線 B", DataType::Curve),
                 n("factor", "割合 (0〜1)", 0.5, 0., 1., 0.05),
                 i("samples", "分割数", 48., 4., 512.)
+            ]
+        ),
+        K::CurveFilletAtParameter => node_spec!(
+            "指定位置の曲線フィレット",
+            "曲線",
+            "開いた折れ線の指定位置に最も近い角を、指定半径の正確な円弧で丸めます。半径が大きすぎる場合はエラーになり、勝手に縮小しません。結果は二次NURBSとして再パラメータ化します。",
+            "curve fillet parameter exact rational corner 曲線 フィレット 角 丸め",
+            Curve,
+            [
+                CURVE,
+                n("parameter", "角に近い位置 (0〜1)", 0.5, 0., 1., 0.01),
+                n("radius", "半径", 1., 1e-6, BIG, 0.1)
             ]
         ),
         K::CurveExtremeInDirection => node_spec!(
@@ -1771,6 +1784,7 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             }
             Ok(vec![poly_value(out, ca.closed)?])
         }
+        K::CurveFilletAtParameter => compat::fillet(a, stop),
         K::CurveExtremeInDirection => compat::extreme(a, stop),
         K::CurveSideInPlane => compat::side(a, stop),
         K::CurveProjectToPlane => compat::project(a, stop),
