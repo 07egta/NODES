@@ -53,7 +53,10 @@ fn registered_text_adapters_have_stable_ids_and_access() {
     assert_eq!(for_input(K::TextJoinList, 0), Some(InputAccess::List));
     assert_eq!(for_input(K::TextJoinList, 1), Some(InputAccess::FirstItem));
     assert_eq!(for_input(K::TextFormatList, 0), Some(InputAccess::List));
-    assert_eq!(for_input(K::TextFormatList, 1), Some(InputAccess::FirstItem));
+    assert_eq!(
+        for_input(K::TextFormatList, 1),
+        Some(InputAccess::FirstItem)
+    );
 }
 
 #[test]
@@ -114,7 +117,10 @@ fn trim_substring_length_and_match_preserve_unicode_boundaries() {
         ["🙂É"]
     );
     assert_eq!(numbers(evaluation.outputs[&length].as_ref().unwrap()), [3.]);
-    assert_eq!(numbers(evaluation.outputs[&matcher].as_ref().unwrap()), [1.]);
+    assert_eq!(
+        numbers(evaluation.outputs[&matcher].as_ref().unwrap()),
+        [1.]
+    );
 }
 
 #[test]

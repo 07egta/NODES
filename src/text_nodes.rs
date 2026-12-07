@@ -354,12 +354,8 @@ pub fn run_item(kind: K, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<
         }
         K::TextMatch => {
             let sensitive = integer(number_arg(a, 3)?, 0, 1)? == 1;
-            let found = text_ops::match_text(
-                text_arg(a, 0)?,
-                text_arg(a, 1)?,
-                text_arg(a, 2)?,
-                sensitive,
-            )?;
+            let found =
+                text_ops::match_text(text_arg(a, 0)?, text_arg(a, 1)?, text_arg(a, 2)?, sensitive)?;
             Value::Number(if found { 1. } else { 0. })
         }
         K::TextTrim => text_value(text_ops::trim(
