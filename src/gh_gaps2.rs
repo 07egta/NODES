@@ -600,16 +600,20 @@ fn join_curves(
             let path = if smooth {
                 vec![gm.point(0.)?, gm.point(1.)?]
             } else {
-                gm.breaks().into_iter().map(|t| {
-                    cancelled(stop)?;
-                    gm.point(t)
-                }).collect::<Result<Vec<_>, String>>()?
+                gm.breaks()
+                    .into_iter()
+                    .map(|t| {
+                        cancelled(stop)?;
+                        gm.point(t)
+                    })
+                    .collect::<Result<Vec<_>, String>>()?
             };
             (path, smooth)
         } else {
             (c.points.clone(), false)
         };
-        if path.len() < 2 || path.iter().any(|&p| !finite_point(p))
+        if path.len() < 2
+            || path.iter().any(|&p| !finite_point(p))
             || (!smooth && !path.windows(2).any(|w| w[0] != w[1]))
         {
             return Err(format!("結合入力 {}: 曲線の点または長さが無効です。", index + 1));
@@ -620,7 +624,7 @@ fn join_curves(
             pieces.push((c, path, smooth));
         }
     }
-    let close = |p: [f64; 3], q: [f64; 3]| length(sub(p, q)) <= tolerance;
+    let close = |p: [f64; 3], q: [f64; 3]| crate::curve_geometry::norm(sub(p, q)) <= tolerance;
     let mut used = vec![false; pieces.len()];
     for start in 0..pieces.len() {
         if used[start] {
@@ -647,7 +651,10 @@ fn join_curves(
                 if (smooth || pieces[k].2)
                     && (close(ce, ps) || close(ce, pe) || close(cs, pe) || close(cs, ps))
                 {
-                    return Err("滑らかな曲線の厳密な結合には複合曲線の対応が必要です。表示点列への変換は行いません。".into());
+                    return Err(
+                        "滑らかな曲線の厳密な結合には複合曲線の対応が必要です。表示点列への変換は行いません。"
+                            .into(),
+                    );
                 }
                 if close(ce, ps) {
                     chain.extend(piece.iter().skip(1).copied());

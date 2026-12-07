@@ -564,8 +564,11 @@ pub fn run_list(k: NodeKind, l: &[&[Value]], cancel: &dyn Fn() -> bool) -> R<Vec
                 return Err("分割結果が多すぎます。".into());
             }
             let segments = setting(l, 2)?;
-            if segments.fract() != 0. || !(1. ..=1024.).contains(&segments) {
-                return Err("表示分割数は1〜1024の整数にしてください。".into());
+            if segments.fract() != 0. || !(1. ..=cg::MAX_PREVIEW as f64).contains(&segments) {
+                return Err(format!(
+                    "表示分割数は1〜{}の整数にしてください。",
+                    cg::MAX_PREVIEW
+                ));
             }
             let seg = segments as usize;
             let mut out = Vec::new();
@@ -583,9 +586,9 @@ pub fn run_list(k: NodeKind, l: &[&[Value]], cancel: &dyn Fn() -> bool) -> R<Vec
                 }
                 for w in t.windows(2) {
                     cancelled(cancel)?;
-                    let piece = g.subcurve(w[0], w[1]).map_err(|err| {
-                        format!("分割区間 {}〜{}: {err}", w[0], w[1])
-                    })?;
+                    let piece = g
+                        .subcurve(w[0], w[1])
+                        .map_err(|err| format!("分割区間 {}〜{}: {err}", w[0], w[1]))?;
                     let result = preview(piece, seg, cancel)?;
                     weight = weight.saturating_add(result.weight());
                     if weight > MAX_TOTAL_WEIGHT / 2 {

@@ -1585,7 +1585,10 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             }
             let v = if let Some(gm) = &c.geometry {
                 if !gm.as_nurbs().is_some_and(|n| n.degree() == 1) {
-                    return Err("このフィレットは折れ線専用です。滑らかな曲線の厳密フィレットには未対応です。".into());
+                    return Err(
+                        "このフィレットは折れ線専用です。滑らかな曲線の厳密フィレットには未対応です。"
+                            .into(),
+                    );
                 }
                 gm.preview(1, stop)?
             } else {
@@ -1593,6 +1596,9 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             };
             if v.len() < if c.closed { 3 } else { 2 } {
                 return Err("フィレットに必要な頂点が不足しています。".into());
+            }
+            if v.len().saturating_mul(steps as usize + 1) > MAX_POINTS * 2 {
+                return Err("フィレット結果の点が多すぎます。分割数を減らしてください。".into());
             }
             if v.iter().any(|p| !finite_point(*p))
                 || v.windows(2).any(|w| dist(w[0], w[1]) <= EPS)

@@ -1044,7 +1044,8 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             let source = curve(a, 0)?;
             let count = num(a, 1)?;
             let degree = num(a, 2)?;
-            if count.fract() != 0. || degree.fract() != 0.
+            if count.fract() != 0.
+                || degree.fract() != 0.
                 || !(2. ..=128.).contains(&count)
                 || !(1. ..=11.).contains(&degree)
                 || degree >= count

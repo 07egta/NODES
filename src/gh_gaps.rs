@@ -513,6 +513,9 @@ pub fn run_item(
                 if points.iter().any(|p| !p.iter().all(|v| v.is_finite())) {
                     return Err("曲線の座標が無効です。".into());
                 }
+                if points.len() > crate::model::MAX_ITEMS + 1 {
+                    return Err("分解する点が多すぎます。".into());
+                }
                 let mut push = |p: [f64; 3], q: [f64; 3]| -> Result<(), String> {
                     if p != q {
                         out.extend(as_curve(vec![p, q], false)?);
