@@ -23,6 +23,7 @@ const MAXIMIZE: crate::model::InputSpec = i("maximize", "最大化=1 / 最小化
 /// The expression reads at most four variables (x, y, z, w), one per gene.
 const MAX_GENES: usize = 4;
 
+pub mod candidate_targets;
 pub mod evolution_session;
 
 pub const KINDS: &[K] = &[
