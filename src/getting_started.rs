@@ -245,6 +245,22 @@ mod tests {
     }
 
     #[test]
+    fn reset_display_scale_commits_once_and_restores_default_zoom() {
+        let mut fixture = Settings::new();
+        fixture.scale = 1.2;
+        fixture.ctx.set_zoom_factor(1.2);
+        let frame = fixture.ready();
+        let logical = text_pos(&frame, "標準に戻す").expect("reset display size");
+        let physical = (logical.to_vec2() * fixture.ctx.pixels_per_point()).to_pos2();
+        assert!(!fixture.pointer(physical));
+        assert!(!fixture.button(physical, true));
+        assert!(fixture.button(physical, false));
+        assert!(!fixture.frame(vec![]).1);
+        assert_eq!(fixture.scale, 1.0);
+        assert_eq!(fixture.ctx.zoom_factor(), 1.0);
+    }
+
+    #[test]
     fn direct_scale_edit_still_commits_without_a_mouse_drag() {
         let mut fixture = Settings::new();
         let frame = fixture.ready();
