@@ -1,4 +1,4 @@
-use super::{GraphCanvas, NodeId, NodeKind, Project};
+use super::{CardLayout, GraphCanvas, NodeId, NodeKind, Project, node_size, to_screen};
 use eframe::egui;
 use nodes::{
     engine::Evaluation,
@@ -152,4 +152,108 @@ fn report_canvas_pan(name: &str, graph: Graph, evaluation: Option<&Evaluation>, 
         1000. / median.max(f64::MIN_POSITIVE),
         shape_count as f64 / elapsed.len() as f64
     );
+}
+
+fn scalar_card_bounds(
+    graph: &Graph,
+    rect: egui::Rect,
+    pan: [f32; 2],
+    zoom: f32,
+) -> Vec<(usize, egui::Rect)> {
+    graph
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, node)| {
+            let bounds = egui::Rect::from_min_size(
+                to_screen(node.position, rect, pan, zoom),
+                node_size(node) * zoom,
+            );
+            bounds
+                .expand(28.)
+                .intersects(rect)
+                .then_some((index, bounds))
+        })
+        .collect()
+}
+
+#[test]
+fn cached_card_layout_matches_scalar_10000() {
+    let mut graph = grid(10_000, 100);
+    let rect = egui::Rect::from_min_size(egui::pos2(17., 41.), egui::vec2(1280., 800.));
+    let mut layout = CardLayout::default();
+    for zoom in [0.1, 0.3, 0.38, 0.5, 0.62, 1., 3.] {
+        for pan in [[0., 0.], [-6200.5, -921.25], [1e6, -1e6], [218., 28.]] {
+            assert_eq!(
+                layout.visible(&graph.nodes, rect, pan, zoom),
+                scalar_card_bounds(&graph, rect, pan, zoom)
+            );
+        }
+    }
+    // Replacement with the same count, movement, reorder, changed dimensions,
+    // coincident coordinates, deletion, and exact expanded-rect edge contact.
+    graph.nodes[0].position = [1280. + 28., 0.];
+    graph.nodes[1].position = [-218. - 28., 0.];
+    graph.nodes[2].position = [0., -28.];
+    graph.nodes[3].kind = NodeKind::Reroute;
+    graph.nodes.swap(0, 9999);
+    graph.nodes[4].position = graph.nodes[5].position;
+    assert_eq!(
+        layout.visible(&graph.nodes, rect, [0., 0.], 1.),
+        scalar_card_bounds(&graph, rect, [0., 0.], 1.)
+    );
+    graph.nodes.pop();
+    assert_eq!(
+        layout.visible(&graph.nodes, rect, [0., 0.], 1.),
+        scalar_card_bounds(&graph, rect, [0., 0.], 1.)
+    );
+    // Very tall and very wide fixtures exercise the alternative search axis.
+    for columns in [1, 10_000] {
+        let graph = grid(10_000, columns);
+        assert_eq!(
+            layout.visible(&graph.nodes, rect, [0., 0.], 0.5),
+            scalar_card_bounds(&graph, rect, [0., 0.], 0.5)
+        );
+    }
+    assert!(layout.visible(&[], rect, [0., 0.], 1.).is_empty());
+}
+
+#[test]
+#[ignore = "manual release benchmark of cached card enumeration and 10k canvas frames"]
+fn benchmark_canvas_card_layout_10000() {
+    let graph = grid(10_000, 100);
+    assert_eq!(graph.nodes.len(), 10_000);
+    assert!(graph.validate().is_ok());
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 800.));
+    let mut layout = CardLayout::default();
+    for zoom in [0.3, 0.5, 1.] {
+        let mut scalar = Vec::new();
+        let mut cached = Vec::new();
+        for frame in 0..110 {
+            let pan = [-500. - (frame % 50) as f32 * 97., -300.];
+            let started = Instant::now();
+            let expected = black_box(scalar_card_bounds(&graph, rect, pan, zoom));
+            let scalar_time = started.elapsed();
+            let started = Instant::now();
+            let actual = black_box(layout.visible(&graph.nodes, rect, pan, zoom));
+            let cached_time = started.elapsed();
+            assert_eq!(actual, expected);
+            if frame >= 10 {
+                scalar.push(scalar_time.as_secs_f64() * 1_000.);
+                cached.push(cached_time.as_secs_f64() * 1_000.);
+            }
+        }
+        scalar.sort_unstable_by(f64::total_cmp);
+        cached.sort_unstable_by(f64::total_cmp);
+        println!(
+            "10k-card-query zoom={zoom} scalar_p50_ms={:.3} scalar_p95_ms={:.3} cached_p50_ms={:.3} cached_p95_ms={:.3}",
+            scalar[50], scalar[94], cached[50], cached[94]
+        );
+        report_canvas_pan("10k-wired", graph.clone(), None, zoom);
+        let mut unwired = graph.clone();
+        for node in &mut unwired.nodes {
+            node.inputs.clear();
+        }
+        report_canvas_pan("10k-unwired", unwired, None, zoom);
+    }
 }
