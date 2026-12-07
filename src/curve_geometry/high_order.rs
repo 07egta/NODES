@@ -89,87 +89,102 @@ fn local_value(
     finite_h(net[q])
 }
 
+/// Evaluate a rational curve directly in the supplied knot chart. The fixed
+/// array is scratch storage: only rows 0 through `order` are populated.
+pub(super) fn rational_jet(
+    p: usize,
+    k: &[f64],
+    controls: &[[f64; 4]],
+    t: f64,
+    order: usize,
+    side: KnotSide,
+) -> R<[Point3; MAX_CURVE_DERIVATIVE + 1]> {
+    validate_order(order)?;
+    let n = controls.len();
+    if p > MAX_DEGREE || n <= p || k.len() != n + p + 1 {
+        return Err("NURBS の微分ノット区間が無効です。".into());
+    }
+    let [a, b] = [k[p], k[n]];
+    check_t(t, a, b)?;
+    let s = if side == KnotSide::Left && t > a && t < b {
+        (k.partition_point(|x| *x < t) - 1).clamp(p, n - 1)
+    } else {
+        span(p, n, k, t)
+    };
+    let first = s - p;
+    if k[s] >= k[s + 1] {
+        return Err("NURBS の有効ノット区間がありません。".into());
+    }
+
+    // Center the homogeneous spatial components before differentiating.
+    // This reduces cancellation caused by a large common translation.
+    let anchor = controls[first];
+    let origin = checked([
+        anchor[0] / anchor[3],
+        anchor[1] / anchor[3],
+        anchor[2] / anchor[3],
+    ])?;
+    let mut net: LocalNet = [[0.; 4]; MAX_DEGREE + 1];
+    for (j, slot) in net.iter_mut().take(p + 1).enumerate() {
+        let h = controls[first + j];
+        *slot = finite_h([
+            (-origin[0]).mul_add(h[3], h[0]),
+            (-origin[1]).mul_add(h[3], h[1]),
+            (-origin[2]).mul_add(h[3], h[2]),
+            h[3],
+        ])?;
+    }
+
+    let mut hjet = [[0.; 4]; ROWS];
+    hjet[0] = local_value(net, k, first, p, 0, t)?;
+    for (r, dst) in hjet.iter_mut().enumerate().take(order.min(p) + 1).skip(1) {
+        let factor = (p - r + 1) as f64;
+        for j in 0..=p - r {
+            let i = first + j;
+            let den = k[i + p + 1] - k[i + r];
+            if !(den > 0. && den.is_finite()) {
+                return Err("NURBS の微分ノット区間が無効です。".into());
+            }
+            let left = net[j];
+            let right = net[j + 1];
+            net[j] = finite_h(std::array::from_fn(|axis| {
+                ((right[axis] - left[axis]) / den) * factor
+            }))?;
+        }
+        *dst = local_value(net, k, first, p, r, t)?;
+    }
+
+    // Differentiate H = W * C (the same quotient recurrence used by
+    // SMLib's rational basis derivatives, applied to the whole curve).
+    // Keep all six rows, including the fifth derivative, unlike the
+    // original C++ fixed array with its inclusive-index boundary issue.
+    let w = hjet[0][3];
+    if !(w > 0. && w.is_finite()) {
+        return Err("NURBS の射影重みが無効です。".into());
+    }
+    let mut result = [[0.; 3]; ROWS];
+    for r in 0..=order {
+        let mut c = [hjet[r][0], hjet[r][1], hjet[r][2]];
+        for (j, h) in hjet.iter().enumerate().take(r + 1).skip(1) {
+            let coeff = BINOMIAL[r][j] * h[3];
+            for (axis, x) in c.iter_mut().enumerate() {
+                *x = (-coeff).mul_add(result[r - j][axis], *x);
+            }
+        }
+        result[r] = checked(c.map(|x| x / w))?;
+    }
+    result[0] = checked(add(origin, result[0]))?;
+    Ok(result)
+}
+
 impl NurbsCurve {
     /// Returns C, C', ..., C^(order) in the native knot parameter.
     /// The result evaluates the mathematical NURBS using binary64 arithmetic;
     /// it is not an interval-certified enclosure or a mesh approximation.
     /// Derivatives above the polynomial degree can be nonzero for rational curves.
     pub fn derivative_jet(&self, t: f64, order: usize, side: KnotSide) -> R<Vec<Point3>> {
-        validate_order(order)?;
-        let [a, b] = self.domain();
-        check_t(t, a, b)?;
-        let p = self.degree;
-        let n = self.h.len();
-        let k = &self.knots;
-        let s = if side == KnotSide::Left && t > a && t < b {
-            (k.partition_point(|x| *x < t) - 1).clamp(p, n - 1)
-        } else {
-            span(p, n, k, t)
-        };
-        let first = s - p;
-        if k[s] >= k[s + 1] {
-            return Err("NURBS の有効ノット区間がありません。".into());
-        }
-
-        // Center the homogeneous spatial components before differentiating.
-        // This reduces cancellation caused by a large common translation.
-        let anchor = self.h[first];
-        let origin = checked([
-            anchor[0] / anchor[3],
-            anchor[1] / anchor[3],
-            anchor[2] / anchor[3],
-        ])?;
-        let mut net: LocalNet = [[0.; 4]; MAX_DEGREE + 1];
-        for (j, slot) in net.iter_mut().take(p + 1).enumerate() {
-            let h = self.h[first + j];
-            *slot = finite_h([
-                (-origin[0]).mul_add(h[3], h[0]),
-                (-origin[1]).mul_add(h[3], h[1]),
-                (-origin[2]).mul_add(h[3], h[2]),
-                h[3],
-            ])?;
-        }
-
-        let mut hjet = [[0.; 4]; ROWS];
-        hjet[0] = local_value(net, k, first, p, 0, t)?;
-        for (r, dst) in hjet.iter_mut().enumerate().take(order.min(p) + 1).skip(1) {
-            let factor = (p - r + 1) as f64;
-            for j in 0..=p - r {
-                let i = first + j;
-                let den = k[i + p + 1] - k[i + r];
-                if !(den > 0. && den.is_finite()) {
-                    return Err("NURBS の微分ノット区間が無効です。".into());
-                }
-                let left = net[j];
-                let right = net[j + 1];
-                net[j] = finite_h(std::array::from_fn(|axis| {
-                    ((right[axis] - left[axis]) / den) * factor
-                }))?;
-            }
-            *dst = local_value(net, k, first, p, r, t)?;
-        }
-
-        // Differentiate H = W * C (the same quotient recurrence used by
-        // SMLib's rational basis derivatives, applied to the whole curve).
-        // Keep all six rows, including the fifth derivative, unlike the
-        // original C++ fixed array with its inclusive-index boundary issue.
-        let w = hjet[0][3];
-        if !(w > 0. && w.is_finite()) {
-            return Err("NURBS の射影重みが無効です。".into());
-        }
-        let mut result = vec![[0.; 3]; order + 1];
-        for r in 0..=order {
-            let mut c = [hjet[r][0], hjet[r][1], hjet[r][2]];
-            for (j, h) in hjet.iter().enumerate().take(r + 1).skip(1) {
-                let coeff = BINOMIAL[r][j] * h[3];
-                for (axis, x) in c.iter_mut().enumerate() {
-                    *x = (-coeff).mul_add(result[r - j][axis], *x);
-                }
-            }
-            result[r] = checked(c.map(|x| x / w))?;
-        }
-        result[0] = checked(add(origin, result[0]))?;
-        Ok(result)
+        let jet = rational_jet(self.degree, &self.knots, &self.h, t, order, side)?;
+        Ok(jet[..=order].to_vec())
     }
 }
 
@@ -179,6 +194,10 @@ impl CurveGeometry {
     /// At a trimmed endpoint, use the inward limit of the trimmed interval.
     pub fn derivative_jet(&self, t: f64, order: usize, side: KnotSide) -> R<Vec<Point3>> {
         validate_order(order)?;
+        if let Some(jet) = self.narrow_quadratic_unit_jet(t, order) {
+            // A complete Bézier chart has no interior knot to choose a side at.
+            return Ok(jet?[..=order].to_vec());
+        }
         let u = self.native(t)?;
         let du = self.interval[1] - self.interval[0];
         match self.basis.as_ref() {
