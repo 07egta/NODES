@@ -140,19 +140,23 @@ fn arc_controls(frame: &Frame, radii: [f64; 2], angle: [f64; 2]) -> (Vec<f64>, V
     let o = Vec3::from(frame.origin);
     let x = Vec3::from(frame.x_axis) * radii[0];
     let y = Vec3::from(frame.y_axis) * radii[1];
-    let at = |a: f64| o + x * a.cos() + y * a.sin();
+    // Evaluate the absolute start once: reducing a large angle by a rounded
+    // TAU or adding a short increment to it can lose significant digits.
+    let (sin, cos) = angle[0].sin_cos();
+    let u = x * cos + y * sin;
+    let v = y * cos - x * sin;
+    let at = |a: f64| o + u * a.cos() + v * a.sin();
     let span = angle[1] - angle[0];
     let n = (span / std::f64::consts::FRAC_PI_2).ceil().clamp(1., 5.) as usize;
-    let a0 = angle[0].rem_euclid(std::f64::consts::TAU);
     let hpoint = |p: Vec3, w: f64| [p.x * w, p.y * w, p.z * w, w];
-    let mut points = vec![hpoint(at(a0), 1.)];
+    let mut points = vec![hpoint(at(0.), 1.)];
     let mut knots = vec![0.; 3];
     for i in 0..n {
-        let a = a0 + span * i as f64 / n as f64;
-        let b = a0 + span * (i + 1) as f64 / n as f64;
+        let a = span * i as f64 / n as f64;
+        let b = span * (i + 1) as f64 / n as f64;
         let m = (a + b) * 0.5;
         let w = ((b - a) * 0.5).cos();
-        points.push(hpoint(o + (x * m.cos() + y * m.sin()) / w, w));
+        points.push(hpoint(o + (u * m.cos() + v * m.sin()) / w, w));
         points.push(hpoint(at(b), 1.));
         knots.extend([i as f64 + 1.; 2]);
     }
@@ -308,7 +312,9 @@ fn exact_quadratics(c: &C3, range: [f64; 2]) -> Option<Vec<Seg2>> {
     }
     let mut result = Vec::new();
     let mut cursor = range[0];
-    for (domain, ctrl) in pieces {
+    let first = pieces.partition_point(|(domain, _)| domain[1] <= range[0]);
+    for (domain, ctrl) in &pieces[first..] {
+        if domain[0] >= range[1] { break; }
         let [a, b] = *domain;
         let (lo, hi) = (range[0].max(a), range[1].min(b));
         if hi <= lo { continue; }
@@ -364,11 +370,12 @@ pub fn perspective_hidden_lines(
     // a tilted circular rim becomes a general conic. Visibility/covers are the
     // existing HLR's decisions and are not changed by this representation step.
     // Reuse the extracted spans for all pieces of each edge.
+    let edge_records: Vec<Vec<&Edge>> = mapped.iter().map(|b| b.shells.iter().flat_map(|s| &s.edges).collect()).collect();
     for line in &mut drawing.lines {
         poll(cancel)?;
         let Source::Edge { edge, .. } = line.source else { continue };
         if !line.pieces.iter().any(|p| matches!(p.accuracy, CurveAccuracy::Sampled { .. })) { continue; }
-        let Some(record) = mapped.get(line.placement).and_then(|b| b.shells.iter().flat_map(|s| &s.edges).nth(edge)) else {
+        let Some(record) = edge_records.get(line.placement).and_then(|edges| edges.get(edge)) else {
             return Err(HlrError::Invalid("perspective source edge"));
         };
         if !matches!(&record.curve, Curve::RationalSpline { knots, homogeneous } if knots.len() == homogeneous.len() + 3) {
