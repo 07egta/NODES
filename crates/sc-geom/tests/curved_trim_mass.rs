@@ -135,6 +135,27 @@ fn disjoint_islands_and_off_center_hole() -> SplineResult<()> {
 }
 
 #[test]
+fn concave_curved_loop_with_exterior_fan_anchor() -> SplineResult<()> {
+    // Top boundary is v=1-3u+3u^2. The fan anchor (0.5,0.5)
+    // lies outside the filled region; unsigned triangle areas are wrong.
+    let s = plane(Vec3::ZERO, 1.0)?;
+    let lp = CurvedLoop {
+        role: LoopRole::Outer,
+        spans: vec![
+            line([0.0, 0.0], [1.0, 0.0]),
+            line([1.0, 0.0], [1.0, 1.0]),
+            UvBezier { control: vec![[1.0, 1.0, 1.0], [2.0 / 3.0, 0.0, 1.0], [1.0 / 3.0, 0.0, 1.0], [0.0, 1.0, 1.0]] },
+            line([0.0, 1.0], [0.0, 0.0]),
+        ],
+    };
+    let m = integrate_curved_trim(&s, &[lp], Vec3::ZERO, true, CurvedMassOptions::default(), &|| false)?;
+    close(m.area, 0.5, 1e-10);
+    close(m.area_centroid.x, 0.5, 1e-10);
+    close(m.area_centroid.y, 0.3, 1e-10);
+    Ok(())
+}
+
+#[test]
 fn cancellation_budget_open_loop_and_knot_crossing_refuse() -> SplineResult<()> {
     let s = plane(Vec3::ZERO, 1.0)?;
     let lp = circle([0.5, 0.5], 0.25, LoopRole::Outer);
@@ -143,8 +164,11 @@ fn cancellation_budget_open_loop_and_knot_crossing_refuse() -> SplineResult<()> 
     assert!(integrate_curved_trim(&s, std::slice::from_ref(&lp), Vec3::ZERO, true, CurvedMassOptions { max_samples: 34, ..opts }, &|| false).is_err());
     let split = s.insert_knot(Dir::S, 0.5)?;
     assert!(integrate_curved_trim(&split, std::slice::from_ref(&lp), Vec3::ZERO, true, opts, &|| false).is_err());
+    let seam_crossing = circle([0.95, 0.5], 0.1, LoopRole::Outer);
+    assert!(integrate_curved_trim(&s, &[seam_crossing], Vec3::ZERO, true, opts, &|| false).is_err());
+    assert!(integrate_curved_trim(&s, std::slice::from_ref(&lp), Vec3::ZERO, true, CurvedMassOptions { absolute_tol: f64::NAN, ..opts }, &|| false).is_err());
     let mut open = lp;
-    open.spans.pop();
+    let _ = open.spans.pop();
     assert!(integrate_curved_trim(&s, &[open], Vec3::ZERO, true, opts, &|| false).is_err());
     Ok(())
 }
