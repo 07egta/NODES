@@ -1,0 +1,331 @@
+use nodes::{
+    compute::{AcceleratorFailure, Backend, ComputeError, ComputeMode, Vector, VectorAccelerator},
+    compute_wgpu::WgpuVectorAccelerator,
+    engine::Evaluator,
+    model::{Graph, NodeKind, Value},
+    physics::simulation::{self as sim, Boundary, Grid, particles as p},
+};
+use std::cell::Cell;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+fn close(a: f64, b: f64, tolerance: f64) {
+    assert!((a - b).abs() <= tolerance, "{a} != {b}");
+}
+
+#[test]
+fn automata_2d_blinker_and_3d_exact_neighbor_count() {
+    let grid = Grid::new([5, 5, 1]).unwrap();
+    let mut initial = vec![0; grid.len()];
+    for j in [11, 12, 13] {
+        initial[j] = 1;
+    }
+    let after = sim::automaton(grid, &initial, 1 << 3, (1 << 2) | (1 << 3), Boundary::FixedZero, 1, &|| false).unwrap();
+    let mut expected = vec![0; grid.len()];
+    for j in [7, 12, 17] {
+        expected[j] = 1;
+    }
+    assert_eq!(after, expected);
+    assert_eq!(sim::automaton(grid, &after, 8, 12, Boundary::FixedZero, 1, &|| false).unwrap(), initial);
+
+    let grid = Grid::new([3, 3, 3]).unwrap();
+    let mut cells = vec![0; grid.len()];
+    cells[0] = 1;
+    let out = sim::automaton(grid, &cells, 2, 0, Boundary::Periodic, 1, &|| false).unwrap();
+    assert_eq!(out.iter().map(|&x| usize::from(x)).sum::<usize>(), 26);
+    assert_eq!(out[0], 0);
+    let out = sim::automaton(grid, &cells, 2, 0, Boundary::FixedZero, 1, &|| false).unwrap();
+    assert_eq!(out.iter().map(|&x| usize::from(x)).sum::<usize>(), 7);
+}
+
+#[test]
+fn seeded_cells_and_inner_loop_cancellation() {
+    let grid = Grid::new([24, 24, 24]).unwrap();
+    let a = sim::seeded_cells(grid, 0.2, 0, &|| false).unwrap();
+    assert_eq!(a, sim::seeded_cells(grid, 0.2, 0, &|| false).unwrap());
+    assert_ne!(a, sim::seeded_cells(grid, 0.2, 1, &|| false).unwrap());
+    let calls = Cell::new(0);
+    let cancel = || {
+        calls.set(calls.get() + 1);
+        calls.get() > 3
+    };
+    assert!(sim::automaton(grid, &a, 32, 48, Boundary::Periodic, 1, &cancel).is_err());
+    assert!(sim::automaton(grid, &a, 32, 48, Boundary::Periodic, 10_000, &|| false).is_err());
+    assert!(Grid::new([128; 3]).is_err());
+    assert!(Grid::new([0, 1, 1]).is_err());
+    assert!(sim::seeded_cells(grid, f64::NAN, 1, &|| false).is_err());
+}
+
+#[test]
+fn reaction_uniform_equilibrium_and_diffusion_mass() {
+    let grid = Grid::new([7, 7, 1]).unwrap();
+    let a = vec![1.; grid.len()];
+    let b = vec![0.; grid.len()];
+    let cfg = sim::GrayScott {
+        diffusion_a: 0.2,
+        diffusion_b: 0.1,
+        feed: 0.035,
+        kill: 0.06,
+        dt: 0.1,
+        steps: 100,
+        boundary: Boundary::Periodic,
+    };
+    assert_eq!(sim::gray_scott(grid, &a, &b, cfg, &|| false).unwrap(), (a, b));
+    let mut initial = vec![0.; grid.len()];
+    initial[24] = 1.;
+    let zeros = vec![0.; grid.len()];
+    let diffusion = sim::GrayScott { feed: 0., kill: 0., steps: 1, ..cfg };
+    let (after, _) = sim::gray_scott(grid, &initial, &zeros, diffusion, &|| false).unwrap();
+    close(after[24], 0.92, 1e-14);
+    for j in [17, 23, 25, 31] {
+        close(after[j], 0.02, 1e-14);
+    }
+    for boundary in [Boundary::Periodic, Boundary::Reflect] {
+        let (a, _) = sim::gray_scott(grid, &initial, &zeros, sim::GrayScott { steps: 100, boundary, ..diffusion }, &|| false).unwrap();
+        close(a.iter().sum(), 1., 1e-12);
+        assert!(a.iter().all(|&x| x >= 0.));
+    }
+    let mut edge = vec![0.; grid.len()];
+    edge[0] = 1.;
+    let (a, _) = sim::gray_scott(grid, &edge, &zeros, sim::GrayScott { boundary: Boundary::FixedZero, ..diffusion }, &|| false).unwrap();
+    close(a.iter().sum(), 0.96, 1e-14);
+    assert!(sim::gray_scott(grid, &initial, &zeros, sim::GrayScott { diffusion_a: 1., dt: 1., ..cfg }, &|| false).is_err());
+}
+
+#[test]
+fn physarum_deposit_mass_and_replay() {
+    let grid = Grid::new([16, 16, 1]).unwrap();
+    let zero = vec![0.; grid.len()];
+    let cfg = sim::Physarum {
+        agents: 32,
+        steps: 20,
+        seed: 0,
+        diffusion: 0.2,
+        evaporation: 0.,
+        deposit: 0.5,
+        boundary: Boundary::Periodic,
+    };
+    let a = sim::physarum(grid, &zero, cfg, &|| false).unwrap();
+    close(a.iter().sum(), 320., 1e-10);
+    assert_eq!(a, sim::physarum(grid, &zero, cfg, &|| false).unwrap());
+    let b = sim::physarum(grid, &zero, sim::Physarum { evaporation: 0.25, ..cfg }, &|| false).unwrap();
+    close(b.iter().sum(), 16. * (1. - 0.75_f64.powi(20)) / 0.25, 1e-10);
+    assert!(sim::physarum(grid, &zero, sim::Physarum { diffusion: 0.26, ..cfg }, &|| false).is_err());
+    assert!(sim::physarum(grid, &zero, cfg, &|| true).is_err());
+}
+
+#[test]
+fn growth_history_no_overlap_and_no_nutrient_no_birth() {
+    let grid = Grid::new([16, 16, 1]).unwrap();
+    let mut cells = vec![0; grid.len()];
+    cells[136] = 1;
+    let cfg = sim::Growth {
+        steps: 100,
+        seed: 0,
+        probability: 1.,
+        max_population: 80,
+        boundary: Boundary::FixedZero,
+    };
+    let nutrients = vec![1.; grid.len()];
+    let a = sim::cell_growth(grid, &cells, &nutrients, cfg, &|| false).unwrap();
+    assert_eq!(a, sim::cell_growth(grid, &cells, &nutrients, cfg, &|| false).unwrap());
+    assert_eq!(a.births.len(), 79);
+    let mut born = vec![None; grid.len()];
+    born[136] = Some(0);
+    for birth in &a.births {
+        assert!(born[birth.parent].unwrap() < birth.step);
+        assert!(born[birth.child].is_none());
+        born[birth.child] = Some(birth.step);
+        let a = grid.coordinates(birth.parent);
+        let b = grid.coordinates(birth.child);
+        assert!(a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1));
+    }
+    let zero = vec![0.; grid.len()];
+    assert_eq!(sim::cell_growth(grid, &cells, &zero, cfg, &|| false).unwrap().cells, cells);
+}
+
+#[test]
+fn ballistic_and_uniform_magnetic_analytic_oracles() {
+    let start = p::Particle { position: [0.; 3], velocity: [1., 0., 0.] };
+    let path = p::ballistic(start, [0., 0., -9.81], 0.01, 100, &|| false).unwrap();
+    assert_eq!(path.len(), 101);
+    close(path[100][0], 1., 1e-12);
+    close(path[100][2], -4.905, 1e-12);
+    let circle = p::magnetic_trajectory(start, [0., 0., 2.], 1., std::f64::consts::PI / 4., 4, &|| false).unwrap();
+    close(circle[1][0], 0.5, 1e-12);
+    close(circle[1][1], -0.5, 1e-12);
+    close(circle[2][1], -1., 1e-12);
+    close(circle[4][0], 0., 1e-12);
+    close(circle[4][1], 0., 1e-12);
+    let reverse = p::magnetic_trajectory(start, [0., 0., 2.], -1., std::f64::consts::PI / 4., 1, &|| false).unwrap();
+    close(reverse[1][1], 0.5, 1e-12);
+    let straight = p::magnetic_trajectory(start, [0., 0., 1e-20], 1., 0.1, 100, &|| false).unwrap();
+    close(straight[100][0], 10., 1e-12);
+    assert!(p::ballistic(start, [0.; 3], 0., 2, &|| false).is_err());
+}
+
+#[test]
+fn flock_periodic_neighbors_and_speed_bound() {
+    let initial = [
+        p::Particle { position: [0.1, 5., 5.], velocity: [0.; 3] },
+        p::Particle { position: [9.9, 5., 5.], velocity: [0.; 3] },
+    ];
+    let cfg = p::Flock {
+        side: 10., radius: 5., alignment: 0., cohesion: 1., separation: 0.,
+        max_speed: 1., dt: 0.1, steps: 1,
+    };
+    let a = p::flock(&initial, cfg, &|| false).unwrap();
+    close(a[0].velocity[0], -0.02, 1e-12);
+    close(a[1].velocity[0], 0.02, 1e-12);
+    assert_eq!(a, p::flock(&initial, cfg, &|| false).unwrap());
+    let a = p::flock(&initial, p::Flock { steps: 100, ..cfg }, &|| false).unwrap();
+    assert!(a.iter().all(|p| p.position.iter().all(|x| (0. ..10.).contains(x))
+        && p.velocity.iter().map(|x| x * x).sum::<f64>() <= 1.0000000001));
+    assert!(p::flock(&initial, p::Flock { dt: 1., max_speed: 100., ..cfg }, &|| false).is_err());
+}
+
+fn fluid_config() -> p::Sph {
+    p::Sph {
+        side: 10., smoothing: 2., particle_mass: 1., rest_density: 0.1,
+        sound_speed: 2., viscosity: 0., gravity: [0.; 2], dt: 0.001,
+        steps: 100, boundary: p::BoxMode::Periodic,
+    }
+}
+
+#[test]
+fn sph_density_pair_pressure_momentum_and_stability() {
+    let initial = [
+        p::Particle { position: [4.5, 5., 0.], velocity: [0.; 3] },
+        p::Particle { position: [5.5, 5., 0.], velocity: [0.; 3] },
+    ];
+    let cfg = fluid_config();
+    let first = p::sph(&initial, p::Sph { steps: 0, ..cfg }, &|| false).unwrap();
+    let expected = (1. + 0.75_f64.powi(3)) / std::f64::consts::PI;
+    close(first.density[0], expected, 1e-14);
+    close(first.density[1], expected, 1e-14);
+    close(first.pressure[0], 4. * (expected - 0.1), 1e-14);
+    let out = p::sph(&initial, cfg, &|| false).unwrap();
+    close(out.particles[0].velocity[0] + out.particles[1].velocity[0], 0., 1e-12);
+    assert!(out.particles[0].position[0] < initial[0].position[0]);
+    assert!(out.particles[1].position[0] > initial[1].position[0]);
+    assert!(out.density.iter().all(|x| x.is_finite() && *x > 0.));
+    assert_eq!(out.particles, p::sph(&initial, cfg, &|| false).unwrap().particles);
+    assert!(p::sph(&initial, p::Sph { dt: 1., ..cfg }, &|| false).is_err());
+    assert!(p::sph(&initial, cfg, &|| true).is_err());
+}
+
+#[test]
+fn sph_isolated_particle_viscosity_and_reflecting_wall() {
+    let single = [p::Particle { position: [0.01, 5., 0.], velocity: [-1., 0., 0.] }];
+    let cfg = p::Sph { boundary: p::BoxMode::Reflect, steps: 20, ..fluid_config() };
+    let result = p::sph(&single, cfg, &|| false).unwrap();
+    close(result.particles[0].position[0], 0.01, 1e-12);
+    close(result.particles[0].velocity[0], 1., 1e-12);
+
+    let pair = [
+        p::Particle { position: [4.5, 5., 0.], velocity: [0., 0.2, 0.] },
+        p::Particle { position: [5.5, 5., 0.], velocity: [0., -0.2, 0.] },
+    ];
+    let result = p::sph(&pair, p::Sph { rest_density: 1., viscosity: 0.5, ..cfg }, &|| false).unwrap();
+    assert!(result.particles[0].velocity[1].abs() < 0.2);
+    close(result.particles[0].velocity[1] + result.particles[1].velocity[1], 0., 1e-12);
+}
+
+struct Broken;
+impl VectorAccelerator for Broken {
+    fn add(&mut self, _: &[Vector], _: &[Vector], _: &AtomicBool) -> Result<Vec<Vector>, AcceleratorFailure> {
+        Err(AcceleratorFailure::DeviceLost)
+    }
+}
+
+#[test]
+fn preview_kick_preserves_cpu_reference_and_reports_fallback() {
+    let cancel = AtomicBool::new(false);
+    let v = [[1., 2., 3.], [0.; 3]];
+    let a = [[2., -4., 6.], [4., 8., 12.]];
+    let expected = vec![[1.5, 1., 4.5], [1., 2., 3.]];
+    let cpu = sim::preview_velocity_kick(&v, &a, 0.25, ComputeMode::CpuOnly, None, &cancel).unwrap();
+    assert_eq!(cpu.values, expected);
+    assert_eq!(cpu.backend, Backend::CpuForced);
+    let actual = sim::preview_velocity_kick(&v, &a, 0.25, ComputeMode::PreferAccelerator, Some(&mut Broken), &cancel).unwrap();
+    assert_eq!(actual.values, expected);
+    assert_eq!(actual.backend, Backend::CpuFallback(AcceleratorFailure::DeviceLost));
+    assert_eq!(sim::preview_velocity_kick(&v, &a, f32::NAN, ComputeMode::CpuOnly, None, &cancel).unwrap_err(), ComputeError::NonFiniteInput);
+    assert_eq!(sim::preview_velocity_kick(&v, &a, 0.25, ComputeMode::CpuOnly, None, &AtomicBool::new(true)).unwrap_err(), ComputeError::Cancelled);
+}
+
+#[test]
+fn native_nodes_register_evaluate_and_serialize() {
+    for kind in [
+        NodeKind::SimGrayScottField, NodeKind::SimLife3d, NodeKind::SimPhysarumPoints,
+        NodeKind::SimPhysarumField, NodeKind::SimCellDivision, NodeKind::SimMyceliumNetwork,
+        NodeKind::SimBallistic, NodeKind::SimMagneticTrajectory, NodeKind::SimFlock,
+        NodeKind::SimSphParticles, NodeKind::SimSphDensity, NodeKind::SimSphPressure,
+        NodeKind::SimSphVelocity,
+    ] {
+        assert!(NodeKind::all().contains(&kind));
+        let mut graph = Graph::default();
+        let id = graph.add(kind, [0., 0.]).unwrap();
+        graph.node_mut(id).unwrap().params.insert("steps".into(), 1.);
+        let json = serde_json::to_string(&graph).unwrap();
+        let loaded: Graph = serde_json::from_str(&json).unwrap();
+        assert_eq!(graph, loaded);
+        let evaluation = Evaluator::default().evaluate(&loaded, &|| false);
+        let output = evaluation.outputs[&id].as_ref().unwrap_or_else(|err| panic!("{kind:?}: {err}"));
+        assert!(output.branches.values().flatten().all(|value| match value {
+            Value::Point(p) => p.iter().all(|x| x.is_finite()),
+            Value::Number(x) => x.is_finite(),
+            Value::Curve(c) => c.points.len() == 2,
+            _ => false,
+        }));
+        if kind == NodeKind::SimGrayScottField {
+            assert_eq!(output.item_count(), 24 * 24);
+        }
+    }
+}
+
+/// No timing thresholds in CI. Run explicitly on an idle release-mode machine.
+#[test]
+#[ignore = "manual CPU timing; use --release -- --ignored --nocapture"]
+fn benchmark_cpu_simulation_scales() {
+    for side in [16, 32, 64] {
+        let grid = Grid::new([side, side, 1]).unwrap();
+        let cells = sim::seeded_cells(grid, 0.2, 42, &|| false).unwrap();
+        let mut times = Vec::new();
+        for _ in 0..5 {
+            let start = Instant::now();
+            let out = sim::automaton(grid, &cells, 8, 12, Boundary::Periodic, 100, &|| false).unwrap();
+            std::hint::black_box(out);
+            times.push(start.elapsed());
+        }
+        times.sort_unstable();
+        println!("CA side={side} steps=100 median={:?} two-grid-bytes={}", times[2], 2 * grid.len());
+    }
+}
+
+/// Explicit opt-in physical adapter test. CPU verification is included in GPU wall time.
+#[test]
+#[ignore = "requires real supported wgpu adapter; run on Intel Arc and another GPU"]
+fn benchmark_existing_gpu_velocity_kick() {
+    let cancel = AtomicBool::new(false);
+    let mut accelerator = WgpuVectorAccelerator::default();
+    for count in [256, 4096, 65_536] {
+        let v = vec![[1., 2., 3.]; count];
+        let a = vec![[2., -4., 6.]; count];
+        let mut cpu_times = Vec::new();
+        let mut gpu_times = Vec::new();
+        for _ in 0..5 {
+            let start = Instant::now();
+            let cpu = sim::preview_velocity_kick(&v, &a, 0.25, ComputeMode::CpuOnly, None, &cancel).unwrap();
+            cpu_times.push(start.elapsed());
+            let start = Instant::now();
+            let gpu = sim::preview_velocity_kick(&v, &a, 0.25, ComputeMode::PreferAccelerator, Some(&mut accelerator), &cancel).unwrap();
+            gpu_times.push(start.elapsed());
+            assert_eq!(gpu.backend, Backend::AcceleratorVerified, "{:?}", accelerator.adapter_info());
+            assert_eq!(cpu.values, gpu.values);
+        }
+        cpu_times.sort_unstable();
+        gpu_times.sort_unstable();
+        println!("count={count} adapter={:?} cpu={:?} gpu_with_validation={:?}", accelerator.adapter_info(), cpu_times[2], gpu_times[2]);
+    }
+}
