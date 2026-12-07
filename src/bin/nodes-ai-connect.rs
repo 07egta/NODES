@@ -124,6 +124,11 @@ impl Setup {
         {
             return Err("OpenCode の設定先を変更する環境変数が存在します。手動設定を利用してください。".into());
         }
+        if self.client == Client::Codex && self.global
+            && std::env::var_os("CODEX_HOME").is_some_and(|v| !v.is_empty())
+        {
+            return Err("CODEX_HOME が設定されています。手動設定を利用してください。".into());
+        }
         config::config_path(self.client, project, home().as_deref(), self.global)
     }
 
@@ -242,7 +247,7 @@ impl Setup {
         }
         if ui
             .add_enabled(
-                !matches!(self.client, Client::Claude | Client::Codex),
+                self.client != Client::Claude,
                 egui::Checkbox::new(&mut self.global, "グローバル設定に変更（既定はプロジェクト）"),
             )
             .changed()
@@ -292,19 +297,25 @@ impl Setup {
             }
         }
 
+        if let Ok(Some(command)) = config::powershell_add(self.client, &self.launch(), self.global) {
+            if ui.button("手動登録コマンドをコピー（PowerShell）").clicked() {
+                ctx.copy_text(command);
+                self.status = "コマンドをコピーしました。既存の nodes 登録がないことを確認してから実行してください。".into();
+            }
+        }
+
         ui.separator();
         ui.heading("3. 設定の登録・解除");
-        let automatic = self.client != Client::Codex;
         ui.horizontal(|ui| {
-            if ui.add_enabled(automatic, egui::Button::new("登録 / 再登録のプレビュー")).clicked() {
+            if ui.button("登録 / 再登録のプレビュー").clicked() {
                 self.preview(Action::Register);
             }
-            if ui.add_enabled(automatic, egui::Button::new("解除のプレビュー")).clicked() {
+            if ui.button("解除のプレビュー").clicked() {
                 self.preview(Action::Remove);
             }
         });
-        if !automatic {
-            ui.label("Codex は TOML 設定の手動統合を利用します。codex mcp add / remove も利用できます。自動で既存 TOML を書き換えません。");
+        if self.client == Client::Codex {
+            ui.label("Codex は新規・空ファイルまたは完全一致する生成済み設定のみ自動変更できます。既存 TOML の統合は手動です。");
         }
         if let Some(plan) = &self.plan {
             ui.label(format!("対象: {}", plan.path().display()));
