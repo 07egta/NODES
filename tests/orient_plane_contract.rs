@@ -109,12 +109,8 @@ fn right_handed_mesh_keeps_vertex_order_and_normal_orientation() {
     };
     assert_eq!(output.triangles, mesh.triangles);
     assert_eq!(output.vertices.len(), 3);
-    for (&actual, expected) in
-        output
-            .vertices
-            .iter()
-            .zip([[-7., 11., 5.], [-7., 11., 10.], [-2., 11., 5.]])
-    {
+    let expected_vertices = [[-7., 11., 5.], [-7., 11., 10.], [-2., 11., 5.]];
+    for (&actual, expected) in output.vertices.iter().zip(expected_vertices) {
         near(actual, expected);
     }
     let u = delta(output.vertices[1], output.vertices[0]);
