@@ -46,7 +46,10 @@ fn expect<'a>(lines: &mut impl Iterator<Item = &'a str>, wanted: &str) -> Result
 }
 
 fn within(actual: f64, expected: f64, tolerance: f64) -> Result<(), String> {
-    if !actual.is_finite() || (actual - expected).abs() > tolerance + 1e-8 {
+    if !actual.is_finite()
+        || !expected.is_finite()
+        || (actual - expected).abs() > tolerance + 1e-8
+    {
         return Err(fail("移動・押出・速度の数値が元の経路と一致しません。"));
     }
     Ok(())
@@ -96,6 +99,9 @@ fn verify_header(job: &GcodeJob, header: &str) -> Result<(), String> {
         bounded([rounded(x0, 3)?, 4.0, z], pr.bed)?;
         bounded([rounded(x1, 3)?, 4.0, z], pr.bed)?;
         let e = extrusion_e(x1 - x0, pf.width, pf.layer_h, pr.filament_d);
+        if x1 <= x0 || rounded(e, 5)? <= 0.0 {
+            return Err(fail("捨て打ち線の長さまたは押出量がゼロです。"));
+        }
         expect(
             &mut lines,
             &format!(
@@ -106,10 +112,7 @@ fn verify_header(job: &GcodeJob, header: &str) -> Result<(), String> {
         )?;
         expect(
             &mut lines,
-            &format!(
-                "G1 X{x1:.3} Y4.000 E{e:.5} F{:.0}",
-                pf.speed_first * 60.0
-            ),
+            &format!("G1 X{x1:.3} Y4.000 E{e:.5} F{:.0}", pf.speed_first * 60.0),
         )?;
         expect(&mut lines, "G92 E0")?;
     }
@@ -138,7 +141,9 @@ fn motion(line: &str, command: &str) -> Result<[Option<f64>; 5], String> {
         };
         let number = word.get(1..).ok_or_else(|| fail("数値がありません。"))?;
         if number.is_empty()
-            || !number.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b'-')
+            || !number
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b'.' || b == b'-')
         {
             return Err(fail("移動命令の数値書式が不正です。"));
         }
@@ -328,11 +333,7 @@ fn verify_checked(
         } else {
             e_abs += m.e;
             let actual = required(e)?;
-            within(
-                actual,
-                if pf.relative_e { m.e } else { e_abs },
-                0.000005,
-            )?;
+            within(actual, if pf.relative_e { m.e } else { e_abs }, 0.000005)?;
             let delta = if pf.relative_e {
                 actual
             } else {
@@ -348,9 +349,7 @@ fn verify_checked(
                 let to = next.ok_or_else(|| fail("押出の終了座標がありません。"))?;
                 let length = dist3(from, to);
                 if delta <= 0.0 || length <= 0.0 {
-                    return Err(fail(
-                        "丸め後に押出量または経路長がゼロになりました。",
-                    ));
+                    return Err(fail("丸め後に押出量または経路長がゼロになりました。"));
                 }
                 report.print_moves += 1;
                 report.filament_mm += delta;
@@ -375,7 +374,11 @@ fn verify_checked(
     if report.print_moves == 0 {
         return Err(fail("押出経路がありません。"));
     }
-    within(report.filament_mm, expected_filament, expected_filament * 0.02)?;
+    within(
+        report.filament_mm,
+        expected_filament,
+        expected_filament * 0.02,
+    )?;
     within(report.print_mm, expected_length, expected_length * 0.02)?;
     verify_footer(job, footer, e_abs, top_z, last_z)?;
     if cancel() {
@@ -407,6 +410,134 @@ pub fn write_verified(
     }
     crate::persistence::atomic_write(path, |file| file.write_all(text.as_bytes()))?;
     Ok((stats, audit))
+}
+
+/// Independently read the direct vase writer's restricted automatic dialect.
+/// The direct writer uses XY length (not 3D length) for extrusion, including
+/// the purge. This verifies the existing contract, not the slicer's geometry.
+pub fn verify_vase(
+    settings: &crate::gcode::GcodeSettings,
+    text: &str,
+    report: &crate::gcode::GcodeReport,
+) -> Result<(), String> {
+    settings.validate()?;
+    if text.len() > MAX_OUTPUT_BYTES
+        || text.chars().any(|c| c.is_control() && c != '\n')
+        || text.lines().filter(|l| *l == ";BODY-START").count() != 1
+        || text.lines().filter(|l| *l == ";BODY-END").count() != 1
+    {
+        return Err(fail("花瓶モードの出力境界が不正です。"));
+    }
+    let (header, rest) = text
+        .split_once("\n;BODY-START\n")
+        .ok_or_else(|| fail("本体の開始がありません。"))?;
+    let (body, footer) = rest
+        .split_once("\n;BODY-END\n")
+        .ok_or_else(|| fail("本体の終了がありません。"))?;
+    let mut head = code_lines(header);
+    expect(&mut head, &format!("M140 S{:.0}", settings.bed_c))?;
+    expect(&mut head, &format!("M104 S{:.0}", settings.nozzle_c))?;
+    for cmd in ["G21", "G90", "M82", "M107", "G28"] {
+        expect(&mut head, cmd)?;
+    }
+    expect(&mut head, &format!("M190 S{:.0}", settings.bed_c))?;
+    expect(&mut head, &format!("M109 S{:.0}", settings.nozzle_c))?;
+    expect(&mut head, "G92 E0")?;
+
+    let mut last_pos: Option<[f64; 3]> = None;
+    let mut last_e = 0.0;
+    let mut feed = None;
+    let mut body_prints = 0;
+    let mut fan_seen = false;
+    let e_per_mm = settings.line_width_mm * settings.layer_height_mm
+        / (std::f64::consts::PI * (settings.filament_mm / 2.0).powi(2));
+    let mut purge_moves = 0;
+    for (is_body, line) in head
+        .map(|line| (false, line))
+        .chain(code_lines(body).map(|line| (true, line)))
+    {
+        if is_body && line.starts_with("M106 ") {
+            if fan_seen
+                || line != format!("M106 S{:.0}", (settings.fan_percent * 2.55).round())
+            {
+                return Err(fail("ファン命令が不正です。"));
+            }
+            fan_seen = true;
+            continue;
+        }
+        let travel = line.starts_with("G0 ");
+        if !is_body {
+            purge_moves += 1;
+            if purge_moves > 2 || travel != (purge_moves == 1) {
+                return Err(fail("捨て打ち線の命令順が不正です。"));
+            }
+        }
+        let [x, y, z, e, f] = motion(line, if travel { "G0" } else { "G1" })?;
+        let pos = [required(x)?, required(y)?, required(z)?];
+        bounded(pos, settings.bed_mm)?;
+        if let Some(f) = f {
+            feed = Some(f);
+        }
+        let expected_feed = if travel {
+            settings.travel_mm_s
+        } else {
+            settings.speed_mm_s
+        };
+        within(required(feed)?, (expected_feed * 60.0).round(), 0.0)?;
+        if required(feed)? <= 0.0 {
+            return Err(fail("速度が正ではありません。"));
+        }
+        if travel {
+            if e.is_some() {
+                return Err(fail("移動命令に押出量があります。"));
+            }
+        } else {
+            let previous = last_pos.ok_or_else(|| fail("押出の開始座標がありません。"))?;
+            let length = (pos[0] - previous[0]).hypot(pos[1] - previous[1]);
+            let current_e = required(e)?;
+            let delta = current_e - last_e;
+            if delta < 0.0 {
+                return Err(fail("花瓶モードの押出量が逆行しています。"));
+            }
+            // Two endpoints rounded to 0.001 mm and two E values to 0.00001 mm.
+            within(delta, length * e_per_mm, 0.0015 * e_per_mm + 0.000011)?;
+            if !is_body && (length <= 0.0 || delta <= 0.0) {
+                return Err(fail("捨て打ち線の長さまたは押出量がゼロです。"));
+            }
+            if is_body && length > 0.0 && delta > 0.0 {
+                body_prints += 1;
+            }
+            last_e = current_e;
+        }
+        last_pos = Some(pos);
+    }
+    if purge_moves != 2 || body_prints == 0 {
+        return Err(fail("捨て打ち線または本体の押出がありません。"));
+    }
+    within(last_e, report.filament_mm, 0.000005)?;
+
+    let mut end = code_lines(footer);
+    let retract = report.filament_mm - 0.8;
+    expect(&mut end, &format!("G1 E{retract:.5} F2400"))?;
+    let lift = (report.layers as f64 * settings.layer_height_mm + 10.0)
+        .min(settings.bed_mm[2]);
+    bounded(
+        [0.0, rounded(settings.bed_mm[1], 3)?, rounded(lift, 3)?],
+        settings.bed_mm,
+    )?;
+    let feed = settings.travel_mm_s * 60.0;
+    expect(&mut end, &format!("G0 Z{lift:.3} F{feed:.0}"))?;
+    expect(
+        &mut end,
+        &format!("G0 X0.000 Y{:.3} F{feed:.0}", settings.bed_mm[1]),
+    )?;
+    for cmd in ["M104 S0", "M140 S0", "M107", "M84"] {
+        expect(&mut end, cmd)?;
+    }
+    if end.next().is_some() {
+        return Err(fail("終了コードに余分な命令があります。"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -462,8 +593,14 @@ mod tests {
         let (_, body) = text.split_once(";BODY-START\n").unwrap();
         let print = body.lines().find(|l| l.starts_with("G1 X")).unwrap();
         let travel = body.lines().find(|l| l.starts_with("G0 X")).unwrap();
-        let e = print.split_ascii_whitespace().find(|w| w.starts_with('E')).unwrap();
-        let f = travel.split_ascii_whitespace().find(|w| w.starts_with('F')).unwrap();
+        let e = print
+            .split_ascii_whitespace()
+            .find(|w| w.starts_with('E'))
+            .unwrap();
+        let f = travel
+            .split_ascii_whitespace()
+            .find(|w| w.starts_with('F'))
+            .unwrap();
         for corrupt in [
             text.replacen("G21", "G20", 1),
             text.replacen("G90", "G91", 1),
@@ -534,18 +671,68 @@ mod tests {
     }
 
     #[test]
+    fn named_printer_limits_are_enforced() {
+        let mut job = job(Preset::BambuA1MiniCorner, false);
+        job.profile.bed_c = 80.0;
+        assert!(render_verified(&job, &|| false).is_ok());
+        job.profile.bed_c = 81.0;
+        assert!(render_verified(&job, &|| false).is_err());
+        job.profile.bed_c = 60.0;
+        job.printer.bed[0] = 181.0;
+        assert!(render_verified(&job, &|| false).is_err());
+        job.printer.bed[0] = 180.0;
+        job.profile.speed_travel = -1.0;
+        assert!(render_verified(&job, &|| false).is_err());
+    }
+
+    #[test]
+    fn vase_readback_detects_mutated_output() {
+        use crate::gcode::{GcodeReport, GcodeSettings};
+
+        let settings = GcodeSettings::default();
+        let e = extrusion_e(10.0, settings.line_width_mm, settings.layer_height_mm, 1.75);
+        let total = e * 2.0;
+        let retract = total - 0.8;
+        let text = format!(
+            "M140 S60\nM104 S220\nG21\nG90\nM82\nM107\nG28\nM190 S60\nM109 S220\nG92 E0\nG0 X10 Y4 Z0.2 F9000\nG1 X20 Y4 Z0.2 E{e:.5} F2400\n;BODY-START\nG0 X20 Y20 Z0.2 F9000\nG1 X30 Y20 Z0.2 E{total:.5} F2400\n;BODY-END\nG1 E{retract:.5} F2400\nG0 Z10.200 F9000\nG0 X0.000 Y180.000 F9000\nM104 S0\nM140 S0\nM107\nM84\n"
+        );
+        let report = GcodeReport {
+            layers: 1,
+            filament_mm: total,
+            ..GcodeReport::default()
+        };
+        assert!(verify_vase(&settings, &text, &report).is_ok());
+        for bad in [
+            text.replace("F9000", "F-1"),
+            text.replace("X30", "XNaN"),
+            text.replace("X30", "X181"),
+            text.replace("M104 S220", "M104 S301"),
+            text.replace(&format!("E{total:.5}"), "E99"),
+            text.replace("M140 S0\n", ""),
+            text.replace("M84\n", ""),
+            text.replace(";BODY-END", ";BODY-END\nG0 X999"),
+        ] {
+            assert!(verify_vase(&settings, &bad, &report).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn rejected_job_does_not_replace_existing_file() {
         use std::fs;
         use std::time::{SystemTime, UNIX_EPOCH};
 
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("nodes-gcode-audit-{}-{stamp}", std::process::id()));
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("nodes-gcode-audit-{}-{stamp}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let path = dir.join("existing.gcode");
         fs::write(&path, b"original").unwrap();
         let mut job = job(Preset::GenericMarlin, false);
         job.paths.swap(0, 1);
-        let failed = write_verified(&path, &job, &|| false);
+        let failed = crate::gcode_nodes::write_job(&path, &job);
         let contents = fs::read(&path);
         fs::remove_dir_all(dir).unwrap();
         assert!(failed.is_err());
