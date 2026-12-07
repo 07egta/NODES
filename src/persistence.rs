@@ -543,6 +543,7 @@ impl RecoverySlot {
         if !damaged {
             return Err(error);
         }
+        project.validate()?;
         let replacement = Self::new(legacy_path)?;
         replacement.save(project)?;
         *self = replacement;
