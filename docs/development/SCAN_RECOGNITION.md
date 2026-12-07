@@ -44,7 +44,7 @@ uses millimetres; supply mm before requesting B-reps).
   local-normal axis / projected three-point circle cylinder hypotheses.
 - Compete on a bounded sample, then score all active points. Up to five
   improving geometric least-squares steps on a provisional 2.5x tolerance gate.
-  Final support and residuals use the requested strict threshold. Small
+  Final support and residuals use the requested strict threshold against the returned world-space model. Small
   pivoted systems are specific to analytic recognition; no shared solver edits.
 - Penalize parameter count with log(sample population) in truncated squared
   residual scoring. Reject under-supported models, degenerate plane/axial spans,
@@ -68,8 +68,43 @@ uses millimetres; supply mm before requesting B-reps).
   error. Greedy extraction does not return partial success after a budget or
   cancellation failure. Use region-sized input for more reliable recognition.
 - No new desktop panel, graph node, UI heatmap, persistence, or file parser in
-  this independent API PR. The residual vector is aligned with original indices
+  this independent API/console PR. The residual vector is aligned with original indices
   for a subsequent heatmap or panel adapter. No claim of end-user GUI completion.
+
+## Console reporting
+
+    nodes-cli recognize-scan INPUT.xyz TOLERANCE
+    nodes-cli recognize-scan INPUT.xyz TOLERANCE --timeout-ms 10000
+
+The existing XYZ parser is used unchanged. Input is limited to 128 MiB and
+must be a regular file. The JSON report shows primitive parameters, counts,
+confidence, coverage, mean/RMS/max, a bounded original-index residual preview,
+and the existing serializable ExactSurface representation (or an explicit
+surface-construction error). Full residuals remain available through the
+library API. The reported support can be reconstructed with Surface::from_exact_form;
+this does not write a project or automatically complete a solid.
+The optional timeout covers cooperative parsing/recognition/reporting, not file IO.
+
+## Independent numerical prototype
+
+A separate Python 3/NumPy 2.3.5/SciPy 1.17.0 implementation of the analytic
+hypotheses, deterministic sampling, PCA neighborhoods, pivoted solves and
+geometric refinement was executed in the authoring environment. It used the
+same synthetic fixtures as the Rust tests; it is not a Rust binary test
+(the eigen and nearest-neighbor implementation differs).
+
+| Fixture | Correct inliers / genuine | Precision | RMS (input units) | Radius error |
+| --- | ---: | ---: | ---: | ---: |
+| Plane + 30 outliers | 289/289 | 1.000 | 0.0056473 | n/a |
+| Rotated partial cylinder + 30 outliers | 436/436 | 1.000 | 0.0059135 | 0.0001313 |
+| Partial sphere + 30 outliers | 416/416 | 1.000 | 0.0056530 | 0.0000328 |
+| Mixed cloud | 1141/1141 | 1.000 | per family as above | n/a |
+
+For the sphere translated to [1e8, -1e8, 1e8], center error was 0.0001005
+and radius error 0.0000328 in the independent prototype. These results only
+support the mathematical approach on these synthetic fixtures; they do not
+establish the Rust implementation's accuracy or performance. No timing or
+real-world scanner validation is claimed.
 
 ## Reproducible validation
 
@@ -78,6 +113,7 @@ uses millimetres; supply mm before requesting B-reps).
     cargo clippy --all-targets --locked -- -D warnings
     cargo test --locked --lib scan_recognition::tests
     cargo test --all-targets --locked
+    cargo test --locked --test scan_recognition_cli
     cargo test --release --locked --lib bench_scan_recognition_100k -- --ignored --nocapture
 
 Fixtures cover deterministic radial noise, missing samples, rotated cylinder,

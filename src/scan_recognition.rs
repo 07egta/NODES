@@ -821,23 +821,28 @@ fn round(
     let mut ranked = Vec::new();
     for (model, _) in best.into_iter().flatten() {
         let model = refine(model, &local, tolerance, max_radius, work, stop)?;
-        let s = score(model, &local, tolerance, work, stop)?;
-        let fraction = s.count as f64 / n as f64;
-        if s.count < opts.min_inliers || fraction < opts.min_fraction {
-            continue;
-        }
+        // Publish residuals against the returned WORLD model, not the internal
+        // normalized model: rounding the fitted origin at large coordinates
+        // must not silently change which input points meet the tolerance.
+        let world = model.world(origin, size);
         work.charge(n)?;
-        let mut indices = Vec::with_capacity(s.count);
-        let mut residuals = Vec::with_capacity(s.count);
-        let mut inliers = Vec::with_capacity(s.count);
+        let mut indices = Vec::new();
+        let mut residuals = Vec::new();
+        let mut inliers = Vec::new();
+        let mut loss = 0.;
         for (i, &p) in local.iter().enumerate() {
             tick(i, stop)?;
-            let d = model.residual(p);
-            if d <= tolerance {
+            let d = world.residual(points[active[i]]);
+            loss += (d / opts.tolerance).min(1.).powi(2);
+            if d <= opts.tolerance {
                 indices.push(active[i]);
-                residuals.push(d * size);
+                residuals.push(d);
                 inliers.push(p);
             }
+        }
+        let fraction = indices.len() as f64 / n as f64;
+        if indices.len() < opts.min_inliers || fraction < opts.min_fraction {
+            continue;
         }
         // Bounds, directional support and statistics each make bounded passes.
         work.charge(inliers.len().saturating_mul(20))?;
@@ -849,10 +854,10 @@ fn round(
             * (coverage / 0.2).min(1.);
         // Truncated squared residual objective with a complexity penalty.
         // Avoid selecting a curved model simply because it has more parameters.
-        let loss = s.loss + model.complexity() * (n as f64).ln();
+        let loss = loss + model.complexity() * (n as f64).ln();
         ranked.push(Ranked {
             face: FaceCandidate {
-                primitive: model.world(origin, size),
+                primitive: world,
                 support,
                 inliers: indices,
                 residuals,
