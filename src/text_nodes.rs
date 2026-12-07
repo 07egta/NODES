@@ -261,6 +261,7 @@ fn text_of(value: &Value) -> Result<&str, String> {
 fn first<'a>(lists: &[&'a [Value]], index: usize) -> Result<&'a Value, String> {
     lists
         .get(index)
+        .copied()
         .and_then(|list| list.first())
         .ok_or_else(|| "設定の入力がありません。".into())
 }
