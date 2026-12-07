@@ -842,6 +842,26 @@ mod tests {
     }
 
     #[test]
+    fn sampled_cone_outline_converges_to_independent_analytic_area() {
+        let d = unroll_frustum(2., 5., 4., Patch::full(), &|| false).unwrap();
+        let expected = PI * 7. * 5.;
+        let error = |n| {
+            let boundary = d.boundary(n, &|| false).unwrap();
+            let signed_area: f64 = boundary
+                .windows(2)
+                .map(|p| p[0][0] * p[1][1] - p[0][1] * p[1][0])
+                .sum::<f64>()
+                / 2.;
+            assert!(signed_area > 0.);
+            (signed_area / expected - 1.).abs()
+        };
+        let coarse = error(64);
+        let fine = error(4096);
+        assert!(fine < coarse / 100.);
+        assert!(fine < 3e-7);
+    }
+
+    #[test]
     fn true_cone_has_one_apex_and_correct_sector_area() {
         for (r0, r1, apex_v) in [(0., 3., 0.), (3., 0., 1.)] {
             let d = unroll_frustum(r0, r1, 4., Patch::full(), &|| false).unwrap();
