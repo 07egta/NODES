@@ -209,3 +209,31 @@ fn curved_trim_mass_timing() -> SplineResult<()> {
     }
     Ok(())
 }
+
+#[test]
+fn common_homogeneous_weight_scale_does_not_change_trim_mass() -> SplineResult<()> {
+    // The rectangle is four square units at z=1. Its common reference is
+    // (-1,-1,-1); the weighted local displacement 2*1e308 overflows,
+    // although all original weighted coordinates and physical moments fit.
+    let reference = Vec3::new(-1.0, -1.0, -1.0);
+    let points = [
+        Vec3::new(-1.0, -1.0, 1.0),
+        Vec3::new(1.0, -1.0, 1.0),
+        Vec3::new(-1.0, 1.0, 1.0),
+        Vec3::new(1.0, 1.0, 1.0),
+    ];
+    for weight in [1e-308, 1e-200, 1.0, 1e200, 1e308] {
+        let surface = NurbsSurface::new([1, 1], [knots(), knots()], &points, &[weight; 4])?;
+        let mass = integrate_curved_trim(&surface, &[rectangle()], reference, true, CurvedMassOptions::default(), &|| false)?;
+        close(mass.area, 4.0, 1e-9);
+        close(mass.area_centroid.x, 0.0, 1e-9);
+        close(mass.area_centroid.y, 0.0, 1e-9);
+        close(mass.area_centroid.z, 1.0, 1e-9);
+        close(mass.area_moment.x, 4.0, 1e-9);
+        close(mass.area_moment.y, 4.0, 1e-9);
+        close(mass.area_moment.z, 8.0, 1e-9);
+        close(mass.signed_volume_contribution, 8.0 / 3.0, 1e-9);
+        close(mass.oriented_area.z, 4.0, 1e-9);
+    }
+    Ok(())
+}

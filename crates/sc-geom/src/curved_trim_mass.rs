@@ -175,8 +175,17 @@ fn normalize_surface(s: &NurbsSurface, reference: Vec3, stop: &dyn Fn() -> bool)
         return Err(invalid("nonfinite moment reference"));
     }
     let max_w = s.homogeneous().iter().map(|h| h.w).fold(0.0_f64, f64::max);
-    let local =
-        |h: HPoint| Vec3::new((-reference.x).mul_add(h.w, h.x) / h.w, (-reference.y).mul_add(h.w, h.y) / h.w, (-reference.z).mul_add(h.w, h.z) / h.w);
+    // Prefer the translation-local fused numerator for nearby controls. If it
+    // overflows solely because of the homogeneous weight scale, divide first.
+    // The original Cartesian control and local displacement can both be finite
+    // even when their weighted difference is not (e.g. weight 1e308, dx=2).
+    let local_component = |weighted: f64, weight: f64, origin: f64| {
+        let numerator = (-origin).mul_add(weight, weighted);
+        if numerator.is_finite() { numerator / weight } else { weighted / weight - origin }
+    };
+    let local = |h: HPoint| {
+        Vec3::new(local_component(h.x, h.w, reference.x), local_component(h.y, h.w, reference.y), local_component(h.z, h.w, reference.z))
+    };
     let mut scale = 0.0_f64;
     for (i, &h) in s.homogeneous().iter().enumerate() {
         if i % 1024 == 0 && stop() {
