@@ -264,6 +264,15 @@ fn save_after_staging(
     )
 }
 
+/// Publish a restored document at a NEW path. The ordinary v1 codec is reused;
+/// the final hard link is an atomic no-replace operation, even if a competing
+/// process creates the destination after staging. Filesystems without hard
+/// links fail closed rather than exposing a partial or overwritten document.
+pub fn save_recovered_copy(path: &Path, project: &Project) -> Result<(), String> {
+    let bytes = encode_normal_copy(project)?;
+    publish_after_staging(path, |file| file.write_all(&bytes), || Ok(()), false)
+}
+
 /// Atomically replace a small auxiliary file (such as desktop settings).
 /// The parent directory must exist. Failed writes keep the previous file intact.
 pub fn save_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -346,9 +355,26 @@ fn atomic_write_after_staging(
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
     after_staging: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
+    publish_after_staging(path, write, after_staging, true)
+}
+
+fn publish_after_staging(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
+    after_staging: impl FnOnce() -> Result<(), String>,
+    replace: bool,
+) -> Result<(), String> {
     path.file_name()
         .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
-    writable_target(path)?;
+    let check_target = || {
+        if writable_target(path)? && !replace {
+            return Err(
+                "復元した作品は既存ファイルに上書きできません。新しい名前を指定してください。".into(),
+            );
+        }
+        Ok(())
+    };
+    check_target()?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -395,20 +421,30 @@ fn atomic_write_after_staging(
     // Rotate backups only once the replacement bytes are durable and a
     // current target check succeeds. Neither the check nor the second one
     // after the callback makes the two file renames an atomic transaction.
-    let before_rename = writable_target(path)
-        .and_then(|_| after_staging())
-        .and_then(|()| writable_target(path));
+    let before_rename = check_target()
+        .and_then(|()| after_staging())
+        .and_then(|()| check_target());
     if let Err(e) = before_rename {
         let _ = fs::remove_file(&temporary_path);
         return Err(e);
     }
     // std::fs::rename replaces a file on both Windows and Unix. Do not remove
     // the old destination first: an occupied/locked Windows file must stay intact.
-    if let Err(e) = fs::rename(&temporary_path, path) {
+    let published = if replace {
+        fs::rename(&temporary_path, path)
+    } else {
+        fs::hard_link(&temporary_path, path)
+    };
+    if let Err(e) = published {
         let _ = fs::remove_file(&temporary_path);
         return Err(format!(
-            "保存先を更新できませんでした。別のアプリで開いていないか確認してください。元のファイルは保持されています: {e}"
+            "保存先を更新できませんでした。新しい名前・対応するファイルシステムを選んでください。元のファイルは保持されています: {e}"
         ));
+    }
+    if !replace {
+        // Publication already succeeded. If cleanup fails, the hidden staging
+        // alias remains but the destination is a complete, synced file.
+        let _ = fs::remove_file(&temporary_path);
     }
     // Persist the directory entry on platforms that permit opening directories.
     // Windows does not; the already-flushed file remains a successful save.
@@ -483,6 +519,29 @@ impl RecoverySlot {
         save(&self.path, project)
     }
 
+    /// Continue autosaving after a damaged checkpoint without modifying it or
+    /// its fallback. A replacement slot is adopted only after its first
+    /// complete snapshot succeeds. Ordinary storage errors do not rotate slots.
+    pub fn save_or_rotate(&mut self, legacy_path: &Path, project: &Project) -> Result<bool, String> {
+        let error = match self.save(project) {
+            Ok(()) => return Ok(false),
+            Err(error) => error,
+        };
+        let damaged = fs::symlink_metadata(&self.path).is_ok_and(|metadata| {
+            metadata.file_type().is_file()
+                && (metadata.len() > MAX_PROJECT_BYTES as u64
+                    || read_project_bytes(&self.path)
+                        .is_ok_and(|bytes| decode_project(&bytes).is_err()))
+        });
+        if !damaged {
+            return Err(error);
+        }
+        let replacement = Self::new(legacy_path)?;
+        replacement.save(project)?;
+        *self = replacement;
+        Ok(true)
+    }
+
     /// Called only after the corresponding manual save succeeded.
     /// Never remove another session's or the old v1 recovery file.
     pub fn clear(self) -> Result<(), String> {
@@ -549,6 +608,84 @@ pub fn list_recovery_paths(legacy_path: &Path) -> Result<Vec<PathBuf>, String> {
     }
     candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     Ok(candidates.into_iter().map(|(_, path)| path).collect())
+}
+
+/// Open only a published regular recovery file. Unlike ordinary project
+/// opening, refuse a symlink substituted for a candidate after discovery.
+pub fn load_recovery(path: &Path) -> Result<Project, String> {
+    let metadata =
+        fs::symlink_metadata(path).map_err(|e| format!("復旧ファイルを確認できませんでした: {e}"))?;
+    if !metadata.file_type().is_file() {
+        return Err("復旧ファイルが通常のファイルではありません。".into());
+    }
+    load(path)
+}
+
+/// Modification time in UTC, with an explicit stale marker. Never delete an
+/// old snapshot on the basis of its timestamp; the user chooses what to open.
+pub fn recovery_time_label(path: &Path, now: SystemTime) -> String {
+    let Ok(modified) = fs::symlink_metadata(path).and_then(|metadata| {
+        if !metadata.file_type().is_file() {
+            return Err(std::io::Error::other("not a regular file"));
+        }
+        metadata.modified()
+    }) else {
+        return "更新時刻不明（候補を再確認してください）".into();
+    };
+    let Ok(since_epoch) = modified.duration_since(UNIX_EPOCH) else {
+        return "更新時刻不明（古い時刻）".into();
+    };
+    let seconds = since_epoch.as_secs();
+    // Convert UTC day count to a Gregorian calendar date. Bound the displayed
+    // range so an out-of-range filesystem timestamp cannot overflow or loop.
+    let mut days = seconds / 86_400;
+    if days >= 365 * 10_000 {
+        return "更新時刻が表示範囲外です".into();
+    }
+    let mut year = 1970_u64;
+    let leap = |year: u64| {
+        year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
+    };
+    loop {
+        let length = if leap(year) { 366 } else { 365 };
+        if days < length {
+            break;
+        }
+        days -= length;
+        year += 1;
+    }
+    let lengths = [
+        31,
+        if leap(year) { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let mut month = 1;
+    for length in lengths {
+        if days < length {
+            break;
+        }
+        days -= length;
+        month += 1;
+    }
+    let day = days + 1;
+    let hour = seconds / 3600 % 24;
+    let minute = seconds / 60 % 60;
+    let second = seconds % 60;
+    let status = match now.duration_since(modified) {
+        Ok(age) if age.as_secs() >= 7 * 86_400 => " · 7日以上前",
+        Ok(_) => "",
+        Err(_) => " · 未来の時刻（時計を確認）",
+    };
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC{status}")
 }
 
 /// Compare parameter representations as well as their numeric values.
@@ -985,6 +1122,57 @@ pub fn export_obj(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
 #[cfg(test)]
 mod atomic_save_regression {
     use super::*;
+
+    #[test]
+    fn recovered_copy_write_failure_and_late_collision_preserve_files() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-recovery-injection-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let destination = directory.join("recovered.morph");
+        let original = directory.join("original.morph");
+        let snapshot = directory.join("recovery.morph");
+        let project = Project::new("recover", Graph::default());
+        save(&original, &Project::new("original", Graph::default())).unwrap();
+        save(&snapshot, &project).unwrap();
+        let original_bytes = fs::read(&original).unwrap();
+        let recovery_bytes = fs::read(&snapshot).unwrap();
+
+        let disk_full = publish_after_staging(
+            &destination,
+            |file| {
+                file.write_all(b"partial")?;
+                file.flush()?;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "injected disk full",
+                ))
+            },
+            || Ok(()),
+            false,
+        );
+        assert!(disk_full.is_err());
+        assert!(!destination.exists());
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+
+        let collision = publish_after_staging(
+            &destination,
+            |file| file.write_all(&recovery_bytes),
+            || {
+                fs::write(&destination, b"other process").unwrap();
+                Ok(())
+            },
+            false,
+        );
+        assert!(collision.is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"other process");
+        assert_eq!(fs::read(&original).unwrap(), original_bytes);
+        assert_eq!(fs::read(&snapshot).unwrap(), recovery_bytes);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 3);
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn partial_staging_write_failure_preserves_destination() {
