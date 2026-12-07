@@ -53,3 +53,7 @@ through the existing workspace root CI test command.
 authoring runtime. The tests and benchmark have been authored, not executed;
 no timing, speedup, or memory measurement is asserted. Keep this PR draft
 until formatting, compilation, correctness and release measurements are verified.
+
+The scoped Triangle BVH performance evidence workflow runs the geometry tests and three
+release benchmark trials on BVH changes (including draft PRs), records runner details and
+uploads logs. The workflow does not modify the existing CI or auto-merge settings.
