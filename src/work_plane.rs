@@ -74,7 +74,11 @@ impl WorkPlane {
             .ok_or_else(|| "作業平面を定義できません。".into())
     }
 
-    pub fn from_three_points(origin: Point, x_point: Point, y_point: Point) -> Result<Self, String> {
+    pub fn from_three_points(
+        origin: Point,
+        x_point: Point,
+        y_point: Point,
+    ) -> Result<Self, String> {
         let x = finite(vec(x_point) - vec(origin))?;
         let y = finite(vec(y_point) - vec(origin))?;
         Self::from_axes(origin, array(x), array(y))
@@ -108,9 +112,7 @@ impl WorkPlane {
     pub fn local_vector_to_world(self, p: Point) -> Result<Point, String> {
         finite(vec(p))?;
         let n = self.0.normal();
-        let component = |x: f64, y: f64, z: f64| {
-            x.mul_add(p[0], y.mul_add(p[1], z * p[2]))
-        };
+        let component = |x: f64, y: f64, z: f64| x.mul_add(p[0], y.mul_add(p[1], z * p[2]));
         finite(Vec3::new(
             component(self.0.x.x, self.0.y.x, n.x),
             component(self.0.x.y, self.0.y.y, n.y),
@@ -133,7 +135,11 @@ impl WorkPlane {
 
     /// Resolve once, at the command boundary. Relative coordinates translate
     /// an explicit world reference, not the origin of the active frame.
-    pub fn resolve(self, input: CoordinateInput, reference: Option<Point>) -> Result<Point, String> {
+    pub fn resolve(
+        self,
+        input: CoordinateInput,
+        reference: Option<Point>,
+    ) -> Result<Point, String> {
         if input.relative {
             let reference = reference.ok_or("相対入力の基準点が未設定です。")?;
             let offset = if input.world {
@@ -165,7 +171,10 @@ pub fn parse_xyz(text: &str) -> Result<Point, String> {
     }
     let mut parts = text.split(',');
     let parse = |s: &str| -> Result<f64, String> {
-        let n = s.trim().parse::<f64>().map_err(|_| "座標を数値で指定してください。")?;
+        let n = s
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| "座標を数値で指定してください。")?;
         if n.is_finite() {
             Ok(n)
         } else {
@@ -269,7 +278,8 @@ mod tests {
 
     #[test]
     fn rotated_translated_frame_roundtrips_all_three_components() {
-        let p = WorkPlane::from_three_points([10., 20., 30.], [10., 21., 30.], [10., 20., 31.]).unwrap();
+        let p = WorkPlane::from_three_points([10., 20., 30.], [10., 21., 30.], [10., 20., 31.])
+            .unwrap();
         let w = p.local_to_world([2., 3., 4.]).unwrap();
         near(w, [14., 22., 33.], 1e-12);
         near(p.world_to_local(w).unwrap(), [2., 3., 4.], 1e-12);
@@ -288,9 +298,17 @@ mod tests {
             ("rw2,3,4", [10., 12., 14.]),
             ("w@2,3,4", [10., 12., 14.]),
         ] {
-            near(p.resolve(CoordinateInput::parse(text).unwrap(), reference).unwrap(), expected, 1e-12);
+            near(
+                p.resolve(CoordinateInput::parse(text).unwrap(), reference)
+                    .unwrap(),
+                expected,
+                1e-12,
+            );
         }
-        assert!(p.resolve(CoordinateInput::parse("r1,2").unwrap(), None).is_err());
+        assert!(
+            p.resolve(CoordinateInput::parse("r1,2").unwrap(), None)
+                .is_err()
+        );
     }
 
     #[test]
@@ -310,7 +328,11 @@ mod tests {
     fn large_translation_respects_f64_precision_and_overflow_is_rejected() {
         let p = WorkPlane::from_axes([1e14, -1e14, 1e14], [1., 1., 0.], [0., 0., 1.]).unwrap();
         let local = [3., 4., 5.];
-        near(p.world_to_local(p.local_to_world(local).unwrap()).unwrap(), local, 0.03);
+        near(
+            p.world_to_local(p.local_to_world(local).unwrap()).unwrap(),
+            local,
+            0.03,
+        );
         let extreme = WorkPlane::from_axes([f64::MAX, 0., 0.], [1., 0., 0.], [0., 1., 0.]).unwrap();
         assert!(extreme.local_to_world([f64::MAX, 0., 0.]).is_err());
         assert!(extreme.world_to_local([-f64::MAX, 0., 0.]).is_err());
@@ -337,8 +359,10 @@ mod tests {
         }
         assert!(WorkPlane::from_brep_planar_face(&body, body.face_count()).is_err());
         let cylinder = solidcraft_kernel::cylinder(Vec3::ZERO, Vec3::Z, 2., 3.).unwrap();
-        assert!((0..cylinder.face_count())
-            .any(|i| WorkPlane::from_brep_planar_face(&cylinder, i).is_err()));
+        assert!(
+            (0..cylinder.face_count())
+                .any(|i| WorkPlane::from_brep_planar_face(&cylinder, i).is_err())
+        );
     }
 
     #[test]
@@ -353,17 +377,26 @@ mod tests {
         assert_eq!(planes.active(), WorkPlane::default());
         planes.recall("正面").unwrap();
         assert_eq!(planes.active(), saved);
-        near(saved.local_to_world([1., 2., 3.]).unwrap(), [1., 3., -2.], 1e-12);
+        near(
+            saved.local_to_world([1., 2., 3.]).unwrap(),
+            [1., 3., -2.],
+            1e-12,
+        );
         assert!(planes.remove("正面"));
         assert_eq!(planes.active(), saved);
     }
 
     #[test]
     fn invalid_coordinate_text_is_rejected() {
-        for text in ["", "1", "1,2,", "1,,2", "1,2,3,4", "NaN,2", "1,inf", "1e309,2", "r", "w1,2,x"] {
+        for text in [
+            "", "1", "1,2,", "1,,2", "1,2,3,4", "NaN,2", "1,inf", "1e309,2", "r", "w1,2,x",
+        ] {
             assert!(CoordinateInput::parse(text).is_err(), "{text}");
         }
-        assert_eq!(CoordinateInput::parse("W1e-3, -2E2").unwrap().xyz, [0.001, -200., 0.]);
+        assert_eq!(
+            CoordinateInput::parse("W1e-3, -2E2").unwrap().xyz,
+            [0.001, -200., 0.]
+        );
         assert!(CoordinateInput::parse(&"0".repeat(257)).is_err());
     }
 }

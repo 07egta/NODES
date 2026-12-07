@@ -46,7 +46,9 @@ fn xyz(p: Point) -> String {
 }
 
 fn previewable(point: Point) -> bool {
-    point.into_iter().all(|v| v.is_finite() && v.abs() <= PREVIEW_LIMIT)
+    point
+        .into_iter()
+        .all(|v| v.is_finite() && v.abs() <= PREVIEW_LIMIT)
 }
 
 fn insert_point(graph: &mut Graph, at: [f32; 2], point: Point) -> Result<NodeId, String> {
@@ -118,7 +120,10 @@ impl Panel {
             }
         });
         let frame = self.planes.active().plane();
-        ui.label(format!("原点 W: {}", xyz([frame.origin.x, frame.origin.y, frame.origin.z])));
+        ui.label(format!(
+            "原点 W: {}",
+            xyz([frame.origin.x, frame.origin.y, frame.origin.z])
+        ));
         ui.label(format!("X: {}", xyz([frame.x.x, frame.x.y, frame.x.z])));
         ui.label(format!("Y: {}", xyz([frame.y.x, frame.y.y, frame.y.z])));
         egui::CollapsingHeader::new("任意作業平面").show(ui, |ui| {
@@ -136,7 +141,9 @@ impl Panel {
                 ui.horizontal_wrapped(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.definition[i]).char_limit(256));
                     if (!self.directions || i == 0)
-                        && ui.add_enabled(point.is_some(), egui::Button::new("選択点")).clicked()
+                        && ui
+                            .add_enabled(point.is_some(), egui::Button::new("選択点"))
+                            .clicked()
                         && let Some(p) = point
                     {
                         self.definition[i] = xyz(p);
@@ -150,10 +157,22 @@ impl Panel {
             ui.separator();
             ui.label("選択した数学曲面の接平面（正規化UV）");
             ui.horizontal_wrapped(|ui| {
-                ui.add(egui::DragValue::new(&mut self.uv[0]).range(0.0..=1.0).speed(0.01).prefix("U "));
-                ui.add(egui::DragValue::new(&mut self.uv[1]).range(0.0..=1.0).speed(0.01).prefix("V "));
+                ui.add(
+                    egui::DragValue::new(&mut self.uv[0])
+                        .range(0.0..=1.0)
+                        .speed(0.01)
+                        .prefix("U "),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut self.uv[1])
+                        .range(0.0..=1.0)
+                        .speed(0.01)
+                        .prefix("V "),
+                );
             });
-            if ui.add_enabled(surface.is_some(), egui::Button::new("曲面に合わせる")).clicked()
+            if ui
+                .add_enabled(surface.is_some(), egui::Button::new("曲面に合わせる"))
+                .clicked()
                 && let Some(surface) = surface
             {
                 self.accept_plane(WorkPlane::from_surface(surface, self.uv[0], self.uv[1]));
@@ -165,8 +184,10 @@ impl Panel {
             ui.label("選択した厳密B-repの平面（現在の面番号、0始まり）");
             if let Some(body) = brep {
                 ui.label(format!("面数: {}", body.face_count()));
-                ui.add(egui::DragValue::new(&mut self.face_index)
-                    .range(0..=body.face_count().saturating_sub(1)));
+                ui.add(
+                    egui::DragValue::new(&mut self.face_index)
+                        .range(0..=body.face_count().saturating_sub(1)),
+                );
                 if ui.button("指定面に合わせる").clicked() {
                     self.accept_plane(WorkPlane::from_brep_planar_face(
                         body.body(),
@@ -179,7 +200,11 @@ impl Panel {
         });
 
         egui::CollapsingHeader::new("名前付き作業平面（編集中のみ）").show(ui, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.name).char_limit(128).hint_text("名前"));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.name)
+                    .char_limit(128)
+                    .hint_text("名前"),
+            );
             if ui.small_button("現在の平面を登録").clicked() {
                 self.message = match self.planes.save(&self.name) {
                     Ok(()) => {
@@ -190,20 +215,35 @@ impl Panel {
                 };
             }
             egui::ComboBox::from_id_salt("named_work_plane")
-                .selected_text(if self.selected_name.is_empty() { "登録済み平面" } else { &self.selected_name })
+                .selected_text(if self.selected_name.is_empty() {
+                    "登録済み平面"
+                } else {
+                    &self.selected_name
+                })
                 .show_ui(ui, |ui| {
                     for name in self.planes.names() {
                         ui.selectable_value(&mut self.selected_name, name.to_owned(), name);
                     }
                 });
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(!self.selected_name.is_empty(), egui::Button::new("呼び出す")).clicked() {
+                if ui
+                    .add_enabled(
+                        !self.selected_name.is_empty(),
+                        egui::Button::new("呼び出す"),
+                    )
+                    .clicked()
+                {
                     self.message = match self.planes.recall(&self.selected_name) {
                         Ok(()) => "作業平面を呼び出しました。".into(),
                         Err(error) => error,
                     };
                 }
-                if ui.add_enabled(!self.selected_name.is_empty(), egui::Button::new("登録解除")).clicked()
+                if ui
+                    .add_enabled(
+                        !self.selected_name.is_empty(),
+                        egui::Button::new("登録解除"),
+                    )
+                    .clicked()
                     && self.planes.remove(&self.selected_name)
                 {
                     self.selected_name.clear();
@@ -220,7 +260,10 @@ impl Panel {
             None => "相対基準: 未設定".into(),
         });
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(point.is_some(), egui::Button::new("選択点を基準")).clicked() {
+            if ui
+                .add_enabled(point.is_some(), egui::Button::new("選択点を基準"))
+                .clicked()
+            {
                 self.reference = point;
             }
             if ui.small_button("基準解除").clicked() {
@@ -231,8 +274,12 @@ impl Panel {
             Ok(world) => {
                 ui.label(format!("世界 W: {}", xyz(world)));
                 match self.planes.active().world_to_local(world) {
-                    Ok(local) => { ui.label(format!("ローカル: {}", xyz(local))); }
-                    Err(error) => { ui.label(error); }
+                    Ok(local) => {
+                        ui.label(format!("ローカル: {}", xyz(local)));
+                    }
+                    Err(error) => {
+                        ui.label(error);
+                    }
                 }
                 ui.horizontal_wrapped(|ui| {
                     if ui.small_button("世界座標をコピー").clicked() {
@@ -242,14 +289,22 @@ impl Panel {
                         self.reference = Some(world);
                     }
                 });
-                if ui.add_enabled(can_create && previewable(world), egui::Button::new("点ノードを作成")).clicked() {
+                if ui
+                    .add_enabled(
+                        can_create && previewable(world),
+                        egui::Button::new("点ノードを作成"),
+                    )
+                    .clicked()
+                {
                     self.pending = Some(world);
                 }
                 if !previewable(world) {
                     ui.label("この座標は変換専用です（3D表示範囲外）。");
                 }
             }
-            Err(error) => { ui.label(error); }
+            Err(error) => {
+                ui.label(error);
+            }
         }
         if !self.message.is_empty() {
             ui.label(&self.message);
@@ -266,7 +321,13 @@ impl NodesApp {
         {
             self.canvas.selected.iter().next().and_then(|id| {
                 self.project.graph.node(*id)?;
-                self.evaluation.as_ref()?.outputs.get(id)?.as_ref().ok().and_then(single_value)
+                self.evaluation
+                    .as_ref()?
+                    .outputs
+                    .get(id)?
+                    .as_ref()
+                    .ok()
+                    .and_then(single_value)
             })
         } else {
             None
@@ -367,7 +428,8 @@ mod tests {
     fn ambiguous_output_is_not_a_surface_or_point_source() {
         let mut tree = Tree::single(Value::Point([1., 2., 3.]));
         assert_eq!(single_value(&tree), Some(&Value::Point([1., 2., 3.])));
-        tree.branches.insert(vec![1], vec![Value::Point([4., 5., 6.])]);
+        tree.branches
+            .insert(vec![1], vec![Value::Point([4., 5., 6.])]);
         assert!(single_value(&tree).is_none());
     }
 }
