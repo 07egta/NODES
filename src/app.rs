@@ -6690,7 +6690,7 @@ mod tests {
         );
         let origin = canvas.last_rect.unwrap().min;
         let start = origin + egui::vec2(317., 263.);
-        let end = origin + egui::vec2(404., 97.);
+        let end = origin + egui::vec2(404., 111.);
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,

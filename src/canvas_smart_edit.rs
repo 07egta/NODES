@@ -432,10 +432,10 @@ mod tests {
         GraphCanvas::default().auto_arrange(&mut p);
         let root = p.graph.node(sources[4]).unwrap();
         let child = p.graph.node(child).unwrap();
-        // Number output and Add input a are 57 world units below the top.
-        // Five 70-unit cards at spacing 45 put the final source at y=490.
-        assert_eq!(root.position[1], 490.);
-        assert_eq!(child.position[1], root.position[1]);
+        // Number has one input row (98-unit card), output at offset 85.
+        // Add input a is at offset 57. Root top is 30 + 4*(98+45).
+        assert_eq!(root.position[1], 602.);
+        assert_eq!(child.position[1], 630.);
         assert_eq!(child.position[0], 315.);
         for pair in sources.windows(2) {
             let a = p.graph.node(pair[0]).unwrap();
