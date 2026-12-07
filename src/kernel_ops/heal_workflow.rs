@@ -209,11 +209,26 @@ pub fn preview_brep_heal(b: &BrepValue, tolerance: f64, stop: Stop) -> R<(BrepVa
     let tolerance = edit_tolerance(tolerance, tol::ABS)?;
     let original = snapshot(b, stop)?;
     let before = state(&original, b, tolerance);
+    let reject = |reason: &str| {
+        format!(
+            "修復（溶接）を採用しません: {reason} 修復前: {}。元の形状は変更していません。",
+            before.summary()
+        )
+    };
     if before.native_closed
         && before.boundary == 0
         && before.orientation_conflicts == 0
         && before.irregular == 0
     {
+        // Closed edge incidence is necessary, not a solid validity certificate.
+        // Run the same existing kernel check as for a newly closed candidate.
+        let issues = kernel("修復不要な閉殻の検証", stop, || Ok(b.body().validity()))?;
+        if !issues.is_empty() {
+            return Err(reject(&format!(
+                "閉殻の既存カーネル検証で異常: {}",
+                issues.join("; ")
+            )));
+        }
         stopped(stop)?;
         return Ok((
             b.clone(),
@@ -226,12 +241,6 @@ pub fn preview_brep_heal(b: &BrepValue, tolerance: f64, stop: Stop) -> R<(BrepVa
         ));
     }
 
-    let reject = |reason: &str| {
-        format!(
-            "修復（溶接）を採用しません: {reason} 修復前: {}。元の形状は変更していません。",
-            before.summary()
-        )
-    };
     // The current stitch kernel can merge independent shells and uses quadratic searches.
     // Do not run it over unrelated closed/cavity shells or very large boundary sets.
     if original.shells.len() != 1 || before.edges > 4096 {

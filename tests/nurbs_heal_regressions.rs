@@ -332,3 +332,58 @@ fn duplicate_box_boundary_vertices_repair_to_native_euler_two_and_unit_volume() 
     assert_eq!(report.changed_faces, vec![0, 1, 2, 3, 4, 5]);
     assert_eq!(source.body().inspection_topology().unwrap().0, original);
 }
+
+#[test]
+fn zero_volume_closed_double_sheet_is_not_a_successful_heal_noop() {
+    use solidcraft_geom::Vec3;
+    use solidcraft_kernel::{PlanarBodyCoedge, PlanarBodyEdge, PlanarBodyFace, PlanarBodyInput};
+
+    // Two opposite, coincident square faces share every edge. Their native
+    // edge incidence is closed but there is no enclosed material.
+    let body = PlanarBodyInput {
+        vertices: vec![Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, Vec3::Y],
+        edges: (0..4)
+            .map(|i| PlanarBodyEdge {
+                start: i,
+                end: (i + 1) % 4,
+            })
+            .collect(),
+        faces: vec![
+            PlanarBodyFace {
+                origin: Vec3::ZERO,
+                normal: Vec3::Z,
+                loops: vec![
+                    (0..4)
+                        .map(|edge| PlanarBodyCoedge {
+                            edge,
+                            forward: true,
+                        })
+                        .collect(),
+                ],
+            },
+            PlanarBodyFace {
+                origin: Vec3::ZERO,
+                normal: -Vec3::Z,
+                loops: vec![
+                    (0..4)
+                        .rev()
+                        .map(|edge| PlanarBodyCoedge {
+                            edge,
+                            forward: false,
+                        })
+                        .collect(),
+                ],
+            },
+        ],
+        closed: true,
+    }
+    .into_body()
+    .unwrap();
+    assert!(!body.validity().is_empty());
+    let source = kb::BrepValue::new(body, &go).unwrap();
+    assert!(source.native_is_closed());
+    let original = source.body().inspection_topology().unwrap().0;
+    let error = ko::preview_brep_heal(&source, 1e-4, &go).unwrap_err();
+    assert!(error.contains("閉殻の既存カーネル検証で異常"), "{error}");
+    assert_eq!(source.body().inspection_topology().unwrap().0, original);
+}
