@@ -32,6 +32,45 @@ const STEPS: [(&str, &str); 5] = [
     ),
 ];
 
+const STEPS_EN: [(&str, &str); 5] = [
+    ("Create a box", "Press Tab in an empty area, search for box and add it."),
+    ("Connect a Move node", "Select the box and use Ctrl+Shift+K, or drag its output to Move."),
+    ("Change its position", "Set X on Move to 20 or another nonzero value. Ctrl+Z undoes the edit."),
+    ("Choose the final shape", "Connect Move to the geometry input of Output."),
+    ("Export an STL", "Open the export panel, check the result and choose an STL destination."),
+];
+
+const GEOMETRY_STEPS: [(&str, &str); 7] = [
+    ("点を作ろう", "「点」を追加し、X・Y・Z の値を変更して3Dビューを確認します。"),
+    ("曲線を作ろう", "「円」を追加し、半径を変えて曲線を確認します。"),
+    ("曲面を作ろう", "「平面曲面」を追加します。幅と奥行を変えて数学曲面を確認します。"),
+    ("閉じた形にしよう", "円の出力を「押し出し」の断面に接続します。表示される立体メッシュを確認します。"),
+    ("数値で設計を制御しよう", "「数値」を追加して値を25にし、押し出しの高さに接続します。"),
+    ("完成形を指定しよう", "押し出しの出力を「出力」の形状入力につなぎます。"),
+    ("STL に書き出そう", "計算結果を確認して STL として保存します。失敗した場合は設定や接続を見直してください。"),
+];
+
+const GEOMETRY_STEPS_EN: [(&str, &str); 7] = [
+    ("Create a point", "Add Point and inspect its X, Y and Z coordinates in the 3D view."),
+    ("Create a curve", "Add Circle and inspect the radius."),
+    ("Create a surface", "Add Plane Surface and inspect the width and depth."),
+    ("Make a closed shape", "Connect Circle to the section input of Extrude and inspect the mesh."),
+    ("Control the design with a parameter", "Add Number, set its value to 25 and connect it to Extrude height."),
+    ("Choose the final shape", "Connect Extrude to the geometry input of Output."),
+    ("Export an STL", "Inspect the evaluated result and save it as STL. Check the connection or settings if export fails."),
+];
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Lesson {
+    #[default]
+    Box,
+    Geometry,
+}
+
+fn translated(english: bool, ja: &'static str, en: &'static str) -> &'static str {
+    if english { en } else { ja }
+}
+
 /// The first unmet milestone on a single Box -> Move -> Output chain.
 /// Undo, disconnection and deletion immediately move progress backwards.
 fn practice_progress(graph: &Graph) -> (usize, Vec<NodeId>) {
@@ -88,6 +127,91 @@ fn practice_progress(graph: &Graph) -> (usize, Vec<NodeId>) {
     (if outputs.is_empty() { 3 } else { 4 }, outputs)
 }
 
+/// Check enabled nodes, their actual connected sources, and fresh evaluated values.
+/// With no evaluation, structural progress is only a hint; export stays disabled.
+fn geometry_progress(graph: &Graph, evaluation: Option<&Evaluation>) -> (usize, Vec<NodeId>) {
+    use nodes::model::DataType;
+
+    let valid = |id: NodeId, expected: DataType| {
+        evaluation.is_none_or(|e| {
+            !e.cancelled
+                && e.outputs
+                    .get(&id)
+                    .and_then(|result| result.as_ref().ok())
+                    .is_some_and(|tree| {
+                        tree.branches.values().flatten().any(|value| {
+                            value.kind() == expected
+                                && !matches!(value, Value::Mesh(mesh) if mesh.triangles.is_empty())
+                        })
+                    })
+        })
+    };
+    let ids = |kind, expected| -> BTreeSet<NodeId> {
+        graph
+            .nodes
+            .iter()
+            .filter(|n| !n.off && n.kind == kind && valid(n.id, expected))
+            .map(|n| n.id)
+            .collect()
+    };
+    if ids(NodeKind::Point, DataType::Point).is_empty() {
+        return (0, Vec::new());
+    }
+    let circles = ids(NodeKind::Circle, DataType::Curve);
+    if circles.is_empty() {
+        return (1, Vec::new());
+    }
+    if ids(NodeKind::PlaneSurface, DataType::Surface).is_empty() {
+        return (2, Vec::new());
+    }
+    let number_ids = ids(NodeKind::Number, DataType::Number);
+    let numbers: BTreeSet<_> = graph
+        .nodes
+        .iter()
+        .filter(|node| {
+            number_ids.contains(&node.id)
+                && !node.inputs.contains_key("value")
+                && node.params.get("value").is_some_and(|value| {
+                    value.is_finite() && *value >= 0.1 && *value <= 2000.0 && *value != 1.0
+                })
+        })
+        .map(|node| node.id)
+        .collect();
+    let mut extruded = false;
+    let mut parameterized = BTreeSet::new();
+    for node in &graph.nodes {
+        if node.off
+            || node.kind != NodeKind::Extrude
+            || !node.inputs.get("curve").is_some_and(|id| circles.contains(id))
+            || !valid(node.id, DataType::Mesh)
+        {
+            continue;
+        }
+        extruded = true;
+        if node.inputs.get("height").is_some_and(|id| numbers.contains(id)) {
+            parameterized.insert(node.id);
+        }
+    }
+    if !extruded {
+        return (3, Vec::new());
+    }
+    if parameterized.is_empty() {
+        return (4, Vec::new());
+    }
+    let outputs: Vec<_> = graph
+        .nodes
+        .iter()
+        .filter(|node| {
+            !node.off
+                && node.kind == NodeKind::Output
+                && node.inputs.get("geometry").is_some_and(|id| parameterized.contains(id))
+                && valid(node.id, DataType::Mesh)
+        })
+        .map(|node| node.id)
+        .collect();
+    (if outputs.is_empty() { 5 } else { 6 }, outputs)
+}
+
 pub enum Action {
     Examples,
     NewPractice,
@@ -99,6 +223,9 @@ pub struct Tutorial {
     active: bool,
     practice_started: bool,
     exported: bool,
+    lesson: Lesson,
+    english: bool,
+    language_error: Option<String>,
 }
 
 impl Tutorial {
@@ -107,6 +234,7 @@ impl Tutorial {
         let done = settings.get(SETTING_KEY).is_some_and(|v| v == "done");
         Self {
             active: allowed && !done,
+            english: settings.get("tutorial_language").as_deref() == Some("en"),
             ..Self::default()
         }
     }
@@ -129,7 +257,10 @@ impl Tutorial {
         if graph.nodes.is_empty() {
             self.practice_started = true;
         }
-        self.practice_started.then(|| practice_progress(graph).0)
+        self.practice_started.then(|| match self.lesson {
+            Lesson::Box => practice_progress(graph).0,
+            Lesson::Geometry => geometry_progress(graph, None).0,
+        })
     }
 
     /// Called only after the exporter has successfully written an explicit Output STL.
@@ -137,7 +268,10 @@ impl Tutorial {
         if !self.active || !self.practice_started || evaluation.cancelled {
             return;
         }
-        let (_, outputs) = practice_progress(graph);
+        let (_, outputs) = match self.lesson {
+            Lesson::Box => practice_progress(graph),
+            Lesson::Geometry => geometry_progress(graph, Some(evaluation)),
+        };
         // A different output may also have been exported. Require actual triangles
         // from the exercise's own Output, not just a successful file notification.
         if outputs.iter().any(|id| {
@@ -161,11 +295,22 @@ impl Tutorial {
         let _ = ui_polish::save_setting_line(&format!("{SETTING_KEY}=done"));
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, graph: &Graph) -> Option<Action> {
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        graph: &Graph,
+        evaluation: Option<&Evaluation>,
+    ) -> Option<Action> {
         if !self.active {
             return None;
         }
-        let step = self.observe_graph(graph);
+        let step = self.observe_graph(graph).map(|step| {
+            if self.lesson == Lesson::Geometry {
+                geometry_progress(graph, evaluation).0
+            } else {
+                step
+            }
+        });
         let mut action = None;
         let mut close = false;
         egui::Area::new(egui::Id::new("tutorial_card"))
@@ -178,61 +323,103 @@ impl Tutorial {
                     .corner_radius(10)
                     .inner_margin(14)
                     .show(ui, |ui| {
-                        ui.set_max_width(300.);
+                        ui.set_max_width(300.0_f32.min((ctx.content_rect().width() - 48.0).max(120.0)));
+                        let mut english = self.english;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(&mut english, false, "日本語");
+                            ui.selectable_value(&mut english, true, "English");
+                        });
+                        if english != self.english {
+                            match ui_polish::save_setting_line(if english {
+                                "tutorial_language=en"
+                            } else {
+                                "tutorial_language=ja"
+                            }) {
+                                Ok(()) => {
+                                    self.english = english;
+                                    self.language_error = None;
+                                }
+                                Err(error) => self.language_error = Some(error),
+                            }
+                        }
+                        if let Some(error) = &self.language_error {
+                            ui.label(RichText::new(error).color(theme::error()));
+                        }
+                        let english = self.english;
+                        let tr = |ja, en| translated(english, ja, en);
+                        if !self.exported && (step.is_none() || graph.nodes.is_empty()) {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.selectable_value(&mut self.lesson, Lesson::Box, tr("箱と移動", "Box and Move"));
+                                ui.selectable_value(&mut self.lesson, Lesson::Geometry, tr("形状と数値", "Geometry and parameters"));
+                            });
+                        }
                         if self.exported {
                             ui.label(
-                                RichText::new("STL を書き出しました！")
+                                RichText::new(tr("STL を書き出しました！", "STL exported!"))
                                     .strong()
                                     .color(theme::teal()),
                             );
-                            ui.label("箱を作り、移動して、完成形を保存できました。編集を続けるには作品も .morph で保存しましょう。");
+                            ui.label(tr("形状を書き出せました。編集を続けるには作品も .morph で保存しましょう。", "Your shape was exported. Save the editable project as .morph too."));
                             ui.add_space(8.);
                             ui.horizontal(|ui| {
-                                if ui.button("作品例を見る").clicked() {
+                                if ui.button(tr("作品例を見る", "View examples")).clicked() {
                                     action = Some(Action::Examples);
                                     close = true;
                                 }
-                                if ui.button("閉じる").clicked() {
+                                if ui.button(tr("閉じる", "Close")).clicked() {
                                     close = true;
                                 }
                             });
                         } else if let Some(step) = step {
+                            let steps: &[(&str, &str)] = match (self.lesson, english) {
+                                (Lesson::Box, false) => &STEPS,
+                                (Lesson::Box, true) => &STEPS_EN,
+                                (Lesson::Geometry, false) => &GEOMETRY_STEPS,
+                                (Lesson::Geometry, true) => &GEOMETRY_STEPS_EN,
+                            };
+                            // Recompute after selecting a lesson on an empty graph.
+                            let step = step.min(steps.len() - 1);
                             ui.label(theme::small(format!(
-                                "はじめの実習 · {}/{}",
+                                "{} · {}/{}",
+                                tr("はじめの実習", "First practice"),
                                 step + 1,
-                                STEPS.len()
+                                steps.len()
                             )));
-                            let (title, body) = STEPS[step];
+                            let (title, body) = steps[step];
                             ui.label(RichText::new(title).strong().size(14.));
-                            ui.label(RichText::new(body).size(12.));
-                            if step == STEPS.len() - 1
-                                && ui.button("STL 書き出し画面を開く").clicked()
+                            ui.label(body);
+                            let ready = self.lesson == Lesson::Box || evaluation.is_some();
+                            if !ready {
+                                ui.label(tr("計算結果を確認中（進捗は仮表示）", "Waiting for current evaluation (provisional progress)"));
+                            }
+                            if step == steps.len() - 1
+                                && ui.add_enabled(ready, egui::Button::new(tr("STL 書き出し画面を開く", "Open STL export"))).clicked()
                             {
                                 action = Some(Action::ExportStl);
                             }
                         } else {
-                            ui.label(RichText::new("はじめての形づくり").strong().size(14.));
+                            ui.label(RichText::new(tr("はじめての形づくり", "Your first shape")).strong().size(14.));
                             for line in [
-                                "1. 作品例を開いて形を見る。",
-                                "2. ノードの数値を変えてみる。",
-                                "3. 丸から丸へドラッグしてノードをつなぐ。",
+                                tr("1. 作品例を開いて形を見る。", "1. Open an example and inspect the shape."),
+                                tr("2. ノードの数値を変えてみる。", "2. Change the numbers."),
+                                tr("3. 丸から丸へドラッグしてノードをつなぐ。", "3. Drag from output to input to connect nodes."),
                             ] {
                                 ui.label(theme::small(line));
                             }
                             ui.add_space(8.);
                             ui.horizontal_wrapped(|ui| {
-                                if ui.button("作品例を見る").clicked() {
+                                if ui.button(tr("作品例を見る", "View examples")).clicked() {
                                     action = Some(Action::Examples);
                                 }
-                                if ui.button("新規作品で練習").clicked() {
+                                if ui.button(tr("新規作品で練習", "Start a new practice")).clicked() {
                                     action = Some(Action::NewPractice);
                                 }
                             });
-                            ui.label(theme::small("練習では、空の作品から箱を作り、STL に書き出すまでの5ステップを案内します。"));
+                            ui.label(theme::small(tr("空の作品から形状を作り、STL に書き出すまでを案内します。", "Build a shape in an empty project, then export STL.")));
                         }
                         if !self.exported {
                             ui.add_space(8.);
-                            if ui.small_button("あとで（もう出さない）").clicked() {
+                            if ui.small_button(tr("あとで（もう出さない）", "Dismiss first-run guide")).clicked() {
                                 close = true;
                             }
                         }
@@ -334,6 +521,47 @@ mod tests {
     }
 
     #[test]
+    fn geometry_lesson_checks_evaluated_connected_mesh_and_parameter() {
+        let mut graph = Graph::default();
+        let mut guide = guide();
+        guide.lesson = Lesson::Geometry;
+        assert_eq!(guide.observe_graph(&graph), Some(0));
+        add(&mut graph, NodeKind::Point);
+        let circle = add(&mut graph, NodeKind::Circle);
+        add(&mut graph, NodeKind::PlaneSurface);
+        assert_eq!(geometry_progress(&graph, None).0, 3);
+        let extrusion = add(&mut graph, NodeKind::Extrude);
+        graph.connect(circle, extrusion, "curve").unwrap();
+        assert_eq!(geometry_progress(&graph, None).0, 4);
+        let number = add(&mut graph, NodeKind::Number);
+        graph.connect(number, extrusion, "height").unwrap();
+        assert_eq!(geometry_progress(&graph, None).0, 4);
+        graph.node_mut(number).unwrap().params.insert("value".into(), 25.0);
+        let output = add(&mut graph, NodeKind::Output);
+        graph.connect(extrusion, output, "geometry").unwrap();
+        assert_eq!(geometry_progress(&graph, Some(&Evaluation::default())).0, 0);
+        let evaluated = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
+        assert_eq!(geometry_progress(&graph, Some(&evaluated)), (6, vec![output]));
+        guide.record_stl_export(&graph, &evaluated);
+        assert!(guide.exported);
+        guide.project_changed();
+        assert!(!guide.exported);
+        graph.node_mut(extrusion).unwrap().off = true;
+        assert_eq!(geometry_progress(&graph, None).0, 3);
+    }
+
+    #[test]
+    fn lesson_text_is_complete_in_both_languages() {
+        assert_eq!(STEPS.len(), STEPS_EN.len());
+        assert_eq!(GEOMETRY_STEPS.len(), GEOMETRY_STEPS_EN.len());
+        for (title, body) in STEPS.iter().chain(&STEPS_EN).chain(&GEOMETRY_STEPS).chain(&GEOMETRY_STEPS_EN) {
+            assert!(!title.is_empty() && !body.is_empty());
+        }
+        assert_eq!(translated(false, "日本語", "English"), "日本語");
+        assert_eq!(translated(true, "日本語", "English"), "English");
+    }
+
+    #[test]
     fn nonempty_project_requires_a_new_practice_and_reset() {
         let mut graph = Graph::default();
         add(&mut graph, NodeKind::Box);
@@ -364,7 +592,7 @@ mod tests {
                 events,
                 ..Default::default()
             },
-            |ctx| action = tutorial.show(ctx, graph),
+            |ctx| action = tutorial.show(ctx, graph, None),
         );
         (output, action)
     }

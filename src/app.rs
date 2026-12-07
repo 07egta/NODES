@@ -4474,7 +4474,17 @@ impl eframe::App for NodesApp {
         self.persist_workspace();
         self.shortcuts_dialog(ctx);
         self.template_dialog(ctx);
-        match self.tutorial.show(ctx, &self.project.graph) {
+        let tutorial_evaluation = if !self.stale()
+            && same_calculation(&self.edits.previous.graph, &self.project.graph)
+        {
+            self.evaluation.as_ref()
+        } else {
+            None
+        };
+        match self
+            .tutorial
+            .show(ctx, &self.project.graph, tutorial_evaluation)
+        {
             Some(crate::tutorial::Action::Examples) => self.template_open = true,
             Some(crate::tutorial::Action::NewPractice) => {
                 self.request(PendingAction::New, ctx);
