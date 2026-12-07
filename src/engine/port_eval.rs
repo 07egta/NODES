@@ -61,6 +61,41 @@ pub struct Request {
     pub inputs: Vec<ResolvedInput>,
 }
 
+/// Adapt one grouped kernel result to the strict demand-only Kernel contract.
+/// A grouped calculation may naturally produce additional declared lanes.
+/// Unrequested lanes (including errors) are not published. A missing or
+/// duplicate requested lane becomes an error on that lane, without discarding
+/// valid siblings. Values still undergo the evaluator's ordinary type and
+/// Tree validation. Callers must group only requests sharing compatible inputs.
+pub fn route_grouped_results(
+    requests: &[&Request],
+    results: impl IntoIterator<Item = (PortId, Result<Tree, String>)>,
+) -> BTreeMap<PortId, Result<Tree, String>> {
+    use std::collections::btree_map::Entry as MapEntry;
+
+    let requested: BTreeSet<_> = requests.iter().map(|request| request.port).collect();
+    let mut routed = BTreeMap::new();
+    for (port, value) in results {
+        if !requested.contains(&port) {
+            continue;
+        }
+        match routed.entry(port) {
+            MapEntry::Vacant(entry) => {
+                entry.insert(value);
+            }
+            MapEntry::Occupied(mut entry) => {
+                let _ = entry.insert(Err(format!("grouped kernel returned duplicate port {port}")));
+            }
+        }
+    }
+    for port in requested {
+        routed
+            .entry(port)
+            .or_insert_with(|| Err(format!("grouped kernel omitted requested port {port}")));
+    }
+    routed
+}
+
 /// One call per node with all of its uncached, executable demanded outputs.
 /// Implementations share expensive work across the requests, and return each
 /// port's independent result. Missing/extra results are contract violations.

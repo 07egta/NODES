@@ -1027,3 +1027,195 @@ cache_weight={cold_weight} rss_hwm_before_kib={rss_before:?} rss_hwm_after_kib={
         .unwrap();
     }
 }
+
+struct GroupedContractKernel {
+    mode: u8,
+    requests: Mutex<Vec<(NodeId, Vec<PortId>)>>,
+    shared_inputs: Mutex<Vec<Arc<Tree>>>,
+}
+
+impl GroupedContractKernel {
+    fn new(mode: u8) -> Self {
+        Self {
+            mode,
+            requests: Mutex::default(),
+            shared_inputs: Mutex::default(),
+        }
+    }
+}
+
+fn grouped_number_tree() -> Tree {
+    Tree {
+        branches: BTreeMap::from([
+            (vec![2, 3], vec![Value::Number(12.), Value::Number(-5.)]),
+            (vec![9], Vec::new()),
+        ]),
+    }
+}
+
+fn grouped_point_tree() -> Tree {
+    Tree {
+        branches: BTreeMap::from([
+            (vec![7, 8], vec![Value::Point([1., 2., 3.])]),
+            (vec![11], Vec::new()),
+        ]),
+    }
+}
+
+impl Kernel for GroupedContractKernel {
+    fn run(
+        &self,
+        id: NodeId,
+        requests: &[&Request],
+        _stop: &(dyn Fn() -> bool + Sync),
+    ) -> BTreeMap<PortId, Result<Tree, String>> {
+        self.requests
+            .lock()
+            .unwrap()
+            .push((id, requests.iter().map(|request| request.port).collect()));
+        if id == 10 {
+            // One grouped call, intentionally in a different order than the
+            // declarations and demands. Port 77 is not connected or requested.
+            let mut lanes = vec![(77, Err("unconnected lane failed".into()))];
+            if self.mode != 2 {
+                lanes.push((4, Ok(grouped_number_tree())));
+            }
+            lanes.push((
+                9,
+                if self.mode == 1 {
+                    Err("point lane failed".into())
+                } else {
+                    Ok(grouped_point_tree())
+                },
+            ));
+            if self.mode == 3 {
+                lanes.push((9, Ok(grouped_point_tree())));
+            }
+            return route_grouped_results(requests, lanes);
+        }
+        requests
+            .iter()
+            .map(|request| {
+                assert_eq!(request.inputs.len(), 1);
+                let input = &request.inputs[0];
+                if input.source == port(10, 4) {
+                    self.shared_inputs.lock().unwrap().push(input.tree.clone());
+                }
+                (request.port, Ok(input.tree.as_ref().clone()))
+            })
+            .collect()
+    }
+}
+
+fn grouped_contract_plan() -> Plan {
+    let typed = |kind, source| OutputSpec {
+        kind,
+        bindings: vec![Binding {
+            input: "value".into(),
+            source,
+            kind,
+        }],
+    };
+    BTreeMap::from([
+        (
+            10,
+            node([
+                (4, spec(vec![])),
+                (
+                    9,
+                    OutputSpec {
+                        kind: DataType::Point,
+                        bindings: vec![],
+                    },
+                ),
+                (77, spec(vec![])),
+            ]),
+        ),
+        (
+            20,
+            node([
+                (11, typed(DataType::Number, port(10, 4))),
+                (42, typed(DataType::Point, port(10, 9))),
+            ]),
+        ),
+        (30, node([(0, typed(DataType::Number, port(10, 4)))])),
+    ])
+}
+
+#[test]
+fn grouped_contract_routes_heterogeneous_trees_and_shares_fanout() {
+    let plan = grouped_contract_plan();
+    let kernel = GroupedContractKernel::new(0);
+    let mut eval = NativePortEvaluator::default();
+    let roots = [port(20, 42), port(30, 0), port(20, 11), port(20, 11)];
+    let result = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+    assert_eq!(result.computed_nodes, 3);
+    assert_eq!(result.outputs.len(), 5);
+    assert_eq!(
+        *kernel.requests.lock().unwrap(),
+        vec![(10, vec![4, 9]), (20, vec![11, 42]), (30, vec![0])]
+    );
+    assert!(!result.outputs.contains_key(&port(10, 77)));
+    for endpoint in [port(10, 4), port(20, 11), port(30, 0)] {
+        assert_eq!(
+            result.outputs[&endpoint].as_ref().unwrap().as_ref(),
+            &grouped_number_tree()
+        );
+    }
+    for endpoint in [port(10, 9), port(20, 42)] {
+        assert_eq!(
+            result.outputs[&endpoint].as_ref().unwrap().as_ref(),
+            &grouped_point_tree()
+        );
+    }
+    let shared = kernel.shared_inputs.lock().unwrap();
+    assert_eq!(shared.len(), 2);
+    let source = result.outputs[&port(10, 4)].as_ref().unwrap();
+    assert!(shared.iter().all(|tree| Arc::ptr_eq(tree, source)));
+    drop(shared);
+
+    // Cold narrow demand: even a group that computes all lanes must publish
+    // only the requested path. Duplicate roots do not duplicate invocation.
+    let kernel = GroupedContractKernel::new(0);
+    let mut eval = NativePortEvaluator::default();
+    let root = port(20, 42);
+    let result = eval
+        .evaluate(&plan, &[root, root], &kernel, &|| false)
+        .unwrap();
+    assert_eq!(result.outputs.len(), 2);
+    assert_eq!(
+        *kernel.requests.lock().unwrap(),
+        vec![(10, vec![9]), (20, vec![42])]
+    );
+    assert_eq!(eval.cached_ports(), 2);
+}
+
+#[test]
+fn grouped_contract_keeps_siblings_on_explicit_missing_or_duplicate_lane() {
+    let plan = grouped_contract_plan();
+    let roots = [port(20, 11), port(20, 42), port(30, 0)];
+    for (mode, failed, healthy, message) in [
+        (1, 9, 4, "point lane failed"),
+        (2, 4, 9, "grouped kernel omitted requested port 4"),
+        (3, 9, 4, "grouped kernel returned duplicate port 9"),
+    ] {
+        let kernel = GroupedContractKernel::new(mode);
+        let mut eval = NativePortEvaluator::default();
+        let result = eval.evaluate(&plan, &roots, &kernel, &|| false).unwrap();
+        assert_eq!(
+            result.outputs[&port(10, failed)].as_ref().unwrap_err(),
+            message
+        );
+        assert!(result.outputs[&port(10, healthy)].is_ok());
+        assert!(!result.outputs.contains_key(&port(10, 77)));
+        let failed_sink = if failed == 4 { 11 } else { 42 };
+        let healthy_sink = if failed == 4 { 42 } else { 11 };
+        assert!(result.outputs[&port(20, failed_sink)].is_err());
+        assert!(result.outputs[&port(20, healthy_sink)].is_ok());
+        assert_eq!(result.outputs[&port(30, 0)].is_err(), failed == 4);
+        let calls = kernel.requests.lock().unwrap();
+        assert_eq!(calls[0], (10, vec![4, 9]));
+        assert_eq!(calls[1], (20, vec![healthy_sink]));
+        assert_eq!(calls.len(), if failed == 4 { 2 } else { 3 });
+    }
+}

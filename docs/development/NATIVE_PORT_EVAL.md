@@ -153,3 +153,29 @@ Two added tests check actual key identity across narrow/widened demand and
 order edits, and independently isolate wrong runtime types from an Any output
 and a mismatched declared typed output, including recovery. No graph model,
 UI, individual kernel, compiler, legacy evaluator, or dependency changes.
+
+## Grouped result routing contract (#1043)
+
+The evaluator's strict `Kernel::run` callback still returns exactly the
+executable requested ports. For grouped component kernels (including the
+staged #1119 API), `route_grouped_results` adapts one full calculation into
+that demand-only map using stable PortId keys, never positional indices.
+An adapter can map each `(OutputPort, Tree)` from a successful grouped solve
+to `(port.id, Ok(tree))`; an atomic solve failure must explicitly return an
+error for every affected requested lane. Only group requests with compatible
+resolved inputs. Independent primary selector views may need separate work.
+
+Undemanded grouped lanes, including errors, are not published or cached.
+Missing/duplicate requested lanes become explicit independent errors, and
+the normal evaluator still validates the returned types and Tree topology.
+Raw Kernel callbacks that do not use this adapter retain their strict
+missing/extra-result contract. A group may incidentally compute unused lanes;
+this is not a claim that every node kernel supports per-lane lazy computation.
+
+The independent contract fixture uses nonconsecutive IDs, mixed Number and
+Point trees with distinct sparse/empty branches, duplicate root demands,
+one consumer with two independent output dependencies, and a second consumer
+sharing the exact immutable upstream Arc. It covers explicit, missing and
+duplicate lane errors with valid sibling outputs, and cold narrow demand.
+No cache policy, graph model, codec, UI, or component math changes. #1117
+and #1119 remain staged; their production integration is not claimed.
