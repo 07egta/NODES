@@ -1168,11 +1168,7 @@ fn sample_sweep1_rail(rail: &Curve, stop: Stop) -> R<Vec<P3>> {
     // already above that budget, retain the former six samples per degree.
     const SMOOTH_INTERVALS: usize = 120;
     let lines = pieces.iter().filter(|p| p.degree() <= 1).count();
-    let degrees: usize = pieces
-        .iter()
-        .map(Piece::degree)
-        .filter(|&d| d > 1)
-        .sum();
+    let degrees: usize = pieces.iter().map(Piece::degree).filter(|&d| d > 1).sum();
     let density = SMOOTH_INTERVALS
         .saturating_sub(lines)
         .checked_div(degrees)
