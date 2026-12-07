@@ -239,16 +239,15 @@ impl SketchSession {
             report.failure(|names| names.to_owned())
         };
         let mut seen = BTreeSet::new();
+        let conflict_ids = attempt
+            .conflicts
+            .iter()
+            .flat_map(|c| [&c.first_id, &c.second_id]);
         let lines: Vec<_> = report
             .failing
             .iter()
             .chain(&report.folded)
-            .chain(
-                attempt
-                    .conflicts
-                    .iter()
-                    .flat_map(|conflict| [&conflict.first_id, &conflict.second_id]),
-            )
+            .chain(conflict_ids)
             .filter(|id| seen.insert(id.as_str()))
             .filter_map(|id| {
                 self.source_line(id)

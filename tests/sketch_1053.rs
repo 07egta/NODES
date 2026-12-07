@@ -237,11 +237,8 @@ fn drag_preserves_distance_and_rejects_invalid_or_fixed_motion() {
     }
     assert!(previous_error < initial_error);
     let before = session.sketch().clone();
-    assert!(
-        !session
-            .drag_point("p", Vec2::new(f64::NAN, 0.0), 0.5)
-            .unwrap()
-    );
+    let invalid = Vec2::new(f64::NAN, 0.0);
+    assert!(!session.drag_point("p", invalid, 0.5).unwrap());
     assert!(!session.drag_point("p", target, 0.0).unwrap());
     assert!(!session.drag_point("origin", target, 0.5).unwrap());
     assert!(session.drag_point("missing", target, 0.5).is_err());
@@ -261,18 +258,12 @@ fn invalid_dimension_batches_leave_the_accepted_model_intact() {
         .collect();
     assert_eq!(ids.len(), 2);
     for bad in [f64::NAN, f64::INFINITY, -1.0] {
-        assert!(
-            session
-                .edit_dimensions(&[(ids[0], 20.0), (ids[1], bad)])
-                .is_err()
-        );
+        let result = session.edit_dimensions(&[(ids[0], 20.0), (ids[1], bad)]);
+        assert!(result.is_err());
         assert_eq!(session.sketch(), &before);
     }
-    assert!(
-        session
-            .edit_dimensions(&[(ids[0], 20.0), (ids[0], 21.0)])
-            .is_err()
-    );
+    let duplicate = session.edit_dimensions(&[(ids[0], 20.0), (ids[0], 21.0)]);
+    assert!(duplicate.is_err());
     assert_eq!(session.sketch(), &before);
     assert!(session.edit_dimensions(&[(ids[0], 20.0)]).unwrap().committed);
     near(point(session.sketch(), "r.p2").x, 20.0);

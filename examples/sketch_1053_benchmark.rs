@@ -1,6 +1,7 @@
 //! Reproducible fixture timings: cargo run --release --locked --example sketch_1053_benchmark
 //! Measures full solving separately from parsing. No arbitrary wall-clock test threshold.
 use nodes::sketch_nodes::session::SketchSession;
+use solidcraft_geom::Vec2;
 use std::time::Instant;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -42,5 +43,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             solve_ms / f64::from(repeats)
         );
     }
+    benchmark_drag()?;
+    Ok(())
+}
+
+fn benchmark_drag() -> Result<(), Box<dyn std::error::Error>> {
+    let mut session = SketchSession::from_text("point p 3 4\ndistance origin p 5")?;
+    if !session.solve().committed {
+        return Err("drag fixture did not solve".into());
+    }
+    let p = session.sketch().resolve_point("p").ok_or("missing point")?;
+    let targets = [Vec2::new(0.0, 5.0), Vec2::new(3.0, 4.0)];
+    let frames = 100;
+    let mut accepted = 0;
+    let (mut total_ms, mut max_ms, mut max_error) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for i in 0..frames {
+        let start = Instant::now();
+        let moved = session.drag_point("p", targets[i % targets.len()], 0.5)?;
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        total_ms += elapsed_ms;
+        max_ms = max_ms.max(elapsed_ms);
+        accepted += usize::from(moved);
+        let position = session.sketch().point(p).ok_or("missing point")?;
+        let error = (position.dist(Vec2::ZERO) - 5.0).abs();
+        if !error.is_finite() || error > solidcraft_sketch::CONSISTENT {
+            return Err(format!("drag violated distance: {error}").into());
+        }
+        max_error = max_error.max(error);
+    }
+    if accepted == 0 {
+        return Err("drag never accepted a frame".into());
+    }
+    println!("drag_frames,accepted,mean_ms,max_ms,max_distance_error");
+    println!(
+        "{frames},{accepted},{:.6},{max_ms:.6},{max_error:.3e}",
+        total_ms / frames as f64
+    );
     Ok(())
 }

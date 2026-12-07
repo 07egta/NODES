@@ -54,13 +54,19 @@ requests and existing normal project encode/decode + history. Conflict
 messages include both certified dimension source lines, even if the numerical
 report lists only one. The benchmark emits per-fixture
 mean parse/solve times, maximum residual and iterations; it does not claim
-an unmeasured speedup.
+an unmeasured speedup. A separate CSV section measures 100 bounded cursor
+frames, accepted frames, mean/worst frame time and independently measured
+distance error. The text-backed visual inspector uses the same SketchSession
+and displays full/under constraint, residual and detected redundancy. Failed
+visual edits retain the previous script; the UI regression covers conflict
+source lines and rollback. No work-plane or snapping changes.
 
 ## Scope and gaps
 No new on-disk schema or dependencies; existing node source is persisted by
-the normal project codec. Standalone direct-CAD document storage, UI/command
-integration, Windows interaction and comprehensive contradiction certificates
-remain outside this change. Numerical rank is local, not a global uniqueness
+the normal project codec. Standalone direct-CAD document storage, its
+command integration, real Windows interaction, interactive point dragging
+in that UI and comprehensive contradiction certificates remain outside this
+change. Numerical rank is local, not a global uniqueness
 proof. Tangency follows the existing solver semantics; this does not add
 finite-segment contact classification.
 
