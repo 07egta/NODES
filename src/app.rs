@@ -854,6 +854,7 @@ impl NodesApp {
         if let Some((project, path)) = new {
             crate::gcode_ui::script_project_changed(ctx);
             self.replaced_document_this_frame = true;
+            self.close_unaccepted_3dm_picker();
             self.project = project;
             self.stl_export.project_changed();
             self.tutorial.project_changed();
@@ -887,6 +888,17 @@ impl NodesApp {
             if let Some(n) = self.project.graph.nodes.first() {
                 self.canvas.select_only(n.id);
             }
+        }
+    }
+    /// The suggested destination belongs to the previously visible document.
+    /// Only close an unaccepted picker; an accepted export owns its geometry snapshot.
+    fn close_unaccepted_3dm_picker(&mut self) {
+        if self
+            .file_picker
+            .as_ref()
+            .is_some_and(|picker| picker.task == FileTask::Export3dm)
+        {
+            self.file_picker = None;
         }
     }
     fn open_dialog(&mut self, _ctx: &egui::Context) {
@@ -4342,6 +4354,7 @@ impl NodesApp {
                 Ok(recovery) => {
                     crate::gcode_ui::script_project_changed(ctx);
                     self.replaced_document_this_frame = true;
+                    self.close_unaccepted_3dm_picker();
                     self.project = recovery;
                     self.file_path = None;
                     self.stl_export.project_changed();
@@ -5322,6 +5335,82 @@ mod export_3dm_ui_tests {
         app.finish_pending_3dm_export();
         assert!(!app.partial_3dm_notice_open);
         assert!(app.partial_3dm_notices.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod export_3dm_project_drop_tests {
+    use super::*;
+
+    #[test]
+    fn project_drop_closes_old_3dm_destination_only_after_a_successful_open() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(
+            std::env::temp_dir().join(format!("nodes-3dm-drop-{}-{stamp}", std::process::id())),
+        );
+        std::fs::create_dir(&root.0).unwrap();
+        let current = root.0.join("Current.morph");
+        let other = root.0.join("Other.morph");
+        let broken = root.0.join("Broken.morph");
+        let target = root.0.join("Current.3dm");
+        let sentinel = b"existing 3DM must not be overwritten";
+        persistence::save(&current, &Project::new("Current", Graph::default())).unwrap();
+        persistence::save(&other, &Project::new("Other", Graph::default())).unwrap();
+        std::fs::write(&broken, b"not a project").unwrap();
+        std::fs::write(&target, sentinel).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(current.clone()), Some(root.0.join("unused.png")));
+        app.recovery.clear();
+        let mut viewport = eframe::Frame::_new_kittest();
+        let mut frame = |app: &mut NodesApp, dropped: Option<PathBuf>| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1800., 900.),
+                    )),
+                    dropped_files: dropped
+                        .into_iter()
+                        .map(|path| egui::DroppedFile {
+                            path: Some(path),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(app, ctx, &mut viewport),
+            );
+        };
+        frame(&mut app, None);
+        assert!(!app.dirty);
+        app.file_picker = Some(FilePicker::new(
+            FileTask::Export3dm,
+            root.0.clone(),
+            "Current.3dm".to_owned(),
+        ));
+        frame(&mut app, None);
+        frame(&mut app, Some(broken));
+        assert_eq!(app.file_path.as_ref(), Some(&current));
+        assert!(app.file_picker.is_some());
+        frame(&mut app, Some(other.clone()));
+        assert_eq!(app.file_path.as_ref(), Some(&other));
+        assert!(app.file_picker.is_none());
+        frame(&mut app, None);
+        assert!(app.pending_3dm_export.is_none());
+        assert_eq!(std::fs::read(target).unwrap().as_slice(), sentinel);
     }
 }
 
