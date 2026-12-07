@@ -21,7 +21,9 @@ All commands operate locally. No package is executed. Existing graphs are unchan
 ";
 
 fn text(value: &std::ffi::OsStr) -> Result<&str, String> {
-    value.to_str().ok_or_else(|| "UTF-8 の引数が必要です。".into())
+    value
+        .to_str()
+        .ok_or_else(|| "UTF-8 の引数が必要です。".into())
 }
 
 fn new_path(path: &Path) -> Result<(), String> {
@@ -83,9 +85,7 @@ fn run(args: &[OsString]) -> Result<Value, String> {
             Marketplace::default().save(library)?;
             Ok(json!({"initialized": true}))
         }
-        ("search", [library, query]) => {
-            Ok(json!(load(Path::new(library))?.search(text(query)?)?))
-        }
+        ("search", [library, query]) => Ok(json!(load(Path::new(library))?.search(text(query)?)?)),
         ("install", [library, package, digest, license]) => {
             let library = Path::new(library);
             let _lock = WriterLock::acquire(library)?;
@@ -135,9 +135,7 @@ fn main() -> ExitCode {
         Err(error) => (json!({"ok": false, "error": error}), ExitCode::FAILURE),
     };
     let mut output = io::stdout().lock();
-    if serde_json::to_writer(&mut output, &response).is_err()
-        || output.write_all(b"\n").is_err()
-    {
+    if serde_json::to_writer(&mut output, &response).is_err() || output.write_all(b"\n").is_err() {
         return ExitCode::FAILURE;
     }
     status

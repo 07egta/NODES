@@ -58,12 +58,12 @@ impl Default for Marketplace {
 
 pub fn sha256(bytes: &[u8]) -> String {
     let hex = b"0123456789abcdef";
-    Sha256::digest(bytes)
-        .iter()
-        .flat_map(|&byte| {
-            [hex[(byte >> 4) as usize] as char, hex[(byte & 15) as usize] as char]
-        })
-        .collect()
+    let mut result = String::with_capacity(64);
+    for &byte in Sha256::digest(bytes).iter() {
+        result.push(char::from(hex[usize::from(byte >> 4)]));
+        result.push(char::from(hex[usize::from(byte & 15)]));
+    }
+    result
 }
 
 fn allowed_license(license: &str) -> bool {
@@ -74,7 +74,7 @@ fn allowed_license(license: &str) -> bool {
 }
 
 fn info(package: &Package, digest: String, active: bool) -> ReleaseInfo {
-    let manifest = package.info().manifest.clone();
+    let manifest: Manifest = package.info().manifest.clone();
     ReleaseInfo {
         license_supported: allowed_license(&manifest.license),
         manifest,
@@ -140,6 +140,8 @@ impl Marketplace {
         if active.values().any(|&count| count != 1) {
             return Err("各パッケージに選択済みバージョンが一つ必要です。".into());
         }
+        drop(identities);
+        drop(active);
         Ok(Self { catalog })
     }
 

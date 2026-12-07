@@ -53,7 +53,7 @@ TPMS 格子と旧 Schwarz P/D の厚みや引数の意味は同一ではない�
 
 ## 検証・引き継ぎ
 
-追加テスト: SHA-256 の独立既知値、誤った承認・非対応ライセンス、同一版の改変拒否、日本語検索と数値順の版比較、更新/ロールバック、削除後も import 済み project を読めること、破損/重複/未来 schema、容量上限、旧4種の Project 往復。
+追加テスト: SHA-256 の独立既知値、誤った承認・非対応ライセンス、同一版の改変拒否、日本語検索と数値順の版比較、更新/ロールバック、削除後も import 済み project を読めること、破損/重複/未来 schema、容量上限、旧4種の Project 往復、専用 CLI の子プロセステスト（日本語パス、保存・誤承認・出力上書き拒否・ロック競合）。
 ローカルに cargo/rustfmt がなく GitHub への直接 DNS も失敗。GitHub connector で保存し、テストは記述済みだが実行していない。
 対象 SHA で cargo fmt --all --check、cargo check --all-targets --locked、cargo clippy --all-targets --locked -- -D warnings、cargo test --all-targets --locked、および Windows/Linux CI を確認すること。
 未完了: #1107 の SDK 統合、GUI 市場、外部パッケージの依存解決、署名、型登録、スクリプト/任意コードの実行隔離、CAD コマンド・テンプレート共有、配布同梱。#267 を閉じない。#408 は既存 PR と追加テストの CI を確認してから完了判断。

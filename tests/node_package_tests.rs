@@ -1,6 +1,8 @@
 use nodes::cluster;
 use nodes::model::{Graph, NodeKind};
+use nodes::node_package::marketplace::{MAX_LIBRARY_BYTES, MAX_RELEASES, Marketplace, sha256};
 use nodes::node_package::{MAX_PACKAGE_BYTES, Manifest, Package};
+use nodes::persistence::{Project, decode_project, encode_normal_copy};
 
 fn manifest() -> Manifest {
     Manifest {
@@ -112,9 +114,6 @@ fn denies_script_even_when_disabled_and_in_unused_definition() {
     assert!(Package::from_part(manifest(), &bytes).is_err());
 }
 
-use nodes::node_package::marketplace::{MAX_LIBRARY_BYTES, MAX_RELEASES, Marketplace, sha256};
-use nodes::persistence::{Project, decode_project, encode_normal_copy};
-
 fn release(version: &str, license: &str) -> Vec<u8> {
     let mut meta = manifest();
     meta.version = version.into();
@@ -141,7 +140,11 @@ fn marketplace_digest_approval_and_license_are_required() {
     assert!(market.install(&bytes, &preview.sha256, "Apache-2.0").is_err());
     let unsupported = release("1.0.0", "Proprietary");
     assert!(!Marketplace::inspect(&unsupported).unwrap().license_supported);
-    assert!(market.install(&unsupported, &sha256(&unsupported), "Proprietary").is_err());
+    assert!(
+        market
+            .install(&unsupported, &sha256(&unsupported), "Proprietary")
+            .is_err()
+    );
     assert_eq!(market.encode().unwrap(), initial);
     market.install(&bytes, &preview.sha256, "MIT").unwrap();
     let committed = market.encode().unwrap();
@@ -169,7 +172,9 @@ fn marketplace_pinned_versions_update_rollback_and_uninstall() {
     assert!(market.uninstall("studio.number", "1.2.9").is_err());
 
     let mut graph = Graph::default();
-    let definition = market.import_into(&mut graph, "studio.number", "1.2.9").unwrap();
+    let definition = market
+        .import_into(&mut graph, "studio.number", "1.2.9")
+        .unwrap();
     cluster::instantiate(&mut graph, definition, [0., 0.]).unwrap();
     let project = Project::new("旧作品", graph);
     let saved = encode_normal_copy(&project).unwrap();
@@ -177,8 +182,14 @@ fn marketplace_pinned_versions_update_rollback_and_uninstall() {
     market.select("studio.number", "1.2.10").unwrap();
     assert_eq!(market.active_version("studio.number"), Some("1.2.10"));
     let mut market = Marketplace::decode(&market.encode().unwrap()).unwrap();
-    assert_eq!(market.package_bytes("studio.number", "1.2.9").unwrap(), old);
-    assert_eq!(market.package_bytes("studio.number", "1.2.10").unwrap(), new);
+    assert_eq!(
+        market.package_bytes("studio.number", "1.2.9").unwrap(),
+        old.as_slice()
+    );
+    assert_eq!(
+        market.package_bytes("studio.number", "1.2.10").unwrap(),
+        new.as_slice()
+    );
     market.select("studio.number", "1.2.9").unwrap();
     market.uninstall("studio.number", "1.2.10").unwrap();
     market.uninstall("studio.number", "1.2.9").unwrap();
@@ -223,7 +234,10 @@ fn marketplace_release_limit_preserves_existing_entries() {
     let extra = release("2.0.0", "MIT");
     assert!(market.install(&extra, &sha256(&extra), "MIT").is_err());
     assert_eq!(market.encode().unwrap(), before);
-    assert_eq!(Marketplace::decode(&before).unwrap().search("").unwrap().len(), MAX_RELEASES);
+    assert_eq!(
+        Marketplace::decode(&before).unwrap().search("").unwrap().len(),
+        MAX_RELEASES
+    );
 }
 
 #[test]
@@ -252,4 +266,72 @@ fn legacy_palette_aliases_survive_full_project_round_trip() {
         assert_eq!(reloaded.graph.node(id).unwrap().kind, kind);
     }
     assert_eq!(reloaded.graph, project.graph);
+}
+
+#[test]
+fn marketplace_cli_persists_verified_packages_and_refuses_overwrites() {
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let scratch = Scratch(std::env::temp_dir().join(format!(
+        "nodes-market-test-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+    )));
+    fs::create_dir(&scratch.0).unwrap();
+    let library = scratch.0.join("市場.json");
+    let input = scratch.0.join("部品.nodespkg");
+    let output = scratch.0.join("復元.nodespkg");
+    let bytes = release("1.0.0", "MIT");
+    fs::write(&input, &bytes).unwrap();
+    let command = |args: &[&OsStr]| {
+        Command::new(env!("CARGO_BIN_EXE_nodes-marketplace"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let init = [OsStr::new("init"), library.as_os_str()];
+    assert!(command(&init).status.success());
+    let empty = fs::read(&library).unwrap();
+    assert!(!command(&init).status.success());
+    assert_eq!(fs::read(&library).unwrap(), empty);
+    let digest = sha256(&bytes);
+    let mut install = [
+        OsStr::new("install"),
+        library.as_os_str(),
+        input.as_os_str(),
+        OsStr::new("wrong"),
+        OsStr::new("MIT"),
+    ];
+    assert!(!command(&install).status.success());
+    assert_eq!(fs::read(&library).unwrap(), empty);
+    install[3] = OsStr::new(&digest);
+    assert!(command(&install).status.success());
+    let committed = fs::read(&library).unwrap();
+    let export = [
+        OsStr::new("export"),
+        library.as_os_str(),
+        OsStr::new("studio.number"),
+        OsStr::new("1.0.0"),
+        output.as_os_str(),
+    ];
+    assert!(command(&export).status.success());
+    assert_eq!(fs::read(&output).unwrap(), bytes);
+    assert!(!command(&export).status.success());
+    assert_eq!(fs::read(&library).unwrap(), committed);
+    let mut lock = library.as_os_str().to_os_string();
+    lock.push(".lock");
+    fs::write(&lock, b"held").unwrap();
+    assert!(!command(&install).status.success());
+    assert_eq!(fs::read(&library).unwrap(), committed);
+    assert_eq!(fs::read(&lock).unwrap(), b"held");
 }
