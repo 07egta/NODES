@@ -111,7 +111,7 @@ impl Patch {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum AnalyticMap {
     Plane { u: Point2, v: Point2 },
-    Frustum { r0: f64, dr: f64, slant: f64 },
+    Frustum { r0: f64, r1: f64, slant: f64 },
 }
 
 /// An analytic isometry (up to floating-point rounding), not a flattened mesh.
@@ -137,8 +137,9 @@ impl AnalyticDevelopment {
             AnalyticMap::Plane { u: a, v: b } => {
                 [a[0] * u + b[0] * v, a[1] * u + b[1] * v]
             }
-            AnalyticMap::Frustum { r0, dr, slant } => {
-                let r = r0 + dr * v;
+            AnalyticMap::Frustum { r0, r1, slant } => {
+                let dr = r1 - r0;
+                let r = (1. - uv[1]) * r0 + uv[1] * r1;
                 let phi = TAU * u * (dr.abs() / slant);
                 // Avoid enormous cone-apex coordinates and cancellation as
                 // dr tends to zero: R*phi = r*TAU*u.
@@ -167,7 +168,15 @@ impl AnalyticDevelopment {
         if !(1..=4096).contains(&segments) {
             return Err("境界の分割数は1〜4096です。".into());
         }
-        self.map_samples(&boundary_uv(self.patch, segments, segments), stop)
+        let mut outline = self.map_samples(&boundary_uv(self.patch, segments, segments), stop)?;
+        // A true cone's apex collapses an entire UV side to one point.
+        outline.dedup();
+        if outline.first() != outline.last()
+            && let Some(&first) = outline.first()
+        {
+            outline.push(first);
+        }
+        Ok(outline)
     }
 }
 
@@ -193,17 +202,7 @@ pub fn unroll(
             )
         }
         ExactSurface::Frustum { r0, r1, h } => {
-            let dr = r1 - r0;
-            let slant = dr.hypot(h);
-            if du * (dr.abs() / slant) >= 1. {
-                return Err("円錐台の展開シームを数値的に分離できません。U範囲を分割してください。".into());
-            }
-            let r0 = dr.mul_add(patch.min[1], r0);
-            let mean = dr.mul_add(dv / 2., r0);
-            (
-                AnalyticMap::Frustum { r0, dr, slant },
-                TAU * du * mean * slant * dv,
-            )
+            return unroll_frustum(r0, r1, h, patch, stop);
         }
         _ => {
             return Err(
@@ -216,6 +215,44 @@ pub fn unroll(
         return Err("展開パッチの面積が無効です。".into());
     }
     Ok(AnalyticDevelopment { patch, map, area })
+}
+
+/// Analytic cylinder, truncated cone or true cone. A zero radius is
+/// permitted at exactly one end, unlike the current Surface constructor.
+/// The axis is Z and U is azimuth / 2π, matching Surface::frustum.
+pub fn unroll_frustum(
+    r0: f64,
+    r1: f64,
+    height: f64,
+    patch: Patch,
+    stop: &dyn Fn() -> bool,
+) -> R<AnalyticDevelopment> {
+    cancel(stop)?;
+    if ![r0, r1].iter().all(|r| *r == 0. || (0.001..=1e6).contains(r))
+        || r0.max(r1) == 0.
+        || !(0.001..=1e6).contains(&height)
+    {
+        return Err("円錐・円筒の半径または高さが範囲外です。".into());
+    }
+    let [du, dv] = patch.span();
+    let dr = r1 - r0;
+    let slant = dr.hypot(height);
+    if du * (dr.abs() / slant) >= 1. {
+        return Err(
+            "円錐台の展開シームを数値的に分離できません。U範囲を分割してください。".into(),
+        );
+    }
+    let middle = patch.min[1] + dv / 2.;
+    let radius = (1. - middle) * r0 + middle * r1;
+    let area = TAU * du * radius * slant * dv;
+    if !area.is_finite() || area <= 0. {
+        return Err("展開パッチの面積が無効です。".into());
+    }
+    Ok(AnalyticDevelopment {
+        patch,
+        map: AnalyticMap::Frustum { r0, r1, slant },
+        area,
+    })
 }
 
 fn transfer(
@@ -809,6 +846,22 @@ mod tests {
             close(length(y), slant, 1e-8);
             close(x[0] * y[0] + x[1] * y[1], 0., 1e-7);
         }
+    }
+
+    #[test]
+    fn true_cone_has_one_apex_and_correct_sector_area() {
+        for (r0, r1, apex_v) in [(0., 3., 0.), (3., 0., 1.)] {
+            let d = unroll_frustum(r0, r1, 4., Patch::full(), &|| false).unwrap();
+            close(d.area(), 15. * PI, 1e-14);
+            let apex = d.point([0., apex_v]).unwrap();
+            assert_eq!(apex, d.point([0.6, apex_v]).unwrap());
+            let base = d.point([0.3, 1. - apex_v]).unwrap();
+            close(length(sub(base, apex)), 5., 1e-13);
+            let outline = d.boundary(32, &|| false).unwrap();
+            assert_eq!(outline.first(), outline.last());
+            assert!(outline.windows(2).all(|w| w[0] != w[1]));
+        }
+        assert!(unroll_frustum(0., 0., 4., Patch::full(), &|| false).is_err());
     }
 
     #[test]
