@@ -179,11 +179,8 @@ fn bounds_wire(surface: &mt::Surface, span: [(f64, f64); 2], ccw: bool, size: f6
         // Endpoint checks must resolve the individual edge, not just the largest
         // dimension of the body. Otherwise an entire short edge can be omitted.
         let edge_scale = a.point().distance(b.point()).max(a.point().distance(mid)).max(b.point().distance(mid));
-        let roundoff = [a.point(), b.point(), mid]
-            .iter()
-            .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
-            .fold(0.0_f64, f64::max)
-            * (32.0 * f64::EPSILON);
+        let roundoff =
+            [a.point(), b.point(), mid].iter().map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs())).fold(0.0_f64, f64::max) * (32.0 * f64::EPSILON);
         let edge_tol = (tol * 10.0).min(edge_scale * 1e-5 + roundoff);
         let close = |p: mt::Point3, q: mt::Point3| p.distance(q) <= edge_tol;
         let (t0, t1) = curve.range_tuple();
@@ -243,16 +240,12 @@ fn collapsed_iso_side(surface: &mt::Surface, along_u: bool, w: f64, from: f64, t
     let curve = iso_curve(surface, along_u, w, from, to)?;
     Ok(match curve {
         mt::Curve::Line(l) => l.0 == l.1,
-        mt::Curve::BSplineCurve(c) => c.control_points().first().is_some_and(|p| {
-            p.x.is_finite() && p.y.is_finite() && p.z.is_finite() && c.control_points().iter().all(|q| q == p)
-        }),
+        mt::Curve::BSplineCurve(c) => c
+            .control_points()
+            .first()
+            .is_some_and(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite() && c.control_points().iter().all(|q| q == p)),
         mt::Curve::NurbsCurve(c) => c.control_points().first().is_some_and(|p| {
-            p.x.is_finite()
-                && p.y.is_finite()
-                && p.z.is_finite()
-                && p.w.is_finite()
-                && p.w != 0.0
-                && c.control_points().iter().all(|q| q == p)
+            p.x.is_finite() && p.y.is_finite() && p.z.is_finite() && p.w.is_finite() && p.w != 0.0 && c.control_points().iter().all(|q| q == p)
         }),
         mt::Curve::IntersectionCurve(_) => false,
     })
@@ -464,11 +457,7 @@ mod tests {
     fn restored_planar_micro_edges_are_not_collapsed_at_body_scale() {
         for offset in [0.0, 1e8] {
             let p = mt::Point3::new(offset, offset, 0.0);
-            let s = mt::Surface::Plane(mt::Plane::new(
-                p,
-                mt::Point3::new(offset + 1.0, offset, 0.0),
-                mt::Point3::new(offset, offset + 1.0, 0.0),
-            ));
+            let s = mt::Surface::Plane(mt::Plane::new(p, mt::Point3::new(offset + 1.0, offset, 0.0), mt::Point3::new(offset, offset + 1.0, 0.0)));
             for ccw in [true, false] {
                 let wire = bounds_wire(&s, [(0.0, 1e-3), (0.0, 1e4)], ccw, 1e4).unwrap();
                 assert_eq!(wire.len(), 4);
@@ -484,10 +473,7 @@ mod tests {
         // This cubic is at the same point at u=0, 1/2 and 1, but is not constant.
         let ku = mt::KnotVec::bezier_knot(3);
         let kv = mt::KnotVec::bezier_knot(1);
-        let controls = [0.0, 1.0, -1.0, 0.0]
-            .iter()
-            .map(|x| vec![mt::Point3::new(*x, 0.0, 0.0), mt::Point3::new(*x, 1.0, 0.0)])
-            .collect();
+        let controls = [0.0, 1.0, -1.0, 0.0].iter().map(|x| vec![mt::Point3::new(*x, 0.0, 0.0), mt::Point3::new(*x, 1.0, 0.0)]).collect();
         let s = mt::Surface::BSplineSurface(mt::BSplineSurface::new((ku, kv), controls));
         assert!(!collapsed_iso_side(&s, true, 0.0, 0.0, 1.0).unwrap());
         assert!(bounds_wire(&s, [(0.0, 1.0), (0.0, 1.0)], true, 1.0).is_err());
