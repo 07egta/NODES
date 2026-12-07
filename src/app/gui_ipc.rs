@@ -788,6 +788,128 @@ mod tests {
     }
 
     #[test]
+    fn gui_frame_records_remote_edit_and_revokes_session_on_open() {
+        use super::super::NodesApp;
+        use eframe::egui;
+        use nodes::persistence::{self, Project};
+        use std::path::PathBuf;
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let scratch = Scratch(
+            std::env::temp_dir().join(format!("nodes-ipc-gui-test-{}", random_hex().unwrap())),
+        );
+        std::fs::create_dir(&scratch.0).unwrap();
+        let first = scratch.0.join("first.morph");
+        let second = scratch.0.join("second.morph");
+        persistence::save(&first, &Project::new("first", Graph::default())).unwrap();
+        persistence::save(&second, &Project::new("second", Graph::default())).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(first), Some(scratch.0.join("unused.png")));
+        assert!(app.gui_ipc.is_none());
+        let mut viewport = eframe::Frame::_new_kittest();
+        let mut frame = |app: &mut NodesApp, events, dropped_files| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1800., 900.),
+                    )),
+                    events,
+                    dropped_files,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(app, ctx, &mut viewport),
+            );
+        };
+        frame(&mut app, vec![], vec![]);
+        // Headless fixture enters the same state as explicit menu opt-in.
+        app.gui_ipc = Some(Session::start(ctx.clone()).unwrap());
+        let until = Instant::now() + DEADLINE;
+        let descriptor: Value = loop {
+            frame(&mut app, vec![], vec![]);
+            if let Some(value) = app.gui_ipc.as_ref().unwrap().connection_json() {
+                break serde_json::from_str(&value).unwrap();
+            }
+            assert!(Instant::now() < until, "GUI IPC startup timed out");
+            thread::sleep(POLL);
+        };
+        let endpoint = descriptor["endpoint"].as_str().unwrap().to_owned();
+        let payload = serde_json::to_vec(&json!({
+            "protocol": 1,
+            "token": descriptor["token"],
+            "command": {
+                "op":"edit",
+                "expected_revision": 0,
+                "request": {"api_version": 1, "edits": [{
+                    "op": "add", "alias": "a", "kind": NodeKind::Number, "position": [0,0]
+                }]}
+            }
+        }))
+        .unwrap();
+        let (send, receive) = mpsc::sync_channel(1);
+        let client = thread::spawn(move || {
+            let mut stream = connect(&endpoint);
+            stream.write_all(&(payload.len() as u32).to_be_bytes()).unwrap();
+            stream.write_all(&payload).unwrap();
+            let mut header = [0; 4];
+            stream.read_exact(&mut header).unwrap();
+            let size = u32::from_be_bytes(header) as usize;
+            assert!((1..=MAX_FRAME).contains(&size));
+            let mut response = vec![0; size];
+            stream.read_exact(&mut response).unwrap();
+            stream.write_all(&[0]).unwrap();
+            send.send(serde_json::from_slice::<Value>(&response).unwrap()).unwrap();
+        });
+        let until = Instant::now() + DEADLINE + Duration::from_secs(1);
+        let result = loop {
+            frame(&mut app, vec![], vec![]);
+            match receive.try_recv() {
+                Ok(response) => break response,
+                Err(TryRecvError::Disconnected) => panic!("GUI IPC client failed"),
+                Err(TryRecvError::Empty) => {}
+            }
+            assert!(Instant::now() < until, "GUI IPC edit timed out");
+            thread::sleep(POLL);
+        };
+        client.join().unwrap();
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(app.project.graph.nodes.len(), 1);
+        assert!(app.dirty);
+        assert!(app.history.can_undo());
+
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers: egui::Modifiers::COMMAND,
+            pressed: true,
+            repeat: false,
+        };
+        frame(&mut app, vec![key(egui::Key::Z)], vec![]);
+        assert!(app.project.graph.nodes.is_empty(), "remote edit must be undoable");
+        frame(&mut app, vec![], vec![]);
+        // Save the undo result so the next actual file-drop can open directly.
+        frame(&mut app, vec![key(egui::Key::S)], vec![]);
+        assert!(!app.dirty);
+        frame(
+            &mut app,
+            vec![],
+            vec![egui::DroppedFile {
+                path: Some(second),
+                ..Default::default()
+            }],
+        );
+        assert_eq!(app.project.name, "second");
+        assert!(app.gui_ipc.is_none(), "old document session must be revoked");
+    }
+
+    #[test]
     fn expired_ticket_is_rejected_even_without_worker_poll() {
         let mut graph = Graph::default();
         let mut revision = 0;

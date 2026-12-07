@@ -16,6 +16,16 @@
 3. 接続後、まず inspect で revision と現行グラフを取得する。編集は expected_revision と graph_api v1 の request を送る。別の人の変更で revision が変わったら再取得し、編集内容を見直す。自動で上書き・再試行しない。
 4. GUI の「切断・トークン失効」または新規/開く/復旧/終了で旧接続を失効させる。別ウィンドウには別 endpoint と token を発行する。
 
+### 同梱のローカルクライアント
+
+新規の Rust バイナリ nodes-gui-ipc は MCP transport と独立。cargo build --bin nodes-gui-ipc --locked でビルドし、外部AIのローカルツールから子プロセスとして起動できる。引数ではなく stdin に次の JSON を書き、EOF を送る。stdout は応答 JSON のみ、7秒で子プロセスの接続/応答待ちを終了。失敗時の自動再試行はしない。
+
+~~~json
+{"connection":{"protocol":1,"endpoint":"<GUIが発行したendpoint>","token":"<GUIが発行したtoken>"},"command":{"op":"inspect"}}
+~~~
+
+Windows/Unix の専用ローカル endpoint 形式以外を拒否。任意ファイルや外部ホストに接続しない。Windows クライアントは identification レベルの security QoS でサーバーによるクライアントの偽装を制限する。秘密を永続ファイル、履歴、チャット、引数に残さず、信頼するローカルプロセスだけに stdin で渡す。
+
 既定 OFF。Windows は実プロセスユーザー SID の DACL（NETWORK SID 拒否、PIPE_REJECT_REMOTE_CLIENTS、FIRST_PIPE_INSTANCE）付き名前付きパイプ、Unix は root 所有 sticky /tmp 以下に作る mode 0700 の専用ディレクトリ内 Unix domain socket。TCP、外部ネットワーク、既定の全体待受は使用しない。OS 管理者/root や同一ユーザーの悪意あるプロセスからの完全な隔離は保証しない。
 
 ## ローカル IPC プロトコル v1（MCP ではない）
@@ -50,7 +60,7 @@ Win32 仕様: https://learn.microsoft.com/windows/win32/api/namedpipeapi/nf-name
 
 ## 検証
 
-実装したテスト: 認証・フレーム上限・切断/期限切れチケット・同 revision 競合・人間操作/gesture・評価中の状態・実 IPC での参照/編集、別 window の token/graph 分離、古い token の拒否。
+実装したテスト: 認証・フレーム上限・切断/期限切れチケット・同 revision 競合・人間操作/gesture・評価中の状態・実 IPC での参照/編集、別 window の token/graph 分離、古い token の拒否。headless egui フレームで実 IPC 編集→Undo→保存→別作品を開く→接続失効を検証するテスト、クライアントの endpoint/トークン拒否テストも追加。
 
 実機確認手順:
 - Windows で別 OS ユーザーから名前付きパイプを開けないこと、リモート接続拒否、同一ユーザーでも不正 token が拒否されること。

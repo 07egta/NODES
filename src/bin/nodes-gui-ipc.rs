@@ -141,7 +141,7 @@ fn run() -> Result<Value, &'static str> {
         .map_err(|_| "stdin_failed")?;
     let input = parse_input(&input)?;
     let (send, receive) = mpsc::sync_channel(1);
-    thread::Builder::new()
+    let _worker = thread::Builder::new()
         .name("nodes-gui-ipc-client".into())
         .spawn(move || {
             let _ = send.try_send(exchange(input));
