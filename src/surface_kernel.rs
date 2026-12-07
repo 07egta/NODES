@@ -116,6 +116,8 @@ pub struct NurbsSurface {
     kv: Vec<f64>,
     points: Vec<Point3>,
     weights: Vec<f64>,
+    // Immutable after construction; the rational second jet uses this scale.
+    max_weight: f64,
     closed_u: bool,
 }
 fn check_knots(n: usize, p: usize, k: &[f64]) -> R<()> {
@@ -298,6 +300,41 @@ fn require_second_order_continuity(k: &[f64], n: usize, p: usize, t: f64) -> R<(
     Ok(())
 }
 
+// Prepared axis data is owned: no borrowed knot buffers or global cache.
+// Preserve the complete basis arrays and support at repeated knots, including
+// zero-valued terms with nonzero derivatives.
+struct PreparedAxis<const ORDERS: usize> {
+    coefficients: [BasisBuffer; ORDERS],
+    support: std::ops::Range<usize>,
+    scale: f64,
+}
+
+impl PreparedAxis<2> {
+    fn first(chart: AxisChart<'_>, n: usize, p: usize) -> Self {
+        let (b, d) = basis(chart.knots, n, p, chart.t);
+        Self {
+            coefficients: [b, d],
+            support: support_window(chart.knots, n, p, chart.t),
+            scale: chart.scale,
+        }
+    }
+}
+
+impl PreparedAxis<3> {
+    fn second(chart: AxisChart<'_>, n: usize, p: usize) -> Self {
+        Self {
+            coefficients: basis_second(chart.knots, n, p, chart.t),
+            support: support_window(chart.knots, n, p, chart.t),
+            scale: chart.scale,
+        }
+    }
+}
+
+// At most 4096 cached U axes (~4 MiB for second jets), independent of the
+// number of V rows. The caller receives samples one at a time.
+const MAX_GRID_COLUMNS: usize = 4096;
+const MAX_GRID_SAMPLES: usize = 1_048_576;
+
 impl NurbsSurface {
     /// Control grid, knots and degrees with U and V swapped. A surface closed in U
     /// is refused because the result would need closure in V.
@@ -345,6 +382,7 @@ impl NurbsSurface {
         {
             return fail("NURBS の制御格子または正の重みが無効です。");
         }
+        let max_weight = weights.iter().copied().fold(0., f64::max);
         Ok(Self {
             nu,
             nv,
@@ -354,6 +392,7 @@ impl NurbsSurface {
             kv,
             points,
             weights,
+            max_weight,
             closed_u: false,
         })
     }
@@ -712,14 +751,25 @@ impl NurbsSurface {
         let v = normalized_axis_chart(&self.kv, self.nv, self.pv, v);
         require_second_order_continuity(u.knots, self.nu, self.pu, u.t)?;
         require_second_order_continuity(v.knots, self.nv, self.pv, v.t)?;
-        let [bu, du, duu] = basis_second(u.knots, self.nu, self.pu, u.t);
-        let [bv, dv, dvv] = basis_second(v.knots, self.nv, self.pv, v.t);
-        let us = support_window(u.knots, self.nu, self.pu, u.t);
-        let vs = support_window(v.knots, self.nv, self.pv, v.t);
-        let origin = self.evaluation_origin(&bu, &bv, us.clone(), vs.clone());
+        let u = PreparedAxis::second(u, self.nu, self.pu);
+        let v = PreparedAxis::second(v, self.nv, self.pv);
+        self.jet_from_axes(&u, &v, stop)
+    }
+
+    fn jet_from_axes(
+        &self,
+        u: &PreparedAxis<3>,
+        v: &PreparedAxis<3>,
+        stop: &dyn Fn() -> bool,
+    ) -> R<SurfaceJet2> {
+        let [bu, du, duu] = &u.coefficients;
+        let [bv, dv, dvv] = &v.coefficients;
+        let us = u.support.clone();
+        let vs = v.support.clone();
+        let origin = self.evaluation_origin(bu, bv, us.clone(), vs.clone());
         let su = u.scale;
         let sv = v.scale;
-        let max_weight = self.weights.iter().copied().fold(0., f64::max);
+        let max_weight = self.max_weight;
         let mut h = [[0.; 4]; 6];
         for i in 0..self.nu {
             check_cancel(stop)?;
@@ -806,11 +856,17 @@ impl NurbsSurface {
     }
 
     fn evaluate_in_charts(&self, u: AxisChart<'_>, v: AxisChart<'_>) -> R<Sample> {
-        let (bu, du) = basis(u.knots, self.nu, self.pu, u.t);
-        let (bv, dv) = basis(v.knots, self.nv, self.pv, v.t);
-        let us = support_window(u.knots, self.nu, self.pu, u.t);
-        let vs = support_window(v.knots, self.nv, self.pv, v.t);
-        let origin = self.evaluation_origin(&bu, &bv, us.clone(), vs.clone());
+        let u = PreparedAxis::first(u, self.nu, self.pu);
+        let v = PreparedAxis::first(v, self.nv, self.pv);
+        self.sample_from_axes(&u, &v)
+    }
+
+    fn sample_from_axes(&self, u: &PreparedAxis<2>, v: &PreparedAxis<2>) -> R<Sample> {
+        let [bu, du] = &u.coefficients;
+        let [bv, dv] = &v.coefficients;
+        let us = u.support.clone();
+        let vs = v.support.clone();
+        let origin = self.evaluation_origin(bu, bv, us.clone(), vs.clone());
         let (mut h, mut hu, mut hv) = ([0.; 4], [0.; 4], [0.; 4]);
         for i in us {
             for j in vs.clone() {
@@ -840,6 +896,101 @@ impl NurbsSurface {
             dv: mul(dv, v.scale),
         }
         .checked()
+    }
+
+    /// Stream normalized grid samples in V-major order (U changes fastest).
+    /// One first-order basis per axis entry, rather than two per sample.
+    /// The scalar evaluation, local origin and derivative arithmetic are shared.
+    /// Empty grids emit nothing; at most 4096 columns and 1,048,576 samples.
+    /// A cancellation, invalid parameter or callback error may leave a prefix
+    /// already emitted; callers requiring atomic output must stage their result.
+    pub fn visit_grid(
+        &self,
+        us: &[f64],
+        vs: &[f64],
+        stop: &dyn Fn() -> bool,
+        emit: impl FnMut(Sample) -> R<()>,
+    ) -> R<()> {
+        self.visit_prepared_grid(
+            us,
+            vs,
+            stop,
+            |knots, n, p, t| {
+                Ok(PreparedAxis::first(
+                    normalized_axis_chart(knots, n, p, uv(t)?),
+                    n,
+                    p,
+                ))
+            },
+            |u, v| self.sample_from_axes(u, v),
+            emit,
+        )
+    }
+
+    /// Stream second-order jets with the same normalized parameter and
+    /// non-C2 knot policy as derivatives2. Order, bounds and partial-output
+    /// semantics are identical to visit_grid.
+    pub fn visit_grid_jets(
+        &self,
+        us: &[f64],
+        vs: &[f64],
+        stop: &dyn Fn() -> bool,
+        emit: impl FnMut(SurfaceJet2) -> R<()>,
+    ) -> R<()> {
+        self.visit_prepared_grid(
+            us,
+            vs,
+            stop,
+            |knots, n, p, t| {
+                let chart = normalized_axis_chart(knots, n, p, uv(t)?);
+                require_second_order_continuity(chart.knots, n, p, chart.t)?;
+                Ok(PreparedAxis::second(chart, n, p))
+            },
+            |u, v| self.jet_from_axes(u, v, stop),
+            emit,
+        )
+    }
+
+    fn visit_prepared_grid<const ORDERS: usize, T>(
+        &self,
+        us: &[f64],
+        vs: &[f64],
+        stop: &dyn Fn() -> bool,
+        prepare: impl Fn(&[f64], usize, usize, f64) -> R<PreparedAxis<ORDERS>>,
+        evaluate: impl Fn(&PreparedAxis<ORDERS>, &PreparedAxis<ORDERS>) -> R<T>,
+        mut emit: impl FnMut(T) -> R<()>,
+    ) -> R<()> {
+        check_cancel(stop)?;
+        if us.is_empty() || vs.is_empty() {
+            return Ok(());
+        }
+        if us.len() > MAX_GRID_COLUMNS
+            || us
+                .len()
+                .checked_mul(vs.len())
+                .is_none_or(|count| count > MAX_GRID_SAMPLES)
+        {
+            return fail("曲面の評価格子が上限を超えています。");
+        }
+        let mut columns = Vec::new();
+        columns
+            .try_reserve_exact(us.len())
+            .map_err(|_| "曲面の評価格子を確保できません。".to_owned())?;
+        for &u in us {
+            check_cancel(stop)?;
+            columns.push(prepare(&self.ku, self.nu, self.pu, u)?);
+        }
+        for &v in vs {
+            check_cancel(stop)?;
+            let row = prepare(&self.kv, self.nv, self.pv, v)?;
+            for block in columns.chunks(64) {
+                check_cancel(stop)?;
+                for column in block {
+                    emit(evaluate(column, &row)?)?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1598,10 +1749,18 @@ impl Surface {
         }
         let (uc, vc) = (us.len(), vs.len());
         let mut m = Mesh::default();
-        for &v in &vs {
-            check_cancel(stop)?;
-            for &u in &us {
-                m.vertices.push(self.evaluate(u, v)?.point);
+        if let Geometry::Nurbs(n) = &self.0 {
+            m.vertices.reserve(uc * vc);
+            n.visit_grid(&us, &vs, stop, |sample| {
+                m.vertices.push(sample.point);
+                Ok(())
+            })?;
+        } else {
+            for &v in &vs {
+                check_cancel(stop)?;
+                for &u in &us {
+                    m.vertices.push(self.evaluate(u, v)?.point);
+                }
             }
         }
         let idx = |i: usize, j: usize| ((j % vc) * uc + i % uc) as u32;
