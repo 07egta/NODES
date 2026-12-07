@@ -2,7 +2,8 @@
 //!
 //! Object identities belong to the caller (scene or graph adapter). A tree path/item
 //! identifies a value in one evaluation only; it is never a persistent object ID.
-use crate::model::{Tree, Value};
+use crate::engine::Evaluation;
+use crate::model::{NodeId, Tree, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_OBJECTS: usize = 16_384;
@@ -236,12 +237,12 @@ impl Predicate<'_> {
 /// Geometry is not stored here, so recalculation or direct editing under the
 /// same ID does not alter metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MetadataStore<K> {
+pub struct MetadataStore<K: Ord> {
     objects: BTreeMap<K, ObjectMetadata>,
     bytes: usize,
 }
 
-impl<K: Ord + Clone> Default for MetadataStore<K> {
+impl<K: Ord> Default for MetadataStore<K> {
     fn default() -> Self {
         Self {
             objects: BTreeMap::new(),
@@ -342,7 +343,10 @@ impl<K: Ord + Clone> MetadataStore<K> {
         let sources: BTreeSet<&K> = sources.iter().collect();
         let mut combined = ObjectMetadata::default();
         for id in sources {
-            let source = self.objects.get(id).ok_or("属性の継承元が見つかりません。")?;
+            let source = self
+                .objects
+                .get(id)
+                .ok_or("属性の継承元が見つかりません。")?;
             combined.merge_from(source)?;
         }
         self.register(destination, combined)
@@ -379,6 +383,28 @@ impl<K: Ord + Clone> MetadataStore<K> {
             .get(id)
             .ok_or("オブジェクト属性が見つかりません。")?;
         ObjectSnapshot::from_tree(tree, path, item, metadata.clone())
+    }
+
+    /// Use the current native evaluator result, rejecting cancelled, missing or
+    /// failed outputs. The caller still owns the ID-to-output correspondence.
+    pub fn snapshot_evaluation(
+        &self,
+        id: &K,
+        evaluation: &Evaluation,
+        node: NodeId,
+        path: &[u32],
+        item: usize,
+    ) -> Result<ObjectSnapshot, String> {
+        if evaluation.cancelled {
+            return Err("停止された計算結果は使用できません。".into());
+        }
+        let tree = evaluation
+            .outputs
+            .get(&node)
+            .ok_or("指定されたノード出力が見つかりません。")?
+            .as_ref()
+            .map_err(|error| format!("ノード出力の取得に失敗しました: {error}"))?;
+        self.snapshot(id, tree, path, item)
     }
 }
 
@@ -541,6 +567,11 @@ mod tests {
         assert_eq!(store.edit_many(&[1, 1], &edit).unwrap(), 1);
         assert_eq!(store.get(&1).unwrap().get(&MetadataKey::material_name()), Some("steel"));
         assert_eq!(store.get(&2), old.get(&2));
+        let tag = [MetadataEdit::AddTag("assembly".into())];
+        assert_eq!(store.edit_many(&[2, 1, 2], &tag).unwrap(), 2);
+        assert_eq!(store.search(&[Predicate::Tag("assembly")]).unwrap(), vec![1, 2]);
+        store.edit_many(&[1], &[MetadataEdit::RemoveTag("assembly".into())]).unwrap();
+        assert_eq!(store.search(&[Predicate::Tag("assembly")]).unwrap(), vec![2]);
     }
 
     #[test]
@@ -621,14 +652,29 @@ mod tests {
         }
         store.register(count, ObjectMetadata::default()).unwrap();
         let bytes = store.payload_bytes();
-        let extra = [
-            MetadataEdit::Set(key("extra", "long"), "y".repeat(2_000)),
-        ];
+        let extra = [MetadataEdit::Set(key("extra", "long"), "y".repeat(2_000))];
         let ids: Vec<_> = (0..count).collect();
         assert!(store.edit_many(&ids, &extra).is_err());
         assert_eq!(store.payload_bytes(), bytes);
         assert!(store.get(&count).unwrap().fields().is_empty());
         assert!(ids.iter().all(|id| store.get(id) == Some(&metadata)));
+    }
+
+    #[test]
+    fn identical_geometry_is_not_an_identity_and_missing_outputs_do_not_prune() {
+        let tree = Tree::single(Value::Point([1., 2., 3.]));
+        let empty = Tree::default();
+        let mut store = MetadataStore::default();
+        store.register(1, part("A")).unwrap();
+        store.register(2, part("B")).unwrap();
+        let a = store.snapshot(&1, &tree, &[0], 0).unwrap();
+        let b = store.snapshot(&2, &tree, &[0], 0).unwrap();
+        assert_eq!(a.value(), b.value());
+        assert_ne!(a.metadata(), b.metadata());
+        assert!(store.snapshot(&1, &empty, &[0], 0).is_err());
+        assert_eq!(store.snapshot(&1, &tree, &[0], 0).unwrap(), a);
+        assert!(store.register(1, part("wrong")).is_err());
+        assert_eq!(store.get(&1), Some(a.metadata()));
     }
 
     #[test]
@@ -669,12 +715,20 @@ mod tests {
         let evaluation = evaluator.evaluate(&graph, &|| false);
         let output = evaluation.outputs[&node].as_ref().unwrap();
         let (path, _) = output.branches.first_key_value().unwrap();
-        let mut snapshot = store.snapshot(&generated, output, path, 0).unwrap();
+        let mut snapshot = store
+            .snapshot_evaluation(&generated, &evaluation, node, path, 0)
+            .unwrap();
+        assert_eq!(snapshot.value(), &Value::Point([0., 0., 0.]));
         graph.bake_node(node, output).unwrap();
         let baked = evaluator.evaluate(&graph, &|| false);
         let baked_output = baked.outputs[&node].as_ref().unwrap();
         assert_eq!(output, baked_output);
-        assert_eq!(store.snapshot(&generated, baked_output, path, 0).unwrap(), snapshot);
+        assert_eq!(
+            store
+                .snapshot_evaluation(&generated, &baked, node, path, 0)
+                .unwrap(),
+            snapshot
+        );
 
         snapshot.replace_value(Value::Point([5., 6., 7.])).unwrap();
         snapshot
@@ -690,8 +744,14 @@ mod tests {
         graph.unbake_node(node).unwrap();
         graph.node_mut(node).unwrap().params.insert("x".into(), 12.);
         let regenerated = evaluator.evaluate(&graph, &|| false);
-        let regenerated_output = regenerated.outputs[&node].as_ref().unwrap();
-        let new = store.snapshot(&generated, regenerated_output, path, 0).unwrap();
+        let new = store
+            .snapshot_evaluation(&generated, &regenerated, node, path, 0)
+            .unwrap();
+        assert_eq!(new.value(), &Value::Point([12., 0., 0.]));
+        let stopped = evaluator.evaluate(&graph, &|| true);
+        assert!(stopped.cancelled);
+        assert!(store.snapshot_evaluation(&generated, &stopped, node, path, 0).is_err());
+        assert!(store.snapshot_evaluation(&generated, &regenerated, node + 1, path, 0).is_err());
         assert_eq!(new.metadata().get(&MetadataKey::part_number()), Some("P-42"));
         assert_eq!(store.get(&direct).unwrap().get(&MetadataKey::material_name()), Some("PLA"));
     }
