@@ -1151,6 +1151,9 @@ impl NodesApp {
             }
         };
         if let Some(node) = self.project.graph.node_mut(id) {
+            // Dropping a project later in this frame must see the import as
+            // unsaved, before the end-of-frame tracker records its undo entry.
+            self.dirty |= valid_target.is_none() || node.script != text;
             node.script = text;
         }
         self.notify(
@@ -4520,8 +4523,10 @@ impl eframe::App for NodesApp {
                 self.open_dialog(ctx);
             }
         }
-        // Dropped files run before the change check below, so a node they add is
-        // checkpointed and computed in this frame.
+        // Handle geometry drops on the visible document before a project
+        // replacement can change it. The OS order of a mixed drop should not
+        // decide which project receives the geometry or discard the new node.
+        let mut project_drops = Vec::new();
         for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let Some(path) = dropped.path {
                 if let Some(kind) = FileTask::dropped_import_kind(&path) {
@@ -4531,9 +4536,15 @@ impl eframe::App for NodesApp {
                         .and_then(|p| self.canvas.world_at(&self.project, p));
                     self.set_import_file(&path, kind, None, at);
                 } else {
-                    self.request(PendingAction::Open(path), ctx);
+                    project_drops.push(path);
                 }
             }
+        }
+        for path in project_drops {
+            if self.confirm_action.is_some() {
+                break;
+            }
+            self.request(PendingAction::Open(path), ctx);
         }
         self.file_dialog(ctx);
         let allowed = self.coordinate_popup_allowed()
@@ -5222,6 +5233,91 @@ mod save_shortcut_ui_tests {
         assert_eq!(std::fs::read(&path).unwrap(), unchanged);
         assert_eq!(std::fs::read(backup).unwrap(), after);
     }
+    #[test]
+    fn mixed_file_drop_keeps_import_in_current_document_until_open_is_confirmed() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let scratch = Scratch(
+            std::env::temp_dir().join(format!("nodes-mixed-drop-{}-{stamp}", std::process::id())),
+        );
+        std::fs::create_dir(&scratch.0).unwrap();
+        let current = scratch.0.join("編集中.morph");
+        let other = scratch.0.join("別の作品.morph");
+        let mesh = scratch.0.join("三角形.stl");
+        persistence::save(&current, &Project::new("Visible", Graph::default())).unwrap();
+        persistence::save(&other, &Project::new("Other", Graph::default())).unwrap();
+        std::fs::write(
+            &mesh,
+            b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n",
+        )
+        .unwrap();
+        let current_bytes = std::fs::read(&current).unwrap();
+        let other_bytes = std::fs::read(&other).unwrap();
+        let mesh_bytes = std::fs::read(&mesh).unwrap();
+        for reverse in [false, true] {
+            let ctx = egui::Context::default();
+            let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+            let mut app = NodesApp::new(
+                &cc,
+                Some(current.clone()),
+                Some(scratch.0.join("unused.png")),
+            );
+            let mut app_frame = eframe::Frame::_new_kittest();
+            let mut frame = |app: &mut NodesApp, paths: Vec<PathBuf>| {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1800., 900.),
+                        )),
+                        dropped_files: paths
+                            .into_iter()
+                            .map(|path| egui::DroppedFile {
+                                path: Some(path),
+                                ..Default::default()
+                            })
+                            .collect(),
+                        ..Default::default()
+                    },
+                    |ctx| eframe::App::update(app, ctx, &mut app_frame),
+                );
+            };
+            frame(&mut app, vec![]);
+            assert!(!app.dirty);
+            frame(
+                &mut app,
+                if reverse {
+                    vec![other.clone(), mesh.clone()]
+                } else {
+                    vec![mesh.clone(), other.clone()]
+                },
+            );
+            assert_eq!(app.file_path.as_ref(), Some(&current));
+            assert_eq!(app.project.name, "Visible");
+            assert_eq!(app.project.graph.nodes.len(), 1);
+            assert_eq!(app.project.graph.nodes[0].kind, NodeKind::ImportMesh);
+            assert_eq!(app.project.graph.nodes[0].script, mesh.to_str().unwrap());
+            assert!(app.dirty && app.history.can_undo());
+            assert!(matches!(
+                app.confirm_action.as_ref(),
+                Some(PendingAction::Open(path)) if path == &other
+            ));
+            assert_eq!(std::fs::read(&current).unwrap(), current_bytes);
+            assert_eq!(std::fs::read(&other).unwrap(), other_bytes);
+            assert_eq!(std::fs::read(&mesh).unwrap(), mesh_bytes);
+        }
+    }
+
     #[test]
     fn save_shortcut_writes_text_entered_in_the_same_frame() {
         struct Scratch(PathBuf);
