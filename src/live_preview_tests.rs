@@ -93,3 +93,15 @@ fn export_and_interaction_wait_for_the_latest_revision() {
     assert!(interactions_are_current(false));
     assert!(stale_state(true, 5, 5, false));
 }
+
+#[test]
+fn repeated_deletion_boundaries_reject_pre_delete_evaluation_results() {
+    for revision in 2..34 {
+        let old = revision - 1;
+        // Successful deletion clears evaluation and in_flight before queuing.
+        assert!(queue_publishes_latest(false, None));
+        assert!(!adoptable_result(revision, old, old, false, false));
+        assert!(stale_state(false, old, revision, true));
+        assert!(adoptable_result(revision, old, revision, false, true));
+    }
+}
