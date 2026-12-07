@@ -45,6 +45,7 @@ mod mathematical_surfaces;
 pub mod matter;
 pub mod mechanism_nodes;
 pub mod mesh_fabrication;
+pub mod surface_development_metrics;
 mod mesh_fields;
 pub mod mesh_geometry_checks;
 pub mod mesh_gpu;
@@ -88,7 +89,6 @@ pub mod curve_geometry;
 pub mod curve_nodes;
 pub mod math_nodes;
 pub mod surface_curvature;
-pub mod surface_development;
 pub mod surface_kernel;
 pub mod surface_nodes;
 
