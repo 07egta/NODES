@@ -3,7 +3,7 @@
 //! no cached measured value is retained when a source disappears or changes type.
 use solidcraft_geom::drawing_view::ViewFrame;
 use solidcraft_geom::paper::{MAX_COORDINATE_MM, MAX_LINE_MM};
-use solidcraft_geom::{EPS, Vec2};
+use solidcraft_geom::{EPS, Seg2, Vec2};
 use solidcraft_sketch::{DimFrame, DimLayout, dim_layout};
 
 const MAX_MODEL_MM: f64 = 1e12;
@@ -28,6 +28,49 @@ pub enum Feature {
         /// Optional CCW arc start and positive sweep in radians.
         arc: Option<(f64, f64)>,
     },
+}
+
+impl Feature {
+    /// Endpoints of an existing projected drawing/section segment.
+    pub fn segment_start(segment: &Seg2) -> Self {
+        Self::Point(segment.start())
+    }
+
+    pub fn segment_end(segment: &Seg2) -> Self {
+        Self::Point(segment.end())
+    }
+
+    /// Reuse exact circular segments, never infer a circle from tessellation.
+    /// Clockwise source arcs are converted to the same CCW geometric interval.
+    pub fn circular_segment(segment: &Seg2) -> Result<Self> {
+        let Seg2::Arc {
+            center,
+            radius,
+            start,
+            sweep,
+        } = *segment
+        else {
+            return Err(DraftError::InvalidGeometry);
+        };
+        model(center)?;
+        if !(EPS..=MAX_MODEL_MM).contains(&radius)
+            || !start.is_finite()
+            || !(EPS..=std::f64::consts::TAU).contains(&sweep.abs())
+        {
+            return Err(DraftError::InvalidGeometry);
+        }
+        let start = start.rem_euclid(std::f64::consts::TAU);
+        let start = if sweep < 0.0 {
+            (start + sweep).rem_euclid(std::f64::consts::TAU)
+        } else {
+            start
+        };
+        Ok(Self::Circle {
+            center,
+            radius,
+            arc: Some((start, sweep.abs())),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -165,6 +208,24 @@ pub enum DraftError {
     InvalidTextMetrics,
     TooManyDimensions,
 }
+
+impl std::fmt::Display for DraftError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidStyle => f.write_str("寸法スタイルが無効です"),
+            Self::InvalidText => f.write_str("注釈文字が無効です"),
+            Self::InvalidGeometry => f.write_str("参照形状が無効です"),
+            Self::MissingFeature(id) => write!(f, "参照形状がありません: {id:?}"),
+            Self::WrongFeatureType(id) => write!(f, "参照形状の種類が変わりました: {id:?}"),
+            Self::Degenerate => f.write_str("寸法を定義できない退化形状です"),
+            Self::OutOfPaperRange => f.write_str("用紙座標の範囲または精度を超えました"),
+            Self::InvalidTextMetrics => f.write_str("文字の表示範囲が無効です"),
+            Self::TooManyDimensions => f.write_str("寸法の個数が上限を超えました"),
+        }
+    }
+}
+
+impl std::error::Error for DraftError {}
 
 type Result<T> = std::result::Result<T, DraftError>;
 
@@ -445,10 +506,7 @@ impl Annotation {
                 if sweep <= EPS || std::f64::consts::TAU - sweep <= EPS {
                     return Err(DraftError::Degenerate);
                 }
-                if !radius_mm.is_finite()
-                    || *radius_mm < style.arrow_mm
-                    || *radius_mm > MAX_COORDINATE_MM
-                {
+                if !(style.arrow_mm..=MAX_COORDINATE_MM).contains(radius_mm) {
                     return Err(DraftError::OutOfPaperRange);
                 }
                 let vertex = project(view, v)?;
@@ -610,20 +668,17 @@ pub fn linear_series(
     }
     let side = if offset_mm < 0.0 { -1.0 } else { 1.0 };
     let mut result = Vec::with_capacity(points.len() - 1);
-    for i in 1..points.len() {
+    for (i, pair) in points.windows(2).enumerate() {
         let (start, offset) = match series {
-            LinearSeries::Chain => (points[i - 1], offset_mm),
-            LinearSeries::Baseline => (
-                points[0],
-                offset_mm + side * spacing_mm * (i - 1) as f64,
-            ),
+            LinearSeries::Chain => (pair[0], offset_mm),
+            LinearSeries::Baseline => (points[0], offset_mm + side * spacing_mm * i as f64),
         };
         if offset.abs() > MAX_COORDINATE_MM {
             return Err(DraftError::OutOfPaperRange);
         }
         result.push(Annotation::Linear {
             start,
-            end: points[i],
+            end: pair[1],
             mode,
             offset_mm: offset,
         });
@@ -868,6 +923,27 @@ mod tests {
     }
 
     #[test]
+    fn exact_arc_adapter_handles_clockwise_input() {
+        let arc = Seg2::Arc {
+            center: Vec2::new(2.0, 3.0),
+            radius: 10.0,
+            start: std::f64::consts::FRAC_PI_2,
+            sweep: -std::f64::consts::FRAC_PI_2,
+        };
+        assert_eq!(Feature::segment_start(&arc), Feature::Point(arc.start()));
+        assert_eq!(Feature::segment_end(&arc), Feature::Point(arc.end()));
+        let feature = Feature::circular_segment(&arc).unwrap();
+        assert_eq!(
+            feature,
+            Feature::Circle {
+                center: Vec2::new(2.0, 3.0),
+                radius: 10.0,
+                arc: Some((0.0, std::f64::consts::FRAC_PI_2)),
+            }
+        );
+    }
+
+    #[test]
     fn invalid_inputs_fail_closed() {
         let a = linear(LinearMode::Horizontal, p(0.0, 10.0));
         let style = Style::default();
@@ -882,7 +958,13 @@ mod tests {
             Err(DraftError::InvalidTextMetrics)
         );
         assert_eq!(
-            linear_series(&vec![p(0.0, 0.0); 258], LinearMode::Aligned, LinearSeries::Chain, 10.0, 2.0),
+            linear_series(
+                &[p(0.0, 0.0); 258],
+                LinearMode::Aligned,
+                LinearSeries::Chain,
+                10.0,
+                2.0
+            ),
             Err(DraftError::TooManyDimensions)
         );
     }
