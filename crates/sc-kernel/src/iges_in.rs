@@ -389,6 +389,32 @@ impl Nurbs {
     fn range(&self) -> (f64, f64) {
         (self.knots.get(self.deg).copied().unwrap_or(0.0), self.knots.get(self.pts.len()).copied().unwrap_or(0.0))
     }
+
+    /// Restrict a homogeneous carrier without approximating the geometry.
+    fn restrict(&mut self, start: f64, end: f64) -> R<()> {
+        use truck_modeling::{BSplineCurve, Cut, KnotVec, Vector4};
+
+        let mut curve =
+            BSplineCurve::try_new(KnotVec::from(self.knots.clone()), self.pts.iter().map(|&[x, y, z, w]| Vector4::new(x, y, z, w)).collect())
+                .map_err(|error| format!("cannot trim B-spline: {error}"))?;
+        if start > curve.knot(0) {
+            curve = curve.cut(start);
+        }
+        if curve.control_points().is_empty() || curve.knot(0) != start {
+            return Err("B-spline trim start cannot be retained exactly".into());
+        }
+        if end < curve.knot(curve.knot_vec().len() - 1) {
+            let _ = curve.cut(end);
+        }
+        // Truck may snap a cut very near a neighbouring knot. An exact import
+        // must not silently translate a different trim span in that case.
+        if curve.control_points().is_empty() || curve.knot(curve.knot_vec().len() - 1) != end || curve.degree() != self.deg {
+            return Err("B-spline trim interval cannot be retained exactly".into());
+        }
+        self.knots = curve.knot_vec().iter().copied().collect();
+        self.pts = curve.control_points().iter().map(|p| [p.x, p.y, p.z, p.w]).collect();
+        Ok(())
+    }
 }
 
 /// A circular arc in its definition plane (at height `c[2]`), counter-clockwise from `a0` to
@@ -702,17 +728,36 @@ impl<'a> Tr<'a> {
         }
         let mut nb = Nurbs { deg: m, knots, pts };
         let (a, b) = nb.range();
-        if !(b > a) {
+        let span = b - a;
+        if !span.is_finite() || span <= 0.0 {
             return Err(format!("entity {seq}: empty parameter range"));
         }
-        // Some exporters write a curve over a knot span of 1e-7 or less. The STEP side reads a
-        // span that small as a single value and refused the curve, losing the faces it bounds.
-        // Moving and scaling the knots onto (0, 1) leaves the curve's shape as it is; nothing
-        // else refers to its parameters.
-        if b - a < MIN_KNOT_SPAN {
-            let scale = 1.0 / (b - a);
-            for k in &mut nb.knots {
-                *k = (*k - a) * scale;
+        // Type 126 stores its start/end after the last control point. The
+        // parameter interval need not span the entire knot domain.
+        let first_trim = base_p + 3 * (k + 1);
+        let mut start = self.n(seq, first_trim)?;
+        let mut end = self.n(seq, first_trim + 1)?;
+        if start < a || end > b || end <= start {
+            return Err(format!("entity {seq}: invalid B-spline trim interval"));
+        }
+        let trimmed = start != a || end != b;
+        // The STEP side merges very close knots. Normalise tiny knot spans
+        // before inserting cuts, applying the same map to both trim limits.
+        if span < MIN_KNOT_SPAN {
+            let map = |t: f64| (t - a) / span;
+            for knot in &mut nb.knots {
+                *knot = map(*knot);
+            }
+            start = map(start);
+            end = map(end);
+        }
+        if trimmed {
+            nb.restrict(start, end).map_err(|error| format!("entity {seq}: {error}"))?;
+            // A small retained span can lie inside a wider base domain.
+            if end - start < MIN_KNOT_SPAN {
+                for knot in &mut nb.knots {
+                    *knot = (*knot - start) / (end - start);
+                }
             }
         }
         Ok(nb)
@@ -990,7 +1035,14 @@ impl<'a> Tr<'a> {
         let s_knots: Vec<f64> = (0..n1).map(|j| self.n(seq, 10 + j)).collect::<R<_>>()?;
         let t_knots: Vec<f64> = (0..n2).map(|j| self.n(seq, 10 + n1 + j)).collect::<R<_>>()?;
         let base_w = 10 + n1 + n2;
-        let base_p = base_w + (k1 + 1) * (k2 + 1);
+        let count = (k1 + 1) * (k2 + 1);
+        let base_p = base_w + count;
+        let bounds = base_p + 3 * count;
+        let (u0, u1, v0, v1) = (self.n(seq, bounds)?, self.n(seq, bounds + 1)?, self.n(seq, bounds + 2)?, self.n(seq, bounds + 3)?);
+        let (su0, su1, tv0, tv1) = (s_knots[m1], s_knots[k1 + 1], t_knots[m2], t_knots[k2 + 1]);
+        if u0 < su0 || u1 > su1 || u1 <= u0 || v0 < tv0 || v1 > tv1 || v1 <= v0 || !(su1 - su0).is_finite() || !(tv1 - tv0).is_finite() {
+            return Err(format!("entity {seq}: invalid B-spline surface parameter rectangle"));
+        }
         let h = |i: usize, j: usize| -> R<[f64; 4]> {
             let idx = j * (k1 + 1) + i;
             let w = self.n(seq, base_w + idx)?;
@@ -1001,7 +1053,28 @@ impl<'a> Tr<'a> {
         let row = |j: usize| -> R<Nurbs> { Ok(Nurbs { deg: m1, knots: s_knots.clone(), pts: (0..=k1).map(|i| h(i, j)).collect::<R<_>>()? }) };
         let col = |i: usize| -> R<Nurbs> { Ok(Nurbs { deg: m2, knots: t_knots.clone(), pts: (0..=k2).map(|j| h(i, j)).collect::<R<_>>()? }) };
         // Counter-clockwise in parameter space: v = v0 forward, u = u1 forward, v = v1 back, u = u0 back.
-        let curves = [(row(0)?, false), (col(k1)?, false), (row(k2)?, true), (col(0)?, true)];
+        let curves = if (u0, u1, v0, v1) == (su0, su1, tv0, tv1) {
+            [(row(0)?, false), (col(k1)?, false), (row(k2)?, true), (col(0)?, true)]
+        } else {
+            // A bilinear carrier is bilinear in homogeneous coordinates.
+            // The four edges of its exact subrectangle need only its four
+            // evaluated corners; re-interpolating Euclidean points would
+            // discard rational weights.
+            if (k1, k2, m1, m2) != (1, 1, 1, 1) || s_knots != [su0, su0, su1, su1] || t_knots != [tv0, tv0, tv1, tv1] {
+                return Err(format!("entity {seq}: restricted natural boundary supported only for bilinear surfaces"));
+            }
+            let a = row(0)?;
+            let b = row(1)?;
+            let point = |u, v| -> R<[f64; 4]> {
+                let lo = a.eval_h(u).ok_or("B-spline surface boundary cannot be evaluated")?;
+                let hi = b.eval_h(u).ok_or("B-spline surface boundary cannot be evaluated")?;
+                let t = (v - tv0) / (tv1 - tv0);
+                Ok(std::array::from_fn(|i| (1.0 - t) * lo[i] + t * hi[i]))
+            };
+            let [a, b, c, d] = [point(u0, v0)?, point(u1, v0)?, point(u1, v1)?, point(u0, v1)?];
+            let side = |a, b| Nurbs { deg: 1, knots: vec![0.0, 0.0, 1.0, 1.0], pts: vec![a, b] };
+            [(side(a, b), false), (side(b, c), false), (side(d, c), true), (side(a, d), true)]
+        };
         let mut out = Vec::new();
         for (nb, rev) in curves {
             let (t0, t1) = nb.range();

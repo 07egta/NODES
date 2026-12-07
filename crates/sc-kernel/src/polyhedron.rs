@@ -205,20 +205,130 @@ fn shell_impl(b: &Body, open: &[Vec3], thickness: f64) -> Result<Body> {
         Err(_) => return shell_planar(b, open, thickness),
     };
     let size = b.size();
+    let opened =
+        hs.iter().map(|(h, c, _)| open.iter().any(|p| (h.n.dot(*p) - h.d).abs() < size * 1e-4 + 1e-6 && p.dist(*c) < size * 2.0)).collect::<Vec<_>>();
+    shell_convex_opened(b, hs, &opened, thickness, false)
+}
+
+/// Shell a convex planar body using native face indices, not distances
+/// between representative points and nearby support planes.
+pub fn shell_convex_by_face_indices(b: &Body, open: &[usize], thickness: f64) -> Result<Body> {
+    guard("indexed planar shell", || {
+        b.require_brep("shell")?;
+        if !(thickness.is_finite() && thickness > 1e-6) {
+            return Err(KernelError::Invalid("shell thickness must be positive".into()));
+        }
+        let n = b.face_count();
+        if open.is_empty() || open.len() > 64 || open.iter().any(|i| *i >= n) {
+            return Err(KernelError::Invalid("invalid open face indices".into()));
+        }
+        let indices = open.iter().copied().collect::<std::collections::BTreeSet<_>>();
+        if indices.len() != open.len() {
+            return Err(KernelError::Invalid("duplicate open face index".into()));
+        }
+        let hs = planar_convex(b)?;
+        let opened = hs
+            .iter()
+            .map(|(_, _, faces)| {
+                let count = faces.iter().filter(|i| indices.contains(*i)).count();
+                if count != 0 && count != faces.len() {
+                    return Err(KernelError::Invalid("cannot open only part of a coplanar support".into()));
+                }
+                Ok(count != 0)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let matched = hs.iter().map(|(_, _, group)| group.iter().filter(|i| indices.contains(*i)).count()).sum::<usize>();
+        if matched != indices.len() {
+            return Err(KernelError::Invalid("open face indices do not match the planar supports".into()));
+        }
+        shell_convex_opened(b, hs, &opened, thickness, true)?.with_indexed_shell_planar_sources(b, thickness, open)
+    })
+}
+
+fn shell_convex_opened(b: &Body, hs: Vec<(HalfSpace, Vec3, Vec<usize>)>, opened: &[bool], thickness: f64, require_openings: bool) -> Result<Body> {
+    let size = b.size();
     let inner: Vec<HalfSpace> = hs
         .iter()
-        .map(|(h, c, _)| {
-            let removed = open.iter().any(|p| (h.n.dot(*p) - h.d).abs() < size * 1e-4 + 1e-6 && p.dist(*c) < size * 2.0);
-            if removed { HalfSpace { n: h.n, d: h.d + thickness + size * 0.05 } } else { HalfSpace { n: h.n, d: h.d - thickness } }
-        })
+        .zip(opened)
+        .map(
+            |((h, ..), &removed)| {
+                if removed { HalfSpace { n: h.n, d: h.d + thickness + size * 0.05 } } else { HalfSpace { n: h.n, d: h.d - thickness } }
+            },
+        )
         .collect();
     if !hs.iter().zip(&inner).any(|((h, ..), i)| i.d > h.d) {
         return Err(KernelError::Invalid("select at least one face to remove".into()));
     }
-    let (cavity, on) = polyhedron(&inner)?;
+    if require_openings {
+        // Test inside the original supports: an inset may entirely consume
+        // a tiny selected opening even when the remaining cavity is valid.
+        let clearance = size * 1e-7 + 1e-6;
+        let anchor = hs[0].1;
+        let clipped: Vec<_> = hs
+            .iter()
+            .zip(opened)
+            .map(|((h, center, _), &is_open)| {
+                let inset = if is_open { 0. } else { thickness + clearance };
+                HalfSpace { n: h.n, d: h.n.dot(*center - anchor) - inset }
+            })
+            .collect();
+        let witnessed = opened.iter().enumerate().filter(|(_, is_open)| **is_open).all(|(i, _)| {
+            let p = hs[i].1 - anchor;
+            clipped.iter().enumerate().all(|(j, h)| j == i || h.d - h.n.dot(p) > clearance)
+        });
+        if !witnessed {
+            let blocked = || KernelError::Invalid("selected opening is too narrow for the requested thickness".into());
+            if hs.len() > 64 {
+                return Err(blocked());
+            }
+            let (vertices, facets) = combinatorics(&clipped).map_err(|_| blocked())?;
+            let local_scale = clipped.iter().map(|h| h.d.abs()).fold(1., f64::max);
+            let residual = local_scale * 2e-9 + 1e-10;
+            for index in opened.iter().enumerate().filter_map(|(i, &is_open)| is_open.then_some(i)) {
+                let Some((_, facet)) = facets.iter().find(|(i, _)| *i == index) else {
+                    return Err(blocked());
+                };
+                let plane = clipped[index];
+                if facet.iter().any(|&v| {
+                    let p = vertices[v];
+                    (plane.n.dot(p) - plane.d).abs() > residual || clipped.iter().any(|h| h.n.dot(p) - h.d > residual)
+                }) {
+                    return Err(blocked());
+                }
+                let origin = vertices[facet[0]];
+                let normal = plane.n;
+                let area = facet.windows(2).map(|w| (vertices[w[0]] - origin).cross(vertices[w[1]] - origin).dot(normal)).sum::<f64>().abs() * 0.5;
+                if !(area.is_finite() && area > clearance * clearance) {
+                    return Err(blocked());
+                }
+            }
+        }
+    }
+    let (cavity, on) = if require_openings {
+        // Keep the scale used by convex vertex classification local to the
+        // cavity, as for the opening witness above. The world-coordinate
+        // support magnitude otherwise grows when a tiny bevel is translated.
+        let anchor = hs[0].1;
+        let local_inner: Vec<_> = hs
+            .iter()
+            .zip(opened)
+            .map(|((h, center, _), &is_open)| {
+                let delta = if is_open { thickness + size * 0.05 } else { -thickness };
+                HalfSpace { n: h.n, d: h.n.dot(*center - anchor) + delta }
+            })
+            .collect();
+        let (local, on) = polyhedron(&local_inner)?;
+        let cavity = crate::ops::transform(&local, anchor, Vec3::ZERO, Vec3::Z, 0.)?;
+        (cavity, on)
+    } else {
+        polyhedron(&inner)?
+    };
     let groups: Vec<Vec<usize>> = hs.into_iter().map(|(.., under)| under).collect();
     let walls = cavity_history(&cavity, &on, &groups);
     let r = crate::ops::boolean(b, &cavity, crate::BoolOp::Cut)?.ok_or_else(|| KernelError::Failed("the shell removed everything".into()))?;
+    if require_openings && r.same_shape(b) {
+        return Err(KernelError::Failed("indexed shell did not cut the cavity".into()));
+    }
     Ok(hollowed(r, b, walls))
 }
 

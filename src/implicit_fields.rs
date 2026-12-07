@@ -32,8 +32,8 @@ static TPMS_LATTICE: NodeSpec = NodeSpec {
 static IMPLICIT_BLEND: NodeSpec = NodeSpec {
     label: "陰関数ブレンド",
     category: "立体",
-    description: "2 つの基本形（0:球 1:箱 2:トーラス 3:円柱）を距離場で合成して滑らかなメッシュにします。演算は 0:和 1:なめらかな和 2:差 3:共通 4:なめらかな差。B は A からずらした位置に置きます。",
-    keywords: "implicit sdf signed distance blend smooth union metaball boolean 陰関数 距離場 ブレンド なめらか 合成 メタボール",
+    description: "2 つの基本形（0:球 1:箱 2:トーラス 3:円柱）を距離場で合成して滑らかなメッシュにします。演算は 0:和 1:なめらかな和 2:差 3:共通 4:なめらかな差。「共通を丸める」を 1 にすると演算 3 の角が内側になめらかになります。B は A からずらした位置に置きます。",
+    keywords: "implicit sdf signed distance blend smooth union rounded intersection metaball boolean 陰関数 距離場 ブレンド なめらか 合成 メタボール",
     inputs: &[
         i("shape_a", "A の形 (0〜3)", 0., 0., 3.),
         n("size_a", "A の大きさ", 20., 1., 200., 1.),
@@ -45,6 +45,7 @@ static IMPLICIT_BLEND: NodeSpec = NodeSpec {
         i("operation", "演算 (0〜4)", 1., 0., 4.),
         n("blend", "なめらかさ", 8., 0.1, 100., 0.5),
         i("resolution", "分解能（最大 64）", 40., 12., 64.),
+        i("round_intersection", "共通を丸める (0/1)", 0., 0., 1.),
     ],
     output: DataType::Mesh,
 };
@@ -179,6 +180,8 @@ fn implicit_blend(a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Mesh, Strin
     let size_b = num(a, 3)?;
     let off = [num(a, 4)?, num(a, 5)?, num(a, 6)?];
     let op = num(a, 7)?.round().clamp(0., 4.) as u8;
+    // Appended opt-in keeps the numeric operation selector and old graphs stable.
+    let round_intersection = op == 3 && a.len() > 10 && num(a, 10)? >= 0.5;
     let blend = num(a, 8)?;
     let res = resolution(num(a, 9)?, 12)?;
     if !positive(size_a) || !positive(size_b) || !positive(blend) {
@@ -205,6 +208,7 @@ fn implicit_blend(a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Mesh, Strin
             0 => da.min(db),
             1 => smooth_min(da, db, blend),
             2 => da.max(-db),
+            3 if round_intersection => -smooth_min(-da, -db, blend),
             3 => da.max(db),
             _ => -smooth_min(-da, db, blend),
         }
@@ -325,6 +329,83 @@ mod tests {
             volume(&implicit_blend(&refs, &|| false).unwrap())
         };
         assert!(vol(&smooth) > vol(&plain));
+    }
+
+    #[test]
+    fn rounded_intersection_keeps_only_the_overlap_of_two_boxes() {
+        // The sharp intersection is [-2, 10] × [-4, 10] × [-10, 10].
+        let args = nums(&[1., 10., 1., 10., 8., 6., 0., 3., 6., 52., 1.]);
+        let refs: Vec<&Value> = args.iter().collect();
+        let values = run(NodeKind::ImplicitBlend, &refs, &|| false).unwrap();
+        let [Value::Mesh(rounded)] = values.as_slice() else {
+            panic!("expected one mesh");
+        };
+        assert!(closed(rounded));
+        for &[x, y, z] in &rounded.vertices {
+            assert!((-2.000001..=10.000001).contains(&x), "x = {x}");
+            assert!((-4.000001..=10.000001).contains(&y), "y = {y}");
+            assert!(z.abs() <= 10.000001, "z = {z}");
+        }
+        let plain = nums(&[1., 10., 1., 10., 8., 6., 0., 3., 6., 52.]);
+        let refs: Vec<&Value> = plain.iter().collect();
+        let plain = implicit_blend(&refs, &|| false).unwrap();
+        let (plain_volume, rounded_volume) = (volume(&plain), volume(rounded));
+        assert!(closed(&plain));
+        eprintln!("sharp {plain_volume:.9} mm³, rounded {rounded_volume:.9} mm³");
+        // The smooth correction is at most k/4, so the box inset by k/4 on
+        // every face remains inside. The finite grid approximates the bounds.
+        let inset_volume = 9. * 11. * 17.;
+        let sharp_box_volume = 12. * 14. * 20.;
+        assert!((plain_volume - sharp_box_volume).abs() < 0.02 * sharp_box_volume);
+        assert!(rounded_volume > 0.95 * inset_volume);
+        assert!(rounded_volume < 0.98 * plain_volume);
+    }
+
+    #[test]
+    fn rounded_intersection_is_selectable_and_disjoint_shapes_stay_empty() {
+        let operation = spec(NodeKind::ImplicitBlend)
+            .inputs
+            .iter()
+            .find(|input| input.key == "operation")
+            .unwrap();
+        assert_eq!(
+            (operation.default, operation.min, operation.max),
+            (Some(1.), 0., 4.)
+        );
+        let round = spec(NodeKind::ImplicitBlend).inputs.last().unwrap();
+        assert_eq!(
+            (round.key, round.default, round.min, round.max),
+            ("round_intersection", Some(0.), 0., 1.)
+        );
+        let args = nums(&[1., 10., 3., 10., 24., 0., 0., 3., 5., 30., 1.]);
+        let refs: Vec<&Value> = args.iter().collect();
+        let error = implicit_blend(&refs, &|| false).unwrap_err();
+        assert!(error.contains("結果が空"));
+        assert!(run(NodeKind::ImplicitBlend, &refs, &|| true).is_err());
+    }
+
+    #[test]
+    fn rounded_intersection_keeps_legacy_modes_and_default_geometry() {
+        let mut values = [1., 10., 1., 10., 8., 6., 0., 0., 6., 24., 0.];
+        for mode in [0., 1., 2., 3., 4., 5., 6.] {
+            values[7] = mode;
+            let args = nums(&values);
+            let refs: Vec<&Value> = args.iter().collect();
+            let old = implicit_blend(&refs[..10], &|| false).unwrap();
+            let default = implicit_blend(&refs, &|| false).unwrap();
+            assert_eq!(default, old, "mode {mode}");
+            if mode != 3. {
+                values[10] = 1.;
+                let args = nums(&values);
+                let refs: Vec<&Value> = args.iter().collect();
+                assert_eq!(
+                    implicit_blend(&refs, &|| false).unwrap(),
+                    old,
+                    "mode {mode}"
+                );
+                values[10] = 0.;
+            }
+        }
     }
 
     #[test]

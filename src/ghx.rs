@@ -355,7 +355,7 @@ fn candidate(guid: &str) -> Option<NodeKind> {
 }
 
 // Both layouts are observed in public GHX examples. Do not guess when mixed.
-fn component_ports(c: &Element) -> Res<(Vec<Port>, Vec<Port>)> {
+fn component_ports(c: &Element) -> Res<(Vec<Port>, Vec<Port>, bool)> {
     let (parent, input, output) = if let Some(data) = c.chunk("ParameterData")? {
         if c.chunks()
             .any(|e| matches!(e.name(), "param_input" | "param_output"))
@@ -375,16 +375,18 @@ fn component_ports(c: &Element) -> Res<(Vec<Port>, Vec<Port>)> {
     };
     let inputs = collect_ports(input)?;
     let outputs = collect_ports(output)?;
+    let mut explicit_output_count = false;
     if input == "InputParam" {
         for (key, len) in [("InputCount", inputs.len()), ("OutputCount", outputs.len())] {
-            if let Some(value) = parent.field(key)?
-                && value.parse::<usize>().ok() != Some(len)
-            {
-                return Err(format!("inconsistent {key}"));
+            if let Some(value) = parent.field(key)? {
+                if value.parse::<usize>().ok() != Some(len) {
+                    return Err(format!("inconsistent {key}"));
+                }
+                explicit_output_count |= key == "OutputCount";
             }
         }
     }
-    Ok((inputs, outputs))
+    Ok((inputs, outputs, explicit_output_count))
 }
 
 fn numeric_source(kind: NodeKind) -> bool {
@@ -440,14 +442,17 @@ pub fn inspect(bytes: &[u8]) -> Res<Report> {
             .unwrap_or("")
             .to_string();
         let nickname = c.field("NickName")?.unwrap_or("").to_string();
-        let (mut inputs, mut outputs) = component_ports(c)?;
+        let (mut inputs, mut outputs, explicit_output_count) = component_ports(c)?;
         let group_members = refs(c, "ID", "ID_Count")?;
         // Stand-alone parameter objects identify their sources/outputs by their own GUID.
         let direct_sources = refs(c, "Source", "SourceCount")?;
         if !direct_sources.is_empty() {
             inputs.push(port(c, None)?);
         }
-        if outputs.is_empty() && name != "Group" {
+        // A modern component's declared zero outputs must not synthesize its
+        // instance GUID as a port. Keep the implicit standalone format when
+        // no explicit count is available.
+        if outputs.is_empty() && !explicit_output_count && name != "Group" {
             let mut standalone = port(c, None)?;
             standalone.sources.clear();
             outputs.push(standalone);
@@ -1092,6 +1097,33 @@ mod tests {
         );
         assert!(inspect(bad_types.as_bytes()).is_ok());
         assert!(convert(bad_types.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn explicit_zero_output_count_does_not_resolve_an_instance_guid_as_a_wire() {
+        let xml = include_bytes!("../tests/fixtures/ghx-explicit-zero-output.ghx");
+        let report = inspect(xml).unwrap();
+        assert_eq!(report.source_xml.as_bytes(), xml);
+        assert_eq!(report.objects.len(), 2);
+        assert!(report.objects[0].outputs.is_empty());
+        assert_eq!(report.connections.len(), 1);
+        let wire = &report.connections[0];
+        assert_eq!(wire.source_guid, report.objects[0].instance_guid);
+        assert_eq!(wire.source_object, None);
+        assert_eq!(wire.target_object, 1);
+        assert_eq!(wire.target_port, Some(0));
+        assert_eq!(report.summary.resolved_connections, 0);
+        assert_eq!(report.summary.unresolved_connections, 1);
+        assert!(convert(xml).is_err());
+
+        // The existing stand-alone slider is still a real instance-GUID port.
+        let standalone = inspect(SAMPLE).unwrap();
+        assert_eq!(standalone.objects[0].outputs.len(), 1);
+        assert_eq!(
+            standalone.objects[0].outputs[0].instance_guid,
+            standalone.objects[0].instance_guid
+        );
+        assert_eq!(standalone.summary.resolved_connections, 1);
     }
 
     #[test]

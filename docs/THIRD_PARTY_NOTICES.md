@@ -49,6 +49,7 @@ Cargo の情報形式: [公式 cargo metadata ドキュメント](https://doc.ru
 | `crates/sc-kernel`（package `solidcraft-kernel`） | SolidCraft `crates/kernel` | MIT OR Apache-2.0、同上 | `crates/sc-kernel/LICENSE-MIT`, `LICENSE-APACHE` |
 | `crates/sc-sketch`（package `solidcraft-sketch`） | SolidCraft `crates/sketch`（文字の組版とフォントを除く） | MIT OR Apache-2.0、© SolidCraft contributors, © 07egta | `crates/sc-sketch/LICENSE-MIT`, `LICENSE-APACHE` |
 | `vendor/truck-geometry` 0.5.0, `truck-meshalgo` 0.4.0, `truck-shapeops` 0.4.0, `truck-stepio` 0.3.0, `matext4cgmath` 0.1.0 | truck（https://github.com/ricosjp/truck）を SolidCraft が修正したもの。変更点は `vendor/README.md` | Apache-2.0、© RICOS Co. Ltd. | 各フォルダの `LICENSE` |
+| `src/cage_edit/edge_loop.rs` | [SolidCraft Forms の edge_loop](https://github.com/tangency-labs/solidcraft/blob/ca720fa791dbd50fbadcda6916574ae11872b529/crates/ui-egui/src/forms_prototype/selection.rs#L110-L148) を既存のケージ選択へ移植（表示素材は含まない） | MIT を選択、© 2026 SolidCraft contributors | [LICENSE-MIT](../licenses/solidcraft-forms/LICENSE-MIT) |
 
 変更記録: [SOLIDCRAFT_CHANGES.md](SOLIDCRAFT_CHANGES.md)。GPL / LGPL / AGPL のコードは含めず、参照もしていません。
 
@@ -151,6 +152,7 @@ LLVM MinGW の公式配布: [mstorsjo/llvm-mingw release 20261117](https://githu
 | [bytemuck 1.25.2](https://crates.io/crates/bytemuck/1.25.2) | `Zlib OR Apache-2.0 OR MIT` | `MIT` | [LICENSE-APACHE](../licenses/crates/bytemuck-1.25.2/LICENSE-APACHE) · [LICENSE-MIT](../licenses/crates/bytemuck-1.25.2/LICENSE-MIT) · [LICENSE-ZLIB](../licenses/crates/bytemuck-1.25.2/LICENSE-ZLIB) |
 | [bytemuck_derive 1.12.1](https://crates.io/crates/bytemuck_derive/1.12.1) | `Zlib OR Apache-2.0 OR MIT` | `MIT` | [LICENSE-APACHE](../licenses/crates/bytemuck_derive-1.12.1/LICENSE-APACHE) · [LICENSE-MIT](../licenses/crates/bytemuck_derive-1.12.1/LICENSE-MIT) · [LICENSE-ZLIB](../licenses/crates/bytemuck_derive-1.12.1/LICENSE-ZLIB) |
 | [byteorder-lite 0.1.0](https://crates.io/crates/byteorder-lite/0.1.0) | `Unlicense OR MIT` | `MIT` | [LICENSE-MIT](../licenses/crates/byteorder-lite-0.1.0/LICENSE-MIT) · [UNLICENSE](../licenses/crates/byteorder-lite-0.1.0/UNLICENSE) |
+| [cadmpeg-codec-rhino 0.6.12](https://crates.io/crates/cadmpeg-codec-rhino/0.6.12) | `Apache-2.0` | `Apache-2.0` | [LICENSE](../licenses/crates/cadmpeg-codec-rhino-0.6.12/LICENSE) |
 | [cfg-if 1.0.5](https://crates.io/crates/cfg-if/1.0.5) | `MIT OR Apache-2.0` | `MIT` | [LICENSE-APACHE](../licenses/crates/cfg-if-1.0.5/LICENSE-APACHE) · [LICENSE-MIT](../licenses/crates/cfg-if-1.0.5/LICENSE-MIT) |
 | [cfg_aliases 0.2.2](https://crates.io/crates/cfg_aliases/0.2.2) | `MIT` | `MIT` | [LICENSE](../licenses/crates/cfg_aliases-0.2.2/LICENSE) |
 | [clipboard-win 5.4.3](https://crates.io/crates/clipboard-win/5.4.3) | `BSL-1.0` | `BSL-1.0` | [LICENSE](../licenses/crates/clipboard-win-5.4.3/LICENSE) |
@@ -256,4 +258,10 @@ LLVM MinGW の公式配布: [mstorsjo/llvm-mingw release 20261117](https://githu
 | [zerovec-derive 0.11.7](https://crates.io/crates/zerovec-derive/0.11.7) | `Unicode-3.0` | `Unicode-3.0` | [LICENSE](../licenses/crates/zerovec-derive-0.11.7/LICENSE) |
 | [zmij 1.0.23](https://crates.io/crates/zmij/1.0.23) | `MIT` | `MIT` | [LICENSE-MIT](../licenses/crates/zmij-1.0.23/LICENSE-MIT) |
 
+`cadmpeg-codec-rhino` 0.6.12 は Rhino 9 互換の検証済みパッチだけを当てた一時同梱コピーです。上流リポジトリや crates.io の公開物は変更していません。公開 crate に LICENSE 本文が無いため、公開パッケージの VCS commit にある公式 Apache-2.0 本文を出典付きで保持しています。詳細と解除条件は [RHINO9_CODEC_VENDOR.md](development/RHINO9_CODEC_VENDOR.md)、変更点は [vendor/README.md](../vendor/README.md) を参照してください。
+
 Cargo.lock SHA-256: `96331253910df5b9537f9b79393a0378a58ea68373df42653f1c6138ae4bd5d5`
+
+## IronPython seed compatibility
+
+The ribbon generator adapts the MIT-licensed RandomGen seed stream by the .NET Foundation and Contributors to reproduce seeds from the Grasshopper IronPython definition. See [license](../licenses/ironpython-random.txt) and [upstream source](https://github.com/IronLanguages/ironpython2/blob/master/Src/IronPython.Modules/_random.RandomGen.cs).

@@ -3,7 +3,7 @@ use nodes::gh_nodes;
 use nodes::ghx::{convert, inspect};
 use nodes::model::{Graph, Mesh, NodeId, NodeKind, Tree, Value};
 use nodes::persistence::{
-    self, HISTORY_LIMIT, History, MAX_PROJECT_BYTES, Project, decode_project,
+    self, HISTORY_LIMIT, History, MAX_CONTROLS, MAX_PROJECT_BYTES, Project, decode_project,
 };
 use nodes::templates;
 use std::fs;
@@ -351,11 +351,13 @@ fn every_template_is_valid_and_names_and_defaults_are_preserved() {
             .iter()
             .filter(|n| n.kind == NodeKind::Output)
             .collect();
-        assert_eq!(outputs.len(), 1);
+        // The three Loom examples show vertical and horizontal ribbons side by side.
+        let expected_outputs = if index >= 20 { 2 } else { 1 };
+        assert_eq!(outputs.len(), expected_outputs);
         // The G-code examples show the toolpath (パスプレビュー) instead of the model.
         let gcode = |n: &&nodes::model::Node| nodes::gcode_nodes::is_kind(n.kind);
         let has_gcode = project.graph.nodes.iter().any(|n| gcode(&n));
-        assert_eq!(outputs[0].preview, !has_gcode);
+        assert!(outputs.iter().all(|output| output.preview == !has_gcode));
         assert!(
             project
                 .graph
@@ -2033,4 +2035,491 @@ fn still_refuses_duplicate_sources_modifiers_and_unproven_parameter_types() {
         assert!(inspect(input.as_bytes()).is_ok());
         assert!(convert(input.as_bytes()).is_err());
     }
+}
+
+// Backup staging regressions (PR 467)
+mod backup_staging_regressions {
+    use nodes::model::{Graph, NodeKind};
+    use nodes::persistence::{self, Project, RecoverySlot};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::atomic::{AtomicU64, Ordering},
+    };
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nodes-backup-staging-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn project(label: &str) -> Project {
+        Project::new(label, Graph::default())
+    }
+
+    fn oversized_but_valid_project() -> Project {
+        let mut graph = Graph::default();
+        let payload = format!("{}1", "// linked worksheet revision\n".repeat(265));
+        for index in 0..1150 {
+            let id = graph
+                .add(
+                    NodeKind::Script,
+                    [(index % 20) as f32 * 200., (index / 20) as f32 * 100.],
+                )
+                .unwrap();
+            graph.node_mut(id).unwrap().script = payload.clone();
+        }
+        let result = Project::new("C: large edited project", graph);
+        result.validate().unwrap();
+        result
+    }
+
+    fn assert_no_staging_files(path: &Path) {
+        assert!(fs::read_dir(path).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".morphlet-")
+        }));
+    }
+
+    #[test]
+    fn rejected_manual_save_keeps_both_current_and_previous_bytes() {
+        let temp = Dir::new();
+        let path = temp.0.join("設計.morph");
+        let backup = temp.0.join(".nodes-backups/設計.morph/previous.morph");
+        persistence::save_with_backup(&path, &project("A")).unwrap();
+        let a = fs::read(&path).unwrap();
+        persistence::save_with_backup(&path, &project("B")).unwrap();
+        let b = fs::read(&path).unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), a);
+
+        let error =
+            persistence::save_with_backup(&path, &oversized_but_valid_project()).unwrap_err();
+        assert!(error.contains("8 MB"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), b);
+        assert_eq!(fs::read(&backup).unwrap(), a);
+        assert_no_staging_files(&temp.0);
+
+        persistence::save_with_backup(&path, &project("compact C")).unwrap();
+        assert_eq!(persistence::load(&path).unwrap().name, "compact C");
+        assert_eq!(fs::read(&backup).unwrap(), b);
+    }
+
+    #[test]
+    fn rejected_autosave_keeps_both_current_and_previous_checkpoints() {
+        let temp = Dir::new();
+        let slot = RecoverySlot::new(&temp.0.join("legacy.morph")).unwrap();
+        let fallback = slot.path().with_file_name("previous.morph");
+        slot.save(&project("A")).unwrap();
+        let a = fs::read(slot.path()).unwrap();
+        slot.save(&project("B")).unwrap();
+        let b = fs::read(slot.path()).unwrap();
+        assert_eq!(fs::read(&fallback).unwrap(), a);
+
+        let error = slot.save(&oversized_but_valid_project()).unwrap_err();
+        assert!(error.contains("8 MB"), "{error}");
+        assert_eq!(fs::read(slot.path()).unwrap(), b);
+        assert_eq!(fs::read(&fallback).unwrap(), a);
+        assert_no_staging_files(slot.path().parent().unwrap());
+
+        slot.save(&project("compact C")).unwrap();
+        assert_eq!(persistence::load(slot.path()).unwrap().name, "compact C");
+        assert_eq!(fs::read(fallback).unwrap(), b);
+    }
+
+    #[test]
+    fn backup_publication_failure_still_blocks_replacement_and_cleans_staging() {
+        let temp = Dir::new();
+        let path = temp.0.join("existing.morph");
+        let backup = temp.0.join(".nodes-backups/existing.morph/previous.morph");
+        persistence::save_with_backup(&path, &project("B")).unwrap();
+        let b = fs::read(&path).unwrap();
+        fs::create_dir_all(&backup).unwrap();
+        assert!(persistence::save_with_backup(&path, &project("C")).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b);
+        assert!(backup.is_dir());
+        assert_no_staging_files(&temp.0);
+
+        let slot = RecoverySlot::new(&temp.0.join("legacy.morph")).unwrap();
+        slot.save(&project("B")).unwrap();
+        let b = fs::read(slot.path()).unwrap();
+        let fallback = slot.path().with_file_name("previous.morph");
+        fs::create_dir(&fallback).unwrap();
+        assert!(slot.save(&project("C")).is_err());
+        assert_eq!(fs::read(slot.path()).unwrap(), b);
+        assert!(fallback.is_dir());
+        assert_no_staging_files(slot.path().parent().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod port_empty_topology_graph {
+    use nodes::{
+        engine::Evaluator,
+        model::{Graph, NodeKind, Tree, Value},
+        multi_port::{PortEvaluator, PortProject, PortRef, X_PORT, Y_PORT, Z_PORT},
+        persistence::{Project, decode_project},
+    };
+
+    fn point_input() -> Tree {
+        Tree {
+            branches: [
+                (
+                    vec![2, 3],
+                    vec![Value::Point([7., 8., 9.]), Value::Point([1., 2., 3.])],
+                ),
+                (vec![5], vec![]),
+            ]
+            .into(),
+        }
+    }
+
+    fn projection(axis: usize) -> Tree {
+        Tree {
+            branches: [
+                (
+                    vec![2, 3],
+                    vec![
+                        Value::Number([7., 8., 9.][axis]),
+                        Value::Number([1., 2., 3.][axis]),
+                    ],
+                ),
+                (vec![5], vec![]),
+            ]
+            .into(),
+        }
+    }
+
+    #[test]
+    fn v2_coordinates_preserve_no_branches_and_distinguish_explicit_empties() {
+        let mut graph = Graph::default();
+        let empty = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let mixed = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let stats = graph.add(NodeKind::TreeStatistics, [0.; 2]).unwrap();
+        graph.bake_node(empty, &Tree::default()).unwrap();
+        graph.bake_node(mixed, &point_input()).unwrap();
+        let mut doc = PortProject::from_legacy(Project::new("XYZ tree topology", graph)).unwrap();
+        let x = PortRef {
+            node: empty,
+            port: X_PORT,
+        };
+        doc.connect(x, stats, NodeKind::TreeStatistics.spec().inputs[0].key)
+            .unwrap();
+        let doc = PortProject::decode(&doc.encode().unwrap()).unwrap();
+
+        let mut evaluator = PortEvaluator::default();
+        let requested: Vec<_> = [empty, mixed]
+            .into_iter()
+            .flat_map(|node| [X_PORT, Y_PORT, Z_PORT].map(move |port| PortRef { node, port }))
+            .collect();
+        for _ in 0..2 {
+            let result = evaluator.evaluate(&doc, &requested, &|| false).unwrap();
+            assert_eq!(
+                result.outputs[&PortRef::primary(empty)],
+                Ok(Tree::default())
+            );
+            assert_eq!(result.outputs[&PortRef::primary(mixed)], Ok(point_input()));
+            for (axis, port) in [X_PORT, Y_PORT, Z_PORT].into_iter().enumerate() {
+                assert_eq!(
+                    result.outputs[&PortRef { node: empty, port }],
+                    Ok(Tree::default())
+                );
+                assert_eq!(
+                    result.outputs[&PortRef { node: mixed, port }],
+                    Ok(projection(axis))
+                );
+            }
+            assert_eq!(
+                result.outputs[&PortRef::primary(stats)],
+                Ok(Tree::default())
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_point_component_preserves_zero_branch_source_when_axis_is_given() {
+        let mut graph = Graph::default();
+        let points = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let axes = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let xyz = graph.add(NodeKind::PointComponent, [0.; 2]).unwrap();
+        graph.bake_node(points, &Tree::default()).unwrap();
+        graph
+            .bake_node(
+                axes,
+                &Tree {
+                    branches: [
+                        (vec![4], vec![Value::Number(0.)]),
+                        (vec![6, 1], vec![Value::Number(2.)]),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
+        graph.connect(points, xyz, "point").unwrap();
+        graph.connect(axes, xyz, "axis").unwrap();
+        let bytes = serde_json::to_vec(&Project::new("zero branches versus axes", graph)).unwrap();
+        let graph = decode_project(&bytes).unwrap().graph;
+        let result = Evaluator::default().evaluate(&graph, &|| false);
+        assert_eq!(result.outputs[&xyz], Ok(Tree::default()));
+    }
+
+    #[test]
+    fn disabling_and_reenabling_saved_point_preserves_empty_axis_topology() {
+        use nodes::persistence::{load, save};
+
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let source = graph.node_mut(point).unwrap();
+        source
+            .params
+            .extend([("x".into(), 2.), ("y".into(), 7.), ("z".into(), 19.)]);
+        let axes = [0., 1., 2.].map(|axis| {
+            let id = graph.add(NodeKind::PointComponent, [40., 50.]).unwrap();
+            graph
+                .node_mut(id)
+                .unwrap()
+                .params
+                .insert("axis".into(), axis);
+            graph.connect(point, id, "point").unwrap();
+            id
+        });
+        let mut project = Project::new("Visible XYZ and dormant Point", graph);
+        let dir = std::env::temp_dir().join(format!(
+            "nodes-dormant-axis-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("axes.morph");
+        let mut evaluator = Evaluator::default();
+        for disabled in [false, true, false] {
+            project.graph.node_mut(point).unwrap().off = disabled;
+            save(&path, &project).unwrap();
+            let reopened = load(&path).unwrap();
+            assert_eq!(reopened, project);
+            let results = evaluator.evaluate(&reopened.graph, &|| false);
+            for (axis, want) in axes.into_iter().zip([2., 7., 19.]) {
+                let axis_tree = results.outputs[&axis].as_ref().unwrap();
+                if disabled {
+                    assert_eq!(axis_tree, &Tree::default());
+                } else {
+                    assert_eq!(axis_tree.branches[&vec![0]], [Value::Number(want)]);
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+// Multi-output baked-input port regressions (PR 470)
+mod port_graph_bake_compat_regressions {
+    use nodes::model::{Graph, NodeId, NodeKind, Tree, Value};
+    use nodes::multi_port::{PortEvaluator, PortProject, PortRef, Wire, X_PORT};
+    use nodes::persistence::Project;
+
+    fn make() -> (PortProject, PortRef, PortRef, NodeId, NodeId) {
+        let mut graph = Graph::default();
+        let number = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let fixed = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let live = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        graph
+            .bake_node(point, &Tree::single(Value::Point([3., 7., 11.])))
+            .unwrap();
+        graph.connect(number, fixed, "a").unwrap();
+        graph
+            .bake_node(fixed, &Tree::single(Value::Number(77.)))
+            .unwrap();
+        assert!(
+            graph
+                .connect(number, fixed, "a")
+                .unwrap_err()
+                .contains("固定")
+        );
+        (
+            PortProject::from_legacy(Project::new("frozen ports", graph)).unwrap(),
+            PortRef::primary(number),
+            PortRef {
+                node: point,
+                port: X_PORT,
+            },
+            fixed,
+            live,
+        )
+    }
+
+    #[test]
+    fn frozen_input_rewire_is_atomic_but_frozen_point_output_can_feed_a_live_node() {
+        let (document, primary, x, frozen, live) = make();
+        let mut doc = PortProject::decode(&document.encode().unwrap()).unwrap();
+        assert_eq!(
+            doc.to_legacy().unwrap().graph.node(frozen).unwrap().baked,
+            document.project.graph.node(frozen).unwrap().baked
+        );
+        doc.connect(x, live, "a").unwrap();
+        let before = doc.clone();
+        for source in [primary, x] {
+            let result = doc.connect(source, frozen, "a");
+            assert!(
+                result.as_ref().is_err_and(|error| error.contains("baked")),
+                "got {result:?}"
+            );
+            assert_eq!(doc, before);
+        }
+        let doc = PortProject::decode(&doc.encode().unwrap()).unwrap();
+        let eval = PortEvaluator::default()
+            .evaluate(&doc, &[x], &|| false)
+            .unwrap();
+        for (port, expected) in [
+            (x, 3.),
+            (PortRef::primary(frozen), 77.),
+            (PortRef::primary(live), 13.),
+        ] {
+            assert_eq!(
+                eval.outputs[&port],
+                Ok(Tree::single(Value::Number(expected)))
+            );
+        }
+    }
+
+    #[test]
+    fn previously_saved_frozen_wires_roundtrip_without_blocking_other_work() {
+        let (base, primary, x, frozen, live) = make();
+        // Older .morph inputs are still retained by legacy migration, even if
+        // someone previously constructed a wire on an already baked node.
+        let mut v1 = base.to_legacy().unwrap();
+        v1.graph
+            .node_mut(frozen)
+            .unwrap()
+            .inputs
+            .insert("a".into(), primary.node);
+        let v1_bytes = serde_json::to_vec(&v1).unwrap();
+        let v1_migrated = PortProject::decode(&v1_bytes).unwrap();
+        assert_eq!(v1_migrated.to_legacy().unwrap(), v1);
+
+        for mut previous in [v1_migrated, {
+            let mut v2 = base;
+            v2.wires.push(Wire {
+                from: x,
+                to: frozen,
+                input: "a".into(),
+            });
+            v2
+        }] {
+            // These are the old endpoint schema bytes, with no new flags or rewrite.
+            let bytes = serde_json::to_vec(&previous).unwrap();
+            let mut saved = PortProject::decode(&bytes).unwrap();
+            assert_eq!(saved, previous);
+            previous.connect(x, live, "a").unwrap();
+            saved.connect(x, live, "a").unwrap();
+            let saved = PortProject::decode(&saved.encode().unwrap()).unwrap();
+            assert_eq!(saved, previous);
+            let result = PortEvaluator::default()
+                .evaluate(&saved, &[x], &|| false)
+                .unwrap();
+            assert_eq!(
+                result.outputs[&PortRef::primary(frozen)],
+                Ok(Tree::single(Value::Number(77.)))
+            );
+            assert_eq!(
+                result.outputs[&PortRef::primary(live)],
+                Ok(Tree::single(Value::Number(13.)))
+            );
+            assert_eq!(
+                saved.wires.iter().filter(|wire| wire.to == frozen).count(),
+                1
+            );
+        }
+    }
+}
+
+#[test]
+fn project_without_controls_loads_and_keeps_the_old_graph() {
+    let mut graph = Graph::default();
+    let number = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let project = Project::new("操作盤なし", graph);
+    let mut json = serde_json::to_value(&project).unwrap();
+    json.as_object_mut().unwrap().remove("controls");
+    let loaded = decode_project(&serde_json::to_vec(&json).unwrap()).unwrap();
+    assert!(loaded.controls.is_empty());
+    assert_eq!(loaded.graph, project.graph);
+    assert_eq!(loaded, project);
+    assert!(loaded.graph.node(number).is_some());
+}
+
+#[test]
+fn control_marks_roundtrip_in_order_with_stale_and_duplicate_ids() {
+    let temp = TempDir::new();
+    let path = temp.file("操作盤.morph");
+    let mut project = Project::new("操作盤", Graph::default());
+    let first = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let second = project.graph.add(NodeKind::Number, [0., 120.]).unwrap();
+    let add = project.graph.add(NodeKind::Add, [220., 0.]).unwrap();
+    project.controls = vec![second, 999_999, add, first, second];
+    persistence::save(&path, &project).unwrap();
+    let loaded = persistence::load(&path).unwrap();
+    assert_eq!(loaded.controls, project.controls);
+    assert_eq!(loaded.graph, project.graph);
+    assert!(loaded.controls.contains(&999_999));
+    assert!(loaded.controls.contains(&add));
+}
+
+#[test]
+fn control_helpers_keep_order_stable_and_deduplicated() {
+    let mut project = Project::new("並び", Graph::default());
+    let first = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let second = project.graph.add(NodeKind::Number, [0., 60.]).unwrap();
+    let third = project.graph.add(NodeKind::Number, [0., 120.]).unwrap();
+
+    project.toggle_control(first);
+    project.toggle_control(second);
+    project.toggle_control(third);
+    assert_eq!(project.controls, vec![first, second, third]);
+    assert!(project.is_control(second));
+
+    project.toggle_control(second);
+    assert_eq!(project.controls, vec![first, third]);
+    project.toggle_control(second);
+    assert_eq!(project.controls, vec![first, third, second]);
+
+    assert!(project.move_control(second, -1));
+    assert_eq!(project.controls, vec![first, second, third]);
+    assert!(!project.move_control(first, -1));
+    assert!(project.move_control(first, 2));
+    assert_eq!(project.controls, vec![second, third, first]);
+
+    project.controls = vec![first, second, first, third, second];
+    assert!(project.remove_control(second));
+    assert_eq!(project.controls, vec![first, third]);
+    assert!(!project.remove_control(second));
+}
+
+#[test]
+fn control_list_length_is_bounded_without_requiring_live_nodes() {
+    let mut project = Project::new("上限", Graph::default());
+    project.controls = (0..=MAX_CONTROLS).map(|id| id as NodeId).collect();
+    assert_eq!(
+        project.validate().unwrap_err(),
+        format!("操作盤の登録は {MAX_CONTROLS} 件までです。")
+    );
+    project.controls.pop();
+    assert!(project.validate().is_ok());
 }

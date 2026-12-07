@@ -5,9 +5,15 @@
 //! 保持した値を返す（評価側は `decode_tree` を通す。結果はキャッシュされる）。
 //!
 //! 保存形式は `.morph` のノードの任意フィールド `baked`（末尾追加・既定では書かない）。
-//! 対応する値は数値・点・メッシュ。曲線・曲面・ソリッド・SubD・Gコードは、厳密な形状を
-//! 戻せないため固定を拒否する。
-use crate::model::{Baked, Graph, Mesh, NodeId, Tree, Value};
+//! 対応する値は数値・点・メッシュ（従来どおり）に加え、NURBS 曲線（非周期・らせん以外）、
+//! 厳密な曲面（平面・NURBS（非周期）・円錐台・球・トーラス）、厳密 B-rep（STEP 文字列）、
+//! 多角形の SubD ケージ（格子・T-spline を除く）。ソリッド（閉じた箱）・Gコードは断る。
+//! 旧版は未知の値の種類を読めないため、こうした値を含む作品は旧版で開けない。
+use crate::curve_geometry::{CurveGeometry, NurbsCurve};
+use crate::kernel_bridge as kb;
+use crate::model::{Baked, Curve, Graph, Mesh, NodeId, Tree, Value};
+use crate::subd::Cage;
+use crate::surface_kernel::{ExactSurface, Surface, SurfaceValue};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
@@ -46,22 +52,57 @@ enum ItemJson {
         vertices: Vec<[f64; 3]>,
         triangles: Vec<[u32; 3]>,
     },
+    /// A NURBS curve (or point list) with the display points it had when fixed.
+    Curve {
+        curve: CurveJson,
+    },
+    /// An exact surface (plane, NURBS, frustum, sphere or torus).
+    Surface {
+        surface: ExactSurface,
+    },
+    /// An exact B-rep, stored as the kernel's STEP text (NURBS faces are kept exactly).
+    Brep {
+        step: String,
+    },
+    /// A plain polygon SubD cage (grid and T-spline cages are refused).
+    Cage {
+        cage: CageJson,
+    },
 }
 
-// Keep the same JSON tags as ItemJson, without copying shared mesh arrays.
-#[derive(Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum ItemRef<'a> {
-    Number {
-        value: f64,
-    },
-    Point {
-        point: [f64; 3],
-    },
-    Mesh {
-        vertices: &'a [[f64; 3]],
-        triangles: &'a [[u32; 3]],
-    },
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CurveJson {
+    points: Vec<[f64; 3]>,
+    closed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    nurbs: Option<NurbsJson>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NurbsJson {
+    degree: usize,
+    knots: Vec<f64>,
+    weights: Vec<f64>,
+    points: Vec<[f64; 3]>,
+    interval: [f64; 2],
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CageJson {
+    vertices: Vec<[f64; 3]>,
+    faces: Vec<Vec<u32>>,
+    creases: Vec<[u32; 2]>,
+    semi_sharp: Vec<SemiSharpJson>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SemiSharpJson {
+    edge: [u32; 2],
+    weight: f64,
 }
 
 #[derive(Default)]
@@ -89,10 +130,10 @@ fn finite(p: [f64; 3]) -> bool {
     p.iter().all(|c| c.is_finite())
 }
 
-fn encode_item(value: &Value) -> Result<ItemRef<'_>, String> {
+fn encode_item(value: &Value) -> Result<ItemJson, String> {
     match value {
-        Value::Number(v) if v.is_finite() => Ok(ItemRef::Number { value: *v }),
-        Value::Point(p) if finite(*p) => Ok(ItemRef::Point { point: *p }),
+        Value::Number(v) if v.is_finite() => Ok(ItemJson::Number { value: *v }),
+        Value::Point(p) if finite(*p) => Ok(ItemJson::Point { point: *p }),
         Value::Mesh(m) => {
             // Refuse a single oversized mesh before scanning its coordinates.
             // Each JSON triplet plus its separators needs about eight bytes.
@@ -103,16 +144,144 @@ fn encode_item(value: &Value) -> Result<ItemRef<'_>, String> {
             if !m.vertices.iter().all(|p| finite(*p)) {
                 return Err("メッシュの座標が有限の数値ではありません。".into());
             }
-            Ok(ItemRef::Mesh {
-                vertices: &m.vertices,
-                triangles: &m.triangles,
+            Ok(ItemJson::Mesh {
+                vertices: m.vertices.clone(),
+                triangles: m.triangles.clone(),
             })
         }
+        Value::Curve(c) => encode_curve(c).map(|curve| ItemJson::Curve { curve }),
+        Value::Surface(s) => {
+            let surface = s
+                .geometry()
+                .exact_form()
+                .map_err(|_| "この曲面は値として固定できません。".to_string())?;
+            Ok(ItemJson::Surface { surface })
+        }
+        Value::Brep(b) => {
+            // STEP keeps the NURBS faces exactly; the stored string must fit the limit.
+            let step = kb::step_export(&[b.as_ref()], &|| false)
+                .map_err(|_| "この B-rep は値として固定できません。".to_string())?;
+            if step.len() > MAX_BAKED_BYTES {
+                return Err(size_error(step.len()));
+            }
+            Ok(ItemJson::Brep { step })
+        }
+        Value::Cage(c) => encode_cage(c).map(|cage| ItemJson::Cage { cage }),
         other => Err(format!(
-            "「{}」は値として固定できません。固定できるのは数値・点・メッシュです。",
+            "「{}」は値として固定できません。固定できるのは数値・点・メッシュ・曲線・曲面・B-rep・SubD（格子とT-splineを除く）です。",
             other.kind().label()
         )),
     }
+}
+
+fn encode_curve(c: &Curve) -> Result<CurveJson, String> {
+    if !c.points.iter().all(|p| finite(*p)) {
+        return Err("曲線の座標が有限の数値ではありません。".into());
+    }
+    let nurbs = match &c.geometry {
+        None => None,
+        Some(g) => {
+            let n = g.as_nurbs().ok_or(
+                "らせん曲線は値として固定できません。NURBS 曲線に変換してから固定してください。",
+            )?;
+            if n.periodic() {
+                return Err(
+                    "周期的な曲線は値として固定できません。開いた曲線にしてから固定してください。"
+                        .into(),
+                );
+            }
+            Some(NurbsJson {
+                degree: n.degree(),
+                knots: n.knots().to_vec(),
+                weights: n.weights(),
+                points: n.control_points(),
+                interval: g.domain(),
+            })
+        }
+    };
+    Ok(CurveJson {
+        points: c.points.clone(),
+        closed: c.closed,
+        nurbs,
+    })
+}
+
+fn encode_cage(c: &Cage) -> Result<CageJson, String> {
+    if c.grid().is_some() || c.tspline().is_some() {
+        return Err(
+            "格子ケージと T-spline ケージは値として固定できません。「T-spline → B-rep」で厳密な面にしてから固定してください。"
+                .into(),
+        );
+    }
+    Ok(CageJson {
+        vertices: c.vertices().to_vec(),
+        faces: c.faces().to_vec(),
+        creases: c.creases().iter().map(|&(a, b)| [a, b]).collect(),
+        semi_sharp: c
+            .semi_sharp_edges()
+            .iter()
+            .map(|(&(a, b), &weight)| SemiSharpJson {
+                edge: [a, b],
+                weight,
+            })
+            .collect(),
+    })
+}
+
+fn decode_item(item: ItemJson, cancel: &dyn Fn() -> bool) -> Result<Value, String> {
+    Ok(match item {
+        ItemJson::Number { value } => Value::Number(value),
+        ItemJson::Point { point } => Value::Point(point),
+        ItemJson::Mesh {
+            vertices,
+            triangles,
+        } => Value::Mesh(Arc::new(Mesh {
+            vertices,
+            triangles,
+        })),
+        ItemJson::Curve { curve } => Value::Curve(Arc::new(decode_curve(curve)?)),
+        ItemJson::Surface { surface } => {
+            let geometry = Surface::from_exact_form(surface)?;
+            Value::Surface(Arc::new(SurfaceValue::new(geometry, cancel)?))
+        }
+        ItemJson::Brep { step } => {
+            let mut bodies = kb::step_import(&step, cancel)?;
+            if bodies.len() != 1 {
+                return Err("固定された B-rep の個数が正しくありません。".into());
+            }
+            Value::Brep(Arc::new(bodies.remove(0)))
+        }
+        ItemJson::Cage { cage } => {
+            let creases = cage.creases.into_iter().map(|[a, b]| (a, b)).collect();
+            let semi = cage
+                .semi_sharp
+                .into_iter()
+                .map(|s| ((s.edge[0], s.edge[1]), s.weight))
+                .collect();
+            Value::Cage(Arc::new(Cage::from_stored(
+                cage.vertices,
+                cage.faces,
+                creases,
+                semi,
+                cancel,
+            )?))
+        }
+    })
+}
+
+fn decode_curve(c: CurveJson) -> Result<Curve, String> {
+    let geometry = match c.nurbs {
+        None => None,
+        Some(n) => {
+            let nurbs = NurbsCurve::new(n.degree, n.points, n.weights, n.knots)?;
+            Some(CurveGeometry::nurbs_on_interval(nurbs, n.interval)?)
+        }
+    };
+    Ok(Curve {
+        points: c.points,
+        closed: c.closed,
+        geometry,
+    })
 }
 
 fn size_error(bytes: usize) -> String {
@@ -124,6 +293,8 @@ fn size_error(bytes: usize) -> String {
 
 /// Encodes a tree as the stored JSON. Returns the JSON and its serialized size in bytes.
 fn encode_data(tree: &Tree) -> Result<(serde_json::Value, usize), String> {
+    // Refuse invalid snapshots before encoding or cutting the node's wires.
+    crate::data_tree::validate_topology(tree)?;
     let mut branches = Vec::with_capacity(tree.branches.len());
     for (path, items) in &tree.branches {
         let items = items
@@ -167,18 +338,8 @@ pub(crate) fn decode_tree(
         let items = branch
             .items
             .into_iter()
-            .map(|item| match item {
-                ItemJson::Number { value } => Value::Number(value),
-                ItemJson::Point { point } => Value::Point(point),
-                ItemJson::Mesh {
-                    vertices,
-                    triangles,
-                } => Value::Mesh(Arc::new(Mesh {
-                    vertices,
-                    triangles,
-                })),
-            })
-            .collect();
+            .map(|item| decode_item(item, cancel))
+            .collect::<Result<Vec<_>, String>>()?;
         if branches.insert(branch.path, items).is_some() {
             return Err("固定された値の枝が重複しています。".into());
         }
@@ -249,7 +410,7 @@ impl Graph {
 
 /// Checks fixed values on load: source nodes must exist, keys must be inputs of the node,
 /// every stored value must decode, and the total must stay within the limit.
-pub(crate) fn validate(graph: &Graph) -> Result<(), String> {
+pub(crate) fn validate(graph: &Graph, cancel: &dyn Fn() -> bool) -> Result<(), String> {
     let mut total = 0usize;
     for node in &graph.nodes {
         let Some(baked) = &node.baked else {
@@ -269,10 +430,15 @@ pub(crate) fn validate(graph: &Graph) -> Result<(), String> {
             return Err(size_error(bytes));
         }
         total = total.saturating_add(bytes);
-        decode_tree(&baked.data, &|| false)?;
+        if total > MAX_BAKED_TOTAL_BYTES {
+            return Err("固定した値の合計が上限を超えています。".into());
+        }
     }
-    if total > MAX_BAKED_TOTAL_BYTES {
-        return Err("固定した値の合計が上限を超えています。".into());
+    for baked in graph.nodes.iter().filter_map(|node| node.baked.as_ref()) {
+        if cancel() {
+            return Err("計算を停止しました。".into());
+        }
+        decode_tree(&baked.data, cancel)?;
     }
     Ok(())
 }
@@ -280,6 +446,20 @@ pub(crate) fn validate(graph: &Graph) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn baked_surface_decode_can_stop_during_fresh_tessellation() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let sphere = Arc::new(SurfaceValue::new(Surface::sphere(2.).unwrap(), &|| false).unwrap());
+        let tree = Tree::single(Value::Surface(sphere));
+        let (data, _) = encode_data(&tree).unwrap();
+        assert_eq!(decode_tree(&data, &|| false).unwrap(), tree);
+        let calls = AtomicUsize::new(0);
+        let err = decode_tree(&data, &|| calls.fetch_add(1, Ordering::Relaxed) >= 5).unwrap_err();
+        assert!(err.contains("停止"), "{err}");
+        assert_eq!(calls.load(Ordering::Relaxed), 6);
+        assert_eq!(decode_tree(&data, &|| false).unwrap(), tree);
+    }
 
     #[test]
     fn writer_never_stores_past_the_fixed_value_limit() {

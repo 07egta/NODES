@@ -115,8 +115,9 @@ fn nearest_faces(body: &Body, at: &[Vec3]) -> Result<Vec<usize>> {
             let mut best: Option<(f64, u32)> = None;
             for (t, f) in m.triangles.iter().zip(&m.tri_face) {
                 let Some([a, b, c]) = m.tri(t) else { continue };
-                let d = ((a + b + c) / 3.0).dist(*p).min(a.dist(*p)).min(b.dist(*p)).min(c.dist(*p));
-                if best.is_none_or(|(x, _)| d < x) {
+                // A point inside a large face can be far from all of its samples.
+                let d = solidcraft_geom::compare::closest_on_triangle(*p, a, b, c).dist(*p);
+                if d.is_finite() && best.is_none_or(|(x, _)| d < x) {
                     best = Some((d, *f));
                 }
             }
@@ -172,7 +173,13 @@ fn cut_by(x: &Body, tool: &SplitTool, keep: TrimKeep, extend: bool, name: &str) 
         return trim_keep(x, tool, keep);
     }
     if near <= touch {
-        return Ok(crate::boolean_record::operand(x, 0, &crate::record::counts(&[x])));
+        let touches = match keep {
+            TrimKeep::Side(point) => planar_boundary_touch(x, tool, point)?,
+            TrimKeep::Regions(_) => true,
+        };
+        if touches {
+            return Ok(crate::boolean_record::operand(x, 0, &crate::record::counts(&[x])));
+        }
     }
     if !extend {
         return Err(KernelError::Invalid(format!("the {name} surface does not reach the other one: extend it to meet")));
@@ -180,6 +187,63 @@ fn cut_by(x: &Body, tool: &SplitTool, keep: TrimKeep, extend: bool, name: &str) 
     let edge = nearest_boundary_edge(x, &side)?;
     let opts = ExtendOptions { mode: ExtendMode::Natural, limit: ExtendLimit::UpTo(tool), neighbours: true };
     crate::extend_surface(x, &[edge], &opts)
+}
+
+/// Native endpoints can prove a crossing on an exactly planar sheet, even with
+/// curved boundary edges. Only straight edges make endpoints complete extrema.
+fn planar_boundary_touch(x: &Body, tool: &SplitTool<'_>, point: Vec3) -> Result<bool> {
+    let Some(face) = x.solid.face_iter().next() else { return Ok(true) };
+    let Some(source_plane) = x.planar_face(0) else { return Ok(true) };
+    let straight = face.boundaries().iter().flat_map(|w| w.edge_iter()).all(|edge| matches!(edge.curve(), mt::Curve::Line(_)));
+    let plane = match tool {
+        SplitTool::Plane(plane) => Some(*plane),
+        SplitTool::Face { body, face } => body.planar_face(*face),
+        _ => None,
+    };
+    let Some(plane) = plane else { return Ok(true) };
+    let mut span = 1. + point.len() + plane.origin.len();
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for vertex in face.vertex_iter() {
+        let p = crate::body::from_p3(vertex.point());
+        let source_error = (1. + p.len() + source_plane.origin.len()) * 256. * f64::EPSILON;
+        if !p.is_finite() || source_plane.height(p).abs() > source_error {
+            if !straight {
+                return Ok(true);
+            }
+            return Err(KernelError::Invalid("could not certify the planar sheet boundary".into()));
+        }
+        span = span.max(1. + p.len() + plane.origin.len());
+        let d = plane.height(p);
+        if !d.is_finite() {
+            if !straight {
+                return Ok(true);
+            }
+            return Err(KernelError::Failed("the other surface cannot be evaluated over this one".into()));
+        }
+        lo = lo.min(d);
+        hi = hi.max(d);
+    }
+    let error = span * 256. * f64::EPSILON;
+    let (negative, positive) = (lo < -error, hi > error);
+    if !straight && !(negative && positive) {
+        // Same-side endpoints of curved edges do not establish contact or a gap.
+        // Preserve the prior fallback when there is no positive crossing witness.
+        return Ok(true);
+    }
+    if negative == positive {
+        return Err(KernelError::Invalid("the crossing is too shallow to resolve at the trim tolerance".into()));
+    }
+    if (positive && lo > error) || (negative && hi < -error) {
+        return Ok(false);
+    }
+    let picked = plane.height(point);
+    if !picked.is_finite() || picked.abs() <= error {
+        return Err(KernelError::Invalid("the point to keep must be off the tool surface".into()));
+    }
+    if (picked > 0.) != positive {
+        return Err(KernelError::Invalid("nothing is left on that side of the tool".into()));
+    }
+    Ok(true)
 }
 
 /// A point in the middle of the boundary edge of `x` nearest the tool.
