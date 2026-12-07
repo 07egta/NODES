@@ -51,6 +51,7 @@ def plan(metadata):
         "cli-binary": ["-p", "nodes", "--bin", "nodes-cli"],
         "geometry-only": ["-p", "solidcraft-geom", "--all-targets"],
         "kernel-only": ["-p", "solidcraft-kernel", "--all-targets"],
+        "sketch-default": ["-p", "solidcraft-sketch", "--all-targets"],
         "sketch-profiling": ["-p", "solidcraft-sketch", "--all-targets",
                              "--features", "solver-profiling"],
     }
@@ -125,7 +126,7 @@ def execute(args):
         "observed_sha": None, "source_valid": False, "toolchain": args.toolchain,
         "host": None, "target": None, "overall": "incomplete", "setup": {},
         "profiles": {}, "runtime": {},
-        "not_distinct_or_supported": {
+        "baseline_not_distinct_or_supported": {
             "root-no-default-features": "equivalent_to_standard (nodes has no features)",
             "minimal-desktop": "unsupported: no feature or package for minimal desktop",
             "gpu-enabled-build": "unsupported as distinct build: wgpu is mandatory",
@@ -238,7 +239,7 @@ class SelfTests(unittest.TestCase):
 
     def test_plan(self):
         matrix = plan(self.metadata())
-        self.assertEqual(len(matrix), 6)
+        self.assertEqual(len(matrix), 7)
         self.assertEqual(matrix["cli-binary"], ["-p", "nodes", "--bin", "nodes-cli"])
         self.assertEqual([n for n, flags in matrix.items() if "--features" in flags],
                          ["sketch-profiling"])
@@ -269,6 +270,11 @@ class SelfTests(unittest.TestCase):
         self.assertEqual(classify_cli(payload, "gpu"), "passed")
         result["values"] = [[0]]
         self.assertEqual(classify_cli(payload, "gpu"), "failed")
+        result.update(requested_mode="cpu", values=[[5, 7, 9], [-3, 2, 0]],
+                      backend="cpu", fallback=None, adapter=None)
+        self.assertEqual(classify_cli(payload, "cpu"), "passed")
+        result["backend"] = "cpu_fallback"
+        self.assertEqual(classify_cli(payload, "cpu"), "failed")
 
 
 def main():
