@@ -3,7 +3,7 @@
 use crate::engine::{cancelled, cross, dot, length, sub, validate_mesh};
 use crate::mesh_fabrication::{audit, signed_volume, split_islands};
 use crate::mesh_geometry_checks::{
-    ContactSummary, part_contact_summary, ray_triangle, self_contact_summary,
+    ContactSummary, inward_face_sample, part_contact_summary, ray_triangle, self_contact_summary,
 };
 use crate::model::Mesh;
 use crate::print_info::{fits_in_volume, is_overhang_face, mm3_to_cm3, pla_weight_g};
@@ -207,30 +207,13 @@ fn wall(m: &Mesh, part: usize, cfg: Settings, stop: &dyn Fn() -> bool) -> Result
     let mut locations = Vec::new();
     for i in 0..n {
         cancelled(stop)?;
-        let t = triangle(m, i);
-        let p = centroid(t);
-        let raw = normal(t);
-        let direction = raw.map(|v| -v / length(raw));
-        let mut nearest = f64::INFINITY;
-        let mut exit = false;
-        for j in 0..n {
-            if j.is_multiple_of(512) {
+        let (nearest, p) = match inward_face_sample(m, i, stop) {
+            Ok(result) => result,
+            Err(error) => {
                 cancelled(stop)?;
+                return Ok(unknown("wall_sample", vec![part], &error));
             }
-            if i == j {
-                continue;
-            }
-            let other = triangle(m, j);
-            if let Some(d) = ray_triangle(p, direction, other)
-                && d < nearest
-            {
-                nearest = d;
-                exit = dot(normal(other), direction) > 0.;
-            }
-        }
-        if !nearest.is_finite() || !exit {
-            return Ok(unknown("wall_sample", vec![part], "内向きの出口を確定できません。"));
-        }
+        };
         minimum = minimum.min(nearest);
         if nearest < cfg.min_wall_mm {
             thin += 1;
