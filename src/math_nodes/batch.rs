@@ -348,6 +348,26 @@ mod tests {
     }
 
     #[test]
+    fn remap_extreme_delta_and_signed_zero() {
+        let mut data = vec![f64::MAX; 257];
+        data[0] = -0.;
+        data[1] = 0.;
+        let input = data.clone();
+        for (source, target) in [
+            ([-f64::MAX, -f64::MAX / 2.], [-1., 1.]),
+            ([0., 1.], [-0., 0.]),
+        ] {
+            for clamp in [true, false] {
+                data.copy_from_slice(&input);
+                remap(&mut data, source, target, clamp, &|| false).unwrap();
+                for (&got, &v) in data.iter().zip(&input) {
+                    assert_same(got, remap_one(v, source, target, clamp));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn dense_vectors_match_existing_item_contract() {
         let a: Vec<_> = (0..513).map(|i| Value::Point([i as f64 / 13., -2., 1e-300])).collect();
         let b = [Value::Point([1., -3., 2.])];
@@ -385,6 +405,10 @@ mod tests {
         let mut bad = a.clone();
         bad[256] = Value::Number(f64::NAN);
         assert!(try_dense(K::Add, &[&bad, &b], a.len(), &|| false).is_none());
+        bad[256] = Value::Number(f64::INFINITY);
+        assert!(try_dense(K::Add, &[&bad, &b], a.len(), &|| false).is_none());
+        let large = vec![Value::Number(f64::MAX); 257];
+        assert!(try_dense(K::Multiply, &[&large, &a], a.len(), &|| false).is_none());
         let z = vec![Value::Point([0.; 3]); 257];
         assert!(try_dense(K::Unitize, &[&z], z.len(), &|| false).is_none());
     }
