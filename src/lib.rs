@@ -77,6 +77,7 @@ pub mod scientific;
 pub mod script;
 pub mod sketch_nodes;
 pub mod stl_export;
+pub mod sort_list;
 pub mod subd;
 pub mod templates;
 mod threemf_import;
