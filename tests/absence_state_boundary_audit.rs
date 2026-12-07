@@ -27,20 +27,13 @@ fn connected_empty_tree_and_empty_branch_survive_relay_and_clean_empty_off() {
     let mixed = Tree {
         branches: [
             (vec![2], vec![]),
-            (
-                vec![5, 1],
-                vec![Value::Number(0.), Value::Point([0.; 3])],
-            ),
+            (vec![5, 1], vec![Value::Number(0.), Value::Point([0.; 3])]),
             (vec![9], vec![]),
         ]
         .into(),
     };
     let mixed_cleaned = Tree {
-        branches: [(
-            vec![5, 1],
-            vec![Value::Number(0.), Value::Point([0.; 3])],
-        )]
-        .into(),
+        branches: [(vec![5, 1], vec![Value::Number(0.), Value::Point([0.; 3])])].into(),
     };
     for (input, cleaned) in [
         (Tree::default(), Tree::default()),
@@ -144,10 +137,7 @@ fn invalid_snapshot_is_rejected_without_replacing_live_zero_with_absence() {
     }
 
     let evaluated = Evaluator::default().evaluate(&graph, &|| false);
-    assert_eq!(
-        evaluated.outputs[&relay],
-        Ok(Tree::single(Value::Number(0.)))
-    );
+    assert_eq!(evaluated.outputs[&relay], Ok(Tree::single(Value::Number(0.))));
 }
 
 /// Reproduction of the native component gap, not a passing compatibility test.
@@ -164,10 +154,7 @@ fn native_clean_tree_should_remove_invalid_items_and_empty_branches_independentl
         branches: [
             (vec![1], vec![Value::Number(f64::INFINITY)]),
             (vec![2], vec![]),
-            (
-                vec![5, 1],
-                vec![Value::Number(0.), Value::Number(f64::INFINITY)],
-            ),
+            (vec![5, 1], vec![Value::Number(0.), Value::Number(f64::INFINITY)]),
         ]
         .into(),
     };
