@@ -426,18 +426,64 @@ fn cavities(m: &Mesh, part: usize, cfg: Settings, stop: &dyn Fn() -> bool) -> Re
         }
     }
     let mut candidates = Vec::new();
+    let mut locations = Vec::new();
+    let sample_limit = (MAX_RAYS / m.triangles.len() / negative.len().max(1)).min(64);
     for (shell, volume, b) in negative {
-        let contained = positive.iter().any(|(_, outer)| (0..3).all(|j|
-            b[0][j] > outer[0][j] && b[1][j] < outer[1][j]));
+        let contains = |outer: &[Point; 2]| {
+            (0..3).all(|j| b[0][j] > outer[0][j] && b[1][j] < outer[1][j])
+        };
+        let contained = positive.iter().any(|(_, outer)| contains(outer));
+        let inner = &shells[shell];
+        let count = sample_limit.min(inner.triangles.len());
+        let mut best: Option<(f64, Point, Point)> = None;
+        if contained {
+            for k in 0..count {
+                cancelled(stop)?;
+                let t = triangle(inner, k * inner.triangles.len() / count);
+                let p = centroid(t);
+                let raw = normal(t);
+                let d = raw.map(|v| -v / length(raw));
+                let mut nearest = f64::INFINITY;
+                let mut target = None;
+                for (j, other) in shells.iter().enumerate() {
+                    for face in 0..other.triangles.len() {
+                        if face.is_multiple_of(512) {
+                            cancelled(stop)?;
+                        }
+                        let u = triangle(other, face);
+                        if let Some(distance) = ray_triangle(p, d, u)
+                            && distance < nearest
+                        {
+                            nearest = distance;
+                            target = Some((j, dot(normal(u), d) > 0.));
+                        }
+                    }
+                }
+                if let Some((j, true)) = target
+                    && positive.iter().any(|(id, outer)| *id == j && contains(outer))
+                    && best.is_none_or(|(distance, _, _)| nearest < distance)
+                {
+                    let q = std::array::from_fn(|i| p[i] + nearest * d[i]);
+                    best = Some((nearest, p, q));
+                }
+            }
+        }
+        if let Some((_, _, q)) = best {
+            locations.push(Location { part, face: None, position_mm: q });
+        }
         candidates.push(json!({"shell": shell, "unsigned_volume_mm3": volume,
             "inside_positive_shell_aabb": contained, "drain_diameter_mm": cfg.drain_diameter_mm,
-            "drain_position_mm": null}));
+            "drain_position_mm": best.map(|(_, _, q)| q),
+            "drain_centerline_mm": best.map(|(_, p, q)| [p, q]),
+            "sampled_ray_count": if contained { count } else { 0 }}));
     }
-    Ok(finding("cavity_candidates", vec![part],
+    let mut row = finding("cavity_candidates", vec![part],
         if candidates.is_empty() { Severity::Info } else { Severity::Warning }, Status::Approximate,
-        "負向きの分離殻を空洞候補として列挙。包含・排液連結・穴位置は未判定。",
-        "空洞の連結と適切な排液穴を別途検証してください。",
-        json!({"negative_shell_candidates": candidates, "drain_connectivity_verified": false})))
+        "負向きの分離殻と短い排液中心線候補。包含・穴径の衝突・排液連結は未検証。",
+        "実際の穴を作る前に、空洞の連結・方向・穴径・残り肉厚を検証してください。",
+        json!({"negative_shell_candidates": candidates, "drain_connectivity_verified": false}));
+    row.locations = locations;
+    Ok(row)
 }
 
 fn nesting(boxes: &[[Point; 2]], cfg: Settings) -> Finding {
