@@ -314,7 +314,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    app.keyboard(ctx);
+                    let _ = app.keyboard(ctx);
                 },
             );
             assert!(!document_changed(&before, &app.project));
