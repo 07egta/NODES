@@ -71,9 +71,16 @@ fn xyz_to_dispatch_error_repair_and_snapshot_replay() {
         .bake_node(point, &tree(fixture.points.into_iter().map(Value::Point)))
         .unwrap();
     graph
-        .bake_node(pattern, &tree(fixture.pattern.into_iter().map(Value::Number)))
+        .bake_node(
+            pattern,
+            &tree(fixture.pattern.into_iter().map(Value::Number)),
+        )
         .unwrap();
-    graph.node_mut(b_sink).unwrap().params.insert("b".into(), 2.);
+    graph
+        .node_mut(b_sink)
+        .unwrap()
+        .params
+        .insert("b".into(), 2.);
 
     let [x, y, z] = [X_PORT, Y_PORT, Z_PORT].map(|p| endpoint(point, p));
     let [a, b] = [DISPATCH_A_PORT, DISPATCH_B_PORT].map(|p| endpoint(dispatch, p));
@@ -112,18 +119,32 @@ fn xyz_to_dispatch_error_repair_and_snapshot_replay() {
         }
     };
 
-    verify(&evaluator.evaluate_safe(&doc, &[], &|| false).unwrap(), false);
+    verify(
+        &evaluator.evaluate_safe(&doc, &[], &|| false).unwrap(),
+        false,
+    );
     // Invalid/stale compare-and-replace must be atomic.
-    assert!(doc.replace_input_wire(Some(b), Some(x), a_sink, "value").is_err());
+    assert!(
+        doc.replace_input_wire(Some(b), Some(x), a_sink, "value")
+            .is_err()
+    );
     assert!(
         doc.replace_input_wire(Some(a), Some(endpoint(point, u32::MAX)), a_sink, "value")
             .is_err()
     );
     assert_eq!(doc.encode().unwrap(), healthy);
-    doc.project.graph.node_mut(b_sink).unwrap().params.insert("b".into(), 0.);
+    doc.project
+        .graph
+        .node_mut(b_sink)
+        .unwrap()
+        .params
+        .insert("b".into(), 0.);
     let broken = doc.encode().unwrap();
     assert_ne!(broken, healthy);
-    verify(&evaluator.evaluate_safe(&doc, &[], &|| false).unwrap(), true);
+    verify(
+        &evaluator.evaluate_safe(&doc, &[], &|| false).unwrap(),
+        true,
+    );
 
     // Replaying snapshots exercises saved endpoint identity and cache recovery,
     // NOT the real GUI Undo/Redo command stack (tracked separately).
@@ -132,11 +153,16 @@ fn xyz_to_dispatch_error_repair_and_snapshot_replay() {
         assert_eq!(restored.wires, doc.wires);
         assert_eq!(restored.encode().unwrap().as_slice(), bytes.as_slice());
         verify(
-            &evaluator.evaluate_safe(&restored, &[b, x, a, z, y], &|| false).unwrap(),
+            &evaluator
+                .evaluate_safe(&restored, &[b, x, a, z, y], &|| false)
+                .unwrap(),
             is_broken,
         );
         let mut fresh = PortEvaluator::default();
-        verify(&fresh.evaluate_safe(&restored, &[], &|| false).unwrap(), is_broken);
+        verify(
+            &fresh.evaluate_safe(&restored, &[], &|| false).unwrap(),
+            is_broken,
+        );
     }
     let cancelled = evaluator.evaluate_safe(&doc, &[], &|| true).unwrap();
     assert!(cancelled.cancelled);
@@ -216,7 +242,12 @@ fn ghx_to_xyz_to_ordinary_cli_edit_and_legacy_cluster() {
     let point = project.graph.nodes[1].id;
     let sinks = [0., 100., 200.].map(|y| {
         let id = project.graph.add(NodeKind::Add, [600., y]).unwrap();
-        project.graph.node_mut(id).unwrap().params.insert("b".into(), 100.);
+        project
+            .graph
+            .node_mut(id)
+            .unwrap()
+            .params
+            .insert("b".into(), 100.);
         id
     });
     let mut doc = PortProject::from_legacy(project).unwrap();
@@ -261,7 +292,10 @@ fn ghx_to_xyz_to_ordinary_cli_edit_and_legacy_cluster() {
     persistence::save(&grouped, &project).unwrap();
     let reopened = persistence::load(&grouped).unwrap();
     let result = Evaluator::default().evaluate(&reopened.graph, &|| false);
-    for (id, value) in [cluster_id, sinks[1], sinks[2]].into_iter().zip([109., 102., 103.]) {
+    for (id, value) in [cluster_id, sinks[1], sinks[2]]
+        .into_iter()
+        .zip([109., 102., 103.])
+    {
         assert_eq!(
             result.outputs[&id].as_ref().unwrap().branches,
             tree([Value::Number(value)]).branches
@@ -291,7 +325,9 @@ fn ghx_inspection_preserves_multiple_output_identity_and_order_without_execution
     let wires = data["connections"].as_array().unwrap();
     assert_eq!(wires.len(), 4);
     for (wire, (target, source_port, order)) in
-        wires.iter().zip([(1, 2, 0), (1, 0, 1), (1, 1, 2), (2, 1, 0)])
+        wires
+            .iter()
+            .zip([(1, 2, 0), (1, 0, 1), (1, 1, 2), (2, 1, 0)])
     {
         assert_eq!(wire["source_object"], 0);
         assert_eq!(wire["source_port"], source_port);
