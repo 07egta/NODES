@@ -101,6 +101,7 @@ mod tests {
             K::ScientificImageContours,
             K::ScientificImageHeightMesh,
             K::ScientificAssemblyConnections,
+            K::ScientificAssemblyBlocks,
             K::ScientificCirclePacking,
             K::ScientificMeshFrameRods,
             K::ScientificLocalDeform,

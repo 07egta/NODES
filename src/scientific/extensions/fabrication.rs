@@ -8,9 +8,16 @@ use crate::model::{DataType, Mesh, NodeKind as K, NodeSpec, Value, g, i, n};
 pub(super) fn spec(kind:K)->Option<&'static NodeSpec>{
     match kind{
         K::ScientificAssemblyConnections=>ext_spec!(
-            "格子組み立て・接続表", "数値", "GridArray3d と同じ X 最速、次に Y,Z の0始まり部品ID。正方向の隣接 [部品A,部品B,軸0/1/2]。",
+            "格子組み立て・接続表", "数値", "GridArray3d と同じ X 最速、次に Y,Z の1始まり部品ID。正方向の隣接 [部品A,部品B,軸0/1/2]。",
             "discrete assembly adjacency modular blocks 接続 離散要素", Number,
             [i("nx","X 個数",2.,1.,128.),i("ny","Y 個数",2.,1.,128.),i("nz","Z 個数",1.,1.,128.)]
+        ),
+        K::ScientificAssemblyBlocks => ext_spec!(
+            "格子組み立て・ほぞ付き部品", "メッシュ", "正方向に角ほぞ、負方向にクリアランス付き穴。X最速で別々の閉メッシュを返す。実際の組み立て順序は未検証。",
+            "discrete assembly mortise tenon modular blocks ほぞ 離散要素", Mesh,
+            [i("nx","X 個数",2.,1.,64.),i("ny","Y 個数",2.,1.,64.),i("nz","Z 個数",1.,1.,64.),
+             n("size","部品一辺",10.,0.1,1e6,0.1),n("width","ほぞ幅",2.,0.01,1e6,0.1),
+             n("depth","ほぞ深さ",1.,0.01,1e6,0.1),n("clearance","片側クリアランス",0.1,0.,1e6,0.01)]
         ),
         K::ScientificCirclePacking=>ext_spec!(
             "折線境界・円パッキング", "点", "閉じたXY折線の内部に等半径の円の中心を決定的な六角格子で配置。円の隙間と境界距離を検証。最密保証なし。",
@@ -19,10 +26,10 @@ pub(super) fn spec(kind:K)->Option<&'static NodeSpec>{
              n("gap","円間の隙間",0.,0.,1e6,0.1),i("count","最大円数",128.,1.,512.)]
         ),
         K::ScientificMeshFrameRods=>ext_spec!(
-            "メッシュ辺のフレーム棒", "メッシュ", "一意なメッシュ辺を既存の端面付き Pipe で棒にする。境界のみ又は全辺。各棒は別メッシュで、交差部の和集合は別操作。",
+            "メッシュ辺のフレーム棒", "メッシュ", "一意なメッシュ辺を既存の端面付き Pipe で棒にする。境界のみ又は全辺。必要に応じて既存ブーリアンで結合。",
             "mesh edge frame rods pipe lattice フレーム 枠", Mesh,
             [g("mesh","メッシュ",DataType::Mesh),n("radius","棒半径",0.5,0.1,200.,0.1),
-             i("sides","断面分割 (4=角形)",12.,3.,32.),i("boundary","0:全辺 1:境界のみ",1.,0.,1.)]
+             i("sides","断面分割 (4=角形)",12.,3.,32.),i("boundary","0:全辺 1:境界のみ",1.,0.,1.),i("fuse","0:個別棒 1:和集合",0.,0.,1.)]
         ),
         K::ScientificLocalDeform=>ext_spec!(
             "影響半径・局所変形", "メッシュ", "中心からの距離で変位を減衰。0:放射状、1:指定方向。中心では指定方向。減衰0:一定、1:線形、2:滑らか。",
@@ -45,7 +52,7 @@ fn connections(nx:usize,ny:usize,nz:usize,stop:&dyn Fn()->bool)->Result<Vec<f64>
         for y in 0..ny{
             for x in 0..nx{
                 cancelled(stop)?;
-                let id=(z*ny+y)*nx+x;
+                let id=(z*ny+y)*nx+x+1;
                 for (enabled,offset,axis) in [(x+1<nx,1,0),(y+1<ny,nx,1),(z+1<nz,nx*ny,2)]{
                     if enabled{result.extend([id as f64,(id+offset) as f64,axis as f64]);}
                 }
@@ -53,6 +60,85 @@ fn connections(nx:usize,ny:usize,nz:usize,stop:&dyn Fn()->bool)->Result<Vec<f64>
         }
     }
     Ok(result)
+}
+
+// A block is always an axis-aligned box in the shared model unit.  Positive
+// faces carry tenons; negative faces have enlarged sockets.  The overlap
+// exists only inside the parent block so the existing Boolean has a volume
+// intersection rather than relying on coincident faces.
+fn box_from_bounds(lo: [f64; 3], hi: [f64; 3]) -> Mesh {
+    let mut mesh = crate::engine::box_mesh(hi[0]-lo[0],hi[1]-lo[1],hi[2]-lo[2]);
+    for p in &mut mesh.vertices {
+        p[0] += (lo[0]+hi[0])/2.;
+        p[1] += (lo[1]+hi[1])/2.;
+        p[2] += lo[2];
+    }
+    mesh
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blocks(nx:usize,ny:usize,nz:usize,size:f64,width:f64,depth:f64,clearance:f64,stop:&dyn Fn()->bool)->Result<Vec<Value>,String>{
+    let count=nx.saturating_mul(ny).saturating_mul(nz);
+    if count==0 || count>64 || !(0.1..=1e6).contains(&size) || width<=0. || depth<=0. || clearance<0.
+        || width+2.*clearance>=size/2. || depth+clearance>=size/4.
+        || width.min(depth)<1e-5*size {
+        return Err("64部品まで。ほぞ寸法・クリアランスが部品サイズに対して不正です。".into());
+    }
+    let half=size/2.;
+    let overlap=depth.min(width)*0.05;
+    let dims=[nx,ny,nz];
+    let mut result=Vec::with_capacity(count);
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                cancelled(stop)?;
+                let pos=[x,y,z];
+                let mut mesh=box_from_bounds([-half;3],[half;3]);
+                for axis in 0..3 {
+                    if pos[axis]+1<dims[axis] {
+                        let mut lo=[-width/2.;3];
+                        let mut hi=[width/2.;3];
+                        lo[axis]=half-overlap;
+                        hi[axis]=half+depth;
+                        let peg=box_from_bounds(lo,hi);
+                        mesh=crate::mesh_tools::manifold_boolean::apply(&mesh,&peg,0.,stop)?;
+                    }
+                    if pos[axis]>0 {
+                        let mut lo=[-width/2.-clearance;3];
+                        let mut hi=[width/2.+clearance;3];
+                        lo[axis]=-half-overlap;
+                        hi[axis]=-half+depth+clearance;
+                        let hole=box_from_bounds(lo,hi);
+                        mesh=crate::mesh_tools::manifold_boolean::apply(&mesh,&hole,1.,stop)?;
+                    }
+                }
+                if !crate::mesh_fabrication::audit(&mesh,stop)?.closed_oriented()
+                    || crate::mesh_fabrication::signed_volume(&mesh,stop)?<=0. {
+                    return Err("ほぞ付き部品が閉じた立体になりませんでした。".into());
+                }
+                let offset=pos.map(|v|v as f64*size);
+                for p in &mut mesh.vertices { *p=add(*p,offset); }
+                result.extend(as_mesh(mesh,stop)?);
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn fuse_rods(rods:Vec<Value>,stop:&dyn Fn()->bool)->Result<Vec<Value>,String>{
+    if rods.is_empty(){return Ok(rods);}
+    if rods.len()>64{return Err("フレーム結合は64本までです。分割して処理してください。".into());}
+    let mut solid=Mesh::default();
+    for rod in rods {
+        cancelled(stop)?;
+        let Value::Mesh(m)=rod else{return Err("フレーム棒がメッシュではありません。".into());};
+        solid=crate::mesh_tools::manifold_boolean::apply(&solid,&m,0.,stop)?;
+    }
+    if !crate::mesh_fabrication::audit(&solid,stop)?.closed_oriented()
+        || crate::mesh_fabrication::signed_volume(&solid,stop)?<=0. {
+        return Err("フレームの和集合が閉じた立体になりませんでした。".into());
+    }
+    as_mesh(solid,stop)
 }
 
 fn distance_xy(p:[f64;3],a:[f64;3],b:[f64;3])->f64{
@@ -179,10 +265,12 @@ fn deform(source:&Value,center:[f64;3],direction:[f64;3],radius:f64,strength:f64
 pub(super) fn run(kind:K,lists:&[&[Value]],stop:&dyn Fn()->bool)->Result<Vec<Value>,String>{
     match kind{
         K::ScientificAssemblyConnections=>output(connections(setting(lists,0,128)?,setting(lists,1,128)?,setting(lists,2,128)?,stop)?),
+        K::ScientificAssemblyBlocks=>blocks(setting(lists,0,64)?,setting(lists,1,64)?,setting(lists,2,64)?,scalar(lists,3)?,scalar(lists,4)?,scalar(lists,5)?,scalar(lists,6)?,stop),
         K::ScientificCirclePacking=>packing(first(lists,0)?,scalar(lists,1)?,scalar(lists,2)?,setting(lists,3,512)?,stop),
         K::ScientificMeshFrameRods=>{
             let Value::Mesh(m)=first(lists,0)? else{return Err("メッシュが必要です。".into());};
-            frame(m,scalar(lists,1)?,setting(lists,2,32)?,integer(scalar(lists,3)?,0,1)?==1,stop)
+            let rods=frame(m,scalar(lists,1)?,setting(lists,2,32)?,integer(scalar(lists,3)?,0,1)?==1,stop)?;
+            if integer(scalar(lists,4)?,0,1)?==1 { fuse_rods(rods,stop) } else { Ok(rods) }
         }
         K::ScientificLocalDeform=>deform(first(lists,0)?,point(lists,1)?,point(lists,2)?,scalar(lists,3)?,scalar(lists,4)?,integer(scalar(lists,5)?,0,2)?,integer(scalar(lists,6)?,0,1)?,stop),
         _=>Err("未知の離散設計・変形ノードです。".into()),
@@ -196,9 +284,25 @@ mod tests{
     fn square()->Mesh{Mesh{vertices:vec![[0.,0.,0.],[10.,0.,0.],[10.,10.,0.],[0.,10.,0.]],triangles:vec![[0,1,2],[0,2,3]]}}
     #[test]
     fn grid_connections_match_expected_ids(){
-        assert_eq!(connections(2,2,1,&||false).unwrap(),vec![0.,1.,0.,0.,2.,1.,1.,3.,1.,2.,3.,0.]);
+        assert_eq!(connections(2,2,1,&||false).unwrap(),vec![1.,2.,0.,1.,3.,1.,2.,4.,1.,3.,4.,0.]);
         assert!(connections(128,128,1,&||false).is_err());
         assert!(connections(2,2,1,&||true).is_err());
+    }
+    #[test]
+    fn mating_boxes_and_numbered_export_paths(){
+        let parts=blocks(2,1,1,10.,2.,1.,0.1,&||false).unwrap();
+        assert_eq!(parts.len(),2);
+        let Value::Mesh(a)=&parts[0] else{panic!("expected mesh")};
+        let Value::Mesh(b)=&parts[1] else{panic!("expected mesh")};
+        let vol=|m:&Mesh|crate::mesh_fabrication::signed_volume(m,&||false).unwrap();
+        assert!((vol(a)-1004.).abs()<1e-6);
+        assert!((vol(b)-(1000.-2.2*2.2*1.1)).abs()<1e-6);
+        let overlap=crate::mesh_tools::manifold_boolean::apply(a,b,2.,&||false).unwrap();
+        assert!(overlap.triangles.is_empty() || vol(&overlap).abs()<1e-8);
+        let path=std::path::Path::new("part.stl");
+        assert_eq!(crate::stl_export::numbered_path(path,1,2),std::path::PathBuf::from("part_01.stl"));
+        assert_eq!(crate::stl_export::numbered_path(path,2,2),std::path::PathBuf::from("part_02.stl"));
+        assert!(blocks(64,64,1,10.,2.,1.,0.1,&||false).is_err());
     }
     #[test]
     fn packing_obeys_square_distance(){
