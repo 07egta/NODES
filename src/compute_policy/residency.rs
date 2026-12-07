@@ -185,6 +185,28 @@ impl<T> ResidentCache<T> {
         )
     }
 
+    /// Select and admit a GPU operation in one exclusive worker call.
+    /// CPU choices leave existing residency alone. A GPU choice means the
+    /// caller may now allocate the charged resources, not that dispatch or
+    /// result verification succeeded. Use the existing kernel CPU fallback
+    /// when allocation, device, dispatch or verification fails.
+    pub fn prepare_route(
+        &mut self,
+        mode: Mode,
+        precision: Precision,
+        workload: Workload,
+        admission: Admission,
+        available: bool,
+        profile: Option<EpochProfile>,
+    ) -> Route {
+        let route = self.route(mode, precision, workload, admission, available, profile);
+        if matches!(route, Route::GpuPreferred | Route::GpuMeasured) && !self.prepare(admission) {
+            Route::CpuResourceLimit
+        } else {
+            route
+        }
+    }
+
     /// Evict oldest idle entries until planned extra bytes/entry count fit.
     /// A false result changes nothing. On success, perform the allocation
     /// on this worker before another admission; subsequent admissions must
@@ -614,7 +636,29 @@ mod tests {
             Route::CpuUnavailable
         );
         assert_eq!(cache.resident_bytes(), 100);
-        assert!(cache.prepare(admission(40, 1)));
+        assert_eq!(
+            cache.prepare_route(
+                Mode::Auto,
+                Precision::ApproximateValidated,
+                WORK,
+                admission(40, 1),
+                true,
+                None
+            ),
+            Route::CpuUnmeasured
+        );
+        assert_eq!(cache.resident_bytes(), 100);
+        assert_eq!(
+            cache.prepare_route(
+                Mode::Auto,
+                Precision::ApproximateValidated,
+                WORK,
+                admission(40, 1),
+                true,
+                p
+            ),
+            Route::GpuMeasured
+        );
         assert_eq!(cache.resident_bytes(), 60);
         assert_eq!(cache.finish(&pin, false), Completion::Current);
     }
@@ -686,8 +730,15 @@ mod tests {
                 Err(AcceleratorFailure::DeviceLost)
             }
         }
-        let cache = ResidentCache::<u64>::new(EPOCH, 100);
-        let request = admission(40, 1);
+        let mut cache = ResidentCache::<u64>::new(EPOCH, 100);
+        let request = Admission {
+            largest_binding_bytes: 16,
+            ..admission(64, 1)
+        };
+        let work = Workload {
+            elements: 1,
+            ..WORK
+        };
         assert_eq!(
             cache.route(
                 Mode::PreferGpu,
@@ -716,13 +767,13 @@ mod tests {
             (false, 0, Backend::CpuForced),
             (true, 1, Backend::CpuFallback(AcceleratorFailure::DeviceLost)),
         ] {
-            let route = cache.route(
+            let route = cache.prepare_route(
                 Mode::Auto,
                 Precision::ApproximateValidated,
-                WORK,
+                work,
                 request,
                 available,
-                Some(profile(WORK, 100, 50)),
+                Some(profile(work, 100, 50)),
             );
             let mode = if route == Route::GpuMeasured {
                 ComputeMode::PreferAccelerator
