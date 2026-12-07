@@ -1,0 +1,5 @@
+# Rectangle with an anchored corner and independent width/height.
+rect r 0 0 12 8
+fix r.p0
+length r.b 12
+length r.l 8

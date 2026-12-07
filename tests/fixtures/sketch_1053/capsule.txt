@@ -1,0 +1,17 @@
+# Closed 40 x 10 mechanical slot: two semicircular ends and shared endpoints.
+arc left 0 0 0 5 0 -5
+arc right 30 0 30 -5 30 5
+line bottom left.end right.start
+line top right.end left.start
+coincident origin left.center
+dx left.center right.center 30
+dy left.center right.center 0
+radius left 5
+equal left right
+horizontal bottom
+parallel bottom top
+tangent bottom left
+tangent bottom right
+tangent top left
+tangent top right
+equal bottom top
