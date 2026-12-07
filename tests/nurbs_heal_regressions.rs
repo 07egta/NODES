@@ -193,32 +193,29 @@ fn report_missing_face_refuses_instead_of_claiming_closed_and_preserves_input() 
     assert!(!sheet.native_is_closed());
 }
 
-fn separated_planar_sheets(gap: f64) -> kb::BrepValue {
+type Quad = ([[f64; 3]; 4], [f64; 3]);
+
+fn independent_planar_quads(quads: &[Quad]) -> kb::BrepValue {
     use solidcraft_geom::Vec3;
     use solidcraft_kernel::{PlanarBodyCoedge, PlanarBodyEdge, PlanarBodyFace, PlanarBodyInput};
 
-    let vertices = [
-        [0., 0., 0.],
-        [1., 0., 0.],
-        [1., 1., 0.],
-        [0., 1., 0.],
-        [1. + gap, 0., 0.],
-        [2. + gap, 0., 0.],
-        [2. + gap, 1., 0.],
-        [1. + gap, 1., 0.],
-    ]
-    .map(|p| Vec3::new(p[0], p[1], p[2]))
-    .to_vec();
-    let edges = (0..8)
+    let v3 = |p: [f64; 3]| Vec3::new(p[0], p[1], p[2]);
+    let vertices: Vec<_> = quads
+        .iter()
+        .flat_map(|(points, _)| points.iter().copied().map(v3))
+        .collect();
+    let edges = (0..vertices.len())
         .map(|i| PlanarBodyEdge {
             start: i,
             end: i / 4 * 4 + (i + 1) % 4,
         })
         .collect();
-    let faces = (0..2)
-        .map(|i| PlanarBodyFace {
+    let faces = quads
+        .iter()
+        .enumerate()
+        .map(|(i, (_, normal))| PlanarBodyFace {
             origin: vertices[i * 4],
-            normal: Vec3::new(0., 0., 1.),
+            normal: v3(*normal),
             loops: vec![
                 (i * 4..i * 4 + 4)
                     .map(|edge| PlanarBodyCoedge {
@@ -238,6 +235,24 @@ fn separated_planar_sheets(gap: f64) -> kb::BrepValue {
     .into_body()
     .unwrap();
     kb::BrepValue::new(body, &go).unwrap()
+}
+
+fn separated_planar_sheets(gap: f64) -> kb::BrepValue {
+    independent_planar_quads(&[
+        (
+            [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
+            [0., 0., 1.],
+        ),
+        (
+            [
+                [1. + gap, 0., 0.],
+                [2. + gap, 0., 0.],
+                [2. + gap, 1., 0.],
+                [1. + gap, 1., 0.],
+            ],
+            [0., 0., 1.],
+        ),
+    ])
 }
 
 #[test]
@@ -261,5 +276,53 @@ fn native_gap_outside_tolerance_is_not_healed() {
     let source = separated_planar_sheets(5e-4);
     let original = source.body().inspection_topology().unwrap().0;
     assert!(ko::preview_brep_heal(&source, 1e-4, &go).is_err());
+    assert_eq!(source.body().inspection_topology().unwrap().0, original);
+}
+
+#[test]
+fn duplicate_box_boundary_vertices_repair_to_native_euler_two_and_unit_volume() {
+    let source = independent_planar_quads(&[
+        (
+            [[0., 0., 0.], [0., 1., 0.], [1., 1., 0.], [1., 0., 0.]],
+            [0., 0., -1.],
+        ),
+        (
+            [[0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]],
+            [0., 0., 1.],
+        ),
+        (
+            [[0., 0., 0.], [1., 0., 0.], [1., 0., 1.], [0., 0., 1.]],
+            [0., -1., 0.],
+        ),
+        (
+            [[0., 1., 0.], [0., 1., 1.], [1., 1., 1.], [1., 1., 0.]],
+            [0., 1., 0.],
+        ),
+        (
+            [[0., 0., 0.], [0., 0., 1.], [0., 1., 1.], [0., 1., 0.]],
+            [-1., 0., 0.],
+        ),
+        (
+            [[1., 0., 0.], [1., 1., 0.], [1., 1., 1.], [1., 0., 1.]],
+            [1., 0., 0.],
+        ),
+    ]);
+    let original = source.body().inspection_topology().unwrap().0;
+    assert!(!source.native_is_closed());
+    let (candidate, report) = ko::preview_brep_heal(&source, 1e-4, &go).unwrap();
+    assert_eq!(report.before.boundary, 24);
+    assert_eq!(report.after.boundary, 0);
+    assert_eq!(report.after.vertices, 8);
+    assert_eq!(report.after.edges, 12);
+    assert_eq!(report.after.faces, 6);
+    assert_eq!(
+        report.after.vertices + report.after.faces - report.after.edges,
+        2
+    );
+    assert!(candidate.native_is_closed());
+    assert!(candidate.mesh_is_watertight());
+    assert!((solidcraft_kernel::measure_volume(candidate.body()).unwrap() - 1.).abs() < 1e-8);
+    assert_eq!(report.max_boundary_displacement, 0.);
+    assert_eq!(report.changed_faces, vec![0, 1, 2, 3, 4, 5]);
     assert_eq!(source.body().inspection_topology().unwrap().0, original);
 }
