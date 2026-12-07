@@ -34,6 +34,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod ime_input;
 
 struct ComputeRequest {
     revision: u64,
@@ -2462,22 +2463,31 @@ impl NodesApp {
                             - ui.spacing().interact_size.x
                             - ui.spacing().item_spacing.x)
                             .max(32.0);
-                        let response = ui
-                            .add_sized(
-                                [width, ui.spacing().interact_size.y],
-                                egui::TextEdit::singleline(&mut self.search)
-                                    .hint_text("ノードを検索"),
-                            )
-                            .on_hover_text("日本語・英語で検索。例: 円を作る、Construct Point");
+                        let id = ui.make_persistent_id("library_node_search");
+                        let (response, committed) =
+                            ime_input::singleline(ui, id, &self.search, |ui, text, id| {
+                                ui.add_sized(
+                                    [width, ui.spacing().interact_size.y],
+                                    egui::TextEdit::singleline(text)
+                                        .id(id)
+                                        .hint_text("ノードを検索"),
+                                )
+                                .on_hover_text("日本語・英語で検索。例: 円を作る、Construct Point")
+                            });
+                        let query_changed = committed.is_some();
+                        if let Some(text) = committed {
+                            self.search = text;
+                        }
                         let cleared = ui
                             .add_enabled(!self.search.is_empty(), egui::Button::new("消去"))
                             .on_hover_text("検索文字を消去")
                             .clicked();
                         if cleared {
                             self.search.clear();
+                            ime_input::discard(ui, id);
                             response.request_focus();
                         }
-                        response.changed() || cleared
+                        query_changed || cleared
                     })
                     .inner;
                 let previous_filter = self.library_filter;
@@ -3068,7 +3078,7 @@ impl NodesApp {
         if node.kind == NodeKind::PathMapper {
             ui.label(theme::small("例: {A;B}->{B;A}（変数・非負整数のみ）"));
             if let Some(n) = self.project.graph.node_mut(id) {
-                ui.add(egui::TextEdit::singleline(&mut n.script).char_limit(1024));
+                ime_input::text_parameter(ui, id, "path_mapper", &mut n.script, 1024);
             }
         }
         if node.kind == NodeKind::SplitTree {
@@ -3076,7 +3086,7 @@ impl NodesApp {
                 "例: {0;*} は同じ段数。GH1:{0;*;9} は * が0段以上、? が1段。",
             ));
             if let Some(n) = self.project.graph.node_mut(id) {
-                ui.add(egui::TextEdit::singleline(&mut n.script).char_limit(1024));
+                ime_input::text_parameter(ui, id, "split_tree", &mut n.script, 1024);
             }
         }
         if node.kind == NodeKind::ManualTrigger
@@ -3126,12 +3136,12 @@ impl NodesApp {
                     text: node.script.clone(),
                     error: None,
                 });
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut draft.text)
-                    .id(key)
-                    .char_limit(256),
-            );
-            if field.changed() {
+            let (field, committed) =
+                ime_input::singleline(ui, key, &draft.text, |ui, text, id| {
+                    ui.add(egui::TextEdit::singleline(text).id(id).char_limit(256))
+                });
+            if let Some(text) = committed {
+                draft.text = text;
                 match nodes::remote_nodes::set_channel(&mut self.project.graph, id, &draft.text) {
                     Ok(()) => {
                         draft.original.clone_from(&draft.text);
@@ -3650,22 +3660,7 @@ impl NodesApp {
             self.find_ime = false;
             return;
         }
-        let mut ime_event = false;
-        ctx.input(|i| {
-            for event in &i.events {
-                if let egui::Event::Ime(event) = event {
-                    ime_event = true;
-                    match event {
-                        egui::ImeEvent::Preedit(text) => self.find_ime = !text.is_empty(),
-                        egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled => {
-                            self.find_ime = false
-                        }
-                        egui::ImeEvent::Enabled => {}
-                    }
-                }
-            }
-        });
-        let composing = ime_event || self.find_ime;
+        let composing = ime_input::search_guard(ctx, &mut self.find_ime);
         let shift_enter = !composing
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter));
         let enter =
@@ -3686,13 +3681,24 @@ impl NodesApp {
             .anchor(egui::Align2::RIGHT_TOP, [-16., 56.])
             .show(ctx, |ui| {
                 ui.set_width(300.);
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.find_query)
-                        .id(egui::Id::new("graph_find_query"))
-                        .hint_text("名前・数値・種類で探す")
-                        .char_limit(160)
-                        .desired_width(f32::INFINITY),
+                let (r, committed) = ime_input::singleline(
+                    ui,
+                    egui::Id::new("graph_find_query"),
+                    &self.find_query,
+                    |ui, text, id| {
+                        ui.add(
+                            egui::TextEdit::singleline(text)
+                                .id(id)
+                                .hint_text("名前・数値・種類で探す")
+                                .char_limit(160)
+                                .desired_width(f32::INFINITY),
+                        )
+                    },
                 );
+                let query_changed = committed.is_some();
+                if let Some(text) = committed {
+                    self.find_query = text;
+                }
                 if self.find_focus {
                     r.request_focus();
                     self.find_focus = false;
@@ -3701,7 +3707,7 @@ impl NodesApp {
                 let matches = ui_polish::find_in_graph(&self.project.graph, &self.find_query);
                 let count = matches.len();
                 let mut moved = false;
-                if r.changed() {
+                if query_changed {
                     self.find_cursor = 0;
                     moved = true;
                 } else if count > 0 {
@@ -3762,22 +3768,7 @@ impl NodesApp {
             .wire_source
             .and_then(|id| ui_polish::wire_output_type(&self.project.graph, id));
         let wire_name: Option<String> = wire_source.map(|n| n.name.clone());
-        let mut ime_event = false;
-        ctx.input(|i| {
-            for event in &i.events {
-                if let egui::Event::Ime(event) = event {
-                    ime_event = true;
-                    match event {
-                        egui::ImeEvent::Preedit(text) => self.palette_ime = !text.is_empty(),
-                        egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled => {
-                            self.palette_ime = false
-                        }
-                        egui::ImeEvent::Enabled => {}
-                    }
-                }
-            }
-        });
-        let composing = ime_event || self.palette_ime;
+        let composing = ime_input::search_guard(ctx, &mut self.palette_ime);
         let down = !composing
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
         let up = !composing
@@ -3796,16 +3787,25 @@ impl NodesApp {
             .anchor(egui::Align2::CENTER_CENTER, [0., 0.])
             .show(ctx, |ui| {
                 ui.set_width(width);
-                let r = ui.add(egui::TextEdit::singleline(&mut self.palette_query)
-                    .hint_text(if wire_type.is_some() {
-                        "円 / twist / 点を並べたい"
-                    } else {
-                        "箱 / move / 操作: > 保存"
-                    })
-                    .desired_width(f32::INFINITY));
+                let id = ui.make_persistent_id("node_palette_query");
+                let (r, committed) = ime_input::singleline(
+                    ui, id, &self.palette_query,
+                    |ui, text, id| {
+                        ui.add(egui::TextEdit::singleline(text)
+                            .id(id)
+                            .hint_text(if wire_type.is_some() {
+                                "円 / twist / 点を並べたい"
+                            } else {
+                                "箱 / move / 操作: > 保存"
+                            })
+                            .desired_width(f32::INFINITY))
+                    },
+                );
+                let query_changed = committed.is_some();
+                if let Some(text) = committed { self.palette_query = text; }
                 let first = self.palette_focus;
                 if first { r.request_focus(); self.palette_focus = false; }
-                if r.changed() { self.palette_cursor = 0; }
+                if query_changed { self.palette_cursor = 0; }
                 if let Some(name) = &wire_name {
                     ui.label(theme::small(format!("{} · {} と接続できる候補のみ", name, wire_type.map(DataType::label).unwrap_or("データ"))));
                 }
@@ -3813,21 +3813,21 @@ impl NodesApp {
                     && let Some(commands) = ui_polish::rank_commands(&self.palette_query)
                 {
                     let last = commands.len().saturating_sub(1);
-                    if down && !r.changed() {
+                    if down && !query_changed {
                         self.palette_cursor = (self.palette_cursor + 1).min(last);
                     }
-                    if up && !r.changed() {
+                    if up && !query_changed {
                         self.palette_cursor = self.palette_cursor.saturating_sub(1);
                     }
                     self.palette_cursor = self.palette_cursor.min(last);
-                    if enter && !r.changed() {
+                    if enter && !query_changed {
                         command = commands.get(self.palette_cursor).copied();
                     }
                     ui.label(theme::small(format!("操作 {} 件 · ↑↓ / Enter", commands.len())));
                     egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
                         for (index, item) in commands.iter().enumerate() {
                             let response = ui.selectable_label(index == self.palette_cursor, item.label());
-                            if index == self.palette_cursor && (first || up || down || r.changed()) {
+                            if index == self.palette_cursor && (first || up || down || query_changed) {
                                 response.scroll_to_me(None);
                             }
                             if response.clicked() {
@@ -3845,10 +3845,10 @@ impl NodesApp {
                 }
                 let matches = ui_polish::rank(&ordered, &self.palette_query, &self.recent, wire_type);
                 let last = matches.len().saturating_sub(1);
-                if down && !r.changed() { self.palette_cursor = (self.palette_cursor + 1).min(last); }
-                if up && !r.changed() { self.palette_cursor = self.palette_cursor.saturating_sub(1); }
+                if down && !query_changed { self.palette_cursor = (self.palette_cursor + 1).min(last); }
+                if up && !query_changed { self.palette_cursor = self.palette_cursor.saturating_sub(1); }
                 self.palette_cursor = self.palette_cursor.min(last);
-                if enter && !r.changed() { add = matches.get(self.palette_cursor).copied(); }
+                if enter && !query_changed { add = matches.get(self.palette_cursor).copied(); }
                 ui.label(theme::small(format!("{} 件 · ↑↓ / Enter", matches.len())));
                 let cursor = self.palette_cursor;
                 egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
@@ -3872,7 +3872,7 @@ impl NodesApp {
                                 ui.close();
                             }
                         });
-                        if index == cursor && (first || up || down || r.changed()) { response.scroll_to_me(None); }
+                        if index == cursor && (first || up || down || query_changed) { response.scroll_to_me(None); }
                         if response.clicked() { add = Some(*kind); }
                     }
                     if matches.is_empty() {
@@ -6155,21 +6155,22 @@ fn inspector_input_transform(ui: &mut egui::Ui, node: &mut Node, input: &str) {
 /// A display name must fit the UTF-8 byte limit enforced by Graph::validate.
 fn inspector_node_name(ui: &mut egui::Ui, id: NodeId, name: &mut String) {
     const MAX_NODE_NAME_BYTES: usize = 512;
-    let mut draft = name.clone();
-    let edit = ui
+    let (edit, committed) = ui
         .horizontal(|ui| {
             ui.label("名前");
-            ui.add(
-                egui::TextEdit::singleline(&mut draft)
-                    .id_salt(("inspector_node_name", id))
-                    // Bound the edit, but keep a sentinel character so an
-                    // oversized ASCII paste is rejected, not silently truncated.
-                    .char_limit(MAX_NODE_NAME_BYTES + 1),
-            )
+            let field = ui.make_persistent_id(("inspector_node_name", id));
+            ime_input::singleline(ui, field, name, |ui, text, id| {
+                ui.add(
+                    egui::TextEdit::singleline(text)
+                        .id(id)
+                        // Preserve the sentinel for an oversized ASCII paste.
+                        .char_limit(MAX_NODE_NAME_BYTES + 1),
+                )
+            })
         })
         .inner;
     let rejected = edit.id.with("byte_limit");
-    if edit.changed() {
+    if let Some(draft) = committed {
         let too_long = draft.len() > MAX_NODE_NAME_BYTES;
         if !too_long {
             *name = draft;
