@@ -175,6 +175,9 @@ fn strip_csi(input: &str) -> String {
             }
         } else if !ch.is_control() || ch == '\n' || ch == '\r' || ch == '\t' {
             text.push(ch);
+        } else {
+            // Do not turn malformed output into a valid status token.
+            text.push('\u{fffd}');
         }
     }
     text
@@ -183,13 +186,21 @@ fn strip_csi(input: &str) -> String {
 fn opencode_connected(output: &str) -> bool {
     // Accept only the documented success row, not a diagnostic that
     // happens to contain "nodes connected" or names a different server.
-    strip_csi(output).lines().any(|line| {
+    let output = strip_csi(output);
+    let mut rows = output.lines().filter(|line| {
         let mut tokens = line.split_whitespace();
-        tokens.next() == Some("✓")
-            && tokens.next() == Some(SERVER_NAME)
-            && tokens.next() == Some("connected")
-            && tokens.next().is_none()
-    })
+        tokens.next();
+        tokens.next() == Some(SERVER_NAME)
+    });
+    let Some(row) = rows.next() else {
+        return false;
+    };
+    let mut tokens = row.split_whitespace();
+    rows.next().is_none()
+        && tokens.next() == Some("✓")
+        && tokens.next() == Some(SERVER_NAME)
+        && tokens.next() == Some("connected")
+        && tokens.next().is_none()
 }
 
 pub fn check(client: Client, executable: &Path, project: &Path) -> Result<String, String> {
@@ -245,6 +256,8 @@ mod tests {
         assert!(!opencode_connected("warning: nodes connected"));
         assert!(!opencode_connected("✓ nodes connected failed"));
         assert!(!opencode_connected("✗ nodes connected"));
+        assert!(!opencode_connected("✓ nodes connected\n✗ nodes disconnected"));
+        assert!(!opencode_connected("✓ nodes con\u{0}nected"));
     }
 
     #[test]

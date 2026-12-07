@@ -261,6 +261,30 @@ mod tests {
     }
 
     #[test]
+    fn opencode_project_path_does_not_create_shadow_config() {
+        let dir = TestDir::new();
+        let nested_dir = dir.0.join(".opencode");
+        let direct = dir.0.join("opencode.jsonc");
+        let nested = nested_dir.join("opencode.json");
+        assert_eq!(
+            config::config_path(Client::OpenCodeV2, &dir.0, None, false).unwrap(),
+            direct
+        );
+        fs::create_dir(&nested_dir).unwrap();
+        fs::write(&nested, "{}").unwrap();
+        assert_eq!(
+            config::config_path(Client::OpenCodeV2, &dir.0, None, false).unwrap(),
+            nested
+        );
+        assert!(config::config_path(Client::OpenCodeV1, &dir.0, None, false).is_err());
+        fs::write(&direct, "{}").unwrap();
+        assert!(config::config_path(Client::OpenCodeV2, &dir.0, None, false).is_err());
+        fs::remove_file(&direct).unwrap();
+        fs::write(nested_dir.join("opencode.jsonc"), "{}").unwrap();
+        assert!(config::config_path(Client::OpenCodeV2, &dir.0, None, false).is_err());
+    }
+
+    #[test]
     fn preview_is_read_only_and_backup_is_exact() {
         let dir = TestDir::new();
         let path = dir.0.join("opencode.jsonc");

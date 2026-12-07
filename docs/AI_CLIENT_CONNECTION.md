@@ -24,7 +24,7 @@ NODES はクライアントをインストールせず、API キー、サイン�
 
 | クライアント | 設定先・形式 | 登録/解除 | 接続確認 |
 | --- | --- | --- | --- |
-| OpenCode V2 | プロジェクト opencode.json(c)、グローバル ~/.config/opencode/opencode.json(c)。mcp.servers.nodes、type: local、command 配列 | JSON/JSONC の限定変更、手動コピー、PowerShell コマンド | opencode --version / opencode mcp list。公式例と同じ成功記号・nodes・connected の3トークンだけの行を接続報告として扱う |
+| OpenCode V2 | プロジェクト opencode.json(c) または .opencode/opencode.json(c)、グローバル ~/.config/opencode/opencode.json(c)。mcp.servers.nodes、type: local、command 配列 | JSON/JSONC の限定変更、手動コピー、PowerShell コマンド | opencode --version / opencode mcp list。公式例と同じ成功記号・nodes・connected の3トークンだけの行を接続報告として扱う |
 | OpenCode V1 | 同じファイル候補、mcp.nodes、type: local、command 配列 | V2 と混在する構造を拒否、手動設定コピー | opencode --version / mcp list。古い表示形式は手動確認 |
 | Claude Code | プロジェクト .mcp.json、mcpServers.nodes、type: stdio、command と args 配列 | プロジェクト JSON の限定変更、手動コピー、PowerShell コマンド。user/local は CLI で手動設定 | claude mcp get nodes / 対話画面の /mcp。project approval と workspace trust はクライアント側 |
 | Codex | プロジェクト .codex/config.toml（trusted project）、グローバル ~/.codex/config.toml、[mcp_servers.nodes] | 新規・長さ0・完全一致する生成設定のみ自動変更。一般の既存 TOML は自動編集しない。断片を手動統合、ユーザー設定用 CLI コマンドをコピー | codex mcp list、対話画面の /mcp。list の成功だけでは接続済みとしない |
@@ -91,7 +91,7 @@ args = ["--empty"]
 
 手動 CLI は、先に同名の登録がないことを確認してから使用する。OpenCode V2 と Claude project scope と Codex user scope は PowerShell 用登録コマンドもコピーできる。OpenCode V1 は設定断片を使用する。PowerShell 7 を推奨し、特殊な引数のネイティブ CLI への伝達に不安がある場合は JSON/TOML 断片を使用する。
 
-- OpenCode: `opencode --version`、`opencode mcp list`、対話画面 `/mcps`。opencode.json と opencode.jsonc が両方ある場合は対象ファイルを確認する。設定先に影響する環境変数、親ディレクトリ、管理者設定の優先順位は公式仕様を確認。
+- OpenCode: `opencode --version`、`opencode mcp list`、対話画面 `/mcps`。opencode.json と opencode.jsonc が両方ある場合、またはプロジェクト直下と .opencode の両方に設定がある場合は自動変更を拒否する。V2 で .opencode のみに既存ファイルがある場合はそのファイルを使用する。親フォルダーの設定も読み込まれ、.opencode 側が直下の設定より優先されるため、別スコープの同名登録は利用者が確認する。設定先に影響する環境変数、親ディレクトリ、管理者設定の優先順位は公式仕様を確認。
 - Claude Code: `claude mcp get nodes`、`claude mcp list`。Pending approval は対話画面でユーザー自身が承認。手動で解除する場合は `claude mcp --help` で版と scope を確認。
 - Codex: `codex mcp list`、`codex mcp --help`。既存 TOML はユーザーが該当テーブルだけを編集するか、適切な scope で native CLI を使用する。CODEX_HOME がある場合は手動確認。project trust を変更する操作は行わない。
 - Cursor / Grok Build: Customize / MCP の一覧、利用可能ツールと MCP Logs を確認。旧版では表示名や UI が異なる可能性がある。
@@ -139,3 +139,14 @@ cargo test --all-targets --locked
 PR #1112 の旧 SHA `56a29b0c0f132d7623aa3110f78671c245e94696` は Check [47824722478](https://github.com/07egta/NODES/actions/runs/47824722478) の rustfmt で失敗し、以降の check/Clippy/test と Windows ジョブは未実施。ログの45差分を元の行と照合して適用し、main `db4e2d07ffa13e790e50d19e52a29ba082d2fdcd` と統合したコミット `77db2b5594252a1cb7f3697d533d370fcd9879cb` を作成した。
 
 公式 [OpenCode MCP](https://opencode.ai/docs/mcp-servers/) の成功行と [Grok Build MCP STDIO](https://docs.grok.com/build/agents-window/mcp) のフィールド表を再確認し、接続誤判定防止と明示型の回帰テストを追加。旧 Cursor の type なし設定を無断移行しない。実行環境に Rust / 実クライアントがなく、再チェックは対象コミットの GitHub Actions に委ねる。Issue は引き続き未完了。
+
+
+### 追加監査: 設定候補と CI
+
+2026-12-07、PR #1112 の head `1af555a385fd5a4f7a276199bf63e4fa18caefff` の [Check 47837828629](https://github.com/07egta/NODES/actions/runs/47837828629) を再確認。Linux は fmt / check に合格、strict Clippy は collapsible_if 3件で失敗、test はスキップ、Windows ジョブもスキップ。実際の checkout は merge SHA `de71680be519de464908bb43f9a67b29562e0dd7`。3件を let-chain に変更し、品質ゲートを緩和しない。
+
+- OpenCode V2 の公式 Config / Locations に従い、プロジェクト内の .opencode/opencode.json(c) を検出する。直下との競合や同じ場所の JSON/JSONC 競合は拒否する。旧版の .opencode は手動確認とする。親・管理者・環境変数による設定全体の優先順位はクライアントで別途確認する。
+- 同梱候補は統合予定の nodes-agent を旧 nodes-mcp より優先。サーバーや起動引数契約は変更しない。
+- 独立 fixture は既存 MCP、コメント、タイムアウト、環境変数参照、架空の秘密文字列を含む。BOM/CRLF の登録・解除で意味と既存コメントを保持し、プレビューが架空の秘密情報を表示しないことをテストする。
+- OpenCode の診断は同名の複数状態行や壊れた制御文字を含む行を接続成功と判定しない。実際のサーバーの同一性・読み取り・編集は実クライアントで別途確認する。
+- 新しいコミットの fmt/check/strict Clippy/test と実クライアント検証は未確認。Windows ACL、一般既存 TOML、ネイティブ GUI 統合は未解決のため Draft を維持する。

@@ -25,7 +25,7 @@ fn initial_server() -> String {
     let Some(parent) = exe.parent() else {
         return String::new();
     };
-    for name in ["nodes-mcp", "nodes-agent"] {
+    for name in ["nodes-agent", "nodes-mcp"] {
         let path = parent.join(if cfg!(windows) {
             format!("{name}.exe")
         } else {
@@ -272,7 +272,7 @@ impl Setup {
                 ui.label(e);
             }
         }
-        ui.label("別の設定スコープや管理者ポリシーが優先される場合があります。クライアントを閉じ、設定範囲を確認してから変更してください。");
+        ui.label("別の設定スコープ、親フォルダーの .opencode、管理者ポリシーが優先される場合があります。クライアントを閉じ、同名の nodes が別設定にないことを確認してください。");
 
         ui.separator();
         ui.heading("2. NODES MCP の起動設定");
@@ -304,14 +304,12 @@ impl Setup {
         }
 
         if let Ok(Some(command)) = config::powershell_add(self.client, &self.launch(), self.global)
-        {
-            if ui
+            && ui
                 .button("手動登録コマンドをコピー（PowerShell）")
                 .clicked()
-            {
-                ctx.copy_text(command);
-                self.status = "コマンドをコピーしました。既存の nodes 登録がないことを確認してから実行してください。".into();
-            }
+        {
+            ctx.copy_text(command);
+            self.status = "コマンドをコピーしました。既存の nodes 登録がないことを確認してから実行してください。".into();
         }
 
         ui.separator();
@@ -352,11 +350,11 @@ impl Setup {
             ui.label("クライアントが見つかりません。公式配布元から導入するか、絶対パスを指定してください。");
         }
         for path in &self.detected {
-            if let Some(text) = path.to_str() {
-                if ui.selectable_label(self.client_exe == text, text).clicked() {
-                    self.client_exe = text.into();
-                    self.trust_probe = false;
-                }
+            if let Some(text) = path.to_str()
+                && ui.selectable_label(self.client_exe == text, text).clicked()
+            {
+                self.client_exe = text.into();
+                self.trust_probe = false;
             }
         }
         if ui.text_edit_singleline(&mut self.client_exe).changed() {

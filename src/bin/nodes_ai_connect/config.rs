@@ -218,6 +218,26 @@ pub fn edit_codex(source: &str, launch: &Launch, action: Action) -> Result<Edit,
     })
 }
 
+fn existing_opencode_path(root: &Path) -> Result<Option<PathBuf>, String> {
+    let json = root.join("opencode.json");
+    let jsonc = root.join("opencode.jsonc");
+    let exists = |p: &Path| -> Result<bool, String> {
+        match std::fs::symlink_metadata(p) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.to_string()),
+        }
+    };
+    match (exists(&json)?, exists(&jsonc)?) {
+        (true, true) => {
+            Err("JSON と JSONC の両方があります。手動で対象を選択してください。".into())
+        }
+        (true, false) => Ok(Some(json)),
+        (false, true) => Ok(Some(jsonc)),
+        (false, false) => Ok(None),
+    }
+}
+
 /// The caller chooses the scope. Refuse ambiguous OpenCode sibling files;
 /// never guess which of two existing configurations should be overwritten.
 pub fn config_path(
@@ -241,22 +261,21 @@ pub fn config_path(
             } else {
                 base.to_path_buf()
             };
-            let json = root.join("opencode.json");
-            let jsonc = root.join("opencode.jsonc");
-            let exists = |p: &Path| -> Result<bool, String> {
-                match std::fs::symlink_metadata(p) {
-                    Ok(_) => Ok(true),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-                    Err(e) => Err(e.to_string()),
+            let direct = existing_opencode_path(&root)?;
+            if !global {
+                let nested = existing_opencode_path(&root.join(".opencode"))?;
+                match (&direct, nested) {
+                    (Some(_), Some(_)) => {
+                        return Err("直下と .opencode の両方に設定があります。手動で対象を確認してください。".into());
+                    }
+                    (None, Some(path)) if client == Client::OpenCodeV2 => return Ok(path),
+                    (_, Some(_)) => {
+                        return Err("旧版の .opencode 設定は手動で確認してください。".into());
+                    }
+                    (_, None) => {}
                 }
-            };
-            match (exists(&json)?, exists(&jsonc)?) {
-                (true, true) => {
-                    Err("JSON と JSONC の両方があります。手動で対象を選択してください。".into())
-                }
-                (true, false) => Ok(json),
-                _ => Ok(jsonc),
             }
+            Ok(direct.unwrap_or_else(|| root.join("opencode.jsonc")))
         }
         Client::Claude if !global => Ok(base.join(".mcp.json")),
         Client::Claude => {
@@ -577,22 +596,22 @@ pub fn edit_config(
         return Err("この形式の自動書き換えは行いません。".into());
     }
     let root = parse(source, jsonc)?;
-    if client.supports_jsonc() {
-        if let Some(mcp) = root.value.get("mcp") {
-            let mcp = mcp
-                .as_object()
-                .ok_or("mcp がオブジェクトではありません。")?;
-            let mismatch = match client {
-                Client::OpenCodeV2 => mcp.keys().any(|k| k != "servers" && k != "timeout"),
-                Client::OpenCodeV1 => mcp.contains_key("servers") || mcp.contains_key("timeout"),
-                _ => false,
-            };
-            if mismatch {
-                return Err(
-                    "OpenCode の V1/V2 設定が混在する可能性があります。版を確認してください。"
-                        .into(),
-                );
-            }
+    if client.supports_jsonc()
+        && let Some(mcp) = root.value.get("mcp")
+    {
+        let mcp = mcp
+            .as_object()
+            .ok_or("mcp がオブジェクトではありません。")?;
+        let mismatch = match client {
+            Client::OpenCodeV2 => mcp.keys().any(|k| k != "servers" && k != "timeout"),
+            Client::OpenCodeV1 => mcp.contains_key("servers") || mcp.contains_key("timeout"),
+            _ => false,
+        };
+        if mismatch {
+            return Err(
+                "OpenCode の V1/V2 設定が混在する可能性があります。版を確認してください。"
+                    .into(),
+            );
         }
     }
     let edit = patch_at(source, &root, client.keys(), &launch.entry(client), action)?;
@@ -674,6 +693,39 @@ mod tests {
             parse(&removed.after, true).unwrap().value
         );
         assert!(removed.after.contains("/* other */"));
+    }
+
+    #[test]
+    fn realistic_jsonc_fixture_preserves_other_mcp_and_hides_credentials() {
+        let fixture = include_str!("fixtures/opencode-existing.jsonc");
+        let source = format!("\u{feff}{}", fixture.replace('\n', "\r\n"));
+        let original = parse(&source, true).unwrap().value;
+        let added = edit_config(
+            &source,
+            Client::OpenCodeV2,
+            &launch(),
+            Action::Register,
+            true,
+        )
+        .unwrap();
+        let mut expected = original.clone();
+        expected["mcp"]["servers"]["nodes"] = launch().entry(Client::OpenCodeV2);
+        assert_eq!(parse(&added.after, true).unwrap().value, expected);
+        assert!(added.after.starts_with('\u{feff}'));
+        assert!(added.after.contains("// 既存設定を保持\r\n"));
+        assert!(!added.summary.contains("FIXTURE_NOT_A_REAL_SECRET"));
+        assert!(!added.summary.contains("example.invalid"));
+        let removed = edit_config(
+            &added.after,
+            Client::OpenCodeV2,
+            &launch(),
+            Action::Remove,
+            true,
+        )
+        .unwrap();
+        assert_eq!(parse(&removed.after, true).unwrap().value, original);
+        assert!(removed.after.contains("// 既存設定を保持\r\n"));
+        assert!(!removed.summary.contains("FIXTURE_NOT_A_REAL_SECRET"));
     }
 
     #[test]
