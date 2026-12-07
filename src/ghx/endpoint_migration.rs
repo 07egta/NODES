@@ -24,6 +24,8 @@ pub struct EndpointWire {
     pub target_object_guid: String,
     pub target_port_guid: String,
     pub target_port_index: Option<usize>,
+    /// Direct sources on an indexed component are ambiguous, not standalone parameters.
+    pub target_is_unambiguous: bool,
     pub source_order: usize,
 }
 
@@ -50,6 +52,15 @@ pub fn inspect_endpoints(bytes: &[u8]) -> Result<EndpointArchive, String> {
             .iter()
             .find(|p| p.index == connection.target_port)
             .ok_or("missing GHX target port")?;
+        let target_is_unambiguous = input.index.is_some()
+            || target.details.chunk("Container")?.is_some_and(|c| {
+                !c.chunks().any(|e| {
+                    matches!(
+                        e.name(),
+                        "ParameterData" | "param_input" | "param_output"
+                    )
+                })
+            });
         let source = connection
             .source_object
             .and_then(|index| inspection.objects.get(index));
@@ -65,17 +76,15 @@ pub fn inspect_endpoints(bytes: &[u8]) -> Result<EndpointArchive, String> {
                         if object.component_guid == SLIDER
                             && object.inputs.is_empty()
                             && object.outputs.len() == 1
-                            && object
-                                .details
-                                .chunk("Container")?
-                                .is_some_and(|c| {
-                                    !c.chunks().any(|e| {
-                                        matches!(
-                                            e.name(),
-                                            "ParameterData" | "param_input" | "param_output"
-                                        )
-                                    })
-                                }) =>
+                            && object.slider_value.is_some()
+                            && object.details.chunk("Container")?.is_some_and(|c| {
+                                !c.chunks().any(|e| {
+                                    matches!(
+                                        e.name(),
+                                        "ParameterData" | "param_input" | "param_output"
+                                    )
+                                })
+                            }) =>
                     {
                         SourceEvidence::StandaloneSlider
                     }
@@ -92,6 +101,7 @@ pub fn inspect_endpoints(bytes: &[u8]) -> Result<EndpointArchive, String> {
             target_object_guid: target.instance_guid.clone(),
             target_port_guid: input.instance_guid.clone(),
             target_port_index: input.index,
+            target_is_unambiguous,
             source_order: connection.source_order,
         });
     }
@@ -128,6 +138,9 @@ pub fn bind_reviewed_wires(
     }
     let mut seen = BTreeSet::new();
     for wire in &archive.wires {
+        if !wire.target_is_unambiguous {
+            return Err(format!("ambiguous GHX target: {}", wire.target_port_guid));
+        }
         if wire.source_order != 0 || !seen.insert(&wire.target_port_guid) {
             return Err(format!(
                 "ordered fan-in requires native multi-input support: {}",
@@ -161,9 +174,7 @@ pub fn bind_reviewed_wires(
         }
         let target = targets
             .get(&wire.target_port_guid)
-            .ok_or_else(|| {
-                format!("missing reviewed target binding: {}", wire.target_port_guid)
-            })?;
+            .ok_or_else(|| format!("missing reviewed target binding: {}", wire.target_port_guid))?;
         let node = candidate
             .project
             .graph

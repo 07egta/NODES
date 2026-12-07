@@ -47,7 +47,11 @@ fn explicit_xyz_and_dispatch_bindings_survive_native_roundtrip() {
         .unwrap();
     let dispatch = graph.add(NodeKind::SetDispatch, [280., 150.]).unwrap();
     let sinks: Vec<_> = (0..5)
-        .map(|i| graph.add(NodeKind::Reroute, [600., i as f32 * 120.]).unwrap())
+        .map(|i| {
+            graph
+                .add(NodeKind::Reroute, [600., i as f32 * 120.])
+                .unwrap()
+        })
         .collect();
     let mut base = PortProject::from_legacy(Project::new("Reviewed GHX", graph)).unwrap();
     base.connect(PortRef::primary(list), dispatch, "list")
@@ -91,6 +95,7 @@ fn explicit_xyz_and_dispatch_bindings_survive_native_roundtrip() {
         assert_eq!(wire.target_port_guid, guid(31 + i as u32));
         assert_eq!(wire.source_evidence, SourceEvidence::ArchivedPort);
         assert_eq!(wire.source_order, 0);
+        assert!(wire.target_is_unambiguous);
     }
     let raw = serde_json::to_value(&archive).unwrap();
     let details = &raw["inspection"]["objects"][3]["details"];
@@ -129,6 +134,28 @@ fn explicit_xyz_and_dispatch_bindings_survive_native_roundtrip() {
             .unwrap_err()
             .contains("distinct GHX outputs")
     );
+    let mut occupied = targets.clone();
+    occupied.insert(
+        guid(35),
+        TargetBinding {
+            node: dispatch,
+            input: "list".into(),
+        },
+    );
+    assert!(
+        bind_reviewed_wires(SAMPLE.as_bytes(), &base, &sources, &occupied)
+            .unwrap_err()
+            .contains("occupied")
+    );
+    let mut invalid_output = sources.clone();
+    invalid_output.insert(
+        guid(22),
+        PortRef {
+            node: dispatch,
+            port: u32::MAX,
+        },
+    );
+    assert!(bind_reviewed_wires(SAMPLE.as_bytes(), &base, &invalid_output, &targets).is_err());
     let mut missing = sources;
     missing.remove(&guid(22));
     assert!(bind_reviewed_wires(SAMPLE.as_bytes(), &base, &missing, &targets).is_err());
@@ -187,4 +214,40 @@ fn missing_or_unverified_source_cannot_be_bound_to_primary() {
                 .contains("unverified GHX source")
         );
     }
+}
+
+#[test]
+fn mixed_component_direct_target_is_archived_but_not_connected() {
+    let anchor = format!(
+        "<item name=\"InstanceGuid\">{}</item><item name=\"Name\">Synthetic multi-input sink</item>",
+        guid(3)
+    );
+    let replacement = format!(
+        "{anchor}<item name=\"SourceCount\">1</item><item name=\"Source\" index=\"0\">{}</item>",
+        guid(11)
+    );
+    let changed = SAMPLE.replace(
+        &format!("<items count=\"2\">{anchor}"),
+        &format!("<items count=\"4\">{replacement}"),
+    );
+    assert_ne!(changed, SAMPLE);
+    let archive = inspect_endpoints(changed.as_bytes()).unwrap();
+    let direct = archive
+        .wires
+        .iter()
+        .find(|wire| wire.target_port_guid == guid(3))
+        .unwrap();
+    assert_eq!(direct.target_port_index, None);
+    assert!(!direct.target_is_unambiguous);
+    assert_eq!(archive.inspection.source_xml, changed);
+    let mut graph = Graph::default();
+    graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let base = PortProject::from_legacy(Project::new("Unchanged", graph)).unwrap();
+    let before = base.encode().unwrap();
+    assert!(
+        bind_reviewed_wires(changed.as_bytes(), &base, &BTreeMap::new(), &BTreeMap::new())
+            .unwrap_err()
+            .contains("ambiguous GHX target")
+    );
+    assert_eq!(base.encode().unwrap(), before);
 }

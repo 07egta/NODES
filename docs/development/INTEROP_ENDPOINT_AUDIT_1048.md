@@ -1,6 +1,8 @@
 # File interoperability audit — #1048 / #261
 
-Baseline main: `b6adb9e7688104acc1971ac87c617ca8b9fc0699` (2026-12-07). This is a source audit,
+Initial baseline: `b6adb9e7688104acc1971ac87c617ca8b9fc0699`.
+Updated main: `db4e2d07ffa13e790e50d19e52a29ba082d2fdcd` (2026-12-07).
+This is a source audit,
 not a compatibility certification. No geometry kernel or dependency changes.
 
 ## Native endpoint bridge
@@ -8,7 +10,9 @@ not a compatibility certification. No geometry kernel or dependency changes.
 `ghx::endpoint_migration::inspect_endpoints` retains the original bounded
 inspection and exact source XML, plus source/target instance GUIDs, indexed
 ports, ordered source slots and evidence distinguishing archived outputs from
-unverified implicit outputs. `bind_reviewed_wires` wires an explicitly prepared
+unverified implicit outputs. Standalone slider evidence requires an archived
+finite slider value. Direct sources mixed into an indexed component are kept
+in the archive but refused as ambiguous targets. `bind_reviewed_wires` wires an explicitly prepared
 native PortProject using caller-reviewed GUID-to-PortRef/input-key bindings.
 It never resolves by display name or falls back to primary. A missing binding,
 missing/implicit unverified output, aliased output, occupied input, incompatible
@@ -37,11 +41,14 @@ independent expected numbers and a sparse tree including an empty branch.
 | STL | ASCII/binary mesh | ASCII/binary mesh | triangles only; no standard embedded units, binary float32; weld tolerance |
 | OBJ | geometry, polygon triangulation | geometry | no materials/texture/UV or original polygon reconstruction; weld tolerance |
 | 3MF | limited flat Core mesh | Core mesh | units and instance transforms; no full component/extension/material roundtrip |
-| PLY | no route in mesh import dispatcher | binary mesh, optional body colour | f64 writer; no native roundtrip claim |
+| PLY | no route in main mesh import dispatcher; #1166 pending | binary mesh, optional body colour | f64 writer; no native roundtrip claim |
 | glTF | no confirmed route | no confirmed route | not in audited general mesh dispatcher/export enum; scene/material support unverified |
 | GLB | no confirmed route | no confirmed route | same as glTF |
 | DXF | no confirmed route | no confirmed route | no verified 2D CAD codec in audited entrypoints |
-| SVG | no confirmed route | no confirmed route | no verified vector exchange codec in audited entrypoints |
+| SVG | no confirmed main route; #936 pending | same | standalone static SVG path exchange proposed; application integration unverified |
+| FBX | no confirmed route | no confirmed route | no confirmed native codec; mesh, hierarchy and units require separately licensed fixtures |
+| USD | no confirmed route | no confirmed route | no confirmed native codec; layer/scene composition and units unverified |
+| E57 | no confirmed route | no confirmed route | point-cloud processing #947 is not an E57 file codec; scan poses, units and attributes unverified |
 
 Evidence: src/import.rs (Format, read_file), src/stl_export.rs (OutputFormat),
 src/export_3dm.rs (encode_scene), src/ghx.rs (inspect, convert),
@@ -59,7 +66,10 @@ these audited sources, not proof that no other prototype exists.
 - #848 open: multiple planar B-rep export. Not duplicated.
 - #857 open: source identity and scalar modifier hardening. Only the independent
   module declaration shares src/ghx.rs; no parser/converter algorithm edits.
-- #1042: native ordered fan-in dependency; #1043-#1046 native evaluation,
+- #1166: indexed PLY reader and independently generated trimesh fixture; no duplicate codec here.
+- #952: glTF/GLB static scene codec; #1109: text DXF; #936: SVG; #946: 3MF Core components. All open at this audit.
+- #1108: STEP metadata; #840/#1097: IGES exact spline/record validation; #940: STL/OBJ streaming; #1101/#918: 3DM mesh and curved B-rep work.
+- #1117 (#1042): native ordered fan-in dependency; #1043-#1046 native evaluation,
   UI, persistence and standard multi-output node work remain separate.
 
 ## Fixtures and acceptance
@@ -80,8 +90,12 @@ these audited sources, not proof that no other prototype exists.
   cargo clippy --locked --all-targets -- -D warnings;
   cargo test --locked --all-targets. Focused tests:
   cargo test --locked --test ghx_reviewed_endpoints --test interop_mesh_precision.
-  Local Rust toolchain and git DNS access unavailable; no Rust tests or CI pass
-  are claimed until the exact candidate SHA is checked.
+  Previous head baaf6d97472e0deecb4833f46fd21a3364e9ebd4 failed the Check
+  formatting step (run 47823940492); check, Clippy and tests were skipped.
+  Applied the logged rustfmt changes, plus regression coverage for an occupied
+  input, an invalid output ID and an ambiguous mixed-layout target.
+  Local Rust toolchain and git DNS access unavailable; the updated exact SHA
+  requires fresh CI. No passing result is claimed.
 - Public format reference: https://www.rhino3d.com/kb/labs-grasshopper-fileformat/
   (GH binary / GHX XML). No proprietary runtime introduced.
 
