@@ -69,11 +69,25 @@ struct Snapshot {
 // The cancellation/claim race has exactly one winner. If a client disappears
 // before claim, the GUI must never apply its queued transaction. Once claimed,
 // the commit is authoritative even if delivery of its acknowledgement fails.
-#[derive(Clone, Default)]
-struct Ticket(Arc<AtomicU8>);
+#[derive(Clone)]
+struct Ticket(Arc<AtomicU8>, Instant);
+
+impl Default for Ticket {
+    fn default() -> Self {
+        Self::new(Instant::now() + DEADLINE)
+    }
+}
 
 impl Ticket {
+    fn new(deadline: Instant) -> Self {
+        Self(Arc::new(AtomicU8::new(0)), deadline)
+    }
+
     fn claim(&self) -> bool {
+        if Instant::now() >= self.1 {
+            self.cancel();
+            return false;
+        }
         self.0
             .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
@@ -146,14 +160,17 @@ impl Drop for Session {
 }
 
 impl Session {
-    pub(super) fn start() -> io::Result<Self> {
+    pub(super) fn start(ctx: eframe::egui::Context) -> io::Result<Self> {
         let (ready, startup) = mpsc::sync_channel(1);
         let (send, commands) = mpsc::sync_channel(1);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
         let thread = thread::Builder::new()
             .name("nodes-gui-ipc".into())
-            .spawn(move || worker(ready, send, &worker_stop))?;
+            .spawn(move || {
+                worker(ready, send, &worker_stop, &ctx);
+                ctx.request_repaint();
+            })?;
         Ok(Self {
             stop,
             thread,
@@ -296,6 +313,7 @@ fn worker(
     ready: SyncSender<io::Result<Descriptor>>,
     commands: SyncSender<UiCommand>,
     stop: &AtomicBool,
+    ctx: &eframe::egui::Context,
 ) {
     let initialized = (|| -> io::Result<_> {
         let (listener, endpoint) = platform::Listener::bind(&random_hex()?)?;
@@ -319,6 +337,7 @@ fn worker(
     {
         return;
     }
+    ctx.request_repaint();
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok(Some(mut stream)) => {
@@ -326,7 +345,9 @@ fn worker(
                 // unlimited worker threads or backlog. Each request expires.
                 let deadline = Instant::now() + DEADLINE;
                 if let Ok(payload) = read_frame(&mut stream, stop, deadline) {
-                    let reply = process(&mut stream, &payload, &token, &commands, stop, deadline);
+                    let reply = process(
+                        &mut stream, &payload, &token, &commands, stop, deadline, ctx,
+                    );
                     if write_frame(&mut stream, &reply, stop, deadline).is_ok() {
                         // Windows DisconnectNamedPipe discards unread bytes.
                         // Wait for the client's one-byte ACK or disconnect.
@@ -356,6 +377,7 @@ fn process(
     commands: &SyncSender<UiCommand>,
     stop: &AtomicBool,
     deadline: Instant,
+    ctx: &eframe::egui::Context,
 ) -> Value {
     let Ok(request) = serde_json::from_slice::<Request>(payload) else {
         return error("invalid_request");
@@ -368,7 +390,7 @@ fn process(
     {
         return error("too_many_edits");
     }
-    let snapshot = match dispatch(stream, commands, stop, deadline, |ticket, reply| {
+    let snapshot = match dispatch(stream, commands, stop, deadline, ctx, |ticket, reply| {
         UiCommand::Snapshot { ticket, reply }
     }) {
         Ok(snapshot) => snapshot,
@@ -402,7 +424,7 @@ fn process(
             }
             // Validation happened on the worker's snapshot. The GUI compares
             // the revision again immediately before applying that candidate.
-            match dispatch(stream, commands, stop, deadline, |ticket, reply| {
+            match dispatch(stream, commands, stop, deadline, ctx, |ticket, reply| {
                 UiCommand::Commit {
                     ticket,
                     expected: revision,
@@ -423,9 +445,10 @@ fn dispatch<T>(
     commands: &SyncSender<UiCommand>,
     stop: &AtomicBool,
     deadline: Instant,
+    ctx: &eframe::egui::Context,
     build: impl FnOnce(Ticket, SyncSender<Reply<T>>) -> UiCommand,
 ) -> Reply<T> {
-    let ticket = Ticket::default();
+    let ticket = Ticket::new(deadline);
     let (reply, receive) = mpsc::sync_channel(1);
     if !live(stop, deadline) || !peer_waiting(stream) {
         return Err("disconnected_or_timeout");
@@ -433,6 +456,7 @@ fn dispatch<T>(
     commands
         .try_send(build(ticket.clone(), reply))
         .map_err(|_| "busy_or_disconnected")?;
+    ctx.request_repaint();
     loop {
         match receive.try_recv() {
             Ok(result) => return result,

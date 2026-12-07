@@ -4,7 +4,7 @@ use std::{
     ffi::c_void,
     io::{self, Read, Write},
     mem::size_of,
-    ptr::{null_mut, null},
+    ptr::null_mut,
 };
 use windows_sys::Win32::{
     Foundation::{
