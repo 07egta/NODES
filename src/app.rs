@@ -2439,8 +2439,18 @@ impl NodesApp {
                 ui.label(RichText::new("ライブラリ").strong().size(13.));
                 let search_changed = ui
                     .horizontal(|ui| {
+                        let clear_width = ui
+                            .painter()
+                            .layout_no_wrap(
+                                "消去".to_owned(),
+                                egui::TextStyle::Button.resolve(ui.style()),
+                                theme::ink(),
+                            )
+                            .size()
+                            .x
+                            + 2.0 * ui.spacing().button_padding.x;
                         let width = (ui.available_width()
-                            - ui.spacing().interact_size.x
+                            - clear_width.max(ui.spacing().interact_size.x)
                             - ui.spacing().item_spacing.x)
                             .max(32.0);
                         let response = ui
@@ -2540,7 +2550,10 @@ impl NodesApp {
                         ui.horizontal(|ui| {
                             let starred = self.favorites.contains(&kind);
                             if ui
-                                .small_button(if starred { "★" } else { "☆" })
+                                .add_sized(
+                                    [28.0, 28.0],
+                                    egui::Button::new(if starred { "★" } else { "☆" }),
+                                )
                                 .on_hover_text(if starred {
                                     "お気に入りから外す"
                                 } else {
@@ -2554,11 +2567,7 @@ impl NodesApp {
                                 ui.allocate_exact_size(egui::vec2(6., 17.), Sense::hover());
                             ui.painter()
                                 .rect_filled(r, 2, theme::category_color(spec.category));
-                            if ui
-                                .add(
-                                    egui::Button::new(ui_polish::one_line(spec.label, 10))
-                                        .frame(false),
-                                )
+                            if library_label_button(ui, spec.label)
                                 .on_hover_text(format!(
                                     "{}\n{}\n{}",
                                     spec.label,
@@ -5091,19 +5100,22 @@ fn visible_panels(focus: bool, library: bool, workspace: bool, width: f32) -> (b
 
 /// An explicit library action can switch away from 3D in compact mode.
 /// Automatic resize alone continues to preserve both saved preferences.
-fn toggle_library_panel(
-    focus: bool,
-    library: bool,
-    workspace: bool,
-    width: f32,
-) -> (bool, bool) {
-    if focus {
-        (true, workspace && width >= 850.)
-    } else if visible_panels(false, library, workspace, width).0 {
+fn toggle_library_panel(focus: bool, library: bool, workspace: bool, width: f32) -> (bool, bool) {
+    if !focus && visible_panels(false, library, workspace, width).0 {
         (false, workspace)
     } else {
         (true, workspace && width >= 850.)
     }
+}
+
+/// Wrap to the remaining row width instead of counting Japanese characters.
+fn library_label_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(label)
+            .wrap()
+            .min_size(egui::vec2(0., 28.))
+            .frame(false),
+    )
 }
 
 fn parse_workspace_layout(value: &str) -> Option<(bool, bool, bool)> {
@@ -6338,6 +6350,34 @@ mod tests {
         assert_eq!(toggle_library_panel(false, false, true, 1100.), (true, true));
         assert_eq!(toggle_library_panel(true, false, true, 683.), (true, false));
         assert_eq!(visible_panels(false, true, true, 1100.), (true, true));
+    }
+
+    #[test]
+    fn library_japanese_labels_wrap_in_narrow_panel_at_each_dpi() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        for dpi in [1., 1.25, 1.5, 1.75, 2.] {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(220., 320.),
+                )),
+                ..Default::default()
+            };
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(dpi);
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_max_width(100.);
+                    let boundary = ui.available_rect_before_wrap();
+                    let response = library_label_button(ui, "精密曲面から形状を作成する");
+                    assert!(response.rect.width() <= boundary.width() + 0.5);
+                    assert!(response.rect.height() >= 28.);
+                });
+            });
+        }
     }
 
     #[test]
