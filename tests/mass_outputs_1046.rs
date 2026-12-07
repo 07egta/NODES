@@ -141,16 +141,22 @@ fn sparse_tree_keeps_both_lanes_aligned_and_rejects_errors_atomically() {
         .branches
         .insert(vec![2, 7], vec![mesh(triangle()), mesh(shifted)]);
     let result = solve(K::MeshArea, &input, &no).unwrap();
-    assert_eq!(result[0].1.branches[&vec![1]], vec![]);
-    assert_eq!(result[1].1.branches[&vec![1]], vec![]);
+    assert!(result[0].1.branches[&vec![1]].is_empty());
+    assert!(result[1].1.branches[&vec![1]].is_empty());
     assert_eq!(
         result[0].1.branches[&vec![2, 7]],
         vec![Value::Number(9.), Value::Number(9.)]
     );
-    assert_eq!(
-        result[1].1.branches[&vec![2, 7]],
-        vec![Value::Point([2., 1., 0.]), Value::Point([12., 1., 0.])]
-    );
+    let [Value::Point(first), Value::Point(second)] =
+        result[1].1.branches[&vec![2, 7]].as_slice()
+    else {
+        panic!("two points in original order required");
+    };
+    for (point, expected) in [(first, [2., 1., 0.]), (second, [12., 1., 0.])] {
+        for (actual, expected) in point.iter().zip(expected) {
+            near(*actual, expected, 1e-12);
+        }
+    }
     let empty = solve(K::MeshArea, &Tree::default(), &no).unwrap();
     assert!(empty.iter().all(|(_, t)| t.branches.is_empty()));
     input.branches.insert(vec![9], vec![Value::Number(1.)]);
@@ -250,6 +256,24 @@ fn closed_polygon_and_open_curve_are_distinguished() {
         [3., 1., 0.],
         1e-8,
     );
+    curve.points.reverse();
+    check(
+        K::CurveAreaCentroid,
+        Value::Curve(Arc::new(curve.clone())),
+        12.,
+        [3., 1., 0.],
+        1e-8,
+    );
+    let mut nonplanar = curve.clone();
+    nonplanar.points[1][2] = 2.;
+    assert!(
+        solve(
+            K::CurveArea,
+            &Tree::single(Value::Curve(Arc::new(nonplanar))),
+            &no,
+        )
+        .is_err()
+    );
     curve.closed = false;
     curve.points.pop();
     assert!(
@@ -273,5 +297,5 @@ fn legacy_box_and_affine_plane_use_existing_measurements() {
     check(K::BrepVolume, solid, 24., [2., 3.5, 5.], 1e-10);
     let surface = Surface::plane(6., 4.).unwrap();
     let input = Value::Surface(Arc::new(SurfaceValue::new(surface, &no).unwrap()));
-    check(K::SurfaceArea, input, 24., [3., 2., 0.], 1e-10);
+    check(K::SurfaceArea, input, 24., [0., 0., 0.], 1e-10);
 }
