@@ -45,3 +45,5 @@ Additional sparse/reordered-ID and noncommutative dynamic CSE test checks indepe
 `cargo test --release --locked --test graph_compiler compiler_memory_benchmark -- --ignored --nocapture --test-threads=1`
 
 This launches independent test processes in AB/BA order for a 10,000-node fixture, reporting Linux process VmHWM (KiB) including startup, graph, compilation and evaluation; unavailable metrics are None, not zero. Windows working-set evidence remains separate (#1015). Retained vector bytes do not include temporary compilation maps or allocator overhead. No speedup or RAM reduction has been measured in this authoring environment. The previous check result does not validate the new head.
+
+The second follow-up latches one-shot compilation cancellation and adds non-ignored 10,000-node differential correctness plus seeded-random list/root-scalar transitions with cache reuse. The 10,000-node test is a correctness gate, not timing evidence. No native multi-port contract is assumed before #1117/#1130/#1165 integration.

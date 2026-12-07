@@ -186,6 +186,35 @@ fn sparse_reordered_ids_and_ordered_dynamic_expressions() {
     assert_eq!(scalar(&result, duplicate), 4.0f64.to_bits());
 }
 
+#[test]
+fn seeded_random_list_and_root_scalar_preserve_reference_semantics() {
+    let mut graph = Graph::default();
+    let random = add(&mut graph, NodeKind::Random);
+    set(&mut graph, random, "count", 4.);
+    let number = add(&mut graph, NodeKind::Number);
+    set(&mut graph, number, "value", 2.);
+    let sum = binary(&mut graph, NodeKind::Add, random, number);
+    let mut evaluator = Evaluator::default();
+    {
+        let plan = ScalarPlan::compile(&graph, &|| false).unwrap();
+        assert_eq!(plan.target(random), ExecutionTarget::Reference);
+        assert_eq!(plan.target(sum), ExecutionTarget::GuardedCpuF64);
+        let reference = Evaluator::default().evaluate(&graph, &|| false);
+        let actual = evaluator.evaluate_compiled(&plan, &|| false);
+        assert_equal(&reference, &actual);
+        assert_eq!(actual.outputs[&sum].as_ref().unwrap().item_count(), 4);
+    }
+    set(&mut graph, random, "count", 1.);
+    set(&mut graph, random, "seed", 7.);
+    set(&mut graph, random, "min", 4.);
+    set(&mut graph, random, "max", 4.);
+    let plan = ScalarPlan::compile(&graph, &|| false).unwrap();
+    let actual = evaluator.evaluate_compiled(&plan, &|| false);
+    assert_equal(&Evaluator::default().evaluate(&graph, &|| false), &actual);
+    assert_eq!(scalar(&actual, random), 4.0f64.to_bits());
+    assert_eq!(scalar(&actual, sum), 6.0f64.to_bits());
+}
+
 fn wide_graph(count: usize) -> Graph {
     let mut graph = Graph::default();
     let a = add(&mut graph, NodeKind::Number);
@@ -228,6 +257,21 @@ fn native_limit_and_parallel_duplicate_results() {
     assert_eq!(scalar(&actual, 127), 20.0f64.to_bits());
     let over_limit = wide_graph(MAX_NODES + 1);
     assert!(ScalarPlan::compile(&over_limit, &|| false).is_err());
+}
+
+#[test]
+fn ten_thousand_nodes_match_reference_and_cancel_compilation() {
+    let graph = wide_graph(10_000);
+    let calls = std::cell::Cell::new(0);
+    let cancelled = ScalarPlan::compile(&graph, &|| {
+        calls.set(calls.get() + 1);
+        calls.get() == 100
+    });
+    assert!(cancelled.is_err());
+    let actual = compare(&graph);
+    assert_eq!(actual.outputs.len(), 10_000);
+    assert_eq!(scalar(&actual, 9998), 5.0f64.to_bits());
+    assert_eq!(scalar(&actual, 9999), 20.0f64.to_bits());
 }
 
 fn timed(graph: &Graph, plan: Option<&ScalarPlan<'_>>) -> (f64, Evaluation) {
@@ -306,9 +350,7 @@ fn compiler_memory_worker() {
         "compiled" => Some(ScalarPlan::compile(&graph, &|| false).unwrap()),
         _ => panic!("unknown compiler memory mode"),
     };
-    let compile_ms = plan
-        .as_ref()
-        .map(|_| start.elapsed().as_secs_f64() * 1e3);
+    let compile_ms = plan.as_ref().map(|_| start.elapsed().as_secs_f64() * 1e3);
     let (elapsed_ms, result) = timed(&graph, plan.as_ref());
     assert!(!result.cancelled);
     assert_eq!(result.outputs.len(), count);

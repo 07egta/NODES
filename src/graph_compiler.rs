@@ -7,6 +7,7 @@
 
 use crate::engine;
 use crate::model::{DataType, Graph, Node, NodeId, NodeKind, Tree, Value};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -190,14 +191,23 @@ impl<'a> ScalarPlan<'a> {
     /// Use the same structural validation/topological order as the evaluator.
     /// Unrecognized nodes are opaque boundaries, not assumed pure.
     pub fn compile(graph: &'a Graph, cancel: &dyn Fn() -> bool) -> Result<Self, String> {
-        engine::cancelled(cancel)?;
+        // A one-shot cancellation remains latched even if a reference kernel
+        // consumes it during speculative constant folding.
+        let stopped = Cell::new(false);
+        let stop = || {
+            if !stopped.get() && cancel() {
+                stopped.set(true);
+            }
+            stopped.get()
+        };
+        engine::cancelled(&stop)?;
         let order = graph.topological_nodes()?;
         let mut instructions: BTreeMap<NodeId, Instruction> = BTreeMap::new();
         let mut folded_values = BTreeMap::new();
         let mut common = BTreeMap::new();
         let mut stats = PlanStats::default();
         for node in order {
-            engine::cancelled(cancel)?;
+            engine::cancelled(&stop)?;
             let Some(mut instruction) = Instruction::lower(node) else {
                 continue;
             };
@@ -219,7 +229,7 @@ impl<'a> ScalarPlan<'a> {
                     stats.fold_reuses += 1;
                     Some(value)
                 } else {
-                    let value = kernel(instruction.op, bits, cancel);
+                    let value = kernel(instruction.op, bits, &stop);
                     if let Some(value) = value {
                         folded_values.insert(key, value);
                     }
@@ -235,7 +245,7 @@ impl<'a> ScalarPlan<'a> {
             }
             instructions.insert(node.id, instruction);
         }
-        engine::cancelled(cancel)?;
+        engine::cancelled(&stop)?;
         stats.instructions = instructions.len();
         stats.reference_nodes = graph.nodes.len() - stats.instructions;
         Ok(Self {
