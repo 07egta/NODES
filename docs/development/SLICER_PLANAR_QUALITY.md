@@ -1,0 +1,64 @@
+# Planar slicer quality — independent adhesion lane
+
+Baseline: `db4e2d07ffa13e790e50d19e52a29ba082d2fdcd` (main at task start).
+Draft PR #1158. No change to G-code serialization, printer firmware profiles, manufacturing diagnosis, 3MF packages or standalone vase exporter.
+
+## Audit and coordination
+
+| Issue | Main at baseline | Earlier open draft / this lane |
+| --- | --- | --- |
+| #642 | The node slicer already returns multiple closed chains; contour planner classifies even/odd and emits walls, but drops all loops below 1 mm² and does not validate crossings or offset nesting. The standalone vase exporter is intentionally distinct. | #705 owns regression fixtures. This lane fixes the cutoff and validates rings, includes a sub-mm² cavity and restricted relative-E volume fixture. |
+| #643 | Only global bottom layers are filled. | #706 owns top count and density inputs. This lane provides a bounded scan primitive with independent pitch and bead width. Do not duplicate settings. |
+| #644 | Horizontal zigzag only. | #709 owns pattern, angle and alternating direction inputs. Its patch uses pitch as bead clearance; integration must use the corrected primitive instead. |
+| #648 | No compensation. | Adds opt-in first layer only, outer/hole/both target. Source slices remain unchanged to avoid cumulative compensation. |
+| #653 | No brim/skirt. | Adds opt-in exterior brim and one enclosing rectangular skirt, with independently specified clearance. |
+| #659 | Outer/inner ordering already selectable; seam target was fixed to the very first ring. | Reuse ordering, rotate each wall to the nearest sampled point to the preceding path end and test both orders. |
+
+#705's proposed hollow-box fixture needs correction: its bit-indexed vertices do not match its face indexing, and it expects two contours even where the cavity does not exist. Its torus has negative Z and uses `place=false`, which the baseline rejects. Review the actual patch rather than adopting the stated result. #706 and #709 both append inputs at port index 6 and modify the same planner; they need coordinated reconciliation, not blind cherry-picks. #708 and #1156 also touch the adapter in their separate color/calibration lanes.
+
+## Parameters on 等高線パス
+
+All added parameters are optional with zero defaults, preserving existing node and port IDs. No codec changes. Input lookup is by stable key.
+
+| Key | Meaning / unit |
+| --- | --- |
+| elephant_foot | Material-side XY offset, 0–5 mm. |
+| elephant_target | 0 outer boundaries (even depth), 1 holes (odd depth), 2 both. |
+| brim_width | Requested deposited band width, 0–30 mm. Whole beads: floor(width / line width); a positive request smaller than a bead is rejected. |
+| brim_gap | Distance between model exterior and nearest brim bead edge, 0–10 mm. |
+| skirt_gap | Distance between model/brim envelope and skirt bead edge, 0–30 mm; zero disables. |
+
+Adhesion requires inset/external-dimension mode so the nominal exterior coincides with the outer edge of the outermost model bead. Brim uses depth-zero exteriors only, not internal cavities. Each brim centreline is at gap + (i + 0.5) × line width. A rectangular skirt surrounds the complete brim/body envelope. Reject overlap between different expanded exterior envelopes or a bead beyond the bed. Existing path kinds are reused: adhesion appears as outer-wall paths, rank 0 skirt / rank 1 brim / rank 2–4 first-layer model. Thus existing estimators and writer traverse the exact same paths; no distinct brim label in the preview. No raft.
+
+## Geometry and failure policy
+
+- Fixed absolute XY tolerance 1e-7 mm, coordinates limited to ±1e7 mm.
+- Remove coincident points/straight-through triangulation vertices, preserve actual corners. Validate each simple ring and pair of rings before containment classification. Even depth = CCW exterior or island; odd = CW hole.
+- Use the existing mitered offset kernel, but reject self-contact, intersection, orientation inversion, insufficient offset clearance, and altered nesting. Offset all boundaries at each wall distance rather than allowing a hole to cross a neighbouring exterior. Distinct boundaries must have bead-width clearance at a given wall rank. Complex topology-changing offsets are deliberately not repaired; thin regions that cannot fit requested walls fail with layer/wall-specific Japanese errors. A collapsed compensation is an explicit blocking diagnostic, not silent omission.
+- The path planner retains original slice geometry, applies first-layer compensation only in a temporary slice, and restores the original slice before returning. Vase node keeps the legacy 1 mm² selection and fill behaviour; standalone vase generator untouched.
+- New corner-preserving wall sampling and nearest previous path seam can change coordinates and ordering even with default values, especially on non-axis-aligned models. Zero settings preserve feature defaults, not byte-for-byte G-code identity.
+- Parity scan conversion uses pitch separately from bead width, with half-width endpoint margin and full-width margin from the global lower/upper wall-centreline extent. The restricted rectangular solid volume is improved. It does not calculate a full Minkowski erosion of arbitrary interior holes, bead overlap at all acute corners, or topology-changing medial-axis/gap fill. No claim of production slicer equivalence.
+- Per-planner 32 million validation/scan checks, cancellation checked during traversal, original point/path limits and 400 loops/layer enforced; quadratic polygon validation can reject very complex contours rather than silently returning a partial result. The original mesh-edge chain routine can still drop open chains; exact slicing at degenerate shared vertices needs additional audit.
+
+## Integrating #706 / #709 without duplicated implementations
+
+Use `planar::scan_lines(rings, pitch, bead_width, budget)` in the contour planner, not legacy `gcode::infill(rings, pitch)` for sparse fills. Compute ordinary pitch as width × 100 / density; density 0 means no sparse infill. Solid regions should be single-family at pitch = width (regardless of sparse grid/triangle selection). Sparse grid: two directions, family pitch ×2; triangle: three directions, family pitch ×3. Rotate rings into scan coordinates and rotate paths back, reuse the same work budget. Preserve all existing port keys, resolve appended settings by key, and rerun every fixture on the integrated SHA. Global first/last layer counts alone do not handle every exposed local shelf/roof; treat local skin detection as unverified.
+
+## Verification status
+
+New Rust tests cover normalization, small cavities, invalid/touching/collapsed loops, cancellation, correction target selection, brim and skirt analytic geometry, disjoint brim collision, corner retention, independent sparse pitch, hole clipping, unchanged second layer, repeated application, legacy missing parameter defaults, rank sorting, seam determinism, rectangular solid path volume, and hollow rectangular prism G-code relative-E readback. The 2% checks are acceptance thresholds, not measured results. The readback is restricted to the generated relative-E body, not a general G-code interpreter (#949).
+
+Manual timing fixture (10, 100, 300 layers; release mode, report path/point counts and elapsed wall-clock time):
+```sh
+cargo test --release --locked gcode_nodes::tests::planar_paths_benchmark -- --ignored --nocapture
+```
+
+Required gates on the final integrated SHA:
+```sh
+cargo fmt --all -- --check
+cargo check --locked
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --all-targets --locked
+```
+
+The current chat environment had no rustc/cargo/rustfmt and could not resolve GitHub for a shell clone. Source was inspected and committed through GitHub's API. No local compilation, fmt, test, timing result, actual printer run, or independent proof of general offset robustness. GitHub Actions is the verification path; do not close issues or merge until the target SHA is green and earlier draft conflicts and remaining acceptance criteria are resolved.
