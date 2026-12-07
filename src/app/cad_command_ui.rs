@@ -108,8 +108,10 @@ impl CommandUi {
         };
         self.job = None;
         match reply {
-            Ok(prepared) if self.runner.accept_preview(prepared) => {
-                if let Some(tree) = self.runner.preview() {
+            Ok(prepared) => {
+                if self.runner.accept_preview(prepared)
+                    && let Some(tree) = self.runner.preview()
+                {
                     self.preview = Some(Arc::new(vec![PreviewItem {
                         node_id: 0,
                         tree: tree.clone(),
@@ -119,8 +121,11 @@ impl CommandUi {
                     self.message = None;
                 }
             }
-            Err(error) if self.runner.reject_preview(ticket) => self.message = Some(error),
-            _ => {}
+            Err(error) => {
+                if self.runner.reject_preview(ticket) {
+                    self.message = Some(error);
+                }
+            }
         }
     }
 
@@ -266,7 +271,7 @@ impl CommandUi {
             Action::Invalid(error) => Err(error),
             Action::Back => {
                 self.stop_job();
-                self.runner.back();
+                let _ = self.runner.back();
                 self.preview = None;
                 Ok(())
             }
