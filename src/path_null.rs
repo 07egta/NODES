@@ -99,8 +99,13 @@ pub fn slot_at<T>(
 ) -> Slot<&T> {
     match branch.and_then(|items| items.get(index)) {
         None => Slot::Missing,
-        Some(item) if is_null(item) => Slot::Null,
-        Some(item) => Slot::Item(item),
+        Some(item) => {
+            if is_null(item) {
+                Slot::Null
+            } else {
+                Slot::Item(item)
+            }
+        }
     }
 }
 
@@ -159,7 +164,7 @@ pub fn clean_tree<'a, T>(
         let mut kept = Vec::new();
         for item in items {
             cancelled(cancel)?;
-            if !is_null(item) && !(clean_invalid && is_invalid(item)) {
+            if !(is_null(item) || clean_invalid && is_invalid(item)) {
                 kept.push(item);
             }
         }

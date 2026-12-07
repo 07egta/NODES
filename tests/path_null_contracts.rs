@@ -34,7 +34,11 @@ fn construct_retains_empty_and_missing_branches_and_checks_every_index() {
     assert!(output[&vec![3, 9]].is_empty());
     assert!(!output.contains_key(&vec![3]));
     assert_eq!(output[&vec![9]], vec![vec![7]]);
-    assert!(construct_paths(&Tree::default(), &|| false).unwrap().is_empty());
+    assert!(
+        construct_paths(&Tree::default(), &|| false)
+            .unwrap()
+            .is_empty()
+    );
     assert!(construct_path(&[]).is_err());
     for n in [-1.0, 0.5, f64::from(i32::MAX) + 1.0, f64::NAN, f64::INFINITY] {
         assert!(construct_path(&[Value::Number(n)]).is_err());
@@ -70,7 +74,7 @@ fn path_compare_uses_gh1_path_masks_not_equality_or_legacy_depth() {
     assert!(path_compare(&[], "{*}").is_err());
     assert!(path_compare(&[i32::MAX as u32 + 1], "{*}").is_err());
     assert!(path_compare(&[0], &" ".repeat(1025)).is_err());
-    assert!(path_compare(&vec![0; MAX_DEPTH], "{*}").unwrap());
+    assert!(path_compare(&[0; MAX_DEPTH], "{*}").unwrap());
 }
 
 #[test]
@@ -93,18 +97,19 @@ fn replace_paths_is_simultaneous_and_preserves_unmatched_and_empty_branches() {
     ]);
     assert_eq!(output, expected);
     assert_eq!(input.branches.len(), 6);
-    assert_eq!(
-        replace_paths(&input, &[], &|| false).unwrap(),
-        input
-    );
+    assert_eq!(replace_paths(&input, &[], &|| false).unwrap(), input);
     let precedence: &[(&str, &[u32])] = &[("{0;?}", &[4]), ("{*;2}", &[9])];
     let output = replace_paths(&input, precedence, &|| false).unwrap();
-    assert_eq!(output.branches[&vec![4]], vec![Value::Number(1.0), Value::Number(0.0)]);
-    assert_eq!(output.branches[&vec![9]], vec![Value::Number(2.0), Value::Number(3.0)]);
-    assert!(replace_paths(&Tree::default(), &[("{*}", &[])], &|| false).is_err());
-    assert!(
-        replace_paths(&input, &[("{*}", &[1]), ("{}", &[2])], &|| false).is_err()
+    assert_eq!(
+        output.branches[&vec![4]],
+        vec![Value::Number(1.0), Value::Number(0.0)]
     );
+    assert_eq!(
+        output.branches[&vec![9]],
+        vec![Value::Number(2.0), Value::Number(3.0)]
+    );
+    assert!(replace_paths(&Tree::default(), &[("{*}", &[])], &|| false).is_err());
+    assert!(replace_paths(&input, &[("{*}", &[1]), ("{}", &[2])], &|| false).is_err());
     let too_many = vec![("{*}", &[1][..]); MAX_REPLACEMENT_RULES + 1];
     assert!(replace_paths(&input, &too_many, &|| false).is_err());
 }
@@ -201,9 +206,11 @@ fn clean_nulls_never_conflates_empty_branches_or_invalid_payloads() {
 fn replacement_distinguishes_absence_from_null_and_reports_count() {
     let data = [Item::Integer(0), Item::Null, Item::Invalid, Item::Null];
     let replacements = [Item::Null, Item::Integer(8)];
-    let (out, count) =
-        replace_nulls_in_branch(&data, &replacements, is_null, &|| false).unwrap();
-    assert_eq!(out, vec![&data[0], &replacements[1], &data[2], &replacements[1]]);
+    let (out, count) = replace_nulls_in_branch(&data, &replacements, is_null, &|| false).unwrap();
+    assert_eq!(
+        out,
+        vec![&data[0], &replacements[1], &data[2], &replacements[1]]
+    );
     assert_eq!(count, 2);
     let (_, count) = replace_nulls_in_branch(
         &data,
@@ -232,7 +239,9 @@ fn operations_bound_counts_and_discard_cancelled_results() {
     let too_many = vec![None::<u32>; MAX_ITEMS + 1];
     assert!(null_flags(&too_many, Option::is_none, &|| false).is_err());
     let oversized = BTreeMap::from([(vec![0], too_many)]);
-    assert!(clean_tree(&oversized, false, false, Option::is_none, |_| false, &|| false).is_err());
+    assert!(
+        clean_tree(&oversized, false, false, Option::is_none, |_| false, &|| false).is_err()
+    );
     let invalid = BTreeMap::from([(vec![], vec![Item::Null])]);
     assert!(clean_tree(&invalid, false, false, is_null, is_invalid, &|| false).is_err());
 
