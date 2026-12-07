@@ -17,7 +17,7 @@ Base main: db4e2d07ffa13e790e50d19e52a29ba082d2fdcd. This is an incremental libr
 | SDF / Implicit | Mesh | Existing CPU field extraction, approximate; centered clipping cube, resolution 8–64 |
 | Other pairs (e.g. Mesh → B-rep or field, patch set → Mesh) | — | Explicit unsupported error, no silent fallback |
 
-Approximation requires opt-in. Neither identity nor an exact re-expression upgrades approximate provenance. The source mesh/preview and output mesh/preview receive indexed topology reports (not a self-intersection proof); optional closed/oriented output requirement. B-rep native closure is distinct from preview topology. Field vertex residual is sampled on the original field, not a continuous Hausdorff bound. For general implicit fields residual is not a distance, and the SDF property is a caller declaration. Clip-box proximity is only sampled. No certified deviation is fabricated. Metadata tolerance is a request, not an enforced bound; a strict geometric-error acceptance gate is future work.
+Approximation requires opt-in. Neither identity nor an exact re-expression upgrades approximate provenance. The source mesh/preview and output mesh/preview receive indexed topology reports (not a self-intersection proof); optional closed/oriented output requirement. B-rep native closure is distinct from preview topology. Mesh → SubD also measures bounded deterministic bidirectional vertex-to-triangle distances between the input mesh and evaluated preview (not Hausdorff or limit-surface error). Shared previews reuse one topology audit. Unsupported capping and refinement above three levels are rejected. Field vertex residual is sampled on the original field, not a continuous Hausdorff bound. For general implicit fields residual is not a distance, and the SDF property is a caller declaration. Clip-box proximity is only sampled. No certified deviation is fabricated. Metadata tolerance is a request, not an enforced bound; a strict geometric-error acceptance gate is future work.
 
 Payload size counts coordinate/triangle bytes, not capacity, allocator, native body, or peak process memory. `triangular_control_mesh` explicitly reconstructs a triangle control cage, not a smoothed limit surface. No automatic reverse conversion is claimed. Curves and existing exact/analytic surfaces retain their native Value representation. Native patch arrays and callable fields are runtime-only and not added to the legacy node enum or .morph.
 
@@ -29,7 +29,7 @@ Existing Forms nodes in main: Box/Cylinder, subdivision, crease, extrusion, conv
 
 ## Verification
 
-Integration tests in `tests/hybrid_shape.rs` cover analytic box volume and shared storage, triangle cage roundtrip vs smoothed preview, metadata and cumulative provenance, non-manifold/cancel/invalid input, cylinder seam and height, ACC cube patch count, SDF sphere radial error and clipped implicit diagnostics. Tests are authored, not executed in the current environment (no Rust toolchain and direct git clone DNS unavailable). Run:
+Integration tests in `tests/hybrid_shape.rs` cover analytic box volume and shared storage, triangle cage roundtrip vs smoothed preview, metadata and cumulative provenance, non-manifold/cancel/invalid input, cylinder seam and height, ACC cube patch count, planar T-spline endpoint/centre fixture, SDF sphere radial error and clipped implicit diagnostics. Tests are authored, not executed in the current environment (no Rust toolchain and direct git clone DNS unavailable). Run:
 
 ```sh
 cargo fmt --all -- --check
@@ -39,4 +39,4 @@ cargo test --locked -p nodes --test hybrid_shape
 cargo test --locked -p nodes
 ```
 
-Do not merge before target SHA CI passes. Wall-clock/peak-memory benchmarks, general curved B-rep deviation, persistent metadata roundtrip and independent T-spline extraction verification remain unverified.
+Do not merge before target SHA CI passes. Wall-clock/peak-memory benchmarks, general curved B-rep deviation, persistent metadata roundtrip and execution of the independent planar T-spline fixture remain unverified.

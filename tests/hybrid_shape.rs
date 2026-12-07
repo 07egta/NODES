@@ -62,6 +62,11 @@ fn triangular_control_roundtrip_is_distinct_from_limit_surface() {
     let s = Shape::from_value(reference(1), &Value::Mesh(Arc::clone(&mesh)), metadata()).unwrap();
     let subd = s.convert(reference(2), Kind::Subd, approximate(), STOP).unwrap();
     assert_eq!(subd.report.fidelity, Fidelity::Approximate);
+    let deviation = subd.report.sampled_mesh_deviation.as_ref().unwrap();
+    assert_eq!(deviation.source_samples, 4);
+    assert!(deviation.max_source_to_target_mm > 0.);
+    assert!(deviation.max_source_to_target_mm < 10.);
+    assert!(deviation.target_samples > 0 && deviation.max_target_to_source_mm.is_finite());
     assert_eq!(subd.shape.triangular_control_mesh(STOP).unwrap(), *mesh);
     assert_eq!(subd.shape.metadata(), s.metadata());
     let limit = subd.shape.convert(reference(3), Kind::Mesh, approximate(), STOP).unwrap();
@@ -155,4 +160,39 @@ fn implicit_fields_do_not_claim_distance_or_unclipped_surface() {
     let bad = Shape::new(reference(3), Geometry::Implicit(bad), Metadata::default()).unwrap();
     assert!(bad.convert(reference(4), Kind::Mesh, approximate(), STOP).is_err());
     assert!(s.convert(reference(5), Kind::Mesh, Options { field_resolution: 65, ..approximate() }, STOP).is_err());
+}
+
+#[test]
+fn planar_tspline_extracts_exact_nurbs_patches() {
+    let cage = Arc::new(Cage::tspline_patch(10., 12., 4, 4, 0., STOP).unwrap());
+    let shape = Shape::new(reference(1), Geometry::Subd(cage), metadata()).unwrap();
+    let result = shape
+        .convert(reference(2), Kind::NurbsPatches, Options::default(), STOP)
+        .unwrap();
+    assert_eq!(result.report.fidelity, Fidelity::ExactGeometry);
+    let Geometry::NurbsPatches(patches) = result.shape.geometry() else {
+        panic!("patches expected");
+    };
+    assert_eq!(patches.len(), 1);
+    let p = &patches[0];
+    let [[u0, u1], [v0, v1]] = p.domain();
+    let a = p.eval(u0, v0).unwrap();
+    let b = p.eval(u1, v1).unwrap();
+    let center = p.eval((u0 + u1) / 2., (v0 + v1) / 2.).unwrap();
+    assert!((a.x + 5.).abs() < 1e-9 && (a.y + 6.).abs() < 1e-9);
+    assert!((b.x - 5.).abs() < 1e-9 && (b.y - 6.).abs() < 1e-9);
+    assert!(center.x.abs() < 1e-9 && center.y.abs() < 1e-9 && center.z.abs() < 1e-9);
+    assert!(
+        shape
+            .convert(
+                reference(3),
+                Kind::Brep,
+                Options {
+                    cap: true,
+                    ..approximate()
+                },
+                STOP
+            )
+            .is_err()
+    );
 }

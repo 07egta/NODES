@@ -312,8 +312,16 @@ impl Shape {
         if fidelity == Fidelity::Approximate && !options.allow_approximate {
             return Err("この変換は近似です。近似を明示的に許可してください。".into());
         }
+        let source_mesh = self
+            .geometry
+            .preview()
+            .map(|m| mesh_report(m, stop))
+            .transpose()?;
+        let source_native_closed = match &self.geometry {
+            Geometry::Brep(b) => Some(b.native_is_closed()),
+            _ => None,
+        };
         let mut field_report = None;
-        let mut source_native_closed = None;
         let geometry = if source == target {
             self.geometry.clone()
         } else {
@@ -346,20 +354,23 @@ impl Shape {
                     });
                     Geometry::Mesh(Arc::new(mesh))
                 }
-                (Geometry::Brep(b), Kind::Mesh) => {
-                    source_native_closed = Some(b.native_is_closed());
-                    Geometry::Mesh(Arc::clone(b.preview()))
-                }
                 (_, Kind::Mesh) => Geometry::Mesh(Arc::clone(
                     self.geometry.preview().ok_or("メッシュ化経路がありません。")?,
                 )),
                 (Geometry::Mesh(m), Kind::Subd) => {
-                    Geometry::Subd(Arc::new(mesh_to_cage(m, stop)?))
+                    let audit = source_mesh.as_ref().ok_or("入力メッシュの診断がありません。")?;
+                    Geometry::Subd(Arc::new(mesh_to_cage(m, audit, stop)?))
                 }
                 (Geometry::Subd(c), Kind::NurbsPatches) => {
                     Geometry::NurbsPatches(Arc::new(nurbs_patches(c, stop)?))
                 }
                 (Geometry::Subd(c), Kind::Brep) => {
+                    if options.refinement_levels > 3 {
+                        return Err("SubD の変換細分は 0〜3 回です。".into());
+                    }
+                    if options.cap && c.grid().is_none() {
+                        return Err("端面を閉じる指定は格子ケージにのみ対応します。".into());
+                    }
                     // ACC fitting and sewing are conservatively classified as approximate.
                     let b = c.to_brep_refined(options.cap, options.refinement_levels, stop)?;
                     if b.body().is_mesh() {
@@ -370,15 +381,30 @@ impl Shape {
                 _ => return Err("未対応の形状変換です。".into()),
             }
         };
-        let source_mesh = self
+        let shared_preview = self
             .geometry
             .preview()
-            .map(|m| mesh_report(m, stop))
-            .transpose()?;
-        let target_mesh = if fidelity == Fidelity::Lossless {
+            .zip(geometry.preview())
+            .is_some_and(|(a, b)| Arc::ptr_eq(a, b));
+        let target_mesh = if fidelity == Fidelity::Lossless || shared_preview {
             source_mesh.clone()
         } else {
             geometry.preview().map(|m| mesh_report(m, stop)).transpose()?
+        };
+        let sampled_mesh_deviation = if source == Kind::Mesh && target == Kind::Subd {
+            if source_mesh.as_ref().is_some_and(MeshReport::closed_oriented)
+                && !target_mesh.as_ref().is_some_and(MeshReport::closed_oriented)
+            {
+                return Err("閉じた入力から開いた SubD プレビューが生成されました。".into());
+            }
+            let (a, b) = self
+                .geometry
+                .preview()
+                .zip(geometry.preview())
+                .ok_or("比較メッシュがありません。")?;
+            Some(compare_mesh_samples(a, b, stop)?)
+        } else {
+            None
         };
         let target_native_closed = match &geometry {
             Geometry::Brep(b) => Some(b.native_is_closed()),
@@ -412,6 +438,7 @@ impl Shape {
                 source_native_closed,
                 target_native_closed,
                 field: field_report,
+                sampled_mesh_deviation,
                 // No continuous error bound is computed by these existing backends.
                 certified_max_deviation_mm: None,
             },
@@ -547,6 +574,7 @@ pub struct Report {
     pub source_native_closed: Option<bool>,
     pub target_native_closed: Option<bool>,
     pub field: Option<FieldReport>,
+    pub sampled_mesh_deviation: Option<MeshDeviation>,
     pub certified_max_deviation_mm: Option<f64>,
 }
 
@@ -555,11 +583,10 @@ pub struct Conversion {
     pub report: Report,
 }
 
-fn mesh_to_cage(mesh: &Mesh, stop: Stop) -> R<Cage> {
+fn mesh_to_cage(mesh: &Mesh, a: &MeshReport, stop: Stop) -> R<Cage> {
     if mesh.vertices.len() > MAX_CAGE_VERTICES {
         return Err("SubD の制御点数が上限を超えています。".into());
     }
-    let a = mesh_report(mesh, stop)?;
     if a.non_manifold_edges != 0
         || a.non_manifold_vertices != 0
         || a.orientation_conflicts != 0
@@ -575,17 +602,54 @@ fn mesh_to_cage(mesh: &Mesh, stop: Stop) -> R<Cage> {
         kb::stopped(stop)?;
         faces.push(t.to_vec());
     }
-    let cage = Cage::from_stored(
+    Cage::from_stored(
         mesh.vertices.clone(),
         faces,
         BTreeSet::new(),
         BTreeMap::new(),
         stop,
-    )?;
-    if a.closed_oriented() && !mesh_report(cage.preview(), stop)?.closed_oriented() {
-        return Err("閉じた入力から開いた SubD プレビューが生成されました。".into());
+    )
+}
+
+/// Deterministic sampled vertex-to-triangle distances between two meshes.
+#[derive(Clone, Debug)]
+pub struct MeshDeviation {
+    pub source_samples: usize,
+    pub target_samples: usize,
+    pub max_source_to_target_mm: f64,
+    pub max_target_to_source_mm: f64,
+}
+
+fn compare_mesh_samples(a: &Mesh, b: &Mesh, stop: Stop) -> R<MeshDeviation> {
+    // Bound repeated closest-point validation and triangle traversal, independently
+    // for each direction. The result is not a Hausdorff or limit-surface bound.
+    fn direction(a: &Mesh, b: &Mesh, stop: Stop) -> R<(usize, f64)> {
+        let work = b.vertices.len().saturating_add(b.triangles.len()).max(1);
+        let count = a.vertices.len().min((1_000_000 / work).clamp(1, 64));
+        if count == 0 {
+            return Err("比較メッシュに頂点がありません。".into());
+        }
+        let mut maximum = 0_f64;
+        for i in 0..count {
+            kb::stopped(stop)?;
+            let p = a.vertices[i * a.vertices.len() / count];
+            let q = mesh_fabrication::closest_point(b, p, stop)?;
+            let distance = (p[0] - q[0]).hypot(p[1] - q[1]).hypot(p[2] - q[2]);
+            if !distance.is_finite() {
+                return Err("メッシュの比較距離が有限ではありません。".into());
+            }
+            maximum = maximum.max(distance);
+        }
+        Ok((count, maximum))
     }
-    Ok(cage)
+    let (source_samples, max_source_to_target_mm) = direction(a, b, stop)?;
+    let (target_samples, max_target_to_source_mm) = direction(b, a, stop)?;
+    Ok(MeshDeviation {
+        source_samples,
+        target_samples,
+        max_source_to_target_mm,
+        max_target_to_source_mm,
+    })
 }
 
 fn nurbs_patches(cage: &Cage, stop: Stop) -> R<Vec<NurbsSurface>> {
