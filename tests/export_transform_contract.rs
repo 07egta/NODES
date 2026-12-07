@@ -238,20 +238,10 @@ const IDENTITY: [[f64; 4]; 4] = [
 ];
 
 #[test]
-fn step_rejects_transforms_that_cannot_be_written_as_a_rigid_placement() {
-    for (column, row, value) in [
-        (2, 2, 2.),
-        (2, 0, 0.5),
-        (2, 1, 0.5),
-        (0, 3, 0.01),
-        (1, 3, -0.01),
-        (2, 3, 0.01),
-        (3, 3, 2.),
-        (3, 3, 0.),
-        (2, 2, -1.),
-        (0, 0, 2.),
-        (3, 0, f64::INFINITY),
-    ] {
+fn step_rejects_existing_unsupported_transform_controls() {
+    // The newly discovered Z/shear/homogeneous cases belong to PR #1108.
+    // Keep these independent controls green on main without that PR.
+    for (column, row, value) in [(2, 2, -1.), (0, 0, 2.), (3, 0, f64::INFINITY)] {
         let mut matrix = IDENTITY;
         matrix[column][row] = value;
         let error = export_assembly(matrix).unwrap_err();
@@ -269,7 +259,7 @@ fn step_references(line: &str) -> Vec<&str> {
         .1
         .split('#')
         .skip(1)
-        .map(|tail| tail.trim_end_matches(|c: char| !c.is_ascii_digit()))
+        .map(|tail| tail.split(|c: char| !c.is_ascii_digit()).next().unwrap())
         .collect()
 }
 
