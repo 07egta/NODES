@@ -179,6 +179,21 @@ struct ContactSearch<'a> {
     work: usize,
     candidates: usize,
     hits: usize,
+    first: Option<ContactWitness>,
+}
+
+/// A bounded diagnostic sample, not the exact intersection point.
+#[derive(Clone, Copy, Debug)]
+pub struct ContactWitness {
+    pub faces: [usize; 2],
+    /// Center of the overlap of the two triangle bounding boxes, in model units.
+    pub position: P,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ContactSummary {
+    pub count: usize,
+    pub first: Option<ContactWitness>,
 }
 
 impl ContactSearch<'_> {
@@ -222,6 +237,8 @@ impl ContactSearch<'_> {
         if self.candidates > limit {
             return Err("接触検査の計算上限です。結果は未判定です。".into());
         }
+        let a_box = a;
+        let b_box = b;
         let a = tri(self.a, a.face);
         let b = tri(self.b, b.face);
         let hit = if self.exact {
@@ -231,6 +248,15 @@ impl ContactSearch<'_> {
         };
         if hit {
             self.hits += 1;
+            if self.first.is_none() {
+                self.first = Some(ContactWitness {
+                    faces: [a_box.face, b_box.face],
+                    position: std::array::from_fn(|axis| {
+                        0.5 * a_box.lo[axis].max(b_box.lo[axis])
+                            + 0.5 * a_box.hi[axis].min(b_box.hi[axis])
+                    }),
+                });
+            }
         }
         Ok(())
     }
@@ -305,9 +331,13 @@ fn triangle_boxes(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<Vec<Box3>, String
 /// Returns an error instead of a partial count if a search budget is exhausted.
 /// Contacts at edges/points count, even between otherwise separate bodies.
 pub fn nonadjacent_contacts(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<usize, String> {
+    Ok(self_contact_summary(m, stop)?.count)
+}
+
+pub fn self_contact_summary(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<ContactSummary, String> {
     let mut boxes = triangle_boxes(m, stop)?;
     if boxes.is_empty() {
-        return Ok(0);
+        return Ok(ContactSummary::default());
     }
     let tree = Bvh::build(&mut boxes, 0, stop)?;
     let mut search = ContactSearch {
@@ -321,10 +351,14 @@ pub fn nonadjacent_contacts(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<usize, 
         work: 0,
         candidates: 0,
         hits: 0,
+        first: None,
     };
     search.within(&tree)?;
     cancelled(stop)?;
-    Ok(search.hits)
+    Ok(ContactSummary {
+        count: search.hits,
+        first: search.first,
+    })
 }
 
 /// Count approximate contacting triangle pairs across two independent meshes.
@@ -332,6 +366,14 @@ pub fn nonadjacent_contacts(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<usize, 
 /// Zero contacts does not distinguish containment from separation and is not a
 /// Boolean result. Uses the same SAT tolerance and budgets as self contact.
 pub fn mesh_contacts(a: &Mesh, b: &Mesh, stop: &dyn Fn() -> bool) -> Result<usize, String> {
+    Ok(part_contact_summary(a, b, stop)?.count)
+}
+
+pub fn part_contact_summary(
+    a: &Mesh,
+    b: &Mesh,
+    stop: &dyn Fn() -> bool,
+) -> Result<ContactSummary, String> {
     mesh_contacts_impl(a, b, false, stop)
 }
 
@@ -340,7 +382,7 @@ pub fn mesh_contacts(a: &Mesh, b: &Mesh, stop: &dyn Fn() -> bool) -> Result<usiz
 /// Open meshes are allowed. Containment and intersection coordinates are not
 /// evaluated. The smaller exact-predicate budget fails closed on exhaustion.
 pub fn mesh_exact_contacts(a: &Mesh, b: &Mesh, stop: &dyn Fn() -> bool) -> Result<usize, String> {
-    mesh_contacts_impl(a, b, true, stop)
+    Ok(mesh_contacts_impl(a, b, true, stop)?.count)
 }
 
 fn mesh_contacts_impl(
@@ -348,7 +390,7 @@ fn mesh_contacts_impl(
     b: &Mesh,
     exact: bool,
     stop: &dyn Fn() -> bool,
-) -> Result<usize, String> {
+) -> Result<ContactSummary, String> {
     let mut a_boxes = triangle_boxes(a, stop)?;
     let mut b_boxes = triangle_boxes(b, stop)?;
     if exact {
@@ -364,7 +406,7 @@ fn mesh_contacts_impl(
         }
     }
     if a_boxes.is_empty() || b_boxes.is_empty() {
-        return Ok(0);
+        return Ok(ContactSummary::default());
     }
     let a_tree = Bvh::build(&mut a_boxes, 0, stop)?;
     let b_tree = Bvh::build(&mut b_boxes, 0, stop)?;
@@ -379,10 +421,14 @@ fn mesh_contacts_impl(
         work: 0,
         candidates: 0,
         hits: 0,
+        first: None,
     };
     search.between(&a_tree, &b_tree)?;
     cancelled(stop)?;
-    Ok(search.hits)
+    Ok(ContactSummary {
+        count: search.hits,
+        first: search.first,
+    })
 }
 // A bounded first plane-split kernel. A cut must be transverse to all
 // vertices; the cap path accepts zero or one simple section ring per side.
@@ -617,7 +663,7 @@ pub fn split_by_plane(
     Ok((positive, negative))
 }
 
-fn ray_triangle(origin: P, d: P, t: [P; 3]) -> Option<f64> {
+pub(crate) fn ray_triangle(origin: P, d: P, t: [P; 3]) -> Option<f64> {
     let e1 = sub(t[1], t[0]);
     let e2 = sub(t[2], t[0]);
     let h = cross(d, e2);
