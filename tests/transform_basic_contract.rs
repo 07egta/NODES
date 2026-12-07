@@ -193,3 +193,47 @@ fn coordinate_frame_orientation_round_trips_mesh_and_points() {
         near(p, q);
     }
 }
+
+#[test]
+fn rotate3d_graph_uses_connected_center_and_preserves_mesh_normals() {
+    let mut graph = Graph::default();
+    let source = add(&mut graph, K::Box, &[]);
+    let original = Mesh {
+        vertices: vec![[2., 3., 4.], [3., 3., 4.], [2., 3., 5.]],
+        triangles: vec![[0, 1, 2]],
+    };
+    graph
+        .bake_node(source, &Tree::single(Value::Mesh(Arc::new(original.clone()))))
+        .unwrap();
+    let center = add(&mut graph, K::Point, &[("x", 2.), ("y", 3.), ("z", 4.)]);
+    let rotated = transform(
+        &mut graph,
+        source,
+        K::Rotate3d,
+        &[("ax", 0.), ("ay", 0.), ("az", 5.), ("angle", 90.)],
+    );
+    graph.connect(center, rotated, "center").unwrap();
+    let back = transform(
+        &mut graph,
+        rotated,
+        K::Rotate3d,
+        &[("ax", 0.), ("ay", 0.), ("az", 5.), ("angle", -90.)],
+    );
+    graph.connect(center, back, "center").unwrap();
+    let normals = add(&mut graph, K::MeshVertexNormals, &[]);
+    graph.connect(rotated, normals, "mesh").unwrap();
+
+    let result = Evaluator::default().evaluate(&graph, &|| false);
+    let expected = [[2., 3., 4.], [2., 4., 4.], [2., 3., 5.]];
+    let rotated_mesh = mesh(item(&result, rotated));
+    assert_eq!(rotated_mesh.triangles, original.triangles);
+    for (&p, q) in rotated_mesh.vertices.iter().zip(expected) {
+        near(p, q);
+    }
+    let n = result.outputs[&normals].as_ref().unwrap();
+    assert_eq!(n.item_count(), 3);
+    for value in n.branches.values().flatten() {
+        near(point(value), [1., 0., 0.]);
+    }
+    assert_eq!(mesh(item(&result, back)), &original);
+}
