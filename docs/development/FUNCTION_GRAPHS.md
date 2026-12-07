@@ -58,3 +58,6 @@ This uses the ordinary trusted cluster execution path, not a new sandbox. Existi
 `cargo fmt --all --check`, `cargo check --all-targets`, `cargo clippy --all-targets -- -D warnings`, `cargo test --test function_graph_contract`, `cargo test --test cluster_fanout` and the repository CI are required. Local Cargo/Rust and direct Git network access were unavailable during authoring; no compile/test pass or measured performance is claimed.
 
 Follow-up: applied exact formatting diagnostics from Check run 47823784413, and authored two new regression tests for lazy selected-function execution and the scalar objective boundary. New-head CI and native graph integration remain required.
+
+## Integration dependency
+This PR is now stacked on #1114 (head `6a9f41e50d3740772f418be6fbfe9cea2e263413`, including audited main `db4e2d07ffa13e790e50d19e52a29ba082d2fdcd`). Its previous separate `run_def_values` extraction is replaced with a small adapter over the same `run_def_all` used by live Cluster calls. Named functions retain all-or-error fail-fast behavior; live Cluster boundaries opt into error isolation. Retarget to main after #1114 is integrated; reconcile #667's loop support on the same traversal. No second executor.
