@@ -38,3 +38,9 @@ For fmt/Clippy errors, use existing `.github/workflows/integration-recovery.yml`
 - Execute the new workflow against the current complete open PR set; inspect budget/timeout and fix any unknown evidence.
 - Exact target-SHA Rust checks and new Python workflow results.
 - Review administrative integration rules and prove safe final merge, or leave it disabled. No direct merges, feature changes, or parent/child closures in this PR.
+
+## Follow-up: bounded CI collection for hundreds of open PRs
+
+The 2026-12-07 follow-up observed 352 open PRs. Three or more GETs per PR would require at least 1,056 requests before additional verification, exceeding the 950-request default. The read-only audit now fetches at most ten repository-wide pages of PR-triggered Actions runs once and indexes Check observations by exact PR number, head SHA and base ref; the privileged candidate queue retains its independent exact-head proof checks. This reduces the normal per-PR inventory cost to two GETs (detail and changed files), before extra file pages, dependency checks and candidate verification. Already-held PRs retain observed CI status without spending candidate proof calls. A CI window limit, changing run listing or failure is reported; absent CI is unknown, not failed or successful, and any missing head observation causes exit 2 even when all file lists were collected. A reported successful Check is not proof of current-main integration or feature acceptance. Older runs outside the window require targeted checks or a separate reviewed batch.
+
+The new fixture exercises newest matching run selection, wrong head/base/workflow exclusion, bounded pages and API failure. The CI-only Python helper adds no runtime dependency. The live audit is still GET-only; do not automatically merge or close issues from its output.

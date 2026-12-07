@@ -102,7 +102,54 @@ def main_sha(api):
     return result
 
 
-def inspect(api, p, base):
+def collect_checks(api, max_pages):
+    """Bound the repository-wide CI observation window; never infer success from absence.
+
+    The privileged candidate queue still queries exact-head runs independently.
+    This read-only inventory prioritizes collecting every PR's actual file list.
+    """
+    index = {}
+    seen = set()
+    info = {"pages": 0, "unique_runs": 0, "total_count_first": None,
+            "truncated_or_changed": True, "error": None}
+    changed = False
+    try:
+        for page in range(1, max_pages + 1):
+            response = api.get(f"actions/runs?event=pull_request&per_page=100&page={page}")
+            runs, total = response["workflow_runs"], response["total_count"]
+            if not isinstance(runs, list) or len(runs) > 100 or type(total) is not int or total < 0:
+                raise RuntimeError("Invalid CI run page")
+            info["pages"] = page
+            if info["total_count_first"] is None:
+                info["total_count_first"] = total
+            elif total != info["total_count_first"]:
+                changed = True
+            for run in runs:
+                run_id = run["id"]
+                if run_id in seen:
+                    changed = True
+                seen.add(run_id)
+                head = run.get("head_sha")
+                if (not sha(head) or run.get("event") != "pull_request"
+                        or (run.get("path") or "").split("@")[0] != ".github/workflows/windows.yml"):
+                    continue
+                for pr in run.get("pull_requests") or []:
+                    if pr["head"]["sha"] != head:
+                        continue
+                    key = (pr["number"], head, pr["base"]["ref"])
+                    old = index.get(key)
+                    if old is None or (run_id, run["run_attempt"]) > (old["id"], old["run_attempt"]):
+                        index[key] = run
+            if len(runs) < 100 or len(seen) >= total:
+                info["truncated_or_changed"] = changed or len(seen) != total
+                break
+    except (RuntimeError, KeyError, TypeError, ValueError) as exc:
+        info["error"] = str(exc)
+    info["unique_runs"] = len(seen)
+    return index, info
+
+
+def inspect(api, p, base, run_index):
     n, head = p["number"], p["head"]["sha"]
     if not sha(head):
         raise RuntimeError("Invalid PR head")
@@ -144,18 +191,16 @@ def inspect(api, p, base):
     if any(path.startswith((".github/", "scripts/", ".cargo/")) or path.endswith("/build.rs")
            or path == "build.rs" for path in paths):
         reasons.append("manual_infrastructure_review")
-    runs = list(api.pages(f"actions/workflows/windows.yml/runs?event=pull_request&head_sha={head}",
-                          "workflow_runs"))
-    matches = [r for r in runs if r["head_sha"] == head
-               and r["path"].split("@")[0] == ".github/workflows/windows.yml"
-               and any(q["number"] == n and q["head"]["sha"] == head
-                       for q in r.get("pull_requests", []))]
-    run = max(matches, key=lambda r: (r["id"], r["run_attempt"]), default=None)
+    run = run_index.get((n, head, p["base"]["ref"]))
     ci = None if run is None else {k: run.get(k) for k in
                                   ("id", "run_attempt", "status", "conclusion", "head_sha")}
     candidate = detail.get("merge_commit_sha")
     exact = False
-    if run and run["status"] == "completed" and run["conclusion"] == "success" and sha(candidate):
+    # Draft, stale, out-of-scope and other already-held entries do not consume
+    # additional exact-candidate proof requests. Their CI observation is still recorded.
+    proof_attempted = not reasons and bool(run and run["status"] == "completed"
+                                          and run["conclusion"] == "success" and sha(candidate))
+    if proof_attempted:
         commit = api.get(f"git/commits/{candidate}")
         if [x["sha"] for x in commit["parents"]] == [base, head]:
             jobs = list(api.pages(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs", "jobs"))
@@ -165,7 +210,8 @@ def inspect(api, p, base):
             exact = {"linux", "windows"} <= good and {
                 f"NODES-linux-x64-{candidate}", f"NODES-windows-x64-{candidate}"} <= names
     if not exact:
-        reasons.append("exact_candidate_check_missing")
+        reasons.append("exact_candidate_check_missing" if proof_attempted or not reasons
+                       else "exact_candidate_check_not_attempted_due_to_hold")
     if run is None:
         reasons.append("check_unknown")
     elif run["status"] != "completed":
@@ -191,7 +237,8 @@ def inspect(api, p, base):
     return {"number": n, "title": p["title"], "head": head, "base": p["base"]["ref"],
             "draft": p["draft"], "declaration": d, "paths": paths,
             "file_signature": file_signature(files), "ci": ci, "candidate": candidate,
-            "exact_regular_check": exact, "mergeable": detail.get("mergeable"),
+            "exact_regular_check": exact, "exact_proof_attempted": proof_attempted,
+            "mergeable": detail.get("mergeable"),
             "mergeable_state": detail.get("mergeable_state"), "holds": reasons,
             "acceptance": "manual_review_required"}
 
@@ -232,13 +279,14 @@ def classify(rows, merged_dependencies):
             "possible_duplicate_file_signatures": [v for v in by_signature.values() if len(v) > 1]}
 
 
-def audit(api, baseline, start, count):
+def audit(api, baseline, start, count, ci_pages):
     base = main_sha(api)
     initial = list(api.pages("pulls?state=open&sort=created&direction=asc"))
     issue_rows = list(api.pages("issues?state=open&sort=created&direction=asc"))
     issues = sorted(x["number"] for x in issue_rows if "pull_request" not in x)
     unique = {p["number"]: p for p in initial}
     selected = set(sorted(unique)[start:start + count])
+    run_index, ci_window = collect_checks(api, ci_pages)
     rows = []
     for n, p in sorted(unique.items()):
         try:
@@ -247,7 +295,7 @@ def audit(api, baseline, start, count):
             # Reserve GETs for ending snapshot and dependency resolution.
             if api.calls >= api.budget - 12:
                 raise RuntimeError("Budget reserve reached")
-            rows.append(inspect(api, p, base))
+            rows.append(inspect(api, p, base, run_index))
         except (RuntimeError, KeyError, TypeError, ValueError) as exc:
             rows.append({"number": n, "title": p["title"], "head": p["head"]["sha"],
                          "base": p["base"]["ref"], "draft": p["draft"],
@@ -279,11 +327,16 @@ def audit(api, baseline, start, count):
     if not stable:
         for r in rows:
             r["holds"].append("snapshot_changed_or_unverified")
+    if ci_window["error"]:
+        for r in rows:
+            r["holds"].append("ci_collection_error")
     result = classify(rows, integrated)
     return {"schema": 1, "read_only": True, "main_start": base, "main_end": end,
             "snapshot_stable": stable, "issue_baseline": baseline, "open_issues": issues,
             "issue_count_delta": len(issues) - baseline, "open_pr_count": len(unique),
             "api_calls": api.calls, "complete_details": all("detail_unknown" not in r["holds"] for r in rows),
+            "ci_window": ci_window,
+            "ci_observed_for_all_heads": not ci_window["error"] and all(r.get("ci") is not None for r in rows),
             "integrated_dependencies": sorted(integrated), **result, "prs": rows}
 
 
@@ -326,6 +379,35 @@ def self_test():
     assert unknown["classification"] == "hold"
     assert covered("src/a.rs", ["src/"]) and not covered("src2/a.rs", ["src/"])
     assert file_paths([{"filename": "new", "previous_filename": "old"}]) == ["new", "old"]
+    def run(run_id, head, pr_head, path=".github/workflows/windows.yml", base="main", attempt=1):
+        return {"id": run_id, "run_attempt": attempt, "head_sha": head, "event": "pull_request",
+                "path": path, "pull_requests": [{"number": 42, "head": {"sha": pr_head},
+                                               "base": {"ref": base}}]}
+
+    class RunApi:
+        def __init__(self, items, total):
+            self.items, self.total, self.calls = items, total, 0
+
+        def get(self, path):
+            self.calls += 1
+            assert path == f"actions/runs?event=pull_request&per_page=100&page={self.calls}"
+            return {"workflow_runs": self.items, "total_count": self.total}
+
+    a_sha, b_sha = "a" * 40, "b" * 40
+    sample = [run(3, a_sha, a_sha), run(2, a_sha, a_sha), run(4, b_sha, a_sha),
+              run(5, a_sha, a_sha, path=".github/workflows/engine-perf.yml"),
+              run(6, a_sha, a_sha, base="stack")]
+    fake = RunApi(sample, len(sample))
+    index, window = collect_checks(fake, 1)
+    assert index[(42, a_sha, "main")]["id"] == 3
+    assert index[(42, a_sha, "stack")]["id"] == 6
+    assert (42, b_sha, "main") not in index
+    assert not window["truncated_or_changed"] and fake.calls == 1
+    limited = RunApi([run(i, a_sha, a_sha) for i in range(100)], 350)
+    index, window = collect_checks(limited, 1)
+    assert window["truncated_or_changed"] and limited.calls == 1
+    index, window = collect_checks(FailedApi(), 1)
+    assert not index and window["error"] and window["truncated_or_changed"]
     print("merge audit self-test passed")
 
 
@@ -334,6 +416,8 @@ def main():
     parser.add_argument("--repo", default="07egta/NODES")
     parser.add_argument("--baseline", type=int, default=144)
     parser.add_argument("--budget", type=int, default=950)
+    parser.add_argument("--ci-pages", type=int, choices=range(1, 11), default=10,
+                        help="maximum 100-run pages for advisory CI observations")
     parser.add_argument("--start", type=int, default=0)
     parser.add_argument("--count", type=int, default=10000)
     parser.add_argument("--output", default="merge-audit.json")
@@ -345,13 +429,15 @@ def main():
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo) or min(
             args.start, args.count, args.baseline, args.budget) < 0:
         parser.error("Invalid repository or bounds")
-    report = audit(Api(args.repo, args.budget), args.baseline, args.start, args.count)
+    report = audit(Api(args.repo, args.budget), args.baseline, args.start, args.count, args.ci_pages)
     with open(args.output, "w", encoding="utf-8") as out:
         json.dump(report, out, ensure_ascii=False, indent=2)
         out.write("\n")
     print(f"Open issues: {len(report['open_issues'])}; PRs: {report['open_pr_count']}; "
-          f"stable: {report['snapshot_stable']}; complete: {report['complete_details']}")
-    return 0 if report["snapshot_stable"] and report["complete_details"] else 2
+          f"stable: {report['snapshot_stable']}; complete: {report['complete_details']}; "
+          f"CI observed for every head: {report['ci_observed_for_all_heads']}")
+    return 0 if (report["snapshot_stable"] and report["complete_details"]
+                 and report["ci_observed_for_all_heads"]) else 2
 
 
 if __name__ == "__main__":
