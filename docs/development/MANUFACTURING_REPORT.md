@@ -17,13 +17,13 @@ Findings sort errors, warnings, then information. Status distinguishes checked i
 | Issue | Implemented | Remaining |
 | --- | --- | --- |
 | #640 | Per-face centroid inward ray sample, minimum sample and thin-face locations; shares legacy ray helper | Global true minimum, sphere and locally thin wall oracle, dedicated node and per-face colors |
-| #641 | Existing bounded BVH contact counts, one witness pair, point/edge contact warned | Complete containment, exporter warning/gate/UI and 100k-face performance measurements |
-| #645 | Bounded support centerline candidates from horizontal/steep overhangs to nearest lower surface or bed | Radius, mesh construction and full collision validation |
+| #641 | Existing bounded BVH contact counts, one witness pair, point/edge contact warned; separate approximate solid-angle containment screening when no surface contacts are observed | Exact containment/overlap, exporter warning/gate/UI and 100k-face performance measurements |
+| #645 | Bounded support centerline candidates from horizontal/steep overhangs to nearest lower surface or bed, endpoint witnesses and warning on truncation | Radius, mesh construction and full collision validation |
 | #646 | Two nearby sections at horizontal underside, two-axis scanlines, both-end-supported gap samples | Arbitrary layer path detection, real slicer comparison; G-code speed/fan is intentionally untouched |
 | #652 | Six axis-aligned directions ranked by overhang area, height, then bed area | Arbitrary angle sampling, inclined board regression, UI |
 | #655 | Negative oriented island volume and bounded shortest sampled drain centerline candidate | Exact containment, hole clearance, connectivity and hole-volume validation; no hole operation |
 | #658 | One structured report and text, warning/error first, location and suggested action fields | GUI integration, color counts and graphical overlay |
-| #661 | Projected bed area, XY span, count of non-collinear indexed boundary vertices and longest tessellated boundary segment | True maximum straight merged boundary run and material-specific validation |
+| #661 | Projected bed area, XY span, count of non-collinear indexed boundary vertices, longest tessellated segment and merged straight boundary run | Nonplanar bed-contact interpretation and material-specific validation |
 | #272 | Conservative shelf nesting with XY clearance and build volume; curvature-slope screening | 3D/rotated nesting, fit, full nonplanar toolpath and real printer tests |
 | #1059 | Shared read-only mesh API and CLI | GUI/AI binding and exact B-rep integration; see separate #1084 |
 
@@ -44,3 +44,7 @@ cargo test --test fabrication_tests
 ```
 
 The new integration fixtures use analytic blocks (2 mm / 0.6 mm wall), overlap/separation/point contact, a reversed 4 mm internal cube (64 mm³), open mesh, a watertight 20 mm bridge and solid negative control, JSON round-trip and cancellation/limits. The contact confusion matrix test prints actual TP/TN/FP/FN when executed; expected vector is [2,2,0,0], not measured evidence. Thin-wall tolerance expectation is 0.01 mm for these blocks, not a general guarantee. No Windows/Linux runtime, 100k-face timing, real printer, slicer, STL/3MF round-trip or precision certification has been performed in the authoring environment. Draft PR is intentionally not a completion claim.
+
+### Containment and bed-boundary regression additions
+
+`part_contact` remains a surface-contact count. `part_containment` separately screens representative vertices of each edge-connected shell in both directions, using compensated solid-angle winding over the other closed mesh; it requires positive net volume and no detected self/surface contacts. A winding near +1 is a witness candidate; near zero is outside material (including a correctly oriented empty cavity). Ambiguous winding, invalid conditions, or exhausted work are not evaluated, not negative passes. Maximum 16 shells and 4 million triangle evaluations per direction. This is not certified volume overlap or shell validity. The nested-solid versus empty-cavity fixture independently tests this distinction. `warp_hint` retains `longest_boundary_segment_mm` and adds `longest_straight_boundary_run_mm`, merging collinear indexed boundary edges; invalid boundary graphs are unknown. A rotated arch fixture expects a 30 mm merged boundary versus 20 mm longest segment. Support endpoints now use the same location contract as other findings. These new fixtures are authored, not measured until exact-head CI completes.

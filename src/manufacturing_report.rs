@@ -232,7 +232,7 @@ fn contacts(ids: Vec<usize>, summary: ContactSummary, self_check: bool) -> Findi
         if self_check {
             "共有頂点を持たない三角形の接触検査。ゼロは自己交差なしの証明ではありません。"
         } else {
-            "部品表面の接触検査。点・辺接触も警告。ゼロでも完全包含は未判定です。"
+            "部品表面の接触検査。点・辺接触も警告。包含候補は別項目を参照してください。"
         },
         "表示位置付近の形状と部品間クリアランスを確認してください。",
         json!({"contact_pairs": summary.count, "tolerance_mm": CONTACT_TOL_MM}),
@@ -247,6 +247,122 @@ fn contacts(ids: Vec<usize>, summary: ContactSummary, self_check: bool) -> Findi
         }
     }
     row
+}
+
+/// Oriented solid-angle winding at a surface witness of another mesh.
+/// Requires closed topology, positive net volume and no observed surface
+/// contacts. Floating-point screening, not an exact Boolean.
+fn winding_at(m: &Mesh, p: Point, stop: &dyn Fn() -> bool) -> Result<f64, String> {
+    let mut sum = 0.;
+    let mut correction = 0.;
+    for i in 0..m.triangles.len() {
+        if i.is_multiple_of(512) {
+            cancelled(stop)?;
+        }
+        let mut unit = triangle(m, i).map(|q| sub(q, p));
+        for v in &mut unit {
+            let norm = length(*v);
+            if !norm.is_finite() || norm <= CONTACT_TOL_MM {
+                return Err("包含検査: 境界に近すぎるか数値範囲外です。".into());
+            }
+            *v = v.map(|x| x / norm);
+        }
+        let [a, b, c] = unit;
+        let numerator = dot(a, cross(b, c));
+        let denominator = 1. + dot(a, b) + dot(b, c) + dot(c, a);
+        let angle = 2. * numerator.atan2(denominator);
+        let adjusted = angle - correction;
+        let next = sum + adjusted;
+        correction = (next - sum) - adjusted;
+        sum = next;
+    }
+    Ok(sum / (4. * std::f64::consts::PI))
+}
+
+fn contained_witness(
+    source: &Mesh,
+    target: &Mesh,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<Point>, String> {
+    let islands = split_islands(source, stop)?;
+    if islands.len() > MAX_PARTS
+        || islands.len().saturating_mul(target.triangles.len()) > MAX_RAYS
+    {
+        return Err("包含検査: 殻の数または作業量が上限です。".into());
+    }
+    let b = bounds(target, stop)?;
+    let mut ambiguous = false;
+    for island in islands {
+        cancelled(stop)?;
+        let Some(&p) = island.vertices.first() else {
+            return Err("包含検査: 空の殻です。".into());
+        };
+        if (0..3).any(|i| p[i] < b[0][i] || p[i] > b[1][i]) {
+            continue;
+        }
+        let winding = winding_at(target, p, stop)?;
+        if (winding - 1.).abs() <= 1e-6 {
+            return Ok(Some(p));
+        }
+        if winding.abs() > 1e-6 || !winding.is_finite() {
+            ambiguous = true;
+        }
+    }
+    if ambiguous {
+        Err("包含検査: 巻き数が曖昧です。殻の向きと交差を確認してください。".into())
+    } else {
+        Ok(None)
+    }
+}
+
+fn containment(
+    parts: [&Mesh; 2],
+    ids: [usize; 2],
+    stop: &dyn Fn() -> bool,
+) -> Result<Finding, String> {
+    let mut uncertain = false;
+    for i in 0..2 {
+        match contained_witness(parts[i], parts[1 - i], stop) {
+            Ok(Some(position_mm)) => {
+                let mut row = finding(
+                    "part_containment",
+                    ids.to_vec(),
+                    Severity::Warning,
+                    Status::Approximate,
+                    "表面接触がなくても、別部品の内部に殻の頂点がある候補です。",
+                    "部品の包含・空洞・重複体積を精密CADで確認してください。",
+                    json!({"overlap_candidate": true, "witness_part": ids[i]}),
+                );
+                row.locations.push(Location {
+                    part: ids[i],
+                    face: None,
+                    position_mm,
+                });
+                return Ok(row);
+            }
+            Ok(None) => {}
+            Err(_) => {
+                cancelled(stop)?;
+                uncertain = true;
+            }
+        }
+    }
+    if uncertain {
+        return Ok(unknown(
+            "part_containment",
+            ids.to_vec(),
+            "包含検査は数値条件または計算上限により未判定です。",
+        ));
+    }
+    Ok(finding(
+        "part_containment",
+        ids.to_vec(),
+        Severity::Info,
+        Status::Approximate,
+        "各連結殻の代表頂点の巻き数に基づく包含候補なし。厳密な非重複証明ではありません。",
+        "必要に応じて精密な部品干渉検査を実施してください。",
+        json!({"overlap_candidate": false}),
+    ))
 }
 
 /// One inward ray per face (centroid), not the mathematical minimum thickness.
@@ -315,8 +431,8 @@ fn bed_boundary(
     floor: f64,
     tolerance: f64,
     stop: &dyn Fn() -> bool,
-) -> Result<(Option<usize>, Option<f64>), String> {
-    use std::collections::BTreeMap;
+) -> Result<(Option<usize>, Option<f64>, Option<f64>), String> {
+    use std::collections::{BTreeMap, BTreeSet};
     let mut edges = BTreeMap::<(u32, u32), usize>::new();
     for (i, face) in m.triangles.iter().enumerate() {
         if i.is_multiple_of(512) {
@@ -344,13 +460,13 @@ fn bed_boundary(
             let d = sub(m.vertices[a as usize], m.vertices[b as usize]);
             longest = longest.max(d[0].hypot(d[1]));
         } else if count > 2 {
-            return Ok((None, None));
+            return Ok((None, None, None));
         }
     }
     if neighbors.is_empty() || neighbors.values().any(|n| n.len() != 2) {
-        return Ok((None, None));
+        return Ok((None, None, None));
     }
-    let mut corners = 0;
+    let mut corners = BTreeSet::new();
     for (i, (&v, n)) in neighbors.iter().enumerate() {
         if i.is_multiple_of(512) {
             cancelled(stop)?;
@@ -359,13 +475,46 @@ fn bed_boundary(
         let b = sub(m.vertices[n[1] as usize], m.vertices[v as usize]);
         let scale = a[0].hypot(a[1]) * b[0].hypot(b[1]);
         if scale <= 0. {
-            return Ok((None, None));
+            return Ok((None, None, None));
         }
         if (a[0] * b[1] - a[1] * b[0]).abs() > 1e-8 * scale || a[0] * b[0] + a[1] * b[1] > 0. {
-            corners += 1;
+            corners.insert(v);
         }
     }
-    Ok((Some(corners), Some(longest)))
+    // Walk each straight run in both directions. Internal triangulation
+    // vertices must not shorten the reported physical boundary.
+    let mut longest_run: f64 = 0.;
+    let mut traversed = 0usize;
+    for &start in &corners {
+        for &next in &neighbors[&start] {
+            let mut previous = start;
+            let mut current = next;
+            let mut run = 0.;
+            loop {
+                if traversed.is_multiple_of(512) {
+                    cancelled(stop)?;
+                }
+                traversed += 1;
+                if traversed > 2 * neighbors.len() {
+                    return Ok((None, None, None));
+                }
+                let d = sub(m.vertices[current as usize], m.vertices[previous as usize]);
+                run += d[0].hypot(d[1]);
+                if corners.contains(&current) {
+                    break;
+                }
+                let n = &neighbors[&current];
+                let following = if n[0] == previous { n[1] } else { n[0] };
+                previous = current;
+                current = following;
+            }
+            longest_run = longest_run.max(run);
+        }
+    }
+    if traversed != 2 * neighbors.len() {
+        return Ok((None, None, None));
+    }
+    Ok((Some(corners.len()), Some(longest), Some(longest_run)))
 }
 
 fn orientations(
@@ -420,7 +569,8 @@ fn orientations(
         }
     }
     let current = ranks[4];
-    let (corners, longest_edge) = bed_boundary(m, b[0][2], cfg.bed_tolerance_mm, stop)?;
+    let (corners, longest_edge, longest_run) =
+        bed_boundary(m, b[0][2], cfg.bed_tolerance_mm, stop)?;
     ranks.sort_by(|a, b| {
         a.overhang_area_mm2
             .total_cmp(&b.overhang_area_mm2)
@@ -462,7 +612,8 @@ fn orientations(
             "底面寸法、角、ベッド温度、ブリムを確認してください。",
             json!({"projected_bed_area_mm2": current.bed_area_mm2,
                 "xy_bounding_span_mm": (b[1][0]-b[0][0]).max(b[1][1]-b[0][1]),
-                "corner_count": corners, "longest_boundary_segment_mm": longest_edge}),
+                "corner_count": corners, "longest_boundary_segment_mm": longest_edge,
+                "longest_straight_boundary_run_mm": longest_run}),
         ),
     ])
 }
@@ -478,6 +629,7 @@ fn supports(
     let n = m.triangles.len();
     let budget = (MAX_RAYS / n).min(MAX_SUPPORTS);
     let mut segments = Vec::new();
+    let mut locations = Vec::new();
     let mut candidates = 0;
     let mut examined = 0;
     for i in 0..n {
@@ -514,18 +666,29 @@ fn supports(
                 json!({"face": i, "start_mm": [p[0], p[1], bottom + cfg.support_gap_mm],
                 "end_mm": [p[0], p[1], top]}),
             );
+            locations.push(Location {
+                part,
+                face: Some(i),
+                position_mm: [p[0], p[1], top],
+            });
         }
     }
-    Ok(finding(
+    let mut row = finding(
         "support_candidates",
         vec![part],
-        Severity::Info,
+        if examined < candidates {
+            Severity::Warning
+        } else {
+            Severity::Info
+        },
         Status::Approximate,
         "張り出し面中心から床または直下の面までの候補線。柱の半径・衝突・実機造形は未検証。",
         "スライサーで支持材を生成し、隙間と衝突を確認してください。",
         json!({"segments": segments, "candidate_faces": candidates, "examined_faces": examined,
             "truncated": examined < candidates, "gap_mm": cfg.support_gap_mm}),
-    ))
+    );
+    row.locations = locations;
+    Ok(row)
 }
 
 fn cavities(
@@ -897,6 +1060,7 @@ pub fn inspect(parts: &[&Mesh], cfg: Settings, stop: &dyn Fn() -> bool) -> Resul
     }
     let mut rows = Vec::new();
     let mut boxes = Vec::new();
+    let mut solid_candidates = Vec::new();
     for (part, &m) in parts.iter().enumerate() {
         cancelled(stop)?;
         validate_mesh(m, stop)?;
@@ -931,14 +1095,23 @@ pub fn inspect(parts: &[&Mesh], cfg: Settings, stop: &dyn Fn() -> bool) -> Resul
             "単位と造形範囲を確認してください。",
             json!({"size_mm": size, "fits": fits}),
         ));
-        rows.push(match self_contact_summary(m, stop) {
-            Ok(summary) => contacts(vec![part], summary, true),
-            Err(error) => unknown("self_contact", vec![part], &error),
-        });
+        let self_clear = match self_contact_summary(m, stop) {
+            Ok(summary) => {
+                let clear = summary.count == 0;
+                rows.push(contacts(vec![part], summary, true));
+                clear
+            }
+            Err(error) => {
+                rows.push(unknown("self_contact", vec![part], &error));
+                false
+            }
+        };
+        let mut solid_candidate = false;
         cancelled(stop)?;
         if closed {
             match signed_volume(m, stop) {
                 Ok(volume) if volume > 0. => {
+                    solid_candidate = self_clear;
                     rows.push(finding("volume", vec![part], Severity::Info, Status::Approximate,
                         "符号付き殻体積と中実PLA重量の目安。空洞の妥当性は未確認。",
                         "材質・充填率・空洞を確認してください。",
@@ -992,14 +1165,36 @@ pub fn inspect(parts: &[&Mesh], cfg: Settings, stop: &dyn Fn() -> bool) -> Resul
                 ));
             }
         }
+        solid_candidates.push(solid_candidate);
     }
     for i in 0..parts.len() {
         for j in i + 1..parts.len() {
             cancelled(stop)?;
-            rows.push(match part_contact_summary(parts[i], parts[j], stop) {
-                Ok(summary) => contacts(vec![i, j], summary, false),
-                Err(error) => unknown("part_contact", vec![i, j], &error),
-            });
+            match part_contact_summary(parts[i], parts[j], stop) {
+                Ok(summary) => {
+                    let surface_clear = summary.count == 0;
+                    rows.push(contacts(vec![i, j], summary, false));
+                    if surface_clear {
+                        if solid_candidates[i] && solid_candidates[j] {
+                            rows.push(containment([parts[i], parts[j]], [i, j], stop)?);
+                        } else {
+                            rows.push(unknown(
+                                "part_containment",
+                                vec![i, j],
+                                "包含検査には閉殻・正体積・自己接触候補なしが必要です。",
+                            ));
+                        }
+                    }
+                }
+                Err(error) => {
+                    rows.push(unknown("part_contact", vec![i, j], &error));
+                    rows.push(unknown(
+                        "part_containment",
+                        vec![i, j],
+                        "表面接触検査が未判定のため包含検査を実施しません。",
+                    ));
+                }
+            }
         }
     }
     rows.push(nesting(&boxes, cfg));

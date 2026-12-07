@@ -243,9 +243,66 @@ fn bridge_twenty_mm_and_supported_negative_control() {
     assert!(row.metrics["sampled_span_count"].as_u64().unwrap() > 0);
     assert!(!row.locations.is_empty());
     let support = get(&report, "support_candidates");
-    assert!(!support.metrics["segments"].as_array().unwrap().is_empty());
+    let segments = support.metrics["segments"].as_array().unwrap();
+    assert!(!segments.is_empty());
+    assert_eq!(support.locations.len(), segments.len());
+    for (location, segment) in support.locations.iter().zip(segments) {
+        assert_eq!(
+            serde_json::to_value(location.position_mm).unwrap(),
+            segment["end_mm"]
+        );
+        assert_eq!(
+            location.face.unwrap() as u64,
+            segment["face"].as_u64().unwrap()
+        );
+    }
     let filled = block([30., 4., 12.], [0.; 3]);
     let control = run(&[&filled]);
     assert_eq!(get(&control, "bridge").metrics["sampled_span_count"], 0);
     assert_eq!(get(&control, "curved_layer").metrics["steep_faces"], 0);
+}
+
+#[test]
+fn containment_detects_nested_solid_but_not_empty_cavity() {
+    let outer = block([10.; 3], [0.; 3]);
+    let inner = block([2.; 3], [4.; 3]);
+    let nested = run(&[&outer, &inner]);
+    assert_eq!(get(&nested, "part_contact").metrics["contact_pairs"], 0);
+    let candidate = get(&nested, "part_containment");
+    assert_eq!(candidate.status, Status::Approximate);
+    assert_eq!(candidate.severity, Severity::Warning);
+    assert_eq!(candidate.metrics["overlap_candidate"], true);
+    assert_eq!(candidate.locations[0].part, 1);
+    let mut hollow = outer;
+    append(&mut hollow, &block([6.; 3], [2.; 3]), true);
+    let separate = run(&[&hollow, &inner]);
+    assert_eq!(get(&separate, "part_contact").metrics["contact_pairs"], 0);
+    assert_eq!(
+        get(&separate, "part_containment").metrics["overlap_candidate"],
+        false
+    );
+}
+
+#[test]
+fn warp_hint_merges_collinear_boundary_segments() {
+    // Rotate the arch so its subdivided top becomes the bed.
+    let mut mesh = arch();
+    for p in &mut mesh.vertices {
+        p[1] = -p[1];
+        p[2] = -p[2];
+    }
+    let report = run(&[&mesh]);
+    let warp = get(&report, "warp_hint");
+    assert_eq!(warp.metrics["corner_count"], 4);
+    assert!(
+        (warp.metrics["longest_straight_boundary_run_mm"]
+            .as_f64()
+            .unwrap()
+            - 30.)
+            .abs()
+            < 1e-9
+    );
+    assert!(
+        (warp.metrics["longest_boundary_segment_mm"].as_f64().unwrap() - 20.).abs() < 1e-9
+    );
 }
