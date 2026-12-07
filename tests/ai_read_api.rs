@@ -408,6 +408,69 @@ fn delta_includes_edits_connections_selections_errors_and_removals() {
 }
 
 #[test]
+fn structural_error_visibility_invalidates_cached_node_diagnostics() {
+    let graph = graph_of_numbers(2);
+    let mut eval = Evaluation::default();
+    eval.outputs.insert(0, Err("same failure".into()));
+    eval.outputs.insert(1, Ok(Tree::single(Value::Number(1.0))));
+    // Inject a structural report with no node classifications to isolate
+    // visibility changes from edits, output changes, or root/blocked changes.
+    let mut report = nodes::diagnostics::diagnose(&graph, &eval);
+    report.graph_error = Some("structural validation failed".into());
+    report.root_failures.clear();
+    report.blocked_nodes.clear();
+    let before = Snapshot::legacy(revision(1), &graph, &eval, Selection::default()).unwrap();
+    let hidden = Snapshot::legacy(revision(2), &graph, &eval, Selection::default())
+        .unwrap()
+        .with_diagnostics(&report);
+    let restored = Snapshot::legacy(revision(3), &graph, &eval, Selection::default()).unwrap();
+    assert_eq!(before.errors(&request(1), None).unwrap().items.len(), 1);
+    assert!(
+        hidden
+            .errors(&request(2), Some(&before))
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert!(hidden.overview().graph_error.is_some());
+    assert_eq!(
+        restored
+            .errors(&request(3), Some(&hidden))
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    for (new, old) in [(&hidden, &before), (&restored, &hidden)] {
+        let delta = new
+            .delta(old, &PageRequest::first(new.revision().clone()))
+            .unwrap();
+        assert_eq!(delta.items.len(), 1);
+        let row = &delta.items[0];
+        assert_eq!(row.id, 0);
+        assert_eq!(row.change, Change::Changed);
+        assert!(row.diagnostics);
+        assert!(!row.definition && !row.outputs && !row.connections && !row.selection);
+    }
+}
+
+#[test]
+fn disabled_node_error_changes_invalidate_diagnostics() {
+    let mut graph = graph_of_numbers(1);
+    graph.node_mut(0).unwrap().off = true;
+    let mut first = Evaluation::default();
+    first.outputs.insert(0, Err("old error".into()));
+    let mut second = first.clone();
+    second.outputs.insert(0, Err("new error".into()));
+    let old = Snapshot::legacy(revision(1), &graph, &first, Selection::default()).unwrap();
+    let new = Snapshot::legacy(revision(2), &graph, &second, Selection::default()).unwrap();
+    let delta = new.delta(&old, &request(2)).unwrap();
+    assert_eq!(delta.items.len(), 1);
+    assert!(delta.items[0].outputs && delta.items[0].diagnostics);
+    assert_eq!(new.errors(&request(2), Some(&old)).unwrap().items.len(), 1);
+}
+
+#[test]
 fn opaque_geometry_change_is_conservative_even_for_equal_preview() {
     let graph = graph_of_numbers(1);
     let mesh = Arc::new(Mesh::default());

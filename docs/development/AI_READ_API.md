@@ -131,7 +131,11 @@ additions/removals and changed definitions, incident connections, output and
 selection. Errors can be requested with a previous snapshot to return only
 new/changed error messages or classification; resolved errors are removed
 using the delta output/diagnostic flags and a fresh read of that node.
-Refresh overview each revision for graph-level diagnostics and cancellation.
+When a structural graph error starts or clears, the diagnostics flag also
+invalidates affected per-port error rows even if the evaluator output itself
+has not changed. Error invalidation is based on actual error outputs, not
+the node's disabled/available status. Refresh overview each revision for
+graph-level diagnostics and cancellation.
 Geometry allocations are compared by Arc identity rather than a display
 mesh hash or serializing shape data. This is conservative: recomputed equal
 geometry and any baked node may appear changed. Scalars compare floating-point
@@ -169,7 +173,8 @@ No absolute speed or reduction claims are made until this benchmark runs.
 Additional tests cover selected and stale IDs, UTF-8 response limits, decimal
 IDs above 2^53, empty and missing branches, errors, real experimental XYZ
 outputs, exact box measurements, open mesh topology, connectivity,
-revision-scoped deltas, conservative geometry identity and large mesh
+revision-scoped deltas, structural-error visibility, disabled-node error
+changes, conservative geometry identity and large mesh
 listing without coordinate payloads.
 
 ## Coordination / verification

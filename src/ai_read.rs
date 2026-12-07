@@ -812,6 +812,14 @@ impl<'a> Snapshot<'a> {
         )
     }
 
+    fn has_structural_error(&self) -> bool {
+        self.report.is_some_and(|report| report.graph_error.is_some())
+    }
+
+    fn has_failed_output(&self, id: NodeId) -> bool {
+        self.output_range(id).any(|(_, result)| result.is_err())
+    }
+
     fn check_previous(&self, previous: &Self) -> ReadResult<()> {
         if self.revision.session != previous.revision.session
             || previous.revision.sequence >= self.revision.sequence
@@ -830,7 +838,7 @@ impl<'a> Snapshot<'a> {
         if let Some(previous) = previous {
             self.check_previous(previous)?;
         }
-        let structural = self.report.is_some_and(|r| r.graph_error.is_some());
+        let structural = self.has_structural_error();
         let rows = self.outputs.iter().filter_map(|(&endpoint, result)| {
             // Structural validation errors are exposed once in overview().
             if structural {
@@ -840,7 +848,7 @@ impl<'a> Snapshot<'a> {
             if previous.is_some_and(|old| {
                 matches!(old.outputs.get(&endpoint).copied(), Some(Err(old_message)) if old_message == message)
                     && old.classes.get(&endpoint.node) == self.classes.get(&endpoint.node)
-                    && !old.report.is_some_and(|r| r.graph_error.is_some())
+                    && !old.has_structural_error()
             }) {
                 return None;
             }
@@ -945,6 +953,7 @@ impl<'a> Snapshot<'a> {
             .copied()
             .collect();
         let clusters_changed = self.graph.clusters != previous.graph.clusters;
+        let structural_changed = self.has_structural_error() != previous.has_structural_error();
         let selected_items_changed: BTreeSet<_> = self
             .selection
             .items
@@ -964,10 +973,13 @@ impl<'a> Snapshot<'a> {
                         let selection = self.selection.nodes.contains(&id)
                             != previous.selection.nodes.contains(&id)
                             || selected_items_changed.contains(&id);
+                        // A structural report hides per-port errors. Invalidate
+                        // those rows when its presence changes, even if outputs
+                        // and classification are identical. Disabled nodes may
+                        // also carry errors in a supplied evaluation snapshot.
                         let diagnostics = self.classes.get(&id) != previous.classes.get(&id)
-                            || (outputs
-                                && (self.node_status(new) == Status::Failed
-                                    || previous.node_status(old) == Status::Failed));
+                            || ((outputs || structural_changed)
+                                && (self.has_failed_output(id) || previous.has_failed_output(id)));
                         if !(definition || connections || outputs || selection || diagnostics) {
                             return None;
                         }
