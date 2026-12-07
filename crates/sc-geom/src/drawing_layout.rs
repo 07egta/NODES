@@ -98,6 +98,46 @@ impl Detail {
         Ok(q)
     }
 
+    /// Clip the centreline of an already projected straight model-plane segment to the detail.
+    /// This is not curve tessellation or a stroke-outline clip; a writer still clips the ink.
+    pub fn clip_line(&self, a: Vec2, b: Vec2) -> Result<Option<[Vec2; 2]>> {
+        require(
+            [a, b].into_iter().all(|p| p.is_finite() && p.x.abs() <= MAX_NUMBER && p.y.abs() <= MAX_NUMBER),
+            "invalid model line",
+        )?;
+        let map = self.frame.paper_map();
+        let (a, b) = (map.apply(a), map.apply(b));
+        require(a.is_finite() && b.is_finite(), "non-finite paper line")?;
+        let delta = b - a;
+        let mut enter: f64 = 0.0;
+        let mut leave: f64 = 1.0;
+        for (start, direction, min, max) in [
+            (a.x, delta.x, self.clip_mm.min.x, self.clip_mm.max.x),
+            (a.y, delta.y, self.clip_mm.min.y, self.clip_mm.max.y),
+        ] {
+            if direction == 0.0 {
+                if start < min || start > max {
+                    return Ok(None);
+                }
+            } else {
+                let t0 = (min - start) / direction;
+                let t1 = (max - start) / direction;
+                enter = enter.max(t0.min(t1));
+                leave = leave.min(t0.max(t1));
+                if enter >= leave {
+                    return Ok(None);
+                }
+            }
+        }
+        // Clamp only roundoff at the boundary; never change the view scale.
+        let at = |t: f64| {
+            let p = a + delta * t;
+            Vec2::new(p.x.clamp(self.clip_mm.min.x, self.clip_mm.max.x), p.y.clamp(self.clip_mm.min.y, self.clip_mm.max.y))
+        };
+        let (from, to) = (at(enter), at(leave));
+        Ok((from != to).then_some([from, to]))
+    }
+
     /// Map an already projected model-plane curve using the existing exact similarity.
     /// Stroke width is a physical paper width and is deliberately not multiplied by the scale.
     /// The result is not clipped and must not be emitted without the detail clip.
@@ -282,8 +322,12 @@ impl LayoutBook {
         self.pages.iter().find(|p| p.id == id)
     }
 
-    pub fn page_mut(&mut self, id: u64) -> Option<&mut SheetPage> {
-        self.pages.iter_mut().find(|p| p.id == id)
+    /// Replace only an existing ID. Unlike returning a mutable page reference, this cannot
+    /// introduce another page's ID by assignment through that reference.
+    pub fn replace_page(&mut self, page: SheetPage) -> Result<()> {
+        let index = self.pages.iter().position(|p| p.id == page.id).ok_or(Invalid("unknown sheet id"))?;
+        self.pages[index] = page;
+        Ok(())
     }
 
     pub fn push(&mut self, page: SheetPage) -> Result<()> {
@@ -419,11 +463,26 @@ mod tests {
     }
 
     #[test]
+    fn detail_line_clips_at_fixed_scale_without_turning_outside_lines_into_ink() {
+        let d = detail(1, rect(20.0, 30.0, 100.0, 80.0), 10.0);
+        let clipped = d.clip_line(Vec2::new(-1000.0, 0.0), Vec2::new(1000.0, 0.0)).unwrap().unwrap();
+        assert_eq!(clipped, [Vec2::new(20.0, 70.0), Vec2::new(120.0, 70.0)]);
+        let reversed = d.clip_line(Vec2::new(1000.0, 0.0), Vec2::new(-1000.0, 0.0)).unwrap().unwrap();
+        assert_eq!(reversed, [clipped[1], clipped[0]]);
+        assert!(d.clip_line(Vec2::new(-1000.0, 500.0), Vec2::new(1000.0, 500.0)).unwrap().is_none());
+        assert!(d.clip_line(Vec2::ZERO, Vec2::ZERO).unwrap().is_none());
+        assert!(d.clip_line(Vec2::new(f64::NAN, 0.0), Vec2::ZERO).is_err());
+    }
+
+    #[test]
     fn book_selection_is_stable_ordered_bounded_and_atomic() {
         let mut book = LayoutBook::default();
         book.push(page(5, PaperSize::A4)).unwrap();
         book.push(page(9, PaperSize::A0)).unwrap();
         assert!(book.push(page(5, PaperSize::A3)).is_err());
+        assert!(book.replace_page(page(6, PaperSize::A3)).is_err());
+        book.replace_page(page(5, PaperSize::A3)).unwrap();
+        assert_eq!(book.pages()[0].sheet(), sheet(PaperSize::A3));
         assert!(book.select(&[5, 5]).is_err());
         assert!(book.select(&[5, 99]).is_err());
         assert!(book.select(&[]).is_err());
