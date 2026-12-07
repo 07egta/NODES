@@ -30,11 +30,7 @@ pub(super) fn fit(mut target: impl FnMut(f64) -> Result<Vec3>, tolerance: f64) -
         let steps = intervals * CHECKS_PER_INTERVAL;
         let mut samples = Vec::with_capacity(steps + 1);
         for i in 0..=steps {
-            let p = if !previous.is_empty() && i.is_multiple_of(2) {
-                previous[i / 2]
-            } else {
-                finite_target(target(i as f64 / steps as f64)?)?
-            };
+            let p = if !previous.is_empty() && i.is_multiple_of(2) { previous[i / 2] } else { finite_target(target(i as f64 / steps as f64)?)? };
             samples.push(p);
         }
         let points: Vec<_> = samples.iter().step_by(CHECKS_PER_INTERVAL).copied().collect();
