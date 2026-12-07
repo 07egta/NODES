@@ -321,21 +321,12 @@ mod tests {
                 weights.push(0.25 + ((i * 7 + j * 11) % 17) as f64 / 8.0);
             }
         }
-        NurbsSurface::new(
-            [degree; 2],
-            [clamped_knots(count, degree, 3.0, 7.0), clamped_knots(count, degree, -8.0, 5.0)],
-            &points,
-            &weights,
-        )
+        NurbsSurface::new([degree; 2], [clamped_knots(count, degree, 3.0, 7.0), clamped_knots(count, degree, -8.0, 5.0)], &points, &weights)
     }
 
     fn grid_fixtures() -> SplineResult<[(&'static str, NurbsSurface); 4]> {
-        let plane = NurbsSurface::new(
-            [1, 1],
-            [knots(), knots()],
-            &[Vec3::ZERO, Vec3::X * 3.0, Vec3::Y * 4.0, Vec3::X * 3.0 + Vec3::Y * 4.0],
-            &[1.0; 4],
-        )?;
+        let plane =
+            NurbsSurface::new([1, 1], [knots(), knots()], &[Vec3::ZERO, Vec3::X * 3.0, Vec3::Y * 4.0, Vec3::X * 3.0 + Vec3::Y * 4.0], &[1.0; 4])?;
         // Exact rational octant of a unit sphere. The control grid is U-fastest.
         let arc = [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
         let w = [1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0];
