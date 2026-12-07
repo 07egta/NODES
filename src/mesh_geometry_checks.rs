@@ -1015,6 +1015,7 @@ mod tests {
             work: 0,
             candidates: MAX_PAIRS,
             hits: 0,
+            first: None,
         };
         // Exercise the same guard without executing four million SAT tests.
         assert!(search.pair(tree_boxes[0], tree_boxes[1]).is_err());
@@ -1046,6 +1047,7 @@ mod tests {
                 work: 0,
                 candidates: 0,
                 hits: 0,
+                first: None,
             };
             search.within(&tree).unwrap();
             assert_eq!(search.hits, 0);
