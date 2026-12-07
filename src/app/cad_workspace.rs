@@ -6,6 +6,7 @@ const AUX_VIEWS: [(&str, &str); 3] = [("上面", "top"), ("正面", "front"), ("
 pub(super) struct CadWorkspace {
     pub(super) quad: bool,
     show_layers: bool,
+    compact_dock: bool,
     auxiliary: [Viewport; 3],
 }
 
@@ -14,6 +15,7 @@ impl Default for CadWorkspace {
         Self {
             quad: false,
             show_layers: true,
+            compact_dock: false,
             auxiliary: auxiliary_views(),
         }
     }
@@ -82,11 +84,39 @@ impl NodesApp {
             });
     }
 
+    fn cad_dock_contents(&mut self, ui: &mut egui::Ui) {
+        if self.cad_workspace.show_layers {
+            ui.heading("レイヤー");
+            ui.label("独立レイヤーは #1016 / #1062 の統合待ちです。");
+            ui.separator();
+        }
+        if self.show_inspector {
+            ui.heading("プロパティ");
+            ui.label(format!("選択: {} 件", self.canvas.selected.len()));
+            if self.canvas.selected.is_empty() {
+                ui.label("3D ビューで形状を選択してください。");
+            } else {
+                egui::CollapsingHeader::new("生成元ノードの設定（既存作品）")
+                    .show(ui, |ui| self.inspector(ui));
+            }
+            egui::CollapsingHeader::new("主ビュー設定").show(ui, |ui| self.viewport.controls(ui));
+        }
+        if !self.show_inspector && !self.cad_workspace.show_layers {
+            ui.label("表示するパネルを選んでください。");
+        }
+    }
+
+    fn cad_dock_toggles(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.show_inspector, "プロパティ");
+        ui.checkbox(&mut self.cad_workspace.show_layers, "レイヤー");
+    }
+
     pub(super) fn cad_panels(&mut self, ctx: &egui::Context) {
-        // A side dock is independent of the viewport. In a narrow window use
-        // the full viewport; the stored panel choices remain untouched.
+        // On narrow displays the same dock remains accessible as a separate
+        // central page. Resizing never rewrites panel or camera choices.
         let width = ctx.available_rect().width();
-        if width >= 620. && (self.show_inspector || self.cad_workspace.show_layers) {
+        let compact = width < 620.;
+        if !compact && (self.show_inspector || self.cad_workspace.show_layers) {
             egui::SidePanel::right("cad-property-dock")
                 .default_width(240.)
                 .min_width(180.)
@@ -98,25 +128,7 @@ impl NodesApp {
                         .inner_margin(8),
                 )
                 .show(ctx, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        if self.cad_workspace.show_layers {
-                            ui.heading("レイヤー");
-                            ui.label("独立レイヤーは #1016 / #1062 の統合待ちです。");
-                            ui.separator();
-                        }
-                        if self.show_inspector {
-                            ui.heading("プロパティ");
-                            ui.label(format!("選択: {} 件", self.canvas.selected.len()));
-                            if self.canvas.selected.is_empty() {
-                                ui.label("3D ビューで形状を選択してください。");
-                            } else {
-                                egui::CollapsingHeader::new("生成元ノードの設定（既存作品）")
-                                    .show(ui, |ui| self.inspector(ui));
-                            }
-                            egui::CollapsingHeader::new("主ビュー設定")
-                                .show(ui, |ui| self.viewport.controls(ui));
-                        }
-                    });
+                    egui::ScrollArea::vertical().show(ui, |ui| self.cad_dock_contents(ui));
                 });
         }
         egui::CentralPanel::default()
@@ -126,6 +138,25 @@ impl NodesApp {
                     .inner_margin(6),
             )
             .show(ctx, |ui| {
+                if compact {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(
+                            &mut self.cad_workspace.compact_dock,
+                            false,
+                            "3D ビュー",
+                        );
+                        ui.selectable_value(
+                            &mut self.cad_workspace.compact_dock,
+                            true,
+                            "プロパティ・レイヤー",
+                        );
+                    });
+                    if self.cad_workspace.compact_dock {
+                        ui.horizontal_wrapped(|ui| self.cad_dock_toggles(ui));
+                        egui::ScrollArea::vertical().show(ui, |ui| self.cad_dock_contents(ui));
+                        return;
+                    }
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("CAD ビュー").strong());
                     ui.selectable_value(&mut self.cad_workspace.quad, false, "単一");
@@ -160,16 +191,12 @@ impl NodesApp {
                     {
                         self.redo(ctx);
                     }
-                    ui.checkbox(&mut self.show_inspector, "プロパティ");
-                    ui.checkbox(&mut self.cad_workspace.show_layers, "レイヤー");
+                    self.cad_dock_toggles(ui);
                     ui.add_enabled(false, egui::Button::new("形状作成・編集"))
                         .on_disabled_hover_text(
                             "独立シーンと共通CADコマンド (#1062 / #1063) の統合待ち",
                         );
                 });
-                if width < 620. && (self.show_inspector || self.cad_workspace.show_layers) {
-                    ui.label(theme::small("狭い画面ではドックを一時非表示にします。"));
-                }
                 let items = self.previews();
                 let mut current = interactions_are_current(
                     self.stale()
@@ -333,12 +360,107 @@ mod tests {
         assert!(app.project.graph.node(id).is_none());
     }
 
-    fn has_text(shape: &egui::Shape, text: &str) -> bool {
+    fn text_point(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
         match shape {
-            egui::Shape::Text(shape) => shape.galley.text() == text,
-            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| has_text(shape, text)),
-            _ => false,
+            egui::Shape::Text(shape) if shape.galley.text() == text => {
+                Some(shape.pos + shape.galley.size() * 0.5)
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| text_point(shape, text)),
+            _ => None,
         }
+    }
+
+    fn has_text(shape: &egui::Shape, text: &str) -> bool {
+        text_point(shape, text).is_some()
+    }
+
+    #[test]
+    fn workspace_buttons_and_compact_dock_preserve_document_state() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused-cad-dock.png")));
+        let mut frame = eframe::Frame::_new_kittest();
+        app.history.checkpoint(&app.project);
+        let id = app.project.graph.add(NodeKind::Box, [0., 0.]).unwrap();
+        app.canvas.select_only(id);
+        app.edits = EditTracker::new(&app.project);
+        app.switch_workspace(WorkspaceMode::Cad);
+        app.cad_workspace.quad = true;
+        let before = app.project.clone();
+        let selected = app.canvas.selected.clone();
+        let run = |app: &mut NodesApp, frame: &mut eframe::Frame, width, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 900.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(app, ctx, frame),
+            )
+        };
+        let click = |app: &mut NodesApp, frame: &mut eframe::Frame, width, label| {
+            let output = run(app, frame, width, vec![]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|shape| text_point(&shape.shape, label))
+                .expect("workspace control must be visible");
+            run(app, frame, width, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                run(
+                    app,
+                    frame,
+                    width,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        for (label, mode) in [
+            ("ノード", WorkspaceMode::Nodes),
+            ("混合", WorkspaceMode::Mixed),
+            ("通常CAD", WorkspaceMode::Cad),
+        ] {
+            click(&mut app, &mut frame, 1600., label);
+            assert_eq!(app.workspace_mode, mode);
+            assert!(!document_changed(&before, &app.project));
+            assert_eq!(app.canvas.selected, selected);
+            assert!(app.history.can_undo());
+        }
+
+        click(&mut app, &mut frame, 450., "プロパティ・レイヤー");
+        assert!(app.cad_workspace.compact_dock);
+        let output = run(&mut app, &mut frame, 450., vec![]);
+        let contains = |text| output.shapes.iter().any(|s| has_text(&s.shape, text));
+        assert!(contains("選択: 1 件"));
+        assert!(!contains("CAD ビュー"));
+        assert!(!contains("主ビュー"));
+
+        // Wide layout automatically shows both dock and viewport without
+        // overwriting the compact page or four-view preference.
+        let output = run(&mut app, &mut frame, 1600., vec![]);
+        let contains = |text| output.shapes.iter().any(|s| has_text(&s.shape, text));
+        assert!(contains("選択: 1 件"));
+        assert!(contains("主ビュー"));
+        assert!(app.cad_workspace.compact_dock);
+        assert!(app.cad_workspace.quad);
+
+        click(&mut app, &mut frame, 450., "3D ビュー");
+        assert!(!app.cad_workspace.compact_dock);
+        let output = run(&mut app, &mut frame, 450., vec![]);
+        assert!(output.shapes.iter().any(|s| has_text(&s.shape, "CAD ビュー")));
+        assert!(app.cad_workspace.quad);
+        assert!(!document_changed(&before, &app.project));
+        assert_eq!(app.canvas.selected, selected);
+        assert!(app.history.can_undo());
     }
 
     #[test]
