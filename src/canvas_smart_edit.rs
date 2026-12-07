@@ -4,6 +4,16 @@ use super::*;
 
 const GUIDE_RADIUS: f32 = 5.;
 
+/// Reuse the existing socket geometry at unit zoom, removing the world
+/// translation. This is only a layout score, not a socket change.
+pub(super) fn port_alignment_offset(source: &Node, target: &Node, input_index: usize) -> f32 {
+    let origin = Rect::from_min_size(Pos2::ZERO, Vec2::ZERO);
+    let source_pan = [-source.position[0], -source.position[1]];
+    let target_pan = [-target.position[0], -target.position[1]];
+    output_pos(source, origin, source_pan, 1.).y
+        - input_pos(target, input_index, origin, target_pan, 1.).y
+}
+
 fn anchors(bounds: Rect, axis: usize) -> [f32; 3] {
     if axis == 0 {
         [bounds.left(), bounds.center().x, bounds.right()]
@@ -70,11 +80,17 @@ pub(super) fn draw_guides(
             .map(|(_, _, bounds)| *bounds),
     );
     let stroke = Stroke::new(1., theme::teal());
-    if let Some(x) = x.filter(|x| rect.x_range().contains(*x)) {
-        painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], stroke);
+    if let Some(x) = x.filter(|x| *x >= rect.left() && *x <= rect.right()) {
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            stroke,
+        );
     }
-    if let Some(y) = y.filter(|y| rect.y_range().contains(*y)) {
-        painter.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], stroke);
+    if let Some(y) = y.filter(|y| *y >= rect.top() && *y <= rect.bottom()) {
+        painter.line_segment(
+            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+            stroke,
+        );
     }
 }
 
@@ -108,13 +124,20 @@ pub(super) fn nearest_insertion(
         if target.id == dragged {
             continue;
         }
-        for (input_index, spec) in target.kind.spec().inputs.iter().enumerate() {
-            let Some(&from) = target.inputs.get(spec.key) else {
-                continue;
-            };
+        for (key, &from) in &target.inputs {
             if from == dragged {
                 continue;
             }
+            let Some((input_index, spec)) = target
+                .kind
+                .spec()
+                .inputs
+                .iter()
+                .enumerate()
+                .find(|(_, spec)| spec.key == key)
+            else {
+                continue;
+            };
             let Some(source) = indices.get(from).and_then(|i| p.graph.nodes.get(i)) else {
                 continue;
             };
@@ -347,15 +370,81 @@ mod tests {
 
     #[test]
     fn insertion_rollback_if_second_connect_rejects() {
-        let (mut p, indices, _, to, dragged, hit) = fixture();
+        let (mut p, mut indices, _, to, _, hit) = fixture();
+        let dragged = p.graph.add(NodeKind::Add, [350., 300.]).unwrap();
+        indices.update(&p.graph.nodes);
         let plan = insertion_plan(&p.graph, &indices, dragged, hit).unwrap();
-        // Inject a now-invalid downstream port while retaining the exact edge;
-        // the first valid connect must be undone on second-connect failure.
-        let target = p.graph.node_mut(to).unwrap();
-        target.kind = NodeKind::Number;
+        assert_eq!(plan.input, "a");
+        // A concurrent edit after preview creates a downstream dependency
+        // on another input. First connect succeeds; second creates a cycle.
+        p.graph.connect(to, dragged, "b").unwrap();
         let before = p.graph.clone();
+        assert!(p.graph.validate().is_ok());
         assert!(commit_insertion(&mut p.graph, plan).is_err());
         assert_eq!(p.graph, before);
+    }
+
+    #[test]
+    fn nearest_wire_ties_are_stable_and_hidden_edges_are_ignored() {
+        let (mut p, mut indices, from, to, dragged, _) = fixture();
+        let duplicate = p.graph.add(NodeKind::Reroute, [600., 64.]).unwrap();
+        p.graph.connect(from, duplicate, "value").unwrap();
+        p.pan = [0., 0.];
+        p.zoom = 1.;
+        let viewport = rect(0., 0., 900., 550.);
+        let a = output_pos(p.graph.node(from).unwrap(), viewport, p.pan, p.zoom);
+        let b = input_pos(p.graph.node(to).unwrap(), 0, viewport, p.pan, p.zoom);
+        let mid = a.lerp(b, 0.5);
+        p.graph.node_mut(dragged).unwrap().position =
+            [mid.x - DOT_W / 2., mid.y - DOT_H / 2.];
+        indices.update(&p.graph.nodes);
+        assert_eq!(
+            nearest_insertion(&p, &indices, viewport, dragged).unwrap().to,
+            to
+        );
+        p.graph.nodes.reverse();
+        indices.update(&p.graph.nodes);
+        assert_eq!(
+            nearest_insertion(&p, &indices, viewport, dragged).unwrap().to,
+            to
+        );
+        p.graph.node_mut(to).unwrap().params.insert(
+            format!("{}value", nodes::data_tree::WIRE_PREFIX),
+            2.,
+        );
+        assert_eq!(
+            nearest_insertion(&p, &indices, viewport, dragged).unwrap().to,
+            duplicate
+        );
+    }
+
+    #[test]
+    fn sparse_layer_aligns_actual_ports_without_moving_edges_or_overlapping_cards() {
+        let mut graph = Graph::default();
+        let mut sources = Vec::new();
+        for i in 0..5 {
+            sources.push(graph.add(NodeKind::Number, [0., i as f32 * 200.]).unwrap());
+        }
+        let child = graph.add(NodeKind::Add, [400., 0.]).unwrap();
+        graph.connect(sources[4], child, "a").unwrap();
+        let mut p = Project::new("port-aware layout", graph);
+        let before = p.graph.clone();
+        GraphCanvas::default().auto_arrange(&mut p);
+        let root = p.graph.node(sources[4]).unwrap();
+        let child = p.graph.node(child).unwrap();
+        // Number output and Add input a are 57 world units below the top.
+        // Five 70-unit cards at spacing 45 put the final source at y=490.
+        assert_eq!(root.position[1], 490.);
+        assert_eq!(child.position[1], root.position[1]);
+        assert_eq!(child.position[0], 315.);
+        for pair in sources.windows(2) {
+            let a = p.graph.node(pair[0]).unwrap();
+            let b = p.graph.node(pair[1]).unwrap();
+            assert!(a.position[1] + height(a) < b.position[1]);
+        }
+        for (a, b) in p.graph.nodes.iter().zip(before.nodes.iter()) {
+            assert_eq!(a.inputs, b.inputs);
+        }
     }
 
     fn large_graph() -> (Project, NodeIndices, NodeId) {
@@ -367,7 +456,11 @@ mod tests {
             let sink = graph.add(NodeKind::Reroute, [x + 260., y + 44.]).unwrap();
             // Construct the acyclic fixture directly, avoiding thousands of
             // unrelated topological validations during benchmark setup.
-            graph.node_mut(sink).unwrap().inputs.insert("value".into(), source);
+            graph
+                .node_mut(sink)
+                .unwrap()
+                .inputs
+                .insert("value".into(), source);
         }
         graph.add(NodeKind::Number, [20., 8_000.]).unwrap();
         let dragged = graph.add(NodeKind::Reroute, [238., 44.]).unwrap();
@@ -427,6 +520,9 @@ mod tests {
         let mut layout = p.clone();
         let start = Instant::now();
         GraphCanvas::default().auto_arrange(&mut layout);
-        println!("10k auto-layout CPU ms={:.3}", start.elapsed().as_secs_f64() * 1_000.);
+        println!(
+            "10k auto-layout CPU ms={:.3}",
+            start.elapsed().as_secs_f64() * 1_000.
+        );
     }
 }

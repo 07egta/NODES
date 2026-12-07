@@ -725,8 +725,8 @@ impl GraphCanvas {
             layers[d].push(index);
         }
 
-        // Place each layer near the mean vertical center of its predecessors.
-        // Stable ID tie-breaking makes equal scores independent of storage order.
+        // Target the mean top coordinate that aligns actual input sockets
+        // with already placed predecessor outputs; preserve stable ordering.
         let mut positions = vec![[0.; 2]; p.graph.nodes.len()];
         let mut fits = true;
         for (d, layer) in layers.iter().enumerate() {
@@ -736,12 +736,20 @@ impl GraphCanvas {
                     let node = &p.graph.nodes[index];
                     let mut sum = 0.;
                     let mut count = 0;
-                    for parent in node
-                        .inputs
-                        .values()
-                        .filter_map(|id| self.node_indices.get(*id))
-                    {
-                        sum += positions[parent][1] + height(&p.graph.nodes[parent]) / 2.;
+                    for (input_index, input) in node.kind.spec().inputs.iter().enumerate() {
+                        let Some(parent) = node
+                            .inputs
+                            .get(input.key)
+                            .and_then(|id| self.node_indices.get(*id))
+                        else {
+                            continue;
+                        };
+                        sum += positions[parent][1]
+                            + smart_edit::port_alignment_offset(
+                                &p.graph.nodes[parent],
+                                node,
+                                input_index,
+                            );
                         count += 1;
                     }
                     let score = if count == 0 {
@@ -753,9 +761,12 @@ impl GraphCanvas {
                 })
                 .collect();
             ranked.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            let mut y = 30.;
-            for (_, _, index) in ranked {
+            let mut y = 30_f32;
+            for (score, _, index) in ranked {
                 let x = 30. + d as f32 * 285.;
+                if d > 0 {
+                    y = y.max(score);
+                }
                 positions[index] = [x, y];
                 fits &= x <= 1e6 && y <= 1e6;
                 y += height(&p.graph.nodes[index]) + 45.;
@@ -2274,11 +2285,13 @@ impl GraphCanvas {
         // Smart guides are visual only, and use the final moved positions rather
         // than the pre-drag card snapshot. Alt temporarily hides them.
         let primary_down = ui.input(|i| i.pointer.primary_down());
-        let smart_gesture = !pan_active
-            && !over_map
-            && !cancel_wire
-            && self.connecting.is_none()
-            && ui.input(|i| i.raw.focused);
+        let focused = ui.input(|i| i.raw.focused);
+        if cancel_wire || !focused {
+            // Do not splice on a release following Escape or focus loss.
+            self.dragging = None;
+        }
+        let smart_gesture =
+            !pan_active && !over_map && !cancel_wire && self.connecting.is_none() && focused;
         if smart_gesture
             && primary_down
             && (self.dragging.is_some() || group_dragged)
@@ -2304,7 +2317,8 @@ impl GraphCanvas {
         });
         if smart_gesture
             && !group_dragged
-            && (released_inside || (primary_down && pointer.is_some_and(|pos| rect.contains(pos))))
+            && (released_inside
+                || (primary_down && pointer.is_some_and(|pos| rect.contains(pos))))
             && self.selected.len() == 1
             && let Some(id) = self.dragging.filter(|id| self.selected.contains(id))
             && let Some(hit) = smart_edit::nearest_insertion(p, &self.node_indices, rect, id)

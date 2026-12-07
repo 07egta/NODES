@@ -6646,6 +6646,78 @@ mod tests {
     }
 
     #[test]
+    fn card_wire_splice_and_drag_share_one_native_history_edit() {
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::default();
+        let mut graph = Graph::default();
+        let from = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+        let to = graph.add(NodeKind::Add, [560., 40.]).unwrap();
+        let middle = graph.add(NodeKind::Reroute, [300., 250.]).unwrap();
+        graph.connect(from, to, "a").unwrap();
+        let mut p = Project::new("native splice history", graph);
+        p.zoom = 1.;
+        p.pan = [0., 0.];
+        let original = p.clone();
+        let mut history = History::default();
+        let mut tracker = EditTracker::new(&p);
+        let frame = |canvas: &mut GraphCanvas,
+                     p: &mut Project,
+                     tracker: &mut EditTracker,
+                     history: &mut History,
+                     events: Vec<egui::Event>,
+                     press: bool,
+                     down: bool| {
+            tracker.begin(p, press);
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900., 550.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        canvas.show(ui, p, None, false);
+                    });
+                },
+            );
+            tracker.finish(p, down, false, history);
+        };
+        frame(
+            &mut canvas, &mut p, &mut tracker, &mut history, vec![], false, false,
+        );
+        let origin = canvas.last_rect.unwrap().min;
+        let start = origin + egui::vec2(317., 263.);
+        let end = origin + egui::vec2(404., 97.);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for (events, press, down) in [
+            (vec![egui::Event::PointerMoved(start)], false, false),
+            (vec![button(start, true)], true, true),
+            (vec![egui::Event::PointerMoved(end)], false, true),
+            (vec![button(end, false)], false, false),
+        ] {
+            frame(
+                &mut canvas, &mut p, &mut tracker, &mut history, events, press, down,
+            );
+        }
+        assert_eq!(p.graph.node(to).unwrap().inputs["a"], middle);
+        assert_eq!(p.graph.node(middle).unwrap().inputs["value"], from);
+        let edited = p.clone();
+        assert!(history.undo(&mut p));
+        assert_eq!(p, original);
+        assert!(!history.can_undo());
+        assert!(history.redo(&mut p));
+        assert_eq!(p, edited);
+    }
+
+    #[test]
     fn repaint_and_view_gestures_reuse_the_snapshot_and_drag_keeps_one_undo() {
         let mut project = Project::new("追跡", Graph::default());
         let id = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
