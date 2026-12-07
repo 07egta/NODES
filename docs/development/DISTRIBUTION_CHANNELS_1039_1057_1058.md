@@ -55,3 +55,5 @@ Windows の動的 CRT 版は既存 docs/WINDOWS_RUNTIME.md の VC++ 再頒布条
 - 実配布の agent が存在する場合、起動直後 EOF に加え、空セッションで legacy MCP 2025-11-25 initialize → notifications/initialized → tools/list → EOF を検証する。JSON-RPC ID、行境界、tool schema、重複名、余分な stdout を検査。実 OpenCode や modern transport の網羅テストではない。
 - ポータブル更新の GUI/CLI catalog を JSON として、オブジェクトのキー順序に依存せず配列順序を保持して比較する。exit 0 だけの不正な起動候補を拒否する。CI では空・不正 JSON・異なる catalog を返す小さな Rust 実行ファイルを含む、ハッシュ整合済みの ZIP を生成し、current.json が変更されないことを確認する。
 - 統合候補は #1162（#1031）。#809/#943/#1120/#1122 を別途重複マージしない。#870 の共有 workflow の起動診断を維持して統合する。agent の実配布、署名済み stable、実機は依然未達。
+
+- 更新時に PE import 診断フィールドの欠落・不正も切替前に拒否する。これは配布生成時の PE 検査記録の整合検査であって実 PE の再解析ではない。CI にはハッシュ整合済みの診断欠落 ZIP と、current.json が別プロセスからの置換を拒む状態（読み取りハンドル）で切替が失敗し旧版が維持される検査を追加した。未参照の検証済みスロットは自動削除しない。

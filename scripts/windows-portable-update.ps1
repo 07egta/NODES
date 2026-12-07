@@ -113,6 +113,30 @@ function Expand-VerifiedZip([string]$Zip, [string]$Stage, [string]$Hash) {
         } finally { $zipFile.Dispose() }
     } finally { $stream.Dispose() }
 }
+# Validate diagnostics before activation; Status must never be the first reader of a
+# required manifest field after the current pointer has already been replaced.
+function Assert-PeInventory($Manifest, [string[]]$Expected) {
+    $property = @($Manifest.PSObject.Properties | Where-Object { $_.Name -ceq 'pe_imports' })
+    if ($property.Count -ne 1 -or $property[0].Value -isnot [pscustomobject]) { throw 'Invalid PE import inventory' }
+    $records = @($property[0].Value.PSObject.Properties)
+    if ($records.Count -ne $Expected.Count) { throw 'Invalid PE import inventory' }
+    foreach ($name in $Expected) {
+        $match = @($records | Where-Object { $_.Name -ceq $name })
+        if ($match.Count -ne 1 -or $match[0].Value -isnot [pscustomobject]) { throw 'Invalid PE import inventory' }
+        $kinds = @($match[0].Value.PSObject.Properties)
+        if ($kinds.Count -ne 2) { throw 'Invalid PE import inventory' }
+        foreach ($kind in @('direct','delay')) {
+            $entry = @($kinds | Where-Object { $_.Name -ceq $kind })
+            if ($entry.Count -ne 1 -or $entry[0].Value -isnot [array]) { throw 'Invalid PE import inventory' }
+            $dlls = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            foreach ($dll in $entry[0].Value) {
+                if ($dll -isnot [string] -or $dll -cnotmatch '^[a-z0-9_.-]+\.dll$' -or
+                    $dll -match '^(?:vcruntime|msvcp|msvcr\d|concrt|vcomp).*\.dll$' -or
+                    -not $dlls.Add($dll)) { throw 'Invalid PE import inventory' }
+            }
+        }
+    }
+}
 function Verify-Slot([string]$Directory, [string]$Source, [string]$ManifestHash) {
     Assert-NoReparse $Directory
     $manifestPath = Join-Path $Directory 'MANIFEST.json'
@@ -141,6 +165,7 @@ function Verify-Slot([string]$Directory, [string]$Source, [string]$ManifestHash)
     }
     $expected = @('NODES.exe','nodes-cli.exe')
     if ($m.agent_available) { $expected += 'nodes-agent.exe' }
+    Assert-PeInventory $m $expected
     if ($seen.Contains('nodes-agent.exe') -ne $m.agent_available) { throw 'Agent inventory mismatch' }
     foreach ($name in $expected) {
         if (-not $seen.Contains($name)) { throw "Missing executable: $name" }
