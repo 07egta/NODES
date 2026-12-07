@@ -256,8 +256,7 @@ impl SectionPlane {
     }
 
     fn intersection(self, a: V3, b: V3) -> (V3, f64) {
-        let t = ((self.position - a[self.axis]) / (b[self.axis] - a[self.axis]))
-            .clamp(0.0, 1.0);
+        let t = ((self.position - a[self.axis]) / (b[self.axis] - a[self.axis])).clamp(0.0, 1.0);
         let mut p = add(a, mul(sub(b, a), t));
         // Avoid a round-off sliver on the wrong side of the clipping plane.
         p[self.axis] = self.position;
@@ -2028,12 +2027,7 @@ impl Viewport {
                 let soft_specular = dot(normal, specular_direction).max(0.0).powf(28.0) * 0.12;
                 let brightness = (0.42 + diffuse * 0.62 + soft_specular + (1.0 - facing) * 0.08)
                     .clamp(0.28, 1.15);
-                *color = surface_color(
-                    kind,
-                    dark,
-                    brightness,
-                    style == DisplayStyle::Wireframe,
-                );
+                *color = surface_color(kind, dark, brightness, style == DisplayStyle::Wireframe);
                 if style == DisplayStyle::Translucent {
                     *color = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 100);
                 }
@@ -4301,7 +4295,10 @@ mod rendering_tests {
         let old_shaded = view.project(camera, rect, 1.0, false, 0);
         view.set_display_style(DisplayStyle::Shaded);
         let shaded = view.project(camera, rect, 1.0, false, 0);
-        assert_eq!(old_shaded.image.unwrap().pixels, shaded.image.unwrap().pixels);
+        assert_eq!(
+            old_shaded.image.unwrap().pixels,
+            shaded.image.unwrap().pixels
+        );
 
         view.wireframe = true;
         let legacy = view.project(camera, rect, 1.0, false, 0);
@@ -4328,13 +4325,25 @@ mod rendering_tests {
         let mut view = Viewport::default();
         view.scene.triangles = vec![triangle(camera, [0.0; 3], 1)];
         view.scene.points = vec![
-            WorldPoint { p: [-20.0, 0.0, 0.0], node_id: 2, selected: false },
-            WorldPoint { p: [20.0, 0.0, 0.0], node_id: 3, selected: false },
+            WorldPoint {
+                p: [-20.0, 0.0, 0.0],
+                node_id: 2,
+                selected: false,
+            },
+            WorldPoint {
+                p: [20.0, 0.0, 0.0],
+                node_id: 3,
+                selected: false,
+            },
         ];
         let source = view.scene.triangles[0].p;
         let old = view.project(camera, rect, 1.0, true, 0);
         let old_hash = view.projection_hash(rect, true, 1.0);
-        view.set_section(Some(SectionPlane { axis: 0, position: 0.0, keep_lower: true }));
+        view.set_section(Some(SectionPlane {
+            axis: 0,
+            position: 0.0,
+            keep_lower: true,
+        }));
         assert_ne!(old_hash, view.projection_hash(rect, true, 1.0));
         let clipped = view.project(camera, rect, 1.0, true, 0);
         assert_eq!(clipped.points.len(), 1);
@@ -4352,19 +4361,79 @@ mod rendering_tests {
     }
 
     #[test]
+    fn section_does_not_change_stl_bytes_or_original_mesh_report() {
+        let tree = Tree::single(Value::Mesh(Arc::new(Mesh {
+            vertices: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]],
+            triangles: vec![[0, 1, 2]],
+        })));
+        let items = [PreviewItem {
+            node_id: 1,
+            tree: tree.clone(),
+            selected: false,
+        }];
+        let mut view = Viewport::default();
+        view.ensure_scene(&items);
+        let original_report = view.scene.report.as_ref().unwrap();
+        let original_bounds = original_report.bounds;
+        let original_volume = original_report.signed_volume_mm3;
+        let original_triangles = original_report.triangles;
+        let path = std::env::temp_dir().join(format!(
+            "nodes-section-export-{}.stl",
+            std::process::id()
+        ));
+        let result = {
+            persistence::export_stl(&path, std::slice::from_ref(&tree)).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            view.set_section(Some(SectionPlane {
+                axis: 0,
+                position: 0.5,
+                keep_lower: true,
+            }));
+            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+            let _projection = view.project(view.camera(rect), rect, 1.0, false, 0);
+            persistence::export_stl(&path, std::slice::from_ref(&items[0].tree)).unwrap();
+            let after = std::fs::read(&path).unwrap();
+            let report = view.scene.report.as_ref().unwrap();
+            (
+                before,
+                after,
+                report.bounds,
+                report.signed_volume_mm3,
+                report.triangles,
+            )
+        };
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(result.0, result.1);
+        assert_eq!(result.2, original_bounds);
+        assert_eq!(result.3.to_bits(), original_volume.to_bits());
+        assert_eq!(result.4, original_triangles);
+    }
+
+    #[test]
     fn section_intersection_respects_axis_side_and_boundary_at_multiple_scales() {
         for axis in 0..3 {
             for (origin, delta) in [(1.0e12, 1.0), (0.0, 1.0e-12), (-3.0, 1.0)] {
                 for keep_lower in [true, false] {
-                    let plane = SectionPlane { axis, position: origin, keep_lower };
+                    let plane = SectionPlane {
+                        axis,
+                        position: origin,
+                        keep_lower,
+                    };
                     let mut a = [0.0; 3];
                     let mut b = a;
                     a[axis] = origin - delta;
                     b[axis] = origin + delta;
-                    let segment = WorldSegment { a, b, node_id: 7, selected: false, color: None };
+                    let segment = WorldSegment {
+                        a,
+                        b,
+                        node_id: 7,
+                        selected: false,
+                        color: None,
+                    };
                     let clipped = plane.segment(segment).unwrap();
                     assert!(plane.contains(clipped.a) && plane.contains(clipped.b));
-                    assert_eq!(if keep_lower { clipped.b } else { clipped.a }[axis], origin);
+                    let boundary = if keep_lower { clipped.b } else { clipped.a };
+                    assert_eq!(boundary[axis], origin);
                     let mut c = a;
                     c[(axis + 1) % 3] = delta;
                     let tri = WorldTriangle {
