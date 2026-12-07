@@ -28,20 +28,57 @@ pub struct Stamp {
 #[derive(Clone, Debug)]
 pub enum DirectCommand {
     Move(P3),
-    Rotate { pivot: P3, axis: P3, degrees: f64 },
-    Scale { pivot: P3, factors: P3 },
-    Mirror { origin: P3, normal: P3 },
-    MoveCageControls { indices: Vec<usize>, delta: P3 },
-    TrimPlane { origin: P3, normal: P3, keep_normal: bool },
-    SplitPlane { origin: P3, normal: P3 },
-    TrimCurve { start: f64, end: f64 },
-    SplitCurve { parameter: f64 },
+    Rotate {
+        pivot: P3,
+        axis: P3,
+        degrees: f64,
+    },
+    Scale {
+        pivot: P3,
+        factors: P3,
+    },
+    Mirror {
+        origin: P3,
+        normal: P3,
+    },
+    MoveCageControls {
+        indices: Vec<usize>,
+        delta: P3,
+    },
+    TrimPlane {
+        origin: P3,
+        normal: P3,
+        keep_normal: bool,
+    },
+    SplitPlane {
+        origin: P3,
+        normal: P3,
+    },
+    TrimCurve {
+        start: f64,
+        end: f64,
+    },
+    SplitCurve {
+        parameter: f64,
+    },
     Join,
     Boolean(kb::Bool),
-    Fillet { radius: f64, edges: Vec<usize> },
-    Chamfer { distance: f64, edges: Vec<usize> },
-    Shell { thickness: f64, openings: Vec<usize> },
-    OffsetSolid { distance: f64, face: Option<usize> },
+    Fillet {
+        radius: f64,
+        edges: Vec<usize>,
+    },
+    Chamfer {
+        distance: f64,
+        edges: Vec<usize>,
+    },
+    Shell {
+        thickness: f64,
+        openings: Vec<usize>,
+    },
+    OffsetSolid {
+        distance: f64,
+        face: Option<usize>,
+    },
 }
 
 /// A reversible replacement, not an alternative document/history store.
@@ -77,7 +114,8 @@ impl DirectPreview {
 }
 
 fn bounded(p: P3) -> bool {
-    p.iter().all(|x| x.is_finite() && x.abs() <= kb::limits::MAX_COORDINATE)
+    p.iter()
+        .all(|x| x.is_finite() && x.abs() <= kb::limits::MAX_COORDINATE)
 }
 
 fn check_point(p: P3) -> R<P3> {
@@ -127,7 +165,10 @@ struct Affine {
 
 impl Affine {
     fn vector(&self, p: P3) -> P3 {
-        add(add(scale(self.columns[0], p[0]), scale(self.columns[1], p[1])), scale(self.columns[2], p[2]))
+        add(
+            add(scale(self.columns[0], p[0]), scale(self.columns[1], p[1])),
+            scale(self.columns[2], p[2]),
+        )
     }
 
     fn point(&self, p: P3) -> P3 {
@@ -135,8 +176,16 @@ impl Affine {
     }
 
     fn about(pivot: P3, linear: impl Fn(P3) -> P3, reflected: bool) -> Self {
-        let columns = [linear([1., 0., 0.]), linear([0., 1., 0.]), linear([0., 0., 1.])];
-        let mut result = Self { columns, translation: [0.; 3], reflected };
+        let columns = [
+            linear([1., 0., 0.]),
+            linear([0., 1., 0.]),
+            linear([0., 0., 1.]),
+        ];
+        let mut result = Self {
+            columns,
+            translation: [0.; 3],
+            reflected,
+        };
         result.translation = sub(pivot, result.vector(pivot));
         result
     }
@@ -157,7 +206,9 @@ fn affine(value: &Value, a: &Affine, stop: Stop) -> R<Value> {
     match value {
         Value::Brep(_) => {
             let b = native(value)?;
-            let body = kb::kernel("直接変形", stop, || sk::transform_matrix(b.body(), a.matrix()))?;
+            let body = kb::kernel("直接変形", stop, || {
+                sk::transform_matrix(b.body(), a.matrix())
+            })?;
             let transformed = BrepValue::new(body, stop)?;
             if b.native_is_closed() && !transformed.native_is_closed() {
                 return Err("変形により閉じた B-rep の位相が失われました。".into());
@@ -178,13 +229,23 @@ fn affine(value: &Value, a: &Affine, stop: Stop) -> R<Value> {
                         *p = check_point(a.point(*p))?;
                     }
                 }
-                _ => return Err("この解析曲面の直接変形は未対応です。精密 B-rep を使用してください。".into()),
+                _ => {
+                    return Err(
+                        "この解析曲面の直接変形は未対応です。精密 B-rep を使用してください。"
+                            .into(),
+                    );
+                }
             }
-            Ok(Value::Surface(Arc::new(SurfaceValue::new(Surface::from_exact_form(form)?, stop)?)))
+            Ok(Value::Surface(Arc::new(SurfaceValue::new(
+                Surface::from_exact_form(form)?,
+                stop,
+            )?)))
         }
         Value::Point(_) | Value::Curve(_) | Value::Mesh(_) => {
             let mut result = map_affine_shape(value, |p| a.point(p), stop)?;
-            if a.reflected && let Value::Mesh(mesh) = &mut result {
+            if a.reflected
+                && let Value::Mesh(mesh) = &mut result
+            {
                 for (i, triangle) in Arc::make_mut(mesh).triangles.iter_mut().enumerate() {
                     if i % 256 == 0 {
                         kb::stopped(stop)?;
@@ -201,32 +262,84 @@ fn affine(value: &Value, a: &Affine, stop: Stop) -> R<Value> {
 fn move_controls(value: &Value, indices: &[usize], delta: P3, stop: Stop) -> R<Value> {
     check_point(delta)?;
     let Value::Cage(cage) = value else {
-        return Err("SubD/T-spline ケージを選択してください。NURBS 制御点編集は専用 API で行います。".into());
+        return Err(
+            "SubD/T-spline ケージを選択してください。NURBS 制御点編集は専用 API で行います。"
+                .into(),
+        );
     };
     check_indices(indices, cage.vertices().len())?;
-    let op = crate::subd::EditOp::Move { verts: indices.to_vec(), d: delta, sym: None };
+    let op = crate::subd::EditOp::Move {
+        verts: indices.to_vec(),
+        d: delta,
+        sym: None,
+    };
     Ok(Value::Cage(Arc::new(cage.edit(&op, stop)?)))
 }
 
 fn curve_geometry(value: &Value) -> R<&crate::curve_geometry::CurveGeometry> {
     match value {
-        Value::Curve(c) => c.geometry.as_ref().ok_or_else(|| "精密曲線を選択してください。".into()),
+        Value::Curve(c) => c
+            .geometry
+            .as_ref()
+            .ok_or_else(|| "精密曲線を選択してください。".into()),
         _ => Err("精密曲線を選択してください。".into()),
     }
 }
 
-fn curve_part(g: &crate::curve_geometry::CurveGeometry, start: f64, end: f64, stop: Stop) -> R<Value> {
+fn curve_part(
+    g: &crate::curve_geometry::CurveGeometry,
+    start: f64,
+    end: f64,
+    stop: Stop,
+) -> R<Value> {
     let [a, b] = g.domain();
-    if !start.is_finite() || !end.is_finite() || start == end
-        || start < a.min(b) || start > a.max(b) || end < a.min(b) || end > a.max(b) {
+    if !start.is_finite()
+        || !end.is_finite()
+        || start == end
+        || start < a.min(b)
+        || start > a.max(b)
+        || end < a.min(b)
+        || end > a.max(b)
+    {
         return Err("曲線の有効パラメータ範囲内を指定してください。".into());
     }
-    Ok(Value::Curve(Arc::new(kb::curve_value(g.subcurve(start, end)?, stop)?)))
+    Ok(Value::Curve(Arc::new(kb::curve_value(
+        g.subcurve(start, end)?,
+        stop,
+    )?)))
+}
+
+fn is_batch_transform(command: &DirectCommand) -> bool {
+    matches!(
+        command,
+        DirectCommand::Move(_)
+            | DirectCommand::Rotate { .. }
+            | DirectCommand::Scale { .. }
+            | DirectCommand::Mirror { .. }
+    )
 }
 
 fn execute(selection: &[Value], command: &DirectCommand, stop: Stop) -> R<Vec<Value>> {
     kb::stopped(stop)?;
-    let first = selection.first().ok_or("独立 CAD 形状を選択してください。")?;
+    let first = selection
+        .first()
+        .ok_or("独立 CAD 形状を選択してください。")?;
+    // Resolve and validate every selected value before publishing a replacement.
+    // One unsupported or cancelled object rejects the entire selection.
+    if selection.len() > 1 && is_batch_transform(command) {
+        let mut results = Vec::with_capacity(selection.len());
+        let mut total_weight = 0usize;
+        for value in selection {
+            kb::stopped(stop)?;
+            let mut result = execute(std::slice::from_ref(value), command, stop)?;
+            total_weight = total_weight.saturating_add(weight(&result));
+            if total_weight > MAX_TOTAL_WEIGHT {
+                return Err("結果が編集作業の上限を超えています。".into());
+            }
+            results.append(&mut result);
+        }
+        return Ok(results);
+    }
     let expected = match command {
         DirectCommand::Boolean(_) => 2,
         DirectCommand::Join if (2..=64).contains(&selection.len()) => selection.len(),
@@ -240,30 +353,56 @@ fn execute(selection: &[Value], command: &DirectCommand, stop: Stop) -> R<Vec<Va
         DirectCommand::Move(delta) => {
             check_point(*delta)?;
             match first {
-                Value::Cage(c) => move_controls(first, &(0..c.vertices().len()).collect::<Vec<_>>(), *delta, stop),
+                Value::Cage(c) => move_controls(
+                    first,
+                    &(0..c.vertices().len()).collect::<Vec<_>>(),
+                    *delta,
+                    stop,
+                ),
                 _ => {
                     let mut a = Affine::about([0.; 3], |p| p, false);
                     a.translation = *delta;
                     affine(first, &a, stop)
                 }
-            }.map(|v| vec![v])
+            }
+            .map(|v| vec![v])
         }
-        DirectCommand::Rotate { pivot, axis, degrees } => {
+        DirectCommand::Rotate {
+            pivot,
+            axis,
+            degrees,
+        } => {
             check_point(*pivot)?;
             let axis = checked_axis(*axis)?;
             if !degrees.is_finite() || degrees.abs() > 360. {
                 return Err("回転角は -360〜360 度で指定してください。".into());
             }
             let (s, c) = degrees.to_radians().sin_cos();
-            let a = Affine::about(*pivot, |p| add(add(scale(p, c), scale(cross(axis, p), s)), scale(axis, dot(axis, p) * (1. - c))), false);
+            let a = Affine::about(
+                *pivot,
+                |p| {
+                    add(
+                        add(scale(p, c), scale(cross(axis, p), s)),
+                        scale(axis, dot(axis, p) * (1. - c)),
+                    )
+                },
+                false,
+            );
             affine(first, &a, stop).map(|v| vec![v])
         }
         DirectCommand::Scale { pivot, factors } => {
             check_point(*pivot)?;
-            if factors.iter().any(|f| !f.is_finite() || !(1e-6..=1e6).contains(f)) {
+            if factors
+                .iter()
+                .any(|f| !f.is_finite() || !(1e-6..=1e6).contains(f))
+            {
                 return Err("倍率は 0 より大きい有限の範囲にしてください。反転は Mirror を使用してください。".into());
             }
-            let a = Affine::about(*pivot, |p| std::array::from_fn(|i| p[i] * factors[i]), false);
+            let a = Affine::about(
+                *pivot,
+                |p| std::array::from_fn(|i| p[i] * factors[i]),
+                false,
+            );
             affine(first, &a, stop).map(|v| vec![v])
         }
         DirectCommand::Mirror { origin, normal } => {
@@ -272,17 +411,33 @@ fn execute(selection: &[Value], command: &DirectCommand, stop: Stop) -> R<Vec<Va
             let a = Affine::about(*origin, |p| sub(p, scale(n, 2. * dot(n, p))), true);
             affine(first, &a, stop).map(|v| vec![v])
         }
-        DirectCommand::MoveCageControls { indices, delta } =>
-            move_controls(first, indices, *delta, stop).map(|v| vec![v]),
-        DirectCommand::TrimPlane { origin, normal, keep_normal } => {
+        DirectCommand::MoveCageControls { indices, delta } => {
+            move_controls(first, indices, *delta, stop).map(|v| vec![v])
+        }
+        DirectCommand::TrimPlane {
+            origin,
+            normal,
+            keep_normal,
+        } => {
             check_point(*origin)?;
-            Ok(vec![as_brep(ko::trim_by_any_plane(native(first)?, *origin, checked_axis(*normal)?, *keep_normal, stop)?)])
+            Ok(vec![as_brep(ko::trim_by_any_plane(
+                native(first)?,
+                *origin,
+                checked_axis(*normal)?,
+                *keep_normal,
+                stop,
+            )?)])
         }
         DirectCommand::SplitPlane { origin, normal } => {
             let b = native(first)?;
-            let plane = Plane::from_normal(kb::v3(check_point(*origin)?), kb::v3(checked_axis(*normal)?))
-                .ok_or("切断平面を作れません。")?;
-            let pieces = kb::kernel("分割", stop, || sk::split_body(b.body(), &sk::SplitTool::Plane(plane)))?;
+            let plane = Plane::from_normal(
+                kb::v3(check_point(*origin)?),
+                kb::v3(checked_axis(*normal)?),
+            )
+            .ok_or("切断平面を作れません。")?;
+            let pieces = kb::kernel("分割", stop, || {
+                sk::split_body(b.body(), &sk::SplitTool::Plane(plane))
+            })?;
             if !(2..=64).contains(&pieces.len()) {
                 return Err("分割結果は 2〜64 個である必要があります。".into());
             }
@@ -297,12 +452,16 @@ fn execute(selection: &[Value], command: &DirectCommand, stop: Stop) -> R<Vec<Va
             }
             Ok(out)
         }
-        DirectCommand::TrimCurve { start, end } =>
-            curve_part(curve_geometry(first)?, *start, *end, stop).map(|v| vec![v]),
+        DirectCommand::TrimCurve { start, end } => {
+            curve_part(curve_geometry(first)?, *start, *end, stop).map(|v| vec![v])
+        }
         DirectCommand::SplitCurve { parameter } => {
             let g = curve_geometry(first)?;
             let [start, end] = g.domain();
-            Ok(vec![curve_part(g, start, *parameter, stop)?, curve_part(g, *parameter, end, stop)?])
+            Ok(vec![
+                curve_part(g, start, *parameter, stop)?,
+                curve_part(g, *parameter, end, stop)?,
+            ])
         }
         DirectCommand::Join => {
             let mut bodies = Vec::with_capacity(selection.len());
@@ -322,8 +481,12 @@ fn execute(selection: &[Value], command: &DirectCommand, stop: Stop) -> R<Vec<Va
             }
             Ok(vec![as_brep(joined)])
         }
-        DirectCommand::Boolean(op) =>
-            Ok(vec![as_brep(kb::boolean(native(first)?, native(&selection[1])?, *op, stop)?)]),
+        DirectCommand::Boolean(op) => Ok(vec![as_brep(kb::boolean(
+            native(first)?,
+            native(&selection[1])?,
+            *op,
+            stop,
+        )?)]),
         DirectCommand::Fillet { radius, edges } => {
             let b = native(first)?;
             check_indices(edges, b.edge_count())?;
@@ -334,7 +497,10 @@ fn execute(selection: &[Value], command: &DirectCommand, stop: Stop) -> R<Vec<Va
             check_indices(edges, b.edge_count())?;
             Ok(vec![as_brep(kb::chamfer(b, *distance, edges, stop)?)])
         }
-        DirectCommand::Shell { thickness, openings } => {
+        DirectCommand::Shell {
+            thickness,
+            openings,
+        } => {
             let b = native(first)?;
             let result = if openings.is_empty() {
                 kb::shell(b, *thickness, None, stop)?
@@ -349,18 +515,30 @@ fn execute(selection: &[Value], command: &DirectCommand, stop: Stop) -> R<Vec<Va
             if face.is_some_and(|i| i >= b.face_count()) {
                 return Err("面番号が範囲外です。".into());
             }
-            Ok(vec![as_brep(ko::offset_solid_edit(b, face.map(|i| i as f64), *distance, stop)?)])
+            Ok(vec![as_brep(ko::offset_solid_edit(
+                b,
+                face.map(|i| i as f64),
+                *distance,
+                stop,
+            )?)])
         }
     }
 }
 
 fn weight(values: &[Value]) -> usize {
-    values.iter().fold(0usize, |sum, v| sum.saturating_add(v.weight()))
+    values
+        .iter()
+        .fold(0usize, |sum, v| sum.saturating_add(v.weight()))
 }
 
 /// Independent object editing. Does not modify selection, linked geometry,
 /// source nodes, or their wires. Pass only resolved independent objects.
-pub fn prepare_direct(stamp: Stamp, selection: &[Value], command: &DirectCommand, stop: Stop) -> R<DirectPreview> {
+pub fn prepare_direct(
+    stamp: Stamp,
+    selection: &[Value],
+    command: &DirectCommand,
+    stop: Stop,
+) -> R<DirectPreview> {
     kb::stopped(stop)?;
     if selection.len() > 64 || weight(selection) > MAX_TOTAL_WEIGHT {
         return Err("選択形状が編集作業の上限を超えています。".into());
@@ -373,8 +551,18 @@ pub fn prepare_direct(stamp: Stamp, selection: &[Value], command: &DirectCommand
         checked_tree(Tree::single(value.clone()), stop)?;
     }
     kb::stopped(stop)?;
-    let replaced = if matches!(command, DirectCommand::Join) { selection.len() } else { 1 };
-    Ok(DirectPreview { stamp, replacement: Replacement { before: selection[..replaced].to_vec(), after } })
+    let replaced = if matches!(command, DirectCommand::Join) || is_batch_transform(command) {
+        selection.len()
+    } else {
+        1
+    };
+    Ok(DirectPreview {
+        stamp,
+        replacement: Replacement {
+            before: selection[..replaced].to_vec(),
+            after,
+        },
+    })
 }
 
 /// An explicit inverse-update request; the handle supplies a known scalar
@@ -428,9 +616,11 @@ impl ParameterPreview {
             }
         }
         for target in &self.targets {
-            if !evaluation.outputs.get(target).is_some_and(|r| {
-                r.as_ref().is_ok_and(|tree| tree.item_count() > 0)
-            }) {
+            if !evaluation
+                .outputs
+                .get(target)
+                .is_some_and(|r| r.as_ref().is_ok_and(|tree| tree.item_count() > 0))
+            {
                 return Err(format!("逆更新先 {target} の形状が空です。"));
             }
         }
@@ -442,8 +632,10 @@ impl ParameterPreview {
     /// Existing EditTracker/History remains responsible for one Undo checkpoint.
     pub fn accept(self, stamp: Stamp, graph: &mut Graph, stop: Stop) -> R<bool> {
         kb::stopped(stop)?;
-        if stamp != self.stamp || *graph != self.original
-            || !crate::persistence::same_parameter_bits(graph, &self.original) {
+        if stamp != self.stamp
+            || *graph != self.original
+            || !crate::persistence::same_parameter_bits(graph, &self.original)
+        {
             return Err("グラフが変更されました。逆更新をやり直してください。".into());
         }
         if !self.verified {
@@ -459,15 +651,30 @@ impl ParameterPreview {
 }
 
 fn handle_kind(kind: NodeKind) -> bool {
-    matches!(kind, NodeKind::Point | NodeKind::Circle | NodeKind::ExactBox
-        | NodeKind::ExactCylinder | NodeKind::ExactSphere | NodeKind::Move
-        | NodeKind::Rotate | NodeKind::Scale | NodeKind::ScaleXyz | NodeKind::ExactMove)
+    matches!(
+        kind,
+        NodeKind::Point
+            | NodeKind::Circle
+            | NodeKind::ExactBox
+            | NodeKind::ExactCylinder
+            | NodeKind::ExactSphere
+            | NodeKind::Move
+            | NodeKind::Rotate
+            | NodeKind::Scale
+            | NodeKind::ScaleXyz
+            | NodeKind::ExactMove
+    )
 }
 
 /// Only explicit scalar handle bindings are supported. Never disconnect a
 /// wire, rewrite a computed source, edit a baked/disabled node, or silently
 /// modify a Number that is shared by other consumers (including dormant wires).
-pub fn prepare_parameters(stamp: Stamp, graph: &Graph, changes: &[ParameterChange<'_>], stop: Stop) -> R<ParameterPreview> {
+pub fn prepare_parameters(
+    stamp: Stamp,
+    graph: &Graph,
+    changes: &[ParameterChange<'_>],
+    stop: Stop,
+) -> R<ParameterPreview> {
     kb::stopped(stop)?;
     if changes.is_empty() || changes.len() > 64 {
         return Err("逆更新の対象数が無効です。".into());
@@ -479,32 +686,58 @@ pub fn prepare_parameters(stamp: Stamp, graph: &Graph, changes: &[ParameterChang
     for change in changes {
         targets.insert(change.target);
         kb::stopped(stop)?;
-        let node = graph.node(change.target).ok_or("逆更新先が存在しません。")?;
+        let node = graph
+            .node(change.target)
+            .ok_or("逆更新先が存在しません。")?;
         if !handle_kind(node.kind) || node.off || node.baked.is_some() {
             return Err("無効、固定済み、または未対応の操作ハンドルです。".into());
         }
         let key = node.kind.canonical_input_key(change.input);
-        let spec = node.kind.spec().inputs.iter().find(|s| s.key == key
-            && s.kind == DataType::Number && s.default.is_some()).ok_or("数値パラメータを選択してください。")?;
-        if !change.value.is_finite() || change.value < spec.min || change.value > spec.max
-            || (spec.integer && change.value.fract() != 0.) {
+        let spec = node
+            .kind
+            .spec()
+            .inputs
+            .iter()
+            .find(|s| s.key == key && s.kind == DataType::Number && s.default.is_some())
+            .ok_or("数値パラメータを選択してください。")?;
+        if !change.value.is_finite()
+            || change.value < spec.min
+            || change.value > spec.max
+            || (spec.integer && change.value.fract() != 0.)
+        {
             return Err("逆更新値がパラメータの範囲外です。".into());
         }
         let (id, parameter) = if let Some(source) = node.inputs.get(key).copied() {
             let number = graph.node(source).ok_or("上流ノードがありません。")?;
-            if number.kind != NodeKind::Number || number.off || number.baked.is_some()
-                || !number.inputs.is_empty() {
+            if number.kind != NodeKind::Number
+                || number.off
+                || number.baked.is_some()
+                || !number.inputs.is_empty()
+            {
                 return Err("逆解が不明です。上流の数値を直接指定してください。".into());
             }
-            let consumers = graph.nodes.iter().flat_map(|n| {
-                n.inputs.values().chain(n.baked.iter().flat_map(|b| b.inputs.values()))
-            }).filter(|&&id| id == source).count();
+            let consumers = graph
+                .nodes
+                .iter()
+                .flat_map(|n| {
+                    n.inputs
+                        .values()
+                        .chain(n.baked.iter().flat_map(|b| b.inputs.values()))
+                })
+                .filter(|&&id| id == source)
+                .count();
             if consumers != 1 {
-                return Err("上流数値は複数の入力で共有されています。個別に編集してください。".into());
+                return Err(
+                    "上流数値は複数の入力で共有されています。個別に編集してください。".into(),
+                );
             }
-            let contract = graph.number_control_spec(source).ok_or("上流数値の入力契約が不明です。")?;
-            if change.value < contract.min || change.value > contract.max
-                || (contract.integer && change.value.fract() != 0.) {
+            let contract = graph
+                .number_control_spec(source)
+                .ok_or("上流数値の入力契約が不明です。")?;
+            if change.value < contract.min
+                || change.value > contract.max
+                || (contract.integer && change.value.fract() != 0.)
+            {
                 return Err("上流数値の入力契約に反しています。".into());
             }
             (source, "value")
@@ -514,9 +747,20 @@ pub fn prepare_parameters(stamp: Stamp, graph: &Graph, changes: &[ParameterChang
         if !destinations.insert((id, parameter.to_owned())) {
             return Err("同じ数値への複数の逆更新は曖昧です。".into());
         }
-        candidate.node_mut(id).ok_or("逆更新先が存在しません。")?.params.insert(parameter.to_owned(), change.value);
+        candidate
+            .node_mut(id)
+            .ok_or("逆更新先が存在しません。")?
+            .params
+            .insert(parameter.to_owned(), change.value);
     }
     candidate.validate_with_cancel(stop)?;
     kb::stopped(stop)?;
-    Ok(ParameterPreview { stamp, original: graph.clone(), candidate, destinations: destinations.into_iter().collect(), targets, verified: false })
+    Ok(ParameterPreview {
+        stamp,
+        original: graph.clone(),
+        candidate,
+        destinations: destinations.into_iter().collect(),
+        targets,
+        verified: false,
+    })
 }

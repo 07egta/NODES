@@ -1,6 +1,7 @@
 # Direct CAD edit adapters (#1065 / #263)
 
-Base: `b6adb9e7688104acc1971ac87c617ca8b9fc0699`.
+Original base: `b6adb9e7688104acc1971ac87c617ca8b9fc0699`.
+Follow-up main audit: `db4e2d07ffa13e790e50d19e52a29ba082d2fdcd`.
 
 This is a partial independent increment. The new `nodes::direct_edit` module is
 a value-level command adapter, not a second scene, node evaluator, command
@@ -24,8 +25,11 @@ document checkpoint. Never pass a tessellated display edge index as a native
 edge index. Never silently treat a generated preview as an independent scene
 object. No operation here performs automatic Bake, relinking or parameter
 inference. Boolean tool stays unchanged; Join explicitly replaces all input
-sheets, other operations replace one object; Split returns every piece or an
-error. The scene owner maps new pieces/metadata to object IDs; do not invent
+sheets, other operations replace one object except explicit batch affine transforms;
+Split returns every piece or an error. Move/Rotate/Scale/Mirror accept an
+ordered selection of at most 64 independent values. A single error or
+cancellation discards the entire prepared result; aggregate output weight
+is checked while accumulating the batch. The scene owner maps new pieces/metadata to object IDs; do not invent
 persistent topology identities in this adapter.
 
 ### Native coverage
@@ -96,18 +100,23 @@ handling. No duplicate kernel algorithms.
 
 ## Verification
 
-`cargo test --locked --test direct_edit` (10 integration test functions)
-covers affine coordinates and reversibility payload, exact curve and rational
-surface preservation, cage edit, native box affine transforms/split/trim,
-joining box sheets, native Boolean hole/fillet/chamfer/shell, invalid input/
-cancel/stale stamp, explicit parameter evaluation and existing History undo/
-redo, and shared/computed/unverified/stale parameter rejection.
+Separate test suites:
+- `cargo test --locked --test direct_edit` (10 functions): affine coordinates,
+  ordered batch transforms and atomic rejection, exact curve/surface,
+  cage edit, native transforms/split/trim/join/Boolean/fillet/chamfer/shell,
+  zero offset and invalid face, cancellation and stale preview.
+- `cargo test --locked --test inverse_parameter_edit` (2 functions):
+  explicit local and upstream parameter evaluation, real graph History,
+  ambiguous/shared/computed/unverified/stale/cancelled bindings.
 
-The expected dimensions and volumes are analytic test oracles, not measured
-results. The direct scene Undo test only checks the replacement payload:
-native scene integration does not exist on the audited main. The inverse
-update test uses the actual Project/History. No GUI or Windows verification.
-Local Rust tooling and direct clone are unavailable (DNS failure);
-rustfmt, cargo check, strict Clippy, and tests have not run. Run exact-head
-CI before merging and add document/viewport end-to-end tests once the
-scene/command PRs land. Do not close #1065 or #263 on this increment alone.
+The previous head `93a5d6eb44755a3154891933dfafb0a19c43d642` failed the formatting step in
+[Check 47824741119](https://github.com/07egta/NODES/actions/runs/47824741119);
+all 53 reported rustfmt hunks were applied against matching source context.
+The updated head includes a batch transform change and separate test suites;
+its formatting, compilation, strict Clippy and tests must be rechecked.
+Expected dimensions and volumes are independent analytic test oracles, not
+measurements. Direct scene Undo remains a replacement contract, not an
+integrated scene history. Windows desktop操作 is not verified; there is no
+Windows GUI runtime or local Rust toolchain in this session. Do not close
+#1065 or #263 until scene/command/viewport integration and actual operation
+tests pass.
