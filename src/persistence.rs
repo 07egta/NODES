@@ -369,7 +369,8 @@ fn publish_after_staging(
     let check_target = || -> Result<(), String> {
         if writable_target(path)? && !replace {
             return Err(
-                "復元した作品は既存ファイルに上書きできません。新しい名前を指定してください。".into(),
+                "復元した作品は既存ファイルに上書きできません。新しい名前を指定してください。"
+                    .into(),
             );
         }
         Ok(())
@@ -480,7 +481,7 @@ impl RecoverySlot {
         for _ in 0..32 {
             let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
             let directory = root.join(format!(
-                "recovery-{timestamp}-{}-{sequence}",
+                "recovery-checksum-v1-{timestamp}-{}-{sequence}",
                 std::process::id()
             ));
             // Reserve a unique directory atomically; never claim another slot.
@@ -506,8 +507,8 @@ impl RecoverySlot {
     /// snapshots need no rewrite, which also avoids rotating the fallback.
     pub fn save(&self, project: &Project) -> Result<(), String> {
         project.validate()?;
-        if writable_target(&self.path)? {
-            let bytes = read_project_bytes(&self.path)?;
+        let previous = if writable_target(&self.path)? {
+            let bytes = read_verified_recovery_bytes(&self.path)?;
             let previous = decode_project(&bytes)
                 .map_err(|e| format!("既存の復旧ファイルを保持しました: {e}"))?;
             if previous == *project
@@ -517,29 +518,53 @@ impl RecoverySlot {
             {
                 return Ok(());
             }
-            return save_after_staging(&self.path, project, || {
-                atomic_write(&self.path.with_file_name("previous.morph"), |file| {
-                    file.write_all(&bytes)
-                })
-            });
-        }
-        save(&self.path, project)
+            Some(bytes)
+        } else {
+            None
+        };
+        let next = encode_normal_copy(project)?;
+        // Stage and sync the new payload before changing either generation.
+        // The sidecar accepts the old and pending digests so an interrupted
+        // metadata/payload publication still recognizes the old checkpoint.
+        atomic_write_after_staging(
+            &self.path,
+            |file| file.write_all(&next),
+            || {
+                let fallback = self.path.with_file_name("previous.morph");
+                let older = if previous.is_some() && writable_target(&fallback)? {
+                    let bytes = read_verified_recovery_bytes(&fallback)?;
+                    decode_project(&bytes)?;
+                    Some(bytes)
+                } else {
+                    None
+                };
+                write_recovery_checksum(&self.path, previous.as_deref(), &next)?;
+                if let Some(bytes) = previous.as_deref() {
+                    atomic_write_after_staging(
+                        &fallback,
+                        |file| file.write_all(bytes),
+                        || write_recovery_checksum(&fallback, older.as_deref(), bytes),
+                    )?;
+                }
+                Ok(())
+            },
+        )
     }
 
     /// Continue autosaving after a damaged checkpoint without modifying it or
     /// its fallback. A replacement slot is adopted only after its first
     /// complete snapshot succeeds. Ordinary storage errors do not rotate slots.
-    pub fn save_or_rotate(&mut self, legacy_path: &Path, project: &Project) -> Result<bool, String> {
+    pub fn save_or_rotate(
+        &mut self,
+        legacy_path: &Path,
+        project: &Project,
+    ) -> Result<bool, String> {
         let error = match self.save(project) {
             Ok(()) => return Ok(false),
             Err(error) => error,
         };
-        let damaged = fs::symlink_metadata(&self.path).is_ok_and(|metadata| {
-            metadata.file_type().is_file()
-                && (metadata.len() > MAX_PROJECT_BYTES as u64
-                    || read_project_bytes(&self.path)
-                        .is_ok_and(|bytes| decode_project(&bytes).is_err()))
-        });
+        let damaged = damaged_recovery_checkpoint(&self.path)
+            || damaged_recovery_checkpoint(&self.path.with_file_name("previous.morph"));
         if !damaged {
             return Err(error);
         }
@@ -553,9 +578,12 @@ impl RecoverySlot {
     /// Called only after the corresponding manual save succeeded.
     /// Never remove another session's or the old v1 recovery file.
     pub fn clear(self) -> Result<(), String> {
+        let fallback = self.path.with_file_name("previous.morph");
         for path in [
             self.path.clone(),
-            self.path.with_file_name("previous.morph"),
+            fallback.clone(),
+            recovery_checksum_path(&self.path),
+            recovery_checksum_path(&fallback),
         ] {
             match fs::remove_file(path) {
                 Ok(()) => {}
@@ -618,15 +646,177 @@ pub fn list_recovery_paths(legacy_path: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(candidates.into_iter().map(|(_, path)| path).collect())
 }
 
-/// Open only a published regular recovery file. Unlike ordinary project
-/// opening, refuse a symlink substituted for a candidate after discovery.
-pub fn load_recovery(path: &Path) -> Result<Project, String> {
-    let metadata =
-        fs::symlink_metadata(path).map_err(|e| format!("復旧ファイルを確認できませんでした: {e}"))?;
+// Only recovery checkpoints use these sidecars; the ordinary .morph bytes and
+// decoder are unchanged. FNV-1a is a stable accidental-corruption checksum,
+// not a cryptographic authentication mechanism.
+const RECOVERY_CHECKSUM_HEADER: &str = "NODES-recovery-fnv1a64-v1";
+const MAX_RECOVERY_CHECKSUM_BYTES: u64 = 128;
+
+fn recovery_checksum_path(path: &Path) -> PathBuf {
+    path.with_extension("morph.checksum")
+}
+
+fn requires_recovery_checksum(path: &Path) -> bool {
+    path.parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name.to_string_lossy().starts_with("recovery-checksum-v1-"))
+}
+
+fn recovery_checksum(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+fn recovery_checksum_matches(path: &Path, bytes: &[u8]) -> Result<bool, String> {
+    let checksum_path = recovery_checksum_path(path);
+    match fs::symlink_metadata(&checksum_path) {
+        Ok(metadata) if metadata.file_type().is_file() => {}
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(!requires_recovery_checksum(path));
+        }
+        Err(error) => return Err(format!("復旧チェックサムを確認できませんでした: {error}")),
+    }
+    let mut record = Vec::new();
+    File::open(&checksum_path)
+        .and_then(|file| {
+            file.take(MAX_RECOVERY_CHECKSUM_BYTES + 1)
+                .read_to_end(&mut record)
+        })
+        .map_err(|error| format!("復旧チェックサムを読み込めませんでした: {error}"))?;
+    if record.len() as u64 > MAX_RECOVERY_CHECKSUM_BYTES {
+        return Ok(false);
+    }
+    let Ok(record) = std::str::from_utf8(&record) else {
+        return Ok(false);
+    };
+    let mut lines = record.lines();
+    if lines.next() != Some(RECOVERY_CHECKSUM_HEADER) {
+        return Ok(false);
+    }
+    let mut count = 0;
+    let mut matched = false;
+    let expected = recovery_checksum(bytes);
+    for line in lines {
+        count += 1;
+        if count > 2 || line.len() != 16 {
+            return Ok(false);
+        }
+        let Ok(value) = u64::from_str_radix(line, 16) else {
+            return Ok(false);
+        };
+        matched |= value == expected;
+    }
+    Ok(count > 0 && matched)
+}
+
+fn write_recovery_checksum(
+    path: &Path,
+    previous: Option<&[u8]>,
+    pending: &[u8],
+) -> Result<(), String> {
+    let next = recovery_checksum(pending);
+    let record = match previous {
+        Some(bytes) => {
+            let old = recovery_checksum(bytes);
+            format!("{RECOVERY_CHECKSUM_HEADER}\n{old:016x}\n{next:016x}\n")
+        }
+        None => format!("{RECOVERY_CHECKSUM_HEADER}\n{next:016x}\n"),
+    };
+    save_bytes_atomic(&recovery_checksum_path(path), record.as_bytes())
+}
+
+fn damaged_recovery_checkpoint(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| {
+        metadata.file_type().is_file()
+            && (metadata.len() > MAX_PROJECT_BYTES as u64
+                || read_project_bytes(path).is_ok_and(|bytes| {
+                    recovery_checksum_matches(path, &bytes).is_ok_and(|matches| !matches)
+                        || decode_project(&bytes).is_err()
+                }))
+    })
+}
+
+fn read_verified_recovery_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|e| format!("復旧ファイルを確認できませんでした: {e}"))?;
     if !metadata.file_type().is_file() {
         return Err("復旧ファイルが通常のファイルではありません。".into());
     }
-    load(path)
+    let bytes = read_project_bytes(path)?;
+    if !recovery_checksum_matches(path, &bytes)? {
+        return Err("復旧チェックサムが一致しません。候補を保持しました。".into());
+    }
+    Ok(bytes)
+}
+
+/// Open only a published regular recovery file. Verify new checkpoint bytes
+/// before decoding; old unchecksummed recovery files remain readable.
+pub fn load_recovery(path: &Path) -> Result<Project, String> {
+    decode_project(&read_verified_recovery_bytes(path)?)
+}
+
+/// Inspect a candidate only on request. Comparison is with another checkpoint
+/// of the same session, never a guessed original document.
+pub fn recovery_comparison_label(path: &Path) -> Result<String, String> {
+    let project = load_recovery(path)?;
+    let integrity = if requires_recovery_checksum(path) {
+        "チェックサム確認済み"
+    } else {
+        "旧形式（チェックサム保証なし）"
+    };
+    let summary = format!(
+        "{} · {} · ノード {} 件",
+        project.name,
+        integrity,
+        project.graph.nodes.len()
+    );
+    let Some(parent) = path.parent() else {
+        return Ok(format!("{summary} · 比較対象なし"));
+    };
+    if !parent
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with("recovery-"))
+    {
+        return Ok(format!("{summary} · 比較対象なし"));
+    }
+    let sibling = if path.file_name().is_some_and(|name| name == "previous.morph") {
+        parent.join("recovery.morph")
+    } else {
+        parent.join("previous.morph")
+    };
+    let baseline = match load_recovery(&sibling) {
+        Ok(baseline) => baseline,
+        Err(error) => return Ok(format!("{summary} · 別世代との比較不可: {error}")),
+    };
+    let old: HashMap<_, _> = baseline.graph.nodes.iter().map(|node| (node.id, node)).collect();
+    let mut added = 0;
+    let mut changed = 0;
+    for node in &project.graph.nodes {
+        match old.get(&node.id) {
+            None => added += 1,
+            Some(previous)
+                if *previous != node
+                    || previous.position.map(f32::to_bits) != node.position.map(f32::to_bits)
+                    || previous.params.iter().zip(&node.params).any(|((ak, av), (bk, bv))| {
+                        ak != bk || av.to_bits() != bv.to_bits()
+                    }) =>
+            {
+                changed += 1;
+            }
+            _ => {}
+        }
+    }
+    let removed = baseline.graph.nodes.len() - (project.graph.nodes.len() - added);
+    let identical = baseline == project
+        && same_parameter_bits(&baseline.graph, &project.graph)
+        && baseline.pan.map(f32::to_bits) == project.pan.map(f32::to_bits)
+        && baseline.zoom.to_bits() == project.zoom.to_bits();
+    let status = if identical { "一致" } else { "差あり" };
+    Ok(format!(
+        "{summary}\n同一セッションの別世代比: 追加 {added} / 削除 {removed} / 変更 {changed}（トップレベルノード） · 全体 {status}。元作品との比較ではありません。"
+    ))
 }
 
 /// Modification time in UTC, with an explicit stale marker. Never delete an

@@ -88,7 +88,10 @@ fn storage_error_does_not_abandon_a_valid_slot() {
     assert!(slot.save_or_rotate(&legacy, &project("Next", 4.)).is_err());
     assert_eq!(slot.path(), path.as_path());
     assert_eq!(fs::read(&path).unwrap(), bytes);
-    assert_eq!(persistence::list_recovery_paths(&legacy).unwrap(), vec![path]);
+    assert_eq!(
+        persistence::list_recovery_paths(&legacy).unwrap(),
+        vec![path]
+    );
 }
 
 #[test]
@@ -153,7 +156,10 @@ fn two_processes_cannot_overwrite_a_recovery_destination() {
         [Some(74), Some(73)] => "Second",
         _ => panic!("expected exactly one winner, got {codes:?}"),
     };
-    assert_eq!(persistence::load(&destination).unwrap(), project(winner, 3.));
+    assert_eq!(
+        persistence::load(&destination).unwrap(),
+        project(winner, 3.)
+    );
     assert_eq!(fs::read(&original).unwrap(), original_bytes);
     assert_eq!(fs::read(&snapshot).unwrap(), recovery_bytes);
     assert!(persistence::save_recovered_copy(&original, &project("Third", 4.)).is_err());
@@ -173,4 +179,82 @@ fn substituted_symlink_is_not_a_recovery_candidate_or_restore_destination() {
     assert!(persistence::load_recovery(&link).is_err());
     assert!(persistence::save_recovered_copy(&link, &project("Other", 2.)).is_err());
     assert_eq!(fs::read(&original).unwrap(), bytes);
+}
+
+#[test]
+fn checksum_rejects_valid_json_corruption_and_keeps_fallback() {
+    let root = Scratch::new();
+    let legacy = root.0.join("recovery.morph");
+    let mut slot = RecoverySlot::new(&legacy).unwrap();
+    let first = project("First", 3.);
+    let second = project("Second", 5.);
+    slot.save(&first).unwrap();
+    slot.save(&second).unwrap();
+    let path = slot.path().to_path_buf();
+    let fallback = path.with_file_name("previous.morph");
+    let checksum = path.with_extension("morph.checksum");
+    let metadata = fs::read(&checksum).unwrap();
+    let text = fs::read_to_string(&path).unwrap().replace("Second", "Seccnd");
+    fs::write(&path, &text).unwrap();
+    assert_eq!(persistence::load(&path).unwrap().name, "Seccnd");
+    assert!(persistence::load_recovery(&path).is_err());
+    assert_eq!(persistence::load_recovery(&fallback).unwrap(), first);
+    assert!(slot.save_or_rotate(&legacy, &project("Third", 9.)).unwrap());
+    assert_ne!(slot.path(), path.as_path());
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    assert_eq!(fs::read(&checksum).unwrap(), metadata);
+}
+
+#[test]
+fn interrupted_checksum_publication_keeps_old_payload_readable() {
+    let root = Scratch::new();
+    let legacy = root.0.join("recovery.morph");
+    let slot = RecoverySlot::new(&legacy).unwrap();
+    let first = project("First", 3.);
+    slot.save(&first).unwrap();
+    let path = slot.path();
+    let bytes = fs::read(path).unwrap();
+    // Independent FNV-1a reference with an intentionally different pending digest.
+    let mut hash = 0xcbf29ce484222325_u64;
+    for byte in &bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(1099511628211);
+    }
+    let checksum = path.with_extension("morph.checksum");
+    let record = format!("NODES-recovery-fnv1a64-v1\n{hash:016x}\n0000000000000000\n");
+    fs::write(&checksum, record).unwrap();
+    assert_eq!(persistence::load_recovery(path).unwrap(), first);
+    fs::remove_file(checksum).unwrap();
+    assert!(persistence::load_recovery(path).is_err());
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn repeated_checkpoints_keep_two_generations_and_show_diff() {
+    let root = Scratch::new();
+    let legacy = root.0.join("recovery.morph");
+    let slot = RecoverySlot::new(&legacy).unwrap();
+    let mut previous = project("Revision 0", 0.);
+    slot.save(&previous).unwrap();
+    let fallback = slot.path().with_file_name("previous.morph");
+    for index in 1..=128 {
+        let next = project(&format!("Revision {index}"), f64::from(index));
+        slot.save(&next).unwrap();
+        assert_eq!(persistence::load_recovery(slot.path()).unwrap(), next);
+        assert_eq!(persistence::load_recovery(&fallback).unwrap(), previous);
+        let before = fs::read(&fallback).unwrap();
+        slot.save(&next).unwrap();
+        assert_eq!(fs::read(&fallback).unwrap(), before);
+        previous = next;
+    }
+    assert_eq!(
+        fs::read_dir(slot.path().parent().unwrap()).unwrap().count(),
+        4
+    );
+    let summary = persistence::recovery_comparison_label(slot.path()).unwrap();
+    assert!(summary.contains("チェックサム確認済み"));
+    assert!(summary.contains("変更 1"));
+    assert!(summary.contains("元作品との比較ではありません"));
+    slot.clear().unwrap();
+    assert!(persistence::list_recovery_paths(&legacy).unwrap().is_empty());
 }

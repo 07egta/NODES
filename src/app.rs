@@ -361,6 +361,7 @@ pub struct NodesApp {
     edits: EditTracker,
     last_autosave: Instant,
     recovery: Vec<PathBuf>,
+    recovery_inspection: Option<(PathBuf, String)>,
     recovery_slot: Option<persistence::RecoverySlot>,
     /// A recovered document must first be published at a new, unused path.
     recovered_copy: bool,
@@ -539,6 +540,7 @@ impl NodesApp {
             preview_revision: None,
             last_autosave: Instant::now() - Duration::from_secs(20),
             recovery,
+            recovery_inspection: None,
             recovery_slot: None,
             recovered_copy: false,
             ui_scale,
@@ -4269,6 +4271,7 @@ impl NodesApp {
             return;
         }
         let mut selected = None;
+        let mut inspect = None;
         let mut skip = false;
         egui::Modal::new(egui::Id::new("recovery")).show(ctx, |ui| {
             ui.set_width(480.);
@@ -4293,8 +4296,19 @@ impl NodesApp {
                             path,
                             std::time::SystemTime::now(),
                         )));
-                        if path.file_name().is_some_and(|name| name == "previous.morph") {
+                        if path
+                            .file_name()
+                            .is_some_and(|name| name == "previous.morph")
+                        {
                             ui.label(theme::small("前のチェックポイント"));
+                        }
+                        if ui.button("内容と世代差分を確認").clicked() {
+                            inspect = Some(path.clone());
+                        }
+                        if let Some((inspected, summary)) = &self.recovery_inspection
+                            && inspected == path
+                        {
+                            ui.label(theme::small(summary.clone()));
                         }
                     }
                 });
@@ -4304,10 +4318,16 @@ impl NodesApp {
         });
         if skip {
             self.recovery.clear();
-        } else if let Some(path) = selected
-            && let Err(error) = self.restore_recovery(&path, ctx)
-        {
-            self.notify(format!("復旧できませんでした: {error}"), true);
+            self.recovery_inspection = None;
+        } else if let Some(path) = selected {
+            if let Err(error) = self.restore_recovery(&path, ctx) {
+                self.notify(format!("復旧できませんでした: {error}"), true);
+            }
+        } else if let Some(path) = inspect {
+            let summary = persistence::recovery_comparison_label(&path)
+                .unwrap_or_else(|error| format!("復旧できません: {error}"));
+            self.recovery_inspection = Some((path, summary));
+            ctx.request_repaint();
         }
     }
 
@@ -4339,6 +4359,7 @@ impl NodesApp {
         self.preview_cache = None;
         self.diagnostics = None;
         self.recovery.clear();
+        self.recovery_inspection = None;
         self.recovery_slot = None;
         self.last_autosave = Instant::now() - Duration::from_secs(20);
         self.dirty = true;
@@ -5367,10 +5388,9 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = Scratch(std::env::temp_dir().join(format!(
-            "nodes-recovery-ui-{}-{nonce}",
-            std::process::id()
-        )));
+        let root = Scratch(
+            std::env::temp_dir().join(format!("nodes-recovery-ui-{}-{nonce}", std::process::id())),
+        );
         std::fs::create_dir(&root.0).unwrap();
         let original = root.0.join("original.morph");
         let snapshot = root.0.join("recovery.morph");
