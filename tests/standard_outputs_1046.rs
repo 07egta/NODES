@@ -787,7 +787,14 @@ fn mesh_split_plane_retains_above_and_below_when_a_lane_is_empty() {
         Tree::single(normal.clone()),
         Tree::single(cap.clone()),
     ];
-    let out = solve(K::MeshSplitPlane, &inputs, MatchMode::Longest, None, &|| false).unwrap();
+    let out = solve(
+        K::MeshSplitPlane,
+        &inputs,
+        MatchMode::Longest,
+        None,
+        &|| false,
+    )
+    .unwrap();
     assert_eq!(
         (out[0].0.id, out[0].0.label, out[0].0.kind),
         (1, "Above", DataType::Mesh)
@@ -821,5 +828,14 @@ fn mesh_split_plane_retains_above_and_below_when_a_lane_is_empty() {
     assert_eq!(out[1].1.branches[&vec![5]].len(), 1);
     let mut invalid = inputs;
     invalid[2] = point([0., 0., 0.]);
-    assert!(solve(K::MeshSplitPlane, &invalid, MatchMode::Longest, None, &|| false).is_err());
+    assert!(
+        solve(
+            K::MeshSplitPlane,
+            &invalid,
+            MatchMode::Longest,
+            None,
+            &|| false
+        )
+        .is_err()
+    );
 }
