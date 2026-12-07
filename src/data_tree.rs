@@ -2,6 +2,7 @@
 //! GH1-inspired matching; see docs/DATA_TREE_ENGINE.md for deliberate differences.
 use crate::model::{MAX_ITEMS, MAX_TOTAL_WEIGHT, Tree, Value};
 use std::collections::{BTreeMap, btree_map};
+use std::fmt::Write as _;
 
 pub type Path = Vec<u32>;
 pub const MAX_DEPTH: usize = 32;
@@ -64,13 +65,19 @@ pub enum Slot<T> {
 }
 
 pub fn path_text(path: &[u32]) -> String {
-    format!(
-        "{{{}}}",
-        path.iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(";")
-    )
+    // Write directly into one string rather than allocating one string per
+    // index and a temporary vector. Reserve the minimum common-case length.
+    let mut text = String::with_capacity(path.len().saturating_mul(2).saturating_add(2));
+    text.push('{');
+    for (i, index) in path.iter().enumerate() {
+        if i != 0 {
+            text.push(';');
+        }
+        // Formatting into a String cannot return a formatting error.
+        let _ = write!(&mut text, "{index}");
+    }
+    text.push('}');
+    text
 }
 
 pub fn validate_path(path: &[u32]) -> Result<(), String> {
@@ -86,15 +93,35 @@ pub fn validate_topology(tree: &Tree) -> Result<(), String> {
 
 /// Return the already checked logical weight so repacking can reuse it.
 fn validated_weight(tree: &Tree) -> Result<usize, String> {
-    if tree.branches.len() > MAX_ITEMS || tree.item_count() > MAX_ITEMS {
+    if tree.branches.len() > MAX_ITEMS {
         return Err("データツリーが容量の上限を超えました。".into());
     }
-    let weight = tree.weight();
-    if weight > MAX_TOTAL_WEIGHT / 2 {
-        return Err("データツリーが容量の上限を超えました。".into());
+    // Count, weigh and inspect paths in a single ordered traversal. Keep the
+    // old capacity-error precedence even when an earlier path is invalid.
+    let mut count = 0usize;
+    let mut weight = 0usize;
+    let mut path_error = None;
+    for (path, items) in &tree.branches {
+        count = count.saturating_add(items.len());
+        if count > MAX_ITEMS {
+            return Err("データツリーが容量の上限を超えました。".into());
+        }
+        weight = weight.saturating_add(path.len()).saturating_add(1);
+        if weight > MAX_TOTAL_WEIGHT / 2 {
+            return Err("データツリーが容量の上限を超えました。".into());
+        }
+        for item in items {
+            weight = weight.saturating_add(item.weight());
+            if weight > MAX_TOTAL_WEIGHT / 2 {
+                return Err("データツリーが容量の上限を超えました。".into());
+            }
+        }
+        if path_error.is_none() {
+            path_error = validate_path(path).err();
+        }
     }
-    for path in tree.branches.keys() {
-        validate_path(path)?;
+    if let Some(error) = path_error {
+        return Err(error);
     }
     Ok(weight)
 }
@@ -124,8 +151,12 @@ struct Builder {
 impl Builder {
     fn append(&mut self, path: &[u32], items: &[Value]) -> Result<(), String> {
         validate_path(path)?;
-        let new = !self.tree.branches.contains_key(path);
-        if new && self.tree.branches.len() >= MAX_ITEMS {
+        // One borrowed lookup for existing branches; on a miss, allocate a
+        // key only after all preflight checks. Do not clone keys on hits.
+        let at_capacity = self.tree.branches.len() >= MAX_ITEMS;
+        let branch = self.tree.branches.get_mut(path);
+        let new = branch.is_none();
+        if new && at_capacity {
             return Err("枝数の上限を超えました。".into());
         }
         let count = self
@@ -143,7 +174,7 @@ impl Builder {
             return Err("データツリーが容量の上限を超えました。".into());
         }
         // Allocate an owned path only when the branch is first inserted.
-        if let Some(branch) = self.tree.branches.get_mut(path) {
+        if let Some(branch) = branch {
             branch.extend_from_slice(items);
         } else {
             self.tree.branches.insert(path.to_vec(), items.to_vec());
