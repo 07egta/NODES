@@ -289,13 +289,7 @@ fn display_size(node: &Node, folded: bool) -> Vec2 {
     }
 }
 
-fn display_output(
-    node: &Node,
-    rect: Rect,
-    pan: [f32; 2],
-    zoom: f32,
-    folded: bool,
-) -> Pos2 {
+fn display_output(node: &Node, rect: Rect, pan: [f32; 2], zoom: f32, folded: bool) -> Pos2 {
     if !folded || node.kind == NodeKind::Reroute {
         return output_pos(node, rect, pan, zoom);
     }
@@ -518,14 +512,8 @@ fn nearest_wire_target(
             continue;
         }
         for (index, spec) in node.kind.spec().inputs.iter().enumerate() {
-            let position = display_input(
-                node,
-                index,
-                rect,
-                p.pan,
-                p.zoom,
-                folded.contains(&node.id),
-            );
+            let position =
+                display_input(node, index, rect, p.pan, p.zoom, folded.contains(&node.id));
             if !rect.contains(position) {
                 continue;
             }
@@ -1370,14 +1358,8 @@ impl GraphCanvas {
                 ) {
                     let src = &p.graph.nodes[source_index];
                     let a = display_output(src, rect, p.pan, p.zoom, self.folded.contains(from));
-                    let b = display_input(
-                        n,
-                        index,
-                        rect,
-                        p.pan,
-                        p.zoom,
-                        self.folded.contains(&n.id),
-                    );
+                    let b =
+                        display_input(n, index, rect, p.pan, p.zoom, self.folded.contains(&n.id));
                     let bounds = wire_bounds(a, b);
                     if !bounds.intersects(rect) {
                         continue;
@@ -2573,7 +2555,8 @@ impl GraphCanvas {
         if let Some(map) = map_rect {
             self.draw_minimap(ui, &painter, p, rect, map);
         }
-        self.keyboard_ports.draw(ui, &painter, p, rect, &self.folded);
+        self.keyboard_ports
+            .draw(ui, &painter, p, rect, &self.folded);
         if let Some(id) = self.probe_source {
             if let Some(node) = p.graph.node(id) {
                 let mut open = true;

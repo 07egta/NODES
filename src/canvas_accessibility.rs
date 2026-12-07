@@ -712,7 +712,12 @@ mod tests {
             );
         }
 
-        fn connect_endpoint(&mut self, source: PortRef, to: NodeId, key: &str) -> Result<(), String> {
+        fn connect_endpoint(
+            &mut self,
+            source: PortRef,
+            to: NodeId,
+            key: &str,
+        ) -> Result<(), String> {
             self.connect(source, to, key)
         }
 
@@ -734,13 +739,8 @@ mod tests {
             if expected.len() > 1 || next.len() > 1 {
                 return Err("tagged adapter has only one source per input".into());
             }
-            self.replace_input_wire(
-                expected.first().copied(),
-                next.first().copied(),
-                to,
-                key,
-            )
-            .map(|_| ())
+            self.replace_input_wire(expected.first().copied(), next.first().copied(), to, key)
+                .map(|_| ())
         }
     }
 
@@ -1088,7 +1088,11 @@ mod tests {
             })
             .collect();
         for &target in &targets {
-            graph.node_mut(target).unwrap().params.insert("b".into(), 0.);
+            graph
+                .node_mut(target)
+                .unwrap()
+                .params
+                .insert("b".into(), 0.);
         }
         let mut document = PortProject::from_legacy(Project::new("named", graph)).unwrap();
         let sources = [
