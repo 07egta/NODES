@@ -16,6 +16,8 @@ use crate::surface_kernel::{NurbsSurface, Surface, SurfaceValue};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+mod compat;
+
 type P = [f64; 3];
 type R<T> = Result<T, String>;
 
@@ -53,6 +55,8 @@ const ITEM_KINDS: &[K] = &[
     K::PolylineCollapse,
     K::PolylineSmooth,
     K::CurveTween,
+    K::CurveProjectToPlane,
+    K::CurveSplitAtCurve,
     K::CurveCatenary,
     K::RectangleTwoPoint,
     K::PolygonByEdge,
@@ -66,7 +70,13 @@ const ITEM_KINDS: &[K] = &[
     K::ExtrudeToPoint,
 ];
 
-const LIST_KINDS: &[K] = &[K::CurveFitLine, K::CurveFitCircle, K::SurfaceFromGrid];
+const LIST_KINDS: &[K] = &[
+    K::CurveFitLine,
+    K::CurveFitCircle,
+    K::SurfaceFromGrid,
+    K::CurveTweenThrough,
+    K::BoundarySurfaces,
+];
 
 /// Nodes evaluated one matched item at a time.
 pub fn is_item_kind(kind: K) -> bool {
@@ -338,6 +348,52 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
                 n("factor", "割合 (0〜1)", 0.5, 0., 1., 0.05),
                 i("samples", "分割数", 48., 4., 512.)
             ]
+        ),
+        K::CurveProjectToPlane => node_spec!(
+            "任意平面に曲線を投影",
+            "曲線",
+            "平面上の3点で指定した平面へ直交投影します。元の精密曲線を保ちます。退化した平面や点に縮退する投影はエラーになります。",
+            "curve orthogonal project plane projection 任意平面 投影",
+            Curve,
+            [
+                CURVE,
+                g("origin", "平面の原点", DataType::Point),
+                g("point_x", "平面上の点 X", DataType::Point),
+                g("point_y", "平面上の点 Y", DataType::Point)
+            ]
+        ),
+        K::CurveSplitAtCurve => node_spec!(
+            "曲線の交点で分割",
+            "曲線",
+            "開いた直線・折れ線を別の直線・折れ線との交点で分割します。重複区間、曲線の高次区間、閉じた対象は未対応です。",
+            "curve split intersection shatter 交点 分割",
+            Curve,
+            [
+                CURVE,
+                g("cutter", "分割する曲線", DataType::Curve),
+                n("tolerance", "許容差", 1e-6, 1e-9, 1., 1e-6)
+            ]
+        ),
+        K::CurveTweenThrough => node_spec!(
+            "複数曲線の経由補間",
+            "曲線",
+            "指定した位置で元の曲線を通過します。中間は弧長に沿って点数をそろえ、位置に応じた三次補間を行う折れ線近似です。2曲線の場合は従来の中間ノードを使います。",
+            "tween through curves multi section catmull rom 経由 補間",
+            Curve,
+            [
+                g("curves", "曲線のリスト", DataType::Curve),
+                g("positions", "通過位置のリスト (0〜1)", DataType::Number),
+                n("factor", "割合 (0〜1)", 0.5, 0., 1., 0.01),
+                i("samples", "分割数", 48., 4., 512.)
+            ]
+        ),
+        K::BoundarySurfaces => node_spec!(
+            "境界から平面曲面",
+            "精密曲面",
+            "同じ平面上の閉じた折れ線から精密B-rep面を作ります。穴、島、離れた外周に対応します。交差・接触・非平面・高次曲線はエラーになります。",
+            "boundary surfaces planar brep holes 境界 平面 穴",
+            Brep,
+            [g("curves", "閉じた境界のリスト", DataType::Curve)]
         ),
         K::CurveCatenary => node_spec!(
             "懸垂線（カテナリー）",
@@ -1687,6 +1743,8 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             }
             Ok(vec![poly_value(out, ca.closed)?])
         }
+        K::CurveProjectToPlane => compat::project(a, stop),
+        K::CurveSplitAtCurve => compat::split(a, stop),
         K::CurveCatenary => {
             let (start, end) = (point_at_arg(a, 0)?, point_at_arg(a, 1)?);
             let points = catenary(start, end, num(a, 2)?, num(a, 3)? as usize)?;
@@ -1842,6 +1900,8 @@ pub fn run_list(kind: K, lists: &[&[Value]], stop: &dyn Fn() -> bool) -> R<Vec<V
     cancelled(stop)?;
     let list: &[Value] = lists.first().copied().unwrap_or(&[]);
     match kind {
+        K::CurveTweenThrough => compat::tween(lists, stop),
+        K::BoundarySurfaces => compat::boundary(list, stop),
         K::CurveFitLine => {
             let points = points_of(list)?;
             let fit = principal_axes(&points)?;

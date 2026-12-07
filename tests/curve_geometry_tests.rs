@@ -705,3 +705,61 @@ fn cubic_torsion_witness_retains_resolved_small_curvature_in_both_directions() {
         assert!((c.torsion(parameter).unwrap() - expected).abs() < 2e-10);
     }
 }
+
+#[test]
+fn curve_split_at_crossings_preserves_exact_rational_spans() {
+    let source = val(CurveGeometry::nurbs(
+        NurbsCurve::new(
+            1, vec![[0., 0., 0.], [10., 0., 0.]], vec![1., 0.5],
+            vec![0., 0., 1., 1.],
+        ).unwrap(),
+    ));
+    let cutter = val(CurveGeometry::nurbs(NurbsCurve::polyline(
+        vec![[2., -1., 0.], [2., 1., 0.], [7., 1., 0.], [7., -1., 0.]], false,
+    ).unwrap()));
+    let run = |a: &Value, b: &Value| nodes::gh_curve_surface::run_item(
+        NodeKind::CurveSplitAtCurve, &[a, b, &Value::Number(1e-6)], &|| false,
+    );
+    let out = run(&source, &cutter).unwrap();
+    assert_eq!(out.len(), 3);
+    for (piece, endpoints) in out.iter().zip([[0., 2.], [2., 7.], [7., 10.]]) {
+        let Value::Curve(c) = piece else { panic!("expected curve") };
+        let g = c.geometry.as_ref().unwrap();
+        near(g.point(0.).unwrap(), [endpoints[0], 0., 0.], 1e-8);
+        near(g.point(1.).unwrap(), [endpoints[1], 0., 0.], 1e-8);
+        assert_eq!(g.as_nurbs().unwrap().degree(), 1);
+    }
+    let no_hit = line([5., -1., 0.01], [5., 1., 0.01]);
+    assert_eq!(run(&source, &no_hit).unwrap(), vec![source.clone()]);
+    assert!(run(&source, &line([1., 0., 0.], [9., 0., 0.])).is_err());
+    assert_eq!(run(&source, &line([0., -1., 0.], [0., 1., 0.])).unwrap(), vec![source.clone()]);
+    assert!(nodes::gh_curve_surface::run_item(
+        NodeKind::CurveSplitAtCurve, &[&source, &cutter, &Value::Number(1e-6)], &|| true,
+    ).is_err());
+}
+
+#[test]
+fn arbitrary_plane_projection_keeps_exact_curve_parameter_and_orientation() {
+    let g = CurveGeometry::nurbs(NurbsCurve::new(
+        2, vec![[1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
+        vec![1., 0.5_f64.sqrt(), 1.], vec![0., 0., 0., 1., 1., 1.],
+    ).unwrap()).reversed();
+    let source = val(g.clone());
+    let o = Value::Point([0., 0., 0.]);
+    let x = Value::Point([1., 0., 1.]);
+    let y = Value::Point([0., 1., 0.]);
+    let run = |c: &Value, y: &Value| nodes::gh_curve_surface::run_item(
+        NodeKind::CurveProjectToPlane, &[c, &o, &x, y], &|| false,
+    );
+    let out = run(&source, &y).unwrap();
+    let Value::Curve(c) = &out[0] else { panic!("expected curve") };
+    let projected = c.geometry.as_ref().unwrap();
+    assert_eq!(projected.as_nurbs().unwrap().degree(), 2);
+    for i in 0..=20 {
+        let t = f64::from(i) / 20.;
+        let p = g.point(t).unwrap();
+        near(projected.point(t).unwrap(), [p[0] / 2., p[1], p[0] / 2.], 1e-12);
+    }
+    assert!(run(&source, &x).is_err());
+    assert!(run(&line([0., 0., 0.], [1., 0., -1.]), &y).is_err());
+}
