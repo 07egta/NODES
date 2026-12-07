@@ -40,6 +40,9 @@ pub struct Project {
     /// unsavable. Files without this field load with an empty list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<NodeId>,
+    /// Independent document-local CAD objects, separate from graph preview.
+    #[serde(default, skip_serializing_if = "crate::cad_scene::CadScene::is_pristine")]
+    pub cad_scene: crate::cad_scene::CadScene,
 }
 
 fn default_zoom() -> f32 {
@@ -55,6 +58,7 @@ impl Project {
             pan: [32.0, 100.0],
             zoom: 1.0,
             controls: Vec::new(),
+            cad_scene: crate::cad_scene::CadScene::default(),
         }
     }
 
@@ -121,7 +125,8 @@ impl Project {
         if self.controls.len() > MAX_CONTROLS {
             return Err(format!("操作盤の登録は {MAX_CONTROLS} 件までです。"));
         }
-        self.graph.validate_with_cancel(cancel)
+        self.graph.validate_with_cancel(cancel)?;
+        self.cad_scene.validate(&self.graph, cancel)
     }
 }
 
@@ -225,6 +230,17 @@ impl<W: Write> Write for ProjectWriter<W> {
     fn flush(&mut self) -> std::io::Result<()> {
         self.inner.flush()
     }
+}
+
+/// Check the existing pretty-printed project size without allocating a copy.
+/// The caller has already validated the candidate document.
+pub(crate) fn check_encoded_size(project: &Project) -> Result<(), String> {
+    let mut writer = ProjectWriter {
+        inner: std::io::sink(),
+        remaining: MAX_PROJECT_BYTES,
+    };
+    serde_json::to_writer_pretty(&mut writer, project).map_err(|e| e.to_string())?;
+    writer.write_all(b"\n").map_err(|e| e.to_string())
 }
 
 /// Encode the same bounded ordinary v1 bytes as manual save, for a caller

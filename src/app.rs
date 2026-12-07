@@ -4990,6 +4990,7 @@ fn document_changed(a: &Project, b: &Project) -> bool {
     a.name != b.name
         || a.graph != b.graph
         || a.controls != b.controls
+        || a.cad_scene != b.cad_scene
         || !persistence::same_parameter_bits(&a.graph, &b.graph)
 }
 fn same_calculation(a: &Graph, b: &Graph) -> bool {

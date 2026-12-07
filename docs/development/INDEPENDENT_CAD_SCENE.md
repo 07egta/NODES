@@ -1,0 +1,27 @@
+# Independent CAD objects / #1062 and #403
+
+## Document contract
+
+The optional v1 `Project.cad_scene` holds document-local monotonic object IDs, single-value geometry, RGBA, a named layer, attributes, an affine placement and optional source slot. Empty never-used scenes are omitted; deleting the final object preserves the allocator high-water mark. Existing v1 files load unchanged. Old binaries reject a scene-bearing file rather than silently discarding objects. Undo/redo use existing full-project snapshots. Coordinates use the existing mm convention.
+
+Geometry uses #638's bounded Bake codec. No tessellation is used as a substitute for exact geometry; unsupported periodic NURBS, helix, grid/T-spline cages, legacy ClosedSolid and G-code are refused. B-rep uses the existing STEP codec and its limitations. Positive-determinant affine placements are supported for point/curve/mesh, exact plane and NURBS surface, B-rep and polygon cages through existing code. Mirror, singular and nonidentity analytic-surface placements are explicitly rejected. Rendering caches are derived; the scene is the authority.
+
+## Explicit operations
+
+- `cad_insert`: independent geometry, no graph required.
+- `cad_bake`: fresh evaluation of one primary-output slot (node, branch path, item index); retains original graph and metadata. A slot is not a stable topological correspondence: confirm it before refreshing.
+- `cad_replace_geometry`, `cad_set_transform`, `cad_set_metadata`: edit only the object. Geometry/placement changes increment its revision; source and reference snapshots are not automatically overwritten.
+- `cad_reference`: create a baked Reroute node with the world-space geometry using the existing evaluator. It is a derived snapshot, not another mutable object. The v1 graph codec stores a snapshot for each reference; this is an intentional compatibility cost pending native reference evaluation.
+- `cad_refresh_source` and `cad_refresh_reference`: explicit updates; preserve ID/metadata/placement and downstream wires respectively.
+- `cad_detach_source` / `cad_detach_reference`: remove links without erasing geometry. Deletion is blocked while references remain. Missing source/changed/deleted reference nodes and outdated snapshots are diagnosable.
+- `cad_connect`: validates ordinary and wireless dependency edges plus potential refresh edges. Graph-only callers must use the project-level entry point; ordinary save validates cycles too.
+
+All operations stage a candidate, validate geometry and document constraints, check the normal save byte limit, then commit. Failed/cancelled edits leave the original project unchanged. Existing 1 MiB per geometry, 4 MiB graph Bake and 8 MiB project limits still apply, plus a 2 MiB CAD scene limit. New IDs are document-local, not subshape IDs; undo restores the allocator with the document as before.
+
+## Integration boundaries
+
+This PR provides a library/document increment, not a finished desktop CAD workspace. #1061/#1063 must wire scene-backed viewport, selection, CAD commands and reference diagnostics into UI; use `Project::cad_connect` or equivalent guarded project edits. Graph-only canvas edits can currently create a potential cycle, which saving/refreshing rejects until resolved. No external references or topology-ID resolver. Existing #1016 preview layer IDs are session-only; #1095/#1082 metadata and #1083 history are independent follow-up integration points. Experimental v2 port-graph evaluation is not a substitute for the primary-output reference contract.
+
+## Verification
+
+`cargo test --locked --test cad_scene`, then repository fmt/check/strict Clippy/test and Windows UI. Tests cover graph-free round trip, old v1, exact shape kinds/parameters, independent edits, graph reference refresh/detach, deletion, cycles, cancellation and existing History. Local Rust toolchain and direct clone were unavailable; tests are authored, not verified. Retain draft and do not close #1062 or #403 until integration and exact-head CI complete.
