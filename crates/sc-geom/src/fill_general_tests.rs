@@ -189,3 +189,68 @@ fn hostile_loops_and_specs_are_refused() {
         let _ = fill_general(1, &mut s, &spec(&[]));
     }
 }
+
+#[test]
+fn regular_triangles_quads_pentagons_and_octagons_fill_their_plane() {
+    for sides in [3usize, 4, 5, 8] {
+        let vertices: Vec<_> = (0..sides).map(|k| radial(TAU * k as f64 / sides as f64) * 10.0).collect();
+        let mut stations = |k: usize, ts: &[f64]| -> Result<Vec<Station>, String> {
+            let (a, b) = (vertices[k], vertices[(k + 1) % sides]);
+            Ok(ts.iter().map(|&t| Station { p: a.lerp(b, t), up: Vec3::Z, across: None, corner: t == 0.0, clash: false }).collect())
+        };
+        let fill = fill_general(sides, &mut stations, &spec(&[])).unwrap();
+        assert!(fill.deviation <= TOL, "{sides} sides: {}", fill.deviation);
+        assert_eq!(fill.curvature_samples, 0);
+        for u in 1..10 {
+            for v in 1..10 {
+                let p = at(&fill.surface, u as f64 / 10.0, v as f64 / 10.0);
+                assert!(p.z.abs() < 1e-8, "{sides} sides: {p:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn actual_surface_quality_rejects_collapsed_folded_and_unobserved_domains() {
+    let knots = [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]];
+    let rectangle = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let plane = |height: f64, shear: f64| {
+        NurbsSurface::new(
+            [1, 1],
+            knots.clone(),
+            &[Vec3::new(0.0, 0.0, height), Vec3::new(1.0, 0.0, height), Vec3::new(1.0, shear, height), Vec3::new(2.0, shear, height)],
+            &[1.0; 4],
+        )
+        .unwrap()
+    };
+    let regular = plane(0.0, 1.0);
+    assert!(check_folds(&regular, &rectangle, [0.0; 2], [1.0; 2]).is_ok());
+    assert!(check_folds(&plane(0.0, 0.0), &rectangle, [0.0; 2], [1.0; 2]).is_err());
+    assert!(check_folds(&plane(0.0, 1e-8), &rectangle, [0.0; 2], [1.0; 2]).is_err());
+    let folded = NurbsSurface::new(
+        [2, 1],
+        [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], knots[1].clone()],
+        &[
+            Vec3::new(0.25, 0.0, 0.0),
+            Vec3::new(-0.25, 0.0, 0.0),
+            Vec3::new(0.25, 0.0, 0.0),
+            Vec3::new(0.25, 1.0, 0.0),
+            Vec3::new(-0.25, 1.0, 0.0),
+            Vec3::new(0.25, 1.0, 0.0),
+        ],
+        &[1.0; 6],
+    )
+    .unwrap();
+    assert!(check_folds(&folded, &rectangle, [0.0; 2], [1.0; 2]).is_err());
+    // No grid sample falls inside this trim; it must not pass vacuously.
+    let tiny = [[0.010, 0.010], [0.011, 0.010], [0.011, 0.011], [0.010, 0.011]];
+    assert!(check_folds(&regular, &tiny, [0.0; 2], [1.0; 2]).is_err());
+
+    // An old witness on the pre-modified surface is not a valid measurement on
+    // the returned surface. Check actual 3D distance, not a stale residual.
+    let q = [[0.5, 0.5]];
+    let p = [Vec3::new(1.0, 0.5, 0.0)];
+    assert!(final_point_gap(&regular, &q, &p).unwrap() < 1e-12);
+    assert!((final_point_gap(&plane(3.0, 1.0), &q, &p).unwrap() - 3.0).abs() < 1e-12);
+    assert!(final_point_gap(&regular, &[], &p).is_err());
+}
