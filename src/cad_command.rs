@@ -219,6 +219,12 @@ impl CommandRunner {
         self.active.as_ref()?.ready.as_ref().map(|p| &p.tree)
     }
 
+    /// Fast invalidation check for interactive hosts; request/confirm still
+    /// compare the entire graph snapshot before running or changing anything.
+    pub fn is_revision_current(&self, revision: u64) -> bool {
+        self.active.as_ref().is_none_or(|session| session.revision == revision)
+    }
+
     pub fn check_document(&self, graph: &Graph, revision: u64) -> Result<(), String> {
         match &self.active {
             Some(session) => session.check(graph, revision),
@@ -375,7 +381,7 @@ impl CommandRunner {
         *graph = prepared.graph;
         self.last = Some(session.kind);
         if self.history.len() >= 32 {
-            self.history.pop_front();
+            let _ = self.history.pop_front();
         }
         self.history.push_back(session.kind);
         Ok(prepared.output)
@@ -729,6 +735,19 @@ mod tests {
         let b_preview = prepare(&mut b, &g);
         assert!(!b.accept_preview(a_preview));
         assert!(b.accept_preview(b_preview));
+    }
+
+    #[test]
+    fn signed_zero_edit_is_not_silently_overwritten() {
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let mut runner = CommandRunner::default();
+        line(&mut runner, &graph);
+        let prepared = prepare(&mut runner, &graph);
+        assert!(runner.accept_preview(prepared));
+        graph.node_mut(point).unwrap().params.insert("x".into(), -0.);
+        assert!(runner.confirm(&mut graph, 1).is_err());
+        assert_eq!(graph.node(point).unwrap().params["x"].to_bits(), (-0.0_f64).to_bits());
     }
 
     #[test]

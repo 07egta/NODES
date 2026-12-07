@@ -1,6 +1,6 @@
 # CAD command entry and host parity
 
-Refs #1063 and #674. Follow-up to #1106 (head 9a1b38f5f28dbe83ed43446e662d8ecda402c781); #797 already merged the application-command search. #700, #807 and #1013 overlap the palette/shortcut work; this change only inserts a launcher in that palette, does not create a third search system or change key bindings.
+Refs #1063 and #674. Follow-up to #1106 (head 243369a0e4d61282fd1090e0f62daaa1196d6d43); #797 already merged the application-command search. #700, #807 and #1013 overlap the palette/shortcut work; this change only inserts a launcher in that palette, does not create a third search system or change key bindings.
 
 ## Workflow
 - Ctrl+Shift+P → 直接モデリング, or Edit → 直接モデリング.
@@ -23,6 +23,6 @@ Preview never writes. Apply requires a distinct explicit .morph destination; an 
 
 ## Acceptance and limitations
 - Added integration regression: staged GUI-style runner, real CLI subprocess and mock MCP agree on Line graph and curve result at equal placement; preview/cancel, invalid typed args, source preservation, and Undo checked by assertions.
-- Existing #1106 tests cover Box, Move, stale preview, selection, and geometry. Additional parity for Box and Move, actual GUI event/IME tests, toolbar/shortcut integration beyond launcher, terminology audit and Windows screenshots remain to verify.
+- Added exact Box/Move cross-host regression for volume and position; existing #1106 tests cover stale preview, selection, and geometry. Added a headless egui IME/Escape regression. Real Windows IME, screenshots, terminology audit and toolbar/shortcut integration beyond launcher remain to verify.
 - No new geometry algorithm, persistence format, shortcut mapping, AI catalog or MCP transport.
 - No local cargo/rustc/rustfmt available, git clone DNS failed; compilation, formatting, strict clippy, test execution and desktop screenshot are not claimed. Draft pending target-SHA CI.

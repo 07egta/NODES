@@ -4558,6 +4558,7 @@ impl eframe::App for NodesApp {
             self.request(PendingAction::Open(path), ctx);
         }
         self.file_dialog(ctx);
+        self.cad_commands.poll(ctx);
         if self.confirm_action.is_some()
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
@@ -4568,7 +4569,8 @@ impl eframe::App for NodesApp {
         {
             self.cad_commands.cancel();
         } else if self.cad_commands.is_open() {
-            let evaluation = if !self.stale()
+            let evaluation = if self.cad_commands.needs_current_evaluation()
+                && !self.stale()
                 && same_calculation(&self.edits.previous.graph, &self.project.graph)
             {
                 self.evaluation.as_ref()

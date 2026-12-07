@@ -127,3 +127,78 @@ fn aliases_and_headless_cancel_are_fail_closed() {
     assert!(invocation.prepare(&graph, 0, [0., 0.], &|| false).is_err());
     assert_eq!(graph, before);
 }
+
+#[test]
+fn exact_box_and_move_match_across_hosts() {
+    let fixture = Fixture::new();
+    let source_path = fixture.0.join("source.morph");
+    let request_path = fixture.0.join("request.json");
+    let box_path = fixture.0.join("box.morph");
+    let move_path = fixture.0.join("move.morph");
+    let mut project = Project::new("brep parity", Graph::default());
+    persistence::save(&source_path, &project).unwrap();
+    let mut source_id = 0;
+    for (kind, name, input, output, expected_min_x) in [
+        (CommandKind::Box, "直方体", &source_path, &box_path, 1.),
+        (CommandKind::MoveBrep, "Move", &box_path, &move_path, 11.),
+    ] {
+        let args = if kind == CommandKind::Box {
+            vec![
+                Arg::Point([2., 3., 4.]),
+                Arg::Length(2.),
+                Arg::Length(3.),
+                Arg::Length(4.),
+            ]
+        } else {
+            vec![Arg::BrepNode(source_id), Arg::Point([10., 0., 0.])]
+        };
+        let before = project.graph.clone();
+        let evaluation = Evaluator::default().evaluate(&before, &|| false);
+        let mut staged = CommandRunner::default();
+        staged.start(kind, &before, 1, [0., 0.]).unwrap();
+        for &arg in &args {
+            staged.submit(arg).unwrap();
+        }
+        let prepared = staged
+            .request_preview(&before, 1, Some(&evaluation))
+            .unwrap()
+            .run(&|| false)
+            .unwrap();
+        assert!(staged.accept_preview(prepared));
+        let id = staged.confirm(&mut project.graph, 1).unwrap();
+        source_id = id;
+
+        let invocation = Invocation { version: 1, command: name.into(), args };
+        let encoded = serde_json::to_vec(&invocation).unwrap();
+        let parsed: Invocation = serde_json::from_slice(&encoded).unwrap();
+        let mut mock = before.clone();
+        let mut runner = parsed.prepare(&mock, 0, [0., 0.], &|| false).unwrap();
+        assert_eq!(runner.confirm(&mut mock, 0).unwrap(), id);
+        assert_eq!(mock, project.graph);
+
+        std::fs::write(&request_path, encoded).unwrap();
+        let applied = Command::new(env!("CARGO_BIN_EXE_nodes-cli"))
+            .arg("cad-apply")
+            .arg(input)
+            .arg(&request_path)
+            .arg(output)
+            .output()
+            .unwrap();
+        assert!(applied.status.success(), "{}", String::from_utf8_lossy(&applied.stdout));
+        let saved = persistence::load(output).unwrap();
+        assert_eq!(saved.graph, project.graph);
+        assert_eq!(&saved.graph.nodes[..before.nodes.len()], before.nodes.as_slice());
+        for graph in [&saved.graph, &mock, &project.graph] {
+            let result = Evaluator::default().evaluate(graph, &|| false);
+            let tree = result.outputs[&id].as_ref().unwrap();
+            let Value::Brep(brep) = tree.branches.values().flatten().next().unwrap() else {
+                panic!("expected exact B-rep");
+            };
+            assert!((brep.volume().unwrap() - 24.).abs() < 1e-6);
+            let min_x = brep.preview().vertices.iter()
+                .map(|p| p[0])
+                .fold(f64::INFINITY, f64::min);
+            assert!((min_x - expected_min_x).abs() < 1e-6);
+        }
+    }
+}
