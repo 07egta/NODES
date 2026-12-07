@@ -1,0 +1,13 @@
+# Domain decomposition (#1046, partial)
+
+Baseline: `1daf5712ac431d53aad5bdc8fa8db1e64cde10f5`.
+
+Public references (GH1):
+- https://www.applicraft.com/ghcp_maths/ — Deconstruct Domain (S/E), both Deconstruct Domain² variants.
+- https://grasshopperdocs.com/components/grasshoppermaths/deconstructDomain.html — U/V domain outputs.
+- https://iarchway.com/deconstruct_domain%C2%B2dedom2num/ — U0/U1/V0/V1 numeric order.
+- https://developer.rhino3d.com/api/rhinocommon/type/rhino.geometry.interval/ — directed and singleton intervals.
+
+Main has DomainEndpoint (legacy selector), numeric-pair storage, and no native Domain or Domain² Value/DataType. Implement an independent node-local grouped contract with ordered, typed results, preserving the exact existing one-interval-per-branch numeric transport. No graph registration, evaluator, shared type, Domain generation, serialization or general Maths changes. Never sort endpoints. Empty branches remain empty; reject malformed nonempty branches rather than guess grouping. Actual GH runtime capture and graph routing require later work.
+
+Coordination: #1119 grouped output API does not cover domains; #1117 owns native port graph; #451 owns DomainIntersection. Keep their changes intact. Existing Check workflow runs all targets. No executed test evidence yet.
