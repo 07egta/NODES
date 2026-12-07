@@ -211,8 +211,69 @@ fn viewport_hover_does_not_probe_until_stationary_and_drops_stale_result() {
     ));
 }
 
+/// Display presets select only existing preview paths, not a new renderer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum DisplayStyle {
+    Shaded,
+    Wireframe,
+    Ghosted,
+    Technical,
+    Arctic,
+    LegacyWire,
+}
+
+impl DisplayStyle {
+    const ALL: [Self; 6] = [
+        Self::Shaded,
+        Self::Wireframe,
+        Self::Ghosted,
+        Self::Technical,
+        Self::Arctic,
+        Self::LegacyWire,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Shaded => "シェード",
+            Self::Wireframe => "ワイヤーフレーム（メッシュ辺）",
+            Self::Ghosted => "半透明（近似）",
+            Self::Technical => "技術表示風（全メッシュ辺）",
+            Self::Arctic => "白色シェード",
+            Self::LegacyWire => "従来のワイヤー",
+        }
+    }
+
+    fn detail(self) -> &'static str {
+        match self {
+            Self::Shaded => "従来の面色。正確な奥行きの設定に従います。",
+            Self::Wireframe => "面を描かず、表示三角形の辺を描きます。精密稜線・隠線判定ではありません。",
+            Self::Ghosted => "面を平均奥行き順に合成する近似表示。交差面の正確な透明合成は未対応です。",
+            Self::Technical => "面の上に全メッシュ辺を重ねます。隠線除去・破線化は未対応です。",
+            Self::Arctic => "既存の照明による白色面。環境遮蔽や専用の影は未対応です。",
+            Self::LegacyWire => "従来の半透明面とメッシュ辺。旧ワイヤー操作と同じ表示です。",
+        }
+    }
+
+    fn supports_depth(self) -> bool {
+        matches!(self, Self::Shaded | Self::Technical | Self::Arctic)
+    }
+
+    fn forces_edges(self) -> bool {
+        matches!(self, Self::Wireframe | Self::Technical | Self::LegacyWire)
+    }
+
+    fn supports_normal_colors(self) -> bool {
+        !matches!(self, Self::Wireframe | Self::LegacyWire)
+    }
+}
+
 pub struct Viewport {
+    /// Compatibility toggle used by the existing wireframe command.
     pub wireframe: bool,
+    display_style: DisplayStyle,
+    show_mesh_edges: bool,
+    ghost_opacity: u8,
+    normal_colors: bool,
     pub show_grid: bool,
     pub auto_rotate: bool,
     /// `true` is parallel (orthographic) projection, the default. `false` is perspective.
@@ -266,6 +327,10 @@ impl Default for Viewport {
     fn default() -> Self {
         Self {
             wireframe: false,
+            display_style: DisplayStyle::Shaded,
+            show_mesh_edges: false,
+            ghost_opacity: 40,
+            normal_colors: false,
             show_grid: true,
             auto_rotate: false,
             orthographic: true,
@@ -1115,6 +1180,78 @@ impl Viewport {
         self.projected = None;
     }
 
+    fn effective_display_style(&self) -> DisplayStyle {
+        if self.wireframe {
+            DisplayStyle::LegacyWire
+        } else {
+            self.display_style
+        }
+    }
+
+    fn set_display_style(&mut self, style: DisplayStyle) {
+        self.wireframe = style == DisplayStyle::LegacyWire;
+        if !self.wireframe {
+            self.display_style = style;
+        }
+    }
+
+    fn prepare_curvature_review(&mut self) {
+        self.set_display_style(DisplayStyle::Shaded);
+        self.show_mesh_edges = false;
+        self.normal_colors = false;
+    }
+
+    fn display_controls(&mut self, ui: &mut egui::Ui) {
+        let before = self.effective_display_style();
+        let mut style = before;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("表示スタイル");
+            egui::ComboBox::from_id_salt("review-display-style")
+                .selected_text(before.label())
+                .show_ui(ui, |ui| {
+                    for choice in DisplayStyle::ALL {
+                        ui.selectable_value(&mut style, choice, choice.label())
+                            .on_hover_text(choice.detail());
+                    }
+                });
+        });
+        if style != before {
+            self.set_display_style(style);
+        }
+        ui.small(style.detail());
+        ui.collapsing("表示スタイルの詳細", |ui| {
+            ui.add_enabled(
+                !style.forces_edges(),
+                egui::Checkbox::new(&mut self.show_mesh_edges, "メッシュ辺を重ねる"),
+            )
+            .on_hover_text("隠れた辺も表示します。最大24000線分。");
+            if style == DisplayStyle::Ghosted {
+                ui.add(
+                    egui::Slider::new(&mut self.ghost_opacity, 10..=90)
+                        .text("面の不透明度")
+                        .suffix("%"),
+                );
+            }
+            ui.add_enabled(
+                style.supports_normal_colors(),
+                egui::Checkbox::new(&mut self.normal_colors, "表示面の法線方向を色で確認"),
+            )
+            .on_hover_text("表示三角形の向き（世界座標）をRGBに対応させます。");
+            if self.normal_colors && style.supports_normal_colors() {
+                ui.small("赤=X、緑=Y、青=Z。各成分 -1→0、0→128、+1→255。選択・張り出しの色が優先されます。");
+            }
+            if ui
+                .small_button("曲率帯確認用に設定")
+                .on_hover_text("既存の曲率帯メッシュを見るため通常シェードに戻します。解析は実行しません。")
+                .clicked()
+            {
+                self.prepare_curvature_review();
+            }
+            ui.small("「曲率の表示（ガウス曲率）」の出力だけをプレビューすると帯を確認できます。数値の曲率ヒートマップは未対応です。");
+            ui.small("メッシュ辺は精密稜線ではなく、表示上限があります。点・曲線・選択は従来どおりです。");
+        });
+    }
+
     /// Toolbar for the parent panel: display toggles, view presets, print options.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
@@ -1150,13 +1287,15 @@ impl Viewport {
                     }
                 });
             });
+        self.display_controls(ui);
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut self.wireframe, "ワイヤー");
+            ui.checkbox(&mut self.wireframe, "ワイヤー")
+                .on_hover_text("従来の半透明ワイヤー表示を一時的に切り替えます。");
             ui.checkbox(&mut self.show_grid, "グリッド");
             ui.checkbox(&mut self.orthographic, "正投影")
                 .on_hover_text("外すと透視投影になります");
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
-                .on_hover_text("交差する面も前後を正しく描きます。ワイヤー表示中は従来の描画です");
+                .on_hover_text("シェード・技術表示風・白色シェードで使用します。ワイヤーや半透明では従来の描画になり、この設定は保持されます。");
         });
         ui.horizontal_wrapped(|ui| {
             for (label, view) in [
@@ -1664,7 +1803,10 @@ impl Viewport {
         for v in [rect.min.x, rect.min.y, rect.max.x, rect.max.y] {
             v.to_bits().hash(&mut h);
         }
-        self.wireframe.hash(&mut h);
+        self.effective_display_style().hash(&mut h);
+        self.show_mesh_edges.hash(&mut h);
+        self.ghost_opacity.hash(&mut h);
+        self.normal_colors.hash(&mut h);
         self.show_grid.hash(&mut h);
         dark.hash(&mut h);
         self.orthographic.hash(&mut h);
@@ -1696,8 +1838,11 @@ impl Viewport {
             paint_shadow(&mut under, camera, bounds, ground, dark);
         }
 
-        // Depth-correct path: one z-buffer texture. Wireframe keeps the painter.
-        let raster_on = self.accurate_depth && !self.wireframe;
+        // Reuse the opaque z-buffer or the existing sorted painter. The
+        // latter is approximate for intersecting transparent surfaces.
+        let style = self.effective_display_style();
+        let raster_on = self.accurate_depth && style.supports_depth();
+        let edges_on = style.forces_edges() || self.show_mesh_edges;
         let overhang_on = self.overhang_preview;
         let limit = self.overhang_limit_deg;
 
@@ -1743,7 +1888,7 @@ impl Viewport {
         });
         let raster_size = frame.as_ref().map_or([0, 0], Frame::size);
         let mut surface = egui::Mesh::default();
-        if !raster_on {
+        if !raster_on && style != DisplayStyle::Wireframe {
             surface.vertices.reserve(projected.len() * 3);
             surface.indices.reserve(projected.len() * 3);
         }
@@ -1777,7 +1922,15 @@ impl Viewport {
                 let soft_specular = dot(normal, specular_direction).max(0.0).powf(28.0) * 0.12;
                 let brightness = (0.42 + diffuse * 0.62 + soft_specular + (1.0 - facing) * 0.08)
                     .clamp(0.28, 1.15);
-                *color = surface_color(kind, dark, brightness, self.wireframe);
+                *color = display_surface_color(
+                    style,
+                    kind,
+                    dark,
+                    brightness,
+                    triangle.face,
+                    self.normal_colors,
+                    self.ghost_opacity,
+                );
             }
             match frame.as_mut() {
                 Some(frame) => {
@@ -1799,7 +1952,7 @@ impl Viewport {
                     // Bounded by MAX_TRIANGLES; zero is reserved for background.
                     frame.triangle_with_owner(vertices, raster_nodes.len() as u32);
                 }
-                None => {
+                None if style != DisplayStyle::Wireframe => {
                     let base = surface.vertices.len() as u32;
                     for (i, pos) in p.iter().enumerate() {
                         surface.vertices.push(egui::epaint::Vertex {
@@ -1812,6 +1965,7 @@ impl Viewport {
                         .indices
                         .extend_from_slice(&[base, base + 1, base + 2]);
                 }
+                None => {}
             }
             if !raster_on {
                 triangles.push(PickTriangle {
@@ -1819,13 +1973,15 @@ impl Viewport {
                     node_id: triangle.node_id,
                 });
             }
-            if self.wireframe && wires.len() < 24_000 {
+            if edges_on && wires.len() < 24_000 {
+                let legacy = style == DisplayStyle::LegacyWire;
+                let alpha = if legacy { 85 } else { 185 };
                 let color = if triangle.selected {
-                    Color32::from_rgba_unmultiplied(36, 137, 117, 115)
+                    Color32::from_rgba_unmultiplied(36, 137, 117, if legacy { 115 } else { 230 })
                 } else if dark {
-                    Color32::from_rgba_unmultiplied(175, 199, 211, 85)
+                    Color32::from_rgba_unmultiplied(175, 199, 211, alpha)
                 } else {
-                    Color32::from_rgba_unmultiplied(73, 101, 115, 85)
+                    Color32::from_rgba_unmultiplied(73, 101, 115, alpha)
                 };
                 for edge in [[p[0], p[1]], [p[1], p[2]], [p[2], p[0]]] {
                     wires.push(Shape::line_segment(edge, Stroke::new(0.65_f32, color)));
@@ -2633,6 +2789,40 @@ fn surface_color(kind: SurfaceKind, dark: bool, brightness: f64, wireframe: bool
     };
     let rgb = base.map(|c: f64| (c * brightness).clamp(0.0, 255.0) as u8);
     Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], if wireframe { 100 } else { 255 })
+}
+
+/// Use the cached, oriented display face normal without recalculating any
+/// analysis. The RGB mapping is world-relative and deliberately unlit.
+fn display_surface_color(
+    style: DisplayStyle,
+    kind: SurfaceKind,
+    dark: bool,
+    brightness: f64,
+    face: V3,
+    normal_colors: bool,
+    ghost_opacity: u8,
+) -> Color32 {
+    if style == DisplayStyle::LegacyWire {
+        return surface_color(kind, dark, brightness, true);
+    }
+    let base = if normal_colors
+        && style.supports_normal_colors()
+        && matches!(kind, SurfaceKind::Normal)
+    {
+        let [r, g, b] = face.map(|n| ((n.clamp(-1.0, 1.0) + 1.0) * 127.5).round() as u8);
+        Color32::from_rgb(r, g, b)
+    } else if style == DisplayStyle::Arctic && matches!(kind, SurfaceKind::Normal) {
+        let neutral = (238.0 * brightness).clamp(0.0, 255.0) as u8;
+        Color32::from_gray(neutral)
+    } else {
+        surface_color(kind, dark, brightness, false)
+    };
+    if style == DisplayStyle::Ghosted {
+        let alpha = ((u16::from(ghost_opacity.clamp(10, 90)) * 255 + 50) / 100) as u8;
+        Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha)
+    } else {
+        base
+    }
 }
 
 /// Select from the same bounded primitives as the preview. Keep off-screen
@@ -3977,6 +4167,131 @@ mod rendering_tests {
             node_id,
             selected: node_id == 1,
         }
+    }
+
+    #[test]
+    fn review_styles_keep_opaque_depth_and_restore_original_pixels() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        for dark in [false, true] {
+            for perspective in [false, true] {
+                let camera = camera(perspective);
+                let mut view = Viewport::default();
+                view.show_grid = false;
+                view.scene.triangles = vec![
+                    triangle(camera, [60.0, 0.0, 0.0], 1),
+                    triangle(camera, [25.0; 3], 2),
+                ];
+                let original = view.project(camera, rect, 1.375, dark, 0);
+                let original_pixels = &original.image.as_ref().unwrap().pixels;
+                view.set_display_style(DisplayStyle::Technical);
+                let technical = view.project(camera, rect, 1.375, dark, 0);
+                assert!(technical.raster);
+                assert_eq!(&technical.image.as_ref().unwrap().pixels, original_pixels);
+                assert_eq!(technical.raster_owners, original.raster_owners);
+                assert_eq!(technical.over.len(), original.over.len() + 6);
+
+                view.set_display_style(DisplayStyle::Arctic);
+                let arctic = view.project(camera, rect, 1.375, dark, 0);
+                assert!(arctic.raster);
+                assert_ne!(&arctic.image.as_ref().unwrap().pixels, original_pixels);
+                assert_eq!(arctic.raster_owners, original.raster_owners);
+
+                view.set_display_style(DisplayStyle::Shaded);
+                let restored = view.project(camera, rect, 1.375, dark, 0);
+                assert_eq!(&restored.image.as_ref().unwrap().pixels, original_pixels);
+                assert_eq!(restored.raster_owners, original.raster_owners);
+            }
+        }
+    }
+
+    #[test]
+    fn review_styles_wire_ghost_and_legacy_use_existing_painter() {
+        let camera = camera(false);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let mut view = Viewport::default();
+        view.show_grid = false;
+        view.scene.triangles.push(triangle(camera, [0.0; 3], 2));
+        view.set_display_style(DisplayStyle::Wireframe);
+        let wire = view.project(camera, rect, 1.0, false, 0);
+        assert!(!wire.raster && wire.image.is_none());
+        assert!(wire.under.is_empty());
+        assert_eq!(wire.over.len(), 3);
+        assert_eq!(wire.triangles.len(), 1); // Existing object hit semantics.
+        assert!(view.accurate_depth);
+
+        view.set_display_style(DisplayStyle::Ghosted);
+        view.ghost_opacity = 65;
+        let ghost = view.project(camera, rect, 1.0, false, 0);
+        let Shape::Mesh(mesh) = &ghost.under[0] else {
+            panic!("expected the existing painter mesh");
+        };
+        assert!(mesh.vertices.iter().all(|v| v.color.a() == 166));
+        assert!(ghost.over.is_empty());
+        assert!(!ghost.raster);
+
+        view.wireframe = true; // Existing external command.
+        let legacy = view.project(camera, rect, 1.0, false, 0);
+        let Shape::Mesh(mesh) = &legacy.under[0] else {
+            panic!("expected the legacy painter mesh");
+        };
+        assert!(mesh.vertices.iter().all(|v| v.color.a() == 100));
+        assert_eq!(legacy.over.len(), 3);
+        view.wireframe = false;
+        assert_eq!(view.effective_display_style(), DisplayStyle::Ghosted);
+        assert_eq!(view.ghost_opacity, 65);
+        assert!(view.accurate_depth);
+    }
+
+    #[test]
+    fn review_styles_normal_colors_use_oriented_cached_faces() {
+        let camera = camera(false);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let mut view = Viewport::default();
+        view.scene.triangles.push(triangle(camera, [0.0; 3], 2));
+        view.normal_colors = true;
+        let positive = view.project(camera, rect, 1.0, true, 0);
+        let index = 20 * 100 + 20;
+        let pixel = positive.image.as_ref().unwrap().pixels[index];
+        assert!(pixel.r().abs_diff(128) <= 1 && pixel.g().abs_diff(128) <= 1);
+        assert!(pixel.b() >= 254);
+        view.scene.triangles[0].face = [0.0, 0.0, -1.0];
+        let negative = view.project(camera, rect, 1.0, true, 0);
+        let pixel = negative.image.as_ref().unwrap().pixels[index];
+        assert!(pixel.r().abs_diff(128) <= 1 && pixel.g().abs_diff(128) <= 1);
+        assert_eq!(pixel.b(), 0);
+        assert_eq!(negative.raster_owners, positive.raster_owners);
+    }
+
+    #[test]
+    fn review_styles_invalidate_projection_and_keep_independent_settings() {
+        let mut view = Viewport::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let initial = view.projection_hash(rect, true, 1.0);
+        for style in DisplayStyle::ALL {
+            view.set_display_style(style);
+            assert_eq!(
+                view.projection_hash(rect, true, 1.0) == initial,
+                style == DisplayStyle::Shaded
+            );
+        }
+        view.set_display_style(DisplayStyle::Shaded);
+        view.show_mesh_edges = true;
+        let edges = view.projection_hash(rect, true, 1.0);
+        assert_ne!(edges, initial);
+        view.normal_colors = true;
+        assert_ne!(view.projection_hash(rect, true, 1.0), edges);
+        view.set_display_style(DisplayStyle::Ghosted);
+        let ghost = view.projection_hash(rect, true, 1.0);
+        view.ghost_opacity = 75;
+        assert_ne!(view.projection_hash(rect, true, 1.0), ghost);
+
+        view.show_grid = false;
+        view.accurate_depth = false;
+        view.prepare_curvature_review();
+        assert_eq!(view.effective_display_style(), DisplayStyle::Shaded);
+        assert!(!view.show_mesh_edges && !view.normal_colors);
+        assert!(!view.show_grid && !view.accurate_depth);
+        assert_eq!(view.ghost_opacity, 75);
     }
 
     #[test]
