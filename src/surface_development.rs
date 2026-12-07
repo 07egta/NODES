@@ -26,11 +26,16 @@ fn norm(a: Point3) -> f64 {
     a[0].hypot(a[1]).hypot(a[2])
 }
 
+fn difference_of_products(a: f64, b: f64, c: f64, d: f64) -> f64 {
+    let cd = c * d;
+    a.mul_add(b, -cd) + (-c).mul_add(d, cd)
+}
+
 fn cross(a: Point3, b: Point3) -> Point3 {
     [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
+        difference_of_products(a[1], b[2], a[2], b[1]),
+        difference_of_products(a[2], b[0], a[0], b[2]),
+        difference_of_products(a[0], b[1], a[1], b[0]),
     ]
 }
 
@@ -190,6 +195,9 @@ pub fn unroll(
         ExactSurface::Frustum { r0, r1, h } => {
             let dr = r1 - r0;
             let slant = dr.hypot(h);
+            if du * (dr.abs() / slant) >= 1. {
+                return Err("円錐台の展開シームを数値的に分離できません。U範囲を分割してください。".into());
+            }
             let r0 = dr.mul_add(patch.min[1], r0);
             let mean = dr.mul_add(dv / 2., r0);
             (
@@ -289,6 +297,13 @@ pub enum Termination {
 
 /// Relative changes are flat / source - 1, measured on the sampled mesh.
 /// A positive value denotes expansion during flattening, not during forming.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EdgeStrain {
+    pub vertices: [usize; 2],
+    pub relative_change: f64,
+    pub boundary: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Distortion {
     pub source_mesh_area: f64,
@@ -299,6 +314,8 @@ pub struct Distortion {
     pub rms_edge_strain: f64,
     pub max_abs_boundary_strain: f64,
     pub max_abs_triangle_area_strain: f64,
+    /// The unique mesh edges and their signed relative length changes.
+    pub edge_strains: Vec<EdgeStrain>,
     /// Same order as the output triangles.
     pub triangle_area_strains: Vec<f64>,
     pub initial_energy: f64,
@@ -593,12 +610,18 @@ fn report(
     let mut min_edge_strain = f64::INFINITY;
     let mut max_edge_strain = f64::NEG_INFINITY;
     let mut squared = 0.;
+    let mut edge_strains = Vec::with_capacity(edges.len());
     let mut max_abs_boundary_strain: f64 = 0.;
     for e in edges {
         let strain = length(sub(points[e.b], points[e.a])) / e.rest - 1.;
         min_edge_strain = min_edge_strain.min(strain);
         max_edge_strain = max_edge_strain.max(strain);
         squared += strain * strain;
+        edge_strains.push(EdgeStrain {
+            vertices: [e.a, e.b],
+            relative_change: strain,
+            boundary: e.boundary,
+        });
         if e.boundary {
             max_abs_boundary_strain = max_abs_boundary_strain.max(strain.abs());
         }
@@ -644,6 +667,7 @@ fn report(
         rms_edge_strain,
         max_abs_boundary_strain,
         max_abs_triangle_area_strain,
+        edge_strains,
         triangle_area_strains,
         initial_energy,
         final_energy,
@@ -737,7 +761,7 @@ mod tests {
             PlaneSurface::new([1e8, -2e8, 5.], [3., 4., 0.], [0., 2., 6.]).unwrap(),
         );
         let d = unroll(&s, Patch::full(), &|| false).unwrap();
-        close(d.area(), 916_f64.sqrt(), 1e-14);
+        close(d.area(), 936_f64.sqrt(), 1e-14);
         let a = d.point([0., 0.]).unwrap();
         let b = d.point([1., 1.]).unwrap();
         close(length(sub(b, a)), 81_f64.sqrt(), 1e-14);
