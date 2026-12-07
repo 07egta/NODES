@@ -588,8 +588,9 @@ fn bridges(m: &Mesh, part: usize, b: [Point; 2], cfg: Settings,
                 for pair in lower.windows(2) {
                     let [left, right] = [pair[0], pair[1]];
                     let gap = right[0] - left[1];
+                    let u = upper.get(upper.partition_point(|u| u[1] <= left[1]));
                     if gap <= cfg.bed_tolerance_mm
-                        || !upper.iter().any(|u|
+                        || !u.is_some_and(|u|
                             u[0].max(left[0]) + cfg.bed_tolerance_mm < left[1]
                             && right[0] + cfg.bed_tolerance_mm < u[1].min(right[1]))
                     {
