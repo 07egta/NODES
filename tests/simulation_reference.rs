@@ -609,3 +609,181 @@ fn benchmark_sph_neighbor_scales() {
         );
     }
 }
+
+#[test]
+fn xpbd_compliant_spring_converges_to_analytic_oscillator() {
+    use nodes::xpbd::{Distance, Settings, State, step};
+
+    let spring = Distance {
+        a: 0,
+        b: 1,
+        rest: 1.,
+        compliance: 0.25,
+    };
+    let weights = [0., 1.];
+    let mut previous_error = f64::INFINITY;
+    for steps in [50, 100, 200] {
+        let dt = 1. / f64::from(steps);
+        let mut state = State {
+            positions: vec![[0.; 3], [1.25, 0., 0.]],
+            velocities: vec![[0.; 3]; 2],
+            frame: 0,
+        };
+        let cfg = Settings {
+            dt,
+            iterations: 4,
+            gravity: [0.; 3],
+            damping: 0.,
+            floor: None,
+            friction: 0.,
+        };
+        let initial = sim::xpbd_monitor::distance_diagnostics(
+            &state,
+            &weights,
+            &[spring],
+            cfg.gravity,
+            &|| false,
+        )
+        .unwrap();
+        close(initial.elastic_energy, 0.125, 1e-14);
+        for _ in 0..steps {
+            step(&mut state, &weights, &[spring], cfg, &|| false).unwrap();
+        }
+        // Implicit Euler for a scalar spring with omega=2. Its discrete
+        // closed form has an amplitude decay and phase lag, unlike exact
+        // undamped oscillation; refining dt must reduce the error.
+        let theta = f64::from(steps) * (2. * dt).atan();
+        let amplitude_ratio = (1. + (2. * dt).powi(2)).sqrt().powi(-steps);
+        close(
+            state.positions[1][0],
+            1. + 0.25 * amplitude_ratio * theta.cos(),
+            1e-10,
+        );
+        close(
+            state.velocities[1][0],
+            -0.5 * amplitude_ratio * theta.sin(),
+            1e-10,
+        );
+        let analytic_position = 1. + 0.25 * 2_f64.cos();
+        let error = (state.positions[1][0] - analytic_position).abs();
+        assert!(error < previous_error);
+        previous_error = error;
+        let end = sim::xpbd_monitor::distance_diagnostics(
+            &state,
+            &weights,
+            &[spring],
+            cfg.gravity,
+            &|| false,
+        )
+        .unwrap();
+        close(
+            end.kinetic_energy + end.elastic_energy,
+            0.125 * amplitude_ratio.powi(2),
+            1e-10,
+        );
+        close(end.max_abs_error, end.rms_error, 1e-14);
+    }
+}
+
+#[test]
+fn xpbd_hard_constraint_long_run_and_midframe_cancel() {
+    use nodes::xpbd::{Distance, Settings, State, step};
+
+    let mut state = State {
+        positions: vec![[0., 0., 2.], [0., 0., 1.]],
+        velocities: vec![[0.; 3]; 2],
+        frame: 0,
+    };
+    let constraint = Distance {
+        a: 0,
+        b: 1,
+        rest: 1.,
+        compliance: 0.,
+    };
+    let cfg = Settings {
+        dt: 0.01,
+        iterations: 4,
+        gravity: [0., 0., -9.81],
+        damping: 0.,
+        floor: None,
+        friction: 0.,
+    };
+    let weights = [0., 1.];
+    for _ in 0..1000 {
+        step(&mut state, &weights, &[constraint], cfg, &|| false).unwrap();
+    }
+    let diag = sim::xpbd_monitor::distance_diagnostics(
+        &state,
+        &weights,
+        &[constraint],
+        cfg.gravity,
+        &|| false,
+    )
+    .unwrap();
+    close(diag.max_abs_error, 0., 1e-12);
+    close(diag.kinetic_energy, 0., 1e-12);
+    close(diag.gravitational_potential, 9.81, 1e-12);
+    assert_eq!(state.frame, 1000);
+    let before = state.clone();
+    let calls = Cell::new(0);
+    assert!(
+        step(&mut state, &weights, &[constraint], cfg, &|| {
+            calls.set(calls.get() + 1);
+            calls.get() > 2
+        })
+        .is_err()
+    );
+    assert_eq!(state, before);
+    assert!(
+        sim::xpbd_monitor::distance_diagnostics(
+            &state,
+            &weights,
+            &[constraint],
+            cfg.gravity,
+            &|| true,
+        )
+        .is_err()
+    );
+    let bad = Distance {
+        compliance: f64::NAN,
+        ..constraint
+    };
+    assert!(
+        sim::xpbd_monitor::distance_diagnostics(
+            &state,
+            &weights,
+            &[bad],
+            cfg.gravity,
+            &|| false,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn xpbd_free_fall_matches_discrete_and_continuous_reference() {
+    use nodes::xpbd::{Settings, State, step};
+
+    for steps in [50, 100, 200] {
+        let dt = 1. / f64::from(steps);
+        let cfg = Settings {
+            dt,
+            iterations: 1,
+            gravity: [0., 0., -9.81],
+            damping: 0.,
+            floor: None,
+            friction: 0.,
+        };
+        let mut state = State {
+            positions: vec![[0., 0., 10.]],
+            velocities: vec![[0.; 3]],
+            frame: 0,
+        };
+        for _ in 0..steps {
+            step(&mut state, &[1.], &[], cfg, &|| false).unwrap();
+        }
+        let exact = 10. - 0.5 * 9.81;
+        close(state.velocities[0][2], -9.81, 1e-10);
+        close(state.positions[0][2], exact - 0.5 * 9.81 * dt, 1e-10);
+    }
+}

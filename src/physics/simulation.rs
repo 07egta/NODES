@@ -521,6 +521,7 @@ pub fn cell_division(
 }
 
 pub mod particles;
+pub mod xpbd_monitor;
 
 /// Verified approximate f32 velocity kick via the EXISTING accelerator.
 /// The caller supplies an adapter and owns device scheduling. No GPU is
