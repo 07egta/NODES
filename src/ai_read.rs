@@ -384,7 +384,14 @@ impl<'a> Snapshot<'a> {
                 })
             })
             .collect();
-        Self::build(revision, graph, outputs, links, selection, evaluation.cancelled)
+        Self::build(
+            revision,
+            graph,
+            outputs,
+            links,
+            selection,
+            evaluation.cancelled,
+        )
     }
 
     pub fn ports(
@@ -501,11 +508,18 @@ impl<'a> Snapshot<'a> {
             nodes: self.nodes.len(),
             connections: self.links.len(),
             evaluated_ports: self.outputs.len(),
-            failed_ports: self.outputs.values().filter(|result| result.is_err()).count(),
+            failed_ports: self
+                .outputs
+                .values()
+                .filter(|result| result.is_err())
+                .count(),
             selected_nodes: self.selected_nodes.len(),
             selected_items: self.selection.items.len(),
             evaluation_cancelled: self.cancelled,
-            graph_error: self.report.and_then(|r| r.graph_error.as_deref()).map(text_preview),
+            graph_error: self
+                .report
+                .and_then(|r| r.graph_error.as_deref())
+                .map(text_preview),
             diagnostic_complete: self.report.map(|r| r.summary.complete),
         }
     }
@@ -514,7 +528,8 @@ impl<'a> Snapshot<'a> {
         &self,
         id: NodeId,
     ) -> impl Iterator<Item = (&Endpoint, &&'a Result<Tree, String>)> {
-        self.outputs.range(Endpoint::primary(id)..=Endpoint::last(id))
+        self.outputs
+            .range(Endpoint::primary(id)..=Endpoint::last(id))
     }
 
     fn node_status(&self, node: &Node) -> Status {
@@ -565,8 +580,12 @@ impl<'a> Snapshot<'a> {
         let query = normalize_query(filter.query.as_deref())?;
         let rows = self.nodes.values().filter_map(|node| {
             if filter.kind.is_some_and(|kind| kind != node.kind)
-                || filter.selected.is_some_and(|v| v != self.selected_nodes.contains(&node.id))
-                || filter.status.is_some_and(|status| status != self.node_status(node))
+                || filter
+                    .selected
+                    .is_some_and(|v| v != self.selected_nodes.contains(&node.id))
+                || filter
+                    .status
+                    .is_some_and(|status| status != self.node_status(node))
                 || !matches_query(node.kind, &node.name, &query)
             {
                 None
@@ -671,18 +690,17 @@ impl<'a> Snapshot<'a> {
         )
     }
 
-    pub fn outputs(
-        &self,
-        request: &PageRequest,
-        node: NodeId,
-    ) -> ReadResult<Page<OutputSummary>> {
+    pub fn outputs(&self, request: &PageRequest, node: NodeId) -> ReadResult<Page<OutputSummary>> {
         validate_request(&self.revision, request)?;
         let node = self.nodes.get(&node).ok_or(ReadError::MissingNode)?;
         // Include declared ports even when not requested or evaluated. Include
         // actual extra endpoints as well, without inventing values for either.
         let mut endpoints: BTreeSet<Endpoint> = multi_port::declared_outputs(node.kind)
             .iter()
-            .map(|port| Endpoint { node: node.id, port: port.id })
+            .map(|port| Endpoint {
+                node: node.id,
+                port: port.id,
+            })
             .collect();
         endpoints.extend(self.output_range(node.id).map(|(&port, _)| port));
         page(
@@ -746,8 +764,8 @@ impl<'a> Snapshot<'a> {
     ) -> ReadResult<Page<ItemSummary>> {
         validate_request(&self.revision, request)?;
         crate::data_tree::validate_path(path).map_err(|_| ReadError::InvalidQuery)?;
-        let items = crate::data_tree::branch(self.tree(endpoint)?, path)
-            .ok_or(ReadError::MissingBranch)?;
+        let items =
+            crate::data_tree::branch(self.tree(endpoint)?, path).ok_or(ReadError::MissingBranch)?;
         page(
             &self.revision,
             request,
@@ -755,10 +773,17 @@ impl<'a> Snapshot<'a> {
                 if kind.is_some_and(|kind| kind != value.kind()) {
                     return None;
                 }
-                let address = ItemAddress { endpoint, path: path.to_vec(), item };
+                let address = ItemAddress {
+                    endpoint,
+                    path: path.to_vec(),
+                    item,
+                };
                 Some(ItemSummary {
                     selected: self.selection.items.contains(&address),
-                    reference: ShapeRef { revision: self.revision.clone(), address },
+                    reference: ShapeRef {
+                        revision: self.revision.clone(),
+                        address,
+                    },
                     kind: value.kind(),
                 })
             }),
@@ -899,9 +924,16 @@ impl<'a> Snapshot<'a> {
     pub fn delta(&self, previous: &Self, request: &PageRequest) -> ReadResult<Page<DeltaEntry>> {
         validate_request(&self.revision, request)?;
         self.check_previous(previous)?;
-        let ids: BTreeSet<_> = self.nodes.keys().chain(previous.nodes.keys()).copied().collect();
+        let ids: BTreeSet<_> = self
+            .nodes
+            .keys()
+            .chain(previous.nodes.keys())
+            .copied()
+            .collect();
         let clusters_changed = self.graph.clusters != previous.graph.clusters;
-        let selected_items_changed: BTreeSet<_> = self.selection.items
+        let selected_items_changed: BTreeSet<_> = self
+            .selection
+            .items
             .symmetric_difference(&previous.selection.items)
             .map(|address| address.endpoint.node)
             .collect();
@@ -911,24 +943,40 @@ impl<'a> Snapshot<'a> {
                     (None, Some(_)) => (Change::Added, true, true, true, true, true),
                     (Some(_), None) => (Change::Removed, true, true, true, true, true),
                     (Some(old), Some(new)) => {
-                        let definition = node_changed(old, new)
-                            || (clusters_changed && new.cluster.is_some());
+                        let definition =
+                            node_changed(old, new) || (clusters_changed && new.cluster.is_some());
                         let connections = self.incident.get(&id) != previous.incident.get(&id);
                         let outputs = self.output_changed(previous, id);
                         let selection = self.selection.nodes.contains(&id)
                             != previous.selection.nodes.contains(&id)
                             || selected_items_changed.contains(&id);
                         let diagnostics = self.classes.get(&id) != previous.classes.get(&id)
-                            || (outputs && (self.node_status(new) == Status::Failed
-                                || previous.node_status(old) == Status::Failed));
+                            || (outputs
+                                && (self.node_status(new) == Status::Failed
+                                    || previous.node_status(old) == Status::Failed));
                         if !(definition || connections || outputs || selection || diagnostics) {
                             return None;
                         }
-                        (Change::Changed, definition, connections, outputs, selection, diagnostics)
+                        (
+                            Change::Changed,
+                            definition,
+                            connections,
+                            outputs,
+                            selection,
+                            diagnostics,
+                        )
                     }
                     (None, None) => return None,
                 };
-            Some(DeltaEntry { id, change, definition, connections, outputs, selection, diagnostics })
+            Some(DeltaEntry {
+                id,
+                change,
+                definition,
+                connections,
+                outputs,
+                selection,
+                diagnostics,
+            })
         });
         page(&self.revision, request, rows)
     }
@@ -969,7 +1017,9 @@ fn node_changed(a: &Node, b: &Node) -> bool {
 fn same_value(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
-        (Value::Point(a), Value::Point(b)) => a.iter().map(|v| v.to_bits())
+        (Value::Point(a), Value::Point(b)) => a
+            .iter()
+            .map(|v| v.to_bits())
             .eq(b.iter().map(|v| v.to_bits())),
         (Value::Curve(a), Value::Curve(b)) => Arc::ptr_eq(a, b),
         (Value::Mesh(a), Value::Mesh(b)) => Arc::ptr_eq(a, b),
@@ -987,10 +1037,14 @@ fn same_output(a: &Result<Tree, String>, b: &Result<Tree, String>) -> bool {
         (Err(a), Err(b)) => a == b,
         (Ok(a), Ok(b)) => {
             a.branches.len() == b.branches.len()
-                && a.branches.iter().zip(&b.branches).all(|((ap, av), (bp, bv))| {
-                    ap == bp && av.len() == bv.len()
-                        && av.iter().zip(bv).all(|(a, b)| same_value(a, b))
-                })
+                && a.branches
+                    .iter()
+                    .zip(&b.branches)
+                    .all(|((ap, av), (bp, bv))| {
+                        ap == bp
+                            && av.len() == bv.len()
+                            && av.iter().zip(bv).all(|(a, b)| same_value(a, b))
+                    })
         }
         _ => false,
     }
@@ -1033,11 +1087,19 @@ pub struct Measurement<T> {
 
 impl<T> Measurement<T> {
     fn known(value: T, quality: Quality, source: &'static str) -> Self {
-        Self { value: Some(value), quality, source }
+        Self {
+            value: Some(value),
+            quality,
+            source,
+        }
     }
 
     fn unknown(source: &'static str) -> Self {
-        Self { value: None, quality: Quality::Unknown, source }
+        Self {
+            value: None,
+            quality: Quality::Unknown,
+            source,
+        }
     }
 }
 
@@ -1061,13 +1123,19 @@ fn xyz(value: Vec3) -> [f64; 3] {
     [value.x, value.y, value.z]
 }
 
-fn bounds(points: &[[f64; 3]], quality: Quality, source: &'static str)
-    -> Measurement<[[f64; 3]; 2]>
-{
+fn bounds(
+    points: &[[f64; 3]],
+    quality: Quality,
+    source: &'static str,
+) -> Measurement<[[f64; 3]; 2]> {
     if points.is_empty() || points.iter().flatten().any(|v| !v.is_finite()) {
         return Measurement::unknown("empty_or_nonfinite_points");
     }
-    let bbox: Aabb3 = points.iter().copied().map(crate::kernel_bridge::v3).collect();
+    let bbox: Aabb3 = points
+        .iter()
+        .copied()
+        .map(crate::kernel_bridge::v3)
+        .collect();
     Measurement::known([xyz(bbox.min), xyz(bbox.max)], quality, source)
 }
 
@@ -1109,8 +1177,12 @@ pub struct ShapeSummary {
 impl ShapeSummary {
     fn new(reference: ShapeRef, kind: DataType) -> Self {
         Self {
-            reference, kind, selected: false,
-            length_unit: "mm", area_unit: "mm2", volume_unit: "mm3",
+            reference,
+            kind,
+            selected: false,
+            length_unit: "mm",
+            area_unit: "mm2",
+            volume_unit: "mm3",
             bounds: Measurement::unknown("not_available"),
             area: Measurement::unknown("not_measured"),
             volume: Measurement::unknown("not_measured"),
@@ -1139,7 +1211,11 @@ fn inspect_shape(value: &Value, detailed: bool, stop: &dyn Fn() -> bool, out: &m
             out.centroid = finite_point(*point, Exact, "point_tuple");
         }
         Value::Curve(curve) => {
-            let quality = if curve.geometry.is_some() { Approximate } else { Exact };
+            let quality = if curve.geometry.is_some() {
+                Approximate
+            } else {
+                Exact
+            };
             out.bounds = bounds(&curve.points, quality, "curve_display_samples");
             out.display_vertices = Some(curve.points.len());
             out.topology.source = Some("curve");
@@ -1187,7 +1263,8 @@ fn inspect_shape(value: &Value, detailed: bool, stop: &dyn Fn() -> bool, out: &m
                 if let Some([lo, hi]) = out.bounds.value {
                     out.centroid = finite_point(
                         std::array::from_fn(|i| lo[i].midpoint(hi[i])),
-                        Exact, "box_center",
+                        Exact,
+                        "box_center",
                     );
                 }
             }
@@ -1196,32 +1273,54 @@ fn inspect_shape(value: &Value, detailed: bool, stop: &dyn Fn() -> bool, out: &m
             out.preview(brep.preview(), Approximate, "brep_display_mesh");
             let body = brep.body();
             match solidcraft_kernel::guard("AI topology counts", || {
-                Ok((body.vertex_count(), body.edge_count(), body.face_count(), body.shell_count()))
+                Ok((
+                    body.vertex_count(),
+                    body.edge_count(),
+                    body.face_count(),
+                    body.shell_count(),
+                ))
             }) {
                 Ok((vertices, edges, faces, shells)) => {
                     out.topology = TopologySummary {
-                        vertices: Some(vertices), edges: Some(edges), faces: Some(faces),
-                        shells: Some(shells), closed: Some(brep.is_closed()),
-                        source: Some("kernel_raw_topology_counts"), ..TopologySummary::default()
+                        vertices: Some(vertices),
+                        edges: Some(edges),
+                        faces: Some(faces),
+                        shells: Some(shells),
+                        closed: Some(brep.is_closed()),
+                        source: Some("kernel_raw_topology_counts"),
+                        ..TopologySummary::default()
                     };
                 }
                 Err(_) => out.analysis_error = Some(text_preview("kernel topology unavailable")),
             }
             if detailed && !stop() {
-                match solidcraft_kernel::guard("AI mass properties", || solidcraft_kernel::measure_mass(body)) {
+                match solidcraft_kernel::guard("AI mass properties", || {
+                    solidcraft_kernel::measure_mass(body)
+                }) {
                     Ok(measure) => {
                         out.area = finite_scalar(measure.area, Approximate, "kernel_mass_measure");
                         if brep.is_closed() {
-                            out.volume = finite_scalar(measure.volume.abs(), Approximate, "kernel_mass_measure");
+                            out.volume = finite_scalar(
+                                measure.volume.abs(),
+                                Approximate,
+                                "kernel_mass_measure",
+                            );
                             if measure.volume.is_finite() && measure.volume.abs() > 0.0 {
-                                out.centroid = finite_point(xyz(measure.centroid), Approximate, "kernel_mass_measure");
+                                out.centroid = finite_point(
+                                    xyz(measure.centroid),
+                                    Approximate,
+                                    "kernel_mass_measure",
+                                );
                             }
                         } else {
                             out.volume = Measurement::unknown("not_closed");
                             out.centroid = Measurement::unknown("not_closed");
                         }
                     }
-                    Err(_) => out.analysis_error = Some(text_preview("kernel mass measurement unavailable")),
+                    Err(_) => {
+                        out.analysis_error =
+                            Some(text_preview("kernel mass measurement unavailable"))
+                    }
                 }
             }
         }
@@ -1251,27 +1350,43 @@ fn inspect_mesh(value: &Value, mesh: &Mesh, stop: &dyn Fn() -> bool, out: &mut S
         return;
     }
     out.topology = TopologySummary {
-        vertices: Some(stats.vertices), faces: Some(stats.triangles),
-        closed: Some(stats.is_closed()), open_edges: Some(stats.open_edges),
+        vertices: Some(stats.vertices),
+        faces: Some(stats.triangles),
+        closed: Some(stats.is_closed()),
+        open_edges: Some(stats.open_edges),
         non_manifold_edges: Some(stats.non_manifold_edges),
         non_manifold_vertices: Some(stats.non_manifold_vertices),
         inconsistent_edges: Some(stats.inconsistent_edges),
         degenerate_faces: Some(stats.degenerate_triangles),
         duplicate_faces: Some(stats.duplicate_faces),
-        source: Some("mesh_export_welded_topology"), ..TopologySummary::default()
+        source: Some("mesh_export_welded_topology"),
+        ..TopologySummary::default()
     };
     // Use the existing kernel mesh measurement; only the explicit measurement
     // path builds this bounded adapter, never the listing or summary path.
     let kernel = solidcraft_geom::Mesh {
-        positions: mesh.vertices.iter().copied().map(crate::kernel_bridge::v3).collect(),
+        positions: mesh
+            .vertices
+            .iter()
+            .copied()
+            .map(crate::kernel_bridge::v3)
+            .collect(),
         triangles: mesh.triangles.clone(),
         ..solidcraft_geom::Mesh::default()
     };
     out.area = finite_scalar(kernel.measure().area, Quality::Exact, "triangle_area");
     if stats.is_closed() {
-        out.volume = finite_scalar(stats.signed_volume_mm3.abs(), Quality::Approximate, "welded_mesh_signed_volume");
+        out.volume = finite_scalar(
+            stats.signed_volume_mm3.abs(),
+            Quality::Approximate,
+            "welded_mesh_signed_volume",
+        );
         if let Some(mass) = kernel.mass_properties() {
-            out.centroid = finite_point(xyz(mass.centroid), Quality::Approximate, "indexed_mesh_mass_properties");
+            out.centroid = finite_point(
+                xyz(mass.centroid),
+                Quality::Approximate,
+                "indexed_mesh_mass_properties",
+            );
         }
     } else {
         out.volume = Measurement::unknown("not_closed");
@@ -1304,12 +1419,18 @@ impl TopologyEntry {
         let mut first = Vec::new();
         let mut count = 0;
         for vertex in vertices {
-            if first.len() < 16 { first.push(vertex); }
+            if first.len() < 16 {
+                first.push(vertex);
+            }
             count += 1;
         }
         Self {
-            index, source, vertices: first, vertex_count: count,
-            incident_faces: Vec::new(), incident_face_count: None,
+            index,
+            source,
+            vertices: first,
+            vertex_count: count,
+            incident_faces: Vec::new(),
+            incident_face_count: None,
             area: Measurement::unknown("not_available"),
             length: Measurement::unknown("not_available"),
             center: Measurement::unknown("not_available"),
@@ -1318,69 +1439,129 @@ impl TopologyEntry {
 }
 
 fn topology_page(
-    revision: &Revision, request: &PageRequest, value: &Value,
-    kind: TopologyKind, stop: &dyn Fn() -> bool,
+    revision: &Revision,
+    request: &PageRequest,
+    value: &Value,
+    kind: TopologyKind,
+    stop: &dyn Fn() -> bool,
 ) -> ReadResult<Page<TopologyEntry>> {
     use Quality::Approximate;
     match value {
         Value::Mesh(mesh) => {
             crate::mesh_tools::raw_check(mesh, stop).map_err(|_| ReadError::AnalysisFailed)?;
             match kind {
-                TopologyKind::Face => page(revision, request, mesh.triangles.iter().enumerate().map(|(i, tri)| {
-                    TopologyEntry::new(i, "indexed_mesh_face", tri.iter().map(|&v| v as usize))
-                })),
+                TopologyKind::Face => page(
+                    revision,
+                    request,
+                    mesh.triangles.iter().enumerate().map(|(i, tri)| {
+                        TopologyEntry::new(i, "indexed_mesh_face", tri.iter().map(|&v| v as usize))
+                    }),
+                ),
                 TopologyKind::Edge => {
                     let edges = crate::mesh_tools::edge_map(&mesh.triangles, stop)
                         .map_err(|_| ReadError::AnalysisFailed)?;
-                    page(revision, request, edges.into_iter().enumerate().map(|(i, ((a, b), uses))| {
-                        let mut row = TopologyEntry::new(i, "indexed_mesh_edge", [a as usize, b as usize].into_iter());
-                        row.incident_face_count = Some(uses.len());
-                        row.incident_faces = uses.iter().take(16).map(|usage| usage.face).collect();
-                        row
-                    }))
+                    page(
+                        revision,
+                        request,
+                        edges.into_iter().enumerate().map(|(i, ((a, b), uses))| {
+                            let mut row = TopologyEntry::new(
+                                i,
+                                "indexed_mesh_edge",
+                                [a as usize, b as usize].into_iter(),
+                            );
+                            row.incident_face_count = Some(uses.len());
+                            row.incident_faces =
+                                uses.iter().take(16).map(|usage| usage.face).collect();
+                            row
+                        }),
+                    )
                 }
             }
         }
         Value::Solid(solid) => match kind {
-            TopologyKind::Face => page(revision, request, solid.brep().shell().faces().iter().enumerate().map(|(i, face)| {
-                TopologyEntry::new(i, "legacy_box_face", face.vertices.into_iter())
-            })),
-            TopologyKind::Edge => page(revision, request, solid.brep().edges().iter().enumerate().map(|(i, edge)| {
-                TopologyEntry::new(i, "legacy_box_edge", edge.vertices.into_iter())
-            })),
+            TopologyKind::Face => page(
+                revision,
+                request,
+                solid
+                    .brep()
+                    .shell()
+                    .faces()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, face)| {
+                        TopologyEntry::new(i, "legacy_box_face", face.vertices.into_iter())
+                    }),
+            ),
+            TopologyKind::Edge => page(
+                revision,
+                request,
+                solid.brep().edges().iter().enumerate().map(|(i, edge)| {
+                    TopologyEntry::new(i, "legacy_box_edge", edge.vertices.into_iter())
+                }),
+            ),
         },
         Value::Cage(cage) => match kind {
-            TopologyKind::Face => page(revision, request, cage.faces().iter().enumerate().map(|(i, face)| {
-                TopologyEntry::new(i, "control_cage_face", face.iter().map(|&v| v as usize))
-            })),
-            TopologyKind::Edge => page(revision, request, cage.edges().into_iter().enumerate().map(|(i, (a, b))| {
-                TopologyEntry::new(i, "control_cage_edge", [a as usize, b as usize].into_iter())
-            })),
+            TopologyKind::Face => page(
+                revision,
+                request,
+                cage.faces().iter().enumerate().map(|(i, face)| {
+                    TopologyEntry::new(i, "control_cage_face", face.iter().map(|&v| v as usize))
+                }),
+            ),
+            TopologyKind::Edge => page(
+                revision,
+                request,
+                cage.edges().into_iter().enumerate().map(|(i, (a, b))| {
+                    TopologyEntry::new(i, "control_cage_edge", [a as usize, b as usize].into_iter())
+                }),
+            ),
         },
         Value::Brep(brep) => match kind {
             TopologyKind::Face => {
                 let faces = solidcraft_kernel::guard("AI faces", || brep.body().faces(0.01))
                     .map_err(|_| ReadError::AnalysisFailed)?;
-                page(revision, request, faces.into_iter().map(|face| {
-                    let mut row = TopologyEntry::new(face.index, "kernel_face_samples_0.01mm", std::iter::empty());
-                    if face.area.is_finite() && face.area > 0.0 {
-                        row.area = finite_scalar(face.area, Approximate, "kernel_face_samples");
-                        row.center = finite_point(xyz(face.centroid), Approximate, "kernel_face_samples");
-                    }
-                    row
-                }))
+                page(
+                    revision,
+                    request,
+                    faces.into_iter().map(|face| {
+                        let mut row = TopologyEntry::new(
+                            face.index,
+                            "kernel_face_samples_0.01mm",
+                            std::iter::empty(),
+                        );
+                        if face.area.is_finite() && face.area > 0.0 {
+                            row.area = finite_scalar(face.area, Approximate, "kernel_face_samples");
+                            row.center = finite_point(
+                                xyz(face.centroid),
+                                Approximate,
+                                "kernel_face_samples",
+                            );
+                        }
+                        row
+                    }),
+                )
             }
             TopologyKind::Edge => {
                 let edges = solidcraft_kernel::guard("AI edges", || brep.body().edges(0.01))
                     .map_err(|_| ReadError::AnalysisFailed)?;
-                page(revision, request, edges.into_iter().map(|edge| {
-                    let mut row = TopologyEntry::new(edge.index, "kernel_edge_samples_0.01mm", std::iter::empty());
-                    if edge.length.is_finite() && edge.length > 0.0 {
-                        row.length = finite_scalar(edge.length, Approximate, "kernel_edge_samples");
-                        row.center = finite_point(xyz(edge.mid), Approximate, "kernel_edge_samples");
-                    }
-                    row
-                }))
+                page(
+                    revision,
+                    request,
+                    edges.into_iter().map(|edge| {
+                        let mut row = TopologyEntry::new(
+                            edge.index,
+                            "kernel_edge_samples_0.01mm",
+                            std::iter::empty(),
+                        );
+                        if edge.length.is_finite() && edge.length > 0.0 {
+                            row.length =
+                                finite_scalar(edge.length, Approximate, "kernel_edge_samples");
+                            row.center =
+                                finite_point(xyz(edge.mid), Approximate, "kernel_edge_samples");
+                        }
+                        row
+                    }),
+                )
             }
         },
         _ => Err(ReadError::UnsupportedTopology),
