@@ -1,0 +1,276 @@
+use nodes::model::{DataType, Graph, NodeId, NodeKind};
+use nodes::multi_port::graph::{ExtraOutputs, PortGraph, PortGraphError, PortGraphParts};
+use nodes::multi_port::{
+    DISPATCH_A_PORT, DISPATCH_B_PORT, OutputPort, PortProject, PortRef, Wire, X_PORT, Y_PORT, Z_PORT,
+};
+use nodes::persistence::Project;
+
+fn add(graph: &mut Graph, kind: NodeKind) -> NodeId {
+    graph.add(kind, [0., 0.]).unwrap()
+}
+
+fn endpoint(node: NodeId, port: u32) -> PortRef {
+    PortRef { node, port }
+}
+
+#[test]
+fn legacy_primary_graph_round_trip_keeps_metadata_and_ids() {
+    let mut legacy = Graph::default();
+    let a = add(&mut legacy, NodeKind::Number);
+    let b = add(&mut legacy, NodeKind::Add);
+    legacy.connect(a, b, "a").unwrap();
+    legacy.connect(a, b, "b").unwrap();
+    legacy.node_mut(b).unwrap().name = "sum".into();
+    let native = legacy.clone().into_port_graph().unwrap();
+    assert!(native.metadata().nodes.iter().all(|n| n.inputs.is_empty()));
+    assert_eq!(native.incoming(b, "a").unwrap(), [PortRef::primary(a)]);
+    assert_eq!(native.to_legacy().unwrap(), legacy);
+    assert_eq!(
+        PortGraph::from_parts(native.clone().into_parts()).unwrap(),
+        native
+    );
+}
+
+#[test]
+fn xyz_and_dispatch_have_distinct_stable_endpoints() {
+    let mut legacy = Graph::default();
+    let p = add(&mut legacy, NodeKind::Point);
+    let d = add(&mut legacy, NodeKind::SetDispatch);
+    let target = add(&mut legacy, NodeKind::Add);
+    let mut native = legacy.into_port_graph().unwrap();
+    let sources = [
+        endpoint(p, Z_PORT),
+        endpoint(d, DISPATCH_B_PORT),
+        endpoint(p, X_PORT),
+        endpoint(d, DISPATCH_A_PORT),
+        endpoint(p, Y_PORT),
+    ];
+    for source in sources {
+        native.connect(source, target, "a").unwrap();
+    }
+    assert_eq!(native.incoming(target, "a").unwrap(), sources);
+    assert_eq!(
+        native.to_legacy(),
+        Err(PortGraphError::NotLegacyRepresentable)
+    );
+    assert_eq!(
+        native
+            .outputs(p)
+            .unwrap()
+            .iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>(),
+        [0, X_PORT, Y_PORT, Z_PORT]
+    );
+}
+
+#[test]
+fn arbitrary_declared_output_ids_are_not_socket_indices() {
+    let mut legacy = Graph::default();
+    let source = add(&mut legacy, NodeKind::Number);
+    let target = add(&mut legacy, NodeKind::Add);
+    let mut native = legacy.into_port_graph().unwrap();
+    let ports: Vec<_> = (0..12)
+        .map(|i| OutputPort {
+            id: u32::MAX - i * 10,
+            label: "Additional",
+            kind: DataType::Number,
+        })
+        .collect();
+    native.declare_outputs(source, &ports).unwrap();
+    for port in &ports {
+        native
+            .connect(endpoint(source, port.id), target, "a")
+            .unwrap();
+    }
+    let before = native.clone();
+    assert!(matches!(
+        native.declare_outputs(source, &ports[..1]),
+        Err(PortGraphError::DuplicateOutput(_))
+    ));
+    assert_eq!(native, before);
+    assert_eq!(native.outputs(source).unwrap().len(), 13);
+    let expected: Vec<_> = ports.iter().map(|p| endpoint(source, p.id)).collect();
+    assert_eq!(native.incoming(target, "a").unwrap(), expected);
+    assert_eq!(
+        PortGraph::from_parts(native.clone().into_parts()).unwrap(),
+        native
+    );
+    assert_eq!(
+        native.to_legacy(),
+        Err(PortGraphError::NotLegacyRepresentable)
+    );
+}
+
+#[test]
+fn ordered_edits_are_atomic_and_compare_full_endpoints() {
+    let mut legacy = Graph::default();
+    let p = add(&mut legacy, NodeKind::Point);
+    let q = add(&mut legacy, NodeKind::Number);
+    let target = add(&mut legacy, NodeKind::Add);
+    let mut native = legacy.into_port_graph().unwrap();
+    let x = endpoint(p, X_PORT);
+    let y = endpoint(p, Y_PORT);
+    let z = endpoint(p, Z_PORT);
+    let n = PortRef::primary(q);
+    native.connect(x, target, "a").unwrap();
+    native.connect(n, target, "b").unwrap();
+    native.connect(y, target, "a").unwrap();
+    let before = native.clone();
+    assert!(matches!(
+        native.connect(x, target, "a"),
+        Err(PortGraphError::DuplicateWire(_))
+    ));
+    assert!(matches!(
+        native.reconnect(y, x, target, "a"),
+        Err(PortGraphError::DuplicateWire(_))
+    ));
+    assert_eq!(
+        native.replace_inputs(target, "a", &[y, x], &[z]),
+        Err(PortGraphError::StaleInput)
+    );
+    assert_eq!(native, before);
+    assert!(native.reconnect(x, z, target, "a").unwrap());
+    assert_eq!(native.incoming(target, "a").unwrap(), [z, y]);
+    assert!(native
+        .replace_inputs(target, "a", &[z, y], &[y, z])
+        .unwrap());
+    assert!(!native.reconnect(y, y, target, "a").unwrap());
+    assert!(native.disconnect(y, target, "a").unwrap());
+    assert!(!native.disconnect(y, target, "a").unwrap());
+    assert_eq!(native.incoming(target, "a").unwrap(), [z]);
+    assert_eq!(native.incoming(target, "b").unwrap(), [n]);
+    assert!(native.replace_inputs(target, "a", &[z], &[]).unwrap());
+    assert!(native.incoming(target, "a").unwrap().is_empty());
+}
+
+#[test]
+fn rejects_invalid_ports_types_nodes_and_cycles_without_mutation() {
+    let mut legacy = Graph::default();
+    let p = add(&mut legacy, NodeKind::Point);
+    let a = add(&mut legacy, NodeKind::Add);
+    let b = add(&mut legacy, NodeKind::Add);
+    let mut native = legacy.into_port_graph().unwrap();
+    native.connect(endpoint(p, X_PORT), a, "a").unwrap();
+    native.connect(PortRef::primary(a), b, "a").unwrap();
+    let before = native.clone();
+    assert!(matches!(
+        native.connect(PortRef::primary(p), a, "b"),
+        Err(PortGraphError::TypeMismatch { .. })
+    ));
+    assert!(matches!(
+        native.connect(endpoint(p, 999), a, "b"),
+        Err(PortGraphError::UnknownOutput(_))
+    ));
+    assert!(matches!(
+        native.connect(PortRef::primary(a), b, "unknown"),
+        Err(PortGraphError::UnknownInput { .. })
+    ));
+    assert!(matches!(
+        native.connect(PortRef::primary(u64::MAX), b, "b"),
+        Err(PortGraphError::UnknownNode(_))
+    ));
+    assert_eq!(
+        native.connect(PortRef::primary(b), a, "a"),
+        Err(PortGraphError::Cycle)
+    );
+    assert_eq!(
+        native.reconnect(endpoint(p, X_PORT), PortRef::primary(a), a, "a"),
+        Err(PortGraphError::Cycle)
+    );
+    assert_eq!(native, before);
+    let order = native.topological_order().unwrap();
+    assert_eq!(order, [p, a, b]);
+}
+
+#[test]
+fn hidden_remote_fan_in_dependencies_reject_cycles() {
+    let mut legacy = Graph::default();
+    let sender = add(&mut legacy, NodeKind::RemoteSend);
+    let receiver = add(&mut legacy, NodeKind::RemoteReceive);
+    let a = add(&mut legacy, NodeKind::Add);
+    let number = add(&mut legacy, NodeKind::Number);
+    for id in [sender, receiver] {
+        legacy.node_mut(id).unwrap().script = "channel".into();
+    }
+    let mut native = legacy.into_port_graph().unwrap();
+    native
+        .connect(PortRef::primary(number), sender, "value")
+        .unwrap();
+    native
+        .connect(PortRef::primary(receiver), a, "a")
+        .unwrap();
+    let before = native.clone();
+    assert_eq!(
+        native.connect(PortRef::primary(a), sender, "value"),
+        Err(PortGraphError::Cycle)
+    );
+    assert_eq!(native, before);
+}
+
+#[test]
+fn constructor_rejects_ambiguous_or_duplicate_connections() {
+    let mut legacy = Graph::default();
+    let a = add(&mut legacy, NodeKind::Number);
+    let b = add(&mut legacy, NodeKind::Add);
+    legacy.connect(a, b, "a").unwrap();
+    let wire = Wire {
+        from: PortRef::primary(a),
+        to: b,
+        input: "a".into(),
+    };
+    assert_eq!(
+        PortGraph::from_parts(PortGraphParts {
+            metadata: legacy.clone(),
+            wires: vec![wire.clone()],
+            extra_outputs: ExtraOutputs::new(),
+        }),
+        Err(PortGraphError::EmbeddedWires)
+    );
+    legacy.disconnect(b, "a");
+    assert!(matches!(
+        PortGraph::from_parts(PortGraphParts {
+            metadata: legacy,
+            wires: vec![wire.clone(), wire],
+            extra_outputs: ExtraOutputs::new(),
+        }),
+        Err(PortGraphError::DuplicateWire(_))
+    ));
+}
+
+#[test]
+fn primary_only_fan_in_cannot_be_silently_downgraded() {
+    let mut legacy = Graph::default();
+    let a = add(&mut legacy, NodeKind::Number);
+    let b = add(&mut legacy, NodeKind::Number);
+    let c = add(&mut legacy, NodeKind::Add);
+    let mut native = legacy.into_port_graph().unwrap();
+    for id in [a, b] {
+        native.connect(PortRef::primary(id), c, "a").unwrap();
+    }
+    assert_eq!(
+        native.to_legacy(),
+        Err(PortGraphError::NotLegacyRepresentable)
+    );
+    native.disconnect(PortRef::primary(a), c, "a").unwrap();
+    assert_eq!(
+        native.to_legacy().unwrap().node(c).unwrap().inputs["a"],
+        b
+    );
+}
+
+#[test]
+fn tagged_graph_uses_the_same_wire_contract() {
+    let mut legacy = Graph::default();
+    let point = add(&mut legacy, NodeKind::Point);
+    let target = add(&mut legacy, NodeKind::Add);
+    let mut tagged = PortProject::from_legacy(Project::new("tagged", legacy)).unwrap();
+    tagged.connect(endpoint(point, Z_PORT), target, "a").unwrap();
+    let native = PortGraph::try_from(&tagged).unwrap();
+    assert_eq!(native.wires(), tagged.wires.as_slice());
+    assert_eq!(native.metadata(), &tagged.project.graph);
+    assert_eq!(
+        native.incoming(target, "a").unwrap(),
+        [endpoint(point, Z_PORT)]
+    );
+}

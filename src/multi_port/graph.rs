@@ -1,0 +1,468 @@
+//! Native, evaluator-independent top-level connection model.
+//!
+//! The legacy Graph is retained as node/annotation/cluster metadata, with its
+//! top-level Node::inputs empty. Only the ordered Wire list owns live edges.
+//! No evaluation adapters, serialization changes or shadow NodeId edges.
+use super::{
+    MAX_WIRES, OutputPort, PRIMARY_PORT, PortProject, PortRef, Wire, declared_outputs,
+};
+use crate::model::{DataType, Graph, Node, NodeId, NodeKind};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+/// Additional declared outputs, keyed by authored node ID. Built-in output
+/// IDs and types cannot be replaced. Labels are static like NodeSpec labels.
+pub type ExtraOutputs = BTreeMap<NodeId, Vec<OutputPort>>;
+pub const MAX_EXTRA_OUTPUTS: usize = 65_536;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PortGraphError {
+    InvalidLegacy(String),
+    EmbeddedWires,
+    WireLimit,
+    OutputLimit,
+    UnknownNode(NodeId),
+    UnknownInput { node: NodeId, key: String },
+    UnknownOutput(PortRef),
+    DuplicateOutput(PortRef),
+    BakedTarget(NodeId),
+    BakedOutput(PortRef),
+    TypeMismatch {
+        source: PortRef,
+        actual: DataType,
+        expected: DataType,
+    },
+    DuplicateWire(Wire),
+    Cycle,
+    StaleInput,
+    MissingWire,
+    NotLegacyRepresentable,
+}
+
+impl fmt::Display for PortGraphError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for PortGraphError {}
+
+/// Lossless handoff to future editor/evaluator/codec owners. Top-level
+/// metadata must contain no live legacy inputs. Cluster internals and baked
+/// restoration records intentionally retain their historical representation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PortGraphParts {
+    pub metadata: Graph,
+    pub wires: Vec<Wire>,
+    pub extra_outputs: ExtraOutputs,
+}
+
+/// Validated graph with stable output identities and ordered fan-in.
+/// This type does not implement Serialize; consumers must opt into migration.
+/// No mutable reference to the authoritative edge list is exposed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PortGraph {
+    parts: PortGraphParts,
+}
+
+impl Graph {
+    /// Consume an ordinary graph and migrate its live edges without changing IDs.
+    pub fn into_port_graph(self) -> Result<PortGraph, PortGraphError> {
+        PortGraph::from_legacy(self)
+    }
+}
+
+impl TryFrom<&PortProject> for PortGraph {
+    type Error = PortGraphError;
+
+    /// Import the existing tagged graph's exact endpoint IDs and wire order.
+    /// Project-level metadata remains with the caller; this is a graph snapshot.
+    fn try_from(project: &PortProject) -> Result<Self, Self::Error> {
+        Self::from_parts(PortGraphParts {
+            metadata: project.project.graph.clone(),
+            wires: project.wires.clone(),
+            extra_outputs: ExtraOutputs::new(),
+        })
+    }
+}
+
+impl PortGraph {
+    pub fn from_legacy(mut graph: Graph) -> Result<Self, PortGraphError> {
+        graph.validate().map_err(PortGraphError::InvalidLegacy)?;
+        let mut wires = Vec::new();
+        for node in &mut graph.nodes {
+            for (input, source) in std::mem::take(&mut node.inputs) {
+                if wires.len() == MAX_WIRES {
+                    return Err(PortGraphError::WireLimit);
+                }
+                wires.push(Wire {
+                    from: PortRef::primary(source),
+                    to: node.id,
+                    input,
+                });
+            }
+        }
+        Self::from_parts(PortGraphParts {
+            metadata: graph,
+            wires,
+            extra_outputs: ExtraOutputs::new(),
+        })
+    }
+
+    pub fn from_parts(parts: PortGraphParts) -> Result<Self, PortGraphError> {
+        if parts.metadata.nodes.iter().any(|n| !n.inputs.is_empty()) {
+            return Err(PortGraphError::EmbeddedWires);
+        }
+        parts
+            .metadata
+            .validate()
+            .map_err(PortGraphError::InvalidLegacy)?;
+        connection_order(&parts.metadata, &parts.wires, &parts.extra_outputs)?;
+        Ok(Self { parts })
+    }
+
+    pub fn into_parts(self) -> PortGraphParts {
+        self.parts
+    }
+
+    /// Node state only. Do not evaluate or save this as a connected legacy graph.
+    pub fn metadata(&self) -> &Graph {
+        &self.parts.metadata
+    }
+
+    pub fn wires(&self) -> &[Wire] {
+        &self.parts.wires
+    }
+
+    pub fn extra_outputs(&self) -> &ExtraOutputs {
+        &self.parts.extra_outputs
+    }
+
+    /// Built-ins first, then explicitly declared additional outputs in order.
+    /// An output's ID, not its position or label, is its identity.
+    pub fn outputs(&self, node: NodeId) -> Result<Vec<OutputPort>, PortGraphError> {
+        let node = self
+            .metadata()
+            .node(node)
+            .ok_or(PortGraphError::UnknownNode(node))?;
+        let mut ports = declared_outputs(node.kind);
+        if let Some(extra) = self.parts.extra_outputs.get(&node.id) {
+            ports.extend_from_slice(extra);
+        }
+        Ok(ports)
+    }
+
+    /// Append declarations atomically. No hard-coded count per node or dense
+    /// ID indexing. Even unconnected extra declarations are retained on export
+    /// through into_parts, and prevent a lossy legacy downgrade.
+    pub fn declare_outputs(
+        &mut self,
+        node: NodeId,
+        ports: &[OutputPort],
+    ) -> Result<(), PortGraphError> {
+        if self.metadata().node(node).is_none() {
+            return Err(PortGraphError::UnknownNode(node));
+        }
+        let count: usize = self.parts.extra_outputs.values().map(Vec::len).sum();
+        if ports.len() > MAX_EXTRA_OUTPUTS - count {
+            return Err(PortGraphError::OutputLimit);
+        }
+        if ports.is_empty() {
+            return Ok(());
+        }
+        let mut candidate = self.parts.extra_outputs.clone();
+        candidate.entry(node).or_default().extend_from_slice(ports);
+        connection_order(self.metadata(), self.wires(), &candidate)?;
+        self.parts.extra_outputs = candidate;
+        Ok(())
+    }
+
+    /// Ordered sources for one declared input. API calls accept the existing
+    /// canonical key aliases; stored Wire keys are always canonical.
+    pub fn incoming(&self, to: NodeId, input: &str) -> Result<Vec<PortRef>, PortGraphError> {
+        let key = canonical_input(self.metadata(), to, input)?;
+        Ok(self
+            .wires()
+            .iter()
+            .filter(|wire| wire.to == to && wire.input == key)
+            .map(|wire| wire.from)
+            .collect())
+    }
+
+    /// Append one source. Exact duplicate endpoints on the same input are
+    /// rejected; different outputs of the same node remain distinct.
+    pub fn connect(&mut self, from: PortRef, to: NodeId, input: &str) -> Result<(), PortGraphError> {
+        let old = self.incoming(to, input)?;
+        let mut next = old.clone();
+        next.push(from);
+        self.replace_inputs(to, input, &old, &next)?;
+        Ok(())
+    }
+
+    /// Remove precisely one endpoint; absence is a no-op, not a broad clear.
+    pub fn disconnect(
+        &mut self,
+        from: PortRef,
+        to: NodeId,
+        input: &str,
+    ) -> Result<bool, PortGraphError> {
+        let old = self.incoming(to, input)?;
+        let mut next = old.clone();
+        next.retain(|source| *source != from);
+        self.replace_inputs(to, input, &old, &next)
+    }
+
+    /// Replace one existing endpoint in its fan-in position. A missing old
+    /// endpoint is rejected, and an identical replacement is a no-op.
+    pub fn reconnect(
+        &mut self,
+        old: PortRef,
+        new: PortRef,
+        to: NodeId,
+        input: &str,
+    ) -> Result<bool, PortGraphError> {
+        let current = self.incoming(to, input)?;
+        let index = current
+            .iter()
+            .position(|source| *source == old)
+            .ok_or(PortGraphError::MissingWire)?;
+        let mut next = current.clone();
+        next[index] = new;
+        self.replace_inputs(to, input, &current, &next)
+    }
+
+    /// Compare-and-replace a complete input sequence. Supports reorder,
+    /// insertion, removal and clear, with no partial mutation on failure.
+    /// Only per-input order is semantic; other inputs retain relative order.
+    pub fn replace_inputs(
+        &mut self,
+        to: NodeId,
+        input: &str,
+        expected: &[PortRef],
+        next: &[PortRef],
+    ) -> Result<bool, PortGraphError> {
+        let key = canonical_input(self.metadata(), to, input)?;
+        let current = self.incoming(to, &key)?;
+        if current != expected {
+            return Err(PortGraphError::StaleInput);
+        }
+        if current == next {
+            return Ok(false);
+        }
+        let remaining = self.wires().len() - current.len();
+        if next.len() > MAX_WIRES - remaining {
+            return Err(PortGraphError::WireLimit);
+        }
+        let mut candidate = self.parts.wires.clone();
+        let matches = |wire: &Wire| wire.to == to && wire.input == key;
+        let index = candidate
+            .iter()
+            .position(matches)
+            .unwrap_or(candidate.len());
+        candidate.retain(|wire| !matches(wire));
+        drop(candidate.splice(
+            index..index,
+            next.iter().map(|&from| Wire {
+                from,
+                to,
+                input: key.clone(),
+            }),
+        ));
+        connection_order(self.metadata(), &candidate, self.extra_outputs())?;
+        self.parts.wires = candidate;
+        Ok(true)
+    }
+
+    /// Deterministic, conservative node-level dependency order. This is a
+    /// model invariant, not a scheduling algorithm or an output dependency plan.
+    pub fn topological_order(&self) -> Result<Vec<NodeId>, PortGraphError> {
+        connection_order(self.metadata(), self.wires(), self.extra_outputs())
+    }
+
+    /// Convert back only if all live edges are primary and each target has
+    /// at most one source. Never silently select the first fan-in source.
+    pub fn to_legacy(&self) -> Result<Graph, PortGraphError> {
+        if self.extra_outputs().values().any(|ports| !ports.is_empty()) {
+            return Err(PortGraphError::NotLegacyRepresentable);
+        }
+        let mut graph = self.metadata().clone();
+        let indices: BTreeMap<_, _> = graph
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| (node.id, index))
+            .collect();
+        for wire in self.wires() {
+            if wire.from.port != PRIMARY_PORT
+                || graph.nodes[indices[&wire.to]]
+                    .inputs
+                    .insert(wire.input.clone(), wire.from.node)
+                    .is_some()
+            {
+                return Err(PortGraphError::NotLegacyRepresentable);
+            }
+        }
+        graph.validate().map_err(PortGraphError::InvalidLegacy)?;
+        Ok(graph)
+    }
+}
+
+fn canonical_input(graph: &Graph, to: NodeId, input: &str) -> Result<String, PortGraphError> {
+    let node = graph.node(to).ok_or(PortGraphError::UnknownNode(to))?;
+    let key = node.kind.canonical_input_key(input);
+    if !node.kind.spec().inputs.iter().any(|spec| spec.key == key) {
+        return Err(PortGraphError::UnknownInput {
+            node: to,
+            key: input.to_owned(),
+        });
+    }
+    Ok(key.to_owned())
+}
+
+fn connection_order(
+    graph: &Graph,
+    wires: &[Wire],
+    extra: &ExtraOutputs,
+) -> Result<Vec<NodeId>, PortGraphError> {
+    if wires.len() > MAX_WIRES {
+        return Err(PortGraphError::WireLimit);
+    }
+    let mut extra_count = 0usize;
+    for ports in extra.values() {
+        extra_count = extra_count.saturating_add(ports.len());
+        if extra_count > MAX_EXTRA_OUTPUTS {
+            return Err(PortGraphError::OutputLimit);
+        }
+    }
+
+    let nodes: BTreeMap<_, _> = graph.nodes.iter().map(|node| (node.id, node)).collect();
+    let mut outputs = BTreeMap::<PortRef, DataType>::new();
+    for node in &graph.nodes {
+        for port in declared_outputs(node.kind) {
+            let endpoint = PortRef {
+                node: node.id,
+                port: port.id,
+            };
+            outputs.insert(endpoint, port.kind);
+        }
+    }
+    for (&id, ports) in extra {
+        let node = nodes.get(&id).ok_or(PortGraphError::UnknownNode(id))?;
+        for port in ports {
+            let endpoint = PortRef {
+                node: id,
+                port: port.id,
+            };
+            if node.baked.is_some() {
+                return Err(PortGraphError::BakedOutput(endpoint));
+            }
+            if outputs.insert(endpoint, port.kind).is_some() {
+                return Err(PortGraphError::DuplicateOutput(endpoint));
+            }
+        }
+    }
+
+    let mut indegree: BTreeMap<_, usize> = nodes.keys().map(|&id| (id, 0)).collect();
+    let mut children = BTreeMap::<NodeId, Vec<NodeId>>::new();
+    let mut edge = |from: NodeId, to: NodeId| {
+        children.entry(from).or_default().push(to);
+        *indegree.get_mut(&to).expect("validated node ID") += 1;
+    };
+    let mut seen = BTreeSet::new();
+    let mut live_senders = BTreeSet::new();
+    for wire in wires {
+        let source = nodes
+            .get(&wire.from.node)
+            .ok_or(PortGraphError::UnknownNode(wire.from.node))?;
+        let actual = *outputs
+            .get(&wire.from)
+            .ok_or(PortGraphError::UnknownOutput(wire.from))?;
+        if source.baked.is_some()
+            && source.kind == NodeKind::SetDispatch
+            && wire.from.port != PRIMARY_PORT
+        {
+            return Err(PortGraphError::BakedOutput(wire.from));
+        }
+        let target = nodes
+            .get(&wire.to)
+            .ok_or(PortGraphError::UnknownNode(wire.to))?;
+        if target.baked.is_some() {
+            return Err(PortGraphError::BakedTarget(wire.to));
+        }
+        let expected = target
+            .kind
+            .spec()
+            .inputs
+            .iter()
+            .find(|spec| spec.key == wire.input)
+            .ok_or_else(|| PortGraphError::UnknownInput {
+                node: wire.to,
+                key: wire.input.clone(),
+            })?
+            .kind;
+        if !expected.accepts(actual) {
+            return Err(PortGraphError::TypeMismatch {
+                source: wire.from,
+                actual,
+                expected,
+            });
+        }
+        if !seen.insert((wire.to, wire.input.as_str(), wire.from)) {
+            return Err(PortGraphError::DuplicateWire(wire.clone()));
+        }
+        if target.kind == NodeKind::RemoteSend && wire.input == crate::remote_nodes::VALUE_KEY {
+            live_senders.insert(wire.to);
+        }
+        edge(wire.from.node, wire.to);
+    }
+
+    // A named receiver depends on every source of its unique sender's value.
+    // Use the sender as an intermediate dependency instead of expanding all
+    // sender-source/receiver pairs. A live sender has only its value input,
+    // so this preserves cycle detection while bounding edge count. Duplicate
+    // and empty names remain diagnostics, matching the legacy remote model.
+    let mut senders = BTreeMap::<&str, Option<&Node>>::new();
+    for node in &graph.nodes {
+        if node.kind == NodeKind::RemoteSend {
+            senders
+                .entry(node.script.as_str())
+                .and_modify(|sender| *sender = None)
+                .or_insert(Some(node));
+        }
+    }
+    for node in &graph.nodes {
+        if node.kind != NodeKind::RemoteReceive
+            || node.baked.is_some()
+            || node.script.trim().is_empty()
+        {
+            continue;
+        }
+        if let Some(sender) = senders.get(node.script.as_str()).copied().flatten()
+            && (sender.baked.is_some() || live_senders.contains(&sender.id))
+        {
+            edge(sender.id, node.id);
+        }
+    }
+
+    let mut ready: BTreeSet<_> = indegree
+        .iter()
+        .filter_map(|(&id, &degree)| (degree == 0).then_some(id))
+        .collect();
+    let mut order = Vec::with_capacity(nodes.len());
+    while let Some(id) = ready.pop_first() {
+        order.push(id);
+        if let Some(next) = children.get(&id) {
+            for child in next {
+                let degree = indegree.get_mut(child).expect("validated node ID");
+                *degree -= 1;
+                if *degree == 0 {
+                    ready.insert(*child);
+                }
+            }
+        }
+    }
+    if order.len() != nodes.len() {
+        return Err(PortGraphError::Cycle);
+    }
+    Ok(order)
+}

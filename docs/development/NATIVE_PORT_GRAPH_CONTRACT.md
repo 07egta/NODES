@@ -1,0 +1,68 @@
+# Native ordered port graph contract (#1042)
+
+Status: model-only migration boundary, not a replacement evaluator, editor or
+file format. Based on main `b6adb9e7688104acc1971ac87c617ca8b9fc0699`; #312, #867, #855 and #876 were already
+merged. The staged evaluator and tagged document are unchanged.
+
+## API and ownership
+
+- `Graph::into_port_graph()` consumes a validated ordinary graph and
+  moves every top-level legacy connection into a `Wire` with
+  `PortRef::primary(source)`. Node IDs, parameters, annotations, baked
+  restoration links and cluster definitions are retained. Only the native
+  ordered wire list is authoritative; the retained metadata has **no**
+  top-level `Node::inputs`.
+- `PortGraph::from_parts` validates raw model handoffs; mixed legacy/native
+  live edges are rejected. `into_parts` returns all data, including declarations.
+  `TryFrom<&PortProject>` imports a graph snapshot using the same existing
+  Wire, PortRef and PortId types; document-level metadata stays with its owner.
+- `PortId` is a u32 scoped to a node, not a position or label. Existing
+  primary=0, XYZ=1/2/3 and Dispatch A/B=1/2 stay unchanged. Native callers
+  can append extra typed `OutputPort` declarations (up to 65,536 in total)
+  with sparse IDs, without changing existing declarations. IDs cannot collide
+  with built-ins or each other. This declares shape only, not a new kernel.
+- Input identity is the existing canonical string key scoped to the target node.
+  New API edits accept existing aliases; raw wires must contain canonical keys.
+  Compatibility is exactly `DataType::accepts` (including Any and geometry
+  categories), not an assertion about runtime values.
+- `connect` appends; same source endpoint and same target input is an error.
+  Different output endpoints from one node may feed the same input; the same
+  endpoint may feed different inputs or nodes. `incoming` returns authored order.
+- `replace_inputs` compares the entire previous sequence before atomic replace,
+  reorder, or clear. `disconnect` removes one exact endpoint, with absence as
+  a no-op. `reconnect` replaces one exact old endpoint in place; missing old
+  endpoint is an error. Failed validation leaves every existing wire unchanged.
+  The relative global positions of wires for different inputs are not semantic.
+- Every edit validates endpoint declaration, type, duplicate policy, baked
+  restrictions, total wire count (65,536), and node-level cycles, including
+  hidden remote dependencies. Kahn traversal uses compact maps keyed by actual
+  authored IDs and never allocates according to the largest ID. Named receiver
+  edges are represented through the unique active sender to avoid expanding
+  fan-in times receiver count; duplicate/blank names remain diagnostics.
+  Dependency order is conservative at node granularity, not an output-specific
+  execution plan.
+- `to_legacy` refuses secondary edges, multi-source inputs, or additional
+  declarations (even unused). It never materializes adapters, truncates inputs,
+  or silently drops declarations. Primary-only single-input graphs restore
+  their original node metadata and live inputs.
+
+## Handoff / non-goals
+
+Ordinary `Graph`, legacy UI and existing tagged projects keep their existing
+public behavior. Native connections are opt-in through this API; the legacy
+evaluation engine must not evaluate the metadata graph as though its empty
+inputs were the user's real graph. The model does not implement Serialize.
+Evaluator, canvas, project codec, nested cluster interfaces, baked restore
+migration and output-specific dependency policies are separate follow-ups.
+A future native document should own this model and its metadata, not keep a
+parallel editable legacy graph. No existing output kernels are added here.
+
+## Verification
+
+`cargo fmt --all -- --check`, `cargo check --all-targets --locked`,
+`cargo clippy --all-targets --locked -- -D warnings`,
+`cargo test --all-targets --locked`.
+
+Focused: `cargo test --locked --test native_port_graph`.
+Local Rust binaries and direct Git network were unavailable during authoring;
+CI is required. Keep #1042 open until integration and verification are complete.
