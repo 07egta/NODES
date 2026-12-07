@@ -276,6 +276,51 @@ pub(super) fn sample(
 // solid rectangular layer does not over-extrude by overlapping the walls.
 type Segment = (Point, Point);
 
+// Cross-section of the radius-r capsule swept by the boundary segment.
+// The capsule is the union of its two endpoint disks and a parallel strip
+// bounded at the endpoints. Its horizontal section is a single interval.
+fn capsule_span(a: Point, b: Point, y: f64, r: f64) -> Option<[f64; 2]> {
+    if y < a[1].min(b[1]) - r || y > a[1].max(b[1]) + r {
+        return None;
+    }
+    let mut bounds = [f64::INFINITY, f64::NEG_INFINITY];
+    let mut include = |x: f64| {
+        bounds[0] = bounds[0].min(x);
+        bounds[1] = bounds[1].max(x);
+    };
+    for p in [a, b] {
+        let dy = y - p[1];
+        if dy.abs() <= r {
+            let dx = (r * r - dy * dy).max(0.).sqrt();
+            include(p[0] - dx);
+            include(p[0] + dx);
+        }
+    }
+    let delta = sub(b, a);
+    let len = norm(delta);
+    if len > EPS {
+        let n = [-delta[1] * r / len, delta[0] * r / len];
+        let corners = [
+            [a[0] + n[0], a[1] + n[1]],
+            [b[0] + n[0], b[1] + n[1]],
+            [b[0] - n[0], b[1] - n[1]],
+            [a[0] - n[0], a[1] - n[1]],
+        ];
+        for (p, q) in edges(&corners) {
+            if y < p[1].min(q[1]) || y > p[1].max(q[1]) {
+                continue;
+            }
+            if p[1] == q[1] {
+                include(p[0]);
+                include(q[0]);
+            } else {
+                include(p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1]));
+            }
+        }
+    }
+    (bounds[1] > bounds[0]).then_some(bounds)
+}
+
 pub(super) fn scan_lines(
     rings: &[Ring],
     pitch: f64,
@@ -303,11 +348,15 @@ pub(super) fn scan_lines(
         super::cancelled(budget.cancel)?;
         let y = lo + width + row as f64 * pitch;
         let mut crossings = Vec::new();
+        let mut blocked = Vec::new();
         for ring in rings {
             for (a, b) in edges(ring) {
                 budget.tick()?;
                 if (a[1] <= y && y < b[1]) || (b[1] <= y && y < a[1]) {
                     crossings.push(a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]));
+                }
+                if let Some(span) = capsule_span(a, b, y, width / 2.) {
+                    blocked.push(span);
                 }
             }
         }
@@ -315,25 +364,54 @@ pub(super) fn scan_lines(
         if !crossings.len().is_multiple_of(2) {
             return Err("充填走査で輪郭の交点が対になりません。".into());
         }
-        let inset = width / 2.;
-        let spans = crossings.chunks_exact(2).filter_map(|c| {
-            let (a, b) = (c[0] + inset, c[1] - inset);
-            (b - a > EPS).then_some(([a, y], [b, y]))
-        });
+        // Merge all boundary exclusion intervals; subtract them from the
+        // material spans. This also handles a row tangent to a hole or running
+        // along its horizontal edge, without bridging over the cavity.
+        blocked.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut merged: Vec<[f64; 2]> = Vec::new();
+        for span in blocked {
+            budget.tick()?;
+            match merged.last_mut() {
+                Some(last) if span[0] <= last[1] + EPS => {
+                    last[1] = last[1].max(span[1]);
+                }
+                _ => merged.push(span),
+            }
+        }
+        let mut spans = Vec::new();
+        let mut add = |a: f64, b: f64| -> Result<(), String> {
+            if b - a > EPS {
+                if spans.len() >= crate::gcode_job::MAX_PATHS.saturating_sub(result.len()) {
+                    return Err("充填経路が上限を超えました。".into());
+                }
+                spans.push(([a, y], [b, y]));
+            }
+            Ok(())
+        };
+        let mut next = 0;
+        for c in crossings.chunks_exact(2) {
+            budget.tick()?;
+            let mut x = c[0];
+            while next < merged.len() && merged[next][1] <= x {
+                budget.tick()?;
+                next += 1;
+            }
+            while next < merged.len() && merged[next][0] < c[1] {
+                budget.tick()?;
+                let [a, b] = merged[next];
+                add(x, a.min(c[1]))?;
+                x = x.max(b);
+                if x >= c[1] {
+                    break;
+                }
+                next += 1;
+            }
+            add(x, c[1])?;
+        }
         if row.is_multiple_of(2) {
-            for span in spans {
-                if result.len() >= crate::gcode_job::MAX_PATHS {
-                    return Err("充填経路が上限を超えました。".into());
-                }
-                result.push(span);
-            }
+            result.extend(spans);
         } else {
-            for (a, b) in spans.rev() {
-                if result.len() >= crate::gcode_job::MAX_PATHS {
-                    return Err("充填経路が上限を超えました。".into());
-                }
-                result.push((b, a));
-            }
+            result.extend(spans.into_iter().rev().map(|(a, b)| (b, a)));
         }
     }
     Ok(result)
@@ -636,6 +714,11 @@ mod tests {
                 let lines = scan_pattern(&rings, 1., 0.5, pattern, angle, &mut budget).unwrap();
                 assert!(!lines.is_empty());
                 for (a, b) in lines {
+                    for ring in &rings {
+                        for (p, q) in edges(ring) {
+                            assert!(separation(a, b, p, q) >= 0.25 - 1e-7);
+                        }
+                    }
                     for k in 0..=20 {
                         let t = f64::from(k) / 20.;
                         let p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
@@ -659,6 +742,13 @@ mod tests {
         assert!((length(&zigzag) - 19. * 9.5).abs() < 1e-8);
         let grid = scan_pattern(&rings, 0.5, 0.5, FillPattern::Grid, 0., &mut budget).unwrap();
         assert!((length(&grid) - 2. * 10. * 9.5).abs() < 1e-8);
+        let triangle = scan_pattern(&rings, 0.5, 0.5, FillPattern::Triangle, 0., &mut budget)
+            .unwrap();
+        // Independent slab intersection of the rotated rows with the
+        // clearance square [0.25, 9.75]^2: 7 horizontal rows of 9.5 mm,
+        // plus 9 clipped rows at each of 60 and 120 degrees.
+        let expected = 187.005_553_499_465_15;
+        assert!((length(&triangle) - expected).abs() < 1e-6);
     }
 
     #[test]

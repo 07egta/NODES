@@ -2001,8 +2001,8 @@ mod tests {
                 .filter(|p| p.layer == layer && p.kind == PathKind::Infill)
                 .collect();
             assert!(rows.len() > 2);
-            let odd = layer % 2 == 1;
-            let row_axis = usize::from(!odd);
+            let odd = !layer.is_multiple_of(2);
+            let row_axis = if odd { 0 } else { 1 };
             let pitch = if layer == 0 || layer >= 4 { 0.5 } else { 2.5 };
             for row in &rows {
                 assert!((row.pts[0][row_axis] - row.pts[1][row_axis]).abs() < 1e-8);
@@ -2023,6 +2023,24 @@ mod tests {
                 .iter()
                 .all(|p| p.kind != PathKind::Infill)
         );
+        let full = ContourConfig {
+            bottom: 0,
+            fill: FillConfig {
+                density: 100.,
+                pattern: planar::FillPattern::Triangle,
+                ..FillConfig::default()
+            },
+            ..cfg
+        };
+        let full = contour_paths(&job, full, &never).unwrap();
+        let rows: Vec<&PathSeg> = full
+            .iter()
+            .filter(|p| p.layer == 2 && p.kind == PathKind::Infill)
+            .collect();
+        assert!(rows.len() > 30);
+        for pair in rows.windows(2) {
+            assert!((pair[1].pts[0][1] - pair[0].pts[0][1] - 0.5).abs() < 1e-8);
+        }
         for density in [-1., 101., f64::NAN, f64::INFINITY] {
             let bad = ContourConfig {
                 fill: FillConfig {
@@ -2038,7 +2056,7 @@ mod tests {
     #[test]
     fn torus_middle_slice_has_two_closed_contours() {
         use std::f64::consts::TAU;
-        let (u, v) = (48, 16);
+        let (u, v) = (48u32, 16u32);
         let mut mesh = Mesh::default();
         for i in 0..u {
             for j in 0..v {
@@ -2053,8 +2071,7 @@ mod tests {
         for i in 0..u {
             for j in 0..v {
                 let (a, b, c, d) = (id(i, j), id(i + 1, j), id(i + 1, j + 1), id(i, j + 1));
-                mesh.triangles
-                    .extend([[a as u32, b as u32, c as u32], [a as u32, c as u32, d as u32]]);
+                mesh.triangles.extend([[a, b, c], [a, c, d]]);
             }
         }
         let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
