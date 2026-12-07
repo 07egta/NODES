@@ -406,4 +406,61 @@ mod tests {
         assert_eq!(chunk.source_faces, (0..512).collect::<Vec<_>>());
         assert_eq!(stream.remaining_faces(), 0);
     }
+
+    /// Run separately in release mode; no timing thresholds in ordinary CI.
+    #[test]
+    #[ignore = "manual preview staging benchmark"]
+    fn benchmark_preview_chunks() {
+        use std::time::Instant;
+
+        for (width, height) in [(250_u32, 200_u32), (500, 1000)] {
+            let mut mesh = Mesh::default();
+            for y in 0..=height {
+                for x in 0..=width {
+                    mesh.vertices.push([
+                        1e12 + f64::from(x) * 0.25,
+                        -1e12 + f64::from(y) * 0.25,
+                        0.0,
+                    ]);
+                }
+            }
+            for y in 0..height {
+                for x in 0..width {
+                    let a = y * (width + 1) + x;
+                    let b = a + 1;
+                    let d = a + width + 1;
+                    let c = d + 1;
+                    mesh.triangles.extend([[a, b, c], [a, c, d]]);
+                }
+            }
+            let budget = 200_000;
+            let start = Instant::now();
+            let mut stream =
+                PreviewStream::new(&mesh, budget, MAX_CHUNK_FACES, 0.0).unwrap();
+            let mut faces = 0;
+            let mut chunks = 0;
+            let mut payload = 0;
+            let mut peak_payload = 0;
+            let mut max_error = 0.0_f64;
+            while let Some(chunk) = stream.next_chunk(&|| false).unwrap() {
+                faces += chunk.triangles.len();
+                chunks += 1;
+                payload += chunk.upload_bytes();
+                peak_payload = peak_payload.max(chunk.upload_bytes());
+                max_error = max_error.max(chunk.max_position_error);
+            }
+            let elapsed = start.elapsed();
+            let old_count = mesh
+                .triangles
+                .len()
+                .div_ceil(mesh.triangles.len().div_ceil(budget).max(1));
+            assert_eq!(faces, mesh.triangles.len().min(budget));
+            assert_eq!(max_error, 0.0);
+            println!(
+                "source_faces={} old_sample_count={old_count} sampled_faces={faces} chunks={chunks} cpu_staging_ms={:.3} logical_upload_bytes={payload} peak_chunk_payload_bytes={peak_payload} max_error={max_error}",
+                mesh.triangles.len(),
+                elapsed.as_secs_f64() * 1000.0
+            );
+        }
+    }
 }
