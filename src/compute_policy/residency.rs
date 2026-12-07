@@ -47,6 +47,14 @@ pub struct Admission {
     pub max_binding_bytes: u64,
 }
 
+/// The caller stamps an actual measured profile at the start of measurement.
+/// A graph/device epoch change makes the sample ineligible for Auto.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EpochProfile {
+    pub epoch: Epoch,
+    pub profile: Profile,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum InsertError<E> {
     StaleEpoch,
@@ -90,6 +98,24 @@ impl<T> ResidentCache<T> {
 
     pub fn epoch(&self) -> Epoch {
         self.epoch
+    }
+
+    pub fn budget_bytes(&self) -> u64 {
+        self.budget
+    }
+
+    /// Apply a smaller/larger logical budget, e.g. on shared-memory pressure.
+    /// External bytes must still be charged. A reduction that would need to
+    /// free an in-flight handle is rejected without changing the budget.
+    pub fn set_budget(&mut self, budget: u64, external_bytes: u64) -> bool {
+        if self
+            .minimum_required(external_bytes, 0)
+            .is_none_or(|required| required > budget)
+        {
+            return false;
+        }
+        self.budget = budget;
+        self.make_room(external_bytes, 0)
     }
 
     pub fn resident_bytes(&self) -> u64 {
@@ -145,7 +171,7 @@ impl<T> ResidentCache<T> {
         workload: Workload,
         admission: Admission,
         available: bool,
-        profile: Option<Profile>,
+        profile: Option<EpochProfile>,
     ) -> Route {
         let available = available && workload.adapter_generation == self.epoch.adapter_generation;
         policy::choose(
@@ -153,7 +179,9 @@ impl<T> ResidentCache<T> {
             precision,
             workload,
             self.resources(available, admission),
-            profile,
+            profile
+                .filter(|sample| sample.epoch == self.epoch)
+                .map(|sample| sample.profile),
         )
     }
 
@@ -186,7 +214,7 @@ impl<T> ResidentCache<T> {
             let Some(index) = self.entries.iter().position(|entry| entry.pin.is_none()) else {
                 return false;
             };
-            self.entries.remove(index);
+            drop(self.entries.remove(index));
         }
         true
     }
@@ -263,7 +291,7 @@ impl<T> ResidentCache<T> {
             return Completion::Unknown;
         };
         if discard || self.entries[index].key.epoch != self.epoch {
-            self.entries.remove(index);
+            drop(self.entries.remove(index));
             Completion::Discarded
         } else {
             self.entries[index].pin = None;
@@ -284,6 +312,19 @@ impl<T> ResidentCache<T> {
             self.epoch = next;
             self.release_idle();
         }
+        true
+    }
+
+    /// After confirmed retirement of an older device and quiescence of its
+    /// commands, reclaim its handles even if an acquisition token was lost.
+    /// Merely observing device loss or requesting cancellation is not proof.
+    /// Current and future generations are never accepted by this operation.
+    pub fn release_retired_generation(&mut self, generation: u64) -> bool {
+        if generation >= self.epoch.adapter_generation {
+            return false;
+        }
+        self.entries
+            .retain(|entry| entry.key.epoch.adapter_generation != generation);
         true
     }
 
@@ -504,12 +545,15 @@ mod tests {
         cold: false,
     };
 
-    fn profile(workload: Workload, cpu: u64, gpu: u64) -> Profile {
-        Profile {
-            workload,
-            samples: 5,
-            cpu_wall: Duration::from_micros(cpu),
-            gpu_wall: Duration::from_micros(gpu),
+    fn profile(workload: Workload, cpu: u64, gpu: u64) -> EpochProfile {
+        EpochProfile {
+            epoch: EPOCH,
+            profile: Profile {
+                workload,
+                samples: 5,
+                cpu_wall: Duration::from_micros(cpu),
+                gpu_wall: Duration::from_micros(gpu),
+            },
         }
     }
 
@@ -549,7 +593,10 @@ mod tests {
             kernel_revision: 2,
             ..WORK
         };
-        assert_eq!(route(changed_kernel, admission(40, 1), p), Route::CpuUnmeasured);
+        assert_eq!(
+            route(changed_kernel, admission(40, 1), p),
+            Route::CpuUnmeasured
+        );
         let binding_limit = Admission {
             max_binding_bytes: 39,
             ..admission(40, 1)
@@ -573,6 +620,59 @@ mod tests {
     }
 
     #[test]
+    fn stale_profiles_cannot_dispatch_after_graph_edit() {
+        let mut cache = ResidentCache::<u64>::new(EPOCH, 100);
+        let next = Epoch {
+            graph_revision: 2,
+            ..EPOCH
+        };
+        let measured = profile(WORK, 100, 50);
+        assert!(cache.advance_epoch(next));
+        let route = |sample| {
+            cache.route(
+                Mode::Auto,
+                Precision::ApproximateValidated,
+                WORK,
+                admission(40, 1),
+                true,
+                Some(sample),
+            )
+        };
+        assert_eq!(route(measured), Route::CpuUnmeasured);
+        assert_eq!(
+            route(EpochProfile {
+                epoch: next,
+                ..measured
+            }),
+            Route::GpuMeasured
+        );
+    }
+
+    #[test]
+    fn budget_reduction_and_retired_device_respect_pins() {
+        let mut cache = ResidentCache::new(EPOCH, 100);
+        insert(&mut cache, 1, 60);
+        insert(&mut cache, 2, 40);
+        let token = cache.acquire(key(1)).unwrap();
+        assert!(!cache.set_budget(69, 10));
+        assert_eq!(cache.budget_bytes(), 100);
+        assert_eq!(cache.resident_bytes(), 100);
+        assert!(cache.set_budget(70, 10));
+        assert_eq!(cache.budget_bytes(), 70);
+        assert_eq!(cache.resident_bytes(), 60);
+        assert!(!cache.release_retired_generation(EPOCH.adapter_generation));
+        assert!(cache.advance_epoch(Epoch {
+            adapter_generation: 2,
+            ..EPOCH
+        }));
+        assert_eq!(cache.pinned_bytes(), 60);
+        assert!(cache.release_retired_generation(EPOCH.adapter_generation));
+        assert!(cache.is_empty());
+        assert_eq!(cache.finish(&token, false), Completion::Unknown);
+        assert!(cache.set_budget(0, 0));
+    }
+
+    #[test]
     fn route_cannot_bypass_precision_or_unavailable_adapter_and_falls_back() {
         struct Lost(usize);
         impl VectorAccelerator for Lost {
@@ -589,7 +689,14 @@ mod tests {
         let cache = ResidentCache::<u64>::new(EPOCH, 100);
         let request = admission(40, 1);
         assert_eq!(
-            cache.route(Mode::PreferGpu, Precision::ExactCad, WORK, request, true, None),
+            cache.route(
+                Mode::PreferGpu,
+                Precision::ExactCad,
+                WORK,
+                request,
+                true,
+                None
+            ),
             Route::CpuPrecision
         );
         assert_eq!(
