@@ -63,7 +63,9 @@ fn benchmark_drag() -> Result<(), Box<dyn std::error::Error>> {
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
         total_ms += elapsed_ms;
         max_ms = max_ms.max(elapsed_ms);
-        accepted += usize::from(moved);
+        if moved {
+            accepted += 1;
+        }
         let position = session.sketch().point(p).ok_or("missing point")?;
         let error = (position.dist(Vec2::ZERO) - 5.0).abs();
         if !error.is_finite() || error > solidcraft_sketch::CONSISTENT {

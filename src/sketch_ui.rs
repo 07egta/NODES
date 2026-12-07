@@ -653,7 +653,7 @@ fn visual(ui: &mut egui::Ui, state: &mut Editor) {
     for (i, curve) in sk.curves.iter().enumerate() {
         let poly = sk.polyline(i);
         if poly.len() >= 2 {
-            let color = if curve.id == state.selected_curve || *dof == 0 {
+            let color = if curve.id == state.selected_curve || dof == 0 {
                 theme::teal()
             } else {
                 ui.visuals().text_color()
