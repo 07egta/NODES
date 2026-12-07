@@ -75,6 +75,8 @@ def main():
             assert ops["connect"] == ops["disconnect"] == permitted
             assert ops["set"] == ops["reset"] == (permitted and port["numeric_schema"] is not None)
             assert len(set(port["accepted_source_types"])) == len(port["accepted_source_types"])
+            if port["numeric_schema"] is not None:
+                Draft202012Validator.check_schema(port["numeric_schema"])
     add_settings = {s["id"]: s for s in nodes["add"]["settings"]}
     for node in nodes.values():
         for setting in node["settings"]:
@@ -172,7 +174,8 @@ def main():
         cli("capability-apply", edited, write(root / "followup.json", followup), restored)
         restored_graph = json.loads(restored.read_bytes())["graph"]
         restored_solid = next(n for n in restored_graph["nodes"] if str(n["id"]) == solid)
-        assert not restored_graph["groups"]
+        # Empty groups are intentionally omitted by the native .morph serializer.
+        assert not restored_graph.get("groups", [])
         assert all(str(n["id"]) != size_id for n in restored_graph["nodes"])
         assert "width" not in restored_solid["inputs"]
         assert restored_solid["position"] == [250, 50]
@@ -219,6 +222,26 @@ def main():
         assert normal.read_bytes() == original_normal and not rejected.exists()
         p = str(next(n["id"] for n in project["graph"]["nodes"] if n["kind"] == "point"))
         n = str(next(n["id"] for n in project["graph"]["nodes"] if n["kind"] == "add"))
+
+        # A known Point cannot connect to a Number input on the native v1
+        # path. Unknown native IDs and unknown group members must also fail
+        # at runtime despite structurally valid JSON.
+        for invalid_edit, invalid_groups in (
+            ([{"op": "connect", "from": p, "to": n, "input": "a"}], []),
+            ([{"op": "move", "node": "18446744073709551615", "position": [0, 0]}], []),
+            ([{"op": "set", "node": n, "input": "a", "value": 2}],
+             [{"op": "add", "name": "missing", "nodes": ["18446744073709551615"]}]),
+        ):
+            invalid = {
+                "capability_version": 2,
+                "graph": {"api_version": 1, "edits": invalid_edit},
+                "groups": invalid_groups,
+            }
+            validators["graph"].validate(invalid)
+            cli("capability-apply", normal, write(root / "invalid_context.json", invalid),
+                rejected, success=False)
+            assert not rejected.exists() and normal.read_bytes() == original_normal
+
         tagged = write(root / "tagged.morph", {
             "schema_version": catalog["port_schema_version"],
             "format": "nodes-port-graph",
