@@ -6,7 +6,7 @@ use crate::{melt, theme};
 use eframe::egui::{self, Align2, FontId, Id, Key, Modifiers, Painter, Pos2, Rect, Sense, Stroke};
 use nodes::{
     model::{Graph, Node, NodeId},
-    multi_port::{PRIMARY_PORT, PortRef},
+    multi_port::{OutputPort, PRIMARY_PORT, PortRef},
     persistence::Project,
 };
 use std::collections::BTreeSet;
@@ -26,17 +26,26 @@ impl Socket {
     }
 
     fn anchor(self, project: &Project, rect: Rect, folded: &BTreeSet<NodeId>) -> Option<Pos2> {
-        let node = project.graph.node(self.node())?;
+        self.anchor_for(&project.graph, project, rect, folded)
+    }
+
+    fn anchor_for(
+        self,
+        graph: &impl PortAccess,
+        project: &Project,
+        rect: Rect,
+        folded: &BTreeSet<NodeId>,
+    ) -> Option<Pos2> {
+        let node = graph.graph().node(self.node())?;
         let compact = folded.contains(&node.id);
         match self {
-            Self::Output(source) if source.port == PRIMARY_PORT => Some(display_output(
-                node,
-                rect,
-                project.pan,
-                project.zoom,
-                compact,
-            )),
-            Self::Output(_) => None,
+            Self::Output(source) => {
+                let (ordinal, _) = output_port(graph, source)?;
+                let primary = display_output(node, rect, project.pan, project.zoom, compact);
+                // Additional output rows extend below the existing primary footer.
+                // The native card must reserve the same rows when it adopts this API.
+                Some(primary + egui::vec2(0., 27. * ordinal as f32 * project.zoom))
+            }
             Self::Input(_, key) => {
                 let index = node.kind.spec().inputs.iter().position(|s| s.key == key)?;
                 Some(display_input(
@@ -51,15 +60,13 @@ impl Socket {
         }
     }
 
-    fn label(self, graph: &Graph) -> Option<String> {
-        let node = graph.node(self.node())?;
+    fn label(self, graph: &impl PortAccess) -> Option<String> {
+        let node = graph.graph().node(self.node())?;
         match self {
-            Self::Output(source) if source.port == PRIMARY_PORT => Some(format!(
-                "{}：{}の出力",
-                node.name,
-                node.kind.spec().output.label()
-            )),
-            Self::Output(_) => None,
+            Self::Output(source) => {
+                let (_, port) = output_port(graph, source)?;
+                Some(format!("{}：{} の出力", node.name, output_caption(port)))
+            }
             Self::Input(_, key) => {
                 let spec = node.kind.spec().inputs.iter().find(|s| s.key == key)?;
                 Some(format!(
@@ -73,12 +80,39 @@ impl Socket {
     }
 }
 
+/// The ordinary Graph can route only the legacy primary output. Do not expose
+/// the additional tagged projections as usable ordinary sockets.
+pub(super) fn primary_output(node: &Node) -> OutputPort {
+    OutputPort {
+        id: PRIMARY_PORT,
+        label: "Result",
+        kind: node.kind.spec().output,
+    }
+}
+
+pub(super) fn output_caption(port: OutputPort) -> String {
+    format!("{} · {}", port.label, port.kind.label())
+}
+
+pub(super) fn output_connection_label(fanout: usize) -> String {
+    if fanout == 0 {
+        "未接続（0 本）".into()
+    } else {
+        format!("接続先: {fanout} 本")
+    }
+}
+
+/// Shared by the ordinary pointer socket and the named-output layout fixture.
+pub(super) fn output_hit_rect(anchor: Pos2, zoom: f32) -> Rect {
+    Rect::from_center_size(anchor, egui::vec2(24., 24.) * zoom)
+}
+
 /// UI boundary only. Normal canvas delegates to Graph; the tagged
 /// endpoint adapter is exercised in tests until native graph adoption.
 /// Whole-input compare-and-replace mirrors the #1042 public contract.
 trait PortAccess {
     fn graph(&self) -> &Graph;
-    fn append_outputs(&self, node: &Node, sockets: &mut Vec<Socket>);
+    fn output_ports(&self, node: &Node) -> Vec<OutputPort>;
     fn connect_endpoint(&mut self, source: PortRef, to: NodeId, key: &str) -> Result<(), String>;
     fn incoming(&self, to: NodeId, key: &str) -> Vec<PortRef>;
     fn replace_inputs(
@@ -95,8 +129,8 @@ impl PortAccess for Graph {
         self
     }
 
-    fn append_outputs(&self, node: &Node, sockets: &mut Vec<Socket>) {
-        sockets.push(Socket::Output(PortRef::primary(node.id)));
+    fn output_ports(&self, node: &Node) -> Vec<OutputPort> {
+        vec![primary_output(node)]
     }
 
     fn connect_endpoint(&mut self, source: PortRef, to: NodeId, key: &str) -> Result<(), String> {
@@ -135,11 +169,26 @@ impl PortAccess for Graph {
     }
 }
 
+/// Resolve stable identity against the current declaration, never its old row.
+fn output_port(graph: &impl PortAccess, source: PortRef) -> Option<(usize, OutputPort)> {
+    let node = graph.graph().node(source.node)?;
+    graph
+        .output_ports(node)
+        .into_iter()
+        .enumerate()
+        .find(|(_, port)| port.id == source.port)
+}
+
 /// Graph order, then declared output order, then declared input order.
 fn sockets(graph: &impl PortAccess) -> Vec<Socket> {
     let mut result = Vec::new();
     for node in &graph.graph().nodes {
-        graph.append_outputs(node, &mut result);
+        result.extend(graph.output_ports(node).into_iter().map(|port| {
+            Socket::Output(PortRef {
+                node: node.id,
+                port: port.id,
+            })
+        }));
         result.extend(
             node.kind
                 .spec()
@@ -198,7 +247,13 @@ fn incoming_label(
         .graph()
         .node(source.node)
         .map_or("不明な出力元", |node| node.name.as_str());
-    Some(format!("接続 {}/{}：{name}", index + 1, sources.len()))
+    let (_, port) = output_port(graph, source)?;
+    Some(format!(
+        "接続 {}/{}：{name} · {}",
+        index + 1,
+        sources.len(),
+        output_caption(port)
+    ))
 }
 
 #[derive(Default)]
@@ -296,7 +351,7 @@ impl KeyboardPorts {
     ) -> Result<(), String> {
         if self
             .source
-            .is_some_and(|source| graph.graph().node(source.node).is_none())
+            .is_some_and(|source| output_port(graph, source).is_none())
         {
             self.source = None;
         }
@@ -316,7 +371,7 @@ impl KeyboardPorts {
                 }
             }
             Command::Enter => match self.focus {
-                Some(Socket::Output(source)) if graph.graph().node(source.node).is_some() => {
+                Some(Socket::Output(source)) if output_port(graph, source).is_some() => {
                     self.source = Some(source);
                 }
                 Some(Socket::Input(to, key)) => {
@@ -435,14 +490,14 @@ impl KeyboardPorts {
         painter.rect_stroke(
             target,
             3,
-            Stroke::new(2., theme::ink()),
+            Stroke::new(2_f32, theme::ink()),
             egui::StrokeKind::Outside,
         );
         if let Some(source) = self
             .source
             .and_then(|source| Socket::Output(source).anchor(project, rect, folded))
         {
-            painter.circle_stroke(source, 15., Stroke::new(2., theme::teal()));
+            painter.circle_stroke(source, 15., Stroke::new(2_f32, theme::teal()));
         }
         // Give the explicit mode one native focus target with a Japanese
         // accessible name; the ordinary mouse socket still owns its hitbox.
@@ -699,17 +754,8 @@ mod tests {
             &self.project.graph
         }
 
-        fn append_outputs(&self, node: &Node, sockets: &mut Vec<Socket>) {
-            sockets.extend(
-                nodes::multi_port::declared_outputs(node.kind)
-                    .into_iter()
-                    .map(|port| {
-                        Socket::Output(PortRef {
-                            node: node.id,
-                            port: port.id,
-                        })
-                    }),
-            );
+        fn output_ports(&self, node: &Node) -> Vec<OutputPort> {
+            nodes::multi_port::declared_outputs(node.kind)
         }
 
         fn connect_endpoint(
@@ -750,6 +796,7 @@ mod tests {
         graph: Graph,
         to: NodeId,
         sources: Vec<PortRef>,
+        extra_outputs: Vec<(NodeId, OutputPort)>,
     }
 
     impl PortAccess for OrderedFixture {
@@ -757,12 +804,27 @@ mod tests {
             &self.graph
         }
 
-        fn append_outputs(&self, node: &Node, sockets: &mut Vec<Socket>) {
-            self.graph.append_outputs(node, sockets);
+        fn output_ports(&self, node: &Node) -> Vec<OutputPort> {
+            let mut ports = self.graph.output_ports(node);
+            ports.extend(
+                self.extra_outputs
+                    .iter()
+                    .filter_map(|(id, port)| (*id == node.id).then_some(*port)),
+            );
+            ports
         }
 
-        fn connect_endpoint(&mut self, _: PortRef, _: NodeId, _: &str) -> Result<(), String> {
-            Err("not part of ordered fixture".into())
+        fn connect_endpoint(
+            &mut self,
+            source: PortRef,
+            to: NodeId,
+            key: &str,
+        ) -> Result<(), String> {
+            if to != self.to || key != "a" || output_port(self, source).is_none() {
+                return Err("unknown ordered fixture endpoint".into());
+            }
+            self.sources.push(source);
+            Ok(())
         }
 
         fn incoming(&self, to: NodeId, key: &str) -> Vec<PortRef> {
@@ -808,6 +870,7 @@ mod tests {
             graph,
             to,
             sources: vec![a, b, c],
+            extra_outputs: Vec::new(),
         };
         let mut ports = KeyboardPorts {
             focus: Some(Socket::Input(to, "a")),
@@ -854,6 +917,97 @@ mod tests {
                 .is_err()
         );
         assert_eq!(backend.sources, [a, c]);
+    }
+
+    #[test]
+    fn dynamic_output_rows_use_identity_not_position_and_reject_removed_source() {
+        use nodes::model::DataType;
+
+        let (graph, from, to) = fixture();
+        let first = PortRef { node: from, port: 7 };
+        let second = PortRef { node: from, port: 42 };
+        let mut backend = OrderedFixture {
+            graph,
+            to,
+            sources: Vec::new(),
+            extra_outputs: vec![
+                (
+                    from,
+                    OutputPort {
+                        id: first.port,
+                        label: "Point",
+                        kind: DataType::Point,
+                    },
+                ),
+                (
+                    from,
+                    OutputPort {
+                        id: second.port,
+                        label: "Length",
+                        kind: DataType::Number,
+                    },
+                ),
+            ],
+        };
+        let node = backend.graph.node(from).unwrap();
+        assert_eq!(
+            primary_output(node),
+            nodes::multi_port::declared_outputs(node.kind)[0]
+        );
+        assert_eq!(output_connection_label(0), "未接続（0 本）");
+        assert_eq!(output_connection_label(2), "接続先: 2 本");
+        let mut project = Project::new("dynamic fixture", backend.graph.clone());
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.));
+        let rows = [PortRef::primary(from), first, second];
+        for folded in [BTreeSet::new(), BTreeSet::from([from])] {
+            for zoom in [0.38, 1., 1.25, 1.5, 2.] {
+                project.zoom = zoom;
+                let anchors = rows.map(|source| {
+                    Socket::Output(source)
+                        .anchor_for(&backend, &project, rect, &folded)
+                        .unwrap()
+                });
+                for (i, anchor) in anchors.iter().enumerate() {
+                    let hit = output_hit_rect(*anchor, zoom);
+                    assert!(hit.contains(*anchor));
+                    for other in &anchors[i + 1..] {
+                        assert!(anchor.y < other.y);
+                        assert!(!hit.intersects(output_hit_rect(*other, zoom)));
+                    }
+                }
+            }
+        }
+
+        let label = Socket::Output(second).label(&backend).unwrap();
+        assert!(label.contains("Length"));
+        assert!(label.contains(DataType::Number.label()));
+        let ctx = egui::Context::default();
+        let mut ports = KeyboardPorts {
+            focus: Some(Socket::Output(second)),
+            ..Default::default()
+        };
+        ports.execute(&ctx, &mut backend, Command::Enter).unwrap();
+        backend.extra_outputs.swap(0, 1);
+        assert_eq!(output_port(&backend, second).unwrap().0, 1);
+        assert_eq!(ports.source, Some(second));
+        ports.focus = Some(Socket::Input(to, "a"));
+        ports.execute(&ctx, &mut backend, Command::Enter).unwrap();
+        assert_eq!(backend.sources, [second]);
+
+        ports.focus = Some(Socket::Output(first));
+        ports.execute(&ctx, &mut backend, Command::Enter).unwrap();
+        backend.extra_outputs.retain(|(_, port)| port.id != first.port);
+        assert!(Socket::Output(first).label(&backend).is_none());
+        assert!(
+            Socket::Output(first)
+                .anchor_for(&backend, &project, rect, &BTreeSet::new())
+                .is_none()
+        );
+        ports.focus = Some(Socket::Input(to, "a"));
+        assert!(ports.execute(&ctx, &mut backend, Command::Enter).is_err());
+        assert_eq!(backend.sources, [second]);
+        assert!(ports.source.is_none());
+        assert!(incoming_label(&backend, to, "a", Some(second)).unwrap().contains("Length"));
     }
 
     fn fixture() -> (Graph, NodeId, NodeId) {
@@ -1114,11 +1268,24 @@ mod tests {
                     .iter()
                     .any(|p| p.id == port && p.label == label)
             );
-            focus_socket(
-                &mut keyboard,
-                &document,
-                Socket::Output(PortRef { node, port }),
-            );
+            let socket = Socket::Output(PortRef { node, port });
+            let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.));
+            let folded = BTreeSet::new();
+            let anchor = socket
+                .anchor_for(&document, &document.project, rect, &folded)
+                .unwrap();
+            let picked = sockets(&document)
+                .into_iter()
+                .filter(|candidate| matches!(candidate, Socket::Output(source) if source.node == node))
+                .find(|candidate| {
+                    candidate
+                        .anchor_for(&document, &document.project, rect, &folded)
+                        .is_some_and(|pos| output_hit_rect(pos, document.project.zoom).contains(anchor))
+                })
+                .unwrap();
+            assert_eq!(picked, socket);
+            assert!(socket.label(&document).unwrap().contains(label));
+            focus_socket(&mut keyboard, &document, picked);
             keyboard
                 .execute(&ctx, &mut document, Command::Enter)
                 .unwrap();
@@ -1167,6 +1334,14 @@ mod tests {
             assert_eq!(actual.as_slice(), expected);
         }
         assert_eq!(restored, before);
+        // Cut only A's selected downstream input; B and XYZ must remain intact.
+        focus_socket(&mut keyboard, &document, Socket::Input(targets[3], "a"));
+        keyboard
+            .execute(&ctx, &mut document, Command::Disconnect)
+            .unwrap();
+        let mut expected = before.wires.clone();
+        expected.retain(|wire| wire.to != targets[3] || wire.input != "a");
+        assert_eq!(document.wires, expected);
     }
 
     #[test]

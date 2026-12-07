@@ -2174,6 +2174,7 @@ impl GraphCanvas {
                 }
             }
             let op = display_output(n, rect, p.pan, p.zoom, folded);
+            let port = accessibility::primary_output(n);
             let fanout = output_fanout.get(&n.id).copied().unwrap_or(0);
             let out_col = if error.is_some() {
                 theme::error()
@@ -2202,7 +2203,7 @@ impl GraphCanvas {
                 painter.circle_stroke(op, 9. * p.zoom, Stroke::new(1.4_f32, out_col));
             }
             let or = ui.interact(
-                Rect::from_center_size(op, egui::vec2(24., 24.) * p.zoom),
+                accessibility::output_hit_rect(op, p.zoom),
                 Id::new(("out", self.wire_menu_epoch, n.id)),
                 Sense::click_and_drag(),
             );
@@ -2313,9 +2314,9 @@ impl GraphCanvas {
                         ""
                     },
                     n.name,
-                    n.kind.spec().output.label()
+                    accessibility::output_caption(port)
                 ));
-                ui.label(format!("接続先: {fanout} 本"));
+                ui.label(accessibility::output_connection_label(fanout));
                 show_probe_result(ui, evaluation, stale, n.id);
                 if point_output {
                     ui.label(theme::small("右クリックで座標メニュー"));
@@ -2363,7 +2364,7 @@ impl GraphCanvas {
                 .text(
                     op - egui::vec2(14., 0.) * p.zoom,
                     Align2::RIGHT_CENTER,
-                    n.kind.spec().output.label(),
+                    accessibility::output_caption(port),
                     FontId::proportional(10. * p.zoom),
                     out_col,
                 );

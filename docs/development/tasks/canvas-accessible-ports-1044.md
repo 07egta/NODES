@@ -33,3 +33,24 @@ Normal desktop XYZ/Dispatch independent outputs, ordered fan-in, modifier gestur
 - Continue #1115 only, against the same main and existing head 07676de3e38507eff475b369a883bd3d63e74b9d. The keyboard mode now releases before handling keys when another widget owns focus. Delete/Enter/Tab remain available to that widget; no graph edit should occur on this transition. The normal canvas accessible label/status bar also identifies the current incoming connection and its ordinal, including stale selection feedback. No-op reordering checks the expected sequence rather than reporting success for a stale snapshot.
 - Extend the existing ordered-input fixture to cover stale no-op and selection labels. Extend the tagged keyboard XYZ/Dispatch fixture with explicit 3/7/11 coordinates, input list 10/20/30/40 and repeating 1/0 pattern. After roundtrip, assert all five downstream numeric trees (3, 7, 11, [10,30], [20,40]) using the existing PortEvaluator. The new regression is source-level, not an executed Windows result.
 - Add an egui focus-transfer test for Delete/Enter/Tab, with graph equality and event preservation. No change to graph/evaluator/codec/search/auto-layout, and no new production backend. Native fan-in/socket rendering, Principal, durable collapse, cross-PR merge and Windows acceptance still pending. Local Rust tools and direct GitHub DNS unavailable; CI must verify the new head. Do not close issues.
+
+### Named output declaration and stale-selection follow-up
+
+The ordinary card now shares the primary Result name/type caption, logical
+pointer hit rectangle and explicit connected/unconnected tooltip with the
+endpoint presentation layer. Its Graph is still primary-only; no secondary
+socket is advertised as routable in the ordinary editor. The UI boundary now
+reads ordered OutputPort descriptors rather than a list of anonymous sockets.
+Anchor lookup and accessible labels use stable PortRef identity; a removed
+output cannot be selected or connected through the old ordinal. The tagged
+XYZ/Dispatch test exercises row hit rectangles, downstream values and an exact
+A-only cut. A separate test-only sparse declaration fixture exercises reordered
+and removed dynamic IDs, labels/types, nonoverlapping expanded/compact output
+rows at several canvas zooms, and stale-source rejection. The dynamic rows
+extend below the primary footer: actual native card height, pointer routing,
+wire anchors and per-output evaluation still need the #1117/#1130/#1118
+integration; the fixture does not establish Windows DPI or production support.
+The previous head passed formatting and cargo check but failed strict Clippy
+on two untyped float stroke widths; both were explicitly typed as f32. No
+local Rust toolchain or direct Git network is available. All checks on the new
+head remain subject to exact-SHA CI.
