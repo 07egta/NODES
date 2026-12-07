@@ -40,7 +40,12 @@ fn additional_lists_use_the_same_key_permutation_not_their_own_order() {
     let a = branch(numbers(&[100., 200., 300., 400.]));
     let p = Value::Point([9., 0., 1.]);
     let q = Value::Point([1., 2., 3.]);
-    let b = branch(vec![p.clone(), Value::Number(8.), q.clone(), Value::Number(1.)]);
+    let b = branch(vec![
+        p.clone(),
+        Value::Number(8.),
+        q.clone(),
+        Value::Number(1.),
+    ]);
     let c = branch(numbers(&[5., 9., 2., 7.]));
     let before = [keys.clone(), a.clone(), b.clone(), c.clone()];
     assert_eq!(
@@ -108,7 +113,12 @@ fn sparse_empty_branches_and_unconnected_slots_are_distinct() {
     ]);
     assert_eq!(
         solve(&keys, &[None, Some(&b), None], &|| false).unwrap(),
-        vec![expected_keys.clone(), Tree::default(), expected_b, Tree::default()]
+        vec![
+            expected_keys.clone(),
+            Tree::default(),
+            expected_b,
+            Tree::default()
+        ]
     );
     assert_eq!(
         solve(&keys, &[], &|| false).unwrap(),

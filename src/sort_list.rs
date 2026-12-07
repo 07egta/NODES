@@ -75,11 +75,8 @@ pub fn solve(
         // Sort ordinal values ONCE using the existing stable numeric keyed sort.
         // Every output uses exactly that permutation, including K itself.
         let ordinals: Vec<_> = (0..len).map(|i| Value::Number(i as f64)).collect();
-        let order = crate::gh_gaps2::run_list(
-            NodeKind::SetSortByKeys,
-            &[&ordinals, key_list],
-            stop,
-        )?;
+        let order =
+            crate::gh_gaps2::run_list(NodeKind::SetSortByKeys, &[&ordinals, key_list], stop)?;
         cancelled(stop)?;
         let order = order
             .iter()
@@ -89,7 +86,11 @@ pub fn solve(
             let mut sorted = Vec::with_capacity(len);
             for &index in &order {
                 cancelled(stop)?;
-                sorted.push(list.get(index).ok_or("並べ替えの順序が無効です。")?.clone());
+                sorted.push(
+                    list.get(index)
+                        .ok_or("並べ替えの順序が無効です。")?
+                        .clone(),
+                );
             }
             outputs[lane].branches.insert(entry.path.clone(), sorted);
         }
