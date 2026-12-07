@@ -366,7 +366,7 @@ fn publish_after_staging(
 ) -> Result<(), String> {
     path.file_name()
         .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
-    let check_target = || {
+    let check_target = || -> Result<(), String> {
         if writable_target(path)? && !replace {
             return Err(
                 "復元した作品は既存ファイルに上書きできません。新しい名前を指定してください。".into(),
@@ -428,8 +428,9 @@ fn publish_after_staging(
         let _ = fs::remove_file(&temporary_path);
         return Err(e);
     }
-    // std::fs::rename replaces a file on both Windows and Unix. Do not remove
-    // the old destination first: an occupied/locked Windows file must stay intact.
+    // A normal save uses rename without removing the old destination first.
+    // A recovery copy uses a no-replace hard link at the publication boundary;
+    // the earlier existence checks alone would leave a race between processes.
     let published = if replace {
         fs::rename(&temporary_path, path)
     } else {
@@ -437,9 +438,15 @@ fn publish_after_staging(
     };
     if let Err(e) = published {
         let _ = fs::remove_file(&temporary_path);
-        return Err(format!(
-            "保存先を更新できませんでした。新しい名前・対応するファイルシステムを選んでください。元のファイルは保持されています: {e}"
-        ));
+        return Err(if replace {
+            format!(
+                "保存先を更新できませんでした。別のアプリで開いていないか確認してください。元のファイルは保持されています: {e}"
+            )
+        } else {
+            format!(
+                "復元先を作成できませんでした。新しい名前・対応するファイルシステムを選んでください。元のファイルは保持されています: {e}"
+            )
+        });
     }
     if !replace {
         // Publication already succeeded. If cleanup fails, the hidden staging
@@ -1171,6 +1178,51 @@ mod atomic_save_regression {
         assert_eq!(fs::read(&original).unwrap(), original_bytes);
         assert_eq!(fs::read(&snapshot).unwrap(), recovery_bytes);
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 3);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn interrupted_recovery_copy_child() {
+        let Some(path) = std::env::var_os("NODES_TEST_INTERRUPTED_RECOVERY_COPY") else {
+            return;
+        };
+        let result = publish_after_staging(
+            Path::new(&path),
+            |file| file.write_all(b"unpublished recovery"),
+            || std::process::exit(73),
+            false,
+        );
+        panic!("child did not reach crash boundary: {result:?}");
+    }
+
+    #[test]
+    fn process_exit_before_recovery_publication_keeps_sources_and_hides_partial_copy() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-recovery-copy-exit-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let original = directory.join("original.morph");
+        let snapshot = directory.join("recovery.morph");
+        let destination = directory.join("restored.morph");
+        save(&original, &Project::new("original", Graph::default())).unwrap();
+        save(&snapshot, &Project::new("snapshot", Graph::default())).unwrap();
+        let original_bytes = fs::read(&original).unwrap();
+        let recovery_bytes = fs::read(&snapshot).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "persistence::atomic_save_regression::interrupted_recovery_copy_child",
+            ])
+            .env("NODES_TEST_INTERRUPTED_RECOVERY_COPY", &destination)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(73));
+        assert!(!destination.exists());
+        assert_eq!(fs::read(&original).unwrap(), original_bytes);
+        assert_eq!(fs::read(&snapshot).unwrap(), recovery_bytes);
+        assert_eq!(list_recovery_paths(&snapshot).unwrap(), vec![snapshot]);
         fs::remove_dir_all(directory).unwrap();
     }
 
