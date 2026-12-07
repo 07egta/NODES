@@ -64,6 +64,34 @@ fn plain_enter(events: &[egui::Event], repeated: bool) -> bool {
     })
 }
 
+/// Reject modified or repeated Enter even when a focused egui button would
+/// otherwise translate the key into a click.
+fn blocked_enter(events: &[egui::Event]) -> bool {
+    events.iter().any(|event| {
+        matches!(event, egui::Event::Key {
+            key: egui::Key::Enter,
+            pressed: true,
+            repeat,
+            modifiers,
+            ..
+        } if *repeat || *modifiers != egui::Modifiers::NONE)
+    })
+}
+
+fn unavailable_reason(
+    kind: CommandKind,
+    graph: &Graph,
+    selected: Option<NodeId>,
+) -> Option<&'static str> {
+    let step = kind.steps().first()?;
+    step.selection_requirement()?;
+    if selected.is_some_and(|id| step.validate_arg(Arg::BrepNode(id), graph).is_ok()) {
+        None
+    } else {
+        Some("有効な B-rep ノードを1つ選択してください。")
+    }
+}
+
 impl CommandUi {
     pub(super) fn is_open(&self) -> bool {
         self.open
@@ -219,10 +247,10 @@ impl CommandUi {
         });
         let composing = ime_event || self.ime_composing;
         let idle = self.runner.kind().is_none();
-        let (fresh_enter, repeated_enter) = ctx.input(|input| {
+        let (fresh_enter, blocked_enter) = ctx.input(|input| {
             (
                 plain_enter(&input.events, false),
-                plain_enter(&input.events, true),
+                blocked_enter(&input.events),
             )
         });
         let selected_arg = selected.map(Arg::BrepNode).filter(|arg| {
@@ -276,8 +304,8 @@ impl CommandUi {
                         }
                     } else {
                         let hint = match step.arg_type {
-                            ArgType::Point => "例: 10, 20, 30",
-                            _ => "例: 25",
+                            ArgType::Point => "例: 1cm, 20mm, 0.03m",
+                            _ => "例: 25 / 2.5cm / 1in",
                         };
                         let response = ui.add(
                             egui::TextEdit::singleline(&mut self.entry)
@@ -367,17 +395,36 @@ impl CommandUi {
                         }
                     };
                 }
-                for kind in CommandKind::ALL {
-                    if ui.button(kind.label()).clicked() {
+                let candidates = CommandKind::search(&self.entry);
+                if candidates.is_empty() {
+                    ui.label("該当するコマンドがありません。");
+                }
+                for kind in candidates {
+                    let reason = unavailable_reason(kind, graph, selected);
+                    if ui
+                        .add_enabled(reason.is_none(), egui::Button::new(kind.label()))
+                        .clicked()
+                    {
                         action = Action::Start(kind);
                     }
+                    if let Some(reason) = reason {
+                        ui.label(reason);
+                    }
                 }
-                if let Some(last) = self.runner.last()
-                    && ui
-                        .button(format!("前回を再実行: {} (Enter)", last.label()))
+                if let Some(last) = self.runner.last() {
+                    let reason = unavailable_reason(last, graph, selected);
+                    if ui
+                        .add_enabled(
+                            reason.is_none(),
+                            egui::Button::new(format!("前回を再実行: {} (Enter)", last.label())),
+                        )
                         .clicked()
-                {
-                    action = Action::Repeat;
+                    {
+                        action = Action::Repeat;
+                    }
+                    if let Some(reason) = reason {
+                        ui.label(reason);
+                    }
                 }
                 if !self.runner.history().is_empty() {
                     ui.label("確定履歴（直近5件）");
@@ -406,7 +453,9 @@ impl CommandUi {
         }
         let action = if escape {
             Action::Cancel
-        } else if (composing || (repeated_enter && !fresh_enter))
+        } else if blocked_enter {
+            Action::None
+        } else if composing
             && matches!(
                 modal.inner,
                 Action::Start(_) | Action::Repeat | Action::Submit(_) | Action::Preview | Action::Confirm
@@ -443,8 +492,24 @@ impl CommandUi {
                 self.cancel();
                 return None;
             }
-            Action::Start(kind) => self.runner.start(kind, graph, revision, at),
-            Action::Repeat => self.runner.repeat(graph, revision, at),
+            Action::Start(kind) => {
+                if let Some(reason) = unavailable_reason(kind, graph, selected) {
+                    Err(reason.into())
+                } else {
+                    self.runner.start(kind, graph, revision, at)
+                }
+            }
+            Action::Repeat => {
+                if let Some(reason) = self
+                    .runner
+                    .last()
+                    .and_then(|kind| unavailable_reason(kind, graph, selected))
+                {
+                    Err(reason.into())
+                } else {
+                    self.runner.repeat(graph, revision, at)
+                }
+            }
             Action::Submit(arg) => self.runner.submit(arg),
             Action::Invalid(error) => Err(error),
             Action::Back => {
@@ -575,6 +640,28 @@ mod tests {
         assert!(!plain_enter(&[event(true, egui::Modifiers::NONE)], false));
         assert!(plain_enter(&[event(true, egui::Modifiers::NONE)], true));
         assert!(!plain_enter(&[event(false, egui::Modifiers::SHIFT)], false));
+        assert!(!blocked_enter(&[event(false, egui::Modifiers::NONE)]));
+        assert!(blocked_enter(&[event(true, egui::Modifiers::NONE)]));
+        assert!(blocked_enter(&[event(false, egui::Modifiers::SHIFT)]));
+        assert!(blocked_enter(&[
+            event(false, egui::Modifiers::NONE),
+            event(true, egui::Modifiers::NONE),
+        ]));
+    }
+
+    #[test]
+    fn move_candidates_require_an_eligible_preselection() {
+        use nodes::model::NodeKind;
+
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let brep = graph.add(NodeKind::ExactBox, [0.; 2]).unwrap();
+        assert!(unavailable_reason(CommandKind::Line, &graph, None).is_none());
+        assert!(unavailable_reason(CommandKind::MoveBrep, &graph, None).is_some());
+        assert!(unavailable_reason(CommandKind::MoveBrep, &graph, Some(point)).is_some());
+        assert!(unavailable_reason(CommandKind::MoveBrep, &graph, Some(brep)).is_none());
+        graph.node_mut(brep).unwrap().off = true;
+        assert!(unavailable_reason(CommandKind::MoveBrep, &graph, Some(brep)).is_some());
     }
 
     #[test]

@@ -48,7 +48,9 @@ fn staged_gui_cli_and_mock_mcp_agree_for_line_and_preserve_source() {
             [0., 0.],
         )
         .unwrap();
-    for text in ["1,2,3", "4,5,6"] {
+    // Interactive unit suffixes must produce the same canonical numeric
+    // coordinates as the version-1 CLI and mock MCP invocation below.
+    for text in ["1mm, 2mm, 3mm", "0.4cm, 0.5cm, 0.6cm"] {
         let step = runner.next_step().unwrap();
         runner
             .submit(Arg::parse_numeric(step.arg_type, text).unwrap())

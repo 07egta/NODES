@@ -104,6 +104,42 @@ impl CommandKind {
         })
     }
 
+    /// Search is advisory: exact resolution remains the only text execution path.
+    /// Exact, prefix and substring matches are ranked in that order; ties keep
+    /// the registry order. All aliases are drawn from the same typed registry.
+    pub fn search(query: &str) -> Vec<Self> {
+        let query = query.trim().to_ascii_lowercase();
+        if query.is_empty() {
+            return Self::ALL.to_vec();
+        }
+        let mut matches: Vec<_> = Self::ALL
+            .into_iter()
+            .filter_map(|kind| {
+                let rank = kind
+                    .aliases()
+                    .iter()
+                    .copied()
+                    .chain([kind.id(), kind.label()])
+                    .filter_map(|name| {
+                        let name = name.to_ascii_lowercase();
+                        if name == query {
+                            Some(0)
+                        } else if name.starts_with(&query) {
+                            Some(1)
+                        } else if name.contains(&query) {
+                            Some(2)
+                        } else {
+                            None
+                        }
+                    })
+                    .min()?;
+                Some((rank, kind))
+            })
+            .collect();
+        matches.sort_by_key(|(rank, _)| *rank);
+        matches.into_iter().map(|(_, kind)| kind).collect()
+    }
+
     pub fn steps(self) -> &'static [Step] {
         const fn step(label: &'static str, arg_type: ArgType) -> Step {
             Step { label, arg_type }
@@ -142,10 +178,21 @@ impl Arg {
             return Err("入力が長すぎます。".into());
         }
         fn number(text: &str) -> Result<f64, String> {
-            let value: f64 = text
-                .trim()
-                .parse()
-                .map_err(|_| "数値を入力してください。")?;
+            // Text input is converted to canonical millimetres; typed JSON
+            // arguments retain their existing numeric millimetre contract.
+            let text = text.trim().to_ascii_lowercase();
+            let (numeric, scale) = [
+                ("mm", 1.),
+                ("cm", 10.),
+                ("in", 25.4),
+                ("ft", 304.8),
+                ("m", 1000.),
+            ]
+            .into_iter()
+            .find_map(|(suffix, scale)| text.strip_suffix(suffix).map(|n| (n.trim(), scale)))
+            .unwrap_or((text.as_str(), 1.));
+            let value: f64 = numeric.parse().map_err(|_| "数値と単位を確認してください。")?;
+            let value = value * scale;
             if !value.is_finite() {
                 return Err("有限の数値を入力してください。".into());
             }
@@ -695,6 +742,48 @@ mod tests {
             .start(CommandKind::MoveBrep, &graph, 0, [0.; 2])
             .unwrap();
         assert!(runner.submit(Arg::BrepNode(brep)).is_err());
+        assert!(runner.args().is_empty());
+    }
+
+    #[test]
+    fn command_search_is_ranked_and_never_executes_partial_names() {
+        assert_eq!(CommandKind::search(""), CommandKind::ALL.to_vec());
+        assert_eq!(CommandKind::search(" LIN "), vec![CommandKind::Line]);
+        assert_eq!(CommandKind::search("ちょく"), vec![CommandKind::Line, CommandKind::Box]);
+        assert_eq!(CommandKind::search("cad.move"), vec![CommandKind::MoveBrep]);
+        assert!(CommandKind::search("not-a-command").is_empty());
+        assert_eq!(CommandKind::from_name("lin"), None);
+        assert_eq!(CommandKind::from_name("ちょく"), None);
+    }
+
+    #[test]
+    fn text_units_convert_to_canonical_mm_without_relaxing_validation() {
+        for (text, mm) in [
+            ("10", 10.),
+            ("10mm", 10.),
+            ("1 CM", 10.),
+            ("0.01m", 10.),
+            ("1in", 25.4),
+            ("1ft", 304.8),
+        ] {
+            assert_eq!(Arg::parse_numeric(ArgType::Length, text), Ok(Arg::Length(mm)));
+        }
+        assert_eq!(
+            Arg::parse_numeric(ArgType::Point, "1 cm, 0.02m, 30mm"),
+            Ok(Arg::Point([10., 20., 30.]))
+        );
+        assert_eq!(
+            Arg::parse_numeric(ArgType::Point, "1cm 2cm 3cm"),
+            Ok(Arg::Point([10., 20., 30.]))
+        );
+        for text in ["1km", "1m2", "1cm mm", "mm", "NaNmm", "1e308m"] {
+            assert!(Arg::parse_numeric(ArgType::Length, text).is_err());
+        }
+        let graph = Graph::default();
+        let mut runner = CommandRunner::default();
+        runner.start(CommandKind::Line, &graph, 0, [0.; 2]).unwrap();
+        let out_of_range = Arg::parse_numeric(ArgType::Point, "101m, 0, 0").unwrap();
+        assert!(runner.submit(out_of_range).is_err());
         assert!(runner.args().is_empty());
     }
 
