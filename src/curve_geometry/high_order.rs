@@ -194,7 +194,7 @@ impl CurveGeometry {
     /// At a trimmed endpoint, use the inward limit of the trimmed interval.
     pub fn derivative_jet(&self, t: f64, order: usize, side: KnotSide) -> R<Vec<Point3>> {
         validate_order(order)?;
-        if let Some(jet) = self.narrow_quadratic_unit_jet(t, order) {
+        if let Some(jet) = self.full_quadratic_unit_jet(t, order) {
             // A complete Bézier chart has no interior knot to choose a side at.
             return Ok(jet?[..=order].to_vec());
         }

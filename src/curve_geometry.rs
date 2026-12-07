@@ -749,7 +749,7 @@ impl CurveGeometry {
             interval: [0., 1.],
         })
     }
-    fn narrow_quadratic_unit_controls(&self) -> Option<[H; 3]> {
+    fn full_quadratic_unit_controls(&self) -> Option<[H; 3]> {
         let curve = self.clamped_quadratic_basis()?;
         let [lo, hi] = curve.domain();
         let [a, b, c] = curve.h.as_slice() else {
@@ -762,19 +762,18 @@ impl CurveGeometry {
         } else {
             return None;
         };
-        // Interior float steps are bounded by the larger step at either
-        // endpoint. Skip the exact tick count for ordinary wide clocks.
-        let max_tick = (lo.next_up() - lo).max(hi - hi.next_down());
-        (hi - lo <= max_tick * 32. && self.has_resolution_limited_quadratic_clock())
-            .then_some(controls)
+        // A full clamped quadratic is a rational Bézier on the unit
+        // interval. Its normalized evaluation need not round through the
+        // native knot coordinates, regardless of the interval width.
+        Some(controls)
     }
 
-    fn narrow_quadratic_unit_jet(
+    fn full_quadratic_unit_jet(
         &self,
         t: f64,
         order: usize,
     ) -> Option<R<[Point3; MAX_CURVE_DERIVATIVE + 1]>> {
-        let controls = self.narrow_quadratic_unit_controls()?;
+        let controls = self.full_quadratic_unit_controls()?;
         // Reorient controls, not t, to avoid a second round trip by 1 - t.
         // The native basis and its serialized clock are not changed.
         let side = if t == 1. {
@@ -803,7 +802,7 @@ impl CurveGeometry {
         })
     }
     pub fn point(&self, t: f64) -> R<Point3> {
-        if let Some(jet) = self.narrow_quadratic_unit_jet(t, 0) {
+        if let Some(jet) = self.full_quadratic_unit_jet(t, 0) {
             return Ok(jet?[0]);
         }
         let u = self.native(t)?;
@@ -827,7 +826,7 @@ impl CurveGeometry {
     }
     /// Derivatives with respect to normalized parameter, including reversed intervals.
     pub fn derivatives(&self, t: f64) -> R<[Point3; 3]> {
-        if let Some(jet) = self.narrow_quadratic_unit_jet(t, 2) {
+        if let Some(jet) = self.full_quadratic_unit_jet(t, 2) {
             let [point, first, second, ..] = jet?;
             return Ok([point, first, second]);
         }
@@ -862,7 +861,7 @@ impl CurveGeometry {
         ])
     }
     pub fn tangent(&self, t: f64) -> R<Point3> {
-        if let Some(jet) = self.narrow_quadratic_unit_jet(t, 1) {
+        if let Some(jet) = self.full_quadratic_unit_jet(t, 1) {
             return unit(jet?[1]);
         }
         let previous = self.derivatives(t)?[1];
@@ -881,7 +880,7 @@ impl CurveGeometry {
         unit(previous)
     }
     pub fn curvature(&self, t: f64) -> R<f64> {
-        let (d, dd) = if let Some(jet) = self.narrow_quadratic_unit_jet(t, 2) {
+        let (d, dd) = if let Some(jet) = self.full_quadratic_unit_jet(t, 2) {
             let [_, d, dd, ..] = jet?;
             (d, dd)
         } else {
@@ -970,7 +969,7 @@ impl CurveGeometry {
     /// At a trimmed endpoint use the inward limit. At an interior knot the two-sided
     /// derivatives through order three must agree (within arithmetic rounding).
     pub fn torsion(&self, t: f64) -> R<f64> {
-        if let Some(jet) = self.narrow_quadratic_unit_jet(t, 3) {
+        if let Some(jet) = self.full_quadratic_unit_jet(t, 3) {
             return Self::torsion_from_jet(&jet?);
         }
         let u = self.native(t)?;
@@ -1791,7 +1790,7 @@ impl CurveGeometry {
             return Err("点の座標が無効です。".into());
         }
         if self.has_resolution_limited_quadratic_clock()
-            && self.narrow_quadratic_unit_controls().is_none()
+            && self.full_quadratic_unit_controls().is_none()
         {
             stopped(cancel)?;
             return Err("ノット区間が狭すぎて最近点の精度を確認できません。".into());
@@ -2338,13 +2337,22 @@ mod narrow_quadratic_closest_tests {
     }
 
     #[test]
-    fn narrow_chart_respects_tick_limit_and_refuses_underresolved_crops() {
+    fn full_chart_crosses_the_old_tick_limit_but_still_refuses_underresolved_crops() {
         let lo = 2_f64.powi(52);
         let hi = lo.next_up();
         let q = [3., 27. / 14., 0.];
-        for (ticks, supported) in [(32., true), (33., false)] {
-            let curve = CurveGeometry::nurbs(make_curve(lo, lo + ticks, [0.; 3], 3.));
-            assert_eq!(curve.narrow_quadratic_unit_controls().is_some(), supported);
+        for [a, b] in [
+            [0., 1.],
+            [lo, lo + 32.],
+            [lo, lo + 33.],
+            [lo, lo + 65.],
+            [lo, lo + 1024.],
+        ] {
+            let curve = CurveGeometry::nurbs(make_curve(a, b, [0.; 3], 3.));
+            for (view, t) in [(curve.clone(), 0.25), (curve.reversed(), 0.75)] {
+                assert!(norm(sub(view.point(t).unwrap(), q)) < 1e-10);
+                assert!((view.closest_parameter(q, &|| false).unwrap() - t).abs() < 1e-8);
+            }
         }
         let trimmed = CurveGeometry::nurbs_on_interval(
             make_curve(lo, lo + 128., [0.; 3], 3.),
