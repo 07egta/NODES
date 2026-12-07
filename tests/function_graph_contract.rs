@@ -102,13 +102,18 @@ fn named_arguments_multiple_outputs_snapshot_and_exact_version() {
     library.register(def.clone()).unwrap();
     assert!(library.register(def.clone()).is_err());
     let first = library
-        .invoke(call(0, BTreeMap::from([("x".into(), number(4.))])), &|| false)
+        .invoke(call(0, BTreeMap::from([("x".into(), number(4.))])), &|| {
+            false
+        })
         .unwrap();
     assert_eq!(first["sum"], number(7.));
     assert_eq!(first["product"], number(12.));
     let second = library
         .invoke(
-            call(0, BTreeMap::from([("y".into(), number(5.)), ("x".into(), number(2.))])),
+            call(
+                0,
+                BTreeMap::from([("y".into(), number(5.)), ("x".into(), number(2.))]),
+            ),
             &|| false,
         )
         .unwrap();
@@ -160,7 +165,9 @@ fn function_package_roundtrip_and_legacy_morph_remain_separate() {
     let loaded = FunctionDefinition::decode(&encoded).unwrap();
     assert_eq!(loaded.encode().unwrap(), encoded);
     let result = loaded
-        .invoke(call(0, BTreeMap::from([("x".into(), number(4.))])), &|| false)
+        .invoke(call(0, BTreeMap::from([("x".into(), number(4.))])), &|| {
+            false
+        })
         .unwrap();
     assert_eq!(result["sum"], number(7.));
     assert_eq!(result["product"], number(12.));
@@ -230,14 +237,26 @@ fn tree_paths_empty_branches_explicit_empty_default_and_dynamic_output_type() {
         }],
         ..Graph::default()
     };
-    let inputs = vec![input("x", 0, DataType::Any, Some(ArgumentDefault::EmptyTree))];
+    let inputs = vec![input(
+        "x",
+        0,
+        DataType::Any,
+        Some(ArgumentDefault::EmptyTree),
+    )];
     let def = FunctionDefinition::from_cluster(
-        &graph, 7, reference(0), inputs.clone(), vec![output("value", reroute, DataType::Any)],
+        &graph,
+        7,
+        reference(0),
+        inputs.clone(),
+        vec![output("value", reroute, DataType::Any)],
     )
     .unwrap();
     let tree = Tree {
         branches: BTreeMap::from([
-            (vec![3, 7], vec![Value::Number(2.), Value::Point([1., 2., 3.])]),
+            (
+                vec![3, 7],
+                vec![Value::Number(2.), Value::Point([1., 2., 3.])],
+            ),
             (vec![8], Vec::new()),
         ]),
     };
@@ -253,10 +272,18 @@ fn tree_paths_empty_branches_explicit_empty_default_and_dynamic_output_type() {
         Tree::default()
     );
     let narrowed = FunctionDefinition::from_cluster(
-        &graph, 7, reference(0), inputs, vec![output("value", reroute, DataType::Number)],
+        &graph,
+        7,
+        reference(0),
+        inputs,
+        vec![output("value", reroute, DataType::Number)],
     )
     .unwrap();
-    assert!(narrowed.invoke(call(0, BTreeMap::from([("x".into(), tree)])), &|| false).is_err());
+    assert!(
+        narrowed
+            .invoke(call(0, BTreeMap::from([("x".into(), tree)])), &|| false)
+            .is_err()
+    );
 }
 
 #[test]
@@ -277,13 +304,14 @@ fn nested_definition_types_and_cycles_use_existing_cluster_validation() {
         input("y", 1, DataType::Number, Some(ArgumentDefault::Number(3.))),
     ];
     let outputs = vec![output("sum", instance, DataType::Number)];
-    let def = FunctionDefinition::from_cluster(
-        &graph, 8, reference(0), inputs.clone(), outputs.clone(),
-    )
-    .unwrap();
+    let def =
+        FunctionDefinition::from_cluster(&graph, 8, reference(0), inputs.clone(), outputs.clone())
+            .unwrap();
     assert_eq!(
-        def.invoke(call(0, BTreeMap::from([("x".into(), number(4.))])), &|| false)
-            .unwrap()["sum"],
+        def.invoke(call(0, BTreeMap::from([("x".into(), number(4.))])), &|| {
+            false
+        })
+        .unwrap()["sum"],
         number(7.)
     );
     let mut bad = inputs.clone();
@@ -300,42 +328,48 @@ fn nested_definition_types_and_cycles_use_existing_cluster_validation() {
 #[test]
 fn minor_upgrade_is_explicit_and_preserves_names_types_defaults() {
     let (mut graph, mut inputs, mut outputs) = arithmetic();
-    let old = FunctionDefinition::from_cluster(
-        &graph, 7, reference(0), inputs.clone(), outputs.clone(),
-    )
-    .unwrap();
+    let old =
+        FunctionDefinition::from_cluster(&graph, 7, reference(0), inputs.clone(), outputs.clone())
+            .unwrap();
     // Reordering the declaration does not change the name-to-slot contract.
     inputs.reverse();
     outputs.reverse();
-    let new = FunctionDefinition::from_cluster(
-        &graph, 7, reference(1), inputs.clone(), outputs.clone(),
-    )
-    .unwrap();
+    let new =
+        FunctionDefinition::from_cluster(&graph, 7, reference(1), inputs.clone(), outputs.clone())
+            .unwrap();
     new.check_compatible_upgrade_from(&old).unwrap();
 
-    let extra = graph.clusters[0].graph.add(NodeKind::Reroute, [400., 0.]).unwrap();
+    let extra = graph.clusters[0]
+        .graph
+        .add(NodeKind::Reroute, [400., 0.])
+        .unwrap();
     graph.clusters[0].inputs.push(port(extra, "value"));
-    inputs.push(input("extra", 2, DataType::Any, Some(ArgumentDefault::EmptyTree)));
+    inputs.push(input(
+        "extra",
+        2,
+        DataType::Any,
+        Some(ArgumentDefault::EmptyTree),
+    ));
     outputs.push(output("extra", extra, DataType::Any));
-    let extended = FunctionDefinition::from_cluster(
-        &graph, 7, reference(2), inputs.clone(), outputs.clone(),
-    )
-    .unwrap();
+    let extended =
+        FunctionDefinition::from_cluster(&graph, 7, reference(2), inputs.clone(), outputs.clone())
+            .unwrap();
     extended.check_compatible_upgrade_from(&old).unwrap();
     let mut required = inputs.clone();
     required.last_mut().unwrap().default = None;
-    let breaking = FunctionDefinition::from_cluster(
-        &graph, 7, reference(2), required, outputs.clone(),
-    )
-    .unwrap();
+    let breaking =
+        FunctionDefinition::from_cluster(&graph, 7, reference(2), required, outputs.clone())
+            .unwrap();
     assert!(breaking.check_compatible_upgrade_from(&old).is_err());
     let mut changed_default = inputs.clone();
-    changed_default.iter_mut().find(|arg| arg.name == "y").unwrap().default =
-        Some(ArgumentDefault::Number(4.));
-    let breaking = FunctionDefinition::from_cluster(
-        &graph, 7, reference(2), changed_default, outputs.clone(),
-    )
-    .unwrap();
+    changed_default
+        .iter_mut()
+        .find(|arg| arg.name == "y")
+        .unwrap()
+        .default = Some(ArgumentDefault::Number(4.));
+    let breaking =
+        FunctionDefinition::from_cluster(&graph, 7, reference(2), changed_default, outputs.clone())
+            .unwrap();
     assert!(breaking.check_compatible_upgrade_from(&old).is_err());
     outputs.retain(|result| result.name != "product");
     let breaking =
@@ -348,7 +382,11 @@ fn minor_upgrade_is_explicit_and_preserves_names_types_defaults() {
     library.register(new).unwrap();
     for minor in [0, 1] {
         assert_eq!(
-            library.invoke(call(minor, BTreeMap::from([("x".into(), number(4.))])), &|| false)
+            library
+                .invoke(
+                    call(minor, BTreeMap::from([("x".into(), number(4.))])),
+                    &|| false
+                )
                 .unwrap()["sum"],
             number(7.)
         );
@@ -418,7 +456,9 @@ fn a_failed_secondary_result_reports_internal_node_and_no_partial_map() {
     let error = def.invoke(invalid, &|| false).unwrap_err();
     assert!(error.contains("Arithmetic") && error.contains(&format!("ID {divide}")));
     let ok = def
-        .invoke(call(0, BTreeMap::from([("x".into(), number(6.))])), &|| false)
+        .invoke(call(0, BTreeMap::from([("x".into(), number(6.))])), &|| {
+            false
+        })
         .unwrap();
     assert_eq!(ok["sum"], number(9.));
     assert_eq!(ok["quotient"], number(2.));

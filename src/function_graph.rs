@@ -217,8 +217,7 @@ impl FunctionDefinition {
             }
         }
         for next in self.inputs() {
-            if next.default.is_none() && !old.inputs().iter().any(|input| input.name == next.name)
-            {
+            if next.default.is_none() && !old.inputs().iter().any(|input| input.name == next.name) {
                 return Err(format!("必須入力「{}」が追加されました。", next.name));
             }
         }
@@ -360,7 +359,9 @@ fn check_contract(stored: &StoredFunction) -> Result<(), String> {
         return Err("すべての公開入力に関数引数を 1 個ずつ指定してください。".into());
     }
     if stored.outputs.is_empty() || stored.outputs.len() > MAX_FUNCTION_OUTPUTS {
-        return Err(format!("関数出力は 1〜{MAX_FUNCTION_OUTPUTS} 個にしてください。"));
+        return Err(format!(
+            "関数出力は 1〜{MAX_FUNCTION_OUTPUTS} 個にしてください。"
+        ));
     }
     let mut names = BTreeSet::new();
     let mut slots = BTreeSet::new();
@@ -392,7 +393,10 @@ fn check_contract(stored: &StoredFunction) -> Result<(), String> {
         }
         let actual = output_kind(&stored.part, root, output.node)?;
         if !overlaps(actual, output.kind) {
-            return Err(format!("出力「{}」の型を生成できないノードです。", output.name));
+            return Err(format!(
+                "出力「{}」の型を生成できないノードです。",
+                output.name
+            ));
         }
     }
     Ok(())
@@ -412,7 +416,10 @@ fn check_slot(
     if !seen.insert((def.id, slot)) {
         return Ok(());
     }
-    let port = def.inputs.get(slot).ok_or("公開入力スロットが存在しません。")?;
+    let port = def
+        .inputs
+        .get(slot)
+        .ok_or("公開入力スロットが存在しません。")?;
     for (id, key) in port.targets() {
         let node = def.graph.node(id).ok_or("公開入力の対象がありません。")?;
         if node.off || node.baked.is_some() {
@@ -444,9 +451,7 @@ fn check_slot(
             if spec.kind == DataType::Number
                 && spec.default.is_some()
                 && let Some(ArgumentDefault::Number(value)) = default
-                && (*value < spec.min
-                    || *value > spec.max
-                    || (spec.integer && value.fract() != 0.))
+                && (*value < spec.min || *value > spec.max || (spec.integer && value.fract() != 0.))
             {
                 return Err(format!(
                     "既定値が「{}」の入力「{key}」の範囲または整数条件に適合しません。",
