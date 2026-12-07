@@ -26,6 +26,32 @@ fn finite(v: Vec3) -> Result<Vec3, String> {
     }
 }
 
+// A nonzero explicit offset may round away entirely when added to a remote
+// origin. Do not turn such a coordinate command into an unnoticed no-op.
+// Rotated local axes can leave roundoff-sized residual components; only
+// meaningful components of a local displacement are tested for absorption.
+fn translated(origin: Vec3, offset: Vec3, local: bool) -> Result<Point, String> {
+    let origin = finite(origin)?;
+    let offset = finite(offset)?;
+    let result = finite(origin + offset)?;
+    let scale = offset.x.abs().max(offset.y.abs()).max(offset.z.abs());
+    let noise = if local {
+        scale * (8.0 * f64::EPSILON)
+    } else {
+        0.0
+    };
+    for ((base, delta), value) in array(origin)
+        .into_iter()
+        .zip(array(offset))
+        .zip(array(result))
+    {
+        if delta.abs() > noise && value == base {
+            return Err("指定した移動量は世界座標の数値精度で表現できません。".into());
+        }
+    }
+    Ok(array(result))
+}
+
 // Normalise magnitude before constructing the frame. The angular degeneracy
 // threshold is independent of the units/length of either direction.
 fn direction(v: Vec3) -> Result<Vec3, String> {
@@ -123,7 +149,7 @@ impl WorkPlane {
 
     pub fn local_to_world(self, p: Point) -> Result<Point, String> {
         let offset = self.local_vector_to_world(p)?;
-        finite(self.0.origin + vec(offset)).map(array)
+        translated(self.0.origin, vec(offset), true)
     }
 
     pub fn world_to_local(self, p: Point) -> Result<Point, String> {
@@ -147,7 +173,7 @@ impl WorkPlane {
             } else {
                 self.local_vector_to_world(input.xyz)?
             };
-            finite(vec(reference) + vec(offset)).map(array)
+            translated(vec(reference), vec(offset), !input.world)
         } else if input.world {
             finite(vec(input.xyz)).map(array)
         } else {
@@ -336,6 +362,31 @@ mod tests {
         let extreme = WorkPlane::from_axes([f64::MAX, 0., 0.], [1., 0., 0.], [0., 1., 0.]).unwrap();
         assert!(extreme.local_to_world([f64::MAX, 0., 0.]).is_err());
         assert!(extreme.world_to_local([-f64::MAX, 0., 0.]).is_err());
+    }
+
+    #[test]
+    fn remote_origin_rejects_absorbed_offsets_but_keeps_orthogonal_tiny_values() {
+        let p = WorkPlane::from_axes([1e14, 0., 0.], [1., 0., 0.], [0., 1., 0.]).unwrap();
+        assert!(p.local_to_world([1e-6, 0., 0.]).is_err());
+        assert_eq!(
+            p.local_to_world([0., 1e-200, 0.]).unwrap(),
+            [1e14, 1e-200, 0.]
+        );
+        assert_eq!(
+            p.local_to_world([0.25, 0., 0.]).unwrap(),
+            [1e14 + 0.25, 0., 0.]
+        );
+
+        let reference = Some([1e14, 0., 0.]);
+        let lost = CoordinateInput::parse("rw1e-6,1,0").unwrap();
+        assert!(p.resolve(lost, reference).is_err());
+        let preserved = CoordinateInput::parse("rw0,1e-200,0").unwrap();
+        assert_eq!(
+            p.resolve(preserved, reference).unwrap(),
+            [1e14, 1e-200, 0.]
+        );
+        let zero = CoordinateInput::parse("rw0,0,0").unwrap();
+        assert_eq!(p.resolve(zero, reference).unwrap(), reference.unwrap());
     }
 
     #[test]
