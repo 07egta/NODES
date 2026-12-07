@@ -30,7 +30,11 @@ fn indexed_triangle_queries_survive_vertex_edits() {
         for y in 0..16 {
             for x in 0..16 {
                 let id = (y * 16 + x) as usize;
-                let p = Vec3::new(f64::from(x) * 2.0 + 0.25, f64::from(y) * 2.0 + 0.25, z + 5.0);
+                let p = Vec3::new(
+                    f64::from(x) * 2.0 + 0.25,
+                    f64::from(y) * 2.0 + 0.25,
+                    z + 5.0,
+                );
                 assert_eq!(index.raycast(&mesh, p, ray), Some((5.0, id)));
                 assert_eq!(index.nearest_triangle(&mesh, p), Some((5.0, id)));
                 let region = Aabb3 {

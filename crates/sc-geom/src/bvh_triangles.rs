@@ -127,8 +127,7 @@ impl Bvh {
     /// Cached centroids, larger leaves, bounded SAH and left-first node allocation.
     /// Only mesh triangles opt into this builder.
     pub(super) fn new_triangles(boxes: &[Aabb3]) -> Self {
-        let mut order: Vec<u32> =
-            boxes.iter().take(u32::MAX as usize).enumerate().filter(|(_, b)| valid(b)).map(|(i, _)| i as u32).collect();
+        let mut order: Vec<u32> = boxes.iter().take(u32::MAX as usize).enumerate().filter(|(_, b)| valid(b)).map(|(i, _)| i as u32).collect();
         if order.is_empty() {
             return Self::default();
         }
