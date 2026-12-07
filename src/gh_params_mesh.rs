@@ -2081,6 +2081,11 @@ mod tests {
             .params
             .insert(TIMER_RUN_KEY.into(), 1.);
         assert!(graph_ticks_with_clock(&graph));
+        graph
+            .node_mut(wired)
+            .unwrap()
+            .params
+            .insert(TIMER_ELAPSED_KEY.into(), 2.25);
         apply_timer_clock(&mut graph, 4.5);
         assert_eq!(
             graph.node(timer).unwrap().params.get(TIMER_ELAPSED_KEY),
@@ -2088,7 +2093,7 @@ mod tests {
         );
         assert_eq!(
             graph.node(wired).unwrap().params.get(TIMER_ELAPSED_KEY),
-            None
+            Some(&2.25)
         );
         graph.node_mut(timer).unwrap().off = true;
         assert!(!graph_has_clock_timer(&graph));
