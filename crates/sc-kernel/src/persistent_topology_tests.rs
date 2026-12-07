@@ -32,7 +32,7 @@ fn real_glue_reports_merge_until_explicit_reselection() -> Result<()> {
     let start = SnapshotId { object: 1, revision: 1 };
     let mut tracked = TrackedBody::new(start, a)?;
     let names = (0..6).map(|i| tracked.capture(start, Entity::Face(i))).collect::<Result<Vec<_>>>()?;
-    let edited = tracked.edit(2, &[&b], |body, tools| crate::coplanar::glue(body, tools[0])?.ok_or_else(|| invalid("test glue")))?;
+    let edited = tracked.edit(2, &[&b], |body, tools| crate::coplanar::glue(body, tools[0]).ok_or_else(|| invalid("test glue"))?)?;
     // Two coplanar boxes share one end face: four merged side faces, one
     // surviving end face, and one removed shared face of the first box.
     let mut merged = Vec::new();

@@ -534,8 +534,7 @@ impl TrackedBody {
         operands.extend_from_slice(other_operands);
         // A result that simply returns an operand may carry that operand's
         // older history. It describes a different operation even if counts fit.
-        let fresh_history =
-            body.history().filter(|h| !operands.iter().filter_map(|b| b.history()).any(|old| std::ptr::eq(old, *h)));
+        let fresh_history = body.history().filter(|h| !operands.iter().filter_map(|b| b.history()).any(|old| std::ptr::eq(old, *h)));
         let mut links = if let Some(history) = fresh_history {
             history.check(&body, &operands)?;
             history_links(history)?

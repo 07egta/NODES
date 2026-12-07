@@ -36,7 +36,7 @@ scene codec で atomic save と既存ファイル上限に合わせて行うこ�
 
 ## 検証・制限
 
-- `cargo test --locked --test persistent_topology_contract`: 7 public regression tests (box 26 subentities, Boolean split edge, split face, fillet generated face, legacy/refusal/tombstone, native round trip and corruption, identity).
+- `cargo test --locked --test persistent_topology_contract`: 8 public regression tests (box 26 subentities, Boolean split edge, split face, fillet generated face, legacy/refusal/tombstone, native round trip and corruption, identity, Boolean merged-face round trip).
 - `cargo test --locked -p solidcraft-kernel persistent_topology::tests`: 4 tests: synthetic merge/sticky ambiguity, real two-box glue, stale operand history, and distinct versus duplicate edge predecessors.
 - `cargo fmt --all -- --check`, `cargo check --all-targets --locked`,
   `cargo clippy --all-targets --locked -- -D warnings`,

@@ -330,3 +330,34 @@ fn same_native_snapshot_preserves_every_kind_without_using_history() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn boolean_merge_is_explicit_and_round_trips_as_non_actionable() -> Result<()> {
+    let old = box_solid(Vec3::ZERO, Vec3::new(10.0, 10.0, 10.0))?;
+    let tool = box_solid(
+        Vec3::new(10.0, 0.0, 0.0),
+        Vec3::new(20.0, 10.0, 10.0),
+    )?;
+    let index = top(&old)?;
+    let mut tracked = TrackedBody::new(START, old)?;
+    let name = tracked.capture(START, Entity::Face(index))?;
+    let merged = tracked.edit(2, &[&tool], |body, tools| {
+        boolean(body, tools[0], BoolOp::Union)?.ok_or_else(|| invalid("empty test union"))
+    })?;
+    assert_eq!(merged.body().face_count(), 6);
+    let Resolution::Merged(entity) = merged.resolve(name) else {
+        return Err(invalid("the two top faces must be explicitly merged"));
+    };
+    assert!(merged.resolve_for_edit(merged.snapshot(), name).is_err());
+    let saved = merged.save()?;
+    let mut restored = TrackedBody::load(&saved)?;
+    assert_eq!(restored.resolve(name), Resolution::Merged(entity));
+    assert!(restored.resolve_for_edit(restored.snapshot(), name).is_err());
+    let picked = restored.capture(restored.snapshot(), entity)?;
+    assert_ne!(name, picked);
+    assert_eq!(
+        restored.resolve_for_edit(restored.snapshot(), picked)?,
+        entity
+    );
+    Ok(())
+}
