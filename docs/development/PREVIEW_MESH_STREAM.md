@@ -1,0 +1,13 @@
+# Preview mesh streaming and index-space LOD (Refs #167)
+
+Base: db4e2d07ffa13e790e50d19e52a29ba082d2fdcd. This is display-only, not a precise geometric conversion. The desktop viewport currently uses the CPU raster path; it now consumes the full allowed number of uniformly spaced face indices, rather than rounding a stride upward. At 200,001 faces and a 200,000 budget, the old path samples 100,001 faces, the new path samples 200,000. Both endpoints are kept when the budget permits. Bounds sampling follows the same rule. No camera or picking implementation is changed. A large first mesh can still exhaust the scene budget; index-space sampling cannot guarantee spatial/feature coverage or geometric deflection, and doing more visible work near the cap may cost more time.
+
+The separate `mesh_gpu::preview::PreviewStream` prepares bounded indexed chunks on demand for future GPU upload. It retains source face/vertex IDs and original winding, rebases the positions around an f64 origin, verifies local and reconstructed position error and rejects degenerate/flipped faces. A failed chunk never advances the cursor. Chunks are capped at 16,384 triangles, and total sampled faces at the existing model triangle limit. CPU metadata remains separate from logical upload bytes. The caller must bound resident chunks and publish only a complete revision or discard it; GPU renderer/device/instancing/async scheduling integration is not supplied here. It validates sampled faces, not the entire source, and does not guarantee screen-space error. No canonical mesh, export, precise geometry, camera, selection UI or GPU scheduler changes.
+
+## Coordination
+
+#1141 owns vendored truck seam tessellation and robustness seeding; #973 owns B-rep asynchronous dispatch; #935 owns native CDT probes; #1147 owns nearest-seed GPU point/cloud work; #885 owns persistent compute buffers. #637 and #894 are merged point thinning/normal CSR improvements. #842/#866 are CPU raster changes. Keep these changes separate. Related open viewport PRs were inspected for overlapping hunks, but all open PRs were not audited exhaustively.
+
+## Checks
+
+Run `cargo fmt --all -- --check`, `cargo check --all-targets --locked`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --all-targets --locked` and the focused tests `cargo test --lib mesh_gpu::preview::tests --locked`. The authoring environment lacks Rust/Cargo, direct GitHub clone and a physical GPU; no local Rust or GPU timing is claimed. Actual FPS/VRAM/RAM and NURBS GPU samples remain unmeasured. The current truck failure is not reproduced by this PR. Use #1141 CI and fixed heavy-input fixtures separately; do not close #424 or #167.
