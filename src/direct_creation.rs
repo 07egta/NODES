@@ -179,7 +179,9 @@ impl PreparedCreation {
 }
 
 fn point(p: Point3) -> R<()> {
-    if p.iter().all(|x| x.is_finite() && x.abs() <= limits::MAX_COORDINATE) {
+    if p.iter()
+        .all(|x| x.is_finite() && x.abs() <= limits::MAX_COORDINATE)
+    {
         Ok(())
     } else {
         Err("座標は有限で既存カーネルの座標上限以内にしてください。".into())
@@ -229,7 +231,12 @@ fn rectangle(corner: Point3, axes: Axes, width: f64, depth: f64) -> R<[Point3; 4
     positive(depth)?;
     let u = scale(axes.x, width);
     let v = scale(axes.y, depth);
-    let p = [corner, add(corner, u), add(add(corner, u), v), add(corner, v)];
+    let p = [
+        corner,
+        add(corner, u),
+        add(add(corner, u), v),
+        add(corner, v),
+    ];
     points(&p)?;
     Ok(p)
 }
@@ -293,7 +300,10 @@ fn body(b: BrepValue, solid: bool, stop: Stop) -> R<Value> {
 /// pieces above degree two. Keep this direct-creation path conservative.
 fn native_curve(c: &Curve, must_close: bool, stop: Stop) -> R<()> {
     kb::stopped(stop)?;
-    let g = c.geometry.as_ref().ok_or("数学曲線のない入力は未対応です。")?;
+    let g = c
+        .geometry
+        .as_ref()
+        .ok_or("数学曲線のない入力は未対応です。")?;
     let n = g.as_nurbs().ok_or("この種類の自由曲線は未対応です。")?;
     let degree = n.degree();
     if degree > solidcraft_geom::bspline::MAX_SPLINE_DEGREE
@@ -348,35 +358,66 @@ impl CreateRequest {
                 Ok(Value::Point(*p))
             }
             Self::Line { from, to } => Ok(Value::Curve(Arc::new(polyline(
-                vec![*from, *to], false, stop,
+                vec![*from, *to],
+                false,
+                stop,
             )?))),
             Self::Polyline { points: p, closed } => {
                 Ok(Value::Curve(Arc::new(polyline(p.clone(), *closed, stop)?)))
             }
-            Self::Rectangle { corner, axes, width, depth } => {
+            Self::Rectangle {
+                corner,
+                axes,
+                width,
+                depth,
+            } => {
                 let p = rectangle(*corner, *axes, *width, *depth)?;
                 Ok(Value::Curve(Arc::new(polyline(p.to_vec(), true, stop)?)))
             }
-            Self::Circle { center, axes, radius } => {
+            Self::Circle {
+                center,
+                axes,
+                radius,
+            } => {
                 axes.normal()?;
                 point_radius(*center, *radius)?;
-                curve(CurveGeometry::arc(
-                    *center, scale(axes.x, *radius), scale(axes.y, *radius), 0., TAU,
-                )?, stop)
+                curve(
+                    CurveGeometry::arc(
+                        *center,
+                        scale(axes.x, *radius),
+                        scale(axes.y, *radius),
+                        0.,
+                        TAU,
+                    )?,
+                    stop,
+                )
             }
-            Self::Arc { center, axes, radius, start_deg, sweep_deg } => {
+            Self::Arc {
+                center,
+                axes,
+                radius,
+                start_deg,
+                sweep_deg,
+            } => {
                 axes.normal()?;
                 point_radius(*center, *radius)?;
-                if !start_deg.is_finite() || !sweep_deg.is_finite()
+                if !start_deg.is_finite()
+                    || !sweep_deg.is_finite()
                     || sweep_deg.abs() <= tol::ANGLE.to_degrees()
                     || sweep_deg.abs() >= 360.
                 {
                     return Err("円弧の角度は有限で 0 より大きく 360 度未満にしてください。".into());
                 }
-                curve(CurveGeometry::arc(
-                    *center, scale(axes.x, *radius), scale(axes.y, *radius),
-                    start_deg.rem_euclid(360.).to_radians(), sweep_deg.to_radians(),
-                )?, stop)
+                curve(
+                    CurveGeometry::arc(
+                        *center,
+                        scale(axes.x, *radius),
+                        scale(axes.y, *radius),
+                        start_deg.rem_euclid(360.).to_radians(),
+                        sweep_deg.to_radians(),
+                    )?,
+                    stop,
+                )
             }
             Self::ArcThreePoints(p) => {
                 points(p)?;
@@ -384,11 +425,17 @@ impl CreateRequest {
             }
             Self::Spline { points: p, degree } => {
                 curve_controls(p)?;
-                curve(CurveGeometry::nurbs(NurbsCurve::uniform(
-                    p.clone(), *degree, false,
-                )?), stop)
+                curve(
+                    CurveGeometry::nurbs(NurbsCurve::uniform(p.clone(), *degree, false)?),
+                    stop,
+                )
             }
-            Self::NurbsCurve { points: p, degree, knots, weights } => {
+            Self::NurbsCurve {
+                points: p,
+                degree,
+                knots,
+                weights,
+            } => {
                 curve_controls(p)?;
                 if !(1..=crate::curve_geometry::MAX_DEGREE).contains(degree)
                     || weights.len() != p.len()
@@ -396,24 +443,49 @@ impl CreateRequest {
                 {
                     return Err("次数・重み・ノット数が無効です。".into());
                 }
-                curve(CurveGeometry::nurbs(NurbsCurve::new(
-                    *degree, p.clone(), weights.clone(), knots.clone(),
-                )?), stop)
+                curve(
+                    CurveGeometry::nurbs(NurbsCurve::new(
+                        *degree,
+                        p.clone(),
+                        weights.clone(),
+                        knots.clone(),
+                    )?),
+                    stop,
+                )
             }
-            Self::Plane { corner, axes, width, depth } => {
+            Self::Plane {
+                corner,
+                axes,
+                width,
+                depth,
+            } => {
                 rectangle(*corner, *axes, *width, *depth)?;
-                surface(Surface::from_plane(PlaneSurface::new(
-                    *corner, scale(axes.x, *width), scale(axes.y, *depth),
-                )?), stop)
+                surface(
+                    Surface::from_plane(PlaneSurface::new(
+                        *corner,
+                        scale(axes.x, *width),
+                        scale(axes.y, *depth),
+                    )?),
+                    stop,
+                )
             }
-            Self::Box { corner, axes, width, depth, height } => {
+            Self::Box {
+                corner,
+                axes,
+                width,
+                depth,
+                height,
+            } => {
                 let z = axes.normal()?;
                 let p = rectangle(*corner, *axes, *width, *depth)?;
                 positive(*height)?;
                 for p in p {
                     point(add(p, scale(z, *height)))?;
                 }
-                let center = add(add(*corner, scale(axes.x, width / 2.)), scale(axes.y, depth / 2.));
+                let center = add(
+                    add(*corner, scale(axes.x, width / 2.)),
+                    scale(axes.y, depth / 2.),
+                );
                 let source = kb::box_solid(*width, *depth, *height, stop)?;
                 // SolidCraft matrices are column-major. The bridge box is
                 // centered in XY and stands on Z=0; corner is the local min.
@@ -432,24 +504,45 @@ impl CreateRequest {
                 point_radius(*center, *radius)?;
                 body(kb::sphere(*center, *radius, stop)?, true, stop)
             }
-            Self::Cylinder { base, axis, radius, height } => {
+            Self::Cylinder {
+                base,
+                axis,
+                radius,
+                height,
+            } => {
                 let axis = direction(*axis)?;
                 positive(*height)?;
                 point_radius(*base, *radius)?;
                 point_radius(add(*base, scale(axis, *height)), *radius)?;
-                body(kb::cylinder(*base, axis, *radius, *height, stop)?, true, stop)
+                body(
+                    kb::cylinder(*base, axis, *radius, *height, stop)?,
+                    true,
+                    stop,
+                )
             }
-            Self::Cone { base, axes, radius, height } => {
+            Self::Cone {
+                base,
+                axes,
+                radius,
+                height,
+            } => {
                 let z = axes.normal()?;
                 positive(*height)?;
                 point_radius(*base, *radius)?;
                 let tip = add(*base, scale(z, *height));
-                let profile = polyline(vec![*base, add(*base, scale(axes.x, *radius)), tip], true, stop)?;
+                let profile = polyline(
+                    vec![*base, add(*base, scale(axes.x, *radius)), tip],
+                    true,
+                    stop,
+                )?;
                 body(kb::revolve(&profile, *base, z, 360., stop)?, true, stop)
             }
             Self::BilinearSurface(p) => {
                 points(p)?;
-                surface(Surface::nurbs(NurbsSurface::bilinear(p[0], p[1], p[2], p[3])?), stop)
+                surface(
+                    Surface::nurbs(NurbsSurface::bilinear(p[0], p[1], p[2], p[3])?),
+                    stop,
+                )
             }
             Self::NurbsSurface(n) => {
                 // Bound the product before the native constructor multiplies.
@@ -462,16 +555,29 @@ impl CreateRequest {
                     return Err("制御格子のサイズが無効です。".into());
                 }
                 points(&n.points)?;
-                surface(Surface::nurbs(NurbsSurface::new(
-                    n.counts[0], n.counts[1], n.degrees[0], n.degrees[1],
-                    n.knots[0].clone(), n.knots[1].clone(), n.points.clone(), n.weights.clone(),
-                )?), stop)
+                surface(
+                    Surface::nurbs(NurbsSurface::new(
+                        n.counts[0],
+                        n.counts[1],
+                        n.degrees[0],
+                        n.degrees[1],
+                        n.knots[0].clone(),
+                        n.knots[1].clone(),
+                        n.points.clone(),
+                        n.weights.clone(),
+                    )?),
+                    stop,
+                )
             }
             Self::Patch { boundary } => {
                 planar_curve(boundary, true, stop)?;
                 body(kernel_ops::planar_patch(boundary, stop)?, false, stop)
             }
-            Self::Extrude { profile, holes, height } => {
+            Self::Extrude {
+                profile,
+                holes,
+                height,
+            } => {
                 signed_height(*height)?;
                 if holes.len() >= limits::MAX_SECTIONS {
                     return Err("穴の数が上限を超えています。".into());
@@ -480,7 +586,10 @@ impl CreateRequest {
                 let plane = kb::profile(profile, Some([0., 0., 1.]), stop)?.0;
                 for hole in holes {
                     planar_curve(hole, true, stop)?;
-                    let g = hole.geometry.as_ref().and_then(CurveGeometry::as_nurbs)
+                    let g = hole
+                        .geometry
+                        .as_ref()
+                        .and_then(CurveGeometry::as_nurbs)
                         .ok_or("NURBS の穴が必要です。")?;
                     for p in g.control_points() {
                         if plane.height(kb::v3(p)).abs() > tol::PLANAR {
@@ -491,7 +600,13 @@ impl CreateRequest {
                 let holes: Vec<&Curve> = holes.iter().map(AsRef::as_ref).collect();
                 body(kb::extrude(profile, &holes, *height, stop)?, true, stop)
             }
-            Self::Revolve { profile, axis_point, axis, angle_deg, close_open_profile } => {
+            Self::Revolve {
+                profile,
+                axis_point,
+                axis,
+                angle_deg,
+                close_open_profile,
+            } => {
                 point(*axis_point)?;
                 let axis = direction(*axis)?;
                 planar_curve(profile, !close_open_profile, stop)?;
@@ -501,7 +616,11 @@ impl CreateRequest {
                 {
                     return Err("回転軸は断面曲線と同じ平面上に置いてください。".into());
                 }
-                body(kb::revolve(profile, *axis_point, axis, *angle_deg, stop)?, true, stop)
+                body(
+                    kb::revolve(profile, *axis_point, axis, *angle_deg, stop)?,
+                    true,
+                    stop,
+                )
             }
             Self::Loft { sections, mode } => {
                 if !(2..=limits::MAX_SECTIONS).contains(&sections.len()) {
@@ -522,13 +641,22 @@ impl CreateRequest {
             Self::Sweep { profile, rail } => {
                 planar_curve(profile, true, stop)?;
                 native_curve(rail, false, stop)?;
-                let g = rail.geometry.as_ref().and_then(CurveGeometry::as_nurbs)
+                let g = rail
+                    .geometry
+                    .as_ref()
+                    .and_then(CurveGeometry::as_nurbs)
                     .ok_or("数学レールが必要です。")?;
                 if g.degree() != 1 || rail.closed {
-                    return Err("現在の直接スイープは開いた直線・ポリラインレールのみ対応します。".into());
+                    return Err(
+                        "現在の直接スイープは開いた直線・ポリラインレールのみ対応します。".into(),
+                    );
                 }
                 let plane = kb::profile(profile, None, stop)?.0;
-                let start = rail.geometry.as_ref().ok_or("数学レールが必要です。")?.point(0.)?;
+                let start = rail
+                    .geometry
+                    .as_ref()
+                    .ok_or("数学レールが必要です。")?
+                    .point(0.)?;
                 if plane.height(kb::v3(start)).abs() > tol::PLANAR {
                     return Err("レールの始点は断面平面上に置いてください。".into());
                 }

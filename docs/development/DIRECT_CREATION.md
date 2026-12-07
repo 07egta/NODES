@@ -2,7 +2,11 @@
 
 ## Scope and integration
 
-Base main: `b6adb9e7688104acc1971ac87c617ca8b9fc0699`.
+Original base main: `b6adb9e7688104acc1971ac87c617ca8b9fc0699`.
+Updated against main `db4e2d07ffa13e790e50d19e52a29ba082d2fdcd`.
+The original Check workflow (47824398863) stopped at rustfmt; all 39
+reported formatting hunks were applied with exact source-context matching.
+The updated head still requires fresh CI; no build/test pass is claimed.
 
 `nodes::direct_creation` is a **node-free geometry adapter**; no Graph/NodeId,
 evaluator, scene, layer store, event routing, history, file schema or separate
