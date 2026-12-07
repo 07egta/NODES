@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 448" width="900" height="448">
+<title>Illustrative toolbar layout and contrast comparison, not captured application UI</title>
+<rect width="900" height="448" fill="#181819"/>
+<g font-family="sans-serif" fill="#e6e6e6">
+<text x="24" y="32" font-size="20" font-weight="bold">NODES desktop UI: before / after</text>
+<text x="24" y="53" fill="#aaa" font-size="12">Schematic only • 1366 × 768 physical pixels, 200% native DPI, 100% app zoom = 683 × 384 points</text>
+<text x="24" y="88" font-size="15" font-weight="bold">Before: independent left / right scopes in a fixed-height bar</text>
+<rect x="24" y="100" width="852" height="76" rx="7" fill="#1f1f20" stroke="#484848"/>
+<rect x="37" y="112" width="490" height="31" rx="4" fill="#2c2c2e" stroke="#747478"/>
+<text x="49" y="132" font-size="14">NODES   File   Edit   View   Help   +   Open   Save   Export</text>
+<rect x="468" y="112" width="395" height="31" rx="4" fill="#48484a" stroke="#f47c84" stroke-width="2"/>
+<text x="484" y="132" font-size="14">Library   3D   Grid   Map   Diagnose   Fit</text>
+<rect x="468" y="108" width="59" height="39" fill="none" stroke="#f47c84" stroke-dasharray="4 3"/>
+<text x="37" y="163" font-size="12" fill="#f47c84">Risk: overlapping controls or clipped labels. Positions are illustrative, not measured.</text>
+<text x="24" y="207" font-size="15" font-weight="bold">After: one wrapping flow; no competing rectangles</text>
+<rect x="24" y="219" width="852" height="97" rx="7" fill="#1f1f20" stroke="#484848"/>
+<rect x="37" y="230" width="826" height="29" rx="4" fill="#2c2c2e" stroke="#484848"/>
+<text x="49" y="249" font-size="14">NODES   File   Edit   View   Help   +   Open   Save   Export</text>
+<rect x="37" y="268" width="826" height="29" rx="4" fill="#2c2c2e" stroke="#484848"/>
+<text x="49" y="287" font-size="14">Fit   Diagnose   Map   Grid   3D   Library</text>
+<text x="24" y="348" font-size="15" font-weight="bold">Selected and keyboard focus: Melt palette</text>
+<rect x="24" y="362" width="400" height="57" rx="6" fill="#1f1f20" stroke="#484848"/>
+<rect x="40" y="375" width="104" height="31" rx="5" fill="#1d6345" stroke="#34b278"/>
+<text x="68" y="395" font-size="13">Active</text>
+<text x="158" y="395" font-size="13" fill="#e6e6e6">Accent on selection: 2.66:1</text>
+<rect x="440" y="362" width="436" height="57" rx="6" fill="#1f1f20" stroke="#484848"/>
+<rect x="456" y="375" width="104" height="31" rx="5" fill="#1d6345" stroke="#34b278"/>
+<rect x="458" y="377" width="100" height="27" rx="4" fill="none" stroke="#fff" stroke-width="2"/>
+<path d="M465 402 H551" stroke="#fff" stroke-width="2"/>
+<text x="484" y="395" font-size="13">Active</text>
+<text x="574" y="395" font-size="13" fill="#e6e6e6">White on selection: 7.18:1</text>
+<text x="24" y="438" font-size="11" fill="#aaa">Underline = selected; outline = keyboard focus. Contrast is calculated from source color tokens.</text>
+</g></svg>
