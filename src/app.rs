@@ -22,7 +22,7 @@ use nodes::{
     gcode,
     latest_channel::{self, LatestReceiver, LatestSender},
     model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind, Tree},
-    persistence::{self, History, Project},
+    persistence::{self, Project},
     templates,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +34,9 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+#[path = "session_history.rs"]
+mod session_history;
+use session_history::{Action as HistoryAction, SessionHistory as History};
 
 struct ComputeRequest {
     revision: u64,
@@ -1753,6 +1756,7 @@ impl NodesApp {
         }
     }
     fn undo(&mut self, ctx: &egui::Context) {
+        let name = self.history.undo_name();
         if let Some(replaced) = self.history.undo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
             self.suppress_history = true;
@@ -1761,9 +1765,11 @@ impl NodesApp {
             self.canvas.restore_graph(&self.project.graph);
             self.wire_source = None;
             self.cage_edit = Default::default();
+            self.notify(format!("{name}を取り消しました。"), false);
         }
     }
     fn redo(&mut self, ctx: &egui::Context) {
+        let name = self.history.redo_name();
         if let Some(replaced) = self.history.redo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
             self.suppress_history = true;
@@ -1772,8 +1778,53 @@ impl NodesApp {
             self.canvas.restore_graph(&self.project.graph);
             self.wire_source = None;
             self.cage_edit = Default::default();
+            self.notify(format!("{name}をやり直しました。"), false);
         }
     }
+
+    /// Runs after the frame's edit tracker has committed, so the timeline
+    /// never jumps across an uncommitted drag. Restore once, not once per step.
+    fn history_window(&mut self, ctx: &egui::Context) {
+        if self.confirm_action.is_some()
+            || !self.recovery.is_empty()
+            || self.external_open_failure.is_some()
+            || self.file_picker.is_some()
+            || self.edits.gesture.is_some()
+            || ctx.input(|input| input.viewport().close_requested())
+        {
+            return;
+        }
+        let Some(action) = self.history.show(ctx, &self.project) else {
+            return;
+        };
+        let changed = match action {
+            HistoryAction::Jump(index) => self.history.jump(&mut self.project, index),
+            HistoryAction::Fork(index) => match self.history.fork(&mut self.project, index) {
+                Ok(changed) => changed,
+                Err(error) => {
+                    self.notify(error, true);
+                    return;
+                }
+            },
+        };
+        if changed {
+            crate::gcode_ui::script_graph_restored(
+                ctx,
+                &self.edits.previous.graph,
+                &self.project.graph,
+            );
+            self.suppress_history = true;
+            self.edits.finish(&self.project, false, true, &mut self.history);
+            self.dirty = true;
+            self.queue_compute();
+            self.canvas.restore_graph(&self.project.graph);
+            self.wire_source = None;
+            self.cage_edit = Default::default();
+            self.notify("設計履歴の状態に移動しました。", false);
+            ctx.request_repaint();
+        }
+    }
+
     fn keyboard(&mut self, ctx: &egui::Context) -> Option<bool> {
         let wants = ctx.wants_keyboard_input();
         let save_shortcut = if ctx.input_mut(|i| {
@@ -2090,6 +2141,10 @@ impl NodesApp {
                                 .clicked()
                             {
                                 self.redo(ctx);
+                                ui.close();
+                            }
+                            if ui.button("編集履歴・設計案…").clicked() {
+                                self.history.open = true;
                                 ui.close();
                             }
                             ui.separator();
@@ -4592,6 +4647,7 @@ impl eframe::App for NodesApp {
         if recalculate {
             self.queue_compute();
         }
+        self.history_window(ctx);
         // Text widgets receive this frame's remaining input after keyboard().
         // Save their edits, not the previous frame. If another action opened
         // a modal or replaced the document, leave that action in control.
@@ -4972,7 +5028,7 @@ impl EditTracker {
                         gesture.before = Some(before);
                     }
                 } else {
-                    history.checkpoint_owned(before);
+                    history.record_edit(before, project, None);
                 }
             }
         }
@@ -4980,7 +5036,7 @@ impl EditTracker {
             && let Some(before) = self.gesture.take().and_then(|g| g.before)
             && document_changed(&before, project)
         {
-            history.checkpoint_owned(before);
+            history.record_edit(before, project, None);
         }
         (edited, recalculate)
     }

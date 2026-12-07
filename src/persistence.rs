@@ -588,19 +588,27 @@ impl History {
 
     /// Accept a pre-edit snapshot that the editor no longer needs to retain.
     pub fn checkpoint_owned(&mut self, project: Project) {
-        self.store_checkpoint(Cow::Owned(project));
+        self.checkpoint_owned_recorded(project);
     }
 
-    fn store_checkpoint(&mut self, project: Cow<'_, Project>) {
-        if self.undo.last().is_none_or(|previous| {
+    /// Reports whether a new slot was inserted (including at the count limit).
+    /// Session metadata can follow the actual stack without copying snapshots.
+    pub fn checkpoint_owned_recorded(&mut self, project: Project) -> bool {
+        self.store_checkpoint(Cow::Owned(project))
+    }
+
+    fn store_checkpoint(&mut self, project: Cow<'_, Project>) -> bool {
+        let inserted = self.undo.last().is_none_or(|previous| {
             previous != project.as_ref() || !same_parameter_bits(&previous.graph, &project.graph)
-        }) {
+        });
+        if inserted {
             self.undo.push(project.into_owned());
             if self.undo.len() > HISTORY_LIMIT {
                 self.undo.remove(0);
             }
         }
         self.redo.clear();
+        inserted
     }
 
     pub fn undo(&mut self, project: &mut Project) -> bool {
