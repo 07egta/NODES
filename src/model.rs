@@ -1036,6 +1036,10 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // Indexed mesh topology query outputs, appended.
+    MeshVertexValenceAt,
+    MeshFaceComponentIds,
+    MeshBoundaryLoopIndices,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1892,6 +1896,9 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::ExactTrimByCurve,
+            Self::MeshVertexValenceAt,
+            Self::MeshFaceComponentIds,
+            Self::MeshBoundaryLoopIndices,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2588,7 +2595,10 @@ impl NodeKind {
             Self::MeshVertexNeighbours
             | Self::MeshVertexFacets
             | Self::MeshEdgeFacets
-            | Self::MeshFacetNeighbours => crate::mesh_topology_queries::spec(self),
+            | Self::MeshFacetNeighbours
+            | Self::MeshVertexValenceAt
+            | Self::MeshFaceComponentIds
+            | Self::MeshBoundaryLoopIndices => crate::mesh_topology_queries::spec(self),
             other if crate::mesh_fields::is_kind(other) => crate::mesh_fields::spec(other),
             other if crate::mathematical_surfaces::is_kind(other) => {
                 crate::mathematical_surfaces::spec(other)
