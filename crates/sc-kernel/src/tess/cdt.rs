@@ -600,7 +600,8 @@ mod tests {
         for (budget, expected) in [(1, 13), (0, 0)] {
             count.set(0);
             let sag = Sag { eval: &eval, tol: 1e-6, h: 10.0, turn: None, scale: [1.0, 1.0] };
-            let (extra, tris) = triangulate(&boundary, loops, Fill { seeds: &[], refine: Some((sag, budget)), shape: false, lenient: false }).unwrap();
+            let fill = Fill { seeds: &[], refine: Some((sag, budget)), shape: false, lenient: false };
+            let (extra, tris) = triangulate(&boundary, loops, fill).unwrap();
             assert!(extra.is_empty());
             assert_eq!(tris.len(), 2);
             assert!((area(&boundary, &tris) - 1.0).abs() < 1e-12);
