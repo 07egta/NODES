@@ -52,7 +52,12 @@ jobs:
           toolchain: 1.100.0
           targets: x86_64-pc-windows-msvc
       - name: Verify build-only packaging helper
-        run: python scripts/windows_distribution.py --self-test
+        shell: pwsh
+        run: |
+          python scripts/windows_distribution.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw "Packaging helper self-test failed" }
+          python scripts/packaged_smoke.py self-test
+          if ($LASTEXITCODE -ne 0) { throw "Packaged agent self-test failed" }
       - name: Restore separate static CRT build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
