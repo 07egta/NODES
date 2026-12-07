@@ -4,6 +4,7 @@ use super::{first, finite, integer, output, point, scalar, setting};
 use crate::engine::{as_curve, as_mesh, cancelled, finite_point};
 use crate::mesh_tools::{add, len, mul, sub, unit};
 use crate::model::{DataType, Mesh, NodeKind as K, NodeSpec, Value, g, i, n};
+use std::time::{Duration, Instant};
 
 pub(super) fn spec(kind:K)->Option<&'static NodeSpec>{
     match kind{
@@ -20,7 +21,7 @@ pub(super) fn spec(kind:K)->Option<&'static NodeSpec>{
              n("depth","ほぞ深さ",1.,0.01,1e6,0.1),n("clearance","片側クリアランス",0.1,0.,1e6,0.01)]
         ),
         K::ScientificCirclePacking=>ext_spec!(
-            "折線境界・円パッキング", "点", "閉じたXY折線の内部に等半径の円の中心を決定的な六角格子で配置。円の隙間と境界距離を検証。最密保証なし。",
+            "折線境界・円パッキング", "点", "閉じたXY折線の内部に等半径の円の中心を決定的な六角格子で配置。円の隙間と境界距離を検証。2秒の協調的時間上限。最密保証なし。",
             "circle packing polygon hex nonoverlap 円 パッキング", Point,
             [g("boundary","閉じたXY折線",DataType::Curve),n("radius","円の半径",1.,0.001,1e6,0.1),
              n("gap","円間の隙間",0.,0.,1e6,0.1),i("count","最大円数",128.,1.,512.)]
@@ -148,7 +149,38 @@ fn distance_xy(p:[f64;3],a:[f64;3],b:[f64;3])->f64{
     (px-t*dx).hypot(py-t*dy)
 }
 
-fn packing(boundary:&Value,r:f64,gap:f64,limit:usize,stop:&dyn Fn()->bool)->Result<Vec<Value>,String>{
+fn packing(
+    boundary: &Value,
+    r: f64,
+    gap: f64,
+    limit: usize,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
+    packing_with_budget(boundary, r, gap, limit, Duration::from_secs(2), stop)
+}
+
+fn packing_with_budget(
+    boundary: &Value,
+    r: f64,
+    gap: f64,
+    limit: usize,
+    budget: Duration,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
+    let start = Instant::now();
+    let bounded_stop = || stop() || start.elapsed() >= budget;
+    // Reuse cancellation in the existing curve checks as well as in the
+    // candidate loop. Never publish a clock-dependent partial arrangement.
+    let result = packing_impl(boundary, r, gap, limit, &bounded_stop);
+    cancelled(stop)?;
+    if start.elapsed() >= budget {
+        return Err("円パッキングの時間上限を超えました。".into());
+    }
+    result
+}
+
+fn packing_impl(boundary:&Value,r:f64,gap:f64,limit:usize,stop:&dyn Fn()->bool)->Result<Vec<Value>,String>{
+    cancelled(stop)?;
     let Value::Curve(c)=boundary else{return Err("閉じた折線が必要です。".into());};
     if !c.closed || c.points.len()<3 || c.points.len()>257
         || c.geometry.as_ref().is_some_and(|g|!g.as_nurbs().is_some_and(|n|n.degree()==1))
@@ -183,8 +215,8 @@ fn packing(boundary:&Value,r:f64,gap:f64,limit:usize,stop:&dyn Fn()->bool)->Resu
     let x0=minx+r;
     let y0=miny+r;
     if x0>maxx-r || y0>maxy-r{return Ok(Vec::new());}
-    let nx=((maxx-r-x0)/dx).floor()+1.;
-    let ny=((maxy-r-y0)/dy).floor()+1.;
+    let nx=finite(((maxx-r-x0)/dx).floor()+1.)?;
+    let ny=finite(((maxy-r-y0)/dy).floor()+1.)?;
     if nx*ny>8192. {return Err("円候補数が上限を超えました。半径を大きくしてください。".into());}
     let mut centers:Vec<[f64;3]>=Vec::new();
     for row in 0..ny as usize{
@@ -319,7 +351,36 @@ mod tests{
             }
         }
         assert!(packing(&curve[0],1.,0.2,128,&||true).is_err());
+        let error = packing_with_budget(
+            &curve[0], 1., 0.2, 128, Duration::ZERO, &|| false,
+        )
+        .unwrap_err();
+        assert!(error.contains("時間上限"), "{error}");
     }
+    #[test]
+    fn concave_packing_respects_notch() {
+        // L-shaped polygon: [0,6]x[0,3] union [0,3]x[0,6].
+        let polygon = as_curve(
+            vec![
+                [0., 0., 0.], [6., 0., 0.], [6., 3., 0.],
+                [3., 3., 0.], [3., 6., 0.], [0., 6., 0.],
+            ],
+            true,
+        )
+        .unwrap();
+        let centers = packing(&polygon[0], 0.5, 0.25, 128, &|| false).unwrap();
+        assert!(!centers.is_empty());
+        for value in centers {
+            let Value::Point(p) = value else { panic!("expected point") };
+            assert!((0.5..=5.5).contains(&p[0]));
+            assert!((0.5..=5.5).contains(&p[1]));
+            // Distance from the removed upper-right quadrant, including
+            // its re-entrant corner, must be at least the radius.
+            let distance = (3. - p[0]).max(0.).hypot((3. - p[1]).max(0.));
+            assert!(distance >= 0.5);
+        }
+    }
+
     #[test]
     fn square_boundary_has_four_closed_rods(){
         let m=square();
