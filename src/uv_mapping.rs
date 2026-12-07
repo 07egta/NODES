@@ -56,6 +56,30 @@ pub enum UvError {
     DifferentMesh,
 }
 
+impl std::fmt::Display for UvError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Limits => write!(f, "mesh exceeds UV mapping limits"),
+            Self::InvalidFrame => write!(f, "invalid right-handed projection frame"),
+            Self::InvalidRadius => write!(f, "invalid reference radius"),
+            Self::InvalidVertex(i) => write!(f, "invalid vertex {i}"),
+            Self::InvalidFace(i) => write!(f, "invalid triangle {i}"),
+            Self::UndefinedProjection(i) => write!(f, "undefined projection on triangle {i}"),
+            Self::InvalidSeam(edge) => write!(f, "seam edge {edge:?} is not in the mesh"),
+            Self::Cancelled => write!(f, "UV operation cancelled"),
+            Self::Numeric => write!(f, "UV numeric range or analysis tolerance invalid"),
+            Self::InvalidPacking => write!(f, "invalid or infeasible UV packing"),
+            Self::AlreadyPacked => write!(f, "UV layout is already packed"),
+            Self::NotPacked => write!(f, "analysis requires a packed UV layout"),
+            Self::VertexSeam(i) => write!(f, "vertex {i} has multiple corner UV values"),
+            Self::UnusedVertex(i) => write!(f, "vertex {i} has no incident UV corner"),
+            Self::DifferentMesh => write!(f, "UV layout belongs to a different source mesh"),
+        }
+    }
+}
+
+impl std::error::Error for UvError {}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SeamCounts {
     pub boundary: usize,
@@ -101,7 +125,7 @@ fn bounded(p: [f64; 3]) -> bool {
 }
 
 fn poll(i: usize, stop: &dyn Fn() -> bool) -> Result<(), UvError> {
-    if i % 1024 == 0 && stop() {
+    if i.is_multiple_of(1024) && stop() {
         return Err(UvError::Cancelled);
     }
     Ok(())
@@ -112,9 +136,9 @@ impl Frame {
         let axes = [self.x, self.y, self.z];
         let tolerance = 1e-10;
         if !bounded(self.origin)
-            || axes.iter().any(|a| {
-                !bounded(*a) || (norm(*a) - 1.0).abs() > tolerance
-            })
+            || axes
+                .iter()
+                .any(|a| !bounded(*a) || (norm(*a) - 1.0).abs() > tolerance)
             || dot(self.x, self.y).abs() > tolerance
             || dot(self.x, self.z).abs() > tolerance
             || dot(self.y, self.z).abs() > tolerance
@@ -202,7 +226,7 @@ fn project_face(
             let mut height = [0.0; 3];
             for (i, v) in p.into_iter().enumerate() {
                 let radial = v[0].hypot(v[1]);
-                if !sphere && radial == 0.0 || sphere && norm(v) == 0.0 {
+                if (!sphere && radial == 0.0) || (sphere && norm(v) == 0.0) {
                     return Err(UvError::UndefinedProjection(face));
                 }
                 if radial > 0.0 {
@@ -405,13 +429,15 @@ impl UvLayout {
     }
 
     /// Produce the vertex UV column accepted by a vertex attribute API.
-    /// Refuse seams or unreferenced vertices rather than discard information
-    /// or invent coordinates. Only the exact source mesh is accepted.
+    /// Refuse coordinate discontinuities or unreferenced vertices rather than
+    /// average UVs or invent coordinates. Cut metadata is not encoded in this
+    /// column. Only the exact source mesh is accepted.
     pub fn vertex_uvs(
         &self,
         mesh: &Arc<Mesh>,
         stop: &dyn Fn() -> bool,
     ) -> Result<Vec<Uv>, UvError> {
+        poll(0, stop)?;
         if !Arc::ptr_eq(mesh, &self.mesh) {
             return Err(UvError::DifferentMesh);
         }
