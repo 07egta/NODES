@@ -5,6 +5,7 @@ on:
     paths:
       - scripts/audit_merge_queue.py
       - .github/workflows/merge-audit.yml
+      - .github/workflows/auto-merge.yml
   workflow_dispatch:
     inputs:
       start:
@@ -39,6 +40,15 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 -m py_compile scripts/audit_merge_queue.py
           python3 scripts/audit_merge_queue.py --self-test
+          python3 - <<'PY'
+          from pathlib import Path
+          import textwrap
+          text = Path(".github/workflows/auto-merge.yml").read_text()
+          marker = "          python3 - <<'PY'\n"
+          assert text.count(marker) == 1
+          source = text.split(marker, 1)[1].split("\n          PY", 1)[0]
+          compile(textwrap.dedent(source), "auto-merge.yml inline Python", "exec")
+          PY
 
   live-audit:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
