@@ -10,6 +10,7 @@ static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const VASE: &str = include_str!("fixtures/ai_workflow/vase.json");
 const PART: &str = include_str!("fixtures/ai_workflow/part.json");
 const STEP: &str = include_str!("fixtures/ai_workflow/step.json");
+const LATTICE: &str = include_str!("fixtures/ai_workflow/lattice.json");
 
 struct Workspace(PathBuf);
 
@@ -186,6 +187,91 @@ fn native_step_round_trip_uses_existing_codec() {
     assert!(imported[0].native_is_closed());
     assert!((imported[0].volume().unwrap() - 2400.0).abs() < 1e-5);
     native_evaluate(&ws.0.join("native.morph"));
+    ws.clean();
+}
+
+#[test]
+fn adaptive_mock_repairs_lattice_using_read_only_feedback_then_publishes() {
+    let ws = Workspace::new();
+    let mut plan: Value = serde_json::from_str(LATTICE).unwrap();
+    let first = plan["candidates"][0].clone();
+    plan["candidates"] = json!([first]);
+    ws.plan(&plan.to_string());
+    let (ok, failed) = ws.invoke(&["--evaluate-only"]);
+    assert!(!ok, "{failed}");
+    assert_eq!(failed["status"], "not_achieved");
+    assert_eq!(failed["attempts"][0]["status"], "evaluation_failed");
+    let repair = failed["attempts"][0]["root_failures"][0]["repairable_numeric_inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|input| input["key"] == "strut_radius")
+        .unwrap();
+    assert_eq!(repair["value"], 12.0);
+    // Deterministic mock: the existing diagnostic identified the input;
+    // the caller chooses a different allowed value, not an internal solver.
+    let edits = plan["candidates"][0]["edits"].as_array_mut().unwrap();
+    let edit = edits
+        .iter_mut()
+        .find(|edit| edit["input"] == repair["key"])
+        .unwrap();
+    edit["value"] = json!(3.0);
+    ws.plan(&plan.to_string());
+    let (ok, preview) = ws.invoke(&["--evaluate-only"]);
+    assert!(ok, "{preview}");
+    assert_eq!(preview["status"], "goals_met");
+    assert_eq!(preview["artifacts"], json!([]));
+    assert!(!ws.0.join("lattice.morph").exists());
+    assert!(!ws.0.join("lattice.stl").exists());
+    ws.clean();
+
+    let (ok, result) = ws.invoke(&[]);
+    assert!(ok, "{result}");
+    assert_eq!(result["status"], "achieved");
+    assert_eq!(
+        preview["attempts"][0]["metrics"],
+        result["attempts"][0]["metrics"]
+    );
+    let (triangles, size, volume) = stl_oracle(&ws.0.join("lattice.stl"));
+    assert!(triangles > 12);
+    assert!(size.iter().all(|span| (60.0..=65.0).contains(span)));
+    assert!(volume > 1.0 && volume < 262_144.0);
+    native_evaluate(&ws.0.join("lattice.morph"));
+    ws.clean();
+}
+
+#[test]
+fn incompatible_export_candidate_is_reported_and_next_candidate_can_succeed() {
+    let ws = Workspace::new();
+    let mut plan: Value = serde_json::from_str(STEP).unwrap();
+    let part: Value = serde_json::from_str(PART).unwrap();
+    let native = plan["candidates"][0].clone();
+    plan["candidates"] = json!([part["candidates"][2], native]);
+    ws.plan(&plan.to_string());
+    let (ok, result) = ws.invoke(&["--evaluate-only"]);
+    assert!(ok, "{result}");
+    assert_eq!(result["status"], "goals_met");
+    assert_eq!(result["attempts"][0]["status"], "export_incompatible");
+    assert_eq!(result["attempts"][1]["status"], "goals_met");
+    assert_eq!(result["artifacts"], json!([]));
+    assert!(!ws.0.join("native.step").exists());
+    assert!(!ws.0.join("native.morph").exists());
+    ws.clean();
+}
+
+#[test]
+fn evaluation_only_enforces_preflight_and_usage() {
+    let ws = Workspace::new();
+    let mut plan: Value = serde_json::from_str(PART).unwrap();
+    plan["save"] = json!("../outside.morph");
+    ws.plan(&plan.to_string());
+    let (ok, report) = ws.invoke(&["--evaluate-only"]);
+    assert!(!ok);
+    assert_eq!(report["status"], "preflight_failed");
+    assert_eq!(report["artifacts"], json!([]));
+    let (ok, report) = ws.invoke(&["--validate", "--evaluate-only"]);
+    assert!(!ok);
+    assert_eq!(report["status"], "usage");
     ws.clean();
 }
 

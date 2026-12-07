@@ -45,7 +45,7 @@ Usage:
   nodes-cli pack-part MANIFEST.json PART.morphpart OUTPUT.nodespkg
   nodes-cli inspect-package PACKAGE.nodespkg
   nodes-cli unpack-part PACKAGE.nodespkg OUTPUT.morphpart
-  nodes-cli workflow WORKSPACE PLAN.json [--validate]
+  nodes-cli workflow WORKSPACE PLAN.json [--validate|--evaluate-only]
   nodes-cli --help
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,

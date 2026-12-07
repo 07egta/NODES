@@ -19,6 +19,26 @@ const MAX_PLAN: usize = 1024 * 1024;
 const MAX_NODES: usize = 512;
 const MAX_ATTEMPTS: usize = 32;
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
+const USAGE: &str =
+    "usage: nodes-cli workflow WORKSPACE PLAN.json [--validate|--evaluate-only]";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Publish,
+    Validate,
+    EvaluateOnly,
+}
+
+impl Mode {
+    fn parse(args: &[OsString]) -> Option<Self> {
+        match args {
+            [_, _] => Some(Self::Publish),
+            [_, _, flag] if flag == "--validate" => Some(Self::Validate),
+            [_, _, flag] if flag == "--evaluate-only" => Some(Self::EvaluateOnly),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -356,6 +376,33 @@ fn assess(goal: &Goal, stats: &Metrics) -> bool {
     }
 }
 
+// Check the existing exporters' geometry-family contract without encoding.
+// This is not proof that a particular geometry will encode successfully.
+fn export_compatibility(exports: &[Export], trees: &[Tree]) -> Result<(), String> {
+    for export in exports {
+        let native = matches!(export.format, Format::Step);
+        let incompatible = trees
+            .iter()
+            .flat_map(|tree| tree.branches.values())
+            .flatten()
+            .any(|value| {
+                if native {
+                    !matches!(value, Value::Brep(_))
+                } else {
+                    !matches!(value, Value::Mesh(_))
+                }
+            });
+        if incompatible {
+            let expected = if native { "native B-rep" } else { "mesh" };
+            return Err(format!(
+                "{} export requires only {expected} Output values",
+                export.format.extension()
+            ));
+        }
+    }
+    Ok(())
+}
+
 // A private staging directory on the destination filesystem. Never use a
 // check-then-replacing rename on the final filenames.
 struct Stage(PathBuf);
@@ -543,11 +590,8 @@ fn evaluation_weight(evaluation: &Evaluation) -> usize {
         .fold(0usize, |sum, tree| sum.saturating_add(tree.weight()))
 }
 
-fn run(args: &[OsString], report: &mut Report) -> Result<&'static str, String> {
-    let dry_run = args.len() == 3 && args[2] == "--validate";
-    if args.len() != 2 && !dry_run {
-        return Err("usage: nodes-cli workflow WORKSPACE PLAN.json [--validate]".into());
-    }
+fn run(args: &[OsString], mode: Mode, report: &mut Report) -> Result<&'static str, String> {
+    report.status = "preflight_failed";
     let root_arg = Path::new(&args[0]);
     let meta = fs::symlink_metadata(root_arg).map_err(err)?;
     if linked(&meta) || !meta.is_dir() {
@@ -589,8 +633,9 @@ fn run(args: &[OsString], report: &mut Report) -> Result<&'static str, String> {
     {
         return Err("source exceeds workflow node limit".into());
     }
+    report.status = "failed";
     let mut invalid = false;
-    let count = if dry_run {
+    let count = if mode == Mode::Validate {
         plan.candidates.len()
     } else {
         plan.limits.iterations
@@ -610,7 +655,12 @@ fn run(args: &[OsString], report: &mut Report) -> Result<&'static str, String> {
                 continue;
             }
         };
-        if dry_run {
+        if let Some(reason) = stop_reason() {
+            report.attempts.push(json!({"index": index, "status": "stopped"}));
+            report.message = reason.into();
+            return Ok("stopped");
+        }
+        if mode == Mode::Validate {
             report.attempts.push(json!({"index": index, "status": "validated", "node_count": project.graph.nodes.len()}));
             continue;
         }
@@ -673,17 +723,33 @@ fn run(args: &[OsString], report: &mut Report) -> Result<&'static str, String> {
                 continue;
             }
         };
+        if let Some(reason) = stop_reason() {
+            report.attempts.push(json!({"index": index, "status": "stopped"}));
+            report.message = reason.into();
+            return Ok("stopped");
+        }
         let goals: Vec<_> = plan
             .goals
             .iter()
             .map(|goal| json!({"goal": goal, "met": assess(goal, &stats)}))
             .collect();
         let achieved = plan.goals.iter().all(|goal| assess(goal, &stats));
+        if achieved && let Err(message) = export_compatibility(&plan.exports, &trees) {
+            report.attempts.push(
+                json!({"index": index, "status": "export_incompatible", "message": message,
+                "weight": weight, "metrics": stats, "goals": goals, "manufacturing_verified": false}),
+            );
+            continue;
+        }
         report.attempts.push(
             json!({"index": index, "status": if achieved { "goals_met" } else { "goals_unmet" },
             "weight": weight, "metrics": stats, "goals": goals, "manufacturing_verified": false}),
         );
         if achieved {
+            if mode == Mode::EvaluateOnly {
+                report.message = "evaluation_only_no_artifacts".into();
+                return Ok("goals_met");
+            }
             // Keep only the accepted output trees while reloading and exporting.
             drop(evaluation);
             if let Err(message) = save_results(&root, &plan, &project, &trees, &stop, report) {
@@ -699,15 +765,16 @@ fn run(args: &[OsString], report: &mut Report) -> Result<&'static str, String> {
             return Ok("achieved");
         }
     }
-    Ok(if dry_run {
+    Ok(if let Some(reason) = stop_reason() {
+        report.message = reason.into();
+        "stopped"
+    } else if mode == Mode::Validate {
         if invalid {
+            report.message = "one_or_more_candidates_invalid".into();
             "preflight_failed"
         } else {
             "validated"
         }
-    } else if let Some(reason) = stop_reason() {
-        report.message = reason.into();
-        "stopped"
     } else {
         report.message = if plan.limits.iterations < plan.candidates.len() {
             "iteration_limit"
@@ -721,16 +788,16 @@ fn run(args: &[OsString], report: &mut Report) -> Result<&'static str, String> {
 
 pub(super) fn entry(args: &[OsString]) -> ExitCode {
     let mut report = Report::default();
-    if args.len() != 2 && !(args.len() == 3 && args[2] == "--validate") {
-        report.status = "usage";
-        report.message = "usage: nodes-cli workflow WORKSPACE PLAN.json [--validate]".into();
-    } else {
-        match run(args, &mut report) {
+    if let Some(mode) = Mode::parse(args) {
+        match run(args, mode, &mut report) {
             Ok(status) => report.status = status,
             Err(message) => report.message = short(&message),
         }
+    } else {
+        report.status = "usage";
+        report.message = USAGE.into();
     }
-    let ok = matches!(report.status, "achieved" | "validated");
+    let ok = matches!(report.status, "achieved" | "validated" | "goals_met");
     let mut result = json!({"cli_version": super::CLI_VERSION, "api_version": graph_api::API_VERSION,
         "command": "workflow", "ok": ok, "result": &report});
     if !ok {
