@@ -44,7 +44,7 @@ impl TensorMatchSide {
     fn uv(self, domain: [[f64; 2]; 2], t: f64, reverse_along: bool) -> [f64; 2] {
         let d = self.cross();
         let mut uv = [0.0; 2];
-        uv[d] = domain[d][usize::from(self.reversed())];
+        uv[d] = domain[d][self.reversed() as usize];
         uv[1 - d] = lerp(domain[1 - d], if reverse_along { 1.0 - t } else { t });
         uv
     }
@@ -123,6 +123,8 @@ fn chart(s: &NurbsSurface, axis: usize, reverse: bool) -> Result<Vec<f64>> {
     if !(span > 0.0 && span.is_finite())
         || k[..=p].iter().any(|x| *x != d[0])
         || k[k.len() - p - 1..].iter().any(|x| *x != d[1])
+        || k[p + 1] <= d[0]
+        || k[k.len() - p - 2] >= d[1]
     {
         return Err(invalid("only fully clamped finite tensor axes are supported"));
     }
@@ -294,7 +296,7 @@ fn match_impl(
         max_cv = max_cv.max(p.dist(q));
         max_dw = max_dw.max((new.w - old.w).abs());
         min_w = min_w.min(new.w);
-        changed += usize::from(old != new);
+        changed += (old != new) as usize;
     }
     // Positive rational basis functions sum to one. For A/W and A'/W',
     // S'-S = sum N_i w'_i(P'_i-P_i)/W' + sum N_i(w'_i-w_i)(P_i-S)/W'.
