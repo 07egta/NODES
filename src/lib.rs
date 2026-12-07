@@ -59,6 +59,7 @@ pub mod node_package;
 pub mod nodes_shape;
 mod number_aggregates;
 mod number_interpolation;
+pub mod object_metadata;
 pub mod nurbs_nodes;
 pub mod optimization_nodes;
 mod origami;
