@@ -1,7 +1,7 @@
 use nodes::gh_box_analysis::{
-    AxisDomain, BOX_CORNERS_PORTS, BOX_PROPERTIES_PORTS, BoxInput, BoxSample, BoxTree,
-    DECONSTRUCT_BOX_PORTS, EVALUATE_BOX_PORTS, OutputType, box_corners, box_properties,
-    deconstruct_boxes, evaluate_boxes,
+    BOX_CORNERS_PORTS, BOX_PROPERTIES_PORTS, DECONSTRUCT_BOX_PORTS, EVALUATE_BOX_PORTS, AxisDomain,
+    BoxInput, BoxSample, BoxTree, OutputType, box_corners, box_properties, deconstruct_boxes,
+    evaluate_boxes,
 };
 use solidcraft_geom::{Plane, Vec3};
 use std::collections::BTreeMap;
@@ -224,7 +224,10 @@ fn flat_line_and_point_boxes_keep_duplicate_corner_slots() {
     assert_eq!(p.degeneracy[&vec![2]], [1, 2, 3]);
     assert_eq!(p.area[&vec![2]], [12., 0., 0.]);
     assert_eq!(p.volume[&vec![2]], [0., 0., 0.]);
-    assert_eq!(deconstruct_boxes(&tree).unwrap().z[&vec![2]], [domain(7., 7.); 3]);
+    assert_eq!(
+        deconstruct_boxes(&tree).unwrap().z[&vec![2]],
+        [domain(7., 7.); 3]
+    );
 }
 
 #[test]
@@ -279,12 +282,21 @@ fn sparse_branches_empty_branches_and_item_order_survive_on_every_port() {
     assert_eq!(parts.z[&vec![1, 4]], [domain(0., 3.), domain(1., 7.)]);
     assert!(parts.plane[&vec![9]].is_empty());
     for port in [&parts.x, &parts.y, &parts.z] {
-        assert_eq!(port.keys().collect::<Vec<_>>(), input.keys().collect::<Vec<_>>());
+        assert_eq!(
+            port.keys().collect::<Vec<_>>(),
+            input.keys().collect::<Vec<_>>()
+        );
         assert!(port[&vec![9]].is_empty());
         assert_eq!(port[&vec![12, 0, 8]].len(), 1);
     }
     let empty = BoxTree::new();
-    assert!(box_corners(&empty).unwrap().ports.iter().all(BTreeMap::is_empty));
+    assert!(
+        box_corners(&empty)
+            .unwrap()
+            .ports
+            .iter()
+            .all(BTreeMap::is_empty)
+    );
     assert!(deconstruct_boxes(&empty).unwrap().plane.is_empty());
 }
 
@@ -345,4 +357,35 @@ fn invalid_planes_decreasing_domains_nonfinite_values_and_paths_fail() {
 fn existing_box_generator_is_still_a_mesh_node() {
     use nodes::model::{DataType, NodeKind};
     assert_eq!(NodeKind::Box.spec().output, DataType::Mesh);
+}
+
+#[test]
+fn oblique_frame_and_limits_are_independently_checked() {
+    let b = BoxInput {
+        plane: Plane {
+            origin: v(10., 20., 30.),
+            x: v(0.6, 0.8, 0.),
+            y: v(-0.8, 0.6, 0.),
+        },
+        x: domain(-5., 0.),
+        y: domain(0., 10.),
+        z: domain(-2., 1.),
+    };
+    let expected = [
+        v(7., 16., 28.),
+        v(10., 20., 28.),
+        v(2., 26., 28.),
+        v(-1., 22., 28.),
+        v(7., 16., 31.),
+        v(10., 20., 31.),
+        v(2., 26., 31.),
+        v(-1., 22., 31.),
+    ];
+    let result = box_corners(&one(b)).unwrap();
+    for (port, point) in result.ports.iter().zip(expected) {
+        assert!(port[&vec![0]][0].dist(point) < 1e-12);
+    }
+    assert_eq!(deconstruct_boxes(&one(b)).unwrap().plane, one(b.plane));
+    let too_many = BTreeMap::from([(vec![0], vec![b; nodes::model::MAX_ITEMS + 1])]);
+    assert!(box_corners(&too_many).unwrap_err().contains("item limit"));
 }

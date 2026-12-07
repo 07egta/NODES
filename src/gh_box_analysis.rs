@@ -135,7 +135,7 @@ impl AxisDomain {
         } else if t == 1.0 {
             self.end
         } else if (0.0..=1.0).contains(&t) {
-            self.start * (1.0 - t) + self.end * t
+            (self.start * (1.0 - t) + self.end * t).clamp(self.start, self.end)
         } else {
             self.start + (self.end - self.start) * t
         }
