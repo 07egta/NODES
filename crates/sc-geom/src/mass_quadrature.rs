@@ -69,12 +69,7 @@ fn local_control(origin: Vec3, p: HPoint) -> HPoint {
     }
 }
 
-fn partials_from_basis(
-    [pu, pv]: [usize; 2],
-    bu: &Basis,
-    bv: &Basis,
-    control: impl Fn(usize, usize) -> HPoint,
-) -> SplineResult<(Vec3, Vec3)> {
+fn partials_from_basis([pu, pv]: [usize; 2], bu: &Basis, bv: &Basis, control: impl Fn(usize, usize) -> HPoint) -> SplineResult<(Vec3, Vec3)> {
     let (mut h, mut hu, mut hv) = (HPoint::ZERO, HPoint::ZERO, HPoint::ZERO);
     for (j, &[b, db]) in bv.iter().enumerate().take(pv + 1) {
         for (i, &[a, da]) in bu.iter().enumerate().take(pu + 1) {
