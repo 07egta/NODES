@@ -2748,16 +2748,113 @@ mod grid_evaluation_tests {
             assert!(dot(sample.point, sample.du).abs() <= 2e-11);
             assert!(dot(sample.point, sample.dv).abs() <= 2e-11);
             close(sample.normal().unwrap(), mul(sample.point, 1. / 7.), 2e-11);
-            assert!((dot(jet.first.point, jet.duu) + dot(jet.first.du, jet.first.du)).abs()
-                <= 2e-10);
-            assert!((dot(jet.first.point, jet.duv) + dot(jet.first.du, jet.first.dv)).abs()
-                <= 2e-10);
-            assert!((dot(jet.first.point, jet.dvv) + dot(jet.first.dv, jet.first.dv)).abs()
-                <= 2e-10);
+            assert!(
+                (dot(jet.first.point, jet.duu) + dot(jet.first.du, jet.first.du)).abs() <= 2e-10
+            );
+            assert!(
+                (dot(jet.first.point, jet.duv) + dot(jet.first.du, jet.first.dv)).abs() <= 2e-10
+            );
+            assert!(
+                (dot(jet.first.point, jet.dvv) + dot(jet.first.dv, jet.first.dv)).abs() <= 2e-10
+            );
         }
         for sample in s.evaluate_grid(&us, &[1.], &|| false).unwrap() {
             close(sample.point, [0., 0., 7.], 2e-12);
             assert!(sample.normal().is_err());
+        }
+    }
+
+    #[test]
+    fn quadratic_freeform_grid_has_analytic_second_partials() {
+        // Degree-2 Bernstein coefficients of z = 4*u²*v + 3*u*v².
+        let linear = [0., 0.5, 1.];
+        let square = [0., 0., 1.];
+        let mut points = Vec::new();
+        for i in 0..3 {
+            for j in 0..3 {
+                points.push([
+                    12. * linear[i],
+                    8. * linear[j],
+                    4. * square[i] * linear[j] + 3. * linear[i] * square[j],
+                ]);
+            }
+        }
+        let s = NurbsSurface::new(
+            3,
+            3,
+            2,
+            2,
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![0., 0., 0., 1., 1., 1.],
+            points,
+            vec![1.; 9],
+        )
+        .unwrap();
+        let us = [0., 0.12, 0.4, 0.98, 1.];
+        let vs = [0., 0.21, 0.68, 1.];
+        let jets = s.derivatives2_grid(&us, &vs, &|| false).unwrap();
+        for (j, &v) in vs.iter().enumerate() {
+            for (i, &u) in us.iter().enumerate() {
+                let jet = jets[j * us.len() + i];
+                close(
+                    jet.first.point,
+                    [12. * u, 8. * v, 4. * u * u * v + 3. * u * v * v],
+                    2e-12,
+                );
+                close(jet.first.du, [12., 0., 8. * u * v + 3. * v * v], 2e-12);
+                close(jet.first.dv, [0., 8., 4. * u * u + 6. * u * v], 2e-12);
+                close(jet.duu, [0., 0., 8. * v], 2e-12);
+                close(jet.duv, [0., 0., 8. * u + 6. * v], 2e-12);
+                close(jet.dvv, [0., 0., 6. * u], 2e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn high_degree_grid_reproduces_affine_greville_net() {
+        // B-splines reproduce affine functions at Greville abscissae.
+        // This independent identity checks degree 8 and multiple knot spans.
+        let n = 32;
+        let p = 8;
+        let mut knots = vec![0.; p + 1];
+        for i in 1..n - p {
+            let t = i as f64 / (n - p) as f64;
+            knots.push(t * t);
+        }
+        knots.extend(vec![1.; p + 1]);
+        let greville: Vec<f64> = (0..n)
+            .map(|i| knots[i + 1..=i + p].iter().sum::<f64>() / p as f64)
+            .collect();
+        let mut points = Vec::new();
+        for &u in &greville {
+            for &v in &greville {
+                points.push([u, v, 2. * u + 3. * v]);
+            }
+        }
+        let s = NurbsSurface::new(
+            n,
+            n,
+            p,
+            p,
+            knots.clone(),
+            knots,
+            points,
+            vec![1.; n * n],
+        )
+        .unwrap();
+        let us = [0., 0.001, 0.0625, 0.48, 1.];
+        let vs = [0., 0.017, 0.79, 1.];
+        let jets = s.derivatives2_grid(&us, &vs, &|| false).unwrap();
+        for (j, &v) in vs.iter().enumerate() {
+            for (i, &u) in us.iter().enumerate() {
+                let jet = jets[j * us.len() + i];
+                close(jet.first.point, [u, v, 2. * u + 3. * v], 2e-12);
+                close(jet.first.du, [1., 0., 2.], 2e-10);
+                close(jet.first.dv, [0., 1., 3.], 2e-10);
+                close(jet.duu, [0.; 3], 2e-7);
+                close(jet.duv, [0.; 3], 2e-7);
+                close(jet.dvv, [0.; 3], 2e-7);
+            }
         }
     }
 
@@ -2823,13 +2920,13 @@ mod grid_evaluation_tests {
     }
 
     fn median_run<T>(mut f: impl FnMut() -> Vec<T>) -> (Duration, Vec<T>) {
-        black_box(f());
+        drop(black_box(f()));
         let mut times = [Duration::ZERO; 5];
         let mut last = Vec::new();
         for elapsed in &mut times {
             let start = Instant::now();
             let result = f();
-            black_box(&result);
+            let _ = black_box(&result);
             *elapsed = start.elapsed();
             last = result;
         }
