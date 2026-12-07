@@ -1,12 +1,14 @@
 name: Cross-domain performance suite
 
 # The inexpensive Python contract test runs on every PR; paired Rust release
-# builds run on opt-in PRs or on manual dispatch. Existing Check and engine-perf
+# builds run on opt-in PRs, on manual dispatch, or weekly against the pinned reference. Existing Check and engine-perf
 # remain independent.
 on:
   pull_request:
     branches: [main]
     types: [opened, reopened, synchronize, ready_for_review, labeled]
+  schedule:
+    - cron: '17 19 * * 0' # Monday 04:17 JST; pinned long-term reference
   workflow_dispatch:
     inputs:
       baseline:
@@ -48,7 +50,7 @@ jobs:
         run: python3 scripts/test_perf_suite.py
 
   compare:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'perf-regression') || contains(github.event.pull_request.labels.*.name, 'perf-suite') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || contains(github.event.pull_request.labels.*.name, 'perf-regression') || contains(github.event.pull_request.labels.*.name, 'perf-suite') }}
     needs: contracts
     runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
     timeout-minutes: 120
@@ -73,14 +75,14 @@ jobs:
       - name: Compare verified revisions
         shell: bash
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.baseline }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.baseline || 'f19b5ba7308be052fc06a8657c065667c6e0b027' }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MERGE_SHA: ${{ github.sha }}
           SCALES: ${{ inputs.scales || 'small' }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$MERGE_SHA"
-          resolved=$(git rev-parse --verify "$BASE_SHA^{commit}")
+          resolved=$(git rev-parse --verify --end-of-options "$BASE_SHA^{commit}")
           if [ -n "$HEAD_SHA" ]; then
             test "$(git show -s --format=%P HEAD)" = "$resolved $HEAD_SHA"
           fi
