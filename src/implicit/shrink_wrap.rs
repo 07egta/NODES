@@ -116,9 +116,7 @@ impl Work<'_> {
         let old = self.used.get();
         let next = old.saturating_add(count);
         self.used.set(next);
-        if next > MAX_WORK
-            || (old / 1024 != next / 1024 && (self.stop)())
-        {
+        if next > MAX_WORK || (old / 1024 != next / 1024 && (self.stop)()) {
             self.stopped.set(true);
         }
         !self.stopped.get()
@@ -683,10 +681,8 @@ mod tests {
         ).is_err());
     }
 
-    #[test]
-    fn closes_a_narrow_slit_between_disconnected_cube_panels() {
-        // Separate each face by a small in-plane margin, so no original edge
-        // topology is shared. The narrow gap must seal in the voxel support band.
+    // Separate each face by a margin, so no original edge topology is shared.
+    fn cropped_panels(gap: f64) -> Mesh {
         let original = cube(1., [0.; 3]);
         let mut damaged = Mesh::default();
         for pair in original.triangles.chunks_exact(2) {
@@ -699,17 +695,58 @@ mod tests {
             let start = damaged.vertices.len() as u32;
             damaged.vertices.extend(ids.iter().map(|&i| {
                 let p = original.vertices[i as usize];
-                std::array::from_fn(|axis| center[axis] + 0.97 * (p[axis] - center[axis]))
+                std::array::from_fn(|axis| center[axis] + (1. - gap) * (p[axis] - center[axis]))
             }));
             damaged.triangles.extend(pair.iter().map(|t| t.map(|id| {
                 start + ids.iter().position(|&v| v == id).unwrap() as u32
             })));
         }
+        damaged
+    }
+
+    #[test]
+    fn closes_a_narrow_slit_between_disconnected_cube_panels() {
+        let damaged = cropped_panels(0.03);
         assert!(!audit(&damaged, &|| false).unwrap().closed_oriented());
         let r = shrink_wrap(&[&damaged], &[], options(), &|| false).unwrap();
         assert!(r.filled_air_regions > 0);
         assert!(volume(&r) > 6.);
         assert!(r.wrap_to_source.max < 3. * r.voxel_size);
+    }
+
+    #[test]
+    fn closing_radius_seals_a_larger_gap_without_changing_input() {
+        let input = cropped_panels(0.18);
+        let snapshot = input.clone();
+        let open = shrink_wrap(&[&input], &[], options(), &|| false).unwrap();
+        let closed = shrink_wrap(
+            &[&input],
+            &[],
+            WrapOptions { closing_radius: 0.1, ..options() },
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(open.filled_air_regions, 0);
+        assert!(closed.filled_air_regions > 0);
+        assert!(volume(&closed) > volume(&open) + 3.);
+        assert_eq!(input, snapshot);
+    }
+
+    #[test]
+    fn isolated_cloud_point_has_a_closed_envelope_and_actual_pitch() {
+        let p = [30., -25., 17.];
+        let r = shrink_wrap(
+            &[],
+            &[p],
+            WrapOptions { point_radius: 1., ..options() },
+            &|| false,
+        )
+        .unwrap();
+        assert!(audit(&r.mesh, &|| false).unwrap().closed_oriented());
+        assert!(volume(&r) > 3. && volume(&r) < 8.);
+        assert!((r.voxel_size - 1. / 12.).abs() < 1e-12);
+        assert_eq!(r.source_to_wrap.count, 1);
+        assert!((r.source_to_wrap.max - 1.).abs() < 2. * r.voxel_size);
     }
 
     #[test]
