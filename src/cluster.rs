@@ -454,6 +454,8 @@ fn run_def(
         .ok_or_else(|| "まとめノードの出力ノードが見つかりません。".to_owned())?
 }
 
+type LocalResults = BTreeMap<NodeId, Result<Tree, String>>;
+
 fn run_def_all(
     defs: &[ClusterDef],
     def: &ClusterDef,
@@ -462,7 +464,7 @@ fn run_def_all(
     stack: &mut Vec<u64>,
     budget: &Cell<usize>,
     cancel: &dyn Fn() -> bool,
-) -> Result<BTreeMap<NodeId, Result<Tree, String>>, String> {
+) -> Result<LocalResults, String> {
     let order = def.graph.topological_nodes()?;
     // Exposed inputs are fed through "virtual" source ids so lists/trees keep working.
     let mut local: BTreeMap<NodeId, Result<Tree, String>> = BTreeMap::new();

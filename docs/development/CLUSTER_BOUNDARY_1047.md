@@ -30,3 +30,5 @@ Rust toolchain and direct git network are unavailable in the chat container; tes
 - Independent arithmetic outputs survive an unrelated divide-by-zero and its dependent consumer; legacy evaluation still fails fast and a subsequent repaired invocation is fresh.
 - Every observed cancellation checkpoint in a successful small call is exercised with a one-shot signal; no partial result may escape.
 - Corrected the exact formatting differences from [Check run 47823586353](https://github.com/07egta/NODES/actions/runs/47823586353); the revised head still requires CI.
+
+Integration: main `db4e2d07ffa13e790e50d19e52a29ba082d2fdcd` was checked against the original base. Its cluster.rs blob is identical to the original base, and the three new paths do not exist on main. This merge incorporates main without replacing unrelated files. The exact new head requires fresh CI.
