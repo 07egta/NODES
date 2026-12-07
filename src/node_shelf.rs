@@ -328,6 +328,8 @@ impl Usage {
         if !self.dirty {
             return Ok(());
         }
+        // A future dirty path must not serialize an unresolved history as empty.
+        self.ensure_loaded();
         // Avoid a disk write and error toast every repaint on a read-only disk.
         self.dirty = false;
         ui_polish::save_setting_line(&format!("{USAGE_KEY}={}", self.encode()))
@@ -1319,17 +1321,16 @@ mod tests {
 
     #[test]
     fn empty_or_invalid_deferred_settings_keep_the_old_defaults() {
-        for (text, enabled) in [
-            ("on;", true),
-            ("off;", false),
-            ("bad;add:3", true),
-            ("", true),
-        ] {
+        for text in ["on;", "bad;add:3", ""] {
             let usage = Usage::deferred(text.to_owned());
-            assert_eq!(usage.enabled, enabled);
+            assert!(usage.enabled);
             assert!(usage.pending.is_none());
             assert!(usage.counts.is_empty());
         }
+        let disabled = Usage::deferred("off;".to_owned());
+        assert!(!disabled.enabled);
+        assert!(disabled.pending.is_none());
+        assert!(disabled.counts.is_empty());
         let usage = Usage::deferred("x".repeat(MAX_USAGE_TEXT + 1));
         assert!(usage.pending.is_none());
         assert!(usage.enabled);
@@ -1344,10 +1345,8 @@ mod tests {
         browse.shelf.usage = Usage::deferred("on;add:3,multiply:2".to_owned());
         browse.frame(vec![]);
         assert!(browse.shelf.usage.pending.is_none());
-        assert_eq!(
-            browse.shelf.usage.ranked,
-            [NodeKind::Add, NodeKind::Multiply]
-        );
+        let ranked = &browse.shelf.usage.ranked;
+        assert_eq!(ranked, &[NodeKind::Add, NodeKind::Multiply]);
         assert!(!browse.shelf.usage.dirty);
     }
 
