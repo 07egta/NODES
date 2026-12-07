@@ -1,8 +1,8 @@
 //! Conservative NODES adapter: do not implement another sewing kernel.
 //! Portable snapshots are checked structures, not a geometric validity certificate.
 use super::{BrepValue, R, Stop, brep, edit_tolerance, kernel, sk, stopped, tol};
-use solidcraft_geom::brep::{Brep, Curve, EdgeUse, Face, Shell};
 use sk::history::FaceOrigin;
+use solidcraft_geom::brep::{Brep, Curve, EdgeUse, Face, Shell};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HealState {
@@ -124,9 +124,11 @@ fn state(topology: &Brep, b: &BrepValue, tolerance: f64) -> HealState {
 }
 
 fn snapshot(b: &BrepValue, stop: Stop) -> R<Brep> {
-    let (topology, _) = kernel("修復前後の厳密位相・トリム検証", stop, || {
-        b.body().inspection_topology()
-    })?;
+    let (topology, _) = kernel(
+        "修復前後の厳密位相・トリム検証",
+        stop,
+        || b.body().inspection_topology(),
+    )?;
     Ok(topology)
 }
 
@@ -173,17 +175,16 @@ fn face_delta(
             let ca = &a.edges[ea.edge as usize].curve;
             let cb = &b.edges[eb.edge as usize].curve;
             match (ca, cb) {
-                (
-                    Curve::Line { start: a, end: b },
-                    Curve::Line { start: c, end: d },
-                ) => {
+                (Curve::Line { start: a, end: b }, Curve::Line { start: c, end: d }) => {
                     delta = delta.max(pair_distance([*a, *b], [*c, *d]));
                 }
                 _ if ca == cb && delta == 0. => {}
                 _ => return Err("曲線境界の変位を厳密に確認できません。".into()),
             }
             if !delta.is_finite() || delta > tolerance {
-                return Err(format!("境界変位 {delta} mm が許容差 {tolerance} mm を超えます。"));
+                return Err(format!(
+                    "境界変位 {delta} mm が許容差 {tolerance} mm を超えます。"
+                ));
             }
             maximum = maximum.max(delta);
             let ua = a_uses[ea.edge as usize];
@@ -226,7 +227,10 @@ pub fn preview_brep_heal(b: &BrepValue, tolerance: f64, stop: Stop) -> R<(BrepVa
     }
 
     let reject = |reason: &str| {
-        format!("修復（溶接）を採用しません: {reason} 修復前: {}。元の形状は変更していません。", before.summary())
+        format!(
+            "修復（溶接）を採用しません: {reason} 修復前: {}。元の形状は変更していません。",
+            before.summary()
+        )
     };
     // The current stitch kernel can merge independent shells and uses quadratic searches.
     // Do not run it over unrelated closed/cavity shells or very large boundary sets.
@@ -234,7 +238,9 @@ pub fn preview_brep_heal(b: &BrepValue, tolerance: f64, stop: Stop) -> R<(BrepVa
         return Err(reject("複数シェルまたは4096稜線を超える修復は未対応です。"));
     }
     if before.native_closed || before.irregular != 0 {
-        return Err(reject("閉殻の異常、非多様体、未使用辺または直線端点不整合の自動修復は未対応です。"));
+        return Err(reject(
+            "閉殻の異常、非多様体、未使用辺または直線端点不整合の自動修復は未対応です。",
+        ));
     }
 
     let explain = |error: String| {
@@ -251,9 +257,7 @@ pub fn preview_brep_heal(b: &BrepValue, tolerance: f64, stop: Stop) -> R<(BrepVa
     let candidate = brep(body, stop).map_err(explain)?;
     let repaired = snapshot(&candidate, stop).map_err(explain)?;
     let after = state(&repaired, &candidate, tolerance);
-    let reject_candidate = |reason: &str| {
-        reject(&format!("{reason} 候補: {}。", after.summary()))
-    };
+    let reject_candidate = |reason: &str| reject(&format!("{reason} 候補: {}。", after.summary()));
     if repaired.shells.len() != 1
         || after.faces != before.faces
         || after.vertices > before.vertices
@@ -264,10 +268,16 @@ pub fn preview_brep_heal(b: &BrepValue, tolerance: f64, stop: Stop) -> R<(BrepVa
         || (after.boundary == 0 && !after.native_closed)
         || (before.preview_watertight && !after.preview_watertight)
     {
-        return Err(reject_candidate("位相または表示水密性が悪化、あるいは閉殻を確認できません。"));
+        return Err(reject_candidate(
+            "位相または表示水密性が悪化、あるいは閉殻を確認できません。",
+        ));
     }
-    if after.boundary == before.boundary && after.orientation_conflicts == before.orientation_conflicts {
-        return Err(reject_candidate("指定許容差内で改善できる開いた稜線・向き不整合がありません。欠損面の生成は行いません。"));
+    if after.boundary == before.boundary
+        && after.orientation_conflicts == before.orientation_conflicts
+    {
+        return Err(reject_candidate(
+            "指定許容差内で改善できる開いた稜線・向き不整合がありません。欠損面の生成は行いません。",
+        ));
     }
 
     let a = &original.shells[0];
@@ -284,7 +294,13 @@ pub fn preview_brep_heal(b: &BrepValue, tolerance: f64, stop: Stop) -> R<(BrepVa
     let mut maximum: f64 = 0.;
     for (face, provenance) in c.faces.iter().zip(&history.faces) {
         stopped(stop)?;
-        let [FaceOrigin::Face { operand: 0, face: index }] = provenance.origins.as_slice() else {
+        let [
+            FaceOrigin::Face {
+                operand: 0,
+                face: index,
+            },
+        ] = provenance.origins.as_slice()
+        else {
             return Err(reject_candidate("元の面との一対一対応を確認できません。"));
         };
         let Some(source) = a.faces.get(*index) else {
@@ -304,8 +320,10 @@ pub fn preview_brep_heal(b: &BrepValue, tolerance: f64, stop: Stop) -> R<(BrepVa
         return Err(reject_candidate("変更箇所を特定できません。"));
     }
     if after.native_closed {
-        let issues = kernel("修復後の閉殻検証", stop, || Ok(candidate.body().validity()))
-            .map_err(explain)?;
+        let issues = kernel("修復後の閉殻検証", stop, || {
+            Ok(candidate.body().validity())
+        })
+        .map_err(explain)?;
         if !issues.is_empty() {
             return Err(reject_candidate(&format!(
                 "閉殻の既存カーネル検証で異常: {}",
@@ -345,7 +363,14 @@ mod tests {
                 .collect(),
             vertices,
             faces: vec![Face {
-                loops: vec![(0..3).map(|edge| EdgeUse { edge, forward: true }).collect()],
+                loops: vec![
+                    (0..3)
+                        .map(|edge| EdgeUse {
+                            edge,
+                            forward: true,
+                        })
+                        .collect(),
+                ],
                 surface: Surface::Plane {
                     origin: [0.; 3],
                     u_axis: [1., 0., 0.],
@@ -363,7 +388,15 @@ mod tests {
         let far = triangle(0.0005);
         let uses = incidence(&a);
         let compare = |b: &Shell| {
-            face_delta(&a, &a.faces[0], &uses, b, &b.faces[0], &incidence(b), 0.0001)
+            face_delta(
+                &a,
+                &a.faces[0],
+                &uses,
+                b,
+                &b.faces[0],
+                &incidence(b),
+                0.0001,
+            )
         };
         let (delta, changed) = compare(&close).unwrap();
         assert!(changed);
@@ -375,9 +408,8 @@ mod tests {
     fn rejects_changed_trim_or_carrier_and_non_linear_refit() {
         let a = triangle(0.);
         let uses = incidence(&a);
-        let compare = |b: &Shell| {
-            face_delta(&a, &a.faces[0], &uses, b, &b.faces[0], &incidence(b), 0.001)
-        };
+        let compare =
+            |b: &Shell| face_delta(&a, &a.faces[0], &uses, b, &b.faces[0], &incidence(b), 0.001);
         let mut b = a.clone();
         let loop_copy = b.faces[0].loops[0].clone();
         b.faces[0].loops.push(loop_copy);

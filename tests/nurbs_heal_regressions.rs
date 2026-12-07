@@ -172,10 +172,13 @@ fn report_noop_preserves_original_and_exposes_native_counts() {
     let saved = serde_json::to_string(&K::ExactHealReport).unwrap();
     assert_eq!(saved, "\"exact_heal_report\"");
     let input = Value::Brep(Arc::new(body));
-    let output = nurbs_nodes::run(K::ExactHealReport, &[&input, &Value::Number(1e-4)], &go)
-        .unwrap();
+    let output =
+        nurbs_nodes::run(K::ExactHealReport, &[&input, &Value::Number(1e-4)], &go).unwrap();
     assert_eq!(
-        output.iter().map(|v| v.number().unwrap()).collect::<Vec<_>>(),
+        output
+            .iter()
+            .map(|v| v.number().unwrap())
+            .collect::<Vec<_>>(),
         report.numbers(),
     );
 }
@@ -183,8 +186,11 @@ fn report_noop_preserves_original_and_exposes_native_counts() {
 #[test]
 fn report_missing_face_refuses_instead_of_claiming_closed_and_preserves_input() {
     let body = kb::box_solid(10., 20., 30., &go).unwrap();
-    let sheet = kb::BrepValue::new(solidcraft_kernel::remove_faces(body.body(), &[0]).unwrap(), &go)
-        .unwrap();
+    let sheet = kb::BrepValue::new(
+        solidcraft_kernel::remove_faces(body.body(), &[0]).unwrap(),
+        &go,
+    )
+    .unwrap();
     let original = sheet.body().inspection_topology().unwrap().0;
     let error = ko::preview_brep_heal(&sheet, 1e-4, &go).unwrap_err();
     assert!(error.contains("修復前"), "{error}");
