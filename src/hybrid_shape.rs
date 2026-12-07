@@ -4,6 +4,7 @@
 use crate::kernel_bridge::{self as kb, BrepValue, Stop};
 use crate::mesh_fabrication::{self, Audit};
 use crate::model::{Curve, Mesh, Value};
+use crate::point_cloud::{MAX_POINTS, Point};
 use crate::subd::{Cage, MAX_CAGE_VERTICES};
 use crate::surface_kernel::{ClosedSolid, SurfaceValue};
 use solidcraft_geom::{Vec3, bspline::NurbsSurface};
@@ -82,6 +83,8 @@ pub enum Kind {
     NurbsPatches,
     Sdf,
     Implicit,
+    PointCloud,
+    Voxel,
 }
 
 type FieldFn = dyn Fn([f64; 3]) -> R<f64> + Send + Sync;
@@ -125,6 +128,80 @@ impl Field {
     }
 }
 
+/// Immutable, position-only cloud using the existing point-cloud coordinate contract.
+/// Per-point normals, colours and scan IDs are not represented by this adapter.
+#[derive(Clone)]
+pub struct PointCloud {
+    points: Arc<[Point]>,
+}
+
+impl PointCloud {
+    pub fn new(points: Arc<[Point]>, stop: Stop) -> R<Self> {
+        if points.is_empty() || points.len() > MAX_POINTS {
+            return Err("点群の点数が無効です。".into());
+        }
+        for p in points.iter() {
+            kb::stopped(stop)?;
+            if p.iter().any(|v| !v.is_finite() || v.abs() > 1e9) {
+                return Err("点群の座標が不正です。".into());
+            }
+        }
+        Ok(Self { points })
+    }
+
+    pub fn points(&self) -> &[Point] {
+        &self.points
+    }
+
+    fn report(&self) -> PointReport {
+        PointReport {
+            points: self.points.len(),
+            payload_bytes: std::mem::size_of_val(self.points()),
+        }
+    }
+}
+
+/// Adapter for an existing immutable voxel backend, not a second voxel engine.
+/// Implementations retain their native occupancy and attributes, use mm coordinates,
+/// provide a stable count/pitch, and honour cancellation during boundary extraction.
+/// Boundary extraction must return an error rather than inventing missing cells.
+pub trait VoxelBackend: Send + Sync {
+    fn pitch_mm(&self) -> f64;
+    fn occupied_cell_count(&self) -> usize;
+    fn boundary_mesh(&self, stop: Stop<'_>) -> R<Mesh>;
+}
+
+#[derive(Clone)]
+pub struct Voxel {
+    backend: Arc<dyn VoxelBackend>,
+    report: VoxelReport,
+}
+
+impl Voxel {
+    pub fn new(backend: Arc<dyn VoxelBackend>) -> R<Self> {
+        let pitch_mm = backend.pitch_mm();
+        let occupied_cells = backend.occupied_cell_count();
+        if !pitch_mm.is_finite() || pitch_mm <= 0. || occupied_cells == 0 {
+            return Err("ボクセル寸法または占有セル数が無効です。".into());
+        }
+        Ok(Self {
+            backend,
+            report: VoxelReport {
+                pitch_mm,
+                occupied_cells,
+            },
+        })
+    }
+
+    pub fn backend(&self) -> &Arc<dyn VoxelBackend> {
+        &self.backend
+    }
+
+    pub fn report(&self) -> VoxelReport {
+        self.report
+    }
+}
+
 /// Keep native payloads alive; a preview must never replace a precise source implicitly.
 #[derive(Clone)]
 pub enum Geometry {
@@ -138,6 +215,8 @@ pub enum Geometry {
     NurbsPatches(Arc<Vec<NurbsSurface>>),
     Sdf(Field),
     Implicit(Field),
+    PointCloud(PointCloud),
+    Voxel(Voxel),
 }
 
 impl Geometry {
@@ -152,6 +231,22 @@ impl Geometry {
             Self::NurbsPatches(_) => Kind::NurbsPatches,
             Self::Sdf(_) => Kind::Sdf,
             Self::Implicit(_) => Kind::Implicit,
+            Self::PointCloud(_) => Kind::PointCloud,
+            Self::Voxel(_) => Kind::Voxel,
+        }
+    }
+
+    fn point_report(&self) -> Option<PointReport> {
+        match self {
+            Self::PointCloud(cloud) => Some(cloud.report()),
+            _ => None,
+        }
+    }
+
+    fn voxel_report(&self) -> Option<VoxelReport> {
+        match self {
+            Self::Voxel(voxel) => Some(voxel.report()),
+            _ => None,
         }
     }
 
@@ -293,6 +388,25 @@ impl Shape {
         Ok(mesh)
     }
 
+    /// Apply an explicitly chosen evidence gate to the requested absolute tolerance.
+    /// A sampled gate never upgrades the result to certified or exact geometry.
+    /// The source and the reference namespace are untouched if the gate rejects.
+    pub fn convert_checked(
+        &self,
+        reference: ShapeRef,
+        target: Kind,
+        options: Options,
+        gate: ErrorGate,
+        stop: Stop,
+    ) -> R<Conversion> {
+        let conversion = self.convert(reference, target, options, stop)?;
+        conversion
+            .report
+            .check_error_gate(self.metadata.tolerance.absolute_mm, gate)?;
+        kb::stopped(stop)?;
+        Ok(conversion)
+    }
+
     /// Conversions are transactional: the source is immutable and the caller supplies a
     /// distinct output reference. No topology IDs are guessed across representations.
     pub fn convert(
@@ -353,6 +467,16 @@ impl Shape {
                         vertices_near_clip_box: near_box,
                     });
                     Geometry::Mesh(Arc::new(mesh))
+                }
+                (Geometry::Mesh(m), Kind::PointCloud) => {
+                    // A vertex sample discards faces and is not a surface reconstruction.
+                    Geometry::PointCloud(PointCloud::new(
+                        Arc::from(m.vertices.as_slice()),
+                        stop,
+                    )?)
+                }
+                (Geometry::Voxel(voxel), Kind::Mesh) => {
+                    Geometry::Mesh(Arc::new(voxel.backend.boundary_mesh(stop)?))
                 }
                 (_, Kind::Mesh) => Geometry::Mesh(Arc::clone(
                     self.geometry.preview().ok_or("メッシュ化経路がありません。")?,
@@ -421,6 +545,10 @@ impl Shape {
             (_, Fidelity::ExactGeometry) => Origin::DerivedExact,
             (previous, Fidelity::Lossless) => previous,
         };
+        let source_points = self.geometry.point_report();
+        let target_points = geometry.point_report();
+        let source_voxel = self.geometry.voxel_report();
+        let target_voxel = geometry.voxel_report();
         Ok(Conversion {
             shape: Shape {
                 reference,
@@ -437,6 +565,10 @@ impl Shape {
                 target_mesh,
                 source_native_closed,
                 target_native_closed,
+                source_points,
+                target_points,
+                source_voxel,
+                target_voxel,
                 field: field_report,
                 sampled_mesh_deviation,
                 // No continuous error bound is computed by these existing backends.
@@ -480,10 +612,11 @@ fn route(g: &Geometry, target: Kind) -> Option<Fidelity> {
             | Geometry::Brep(_)
             | Geometry::Subd(_)
             | Geometry::Sdf(_)
-            | Geometry::Implicit(_),
+            | Geometry::Implicit(_)
+            | Geometry::Voxel(_),
             Kind::Mesh,
         )
-        | (Geometry::Mesh(_), Kind::Subd)
+        | (Geometry::Mesh(_), Kind::Subd | Kind::PointCloud)
         | (Geometry::Subd(_), Kind::Brep) => Some(Fidelity::Approximate),
         (Geometry::Subd(c), Kind::NurbsPatches) => {
             Some(if c.grid().is_some() || c.tspline().is_some() {
@@ -563,6 +696,32 @@ pub struct FieldReport {
     pub vertices_near_clip_box: usize,
 }
 
+/// Position payload bytes only; no allocator or backend memory claim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PointReport {
+    pub points: usize,
+    pub payload_bytes: usize,
+}
+
+/// Backend occupancy metadata, not an assertion about extracted topology.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VoxelReport {
+    pub pitch_mm: f64,
+    pub occupied_cells: usize,
+}
+
+/// Evidence requirements relative to the immediate source representation.
+/// No gate certifies inherited approximation, angular error or global topology.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorGate {
+    /// Both directed vertex-to-triangle sample maxima must pass.
+    SampledBidirectional,
+    /// Only for a declared SDF; one-way residual at generated vertices, no sampled clipping.
+    DeclaredSdfResidual,
+    /// A certified continuous bound is required (except lossless identity).
+    Certified,
+}
+
 #[derive(Clone, Debug)]
 pub struct Report {
     pub source: Kind,
@@ -573,9 +732,62 @@ pub struct Report {
     pub target_mesh: Option<MeshReport>,
     pub source_native_closed: Option<bool>,
     pub target_native_closed: Option<bool>,
+    pub source_points: Option<PointReport>,
+    pub target_points: Option<PointReport>,
+    pub source_voxel: Option<VoxelReport>,
+    pub target_voxel: Option<VoxelReport>,
     pub field: Option<FieldReport>,
     pub sampled_mesh_deviation: Option<MeshDeviation>,
     pub certified_max_deviation_mm: Option<f64>,
+}
+
+impl Report {
+    /// Fail closed when the selected kind of evidence is absent or exceeds tolerance.
+    pub fn check_error_gate(&self, tolerance_mm: f64, gate: ErrorGate) -> R<()> {
+        if !tolerance_mm.is_finite() || tolerance_mm <= 0. {
+            return Err("変換誤差の許容値が無効です。".into());
+        }
+        if self.fidelity == Fidelity::Lossless && gate != ErrorGate::DeclaredSdfResidual {
+            return Ok(());
+        }
+        let measured = match gate {
+            ErrorGate::SampledBidirectional => {
+                let d = self
+                    .sampled_mesh_deviation
+                    .as_ref()
+                    .ok_or("双方向メッシュ標本誤差が未測定です。")?;
+                if d.source_samples == 0
+                    || d.target_samples == 0
+                    || !d.max_source_to_target_mm.is_finite()
+                    || !d.max_target_to_source_mm.is_finite()
+                    || d.max_source_to_target_mm < 0.
+                    || d.max_target_to_source_mm < 0.
+                {
+                    return Err("双方向メッシュ標本誤差が無効です。".into());
+                }
+                d.max_source_to_target_mm.max(d.max_target_to_source_mm)
+            }
+            ErrorGate::DeclaredSdfResidual => {
+                let f = self
+                    .field
+                    .as_ref()
+                    .ok_or("SDF 残差が未測定です。")?;
+                if !f.distance_units_declared || f.vertices_near_clip_box != 0 {
+                    return Err("SDF の距離単位またはクリップ境界が不適合です。".into());
+                }
+                f.max_abs_original_field_at_vertices
+            }
+            ErrorGate::Certified => self
+                .certified_max_deviation_mm
+                .ok_or("連続形状の保証付き誤差上限がありません。")?,
+        };
+        if !measured.is_finite() || measured < 0. || measured > tolerance_mm {
+            return Err(format!(
+                "変換誤差の受入条件を満たしません: {measured} mm / {tolerance_mm} mm"
+            ));
+        }
+        Ok(())
+    }
 }
 
 pub struct Conversion {

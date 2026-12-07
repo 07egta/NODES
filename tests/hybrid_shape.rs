@@ -6,6 +6,7 @@ use nodes::{
     subd::Cage,
 };
 use std::sync::Arc;
+use nodes::hybrid_shape::{ErrorGate, PointCloud, Voxel, VoxelBackend};
 
 const STOP: &dyn Fn() -> bool = &|| false;
 
@@ -192,6 +193,220 @@ fn planar_tspline_extracts_exact_nurbs_patches() {
                     ..approximate()
                 },
                 STOP
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn mesh_vertex_sampling_and_cloud_identity_preserve_explicit_metadata() {
+    let original = tetrahedron();
+    let s = Shape::from_value(
+        reference(1),
+        &Value::Mesh(Arc::clone(&original)),
+        metadata(),
+    )
+    .unwrap();
+    assert!(
+        s.convert(reference(2), Kind::PointCloud, Options::default(), STOP)
+            .is_err()
+    );
+    let cloud = s
+        .convert(reference(2), Kind::PointCloud, approximate(), STOP)
+        .unwrap();
+    assert_eq!(cloud.report.fidelity, Fidelity::Approximate);
+    assert_eq!(cloud.report.target_points.unwrap().points, 4);
+    assert_eq!(cloud.report.target_points.unwrap().payload_bytes, 96);
+    assert!(cloud.report.target_mesh.is_none());
+    assert_eq!(cloud.shape.metadata(), s.metadata());
+    let Geometry::PointCloud(points) = cloud.shape.geometry() else {
+        panic!("point cloud expected");
+    };
+    assert_eq!(points.points(), original.vertices.as_slice());
+    assert!(cloud.shape.to_value().is_err());
+    assert!(
+        cloud
+            .shape
+            .convert(reference(3), Kind::Voxel, approximate(), STOP)
+            .is_err()
+    );
+    let identity = cloud
+        .shape
+        .convert_checked(
+            reference(3),
+            Kind::PointCloud,
+            Options::default(),
+            ErrorGate::Certified,
+            STOP,
+        )
+        .unwrap();
+    assert_eq!(identity.shape.origin(), Origin::DerivedApproximate);
+    let Geometry::PointCloud(same) = identity.shape.geometry() else {
+        panic!("point cloud expected");
+    };
+    assert!(std::ptr::eq(points.points(), same.points()));
+    assert!(PointCloud::new(Arc::from([]), STOP).is_err());
+    assert!(PointCloud::new(Arc::from([[f64::NAN, 0., 0.]]), STOP).is_err());
+    assert!(PointCloud::new(Arc::from([[0.; 3]]), &|| true).is_err());
+}
+
+// Independent one-cell adapter fixture, not the unmerged sparse voxel engine.
+struct CellFixture {
+    pitch: f64,
+}
+
+impl VoxelBackend for CellFixture {
+    fn pitch_mm(&self) -> f64 {
+        self.pitch
+    }
+
+    fn occupied_cell_count(&self) -> usize {
+        1
+    }
+
+    fn boundary_mesh(&self, stop: kernel_bridge::Stop<'_>) -> Result<Mesh, String> {
+        let b = kernel_bridge::box_solid(self.pitch, self.pitch, self.pitch, stop)?;
+        Ok(b.preview().as_ref().clone())
+    }
+}
+
+#[test]
+fn voxel_boundary_is_explicit_and_backend_identity_is_shared() {
+    assert!(Voxel::new(Arc::new(CellFixture { pitch: 0. })).is_err());
+    let voxel = Voxel::new(Arc::new(CellFixture { pitch: 2. })).unwrap();
+    let s = Shape::new(reference(1), Geometry::Voxel(voxel), metadata()).unwrap();
+    let identity = s
+        .convert(reference(2), Kind::Voxel, Options::default(), STOP)
+        .unwrap();
+    let (Geometry::Voxel(a), Geometry::Voxel(b)) = (s.geometry(), identity.shape.geometry())
+    else {
+        panic!("voxel expected");
+    };
+    assert!(Arc::ptr_eq(a.backend(), b.backend()));
+    assert!(
+        s.convert(reference(3), Kind::Mesh, Options::default(), STOP)
+            .is_err()
+    );
+    let m = s
+        .convert(
+            reference(3),
+            Kind::Mesh,
+            Options {
+                require_closed_mesh: true,
+                ..approximate()
+            },
+            STOP,
+        )
+        .unwrap();
+    let report = m.report.source_voxel.unwrap();
+    assert_eq!(report.occupied_cells, 1);
+    assert_eq!(report.pitch_mm, 2.);
+    assert_eq!(m.shape.metadata(), s.metadata());
+    assert!(m.report.target_mesh.unwrap().closed_oriented());
+    assert!(m.report.certified_max_deviation_mm.is_none());
+    let Geometry::Mesh(mesh) = m.shape.geometry() else {
+        panic!("mesh expected");
+    };
+    assert!((kernel_bridge::mesh_volume(mesh).abs() - 8.).abs() < 1e-8);
+}
+
+#[test]
+fn error_gates_fail_closed_and_do_not_promote_sampled_evidence() {
+    let strict = Shape::new(
+        reference(1),
+        Geometry::Mesh(tetrahedron()),
+        metadata(),
+    )
+    .unwrap();
+    assert!(
+        strict
+            .convert_checked(
+                reference(2),
+                Kind::Subd,
+                approximate(),
+                ErrorGate::SampledBidirectional,
+                STOP,
+            )
+            .is_err()
+    );
+    let mut permissive_metadata = metadata();
+    permissive_metadata.tolerance.absolute_mm = 10.;
+    let permissive = Shape::new(
+        reference(1),
+        Geometry::Mesh(tetrahedron()),
+        permissive_metadata,
+    )
+    .unwrap();
+    let c = permissive
+        .convert_checked(
+            reference(2),
+            Kind::Subd,
+            approximate(),
+            ErrorGate::SampledBidirectional,
+            STOP,
+        )
+        .unwrap();
+    assert_eq!(c.shape.origin(), Origin::DerivedApproximate);
+    assert!(
+        c.report
+            .check_error_gate(10., ErrorGate::Certified)
+            .is_err()
+    );
+    assert!(
+        c.report
+            .check_error_gate(10., ErrorGate::DeclaredSdfResidual)
+            .is_err()
+    );
+    assert!(
+        c.report
+            .check_error_gate(f64::NAN, ErrorGate::SampledBidirectional)
+            .is_err()
+    );
+}
+
+#[test]
+fn sdf_residual_gate_is_one_way_and_rejects_implicit_or_clipped_fields() {
+    let mut m = metadata();
+    m.tolerance.absolute_mm = 0.07;
+    let sphere = Field::new(3., |p| Ok(sphere_sdf(p, 1.1))).unwrap();
+    let s = Shape::new(reference(1), Geometry::Sdf(sphere.clone()), m.clone()).unwrap();
+    let c = s
+        .convert_checked(
+            reference(2),
+            Kind::Mesh,
+            approximate(),
+            ErrorGate::DeclaredSdfResidual,
+            STOP,
+        )
+        .unwrap();
+    assert!(c.report.certified_max_deviation_mm.is_none());
+    assert!(
+        c.report
+            .check_error_gate(0.07, ErrorGate::SampledBidirectional)
+            .is_err()
+    );
+    let implicit = Shape::new(reference(3), Geometry::Implicit(sphere), m.clone()).unwrap();
+    assert!(
+        implicit
+            .convert_checked(
+                reference(4),
+                Kind::Mesh,
+                approximate(),
+                ErrorGate::DeclaredSdfResidual,
+                STOP,
+            )
+            .is_err()
+    );
+    let clipped = Field::new(2., |_| Ok(-1.)).unwrap();
+    let clipped = Shape::new(reference(5), Geometry::Sdf(clipped), m).unwrap();
+    assert!(
+        clipped
+            .convert_checked(
+                reference(6),
+                Kind::Mesh,
+                approximate(),
+                ErrorGate::DeclaredSdfResidual,
+                STOP,
             )
             .is_err()
     );
