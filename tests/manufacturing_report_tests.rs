@@ -50,6 +50,7 @@ fn analytic_wall_bed_and_volume() {
         assert_eq!(wall.metrics["thin_faces"], if thin { 4 } else { 0 });
         assert!((get(&report, "warp_hint").metrics["projected_bed_area_mm2"].as_f64().unwrap() - 80.).abs() < 1e-9);
         assert!((get(&report, "volume").metrics["signed_volume_mm3"].as_f64().unwrap() - 80. * height).abs() < 1e-9);
+        assert_eq!(get(&report, "warp_hint").metrics["corner_count"], 4);
         assert_eq!(get(&report, "orientation").metrics["ranked"].as_array().unwrap().len(), 6);
         assert!(!report.printability_verified);
     }
@@ -99,6 +100,8 @@ fn nested_negative_shell_is_candidate_not_certificate() {
     assert!((candidates[0]["unsigned_volume_mm3"].as_f64().unwrap() - 64.).abs() < 1e-9);
     assert_eq!(candidates[0]["inside_positive_shell_aabb"], true);
     assert_eq!(row.metrics["drain_connectivity_verified"], false);
+    assert!(candidates[0]["drain_centerline_mm"].is_array());
+    assert_eq!(row.locations.len(), 1);
     assert_eq!(row.status, Status::Approximate);
 }
 
