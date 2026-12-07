@@ -47,14 +47,7 @@ fn distance(p: [f64; 3], q: [f64; 3]) -> f64 {
     (p[0] - q[0]).hypot(p[1] - q[1]).hypot(p[2] - q[2])
 }
 
-fn check(
-    g: &CurveGeometry,
-    q: [f64; 3],
-    expected: [f64; 3],
-    parameter: f64,
-    d: f64,
-    tol: f64,
-) {
+fn check(g: &CurveGeometry, q: [f64; 3], expected: [f64; 3], parameter: f64, d: f64, tol: f64) {
     let (p, t) = projection(g, q);
     near_point(p, expected, tol);
     near(t, parameter, tol);
@@ -117,8 +110,7 @@ fn smooth_equal_minima_allow_either_consistent_candidate() {
         for candidate in [-x, x] {
             let forward_t = (1. + candidate) / 2.;
             let expected_t = if reversed { 1. - forward_t } else { forward_t };
-            matched |= (p[0] - candidate).abs() <= 2e-6
-                && (t - expected_t).abs() <= 2e-6;
+            matched |= (p[0] - candidate).abs() <= 2e-6 && (t - expected_t).abs() <= 2e-6;
         }
         assert!(matched, "p={p:?}, t={t}");
         near(p[1], 0.5, 2e-6);
