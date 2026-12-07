@@ -1,7 +1,7 @@
 //! Interaction policy for viewport selection. No renderer or geometry mutation.
 //! A hit identifies the generating node; tessellated features are not stable
 //! CAD topology identifiers.
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use super::{
     BoxSelectMode, BoxSelection, Camera, Projection, in_triangle, raster_position, segment_distance,
@@ -251,15 +251,14 @@ fn mesh_hits(projection: &Projection, point: Pos2, mode: SelectionMode) -> Vec<u
             }
         }
     } else {
-        // The fallback has painter order rather than an exact depth buffer.
-        // Check the topmost triangle at the feature before accepting it.
-        // Limit the fallback to the frontmost covering node at the cursor
-        // where one exists; wireframe boundaries can also lie outside a face.
-        let front = face_at(projection, point);
-        for triangle in projection.triangles.iter().rev() {
-            if front.is_some_and(|node| node != triangle.node_id) {
-                continue;
-            }
+        // Painter mode can only guarantee the topmost covering triangle.
+        // Fail closed outside its fill rather than guessing a hidden edge.
+        if let Some(triangle) = projection
+            .triangles
+            .iter()
+            .rev()
+            .find(|triangle| in_triangle(point, triangle.p))
+        {
             let distance = nearest_feature(point, triangle.p, mode).distance(point);
             if distance < tolerance {
                 hits.push((distance, triangle.node_id));
@@ -347,6 +346,7 @@ pub(super) fn first_filtered(
 mod tests {
     use super::*;
     use crate::viewport::{PickPoint, PickSegment, Viewport};
+    use std::collections::BTreeSet;
 
     fn fixture() -> Projection {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0));
