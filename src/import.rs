@@ -1,4 +1,4 @@
-//! Mesh file import (STL, OBJ, limited 3MF and 3DM) for the ファイル読み込み node.
+//! Mesh file import (STL, OBJ, limited 3MF, 3DM and PLY) for the ファイル読み込み node.
 //!
 //! The files come from outside the app, so every input is treated as hostile: sizes are
 //! checked before anything is allocated, coordinates must be finite, slices are read with
@@ -8,6 +8,7 @@
 //! source becomes a closed indexed mesh. STL degenerate triangles are dropped;
 //! invalid or degenerate OBJ polygons are rejected instead of partly imported.
 //! 3MF preserves indexed geometry and converts its declared units to millimetres.
+pub mod ply;
 mod rhino;
 mod rhino_brep;
 pub use rhino::parse_3dm;
@@ -48,7 +49,7 @@ enum FileReadError {
 }
 
 const NO_FILE: &str =
-    "ファイルが選ばれていません。「ファイルを選ぶ」で STL・OBJ・3MF・3DM を選んでください。";
+    "ファイルが選ばれていません。「ファイルを選ぶ」で STL・OBJ・3MF・3DM・PLY を選んでください。";
 const BAD_FORMAT: &str = "STL または OBJ として読めませんでした。ファイルが途中で切れていないか、形式を確認してください。";
 const BAD_NUMBER: &str =
     "座標の数値が正しくありません（NaN・無限大・極端に大きな値は使えません）。";
@@ -62,6 +63,7 @@ pub enum Format {
     Obj,
     ThreeMf,
     Rhino3dm,
+    Ply,
 }
 
 /// File format from the extension (case-insensitive). None for other files.
@@ -72,6 +74,7 @@ pub fn format_of(path: &Path) -> Option<Format> {
         "obj" => Some(Format::Obj),
         "3mf" => Some(Format::ThreeMf),
         "3dm" => Some(Format::Rhino3dm),
+        "ply" => Some(Format::Ply),
         _ => None,
     }
 }
@@ -91,7 +94,7 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
         return Err(NO_FILE.into());
     }
     let format = format_of(Path::new(path))
-        .ok_or("STL・OBJ・3MF・3DM 以外のファイルは読み込めません。拡張子を確認してください。")?;
+        .ok_or("STL・OBJ・3MF・3DM・PLY 以外のファイルは読み込めません。拡張子を確認してください。")?;
     let bytes = read_bounded_file(Path::new(path), cancel)
         .map_err(|error| file_read_message(error, "ファイル"))?;
     check_import_size(bytes.len())?;
@@ -101,6 +104,7 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
         Format::Obj => parse_obj(&bytes, cancel),
         Format::ThreeMf => parse_3mf(&bytes, cancel),
         Format::Rhino3dm => parse_3dm(&bytes, cancel),
+        Format::Ply => ply::parse_mesh(&bytes, cancel),
     }
 }
 
