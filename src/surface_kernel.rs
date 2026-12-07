@@ -206,9 +206,8 @@ fn normalized_axis_chart<'a>(
     // t rounded onto an interior knot from either side, keep the requested side.
     // Restrict the translated chart to offsets where subtracting a is exact:
     // the knots have the same sign, and lie within a factor of two of a.
-    let rounded_to_inner_knot = width <= a.abs() * 0.5
-        && (native - a) / width != t
-        && k[p + 1..n].contains(&native);
+    let rounded_to_inner_knot =
+        width <= a.abs() * 0.5 && (native - a) / width != t && k[p + 1..n].contains(&native);
     if width <= a.abs() / 1_048_576. || rounded_to_inner_knot {
         let local = &mut buffer[..k.len()];
         for (dst, &src) in local.iter_mut().zip(k) {
