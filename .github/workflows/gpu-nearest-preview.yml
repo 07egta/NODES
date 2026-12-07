@@ -45,3 +45,6 @@ jobs:
       - name: Check hardware benchmark compiles without claiming hardware execution
         if: ${{ !cancelled() }}
         run: cargo check --manifest-path tools/gpu-compute/Cargo.toml --example nearest_grid
+      - name: CPU EDT analytic benchmark (debug build)
+        if: ${{ !cancelled() }}
+        run: cargo run --manifest-path tools/gpu-compute/Cargo.toml --example voxel_edt -- 32 64

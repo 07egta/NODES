@@ -6,7 +6,7 @@ use super::{
     Failure, Grid, Limits, MAX_SEEDS, Nearest, NearestKernel, Point, TileReport, Validation,
     check_cancel, plan, sample_grid,
 };
-use std::sync::atomic::AtomicBool;
+use std::{mem::size_of, sync::atomic::AtomicBool};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Boundary {
@@ -208,6 +208,14 @@ pub fn morphology(
     Ok(result)
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct MaskPreviewOptions {
+    pub target: bool,
+    pub limits: Limits,
+    pub tolerance: f64,
+    pub validation: Validation,
+}
+
 /// Sparse mask distance preview on the existing nearest-seed kernel.
 /// Uses grid-relative coordinates to avoid cancellation at large world origins.
 /// Label is the index in the X-fastest list of target voxels (not a CAD ID).
@@ -218,10 +226,7 @@ pub fn morphology(
 pub fn sample_sparse_mask_distances(
     grid: Grid,
     occupied: &[bool],
-    target: bool,
-    mut limits: Limits,
-    tolerance: f64,
-    validation: Validation,
+    options: MaskPreviewOptions,
     gpu: Option<&mut NearestKernel<'_>>,
     cancel: &AtomicBool,
     mut sink: impl FnMut(usize, &[Nearest], &TileReport) -> Result<(), Failure>,
@@ -231,6 +236,7 @@ pub fn sample_sparse_mask_distances(
     if occupied.len() != count {
         return Err(Failure::InvalidInput);
     }
+    let MaskPreviewOptions { target, mut limits, tolerance, validation } = options;
     let mut targets = 0;
     for (i, &on) in occupied.iter().enumerate() {
         if i % 4096 == 0 {
@@ -329,7 +335,7 @@ mod tests {
             Boundary::FiniteDomain, BUDGET, &cancel).unwrap(), full);
         assert_eq!(morphology(g, &seed, Morphology::Erode, 0.0,
             Boundary::ExteriorEmpty, BUDGET, &cancel).unwrap(), seed);
-        assert_eq!(morphology(g, &vec![false; 27], Morphology::Dilate, 20.0,
+        assert_eq!(morphology(g, &[false; 27], Morphology::Dilate, 20.0,
             Boundary::ExteriorEmpty, BUDGET, &cancel).unwrap(), vec![false; 27]);
     }
 
@@ -344,9 +350,10 @@ mod tests {
         assert_eq!(distance_transform(g, &mask[..2], true, BUDGET, &cancel), Err(Failure::InvalidInput));
         let expected = distance_transform(g, &mask, true, BUDGET, &cancel).unwrap();
         let mut actual = Vec::new();
-        sample_sparse_mask_distances(g, &mask, true, Limits {
-            tile_samples: 7, host_scratch_bytes: BUDGET,
-        }, 1e-6, Validation::Full, None, &cancel, |offset, values, report| {
+        sample_sparse_mask_distances(g, &mask, MaskPreviewOptions {
+            target: true, limits: Limits { tile_samples: 7, host_scratch_bytes: BUDGET },
+            tolerance: 1e-6, validation: Validation::Full,
+        }, None, &cancel, |offset, values, report| {
             assert_eq!(offset, actual.len());
             assert!(report.logical_host_scratch_bound <= BUDGET);
             actual.extend(values.iter().map(|v| v.distance));
@@ -372,9 +379,10 @@ mod tests {
         let mut engine = crate::GpuEngine::new(wgpu::Backends::DX12 | wgpu::Backends::VULKAN, 32, 32 * 64 + 64).unwrap();
         let mut kernel = NearestKernel::new(&mut engine).unwrap();
         let mut actual = Vec::new();
-        sample_sparse_mask_distances(g, &mask, true, Limits {
-            tile_samples: 7, host_scratch_bytes: BUDGET,
-        }, 1e-5, Validation::Full, Some(&mut kernel), &cancel, |offset, values, report| {
+        sample_sparse_mask_distances(g, &mask, MaskPreviewOptions {
+            target: true, limits: Limits { tile_samples: 7, host_scratch_bytes: BUDGET },
+            tolerance: 1e-5, validation: Validation::Full,
+        }, Some(&mut kernel), &cancel, |offset, values, report| {
             assert_eq!(offset, actual.len());
             assert_eq!(report.route, crate::nearest::Route::GpuVerified);
             actual.extend(values.iter().map(|v| v.distance));
