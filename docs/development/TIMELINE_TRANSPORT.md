@@ -18,7 +18,8 @@ loads with no time override.
 * Fixed step: one frame per idle evaluation opportunity, even if a calculation
   takes many seconds. No dropped frames; playback may be slower than nominal FPS.
 * Both use at most 10 automatic submissions per second (100 ms minimum between
-  submissions), only when the existing worker has no pending/in-flight work.
+  submissions), or the requested FPS if slower, only when the existing worker
+  has no pending/in-flight work.
   User edits and manual seeks use the existing coalescing path. No timer thread,
   no retry loop, no queue of missed frames. Expensive graphs can still occupy
   the worker while playback is active. Pause before geometry export/editing.
@@ -50,6 +51,7 @@ timing/diagnostic metadata is deterministic, only the graph inputs and pure outp
 ## Regression coverage
 Synthetic Instant tests cover pause/resume, exact frame boundaries, skipped
 frames, fixed-step backlog prevention, inclusive loops, single-frame ranges,
-maximum bounds, and submission throttling. Graph tests cover wired and disabled
-nodes, saved values, frame snapshots, deterministic offline outputs, cancellation
+maximum bounds, low-FPS cadence and submission throttling. Graph tests cover
+wired, baked and disabled nodes, saved values, exact decimal timer boundaries,
+frame pulses, frame snapshots, deterministic offline outputs, cancellation
 and range limits. CI and native UI testing are still required.

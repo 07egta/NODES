@@ -154,10 +154,16 @@ impl Timeline {
         Ok(())
     }
 
+    /// Honor the nominal FPS when it is slower than the safety limit.
+    pub fn auto_interval(&self) -> Duration {
+        let frame_nanos = 1_000_000_000_u64.div_ceil(u64::from(self.range.fps));
+        MIN_AUTO_INTERVAL.max(Duration::from_nanos(frame_nanos))
+    }
+
     /// The caller passes idle only after its existing worker has adopted the
     /// previous result and has neither pending nor in-flight work.
     pub fn auto_wait(&self, idle: bool, since_submit: Duration) -> Option<Duration> {
-        (self.playing() && idle).then(|| MIN_AUTO_INTERVAL.saturating_sub(since_submit))
+        (self.playing() && idle).then(|| self.auto_interval().saturating_sub(since_submit))
     }
 
     /// Called at most once per idle submission opportunity, never in a
@@ -394,6 +400,27 @@ mod tests {
     }
 
     #[test]
+    fn low_fps_never_runs_faster_than_the_requested_cadence() {
+        let t = Instant::now();
+        for mode in [PlaybackMode::RealTime, PlaybackMode::FixedStep] {
+            let mut timeline = Timeline::default();
+            timeline.configure(range(0, 5, 1), mode, false);
+            timeline.play(t);
+            assert_eq!(timeline.auto_interval(), Duration::from_secs(1));
+            assert_eq!(
+                timeline.auto_wait(true, Duration::from_millis(100)),
+                Some(Duration::from_millis(900))
+            );
+            assert_eq!(
+                timeline.auto_wait(true, Duration::from_secs(1)),
+                Some(Duration::ZERO)
+            );
+            assert!(timeline.advance(t + Duration::from_secs(1)));
+            assert_eq!(timeline.frame(), Some(1));
+        }
+    }
+
+    #[test]
     fn range_validation_and_extreme_frames() {
         assert!(FrameRange::new(5, 4, 30).is_err());
         assert!(FrameRange::new(0, MAX_FRAME + 1, 30).is_err());
@@ -438,6 +465,55 @@ mod tests {
         assert_eq!(snapshot.node(disabled), graph.node(disabled));
         assert_eq!(graph, original);
         assert_eq!(Timeline::default().snapshot(&graph), original);
+    }
+
+    #[test]
+    fn baked_and_wired_frame_inputs_are_never_overwritten() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let frame_time = graph.add(NodeKind::FrameTime, [0., 0.]).unwrap();
+        let pulse = graph.add(NodeKind::FramePulse, [0., 0.]).unwrap();
+        graph.connect(source, frame_time, "fps").unwrap();
+        graph
+            .bake_node(pulse, &Tree::single(Value::Number(1.)))
+            .unwrap();
+        let snapshot = frame_snapshot(&graph, range(0, 60, 60), 30).unwrap();
+        let time = snapshot.node(frame_time).unwrap();
+        assert_eq!(time.params["frame"], 30.);
+        assert_eq!(
+            time.params.get("fps"),
+            graph.node(frame_time).unwrap().params.get("fps")
+        );
+        assert_eq!(time.inputs["fps"], source);
+        assert_eq!(snapshot.node(pulse), graph.node(pulse));
+        graph.connect(source, frame_time, "frame").unwrap();
+        assert!(!has_live_targets(&graph));
+        assert_eq!(
+            frame_snapshot(&graph, range(0, 60, 60), 30).unwrap(),
+            graph
+        );
+    }
+
+    #[test]
+    fn exact_decimal_timer_boundary_and_frame_pulse() {
+        let mut graph = Graph::default();
+        let timer = graph.add(NodeKind::Timer, [0., 0.]).unwrap();
+        let pulse = graph.add(NodeKind::FramePulse, [0., 0.]).unwrap();
+        let timer_node = graph.node_mut(timer).unwrap();
+        timer_node.params.insert("run".into(), 1.);
+        timer_node.params.insert("interval".into(), 0.1);
+        graph
+            .node_mut(pulse)
+            .unwrap()
+            .params
+            .insert("period".into(), 3.);
+        let r = range(0, 3, 30);
+        for (frame, expected) in [(2, 0.), (3, 1.)] {
+            let result = evaluate_frame(&graph, r, frame, &|| false).unwrap();
+            let expected = Tree::single(Value::Number(expected));
+            assert_eq!(result.outputs[&timer].as_ref().unwrap(), &expected);
+            assert_eq!(result.outputs[&pulse].as_ref().unwrap(), &expected);
+        }
     }
 
     #[test]

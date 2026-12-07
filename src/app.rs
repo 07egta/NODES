@@ -653,7 +653,7 @@ impl NodesApp {
                     if self.timeline.advance(Instant::now()) {
                         self.queue_compute();
                     } else if self.timeline.playing() {
-                        ctx.request_repaint_after(timeline::MIN_AUTO_INTERVAL);
+                        ctx.request_repaint_after(self.timeline.auto_interval());
                     }
                 } else {
                     ctx.request_repaint_after(wait);
