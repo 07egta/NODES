@@ -216,6 +216,8 @@ pub(crate) fn band(points: &[[f64; 2]], n: usize, loops: &[std::ops::Range<usize
 /// longer than [`LONG`] times `h`, until none does or `budget` points were added. Returns the points added.
 fn refine_sag(cdt: &mut Cdt, sag: &Sag, budget: usize, from: &dyn Fn(Point2<f64>) -> [f64; 2]) -> usize {
     let mut added = 0;
+    // Edge indices are stable while scanning a round, not across CDT insertions.
+    let mut edge_off = Vec::new();
     let mut cache: HashMap<FixedVertexHandle, Option<(Vec3, Option<Vec3>)>> = HashMap::new();
     // The widest turn between two corner normals.
     let spread = |n: [Option<Vec3>; 3]| match n {
@@ -223,6 +225,11 @@ fn refine_sag(cdt: &mut Cdt, sag: &Sag, budget: usize, from: &dyn Fn(Point2<f64>
         _ => 0.0,
     };
     for _ in 0..SAG_ROUNDS {
+        if added >= budget {
+            break;
+        }
+        edge_off.clear();
+        edge_off.resize(cdt.num_undirected_edges(), None);
         let mut todo: Vec<Point2<f64>> = Vec::new();
         let mut at = |h: FixedVertexHandle, p: Point2<f64>| {
             *cache.entry(h).or_insert_with(|| {
@@ -248,7 +255,7 @@ fn refine_sag(cdt: &mut Cdt, sag: &Sag, budget: usize, from: &dyn Fn(Point2<f64>
             };
             let off = |q: Point2<f64>, chord: Vec3| gap(q, chord) > sag.tol;
             let middle = gap(c, (a + b + d) * (1.0 / 3.0));
-            if middle > sag.tol || sag.turn.is_some_and(|t| t.exceeds(spread([na, nb, nd]), middle)) {
+            if middle > sag.tol || sag.turn.is_some_and(|t| middle > t.floor && t.exceeds(spread([na, nb, nd]), middle)) {
                 todo.push(c);
                 continue;
             }
@@ -269,10 +276,12 @@ fn refine_sag(cdt: &mut Cdt, sag: &Sag, budget: usize, from: &dyn Fn(Point2<f64>
                 let Some((p, n)) = (sag.eval)(uv[0], uv[1]) else { continue };
                 let chord = points[i] + (points[j] - points[i]) * 0.2 + (points[k] - points[i]) * 0.2;
                 let gap = p.dist(chord);
-                let turns = sag.turn.is_some_and(|t| {
-                    n.is_some_and(|n| normals.iter().flatten().any(|m| t.exceeds(n.dot(*m).clamp(-1.0, 1.0).acos(), gap)))
-                });
-                if gap > sag.tol || turns {
+                let turns = || {
+                    sag.turn.is_some_and(|t| {
+                        gap > t.floor && n.is_some_and(|n| normals.iter().flatten().any(|m| t.exceeds(n.dot(*m).clamp(-1.0, 1.0).acos(), gap)))
+                    })
+                };
+                if gap > sag.tol || turns() {
                     interior = Some(q);
                     break;
                 }
@@ -287,7 +296,9 @@ fn refine_sag(cdt: &mut Cdt, sag: &Sag, budget: usize, from: &dyn Fn(Point2<f64>
                 }
                 let [p, q] = e.positions();
                 let m = Point2::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y));
-                if pa.dist(pb) > LONG * sag.h || off(m, (pa + pb) * 0.5) {
+                // Both incident faces have the same chord and midpoint. Cache only the
+                // sag predicate; retain the existing length test and insertion order.
+                if pa.dist(pb) > LONG * sag.h || *edge_off[e.fix().as_undirected().index()].get_or_insert_with(|| off(m, (pa + pb) * 0.5)) {
                     todo.push(m);
                 }
             }
@@ -575,6 +586,95 @@ mod tests {
         }
     }
 
+    #[test]
+    fn shared_edge_midpoint_is_evaluated_once_and_zero_budget_does_not_sample() {
+        use std::cell::Cell;
+
+        let boundary = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let loops = std::slice::from_ref(&(0..4));
+        let count = Cell::new(0usize);
+        let eval = |u: f64, v: f64| {
+            count.set(count.get() + 1);
+            Some((Vec3::new(u, v, 0.0), Some(Vec3::Z)))
+        };
+        for (budget, expected) in [(1, 13), (0, 0)] {
+            count.set(0);
+            let sag = Sag { eval: &eval, tol: 1e-6, h: 10.0, turn: None, scale: [1.0, 1.0] };
+            let (extra, tris) = triangulate(&boundary, loops, Fill { seeds: &[], refine: Some((sag, budget)), shape: false, lenient: false }).unwrap();
+            assert!(extra.is_empty());
+            assert_eq!(tris.len(), 2);
+            assert!((area(&boundary, &tris) - 1.0).abs() < 1e-12);
+            // Four corners, two centroids, six interior probes and one shared midpoint.
+            assert_eq!(count.get(), expected);
+        }
+    }
+
+    /// Isolate the CDT path from exact-solid construction and downstream rendering.
+    /// Copy this fixture to the baseline for an apples-to-apples release comparison.
+    #[test]
+    #[ignore = "manual release scaled analytic CDT comparison"]
+    fn benchmark_scaled_cdt_sampling() {
+        use std::cell::Cell;
+        use std::time::Instant;
+
+        let boundary = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let loops = std::slice::from_ref(&(0..4));
+        for side in [32, 96] {
+            let seeds: Vec<[f64; 2]> = (1..side)
+                .flat_map(|i| (1..side).map(move |j| [f64::from(i) / f64::from(side), f64::from(j) / f64::from(side)]))
+                .collect();
+            for scale in [1e-6, 1.0, 1e6] {
+                let count = Cell::new(0usize);
+                let eval = |u: f64, v: f64| {
+                    count.set(count.get() + 1);
+                    Some((Vec3::new(scale * u, scale * v, scale * (u * u + v * v)), Vec3::new(-2.0 * u, -2.0 * v, 1.0).normalized()))
+                };
+                let tol = scale * 1e-4;
+                let build = || {
+                    count.set(0);
+                    let sag = Sag { eval: &eval, tol, h: scale, turn: None, scale: [1.0, 1.0] };
+                    triangulate(&boundary, loops, Fill { seeds: &seeds, refine: Some((sag, 20_000)), shape: false, lenient: false }).unwrap()
+                };
+                let _ = build();
+                let mut elapsed = Vec::new();
+                let mut last = None;
+                for _ in 0..3 {
+                    let start = Instant::now();
+                    let result = build();
+                    elapsed.push(start.elapsed().as_secs_f64() * 1000.0);
+                    last = Some(result);
+                }
+                elapsed.sort_by(f64::total_cmp);
+                let (extra, tris) = last.unwrap();
+                let calls = count.get();
+                assert!(extra.len() <= seeds.len() + 20_000);
+                let mut uv = boundary.to_vec();
+                uv.extend(extra);
+                assert!((area(&uv, &tris) - 1.0).abs() < 1e-9);
+                // Independent analytic paraboloid gap at a dense barycentric grid.
+                let mut gap = 0.0f64;
+                for t in &tris {
+                    let p = t.map(|i| uv[i as usize]);
+                    for i in 0..=8 {
+                        for j in 0..=8 - i {
+                            let w = [f64::from(i) / 8.0, f64::from(j) / 8.0, f64::from(8 - i - j) / 8.0];
+                            let u = (0..3).map(|k| w[k] * p[k][0]).sum::<f64>();
+                            let v = (0..3).map(|k| w[k] * p[k][1]).sum::<f64>();
+                            let z = (0..3).map(|k| w[k] * (p[k][0] * p[k][0] + p[k][1] * p[k][1])).sum::<f64>();
+                            gap = gap.max(scale * (z - u * u - v * v).abs());
+                        }
+                    }
+                }
+                println!(
+                    "side={side} scale={scale:e} tol={tol:e} p50_ms={:.3} triangles={} eval_calls={calls} sampled_gap={gap:e} gap_over_tol={:.6}",
+                    elapsed[1],
+                    tris.len(),
+                    gap / tol
+                );
+            }
+        }
+    }
+
     /// Run on the same hardware, tolerance and release build on main and the candidate.
     /// Fixture construction and quality sampling are deliberately outside the timed region.
     #[test]
@@ -685,7 +785,8 @@ mod tests {
                 let unmatched = balance.values().filter(|&&n| n != 0).count();
                 println!(
                     "{name} tol={tol} p50_ms={:.3} triangles={} sampled_gap={worst_gap:.6} sampled_angle={worst_angle:.3} min_angle={min_angle:.3} samples={samples} missing={missing} degenerate={degenerate} unmatched_edges={unmatched} {stats:?}",
-                    elapsed[1], mesh.triangles.len()
+                    elapsed[1],
+                    mesh.triangles.len()
                 );
             }
         }
