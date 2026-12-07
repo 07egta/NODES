@@ -8,6 +8,10 @@ use std::{sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
 pub const MAX_GRID_SAMPLES: usize = 64 * 1024 * 1024;
 const MAX_AXIS: usize = 1024;
 const PREVIEW_STRIDE: usize = 256;
+// Keep WGSL length(), products and quotients in a conservative normal range.
+// Other valid f64 inputs use the CPU path; do not silently clamp them.
+const GPU_MAX_MAGNITUDE: f64 = 1e15;
+const GPU_MIN_NONZERO: f64 = 1e-15;
 
 #[derive(Clone, Copy, Debug)]
 #[repr(u32)]
@@ -41,6 +45,9 @@ fn norm(v: [f64; 3]) -> f64 { v[0].hypot(v[1]).hypot(v[2]) }
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] { std::array::from_fn(|i| a[i] - b[i]) }
 fn positive(v: f64) -> bool { v.is_finite() && v > 0. }
 fn finite(v: &[f64]) -> bool { v.iter().all(|x| x.is_finite()) }
+fn gpu_scalar(v: f64) -> bool {
+    v.is_finite() && v.abs() <= GPU_MAX_MAGNITUDE && (v == 0. || v.abs() >= GPU_MIN_NONZERO)
+}
 
 fn primitive(kind: Primitive, p: [f64; 3], s: f64) -> f64 {
     match kind {
@@ -140,8 +147,12 @@ impl Field {
                 let n = norm(normal);
                 (0..3).map(|i| p[i] * (normal[i] / n)).sum::<f64>() - offset
             }
-            Self::Blend { a, b, sizes, offset, kind, smoothing } =>
-                combine(kind, primitive(a, p, sizes[0]), primitive(b, sub(p, offset), sizes[1]), smoothing),
+            Self::Blend { a, b, sizes, offset, kind, smoothing } => {
+                let da = primitive(a, p, sizes[0]);
+                let db = primitive(b, sub(p, offset), sizes[1]);
+                if !da.is_finite() || !db.is_finite() { return Err(Failure::InvalidOutput); }
+                combine(kind, da, db, smoothing)
+            }
             Self::TpmsLevel { kind, cell } => tpms(kind, p, cell),
             Self::GradedTpms { kind, cell, band, size, cylinder } => {
                 let half = size.map(|v| v * 0.5);
@@ -206,7 +217,7 @@ impl Field {
         words[..4].copy_from_slice(&[count as u32, 5, kind, offset as u32]);
         for (i, v) in rows.into_iter().flatten().enumerate() {
             let f = v as f32;
-            if !f.is_finite() || (v != 0. && f == 0.) { return None; }
+            if !gpu_scalar(v) { return None; }
             words[i + 4] = f.to_bits();
         }
         if let Self::GradedLattice { z_range, .. } = self {
@@ -256,6 +267,8 @@ impl Grid {
         let mut o = [0.; 4];
         let mut s = [0.; 4];
         for i in 0..3 {
+            let end64 = self.origin[i] + self.step[i] * (self.dims[i] - 1) as f64;
+            if !gpu_scalar(self.origin[i]) || !gpu_scalar(self.step[i]) || !gpu_scalar(end64) { return None; }
             o[i] = self.origin[i] as f32;
             s[i] = self.step[i] as f32;
             let end = o[i] + s[i] * (self.dims[i] - 1) as f32;
@@ -264,7 +277,6 @@ impl Grid {
                 return None;
             }
             if let Some(cell) = field.cell() {
-                let end64 = self.origin[i] + self.step[i] * (self.dims[i] - 1) as f64;
                 if self.origin[i].abs().max(end64.abs()) / cell > 256. { return None; }
             }
         }
@@ -545,6 +557,31 @@ mod tests {
         assert!(!verify_tile(g, sphere(), 0, &[[-0.000001, 0., 0., 0.]], GridOptions::default(), &mut report, &cancel).unwrap());
         assert_eq!(report.checked_samples, 1);
         assert!(matches!(verify_tile(g, sphere(), 0, &[[f32::NAN; 4]], GridOptions::default(), &mut report, &cancel), Err(Failure::InvalidOutput)));
+    }
+
+    #[test]
+    fn preview_receipt_does_not_claim_full_validation() {
+        let g = Grid { origin: [2., 0., 0.], step: [0.01, 1., 1.], dims: [513, 1, 1] };
+        let candidate: Vec<Packed> = (0..513).map(|i| [sphere().evaluate(g.point(i)).unwrap() as f32, 0., 0., 0.]).collect();
+        let cancel = AtomicBool::new(false);
+        let options = GridOptions { validation: Validation::Preview, ..Default::default() };
+        let mut report = GridReport::default();
+        assert!(verify_tile(g, sphere(), 0, &candidate, options, &mut report, &cancel).unwrap());
+        assert_eq!(report.checked_samples, 3);
+        let mut bad = candidate;
+        bad[256][0] += 1.;
+        assert!(!verify_tile(g, sphere(), 0, &bad, options, &mut GridReport::default(), &cancel).unwrap());
+    }
+
+    #[test]
+    fn rejects_invalid_parameters_and_gpu_range_without_changing_cpu_values() {
+        let f = Field::Primitive { kind: Primitive::Sphere, center: [0.; 3], size: 1e-100 };
+        assert_eq!(f.evaluate([0.; 3]), Ok(-1e-100));
+        assert!(f.words(1, 0).is_none());
+        assert_eq!((Field::TpmsLevel { kind: Tpms::Gyroid, cell: 0. }).evaluate([0.; 3]), Err(Failure::InvalidInput));
+        assert_eq!((Field::Plane { normal: [0.; 3], offset: 0. }).evaluate([0.; 3]), Err(Failure::InvalidInput));
+        let field = Field::TpmsLevel { kind: Tpms::Gyroid, cell: 0.001 };
+        assert!(grid().metadata(field).is_none());
     }
 
     #[test]
