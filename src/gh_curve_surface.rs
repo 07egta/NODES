@@ -233,7 +233,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurvePlaneIntersect => node_spec!(
             "曲線と平面の交点",
             "曲線",
-            "軸に垂直な平面（X・Y・Z = 位置）と曲線が交わる点を、曲線に沿った順で返します。曲線を点列にして求めます。",
+            "軸に垂直な平面（X・Y・Z = 位置）と曲線が交わる点を、曲線に沿った順で返します。曲線を点列にして求めます。 現在は点リストのみで、任意平面入力と Grasshopper PCX の t・uv 出力は未対応です。",
             "curve plane intersection crossing 交点 平面",
             Point,
             [CURVE, AXIS, n("position", "位置", 0., -BIG, BIG, 1.)]
