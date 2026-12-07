@@ -109,6 +109,49 @@ fn pages_are_bounded_sorted_and_revision_scoped() {
 }
 
 #[test]
+fn filtered_offsets_count_matches_and_preserve_original_ids() {
+    let graph = graph_of_numbers(10);
+    let mut eval = Evaluation::default();
+    let mut selection = Selection::default();
+    selection.nodes.extend([1, 3, 6, 9]);
+    eval.outputs
+        .insert(1, Ok(Tree::single(Value::Number(1.0))));
+    eval.outputs
+        .insert(3, Ok(Tree::single(Value::Number(3.0))));
+    eval.outputs.insert(6, Err("failed".into()));
+    eval.outputs
+        .insert(9, Ok(Tree::single(Value::Number(9.0))));
+    let snapshot = Snapshot::legacy(revision(1), &graph, &eval, selection).unwrap();
+    let filter = NodeFilter {
+        selected: Some(true),
+        status: Some(Status::Available),
+        ..NodeFilter::default()
+    };
+    let mut req = request(1);
+    req.limit = 2;
+    let first = snapshot.nodes(&req, &filter).unwrap();
+    assert_eq!(
+        first.items.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![1, 3]
+    );
+    assert_eq!(first.next_offset, Some(2));
+    req.offset = first.next_offset.unwrap();
+    let last = snapshot.nodes(&req, &filter).unwrap();
+    assert_eq!(last.items[0].id, 9);
+    assert_eq!(last.items.len(), 1);
+    assert_eq!(last.next_offset, None);
+    req.offset = 3;
+    let empty = snapshot.nodes(&req, &filter).unwrap();
+    assert!(empty.items.is_empty());
+    assert!(!empty.truncated);
+    req.offset = 4;
+    assert_eq!(
+        snapshot.nodes(&req, &filter).unwrap_err(),
+        ReadError::InvalidOffset
+    );
+}
+
+#[test]
 fn large_node_ids_are_decimal_strings() {
     let mut graph = Graph {
         next_id: 9_007_199_254_740_993,

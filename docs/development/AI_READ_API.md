@@ -142,8 +142,9 @@ geometry and any baked node may appear changed. Scalars compare floating-point
 bits, preserving signed zero. Cluster definition differences conservatively
 flag referencing nodes. This is a snapshot diff, not a persistent event log;
 it scans node metadata and branch/item references. Offset paging may rescan
-earlier rows; it is optimized for selective reads rather than an entire large
-graph export. If a prior snapshot is absent, use a fresh read. A revision
+earlier predicates; node and item listings separate matching from projection
+so skipped rows do not all allocate response records. It is optimized for
+selective reads rather than an entire large graph export. If a prior snapshot is absent, use a fresh read. A revision
 change invalidates every old shape reference even if its logical address
 is unchanged.
 

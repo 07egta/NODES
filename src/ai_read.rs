@@ -171,10 +171,14 @@ fn page<T: Serialize>(
     rows: impl Iterator<Item = T>,
 ) -> ReadResult<Page<T>> {
     validate_request(revision, request)?;
-    let mut rows = rows.peekable();
-    if rows.by_ref().take(request.offset).count() != request.offset {
+    let mut rows = rows;
+    // Skip without constructing all preceding projected rows. For Map over
+    // a filtered iterator, nth scans predicates but only projects its last
+    // skipped item. Exact-end offsets still return an empty final page.
+    if request.offset != 0 && rows.nth(request.offset - 1).is_none() {
         return Err(ReadError::InvalidOffset);
     }
+    let mut rows = rows.peekable();
     let mut result = Page {
         revision: revision.clone(),
         items: Vec::new(),
@@ -578,21 +582,20 @@ impl<'a> Snapshot<'a> {
     ) -> ReadResult<Page<NodeSummary>> {
         validate_request(&self.revision, request)?;
         let query = normalize_query(filter.query.as_deref())?;
-        let rows = self.nodes.values().filter_map(|node| {
-            if filter.kind.is_some_and(|kind| kind != node.kind)
-                || filter
-                    .selected
-                    .is_some_and(|v| v != self.selected_nodes.contains(&node.id))
-                || filter
-                    .status
-                    .is_some_and(|status| status != self.node_status(node))
-                || !matches_query(node.kind, &node.name, &query)
-            {
-                None
-            } else {
-                Some(self.node_row(node))
-            }
-        });
+        let rows = self
+            .nodes
+            .values()
+            .filter(|node| {
+                filter.kind.is_none_or(|kind| kind == node.kind)
+                    && filter
+                        .selected
+                        .is_none_or(|v| v == self.selected_nodes.contains(&node.id))
+                    && filter
+                        .status
+                        .is_none_or(|status| status == self.node_status(node))
+                    && matches_query(node.kind, &node.name, &query)
+            })
+            .map(|node| self.node_row(node));
         page(&self.revision, request, rows)
     }
 
@@ -769,24 +772,25 @@ impl<'a> Snapshot<'a> {
         page(
             &self.revision,
             request,
-            items.iter().enumerate().filter_map(|(item, value)| {
-                if kind.is_some_and(|kind| kind != value.kind()) {
-                    return None;
-                }
-                let address = ItemAddress {
-                    endpoint,
-                    path: path.to_vec(),
-                    item,
-                };
-                Some(ItemSummary {
-                    selected: self.selection.items.contains(&address),
-                    reference: ShapeRef {
-                        revision: self.revision.clone(),
-                        address,
-                    },
-                    kind: value.kind(),
-                })
-            }),
+            items
+                .iter()
+                .enumerate()
+                .filter(|(_, value)| kind.is_none_or(|kind| kind == value.kind()))
+                .map(|(item, value)| {
+                    let address = ItemAddress {
+                        endpoint,
+                        path: path.to_vec(),
+                        item,
+                    };
+                    ItemSummary {
+                        selected: self.selection.items.contains(&address),
+                        reference: ShapeRef {
+                            revision: self.revision.clone(),
+                            address,
+                        },
+                        kind: value.kind(),
+                    }
+                }),
         )
     }
 
