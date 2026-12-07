@@ -1,7 +1,7 @@
-use nodes::direct_edit::{ParameterChange, Stamp, prepare_parameters};
+use nodes::direct_edit::{ParameterChange, Stamp, prepare_parameters, resolve_parameter_binding};
 use nodes::engine::Evaluator;
 use nodes::model::{Graph, NodeKind, Value};
-use nodes::persistence::{History, Project};
+use nodes::persistence::{History, Project, decode_project, encode_normal_copy};
 
 const STAMP: Stamp = Stamp {
     session: 7,
@@ -56,6 +56,14 @@ fn inverse_update_explicit_local_and_single_number_binding_uses_real_history() {
     assert_eq!(project.graph, original.graph);
     assert!(history.redo(&mut project));
     assert_eq!(project.graph.node(number).unwrap().params["value"], 5.);
+
+    let loaded = decode_project(&encode_normal_copy(&project).unwrap()).unwrap();
+    assert_eq!(loaded.graph, project.graph);
+    let output = Evaluator::default().evaluate(&loaded.graph, &never);
+    assert_eq!(
+        output.outputs[&point].as_ref().unwrap().branches[&vec![0]],
+        vec![Value::Point([5., 7., 0.])]
+    );
 }
 
 #[test]
@@ -100,4 +108,35 @@ fn inverse_update_refuses_shared_computed_baked_stale_or_unverified_bindings() {
     assert!(preview.accept(STAMP, &mut graph, &never).is_err());
     graph.node_mut(point).unwrap().off = true;
     assert!(prepare_parameters(STAMP, &graph, &[local], &never).is_err());
+}
+
+#[test]
+fn inspect_handle_discloses_unique_binding_and_refuses_ambiguous_source() {
+    let mut graph = Graph::default();
+    let number = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let point = graph.add(NodeKind::Point, [100., 0.]).unwrap();
+    let other = graph.add(NodeKind::Point, [200., 0.]).unwrap();
+    graph.connect(number, point, "x").unwrap();
+    let before = graph.clone();
+
+    let x = resolve_parameter_binding(&graph, point, "x").unwrap();
+    assert_eq!((x.target, x.input), (point, "x"));
+    assert_eq!((x.destination, x.parameter), (number, "value"));
+    assert_eq!(x.current_value, 1.);
+    assert_eq!((x.min, x.max), (-1e5, 1e5));
+    assert!(!x.integer);
+    let y = resolve_parameter_binding(&graph, point, "y").unwrap();
+    assert_eq!((y.destination, y.parameter), (point, "y"));
+    assert_eq!(y.current_value, 0.);
+    assert_eq!(graph, before);
+
+    graph.connect(number, other, "z").unwrap();
+    assert!(resolve_parameter_binding(&graph, point, "x").is_err());
+    assert!(resolve_parameter_binding(&graph, point, "missing").is_err());
+    let change = ParameterChange {
+        target: point,
+        input: "x",
+        value: 3.,
+    };
+    assert!(prepare_parameters(STAMP, &graph, &[change], &never).is_err());
 }

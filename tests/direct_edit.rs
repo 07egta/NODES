@@ -365,7 +365,7 @@ fn batch_affine_preserves_selection_order_and_rejects_partial_results() {
 }
 
 #[test]
-fn offset_zero_and_invalid_face_keep_native_original() {
+fn offset_changes_native_dimensions_and_invalid_face_keeps_original() {
     let source = box_value();
     let result = edit(
         std::slice::from_ref(&source),
@@ -376,6 +376,22 @@ fn offset_zero_and_invalid_face_keep_native_original() {
     );
     near(volume(&result[0]), 1000.);
     assert_eq!(brep(&result[0]).face_count(), 6);
+    let expanded = edit(
+        std::slice::from_ref(&source),
+        Cmd::OffsetSolid {
+            distance: 1.,
+            face: None,
+        },
+    );
+    near(volume(&expanded[0]), 1728.);
+    let contracted = edit(
+        std::slice::from_ref(&source),
+        Cmd::OffsetSolid {
+            distance: -1.,
+            face: None,
+        },
+    );
+    near(volume(&contracted[0]), 512.);
     let invalid = Cmd::OffsetSolid {
         distance: 1.,
         face: Some(brep(&source).face_count()),

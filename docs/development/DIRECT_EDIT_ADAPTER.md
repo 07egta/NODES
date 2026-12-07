@@ -64,6 +64,11 @@ persistent topology identities in this adapter.
 ### Parameter update
 
 Handle owners specify target node, canonical input key and scalar value.
+`resolve_parameter_binding` exposes the unique destination, current scalar,
+allowed range and integer contract without modifying the graph. The same
+resolver is used again during preparation, so a stale or newly shared
+binding cannot bypass validation. Show its error when the handle cannot
+be resolved; no automatic destination selection.
 Supported static geometric kinds are whitelisted. A literal numeric input
 may be changed, or one directly connected enabled, unbaked Number with only
 one live/dormant consumer may be edited. Range and integer contracts are
@@ -104,9 +109,10 @@ Separate test suites:
 - `cargo test --locked --test direct_edit` (10 functions): affine coordinates,
   ordered batch transforms and atomic rejection, exact curve/surface,
   cage edit, native transforms/split/trim/join/Boolean/fillet/chamfer/shell,
-  zero offset and invalid face, cancellation and stale preview.
-- `cargo test --locked --test inverse_parameter_edit` (2 functions):
-  explicit local and upstream parameter evaluation, real graph History,
+  positive/negative/zero offset and invalid face, cancellation and stale preview.
+- `cargo test --locked --test inverse_parameter_edit` (3 functions):
+  explicit local and upstream parameter evaluation, read-only handle discovery,
+  real graph History and v1 encode/decode roundtrip,
   ambiguous/shared/computed/unverified/stale/cancelled bindings.
 
 The previous head `93a5d6eb44755a3154891933dfafb0a19c43d642` failed the formatting step in
@@ -116,7 +122,7 @@ The updated head includes a batch transform change and separate test suites;
 its formatting, compilation, strict Clippy and tests must be rechecked.
 Expected dimensions and volumes are independent analytic test oracles, not
 measurements. Direct scene Undo remains a replacement contract, not an
-integrated scene history. Windows desktop操作 is not verified; there is no
+integrated scene history. Windows desktop operation is not verified; there is no
 Windows GUI runtime or local Rust toolchain in this session. Do not close
 #1065 or #263 until scene/command/viewport integration and actual operation
 tests pass.

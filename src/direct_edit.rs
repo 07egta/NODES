@@ -666,6 +666,100 @@ fn handle_kind(kind: NodeKind) -> bool {
     )
 }
 
+/// Read-only description of a handle's unique editable destination. UI callers
+/// must resolve again when preparing a change; this is not an authorization token.
+#[derive(Clone, Copy, Debug)]
+pub struct ParameterBinding {
+    pub target: NodeId,
+    pub input: &'static str,
+    pub destination: NodeId,
+    pub parameter: &'static str,
+    pub current_value: f64,
+    pub min: f64,
+    pub max: f64,
+    pub integer: bool,
+}
+
+impl ParameterBinding {
+    fn accepts(&self, value: f64) -> bool {
+        value.is_finite()
+            && value >= self.min
+            && value <= self.max
+            && (!self.integer || value.fract() == 0.)
+    }
+}
+
+/// Inspect a known handle port without changing the graph. Shared or computed
+/// sources are rejected with a diagnostic; never guess a different destination.
+pub fn resolve_parameter_binding(
+    graph: &Graph,
+    target: NodeId,
+    input: &str,
+) -> R<ParameterBinding> {
+    let node = graph.node(target).ok_or("逆更新先が存在しません。")?;
+    if !handle_kind(node.kind) || node.off || node.baked.is_some() {
+        return Err("無効、固定済み、または未対応の操作ハンドルです。".into());
+    }
+    let key = node.kind.canonical_input_key(input);
+    let spec = node
+        .kind
+        .spec()
+        .inputs
+        .iter()
+        .find(|s| s.key == key && s.kind == DataType::Number && s.default.is_some())
+        .ok_or("数値パラメータを選択してください。")?;
+    let (destination, contract) = if let Some(source) = node.inputs.get(key).copied() {
+        let number = graph.node(source).ok_or("上流ノードがありません。")?;
+        if number.kind != NodeKind::Number
+            || number.off
+            || number.baked.is_some()
+            || !number.inputs.is_empty()
+        {
+            return Err("逆解が不明です。上流の数値を直接指定してください。".into());
+        }
+        let consumers = graph
+            .nodes
+            .iter()
+            .flat_map(|n| {
+                n.inputs
+                    .values()
+                    .chain(n.baked.iter().flat_map(|b| b.inputs.values()))
+            })
+            .filter(|&&id| id == source)
+            .count();
+        if consumers != 1 {
+            return Err(
+                "上流数値は複数の入力で共有されています。個別に編集してください。".into(),
+            );
+        }
+        let contract = graph
+            .number_control_spec(source)
+            .ok_or("上流数値の入力契約が不明です。")?;
+        (number, contract)
+    } else {
+        (node, *spec)
+    };
+    let current_value = destination
+        .params
+        .get(contract.key)
+        .copied()
+        .or(contract.default)
+        .ok_or("現在の数値を取得できません。")?;
+    if !current_value.is_finite() {
+        return Err("現在の数値が有限ではありません。".into());
+    }
+    Ok(ParameterBinding {
+        target,
+        input: spec.key,
+        destination: destination.id,
+        parameter: contract.key,
+        current_value,
+        min: spec.min.max(contract.min),
+        max: spec.max.min(contract.max),
+        integer: spec.integer || contract.integer,
+    })
+}
+
 /// Only explicit scalar handle bindings are supported. Never disconnect a
 /// wire, rewrite a computed source, edit a baked/disabled node, or silently
 /// modify a Number that is shared by other consumers (including dormant wires).
@@ -686,64 +780,12 @@ pub fn prepare_parameters(
     for change in changes {
         targets.insert(change.target);
         kb::stopped(stop)?;
-        let node = graph
-            .node(change.target)
-            .ok_or("逆更新先が存在しません。")?;
-        if !handle_kind(node.kind) || node.off || node.baked.is_some() {
-            return Err("無効、固定済み、または未対応の操作ハンドルです。".into());
-        }
-        let key = node.kind.canonical_input_key(change.input);
-        let spec = node
-            .kind
-            .spec()
-            .inputs
-            .iter()
-            .find(|s| s.key == key && s.kind == DataType::Number && s.default.is_some())
-            .ok_or("数値パラメータを選択してください。")?;
-        if !change.value.is_finite()
-            || change.value < spec.min
-            || change.value > spec.max
-            || (spec.integer && change.value.fract() != 0.)
-        {
+        let binding = resolve_parameter_binding(graph, change.target, change.input)?;
+        if !binding.accepts(change.value) {
             return Err("逆更新値がパラメータの範囲外です。".into());
         }
-        let (id, parameter) = if let Some(source) = node.inputs.get(key).copied() {
-            let number = graph.node(source).ok_or("上流ノードがありません。")?;
-            if number.kind != NodeKind::Number
-                || number.off
-                || number.baked.is_some()
-                || !number.inputs.is_empty()
-            {
-                return Err("逆解が不明です。上流の数値を直接指定してください。".into());
-            }
-            let consumers = graph
-                .nodes
-                .iter()
-                .flat_map(|n| {
-                    n.inputs
-                        .values()
-                        .chain(n.baked.iter().flat_map(|b| b.inputs.values()))
-                })
-                .filter(|&&id| id == source)
-                .count();
-            if consumers != 1 {
-                return Err(
-                    "上流数値は複数の入力で共有されています。個別に編集してください。".into(),
-                );
-            }
-            let contract = graph
-                .number_control_spec(source)
-                .ok_or("上流数値の入力契約が不明です。")?;
-            if change.value < contract.min
-                || change.value > contract.max
-                || (contract.integer && change.value.fract() != 0.)
-            {
-                return Err("上流数値の入力契約に反しています。".into());
-            }
-            (source, "value")
-        } else {
-            (node.id, key)
-        };
+        let id = binding.destination;
+        let parameter = binding.parameter;
         if !destinations.insert((id, parameter.to_owned())) {
             return Err("同じ数値への複数の逆更新は曖昧です。".into());
         }
