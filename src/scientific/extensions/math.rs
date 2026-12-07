@@ -77,7 +77,7 @@ fn partials(op: usize, a: f64, b: f64) -> Result<[f64; 6], String> {
         }
         4 => [a.sin(), a.cos(), 0., -a.sin(), 0., 0.],
         5 => [a.cos(), -a.sin(), 0., -a.cos(), 0., 0.],
-        6 => [a.exp(), a.exp(), 0., a.exp(), 0., 0.],
+        6 => { let f = a.exp(); [f, f, 0., f, 0., 0.] },
         7 if a > 0. => [a.ln(), 1. / a, 0., -(1. / a).powi(2), 0., 0.],
         8 => [-a, -1., 0., 0., 0., 0.],
         _ => return Err("自動微分の命令または定義域が不正です。".into()),
@@ -226,7 +226,7 @@ fn ode(a: &[f64], initial: &[f64], time: f64, tol: f64, trials: usize, stop: &dy
 
 fn heat(initial: &[f64], alpha: f64, dx: f64, dt: f64, steps: usize, stop: &dyn Fn() -> bool) -> Result<Vec<f64>, String> {
     if initial.len()<3 || initial.len()>4096 || alpha<0. || dx<=0. || dt<=0.
-        || steps==0 || steps>4096 || initial.len().saturating_mul(steps)>1_000_000 {
+        || steps==0 || steps>4096 || initial.len().saturating_mul(steps)>1_000_000 || initial.iter().any(|&v| v < 0.) {
         return Err("熱拡散の入力・反復上限が不正です。".into());
     }
     let r = finite((alpha/dx)*(dt/dx))?;

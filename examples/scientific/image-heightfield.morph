@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "name": "画像標本 — 2×2 高さ場の閉メッシュ",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "series",
+        "name": "高さ標本",
+        "position": [
+          20,
+          30
+        ],
+        "params": {
+          "start": 0,
+          "step": 0.3333333333333333,
+          "count": 4
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "scientific_image_height_mesh",
+        "name": "画像高さ場",
+        "position": [
+          350,
+          30
+        ],
+        "params": {
+          "width": 2,
+          "height": 2,
+          "spacing": 10,
+          "amplitude": 5,
+          "base": 2
+        },
+        "inputs": {
+          "pixels": 0
+        },
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "output",
+        "name": "出力",
+        "position": [
+          680,
+          30
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 1
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 3
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 1
+}
