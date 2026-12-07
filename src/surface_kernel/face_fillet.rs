@@ -116,9 +116,17 @@ struct Offset {
 }
 
 /// Differentiate the normal analytically, leaving the shared evaluator untouched.
-fn offset(s: &Surface, uv: [f64; 2], side: Side, r: f64, stop: &dyn Fn() -> bool) -> Result<Offset> {
+fn offset(
+    s: &Surface,
+    uv: [f64; 2],
+    side: Side,
+    r: f64,
+    stop: &dyn Fn() -> bool,
+) -> Result<Offset> {
     cancel(stop)?;
-    let j = s.derivatives2(uv[0], uv[1], stop).map_err(FilletError::Evaluation)?;
+    let j = s
+        .derivatives2(uv[0], uv[1], stop)
+        .map_err(FilletError::Evaluation)?;
     let n = j.first.normal().map_err(FilletError::Evaluation)?;
     let (a, b) = (j.first.du, j.first.dv);
     let length = norm(cross(a, b));
@@ -166,20 +174,48 @@ impl Solver<'_> {
 
     fn state(&self, x: Uv, station: Point3) -> Result<([Offset; 2], Uv, [[f64; 4]; 4])> {
         let p = self.chart(x);
-        let a = offset(self.surfaces[0], [p[0], p[1]], self.options.sides[0], self.options.radius, self.stop)?;
-        let b = offset(self.surfaces[1], [p[2], p[3]], self.options.sides[1], self.options.radius, self.stop)?;
+        let a = offset(
+            self.surfaces[0],
+            [p[0], p[1]],
+            self.options.sides[0],
+            self.options.radius,
+            self.stop,
+        )?;
+        let b = offset(
+            self.surfaces[1],
+            [p[2], p[3]],
+            self.options.sides[1],
+            self.options.radius,
+            self.stop,
+        )?;
         // Subtract original points first, not two large world-space centres.
         let d = add(sub(a.point, b.point), sub(a.delta, b.delta));
         let h = dot(add(sub(a.point, station), a.delta), self.axis);
-        let cols = [a.tangents[0], a.tangents[1], mul(b.tangents[0], -1.0), mul(b.tangents[1], -1.0)];
+        let cols = [
+            a.tangents[0],
+            a.tangents[1],
+            mul(b.tangents[0], -1.0),
+            mul(b.tangents[1], -1.0),
+        ];
         let jac = std::array::from_fn(|i| {
-            std::array::from_fn(|k| if i < 3 { cols[k][i] } else if k < 2 { dot(cols[k], self.axis) } else { 0.0 })
+            std::array::from_fn(|k| {
+                if i < 3 {
+                    cols[k][i]
+                } else if k < 2 {
+                    dot(cols[k], self.axis)
+                } else {
+                    0.0
+                }
+            })
         });
         Ok(([a, b], [d[0], d[1], d[2], h], jac))
     }
 
     fn section(&self, t: f64, seed: Uv) -> Result<Section> {
-        let station = add(self.options.start, mul(sub(self.options.end, self.options.start), t));
+        let station = add(
+            self.options.start,
+            mul(sub(self.options.end, self.options.start), t),
+        );
         let tol = self.options.distance_tolerance * 0.1;
         let mut x = seed;
         for _ in 0..40 {
@@ -210,7 +246,12 @@ impl Solver<'_> {
                     return Err(FilletError::Singular);
                 }
                 return Ok(Section {
-                    contact: Contact { uv: x, center, points: [a.point, b.point], offset_error },
+                    contact: Contact {
+                        uv: x,
+                        center,
+                        points: [a.point, b.point],
+                        offset_error,
+                    },
                     radial: [a.radial, b.radial],
                     branch_orientation: direction > 0.0,
                 });
@@ -221,7 +262,11 @@ impl Solver<'_> {
                 let alpha = scale * 0.5_f64.powi(k);
                 let trial = std::array::from_fn(|i| {
                     let y = x[i] + alpha * dx[i];
-                    if self.periodic[i] { y } else { y.clamp(0.0, 1.0) }
+                    if self.periodic[i] {
+                        y
+                    } else {
+                        y.clamp(0.0, 1.0)
+                    }
                 });
                 match self.state(trial, station) {
                     Ok((_, q, _)) if residual(q) < err => {
@@ -303,7 +348,12 @@ fn arc_row(s: Section, origin: Point3, radius: f64) -> Result<Row> {
     ];
     Ok(std::array::from_fn(|i| {
         let weight = if i == 1 { w } else { 1.0 };
-        [points[i][0] * weight, points[i][1] * weight, points[i][2] * weight, weight]
+        [
+            points[i][0] * weight,
+            points[i][1] * weight,
+            points[i][2] * weight,
+            weight,
+        ]
     }))
 }
 
@@ -314,11 +364,14 @@ fn slope(rows: &[Row], i: usize) -> Row {
     let last = rows.len() - 1;
     // Shared homogeneous derivatives at joins; second-order endpoint differences.
     if i == 0 {
-        row_op(row_op(rows[1], rows[0], -0.75), rows[2], -0.25)
-            .map(|r| r.map(|v| v * 2.0))
+        row_op(row_op(rows[1], rows[0], -0.75), rows[2], -0.25).map(|r| r.map(|v| v * 2.0))
     } else if i == last {
-        row_op(row_op(rows[last - 1], rows[last], -0.75), rows[last - 2], -0.25)
-            .map(|r| r.map(|v| v * -2.0))
+        row_op(
+            row_op(rows[last - 1], rows[last], -0.75),
+            rows[last - 2],
+            -0.25,
+        )
+        .map(|r| r.map(|v| v * -2.0))
     } else {
         row_op(rows[i + 1], rows[i - 1], -1.0).map(|r| r.map(|v| v * 0.5))
     }
@@ -340,8 +393,17 @@ fn patch(rows: &[Row], i: usize, origin: Point3) -> Result<Surface> {
         points.push(add(origin, [x / w, y / w, z / w]));
         weights.push(w);
     }
-    let n = NurbsSurface::new(4, 3, 3, 2, vec![0., 0., 0., 0., 1., 1., 1., 1.], vec![0., 0., 0., 1., 1., 1.], points, weights)
-        .map_err(FilletError::Evaluation)?;
+    let n = NurbsSurface::new(
+        4,
+        3,
+        3,
+        2,
+        vec![0., 0., 0., 0., 1., 1., 1., 1.],
+        vec![0., 0., 0., 1., 1., 1.],
+        points,
+        weights,
+    )
+    .map_err(FilletError::Evaluation)?;
     Ok(Surface::nurbs(n))
 }
 
@@ -358,7 +420,10 @@ fn attempt(solver: &Solver<'_>, n: usize) -> Result<Fillet> {
     let mut seed = opt.seed;
     for i in 0..=n {
         let s = solver.section(i as f64 / n as f64, seed)?;
-        if sections.last().is_some_and(|previous| previous.branch_orientation != s.branch_orientation) {
+        if sections
+            .last()
+            .is_some_and(|previous| previous.branch_orientation != s.branch_orientation)
+        {
             return Err(FilletError::BranchJump);
         }
         seed = s.contact.uv;
@@ -383,7 +448,9 @@ fn attempt(solver: &Solver<'_>, n: usize) -> Result<Fillet> {
                 0 => sections[i],
                 4 => sections[i + 1],
                 _ => {
-                    let guess = std::array::from_fn(|j| sections[i].contact.uv[j] * (1.0 - u) + sections[i + 1].contact.uv[j] * u);
+                    let guess = std::array::from_fn(|j| {
+                        sections[i].contact.uv[j] * (1.0 - u) + sections[i + 1].contact.uv[j] * u
+                    });
                     solver.section((i as f64 + u) / n as f64, guess)?
                 }
             };
@@ -402,15 +469,32 @@ fn attempt(solver: &Solver<'_>, n: usize) -> Result<Fillet> {
                 // Compare boundary points to the actual input support, not just
                 // the circular arc reconstructed from the offset intersection.
                 if l == 0 || l == 8 {
-                    position_error = position_error.max(norm(sub(sample.point, s.contact.points[if l == 8 { 1 } else { 0 }])));
+                    position_error = position_error.max(norm(sub(
+                        sample.point,
+                        s.contact.points[if l == 8 { 1 } else { 0 }],
+                    )));
                 }
                 let normal = sample.normal().map_err(FilletError::Evaluation)?;
-                let target = if l == 0 { s.radial[0] } else if l == 8 { s.radial[1] } else { unit(sub(expected, s.contact.center))? };
+                let target = if l == 0 {
+                    s.radial[0]
+                } else if l == 8 {
+                    s.radial[1]
+                } else {
+                    unit(sub(expected, s.contact.center))?
+                };
                 let alignment = dot(normal, target);
-                let angle = norm(cross(normal, target)).clamp(0.0, 1.0).atan2(alignment.abs());
-                if !position_error.is_finite() || !radius_error.is_finite() || !angle.is_finite() || !alignment.is_finite()
-                    || position_error > opt.distance_tolerance || radius_error > opt.distance_tolerance || angle > opt.angle_tolerance_radians
-                    || orientation.is_some_and(|sign: bool| sign != (alignment > 0.0)) {
+                let angle = norm(cross(normal, target))
+                    .clamp(0.0, 1.0)
+                    .atan2(alignment.abs());
+                if !position_error.is_finite()
+                    || !radius_error.is_finite()
+                    || !angle.is_finite()
+                    || !alignment.is_finite()
+                    || position_error > opt.distance_tolerance
+                    || radius_error > opt.distance_tolerance
+                    || angle > opt.angle_tolerance_radians
+                    || orientation.is_some_and(|sign: bool| sign != (alignment > 0.0))
+                {
                     return Err(FilletError::FitTolerance);
                 }
                 orientation = Some(alignment > 0.0);
@@ -427,28 +511,47 @@ fn attempt(solver: &Solver<'_>, n: usize) -> Result<Fillet> {
 /// Trace and fit one locally selected, monotone branch on two untrimmed supports.
 /// Uses finite probes, so neither global uniqueness nor absence of unseen
 /// self-intersections is certified. Input surfaces are never modified.
-pub fn fillet_surfaces(a: &Surface, b: &Surface, options: FilletOptions, stop: &dyn Fn() -> bool) -> Result<Fillet> {
+pub fn fillet_surfaces(
+    a: &Surface,
+    b: &Surface,
+    options: FilletOptions,
+    stop: &dyn Fn() -> bool,
+) -> Result<Fillet> {
     cancel(stop)?;
-    if !options.radius.is_finite() || options.radius <= 0.0
-        || !options.distance_tolerance.is_finite() || options.distance_tolerance <= 0.0
+    if !options.radius.is_finite()
+        || options.radius <= 0.0
+        || !options.distance_tolerance.is_finite()
+        || options.distance_tolerance <= 0.0
         || options.distance_tolerance >= options.radius * 0.1
         || !options.angle_tolerance_radians.is_finite()
         || !(0.0 < options.angle_tolerance_radians && options.angle_tolerance_radians <= 0.1)
-        || !finite(options.start) || !finite(options.end)
-        || !options.seed.iter().all(|x| (0.0..=1.0).contains(x)) {
+        || !finite(options.start)
+        || !finite(options.end)
+        || !options.seed.iter().all(|x| (0.0..=1.0).contains(x))
+    {
         return Err(FilletError::InvalidOptions);
     }
     let axis = unit(sub(options.end, options.start)).map_err(|_| FilletError::InvalidOptions)?;
     let (au, av) = a.periodic();
     let (bu, bv) = b.periodic();
-    let solver = Solver { surfaces: [a, b], options, axis, periodic: [au, av, bu, bv], stop };
+    let solver = Solver {
+        surfaces: [a, b],
+        options,
+        axis,
+        periodic: [au, av, bu, bv],
+        stop,
+    };
     // A fresh trace at each resolution; a coarse failure does not authorize a
     // partial result or switching to a different sign combination.
     let mut last = FilletError::FitTolerance;
     for n in [4, 8, 16, 32, 64] {
         match attempt(&solver, n) {
             Ok(fillet) => return Ok(fillet),
-            Err(e @ (FilletError::Cancelled | FilletError::InvalidOptions | FilletError::DegenerateArc)) => return Err(e),
+            Err(
+                e @ (FilletError::Cancelled
+                | FilletError::InvalidOptions
+                | FilletError::DegenerateArc),
+            ) => return Err(e),
             Err(e) => last = e,
         }
     }
@@ -462,8 +565,12 @@ mod tests {
 
     fn planes() -> (Surface, Surface) {
         (
-            Surface::from_plane(PlaneSurface::new([0., 0., 0.], [10., 0., 0.], [0., 8., 0.]).unwrap()),
-            Surface::from_plane(PlaneSurface::new([0., 0., 0.], [0., 8., 0.], [0., 0., 10.]).unwrap()),
+            Surface::from_plane(
+                PlaneSurface::new([0., 0., 0.], [10., 0., 0.], [0., 8., 0.]).unwrap(),
+            ),
+            Surface::from_plane(
+                PlaneSurface::new([0., 0., 0.], [0., 8., 0.], [0., 0., 10.]).unwrap(),
+            ),
         )
     }
 
@@ -483,7 +590,10 @@ mod tests {
     fn independent_planes_exact_quarter_cylinder_to_both_boundaries() {
         let (a, b) = planes();
         let f = fillet_surfaces(&a, &b, options(), &|| false).unwrap();
-        assert_eq!(f.contacts.first().unwrap().points, [[1., 0., 0.], [0., 0., 1.]]);
+        assert_eq!(
+            f.contacts.first().unwrap().points,
+            [[1., 0., 0.], [0., 0., 1.]]
+        );
         assert!((f.contacts.last().unwrap().center[1] - 8.).abs() < 1e-7);
         for p in &f.patches {
             for i in 0..=13 {
@@ -505,20 +615,46 @@ mod tests {
     fn independent_curved_nurbs_supports_have_analytic_contact_lines() {
         // A: z = 0.1*(x-1)^2, B: x = 0.1*(z-1)^2, both extruded
         // along Y. At x=1 or z=1 their normals are +Z or +X.
-        let a = Surface::nurbs(NurbsSurface::new(
-            3, 2, 2, 1,
-            vec![0., 0., 0., 1., 1., 1.],
-            vec![0., 0., 1., 1.],
-            vec![[0., 0., 0.1], [0., 8., 0.1], [1., 0., -0.1], [1., 8., -0.1], [2., 0., 0.1], [2., 8., 0.1]],
-            vec![1.; 6],
-        ).unwrap());
-        let b = Surface::nurbs(NurbsSurface::new(
-            2, 3, 1, 2,
-            vec![0., 0., 1., 1.],
-            vec![0., 0., 0., 1., 1., 1.],
-            vec![[0.1, 0., 0.], [-0.1, 0., 1.], [0.1, 0., 2.], [0.1, 8., 0.], [-0.1, 8., 1.], [0.1, 8., 2.]],
-            vec![1.; 6],
-        ).unwrap());
+        let a = Surface::nurbs(
+            NurbsSurface::new(
+                3,
+                2,
+                2,
+                1,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![0., 0., 1., 1.],
+                vec![
+                    [0., 0., 0.1],
+                    [0., 8., 0.1],
+                    [1., 0., -0.1],
+                    [1., 8., -0.1],
+                    [2., 0., 0.1],
+                    [2., 8., 0.1],
+                ],
+                vec![1.; 6],
+            )
+            .unwrap(),
+        );
+        let b = Surface::nurbs(
+            NurbsSurface::new(
+                2,
+                3,
+                1,
+                2,
+                vec![0., 0., 1., 1.],
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![
+                    [0.1, 0., 0.],
+                    [-0.1, 0., 1.],
+                    [0.1, 0., 2.],
+                    [0.1, 8., 0.],
+                    [-0.1, 8., 1.],
+                    [0.1, 8., 2.],
+                ],
+                vec![1.; 6],
+            )
+            .unwrap(),
+        );
         let mut o = options();
         o.seed = [0.5, 0., 0., 0.5];
         let f = fillet_surfaces(&a, &b, o, &|| false).unwrap();
@@ -536,11 +672,20 @@ mod tests {
         let mut o = options();
         o.end[1] = 9.;
         assert!(fillet_surfaces(&a, &b, o, &|| false).is_err());
-        assert!(matches!(fillet_surfaces(&a, &a, options(), &|| false), Err(FilletError::Singular)));
+        assert!(matches!(
+            fillet_surfaces(&a, &a, options(), &|| false),
+            Err(FilletError::Singular)
+        ));
         o = options();
         o.radius = f64::NAN;
-        assert!(matches!(fillet_surfaces(&a, &b, o, &|| false), Err(FilletError::InvalidOptions)));
-        assert!(matches!(fillet_surfaces(&a, &b, options(), &|| true), Err(FilletError::Cancelled)));
+        assert!(matches!(
+            fillet_surfaces(&a, &b, o, &|| false),
+            Err(FilletError::InvalidOptions)
+        ));
+        assert!(matches!(
+            fillet_surfaces(&a, &b, options(), &|| true),
+            Err(FilletError::Cancelled)
+        ));
     }
 
     #[test]
@@ -555,7 +700,12 @@ mod tests {
         let mut results = Vec::new();
         for sign in [1., -1.] {
             let y = sign * 27_f64.sqrt();
-            o.seed = [if sign > 0. { 1. / 6. } else { 5. / 6. }, 0.125, 0.65, 0.5 + y / 20.];
+            o.seed = [
+                if sign > 0. { 1. / 6. } else { 5. / 6. },
+                0.125,
+                0.65,
+                0.5 + y / 20.,
+            ];
             let f = fillet_surfaces(&a, &b, o, &|| false).unwrap();
             for c in &f.contacts {
                 assert!(c.center[1] * sign > 0.);
@@ -576,7 +726,12 @@ mod tests {
         let mut o = options();
         o.start = [0., -1., 1.];
         o.end = [0., 1., 1.];
-        o.seed = [1. - (1_f64 / 6.).asin() / std::f64::consts::TAU, 0.125, 0.8, 0.45];
+        o.seed = [
+            1. - (1_f64 / 6.).asin() / std::f64::consts::TAU,
+            0.125,
+            0.8,
+            0.45,
+        ];
         o.distance_tolerance = 0.002;
         o.angle_tolerance_radians = 0.01;
         let f = fillet_surfaces(&a, &b, o, &|| false).unwrap();
