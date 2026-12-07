@@ -193,6 +193,7 @@ fn dispatch_muted_consumer_and_named_outputs_survive_manual_save() {
         muted.outputs[&PortRef::primary(b_sink)]
             .as_ref()
             .unwrap()
+            .branches
             .is_empty()
     );
     opened
