@@ -1,21 +1,90 @@
-# CAD object metadata
+# CAD オブジェクト属性 / Object metadata
 
-Base main: b6adb9e7688104acc1971ac87c617ca8b9fc0699.
+基準 main: `b6adb9e7688104acc1971ac87c617ca8b9fc0699`。
+関連: #1062 (独立オブジェクト/シーン), #1050 (通常CAD), #403 (Bake)。
+本PRはそのうち実行時のオブジェクト属性と継承契約を提供する。
 
-Refs #1062, #1050 and #403. This work implements a runtime metadata API, not an
-independent scene, persistence or inspector. Current model::Value and Tree have
-no general-purpose object attributes. Existing baked::bake_node fixes values,
-not independently editable scene objects. Kernel native metadata describes
-geometry history/paint, not manufacturing data. #1016 (layers), #1005 (mesh
-vertex/triangle attributes), #1021 (inspector) and #941 (Gumball) are separate.
+## 既存API調査と変更境界
 
-Design: caller-owned stable object identities, namespaced text fields, standard
-part/material/manufacturing keys, exact tags, bounded transactional bulk edits
-and explicit copy/merge with conflict rejection. A selected Tree item is a
-snapshot, not a persistent identity. A direct edit or confirmed regeneration
-must preserve the existing identity or explicitly transfer metadata. Never infer
-correspondence from index or geometric equality.
+- `model::Value` は既存の型と Arc の形状payloadを保持するが、任意のオブジェクト属性はない。
+- `model::Tree` はパスと枝内の項目、`engine::Evaluation` は NodeId ごとの結果を保持する。
+  `multi_port::PortRef` は出力ポートを識別するが、個別形状の永続IDではない。
+- `baked::bake_node` は既存ノードの値固定と入力の切断/復元であり、独立シーンへのBakeではない。
+- `crates/sc-kernel/src/native/metadata.rs` は形状履歴・面由来・色などのcodecで、任意の業務属性ではない。
+- #1005 の `mesh_attributes` は頂点/面ごとの法線・UV・色等、#1016 はレイヤー、
+  #1021 はインスペクター、#941 はGumball。変更対象をそれぞれの差分から分離する。
+- 既存のオブジェクト・シーン基盤は #1062 の担当。今回 `src/object_metadata.rs` と
+  `src/lib.rs` の公開宣言だけを実行コードとして変更する。
 
-No changes to inspector, layer/material systems, parser, graph schema, baked
-codec or persistence. No new dependencies. Local GitHub DNS and Rust toolchain
-unavailable; exact-head CI required. This is the initial scope declaration.
+## データ契約
+
+| API | 用途 |
+| --- | --- |
+| `MetadataKey::new(namespace, name)` | 任意の名前空間付き業務属性 |
+| `MetadataKey::part_number()` | nodes/part_number、文字列の先頭ゼロを保持 |
+| `MetadataKey::material_name()` | nodes/material_name、材質の記述名（描画・物性とは独立） |
+| `MetadataKey::manufacturing(name)` | nodes.manufacturing/process, revision, supplier, tolerance 等 |
+| `ObjectMetadata` | フィールドと分類タグの集合。空文字と未設定を区別 |
+| `MetadataStore<K>` | 1ドキュメント/セッションの既存IDに紐付ける属性ストア |
+| `edit_many` | 対象重複を除去し、全対象の検証成功後だけ反映 |
+| `search` | 存在/完全一致/部分一致/名前空間/タグのAND検索、ID順 |
+| `inherit_new` | 明示的に指定した元から新IDへコピー/非競合属性の和集合 |
+| `ObjectSnapshot` | 既存の形状Valueと属性の明示的な受け渡し |
+
+名前空間とキーは別々の文字列。大文字小文字、Unicodeの正規化・値の改行を勝手に
+変更しない。名前は空、前後空白、制御文字、区切りの / と : を拒否。タグは集合として
+重複を除く。値は文字列に限定（任意型の保存形式は新設しない）。検索は線形走査で、
+変更時の索引不整合を避ける。空条件は全ID、空の部分一致は拒否する。
+
+1属性値4,096 UTF-8バイト、名前とタグ各128バイト、1オブジェクト128フィールドと
+128タグ、論理文字列ペイロード64 KiB、ストア合計16 MiB、最大16,384 ID。
+一括パッチ256操作、検索条件32まで。ペイロード上限はヒープサイズそのものではない。
+一括更新は選択対象の差分だけをステージングし、途中で失敗しても元のストアを保持する。
+不明なIDを暗黙に追加せず、登録済みIDを上書きしない。削除は明示的に行い、削除した
+属性を所有側へ返すため、将来のUndo/Redo統合に利用できる。
+
+## 継承・編集・再生成
+
+1. 所有側が安定した ID を用意し、属性を登録する。ノードIDと直接CADオブジェクトIDを
+   同じ番号空間と仮定しない。ドキュメントごとにストアを分離する。
+2. `snapshot_evaluation` は既存 Evaluation の指定ノード・パス・項目を取得する。
+   中止結果、エラー、存在しないノード/項目を拒否する。明示ポートの Tree は
+   `snapshot` を使う。パスと項目番号は一回の評価のアドレスにすぎない。
+3. 同じIDの形状を再生成/直接編集する際は属性ストアに触れない。別IDへ固定・複製する
+   際は `inherit_new` または `ObjectSnapshot::into_parts` で明示的に属性を渡す。
+   新しい形状も既存 Value のまま扱い、メッシュへ変換しない。
+4. スナップショットの `replace_value` は形状だけを更新し、非形状を拒否する。
+   幾何の妥当性は既存カーネルと呼出側の責任。スナップショットの属性編集は元IDを変更しない。
+5. 複数の元を結合する場合、同名同値は重複除去、異なるキーとタグは和集合とする。
+   同名異値（空文字を含む）はエラー。勝手に部品番号を選択/消去しない。
+6. 再生成で対応関係が不明、順序変更、形状の消失、評価失敗が生じたとき、
+   インデックスや幾何一致から同一性を推定せず属性を自動削除しない。
+   所有側が明示的に対応付けを解決する。古いスナップショットを既存IDへ上書きするAPIはない。
+
+## 検証
+
+`cargo test --locked --lib object_metadata::tests` に以下の回帰を追加する。
+
+- 日本語、名前空間、部品番号の先頭ゼロ、材質、製造情報、タグ、空文字/未設定
+- 不正な名前、制御文字、上限、パッチ失敗時の原子性
+- 不明ID/満杯の対象が混じる一括更新の全体ロールバック、対象重複、複数対象とタグ削除
+- 決定的検索順、削除/復元、集計バイト数
+- 複数の継承元、競合、新規ID限定、複製元の非変更
+- ストア容量超過での一括更新ロールバック
+- 同一幾何でも異なるIDの属性は別、欠損出力で属性を消さない
+- ネイティブMeshの Arc 共有、欠損/数値入力の拒否
+- 実際の Evaluator と Graph::bake_node/unbake_node による点の固定・再評価、
+  明示的な直接編集への受け渡し、独立した属性変更、キャンセル/欠損結果の拒否
+
+ローカルのRust/Cargo/rustfmtが存在せず、直接GitHub cloneはDNS解決エラー。
+テストは追加したが実行していない。CIのfmt/check/strict Clippy/testを対象SHAで確認すること。
+RhinoやWindows実機との比較も未実施。
+
+## 非対象・引き継ぎ
+
+保存形式/.morph、レイヤー、マテリアルエンジン、ファイルパーサー、
+インスペクターUI、既存グラフ評価、既存Bake codecは無変更。
+実際の独立オブジェクトへの永続ID付与、属性の保存復元、UI/AI操作への接続、
+形状の分割・再生成での対応関係、Undo/Redo、ファイル相互運用は #1062 等の
+統合担当が本APIに接続する必要がある。現状はランタイムの属性APIであって、
+GUIの属性管理や自動継承、保存往復を完成と主張しない。依存PRなし。
