@@ -111,7 +111,13 @@ fn invalid(msg: impl Into<String>) -> KernelError {
 }
 
 fn lerp(d: [f64; 2], t: f64) -> f64 {
-    if t == 0.0 { d[0] } else if t == 1.0 { d[1] } else { d[0] + (d[1] - d[0]) * t }
+    if t == 0.0 {
+        d[0]
+    } else if t == 1.0 {
+        d[1]
+    } else {
+        d[0] + (d[1] - d[0]) * t
+    }
 }
 
 /// Validate the entire axis, including clamping and representable normalized knots.
@@ -136,9 +142,7 @@ fn chart(s: &NurbsSurface, axis: usize, reverse: bool) -> Result<Vec<f64>> {
         }
     }
     let raw: Vec<f64> = if reverse { k.iter().rev().copied().collect() } else { k.clone() };
-    if normalized.iter().any(|x| !x.is_finite())
-        || normalized.windows(2).zip(raw.windows(2)).any(|(a, b)| a[0] == a[1] && b[0] != b[1])
-    {
+    if normalized.iter().any(|x| !x.is_finite()) || normalized.windows(2).zip(raw.windows(2)).any(|(a, b)| a[0] == a[1] && b[0] != b[1]) {
         return Err(invalid("normalization collapses a knot span"));
     }
     Ok(normalized)
@@ -223,7 +227,8 @@ fn match_impl(
     let tc = target.count();
     let sp = source.degree()[sd];
     let tp = target.degree()[td];
-    if !o.cross_scale.is_finite() || o.cross_scale <= 0.0
+    if !o.cross_scale.is_finite()
+        || o.cross_scale <= 0.0
         || [o.position_tolerance, o.angle_tolerance_deg, o.curvature_tolerance].into_iter().any(|x| !x.is_finite() || x < 0.0)
         || [o.max_control_displacement, o.max_surface_displacement].into_iter().any(|x| x.is_nan() || x < 0.0)
     {
@@ -306,8 +311,7 @@ fn match_impl(
     if !bound.is_finite() || max_cv > o.max_control_displacement || bound > o.max_surface_displacement {
         return Err(invalid(format!("displacement budget exceeded: control {max_cv:e}, surface bound {bound:e}")));
     }
-    let made = NurbsSurface::from_homogeneous(source.degree(), source.knots().clone(), ctrl)
-        .map_err(|e| invalid(e.to_string()))?;
+    let made = NurbsSurface::from_homogeneous(source.degree(), source.knots().clone(), ctrl).map_err(|e| invalid(e.to_string()))?;
     let mut report = TensorMatchReport {
         surface: made,
         changed_rows: rows,
@@ -385,7 +389,14 @@ fn frame(s: &mt::Surface, side: TensorMatchSide, uv: [f64; 2], reverse_along: bo
     Ok((normal, k))
 }
 
-fn verify_seam(report: &mut TensorMatchReport, ss: TensorMatchSide, target: &NurbsSurface, ts: TensorMatchSide, knots: &[f64], o: &TensorMatchOptions) -> Result<()> {
+fn verify_seam(
+    report: &mut TensorMatchReport,
+    ss: TensorMatchSide,
+    target: &NurbsSurface,
+    ts: TensorMatchSide,
+    knots: &[f64],
+    o: &TensorMatchOptions,
+) -> Result<()> {
     // Independent truck surface evaluation at uniform stations and within every
     // nonzero knot span, rather than only the control-point jet solve.
     let s = crate::spline_conv::surface(&report.surface)?;
