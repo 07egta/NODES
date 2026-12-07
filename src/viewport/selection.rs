@@ -62,10 +62,7 @@ pub(super) fn primary_release(events: &[egui::Event]) -> Option<(Pos2, egui::Mod
     releases.next().is_none().then_some(release)
 }
 
-pub(super) fn click_edit(
-    hit: Option<u64>,
-    modifiers: egui::Modifiers,
-) -> Option<BoxSelection> {
+pub(super) fn click_edit(hit: Option<u64>, modifiers: egui::Modifiers) -> Option<BoxSelection> {
     let mode = super::box_select_mode(modifiers.shift, modifiers.command || modifiers.ctrl);
     // Modified blank clicks and an Alt-cycle with no candidate are no-ops.
     if hit.is_none() && (mode != BoxSelectMode::Replace || modifiers.alt) {
@@ -250,19 +247,17 @@ fn mesh_hits(projection: &Projection, point: Pos2, mode: SelectionMode) -> Vec<u
                 }
             }
         }
-    } else {
-        // Painter mode can only guarantee the topmost covering triangle.
-        // Fail closed outside its fill rather than guessing a hidden edge.
-        if let Some(triangle) = projection
-            .triangles
-            .iter()
-            .rev()
-            .find(|triangle| in_triangle(point, triangle.p))
-        {
-            let distance = nearest_feature(point, triangle.p, mode).distance(point);
-            if distance < tolerance {
-                hits.push((distance, triangle.node_id));
-            }
+    // Painter mode can only guarantee the topmost covering triangle.
+    // Fail closed outside its fill rather than guessing a hidden edge.
+    } else if let Some(triangle) = projection
+        .triangles
+        .iter()
+        .rev()
+        .find(|triangle| in_triangle(point, triangle.p))
+    {
+        let distance = nearest_feature(point, triangle.p, mode).distance(point);
+        if distance < tolerance {
+            hits.push((distance, triangle.node_id));
         }
     }
     // Deterministic distance order, with node ID as a stable tie break.
@@ -314,11 +309,7 @@ pub(super) fn candidates(projection: &Projection, point: Pos2, mode: SelectionMo
 
 /// First filtered hit; do not allocate a candidate list on the normal object
 /// path (the parent calls the existing picker for that path).
-pub(super) fn first_filtered(
-    projection: &Projection,
-    point: Pos2,
-    mode: SelectionMode,
-) -> Option<u64> {
+pub(super) fn first_filtered(projection: &Projection, point: Pos2, mode: SelectionMode) -> Option<u64> {
     if !valid_point(projection, point) {
         return None;
     }
@@ -345,8 +336,9 @@ pub(super) fn first_filtered(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::viewport::{PickPoint, PickSegment, Viewport};
     use std::collections::BTreeSet;
+
+    use crate::viewport::{PickPoint, PickSegment, Viewport};
 
     fn fixture() -> Projection {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0));
@@ -414,10 +406,41 @@ mod tests {
     #[test]
     fn mesh_features_use_only_visible_raster_owners() {
         let p = fixture();
-        assert_eq!(candidates(&p, Pos2::new(20.0, 20.0), SelectionMode::Vertex), [7]);
-        assert_eq!(candidates(&p, Pos2::new(55.0, 20.0), SelectionMode::Edge), [7]);
+        assert_eq!(
+            candidates(&p, Pos2::new(20.0, 20.0), SelectionMode::Vertex),
+            [7]
+        );
+        assert_eq!(
+            candidates(&p, Pos2::new(55.0, 20.0), SelectionMode::Edge),
+            [7]
+        );
         assert!(candidates(&p, Pos2::new(55.0, 20.0), SelectionMode::Vertex).is_empty());
         assert!(candidates(&p, Pos2::new(45.0, 45.0), SelectionMode::Edge).is_empty());
+    }
+
+    #[test]
+    fn mesh_feature_hits_follow_texture_pixel_scale() {
+        let mut p = fixture();
+        let original = std::mem::take(&mut p.raster_owners);
+        p.raster_size = [200, 200];
+        p.raster_owners = vec![0; 40_000];
+        for y in 0..200 {
+            for x in 0..200 {
+                p.raster_owners[y * 200 + x] = original[(y / 2) * 100 + x / 2];
+            }
+        }
+        assert_eq!(
+            first_filtered(&p, Pos2::new(20.0, 20.0), SelectionMode::Vertex),
+            Some(7)
+        );
+        assert_eq!(
+            first_filtered(&p, Pos2::new(55.0, 20.0), SelectionMode::Edge),
+            Some(7)
+        );
+        assert_eq!(
+            first_filtered(&p, Pos2::new(40.0, 35.0), SelectionMode::Face),
+            Some(7)
+        );
     }
 
     #[test]
@@ -428,27 +451,58 @@ mod tests {
         let point = Pos2::new(30.0, 30.0);
         let mut cycle = Cycle::default();
         let ids = [4, 3, 5];
-        let choose = |cycle: &Cycle, geometry, mode, at| {
-            cycle.choose(&ids, geometry, camera, mode, at)
-        };
-        assert_eq!(choose(&cycle, Some(1), SelectionMode::Object, point), Some(4));
+        let choose =
+            |cycle: &Cycle, geometry, mode, at| cycle.choose(&ids, geometry, camera, mode, at);
+        assert_eq!(
+            choose(&cycle, Some(1), SelectionMode::Object, point),
+            Some(4)
+        );
         cycle.remember(Some(4), Some(1), camera, SelectionMode::Object, point);
-        assert_eq!(choose(&cycle, Some(1), SelectionMode::Object, point), Some(3));
-        assert_eq!(choose(&cycle, Some(2), SelectionMode::Object, point), Some(4));
-        assert_eq!(choose(&cycle, Some(1), SelectionMode::Vertex, point), Some(4));
-        assert_eq!(choose(&cycle, Some(1), SelectionMode::Object, point + Vec2::splat(5.0)), Some(4));
+        assert_eq!(
+            choose(&cycle, Some(1), SelectionMode::Object, point),
+            Some(3)
+        );
+        assert_eq!(
+            choose(&cycle, Some(2), SelectionMode::Object, point),
+            Some(4)
+        );
+        assert_eq!(
+            choose(&cycle, Some(1), SelectionMode::Vertex, point),
+            Some(4)
+        );
+        assert_eq!(
+            choose(
+                &cycle,
+                Some(1),
+                SelectionMode::Object,
+                point + Vec2::splat(5.0)
+            ),
+            Some(4)
+        );
         let mut moved = camera;
         moved.scale *= 2.0;
-        assert_eq!(cycle.choose(&ids, Some(1), moved, SelectionMode::Object, point), Some(4));
+        assert_eq!(
+            cycle.choose(&ids, Some(1), moved, SelectionMode::Object, point),
+            Some(4)
+        );
         cycle.remember(Some(5), Some(1), camera, SelectionMode::Object, point);
-        assert_eq!(choose(&cycle, Some(1), SelectionMode::Object, point), Some(4));
+        assert_eq!(
+            choose(&cycle, Some(1), SelectionMode::Object, point),
+            Some(4)
+        );
     }
 
     #[test]
     fn blank_and_modified_clicks_are_not_confused() {
         let plain = egui::Modifiers::NONE;
-        let shift = egui::Modifiers { shift: true, ..plain };
-        let ctrl = egui::Modifiers { ctrl: true, ..plain };
+        let shift = egui::Modifiers {
+            shift: true,
+            ..plain
+        };
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            ..plain
+        };
         let alt = egui::Modifiers { alt: true, ..plain };
         assert_eq!(click_edit(None, plain).unwrap().nodes, BTreeSet::new());
         assert_eq!(click_edit(Some(0), plain).unwrap().nodes, BTreeSet::from([0]));
@@ -473,8 +527,11 @@ mod tests {
             pressed: false,
             modifiers: egui::Modifiers::NONE,
         };
-        assert!(primary_release(&[right.clone()]).is_none());
-        assert_eq!(primary_release(&[right, release.clone()]), Some((Pos2::ZERO, egui::Modifiers::SHIFT)));
+        assert!(primary_release(std::slice::from_ref(&right)).is_none());
+        assert_eq!(
+            primary_release(&[right, release.clone()]),
+            Some((Pos2::ZERO, egui::Modifiers::SHIFT))
+        );
         assert!(primary_release(&[release.clone(), release]).is_none());
     }
 
@@ -511,6 +568,9 @@ mod tests {
             }
         }
         samples.sort_unstable();
-        eprintln!("overlap policy: p50={} us, p95={} us (100 samples)", samples[49], samples[94]);
+        eprintln!(
+            "overlap policy: p50={} us, p95={} us (100 samples)",
+            samples[49], samples[94]
+        );
     }
 }
