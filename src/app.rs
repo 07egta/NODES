@@ -2913,6 +2913,12 @@ impl NodesApp {
         ui.label(theme::small(format!(
             "入力 {linked_count}/{shown} 接続済み"
         )));
+        if node.baked.is_some() {
+            ui.label(theme::small(
+                "出力固定中：入力を編集しても現在の固定形状は更新されません。",
+            ));
+        }
+        let input_values_stale = self.stale();
         for (index, input) in spec.inputs.iter().enumerate().take(shown) {
             let linked = node.inputs.get(input.key).copied();
             let label = cluster::input_label(&self.project.graph, &node, index, input);
@@ -2973,10 +2979,19 @@ impl NodesApp {
                             );
                         }
                     });
-                    if linked.is_none()
-                        && !needs_link
-                        && let Some(default) = input.default
-                    {
+                    if let Some(source) = linked {
+                        let summary = if input_values_stale {
+                            "接続元の更新待ち".into()
+                        } else {
+                            match self.evaluation.as_ref().and_then(|e| e.outputs.get(&source)) {
+                                Some(Ok(tree)) => inspector_source_summary(tree),
+                                Some(Err(_)) => "接続元にエラー".into(),
+                                None => "接続元は未計算".into(),
+                            }
+                        };
+                        ui.label(theme::small(format!("読み取り専用 · {summary}")))
+                            .on_hover_text("接続元の出力（入力変換・データマッチング前）");
+                    } else if !needs_link && let Some(default) = input.default {
                         let control = inspector_numeric_spec(&self.project.graph, &node, input);
                         let edit_spec = control.as_ref().unwrap_or(input);
                         let value = self
@@ -5875,6 +5890,16 @@ fn same_inspector_contract(a: &InputSpec, b: &InputSpec) -> bool {
     a.min == b.min && a.max == b.max && a.step == b.step && a.integer == b.integer
 }
 
+fn inspector_source_summary(tree: &Tree) -> String {
+    let shape = data_view::shape_of(tree);
+    if shape == data_view::DataShape::Item
+        && let Some(value) = tree.branches.values().find_map(|items| items.first())
+    {
+        return format!("接続元: {}", data_view::value_text(value));
+    }
+    format!("接続元: {}", shape.describe())
+}
+
 /// The overview is read-only: reuse the adopted Tree and existing value
 /// formatter; never run a geometry measurement or traverse mesh vertices.
 fn inspector_output_overview(ui: &mut egui::Ui, tree: &Tree) {
@@ -5925,7 +5950,7 @@ fn batch_parameter_state(
         BTreeSet::new()
     };
     for node in graph.nodes.iter().filter(|n| selected.contains(&n.id)) {
-        if node.kind != kind || node.inputs.contains_key(key) {
+        if node.kind != kind || node.inputs.contains_key(key) || node.baked.is_some() {
             return None;
         }
         let effective = if consumers.contains(&node.id) {
@@ -6606,6 +6631,19 @@ mod tests {
             2.,
         ));
         assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn inspector_source_summary_distinguishes_scalar_and_empty_tree() {
+        use nodes::model::Value;
+        assert_eq!(
+            inspector_source_summary(&Tree::single(Value::Number(2.5))),
+            "接続元: 2.5000"
+        );
+        assert!(inspector_source_summary(&Tree::default()).contains("空"));
+        let mut tree = Tree::single(Value::Number(2.5));
+        tree.branches.insert(vec![1], vec![]);
+        assert!(inspector_source_summary(&tree).contains("2 本の枝"));
     }
 
     #[test]
