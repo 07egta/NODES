@@ -10,3 +10,9 @@ Base: `b6adb9e7688104acc1971ac87c617ca8b9fc0699`. No changes to renderer, scene 
 ## Verification
 
 Headless egui tests cover actual mode screen headings and preserved document/selection/history, four-cell bounds and responsive collapse. Tests have not been compiled or executed in the authoring environment (cargo/rustfmt unavailable, Git DNS fails). CI and Windows desktop checks remain required. On Windows test fresh startup with no settings, all modes, saved existing presets, open/reopen existing .morph, resize at 100–200% DPI, select in each view, verify undo/redo history, camera state and pending-evaluation selection isolation, and verify hidden-canvas shortcuts cannot mutate graph. Verify true zero-node creation after #1062–#1065 integration. Do not close #1061 or #1050 based on this shell alone.
+
+## Follow-up: CI formatting and state regressions
+
+- The previous head `f4417e6098fc206998131db671086d856328cb22` failed [Check](https://github.com/07egta/NODES/actions/runs/47824158092) at formatting; compiler, Clippy, tests and Windows were skipped. Applied all 14 reported rustfmt hunks, not a local rustfmt run.
+- Incorporated main `db4e2d07ffa13e790e50d19e52a29ba082d2fdcd` without replacing its geometry work; the original and current main app.rs blob matched. Added a same-frame calculation-change guard before view selection and after primary cage editing; expanded headless coverage for hidden graph shortcuts, palette commands, actual undo/redo and short viewports. Related PRs #1014, #1021, #1016 still require coordinated integration. No changes to their separate feature implementations.
+- This is still an unverified shell. New head CI and Windows desktop evidence are required. No local Rust toolchain or direct Git access; no passing check claimed.

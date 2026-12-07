@@ -1,8 +1,7 @@
 //! Presentation-only CAD workspace. No scene, command or geometry ownership.
 use super::*;
 
-const AUX_VIEWS: [(&str, &str); 3] =
-    [("上面", "top"), ("正面", "front"), ("側面", "right")];
+const AUX_VIEWS: [(&str, &str); 3] = [("上面", "top"), ("正面", "front"), ("側面", "right")];
 
 pub(super) struct CadWorkspace {
     pub(super) quad: bool,
@@ -63,7 +62,11 @@ impl NodesApp {
             .frame(egui::Frame::new().fill(theme::toolbar_bg()).inner_margin(4))
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    for mode in [WorkspaceMode::Cad, WorkspaceMode::Nodes, WorkspaceMode::Mixed] {
+                    for mode in [
+                        WorkspaceMode::Cad,
+                        WorkspaceMode::Nodes,
+                        WorkspaceMode::Mixed,
+                    ] {
                         let selected = self.workspace_mode == mode;
                         if ui.selectable_label(selected, mode.label()).clicked() {
                             self.switch_workspace(mode);
@@ -89,7 +92,11 @@ impl NodesApp {
                 .min_width(180.)
                 .max_width((width * 0.38).max(180.))
                 .resizable(true)
-                .frame(egui::Frame::new().fill(theme::workspace_bg()).inner_margin(8))
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::workspace_bg())
+                        .inner_margin(8),
+                )
                 .show(ctx, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         if self.cad_workspace.show_layers {
@@ -113,7 +120,11 @@ impl NodesApp {
                 });
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::workspace_bg()).inner_margin(6))
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::workspace_bg())
+                    .inner_margin(6),
+            )
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("CAD ビュー").strong());
@@ -137,12 +148,14 @@ impl NodesApp {
                     if ui.button("コマンド検索").clicked() {
                         self.command_palette.request_open();
                     }
-                    if ui.add_enabled(self.history.can_undo(), egui::Button::new("元に戻す"))
+                    if ui
+                        .add_enabled(self.history.can_undo(), egui::Button::new("元に戻す"))
                         .clicked()
                     {
                         self.undo(ctx);
                     }
-                    if ui.add_enabled(self.history.can_redo(), egui::Button::new("やり直す"))
+                    if ui
+                        .add_enabled(self.history.can_redo(), egui::Button::new("やり直す"))
                         .clicked()
                     {
                         self.redo(ctx);
@@ -150,13 +163,18 @@ impl NodesApp {
                     ui.checkbox(&mut self.show_inspector, "プロパティ");
                     ui.checkbox(&mut self.cad_workspace.show_layers, "レイヤー");
                     ui.add_enabled(false, egui::Button::new("形状作成・編集"))
-                        .on_disabled_hover_text("独立シーンと共通CADコマンド (#1062 / #1063) の統合待ち");
+                        .on_disabled_hover_text(
+                            "独立シーンと共通CADコマンド (#1062 / #1063) の統合待ち",
+                        );
                 });
                 if width < 620. && (self.show_inspector || self.cad_workspace.show_layers) {
                     ui.label(theme::small("狭い画面ではドックを一時非表示にします。"));
                 }
                 let items = self.previews();
-                let current = interactions_are_current(self.stale());
+                let mut current = interactions_are_current(
+                    self.stale()
+                        || !same_calculation(&self.edits.previous.graph, &self.project.graph),
+                );
                 if items.is_none() {
                     self.discard_outdated_preview();
                 }
@@ -178,8 +196,13 @@ impl NodesApp {
                                         ui.label("主ビュー");
                                     } else {
                                         let (label, view) = AUX_VIEWS[index - 1];
-                                        if ui.small_button(label).on_hover_text("既定方向に戻す").clicked() {
-                                            let viewport = &mut self.cad_workspace.auxiliary[index - 1];
+                                        if ui
+                                            .small_button(label)
+                                            .on_hover_text("既定方向に戻す")
+                                            .clicked()
+                                        {
+                                            let viewport =
+                                                &mut self.cad_workspace.auxiliary[index - 1];
                                             viewport.set_view(view);
                                             viewport.orthographic = true;
                                         }
@@ -187,6 +210,11 @@ impl NodesApp {
                                     let rect = ui.available_rect_before_wrap();
                                     if index == 0 {
                                         self.show_primary_preview(ui, rect, &items, current);
+                                        current = current
+                                            && same_calculation(
+                                                &self.edits.previous.graph,
+                                                &self.project.graph,
+                                            );
                                     } else {
                                         self.cad_aux_view(ui, index - 1, &items, current);
                                     }
@@ -252,6 +280,57 @@ mod tests {
         }
         let tiny = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(479., 800.));
         assert!(quad_rects(tiny, true).is_none());
+        let short = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 299.));
+        assert!(quad_rects(short, true).is_none());
+    }
+
+    #[test]
+    fn cad_hidden_graph_shortcuts_and_commands_leave_the_document_intact() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused-cad-keys.png")));
+        let id = app.project.graph.add(NodeKind::Box, [0., 0.]).unwrap();
+        app.canvas.select_only(id);
+        app.switch_workspace(WorkspaceMode::Cad);
+        let before = app.project.clone();
+        let selected = app.canvas.selected.clone();
+        for (key, modifiers) in [
+            (egui::Key::Delete, egui::Modifiers::NONE),
+            (egui::Key::D, egui::Modifiers::COMMAND),
+            (egui::Key::R, egui::Modifiers::COMMAND),
+            (egui::Key::E, egui::Modifiers::COMMAND),
+            (egui::Key::Q, egui::Modifiers::COMMAND),
+            (egui::Key::G, egui::Modifiers::COMMAND),
+        ] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        modifiers,
+                        pressed: true,
+                        repeat: false,
+                    }],
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.keyboard(ctx);
+                },
+            );
+            assert!(!document_changed(&before, &app.project));
+            assert_eq!(app.canvas.selected, selected);
+        }
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.execute_command(CommandAction::Duplicate, ctx);
+            app.execute_command(CommandAction::Delete, ctx);
+        });
+        assert!(!document_changed(&before, &app.project));
+        assert_eq!(app.canvas.selected, selected);
+        app.switch_workspace(WorkspaceMode::Mixed);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.execute_command(CommandAction::Delete, ctx);
+        });
+        assert!(app.project.graph.node(id).is_none());
     }
 
     fn has_text(shape: &egui::Shape, text: &str) -> bool {
@@ -268,7 +347,13 @@ mod tests {
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused-cad-screen.png")));
         let mut frame = eframe::Frame::_new_kittest();
-        app.history.checkpoint(&app.project);
+        let original = app.project.clone();
+        app.history.checkpoint(&original);
+        let id = app.project.graph.add(NodeKind::Box, [0., 0.]).unwrap();
+        app.canvas.select_only(id);
+        // This fixture edit predates the mode transitions and must not be
+        // recorded as a new edit by the first UI frame.
+        app.edits = EditTracker::new(&app.project);
         let before = app.project.clone();
         let selected = app.canvas.selected.clone();
         let run = |app: &mut NodesApp, frame: &mut eframe::Frame, width, height| {
@@ -283,7 +368,12 @@ mod tests {
                 |ctx| eframe::App::update(app, ctx, frame),
             )
         };
-        for mode in [WorkspaceMode::Cad, WorkspaceMode::Nodes, WorkspaceMode::Mixed, WorkspaceMode::Cad] {
+        for mode in [
+            WorkspaceMode::Cad,
+            WorkspaceMode::Nodes,
+            WorkspaceMode::Mixed,
+            WorkspaceMode::Cad,
+        ] {
             app.switch_workspace(mode);
             let output = run(&mut app, &mut frame, 1600., 900.);
             let contains = |text| output.shapes.iter().any(|s| has_text(&s.shape, text));
@@ -299,5 +389,10 @@ mod tests {
         let output = run(&mut app, &mut frame, 450., 700.);
         assert!(!output.shapes.iter().any(|s| has_text(&s.shape, "主ビュー")));
         assert!(app.cad_workspace.quad);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.undo(ctx));
+        assert!(!document_changed(&original, &app.project));
+        assert!(app.history.can_redo());
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.redo(ctx));
+        assert!(!document_changed(&before, &app.project));
     }
 }

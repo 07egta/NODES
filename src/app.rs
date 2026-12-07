@@ -763,12 +763,7 @@ impl NodesApp {
         };
         let key: Vec<(NodeId, bool)> = ids
             .into_iter()
-            .map(|id| {
-                (
-                    id,
-                    self.canvas.selected.contains(&id) || preview_mode == 0,
-                )
-            })
+            .map(|id| (id, self.canvas.selected.contains(&id) || preview_mode == 0))
             .collect();
         if let Some(cache) = &self.preview_cache
             && cache.serial == self.evaluation_serial
@@ -3405,18 +3400,13 @@ impl NodesApp {
         }
         let events = std::mem::take(&mut self.viewport.cage_events);
         if current && !events.is_empty() {
-            self.cage_edit.handle(
-                events,
-                &mut self.project.graph,
-                self.evaluation.as_ref(),
-            );
+            self.cage_edit
+                .handle(events, &mut self.project.graph, self.evaluation.as_ref());
         }
         // Undo can reuse a previous shape's node ID for a different
         // node. Only a completed current preview may select nodes;
         // camera controls remain live while showing adopted geometry.
-        if current
-            && let Some(id) = picked.filter(|id| self.project.graph.node(*id).is_some())
-        {
+        if current && let Some(id) = picked.filter(|id| self.project.graph.node(*id).is_some()) {
             self.canvas.select_only(id);
         }
         if items.is_none() {
@@ -4046,12 +4036,22 @@ impl NodesApp {
         if self.workspace_mode.is_cad()
             && matches!(
                 action,
-                Duplicate | Delete | FitSelection | ToggleCanvasGrid | ToggleSnap
-                    | ToggleMinimap | ToggleLibrary | ToggleWorkspacePanel | ToggleFocusMode
+                Duplicate
+                    | Delete
+                    | FitSelection
+                    | ToggleCanvasGrid
+                    | ToggleSnap
+                    | ToggleMinimap
+                    | ToggleLibrary
+                    | ToggleWorkspacePanel
+                    | ToggleFocusMode
                     | Tutorial
             )
         {
-            self.notify("ノード操作はノード・混合ワークスペースで実行してください。", false);
+            self.notify(
+                "ノード操作はノード・混合ワークスペースで実行してください。",
+                false,
+            );
             return;
         }
         match action {
