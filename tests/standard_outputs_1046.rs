@@ -25,84 +25,249 @@ fn tree(entries: &[(Vec<u32>, Vec<Value>)]) -> Tree {
 #[test]
 fn xyz_order_types_sparse_paths_and_empty_branches() {
     let input = tree(&[
-        (vec![2, 7], vec![Value::Point([1., -2., 3.]), Value::Point([4., 5., -6.])]),
+        (
+            vec![2, 7],
+            vec![Value::Point([1., -2., 3.]), Value::Point([4., 5., -6.])],
+        ),
         (vec![9], vec![]),
     ]);
     for kind in [K::PointComponent, K::VectorComponent] {
-        let out = solve(kind, std::slice::from_ref(&input), MatchMode::Longest, None, &|| false).unwrap();
+        let out = solve(
+            kind,
+            std::slice::from_ref(&input),
+            MatchMode::Longest,
+            None,
+            &|| false,
+        )
+        .unwrap();
         assert_eq!(
-            out.iter().map(|(p, _)| (p.id, p.label, p.kind)).collect::<Vec<_>>(),
-            vec![(X_PORT, "X", DataType::Number), (Y_PORT, "Y", DataType::Number), (Z_PORT, "Z", DataType::Number)]
+            out.iter()
+                .map(|(p, _)| (p.id, p.label, p.kind))
+                .collect::<Vec<_>>(),
+            vec![
+                (X_PORT, "X", DataType::Number),
+                (Y_PORT, "Y", DataType::Number),
+                (Z_PORT, "Z", DataType::Number)
+            ]
         );
-        for (i, expected) in [numbers(&[1., 4.]), numbers(&[-2., 5.]), numbers(&[3., -6.])].into_iter().enumerate() {
+        for (i, expected) in [numbers(&[1., 4.]), numbers(&[-2., 5.]), numbers(&[3., -6.])]
+            .into_iter()
+            .enumerate()
+        {
             assert_eq!(out[i].1, tree(&[(vec![2, 7], expected), (vec![9], vec![])]));
         }
     }
-    assert!(solve(K::PointComponent, &[n(1.)], MatchMode::Longest, None, &|| false).is_err());
-    assert!(solve(K::PointComponent, &[point([f64::NAN, 1., 2.])], MatchMode::Longest, None, &|| false).is_err());
+    assert!(
+        solve(
+            K::PointComponent,
+            &[n(1.)],
+            MatchMode::Longest,
+            None,
+            &|| false
+        )
+        .is_err()
+    );
+    assert!(
+        solve(
+            K::PointComponent,
+            &[point([f64::NAN, 1., 2.])],
+            MatchMode::Longest,
+            None,
+            &|| false
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn dispatch_uses_repeating_pattern_and_independent_empty_outputs() {
-    let input = tree(&[(vec![2, 7], numbers(&[10., 20., 30., 40., 50.])), (vec![9], vec![])]);
+    let input = tree(&[
+        (vec![2, 7], numbers(&[10., 20., 30., 40., 50.])),
+        (vec![9], vec![]),
+    ]);
     let pattern = tree(&[(vec![0], numbers(&[1., 0., 0.]))]);
-    let out = solve(K::SetDispatch, &[input.clone(), pattern], MatchMode::Longest, None, &|| false).unwrap();
+    let out = solve(
+        K::SetDispatch,
+        &[input.clone(), pattern],
+        MatchMode::Longest,
+        None,
+        &|| false,
+    )
+    .unwrap();
     assert_eq!(out[0].0.id, DISPATCH_A_PORT);
     assert_eq!(out[1].0.id, DISPATCH_B_PORT);
-    assert_eq!(out[0].1, tree(&[(vec![2, 7], numbers(&[10., 40.])), (vec![9], vec![])]));
-    assert_eq!(out[1].1, tree(&[(vec![2, 7], numbers(&[20., 30., 50.])), (vec![9], vec![])]));
-    assert!(solve(K::SetDispatch, &[input.clone(), Tree::default()], MatchMode::Longest, None, &|| false).is_err());
-    assert!(solve(K::SetDispatch, &[input, point([1., 0., 0.])], MatchMode::Longest, None, &|| false).is_err());
+    assert_eq!(
+        out[0].1,
+        tree(&[(vec![2, 7], numbers(&[10., 40.])), (vec![9], vec![])])
+    );
+    assert_eq!(
+        out[1].1,
+        tree(&[(vec![2, 7], numbers(&[20., 30., 50.])), (vec![9], vec![])])
+    );
+    assert!(
+        solve(
+            K::SetDispatch,
+            &[input.clone(), Tree::default()],
+            MatchMode::Longest,
+            None,
+            &|| false
+        )
+        .is_err()
+    );
+    assert!(
+        solve(
+            K::SetDispatch,
+            &[input, point([1., 0., 0.])],
+            MatchMode::Longest,
+            None,
+            &|| false
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn split_list_has_index_on_b_and_preserves_old_head_tail() {
-    let input = tree(&[(vec![3], numbers(&[8., 9., 10.])), (vec![7, 1], numbers(&[20.]))]);
+    let input = tree(&[
+        (vec![3], numbers(&[8., 9., 10.])),
+        (vec![7, 1], numbers(&[20.])),
+    ]);
     for kind in [K::SetSplitHead, K::SetSplitTail] {
-        let out = solve(kind, &[input.clone(), n(2.)], MatchMode::Longest, None, &|| false).unwrap();
-        assert_eq!(out[0].1, tree(&[(vec![3], numbers(&[8., 9.])), (vec![7, 1], numbers(&[20.]))]));
-        assert_eq!(out[1].1, tree(&[(vec![3], numbers(&[10.])), (vec![7, 1], vec![])]));
-        assert!(solve(kind, &[input.clone(), n(1.5)], MatchMode::Longest, None, &|| false).is_err());
+        let out = solve(
+            kind,
+            &[input.clone(), n(2.)],
+            MatchMode::Longest,
+            None,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(
+            out[0].1,
+            tree(&[(vec![3], numbers(&[8., 9.])), (vec![7, 1], numbers(&[20.]))])
+        );
+        assert_eq!(
+            out[1].1,
+            tree(&[(vec![3], numbers(&[10.])), (vec![7, 1], vec![])])
+        );
+        assert!(
+            solve(
+                kind,
+                &[input.clone(), n(1.5)],
+                MatchMode::Longest,
+                None,
+                &|| false
+            )
+            .is_err()
+        );
     }
-    for (index, head, tail) in [(0., vec![], numbers(&[1., 2.])), (20., numbers(&[1., 2.]), vec![])] {
+    for (index, head, tail) in [
+        (0., vec![], numbers(&[1., 2.])),
+        (20., numbers(&[1., 2.]), vec![]),
+    ] {
         let data = tree(&[(vec![0], numbers(&[1., 2.]))]);
-        let out = solve(K::SetSplitHead, &[data, n(index)], MatchMode::Longest, None, &|| false).unwrap();
+        let out = solve(
+            K::SetSplitHead,
+            &[data, n(index)],
+            MatchMode::Longest,
+            None,
+            &|| false,
+        )
+        .unwrap();
         assert_eq!(out[0].1, tree(&[(vec![0], head)]));
         assert_eq!(out[1].1, tree(&[(vec![0], tail)]));
     }
     let legacy_list = numbers(&[1., 2., 3.]);
     let index = numbers(&[1.]);
     let args = &[legacy_list.as_slice(), index.as_slice()];
-    assert_eq!(nodes::gh_gaps2::run_list(K::SetSplitHead, args, &|| false).unwrap(), numbers(&[1.]));
-    assert_eq!(nodes::gh_gaps2::run_list(K::SetSplitTail, args, &|| false).unwrap(), numbers(&[2., 3.]));
+    assert_eq!(
+        nodes::gh_gaps2::run_list(K::SetSplitHead, args, &|| false).unwrap(),
+        numbers(&[1.])
+    );
+    assert_eq!(
+        nodes::gh_gaps2::run_list(K::SetSplitTail, args, &|| false).unwrap(),
+        numbers(&[2., 3.])
+    );
 }
 
 #[test]
 fn split_tree_and_statistics_use_real_paths_not_flattened_surrogates() {
-    let input = tree(&[(vec![2, 7], numbers(&[8., 9.])), (vec![2, 8], vec![]), (vec![9], numbers(&[3.]))]);
-    let out = solve(K::SplitTree, std::slice::from_ref(&input), MatchMode::Longest, Some("{2;*}"), &|| false).unwrap();
-    assert_eq!(out[0].1, tree(&[(vec![2, 7], numbers(&[8., 9.])), (vec![2, 8], vec![])]));
+    let input = tree(&[
+        (vec![2, 7], numbers(&[8., 9.])),
+        (vec![2, 8], vec![]),
+        (vec![9], numbers(&[3.])),
+    ]);
+    let out = solve(
+        K::SplitTree,
+        std::slice::from_ref(&input),
+        MatchMode::Longest,
+        Some("{2;*}"),
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(
+        out[0].1,
+        tree(&[(vec![2, 7], numbers(&[8., 9.])), (vec![2, 8], vec![])])
+    );
     assert_eq!(out[1].1, tree(&[(vec![9], numbers(&[3.]))]));
     for (side, (_, output)) in out.iter().enumerate() {
-        assert_eq!(nodes::gh_tree_mask::split_tree(&input, "{2;*}", side).unwrap(), *output);
+        assert_eq!(
+            nodes::gh_tree_mask::split_tree(&input, "{2;*}", side).unwrap(),
+            *output
+        );
     }
-    let stats = solve(K::TreeStatistics, &[input], MatchMode::Longest, None, &|| false).unwrap();
+    let stats = solve(
+        K::TreeStatistics,
+        &[input],
+        MatchMode::Longest,
+        None,
+        &|| false,
+    )
+    .unwrap();
     assert_eq!(stats[0].0.label, "Length");
     assert_eq!(stats[0].1, tree(&[(vec![0], numbers(&[2., 0., 1.]))]));
     assert_eq!(stats[1].0.label, "Count");
     assert_eq!(stats[1].1, n(3.));
-    assert!(solve(K::SplitTree, &[Tree::default()], MatchMode::Longest, Some("bad"), &|| false).is_err());
+    assert!(
+        solve(
+            K::SplitTree,
+            &[Tree::default()],
+            MatchMode::Longest,
+            Some("bad"),
+            &|| false
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn plane_parts_use_one_orthonormal_frame() {
-    let input = [point([3., 4., 5.]), point([0., 2., 0.]), point([-3., 1., 0.])];
-    let out = solve(K::PlaneDeconstruct, &input, MatchMode::Longest, None, &|| false).unwrap();
+    let input = [
+        point([3., 4., 5.]),
+        point([0., 2., 0.]),
+        point([-3., 1., 0.]),
+    ];
+    let out = solve(
+        K::PlaneDeconstruct,
+        &input,
+        MatchMode::Longest,
+        None,
+        &|| false,
+    )
+    .unwrap();
     let expected = [[3., 4., 5.], [0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]];
     for (i, p) in expected.into_iter().enumerate() {
         assert_eq!(out[i].1, point(p));
     }
-    assert!(solve(K::PlaneDeconstruct, &[input[0].clone(), input[1].clone(), input[1].clone()], MatchMode::Longest, None, &|| false).is_err());
+    assert!(
+        solve(
+            K::PlaneDeconstruct,
+            &[input[0].clone(), input[1].clone(), input[1].clone()],
+            MatchMode::Longest,
+            None,
+            &|| false
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -112,14 +277,37 @@ fn analytic_line_endpoints_and_evaluation() {
         closed: false,
         geometry: None,
     })));
-    let out = solve(K::CurveStart, std::slice::from_ref(&curve), MatchMode::Longest, None, &|| false).unwrap();
+    let out = solve(
+        K::CurveStart,
+        std::slice::from_ref(&curve),
+        MatchMode::Longest,
+        None,
+        &|| false,
+    )
+    .unwrap();
     assert_eq!(out[0].1, point([0., 0., 0.]));
     assert_eq!(out[1].1, point([4., 0., 0.]));
-    let out = solve(K::CurveEvaluate, &[curve.clone(), n(0.5)], MatchMode::Longest, None, &|| false).unwrap();
+    let out = solve(
+        K::CurveEvaluate,
+        &[curve.clone(), n(0.5)],
+        MatchMode::Longest,
+        None,
+        &|| false,
+    )
+    .unwrap();
     assert_eq!(out[0].1, point([2., 0., 0.]));
     assert_eq!(out[1].1, point([1., 0., 0.]));
-    let out = solve(K::CurveEvaluateLength, &[curve, n(2.)], MatchMode::Longest, None, &|| false).unwrap();
-    let Value::Point(p) = &out[0].1.branches[&vec![0]][0] else { panic!("point expected") };
+    let out = solve(
+        K::CurveEvaluateLength,
+        &[curve, n(2.)],
+        MatchMode::Longest,
+        None,
+        &|| false,
+    )
+    .unwrap();
+    let Value::Point(p) = &out[0].1.branches[&vec![0]][0] else {
+        panic!("point expected")
+    };
     assert!((p[0] - 2.).abs() < 1e-10);
     assert_eq!(out[1].1, point([1., 0., 0.]));
     let t = out[2].1.branches[&vec![0]][0].number().unwrap();
@@ -138,7 +326,140 @@ fn no_primary_collision_and_cancelled_or_invalid_calls_fail() {
             }
         }
     }
-    assert!(solve(K::PointComponent, &[point([1., 2., 3.])], MatchMode::Longest, None, &|| true).is_err());
-    assert!(solve(K::PointComponent, &[point([1., 2., 3.]), n(1.)], MatchMode::Longest, None, &|| false).is_err());
+    assert!(
+        solve(
+            K::PointComponent,
+            &[point([1., 2., 3.])],
+            MatchMode::Longest,
+            None,
+            &|| true
+        )
+        .is_err()
+    );
+    assert!(
+        solve(
+            K::PointComponent,
+            &[point([1., 2., 3.]), n(1.)],
+            MatchMode::Longest,
+            None,
+            &|| false
+        )
+        .is_err()
+    );
     assert!(solve(K::Number, &[n(1.)], MatchMode::Longest, None, &|| false).is_err());
+}
+
+// The search point is offset from an analytic line; expectations are not
+// obtained from the production closest-point implementation.
+#[test]
+fn grouped_curve_closest_point_preserves_correspondence() {
+    let curve = Tree::single(Value::Curve(Arc::new(Curve {
+        points: vec![[0., 0., 0.], [4., 0., 0.]],
+        closed: false,
+        geometry: None,
+    })));
+    let query = tree(&[
+        (
+            vec![2, 7],
+            vec![Value::Point([2., 3., 0.]), Value::Point([7., 0., 0.])],
+        ),
+        (vec![9], vec![]),
+    ]);
+    for kind in [K::CurveClosestPoint, K::CurveClosestParameter] {
+        let out = solve(
+            kind,
+            &[curve.clone(), query.clone()],
+            MatchMode::Longest,
+            None,
+            &|| false,
+        )
+        .unwrap();
+        let schema = [
+            (4, "Point", DataType::Point),
+            (5, "Parameter", DataType::Number),
+            (6, "Distance", DataType::Number),
+        ];
+        for ((port, result), (id, label, kind)) in out.iter().zip(schema) {
+            assert_eq!((port.id, port.label, port.kind), (id, label, kind));
+            assert_eq!(result.branches[&vec![2, 7]].len(), 2);
+            assert!(result.branches[&vec![9]].is_empty());
+        }
+        let values = &out[0].1.branches[&vec![2, 7]];
+        for (value, x) in values.iter().zip([2., 4.]) {
+            let Value::Point(p) = value else {
+                panic!("point expected");
+            };
+            assert!((p[0] - x).abs() < 1e-10);
+            assert_eq!([p[1], p[2]], [0., 0.]);
+        }
+        for (value, expected) in out[1].1.branches[&vec![2, 7]].iter().zip([0.5, 1.]) {
+            assert!((value.number().unwrap() - expected).abs() < 1e-10);
+        }
+        for value in &out[2].1.branches[&vec![2, 7]] {
+            assert!((value.number().unwrap() - 3.).abs() < 1e-10);
+        }
+    }
+    assert!(
+        solve(
+            K::CurveClosestPoint,
+            &[curve, point([f64::NAN, 0., 0.])],
+            MatchMode::Longest,
+            None,
+            &|| false,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn grouped_surface_outputs_have_analytic_plane_expectations() {
+    let surface = nodes::surface_nodes::run(
+        K::PlaneSurface,
+        &[&Value::Number(8.), &Value::Number(4.)],
+        &|| false,
+    )
+    .unwrap()
+    .remove(0);
+    let surface = Tree::single(surface);
+    for kind in [K::SurfaceClosestPoint, K::SurfaceClosestUv] {
+        let out = solve(
+            kind,
+            &[surface.clone(), point([2., 1., 3.])],
+            MatchMode::Longest,
+            None,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(out[0].1, point([2., 1., 0.]));
+        assert_eq!(out[1].1, point([0.75, 0.75, 0.]));
+        assert_eq!(out[2].1, n(3.));
+        assert_eq!(out[1].0.label, "UV Point");
+    }
+    let inputs = [surface, n(0.75), n(0.75)];
+    let evaluated = solve(
+        K::EvaluateSurface,
+        &inputs,
+        MatchMode::Longest,
+        None,
+        &|| false,
+    )
+    .unwrap();
+    for ((_, result), expected) in evaluated.iter().zip([
+        [2., 1., 0.],
+        [0., 0., 1.],
+        [8., 0., 0.],
+        [0., 4., 0.],
+    ]) {
+        assert_eq!(*result, point(expected));
+    }
+    let curvature = solve(
+        K::SurfacePrincipalCurvatures,
+        &inputs,
+        MatchMode::Longest,
+        None,
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(curvature[0].1, n(0.));
+    assert_eq!(curvature[1].1, n(0.));
 }

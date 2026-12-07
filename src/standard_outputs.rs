@@ -17,9 +17,11 @@ use crate::multi_port::{
 pub fn ports(kind: K) -> Vec<OutputPort> {
     use DataType::{Any, Number, Point};
     let spec: &[(PortId, &'static str, DataType)] = match kind {
-        K::PointComponent | K::VectorComponent => {
-            &[(X_PORT, "X", Number), (Y_PORT, "Y", Number), (Z_PORT, "Z", Number)]
-        }
+        K::PointComponent | K::VectorComponent => &[
+            (X_PORT, "X", Number),
+            (Y_PORT, "Y", Number),
+            (Z_PORT, "Z", Number),
+        ],
         K::SetDispatch => &[(DISPATCH_A_PORT, "A", Any), (DISPATCH_B_PORT, "B", Any)],
         K::SetSplitHead | K::SetSplitTail => &[(1, "A", Any), (2, "B", Any)],
         K::SplitTree => &[(1, "Positive", Any), (2, "Negative", Any)],
@@ -39,6 +41,16 @@ pub fn ports(kind: K) -> Vec<OutputPort> {
             (5, "Tangent", Point),
             (6, "Parameter", Number),
         ],
+        K::CurveClosestPoint | K::CurveClosestParameter => &[
+            (4, "Point", Point),
+            (5, "Parameter", Number),
+            (6, "Distance", Number),
+        ],
+        K::SurfaceClosestPoint | K::SurfaceClosestUv => &[
+            (4, "Point", Point),
+            (5, "UV Point", Point),
+            (6, "Distance", Number),
+        ],
         // The frame is deliberately absent until there is a Plane value.
         K::EvaluateSurface => &[
             (4, "Point", Point),
@@ -56,10 +68,21 @@ pub fn ports(kind: K) -> Vec<OutputPort> {
 
 fn input_count(kind: K) -> usize {
     match kind {
-        K::PointComponent | K::VectorComponent | K::CurveStart | K::CurveEnd
-        | K::SplitTree | K::TreeStatistics => 1,
-        K::SetDispatch | K::SetSplitHead | K::SetSplitTail | K::CurveEvaluate
-        | K::CurveEvaluateLength => 2,
+        K::PointComponent
+        | K::VectorComponent
+        | K::CurveStart
+        | K::CurveEnd
+        | K::SplitTree
+        | K::TreeStatistics => 1,
+        K::SetDispatch
+        | K::SetSplitHead
+        | K::SetSplitTail
+        | K::CurveEvaluate
+        | K::CurveEvaluateLength
+        | K::CurveClosestPoint
+        | K::CurveClosestParameter
+        | K::SurfaceClosestPoint
+        | K::SurfaceClosestUv => 2,
         K::PlaneDeconstruct | K::EvaluateSurface | K::SurfacePrincipalCurvatures => 3,
         _ => 0,
     }
@@ -69,7 +92,20 @@ fn single(values: impl IntoIterator<Item = Value>) -> Vec<Vec<Value>> {
     values.into_iter().map(|value| vec![value]).collect()
 }
 
-fn item_values(kind: K, args: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Vec<Value>>, String> {
+/// Stable Euclidean distance without squaring large coordinate differences.
+fn distance(a: [f64; 3], b: [f64; 3]) -> Result<f64, String> {
+    let value = (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2]);
+    if !value.is_finite() {
+        return Err("距離が有限値ではありません。".into());
+    }
+    Ok(value)
+}
+
+fn item_values(
+    kind: K,
+    args: &[&Value],
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Vec<Value>>, String> {
     cancelled(stop)?;
     match kind {
         K::PointComponent | K::VectorComponent => {
@@ -110,11 +146,47 @@ fn item_values(kind: K, args: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<
             }
             Ok(single(values))
         }
+        K::CurveClosestPoint | K::CurveClosestParameter => {
+            let (Value::Curve(curve), Value::Point(query)) = (args[0], args[1]) else {
+                return Err("曲線と検索点を接続してください。".into());
+            };
+            let geometry = crate::curve_nodes::geometry(curve)?;
+            let parameter = geometry.closest_parameter(*query, stop)?;
+            let point = geometry.point(parameter)?;
+            Ok(single([
+                Value::Point(point),
+                Value::Number(parameter),
+                Value::Number(distance(point, *query)?),
+            ]))
+        }
+        K::SurfaceClosestPoint | K::SurfaceClosestUv => {
+            let (Value::Surface(surface), Value::Point(query)) = (args[0], args[1]) else {
+                return Err("曲面と検索点を接続してください。".into());
+            };
+            if query.iter().any(|x| !x.is_finite()) {
+                return Err("点の座標が無効です。".into());
+            }
+            // Use the existing UV search once, then evaluate its selected UV.
+            // Do not run the separate legacy closest-point search as well.
+            let uv = crate::gh_curve_surface::run_item(K::SurfaceClosestUv, args, stop)?;
+            let [u, v] = uv.as_slice() else {
+                return Err("UVの出力数が一致しません。".into());
+            };
+            let (u, v) = (u.number()?, v.number()?);
+            let point = surface.geometry().evaluate(u, v)?.point;
+            Ok(single([
+                Value::Point(point),
+                Value::Point([u, v, 0.]),
+                Value::Number(distance(point, *query)?),
+            ]))
+        }
         K::EvaluateSurface => {
             let Value::Surface(surface) = args[0] else {
                 return Err("曲面を接続してください。".into());
             };
-            let sample = surface.geometry().evaluate(args[1].number()?, args[2].number()?)?;
+            let sample = surface
+                .geometry()
+                .evaluate(args[1].number()?, args[2].number()?)?;
             Ok(single([
                 Value::Point(sample.point),
                 Value::Point(sample.normal()?),
@@ -133,7 +205,11 @@ fn item_values(kind: K, args: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<
     }
 }
 
-fn list_values(kind: K, lists: &[&[Value]], stop: &dyn Fn() -> bool) -> Result<Vec<Vec<Value>>, String> {
+fn list_values(
+    kind: K,
+    lists: &[&[Value]],
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Vec<Value>>, String> {
     cancelled(stop)?;
     let list = lists[0];
     let other = lists[1];
@@ -173,7 +249,9 @@ fn append(
     }
     for (i, values) in values.into_iter().enumerate() {
         counts[i] = counts[i].saturating_add(values.len());
-        weights[i] = values.iter().fold(weights[i], |n, v| n.saturating_add(v.weight()));
+        weights[i] = values
+            .iter()
+            .fold(weights[i], |n, v| n.saturating_add(v.weight()));
         if counts[i] > MAX_ITEMS || weights[i] > MAX_TOTAL_WEIGHT / 2 {
             return Err("複数出力が容量の上限を超えました。".into());
         }
@@ -216,7 +294,10 @@ pub fn solve(
             let lengths = Tree {
                 branches: [(
                     vec![0],
-                    stats.iter().map(|(_, n)| Value::Number(*n as f64)).collect(),
+                    stats
+                        .iter()
+                        .map(|(_, n)| Value::Number(*n as f64))
+                        .collect(),
                 )]
                 .into(),
             };
