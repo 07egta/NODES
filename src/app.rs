@@ -2034,6 +2034,11 @@ impl NodesApp {
                     );
                     ui.separator();
                     ui.menu_button("ファイル", |ui| {
+                        ui.label("作品名");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.project.name).desired_width(160.),
+                        );
+                        ui.separator();
                         if ui.button("新規作品").clicked() {
                             self.request(PendingAction::New, ctx);
                             ui.close();
@@ -2375,22 +2380,31 @@ impl NodesApp {
                             self.show_workspace = !self.show_workspace;
                         }
                     }
+                    let screen_width = ctx.content_rect().width();
+                    let library_visible = visible_panels(
+                        self.focus_mode,
+                        self.show_library,
+                        self.show_workspace,
+                        screen_width,
+                    )
+                    .0;
                     if melt::tool_button(
                         ui,
                         melt::Tool::Library,
                         "ライブラリ",
-                        "ノード一覧（ライブラリ）を出す・隠す",
-                        self.show_library && !self.focus_mode,
+                        "ノード一覧を出す・隠す（狭い画面では3Dと切り替え）",
+                        library_visible,
                         labels,
                     )
                     .clicked()
                     {
-                        if self.focus_mode {
-                            self.focus_mode = false;
-                            self.show_library = true;
-                        } else {
-                            self.show_library = !self.show_library;
-                        }
+                        (self.show_library, self.show_workspace) = toggle_library_panel(
+                            self.focus_mode,
+                            self.show_library,
+                            self.show_workspace,
+                            screen_width,
+                        );
+                        self.focus_mode = false;
                     }
                     // Optional name field uses only space left after the commands.
                     let name_width = (ui.available_width() - 70.).min(170.);
@@ -4422,7 +4436,10 @@ impl eframe::App for NodesApp {
             save_shortcut = self.keyboard(ctx);
         }
         self.topbar(ctx);
-        if !self.focus_mode && self.workspace_mode != WorkspaceMode::Easy {
+        if !self.focus_mode
+            && self.workspace_mode != WorkspaceMode::Easy
+            && ctx.available_rect().height() >= 320.
+        {
             self.shelf_panel(ctx);
         }
         self.statusbar(ctx);
@@ -5069,6 +5086,23 @@ fn visible_panels(focus: bool, library: bool, workspace: bool, width: f32) -> (b
         (false, false)
     } else {
         (library && (!workspace || width >= 850.), workspace)
+    }
+}
+
+/// An explicit library action can switch away from 3D in compact mode.
+/// Automatic resize alone continues to preserve both saved preferences.
+fn toggle_library_panel(
+    focus: bool,
+    library: bool,
+    workspace: bool,
+    width: f32,
+) -> (bool, bool) {
+    if focus {
+        (true, workspace && width >= 850.)
+    } else if visible_panels(false, library, workspace, width).0 {
+        (false, workspace)
+    } else {
+        (true, workspace && width >= 850.)
     }
 }
 
@@ -6292,6 +6326,18 @@ mod tests {
         assert_eq!(visible_panels(false, saved.0, saved.1, 849.), (false, true));
         assert_eq!(visible_panels(false, saved.0, saved.1, 850.), saved);
         assert_eq!(visible_panels(false, saved.0, saved.1, 1100.), saved);
+    }
+
+    #[test]
+    fn compact_library_toggle_switches_visible_panel_without_resize_mutation() {
+        assert_eq!(visible_panels(false, true, true, 683.), (false, true));
+        let (library, workspace) = toggle_library_panel(false, true, true, 683.);
+        assert_eq!((library, workspace), (true, false));
+        assert_eq!(visible_panels(false, library, workspace, 683.), (true, false));
+        assert_eq!(toggle_library_panel(false, true, false, 683.), (false, false));
+        assert_eq!(toggle_library_panel(false, false, true, 1100.), (true, true));
+        assert_eq!(toggle_library_panel(true, false, true, 683.), (true, false));
+        assert_eq!(visible_panels(false, true, true, 1100.), (true, true));
     }
 
     #[test]
