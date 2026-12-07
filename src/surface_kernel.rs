@@ -201,10 +201,14 @@ fn normalized_axis_chart<'a>(
     }
     let (a, b) = (k[p], k[n]);
     let width = b - a;
-    // When the domain is narrow relative to its origin, mapping t into native
-    // coordinates can jump across a knot. In this same-sign range, subtracting
-    // a from each knot is exact; divide the small offsets after recentering.
-    if width <= a.abs() / 1_048_576. {
+    let native = if t == 1. { b } else { a + width * t };
+    // A short internal span can also occur in a much wider domain. If mapping
+    // t rounded onto an interior knot from either side, keep the requested side.
+    // Restrict the translated chart to offsets where subtracting a is exact:
+    // the knots have the same sign, and lie within a factor of two of a.
+    let rounded_to_inner_knot =
+        width <= a.abs() * 0.5 && (native - a) / width != t && k[p + 1..n].contains(&native);
+    if width <= a.abs() / 1_048_576. || rounded_to_inner_knot {
         let buffer = buffer.insert([0.; MAX_CONTROL + MAX_DEGREE + 1]);
         let local = &mut buffer[..k.len()];
         for (dst, &src) in local.iter_mut().zip(k) {
@@ -225,7 +229,7 @@ fn normalized_axis_chart<'a>(
     }
     Ok(AxisChart {
         knots: k,
-        t: if t == 1. { b } else { a + width * t },
+        t: native,
         scale: width,
     })
 }
@@ -1074,6 +1078,54 @@ mod linear_uv_chart_tests {
                     close(jet2.first.point, sample.point);
                     close(jet2.first.du, sample.du);
                     close(jet2.duu, [0.; 3]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wide_domain_does_not_snap_to_a_short_interior_span() {
+        let origin = (1_u64 << 29) as f64;
+        let knot = 2.0_f64.powi(-30);
+        for a in [0., origin, -origin - 2048.] {
+            let width = if a == 0. { 1. } else { 1024. };
+            let split = a + width * knot;
+            let b = a + width;
+            let surface = NurbsSurface::new(
+                3,
+                2,
+                1,
+                1,
+                vec![a, a, split, b, b],
+                vec![0., 0., 1., 1.],
+                vec![
+                    [0., 0., 0.],
+                    [0., 8., 0.],
+                    [0.5, 0., 0.],
+                    [0.5, 8., 0.],
+                    [16.5, 0., 0.],
+                    [16.5, 8., 0.],
+                ],
+                vec![1.; 6],
+            )
+            .unwrap();
+            let right = 16. / (1. - knot);
+            for (t, x, derivative) in [
+                (knot * 15. / 16., 15. / 32., 0.5 / knot),
+                (knot, 0.5, right),
+                (knot * 17. / 16., 0.5 + (knot / 16.) * right, right),
+            ] {
+                let first = surface.evaluate(t, 0.5).unwrap();
+                close(first.point, [x, 4., 0.]);
+                close(first.du, [derivative, 0., 0.]);
+                let iso = surface.iso_curve(true, t).unwrap();
+                close(iso.point(0.5).unwrap(), first.point);
+                if t == knot {
+                    assert!(surface.derivatives2(t, 0.5, &|| false).is_err());
+                } else {
+                    let jet = surface.derivatives2(t, 0.5, &|| false).unwrap();
+                    close(jet.first.point, first.point);
+                    close(jet.first.du, first.du);
                 }
             }
         }
