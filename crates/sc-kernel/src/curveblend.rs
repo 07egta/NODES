@@ -321,9 +321,9 @@ fn end_cap(fit: &Fit, g: &mt::Face, at: &Section, seams: [Option<&mt::Edge>; 2],
             }
             let (Some(a), Some(b)) = (vs.get(i), vs.get(i + 1)) else { return false };
             let hint = Some((u, *a + (*b - *a) * fraction));
-            let on_g = gs.search_nearest_parameter(q, None, 100).is_some_and(|(a, b)| {
-                a.is_finite() && b.is_finite() && from_p3(gs.subs(a, b)).dist(point) <= tolerance
-            });
+            let on_g = gs
+                .search_nearest_parameter(q, None, 100)
+                .is_some_and(|(a, b)| a.is_finite() && b.is_finite() && from_p3(gs.subs(a, b)).dist(point) <= tolerance);
             // The underlying rational surface must not pass by extrapolating outside
             // the fitted parameter domain.
             let on_s = surf.search_nearest_parameter(q, hint, 100).is_some_and(|(u, v)| {
