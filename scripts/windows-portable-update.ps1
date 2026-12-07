@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 # Explicit, offline, per-user portable update helper. No downloads or autorun.
 [CmdletBinding()]
 param(
@@ -71,11 +71,11 @@ function Expand-VerifiedZip([string]$Zip, [string]$Stage, [string]$Hash) {
         if ($stream.Length -gt $maxTotal) { throw 'Archive exceeds 2 GiB' }
         if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ine $Hash) { throw 'Archive checksum mismatch' }
         $stream.Position = 0
-        $zipFile = New-Object IO.Compression.ZipArchive($stream, [IO.Compression.ZipArchiveMode]::Read, $true)
+        $zipFile = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Read, $true)
         try {
             if ($zipFile.Entries.Count -gt $maxEntries) { throw 'Too many ZIP entries' }
-            $names = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-            $prefixes = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
+            $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $prefixes = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
             [long]$total = 0
             foreach ($entry in $zipFile.Entries) {
                 $name = $entry.FullName
@@ -124,7 +124,7 @@ function Verify-Slot([string]$Directory, [string]$Source, [string]$ManifestHash)
         $m.build_id -cne $Source.Substring(0,12) -or $m.agent_available -isnot [bool] -or
         $m.version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?$') { throw 'Unexpected package identity' }
     if ($Channel -eq 'stable' -and (-not $m.agent_available -or $m.version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$')) { throw 'Incomplete stable package' }
-    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     [long]$size = 0
     foreach ($record in $m.files) {
         Assert-Relative $record.path
@@ -146,7 +146,7 @@ function Verify-Slot([string]$Directory, [string]$Source, [string]$ManifestHash)
         Assert-Signature (Join-Path $Directory $name)
     }
     # Enumerate without following directory junctions; reject extra files.
-    $pending = New-Object 'System.Collections.Generic.Stack[string]'
+    $pending = [System.Collections.Generic.Stack[string]]::new()
     $pending.Push($Directory)
     $count = 0
     while ($pending.Count) {
@@ -198,7 +198,7 @@ function Write-State($Active, $Previous) {
     $new = Join-Path $root ('.state-' + [Guid]::NewGuid().ToString('N'))
     try {
         $json = @{schema=1; channel=$Channel; active=$Active; previous=$Previous} | ConvertTo-Json -Depth 5
-        [IO.File]::WriteAllText($new, $json, (New-Object Text.UTF8Encoding($false)))
+        [IO.File]::WriteAllText($new, $json, ([Text.UTF8Encoding]::new($false)))
         Assert-NoReparse $statePath
         if (Test-Path -LiteralPath $statePath) {
             # Keep the old pointer as evidence; no deletion of installed slots.

@@ -141,7 +141,8 @@ def prepare(binaries, output, build_id, source, channel="development", require_a
     require(channel != "stable" or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
             is not None, "stable requires a non-prerelease version")
     # Never silently take a cached executable from another revision.
-    agent = require_agent or channel == "stable" or (ROOT / "src/bin/nodes-agent.rs").is_file()
+    agent = require_agent or (ROOT / "src/bin/nodes-agent.rs").is_file()
+    require(channel != "stable" or agent, "stable requires integrated agent target")
     executable_names = ("NODES.exe", "nodes-cli.exe") + (("nodes-agent.exe",) if agent else ())
     for name in executable_names:
         require((binaries / name).is_file(), f"missing required build output: {name}")
@@ -296,15 +297,21 @@ def packaging_fixture():
             prepare(bins, root / "stale", source[:12], source)
             assert not (root / "stale/payload/nodes-agent.exe").exists()
             try:
+                prepare(bins, root / "stale-stable", source[:12], source, "stable")
+            except ValueError as error:
+                assert "stable requires integrated agent target" in str(error)
+            else:
+                raise AssertionError("stable accepted stale agent")
+            agent_source = ROOT / "src/bin/nodes-agent.rs"
+            agent_source.parent.mkdir(parents=True)
+            agent_source.write_text("// fixture")
+            try:
                 (bins / "nodes-agent.exe").unlink()
                 prepare(bins, root / "missing", source[:12], source, "stable")
             except ValueError as error:
                 assert "missing required build output: nodes-agent.exe" in str(error)
             else:
                 raise AssertionError("stable accepted missing agent")
-            agent_source = ROOT / "src/bin/nodes-agent.rs"
-            agent_source.parent.mkdir(parents=True)
-            agent_source.write_text("// fixture")
             (bins / "nodes-agent.exe").write_bytes(synthetic_pe())
             prepare(bins, root / "agent", source[:12], source)
             manifest = json.loads((root / "agent/payload/MANIFEST.json").read_bytes())
