@@ -24,6 +24,7 @@ const MAXIMIZE: crate::model::InputSpec = i("maximize", "最大化=1 / 最小化
 const MAX_GENES: usize = 4;
 
 pub mod candidate_targets;
+pub mod density_network;
 pub mod evolution_session;
 
 pub const KINDS: &[K] = &[
