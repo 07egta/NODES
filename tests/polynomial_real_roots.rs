@@ -89,6 +89,9 @@ fn cubic_analytic_and_multiple_roots() {
 fn coefficient_scale_and_degree_are_not_tolerance_based() {
     let tiny = f64::from_bits(1);
     check([0.0, tiny, -tiny, 0.0], &[(0.0, 1), (1.0, 1)]);
+    check([0.0, 1.0, -tiny, 0.0], &[(0.0, 1), (tiny, 1)]);
+    check([0.0, 1.0, tiny, -1.0], &[(-1.0, 1), (1.0, 1)]);
+    check([1.0, 7.0, tiny, -36.0], &[(-6.0, 1), (-3.0, 1), (2.0, 1)]);
     check([0.0, f64::MAX, -f64::MAX, 0.0], &[(0.0, 1), (1.0, 1)]);
     for scale in [2.0_f64.powi(-900), 2.0_f64.powi(900)] {
         check(
