@@ -43,6 +43,7 @@ pub mod kernel_ops;
 pub mod latest_channel;
 mod mathematical_surfaces;
 pub mod matter;
+pub mod manufacturing_report;
 pub mod mechanism_nodes;
 pub mod mesh_fabrication;
 mod mesh_fields;
