@@ -25,6 +25,8 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 
 use crate::{theme, ui_polish};
 
+mod grid;
+
 type V3 = [f64; 3];
 
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
@@ -214,6 +216,7 @@ fn viewport_hover_does_not_probe_until_stationary_and_drops_stale_result() {
 pub struct Viewport {
     pub wireframe: bool,
     pub show_grid: bool,
+    grid: grid::GridSettings,
     pub auto_rotate: bool,
     /// `true` is parallel (orthographic) projection, the default. `false` is perspective.
     pub orthographic: bool,
@@ -267,6 +270,7 @@ impl Default for Viewport {
         Self {
             wireframe: false,
             show_grid: true,
+            grid: grid::GridSettings::default(),
             auto_rotate: false,
             orthographic: true,
             printer: Printer::Off,
@@ -952,6 +956,31 @@ impl Viewport {
             muted,
         );
         self.paint_print_info(&painter, rect, dark, ink, muted);
+        if self.show_grid {
+            let status = if self.printer == Printer::Off {
+                let ground = self.scene.bounds.map_or(0.0, |b| b.min[2].min(0.0));
+                self.grid.status(camera, self.span, ground, ctrl)
+            } else {
+                format!("造形台グリッド {BED_GRID_MM} mm · 格子スナップ OFF")
+            };
+            painter.text(
+                rect.min + Vec2::new(14.0, 26.0),
+                Align2::LEFT_TOP,
+                status,
+                FontId::proportional(10.0),
+                muted,
+            );
+            if self.printer == Printer::Off
+                && focused
+                && response.hovered()
+                && !ui.input(|i| i.pointer.any_down())
+                && !self.auto_rotate
+                && self.cage_overlay.is_none()
+                && let Some(p) = pointer
+            {
+                self.grid.paint_probe(&painter, rect, camera, p, self.span, ctrl, ink);
+            }
+        }
 
         if self.scene.bounds.is_none() {
             let center = rect.center();
@@ -1076,6 +1105,12 @@ impl Viewport {
         None
     }
 
+    /// Accept the same kernel plane used by a CAD work-plane/command session.
+    /// None restores the legacy floor; no scene or camera data is modified.
+    pub(crate) fn set_grid_plane(&mut self, plane: Option<solidcraft_geom::Plane>) -> bool {
+        self.grid.set_plane(plane)
+    }
+
     pub fn fit(&mut self, items: &[PreviewItem]) {
         self.ensure_scene(items);
         self.fit_previous();
@@ -1158,6 +1193,12 @@ impl Viewport {
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
                 .on_hover_text("交差する面も前後を正しく描きます。ワイヤー表示中は従来の描画です");
         });
+        let plane_change = ui
+            .add_enabled_ui(self.printer == Printer::Off, |ui| self.grid.controls(ui))
+            .inner;
+        if let Some(plane) = plane_change {
+            let _ = self.set_grid_plane(plane);
+        }
         ui.horizontal_wrapped(|ui| {
             for (label, view) in [
                 ("上", "top"),
@@ -1666,6 +1707,7 @@ impl Viewport {
         }
         self.wireframe.hash(&mut h);
         self.show_grid.hash(&mut h);
+        self.grid.hash(&mut h);
         dark.hash(&mut h);
         self.orthographic.hash(&mut h);
         self.printer.hash(&mut h);
@@ -1689,7 +1731,7 @@ impl Viewport {
         );
         match bed {
             Some(plan) => paint_bed(&mut under, &mut over, camera, plan, self.show_grid, dark),
-            None if self.show_grid => paint_grid(&mut under, camera, self.span, ground, dark),
+            None if self.show_grid => self.grid.paint(&mut under, camera, self.span, ground, dark),
             None => {}
         }
         if let Some(bounds) = self.scene.bounds {
@@ -2355,68 +2397,6 @@ fn thin_evenly<T>(items: Vec<T>, cap: usize) -> Vec<T> {
 fn skip_tiny(lod: bool, index: usize, width: f32, height: f32) -> bool {
     // `LOD_KEEP_EVERY` is a power of two, so the mask is the remainder.
     lod && width < 1.0 && height < 1.0 && index & (LOD_KEEP_EVERY - 1) != 0
-}
-
-fn paint_grid(shapes: &mut Vec<Shape>, camera: Camera, span: f64, z: f64, dark: bool) {
-    let desired = (span / 13.0).max(1.0e-9);
-    let power = 10.0_f64.powf(desired.log10().floor());
-    let fraction = desired / power;
-    let step = power
-        * if fraction < 2.0 {
-            1.0
-        } else if fraction < 5.0 {
-            2.0
-        } else {
-            5.0
-        };
-    let cx = (camera.target[0] / step).round() * step;
-    let cy = (camera.target[1] / step).round() * step;
-    let radius = 26.0 * step;
-    for i in -26_i32..=26 {
-        let offset = f64::from(i) * step;
-        let alpha = ((1.0 - f64::from(i.abs()) / 34.0) * if dark { 27.0 } else { 37.0 }) as u8;
-        let color = if dark {
-            Color32::from_rgba_unmultiplied(166, 193, 203, alpha)
-        } else {
-            Color32::from_rgba_unmultiplied(102, 132, 145, alpha)
-        };
-        let width = if i % 5 == 0 { 0.85 } else { 0.55_f32 };
-        shapes.push(Shape::line_segment(
-            [
-                camera.project([cx + offset, cy - radius, z]),
-                camera.project([cx + offset, cy + radius, z]),
-            ],
-            Stroke::new(width, color),
-        ));
-        shapes.push(Shape::line_segment(
-            [
-                camera.project([cx - radius, cy + offset, z]),
-                camera.project([cx + radius, cy + offset, z]),
-            ],
-            Stroke::new(width, color),
-        ));
-    }
-    let axis_alpha = if dark { 66 } else { 83 };
-    shapes.push(Shape::line_segment(
-        [
-            camera.project([cx - radius, 0.0, z]),
-            camera.project([cx + radius, 0.0, z]),
-        ],
-        Stroke::new(
-            1.0_f32,
-            Color32::from_rgba_unmultiplied(190, 105, 96, axis_alpha),
-        ),
-    ));
-    shapes.push(Shape::line_segment(
-        [
-            camera.project([0.0, cy - radius, z]),
-            camera.project([0.0, cy + radius, z]),
-        ],
-        Stroke::new(
-            1.0_f32,
-            Color32::from_rgba_unmultiplied(85, 149, 121, axis_alpha),
-        ),
-    ));
 }
 
 fn paint_shadow(shapes: &mut Vec<Shape>, camera: Camera, bounds: Bounds, z: f64, dark: bool) {
@@ -3796,6 +3776,24 @@ mod rendering_tests {
         assert_eq!(f.volume_lines(), 0);
         f.click("グリッド");
         assert!(f.floor_lines() > 4);
+    }
+
+    #[test]
+    fn grid_controls_change_projection_without_changing_project_or_selection() {
+        let mut f = BedGridFixture::new();
+        f.frame(vec![]);
+        let original = f.viewport.projected.as_ref().unwrap().hash;
+        f.click("固定間隔");
+        let fixed = f.viewport.projected.as_ref().unwrap().hash;
+        assert_ne!(fixed, original);
+        assert!(f.viewport.set_grid_plane(Some(solidcraft_geom::Plane::XY)));
+        f.frame(vec![]);
+        let plane = f.viewport.projected.as_ref().unwrap().hash;
+        assert_ne!(plane, fixed);
+        f.click("格子スナップ");
+        assert_eq!(f.viewport.projected.as_ref().unwrap().hash, plane);
+        assert_eq!(serde_json::to_vec(&f.project).unwrap(), f.saved);
+        assert!(f.viewport.pending_box_selection.is_none());
     }
 
     #[test]
