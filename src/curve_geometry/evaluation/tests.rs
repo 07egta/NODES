@@ -6,13 +6,7 @@ use std::{cell::Cell, hint::black_box, time::Instant};
 // Deliberately preserve the original independent searches and arithmetic.
 // This is both the regression oracle for bitwise equivalence and a same-process
 // benchmark baseline; it is not an alternate production evaluator.
-fn legacy_deboor(
-    p: usize,
-    n: usize,
-    k: &[f64],
-    t: f64,
-    control: impl Fn(usize) -> H,
-) -> H {
+fn legacy_deboor(p: usize, n: usize, k: &[f64], t: f64, control: impl Fn(usize) -> H) -> H {
     let s = if t == k[n] {
         n - 1
     } else {
@@ -36,9 +30,7 @@ fn legacy_deboor(
 fn legacy_point(curve: &NurbsCurve, t: f64) -> R<Point3> {
     let [a, b] = curve.domain();
     check_t(t, a, b)?;
-    let h = legacy_deboor(curve.degree, curve.h.len(), &curve.knots, t, |j| {
-        curve.h[j]
-    });
+    let h = legacy_deboor(curve.degree, curve.h.len(), &curve.knots, t, |j| curve.h[j]);
     checked(xyz(h).map(|x| x / h[3]))
 }
 
@@ -61,8 +53,7 @@ fn legacy_derivatives(curve: &NurbsCurve, t: f64) -> R<[Point3; 3]> {
     };
     let c = checked(xyz(h).map(|x| x / h[3]))?;
     let d = checked(sub(xyz(dh), scale(c, dh[3])).map(|x| x / h[3]))?;
-    let dd =
-        checked(sub(sub(xyz(ddh), scale(d, 2. * dh[3])), scale(c, ddh[3])).map(|x| x / h[3]))?;
+    let dd = checked(sub(sub(xyz(ddh), scale(d, 2. * dh[3])), scale(c, ddh[3])).map(|x| x / h[3]))?;
     Ok([c, d, dd])
 }
 
@@ -105,16 +96,18 @@ fn compare(curve: &NurbsCurve, params: &[f64]) {
         let jet = legacy_derivatives(curve, t).unwrap();
         assert_eq!(bits(curve.point(t).unwrap()), bits(point), "t={t}");
         assert_eq!(bits(batch[i]), bits(point), "t={t}");
-        assert_eq!(jet_bits(curve.derivatives(t).unwrap()), jet_bits(jet), "t={t}");
+        assert_eq!(
+            jet_bits(curve.derivatives(t).unwrap()),
+            jet_bits(jet),
+            "t={t}"
+        );
         assert_eq!(jet_bits(jets[i]), jet_bits(jet), "t={t}");
     }
 }
 
 fn sample_parameters(curve: &NurbsCurve) -> Vec<f64> {
     let [a, b] = curve.domain();
-    let mut params: Vec<f64> = (0..=256)
-        .map(|i| a + (b - a) * (i as f64 / 256.))
-        .collect();
+    let mut params: Vec<f64> = (0..=256).map(|i| a + (b - a) * (i as f64 / 256.)).collect();
     for &k in curve.knots() {
         if k >= a && k <= b {
             params.push(k);
@@ -159,7 +152,13 @@ fn every_degree_matches_old_evaluation_bits() {
 fn repeated_knots_shifted_domain_and_periodic_seam() {
     let curve = NurbsCurve::new(
         2,
-        vec![[0., 0., 0.], [1., 3., 0.], [2., 1., 0.], [2., 4., 1.], [8., 1., 0.]],
+        vec![
+            [0., 0., 0.],
+            [1., 3., 0.],
+            [2., 1., 0.],
+            [2., 4., 1.],
+            [8., 1., 0.],
+        ],
         vec![1., 0.75, 2., 0.5, 1.],
         vec![5., 5., 5., 5.25, 5.25, 8., 8., 8.],
     )
@@ -168,10 +167,7 @@ fn repeated_knots_shifted_domain_and_periodic_seam() {
     // At the interior repeated knot the right-hand derivative is used.
     let t = 5.25;
     let jet = curve.derivatives(t).unwrap();
-    let expected = scale(
-        sub([2., 4., 1.], [2., 1., 0.]),
-        2. * 0.5 / (2. * (8. - t)),
-    );
+    let expected = scale(sub([2., 4., 1.], [2., 1., 0.]), 2. * 0.5 / (2. * (8. - t)));
     assert!(norm(sub(jet[1], expected)) < 1e-12);
     for degree in [1, 2, 3, 6, 12] {
         let p: Vec<Point3> = (0..degree + 5)
@@ -185,8 +181,7 @@ fn repeated_knots_shifted_domain_and_periodic_seam() {
 #[test]
 fn analytic_polynomial_rational_line_and_circle() {
     let parameters: Vec<f64> = (0..=1024).map(|i| i as f64 / 1024.).collect();
-    let parabola = NurbsCurve::bezier(vec![[0., 0., 0.], [1., 0., 0.], [2., 1., 0.]])
-        .unwrap();
+    let parabola = NurbsCurve::bezier(vec![[0., 0., 0.], [1., 0., 0.], [2., 1., 0.]]).unwrap();
     let line = NurbsCurve::new(
         1,
         vec![[0.; 3], [12., 0., 0.]],
@@ -246,7 +241,9 @@ fn degenerate_and_invalid_inputs_keep_scalar_semantics() {
             curve.point(invalid).unwrap_err()
         );
         assert_eq!(
-            curve.derivatives_at(&[0., invalid, 1.], &no_cancel).unwrap_err(),
+            curve
+                .derivatives_at(&[0., invalid, 1.], &no_cancel)
+                .unwrap_err(),
             curve.derivatives(invalid).unwrap_err()
         );
     }
@@ -267,7 +264,10 @@ fn degenerate_and_invalid_inputs_keep_scalar_semantics() {
             c.derivatives_at(&[t], &no_cancel).map(|v| jet_bits(v[0])),
             legacy_derivatives(&c, t).map(jet_bits)
         );
-        assert_eq!(bits(c.point(t).unwrap()), bits(legacy_point(&c, t).unwrap()));
+        assert_eq!(
+            bits(c.point(t).unwrap()),
+            bits(legacy_point(&c, t).unwrap())
+        );
     }
     let calls = Cell::new(0);
     let cancel = || {
@@ -304,27 +304,37 @@ fn benchmark_native_curve_evaluation() {
         for count in [degree + 1, 64, 8193] {
             let curve = fixture(degree, count);
             for size in [1024, 100_000] {
-                let sorted: Vec<f64> = (0..size)
-                    .map(|i| i as f64 / (size - 1) as f64)
-                    .collect();
+                let sorted: Vec<f64> = (0..size).map(|i| i as f64 / (size - 1) as f64).collect();
                 let jumped: Vec<f64> = (0..size)
                     .map(|i| ((i * 73) % size) as f64 / (size - 1) as f64)
                     .collect();
                 for (order, params) in [("sorted", &sorted), ("jumped", &jumped)] {
                     let old_point = median_ns_per_point(size, || {
-                        params.iter().map(|&t| legacy_point(&curve, t).unwrap()).collect::<Vec<_>>()
+                        params
+                            .iter()
+                            .map(|&t| legacy_point(&curve, t).unwrap())
+                            .collect::<Vec<_>>()
                     });
                     let scalar_point = median_ns_per_point(size, || {
-                        params.iter().map(|&t| curve.point(t).unwrap()).collect::<Vec<_>>()
+                        params
+                            .iter()
+                            .map(|&t| curve.point(t).unwrap())
+                            .collect::<Vec<_>>()
                     });
                     let batch_point = median_ns_per_point(size, || {
                         curve.points_at(black_box(params), &no_cancel).unwrap()
                     });
                     let old_jet = median_ns_per_point(size, || {
-                        params.iter().map(|&t| legacy_derivatives(&curve, t).unwrap()).collect::<Vec<_>>()
+                        params
+                            .iter()
+                            .map(|&t| legacy_derivatives(&curve, t).unwrap())
+                            .collect::<Vec<_>>()
                     });
                     let scalar_jet = median_ns_per_point(size, || {
-                        params.iter().map(|&t| curve.derivatives(t).unwrap()).collect::<Vec<_>>()
+                        params
+                            .iter()
+                            .map(|&t| curve.derivatives(t).unwrap())
+                            .collect::<Vec<_>>()
                     });
                     let batch_jet = median_ns_per_point(size, || {
                         curve.derivatives_at(black_box(params), &no_cancel).unwrap()

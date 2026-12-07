@@ -2,8 +2,8 @@
 //! is retained; the optimization removes repeated span searches and derivative
 //! control construction, not numerical checks or rational projection.
 use super::{
-    H, MAX_DEGREE, NurbsCurve, Point3, R, check_t, checked, deboor_in_span, mix, scale, span, stopped,
-    sub, xyz,
+    H, MAX_DEGREE, NurbsCurve, Point3, R, check_t, checked, deboor_in_span, mix, scale, span,
+    stopped, sub, xyz,
 };
 
 /// The cursor tries the previous and adjacent spans, then falls back to the
@@ -18,9 +18,7 @@ impl SpanCursor {
         let p = curve.degree;
         let n = curve.h.len();
         let k = &curve.knots;
-        let contains = |s: usize| {
-            t >= k[s] && (t < k[s + 1] || (s == n - 1 && t == k[s + 1]))
-        };
+        let contains = |s: usize| t >= k[s] && (t < k[s + 1] || (s == n - 1 && t == k[s + 1]));
         let next = match self.previous {
             Some(s) if contains(s) => s,
             Some(s) if s + 1 < n && contains(s + 1) => s + 1,
@@ -56,9 +54,7 @@ impl DerivativeSpan {
             if den != 0. {
                 let a = first[j];
                 let b = first[j + 1];
-                *control = std::array::from_fn(|axis| {
-                    (b[axis] - a[axis]) * ((p - 1) as f64 / den)
-                });
+                *control = std::array::from_fn(|axis| (b[axis] - a[axis]) * ((p - 1) as f64 / den));
             }
         }
         Self {
