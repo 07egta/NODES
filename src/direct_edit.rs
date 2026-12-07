@@ -2,7 +2,7 @@
 //! implemented here. The document owner supplies independent geometry and a session stamp;
 //! previews never write to either the scene or a source graph.
 use crate::curve_geometry::{add, cross, dot, scale, sub, unit};
-use crate::engine::{checked_tree, map_affine_shape};
+use crate::engine::{Evaluation, Evaluator, checked_tree, map_affine_shape};
 use crate::kernel_bridge::{self as kb, BrepValue, R, Stop};
 use crate::kernel_ops as ko;
 use crate::model::{DataType, Graph, MAX_TOTAL_WEIGHT, NodeId, NodeKind, Tree, Value};
@@ -283,8 +283,8 @@ fn execute(selection: &[Value], command: &DirectCommand, stop: Stop) -> R<Vec<Va
             let plane = Plane::from_normal(kb::v3(check_point(*origin)?), kb::v3(checked_axis(*normal)?))
                 .ok_or("切断平面を作れません。")?;
             let pieces = kb::kernel("分割", stop, || sk::split_body(b.body(), &sk::SplitTool::Plane(plane)))?;
-            if pieces.len() < 2 {
-                return Err("分割により複数の形状が得られませんでした。".into());
+            if !(2..=64).contains(&pieces.len()) {
+                return Err("分割結果は 2〜64 個である必要があります。".into());
             }
             let mut out = Vec::with_capacity(pieces.len());
             for body in pieces {
@@ -305,8 +305,22 @@ fn execute(selection: &[Value], command: &DirectCommand, stop: Stop) -> R<Vec<Va
             Ok(vec![curve_part(g, start, *parameter, stop)?, curve_part(g, *parameter, end, stop)?])
         }
         DirectCommand::Join => {
-            let bodies = selection.iter().map(|v| native(v).map(|b| b.body().clone())).collect::<R<Vec<_>>>()?;
-            Ok(vec![as_brep(kb::stitch_bodies(&bodies, stop)?)])
+            let mut bodies = Vec::with_capacity(selection.len());
+            let mut face_count = 0usize;
+            for value in selection {
+                kb::stopped(stop)?;
+                let b = native(value)?;
+                if b.native_is_closed() {
+                    return Err("閉じた立体の結合には Boolean Union を使用してください。".into());
+                }
+                face_count = face_count.saturating_add(b.face_count());
+                bodies.push(b.body().clone());
+            }
+            let joined = kb::stitch_bodies(&bodies, stop)?;
+            if joined.face_count() != face_count || joined.body().shell_count() != 1 {
+                return Err("全ての面を保持した一つの連結形状に結合できませんでした。".into());
+            }
+            Ok(vec![as_brep(joined)])
         }
         DirectCommand::Boolean(op) =>
             Ok(vec![as_brep(kb::boolean(native(first)?, native(&selection[1])?, *op, stop)?)]),
@@ -378,6 +392,8 @@ pub struct ParameterPreview {
     original: Graph,
     candidate: Graph,
     destinations: Vec<(NodeId, String)>,
+    targets: BTreeSet<NodeId>,
+    verified: bool,
 }
 
 impl ParameterPreview {
@@ -391,6 +407,37 @@ impl ParameterPreview {
         &self.destinations
     }
 
+    /// Run on the application's normal evaluation worker in a trusted project.
+    /// Refuse cancellation, incomplete evaluation, empty edited targets, and
+    /// any graph error; do not publish a failed or partially evaluated candidate.
+    pub fn verify(
+        &mut self,
+        evaluator: &mut Evaluator,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> R<Evaluation> {
+        self.verified = false;
+        kb::stopped(stop)?;
+        let evaluation = evaluator.evaluate(&self.candidate, stop);
+        kb::stopped(stop)?;
+        if evaluation.cancelled || evaluation.outputs.len() != self.candidate.nodes.len() {
+            return Err("逆更新の評価が完了しませんでした。".into());
+        }
+        for (id, result) in &evaluation.outputs {
+            if let Err(error) = result {
+                return Err(format!("逆更新の評価失敗 (ノード {id}): {error}"));
+            }
+        }
+        for target in &self.targets {
+            if !evaluation.outputs.get(target).is_some_and(|r| {
+                r.as_ref().is_ok_and(|tree| tree.item_count() > 0)
+            }) {
+                return Err(format!("逆更新先 {target} の形状が空です。"));
+            }
+        }
+        self.verified = true;
+        Ok(evaluation)
+    }
+
     /// Caller confirms only after successful preview and user approval.
     /// Existing EditTracker/History remains responsible for one Undo checkpoint.
     pub fn accept(self, stamp: Stamp, graph: &mut Graph, stop: Stop) -> R<bool> {
@@ -398,6 +445,9 @@ impl ParameterPreview {
         if stamp != self.stamp || *graph != self.original
             || !crate::persistence::same_parameter_bits(graph, &self.original) {
             return Err("グラフが変更されました。逆更新をやり直してください。".into());
+        }
+        if !self.verified {
+            return Err("逆更新の精密評価を先に完了してください。".into());
         }
         let changed = *graph != self.candidate
             || !crate::persistence::same_parameter_bits(graph, &self.candidate);
@@ -425,7 +475,9 @@ pub fn prepare_parameters(stamp: Stamp, graph: &Graph, changes: &[ParameterChang
     graph.validate_with_cancel(stop)?;
     let mut candidate = graph.clone();
     let mut destinations = BTreeSet::new();
+    let mut targets = BTreeSet::new();
     for change in changes {
+        targets.insert(change.target);
         kb::stopped(stop)?;
         let node = graph.node(change.target).ok_or("逆更新先が存在しません。")?;
         if !handle_kind(node.kind) || node.off || node.baked.is_some() {
@@ -466,5 +518,5 @@ pub fn prepare_parameters(stamp: Stamp, graph: &Graph, changes: &[ParameterChang
     }
     candidate.validate_with_cancel(stop)?;
     kb::stopped(stop)?;
-    Ok(ParameterPreview { stamp, original: graph.clone(), candidate, destinations: destinations.into_iter().collect() })
+    Ok(ParameterPreview { stamp, original: graph.clone(), candidate, destinations: destinations.into_iter().collect(), targets, verified: false })
 }
