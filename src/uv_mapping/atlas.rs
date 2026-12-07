@@ -121,10 +121,10 @@ fn intersection_area(a: [Uv; 3], b: [Uv; 3]) -> f64 {
         return 0.0;
     }
     // Convex polygon clipping against the three triangle half-planes.
-    // Fixed-size buffers avoid per-pair allocations; a triangle clipped
-    // by three lines has at most six vertices (including boundary duplicates).
-    let mut points = [[0.0; 2]; 12];
-    let mut next = [[0.0; 2]; 12];
+    // Fixed-size buffers avoid per-pair allocations. Even if rounding and
+    // boundary duplicates make each clip double its input, 3 * 2^3 fits.
+    let mut points = [[0.0; 2]; 24];
+    let mut next = [[0.0; 2]; 24];
     points[..3].copy_from_slice(&a);
     let mut len = 3;
     for i in 0..3 {
@@ -170,11 +170,7 @@ impl UvLayout {
     /// Consume the raw projection and pack its islands into the [0,1] tile.
     /// The rectangle shelf heuristic does not rotate charts or solve
     /// intra-island self-overlap. Failure returns no partial atlas.
-    pub fn pack(
-        mut self,
-        options: PackOptions,
-        stop: &dyn Fn() -> bool,
-    ) -> Result<Self, UvError> {
+    pub fn pack(mut self, options: PackOptions, stop: &dyn Fn() -> bool) -> Result<Self, UvError> {
         poll(0, stop)?;
         if self.packed_resolution.is_some() {
             return Err(UvError::AlreadyPacked);
@@ -273,11 +269,7 @@ impl UvLayout {
             let area_uv = signed.abs();
             let ratio = area_uv / area_3d;
             let density = ratio.sqrt() * resolution;
-            if area_3d <= 0.0
-                || !area_3d.is_finite()
-                || !ratio.is_finite()
-                || !density.is_finite()
-            {
+            if area_3d <= 0.0 || !area_3d.is_finite() || !ratio.is_finite() || !density.is_finite() {
                 return Err(UvError::Numeric);
             }
             result.total_area_3d += area_3d;
