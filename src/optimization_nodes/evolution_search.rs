@@ -16,8 +16,13 @@ pub struct Bound {
 
 impl Bound {
     fn sample(self, unit: f64) -> f64 {
-        (self.lower + (self.upper - self.lower) * unit.clamp(0., 1.))
-            .clamp(self.lower, self.upper)
+        if unit <= 0. {
+            self.lower
+        } else if unit >= 1. {
+            self.upper
+        } else {
+            (self.lower + (self.upper - self.lower) * unit).clamp(self.lower, self.upper)
+        }
     }
 
     fn unit(self, value: f64) -> f64 {
@@ -59,7 +64,14 @@ impl Constraint {
             Relation::AtLeast => self.target - value,
             Relation::Equal => (value - self.target).abs(),
         };
-        ((delta - self.tolerance).max(0.)) / self.scale
+        let excess = (delta - self.tolerance).max(0.);
+        let scaled = excess / self.scale;
+        // A positive violation must not become feasible by underflow.
+        if excess > 0. && scaled == 0. {
+            f64::from_bits(1)
+        } else {
+            scaled
+        }
     }
 }
 
@@ -415,18 +427,13 @@ fn crowding(pop: &[Candidate], front: &[usize], dimensions: usize, distance: &mu
         distance[first] = f64::INFINITY;
         distance[last] = f64::INFINITY;
         for window in order.windows(3) {
-            let span =
-                pop[window[2]].objectives[d] / scale - pop[window[0]].objectives[d] / scale;
+            let span = pop[window[2]].objectives[d] / scale - pop[window[0]].objectives[d] / scale;
             distance[window[1]] += span / range;
         }
     }
 }
 
-fn select(
-    pop: Vec<Candidate>,
-    limit: usize,
-    directions: &[Direction],
-) -> Vec<Candidate> {
+fn select(pop: Vec<Candidate>, limit: usize, directions: &[Direction]) -> Vec<Candidate> {
     let fronts = ranks(&pop, directions);
     let mut rank = vec![0; pop.len()];
     let mut distance = vec![0.; pop.len()];
@@ -444,7 +451,10 @@ fn select(
             .then(a.id.cmp(&b.id))
     });
     ordered.truncate(limit);
-    ordered.into_iter().map(|(_, candidate)| candidate).collect()
+    ordered
+        .into_iter()
+        .map(|(_, candidate)| candidate)
+        .collect()
 }
 
 fn front(pop: &[Candidate], directions: &[Direction]) -> Vec<Candidate> {
@@ -475,11 +485,12 @@ fn stable(previous: &[Candidate], current: &[Candidate], tolerances: &[f64]) -> 
         && covered(current, previous)
 }
 
-fn summary(
-    report: &SearchReport,
-    directions: &[Direction],
-) -> GenerationSummary {
-    let feasible = report.population.iter().filter(|a| a.violation == 0.).count();
+fn summary(report: &SearchReport, directions: &[Direction]) -> GenerationSummary {
+    let feasible = report
+        .population
+        .iter()
+        .filter(|a| a.violation == 0.)
+        .count();
     let ideal = report.pareto_front.first().map(|a| {
         let mut values = a.objectives.clone();
         for candidate in &report.pareto_front {
