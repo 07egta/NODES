@@ -414,7 +414,7 @@ fn run_def(
     let mut local = run_def_values(defs, def, slots, depth, stack, budget, cancel)?;
     local
         .remove(&def.output)
-        .ok_or_else(|| "まとめノードの出力ノードが見つかりません。".into())?
+        .ok_or("まとめノードの出力ノードが見つかりません。")?
 }
 
 type LocalResults = BTreeMap<NodeId, Result<Tree, String>>;

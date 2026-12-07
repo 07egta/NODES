@@ -29,7 +29,12 @@ fn port(node: NodeId, key: &str) -> ClusterPort {
     }
 }
 
-fn input(name: &str, slot: usize, kind: DataType, default: Option<ArgumentDefault>) -> FunctionInput {
+fn input(
+    name: &str,
+    slot: usize,
+    kind: DataType,
+    default: Option<ArgumentDefault>,
+) -> FunctionInput {
     FunctionInput {
         name: name.into(),
         slot,
@@ -197,6 +202,9 @@ fn incompatible_bindings_are_rejected_before_execution() {
     let mut bad = inputs.clone();
     bad[1].default = Some(ArgumentDefault::Number(f64::INFINITY));
     assert!(validate(bad, outputs.clone()).is_err());
+    let mut bad = inputs.clone();
+    bad[1].default = Some(ArgumentDefault::Number(1e9));
+    assert!(validate(bad, outputs.clone()).is_err());
     let mut bad_outputs = outputs.clone();
     bad_outputs[1].kind = DataType::Point;
     assert!(validate(inputs.clone(), bad_outputs).is_err());
@@ -233,7 +241,12 @@ fn tree_paths_empty_branches_explicit_empty_default_and_dynamic_output_type() {
             (vec![8], Vec::new()),
         ]),
     };
-    let result = def.invoke(call(0, BTreeMap::from([("x".into(), tree.clone())])), &|| false).unwrap();
+    let result = def
+        .invoke(
+            call(0, BTreeMap::from([("x".into(), tree.clone())])),
+            &|| false,
+        )
+        .unwrap();
     assert_eq!(result["value"], tree);
     assert_eq!(
         def.invoke(call(0, BTreeMap::new()), &|| false).unwrap()["value"],
@@ -275,7 +288,9 @@ fn nested_definition_types_and_cycles_use_existing_cluster_validation() {
     );
     let mut bad = inputs.clone();
     bad[0].kind = DataType::Point;
-    assert!(FunctionDefinition::from_cluster(&graph, 8, reference(0), bad, outputs.clone()).is_err());
+    assert!(
+        FunctionDefinition::from_cluster(&graph, 8, reference(0), bad, outputs.clone()).is_err()
+    );
     let inner = &mut graph.clusters[0].graph;
     let cyclic = inner.add(NodeKind::Cluster, [400., 0.]).unwrap();
     inner.node_mut(cyclic).unwrap().cluster = Some(8);
@@ -323,7 +338,8 @@ fn minor_upgrade_is_explicit_and_preserves_names_types_defaults() {
     .unwrap();
     assert!(breaking.check_compatible_upgrade_from(&old).is_err());
     outputs.retain(|result| result.name != "product");
-    let breaking = FunctionDefinition::from_cluster(&graph, 7, reference(2), inputs, outputs).unwrap();
+    let breaking =
+        FunctionDefinition::from_cluster(&graph, 7, reference(2), inputs, outputs).unwrap();
     assert!(breaking.check_compatible_upgrade_from(&old).is_err());
 
     // Compatible does not mean automatic: both versions remain independently callable.
@@ -337,4 +353,73 @@ fn minor_upgrade_is_explicit_and_preserves_names_types_defaults() {
             number(7.)
         );
     }
+}
+
+#[test]
+fn an_explicit_empty_argument_does_not_fall_back_to_a_nonempty_default() {
+    let mut inner = Graph::default();
+    let reroute = inner.add(NodeKind::Reroute, [0., 0.]).unwrap();
+    let graph = Graph {
+        clusters: vec![ClusterDef {
+            id: 7,
+            name: "Identity".into(),
+            graph: inner,
+            inputs: vec![port(reroute, "value")],
+            output: reroute,
+        }],
+        ..Graph::default()
+    };
+    let def = FunctionDefinition::from_cluster(
+        &graph,
+        7,
+        reference(0),
+        vec![input(
+            "x",
+            0,
+            DataType::Point,
+            Some(ArgumentDefault::Point([1., 2., 3.])),
+        )],
+        vec![output("value", reroute, DataType::Point)],
+    )
+    .unwrap();
+    let loaded = FunctionDefinition::decode(&def.encode().unwrap()).unwrap();
+    assert_eq!(
+        loaded.invoke(call(0, BTreeMap::new()), &|| false).unwrap()["value"],
+        Tree::single(Value::Point([1., 2., 3.]))
+    );
+    assert_eq!(
+        loaded
+            .invoke(
+                call(0, BTreeMap::from([("x".into(), Tree::default())])),
+                &|| false,
+            )
+            .unwrap()["value"],
+        Tree::default()
+    );
+}
+
+#[test]
+fn a_failed_secondary_result_reports_internal_node_and_no_partial_map() {
+    let (mut graph, inputs, mut outputs) = arithmetic();
+    let root = &mut graph.clusters[0];
+    let divide = root.graph.add(NodeKind::Divide, [400., 0.]).unwrap();
+    for exposed in &mut root.inputs {
+        exposed.additional_targets.push(ClusterTarget {
+            node: divide,
+            key: exposed.key.clone(),
+        });
+    }
+    outputs.push(output("quotient", divide, DataType::Number));
+    let def = FunctionDefinition::from_cluster(&graph, 7, reference(0), inputs, outputs).unwrap();
+    let invalid = call(
+        0,
+        BTreeMap::from([("x".into(), number(4.)), ("y".into(), number(0.))]),
+    );
+    let error = def.invoke(invalid, &|| false).unwrap_err();
+    assert!(error.contains("Arithmetic") && error.contains(&format!("ID {divide}")));
+    let ok = def
+        .invoke(call(0, BTreeMap::from([("x".into(), number(6.))])), &|| false)
+        .unwrap();
+    assert_eq!(ok["sum"], number(9.));
+    assert_eq!(ok["quotient"], number(2.));
 }

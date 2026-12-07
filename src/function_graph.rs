@@ -132,6 +132,7 @@ impl FunctionDefinition {
         inputs: Vec<FunctionInput>,
         outputs: Vec<FunctionOutput>,
     ) -> Result<Self, String> {
+        cluster::validate_graph(graph)?;
         let part = cluster::export_part(graph, root)?;
         Self::validated(StoredFunction {
             format: FORMAT.into(),
@@ -208,10 +209,11 @@ impl FunctionDefinition {
                 .iter()
                 .find(|input| input.name == previous.name)
                 .ok_or_else(|| format!("入力「{}」が削除されました。", previous.name))?;
-            if previous.kind != next.kind
-                || !same_default(&previous.default, &next.default)
-            {
-                return Err(format!("入力「{}」の型または既定値が変わりました。", previous.name));
+            if previous.kind != next.kind || !same_default(&previous.default, &next.default) {
+                return Err(format!(
+                    "入力「{}」の型または既定値が変わりました。",
+                    previous.name
+                ));
             }
         }
         for next in self.inputs() {
@@ -273,13 +275,8 @@ impl FunctionDefinition {
             slots[input.slot] = tree;
         }
         let requested: Vec<_> = self.outputs().iter().map(|output| output.node).collect();
-        let mut values = cluster::evaluate_function_outputs(
-            &part.clusters,
-            root,
-            slots,
-            &requested,
-            cancel,
-        )?;
+        let mut values =
+            cluster::evaluate_function_outputs(&part.clusters, root, slots, &requested, cancel)?;
         let mut outputs = BTreeMap::new();
         let mut weight = 0usize;
         for output in self.outputs() {
@@ -343,11 +340,7 @@ fn overlaps(a: DataType, b: DataType) -> bool {
         .any(|kind| a.accepts(kind) && b.accepts(kind))
 }
 
-fn checked_argument(
-    tree: Tree,
-    kind: DataType,
-    cancel: &dyn Fn() -> bool,
-) -> Result<Tree, String> {
+fn checked_argument(tree: Tree, kind: DataType, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
     crate::engine::cancelled(cancel)?;
     crate::data_tree::validate_topology(&tree)?;
     if tree
@@ -376,18 +369,19 @@ fn check_contract(stored: &StoredFunction) -> Result<(), String> {
         if !names.insert(input.name.as_str()) || !slots.insert(input.slot) {
             return Err("関数入力名または入力スロットが重複しています。".into());
         }
+        if let Some(default) = &input.default {
+            checked_argument(default.tree(), input.kind, &|| false)
+                .map_err(|e| format!("既定値「{}」: {e}", input.name))?;
+        }
         check_slot(
             &stored.part,
             root,
             input.slot,
             input.kind,
+            input.default.as_ref(),
             &mut BTreeSet::new(),
         )
         .map_err(|e| format!("入力「{}」: {e}", input.name))?;
-        if let Some(default) = &input.default {
-            checked_argument(default.tree(), input.kind, &|| false)
-                .map_err(|e| format!("既定値「{}」: {e}", input.name))?;
-        }
     }
     let mut names = BTreeSet::new();
     let mut nodes = BTreeSet::new();
@@ -412,6 +406,7 @@ fn check_slot(
     def: &ClusterDef,
     slot: usize,
     kind: DataType,
+    default: Option<&ArgumentDefault>,
     seen: &mut BTreeSet<(u64, usize)>,
 ) -> Result<(), String> {
     if !seen.insert((def.id, slot)) {
@@ -430,7 +425,7 @@ fn check_slot(
                 .and_then(|text| text.parse::<usize>().ok())
                 .filter(|index| format!("in{index}") == key)
                 .ok_or("入れ子の公開入力キーが無効です。")?;
-            check_slot(part, child, child_slot, kind, seen)?;
+            check_slot(part, child, child_slot, kind, default, seen)?;
         } else {
             let spec = node
                 .kind
@@ -443,6 +438,18 @@ fn check_slot(
                 return Err(format!(
                     "型「{}」は「{}」の入力「{key}」に適合しません。",
                     kind.label(),
+                    node.name
+                ));
+            }
+            if spec.kind == DataType::Number
+                && spec.default.is_some()
+                && let Some(ArgumentDefault::Number(value)) = default
+                && (*value < spec.min
+                    || *value > spec.max
+                    || (spec.integer && value.fract() != 0.))
+            {
+                return Err(format!(
+                    "既定値が「{}」の入力「{key}」の範囲または整数条件に適合しません。",
                     node.name
                 ));
             }
