@@ -34,6 +34,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod work_plane_ui;
 
 struct ComputeRequest {
     revision: u64,
@@ -290,6 +291,7 @@ pub struct NodesApp {
     history: History,
     canvas: GraphCanvas,
     viewport: Viewport,
+    work_plane: work_plane_ui::Panel,
     worker: Worker,
     evaluation: Option<Evaluation>,
     /// Bumped whenever `evaluation` is replaced; keys the preview-item cache.
@@ -482,6 +484,7 @@ impl NodesApp {
             history: History::default(),
             canvas,
             viewport: Viewport::default(),
+            work_plane: work_plane_ui::Panel::default(),
             worker: Worker::new(cc.egui_ctx.clone()),
             evaluation: None,
             evaluation_serial: 0,
@@ -875,6 +878,7 @@ impl NodesApp {
             self.cage_edit = Default::default();
             self.canvas.fit_requested = self.file_path.is_none();
             self.viewport = Viewport::default();
+            self.work_plane = work_plane_ui::Panel::default();
             self.preview_revision = None;
             self.evaluation = None;
             // The next queue_compute must publish the new revision even though
@@ -3335,6 +3339,8 @@ impl NodesApp {
                                 egui::CollapsingHeader::new("ビュー設定")
                                     .default_open(self.workspace_mode != WorkspaceMode::Easy)
                                     .show(ui, |ui| self.viewport.controls(ui));
+                                egui::CollapsingHeader::new("作業平面")
+                                    .show(ui, |ui| self.work_plane_panel(ui));
                                 ui.separator();
                                 self.inspector(ui);
                             });
@@ -4303,6 +4309,7 @@ impl NodesApp {
                     self.cage_edit = Default::default();
                     self.history = History::default();
                     self.viewport = Viewport::default();
+                    self.work_plane = work_plane_ui::Panel::default();
                     self.preview_revision = None;
                     self.evaluation = None;
                     // Do not let the previous document's in-flight revision
@@ -4413,6 +4420,7 @@ impl eframe::App for NodesApp {
             .begin_viewport_frame(ctx.input(|i| i.pointer.primary_down()));
         self.suppress_history = false;
         self.replaced_document_this_frame = false;
+        self.work_plane.clear_pending();
         let mut save_shortcut = None;
         self.edits
             .begin(&self.project, ctx.input(|i| i.pointer.any_pressed()));
@@ -4572,6 +4580,7 @@ impl eframe::App for NodesApp {
                 Err(error) => self.notify(error, true),
             }
         }
+        self.finish_work_plane_point(ctx, allowed);
         // The script editor defers changes while it has focus. Commit valid
         // keyboard-save drafts before taking the edit/history snapshot.
         let save_shortcut = save_shortcut.filter(|_| {
