@@ -434,7 +434,7 @@ pub fn run_list(
             checked_numbers(vec![lo, hi])
         }
         Remap => {
-            let values = numbers(list)?;
+            let mut values = numbers(list)?;
             let target = [setting(lists, 1)?, setting(lists, 2)?];
             let source = if setting(lists, 3)? != 0. {
                 [setting(lists, 4)?, setting(lists, 5)?]
@@ -445,31 +445,8 @@ pub fn run_list(
                 ]
             };
             let clamp = setting(lists, 6)? != 0.;
-            let span = source[1] - source[0];
-            let out = values
-                .iter()
-                .map(|v| {
-                    // A zero-width source range has no proportion: use the middle.
-                    let mut t = if span == 0. {
-                        0.5
-                    } else {
-                        let delta = v - source[0];
-                        if span.is_finite() && delta.is_finite() {
-                            delta / span
-                        } else {
-                            // A difference of finite endpoints may overflow,
-                            // even when its ratio is representable. Halve
-                            // before subtraction and cancel the common scale.
-                            (v * 0.5 - source[0] * 0.5) / (source[1] * 0.5 - source[0] * 0.5)
-                        }
-                    };
-                    if clamp {
-                        t = t.clamp(0., 1.);
-                    }
-                    target[0] + (target[1] - target[0]) * t
-                })
-                .collect();
-            checked_numbers(out)
+            crate::math_nodes::batch::remap(&mut values, source, target, clamp, cancel)?;
+            checked_numbers(values)
         }
         GraphProfile => {
             let radii = numbers(list)?;
