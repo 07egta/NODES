@@ -68,7 +68,7 @@ def smoke(package, expected):
     cli, cli_ms = run(package / executable("nodes-cli"), ["catalog"], package)
     # The GUI entrypoint and CLI must enumerate the same catalog.
     gui_data, cli_data = json.loads(gui), json.loads(cli)
-    if not gui_data or gui_data != cli_data.get("catalog"):
+    if not gui_data or cli_data.get("ok") is not True or gui_data != cli_data.get("result", {}).get("catalog"):
         raise ValueError("GUI/CLI catalog mismatch")
     report["files"]["NODES"]["headless_catalog_ms"] = gui_ms
     report["files"]["nodes-cli"]["catalog_ms"] = cli_ms
