@@ -240,8 +240,11 @@ fn frame(mesh:&Mesh,r:f64,sides:usize,boundary:bool,stop:&dyn Fn()->bool)->Resul
     if !(0.1..=200.).contains(&r) || !(3..=32).contains(&sides) || mesh.triangles.len()>4096{
         return Err("フレーム棒の半径・分割・入力面数が不正です。".into());
     }
-    crate::mesh_tools::raw_check(mesh,stop)?;
+    crate::engine::validate_mesh(mesh, stop)?;
     let edges=crate::mesh_tools::edge_map(&mesh.triangles,stop)?;
+    if edges.values().any(|uses| uses.len() > 2) {
+        return Err("フレーム入力に非多様体辺があります。".into());
+    }
     let count=edges.values().filter(|u|!boundary || u.len()==1).count();
     if count>256{return Err("一度のフレーム棒は256本までです。".into());}
     let mut result=Vec::with_capacity(count);
@@ -313,6 +316,55 @@ pub(super) fn run(kind:K,lists:&[&[Value]],stop:&dyn Fn()->bool)->Result<Vec<Val
 mod tests{
     use super::*;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_EXPORT: AtomicU64 = AtomicU64::new(0);
+
+    struct ExportDir(std::path::PathBuf);
+    impl Drop for ExportDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // Exercise the real existing writer and reader, including binary STL's
+    // float32 quantization. Each returned mesh is audited after rereading.
+    fn export_roundtrip(parts: &[Value], name: &str) -> Vec<Mesh> {
+        use crate::stl_export::{OutputFormat, numbered_path, write_bodies};
+
+        let serial = NEXT_EXPORT.fetch_add(1, Ordering::Relaxed);
+        let dir = ExportDir(std::env::temp_dir().join(format!(
+            "nodes-science-export-{}-{serial}",
+            std::process::id()
+        )));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join(name);
+        let meshes: Vec<Mesh> = parts
+            .iter()
+            .map(|value| match value {
+                Value::Mesh(mesh) => mesh.as_ref().clone(),
+                _ => panic!("expected mesh"),
+            })
+            .collect();
+        let written = write_bodies(OutputFormat::StlBinary, &path, &meshes, true).unwrap();
+        assert_eq!(written.files.len(), parts.len());
+        written
+            .files
+            .iter()
+            .enumerate()
+            .map(|(i, file)| {
+                assert_eq!(*file, numbered_path(&path, i + 1, parts.len()));
+                let bytes = std::fs::read(file).unwrap();
+                let imported = crate::import::parse_stl(&bytes, &|| false).unwrap();
+                assert!(crate::mesh_fabrication::audit(&imported, &|| false)
+                    .unwrap()
+                    .closed_oriented());
+                assert_eq!(imported.triangles.len(), meshes[i].triangles.len());
+                imported
+            })
+            .collect()
+    }
+
     fn square()->Mesh{Mesh{vertices:vec![[0.,0.,0.],[10.,0.,0.],[10.,10.,0.],[0.,10.,0.]],triangles:vec![[0,1,2],[0,2,3]]}}
     #[test]
     fn grid_connections_match_expected_ids(){
@@ -335,6 +387,9 @@ mod tests{
         assert_eq!(crate::stl_export::numbered_path(path,1,2),std::path::PathBuf::from("part_01.stl"));
         assert_eq!(crate::stl_export::numbered_path(path,2,2),std::path::PathBuf::from("part_02.stl"));
         assert!(blocks(64,64,1,10.,2.,1.,0.1,&||false).is_err());
+        let imported = export_roundtrip(&parts, "part.stl");
+        assert!((vol(&imported[0]) - 1004.).abs() < 1e-3);
+        assert!((vol(&imported[1]) - 994.676).abs() < 1e-3);
     }
     #[test]
     fn packing_obeys_square_distance(){
@@ -388,6 +443,20 @@ mod tests{
         assert_eq!(rods.len(),4);
         assert_eq!(frame(&m,0.5,4,false,&||false).unwrap().len(),5);
         assert!(frame(&m,0.,4,true,&||false).is_err());
+        assert_eq!(export_roundtrip(&rods, "rod.stl").len(), 4);
+        let fused = fuse_rods(rods, &|| false).unwrap();
+        let imported = export_roundtrip(&fused, "frame.stl");
+        assert_eq!(imported.len(), 1);
+        let volume = crate::mesh_fabrication::signed_volume(&imported[0], &|| false).unwrap();
+        assert!(volume > 0. && volume <= 20.001);
+        // The middle of the 10 mm square remains open. The rods have
+        // circumradius 0.5 mm, so no facet centroid can be in this region.
+        for triangle in &imported[0].triangles {
+            let [a, b, c] = triangle.map(|index| imported[0].vertices[index as usize]);
+            let x = (a[0] + b[0] + c[0]) / 3.;
+            let y = (a[1] + b[1] + c[1]) / 3.;
+            assert!(!((1. ..9.).contains(&x) && (1. ..9.).contains(&y)));
+        }
     }
     #[test]
     fn local_center_and_outside_invariants(){
