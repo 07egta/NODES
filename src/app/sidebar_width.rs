@@ -163,7 +163,7 @@ mod tests {
     }
 
     #[test]
-    fn actual_egui_sidepanel_tracks_resizing_and_dpi_logical_widths() {
+    fn actual_egui_sidepanel_respects_screen_and_dpi_bounds() {
         let ctx = egui::Context::default();
         let cases: serde_json::Value =
             serde_json::from_str(include_str!("../../tests/fixtures/sidebar_screen_sizes.json"))
@@ -188,7 +188,12 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    egui::SidePanel::left(egui::Id::new(&panel_id))
+                    let panel = if case["panel"] == "library" {
+                        egui::SidePanel::left(egui::Id::new(&panel_id))
+                    } else {
+                        egui::SidePanel::right(egui::Id::new(&panel_id))
+                    };
+                    panel
                         .default_width(bounds.initial)
                         .width_range(bounds.range())
                         .resizable(true)
@@ -237,7 +242,11 @@ mod tests {
             rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(140., 300.)),
         };
         ctx.data_mut(|data| data.insert_persisted(id, shrunk));
-        widths.prepare(&ctx, "library", library(400.));
+        widths.prepare(&ctx, "library", library(300.));
+        assert_eq!(
+            egui::containers::panel::PanelState::load(&ctx, id).unwrap().size().x,
+            140.,
+        );
         // After returning to a wide window, the user's 260-point drag resumes.
         widths.prepare(&ctx, "library", library(1200.));
         let got = egui::containers::panel::PanelState::load(&ctx, id).unwrap();
