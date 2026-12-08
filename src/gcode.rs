@@ -534,6 +534,9 @@ fn chain_loops(
         // The last point repeats the first. Only the legacy policy drops open chains.
         if closed {
             points.pop();
+            if strict && points.len() < 3 {
+                return Err("断面の輪郭に重複した三角形または退化した鎖があります。".into());
+            }
             loops.push(points);
         } else if strict {
             return Err("断面の輪郭を閉じられません。".into());
@@ -938,11 +941,13 @@ mod tests {
         let mut branched = closed.to_vec();
         branched.push(closed[1]);
         assert!(slice_plane_checked(&verts, &branched, 1., &|| false).is_err());
+        let mut doubled = closed.to_vec();
+        doubled.extend([[4, 5, 6], [4, 6, 5]]);
+        assert!(slice_plane_checked(&verts, &doubled, 1., &|| false).is_err());
         assert!(slice_plane_checked(&verts, &[[0, 1, 99]], 1., &|| false).is_err());
         assert!(slice_plane_checked(&verts, &closed, f64::NAN, &|| false).is_err());
         assert!(slice_plane_checked(&verts, &closed, 1., &|| true).is_err());
     }
-
 
     #[test]
     fn default_settings_are_valid() {
