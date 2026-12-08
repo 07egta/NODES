@@ -4545,7 +4545,11 @@ impl eframe::App for NodesApp {
                 self.execute_command(action, ctx);
             }
         }
-        self.find_window(ctx);
+        // The find window consumes navigation and Escape explicitly; leave its
+        // state intact but don't route those keys behind the properties modal.
+        if self.project_properties_name.is_none() {
+            self.find_window(ctx);
+        }
         self.persist_shelf_lists();
         if self.screenshot.is_none()
             && let Err(e) = self.shelf.persist_usage()

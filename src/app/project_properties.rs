@@ -23,7 +23,7 @@ impl NodesApp {
             return;
         };
         let modal = egui::Modal::new(egui::Id::new("project_properties")).show(ctx, |ui| {
-            ui.set_width((ctx.available_rect().width() - 48.).clamp(160., 380.));
+            ui.set_width((ctx.content_rect().width() - 48.).clamp(160., 380.));
             ui.heading("作品プロパティ");
             ui.label("作品名（編集可能）");
             ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY));
@@ -130,11 +130,8 @@ mod tests {
             )));
             std::fs::create_dir(&scratch.0).unwrap();
             let path = scratch.0.join("properties.morph");
-            persistence::save(
-                &path,
-                &persistence::Project::new("変更前", Graph::default()),
-            )
-            .unwrap();
+            let project = persistence::Project::new("変更前", Graph::default());
+            persistence::save(&path, &project).unwrap();
             let ctx = egui::Context::default();
             let cc = eframe::CreationContext::_new_kittest(ctx.clone());
             let app = NodesApp::new(&cc, Some(path.clone()), Some(scratch.0.join("unused.png")));
@@ -173,7 +170,12 @@ mod tests {
                     _ => None,
                 }
             }
-            output.shapes.iter().find_map(|s| find(&s.shape, label))
+            // The foreground modal may display the same name as the toolbar.
+            output
+                .shapes
+                .iter()
+                .rev()
+                .find_map(|s| find(&s.shape, label))
         }
 
         fn click(&mut self, label: &str) {
@@ -218,6 +220,9 @@ mod tests {
         ] {
             assert!(Harness::position(&output, label).is_some(), "{label}");
         }
+        h.click("説明: 未記録");
+        h.run(vec![egui::Event::Text("編集不可".into())]);
+        assert_eq!(h.app.project_properties_name.as_deref(), Some("変更前"));
         h.click("変更前");
         assert!(h.ctx.wants_keyboard_input());
         h.run(vec![
@@ -263,6 +268,7 @@ mod tests {
         h.click("キャンセル");
         assert!(h.app.project_properties_name.is_none());
         h.open();
+        h.app.find_open = true;
         h.app.project_properties_name = Some("適用前".into());
         h.run(vec![egui::Event::Key {
             key: egui::Key::Escape,
@@ -272,8 +278,10 @@ mod tests {
             repeat: false,
         }]);
         assert!(h.app.project_properties_name.is_none());
+        assert!(h.app.find_open, "Escape must not close the underlying search");
         assert_eq!(h.app.project.name, "変更前");
         assert!(!h.app.dirty);
+        h.app.find_open = false;
         h.open();
         h.app.project_properties_name = Some("旧作品の入力".into());
         h.app.perform(PendingAction::New, &h.ctx);
