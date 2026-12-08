@@ -643,4 +643,42 @@ mod tests {
         })));
         assert!(grid.plane.is_none());
     }
+
+    #[test]
+    fn direct_creation_numeric_and_screen_points_share_exact_geometry() {
+        use nodes::direct_creation_input::{PointInput, PrimitiveInput};
+        use nodes::model::Value;
+        use nodes::work_plane::WorkPlane;
+
+        let plane = WorkPlane::from_axes([3., 4., 5.], [1., 0., 0.], [0., 1., 0.]).unwrap();
+        for perspective in [false, true] {
+            let camera = camera(perspective);
+            let a = World::new(3., 4., 5.);
+            let b = World::new(6., 8., 5.);
+            let screen_point = |p: World| {
+                let q = camera_plane_point(camera, camera.project(p.into()), plane.plane()).unwrap();
+                PointInput::Picked([q.x, q.y, q.z])
+            };
+            let click = PrimitiveInput::Line([screen_point(a), screen_point(b)])
+                .prepare(plane, None, &|| false)
+                .unwrap();
+            let numeric = PrimitiveInput::Line([
+                PointInput::numeric("0,0").unwrap(),
+                PointInput::numeric("@3,4").unwrap(),
+            ])
+            .prepare(plane, None, &|| false)
+            .unwrap();
+            let (Value::Curve(x), Value::Curve(y)) = (click.preview(), numeric.preview()) else {
+                panic!("expected native curves");
+            };
+            let x = x.geometry.as_ref().unwrap();
+            let y = y.geometry.as_ref().unwrap();
+            for t in [0., 0.5, 1.] {
+                let p = World::from(x.point(t).unwrap());
+                let q = World::from(y.point(t).unwrap());
+                // Screen projection uses egui's f32 pixel positions.
+                assert!(p.dist(q) < 1e-4);
+            }
+        }
+    }
 }
