@@ -14,6 +14,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
+pub mod native;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SourceFormat {
     LegacyV1,
@@ -39,18 +41,7 @@ impl PortFile {
         let source = read_project_bytes(&path)?;
         // The shared decoder rejects ambiguous object members before loading.
         let document = PortProject::decode(&source)?;
-        #[derive(Deserialize)]
-        struct Header {
-            schema_version: u32,
-        }
-        // The canonical decoder has already rejected unsupported versions,
-        // duplicate structural fields, and unrecognized nodes or endpoints.
-        let header: Header = serde_json::from_slice(&source).map_err(|e| e.to_string())?;
-        let format = match header.schema_version {
-            super::SCHEMA_VERSION => SourceFormat::LegacyV1,
-            PORT_SCHEMA_VERSION => SourceFormat::TaggedV2,
-            _ => return Err("unsupported port-project version".into()),
-        };
+        let format = source_format(&source)?;
         Ok(Self {
             path,
             source,
@@ -87,25 +78,41 @@ impl PortFile {
             return Err("旧形式の作品は別名で保存してください。".into());
         }
         let bytes = self.document.encode()?;
-        atomic_write_after_staging(
-            &self.path,
-            |file| file.write_all(&bytes),
-            || {
-                if !writable_target(&self.path)? {
-                    return Err("元の作品が見つかりません。別名で保存してください。".into());
-                }
-                let previous = read_project_bytes(&self.path)?;
-                if previous != self.source {
-                    return Err(
-                        "元の作品が変更されました。再読込するか別名で保存してください。".into(),
-                    );
-                }
-                backup_project_bytes(&self.path, &previous)
-            },
-        )?;
+        save_existing_tagged(&self.path, &self.source, &bytes)?;
         self.source = bytes;
         Ok(())
     }
+}
+
+// Both file owners call this only after a successful strict decode.
+fn source_format(source: &[u8]) -> Result<SourceFormat, String> {
+    #[derive(Deserialize)]
+    struct Header {
+        schema_version: u32,
+    }
+    let header: Header = serde_json::from_slice(source).map_err(|e| e.to_string())?;
+    match header.schema_version {
+        super::SCHEMA_VERSION => Ok(SourceFormat::LegacyV1),
+        PORT_SCHEMA_VERSION => Ok(SourceFormat::TaggedV2),
+        _ => Err("unsupported port-project version".into()),
+    }
+}
+
+fn save_existing_tagged(path: &Path, source: &[u8], bytes: &[u8]) -> Result<(), String> {
+    atomic_write_after_staging(
+        path,
+        |file| file.write_all(bytes),
+        || {
+            if !writable_target(path)? {
+                return Err("元の作品が見つかりません。別名で保存してください。".into());
+            }
+            let previous = read_project_bytes(path)?;
+            if previous != source {
+                return Err("元の作品が変更されました。再読込するか別名で保存してください。".into());
+            }
+            backup_project_bytes(path, &previous)
+        },
+    )
 }
 
 /// Write a validated tagged .morph copy, without changing any existing file.

@@ -1,0 +1,60 @@
+{
+  "schema_version": 2,
+  "format": "nodes-port-graph",
+  "project": {
+    "schema_version": 1,
+    "name": "Native ordered inputs / 順序",
+    "graph": {
+      "nodes": [
+        {
+          "id": 9007199254740993,
+          "kind": "point",
+          "name": "XYZ",
+          "position": [100, 100],
+          "params": {"x": 2, "y": 7, "z": 19},
+          "inputs": {},
+          "preview": true
+        },
+        {
+          "id": 20,
+          "kind": "set_dispatch",
+          "name": "Dispatch",
+          "position": [100, 200],
+          "params": {"side": 0},
+          "inputs": {},
+          "preview": false,
+          "off": true
+        },
+        {
+          "id": 91,
+          "kind": "add",
+          "name": "Ordered input",
+          "position": [500, 100],
+          "params": {"a": 0, "b": -0.0},
+          "inputs": {},
+          "preview": true
+        },
+        {
+          "id": 12,
+          "kind": "add",
+          "name": "Independent output",
+          "position": [500, 200],
+          "params": {"a": 0, "b": 10},
+          "inputs": {},
+          "preview": true
+        }
+      ],
+      "next_id": 9007199254740994
+    },
+    "pan": [32, 100],
+    "zoom": 1.25,
+    "controls": [91, 12]
+  },
+  "wires": [
+    {"from": {"node": 9007199254740993, "port": 3}, "to": 91, "input": "a"},
+    {"from": {"node": 9007199254740993, "port": 2}, "to": 12, "input": "a"},
+    {"from": {"node": 20, "port": 2}, "to": 91, "input": "a"},
+    {"from": {"node": 9007199254740993, "port": 1}, "to": 91, "input": "a"},
+    {"from": {"node": 20, "port": 1}, "to": 91, "input": "a"}
+  ]
+}
