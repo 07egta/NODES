@@ -359,16 +359,24 @@ impl Evaluator {
                     (Some((r, rev, weight)), _) => (r, rev, true, weight),
                     (None, Some(r)) => {
                         let weight = r.as_ref().map(Tree::weight).unwrap_or(0);
-                        // A changed input does not necessarily change the output (e.g.
-                        // multiplication by zero). Keep the old dependency revision
-                        // when the complete successful result is exactly unchanged.
-                        // Errors, evicted entries and new geometry remain conservative.
+                        // Keep the old dependency revision when the complete
+                        // observable result is exactly unchanged. In particular,
+                        // an unchanged deterministic error must not force every
+                        // blocked descendant to resolve its inputs again.
+                        // Changed errors, evicted entries and new geometry remain
+                        // conservative. Timeout results are never cacheable.
                         let unchanged = self.cache.get(&id).and_then(|old| {
                             if old.weight != weight {
                                 return None;
                             }
                             match (&old.result, &r) {
                                 (Ok(a), Ok(b)) if same_output(a, b) => Some(old.revision),
+                                (Err(a), Err(b))
+                                    if a == b
+                                        && !b.contains(crate::optimization_nodes::TIMEOUT_ERROR) =>
+                                {
+                                    Some(old.revision)
+                                }
                                 _ => None,
                             }
                         });
