@@ -128,9 +128,16 @@ fn paint(case: VisualCase) -> (egui::FullOutput, Vec<String>) {
         app.project.graph = Graph::default();
         let origin = app.project.graph.add(NodeKind::Point, [32., 60.]).unwrap();
         app.project.graph.node_mut(origin).unwrap().name = "座標の元".into();
-        let split = app.project.graph.add(NodeKind::PointComponent, [320., 60.]).unwrap();
+        let split = app
+            .project
+            .graph
+            .add(NodeKind::PointComponent, [320., 60.])
+            .unwrap();
         app.project.graph.node_mut(split).unwrap().name = "X Y Z の複数出力".into();
-        app.project.graph.connect(origin, split, "point").unwrap();
+        app.project
+            .graph
+            .connect(origin, split, "point")
+            .unwrap();
         app.canvas.fit_requested = true;
     }
     if case.menu {
@@ -145,8 +152,12 @@ fn paint(case: VisualCase) -> (egui::FullOutput, Vec<String>) {
     };
     let mut frame = eframe::Frame::_new_kittest();
     ctx.set_pixels_per_point(case.ppp);
-    let _ = ctx.run(raw(), |ctx| eframe::App::update(&mut app, ctx, &mut frame));
-    let result = ctx.run(raw(), |ctx| eframe::App::update(&mut app, ctx, &mut frame));
+    let _ = ctx.run(raw(), |ctx| {
+        eframe::App::update(&mut app, ctx, &mut frame)
+    });
+    let result = ctx.run(raw(), |ctx| {
+        eframe::App::update(&mut app, ctx, &mut frame)
+    });
     let mut texts = Vec::new();
     for p in &result.shapes {
         collect_text(&p.shape, &mut texts);
