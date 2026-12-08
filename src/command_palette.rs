@@ -1032,6 +1032,52 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_fixture_restores_previous_widget_focus() {
+        let ctx = egui::Context::default();
+        let previous_id = egui::Id::new("keyboard_fixture_previous_input");
+        let mut previous_text = String::new();
+        let mut palette = CommandPalette::default();
+        let context = sample_context();
+        let input = |events| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input(vec![]), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut previous_text).id(previous_id))
+                    .request_focus();
+            });
+        });
+        palette.request_open();
+        let _ = ctx.run(input(vec![]), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut previous_text).id(previous_id));
+            });
+            assert!(palette.show(ctx, &context).is_none());
+        });
+        assert_eq!(palette.previous_focus, Some(previous_id));
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = ctx.run(input(vec![escape]), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut previous_text).id(previous_id));
+            });
+            assert!(palette.show(ctx, &context).is_none());
+        });
+        assert!(!palette.open);
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(previous_id));
+    }
+
+    #[test]
     fn keyboard_fixture_headless_escape_releases_query_focus() {
         let ctx = egui::Context::default();
         let mut palette = CommandPalette::default();
