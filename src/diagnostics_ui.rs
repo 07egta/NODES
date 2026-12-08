@@ -31,6 +31,14 @@ pub struct DiagnosticsWindow {
 }
 
 impl DiagnosticsWindow {
+    /// Clear document-specific navigation even if this window is closed.
+    pub(crate) fn project_changed(&mut self) {
+        self.node_index.clear();
+        self.index_revision = None;
+        self.pages = [0; 5];
+        self.inspect_target = None;
+    }
+
     /// Return a node to select and frame on the canvas, without editing the graph.
     pub fn show(
         &mut self,
@@ -740,6 +748,27 @@ fn node_link(ui: &mut egui::Ui, nodes: &IndexedNodes<'_>, node: &NodeRef, stale:
 mod tests {
     use super::*;
     use nodes::{diagnostics::diagnose, engine::Evaluator, model::NodeKind};
+
+    #[test]
+    fn closed_diagnostics_retires_document_navigation() {
+        let mut window = DiagnosticsWindow {
+            open: false,
+            timings: true,
+            show_cached: true,
+            query: "filter".into(),
+            pages: [2; 5],
+            node_index: (0..128).map(|id| (id as NodeId, id)).collect(),
+            index_revision: Some(42),
+            inspect_target: Some(1),
+        };
+        window.project_changed();
+        assert!(window.node_index.is_empty());
+        assert!(window.index_revision.is_none());
+        assert_eq!(window.pages, [0; 5]);
+        assert!(window.inspect_target.is_none());
+        assert!(!window.open && window.timings && window.show_cached);
+        assert_eq!(window.query, "filter");
+    }
 
     #[test]
     fn nonempty_filter_does_not_expand_the_window_each_frame() {

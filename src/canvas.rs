@@ -565,6 +565,20 @@ fn insert_point_coordinates(graph: &mut Graph, from: NodeId) -> Result<[NodeId; 
 }
 
 impl GraphCanvas {
+    /// Retire document-owned drawing/index state even when the canvas is hidden.
+    /// Keep layout and user preferences; undo/redo still uses restore_graph.
+    pub(crate) fn project_changed(&mut self, graph: &Graph, ctx: &egui::Context) {
+        if let Some(id) = self.wire_menu.take() {
+            egui::Popup::close_id(ctx, id.with("popup"));
+        }
+        self.close_coordinate_keyboard_popup(ctx);
+        self.selected.clear();
+        self.restore_graph(graph);
+        self.node_indices = NodeIndices::default();
+        self.minimap = None;
+        self.keyboard_zoom_start_focus_free = false;
+    }
+
     /// Discard gestures that refer to a previous graph snapshot.
     pub fn restore_graph(&mut self, graph: &nodes::model::Graph) {
         self.selected.retain(|id| graph.node(*id).is_some());
@@ -5644,5 +5658,54 @@ mod japanese_gcode_camera_tests {
         let (middle_pan, middle_zoom, ..) = run(vec![Event::PointerMoved(moved)]);
         assert_eq!(middle_pan, [prior_middle[0] + 23., prior_middle[1] - 9.]);
         assert_eq!(middle_zoom, before_middle_zoom);
+    }
+}
+
+#[cfg(test)]
+mod document_canvas_ownership_tests {
+    use super::*;
+
+    #[test]
+    fn hidden_canvas_retires_document_indices_and_drawing() {
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        for i in 0..128 {
+            graph.add(NodeKind::Number, [i as f32 * 12., 0.]).unwrap();
+        }
+        let id = graph.nodes[0].id;
+        let mut canvas = GraphCanvas {
+            snap: true,
+            hide_grid: true,
+            hide_minimap: true,
+            ..Default::default()
+        };
+        canvas.node_indices.update(&graph.nodes);
+        canvas.select_only(id);
+        canvas.probe_source = Some(id);
+        canvas.wire_menu = Some(Id::new("retired_wire"));
+        canvas.keyboard_output_popup = Some((id, 0, Id::new("retired_output")));
+        canvas.minimap = MinimapDrawing::new(
+            &graph.nodes,
+            &canvas.selected,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(160., 100.)),
+            true,
+            1.,
+            ctx.tessellation_options(|options| *options),
+        );
+        assert!(canvas.minimap.is_some());
+        assert_eq!(canvas.node_indices.order.len(), 128);
+
+        // No draw call: a hidden panel must release old document state too.
+        canvas.project_changed(&Graph::default(), &ctx);
+        assert!(canvas.minimap.is_none());
+        assert!(canvas.node_indices.order.is_empty());
+        assert_eq!(canvas.node_indices.order.capacity(), 0);
+        assert!(canvas.node_indices.by_id.is_empty());
+        assert_eq!(canvas.node_indices.by_id.capacity(), 0);
+        assert!(canvas.selected.is_empty());
+        assert!(canvas.probe_source.is_none());
+        assert!(canvas.wire_menu.is_none());
+        assert!(canvas.keyboard_output_popup.is_none());
+        assert!(canvas.snap && canvas.hide_grid && canvas.hide_minimap);
     }
 }

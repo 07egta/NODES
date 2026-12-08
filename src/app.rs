@@ -35,8 +35,13 @@ use std::time::{Duration, Instant};
 
 mod cold_open;
 
+#[cfg(test)]
+#[path = "document_cpu_ownership_tests.rs"]
+mod document_cpu_ownership_tests;
+
 struct ComputeRequest {
     revision: u64,
+    document_epoch: u64,
     graph: Graph,
 }
 struct ComputeResult {
@@ -48,6 +53,7 @@ struct Worker {
     sender: LatestSender<ComputeRequest>,
     receiver: LatestReceiver<ComputeResult>,
     latest: Arc<AtomicU64>,
+    document_epoch: u64,
 }
 impl Worker {
     fn new(ctx: egui::Context) -> Self {
@@ -61,9 +67,17 @@ impl Worker {
             .name("nodes-evaluator".into())
             .spawn(move || {
                 let mut evaluator = Evaluator::default();
+                let mut document_epoch = 0;
                 while let Ok(request) = requests.recv() {
                     if revision.load(Ordering::Relaxed) != request.revision {
                         continue;
+                    }
+                    // Node IDs are document-local. Retire the previous evaluator even
+                    // when the next graph has identical IDs and inputs. Within a document
+                    // the existing cache and coalescing behavior are unchanged.
+                    if document_epoch != request.document_epoch {
+                        evaluator = Evaluator::default();
+                        document_epoch = request.document_epoch;
                     }
                     let result = evaluator.evaluate(&request.graph, &|| {
                         revision.load(Ordering::Relaxed) != request.revision
@@ -100,7 +114,12 @@ impl Worker {
             sender,
             receiver,
             latest,
+            document_epoch: 0,
         }
+    }
+
+    fn project_changed(&mut self) {
+        self.document_epoch = self.document_epoch.wrapping_add(1);
     }
 }
 impl Drop for Worker {
@@ -646,6 +665,7 @@ impl NodesApp {
                 .sender
                 .send(ComputeRequest {
                     revision: self.revision,
+                    document_epoch: self.worker.document_epoch,
                     graph: self.project.graph.clone(),
                 })
                 .is_ok()
@@ -870,8 +890,9 @@ impl NodesApp {
             self.last_autosave = Instant::now() - Duration::from_secs(20);
             self.history = History::default();
             self.suppress_history = true;
-            self.canvas.selected.clear();
-            self.canvas.restore_graph(&self.project.graph);
+            self.canvas.project_changed(&self.project.graph, ctx);
+            self.diagnostics_window.project_changed();
+            self.worker.project_changed();
             self.cage_edit = Default::default();
             self.canvas.fit_requested = self.file_path.is_none();
             self.viewport = Viewport::default();
@@ -4361,8 +4382,9 @@ impl NodesApp {
                     self.tutorial.project_changed();
                     self.clipboard.clear();
                     self.clipboard_marker = None;
-                    self.canvas.selected.clear();
-                    self.canvas.restore_graph(&self.project.graph);
+                    self.canvas.project_changed(&self.project.graph, ctx);
+                    self.diagnostics_window.project_changed();
+                    self.worker.project_changed();
                     self.wire_source = None;
                     self.palette_open = false;
                     self.cage_edit = Default::default();
