@@ -9,8 +9,48 @@ use eframe::egui::{self, RichText};
 use nodes::model::{DataType, InputSpec, NodeId, NodeKind};
 use std::collections::BTreeSet;
 
-pub(crate) const EMPTY_MESSAGE: &str =
-    "操作盤に登録された数値はありません。数値ノードを選び「操作盤に出す」を押してください。";
+// UI-only translations. These are not node registration names or project IDs.
+#[derive(Clone, Copy, Debug)]
+enum TextKey {
+    Title,
+    Empty,
+    Remove,
+    MoveDown,
+    MoveUp,
+    Range,
+    Integer,
+    Real,
+    SharedValues,
+}
+
+impl TextKey {
+    const fn pair(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Title => ("操作盤", "Control Panel"),
+            Self::Empty => (
+                "操作盤に登録された数値はありません。数値ノードを選び「操作盤に出す」を押してください。",
+                "No numbers are registered. Select a Number node and add it to the Control Panel.",
+            ),
+            Self::Remove => ("操作盤から外す", "Remove from Control Panel"),
+            Self::MoveDown => ("下へ移動", "Move down"),
+            Self::MoveUp => ("上へ移動", "Move up"),
+            Self::Range => ("範囲", "Range"),
+            Self::Integer => ("整数", "Integer"),
+            Self::Real => ("実数", "Real"),
+            Self::SharedValues => (
+                "値は元の数値ノードと共通です。並び順と表示は作品に保存されます。",
+                "Values are shared with the original Number nodes. Order and visibility are saved in the project.",
+            ),
+        }
+    }
+
+    fn bilingual(self) -> String {
+        let (ja, en) = self.pair();
+        format!("{ja} ({en})")
+    }
+}
+
+pub(crate) const EMPTY_MESSAGE: &str = TextKey::Empty.pair().0;
 
 #[derive(Default)]
 pub struct ControlPanelWindow {
@@ -88,10 +128,15 @@ pub(crate) fn display_name(name: &str, id: NodeId) -> String {
 
 pub(crate) fn range_text(row: &ControlRow) -> String {
     format!(
-        "範囲 {} 〜 {}（{}）",
+        "{}: {} 〜 {} · {}",
+        TextKey::Range.bilingual(),
         row.spec.min,
         row.spec.max,
-        if row.spec.integer { "整数" } else { "小数" }
+        if row.spec.integer {
+            TextKey::Integer.bilingual()
+        } else {
+            TextKey::Real.bilingual()
+        }
     )
 }
 
@@ -138,7 +183,7 @@ impl ControlPanelWindow {
         let rows = control_rows(project);
         let mut open = self.open;
         let mut pending = None;
-        egui::Window::new("操作盤")
+        egui::Window::new(TextKey::Title.bilingual())
             .id(egui::Id::new("operation_control_panel"))
             .open(&mut open)
             .default_width(430.)
@@ -148,7 +193,9 @@ impl ControlPanelWindow {
             .show(ctx, |ui| {
                 if rows.is_empty() {
                     ui.add_space(6.);
-                    ui.label(theme::small(EMPTY_MESSAGE));
+                    for line in [EMPTY_MESSAGE, TextKey::Empty.pair().1] {
+                        ui.add(egui::Label::new(theme::small(line)).wrap());
+                    }
                     return;
                 }
                 for (index, row) in rows.iter().enumerate() {
@@ -160,7 +207,7 @@ impl ControlPanelWindow {
                                 |ui| {
                                     if ui
                                         .small_button("×")
-                                        .on_hover_text("操作盤から外す")
+                                        .on_hover_text(TextKey::Remove.bilingual())
                                         .clicked()
                                     {
                                         pending = Some(Pending::Remove(row.id));
@@ -170,14 +217,14 @@ impl ControlPanelWindow {
                                             index + 1 < rows.len(),
                                             egui::Button::new("↓").small(),
                                         )
-                                        .on_hover_text("下へ移動")
+                                        .on_hover_text(TextKey::MoveDown.bilingual())
                                         .clicked()
                                     {
                                         pending = Some(Pending::Move(row.id, 1));
                                     }
                                     if ui
                                         .add_enabled(index > 0, egui::Button::new("↑").small())
-                                        .on_hover_text("上へ移動")
+                                        .on_hover_text(TextKey::MoveUp.bilingual())
                                         .clicked()
                                     {
                                         pending = Some(Pending::Move(row.id, -1));
@@ -193,13 +240,14 @@ impl ControlPanelWindow {
                                 set_control_value(project, row.id, value);
                             }
                         });
-                        ui.label(theme::small(range_text(row)));
+                        ui.add(egui::Label::new(theme::small(range_text(row))).wrap());
                     });
                     ui.separator();
                 }
-                ui.label(theme::small(
-                    "値は元の数値ノードと同じものです。並び順と表示は作品に保存されます。",
-                ));
+                let (ja, en) = TextKey::SharedValues.pair();
+                for line in [ja, en] {
+                    ui.add(egui::Label::new(theme::small(line)).wrap());
+                }
             });
         self.open = open;
         match pending {
@@ -286,6 +334,41 @@ mod tests {
         assert_eq!(project.graph.node(first).unwrap().params["value"], spec.max);
         assert!(!set_control_value(&mut project, first, f64::NAN));
         assert_eq!(project.graph.node(first).unwrap().params["value"], spec.max);
+    }
+
+    #[test]
+    fn control_panel_translation_keys_are_complete() {
+        for key in [
+            TextKey::Title,
+            TextKey::Empty,
+            TextKey::Remove,
+            TextKey::MoveDown,
+            TextKey::MoveUp,
+            TextKey::Range,
+            TextKey::Integer,
+            TextKey::Real,
+            TextKey::SharedValues,
+        ] {
+            let (ja, en) = key.pair();
+            assert!(ja.chars().any(|ch| !ch.is_ascii()), "{key:?}: JA missing");
+            assert!(
+                en.chars().any(|ch| ch.is_ascii_alphabetic()),
+                "{key:?}: EN missing"
+            );
+            assert!(!ja.contains('\u{fffd}') && !en.contains('\u{fffd}'));
+        }
+        assert_eq!(TextKey::Title.bilingual(), "操作盤 (Control Panel)");
+    }
+
+    #[test]
+    fn range_translation_distinguishes_integer_and_real_values() {
+        let (project, _, _) = marked_project();
+        let mut row = control_rows(&project).remove(0);
+        row.spec.integer = false;
+        assert!(range_text(&row).contains("実数 (Real)"));
+        row.spec.integer = true;
+        assert!(range_text(&row).contains("整数 (Integer)"));
+        assert!(range_text(&row).starts_with("範囲 (Range): "));
     }
 
     #[test]

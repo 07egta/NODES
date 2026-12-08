@@ -2,7 +2,58 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use nodes::{math_nodes::mapper, model::Node};
 
-const MODES: [&str; 6] = ["線形", "ベジェ", "正弦", "余弦", "ガウス", "指数"];
+// Display-only keys; the numeric mode indices remain the evaluator's contract.
+#[derive(Clone, Copy, Debug)]
+enum TextKey {
+    Heading,
+    Connected,
+    Reset,
+    Unknown,
+    Linear,
+    Bezier,
+    Sine,
+    Cosine,
+    Gaussian,
+    Exponential,
+}
+
+impl TextKey {
+    const fn pair(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Heading => ("グラフマッパー", "Graph Mapper"),
+            Self::Connected => (
+                "配線された曲線設定は上流ノードで変更してください。表示は未接続時の設定です。",
+                "Edit connected curve settings upstream. This graph shows the unconnected settings.",
+            ),
+            Self::Reset => ("制御点をリセット", "Reset control points"),
+            Self::Unknown => ("未対応", "Unsupported"),
+            Self::Linear => ("線形", "Linear"),
+            Self::Bezier => ("ベジェ曲線", "Bezier"),
+            Self::Sine => ("正弦", "Sine"),
+            Self::Cosine => ("余弦", "Cosine"),
+            Self::Gaussian => ("ガウス曲線", "Gaussian"),
+            Self::Exponential => ("指数関数", "Exponential"),
+        }
+    }
+
+    fn bilingual(self) -> String {
+        let (ja, en) = self.pair();
+        format!("{ja} ({en})")
+    }
+}
+
+const MODES: [TextKey; 6] = [
+    TextKey::Linear,
+    TextKey::Bezier,
+    TextKey::Sine,
+    TextKey::Cosine,
+    TextKey::Gaussian,
+    TextKey::Exponential,
+];
+
+fn mode_text(mode: usize) -> TextKey {
+    MODES.get(mode).copied().unwrap_or(TextKey::Unknown)
+}
 
 fn read(node: &Node, key: &str, fallback: f64) -> f64 {
     node.params.get(key).copied().unwrap_or(fallback)
@@ -16,17 +67,19 @@ fn position(rect: Rect, x: f64, y: f64) -> Pos2 {
 
 pub fn show(ui: &mut egui::Ui, node: &mut Node) {
     ui.separator();
-    ui.label("グラフマッパー • 0–1");
+    ui.add(egui::Label::new(format!("{} · 0–1", TextKey::Heading.bilingual())).wrap());
     let displayed_mode = read(node, "mode", 1.0) as usize;
     let mut mode = displayed_mode;
     if !node.inputs.contains_key("mode") {
         egui::ComboBox::from_id_salt(("mapper_mode", node.id))
-            .selected_text(MODES.get(mode).copied().unwrap_or("不明"))
+            .selected_text(mode_text(mode).pair().0)
             .show_ui(ui, |ui| {
-                for (i, label) in MODES.iter().enumerate() {
-                    ui.selectable_value(&mut mode, i, *label);
+                for (i, key) in MODES.iter().enumerate() {
+                    ui.selectable_value(&mut mode, i, key.bilingual());
                 }
             });
+        // Keep the selected control compact; English can wrap on its own line.
+        ui.add(egui::Label::new(egui::RichText::new(mode_text(mode).pair().1).small()).wrap());
         if mode != displayed_mode {
             node.params.insert("mode".into(), mode as f64);
         }
@@ -58,7 +111,10 @@ pub fn show(ui: &mut egui::Ui, node: &mut Node) {
         );
     }
     if connected {
-        ui.small("接続中の曲線設定は上流で変更してください。ここには未接続時の設定を表示します。");
+        let (ja, en) = TextKey::Connected.pair();
+        for line in [ja, en] {
+            ui.add(egui::Label::new(egui::RichText::new(line).small()).wrap());
+        }
     }
     if mode == 1 && !connected {
         for k in 0..2 {
@@ -119,7 +175,8 @@ pub fn show(ui: &mut egui::Ui, node: &mut Node) {
             painter.line_segment([endpoint, p], Stroke::new(1.0_f32, fg.gamma_multiply(0.5)));
             painter.circle_filled(p, 5.0, Color32::from_rgb(235, 176, 92));
         }
-        if !connected && ui.small_button("制御点をリセット").clicked() {
+        let (reset_ja, reset_en) = TextKey::Reset.pair();
+        if !connected && ui.small_button(reset_ja).on_hover_text(reset_en).clicked() {
             for (key, value) in [("x1", 0.25), ("y1", 0.1), ("x2", 0.75), ("y2", 0.9)] {
                 node.params.insert(key.into(), value);
             }
@@ -213,6 +270,40 @@ mod tests {
     }
 
     #[test]
+    fn mapper_translation_keys_are_complete_and_preserve_mode_order() {
+        // Independent expected names catch swapped indices and missing translations.
+        let expected = [
+            ("線形", "Linear"),
+            ("ベジェ曲線", "Bezier"),
+            ("正弦", "Sine"),
+            ("余弦", "Cosine"),
+            ("ガウス曲線", "Gaussian"),
+            ("指数関数", "Exponential"),
+        ];
+        assert_eq!(MODES.map(TextKey::pair), expected);
+        assert_eq!(mode_text(6).pair(), ("未対応", "Unsupported"));
+        assert_eq!(mode_text(usize::MAX).pair(), ("未対応", "Unsupported"));
+        for key in MODES.into_iter().chain([
+            TextKey::Heading,
+            TextKey::Connected,
+            TextKey::Reset,
+            TextKey::Unknown,
+        ]) {
+            let (ja, en) = key.pair();
+            assert!(ja.chars().any(|ch| !ch.is_ascii()), "{key:?}: JA missing");
+            assert!(
+                en.chars().any(|ch| ch.is_ascii_alphabetic()),
+                "{key:?}: EN missing"
+            );
+            assert!(!ja.contains('\u{fffd}') && !en.contains('\u{fffd}'));
+        }
+        assert_eq!(
+            TextKey::Heading.bilingual(),
+            "グラフマッパー (Graph Mapper)"
+        );
+    }
+
+    #[test]
     fn merely_viewing_default_mapper_does_not_store_a_parameter() {
         let ctx = egui::Context::default();
         let mut node = mapper_with(None);
@@ -241,8 +332,8 @@ mod tests {
     fn choosing_a_new_mapper_mode_still_changes_the_parameter() {
         let ctx = egui::Context::default();
         let mut node = mapper_with(None);
-        click(&ctx, &mut node, "ベジェ");
-        click(&ctx, &mut node, "ガウス");
+        click(&ctx, &mut node, "ベジェ曲線");
+        click(&ctx, &mut node, "ガウス曲線 (Gaussian)");
         assert_eq!(node.params.get("mode"), Some(&4.));
     }
 }
