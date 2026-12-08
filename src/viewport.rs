@@ -4571,3 +4571,196 @@ mod scene_normals_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod lod_motion_oracle_tests {
+    use super::*;
+
+    const SUBJECT: u64 = 42;
+
+    // A single face centered on a real raster sample; the other retained
+    // faces only activate dense-scene LOD and are well outside the view.
+    fn face(center: V3, node_id: u64) -> WorldTriangle {
+        let [x, y, z] = center;
+        WorldTriangle {
+            p: [
+                [x, y - 0.4, z - 0.4],
+                [x, y + 0.4, z - 0.4],
+                [x, y, z + 0.4],
+            ],
+            normals: [[1.0, 0.0, 0.0]; 3],
+            face: [1.0, 0.0, 0.0],
+            plate: false,
+            node_id,
+            selected: node_id == SUBJECT,
+        }
+    }
+
+    fn owners(projection: &Projection) -> impl Iterator<Item = Option<u64>> + '_ {
+        projection.raster_owners.iter().map(|&id| {
+            id.checked_sub(1)
+                .and_then(|index| projection.raster_nodes.get(index as usize))
+                .copied()
+        })
+    }
+
+    fn replay(dense: bool, orthographic: bool) -> (Vec<usize>, bool) {
+        let ctx = egui::Context::default();
+        let mut view = Viewport {
+            orthographic,
+            yaw: 0.0,
+            pitch: 0.0,
+            show_grid: false,
+            first_fit: false,
+            ..Default::default()
+        };
+        let modifiers = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        let frame = |view: &mut Viewport, time, events, pending: bool| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(160.0))),
+                    time: Some(time),
+                    events,
+                    modifiers,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if pending {
+                            view.show_previous(ui);
+                        } else {
+                            // The fixture installs its retained scene directly.
+                            // The unchanged snapshot must reuse that scene.
+                            view.show_snapshot(ui, Some(&[]), true, false);
+                        }
+                    });
+                },
+            )
+        };
+        let _ = frame(
+            &mut view,
+            0.0,
+            vec![egui::Event::PointerMoved(Pos2::new(80.0, 80.0))],
+            false,
+        );
+        let initial = view.projected.as_ref().expect("warm projection");
+        let rect = initial.rect;
+        let size = initial.raster_size;
+        let center = view.camera(rect).center;
+        let pixel = raster_position(rect, size, center);
+        let sample = Pos2::new(
+            rect.min.x + (pixel.x.floor() + 0.5) * rect.width() / size[0] as f32,
+            rect.min.y + (pixel.y.floor() + 0.5) * rect.height() / size[1] as f32,
+        );
+        let offset = sample - center;
+        // At scale 1.25 the face's 0.8-unit extent is exactly one
+        // logical pixel. Keep the sample inside the face on both sides.
+        view.target = [
+            0.0,
+            -f64::from(offset.x) / 1.25,
+            f64::from(offset.y) / 1.25,
+        ];
+        view.span = f64::from(rect.width().min(rect.height())) / 1.20;
+        let mut reference = Viewport {
+            show_grid: false,
+            orthographic,
+            ..Default::default()
+        };
+        for p in face([0.0; 3], SUBJECT).p {
+            view.scene.include(p);
+            reference.scene.include(p);
+        }
+        reference.scene.triangles.push(face([0.0; 3], SUBJECT));
+        if dense {
+            view.scene.triangles.push(face([0.0, 10_000.0, 10_000.0], 7));
+        }
+        view.scene.triangles.push(face([0.0; 3], SUBJECT));
+        if dense {
+            view.scene.triangles.extend(
+                (1..LOD_MIN_TRIANGLES).map(|_| face([0.0, 10_000.0, 10_000.0], 7)),
+            );
+            assert_eq!(view.scene.triangles.len(), LOD_MIN_TRIANGLES + 1);
+        }
+        view.generation = view.generation.wrapping_add(1);
+        view.projected = None;
+
+        // Exercise the real Ctrl+wheel handler, alternating across the
+        // boundary while the previous completed scene remains installed.
+        let speed = ctx.options(|options| options.input_options.scroll_zoom_speed);
+        let wheel = ((1.30_f64 / 1.20).ln() / f64::from(speed)) as f32;
+        let mut widths = Vec::new();
+        let mut mismatched_frames = Vec::new();
+        for (i, (direction, pending)) in [
+            (0.0_f32, true),
+            (1.0, true),
+            (-1.0, true),
+            (1.0, true),
+            (-1.0, true),
+            (1.0, true),
+            (-1.0, true),
+            (0.0, false),
+            (0.0, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let events = if direction == 0.0 {
+                vec![]
+            } else {
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, direction * wheel),
+                    modifiers,
+                }]
+            };
+            let time = if i < 7 { (i + 1) as f64 * 0.016 } else { i as f64 };
+            let _ = frame(&mut view, time, events, pending);
+            let projection = view.projected.as_ref().expect("painted projection");
+            assert_eq!(projection.rect, rect);
+            assert!(projection.raster && view.texture.is_some());
+            let camera = view.camera(rect);
+            let bbox = Rect::from_points(&face([0.0; 3], SUBJECT).p.map(|p| camera.project(p)));
+            widths.push(bbox.width());
+            let scale = raster_scale(rect, ctx.pixels_per_point());
+            let expected = reference.project(camera, rect, scale, ctx.style().visuals.dark_mode, 0);
+            assert_eq!(projection.raster_size, expected.raster_size);
+            assert!(owners(&expected).any(|owner| owner == Some(SUBJECT)));
+            if !owners(projection).eq(owners(&expected)) || view.pick(sample) != Some(SUBJECT) {
+                mismatched_frames.push(i);
+            }
+        }
+        // The trace itself must cross the original threshold in both
+        // directions, and the last two stationary frames must be below it.
+        assert!(widths[..7].windows(2).any(|w| w[0] < 1.0 && w[1] > 1.0));
+        assert!(widths[..7].windows(2).any(|w| w[0] > 1.0 && w[1] < 1.0));
+        assert!(widths[7..].iter().all(|&width| width < 1.0));
+        let camera = view.camera(rect);
+        let scale = raster_scale(rect, ctx.pixels_per_point());
+        let dark = ctx.style().visuals.dark_mode;
+        let actual = view.project(camera, rect, scale, dark, 0);
+        let expected = reference.project(camera, rect, scale, dark, 0);
+        let rgba_matches = actual.image.as_ref().map(|im| &im.pixels)
+            == expected.image.as_ref().map(|im| &im.pixels);
+        (mismatched_frames, rgba_matches)
+    }
+
+    #[test]
+    fn lod_motion_sparse_oracle_is_visible_during_zoom_and_after_idle() {
+        for orthographic in [true, false] {
+            assert_eq!(replay(false, orthographic), (vec![], true));
+        }
+    }
+
+    #[test]
+    #[ignore = "known failing legacy LOD; enable after the #1192 fix is integrated"]
+    fn lod_motion_dense_matches_full_detail_during_zoom_and_after_idle() {
+        for orthographic in [true, false] {
+            let result = replay(true, orthographic);
+            assert_eq!(result, (vec![], true), "orthographic={orthographic}");
+        }
+    }
+}
