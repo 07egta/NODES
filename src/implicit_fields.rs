@@ -4,9 +4,11 @@
 //! from the mathematics; no external code or published implementation was used.
 use crate::engine::{as_mesh, cancelled, finite_point, num};
 use crate::model::{DataType, MAX_TRIANGLES, MAX_VERTICES, Mesh, NodeKind, NodeSpec, Value, i, n};
-use crate::nodes_shape::{CUBE_CORNERS, CUBE_TETS, Lattice, march_tet, scalar_grid::ScalarGridAxes};
+use crate::nodes_shape::{CUBE_CORNERS, CUBE_TETS, Lattice, march_tet};
 use std::collections::HashMap;
 use std::f64::consts::TAU;
+
+mod dense_sampling;
 
 const MAX_RES: usize = 64;
 
@@ -247,19 +249,7 @@ pub(crate) fn polygonise(
         dims,
         values: Vec::with_capacity(dims[0] * dims[1] * dims[2]),
     };
-    let axes = ScalarGridAxes::new(&lattice)?;
-    for l in 0..dims[2] {
-        cancelled(cancel)?;
-        for j in 0..dims[1] {
-            for p in axes.row(j, l) {
-                let g = field(p);
-                if !g.is_finite() {
-                    return Err("距離場の値が無効です。".into());
-                }
-                lattice.values.push(if g.abs() < 1e-9 { 1e-9 } else { g });
-            }
-        }
-    }
+    dense_sampling::fill(&mut lattice, &field, cancel)?;
     let mut mesh = Mesh::default();
     let mut ids: HashMap<(usize, usize), u32> = HashMap::new();
     for l in 0..dims[2] - 1 {
@@ -287,7 +277,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dense_scalar_grid_keeps_rectangular_order_and_bounds() {
+    fn dense_scalar_grid_rejects_extreme_resolution_before_sampling() {
+        for res in [0, 65, usize::MAX] {
+            let result = polygonise([0.; 3], [8., 4., 2.], res, |_| panic!("sampled"), &|| false);
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn dense_scalar_grid_keeps_rectangular_callback_order() {
         let lo = [-7.5, 3., 11.];
         let next = std::cell::Cell::new(0usize);
         let mesh = polygonise(
@@ -310,12 +308,6 @@ mod tests {
         .unwrap();
         assert_eq!(next.get(), 10 * 6 * 4);
         assert!(mesh.triangles.is_empty());
-
-        for res in [0, 65, usize::MAX] {
-            assert!(
-                polygonise(lo, [8., 4., 2.], res, |_| panic!("sampled"), &|| false).is_err()
-            );
-        }
     }
 
     fn volume(m: &Mesh) -> f64 {
