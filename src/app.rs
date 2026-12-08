@@ -5060,7 +5060,6 @@ impl EditTracker {
     }
 }
 
-
 #[derive(Debug, PartialEq, Eq)]
 struct ImportPathDisplay {
     name: String,
@@ -5136,10 +5135,7 @@ mod import_path_ui_tests {
                 missing: false,
             }
         );
-        assert_eq!(
-            import_picker_directory(file, &dir.0),
-            folder
-        );
+        assert_eq!(import_picker_directory(file, &dir.0), folder);
     }
 
     #[test]
@@ -5152,10 +5148,16 @@ mod import_path_ui_tests {
         assert_eq!(import_picker_directory(text, &dir.0), dir.0);
 
         let gone = dir.0.join("not-present").join("shape.3dm");
-        assert_eq!(import_picker_directory(gone.to_str().unwrap(), &dir.0), dir.0);
+        assert_eq!(
+            import_picker_directory(gone.to_str().unwrap(), &dir.0),
+            dir.0
+        );
         assert_eq!(
             import_path_display(""),
-            ImportPathDisplay { name: "未選択".into(), missing: false }
+            ImportPathDisplay {
+                name: "未選択".into(),
+                missing: false,
+            }
         );
     }
 
