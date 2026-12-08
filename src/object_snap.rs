@@ -6,6 +6,8 @@ use std::collections::BTreeSet;
 pub type Point3 = [f64; 3];
 pub type Point2 = [f64; 2];
 
+const MIN_PERSPECTIVE_W: f64 = 0.05;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SnapKind {
     Endpoint,
@@ -137,7 +139,7 @@ impl SnapView {
         let w = self.perspective.map_or(1.0, |d| (d - depth) / d);
         // The viewport clamps projection near the eye. That distorted area
         // cannot provide an unambiguous inverse; deliberately do not snap there.
-        if !w.is_finite() || w <= 0.05 {
+        if !w.is_finite() || w <= MIN_PERSPECTIVE_W {
             return None;
         }
         let screen = [
@@ -1050,8 +1052,51 @@ fn compare_points(a: Point3, b: Point3) -> std::cmp::Ordering {
         .unwrap_or(std::cmp::Ordering::Equal)
 }
 
-fn segment_near(view: SnapView, cursor: Point2, a: Point3, b: Point3) -> Option<(Point3, f64)> {
-    let (pa, pb) = (view.projected(a)?, view.projected(b)?);
+// Return a point on the original edge, just inside the valid perspective
+// region. The renderer's clamped region is never an inverse-picking surface.
+// This does not introduce a new topological endpoint or midpoint.
+fn clip_near(
+    view: SnapView,
+    visible: Point3,
+    projected: Projected,
+    hidden: Point3,
+) -> Option<Point3> {
+    let distance = view.perspective?;
+    let hidden_w = (distance - dot(sub(hidden, view.target), view.eye)) / distance;
+    if !hidden_w.is_finite() || hidden_w > MIN_PERSPECTIVE_W {
+        return None;
+    }
+    // A small inward margin keeps the recomputed projection strictly valid.
+    // If the visible vertex is itself very near the boundary, stay between it
+    // and the boundary rather than extending the segment.
+    let cutoff = MIN_PERSPECTIVE_W + (projected.w - MIN_PERSPECTIVE_W).min(2e-8) * 0.5;
+    let t = (projected.w - cutoff) / (projected.w - hidden_w);
+    if !t.is_finite() || !(0.0..=1.0).contains(&t) {
+        return None;
+    }
+    let point = lerp(visible, hidden, t);
+    view.projected(point)?;
+    Some(point)
+}
+
+fn segment_near(
+    view: SnapView,
+    cursor: Point2,
+    mut a: Point3,
+    mut b: Point3,
+) -> Option<(Point3, f64)> {
+    let (pa, pb) = match (view.projected(a), view.projected(b)) {
+        (Some(pa), Some(pb)) => (pa, pb),
+        (Some(pa), None) => {
+            b = clip_near(view, a, pa, b)?;
+            (pa, view.projected(b)?)
+        }
+        (None, Some(pb)) => {
+            a = clip_near(view, b, pb, a)?;
+            (view.projected(a)?, pb)
+        }
+        (None, None) => return None,
+    };
     let d = [pb.screen[0] - pa.screen[0], pb.screen[1] - pa.screen[1]];
     let l2 = d[0] * d[0] + d[1] * d[1];
     if !l2.is_finite() || l2 <= 1e-20 {
@@ -1091,11 +1136,54 @@ fn intersection(a: Point3, b: Point3, c: Point3, d: Point3, tolerance: f64) -> O
 }
 
 fn triangle_hit(view: SnapView, cursor: Point2, tri: [Point3; 3]) -> Option<Point3> {
-    let [a, b, c] = [
-        view.projected(tri[0])?,
-        view.projected(tri[1])?,
-        view.projected(tri[2])?,
-    ];
+    let projected = tri.map(|p| view.projected(p));
+    if let [Some(a), Some(b), Some(c)] = projected {
+        return projected_triangle_hit(cursor, tri, [a, b, c]);
+    }
+    // A triangle crossing the near boundary still has a visible portion.
+    // Clip the original triangle to that half-space, preserving winding and
+    // using at most four vertices. Reuse the existing perspective weights for
+    // both face snapping and the occlusion query. No new snap features exist
+    // on the synthetic clipping edge.
+    let mut polygon = [[0.0; 3]; 4];
+    let mut count = 0;
+    for i in 0..3 {
+        let j = (i + 1) % 3;
+        if projected[i].is_some() {
+            polygon[count] = tri[i];
+            count += 1;
+        }
+        let crossing = match (projected[i], projected[j]) {
+            (Some(a), None) => clip_near(view, tri[i], a, tri[j])?,
+            (None, Some(b)) => clip_near(view, tri[j], b, tri[i])?,
+            _ => continue,
+        };
+        polygon[count] = crossing;
+        count += 1;
+    }
+    if count < 3 {
+        return None;
+    }
+    for i in 1..count - 1 {
+        let triangle = [polygon[0], polygon[i], polygon[i + 1]];
+        let projected = [
+            view.projected(triangle[0])?,
+            view.projected(triangle[1])?,
+            view.projected(triangle[2])?,
+        ];
+        if let Some(point) = projected_triangle_hit(cursor, triangle, projected) {
+            return Some(point);
+        }
+    }
+    None
+}
+
+fn projected_triangle_hit(
+    cursor: Point2,
+    tri: [Point3; 3],
+    projected: [Projected; 3],
+) -> Option<Point3> {
+    let [a, b, c] = projected;
     let v = [b.screen[0] - a.screen[0], b.screen[1] - a.screen[1]];
     let w = [c.screen[0] - a.screen[0], c.screen[1] - a.screen[1]];
     let q = [cursor[0] - a.screen[0], cursor[1] - a.screen[1]];
