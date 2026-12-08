@@ -334,7 +334,14 @@ mod tests {
         let library = K::library();
         let mut recent = ui_polish::Recent::default();
         assert!(ui_polish::rank_frequent(&library, "", &recent).is_empty());
-        for kind in [K::Circle, K::Number, K::Circle, K::Move, K::Number, K::Circle] {
+        for kind in [
+            K::Circle,
+            K::Number,
+            K::Circle,
+            K::Move,
+            K::Number,
+            K::Circle,
+        ] {
             recent.record(kind);
         }
         recent.record(K::ImplicitSchwarzP);
