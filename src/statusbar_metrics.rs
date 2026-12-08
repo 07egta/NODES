@@ -122,6 +122,8 @@ mod tests {
         assert_eq!(count_connections(&graph), 2);
         graph.disconnect(b, "a");
         assert_eq!(count_connections(&graph), 1);
+        graph.connect(a, b, "a").unwrap();
+        assert_eq!(count_connections(&graph), 2);
     }
 
     /// Informational performance measurement for the separate edit-time rebuild
