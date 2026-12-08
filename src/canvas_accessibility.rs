@@ -1323,6 +1323,49 @@ mod tests {
             .connect(PortRef::primary(pattern), dispatch, "pattern")
             .unwrap();
         let before = document.clone();
+        // Exercise the named-output adapter through a full view-only cycle.
+        // Ordinary Graph still renders the primary output only; do not claim
+        // native secondary pointer rendering from this fixture.
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.));
+        for zoom in [0.8, 1., 1.5] {
+            let mut view = document.project.clone();
+            view.zoom = zoom;
+            let mut folds = BTreeSet::new();
+            let anchors = sources.map(|(node, port, _)| {
+                Socket::Output(PortRef { node, port })
+                    .anchor_for(&document, &view, rect, &folds)
+                    .unwrap()
+            });
+            folds.extend([point, dispatch]);
+            for ((node, port, label), expanded) in sources.into_iter().zip(anchors) {
+                let socket = Socket::Output(PortRef { node, port });
+                let compact = socket.anchor_for(&document, &view, rect, &folds).unwrap();
+                assert!(compact.y < expanded.y);
+                let hits: Vec<_> = sockets(&document)
+                    .into_iter()
+                    .filter(|candidate| {
+                        matches!(candidate, Socket::Output(source) if source.node == node)
+                    })
+                    .filter(|candidate| {
+                        candidate
+                            .anchor_for(&document, &view, rect, &folds)
+                            .is_some_and(|at| output_hit_rect(at, zoom).contains(compact))
+                    })
+                    .collect();
+                assert_eq!(hits, [socket]);
+                assert!(socket.label(&document).unwrap().contains(label));
+            }
+            folds.clear();
+            assert_eq!(
+                sources.map(|(node, port, _)| {
+                    Socket::Output(PortRef { node, port })
+                        .anchor_for(&document, &view, rect, &folds)
+                        .unwrap()
+                }),
+                anchors
+            );
+            assert_eq!(document, before);
+        }
         assert!(
             document
                 .replace_input_wire(Some(PortRef::primary(point)), None, targets[0], "a")
@@ -1444,6 +1487,115 @@ mod tests {
             },
         );
         outcome
+    }
+
+    #[test]
+    fn fold_toggle_pointer_preserves_selection_wires_and_restores_layout() {
+        use super::super::{
+            display_size, fold_toggle_rect, nearest_wire_target, node_size, to_screen,
+        };
+        use nodes::model::DataType;
+
+        for dpi in [1., 1.5, 2.] {
+            let (mut graph, from, to) = fixture();
+            let sink = graph.add(NodeKind::Add, [450., 250.]).unwrap();
+            graph.connect(from, to, "a").unwrap();
+            graph.connect(to, sink, "a").unwrap();
+            graph.connect(to, sink, "b").unwrap();
+            graph.node_mut(to).unwrap().params.insert("b".into(), 7.5);
+            let mut project = Project::new("fold pointer", graph);
+            project.pan = [0., 0.];
+            let mut canvas = GraphCanvas::default();
+            canvas.selected.extend([from, sink]);
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(dpi);
+            pointer_frame(&ctx, &mut canvas, &mut project, vec![]);
+            let rect = canvas.last_rect.unwrap();
+            let node = project.graph.node(to).unwrap();
+            let card = Rect::from_min_size(
+                to_screen(node.position, rect, project.pan, project.zoom),
+                node_size(node) * project.zoom,
+            );
+            let button = fold_toggle_rect(card, project.zoom);
+            for flag in NodeFlag::ALL {
+                assert!(!button.intersects(flag.rect(card, project.zoom)));
+            }
+            let pos = button.center();
+            let sockets = [
+                Socket::Input(to, "a"),
+                Socket::Input(to, "b"),
+                Socket::Output(PortRef::primary(to)),
+            ];
+            let expanded = sockets.map(|s| s.anchor(&project, rect, &canvas.folded).unwrap());
+            let original = project.clone();
+            let selection = canvas.selected.clone();
+            let click = |canvas: &mut GraphCanvas, project: &mut Project| {
+                pointer_frame(&ctx, canvas, project, vec![egui::Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    let outcome = pointer_frame(
+                        &ctx,
+                        canvas,
+                        project,
+                        vec![egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        }],
+                    );
+                    assert!(!outcome.toggle_off && !outcome.bake && !outcome.unbake);
+                    assert!(outcome.add_at.is_none() && outcome.delete.is_none());
+                }
+                pointer_frame(&ctx, canvas, project, vec![]);
+            };
+
+            click(&mut canvas, &mut project);
+            assert!(canvas.folded.contains(&to), "DPI {dpi}");
+            assert_eq!(canvas.selected, selection);
+            assert_eq!(project, original);
+            let node = project.graph.node(to).unwrap();
+            assert!(display_size(node, true).y < node_size(node).y);
+            let compact = sockets.map(|s| s.anchor(&project, rect, &canvas.folded).unwrap());
+            assert!(compact[2].y < expanded[2].y);
+            assert!(compact[0].y < compact[1].y);
+            for (key, point) in [("a", compact[0]), ("b", compact[1])] {
+                let target = nearest_wire_target(
+                    &project,
+                    rect,
+                    point,
+                    DataType::Number,
+                    &BTreeSet::new(),
+                    &canvas.folded,
+                )
+                .unwrap();
+                assert_eq!((target.node, target.key), (to, key));
+            }
+
+            // A second click on a selected card must preserve the entire selection.
+            canvas.selected.insert(to);
+            let selection = canvas.selected.clone();
+            click(&mut canvas, &mut project);
+            assert!(!canvas.folded.contains(&to));
+            assert_eq!(canvas.selected, selection);
+            assert_eq!(project, original);
+            assert_eq!(
+                sockets.map(|s| s.anchor(&project, rect, &canvas.folded).unwrap()),
+                expanded
+            );
+
+            // Do not change layout midway through a pending wire gesture.
+            canvas.connecting = Some(from);
+            pointer_frame(&ctx, &mut canvas, &mut project, vec![]);
+            click(&mut canvas, &mut project);
+            assert!(!canvas.folded.contains(&to));
+            assert_eq!(project, original);
+            canvas.connecting = None;
+            click(&mut canvas, &mut project);
+            assert!(canvas.folded.contains(&to));
+            canvas.restore_graph(&project.graph);
+            assert!(canvas.folded.is_empty());
+            assert_eq!(project, original);
+        }
     }
 
     #[test]

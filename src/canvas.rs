@@ -278,6 +278,23 @@ fn node_size(node: &Node) -> Vec2 {
     }
 }
 
+// The lower-left header slot is separate from the category dot, title,
+// help and existing right-hand state flags.
+fn fold_toggle_rect(card: Rect, zoom: f32) -> Rect {
+    Rect::from_center_size(
+        card.min + egui::vec2(19., 31.) * zoom,
+        egui::vec2(22., 18.) * zoom,
+    )
+}
+
+fn fold_action_label(folded: bool) -> &'static str {
+    if folded {
+        "ノードを展開"
+    } else {
+        "ノードを折りたたむ"
+    }
+}
+
 fn display_size(node: &Node, folded: bool) -> Vec2 {
     if folded && node.kind != NodeKind::Reroute {
         egui::vec2(
@@ -1781,12 +1798,27 @@ impl GraphCanvas {
             } else {
                 Rect::from_min_size(pos, egui::vec2(WIDTH - 26., HEADER) * p.zoom)
             };
+            let fold_button = fold_toggle_rect(nr, p.zoom);
+            let can_toggle_fold = !pan_active
+                && !keyboard_pan
+                && self.connecting.is_none()
+                && !self.wire_drag
+                && self.dragging.is_none()
+                && self.box_start.is_none()
+                && !self.keyboard_ports.active();
             let hr = ui.interact(
                 header,
                 Id::new(("node_header", n.id)),
                 Sense::click_and_drag(),
             );
-            if hr.clicked() && !over_map {
+            // The child control must never replace a multi-selection.
+            if hr.clicked()
+                && !over_map
+                && (overview
+                    || hr
+                        .interact_pointer_pos()
+                        .is_none_or(|at| !fold_button.contains(at)))
+            {
                 if primary_click_has_shift(ui, &hr) {
                     if !self.selected.remove(&n.id) {
                         self.selected.insert(n.id);
@@ -1795,7 +1827,16 @@ impl GraphCanvas {
                     self.select_only(n.id);
                 }
             }
-            if hr.drag_started_by(egui::PointerButton::Primary) && !pan_active && !over_map {
+            if hr.drag_started_by(egui::PointerButton::Primary)
+                && !pan_active
+                && !over_map
+                && (overview
+                    || ui.input(|i| {
+                        i.pointer
+                            .press_origin()
+                            .is_none_or(|at| !fold_button.contains(at))
+                    }))
+            {
                 if !selected {
                     self.select_only(n.id);
                 }
@@ -1834,11 +1875,7 @@ impl GraphCanvas {
             ));
             hr.context_menu(|ui| {
                 if ui
-                    .button(if folded {
-                        "ノードを展開"
-                    } else {
-                        "ノードを折りたたむ"
-                    })
+                    .add_enabled(can_toggle_fold, egui::Button::new(fold_action_label(folded)))
                     .clicked()
                 {
                     toggle_fold = Some(n.id);
@@ -1929,6 +1966,33 @@ impl GraphCanvas {
                 // At overview zoom, keep card silhouettes, selection and wires, not
                 // illegible labels/sliders. Zoom in or Shift+F to edit.
                 continue;
+            }
+            // Keep the state indicator visible in header LOD too. Its intent
+            // is applied after all wires/cards/minimap have used the old layout.
+            let centre = fold_button.center();
+            let at = |x, y| centre + egui::vec2(x, y) * p.zoom;
+            let points = if folded {
+                [at(-2., -4.), at(2., 0.), at(-2., 4.)]
+            } else {
+                [at(-4., -2.), at(0., 2.), at(4., -2.)]
+            };
+            let color = if can_toggle_fold {
+                theme::ink()
+            } else {
+                theme::muted()
+            };
+            painter.add(Shape::line(
+                points.to_vec(),
+                Stroke::new((1.5 * p.zoom).max(0.8), color),
+            ));
+            if !over_map
+                && ui
+                    .interact(fold_button, Id::new(("node_fold", n.id)), Sense::click())
+                    .on_hover_text(fold_action_label(folded))
+                    .clicked()
+                && can_toggle_fold
+            {
+                toggle_fold = Some(n.id);
             }
             if selected {
                 let q = Rect::from_center_size(
