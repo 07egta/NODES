@@ -12,6 +12,9 @@ use nodes::{
 };
 use std::collections::{BTreeSet, HashMap};
 
+#[path = "canvas_hit_index.rs"]
+mod hit_index;
+
 const WIDTH: f32 = 218.0;
 const HEADER: f32 = 43.0;
 const ROW: f32 = 28.0;
@@ -60,6 +63,7 @@ pub struct GraphCanvas {
     /// World position of the last right-click on the empty canvas.
     menu_at: [f32; 2],
     node_indices: NodeIndices,
+    hit_index: hit_index::HitIndex,
     minimap: Option<MinimapDrawing>,
     /// Transient live probe, cleared on project/history replacement.
     probe_source: Option<NodeId>,
@@ -314,14 +318,18 @@ fn to_world(screen: Pos2, rect: Rect, pan: [f32; 2], zoom: f32) -> [f32; 2] {
 }
 /// Check whether a sampled gesture point lies over a node card.
 fn point_over_card(p: &Project, rect: Rect, point: Pos2) -> bool {
-    p.graph.nodes.iter().any(|n| {
-        Rect::from_min_size(
-            to_screen(n.position, rect, p.pan, p.zoom),
-            node_size(n) * p.zoom,
-        )
-        .expand(12.)
-        .contains(point)
-    })
+    p.graph.nodes
+        .iter()
+        .any(|n| card_contains(p, rect, point, n))
+}
+
+fn card_contains(p: &Project, rect: Rect, point: Pos2, n: &Node) -> bool {
+    Rect::from_min_size(
+        to_screen(n.position, rect, p.pan, p.zoom),
+        node_size(n) * p.zoom,
+    )
+    .expand(12.)
+    .contains(point)
 }
 
 // Reserve the bottom row for the output so the port cannot overlap an input
@@ -430,12 +438,23 @@ fn nearest_wire_target(
     source: DataType,
     blocked: &BTreeSet<NodeId>,
 ) -> Option<WireTarget> {
+    nearest_wire_target_in(p, rect, pointer, source, blocked, p.graph.nodes.iter())
+}
+
+fn nearest_wire_target_in<'a>(
+    p: &Project,
+    rect: Rect,
+    pointer: Pos2,
+    source: DataType,
+    blocked: &BTreeSet<NodeId>,
+    nodes: impl Iterator<Item = &'a Node>,
+) -> Option<WireTarget> {
     if !rect.contains(pointer) {
         return None;
     }
     let radius = (12. * p.zoom).max(16.);
     let mut nearest: Option<(f32, WireTarget)> = None;
-    for node in &p.graph.nodes {
+    for node in nodes {
         let bounds = Rect::from_min_size(
             to_screen(node.position, rect, p.pan, p.zoom),
             node_size(node) * p.zoom,
@@ -958,6 +977,7 @@ impl GraphCanvas {
         }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.node_indices.update(&p.graph.nodes);
+        self.hit_index.begin_frame();
         self.last_rect = Some(rect);
         if self.fit_selection_requested {
             self.fit_nodes(p, rect, true);
@@ -1148,7 +1168,7 @@ impl GraphCanvas {
             None
         };
         let wire_pointer = wire_release.or(pointer);
-        // Hit-test the whole graph only when a canvas gesture needs the result.
+        // Prepare the hit index only when a canvas gesture needs the result.
         // Plain pointer motion, zoom, pan and worker repaints do not use it.
         let needs_card_hit = response.double_clicked()
             || response.clicked()
@@ -1159,7 +1179,7 @@ impl GraphCanvas {
             && needs_card_hit
             && let Some(pos) = wire_pointer
         {
-            card_under = point_over_card(p, rect, pos);
+            card_under = self.hit_index.over_card(p, rect, pos);
         }
         if response.double_clicked()
             && !card_under
@@ -1209,7 +1229,7 @@ impl GraphCanvas {
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             && rect.contains(origin)
             && !map_rect.is_some_and(|map| map.contains(origin))
-            && !point_over_card(p, rect, origin)
+            && !self.hit_index.over_card(p, rect, origin)
         {
             self.box_start = Some(origin);
             self.box_base = if ui.input(|i| i.modifiers.shift) {
@@ -1424,7 +1444,9 @@ impl GraphCanvas {
         });
         let wire_target = if !over_map && !pan_active {
             active_source.and_then(|(_, source)| {
-                wire_pointer.and_then(|pos| nearest_wire_target(p, rect, pos, source, &blocked))
+                wire_pointer.and_then(|pos| {
+                    self.hit_index.wire_target(p, rect, pos, source, &blocked)
+                })
             })
         } else {
             None
@@ -2617,6 +2639,9 @@ impl GraphCanvas {
                     lr.drag_delta()
                 };
                 let d = delta / p.zoom;
+                // Group movement precedes the later press-origin/socket queries.
+                // An earlier card query may already have prepared the index.
+                self.hit_index.begin_frame();
                 for id in &group.nodes {
                     if let Some(index) = self.node_indices.get(*id) {
                         let m = &mut p.graph.nodes[index];
