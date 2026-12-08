@@ -95,7 +95,7 @@ fn child(path: &[u32], index: usize) -> Result<Vec<u32>, String> {
 fn each_mesh(
     input: &Tree,
     stop: &dyn Fn() -> bool,
-    mut visit: impl FnMut(&[u32], Option<&Mesh>) -> Result<(), String>,
+    mut visit: impl FnMut(&[u32], Option<&Arc<Mesh>>) -> Result<(), String>,
 ) -> Result<(), String> {
     cancelled(stop)?;
     validate_topology(input)?;
@@ -162,7 +162,7 @@ pub fn mesh_topology(input: &Tree, stop: &dyn Fn() -> bool) -> Result<TopologyOu
     let mut lanes: [Lane; 10] = std::array::from_fn(|_| Lane::default());
     each_mesh(input, stop, |path, mesh| {
         let empty = Mesh::default();
-        let mesh = mesh.unwrap_or(&empty);
+        let mesh = mesh.map(Arc::as_ref).unwrap_or(&empty);
         let view = MeshTopologyView::build(mesh, stop)?;
         if mesh.vertices.len() > MAX_ITEMS || mesh.triangles.len() > MAX_ITEMS {
             return Err("メッシュ位相出力が上限を超えました。".into());
@@ -273,7 +273,7 @@ pub fn face_normals(input: &Tree, stop: &dyn Fn() -> bool) -> Result<[Tree; 2], 
         let mut points = Vec::new();
         let mut directions = Vec::new();
         if let Some(mesh) = mesh {
-            let value = Value::Mesh(Arc::new(mesh.clone()));
+            let value = Value::Mesh(Arc::clone(mesh));
             directions = crate::mesh_fabrication::run_item(
                 crate::model::NodeKind::MeshNormals,
                 &[&value],
