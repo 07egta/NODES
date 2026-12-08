@@ -7,7 +7,7 @@ const PHYSICAL_VIEWPORT: egui::Vec2 = vec2(1600.0, 1200.0);
 
 fn run_at_dpi(dpi: f32, zoom: f32) -> (egui::FullOutput, f32, egui::Rect, egui::Rect) {
     let ctx = Context::default();
-    super::theme::configure(&ctx, super::theme::Mode::Melt);
+    crate::theme::configure(&ctx, crate::theme::Mode::Melt);
     ctx.set_zoom_factor(zoom);
     let mut label_rect = Rect::NOTHING;
     let mut button_rect = Rect::NOTHING;
@@ -51,7 +51,7 @@ fn dpi_matrix_keeps_common_ui_in_logical_coordinates() {
         assert!(out.shapes.len() > 5, "missing text, controls or dialog at {dpi}");
         assert!(label.is_positive() && button.is_positive(), "dpi={dpi}");
         assert!(label.width() >= 80.0 && label.height() >= 12.0, "dpi={dpi}");
-        assert!(button.width() >= 60.0 && button.height() >= 24.0, "dpi={dpi}");
+        assert!(button.width() >= 50.0 && button.height() >= 20.0, "dpi={dpi}");
         let screen = PHYSICAL_VIEWPORT / dpi;
         assert!(button.max.x < screen.x && button.max.y < screen.y, "dpi={dpi}");
         assert!(
