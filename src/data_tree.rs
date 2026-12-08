@@ -194,10 +194,9 @@ pub fn flatten_owned(tree: Tree) -> Result<Tree, String> {
             branches: BTreeMap::from([(vec![0], Vec::new())]),
         });
     }
-    // Reusing the first branch avoids a second output buffer when its capacity
-    // is sufficient. If not, select a large-capacity donor and rotate its
-    // elements into path order without cloning or copying geometry payloads.
-    // For a large multi-branch tree the output may need one allocation.
+    // With one branch, its buffer was transferred above. For multiple
+    // branches, move values in lexicographic path order into one allocation,
+    // preserving each branch's item order without cloning any Value.
     let mut values = Vec::with_capacity(total);
     for (_, branch) in branches {
         values.extend(branch);
