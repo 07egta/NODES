@@ -437,7 +437,8 @@ fn curve_extremes(c: &Curve, normal: Point3, mode: usize, cancel: &dyn Fn() -> b
     let normal = cg::unit(normal)?;
     let g = geometry(c)?;
     let nurbs = g.as_nurbs().ok_or("Extremes: 非NURBS解析曲線は未対応です。")?;
-    if nurbs.weights().iter().any(|w| (w - 1.).abs() > 1e-12) {
+    let weights = nurbs.weights();
+    if weights.iter().any(|w| (w - weights[0]).abs() > 1e-12 * weights[0].abs().max(1.)) {
         return Err("Extremes: 有理NURBSは未対応です（円を含む）。".into());
     }
     if nurbs.degree() > 2 {
