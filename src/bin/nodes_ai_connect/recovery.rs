@@ -175,6 +175,15 @@ impl Recovery {
     }
 }
 
+fn safe_version(version: &str) -> bool {
+    let digits = version.strip_prefix('v').unwrap_or(version);
+    version == "不明"
+        || (digits.len() <= 40
+            && digits.contains('.')
+            && digits.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            && digits.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+}
+
 #[derive(Debug)]
 pub enum Status {
     Info(String),
@@ -195,15 +204,23 @@ impl From<String> for Status {
 
 impl Status {
     pub fn from_probe_result(result: Result<String, String>) -> Self {
+        // The existing probe produces a bounded version token and a fixed
+        // success sentence. Treat any other Ok value as unconfirmed instead
+        // of reflecting potentially sensitive process output.
+        const CONNECTED: &str =
+            "OpenCode が nodes の connected を報告しました。読み取り・編集の実行結果は別途確認してください。";
         match result {
-            Ok(message)
-                if message.ends_with(
-                    "nodes の接続成功は確定していません。クライアントの MCP 画面で状態を確認してください。",
-                ) =>
-            {
-                Self::Recovery(Recovery::Unconfirmed)
+            Ok(message) => {
+                let recognized = message
+                    .strip_prefix("バージョン: ")
+                    .and_then(|rest| rest.split_once("。 "));
+                match recognized {
+                    Some((version, CONNECTED)) if safe_version(version) => {
+                        Self::Info(format!("バージョン: {version}。 {CONNECTED}"))
+                    }
+                    _ => Self::Recovery(Recovery::Unconfirmed),
+                }
             }
-            Ok(message) => Self::Info(message),
             Err(error) => Self::Recovery(Recovery::from_probe(&error)),
         }
     }
@@ -319,6 +336,10 @@ mod tests {
             format!("バージョン: {secret}。 選択した OpenCode の版を確認してください。"),
         ];
         for payload in payloads {
+            assert!(matches!(
+                Status::from_probe_result(Ok(payload.clone())),
+                Status::Recovery(Recovery::Unconfirmed)
+            ));
             for recovery in [
                 Recovery::from_config(&payload),
                 Recovery::from_probe(&payload),
@@ -331,6 +352,68 @@ mod tests {
                 Status::from_probe_result(Err(payload)),
                 Status::Recovery(_)
             ));
+        }
+    }
+
+    fn collect_labels(shape: &egui::Shape, labels: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => labels.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_labels(shape, labels);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn rendered_recovery_cards_show_only_fixed_guidance() {
+        let fixtures = [
+            (
+                Status::Recovery(Recovery::ServerExecutable),
+                "MCP サーバーの実行可能ファイルを確認できません。",
+                "絶対パス",
+            ),
+            (
+                Status::Recovery(Recovery::from_config("JSON の構文が不正です。")),
+                "設定の形式または入力が不正です。",
+                "構文",
+            ),
+            (
+                Status::from_probe_result(Err("起動失敗: FAKE_SECRET_123".into())),
+                "接続確認を開始できませんでした。",
+                "実行権限",
+            ),
+            (
+                Status::from_probe_result(Err("Authorization: FAKE_SECRET_123".into())),
+                "接続確認に失敗しました（原因未確定）。",
+                "接続状態",
+            ),
+        ];
+        for (status, cause, action) in fixtures {
+            let ctx = egui::Context::default();
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200., 800.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| status.show(ui));
+                },
+            );
+            let mut labels = Vec::new();
+            for clipped in &output.shapes {
+                collect_labels(&clipped.shape, &mut labels);
+            }
+            assert!(labels.iter().any(|label| label == "原因・状態"));
+            assert!(labels.iter().any(|label| label == "対処方法"));
+            assert!(labels.iter().any(|label| label == cause));
+            assert!(labels.iter().any(|label| label.contains(action)));
+            assert!(!labels.iter().any(|label| label.contains("FAKE_SECRET_123")));
         }
     }
 

@@ -362,7 +362,9 @@ impl Setup {
             self.status.clear_recovery();
         }
         let runnable = probe::can_run(Path::new(&self.client_exe));
-        if !runnable && self.client != Client::Cursor {
+        if self.client == Client::Cursor {
+            Recovery::ManualClient.show(ui);
+        } else if !runnable {
             Recovery::ClientExecutable.show(ui);
         }
         ui.checkbox(
@@ -408,6 +410,52 @@ impl eframe::App for Setup {
                 self.status.show(ui);
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod recovery_integration_tests {
+    use super::*;
+
+    #[test]
+    fn missing_server_is_reported_before_config_changes() {
+        let mut setup = Setup {
+            server: String::new(),
+            ..Setup::default()
+        };
+        setup.preview(Action::Register);
+        assert!(matches!(
+            setup.status,
+            Status::Recovery(Recovery::ServerExecutable)
+        ));
+        assert!(setup.plan.is_none());
+        assert!(!setup.approved);
+    }
+
+    #[test]
+    fn failed_or_disconnected_probe_replaces_the_pending_state() {
+        let mut setup = Setup::default();
+        let (sender, receiver) = mpsc::channel();
+        sender
+            .send(Err("起動失敗: FAKE_SECRET_123".into()))
+            .unwrap();
+        setup.checking = Some(receiver);
+        setup.poll_check(&egui::Context::default());
+        assert!(matches!(
+            setup.status,
+            Status::Recovery(Recovery::ProbeStart)
+        ));
+        assert!(setup.checking.is_none());
+
+        let (sender, receiver) = mpsc::channel();
+        drop(sender);
+        setup.checking = Some(receiver);
+        setup.poll_check(&egui::Context::default());
+        assert!(matches!(
+            setup.status,
+            Status::Recovery(Recovery::ProbeDisconnected)
+        ));
+        assert!(setup.checking.is_none());
     }
 }
 
