@@ -1,0 +1,35 @@
+name: CAD layer tree UI
+
+on:
+  pull_request:
+    paths:
+      - 'src/app/cad_layer_menu.rs'
+      - '.github/workflows/cad-layer-tree-ui.yml'
+  workflow_dispatch:
+
+jobs:
+  cad-layer-tree-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record exact checked-out SHA
+        shell: bash
+        run: |
+          echo "HEAD_SHA=$(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          echo "PR_HEAD_SHA=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git cat-file -e "${{ github.event.pull_request.head.sha }}^{commit}"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: CAD layer tree fixture
+        run: cargo test --locked --bin NODES tree_rows_preserve_hierarchy_and_folding_without_mutating_scene
+      - name: CAD inherited state fixture
+        run: cargo test --locked --bin NODES hierarchy_rows_match_existing_effective_flags_before_and_after_toggle
+      - name: Existing pointer operation fixture
+        run: cargo test --locked --bin NODES layer_editor_pointer_actions_commit_and_reload
