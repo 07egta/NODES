@@ -21,7 +21,7 @@
 
 各 native runner の既存 Cargo.lock と default feature を使用する。Cargo metadata の `--filter-platform` は resolve のフィルターであり packages 配列を絞らないため、root の normal/build edge を辿る。dev-only と非到達 package を除外。Cargo の feature unification / host build / proc-macro の差、最終 binary の実リンク・同梱内容は別検証。CycloneDX 1.6 JSON は候補であり外部 schema 検証未実施。registry checksum は archive の宣言値で binary hash ではない。
 
-既存台帳の実本文の照合を再利用し、NOTICE は SHA 一致本文の表示と不明点の明示を行う。原文ファイルは変更せず、実配布時は既存 docs/THIRD_PARTY_NOTICES.md、licenses/、vendor/LICENSE、crates/sc-*/LICENSE、フォントと runtime の実物を配布物単位で照合する。path package の帰属、MPL の対応ソース（smartstring 等）、ライセンス選択、第三者商標/特許は法務・実配布監査に残る。生成された NOTICE は単体で配布許可ではない。
+既存台帳の実本文の照合を再利用し、NOTICE は SHA 一致本文の表示と不明点の明示を行う。原文ファイルは変更せず、照合済み本文と追跡済み出典メモ・vendor/フォント/runtime 等の補助本文を license-evidence/ に原 bytes で収録し、ハッシュと不足パスを JSON に記録する。補助本文・出典メモは法的帰属や同梱の証明ではない。実配布時は既存 docs/THIRD_PARTY_NOTICES.md、licenses/、vendor/LICENSE、crates/sc-*/LICENSE、フォントと runtime の実物を配布物単位で照合する。path package の帰属、MPL の対応ソース（smartstring 等）、ライセンス選択、第三者商標/特許は法務・実配布監査に残る。生成された NOTICE は単体で配布許可ではない。
 
 ```sh
 python scripts/security_release_report.py self-test
@@ -40,7 +40,7 @@ Windows は target を x86_64-pc-windows-msvc にし UTF-8 (BOMなし) で metad
 | --- | --- | --- |
 | tangency-labs/solidcraft | melt3D 7f18150bdcc156944fee71617705d66213757dab, SolidCraft 0.26.0 | upstream original revision と fork の差を別確認 |
 | ricosjp/truck / matext4cgmath | SolidCraft 経由 vendor 5 crate（Cargo.toml/lock） | 個別 upstream exact SHA は未確認、推測しない |
-| virtualritz/monstertruck | 467ac2f（既存文書の短縮SHA）、#287 | crate 全体でなく局所基底の移植。完全な commit SHA の解決が必要 |
+| virtualritz/monstertruck | 467ac2f50bdca4dd75c6f3d220909443d8853d04（KERNEL_EVOLUTION_OMEGA01.md）、#287 | crate 全体でなく局所基底の移植。上流 HEAD と pin の差は更新候補にすぎない |
 | cadmpeg/cadmpeg | 9d7592c64b11bd8dcdac7794087f050506619b75 / 0.6.12 | Rhino codec の4ファイル変更は既存 vendor 記録を保持 |
 
 1. 公式 URL を確認し、隔離された別 repo に候補を fetch（checkout/build/スクリプト実行はしない）。タグだけでなく full SHA、署名の有無・release notes・配布 crate checksum を記録。候補 SHA が不明なら停止。
@@ -51,4 +51,4 @@ python scripts/security_release_report.py upstream --upstream-repo /trusted/melt
 3. 変更告知・ライセンス選択と原文・出典・MPL ソース・build script・依存差分を人がレビュー。既存修正を落とさず別の Draft PR で最小差分を適用。上流から取得したファイルを未確認のまま実行しない。
 4. 既知形状（NURBS/B-rep/Boolean、STEP、Rhino 9）の回帰、性能・精度、Windows/Linux Check を更新前後で比較。SBOM・NOTICE・RustSec を再生成し対象SHAを確認。自動更新/自動マージは行わない。
 
-毎週の CI は依存監査を実施する。上流候補の自動取得・通知・候補 PR 作成は未実装。上流の現時点の新規 release、実際の配布 ZIP、幾何回帰の前後実測、外部 CycloneDX schema、OS sandbox の侵入試験は未検証。Python は build-only の既存監査拡張で、Rust 本体に runtime 依存を増やさない。
+毎週の CI は依存監査と固定公開URLの git ls-remote HEAD による候補シグナルを記録する（PRでも実行）。未解決pin・取得失敗を明示し、既存pinを更新しない。HEAD はreleaseとは限らない。候補ソース取得・通知・候補PRの自動作成は未実装。上流の現時点の新規 release、実際の配布 ZIP、幾何回帰の前後実測、外部 CycloneDX schema、OS sandbox の侵入試験は未検証。Python は build-only の既存監査拡張で、Rust 本体に runtime 依存を増やさない。

@@ -11,6 +11,8 @@ on:
       - 'crates/**'
       - 'vendor/**'
       - 'licenses/**'
+      - 'assets/FONT-LICENSE.txt'
+      - 'docs/development/SECURITY_RELEASE_UPSTREAM.md'
   workflow_dispatch:
   schedule:
     - cron: '20 4 * * 1'
@@ -94,5 +96,25 @@ jobs:
         with:
           name: rustsec-evidence-${{ github.sha }}
           path: ${{ runner.temp }}/rustsec-evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+  upstream-heads:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Record public upstream HEADs without fetching code
+        run: |
+          python3 scripts/security_release_report.py track-upstreams --source "$GITHUB_SHA" --output "$RUNNER_TEMP/upstream-heads.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: upstream-heads-${{ github.sha }}
+          path: ${{ runner.temp }}/upstream-heads.json
           if-no-files-found: error
           retention-days: 14

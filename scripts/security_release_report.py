@@ -12,6 +12,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
+import tempfile
 import unittest
 
 import audit_dependencies as audit
@@ -228,6 +229,50 @@ def compare(base, local, candidate):
     return changes
 
 
+UPSTREAMS = (
+    ("solidcraft", "https://github.com/tangency-labs/solidcraft.git", None),
+    ("solidcraft-import-fork", "https://github.com/07egta/melt3D.git",
+     "7f18150bdcc156944fee71617705d66213757dab"),
+    ("truck", "https://github.com/ricosjp/truck.git", None),
+    ("matext4cgmath", "https://github.com/ricosjp/matext4cgmath.git", None),
+    ("monstertruck", "https://github.com/virtualritz/monstertruck.git",
+     "467ac2f50bdca4dd75c6f3d220909443d8853d04"),
+    ("cadmpeg", "https://github.com/cadmpeg/cadmpeg.git",
+     "9d7592c64b11bd8dcdac7794087f050506619b75"),
+)
+
+
+def parse_remote_head(raw):
+    match = re.fullmatch(rb"([0-9a-f]{40})\tHEAD\r?\n?", raw)
+    audit.require(match is not None, "invalid remote HEAD reply")
+    return match.group(1).decode("ascii")
+
+
+def track_upstreams(args):
+    root = Path(__file__).resolve().parents[1]
+    source = git(root, "rev-parse", "HEAD").decode().strip()
+    audit.require(source == args.source, "checkout SHA mismatch")
+    rows = []
+    for name, url, pin in UPSTREAMS:
+        row = {"name": name, "url": url, "recorded_commit": pin, "remote_head": None}
+        try:
+            # Fixed public HTTPS URLs, read-only refs; never fetch or checkout code.
+            candidate = parse_remote_head(git(root, "-c", "credential.helper=",
+                                              "ls-remote", "--exit-code", url, "HEAD"))
+            row["remote_head"] = candidate
+            row["status"] = ("pin_unknown_review" if pin is None else
+                             "same_recorded_commit" if candidate == pin else
+                             "different_head_review")
+        except (OSError, subprocess.SubprocessError, audit.AuditError):
+            row["status"] = "lookup_failed"
+        rows.append(row)
+    report = {"source_sha": source, "scope": "default-branch HEAD signal only; no code fetched",
+              "upstreams": rows, "update_performed": False}
+    audit.require(not args.output.exists(), "output already exists")
+    audit.atomic_write(args.output, audit.serialize(report))
+    return int(any(row["status"] == "lookup_failed" for row in rows))
+
+
 def release(args):
     root = Path(__file__).resolve().parents[1]
     source = git(root, "rev-parse", "HEAD").decode().strip()
@@ -354,6 +399,42 @@ class Tests(unittest.TestCase):
         self.assertEqual(rows["deleted"]["candidate"], None)
         self.assertTrue(rows["new"]["non_regular_entry_review"])
 
+    def test_remote_head_validation(self):
+        self.assertEqual(parse_remote_head(b"a" * 40 + b"\tHEAD\n"), "a" * 40)
+        for raw in (b"", b"123\tHEAD\n", b"a" * 40 + b"\trefs/heads/main\n",
+                    b"a" * 40 + b"\tHEAD\nextra"):
+            with self.assertRaises(audit.AuditError):
+                parse_remote_head(raw)
+
+    def test_real_git_tree_comparison(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git(root, "init", "-q")
+            git(root, "config", "user.name", "NODES test")
+            git(root, "config", "user.email", "nodes-test@example.invalid")
+            git(root, "config", "commit.gpgsign", "false")
+            part = root / "part"
+            part.mkdir()
+            (part / "LICENSE").write_bytes(b"old")
+            (part / "file").write_bytes(b"base")
+            git(root, "add", "--", "part")
+            git(root, "commit", "-qm", "base")
+            base = git(root, "rev-parse", "HEAD").decode().strip()
+            (part / "file").write_bytes(b"local")
+            git(root, "add", "--", "part")
+            git(root, "commit", "-qm", "local")
+            local = git(root, "rev-parse", "HEAD").decode().strip()
+            (part / "file").write_bytes(b"candidate")
+            (part / "LICENSE").write_bytes(b"new")
+            git(root, "add", "--", "part")
+            git(root, "commit", "-qm", "candidate")
+            candidate = git(root, "rev-parse", "HEAD").decode().strip()
+            rows = {r["path"]: r for r in compare(tree(root, base, "part"),
+                    tree(root, local, "part"), tree(root, candidate, "part"))}
+            self.assertEqual(rows["file"]["state"], "overlapping_change_review")
+            self.assertTrue(rows["LICENSE"]["policy_file_review"])
+            self.assertEqual(git(root, "rev-parse", "HEAD").decode().strip(), candidate)
+
     def test_notice_rejects_changed_text(self):
         report = {"source_sha": "a" * 40, "target": TARGETS[0], "cargo_lock_sha256": "b" * 64,
                   "packages": [{"name": "dep", "version": "1", "license": {"expression": "MIT"},
@@ -375,6 +456,9 @@ def main():
         r.add_argument("--" + name, type=Path, required=True)
     r.add_argument("--source", required=True)
     r.add_argument("--target", choices=TARGETS, required=True)
+    t = sub.add_parser("track-upstreams")
+    t.add_argument("--source", required=True)
+    t.add_argument("--output", type=Path, required=True)
     u = sub.add_parser("upstream")
     for name in ("upstream-repo", "local-repo", "output"):
         u.add_argument("--" + name, type=Path, required=True)
@@ -386,6 +470,8 @@ def main():
             unittest.defaultTestLoader.loadTestsFromTestCase(Tests)).wasSuccessful() else 1
     if args.command == "release":
         release(args)
+    elif args.command == "track-upstreams":
+        return track_upstreams(args)
     else:
         base = tree(args.upstream_repo, args.base, args.upstream_path)
         local = tree(args.local_repo, args.local, args.local_path)
