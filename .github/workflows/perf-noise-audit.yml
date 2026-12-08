@@ -1,11 +1,10 @@
-name: Performance A-A noise contracts
+name: Performance interleaved control contracts
 on:
   pull_request:
     branches: [main]
     paths:
       - 'scripts/perf_noise_audit.py'
       - 'scripts/test_perf_noise_audit.py'
-      - 'scripts/compare_engine_perf.py'
       - '.github/workflows/perf-noise-audit.yml'
 permissions:
   contents: read

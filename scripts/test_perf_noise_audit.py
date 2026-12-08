@@ -2,13 +2,12 @@
 import json
 import unittest
 
-from perf_noise_audit import classify, metrics, number
+from perf_noise_audit import classify, metrics, number, strict_json
 
 
 class NoiseTests(unittest.TestCase):
     def test_calibration_and_pass(self):
         aa = [[10, 10.1]] * 7
-        self.assertEqual(classify(aa, None, "ms")["status"], "calibrated")
         self.assertEqual(classify(aa, [[10, 11]] * 7, "ms")["status"], "no_detected_regression")
 
     def test_regression_and_disagreement(self):
@@ -34,7 +33,7 @@ class NoiseTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 number(value)
         with self.assertRaises(ValueError):
-            classify([[10, 10]] * 6, None, "ms")
+            classify([[10, 10]] * 6, [[10, 10]] * 6, "ms")
         with self.assertRaises(ValueError):
             classify([[10, 10]] * 7, [[10, 10]] * 6, "ms")
 
@@ -53,6 +52,11 @@ class NoiseTests(unittest.TestCase):
         row["status"] = "INVALID_RESULT"
         with self.assertRaises(ValueError):
             metrics("geometry", json.dumps(data), "a" * 40)
+
+    def test_strict_json_rejects_nonfinite_and_duplicate(self):
+        for raw in ('{"x": NaN}', '{"x": 1, "x": 2}'):
+            with self.assertRaises(ValueError):
+                strict_json(raw)
 
     def test_ui_missing_fixture_is_not_zero(self):
         with self.assertRaises(ValueError):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Calibrate shared-runner noise using stock NODES probes; no new workloads."""
+"""Interleave same-executable controls with stock NODES A/B probes."""
 import argparse
 import datetime
 import hashlib
@@ -14,10 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from compare_engine_perf import parse as parse_engine
-
 SOURCES = {
-    "evaluation": "tests/engine_perf_tests.rs",
     "coverage": "examples/coverage_perf.rs",
     "geometry": "examples/geometry_numeric_benchmark.rs",
     "memory": "examples/feather_memory_benchmark.rs",
@@ -39,8 +36,8 @@ def median(values):
 
 
 def classify(aa, ab, unit):
-    """AA is same executable/process protocol, AB is optional paired comparison."""
-    if len(aa) < 7 or len(aa) % 2 == 0 or (ab is not None and len(ab) != len(aa)):
+    """AA and AB are complete pairs interleaved in the same session."""
+    if len(aa) < 7 or len(aa) % 2 == 0 or len(ab) != len(aa):
         raise ValueError("odd number of at least seven complete pairs required")
     a, a2 = ([number(p[i]) for p in aa] for i in range(2))
     center = median(a + a2)
@@ -53,10 +50,7 @@ def classify(aa, ab, unit):
         "aa_absolute_difference_median": median(noise),
         "aa_absolute_difference_max": max(noise),
         "threshold": threshold, "aa_noisy_pairs": noisy_pairs,
-        "status": "inconclusive_noise" if noisy else "calibrated",
     }
-    if ab is None:
-        return result
     b, c = ([number(p[i]) for p in ab] for i in range(2))
     # A common threshold from A/A, never silently increased by a slow candidate.
     mb, mc = median(b), median(c)
@@ -111,15 +105,27 @@ def checkout(root, probe):
             "cargo_lock_sha256": sha256(root / "Cargo.lock")}
 
 
+def strict_json(raw):
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError(f"duplicate JSON key: {key}")
+            result[key] = value
+        return result
+
+    def nonfinite(value):
+        raise ValueError(f"invalid JSON constant: {value}")
+
+    return json.loads(raw, object_pairs_hook=pairs, parse_constant=nonfinite)
+
+
 def metrics(probe, raw, sha):
     values = {}
     fixture = {}
     unit = "ms"
-    if probe == "evaluation":
-        values = parse_engine(raw)
-        fixture = {"metric_keys": sorted(values)}
-    elif probe == "coverage":
-        data = json.loads(raw)
+    if probe == "coverage":
+        data = strict_json(raw)
         if (data["status"] != "MEASURED" or data["source_revision"] != sha
                 or data["workload_schema_version"] != 2):
             raise ValueError("coverage report failed or wrong schema/revision")
@@ -136,7 +142,7 @@ def metrics(probe, raw, sha):
         fixture = {"chain_counts": counts, "max_nodes": data["max_nodes"],
                    "slider_samples": [s["slider_samples"] for s in data["samples"]]}
     elif probe == "geometry":
-        data = json.loads(raw)
+        data = strict_json(raw)
         if data["status"] != "MEASURED" or data["source_revision"] != sha or data["schema_version"] != 1:
             raise ValueError("geometry report failed or wrong schema/revision")
         unit = "us"
@@ -155,7 +161,7 @@ def metrics(probe, raw, sha):
         for line in raw.splitlines():
             if '"scenario"' not in line or "{" not in line:
                 continue
-            s = json.loads(line[line.index("{"):])
+            s = strict_json(line[line.index("{"):])
             n = str(s["segments"])
             if (n in fixture or not s["mesh_arc_identity_verified"]
                     or s["scenario"] != "sphere_midpoint_subdivision_and_unconnected_number"):
@@ -205,14 +211,20 @@ def prepare(root, target, probe, meta, out):
     meta["rustc"] = env["NODES_RUSTC_VERSION"]
     meta["cargo"] = run(["cargo", "--version"], root).strip()
     suffix = ".exe" if os.name == "nt" else ""
-    if probe in ("evaluation", "ui"):
-        command = (["cargo", "test", "--locked", "--test", "engine_perf_tests"]
-                   if probe == "evaluation" else
-                   ["cargo", "test", "--locked", "--bin", "NODES"])
-        run(command + ["--no-run"], root, env, out / "build")
-        command += (["--", "--nocapture", "--test-threads=1"] if probe == "evaluation"
-                    else ["benchmark_pending_preview", "--", "--ignored",
-                          "--nocapture", "--test-threads=1"])
+    if probe == "ui":
+        raw = run(["cargo", "test", "--locked", "--bin", "NODES", "--no-run",
+                   "--message-format=json"], root, env, out / "build")
+        binaries = []
+        for line in raw.splitlines():
+            item = strict_json(line)
+            if (item.get("reason") == "compiler-artifact" and item.get("executable")
+                    and item["target"]["name"] == "NODES" and item["profile"]["test"]):
+                binaries.append(Path(item["executable"]))
+        if len(binaries) != 1:
+            raise ValueError("expected one exact NODES test executable")
+        binary = binaries[0]
+        command = [str(binary), "benchmark_pending_preview", "--ignored",
+                   "--nocapture", "--test-threads=1"]
     else:
         example = {"coverage": "coverage_perf", "geometry": "geometry_numeric_benchmark",
                    "memory": "feather_memory_benchmark"}.get(probe)
@@ -220,9 +232,9 @@ def prepare(root, target, probe, meta, out):
         run(["cargo", "build", "--release", "--locked", *flags], root, env, out / "build")
         binary = (target / "release" / "examples" / (example + suffix) if example
                   else target / "release" / ("NODES" + suffix))
-        meta["binary_sha256"] = sha256(binary)
         command = [str(binary)]
-    meta["profile"] = "cargo test" if probe in ("evaluation", "ui") else "cargo release"
+    meta["binary_sha256"] = sha256(binary)
+    meta["profile"] = "cargo test" if probe == "ui" else "cargo release"
     meta["command"] = command
     return command, env
 
@@ -240,7 +252,10 @@ def measure(root, command, env, probe, sha, out, software):
         match = re.search(r"iterations=1000 items=16384 checksum=([0-9.eE+-]+) elapsed_ms=", raw)
         if match is None or float(match[1]) != 16383000:
             raise ValueError("memory fixture checksum mismatch")
-        return {"process_peak_rss": number(int((out / "rss.txt").read_text().strip()))}, {
+        rss = int((out / "rss.txt").read_text().strip())
+        if rss <= 0:
+            raise ValueError("missing/zero peak RSS")
+        return {"process_peak_rss": number(rss)}, {
             "iterations": 1000, "items": 16384, "checksum": 16383000}, "KiB"
     if probe == "startup":
         marker = out / "startup.log"
@@ -262,7 +277,7 @@ def measure(root, command, env, probe, sha, out, software):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--base", type=Path, required=True)
-    p.add_argument("--candidate", type=Path)
+    p.add_argument("--candidate", type=Path, required=True)
     p.add_argument("--probe", choices=SOURCES, required=True)
     p.add_argument("--pairs", type=int, default=7)
     p.add_argument("--warmups", type=int, default=1)
@@ -273,10 +288,12 @@ def main():
     if not 7 <= args.pairs <= 31 or args.pairs % 2 != 1 or not 1 <= args.warmups <= 5:
         p.error("pairs: odd 7..31; warmups: 1..5")
     base = args.base.resolve()
-    candidate = args.candidate.resolve() if args.candidate else None
+    candidate = args.candidate.resolve()
     output = args.output.resolve()
     if candidate == base:
-        p.error("use separate checkouts or omit candidate for A/A")
+        p.error("use separate clean checkouts")
+    if not args.environment_label.strip():
+        p.error("environment label must not be blank")
     if any(output == root or root in output.parents for root in (base, candidate) if root):
         p.error("output must be outside source checkouts")
     if args.software_rendering and args.probe != "startup":
@@ -288,12 +305,10 @@ def main():
               "pairs": args.pairs, "warmups_per_lane": args.warmups,
               "relative_threshold": RELATIVE, "absolute_floors": FLOORS, "runs": []}
     try:
-        roots = {"A": base}
-        if candidate:
-            roots["B"] = candidate
+        roots = {"A": base, "B": candidate}
         meta = {k: checkout(root, args.probe) for k, root in roots.items()}
         report["revisions"] = meta
-        if candidate and meta["A"]["fixture_source_sha256"] != meta["B"]["fixture_source_sha256"]:
+        if meta["A"]["fixture_source_sha256"] != meta["B"]["fixture_source_sha256"]:
             raise ValueError("fixture source changed; not comparable")
         if args.probe == "memory" and platform.system() != "Linux":
             raise ValueError("Windows memory adapter unavailable; unmeasured")
@@ -304,7 +319,7 @@ def main():
                 folder = output / lane
                 folder.mkdir()
                 commands[lane] = prepare(root, target / lane, args.probe, meta[lane], folder)
-            if candidate and any(meta["A"][k] != meta["B"][k] for k in ("rustc", "cargo", "profile")):
+            if any(meta["A"][k] != meta["B"][k] for k in ("rustc", "cargo", "profile")):
                 raise ValueError("compiler/profile mismatch")
             signature = None
 
@@ -330,28 +345,38 @@ def main():
                     take(lane, "warmup")
             aa, ab = [], []
             for i in range(args.pairs):
-                # Alternate block order AND A/B order; AA uses the same binary.
-                if candidate and i % 2:
-                    y, x = take("B", "ab"), take("A", "ab")
+                # Four-phase counterbalance, AA uses identical baseline binary.
+                def take_ab():
+                    if (i // 2) % 2:
+                        y, x = take("B", "ab"), take("A", "ab")
+                    else:
+                        x, y = take("A", "ab"), take("B", "ab")
                     ab.append((x, y))
+
+                if i % 2:
+                    take_ab()
                 aa.append((take("A", "aa"), take("A", "aa")))
-                if candidate and not i % 2:
-                    ab.append((take("A", "ab"), take("B", "ab")))
+                if not i % 2:
+                    take_ab()
             for lane, root in roots.items():
-                if checkout(root, args.probe)["sha"] != meta[lane]["sha"]:
-                    raise ValueError("checkout revision changed during measurement")
+                current = checkout(root, args.probe)
+                if any(current[k] != meta[lane][k] for k in current):
+                    raise ValueError("checkout revision or inputs changed during measurement")
+                if sha256(Path(commands[lane][0][0])) != meta[lane]["binary_sha256"]:
+                    raise ValueError("executable changed during measurement")
             unit = signature[1]
             report["metrics"] = {
                 key: classify([[x[key], y[key]] for x, y in aa],
-                              [[x[key], y[key]] for x, y in ab] if candidate else None, unit)
+                              [[x[key], y[key]] for x, y in ab], unit)
                 for key in signature[2]
             }
         statuses = {row["status"] for row in report["metrics"].values()}
         report["status"] = ("regression" if "regression" in statuses else
                             "inconclusive" if any(s.startswith("inconclusive") for s in statuses)
-                            else "no_detected_regression" if candidate else "calibrated")
+                            else "no_detected_regression")
         return {"regression": 1, "inconclusive": 2}.get(report["status"], 0)
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError) as e:
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, OverflowError,
+            IndexError, subprocess.SubprocessError) as e:
         report["status"] = "invalid_or_unmeasured"
         report["error"] = str(e)
         return 3
