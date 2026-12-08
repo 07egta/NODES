@@ -286,9 +286,7 @@ impl OutlineBuilder for Builder {
 }
 
 fn edges(r: &[P]) -> impl Iterator<Item = (P, P)> + '_ {
-    r.iter()
-        .copied()
-        .zip(r.iter().copied().cycle().skip(1))
+    r.iter().copied().zip(r.iter().copied().cycle().skip(1))
 }
 
 fn signed_area(r: &[P]) -> f64 {
@@ -593,7 +591,10 @@ pub fn layout(spec: &TextSpec, local_bytes: Option<&[u8]>, stop: Stop) -> R<Text
         }
         let mut builder = Builder::new(scale, spec.chord_mm);
         let bounds = face.outline_glyph(id, &mut builder);
-        if builder.failed || !builder.current.is_empty() {
+        if builder.failed
+            || !builder.current.is_empty()
+            || (bounds.is_none() && !builder.rings.is_empty())
+        {
             return Err(format!("文字輪郭の変換に失敗: U+{:04X}", u32::from(c)));
         }
         if builder.rings.is_empty() && !matches!(c, ' ' | '\u{3000}') {
@@ -700,8 +701,8 @@ mod tests {
         let coarse = sample(0.2);
         let fine = sample(0.01);
         assert!(fine.len() > coarse.len());
-        // Integral of the two Bezier arcs: 100/3 + 204/5 = 74.133...
-        let exact = 100. / 3. + 204. / 5.;
+        // Integral of the two Bezier arcs: 100/3 + 216/5 = 76.533...
+        let exact = 100. / 3. + 216. / 5.;
         assert!((signed_area(&fine).abs() - exact).abs() < 0.5);
     }
 }
