@@ -441,8 +441,9 @@ fn step(
 }
 
 // Deterministic, open-boundary flock candidate enumeration. Radius controls cell
-// width; the 27 neighboring cells cover every pair within the radius. Cap even
-// rejected broad-phase candidates to bound dense and adversarial inputs.
+// width. A two-cell halo conservatively covers f64 cell rounding near
+// boundaries (scaled coordinates are bounded). Axis filtering precedes GPU
+// distance evaluation. Cap broad-phase visits and admitted pairs separately.
 fn neighbor_pairs(points: &[P], radius: f64, cancel: &AtomicBool) -> Result<Vec<(usize, usize)>> {
     cancelled(cancel)?;
     if points.len() > 60_000 || !(0.000001..=1e6).contains(&radius)
@@ -468,23 +469,31 @@ fn neighbor_pairs(points: &[P], radius: f64, cancel: &AtomicBool) -> Result<Vec<
         keys.push(key);
     }
     let mut pairs = Vec::new();
+    let mut visits = 0_usize;
     for (i, key) in keys.iter().enumerate() {
         if i % 256 == 0 {
             cancelled(cancel)?;
         }
-        for x in -1..=1 {
-            for y in -1..=1 {
-                for z in -1..=1 {
+        for x in -2..=2 {
+            for y in -2..=2 {
+                for z in -2..=2 {
                     if let Some(ids) = cells.get(&[key[0]+x,key[1]+y,key[2]+z]) {
                         for &j in ids {
                             if j <= i {
                                 continue;
                             }
+                            visits += 1;
+                            if visits > 10_000_000 {
+                                return Err("flock broad-phase visit budget exceeded".into());
+                            }
+                            if visits % 256 == 0 {
+                                cancelled(cancel)?;
+                            }
+                            if sub(points[i],points[j]).iter().any(|v| v.abs() > radius) {
+                                continue;
+                            }
                             if pairs.len() == MAX_POINTS {
                                 return Err("flock candidate budget exceeded".into());
-                            }
-                            if pairs.len() % 256 == 0 {
-                                cancelled(cancel)?;
                             }
                             pairs.push((i,j));
                         }
