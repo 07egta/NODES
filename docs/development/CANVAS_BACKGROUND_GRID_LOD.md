@@ -48,7 +48,7 @@ cargo test --locked --test canvas_background_grid_baseline
 cargo test --release --locked --test canvas_background_grid_baseline benchmark_legacy_background_grid -- --exact --ignored --nocapture --test-threads=1
 ```
 
-The fixture checks recorded circle counts, hidden behavior, negative pan and nonzero viewport origin at DPR 1/1.25/1.5/2. The ignored benchmark runs 30 frames per scenario (first five warm-up), with fractional pan, reporting p50/p95 CPU draw+tessellate time and mean circle count. It intentionally includes baseline count inspection overhead, so for fair CPU comparison the candidate should also inspect its output, or both should measure separately without inspection. It excludes input handling, nodes, other overlays, GPU submission, presentation and actual display flicker. No wall-clock threshold is asserted in CI. Native execution and screenshots are not available in the current session; no native timing or CI success is claimed. The source is a frozen old implementation, not a test of #1630.
+The fixture checks recorded circle counts, hidden behavior, negative pan and nonzero viewport origin at DPR 1/1.25/1.5/2. The ignored benchmark runs 30 frames per scenario (first five warm-up), with fractional pan, reporting p50/p95 CPU draw+tessellate time and mean circle count. It times paint and tessellation separately and sums them, excluding dot-count inspection from the reported elapsed time. Use the same convention in the candidate measurement. It excludes input handling, nodes, other overlays, GPU submission, presentation and actual display flicker. No wall-clock threshold is asserted in CI. Native execution and screenshots are not available in the current session; no native timing or CI success is claimed. The source is a frozen old implementation, not a test of #1630.
 
 ## Candidate acceptance matrix (review separately at its exact HEAD)
 
@@ -63,6 +63,25 @@ The fixture checks recorded circle counts, hidden behavior, negative pan and non
 | Contract | Toggle hide-grid, verify no grid marks; drag snap/arrangement and node coordinates must be identical on candidate and pinned baseline for the same inputs. Inspect diff for no unrelated renderer or coordinate changes. |
 
 Physical Windows review: record monitor scaling, application window size, exact HEAD, theme, zoom and pan; attach actual screenshots/recording at transition boundaries and compare equal viewport coverage. No screenshot is included here because a native GUI was not executed.
+
+## Independent review of candidate snapshot
+
+Reviewed earlier PR #1630 at `bf78370d98547ef48704357f56764a44c5c3ab11`: the production delta was restricted to the GRID documentation, the hide-grid-guarded call site, and new `src/canvas_grid.rs`. The candidate uses a dyadic lattice, background-to-dot smoothstep fade, at least two-physical-pixel diameter at supported desktop DPR, clip-aware enumeration, and a 128 × 128 axis cap. It retains antialiased circles (no pixel-center snapping or mesh batching); this avoids intentionally quantized pan movement, but cannot by itself establish absence of real flicker or CPU improvement.
+
+The independently transcribed JS arithmetic model of that snapshot, checked against a direct world-index ceiling oracle on 10,000 seeded canvases (20,000 axis checks; viewport up to 7680 × 4320, pan up to ±10 million, zoom 0.1–2.5, DPR 0.5–3), reported zero phase/count/parity mismatches, maximum 13,572 candidate dot submissions (design ceiling 16,384). This was not native execution. Example Melt mode modeled counts, using the same logical viewport and pan as above:
+
+| Viewport / zoom | Legacy | Candidate model |
+| --- | ---: | ---: |
+| 1280 × 800 / 0.10 | 0 | 2,814 |
+| 1280 × 800 / 0.33 | 0 | 4,131 |
+| 1280 × 800 / 1/3 | 16,000 | 4,000 |
+| 1280 × 800 / 0.50 | 7,169 | 1,836 |
+| 1280 × 800 / 1.00 | 1,836 | 1,836 |
+| 1920 × 1080 / 1/3 | 32,400 | 2,040 |
+| 3840 × 2160 / 1/3, pan (-4,6) | 129,600 | 2,040 |
+| 3840 × 2160 / 1.00 | 14,400 | 3,600 |
+
+The candidate draws at zooms where old rendering drew zero, so work increases there by design. The 4K cutoff case has 63.5× fewer modeled circles, not a measured 63.5× speedup. Recheck at the final candidate SHA: compare actual submitted shapes and paint/tessellation timings, look specifically at antialiasing fringe and clip edge behavior during fractional pans, and do not claim a GPU speed or flicker pass based on the analytical model. Do not modify the earlier PR from this independent branch.
 
 ## Coordination
 

@@ -40,18 +40,19 @@ fn frame(
         .unwrap()
         .native_pixels_per_point = Some(dpr);
     ctx.run(raw, |ctx| {
-        let layer = egui::LayerId::new(egui::Order::Background, egui::Id::new("legacy-grid"));
-        let painter = ctx.layer_painter(layer).with_clip_rect(rect);
+        let painter = ctx
+            .layer_painter(egui::LayerId::background())
+            .with_clip_rect(rect);
         legacy_grid(&painter, rect, pan, zoom, hidden);
     })
 }
 
 fn visit_dots(shape: &Shape, visit: &mut impl FnMut(Pos2)) {
     match shape {
-        Shape::Circle(dot)
-            if dot.radius == 0.8 && dot.fill == Color32::from_rgb(48, 48, 50) =>
-        {
-            visit(dot.center);
+        Shape::Circle(dot) => {
+            if dot.radius == 0.8 && dot.fill == Color32::from_rgb(48, 48, 50) {
+                visit(dot.center);
+            }
         }
         Shape::Vec(children) => {
             for child in children {
@@ -136,9 +137,11 @@ fn benchmark_legacy_background_grid() {
             let pan = [i as f32 * 0.375, -(i as f32) * 0.625];
             let start = Instant::now();
             let output = frame(&ctx, rect, pan, zoom, false, dpr);
+            let paint_elapsed = start.elapsed();
             let dots = dot_count(&output);
+            let tessellation_start = Instant::now();
             black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
-            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
+            let elapsed_ms = (paint_elapsed + tessellation_start.elapsed()).as_secs_f64() * 1000.;
             if i >= 5 {
                 samples.push(elapsed_ms);
                 total_dots += dots;
