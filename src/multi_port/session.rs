@@ -158,6 +158,14 @@ impl PortSession {
         {
             return Err("unknown source output port".into());
         }
+        // A frozen Dispatch stores only its legacy primary result. Keep its
+        // declared A/B IDs, but never issue a gesture for unavailable lanes.
+        if source.kind == crate::model::NodeKind::SetDispatch
+            && source.baked.is_some()
+            && from.port != super::PRIMARY_PORT
+        {
+            return Err("named Dispatch outputs cannot be recovered from one baked output; unbake the node first".into());
+        }
         Ok(WireGesture {
             lease: self.lease(),
             from,
