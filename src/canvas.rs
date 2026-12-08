@@ -1,4 +1,5 @@
 use crate::data_view;
+use crate::lock_visual;
 use crate::melt;
 use crate::theme;
 use crate::ui_polish;
@@ -1678,12 +1679,15 @@ impl GraphCanvas {
                 Stroke::new(1_f32, theme::line()),
             );
             let col = if n.off { Color32::from_gray(170) } else { col };
+            if n.baked.is_some() {
+                lock_visual::paint_value_lock(&painter, pos, p.zoom, theme::ink());
+            }
             painter.circle_filled(pos + egui::vec2(19., 21.) * p.zoom, 4.4 * p.zoom, col);
             if !overview {
                 painter.with_clip_rect(nr).text(
                     pos + egui::vec2(31., 19.) * p.zoom,
                     Align2::LEFT_CENTER,
-                    ui_polish::one_line(&n.name, 10),
+                    ui_polish::one_line(&n.name, if n.baked.is_some() { 8 } else { 10 }),
                     FontId::proportional(13.5 * p.zoom),
                     if n.off { theme::muted() } else { theme::ink() },
                 );
@@ -1733,13 +1737,9 @@ impl GraphCanvas {
             {
                 self.snap_selected(p);
             }
-            let fixed_note = if n.baked.is_some() {
-                " · 固定中"
-            } else {
-                ""
-            };
+            let fixed_note = lock_visual::value_lock_label(n.baked.is_some());
             hr.clone().on_hover_text(format!(
-                "{}{} · {}{fixed_note}",
+                "{}{} · {}\n{fixed_note}",
                 if type_hints { "ノード · " } else { "" },
                 n.name,
                 n.kind.spec().description
@@ -2413,6 +2413,7 @@ impl GraphCanvas {
                 );
             }
         }
+        let selection_lock = lock_visual::selection_summary(&p.graph, &self.selected);
         let hint = if self.connecting.is_some() {
             "入力へドラッグして接続  ·  Esc で中止  ·  空いた所で離すと検索して追加"
         } else {
@@ -2436,7 +2437,7 @@ impl GraphCanvas {
                     "Tab: 追加 · ?: 操作一覧"
                 }
             } else {
-                hint
+                selection_lock.unwrap_or(hint)
             },
             FontId::proportional(10.5),
             theme::muted(),
