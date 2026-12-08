@@ -406,7 +406,17 @@ impl GpuEngine {
         encoder.copy_buffer_to_buffer(&self.output, 0, &self.readback, 0, size);
         // Once uploaded, submit so queue writes do not accumulate across cancelled jobs.
         self.queue.submit([encoder.finish()]);
-        let slice = self.readback.slice(0..size);
+        self.readback_packed(count, cancel)
+    }
+
+    // All kernels share the same timeout, cancellation and device retirement.
+    // The caller has submitted a copy of count packed values to readback.
+    fn readback_packed(
+        &mut self,
+        count: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Packed>, Failure> {
+        let slice = self.readback.slice(0..count as u64 * 16);
         let (tx, rx) = mpsc::sync_channel(1);
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = tx.send(result);
@@ -439,8 +449,10 @@ impl GpuEngine {
         }
         let bytes = slice.get_mapped_range();
         let result: Vec<Packed> = bytes
-            .as_chunks::<16>().0.iter()
-            .map(bytemuck::pod_read_unaligned)
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .map(|chunk| bytemuck::pod_read_unaligned(chunk))
             .collect();
         drop(bytes);
         self.readback.unmap();

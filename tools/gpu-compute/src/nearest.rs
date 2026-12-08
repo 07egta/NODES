@@ -1,16 +1,13 @@
 //! Sampled nearest-seed labels and distances for previews, not CAD Voronoi cells.
 //! Reuses the experimental engine's device, buffers, deadline and retirement flag.
 
-use super::{Failure, GpuEngine, Packed, WAIT, WORKGROUP, check_cancel};
+use super::{Failure, GpuEngine, Packed, WORKGROUP, check_cancel};
 use std::{
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
-    thread,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
+pub mod dense_gpu;
 pub mod voxel;
 
 const SHADER: &str = include_str!("nearest.wgsl");
@@ -301,46 +298,7 @@ impl<'a> NearestKernel<'a> {
         }
         encoder.copy_buffer_to_buffer(&e.output, 0, &e.readback, 0, size);
         e.queue.submit([encoder.finish()]);
-        let slice = e.readback.slice(0..size);
-        let (tx, rx) = mpsc::sync_channel(1);
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = tx.send(result);
-        });
-        let start = Instant::now();
-        let mapped = loop {
-            if cancel.load(Ordering::Relaxed) {
-                break Err(Failure::Cancelled);
-            }
-            if e.retired.load(Ordering::Acquire) || e.device.poll(wgpu::PollType::Poll).is_err() {
-                break Err(Failure::DeviceError);
-            }
-            match rx.try_recv() {
-                Ok(Ok(())) => break Ok(()),
-                Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => break Err(Failure::Readback),
-                Err(mpsc::TryRecvError::Empty) => {}
-            }
-            if start.elapsed() >= WAIT {
-                break Err(Failure::Timeout);
-            }
-            thread::sleep(Duration::from_millis(1));
-        };
-        if let Err(reason) = mapped {
-            e.retired.store(true, Ordering::Release);
-            e.readback.unmap();
-            return Err(reason);
-        }
-        let bytes = slice.get_mapped_range();
-        let result = bytes
-            .as_chunks::<16>().0.iter()
-            .map(bytemuck::pod_read_unaligned)
-            .collect();
-        drop(bytes);
-        e.readback.unmap();
-        check_cancel(cancel)?;
-        if e.retired.load(Ordering::Acquire) {
-            return Err(Failure::DeviceError);
-        }
-        Ok(result)
+        e.readback_packed(points.len(), cancel)
     }
 }
 
