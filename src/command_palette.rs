@@ -29,6 +29,7 @@ pub enum CommandAction {
     OpenProject,
     SaveProject,
     SaveProjectAs,
+    SaveProjectCopy,
     ExportStl,
     ExportStep,
     Export3dm,
@@ -140,6 +141,13 @@ pub fn commands(context: &AppCommandContext) -> Vec<Command> {
             "save as saveas べつめい 別名保存",
             Some("Ctrl+Shift+S"),
             CommandAction::SaveProjectAs,
+        ),
+        command(
+            "project.save_copy",
+            "作品コピーを保存",
+            "save copy savecopy コピー保存",
+            None,
+            CommandAction::SaveProjectCopy,
         ),
         command(
             "export.stl",
@@ -759,6 +767,9 @@ mod tests {
         for (query, expected) in [
             ("保存", "project.save"),
             ("save", "project.save"),
+            ("名前を付けて保存", "project.save_as"),
+            ("コピー保存", "project.save_copy"),
+            ("save copy", "project.save_copy"),
             ("書き出し", "export.stl"),
             ("export", "export.stl"),
             ("3dm", "export.3dm"),
