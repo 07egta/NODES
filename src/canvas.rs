@@ -2849,7 +2849,7 @@ fn show_probe_result(ui: &mut egui::Ui, evaluation: Option<&Evaluation>, stale: 
     match evaluation.and_then(|evaluation| evaluation.outputs.get(&id)) {
         Some(Ok(tree)) => data_view::show_probe(ui, tree),
         Some(Err(message)) => {
-            ui.colored_label(theme::error(), short(message, 96));
+            ui.colored_label(theme::error(), format!("評価エラー: {}", short(message, 96)));
         }
         None => {
             ui.label(theme::small("未計算"));
@@ -5644,5 +5644,63 @@ mod japanese_gcode_camera_tests {
         let (middle_pan, middle_zoom, ..) = run(vec![Event::PointerMoved(moved)]);
         assert_eq!(middle_pan, [prior_middle[0] + 23., prior_middle[1] - 9.]);
         assert_eq!(middle_zoom, before_middle_zoom);
+    }
+}
+
+#[cfg(test)]
+mod port_inspection_status_tests {
+    use super::*;
+
+    fn labels(result: Option<Result<nodes::model::Tree, String>>, stale: bool) -> Vec<String> {
+        fn gather(shape: &egui::Shape, labels: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => labels.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        gather(shape, labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let eval = Evaluation {
+            outputs: result.into_iter().map(|result| (1, result)).collect(),
+            ..Evaluation::default()
+        };
+        let ctx = egui::Context::default();
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 550.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_pinned_probe_result(ui, Some(&eval), stale, 1);
+                });
+            },
+        );
+        let mut labels = Vec::new();
+        for shape in &out.shapes {
+            gather(&shape.shape, &mut labels);
+        }
+        labels
+    }
+
+    #[test]
+    fn ordinary_pinned_probe_distinguishes_missing_empty_error_and_stale() {
+        let missing = labels(None, false);
+        assert!(missing.iter().any(|s| s == "未計算"));
+        let empty = labels(Some(Ok(nodes::model::Tree::default())), false);
+        assert!(empty.iter().any(|s| s == "値はありません。"));
+        assert!(empty.iter().any(|s| s == "型（全要素）: 値なし"));
+        let error = labels(Some(Err("fixture failure".into())), false);
+        assert!(error.iter().any(|s| s == "評価エラー: fixture failure"));
+        let stale = labels(Some(Err("fixture failure".into())), true);
+        assert!(stale.iter().any(|s| s.contains("最新の値を待っています")));
+        assert!(!stale.iter().any(|s| s.contains("fixture failure")));
     }
 }
