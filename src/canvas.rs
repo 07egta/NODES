@@ -1021,21 +1021,11 @@ impl GraphCanvas {
                     p.pan[0] = (p.pan[0] + scroll.x).clamp(-1.0e7, 1.0e7);
                     p.pan[1] = (p.pan[1] + scroll.y).clamp(-1.0e7, 1.0e7);
                 }
-            } else if scroll.y.abs() > 0.1
-                && let Some(pos) = pointer
-            {
-                zoom_about(p, rect, pos, scroll.y);
             }
-            // Trackpad pinch zooms; zoom_about takes the same log-scale step as a wheel.
-            let pinch = f64::from(pinch);
-            if preset == ui_polish::NavPreset::Trackpad
-                && !command
-                && pinch.is_finite()
-                && pinch > 0.0
-                && (pinch - 1.0).abs() > 1.0e-4
-                && let Some(pos) = pointer
+            if let Some(pos) = pointer
+                && let Some(factor) = pointer_zoom_factor(preset, command, scroll.y, pinch)
             {
-                zoom_about(p, rect, pos, (pinch.ln() / 0.002) as f32);
+                zoom_about_factor(p, rect, pos, factor);
             }
         }
         let (space_down, space_frame_allowed) = ui.input(|i| {
@@ -2930,11 +2920,78 @@ fn keyboard_zoom_delta(i: &egui::InputState) -> f32 {
     (i32::from(steps.0) - i32::from(steps.1)) as f32 * scroll_10pct
 }
 
+// Ordinary wheel and keyboard steps keep the existing gain and per-frame cap.
+fn wheel_zoom_factor(scroll: f32) -> f64 {
+    (f64::from(scroll.clamp(-500., 500.)) * 0.002).exp()
+}
+
+// egui may report Ctrl/Cmd-scroll as a zoom factor instead of smooth scroll.
+// Prefer that factor when eligible, never apply both representations.
+fn pointer_zoom_factor(
+    preset: ui_polish::NavPreset,
+    command: bool,
+    scroll: f32,
+    native_factor: f32,
+) -> Option<f64> {
+    if (command || preset == ui_polish::NavPreset::Trackpad)
+        && native_factor.is_finite()
+        && native_factor > 0.
+        && native_factor.to_bits() != 1.0_f32.to_bits()
+    {
+        Some(f64::from(native_factor))
+    } else if ui_polish::scroll_action(preset, command) == ui_polish::NavAction::Zoom
+        && scroll.is_finite()
+        && scroll.abs() > 0.1
+    {
+        Some(wheel_zoom_factor(scroll))
+    } else {
+        None
+    }
+}
+
 fn zoom_about(p: &mut Project, rect: Rect, pos: Pos2, scroll: f32) {
-    let old = to_world(pos, rect, p.pan, p.zoom);
-    p.zoom = (p.zoom * (scroll.clamp(-500., 500.) * 0.002).exp()).clamp(0.1, 2.5);
-    let v = pos - rect.min - egui::vec2(old[0], old[1]) * p.zoom;
-    p.pan = [v.x.clamp(-1.0e7, 1.0e7), v.y.clamp(-1.0e7, 1.0e7)];
+    if scroll.is_finite() {
+        zoom_about_factor(p, rect, pos, wheel_zoom_factor(scroll));
+    }
+}
+
+fn zoom_about_factor(p: &mut Project, rect: Rect, pos: Pos2, factor: f64) {
+    if !factor.is_finite()
+        || factor <= 0.
+        || factor.to_bits() == 1.0_f64.to_bits()
+        || !p.zoom.is_finite()
+        || p.zoom <= 0.
+        || p.pan.iter().any(|v| !v.is_finite())
+        || !pos.x.is_finite()
+        || !pos.y.is_finite()
+        || !rect.min.x.is_finite()
+        || !rect.min.y.is_finite()
+        || !rect.max.x.is_finite()
+        || !rect.max.y.is_finite()
+        || rect.width() <= 0.
+        || rect.height() <= 0.
+        || !rect.contains(pos)
+    {
+        return;
+    }
+    let next = (f64::from(p.zoom) * factor).clamp(f64::from(0.1_f32), 2.5) as f32;
+    // At a zoom limit (or below one representable step), even re-rounding
+    // the pan would cause drift. Keep the complete transform bit-for-bit.
+    if next.to_bits() == p.zoom.to_bits() {
+        return;
+    }
+    let ratio = f64::from(next) / f64::from(p.zoom);
+    // egui coordinates are logical points, not physical pixels. Preserve
+    // local = world * zoom + pan using the actual rounded/clamped new zoom.
+    let local = [
+        f64::from(pos.x) - f64::from(rect.min.x),
+        f64::from(pos.y) - f64::from(rect.min.y),
+    ];
+    p.pan = std::array::from_fn(|axis| {
+        let pan = f64::from(p.pan[axis]);
+        (pan + (pan - local[axis]) * (ratio - 1.)).clamp(-1.0e7, 1.0e7) as f32
+    });
+    p.zoom = next;
 }
 
 // A cubic Bezier lies inside the bounding box of its four control points.
@@ -3291,6 +3348,10 @@ mod perf;
 #[cfg(test)]
 #[path = "canvas_numeric_tests.rs"]
 mod numeric_tests;
+
+#[cfg(test)]
+#[path = "canvas_cursor_zoom_tests.rs"]
+mod cursor_zoom_tests;
 
 #[cfg(test)]
 mod keyboard_zoom_tests {
