@@ -45,7 +45,8 @@ fn focused_control(ctx: &egui::Context) -> Option<(egui::Response, egui::Rect)> 
     if !visible.contains_rect(response.rect) {
         return None;
     }
-    Some((response.clone(), response.rect))
+    let rect = response.rect;
+    Some((response, rect))
 }
 
 #[cfg(test)]
