@@ -81,6 +81,12 @@ fn acute_corner_signed_support_and_short_edge_reversal() {
     let valid = preview(&tiny, false, 100., &|| false).unwrap();
     assert_eq!(valid.points[1], [1e-10, 100., 0.]);
 
+    // A Z difference within the unchanged plane tolerance must not shrink
+    // the XY offset of a very short projected edge.
+    let near_xy = [[0., 0., 0.], [1e-10, 0., 1e-9]];
+    let projected = preview(&near_xy, false, 1., &|| false).unwrap();
+    assert_eq!(projected.points, vec![[0., 1., 0.], [1e-10, 1., 1e-9]]);
+
     let u = [
         [0., 0., 0.],
         [10., 0., 0.],
@@ -122,11 +128,13 @@ fn finite_output_and_cancellation_during_validation() {
     assert!(preview(&points, false, f64::INFINITY, &|| false).is_err());
     let invalid = [[0., 0., 0.], [2., f64::NAN, 0.]];
     assert!(preview(&invalid, false, 1., &|| false).is_err());
+    let overflow = [[1e308, 0., 0.], [1e308, -1., 0.]];
+    assert!(preview(&overflow, false, f64::MAX, &|| false).is_err());
 
     let calls = Cell::new(0);
     let stop = || {
         calls.set(calls.get() + 1);
-        calls.get() > DUMBBELL.len() + 1
+        calls.get() > 2 * DUMBBELL.len() + 1
     };
     assert!(preview(&DUMBBELL, true, 0.25, &stop).is_err());
 }

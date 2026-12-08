@@ -22,10 +22,9 @@ fn xy(p: Point3) -> [f64; 2] {
 /// Verify forward motion along every original support line. The local
 /// roundoff margin is relative to tangential arithmetic, not a global length
 /// tolerance: a genuinely short straight edge may still survive.
-fn forward(a: Point3, b: Point3, c: Point3, d: Point3) -> Result<(), String> {
-    let delta = cg::sub(b, a);
-    let length = delta[0].hypot(delta[1]);
-    let direction = cg::unit([delta[0], delta[1], 0.])?;
+fn forward(a: Point3, b: Point3, c: Point3, d: Point3, frame: (Point3, f64)) -> Result<(), String> {
+    let (normal, length) = frame;
+    let direction = [normal[1], -normal[0], 0.];
     let progress = cg::dot(direction, [d[0] - c[0], d[1] - c[1], 0.]);
     let magnitude = |p: Point3, q: Point3| {
         (direction[0] * (p[0] - q[0])).abs() + (direction[1] * (p[1] - q[1])).abs()
@@ -48,6 +47,7 @@ fn adjacent_overlap(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
 pub(super) fn validate(
     source: &[Point3],
     output: &[Point3],
+    frames: &[(Point3, f64)],
     closed: bool,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(), String> {
@@ -56,10 +56,10 @@ pub(super) fn validate(
     let mut edges = Vec::with_capacity(count);
     let mut lo = xy(output[0]);
     let mut hi = lo;
-    for i in 0..count {
+    for (i, &frame) in frames.iter().enumerate() {
         cancelled(cancel)?;
         let j = (i + 1) % n;
-        forward(source[i], source[j], output[i], output[j])?;
+        forward(source[i], source[j], output[i], output[j], frame)?;
         let a = xy(output[i]);
         let b = xy(output[j]);
         let edge = Edge {
@@ -98,7 +98,7 @@ pub(super) fn validate(
             if work > MAX_PAIR_CHECKS {
                 return Err("オフセットの自己交差検査上限を超えました。".into());
             }
-            if work % 256 == 0 {
+            if work.is_multiple_of(256) {
                 cancelled(cancel)?;
             }
             let ia = a.index;

@@ -657,23 +657,31 @@ fn offset(c: &Curve, d: f64, cancel: &dyn Fn() -> bool) -> R<Value> {
     if p.len() < 2 || c.closed && p.len() < 3 || p.iter().any(|q| (q[2] - p[0][2]).abs() > 1e-8) {
         return Err("XYに平行な平面内の折れ線だけに対応しています。".into());
     }
-    let normal = |a: Point3, b: Point3| -> R<Point3> {
-        // The preview contract is XY, even for points within the existing Z tolerance.
-        let delta = cg::sub(b, a);
-        let u = cg::unit([delta[0], delta[1], 0.])?;
-        Ok([-u[1], u[0], 0.])
-    };
     let n = p.len();
+    let edge_count = n - usize::from(!c.closed);
+    let mut frames = Vec::with_capacity(edge_count);
+    // Reuse one XY unit normal and length per edge for both joins and validation.
+    // The XY contract also applies to points within the existing Z tolerance.
+    for i in 0..edge_count {
+        cancelled(cancel)?;
+        let delta = cg::sub(p[(i + 1) % n], p[i]);
+        let length = delta[0].hypot(delta[1]);
+        if length <= 0. || !length.is_finite() {
+            return Err("XY方向が定義できません。".into());
+        }
+        frames.push(([-delta[1] / length, delta[0] / length, 0.], length));
+    }
+    let normal = |i: usize| frames[i].0;
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         cancelled(cancel)?;
         let shift = if !c.closed && i == 0 {
-            cg::scale(normal(p[0], p[1])?, d)
+            cg::scale(normal(0), d)
         } else if !c.closed && i + 1 == n {
-            cg::scale(normal(p[n - 2], p[n - 1])?, d)
+            cg::scale(normal(n - 2), d)
         } else {
-            let a = normal(p[(i + n - 1) % n], p[i])?;
-            let b = normal(p[i], p[(i + 1) % n])?;
+            let a = normal((i + n - 1) % n);
+            let b = normal(i);
             let den = 1. + cg::dot(a, b);
             if den < 0.02 {
                 return Err("折り返し角でオフセットできません。".into());
@@ -687,7 +695,7 @@ fn offset(c: &Curve, d: f64, cancel: &dyn Fn() -> bool) -> R<Value> {
         out.push(point);
     }
     if d != 0. {
-        offset_validation::validate(p, &out, c.closed, cancel)?;
+        offset_validation::validate(p, &out, &frames, c.closed, cancel)?;
     }
     // Intentionally no smooth geometry: the result is the offset of the sampled polyline,
     // not an exact offset of its source NURBS. The viewer marks the result as a polyline.
