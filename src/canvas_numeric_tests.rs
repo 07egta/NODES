@@ -188,8 +188,20 @@ fn canvas_numeric_boundary_rejected_drafts_never_change_graph_or_output() {
                 expected
             );
             for text in [
-                "NaN", "inf", "-inf", "Infinity", "-Infinity", "1e309", "-1e309", "1/0",
-                "sqrt(-1)", "1e-", "-", ".",
+                // Non-finite literals and overflowing exponents.
+                "NaN",
+                "inf",
+                "-inf",
+                "Infinity",
+                "-Infinity",
+                "1e309",
+                "-1e309",
+                // Invalid scalar expressions and incomplete numeric drafts.
+                "1/0",
+                "sqrt(-1)",
+                "1e-",
+                "-",
+                ".",
             ] {
                 test.focus_number(add, 0);
                 let select_all = egui::Modifiers {
@@ -205,10 +217,7 @@ fn canvas_numeric_boundary_rejected_drafts_never_change_graph_or_output() {
                     egui::Event::Text(text.into()),
                 ]);
                 assert_eq!(test.project.graph, before, "draft: {text}");
-                assert!(persistence::same_parameter_bits(
-                    &test.project.graph,
-                    &before
-                ));
+                assert!(persistence::same_parameter_bits(&test.project.graph, &before));
                 assert_eq!(
                     scalar(&evaluator.evaluate(&test.project.graph, &|| false), multiply),
                     expected,
@@ -217,11 +226,8 @@ fn canvas_numeric_boundary_rejected_drafts_never_change_graph_or_output() {
 
                 if cancel {
                     for pressed in [true, false] {
-                        test.frame(vec![key(
-                            egui::Key::Escape,
-                            pressed,
-                            egui::Modifiers::NONE,
-                        )]);
+                        let event = key(egui::Key::Escape, pressed, egui::Modifiers::NONE);
+                        test.frame(vec![event]);
                     }
                     test.frame(vec![]);
                     assert!(!test.context.wants_keyboard_input());
@@ -229,14 +235,9 @@ fn canvas_numeric_boundary_rejected_drafts_never_change_graph_or_output() {
                     test.confirm();
                 }
                 assert_eq!(test.project.graph, before, "final: {text}");
-                assert!(persistence::same_parameter_bits(
-                    &test.project.graph,
-                    &before
-                ));
-                assert_eq!(
-                    test.project.graph.node(add).unwrap().params.get("a").copied(),
-                    initial
-                );
+                assert!(persistence::same_parameter_bits(&test.project.graph, &before));
+                let params = &test.project.graph.node(add).unwrap().params;
+                assert_eq!(params.get("a").copied(), initial);
                 test.project.graph.validate().unwrap();
                 let warm = evaluator.evaluate(&test.project.graph, &|| false);
                 let fresh = Evaluator::default().evaluate(&test.project.graph, &|| false);
