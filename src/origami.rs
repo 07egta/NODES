@@ -163,6 +163,38 @@ pub(crate) fn run(
     Ok(out)
 }
 
+/// Panel view of the existing analytic Miura node, without changing its saved ports.
+pub(crate) fn panel_layout(
+    values: [f64; 6],
+) -> Result<(crate::paper_patterns::PanelMesh, Vec<Vec<solidcraft_geom::Vec2>>), String> {
+    use solidcraft_geom::{Vec2, Vec3};
+
+    let values = values.map(Value::Number);
+    let args: Vec<_> = values.iter().collect();
+    let p = parameters(NodeKind::OrigamiMiura, &args)?;
+    if p.nx * p.ny > 512 {
+        return Err("展開パネルは最大512面です。".into());
+    }
+    let vertices = p.vertices(&|| false)?.into_iter().map(Vec3::from).collect();
+    let flat = Parameters { fold: 0.0, ..p }.vertices(&|| false)?;
+    let stride = p.nx + 1;
+    let mut faces = Vec::new();
+    let mut panels = Vec::new();
+    for y in 0..p.ny {
+        for x in 0..p.nx {
+            let a = y * stride + x;
+            let ids = vec![a, a + 1, a + stride + 1, a + stride];
+            panels.push(
+                ids.iter()
+                    .map(|&id| Vec2::new(flat[id][0], flat[id][1]))
+                    .collect(),
+            );
+            faces.push(ids);
+        }
+    }
+    Ok((crate::paper_patterns::PanelMesh { vertices, faces }, panels))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
