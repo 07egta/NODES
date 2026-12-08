@@ -198,8 +198,8 @@ mod tests {
                         .width_range(bounds.range())
                         .resizable(true)
                         .show(ctx, |ui| {
-                            // Do not change the expected width through child content.
-                            ui.label("sidebar fixture");
+                            // Exercise panel geometry, not text's minimum content width.
+                            ui.allocate_space(egui::vec2(1.0, 1.0));
                         });
                     egui::CentralPanel::default().show(ctx, |_ui| {});
                     got =
@@ -215,6 +215,33 @@ mod tests {
                 case["id"]
             );
         }
+    }
+
+    #[test]
+    fn workspace_right_edge_and_drag_width_survive_compact_collapse() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("workspace");
+        let original = egui::containers::panel::PanelState {
+            rect: egui::Rect::from_min_size(egui::pos2(900., 0.), egui::vec2(370., 300.)),
+        };
+        ctx.data_mut(|data| data.insert_persisted(id, original));
+        let mut widths = SidebarWidths::default();
+        widths.prepare(&ctx, "workspace", workspace(1200.));
+        widths.prepare(&ctx, "workspace", workspace(1200.));
+        widths.hidden("workspace");
+        let compact = egui::containers::panel::PanelState {
+            rect: egui::Rect::from_min_size(egui::pos2(1100., 0.), egui::vec2(150., 300.)),
+        };
+        ctx.data_mut(|data| data.insert_persisted(id, compact));
+        widths.prepare(&ctx, "workspace", workspace(300.));
+        assert_eq!(
+            egui::containers::panel::PanelState::load(&ctx, id).unwrap().rect,
+            compact.rect
+        );
+        widths.prepare(&ctx, "workspace", workspace(1200.));
+        let restored = egui::containers::panel::PanelState::load(&ctx, id).unwrap();
+        assert_eq!(restored.rect.width(), 370.);
+        assert_eq!(restored.rect.right(), compact.rect.right());
     }
 
     #[test]
