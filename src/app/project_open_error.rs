@@ -452,5 +452,4 @@ mod tests {
         assert!(frame(&mut failure, vec![primary_button(close, false)]).1);
         assert_eq!(fs::read(path).unwrap(), fixture);
     }
-
 }
