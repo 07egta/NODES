@@ -80,25 +80,59 @@ pub struct Candidate {
     pub max_bindings: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdapterVeto {
+    DeviceClass,
+    Backend,
+    Compute,
+    BufferSize,
+    StorageBinding,
+    Dispatch,
+    WorkgroupDimensions,
+    WorkgroupInvocations,
+    StorageBindings,
+    BindGroup,
+}
+
+/// PCI identity must also be checked; this only recognizes a name token.
+pub fn arc_name_hint(name: &str) -> bool {
+    name.split(|ch: char| !ch.is_ascii_alphanumeric())
+        .any(|part| part.eq_ignore_ascii_case("arc"))
+}
+
 impl Candidate {
     /// Capability vetoes always precede vendor preference. An Arc name is only
     /// a hint, not evidence that the adapter is physical or has been exercised.
-    pub fn rank(self, plan: Plan, windows: bool) -> Option<(u8, u8)> {
-        if !self.compute
-            || self.class == DeviceClass::Unsupported
-            || self.backend == NativeBackend::Unsupported
-            || self.max_buffer < plan.binding_bytes
-            || self.max_storage_binding < plan.binding_bytes
-            || self.max_groups < plan.groups
-            || self.max_group_x < WORKGROUP
-            || self.max_group_y == 0
-            || self.max_group_z == 0
-            || self.max_invocations < WORKGROUP
-            || self.max_storage_buffers < 3
-            || self.max_bind_groups == 0
-            || self.max_bindings < 3
-        {
-            return None;
+    pub fn rank(self, plan: Plan, windows: bool) -> Result<(u8, u8), AdapterVeto> {
+        if self.class == DeviceClass::Unsupported {
+            return Err(AdapterVeto::DeviceClass);
+        }
+        if self.backend == NativeBackend::Unsupported {
+            return Err(AdapterVeto::Backend);
+        }
+        if !self.compute {
+            return Err(AdapterVeto::Compute);
+        }
+        if self.max_buffer < plan.binding_bytes {
+            return Err(AdapterVeto::BufferSize);
+        }
+        if self.max_storage_binding < plan.binding_bytes {
+            return Err(AdapterVeto::StorageBinding);
+        }
+        if self.max_groups < plan.groups {
+            return Err(AdapterVeto::Dispatch);
+        }
+        if self.max_group_x < WORKGROUP || self.max_group_y == 0 || self.max_group_z == 0 {
+            return Err(AdapterVeto::WorkgroupDimensions);
+        }
+        if self.max_invocations < WORKGROUP {
+            return Err(AdapterVeto::WorkgroupInvocations);
+        }
+        if self.max_storage_buffers < 3 {
+            return Err(AdapterVeto::StorageBindings);
+        }
+        if self.max_bind_groups == 0 || self.max_bindings < 3 {
+            return Err(AdapterVeto::BindGroup);
         }
         let intel = self.vendor == 0x8086;
         let device = match (windows && intel && self.arc_name_hint, intel, self.class) {
@@ -107,14 +141,14 @@ impl Candidate {
             (_, true, DeviceClass::Integrated) => 2,
             (_, _, DeviceClass::Integrated) => 3,
             (_, _, DeviceClass::Discrete) => 4,
-            _ => return None,
+            _ => return Err(AdapterVeto::DeviceClass),
         };
         let backend = match self.backend {
             NativeBackend::Dx12 if windows => 0,
             NativeBackend::Vulkan if !windows => 0,
             _ => 1,
         };
-        Some((device, backend))
+        Ok((device, backend))
     }
 }
 
@@ -326,22 +360,44 @@ mod tests {
         };
         assert!(arc.rank(plan, true).unwrap() < vulkan_arc.rank(plan, true).unwrap());
         assert!(vulkan_arc.rank(plan, false).unwrap() < arc.rank(plan, false).unwrap());
-        for bad in [
-            Candidate { compute: false, ..arc },
-            Candidate { class: DeviceClass::Unsupported, ..arc },
-            Candidate { backend: NativeBackend::Unsupported, ..arc },
-            Candidate { max_buffer: plan.binding_bytes - 1, ..arc },
-            Candidate { max_storage_binding: plan.binding_bytes - 1, ..arc },
-            Candidate { max_groups: plan.groups - 1, ..arc },
-            Candidate { max_group_x: 63, ..arc },
-            Candidate { max_group_y: 0, ..arc },
-            Candidate { max_group_z: 0, ..arc },
-            Candidate { max_invocations: 63, ..arc },
-            Candidate { max_storage_buffers: 2, ..arc },
-            Candidate { max_bind_groups: 0, ..arc },
-            Candidate { max_bindings: 2, ..arc },
+        for (bad, expected) in [
+            (Candidate { compute: false, ..arc }, AdapterVeto::Compute),
+            (Candidate { class: DeviceClass::Unsupported, ..arc }, AdapterVeto::DeviceClass),
+            (Candidate { backend: NativeBackend::Unsupported, ..arc }, AdapterVeto::Backend),
+            (Candidate { max_buffer: plan.binding_bytes - 1, ..arc }, AdapterVeto::BufferSize),
+            (Candidate { max_storage_binding: plan.binding_bytes - 1, ..arc }, AdapterVeto::StorageBinding),
+            (Candidate { max_groups: plan.groups - 1, ..arc }, AdapterVeto::Dispatch),
+            (Candidate { max_group_x: 63, ..arc }, AdapterVeto::WorkgroupDimensions),
+            (Candidate { max_group_y: 0, ..arc }, AdapterVeto::WorkgroupDimensions),
+            (Candidate { max_group_z: 0, ..arc }, AdapterVeto::WorkgroupDimensions),
+            (Candidate { max_invocations: 63, ..arc }, AdapterVeto::WorkgroupInvocations),
+            (Candidate { max_storage_buffers: 2, ..arc }, AdapterVeto::StorageBindings),
+            (Candidate { max_bind_groups: 0, ..arc }, AdapterVeto::BindGroup),
+            (Candidate { max_bindings: 2, ..arc }, AdapterVeto::BindGroup),
         ] {
-            assert_eq!(bad.rank(plan, true), None);
+            assert_eq!(bad.rank(plan, true), Err(expected));
+        }
+    }
+
+    #[test]
+    fn arc_name_is_a_token_not_a_substring() {
+        for name in ["Intel(R) Arc(TM) Graphics", "Intel ARC A770", "Arc"] {
+            assert!(arc_name_hint(name));
+        }
+        for name in ["Intel architecture", "search", "Arcadia", "", "Ａｒｃ"] {
+            assert!(!arc_name_hint(name));
+        }
+    }
+
+    #[test]
+    fn every_admitted_count_has_an_exact_bounded_plan() {
+        for count in 1..=u64::from(MAX_COUNT) {
+            let plan = Plan::new(count, count * 16).unwrap();
+            assert_eq!(plan.binding_bytes, count * 4);
+            assert_eq!(plan.logical_bytes, count * 16);
+            assert!(u64::from(plan.groups) * u64::from(WORKGROUP) >= count);
+            assert!(u64::from(plan.groups - 1) * u64::from(WORKGROUP) < count);
+            assert_eq!(Plan::new(count, count * 16 - 1), Err(Rejection::ResourceLimit));
         }
     }
 

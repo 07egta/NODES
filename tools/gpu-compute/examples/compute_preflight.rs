@@ -5,7 +5,7 @@ mod guard;
 #[allow(dead_code)]
 mod compute_policy;
 
-use guard::{BUDGET, Candidate, DeviceClass, Expression, NativeBackend, Plan};
+use guard::{BUDGET, Candidate, DeviceClass, Expression, NativeBackend, Plan, arc_name_hint};
 use std::time::Instant;
 
 fn validate_shader(expression: &Expression) -> Result<(), String> {
@@ -40,7 +40,7 @@ fn inspect(plan: Plan) {
         let caps = adapter.get_downlevel_capabilities();
         let candidate = Candidate {
             vendor: info.vendor,
-            arc_name_hint: info.name.to_ascii_lowercase().contains("arc"),
+            arc_name_hint: arc_name_hint(&info.name),
             class: match info.device_type {
                 wgpu::DeviceType::IntegratedGpu => DeviceClass::Integrated,
                 wgpu::DeviceType::DiscreteGpu => DeviceClass::Discrete,
@@ -64,8 +64,8 @@ fn inspect(plan: Plan) {
             max_bindings: limits.max_bindings_per_bind_group,
         };
         let rank = candidate.rank(plan, windows);
-        println!("adapter={info:?} limits={candidate:?} admission_rank={rank:?}");
-        if let Some(rank) = rank {
+        println!("adapter={info:?} limits={candidate:?} admission={rank:?}");
+        if let Ok(rank) = rank {
             candidates.push((rank, info.vendor, info.device, info.name, info.driver, info.driver_info));
         }
     }
@@ -74,9 +74,14 @@ fn inspect(plan: Plan) {
     println!("inventory_wall_ns={} eligible={best:?}", start.elapsed().as_nanos());
     // Discovery alone is not a measured profile. Reuse, rather than replace,
     // the real scheduler's conservative Auto policy.
-    use compute_policy::{Mode, Precision, Resources, Workload, choose};
-    let route = choose(
-        Mode::Auto,
+    let route = route_without_profile(plan, best.is_some(), compute_policy::Mode::Auto);
+    println!("auto_route_without_measurement={route:?}; device/dispatch/physical hardware not verified");
+}
+
+fn route_without_profile(plan: Plan, available: bool, mode: compute_policy::Mode) -> compute_policy::Route {
+    use compute_policy::{Precision, Resources, Workload, choose};
+    choose(
+        mode,
         Precision::ApproximateValidated,
         Workload {
             kernel_revision: 1,
@@ -87,7 +92,7 @@ fn inspect(plan: Plan) {
             cold: true,
         },
         Resources {
-            available: best.is_some(),
+            available,
             required_bytes: plan.logical_bytes,
             budget_bytes: BUDGET,
             largest_binding_bytes: plan.binding_bytes,
@@ -95,8 +100,7 @@ fn inspect(plan: Plan) {
             max_binding_bytes: plan.binding_bytes,
         },
         None,
-    );
-    println!("auto_route_without_measurement={route:?}; device/dispatch/physical hardware not verified");
+    )
 }
 
 fn parse_count(raw: &str) -> Result<Plan, String> {
@@ -108,7 +112,9 @@ fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [flag] if flag == "--cpu" => {
-            println!("CPU-only preflight: no driver initialized, no shader executed");
+            let plan = Plan::new(1, BUDGET).map_err(|e| format!("invalid fixed plan: {e:?}"))?;
+            let route = route_without_profile(plan, false, compute_policy::Mode::Cpu);
+            println!("CPU-only preflight: route={route:?}; no driver initialized, no shader executed");
         }
         [flag, count] if flag == "--inventory" => {
             inspect(parse_count(count)?);
@@ -140,6 +146,15 @@ mod tests {
             let expression = Expression::parse(source, true).unwrap();
             validate_shader(&expression).unwrap();
         }
+    }
+
+    #[test]
+    fn inventory_does_not_bypass_existing_cpu_policy() {
+        use compute_policy::{Mode, Route};
+        let plan = Plan::new(65, BUDGET).unwrap();
+        assert_eq!(route_without_profile(plan, false, Mode::Auto), Route::CpuUnavailable);
+        assert_eq!(route_without_profile(plan, true, Mode::Auto), Route::CpuUnmeasured);
+        assert_eq!(route_without_profile(plan, true, Mode::Cpu), Route::CpuForced);
     }
 
     #[test]

@@ -14,12 +14,12 @@ execution selection matrix. No unmerged dependencies.
 - CPU-only path does not initialize a driver. Explicit inventory enumerates
   actual wgpu adapters, not a hard-coded GPU list. Before ranking, veto
   non-hardware-class/unsupported backend, missing compute flag and inadequate
-  workgroup, dispatch, binding or storage limits. Adapter-reported capability
+  workgroup, dispatch, binding or storage limits. Emit a typed first veto for each rejected adapter. Adapter-reported capability
   is not physical attestation or successful device creation.
 - On Windows prefer reported Intel (PCI vendor 0x8086) Arc-name integrated
   candidates, then Arc discrete, other Intel integrated, other integrated,
   then other discrete; DX12 wins ties on Windows and Vulkan elsewhere.
-  Name matching is a hint, not certification. No device is opened or used.
+  Name matching uses an exact ASCII word token, not a substring, and is a hint, not certification. No device is opened or used.
   Existing compute_policy::choose remains authoritative: Auto without a
   measured matching profile stays CPU.
 - User-supplied full WGSL modules are **never accepted or compiled**.
@@ -65,7 +65,7 @@ validation and host-preflight timings do not measure shader performance.
 The separate tools manifest intentionally has no tracked lock; record
 resolved versions when reproducing.
 
-Fixtures cover exact dispatch/budget limits, CPU/unsupported classes,
+Fixtures exhaust every 1..262144 count and its exact budget boundary, check typed adapter vetoes and the real no-profile CPU route, CPU/unsupported classes,
 capability vetoes, deterministic ranking, spoofed Arc-name hints,
 unapproved/malformed/overlong expressions, operation/depth limits, static
 WGSL parsing/validation and five informational batches of 1000 valid+invalid
