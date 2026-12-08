@@ -23,8 +23,8 @@ impl SidebarBounds {
         Self { min, max, initial }
     }
 
-    pub(super) fn range(self) -> std::ops::RangeInclusive<f32> {
-        self.min..=self.max
+    pub(super) fn range(self) -> egui::Rangef {
+        egui::Rangef::new(self.min, self.max)
     }
 }
 
@@ -87,6 +87,9 @@ impl SidebarWidths {
         let id = egui::Id::new(name);
         if let Some(mut state) = egui::containers::panel::PanelState::load(ctx, id) {
             let observed = state.size().x;
+            let dragged = ctx
+                .read_response(id.with("__resize"))
+                .is_some_and(|response| response.dragged());
             // Only accept widths recorded during an unconstrained previous
             // frame. If a resize happened while screen width was restricted,
             // preserve the last known user preference.
@@ -96,12 +99,13 @@ impl SidebarWidths {
                 && old.max - old.min > 0.5
                 && observed >= old.min
                 && observed <= old.max
-                && !stored.is_some_and(|saved| saved > old.max)
-                && !*restore_pending
+                && (dragged || !stored.is_some_and(|saved| saved > old.max))
+                && (dragged || !*restore_pending)
             {
                 *stored = Some(observed);
             }
-            if let Some(preference) = *stored
+            if !dragged
+                && let Some(preference) = *stored
                 && preference.is_finite()
                 && bounds.max >= preference
                 && bounds.min <= preference
@@ -161,10 +165,9 @@ mod tests {
     #[test]
     fn actual_egui_sidepanel_tracks_resizing_and_dpi_logical_widths() {
         let ctx = egui::Context::default();
-        let cases: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/sidebar_screen_sizes.json"
-        ))
-        .expect("fixture JSON");
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/sidebar_screen_sizes.json"))
+                .expect("fixture JSON");
         for (index, case) in cases.as_array().unwrap().iter().enumerate() {
             let physical_width = case["screen_px"].as_f64().unwrap() as f32;
             let ppp = case["pixels_per_point"].as_f64().unwrap() as f32;
