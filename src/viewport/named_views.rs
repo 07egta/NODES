@@ -365,7 +365,7 @@ impl Viewport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+    use std::f64::const::FRAC_PI_4;
 
     fn state(yaw: f64, pitch: f64, target: [f64; 3], orthographic: bool, span: f64) -> CameraState {
         CameraState {
