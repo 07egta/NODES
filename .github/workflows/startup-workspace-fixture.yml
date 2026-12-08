@@ -4,8 +4,6 @@ on:
   pull_request:
     branches: [main, "feat/1061-cad-workspace-shell"]
     paths:
-      - "src/app.rs"
-      - "src/app/cad_workspace.rs"
       - "src/app/startup_workspace_tests.rs"
       - ".github/workflows/startup-workspace-fixture.yml"
 

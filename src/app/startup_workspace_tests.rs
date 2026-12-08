@@ -16,15 +16,16 @@ impl Drop for Scratch {
 
 #[test]
 fn startup_workspace_contract() {
-    let root = Scratch(std::env::temp_dir().join(format!(
+    let root = std::env::temp_dir().join(format!(
         "nodes-startup-workspace-{}-{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos()
-    )));
-    std::fs::create_dir(&root.0).unwrap();
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let root = Scratch(root);
     for scenario in ["fresh", "nodes", "mixed", "legacy", "invalid"] {
         let profile = root.0.join(scenario);
         std::fs::create_dir(&profile).unwrap();
@@ -231,4 +232,11 @@ fn startup_workspace_child() {
     assert_eq!(opened.file_path.as_deref(), Some(path.as_path()));
     assert_eq!(opened.project.graph.nodes.len(), 1);
     assert_eq!(opened.project.graph.nodes[0].kind, NodeKind::Box);
+
+    let missing = root.join("存在しない作品.morph");
+    let failed = NodesApp::new(&cc, Some(missing.clone()), None);
+    assert!(failed.external_open_failure.is_some());
+    assert!(failed.file_path.is_none());
+    assert!(!failed.project.graph.nodes.is_empty());
+    assert!(!missing.exists());
 }
