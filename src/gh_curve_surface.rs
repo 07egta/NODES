@@ -624,6 +624,25 @@ fn dense_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
     check_path(path)
 }
 
+/// The point intersection node must not simplify a nonzero polyline edge:
+/// even an edge shorter than the sampling cleanup distance may cross the plane.
+/// Keep the legacy near-zero whole-path rejection and smooth-curve sampling.
+fn curve_plane_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
+    if c.geometry
+        .as_ref()
+        .is_some_and(|gm| !gm.as_nurbs().is_some_and(|nb| nb.degree() == 1))
+    {
+        return dense_path(c, stop);
+    }
+    let mut path = open_path(c)?;
+    path.dedup();
+    let path = check_path(path)?;
+    if !path[1..].iter().any(|p| dist(path[0], *p) > 1e-9) {
+        return Err("曲線の長さがほぼ 0 です。".into());
+    }
+    Ok(path)
+}
+
 fn check_path(path: Vec<P>) -> R<Vec<P>> {
     if path.len() < 2 {
         return Err("曲線の長さがほぼ 0 です。".into());
@@ -948,6 +967,22 @@ fn plane_hits(path: &[P], axis: usize, position: f64) -> Vec<(P, usize)> {
         }
     }
     out
+}
+
+/// Reconstruct an already classified crossing from the nearer endpoint.
+/// Avoid subtracting a parameter rounded to one, and keep the normal
+/// coordinate exactly on the input plane. This does not classify contacts.
+fn curve_plane_crossing_point(a: P, b: P, axis: usize, position: f64) -> P {
+    let da = (a[axis] - position).abs();
+    let db = (b[axis] - position).abs();
+    let span = da + db;
+    let mut p = if da <= db {
+        lerp(a, b, da / span)
+    } else {
+        lerp(b, a, db / span)
+    };
+    p[axis] = position;
+    p
 }
 
 fn axis_of(a: &[&Value], k: usize) -> R<usize> {
@@ -1479,10 +1514,18 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         }
         K::CurvePlaneIntersect => {
             let axis = axis_of(a, 1)?;
-            let path = dense_path(curve_at(a, 0)?, stop)?;
-            plane_hits(&path, axis, num(a, 2)?)
+            let path = curve_plane_path(curve_at(a, 0)?, stop)?;
+            let position = num(a, 2)?;
+            plane_hits(&path, axis, position)
                 .into_iter()
-                .map(|(p, _)| point_value(p))
+                .map(|(_, k)| {
+                    point_value(curve_plane_crossing_point(
+                        path[k],
+                        path[k + 1],
+                        axis,
+                        position,
+                    ))
+                })
                 .collect()
         }
         K::CurveSplitByPlane => {
