@@ -34,6 +34,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod project_open_error;
 
 struct ComputeRequest {
     revision: u64,
@@ -308,6 +309,7 @@ pub struct NodesApp {
     last_submit: Instant,
     file_path: Option<PathBuf>,
     external_open_failure: Option<cold_open::Failure>,
+    project_open_failure: Option<project_open_error::Failure>,
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
     dirty: bool,
@@ -494,6 +496,7 @@ impl NodesApp {
             last_submit: Instant::now() - Duration::from_secs(1),
             file_path,
             external_open_failure,
+            project_open_failure: None,
             file_picker: None,
             after_save: None,
             dirty: false,
@@ -841,7 +844,7 @@ impl NodesApp {
             PendingAction::Open(path) => match persistence::load(&path) {
                 Ok(p) => Some((p, Some(path))),
                 Err(e) => {
-                    self.notify(e, true);
+                    self.project_open_failure = Some(project_open_error::Failure::new(&path, &e));
                     None
                 }
             },
@@ -852,6 +855,7 @@ impl NodesApp {
             }
         };
         if let Some((project, path)) = new {
+            self.project_open_failure = None;
             crate::gcode_ui::script_project_changed(ctx);
             self.replaced_document_this_frame = true;
             self.close_unaccepted_3dm_picker();
@@ -3410,6 +3414,7 @@ impl NodesApp {
         self.confirm_action.is_none()
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
+            && self.project_open_failure.is_none()
             && self.file_picker.is_none()
             && !self.find_open
             && !self.palette_open
@@ -4484,6 +4489,7 @@ impl eframe::App for NodesApp {
         if self.confirm_action.is_none()
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
+            && self.project_open_failure.is_none()
             && !self.palette_open
             && !self.command_palette.open
             && !self.template_open
@@ -4519,6 +4525,7 @@ impl eframe::App for NodesApp {
         if self.confirm_action.is_some()
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
+            || self.project_open_failure.is_some()
             || self.file_picker.is_some()
             || ctx.input(|input| input.viewport().close_requested())
         {
@@ -4613,6 +4620,15 @@ impl eframe::App for NodesApp {
             self.request(PendingAction::Open(path), ctx);
         }
         self.file_dialog(ctx);
+        if self.external_open_failure.is_none()
+            && self.recovery.is_empty()
+            && self.confirm_action.is_none()
+            && self.file_picker.is_none()
+            && let Some(failure) = &mut self.project_open_failure
+            && failure.show(ctx)
+        {
+            self.project_open_failure = None;
+        }
         let allowed = self.coordinate_popup_allowed()
             && !self.suppress_history
             && !ctx.input(|i| i.viewport().close_requested());
@@ -4643,6 +4659,7 @@ impl eframe::App for NodesApp {
         let save_shortcut = save_shortcut.filter(|_| {
             !self.replaced_document_this_frame
                 && self.confirm_action.is_none()
+                && self.project_open_failure.is_none()
                 && self.file_picker.is_none()
         });
         if save_shortcut.is_some() {
