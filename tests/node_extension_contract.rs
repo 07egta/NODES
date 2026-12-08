@@ -3,14 +3,20 @@ use nodes::engine::Evaluator;
 use nodes::extension_contract::{
     ContractInput, PackageContract, audit_registry, import_checked, inspect_package, verify_package,
 };
-use nodes::model::{DataType, Graph, NodeKind, Value};
+use nodes::model::{DataType, Graph, NodeKind, Tree, Value};
 use nodes::node_package::{Manifest, Package};
 use nodes::persistence::{Project, decode_project, encode_normal_copy};
+use std::collections::BTreeMap;
+use std::process::Command;
 
 fn package() -> Package {
     let mut graph = Graph::default();
     let id = graph.add(NodeKind::Number, [0., 0.]).unwrap();
-    graph.node_mut(id).unwrap().params.insert("value".into(), 17.);
+    graph
+        .node_mut(id)
+        .unwrap()
+        .params
+        .insert("value".into(), 17.);
     let instance = cluster::group_nodes(&mut graph, &[id], "Number part").unwrap();
     let root = graph.node(instance).unwrap().cluster.unwrap();
     let part = cluster::export_part(&graph, root).unwrap();
@@ -187,7 +193,11 @@ fn legacy_implicit_outputs_survive_project_roundtrip() {
     let mut ids = Vec::new();
     for kind in kinds {
         let id = graph.add(kind, [0., 0.]).unwrap();
-        graph.node_mut(id).unwrap().params.insert("resolution".into(), 12.);
+        graph
+            .node_mut(id)
+            .unwrap()
+            .params
+            .insert("resolution".into(), 12.);
         ids.push(id);
     }
     let mut evaluator = Evaluator::default();
@@ -207,4 +217,89 @@ fn legacy_implicit_outputs_survive_project_roundtrip() {
         assert!(!mesh.triangles.is_empty());
         assert_eq!(a, b);
     }
+}
+
+fn list(path: Vec<u32>, numbers: &[f64]) -> Tree {
+    Tree {
+        branches: BTreeMap::from([(
+            path,
+            numbers.iter().copied().map(Value::Number).collect(),
+        )]),
+    }
+}
+
+#[test]
+fn pareto_layouts_keep_independent_saved_ports_and_expected_indices() {
+    // Rows: (1,4), (2,2), (4,1), (3,3), (2,2), (5,5).
+    // 3 and 5 are dominated; both equal nondominated rows survive.
+    let mut graph = Graph::default();
+    let a = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let b = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let row_major = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let old = graph.add(NodeKind::OptParetoIndices, [0., 0.]).unwrap();
+    let new = graph
+        .add(NodeKind::ScientificParetoIndices, [0., 0.])
+        .unwrap();
+    graph.connect(a, old, "a").unwrap();
+    graph.connect(b, old, "b").unwrap();
+    graph.connect(row_major, new, "objectives").unwrap();
+    graph
+        .node_mut(old)
+        .unwrap()
+        .params
+        .insert("time_ms".into(), 2000.);
+    let bytes = encode_normal_copy(&Project::new("Pareto", graph)).unwrap();
+    let loaded = decode_project(&bytes).unwrap();
+    let graph = loaded.graph;
+    assert_eq!(graph.node(old).unwrap().kind, NodeKind::OptParetoIndices);
+    assert_eq!(
+        graph.node(new).unwrap().kind,
+        NodeKind::ScientificParetoIndices
+    );
+    let mut outputs = BTreeMap::from([
+        (a, Ok(list(vec![0], &[1., 2., 4., 3., 2., 5.]))),
+        (b, Ok(list(vec![0], &[4., 2., 1., 3., 2., 5.]))),
+        (
+            row_major,
+            Ok(list(
+                vec![0],
+                &[1., 4., 2., 2., 4., 1., 3., 3., 2., 2., 5., 5.],
+            )),
+        ),
+    ]);
+    let expected = list(vec![0], &[0., 1., 2., 4.]);
+    for id in [old, new] {
+        assert_eq!(
+            cluster::evaluate_any(&graph, graph.node(id).unwrap(), &outputs, &|| false).unwrap(),
+            expected
+        );
+    }
+    outputs.insert(b, Ok(list(vec![2], &[4., 2., 1., 3., 2., 5.])));
+    assert!(
+        cluster::evaluate_any(&graph, graph.node(old).unwrap(), &outputs, &|| false).is_err()
+    );
+    outputs.insert(row_major, Ok(list(vec![0], &[1., 4., 2.])));
+    assert!(
+        cluster::evaluate_any(&graph, graph.node(new).unwrap(), &outputs, &|| false).is_err()
+    );
+}
+
+#[test]
+fn registry_cli_reports_json_and_usage_failure() {
+    let exe = env!("CARGO_BIN_EXE_nodes-contract-audit");
+    let output = Command::new(exe).arg("registry").output().unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], output.status.success());
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["evaluation_performed"], false);
+    assert_eq!(
+        report["report"]["legacy_ui_aliases"]["opt_pareto_indices"],
+        "scientific_pareto_indices"
+    );
+    assert!(output.status.success(), "{report}");
+    let output = Command::new(exe).arg("unsupported").output().unwrap();
+    let error: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(error["ok"], false);
+    assert!(error["error"].is_string());
 }

@@ -10,7 +10,10 @@ const ALIASES: &[(NodeKind, NodeKind)] = &[
     (NodeKind::ImplicitSchwarzP, NodeKind::TpmsLattice),
     (NodeKind::ImplicitSchwarzD, NodeKind::TpmsLattice),
     (NodeKind::ImplicitSmoothUnion, NodeKind::ImplicitBlend),
-    (NodeKind::OptParetoIndices, NodeKind::ScientificParetoIndices),
+    (
+        NodeKind::OptParetoIndices,
+        NodeKind::ScientificParetoIndices,
+    ),
 ];
 
 #[derive(Debug, Serialize)]
@@ -56,9 +59,9 @@ fn check_spec(id: &str, spec: &NodeSpec, errors: &mut Vec<String>) {
         if p.label.trim().is_empty() {
             errors.push(format!("missing_port_label:{id}:{}", p.key));
         }
-        if let Some(v) = p.default {
-            // Cluster slots use Any with a definition-dependent numeric fallback.
-            if (p.kind != DataType::Number && id != "cluster")
+        // Cluster slots use Any with a definition-dependent numeric fallback.
+        if let Some(v) = p.default
+            && ((p.kind != DataType::Number && id != "cluster")
                 || !v.is_finite()
                 || !p.min.is_finite()
                 || !p.max.is_finite()
@@ -66,10 +69,9 @@ fn check_spec(id: &str, spec: &NodeSpec, errors: &mut Vec<String>) {
                 || p.step <= 0.
                 || v < p.min
                 || v > p.max
-                || (p.integer && v.fract() != 0.)
-            {
-                errors.push(format!("invalid_default:{id}:{}", p.key));
-            }
+                || (p.integer && v.fract() != 0.))
+        {
+            errors.push(format!("invalid_default:{id}:{}", p.key));
         }
     }
 }
@@ -237,8 +239,7 @@ pub fn inspect_package(package: &Package) -> Result<PackageContract, String> {
             key: format!("in{slot}"),
             kind,
             target_access: access.into(),
-            default_bits: cluster::port_default(def, port)
-                .map(|v| format!("{:016x}", v.to_bits())),
+            default_bits: cluster::port_default(def, port).map(|v| format!("{:016x}", v.to_bits())),
         });
     }
     let info = package.info();
