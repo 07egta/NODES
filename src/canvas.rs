@@ -158,6 +158,21 @@ impl MinimapDrawing {
         )
     }
 
+    fn position_marker(&self, center: Pos2) -> (Pos2, bool) {
+        if self.inner.contains(center) {
+            (center, true)
+        } else {
+            let edge = self.inner.shrink(4.);
+            (
+                egui::pos2(
+                    center.x.clamp(edge.min.x, edge.max.x),
+                    center.y.clamp(edge.min.y, edge.max.y),
+                ),
+                false,
+            )
+        }
+    }
+
     fn drag_offset(&self, origin: Pos2, canvas: Rect, pan: [f32; 2], zoom: f32) -> Vec2 {
         let view = self.viewport(canvas, pan, zoom);
         if view.contains(origin) && self.inner.contains(origin) {
@@ -1048,7 +1063,14 @@ impl GraphCanvas {
         }
         // Retain ownership of a minimap drag until its release, even outside
         // the overlay. Underlying canvas cards must not receive that gesture.
+        let map_press = ui.input(|i| {
+            i.pointer.primary_down()
+                && i.pointer
+                    .press_origin()
+                    .is_some_and(|pos| map_rect.is_some_and(|r| r.contains(pos)))
+        });
         let over_map = self.minimap_drag_offset.is_some()
+            || map_press
             || pointer.is_some_and(|pos| map_rect.is_some_and(|r| r.contains(pos)));
         // Keep the underlying tooltip and its diagnostics intact. Only the
         // optional type prefix is suppressed while moving or making a wire.
@@ -1158,6 +1180,7 @@ impl GraphCanvas {
             || (keyboard_pan && response.dragged_by(egui::PointerButton::Primary));
         if pan_active
             && self.minimap_drag_offset.is_none()
+            && !map_press
             && (pan_captured || (!over_map && response.hovered()))
         {
             let d = ui.input(|i| i.pointer.delta());
@@ -2576,15 +2599,16 @@ impl GraphCanvas {
             self.minimap_drag_offset = None;
         } else {
             if response.drag_started_by(primary)
-                && let Some(origin) =
-                    ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos())
+                && let Some(origin) = ui
+                    .input(|i| i.pointer.press_origin())
+                    .or(response.interact_pointer_pos())
             {
-                self.minimap_drag_offset =
-                    Some(drawing.drag_offset(origin, canvas, p.pan, p.zoom));
+                self.minimap_drag_offset = Some(drawing.drag_offset(origin, canvas, p.pan, p.zoom));
             }
             let released = response.drag_stopped_by(primary);
             // Use the actual release event, not a subsequent hover in the same frame.
-            let position = if released {
+            let clicked = response.clicked_by(primary);
+            let position = if released || clicked {
                 ui.input(|i| {
                     i.events.iter().rev().find_map(|event| match event {
                         egui::Event::PointerButton {
@@ -2599,7 +2623,7 @@ impl GraphCanvas {
             } else {
                 response.interact_pointer_pos()
             };
-            let offset = if response.clicked_by(primary) {
+            let offset = if clicked {
                 Some(Vec2::ZERO)
             } else if response.dragged_by(primary) || released {
                 self.minimap_drag_offset
@@ -2635,17 +2659,12 @@ impl GraphCanvas {
                 egui::StrokeKind::Inside,
             );
         }
-        let center = view.center();
-        if inner.contains(center) {
-            mini.circle_filled(center, 2., theme::teal());
+        let (marker, inside) = drawing.position_marker(view.center());
+        if inside {
+            mini.circle_filled(marker, 2., theme::teal());
         } else {
             // Keep a hollow position indicator visible even when the entire
             // viewport is outside the graph. Inset it to avoid clipping.
-            let edge = inner.shrink(4.);
-            let marker = egui::pos2(
-                center.x.clamp(edge.min.x, edge.max.x),
-                center.y.clamp(edge.min.y, edge.max.y),
-            );
             mini.circle_stroke(marker, 3., Stroke::new(1.5_f32, theme::teal()));
         }
     }
