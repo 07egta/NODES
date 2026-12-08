@@ -194,9 +194,16 @@ fn mesh_edge_classes_closed_and_open_fixtures() {
     };
     let boundary = keys(&[(0, 1), (1, 2), (2, 3), (0, 3)]);
     let interior = keys(&[(0, 2)]);
-    let all = boundary.union(&interior).copied().collect();
+    let all: std::collections::BTreeSet<_> = boundary.union(&interior).copied().collect();
     assert_eq!(edge_ids(&open, K::MeshEdges).unwrap(), all);
     assert_eq!(edge_ids(&open, K::MeshBoundary).unwrap(), boundary);
+    assert_eq!(
+        edge_ids(&open, K::MeshEdges).unwrap()
+            .difference(&boundary)
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>(),
+        interior
+    );
     assert!(edge_ids(&open, K::MeshNonManifold).unwrap().is_empty());
     assert_eq!(audit(&open, &go).unwrap().boundary_edges, 4);
 
