@@ -67,7 +67,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "双曲線正弦",
                 category: "数値",
-                description: "双曲線正弦。",
+                description: "双曲線正弦。全実数で定義される奇関数で、単調増加します。周期はありません。",
                 keywords: "sinh",
                 inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -78,7 +78,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "双曲線余弦",
                 category: "数値",
-                description: "双曲線余弦。",
+                description: "双曲線余弦。全実数で定義される偶関数で、x = 0 で最小値 1。周期はありません。",
                 keywords: "cosh",
                 inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -89,7 +89,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "双曲線正接",
                 category: "数値",
-                description: "双曲線正接。",
+                description: "双曲線正接。全実数で定義され、値域は (-1, 1)。±1 へ漸近します。周期はありません。",
                 keywords: "tanh",
                 inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -122,9 +122,9 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "逆正弦",
                 category: "数値",
-                description: "[-1,1] からラジアンへ。",
+                description: "[-1,1] の逆正弦の主値をラジアンで返します（[-π/2, π/2]）。",
                 keywords: "asin arcsin",
-                inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
+                inputs: &[n("x", "値", 0.0, -1.0, 1.0, 0.01)],
                 output: DataType::Number,
             };
             Some(&SPEC)
@@ -133,9 +133,9 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "逆余弦",
                 category: "数値",
-                description: "[-1,1] からラジアンへ。",
+                description: "[-1,1] の逆余弦の主値をラジアンで返します（[0, π]）。",
                 keywords: "acos arccos",
-                inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
+                inputs: &[n("x", "値", 0.0, -1.0, 1.0, 0.01)],
                 output: DataType::Number,
             };
             Some(&SPEC)
@@ -144,7 +144,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "逆正接",
                 category: "数値",
-                description: "ラジアンで返します。",
+                description: "有限実数の逆正接の主値をラジアンで返します（(-π/2, π/2)）。",
                 keywords: "atan arctan",
                 inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -155,7 +155,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "正弦 (rad)",
                 category: "数値",
-                description: "ラジアンの正弦。旧 Sine 波形ノードはそのまま。",
+                description: "ラジアンの正弦。周期は 2π、値域は [-1,1]。旧 Sine 波形ノードはそのまま。",
                 keywords: "sin sine radians",
                 inputs: &[n("angle", "角度 (rad)", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -166,7 +166,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "余弦 (rad)",
                 category: "数値",
-                description: "ラジアンの余弦。",
+                description: "ラジアンの余弦。周期は 2π、値域は [-1,1]。",
                 keywords: "cos cosine radians",
                 inputs: &[n("angle", "角度 (rad)", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -177,7 +177,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "正接 (rad)",
                 category: "数値",
-                description: "ラジアンの正接。極ではエラー。",
+                description: "ラジアンの正接。周期は π。極の近傍では大きな有限値になりえます。",
                 keywords: "tan tangent radians",
                 inputs: &[n("angle", "角度 (rad)", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -188,7 +188,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "二引数逆正接",
                 category: "数値",
-                description: "Y, X から符号付きラジアンを返す。原点では未定義。",
+                description: "Y, X から主値 [-π, π] の符号付きラジアンを返す。原点では未定義。",
                 keywords: "atan2 angle",
                 inputs: &[
                     n("y", "Y", 0.0, -1e12, 1e12, 0.01),
@@ -1967,13 +1967,10 @@ pub fn run_item(
         Radians => x()?.to_radians(),
         SinRadians => x()?.sin(),
         CosRadians => x()?.cos(),
-        TanRadians => {
-            let t = x()?;
-            if t.cos().abs() <= 4.0 * f64::EPSILON {
-                return Err("正接の極では未定義です。".into());
-            }
-            t.tan()
-        }
+        // Keep the platform tangent result for every finite input. In binary64,
+        // a rounded approximation to an irrational pole (for example PI / 2)
+        // is still a finite input and can have a large, finite tangent.
+        TanRadians => x()?.tan(),
         Asin => x()?.asin(),
         Acos => x()?.acos(),
         Atan => x()?.atan(),
@@ -2255,7 +2252,10 @@ mod tests {
         assert!(run(Logarithm, &[Value::Number(2.0), Value::Number(1.0)]).is_err());
         assert!(run(Asin, &[Value::Number(2.0)]).is_err());
         assert!(run(Exponential, &[Value::Number(1000.0)]).is_err());
-        assert!(run(TanRadians, &[Value::Number(PI / 2.0)]).is_err());
+        let rounded_pole = run(TanRadians, &[Value::Number(PI / 2.0)]).unwrap()[0]
+            .number()
+            .unwrap();
+        assert!(rounded_pole.is_finite() && rounded_pole.abs() > 1.0e15);
     }
     #[test]
     fn range_includes_both_ends_and_reverses() {
