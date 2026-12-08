@@ -82,3 +82,78 @@ fn ifc4_honors_existing_kernel_cancellation_watch() {
     }
     assert!(watching(Arc::new(Stop), || parse_ifc4(IFC)).is_err());
 }
+
+#[test]
+fn ifc4_distinct_occurrences_keep_shared_type_and_separate_placement() {
+    let input = IFC
+        .replace("#15,#16,#17,#18,#19", "#15,#16,#17,#18,#19,#25")
+        .replace(
+            "#30=IFCLOCALPLACEMENT",
+            concat!(
+                "#25=IFCWALL('000000000000000000000I',$,'Wall copy',$,$,#32,#51,$,.NOTDEFINED.);\n",
+                "#70=IFCWALLTYPE('000000000000000000000J',$,'Shared type',$,$,$,$,$,$,.NOTDEFINED.);\n",
+                "#71=IFCRELDEFINESBYTYPE('000000000000000000000K',$,$,$,(#15,#25),#70);\n",
+                "#30=IFCLOCALPLACEMENT"
+            ),
+        );
+    let doc = parse_ifc4(&input).unwrap();
+    let first = &doc.objects[&15];
+    let second = &doc.objects[&25];
+    assert_ne!(first.global_id, second.global_id);
+    assert_eq!(first.type_ref, Some(70));
+    assert_eq!(second.type_ref, Some(70));
+    assert_eq!(first.representation_ref, second.representation_ref);
+    assert_eq!(second.frame.unwrap().origin_mm, [1000., 2000., 3000.]);
+    assert_ne!(
+        first.rectangular_extrusion.as_ref().unwrap().corners_mm,
+        second.rectangular_extrusion.as_ref().unwrap().corners_mm
+    );
+}
+
+#[test]
+fn ifc4_opening_is_not_silently_replaced_with_an_uncut_wall() {
+    let input = IFC.replace(
+        "#30=IFCLOCALPLACEMENT",
+        concat!(
+            "#75=IFCOPENINGELEMENT('000000000000000000000L',$,'Opening',$,$,#33,$,$,.OPENING.);\n",
+            "#76=IFCRELVOIDSELEMENT('000000000000000000000M',$,$,$,#15,#75);\n",
+            "#30=IFCLOCALPLACEMENT"
+        ),
+    );
+    let doc = parse_ifc4(&input).unwrap();
+    assert_eq!(doc.objects[&15].geometry_modifier_refs, vec![76]);
+    assert!(doc.objects[&15].rectangular_extrusion.is_none());
+    assert!(doc.diagnostics.iter().any(|d| d.contains("#76")));
+    assert_eq!(doc.original_source(), input);
+}
+
+#[test]
+fn ifc4_invalid_axis_pair_and_unresolved_context_are_diagnosed() {
+    let invalid_axis = IFC.replace(
+        "#34=IFCAXIS2PLACEMENT3D(#35,#41,#40)",
+        "#34=IFCAXIS2PLACEMENT3D(#35,$,#40)",
+    );
+    let doc = parse_ifc4(&invalid_axis).unwrap();
+    assert!(doc.objects[&15].frame.is_none());
+    let invalid_context = IFC.replace("#52=IFCSHAPEREPRESENTATION(#5,", "#52=IFCSHAPEREPRESENTATION(#999,");
+    let doc = parse_ifc4(&invalid_context).unwrap();
+    assert!(doc.objects[&15].rectangular_extrusion.is_none());
+}
+
+#[test]
+fn ifc4_cli_emits_machine_readable_inspection() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("interop")
+        .join("semantic-box.ifc");
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_nodes-ifc"))
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(json["objects"]["15"]["global_id"], "0000000000000000000006");
+    assert_eq!(json["objects"]["15"]["rectangular_extrusion"]["context_ref"], 5);
+    assert!(json.get("source").is_none());
+}

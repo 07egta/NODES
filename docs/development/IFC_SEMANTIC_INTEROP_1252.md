@@ -7,9 +7,9 @@
 ## IFC4 の限定 API
 
 - solidcraft_kernel::ifc::parse_ifc4 は既存 ISO 10303-21 parser を使用し、IFC4 のみ受理。
-- 建物、階、空間、壁、柱、梁、床、プロジェクト、敷地の識別子、名称、説明、空間階層、配置参照、形状参照、単一値プロパティセットを取得。
+- 建物、階、空間、壁、柱、梁、床、プロジェクト、敷地の識別子、名称、説明、空間階層、配置参照、形状参照、型参照、単一値プロパティセットを取得。型が共有されても各 occurrence の識別子・配置を分離する。
 - SI 長さ単位の限定セットを mm に変換。未対応単位は mm とみなさない。3D ローカル配置チェーンと正の Z 方向の矩形押出しのみ解析的な8隅座標を計算する。
-- 地理参照、地図座標、IfcMappedItem、開口、複合形状、B-rep、複数表現、IFC2x3/IFC4.3、IFC writer、GUI/CAD シーン連携は未対応。原文の完全保持は同一テキストの再取得に限る。編集済み IFC の出力ではない。
+- 地理参照、地図座標、IfcMappedItem、開口、付加形状、複合形状、B-rep、複数表現、IFC2x3/IFC4.3、IFC writer、GUI/CAD シーン連携は未対応。開口・付加関係がある要素は未修飾の矩形に置換しない。原文の完全保持は同一テキストの再取得に限る。編集済み IFC の出力ではない。
 - 未対応型は型別件数および原文、未対応配置・形状は診断を返す。JSON は原文を含まないため原本の保管が必要。
 - 8 MiB の入力制限、既存パーサーの深さ制限、解析後の10万レコード制限、64段の階層・配置チェーン制限、既存 watch の協調キャンセル。共有パーサー内での巨大な単一レコード処理は即時中断できない。全 IFC schema の検証ではない。
 - cargo run --locked --bin nodes-ifc -- tests/fixtures/interop/semantic-box.ifc で JSON を標準出力へ表示。
@@ -36,3 +36,14 @@ https://standards.buildingsmart.org/IFC/RELEASE/IFC4/ADD2_TC1/HTML/schema/ifcpro
 既存往復テストの成功と外部アプリの意味的互換は区別する。
 CI: 既存 Check workflow の fmt/check/strict Clippy/test を PR の対象 SHA で確認する。
 この作成環境では cargo/rustfmt と Git の直接接続が利用できないためローカルコンパイル未実施。
+
+## 再監査
+- IFC4 AxisAndRefDirProvision に従い Axis / RefDirection の片側のみ指定された配置を診断する。
+- Body/SweptSolid の矩形は 3D geometric representation context の参照を保持し、その座標系に対する数値を報告する。地理変換は行わない。
+- 型共有、異なる occurrence の位置、開口、座標参照の失効、CLI JSON を独立テストに追加。
+- 任意外部パーサー比較: tools/verify_ifc_interop.py（IfcOpenShell と NumPy が既に利用可能な環境で実行。NODES の依存には追加しない）。未実行。
+
+追加仕様:
+https://standards.buildingsmart.org/MVD/RELEASE/IFC4/ADD2_TC1/RV1_2/HTML/schema/ifcgeometryresource/lexical/ifcaxis2placement3d.htm
+https://standards.buildingsmart.org/MVD/RELEASE/IFC4/ADD2_TC1/RV1_2/HTML/schema/ifcproductextension/lexical/ifcrelvoidselement.htm
+https://standards.buildingsmart.org/IFC/RELEASE/IFC4/ADD2_TC1/HTML/schema/ifcgeometricmodelresource/lexical/ifcextrudedareasolid.htm

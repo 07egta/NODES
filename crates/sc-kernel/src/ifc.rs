@@ -42,6 +42,8 @@ pub struct RectangularExtrusion {
     pub corners_mm: [[f64; 3]; 8],
     pub solid_ref: u64,
     pub profile_ref: u64,
+    pub context_ref: u64,
+    pub world_coordinate_system_ref: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -53,6 +55,10 @@ pub struct IfcObject {
     pub parent: Option<u64>,
     pub placement_ref: Option<u64>,
     pub representation_ref: Option<u64>,
+    /// Source type identity; mapped geometry and inherited properties are not expanded.
+    pub type_ref: Option<u64>,
+    /// Relationship IDs for unsupported Boolean feature modifications.
+    pub geometry_modifier_refs: Vec<u64>,
     pub frame: Option<Frame>,
     pub rectangular_extrusion: Option<RectangularExtrusion>,
     pub property_sets: Vec<u64>,
@@ -204,10 +210,12 @@ fn axis(ex: &Exchange, id: u64, factor: f64, dim: usize) -> Result<Frame, String
     let class = if dim == 2 { "IFCAXIS2PLACEMENT2D" } else { "IFCAXIS2PLACEMENT3D" };
     let p = entity(ex, id, class)?.params();
     let origin_mm = coordinates(ex, reference(p.first())?, "IFCCARTESIANPOINT", dim)?.map(|x| x * factor);
+    if dim == 3 && (matches!(p.get(1), Some(Param::Null)) != matches!(p.get(2), Some(Param::Null))) {
+        return Err("IFC4 の Axis と RefDirection は両方指定するか両方省略してください。".into());
+    }
     let z = if dim == 2 { [0., 0., 1.] } else { optional_direction(ex, p.get(1), 3, [0., 0., 1.])? };
     let direction = if dim == 2 { p.get(1) } else { p.get(2) };
-    let default = if z[0].abs() > 0.999 { [0., 1., 0.] } else { [1., 0., 0.] };
-    let x_hint = optional_direction(ex, direction, dim, default)?;
+    let x_hint = optional_direction(ex, direction, dim, [1., 0., 0.])?;
     let y = normalize(cross(z, x_hint))?;
     let x = normalize(cross(y, z))?;
     if !origin_mm.iter().all(|x| x.is_finite()) {
@@ -250,6 +258,14 @@ fn rectangle(ex: &Exchange, rep: u64, frame: Frame, factor: f64) -> Result<Recta
     if p.get(1).and_then(Param::as_str) != Some("Body") || p.get(2).and_then(Param::as_str) != Some("SweptSolid") {
         return Err("Body/SweptSolid 以外の形状表現は未対応です。".into());
     }
+    let context_ref = reference(p.first())?;
+    let context = entity(ex, context_ref, "IFCGEOMETRICREPRESENTATIONCONTEXT")?;
+    if context.params().get(2).and_then(Param::as_i64) != Some(3) {
+        return Err("3D 表現コンテキスト以外は未対応です。".into());
+    }
+    let world_coordinate_system_ref = reference(context.params().get(4))?;
+    // Coordinates remain relative to this context; do not apply a map conversion.
+    axis(ex, world_coordinate_system_ref, factor, 3)?;
     let items = refs(p.get(3))?;
     let [solid_ref] = items.as_slice() else {
         return Err("複数の形状項目は未対応です。".into());
@@ -286,7 +302,13 @@ fn rectangle(ex: &Exchange, rep: u64, frame: Frame, factor: f64) -> Result<Recta
     if !corners_mm.iter().flatten().all(|x| x.is_finite()) {
         return Err("押し出し座標が有限ではありません。".into());
     }
-    Ok(RectangularExtrusion { dimensions_mm, corners_mm, solid_ref: *solid_ref, profile_ref })
+    // Extremely small geometry at a large translation may collapse in f64.
+    for (a, b) in [(0, 1), (0, 3), (0, 4)] {
+        if corners_mm[a] == corners_mm[b] {
+            return Err("押し出しの頂点が数値精度で潰れています。".into());
+        }
+    }
+    Ok(RectangularExtrusion { dimensions_mm, corners_mm, solid_ref: *solid_ref, profile_ref, context_ref, world_coordinate_system_ref })
 }
 
 fn property_value(p: &Param) -> Option<PropertyValue> {
@@ -414,6 +436,8 @@ pub fn parse_ifc4(input: &str) -> Result<IfcDocument, String> {
                 parent: None,
                 placement_ref,
                 representation_ref,
+                type_ref: None,
+                geometry_modifier_refs: Vec::new(),
                 frame: None,
                 rectangular_extrusion: None,
                 property_sets: Vec::new(),
@@ -447,6 +471,33 @@ pub fn parse_ifc4(input: &str) -> Result<IfcDocument, String> {
                 }
                 link(&mut document.objects, parent, children)?;
             }
+            "IFCRELDEFINESBYTYPE" => {
+                let type_ref = reference(p.get(5))?;
+                if ex.get(type_ref).is_none() {
+                    return Err(format!("#{id}: 型参照先がありません。"));
+                }
+                for object in refs(p.get(4))? {
+                    cancelled()?;
+                    if let Some(o) = document.objects.get_mut(&object) {
+                        if o.type_ref.is_some_and(|old| old != type_ref) {
+                            return Err(format!("#{object}: 型参照が競合しています。"));
+                        }
+                        o.type_ref = Some(type_ref);
+                    }
+                }
+                document.diagnostics.push(format!("#{id}: 型参照を保持します。型の継承属性とマップ形状は未展開です。"));
+            }
+            "IFCRELVOIDSELEMENT" | "IFCRELPROJECTSELEMENT" => {
+                let object = reference(p.get(4))?;
+                let feature = reference(p.get(5))?;
+                if ex.get(object).is_none() || ex.get(feature).is_none() {
+                    return Err(format!("#{id}: 形状修飾関係の参照先がありません。"));
+                }
+                if let Some(o) = document.objects.get_mut(&object) {
+                    o.geometry_modifier_refs.push(id);
+                }
+                document.diagnostics.push(format!("#{id}: 開口または付加形状は未対応です。元関係を保持します。"));
+            }
             "IFCRELDEFINESBYPROPERTIES" => {
                 let Some(set) = p.get(5).and_then(Param::as_ref_id).filter(|id| document.property_sets.contains_key(id)) else {
                     document.diagnostics.push(format!("#{id}: 未対応プロパティ定義を元データに保持します。"));
@@ -478,6 +529,10 @@ pub fn parse_ifc4(input: &str) -> Result<IfcDocument, String> {
             }
         }
         if let Some(rep) = object.representation_ref {
+            if !object.geometry_modifier_refs.is_empty() {
+                document.diagnostics.push(format!("#{id}: 修飾後の形状を再現できないため矩形押し出しに置換しません。"));
+                continue;
+            }
             match object.frame.zip(document.length_unit_mm) {
                 Some((frame, factor)) => match rectangle(&ex, rep, frame, factor) {
                     Ok(shape) => object.rectangular_extrusion = Some(shape),
