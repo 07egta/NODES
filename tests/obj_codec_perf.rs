@@ -17,10 +17,8 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Self {
         let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "nodes-obj-codec-perf-{}-{id}",
-            std::process::id()
-        ));
+        let name = format!("nodes-obj-codec-perf-{}-{id}", std::process::id());
+        let path = std::env::temp_dir().join(name);
         fs::create_dir_all(&path).unwrap();
         Self(path)
     }
@@ -118,7 +116,11 @@ fn grid(side: usize, x_offset: f64) -> Mesh {
 
 // Independent text oracle matching the original public OBJ writer contract.
 fn reference_text(meshes: &[Mesh]) -> String {
-    let mut text = String::from("# NODES OBJ\n# Units: millimeters\n# Triangulated mesh geometry\n");
+    let mut text = String::from(concat!(
+        "# NODES OBJ\n",
+        "# Units: millimeters\n",
+        "# Triangulated mesh geometry\n"
+    ));
     let mut offset = 1usize;
     for (object, mesh) in meshes.iter().enumerate() {
         writeln!(text, "o NODES_{}", object + 1).unwrap();
