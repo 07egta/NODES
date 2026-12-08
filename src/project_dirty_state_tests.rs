@@ -78,6 +78,32 @@ impl Fixture {
         });
     }
 
+    fn cancel_picker(&mut self) {
+        // Exercise the existing modal event route, including after_save cleanup.
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [vec![], vec![], vec![escape]] {
+            let _ = self.ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100., 720.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| self.app.file_dialog(ctx),
+            );
+        }
+        assert!(self.app.file_picker.is_none());
+        assert!(self.app.after_save.is_none());
+    }
+
     fn confirm_save(&mut self) {
         let action = self.app.confirm_action.clone().expect("pending confirmation");
         let _ = self.ctx.run(egui::RawInput::default(), |ctx| {
@@ -213,6 +239,12 @@ fn save_as_failure_and_success_preserve_the_source_and_move_only_the_savepoint()
     assert!(!f.app.save(true));
     assert!(f.app.dirty);
     assert_eq!(f.app.file_path.as_ref(), Some(&f.source));
+    f.cancel_picker();
+    assert!(f.app.dirty);
+    assert_eq!(f.app.file_path.as_ref(), Some(&f.source));
+    assert_eq!(std::fs::read(&f.source).unwrap(), original);
+
+    assert!(!f.app.save(true));
     let missing = f.root.0.join("missing").join("bad.morph");
     f.choose_save(&missing);
     assert!(f.app.dirty);
@@ -296,6 +328,13 @@ fn untitled_exit_waits_for_a_successful_picker_save() {
     f.confirm_save();
     assert!(matches!(f.app.after_save, Some(PendingAction::Exit)));
     assert!(!f.app.allow_close);
+    f.cancel_picker();
+    assert!(f.app.dirty);
+    assert!(f.app.file_path.is_none());
+    assert!(!f.app.allow_close);
+
+    f.request(PendingAction::Exit);
+    f.confirm_save();
     let bad = f.root.0.join("absent").join("bad.morph");
     f.choose_save(&bad);
     assert!(f.app.dirty);
@@ -310,10 +349,8 @@ fn untitled_exit_waits_for_a_successful_picker_save() {
     assert!(f.app.allow_close);
     assert!(!f.app.dirty);
     assert_eq!(f.app.file_path.as_ref(), Some(&target));
-    assert_eq!(
-        persistence::load(&target).unwrap().graph,
-        f.app.project.graph
-    );
+    let saved = persistence::load(&target).unwrap();
+    assert_eq!(saved.graph, f.app.project.graph);
 }
 
 #[test]

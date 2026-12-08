@@ -1,6 +1,10 @@
 # Project dirty/savepoint audit — 2026-12-08
 
-Baseline main: `29305e2b9b9015ac1143966cab004438eed03623`. Scope: desktop dirty status and departure
+Baseline main audited: `29305e2b9b9015ac1143966cab004438eed03623`.
+Main advanced to `54b8034b38e25038460ccc14e0ae30952ddf6565` during work;
+the app.rs blob was identical, and the two new commits touch only math nodes
+and project diff tests/code. Included that main tree in a non-force merge.
+Scope: desktop dirty status and departure
 decisions, not persistence codec, history storage, recovery implementation,
 save fault injection, IPC or CAD geometry.
 
@@ -39,15 +43,16 @@ created using ordinary APIs (missing parent / directory destination for
 errors). It covers:
 - edit, Undo/Redo to either side of a savepoint, rename without new evaluation;
 - save before end-of-frame tracking, signed zero, non-dirty pan/zoom;
-- Save As failure/success, source bytes and destination identity;
+- Save As Escape cancellation/failure/success, source bytes and destination identity;
 - departure in the same frame before tracking;
 - dirty/clean native close and failed/successful Save then Exit;
-- untitled Save then Exit: deferred path success/failure;
+- untitled Save then Exit: deferred path cancellation/success/failure;
 - existing SubD cage edit script payload, Undo/Redo and reload.
 
 Picker choice and confirmation's Save callback are exercised at their actual
-application methods, not via synthetic mouse clicks. The existing app test
-covers Escape from confirmation. Manual Windows acceptance remains necessary:
+application methods, not via synthetic mouse clicks. Escape in the save picker
+is exercised through the actual modal; the existing app test covers Escape
+from confirmation. Manual Windows acceptance remains necessary:
 1. Open a saved work, change a node value/name/position and edit a SubD cage.
    Observe the unsaved label and close confirmation; use Back/Escape.
 2. Save; edit; Undo to savepoint; close (no prompt); Redo (prompt).
