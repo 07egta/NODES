@@ -615,19 +615,11 @@ pub fn estimate_normals(
     Ok(result)
 }
 
+mod coordinate_batch;
+
 pub fn plane_deviations(points: &[Point], stop: &dyn Fn() -> bool) -> Result<Vec<f64>, String> {
     let plane = fit_plane(points, stop)?;
-    points
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            tick(i, stop)?;
-            Ok((0..3)
-                .map(|j| (p[j] - plane.origin[j]) * plane.normal[j])
-                .sum::<f64>()
-                .abs())
-        })
-        .collect()
+    coordinate_batch::plane_distances(points, plane.origin, plane.normal, stop)
 }
 
 // Graph adapter: existing point lists remain limited by model::MAX_ITEMS.
