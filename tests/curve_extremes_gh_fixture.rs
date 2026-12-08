@@ -94,7 +94,7 @@ fn flat_curve_and_flat_plateau_select_earliest_parameter() {
 
 #[test]
 fn quadratic_interior_extremum_is_not_merely_a_control_point() {
-    // Quadratic Bezier z = 4t(1-t)*4 = 8t(1-t); maximum = 2 at t=1/2.
+    // Quadratic Bezier z = 2*(4)*t*(1-t) = 8t(1-t); maximum = 2 at t=1/2.
     let curve = nurbs(vec![[0., 0., 0.], [1., 0., 4.], [2., 0., 0.]], 2);
     point(extreme(&curve, [0., 0., 1.], 0.).unwrap(), [1., 0., 2.]);
     parameter(extreme(&curve, [0., 0., 1.], 2.).unwrap(), 0.5);
