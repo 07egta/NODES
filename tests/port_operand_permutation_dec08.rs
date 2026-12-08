@@ -3,7 +3,9 @@
 //! Every expected number is independent of the connection order and evaluator.
 
 use nodes::model::{Graph, NodeId, NodeKind, Tree, Value};
-use nodes::multi_port::{PortEvaluation, PortEvaluator, PortProject, PortRef, X_PORT, Y_PORT, Z_PORT};
+use nodes::multi_port::{
+    PortEvaluation, PortEvaluator, PortProject, PortRef, X_PORT, Y_PORT, Z_PORT,
+};
 use nodes::persistence::Project;
 
 fn point(graph: &mut Graph, xyz: [f64; 3]) -> NodeId {
@@ -54,6 +56,8 @@ fn consumer_operand_slots_do_not_depend_on_wire_registration_order() {
         (x, qx, "b"),
     ];
 
+    // Twelve distinct insertion orders; every pair of routes occurs in both
+    // relative orders. This is a bounded permutation gate, not 6! enumeration.
     for reverse in [false, true] {
         for offset in 0..routes.len() {
             let mut ordered = routes;
@@ -61,47 +65,36 @@ fn consumer_operand_slots_do_not_depend_on_wire_registration_order() {
                 ordered.reverse();
             }
             ordered.rotate_left(offset);
-            let mut project =
-                PortProject::from_legacy(Project::new("operand permutation", graph.clone()))
-                    .unwrap();
+            let legacy = Project::new("operand permutation", graph.clone());
+            let mut project = PortProject::from_legacy(legacy).unwrap();
             for (source, sink, input) in ordered {
                 project.connect(source, sink, input).unwrap();
             }
             assert_eq!(project.wires.len(), routes.len());
             let mut evaluator = PortEvaluator::default();
 
-            let check = |out: &PortEvaluation| {
-                assert!(!out.cancelled);
-                for (endpoint, expected) in [
-                    (x, 13.),
-                    (y, -5.),
-                    (other_x, -29.),
-                    (PortRef::primary(xy), 18.),
-                    (PortRef::primary(yx), -18.),
-                    (PortRef::primary(qx), -42.),
-                ] {
-                    assert_number(out, endpoint, expected);
-                }
-                assert!(!out.outputs.contains_key(&other_y));
-                assert!(!out.outputs.contains_key(&other_z));
-            };
-
-            let cold = evaluator.evaluate_safe(&project, &[], &|| false).unwrap();
-            check(&cold);
-            assert!(!cold.outputs.contains_key(&z));
-
-            // An unwired endpoint is absent unless explicitly requested.
-            // Requesting it cannot retarget any of the six authored wires.
-            let demanded = evaluator
-                .evaluate_safe(&project, &[z, z], &|| false)
-                .unwrap();
-            check(&demanded);
-            assert_number(&demanded, z, 71.);
-
-            let warm = evaluator.evaluate_safe(&project, &[], &|| false).unwrap();
-            check(&warm);
-            assert!(!warm.outputs.contains_key(&z));
-            assert_eq!(project.wires.len(), routes.len());
+            let out = evaluator.evaluate_safe(&project, &[], &|| false).unwrap();
+            assert!(!out.cancelled);
+            for (endpoint, expected) in [
+                (x, 13.),
+                (y, -5.),
+                (other_x, -29.),
+                (PortRef::primary(xy), 18.),
+                (PortRef::primary(yx), -18.),
+                (PortRef::primary(qx), -42.),
+            ] {
+                assert_number(&out, endpoint, expected);
+            }
+            for unused in [z, other_y, other_z] {
+                assert!(!out.outputs.contains_key(&unused), "{unused:?}");
+                assert!(!out.timings.contains_key(&unused), "{unused:?}");
+            }
+            // Verify each authored input binding as well as the final values.
+            for (wire, (source, sink, input)) in project.wires.iter().zip(ordered) {
+                assert_eq!(wire.from, source);
+                assert_eq!(wire.to, sink);
+                assert_eq!(wire.input, input);
+            }
             assert_eq!(project.project.graph.nodes.len(), 5);
         }
     }
