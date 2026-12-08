@@ -52,6 +52,13 @@ a claim of exact GH1 runtime parity for every edge case. Native Path value
 support, graph routing, and ordinary-canvas multi-output integration remain
 separate work.
 
-Run the repository Check workflow on the PR merge candidate. The current
-authoring environment does not provide the Rust toolchain, so no local
-`cargo fmt`, `cargo check`, Clippy, or Rust test result is claimed.
+The repository Check workflow runs on the PR merge candidate. The parent
+#1465 Check currently stops at workspace formatting in its existing
+`examples/coverage_inventory.rs`, before compilation; that file is outside
+this follow-up. To keep this task independently testable without rewriting
+the parent's files, `.github/workflows/tree-statistics-contract.yml` checks
+the exact pushed head, formats only the changed Rust files, and runs the
+focused contract test on Linux and Windows (plus focused Clippy on Linux).
+
+The current authoring environment does not provide the Rust toolchain, so no
+local `cargo fmt`, `cargo check`, Clippy, or Rust test result is claimed.
