@@ -53,7 +53,10 @@ fn binaries() -> (PathBuf, PathBuf) {
             let cli = PathBuf::from(cli);
             assert!(app.is_absolute() && app.is_file());
             assert!(cli.is_absolute() && cli.is_file());
-            assert_ne!(fs::canonicalize(&app).unwrap(), fs::canonicalize(&cli).unwrap());
+            assert_ne!(
+                fs::canonicalize(&app).unwrap(),
+                fs::canonicalize(&cli).unwrap()
+            );
             assert_eq!(
                 fs::canonicalize(app.parent().unwrap()).unwrap(),
                 fs::canonicalize(cli.parent().unwrap()).unwrap(),
@@ -106,24 +109,12 @@ fn invoke(
     (status, bytes)
 }
 
-fn gui_headless(
-    scratch: &Scratch,
-    step: &str,
-    app: &Path,
-    command: &str,
-    paths: &[&Path],
-) {
+fn gui_headless(scratch: &Scratch, step: &str, app: &Path, command: &str, paths: &[&Path]) {
     let (status, _) = invoke(scratch, step, app, command, paths);
     assert!(status.success(), "{step}: {status}");
 }
 
-fn cli(
-    scratch: &Scratch,
-    step: &str,
-    executable: &Path,
-    command: &str,
-    paths: &[&Path],
-) -> Value {
+fn cli(scratch: &Scratch, step: &str, executable: &Path, command: &str, paths: &[&Path]) -> Value {
     let (status, bytes) = invoke(scratch, step, executable, command, paths);
     assert!(status.success(), "{step}: {status}");
     let response: Value = serde_json::from_slice(&bytes).unwrap();
