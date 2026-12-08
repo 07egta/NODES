@@ -38,14 +38,16 @@ that every native domain is 0–1. This is public documentation, not a GH execut
 
 ## Independent expectations
 
-Seven integration tests in `tests/evaluate_curve_native_1046.rs`: quadratic
+Nine integration tests in `tests/evaluate_curve_native_1046.rs`: quadratic
 Bezier analytical position and unit derivative on [2,6], explicit normalization
 and actual unit-domain remapping; reversed trimmed parabola; nonuniform exact
 knot and inward trim endpoint directions; periodic quadratic B-spline midpoint
 and tangent identities including both seam endpoints; invalid input, cancellation
 and stationary tangent; an independently calculated nonuniform rational line
 with native, normalized and reversed traversal; a constant curve and a
-stationary endpoint (including reversed traversal). Existing #1119 tests cover open and closed polygon
+stationary endpoint (including reversed traversal); rational quarter circle on
+[10,14] and a reversed trimmed analytic helix evaluated in both parameter spaces.
+Existing #1119 tests cover open and closed polygon
 angles, empty branches, and Shortest/Longest/Cross lane matching.
 
 ```sh
@@ -66,3 +68,14 @@ Check run 47939148355 stopped at rustfmt for the previous head
 `ec6d7d8bfb483e4d8eed34d0d69f48b68bb51cf6`. Applied the reported two
 formatting corrections in the scoped files; the other two formatting fixes
 are already in the parent #1119. The new exact-head CI must still complete.
+
+## Parent synchronization and additional analytic fixtures
+
+Integrated the parent draft's two test-only commits at
+`c85cf7bafb20256b160f033b166224b285407097` without changing the parent
+branch or its production files. Preserved the parallel follow-up at
+`150b687a9c326e8adc998c578fa6c32f92a64057`. The rational quarter circle
+and non-NURBS helix fixtures use closed-form positions and directed tangents.
+[AppliCraft](https://www.applicraft.com/ghcp_curve/) documents zero angles
+at smooth locations and open endpoints. The exact native test and CI
+outcomes remain pending; the runtime does not have cargo or a GH installation.

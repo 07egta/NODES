@@ -1,9 +1,8 @@
 # Evaluate Curve tangent scale and non-NURBS fixtures
 
-This is a narrow follow-up to #1238, based on its head `150b687a9c326e8adc998c578fa6c32f92a64057`.
-#1119 head `c85cf7bafb20256b160f033b166224b285407097` is incorporated as a second parent
-to inherit its already-authored formatting fixes (no changes to its branch).
-The two parent-only paths may appear in the PR diff until #1238 incorporates #1119.
+This is a narrow follow-up to #1238, initially based on head `150b687a9c326e8adc998c578fa6c32f92a64057`.
+After concurrent parent work, incorporated #1238 head `94e13affc523c49665d4af33b2634970a7e3e63c`.
+The parent already incorporates #1119 formatting fixes; no parent or main branch was modified.
 
 ## Contract
 
@@ -22,13 +21,15 @@ the curve kernel, Curve Frame, native graph routing, matching, or port IDs.
 - Line C(s) = (m*s,m*s,0), m=1.3e308 or the exact subnormal 2048*2^-1074.
   At s=1/2 the scaled point coordinates equal 1/2, T=(1/sqrt(2),1/sqrt(2),0),
   and A=0. Verify native and normalized inputs and stable P/T/A IDs.
-- Reversed trimmed helix H(u)=(2cos(2pi*u),2sin(2pi*u),3u), u in [1/4,3/4].
-  Independent endpoint/interior positions, reversed unit derivative directions,
-  and zero angles; verify native and normalized inputs.
+- Reversed trimmed tapered elliptic helix
+  H(u)=(2(1+u)cos(2pi*u),(1+u)sin(2pi*u),3u), u in [1/4,3/4].
+  Independent endpoint/interior positions and reversed derivatives including
+  radial growth, normalized to unit vectors, and zero angles. Verify both
+  parameter spaces; the parent cylindrical helix fixture is not duplicated.
 
-The parent has seven native Evaluate Curve fixtures including constant and
-stationary curves, nonuniform domain, exact corners, reversed trims, and
-rational lines. These two tests do not replace those cases.
+The parent has nine native Evaluate Curve fixtures including constant and
+stationary curves, nonuniform domain, exact corners, reversed trims, rational
+lines and circular arcs, and a constant-radius helix. These two tests do not replace those cases.
 
 No Rhino or GH runtime available. No Rust toolchain or direct git network
 available locally. The exact-head Check must pass before merge; do not claim

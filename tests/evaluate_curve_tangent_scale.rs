@@ -75,15 +75,16 @@ fn finite_extreme_derivatives_still_produce_unit_tangents() {
 }
 
 #[test]
-fn trimmed_helix_uses_native_clock_and_reversed_traversal() {
-    // H(u)=(2 cos(2 pi u), 2 sin(2 pi u), 3u).
+fn tapered_elliptic_helix_has_radial_derivative_in_both_clocks() {
+    // H(u)=(2(1+u) cos(2 pi u), (1+u) sin(2 pi u), 3u).
+    // Unlike a cylindrical helix, its derivative includes radial growth.
     let geometry = CurveGeometry::helix(
         [0.; 3],
         [2., 0., 0.],
-        [0., 2., 0.],
+        [0., 1., 0.],
         [0., 0., 3.],
         1.,
-        0.,
+        1.,
     )
     .unwrap()
     .subcurve(0.25, 0.75)
@@ -95,12 +96,15 @@ fn trimmed_helix_uses_native_clock_and_reversed_traversal() {
         CurveParameterSpace::Native,
     );
     let normalized = evaluate(geometry, &[0., 0.5, 1.], CurveParameterSpace::Normalized);
-    let speed = (2. * TAU).hypot(3.);
-    let radial = 2. * TAU / speed;
-    let vertical = -3. / speed;
+    let expectations = [
+        ([0., -1.75, 2.25], [-3.5 * TAU, 1., -3.]),
+        ([-3., 0., 1.5], [2., 1.5 * TAU, -3.]),
+        ([0., 1.25, 0.75], [2.5 * TAU, -1., -3.]),
+    ];
     for output in [&native, &normalized] {
-        sample(output, 0, [0., -2., 2.25], [-radial, 0., vertical]);
-        sample(output, 1, [-2., 0., 1.5], [0., radial, vertical]);
-        sample(output, 2, [0., 2., 0.75], [radial, 0., vertical]);
+        for (i, (p, d)) in expectations.into_iter().enumerate() {
+            let speed = d[0].hypot(d[1]).hypot(d[2]);
+            sample(output, i, p, d.map(|x| x / speed));
+        }
     }
 }

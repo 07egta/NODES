@@ -342,3 +342,57 @@ fn constant_curve_and_stationary_endpoint_do_not_fabricate_tangents() {
     sample(&valid, 0, [0.25, 0., 0.], [1., 0., 0.], 0.);
     sample(&valid, 1, [1., 0., 0.], [1., 0., 0.], 0.);
 }
+
+#[test]
+fn rational_quarter_circle_keeps_position_and_tangent_independent_of_preview() {
+    let geometry = CurveGeometry::nurbs(
+        NurbsCurve::new(
+            2,
+            vec![[2., 0., 0.], [2., 2., 0.], [0., 2., 0.]],
+            vec![1., std::f64::consts::FRAC_1_SQRT_2, 1.],
+            vec![10., 10., 10., 14., 14., 14.],
+        )
+        .unwrap(),
+    );
+    let q = std::f64::consts::FRAC_1_SQRT_2;
+    let output = evaluate(geometry, &[10., 12., 14.], CurveParameterSpace::Native);
+    sample(&output, 0, [2., 0., 0.], [0., 1., 0.], 0.);
+    sample(&output, 1, [2. * q, 2. * q, 0.], [-q, q, 0.], 0.);
+    sample(&output, 2, [0., 2., 0.], [-1., 0., 0.], 0.);
+}
+
+#[test]
+fn analytic_helix_reversed_trim_matches_native_and_normalized_clocks() {
+    let geometry = CurveGeometry::helix(
+        [0., 0., 0.],
+        [2., 0., 0.],
+        [0., 2., 0.],
+        [0., 0., 4.],
+        1.,
+        0.,
+    )
+    .unwrap()
+    .subcurve(0.25, 0.75)
+    .unwrap()
+    .reversed();
+    let native = evaluate(
+        geometry.clone(),
+        &[0.75, 0.5, 0.25],
+        CurveParameterSpace::Native,
+    );
+    let normalized = evaluate(geometry, &[0., 0.5, 1.], CurveParameterSpace::Normalized);
+    let speed = 2. * std::f64::consts::TAU;
+    let length = speed.hypot(4.);
+    for output in [&native, &normalized] {
+        for (i, (point, tangent)) in [
+            ([0., -2., 3.], [-speed / length, 0., -4. / length]),
+            ([-2., 0., 2.], [0., speed / length, -4. / length]),
+            ([0., 2., 1.], [speed / length, 0., -4. / length]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            sample(output, i, point, tangent, 0.);
+        }
+    }
+}
