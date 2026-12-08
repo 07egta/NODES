@@ -3583,7 +3583,17 @@ impl NodesApp {
                         });
                     });
                 let stale = self.stale();
-                let outcome = if self.coordinate_popup_allowed() {
+                let outcome = if let Some(report) = self.diagnostics.as_ref() {
+                    let keyboard_allowed = self.coordinate_popup_allowed();
+                    self.canvas.show_with_diagnostics(
+                        ui,
+                        &mut self.project,
+                        self.evaluation.as_ref(),
+                        stale,
+                        keyboard_allowed,
+                        Some(report),
+                    )
+                } else if self.coordinate_popup_allowed() {
                     self.canvas.show_with_coordinate_keys(
                         ui,
                         &mut self.project,

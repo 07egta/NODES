@@ -12,6 +12,9 @@ use nodes::{
 };
 use std::collections::{BTreeSet, HashMap};
 
+#[path = "canvas_diagnostic_badge.rs"]
+mod diagnostic_badge;
+
 const WIDTH: f32 = 218.0;
 const HEADER: f32 = 43.0;
 const ROW: f32 = 28.0;
@@ -933,6 +936,19 @@ impl GraphCanvas {
         stale: bool,
         keyboard_allowed: bool,
     ) -> CanvasOutcome {
+        self.show_with_diagnostics(ui, p, evaluation, stale, keyboard_allowed, None)
+    }
+
+    /// The report is the worker's existing snapshot, paired with the evaluation.
+    pub(crate) fn show_with_diagnostics(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &mut Project,
+        evaluation: Option<&Evaluation>,
+        stale: bool,
+        keyboard_allowed: bool,
+        report: Option<&nodes::diagnostics::DiagnosticReport>,
+    ) -> CanvasOutcome {
         let mut out = CanvasOutcome::default();
         let mut seen_keyboard_popup = false;
         let keyboard_zoom_focus_free = std::mem::take(&mut self.keyboard_zoom_start_focus_free);
@@ -1456,23 +1472,48 @@ impl GraphCanvas {
             let col = theme::category_color(n.kind.spec().category);
             let lod = melt::lod(p.zoom, self.connecting.is_some());
             let overview = lod == melt::Lod::Shape;
+            // A structural graph failure is not a diagnostic on every node.
+            let graph_error = !stale && report.is_some_and(|r| r.graph_error.is_some());
             let error = evaluation
-                .filter(|_| !stale && !n.off)
+                .filter(|e| !stale && !n.off && !e.cancelled && !graph_error)
                 .and_then(|e| e.outputs.get(&n.id))
                 .and_then(|r| r.as_ref().err());
+            let failure = error
+                .and(report)
+                .and_then(|r| diagnostic_badge::failure(r, n.id));
             let is_failed = |id| {
                 evaluation
                     .and_then(|e| e.outputs.get(&id))
                     .is_some_and(Result::is_err)
             };
-            let remote_inputs = error.map(|_| {
+            let remote_inputs = error.filter(|_| failure.is_none()).map(|_| {
                 failed_remote
                     .get_or_init(|| nodes::remote_nodes::failed_live_inputs(&p.graph, &is_failed))
             });
-            let blocked_by_failure = remote_inputs.is_some_and(|remote| {
-                melt::failed_input(&p.graph, n, &is_failed, remote).is_some()
-            });
+            let blocked_by_failure = failure.map_or_else(
+                || {
+                    remote_inputs.is_some_and(|remote| {
+                        melt::failed_input(&p.graph, n, &is_failed, remote).is_some()
+                    })
+                },
+                |entry| entry.upstream_root_count > 0,
+            );
             let root_error = error.is_some() && !blocked_by_failure;
+            let root_count = failure.map_or(0, |entry| entry.upstream_root_count);
+            // Pass the graph at hover time rather than borrowing it across drag edits.
+            let show_failure = |ui: &mut egui::Ui, graph: &Graph| {
+                if let (Some(report), Some(entry)) = (report, failure) {
+                    diagnostic_badge::show_details(ui, graph, report, entry);
+                } else if let (Some(message), Some(remote)) = (error, remote_inputs) {
+                    let root = melt::root_cause(graph, &is_failed, remote, n.id);
+                    let root_message = evaluation
+                        .and_then(|e| e.outputs.get(&root))
+                        .and_then(|r| r.as_ref().err())
+                        .map_or(message.as_str(), String::as_str);
+                    let name = graph.node(root).map_or("?", |m| m.name.as_str());
+                    diagnostic_badge::show_fallback(ui, blocked_by_failure, name, root_message);
+                }
+            };
             if n.kind == NodeKind::Reroute {
                 // A reroute dot: a small pill with an input on the left and an output on the right.
                 let centre = nr.center();
@@ -1541,21 +1582,9 @@ impl GraphCanvas {
                 {
                     self.snap_selected(p);
                 }
-                if let (Some(message), Some(remote_inputs)) = (error, remote_inputs) {
+                if error.is_some() {
                     body.on_hover_ui(|ui| {
-                        if blocked_by_failure {
-                            ui.label("上流のエラーで停止しています。");
-                        }
-                        let root = melt::root_cause(&p.graph, &is_failed, remote_inputs, n.id);
-                        let root_message = evaluation
-                            .and_then(|e| e.outputs.get(&root))
-                            .and_then(|r| r.as_ref().err())
-                            .map_or(message.as_str(), String::as_str);
-                        let name = p.graph.node(root).map_or("?", |m| m.name.as_str());
-                        ui.label(ui_polish::one_line(
-                            &format!("原因: 「{name}」{root_message}"),
-                            80,
-                        ));
+                        show_failure(ui, &p.graph);
                         ui.label(theme::small("リルート点 · ドラッグで移動 · Delete で削除"));
                     });
                 } else {
@@ -1801,30 +1830,12 @@ impl GraphCanvas {
                     ui.close();
                 }
             });
-            if let (Some(message), Some(remote_inputs)) = (error, remote_inputs) {
-                let badge = melt::error_badge(&painter, nr, p.zoom, blocked_by_failure);
-                let id = n.id;
-                ui.interact(badge, Id::new(("error_badge", id)), Sense::hover())
-                    .on_hover_ui(|ui| {
-                        if blocked_by_failure {
-                            ui.label("上流のエラーで停止しています。");
-                        }
-                        let root = melt::root_cause(&p.graph, &is_failed, remote_inputs, id);
-                        let root_message = evaluation
-                            .and_then(|e| e.outputs.get(&root))
-                            .and_then(|r| r.as_ref().err())
-                            .map_or(message.as_str(), String::as_str);
-                        let name = p.graph.node(root).map_or("?", |m| m.name.as_str());
-                        ui.label(ui_polish::one_line(
-                            &format!("原因: 「{name}」{root_message}"),
-                            80,
-                        ));
-                        ui.label(theme::small(if blocked_by_failure {
-                            "赤い原因ノードの入力と設定を確認してください。"
-                        } else {
-                            "このノードの入力と設定を確認してください。"
-                        }));
-                    });
+            if error.is_some() {
+                let badge = melt::error_badge(&painter, nr, p.zoom, blocked_by_failure, root_count);
+                if !over_map {
+                    ui.interact(badge, Id::new(("error_badge", n.id)), Sense::hover())
+                        .on_hover_ui(|ui| show_failure(ui, &p.graph));
+                }
             }
             if overview {
                 // At overview zoom, keep card silhouettes, selection and wires, not
@@ -2221,6 +2232,8 @@ impl GraphCanvas {
                 "更新中".to_owned()
             } else if n.off {
                 "無効 · 出力なし".into()
+            } else if graph_error {
+                "グラフエラー".into()
             } else if blocked_by_failure {
                 "上流のエラー".into()
             } else if let Some(message) = error {
@@ -2256,7 +2269,7 @@ impl GraphCanvas {
                     FontId::proportional(10. * p.zoom),
                     out_col,
                 );
-            if let Some(message) = error {
+            if error.is_some() {
                 ui.interact(
                     Rect::from_min_max(
                         nr.left_bottom() - egui::vec2(0., 25. * p.zoom),
@@ -2265,7 +2278,7 @@ impl GraphCanvas {
                     Id::new(("error", n.id)),
                     Sense::hover(),
                 )
-                .on_hover_text(message);
+                .on_hover_ui(|ui| show_failure(ui, &p.graph));
             }
         }
         // egui captures the pointer for the output widget during a drag, so

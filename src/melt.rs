@@ -128,21 +128,63 @@ pub fn root_cause(
     current
 }
 
-/// Root errors are red; blocked downstream nodes use the muted theme token.
-pub fn error_badge(painter: &Painter, card: Rect, zoom: f32, blocked: bool) -> Rect {
-    let center = card.right_top() + egui::vec2(-3.0, 3.0) * zoom;
-    let r = (5.5 * zoom).max(3.5);
-    painter.circle_filled(center, r + 1.5, theme::canvas_bg());
-    painter.circle_filled(
-        center,
-        r,
-        if blocked {
-            theme::muted()
-        } else {
-            theme::error()
-        },
+/// A circle marks a direct error; a triangle marks a downstream warning.
+/// The count is the number of upstream root candidates, not local errors.
+pub fn error_badge(
+    painter: &Painter,
+    card: Rect,
+    zoom: f32,
+    blocked: bool,
+    root_count: usize,
+) -> Rect {
+    let r = (5.5 * zoom).clamp(4., 9.);
+    // Above the header: do not cover the preview eye or the help hit target.
+    let center = card.right_top() - egui::vec2(r + 2., r + 2.);
+    let bg = theme::canvas_bg();
+    let color = if blocked {
+        theme::muted()
+    } else {
+        theme::error()
+    };
+    painter.circle_filled(center, r + 1.5, bg);
+    if blocked {
+        painter.add(Shape::convex_polygon(
+            vec![
+                center + egui::vec2(0., -r),
+                center + egui::vec2(r, r * 0.75),
+                center + egui::vec2(-r, r * 0.75),
+            ],
+            color,
+            Stroke::NONE,
+        ));
+    } else {
+        painter.circle_filled(center, r, color);
+    }
+    painter.line_segment(
+        [
+            center + egui::vec2(0., -r * 0.35),
+            center + egui::vec2(0., r * 0.08),
+        ],
+        Stroke::new(1.2, bg),
     );
-    Rect::from_center_size(center, egui::vec2(r * 2.0 + 6.0, r * 2.0 + 6.0))
+    painter.circle_filled(center + egui::vec2(0., r * 0.42), 0.8, bg);
+    let mut hit = Rect::from_center_size(center, egui::vec2(2. * r + 4., 2. * r + 4.));
+    if blocked && root_count > 1 && zoom >= 0.62 {
+        let galley = painter.layout_no_wrap(
+            format!("×{root_count}"),
+            FontId::proportional(11.),
+            color,
+        );
+        let size = galley.size() + egui::vec2(8., 4.);
+        let count = Rect::from_min_size(
+            egui::pos2(center.x - r - size.x - 2., center.y - size.y * 0.5),
+            size,
+        );
+        painter.rect_filled(count, 5, bg);
+        painter.galley(count.center() - galley.size() * 0.5, galley, color);
+        hit = hit.union(count);
+    }
+    hit
 }
 
 /// How much of a card is drawn at a zoom level: the whole card, the header only, or just the shape.
