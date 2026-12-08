@@ -4672,16 +4672,31 @@ impl eframe::App for NodesApp {
                 .order(egui::Order::Tooltip)
                 .show(ctx, |ui| {
                     egui::Frame::new()
-                        .fill(if error { theme::error_fill() } else { theme::success_fill() })
+                        .fill(if error {
+                            theme::error_fill()
+                        } else {
+                            theme::success_fill()
+                        })
                         .corner_radius(9)
                         .inner_margin(egui::Margin::symmetric(18, 12))
                         .show(ui, |ui| {
                             ui.set_max_width(650.);
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(if error { "エラー" } else { "通知" })
-                                    .strong().size(12.).color(if error { theme::error() } else { theme::on_success() }));
-                                ui.label(RichText::new(&text).size(12.)
-                                    .color(if error { theme::error() } else { theme::on_success() }));
+                                ui.label(
+                                    RichText::new(if error { "エラー" } else { "通知" })
+                                        .strong()
+                                        .size(12.)
+                                        .color(if error {
+                                            theme::error()
+                                        } else {
+                                            theme::on_success()
+                                        }),
+                                );
+                                ui.label(RichText::new(&text).size(12.).color(if error {
+                                    theme::error()
+                                } else {
+                                    theme::on_success()
+                                }));
                                 if ui.button("×").on_hover_text("通知を閉じる").clicked() {
                                     close = true;
                                 }
