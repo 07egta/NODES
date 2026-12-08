@@ -45,14 +45,14 @@ impl Assembly {
             // A support surface is linked through a typed parameter. A spline degree,
             // coordinate, or other integer equal to a directory number is not a pointer.
             let surface_field = match de.typ {
-                140 => Some(5),       // offset's carrier, not a standalone patch
-                141 => Some(3),       // boundary
-                142 | 143 => Some(2), // curve on surface, bounded surface
-                144 | 510 => Some(1), // trimmed surface, B-rep face
+                140 => Some(5),
+                141 => Some(3),
+                142 | 143 => Some(2),
+                144 | 510 => Some(1),
                 _ => None,
             };
-            if let Some(field) = surface_field
-                && let Some(id) = t.f.params.get(&seq).and_then(|p| p.get(field)).and_then(|s| int(s)).and_then(|id| usize::try_from(id).ok())
+            let surface_id = surface_field.and_then(|field| t.f.params.get(&seq)?.get(field)).and_then(|value| int(value));
+            if let Some(id) = surface_id.and_then(|id| usize::try_from(id).ok())
                 && id != seq
                 && t.f.des.get(&id).is_some_and(|surface| surface.typ == 128)
             {
