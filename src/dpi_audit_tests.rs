@@ -49,7 +49,7 @@ fn dpi_matrix_keeps_common_ui_in_logical_coordinates() {
         let (out, pixels_per_point, label, button) = run_at_dpi(dpi, 1.0);
         assert!((pixels_per_point - dpi).abs() < 0.001, "dpi={dpi}");
         assert!(out.shapes.len() > 5, "missing text, controls or dialog at {dpi}");
-        assert!(label.is_positive() && button.is_positive(), "dpi={dpi}");
+        assert!(label.width() > 0.0 && label.height() > 0.0 && button.width() > 0.0 && button.height() > 0.0, "dpi={dpi}");
         assert!(label.width() >= 80.0 && label.height() >= 12.0, "dpi={dpi}");
         assert!(button.width() >= 50.0 && button.height() >= 20.0, "dpi={dpi}");
         let screen = PHYSICAL_VIEWPORT / dpi;
